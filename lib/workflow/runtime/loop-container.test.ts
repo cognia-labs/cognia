@@ -20,6 +20,8 @@ import type {
   WorkflowEdge,
   WorkflowNode,
 } from "@cognia/plugin-contract/types/workflow/visual"
+import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
+import type { WorkflowHookRun } from "@cognia/plugin-contract/types/plugin/plugin-hooks"
 import type { WorkflowExecutionBinding } from "@cognia/plugin-contract/types/workflow/deployment"
 
 const dbFixture = createDbTestFixture()
@@ -115,8 +117,71 @@ async function run(
     securityContext: opts.securityContext,
     ...(opts.triggeredBy ? { triggeredBy: opts.triggeredBy } : {}),
     approvedApprovalIds: opts.approvedApprovalIds ?? new Set(),
+    hookRun: { runId, attempt: 1 },
   })
 }
+
+describe("plugin node hooks", () => {
+  /** Every node hook the run fired, as `event node source rounds`. */
+  function recordNodeHooks() {
+    const hooks = getPluginEventHooks()
+    const events: string[] = []
+    const add = (event: string, nodeId: string, hookRun: WorkflowHookRun) =>
+      events.push(
+        [
+          event,
+          nodeId,
+          hookRun.source,
+          (hookRun.iterations ?? []).map((round) => `${round.loopId}#${round.index}`).join("/"),
+        ].join(" ")
+      )
+    jest
+      .spyOn(hooks, "dispatchWorkflowNodeStart")
+      .mockImplementation((_wf, id, _type, hookRun) => void add("start", id, hookRun))
+    jest
+      .spyOn(hooks, "dispatchWorkflowNodeComplete")
+      .mockImplementation((_wf, id, _type, _output, hookRun) => void add("done", id, hookRun))
+    jest
+      .spyOn(hooks, "dispatchWorkflowNodeError")
+      .mockImplementation((_wf, id, _error, hookRun) => void add("error", id, hookRun))
+    return events
+  }
+  afterEach(() => jest.restoreAllMocks())
+
+  it("report each step of each round, and a restored step as a replay", async () => {
+    const { workflow, loopNode } = loopWorkflow({ mode: "times", times: 1 }, [
+      node("inner", "flow.loop", { mode: "times", times: 2 }, "loop1", 2),
+      node("step", "flow.set", { variable: "v", value: 1 }, "inner"),
+    ])
+    const events = recordNodeHooks()
+    const cache = new IdempotencyCache()
+    cache.set(`loop1#0#${iterationCacheKey("inner", 1, "step")}`, { variable: "v", value: 1 })
+    await run(workflow, loopNode, { cache })
+    expect(events).toEqual([
+      "start inner native loop1#0",
+      "start step native loop1#0/inner#0",
+      "done step native loop1#0/inner#0",
+      "start step replay loop1#0/inner#1",
+      "done step replay loop1#0/inner#1",
+      "done inner native loop1#0",
+    ])
+  })
+
+  it("report the step that failed and the loop it failed", async () => {
+    const { workflow, loopNode } = loopWorkflow({ mode: "times", times: 1 }, [
+      node("inner", "flow.loop", { mode: "times", times: 1 }, "loop1", 2),
+      node("step", "acme.missing" as never, {}, "inner"),
+    ])
+    const events = recordNodeHooks()
+    await expect(run(workflow, loopNode)).rejects.toThrow()
+    expect(events).toEqual([
+      "start inner native loop1#0",
+      "start step native loop1#0/inner#0",
+      "error step native loop1#0/inner#0",
+      "error inner native loop1#0",
+    ])
+  })
+})
 
 describe("forEach mode", () => {
   it("iterates the source array once per element", async () => {
@@ -627,6 +692,7 @@ describe("edge cases", () => {
         retryPolicy: workflow.settings.retryDefaults,
         secretResolver: NoopSecretResolver,
         logger: createRunLogger("run_null"),
+        hookRun: { runId: "run_null", attempt: 1 },
         approvedApprovalIds: new Set(),
       })
     ).rejects.toThrow(/got null/)

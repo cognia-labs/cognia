@@ -1,12 +1,16 @@
 import {
-  NODE_CATALOG,
   addPluginCatalogEntry,
   effectiveRequires,
+  getPluginCatalogSnapshot,
   groupedCatalog,
+  isRunnableNodeKind,
   missingCapabilities,
+  NODE_CATALOG,
   nodeCatalogEntry,
-  searchCatalog,
+  nodeCategory,
+  removePluginCatalogEntry,
   __resetPluginCatalogForTesting,
+  searchCatalog,
 } from "./catalog"
 import { isCapabilityId } from "@/lib/platform/capabilities"
 import { WORKFLOW_NODE_KINDS } from "@cognia/plugin-contract/types/workflow/visual"
@@ -176,6 +180,7 @@ describe("nodeCatalogEntry", () => {
     __resetPluginCatalogForTesting()
     addPluginCatalogEntry({
       kind: "demo.action.format" as never,
+      typeVersion: 1,
       category: "plugin",
       label: "Format",
       description: "Format text",
@@ -195,6 +200,7 @@ describe("nodeCatalogEntry", () => {
     __resetPluginCatalogForTesting()
     addPluginCatalogEntry({
       kind: "demo.action.format" as never,
+      typeVersion: 1,
       category: "plugin",
       label: "Format",
       description: "Format text",
@@ -206,6 +212,84 @@ describe("nodeCatalogEntry", () => {
     const e = nodeCatalogEntry("demo.action.format" as Parameters<typeof nodeCatalogEntry>[0])
     expect(e.defaultParams).toEqual({ mode: "markdown", retries: 2 })
     __resetPluginCatalogForTesting()
+  })
+})
+
+describe("plugin kinds with several versions", () => {
+  const kind = "demo.action.format" as Parameters<typeof nodeCatalogEntry>[0]
+  const register = (typeVersion: number) =>
+    addPluginCatalogEntry({
+      kind,
+      typeVersion,
+      category: "plugin",
+      label: `Format ${typeVersion}`,
+      description: "",
+      iconName: "Wand",
+      keywords: [],
+      pluginId: "demo",
+      paramsSchema: { type: "object", required: [`v${typeVersion}`] },
+      requires: typeVersion === 2 ? ["shell"] : undefined,
+    })
+
+  beforeEach(() => {
+    __resetPluginCatalogForTesting()
+    register(2)
+    register(1)
+  })
+  afterEach(() => __resetPluginCatalogForTesting())
+
+  it("answers an existing node with its own version and a new one with the newest", () => {
+    expect(nodeCatalogEntry(kind, 1).paramsSchema).toEqual({ type: "object", required: ["v1"] })
+    expect(nodeCatalogEntry(kind, 1).requires).toBeUndefined()
+    expect(nodeCatalogEntry(kind, 2).requires).toEqual(["shell"])
+    expect(nodeCatalogEntry(kind)).toBe(nodeCatalogEntry(kind, 2))
+    expect(getPluginCatalogSnapshot().map((entry) => entry.typeVersion)).toEqual([2])
+  })
+
+  it("never lends one version's contract to another", () => {
+    const entry = nodeCatalogEntry(kind, 3)
+    expect(entry).toMatchObject({ label: "Format 2", pluginId: "demo", typeVersion: 3 })
+    expect(entry.paramsSchema).toBeUndefined()
+    expect(entry.requires).toBeUndefined()
+  })
+
+  it("removes one version and keeps the other", () => {
+    removePluginCatalogEntry(kind, 2)
+    expect(nodeCatalogEntry(kind)).toBe(nodeCatalogEntry(kind, 1))
+    expect(getPluginCatalogSnapshot().map((entry) => entry.typeVersion)).toEqual([1])
+    removePluginCatalogEntry(kind, 1)
+    expect(getPluginCatalogSnapshot()).toEqual([])
+    expect(nodeCatalogEntry(kind).pluginId).toBeUndefined()
+  })
+})
+
+describe("nodeCategory", () => {
+  afterEach(() => __resetPluginCatalogForTesting())
+
+  it("takes the category a plugin declared, and reads the kind when it declared none", () => {
+    const add = (kind: string, category: "plugin" | "data") =>
+      addPluginCatalogEntry({
+        kind: kind as never,
+        typeVersion: 1,
+        category,
+        label: kind,
+        description: "",
+        iconName: "Box",
+        keywords: [],
+        pluginId: "demo",
+      })
+    add("demo.fetch", "data")
+    add("demo.ai.summarize", "plugin")
+    expect(nodeCategory("demo.fetch" as never)).toBe("data")
+    expect(nodeCategory("demo.ai.summarize" as never)).toBe("ai")
+    expect(nodeCategory("ai.prompt")).toBe("ai")
+  })
+
+  it("lets every node run except triggers and canvas notes", () => {
+    expect(isRunnableNodeKind("demo.fetchPage" as never)).toBe(true)
+    expect(isRunnableNodeKind("ai.prompt")).toBe(true)
+    expect(isRunnableNodeKind("trigger.demo.tick" as never)).toBe(false)
+    expect(isRunnableNodeKind("annotation.note")).toBe(false)
   })
 })
 
@@ -259,6 +343,7 @@ describe("capability requirements (ADR 0060)", () => {
     __resetPluginCatalogForTesting()
     addPluginCatalogEntry({
       kind: "demo.action.snap" as never,
+      typeVersion: 1,
       category: "plugin",
       label: "Snap",
       description: "Take a photo",
@@ -389,6 +474,7 @@ describe("searchCatalog", () => {
     __resetPluginCatalogForTesting()
     addPluginCatalogEntry({
       kind: "demo.action.format" as never,
+      typeVersion: 1,
       category: "plugin",
       label: "Format",
       description: "Format text",

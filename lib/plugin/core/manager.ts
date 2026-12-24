@@ -329,6 +329,7 @@ import {
 } from "./browser-builtin-registry"
 import {
   buildWasmNodeDefs,
+  buildWasmTriggerDefs,
   buildWasmToolDefinitions,
   callWasmExport,
   getWasmRuntimeGeneration,
@@ -8994,24 +8995,33 @@ export class PluginManager {
       store.registerPluginTool(pluginId, tool)
     }
     // Project the manifest's declared workflow nodes into executors that route
-    // through the WASM `workflow-node-execute` export. Registered through the
-    // SAME machinery as frontend plugins (kind-prefix + catalog + per-plugin
-    // teardown via `teardownPluginWorkflowRegistrations`), so a disabled WASM
-    // plugin's nodes disappear cleanly. Without this the Rust dispatch + guest
-    // impl were unreachable (`No executor registered for <kind>`).
-    const nodeDefs = buildWasmNodeDefs(plugin.manifest, generation)
-    if (nodeDefs.length > 0) {
-      const workflowApi = createWorkflowAPI(pluginId)
-      for (const def of nodeDefs) {
-        try {
-          workflowApi.registerNode(def)
-        } catch (error) {
-          loggers.manager.warn("WASM workflow node registration failed", {
-            pluginId,
-            kind: def.kind,
-            error: error instanceof Error ? error.message : String(error),
-          })
-        }
+    // through the WASM `workflow-node-execute` export, and its triggers into
+    // the registrations the guest's `workflow.emit-event` calls resolve to.
+    // Both go through the SAME machinery as frontend plugins (kind-prefix +
+    // catalog + per-plugin teardown via `teardownPluginWorkflowRegistrations`),
+    // so a disabled WASM plugin's contributions disappear cleanly. Without this
+    // the Rust dispatch + guest impl were unreachable (`No executor registered
+    // for <kind>`).
+    const workflowApi = createWorkflowAPI(pluginId)
+    const contributions = [
+      ...buildWasmNodeDefs(plugin.manifest, generation).map((def) => ({
+        kind: def.kind,
+        register: () => workflowApi.registerNode(def),
+      })),
+      ...buildWasmTriggerDefs(plugin.manifest).map((def) => ({
+        kind: def.kind,
+        register: () => workflowApi.registerTrigger(def),
+      })),
+    ]
+    for (const { kind, register } of contributions) {
+      try {
+        register()
+      } catch (error) {
+        loggers.manager.warn("WASM workflow contribution registration failed", {
+          pluginId,
+          kind,
+          error: error instanceof Error ? error.message : String(error),
+        })
       }
     }
   }

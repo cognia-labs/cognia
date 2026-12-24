@@ -233,10 +233,12 @@ unregistrarsByPlugin.set(pluginId, unregistrars)
 
 `kind-prefix` 命名空间在触发器接缝处可见：
 
-```ts title="trigger-bridge.ts:57"
-const prefixedKind = prefixPluginKind(pluginId, kind)
-const registration = findAnyTriggerVersion(prefixedKind)
-await dispatchTrigger({ workflowId, kind: prefixedKind as never, payload, originAt })
+```ts title="plugin-trigger-dispatch.ts"
+const kind = prefixPluginKind(input.pluginId, input.kind)
+const artifact = await resolveWorkflowDeployment(input.workflowId)
+const roots = artifact.version.definition.nodes.filter(
+  (node) => node.type === kind && !node.data.disabled
+)
 ```
 
 ## 值得注意的桥接器

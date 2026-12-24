@@ -2762,15 +2762,21 @@ export const NODE_CATALOG: readonly NodeCatalogEntry[] = WORKFLOW_NODE_KINDS.fla
 
 // ── Plugin-contributed entries (hot-merged) ──────────────────────────────────
 
-const pluginCatalog = new Map<string, NodeCatalogEntry>()
+/** kind → typeVersion → entry. A plugin may serve several versions of a kind at once. */
+const pluginCatalog = new Map<string, Map<number, NodeCatalogEntry>>()
 const catalogListeners = new Set<() => void>()
 // Cached snapshot. Held by reference identity so `useSyncExternalStore` sees
 // the same array between renders unless the catalog actually changed —
 // returning a fresh array each time would loop renders indefinitely.
 let pluginCatalogSnapshot: readonly NodeCatalogEntry[] = []
 
+/** The version a new node gets: the newest one registered for the kind. */
+function newestVersion(versions: ReadonlyMap<number, NodeCatalogEntry>): NodeCatalogEntry {
+  return versions.get(Math.max(...versions.keys()))!
+}
+
 function invalidateCatalogSnapshot(): void {
-  pluginCatalogSnapshot = [...pluginCatalog.values()]
+  pluginCatalogSnapshot = [...pluginCatalog.values()].map(newestVersion)
 }
 
 function notifyCatalogChanged(): void {
@@ -2792,14 +2798,18 @@ function notifyCatalogChanged(): void {
  * have already prefixed `entry.kind` with `<pluginId>.` so naming stays
  * collision-free across plugins.
  */
-export function addPluginCatalogEntry(entry: NodeCatalogEntry): void {
-  pluginCatalog.set(entry.kind, entry)
+export function addPluginCatalogEntry(entry: NodeCatalogEntry & { typeVersion: number }): void {
+  const versions = pluginCatalog.get(entry.kind) ?? new Map<number, NodeCatalogEntry>()
+  versions.set(entry.typeVersion, entry)
+  pluginCatalog.set(entry.kind, versions)
   notifyCatalogChanged()
 }
 
-export function removePluginCatalogEntry(kind: string): void {
-  if (!pluginCatalog.has(kind)) return
-  pluginCatalog.delete(kind)
+/** Remove one version of a plugin kind; its other versions stay. */
+export function removePluginCatalogEntry(kind: string, typeVersion: number): void {
+  const versions = pluginCatalog.get(kind)
+  if (!versions?.delete(typeVersion)) return
+  if (versions.size === 0) pluginCatalog.delete(kind)
   notifyCatalogChanged()
 }
 
@@ -2814,8 +2824,9 @@ export function subscribePluginCatalog(fn: () => void): () => void {
   }
 }
 
-/** Snapshot read for `useSyncExternalStore`. Identity is stable until the
- * catalog mutates — required by React's external-store contract. */
+/** Snapshot read for `useSyncExternalStore`: each plugin kind once, in its
+ * newest version. Identity is stable until the catalog mutates — required by
+ * React's external-store contract. */
 export function getPluginCatalogSnapshot(): readonly NodeCatalogEntry[] {
   return pluginCatalogSnapshot
 }
@@ -2853,12 +2864,24 @@ export function missingCapabilities(
  * Lookup an entry by kind. Resolution order: built-in catalog → registered
  * plugin entry (so plugin nodes surface their real label/description/pluginId
  * to the inspector + canvas) → synthesized stub for unknown kinds.
+ *
+ * Pass the `typeVersion` of an existing node: its params and capability
+ * requirements are that version's. Without one, the entry is what a new node
+ * would get. A version its plugin does not serve keeps the kind's
+ * presentation and claims no contract, because no other version's applies.
  */
-export function nodeCatalogEntry(kind: WorkflowNodeKind): NodeCatalogEntry {
+export function nodeCatalogEntry(kind: WorkflowNodeKind, typeVersion?: number): NodeCatalogEntry {
   const meta = ENTRIES[kind]
   if (meta) return { kind, category: workflowNodeCategory(kind), ...meta }
-  const pluginEntry = pluginCatalog.get(kind)
-  if (pluginEntry) return pluginEntry
+  const versions = pluginCatalog.get(kind)
+  if (versions) {
+    const newest = newestVersion(versions)
+    if (typeVersion === undefined) return newest
+    const exact = versions.get(typeVersion)
+    if (exact) return exact
+    const { category, label, description, iconName, keywords, pluginId } = newest
+    return { kind, typeVersion, category, label, description, iconName, keywords, pluginId }
+  }
   return {
     kind,
     category: workflowNodeCategory(kind),
@@ -2867,6 +2890,20 @@ export function nodeCatalogEntry(kind: WorkflowNodeKind): NodeCatalogEntry {
     iconName: "Box",
     keywords: [],
   }
+}
+
+/**
+ * The category that names and colours a node. A plugin declares its own; one
+ * that only said `"plugin"` is read from its kind.
+ */
+export function nodeCategory(kind: WorkflowNodeKind, typeVersion?: number): WorkflowNodeCategory {
+  const { category } = nodeCatalogEntry(kind, typeVersion)
+  return category === "plugin" ? workflowNodeCategory(kind) : category
+}
+
+/** Whether a node has a step of its own to run, unlike a trigger or a canvas note. */
+export function isRunnableNodeKind(kind: WorkflowNodeKind): boolean {
+  return !kind.startsWith("trigger.") && !kind.startsWith("annotation.")
 }
 
 /**
@@ -2931,7 +2968,7 @@ export function groupedCatalog(opts?: {
       ...(sections ? { sections } : {}),
     }
   })
-  const pluginEntries = [...pluginCatalog.values()].filter(
+  const pluginEntries = pluginCatalogSnapshot.filter(
     (e) => (includeHidden || !e.hidden) && (desktopOnly || !e.desktopOnly)
   )
   if (pluginEntries.length === 0) return builtinGroups
@@ -2974,7 +3011,7 @@ export function searchCatalog(
 ): NodeCatalogEntry[] {
   const q = query.trim().toLowerCase()
   const desktopOnly = opts?.includeDesktopOnly ?? true
-  const all: NodeCatalogEntry[] = [...NODE_CATALOG, ...pluginCatalog.values()]
+  const all: NodeCatalogEntry[] = [...NODE_CATALOG, ...pluginCatalogSnapshot]
   if (!q) return all
   const scored = all
     .filter((e) => desktopOnly || !e.desktopOnly)

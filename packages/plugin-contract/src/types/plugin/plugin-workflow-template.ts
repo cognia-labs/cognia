@@ -6,15 +6,14 @@
  * registers each entry into the `workflow-template-registry` overlay on enable
  * and unregisters on disable — identical lifecycle to `agent-team-template`
  * (ADR-0032). Templates surface in the editor's Settings tab → "Plugins &
- * capabilities" and instantiate into a fresh `VisualWorkflow` via
- * `projectPluginWorkflowTemplate`.
+ * capabilities" and in the template library, under `<pluginId>:<id>`.
  *
  * The `requires` block declares cross-capability dependencies; missing ones
  * become non-blocking warnings (mirrors the agent-team-template `requires`
  * pattern). Unlike teams, workflow templates can also depend on plugin-
- * contributed node/trigger kinds — declared as the runtime-PREFIXED kind
- * (`<pluginId>.<kind>`), which is how `lib/plugin/core/context.ts:prefixKind`
- * names them in the catalog + executor registry.
+ * contributed node/trigger kinds, declared as the kind the host gives them:
+ * `prefixPluginKind(pluginId, kind)`, so `<pluginId>.<kind>` for a node and
+ * `trigger.<pluginId>.<rest>` for a `trigger.<rest>`.
  */
 
 import type { WorkflowSettings } from "../workflow/visual"
@@ -34,9 +33,9 @@ export interface WorkflowTemplateRequires {
   nativeAnthropicToolIds?: string[]
   /** Subagent ids: built-in names or `<pluginId>:<subagentId>`. */
   subagentIds?: string[]
-  /** Plugin node kinds the template uses — declared PREFIXED (`<pluginId>.<kind>`). */
+  /** Plugin node kinds the template uses, prefixed: `acme.action.fetchPage`. */
   pluginNodeKinds?: string[]
-  /** Plugin trigger kinds the template uses — declared PREFIXED (`<pluginId>.<kind>`). */
+  /** Plugin trigger kinds the template uses, prefixed: `trigger.acme.newTicket`. */
   pluginTriggerKinds?: string[]
 }
 
@@ -44,7 +43,7 @@ export interface WorkflowTemplateRequires {
  * `WorkflowNode` (the runtime adds ids/timestamps at instantiation time). */
 export interface PluginWorkflowTemplateNode {
   id: string
-  /** Node kind — built-in (`action.character.send`) or plugin (`<pluginId>.<kind>`). */
+  /** Node kind: built-in (`action.character.send`) or a plugin's, prefixed as in `requires`. */
   type: string
   typeVersion: number
   position: { x: number; y: number }

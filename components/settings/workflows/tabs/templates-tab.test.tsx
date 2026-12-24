@@ -3,39 +3,25 @@
  */
 
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 
 import { TemplatesTab } from "./templates-tab"
+import { WORKFLOW_NODE_GROUP_PAYLOAD_KIND } from "@cognia/plugin-sdk/templates"
 
-const mockPush = jest.fn()
-const mockPreflight = jest.fn()
-const mockInstantiate = jest.fn()
+const mockCreate = jest.fn()
 let mockDefinitions: unknown[] = []
 let mockLegacyTemplates: unknown[] = []
 
-jest.mock("next/navigation", () => ({
-  useRouter: () => ({ push: mockPush }),
-}))
-
 jest.mock("dexie-react-hooks", () => ({
   useLiveQuery: () => mockLegacyTemplates,
-}))
-
-jest.mock("@/hooks/use-platform", () => ({
-  usePlatform: () => "web",
 }))
 
 jest.mock("@/hooks/use-template-catalog", () => ({
   useTemplateCatalog: () => ({ definitions: mockDefinitions, revision: 1 }),
 }))
 
-jest.mock("@/lib/templates/runtime", () => ({
-  getTemplateRuntime: () => ({
-    service: {
-      preflight: mockPreflight,
-      instantiate: mockInstantiate,
-    },
-  }),
+jest.mock("@/hooks/workflow/use-create-from-template", () => ({
+  useCreateFromTemplate: () => ({ create: mockCreate, creating: undefined }),
 }))
 
 jest.mock("@/components/workflow/library/workflow-card", () => ({
@@ -46,9 +32,7 @@ describe("workflow template library", () => {
   beforeEach(() => {
     mockDefinitions = []
     mockLegacyTemplates = []
-    mockPush.mockReset()
-    mockPreflight.mockReset()
-    mockInstantiate.mockReset()
+    mockCreate.mockReset()
   })
 
   it("falls back to legacy workflow templates while the unified catalog is empty", () => {
@@ -59,7 +43,22 @@ describe("workflow template library", () => {
     expect(screen.getByText("Legacy workflow")).toBeInTheDocument()
   })
 
-  it("instantiates a ready unified workflow template through the shared service", async () => {
+  it("does not offer a node group as a workflow to create", () => {
+    mockDefinitions = [
+      {
+        id: "group",
+        domain: "workflow",
+        contentHash: "g",
+        payload: { kind: WORKFLOW_NODE_GROUP_PAYLOAD_KIND, nodes: [], edges: [] },
+        metadata: { name: "Retry block" },
+        provenance: {},
+      },
+    ]
+    render(<TemplatesTab />)
+    expect(screen.queryByText("Retry block")).not.toBeInTheDocument()
+  })
+
+  it("creates a workflow from a catalog template", () => {
     const definition = {
       id: "workflow.review",
       version: "1.0.0",
@@ -69,16 +68,10 @@ describe("workflow template library", () => {
       provenance: { trust: "verified-publisher" },
     }
     mockDefinitions = [definition]
-    const plan = { id: "plan", status: "ready" }
-    mockPreflight.mockResolvedValue(plan)
-    mockInstantiate.mockResolvedValue({
-      resources: [{ domain: "workflow", id: "workflow-created" }],
-    })
 
     render(<TemplatesTab />)
     fireEvent.click(screen.getByRole("button", { name: "Create workflow" }))
 
-    await waitFor(() => expect(mockInstantiate).toHaveBeenCalledWith({ plan, confirmed: false }))
-    expect(mockPush).toHaveBeenCalledWith("/workflows/editor?id=workflow-created")
+    expect(mockCreate).toHaveBeenCalledWith(definition)
   })
 })

@@ -34,14 +34,11 @@ import {
 } from "@/lib/workflow/editor/node-body-summary"
 import { useFormatter, useNow, useTranslations } from "next-intl"
 import { cn } from "@/lib/utils"
-import {
-  workflowNodeCategory,
-  type WorkflowNodeKind,
-} from "@cognia/plugin-contract/types/workflow/visual"
+import { type WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
 import type { WorkflowNodeData } from "@cognia/plugin-contract/types/workflow/visual"
 import type { NodeRunStatus } from "@/lib/workflow/editor/store"
 import { defaultLabelFor } from "@/lib/workflow/editor/store"
-import { nodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
+import { nodeCatalogEntry, nodeCategory } from "@/lib/workflow/nodes/catalog"
 import { tNodeField as translateNodeLabel } from "@/lib/workflow/i18n/node-translate"
 import type { LastRunSummary } from "@/lib/workflow/runtime/last-run-summary"
 import { useEditorStoreOrNull } from "@/lib/workflow/editor/store-context"
@@ -266,12 +263,12 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent(
   props: NodeProps & { data: WorkflowNodeRenderData }
 ) {
   const { data, selected, id } = props
-  const category = workflowNodeCategory(data.kind)
+  const category = nodeCategory(data.kind, data.typeVersion)
   // Icon is computed during render but rendered as <icon /> below to avoid
   // the "components created during render" rule — React would otherwise
   // treat each tick's <Icon> as a fresh component type and reset state.
-  const icon = getNodeIcon(data.kind)
-  const isAnnotation = category === "annotation"
+  const icon = getNodeIcon(data.kind, data.typeVersion)
+  const isAnnotation = data.kind.startsWith("annotation.")
   const showInput = !data.kind.startsWith("trigger.")
   const showOutput = data.kind !== "annotation.note" && data.kind !== "annotation.group"
 
@@ -292,9 +289,12 @@ export const WorkflowNodeComponent = memo(function WorkflowNodeComponent(
   const tRoot = useTranslations() as unknown as ((key: string) => string) & {
     has?: (key: string) => boolean
   }
-  // Catalog lookup + label translation are stable per (kind, label) —
+  // Catalog lookup + label translation are stable per (kind, version, label) —
   // memoized so hover/selection re-renders skip the registry + i18n walk.
-  const catalogEntry = useMemo(() => nodeCatalogEntry(data.kind), [data.kind])
+  const catalogEntry = useMemo(
+    () => nodeCatalogEntry(data.kind, data.typeVersion),
+    [data.kind, data.typeVersion]
+  )
   const displayLabel = useMemo(
     () =>
       data.label === defaultLabelFor(data.kind)

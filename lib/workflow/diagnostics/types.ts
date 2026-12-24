@@ -35,6 +35,7 @@ export type DiagnosticCode =
   | "exprNotUpstream"
   | "credentialMissing"
   | "pluginUnavailable"
+  | "pluginVersionUnavailable"
   | "kindRetired"
   | "kindReplaced"
   | "desktopOnlyInWeb"
@@ -80,6 +81,12 @@ export interface DiagnosticsInput {
    * `pluginUnavailable` warning. Injected so the engine stays pure/testable.
    */
   isKindAvailable?: (kind: string) => boolean
+  /**
+   * Whether an available kind is served at the version a node was authored
+   * for. A plugin that dropped the version raises `pluginVersionUnavailable`:
+   * its newer version is another contract and never runs the node.
+   */
+  isVersionAvailable?: (kind: string, typeVersion: number) => boolean
 }
 
 export const EMPTY_DIAGNOSTICS: DiagnosticsResult = {

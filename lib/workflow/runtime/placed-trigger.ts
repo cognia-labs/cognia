@@ -53,10 +53,12 @@ export interface PlacedTriggerDeps {
 /**
  * What a placed trigger was durably admitted as: a run on this Host (its
  * invocation is reserved), or a durable handoff to another Host (the target
- * mints the run when it accepts the job).
+ * mints the run when it accepts the job). A `reused` run belongs to an earlier
+ * delivery of the same occurrence.
  */
 export type WorkflowAdmissionReceipt =
-  { kind: "run"; runId: string } | { kind: "handoff"; dispatchId: string; targetRef: string }
+  | { kind: "run"; runId: string; reused?: true }
+  | { kind: "handoff"; dispatchId: string; targetRef: string }
 
 export interface DispatchPlacedWorkflowTriggerInput {
   event: TriggerEvent
@@ -161,7 +163,8 @@ function localExecutionInput(
     payload: input.event.payload,
     triggeredBy: input.triggeredBy,
     idempotencyKey: input.idempotencyKey,
-    onAdmitted: (runId) => input.onAdmitted?.({ kind: "run", runId }),
+    onAdmitted: (runId, reused) =>
+      input.onAdmitted?.({ kind: "run", runId, ...(reused ? { reused: true } : {}) }),
   }
 }
 

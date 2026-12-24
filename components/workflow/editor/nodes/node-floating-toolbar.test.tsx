@@ -84,6 +84,12 @@ describe("NodeFloatingToolbar", () => {
     expect(runBtn.getAttribute("aria-disabled")).toBe("true")
   })
 
+  it("offers 'Run' for a plugin node, whatever its kind is called", () => {
+    const { onRun } = renderToolbar({ kind: "acme.fetchPage" as never })
+    fireEvent.click(screen.getByTestId("wf-node-toolbar-run"))
+    expect(onRun).toHaveBeenCalled()
+  })
+
   it("greys 'Run' for annotation kinds", () => {
     renderToolbar({ kind: "annotation.note" })
     expect(screen.getByTestId("wf-node-toolbar-run")).toBeDisabled()

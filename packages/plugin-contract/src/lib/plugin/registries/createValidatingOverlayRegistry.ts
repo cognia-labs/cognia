@@ -18,7 +18,7 @@
  * dependency arrives) without touching the registered entry.
  */
 
-import { createOverlayRegistry } from "./createOverlayRegistry"
+import { createOverlayRegistry, type CreateOverlayRegistryOptions } from "./createOverlayRegistry"
 
 export interface ValidatingOverlayRegistry<T, W> {
   /**
@@ -46,6 +46,10 @@ export interface ValidatingOverlayRegistry<T, W> {
   list(): string[]
   /** Every registered entry (id + value + pluginId) in registration order. */
   entries(): Array<{ id: string; entry: T; pluginId?: string; meta?: Record<string, unknown> }>
+  /** Listen for entry and warning changes; pair with `getRevision` in React. */
+  subscribe(listener: () => void): () => void
+  /** Bumped by every registration, removal and refresh that changed a warning. */
+  getRevision(): number
   /** Test-only: clear every entry and its warnings. */
   __resetForTesting(): void
 }
@@ -53,6 +57,8 @@ export interface ValidatingOverlayRegistry<T, W> {
 export interface CreateValidatingOverlayRegistryOptions<T, W> {
   /** Optional registry name for diagnostics. */
   name?: string
+  /** Storage key, as in `createOverlayRegistry`. Lookups expect the derived key. */
+  keyFn?: CreateOverlayRegistryOptions<T>["keyFn"]
   /**
    * Compute the non-blocking warnings for an entry. Returning an empty array
    * clears any previously stamped warnings for that id.
@@ -70,18 +76,28 @@ export interface CreateValidatingOverlayRegistryOptions<T, W> {
 export function createValidatingOverlayRegistry<T, W>(
   options: CreateValidatingOverlayRegistryOptions<T, W>
 ): ValidatingOverlayRegistry<T, W> {
-  const registry = createOverlayRegistry<T>({ name: options.name })
+  const registry = createOverlayRegistry<T>({ name: options.name, keyFn: options.keyFn })
   const warningsById = new Map<string, readonly W[]>()
+  const listeners = new Set<() => void>()
+  let revision = 0
+
+  function notify(): void {
+    revision += 1
+    for (const listener of listeners) listener()
+  }
 
   // Recompute and (re)stamp warnings for one entry. Empty result drops the
   // sidecar entry so `getWarnings` returns the clean empty-array default.
-  function stamp(id: string, entry: T): void {
+  // Returns whether the warnings differ from the ones they replace.
+  function stamp(id: string, entry: T): boolean {
+    const before = JSON.stringify(warningsById.get(id) ?? [])
     const warnings = options.validate(entry)
     if (warnings.length > 0) {
       warningsById.set(id, Object.freeze(warnings))
     } else {
       warningsById.delete(id)
     }
+    return JSON.stringify(warnings) !== before
   }
 
   return {
@@ -91,26 +107,38 @@ export function createValidatingOverlayRegistry<T, W>(
         throw new Error(`${options.name ?? "registry"} rejected "${id}": ${problems.join("; ")}`)
       }
       const previous = registry.register(id, entry, opts)
-      stamp(id, entry)
+      const key = options.keyFn?.(id, entry, opts) ?? id
+      // Another plugin may hold the key, in which case its entry stayed and the
+      // incoming one has no row to warn on.
+      if (registry.get(key) === entry) {
+        stamp(key, entry)
+        notify()
+      }
       return previous
     },
 
     refreshAllWarnings() {
+      let changed = false
       for (const { id, entry } of registry.entries()) {
-        stamp(id, entry)
+        changed = stamp(id, entry) || changed
       }
+      if (changed) notify()
     },
 
     unregisterById(id) {
       warningsById.delete(id)
-      return registry.unregisterById(id)
+      const removed = registry.unregisterById(id)
+      if (removed) notify()
+      return removed
     },
 
     unregisterByPlugin(pluginId) {
       for (const { id, pluginId: tag } of registry.entries()) {
         if (tag === pluginId) warningsById.delete(id)
       }
-      return registry.unregisterByPlugin(pluginId)
+      const removed = registry.unregisterByPlugin(pluginId)
+      if (removed > 0) notify()
+      return removed
     },
 
     getWarnings(id) {
@@ -122,9 +150,18 @@ export function createValidatingOverlayRegistry<T, W>(
     list: registry.list,
     entries: registry.entries,
 
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    getRevision: () => revision,
+
     __resetForTesting() {
       warningsById.clear()
       registry.__resetForTesting()
+      notify()
     },
   }
 }

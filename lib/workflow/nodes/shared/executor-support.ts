@@ -90,15 +90,6 @@ export const PASSTHROUGH_TRIGGER_KINDS = [
   "trigger.file.watch",
 ] as const satisfies readonly WorkflowNodeKind[]
 
-export async function runTriggerPassthrough(ctx: StepExecutionContext) {
-  return {
-    output: {
-      firedAt: ctx.trigger.originAt,
-      payload: ctx.trigger.payload,
-    },
-  }
-}
-
 // ── flow.subworkflow ──────────────────────────────────────────────────────
 // Recursively invoke another workflow as a step. The subworkflow runs in a
 // fresh run id (so its events don't pollute the parent's timeline); the

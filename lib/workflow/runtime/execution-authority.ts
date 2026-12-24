@@ -130,8 +130,12 @@ export interface ExecuteDeployedWorkflowInput {
   requestedRunId?: string
   /** Exact child artifact selected by an already-admitted parent run. */
   lockedDependency?: WorkflowDependencyBinding
-  /** Called after the admission ledger has durably reserved the run id. */
-  onAdmitted?: (runId: string) => unknown
+  /**
+   * Called after the admission ledger has durably reserved the run id.
+   * `reused` means the ledger already held this occurrence: the run is the one
+   * its first delivery started.
+   */
+  onAdmitted?: (runId: string, reused: boolean) => unknown
   /** Runs inside the same write transaction as the invocation reservation. */
   admissionCheck?: (context: { localAccountId: string; now: number }) => Promise<void>
   /** Called after the orchestrator has persisted the WorkflowRun row. */
@@ -616,7 +620,7 @@ export async function executeDeployedWorkflow(
     return reuseInvocation(admission.invocation, input.onAdmitted, input.signal)
   }
   if (admission.queued) {
-    await input.onAdmitted?.(runId)
+    await input.onAdmitted?.(runId, false)
     return {
       invocationId: admission.invocation.id,
       runId,
@@ -644,7 +648,7 @@ export async function executeDeployedWorkflow(
         throw new Error("Conversation automation cancelled")
       }
     }
-    await input.onAdmitted?.(runId)
+    await input.onAdmitted?.(runId, false)
     return driveInvocation({
       invocation: admission.invocation,
       version: resolved.version,
@@ -736,7 +740,7 @@ async function executeLegacyPublishedWorkflow(
       throw new Error("Conversation automation cancelled")
     }
   }
-  await input.onAdmitted?.(runId)
+  await input.onAdmitted?.(runId, false)
   const result = await runWorkflow({
     workflow: immutableWorkflow,
     runId,
@@ -904,7 +908,7 @@ async function driveInvocation(
 
 async function reuseInvocation(
   invocation: WorkflowInvocation,
-  onAdmitted?: (runId: string) => unknown,
+  onAdmitted?: (runId: string, reused: boolean) => unknown,
   signal?: AbortSignal
 ): Promise<ExecuteDeployedWorkflowResult> {
   const runId = invocation.runId
@@ -921,7 +925,7 @@ async function reuseInvocation(
       `Workflow invocation ${invocation.id} references missing version ${invocation.versionId}`
     )
   }
-  await onAdmitted?.(runId)
+  await onAdmitted?.(runId, true)
   const existingRun = await getDb().workflowRuns.get(runId)
   const active = activeInvocations.get(invocation.id)
   if (active) {

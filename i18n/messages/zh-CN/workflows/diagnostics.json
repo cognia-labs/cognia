@@ -25,6 +25,7 @@
   "orphanNode": "无法从任何触发器到达，将永远不会运行。",
   "parentNotContainer": "其容器（{parentId}）不是循环容器。",
   "pluginUnavailable": "提供该节点的插件（{kind}）未安装。",
+  "pluginVersionUnavailable": "已安装的插件不再提供 {kind} 的第 {typeVersion} 版。请重新添加该节点以使用当前版本。",
   "revealOnCanvas": "在画布中定位",
   "runWithWarnings": "运行中（含 {count} 条警告）。",
   "savedWithWarnings": "已保存（含 {count} 条警告）。",

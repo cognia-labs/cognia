@@ -2,6 +2,7 @@ import { APP_VERSION } from "@/lib/app-version"
 import type { PluginRow } from "@/lib/db/plugin-types"
 import { listPlugins } from "@/lib/db/plugins"
 import { capabilitiesForPlatform, type CapabilityId } from "@/lib/platform/capabilities"
+import { prefixPluginKind } from "@/lib/plugin/bridge/kind-prefix"
 import { evaluatePluginCompatibility } from "@/lib/plugin/core/compatibility"
 import { resolveLoadOrder } from "@/lib/plugin/core/load-order"
 import { collectPluginRuntimeProfileDiagnostics } from "@/lib/plugin/core/runtime-compatibility"
@@ -74,35 +75,31 @@ function pluginStatus(row: PluginRow): PluginStatus {
     : "error"
 }
 
-function qualifiedContributionKind(pluginId: string, rawKind: string): string {
-  return `${pluginId}.${rawKind}`
-}
-
 function collectDirectReferences(
   version: WorkflowVersion,
   manifests: ReadonlyMap<string, PluginManifest>
 ): PluginReference[] {
   const references: PluginReference[] = []
-  const customContributions = new Map<string, PluginReference>()
+  // A manifest may declare several versions of one kind; the workflow binds one.
+  const contributions = new Map<string, Map<number, PluginReference>>()
   for (const [pluginId, manifest] of manifests) {
-    for (const node of manifest.workflows?.nodes ?? []) {
-      customContributions.set(qualifiedContributionKind(pluginId, node.kind), {
+    const declare = (
+      capability: "workflow" | "workflow-trigger",
+      { kind, typeVersion }: { kind: string; typeVersion: number }
+    ): void => {
+      const qualified = prefixPluginKind(pluginId, kind)
+      const versions = contributions.get(qualified) ?? new Map<number, PluginReference>()
+      contributions.set(qualified, versions)
+      versions.set(typeVersion, {
         pluginId,
-        capability: "workflow",
+        capability,
         nodeId: "",
-        contributionKind: node.kind,
-        contributionTypeVersion: node.typeVersion,
+        contributionKind: kind,
+        contributionTypeVersion: typeVersion,
       })
     }
-    for (const trigger of manifest.workflows?.triggers ?? []) {
-      customContributions.set(qualifiedContributionKind(pluginId, trigger.kind), {
-        pluginId,
-        capability: "workflow-trigger",
-        nodeId: "",
-        contributionKind: trigger.kind,
-        contributionTypeVersion: trigger.typeVersion,
-      })
-    }
+    for (const node of manifest.workflows?.nodes ?? []) declare("workflow", node)
+    for (const trigger of manifest.workflows?.triggers ?? []) declare("workflow-trigger", trigger)
   }
 
   for (const node of version.definition.nodes) {
@@ -130,18 +127,20 @@ function collectDirectReferences(
       continue
     }
     if (BUILTIN_NODE_KINDS.has(node.type)) continue
-    const contribution = customContributions.get(node.type)
-    if (!contribution) {
+    const versions = contributions.get(node.type)
+    if (!versions) {
       throw new WorkflowPluginPreflightError(
         "plugin-contribution-unresolved",
-        `Workflow node ${node.id} uses unresolved plugin contribution ${node.type}.`
+        `Workflow node ${node.id} uses ${node.type}, which no installed plugin declares in its manifest (workflows.nodes or workflows.triggers). A published app locks its plugins by manifest, so a node registered only at run time cannot be part of it.`
       )
     }
-    if (contribution.contributionTypeVersion !== node.typeVersion) {
+    const contribution = versions.get(node.typeVersion)
+    if (!contribution) {
+      const { pluginId } = [...versions.values()][0]
       throw new WorkflowPluginPreflightError(
         "plugin-contribution-version-mismatch",
-        `Workflow node ${node.id} requires ${node.type}@${node.typeVersion}, but plugin ${contribution.pluginId} declares type version ${contribution.contributionTypeVersion}.`,
-        contribution.pluginId
+        `Workflow node ${node.id} requires ${node.type}@${node.typeVersion}, but plugin ${pluginId} declares type version ${[...versions.keys()].join(", ")}.`,
+        pluginId
       )
     }
     references.push({ ...contribution, nodeId: node.id })

@@ -28,6 +28,9 @@ export type {
 
 export type {
   PluginTriggerDef,
+  PluginTriggerEmitOptions,
+  PluginTriggerEmitResult,
+  PluginTriggerRejection,
   PluginTriggerHandle,
   PluginTriggerLogger,
   PluginTriggerStartContext,

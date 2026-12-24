@@ -28,7 +28,7 @@ import { getPluginSignatureVerifier } from "@/lib/plugin/security/signature"
 import { getPermissionGuard } from "@/lib/plugin/security/permission-guard"
 import { canUseTauriInvoke } from "@/lib/native/utils"
 import {
-  listWorkflowTemplateIds,
+  listWorkflowTemplateEntries,
   getWorkflowTemplateWarnings,
   __resetWorkflowTemplatesForTesting,
 } from "@/lib/plugin/registries/workflow-template-registry"
@@ -212,10 +212,12 @@ describe("builtin plugin contribution flow", () => {
     expect((store.setPluginError as jest.Mock).mock.calls.filter((c) => c[1] != null)).toEqual([])
 
     // Workflow template (overlay registry) — the import surface's source.
-    expect(listWorkflowTemplateIds()).toContain("zhihu-topic-discovery")
+    expect(listWorkflowTemplateEntries().map(({ id }) => id)).toContain(
+      `${PLUGIN_ID}:zhihu-topic-discovery`
+    )
     // The template's required custom node is in the catalog (dexie-gated
     // imperative registration ran), so no `requires` warnings remain.
-    expect(getWorkflowTemplateWarnings("zhihu-topic-discovery")).toEqual([])
+    expect(getWorkflowTemplateWarnings(`${PLUGIN_ID}:zhihu-topic-discovery`)).toEqual([])
     expect(
       getPluginCatalogSnapshot().some((e) => (e.kind as string) === `${PLUGIN_ID}.save-topics`)
     ).toBe(true)

@@ -1147,56 +1147,64 @@
       "kind": "hook",
       "stability": "stable",
       "status": "implemented",
-      "introducedIn": "0.1.0"
+      "introducedIn": "0.1.0",
+      "permission": "workflow:read"
     },
     {
       "id": "onWorkflowStepComplete",
       "kind": "hook",
       "stability": "stable",
       "status": "implemented",
-      "introducedIn": "0.1.0"
+      "introducedIn": "0.1.0",
+      "permission": "workflow:read"
     },
     {
       "id": "onWorkflowComplete",
       "kind": "hook",
       "stability": "stable",
       "status": "implemented",
-      "introducedIn": "0.1.0"
+      "introducedIn": "0.1.0",
+      "permission": "workflow:read"
     },
     {
       "id": "onWorkflowError",
       "kind": "hook",
       "stability": "stable",
       "status": "implemented",
-      "introducedIn": "0.1.0"
+      "introducedIn": "0.1.0",
+      "permission": "workflow:read"
     },
     {
       "id": "onWorkflowNodeStart",
       "kind": "hook",
       "stability": "stable",
       "status": "implemented",
-      "introducedIn": "0.1.0"
+      "introducedIn": "0.1.0",
+      "permission": "workflow:read"
     },
     {
       "id": "onWorkflowNodeComplete",
       "kind": "hook",
       "stability": "stable",
       "status": "implemented",
-      "introducedIn": "0.1.0"
+      "introducedIn": "0.1.0",
+      "permission": "workflow:read"
     },
     {
       "id": "onWorkflowNodeError",
       "kind": "hook",
       "stability": "stable",
       "status": "implemented",
-      "introducedIn": "0.1.0"
+      "introducedIn": "0.1.0",
+      "permission": "workflow:read"
     },
     {
       "id": "onWorkflowTriggerFired",
       "kind": "hook",
       "stability": "stable",
       "status": "implemented",
-      "introducedIn": "0.1.0"
+      "introducedIn": "0.1.0",
+      "permission": "workflow:read"
     },
     {
       "id": "onSidebarToggle",

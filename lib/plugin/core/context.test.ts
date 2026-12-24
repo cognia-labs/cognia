@@ -291,8 +291,9 @@ jest.mock("../contracts/diagnostics-store", () => ({
 }))
 
 const dispatchPluginTrigger = jest.fn(async (_input: unknown) => ({
-  ok: true,
-  prefixedKind: "trigger.test-plugin.webhookLite",
+  accepted: true,
+  runId: "run-1",
+  duplicate: false,
 }))
 jest.mock("../bridge/plugin-trigger-dispatch", () => ({
   dispatchPluginTrigger: (input: unknown) => dispatchPluginTrigger(input),
@@ -856,13 +857,15 @@ describe("createPluginContext", () => {
     it("forwards an exact workflow trigger-node id for plugin emissions", async () => {
       const context = createPluginContext(createMockPlugin(), mockManager)
 
-      context.workflow.emitTriggerEvent(
-        "wf-1",
-        "trigger.webhookLite",
-        { event: "created" },
-        "root-b"
-      )
-      await Promise.resolve()
+      await expect(
+        context.workflow.emitTriggerEvent(
+          "wf-1",
+          "trigger.webhookLite",
+          { event: "created" },
+          "root-b",
+          { eventId: "evt-1" }
+        )
+      ).resolves.toEqual({ accepted: true, runId: "run-1", duplicate: false })
 
       expect(dispatchPluginTrigger).toHaveBeenCalledWith({
         pluginId: "test-plugin",
@@ -870,6 +873,7 @@ describe("createPluginContext", () => {
         kind: "trigger.webhookLite",
         payload: { event: "created" },
         triggerId: "root-b",
+        eventId: "evt-1",
       })
     })
   })

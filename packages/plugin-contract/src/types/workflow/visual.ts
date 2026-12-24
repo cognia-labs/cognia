@@ -404,23 +404,51 @@ export type WorkflowNodeKind =
 export type WorkflowNodeCategory =
   "trigger" | "action" | "ai" | "flow" | "data" | "io" | "annotation"
 
-export function workflowNodeCategory(kind: WorkflowNodeKind): WorkflowNodeCategory {
-  const head = kind.split(".")[0]
-  if (head === "trigger") return "trigger"
-  if (head === "action") return "action"
-  if (head === "ai") return "ai"
-  if (head === "flow") return "flow"
-  if (head === "data") return "data"
-  if (head === "knowledge") return "data"
-  if (head === "retrieval") return "data"
-  if (head === "io") return "io"
+const CATEGORY_BY_SEGMENT: ReadonlyMap<string, WorkflowNodeCategory> = new Map([
+  ["action", "action"],
+  ["ai", "ai"],
+  ["flow", "flow"],
+  ["data", "data"],
+  ["knowledge", "data"],
+  ["retrieval", "data"],
+  ["io", "io"],
   // OCR extraction is a data-producing node (ADR-0024).
-  if (head === "ocr") return "data"
+  ["ocr", "data"],
   // Eval nodes run / judge agent evaluations — a flavour of action.
-  if (head === "eval") return "action"
+  ["eval", "action"],
   // Ultracode pattern nodes are a flavour of action.
-  if (head === "pattern") return "action"
-  return "annotation"
+  ["pattern", "action"],
+])
+
+/**
+ * The category a kind's name says. A plugin kind reads `<pluginId>.<kind>`, so
+ * its own category segment comes later; one without any is an action, because
+ * a plugin cannot contribute an annotation.
+ */
+export function workflowNodeCategory(kind: WorkflowNodeKind): WorkflowNodeCategory {
+  const segments = kind.split(".")
+  if (segments[0] === "trigger" || segments[0] === "annotation") return segments[0]
+  for (const segment of segments) {
+    const category = CATEGORY_BY_SEGMENT.get(segment)
+    if (category) return category
+  }
+  return "action"
+}
+
+/**
+ * The shape of a plugin-contributed kind: the plugin id's own characters, then
+ * dotted segments that keep the case the plugin author wrote
+ * (`acme.action.fetchPage`, `trigger.acme.newTicket`).
+ */
+const PLUGIN_NODE_KIND_PATTERN = /^[a-z0-9][a-z0-9_-]*(\.[A-Za-z0-9_-]+)+$/
+
+/** Whether `kind` is a built-in kind or well-formed as a plugin's. */
+export function isWorkflowNodeKind(kind: unknown): kind is WorkflowNodeKind {
+  return (
+    typeof kind === "string" &&
+    ((WORKFLOW_NODE_KINDS as readonly string[]).includes(kind) ||
+      PLUGIN_NODE_KIND_PATTERN.test(kind))
+  )
 }
 
 /**

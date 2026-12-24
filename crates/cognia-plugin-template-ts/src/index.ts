@@ -162,10 +162,10 @@ const definition = definePlugin({
 
     /**
      * A workflow node. `kind` is UNPREFIXED here, because the host namespaces
-     * it to `action.<pluginId>.echo` so two plugins can both ship an
-     * `action.echo`. The catalog half (label, icon, params schema) is also in
-     * `plugin.json`, so the node appears in the editor before this plugin has
-     * ever been activated. This is the executor the orchestrator calls.
+     * it to `<pluginId>.action.echo` so two plugins can both ship an
+     * `action.echo`. This registration is what the editor shows and the
+     * orchestrator calls. `plugin.json` declares the same node, because a
+     * workflow published as an app may only use nodes its plugins declare.
      */
     disposeOn(
       ctx.workflow.registerNode({
@@ -213,7 +213,9 @@ const definition = definePlugin({
         start: async (trigger: PluginTriggerStartContext) => {
           const intervalMs = Math.max(1000, Number(trigger.params?.intervalMs ?? 60000))
           const timer = setInterval(() => {
-            trigger.emit({ at: Date.now(), workflowId: trigger.workflowId })
+            // A source whose events have ids passes `{ eventId }` as well, so
+            // one it delivers twice runs the workflow once.
+            void trigger.emit({ at: Date.now(), workflowId: trigger.workflowId })
           }, intervalMs)
           const stop = () => clearInterval(timer)
           trigger.signal.addEventListener("abort", stop, { once: true })

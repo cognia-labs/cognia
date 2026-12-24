@@ -25,6 +25,22 @@ import { webhookAdmissionAck } from "./webhook-admission"
 
 export type TriggerBridgeDisposer = () => void
 
+/** What became of a trigger occurrence. */
+export type TriggerDispatchOutcome =
+  | { kind: "admitted"; receipt: WorkflowAdmissionReceipt }
+  /** Nothing ran, and that is the workflow's own state rather than a failure. */
+  | { kind: "ignored"; reason: TriggerIgnoredReason }
+
+export type TriggerIgnoredReason =
+  /** The workflow has no active published version. */
+  | "not-deployed"
+  /** The published version has no such trigger. */
+  | "trigger-binding-invalid"
+  /** The trigger or its workflow is paused. */
+  | "paused"
+  /** An earlier fire already took this schedule slot. */
+  | "slot-taken"
+
 /** Origin of a run nobody started by hand: a trigger occurrence. */
 export const AUTOMATIC_TRIGGER_ORIGIN: WorkflowTriggeredFrom = Object.freeze({
   source: "trigger",
@@ -94,8 +110,9 @@ export async function installTriggerBridge(
 }
 
 /**
- * Admit the trigger against the production deployment. Exported for tests so
- * they can drive the bridge without going through Tauri.
+ * Admit the trigger against the production deployment and see its run through.
+ * Resolves with what became of the occurrence; `opts.onAdmitted` reports the
+ * receipt as soon as there is one, without waiting for the run.
  */
 export async function dispatchTrigger(
   event: TriggerEvent,
@@ -118,7 +135,7 @@ export async function dispatchTrigger(
     onAdmitted?: (receipt: WorkflowAdmissionReceipt) => unknown
   },
   deps: TriggerBridgeDeps = defaultTriggerBridgeDeps
-): Promise<void> {
+): Promise<TriggerDispatchOutcome> {
   const triggerId = resolveTriggerId(event)
   const normalizedEvent =
     triggerId && event.triggerId !== triggerId ? { ...event, triggerId } : event
@@ -133,25 +150,27 @@ export async function dispatchTrigger(
     if (decision.kind === "slots") {
       const { live } = decision
       try {
-        if (live) await dispatchAcceptedSlot(live, opts, deps)
+        return live
+          ? await dispatchAcceptedSlot(live, opts, deps)
+          : { kind: "ignored", reason: "slot-taken" }
       } finally {
         // After the live run: missed slots never take its concurrency slot.
         decision.startReplay()
       }
-      return
     }
   }
 
-  await dispatchSingleTrigger(normalizedEvent, opts, deps)
+  return dispatchSingleTrigger(normalizedEvent, opts, deps)
 }
 
 async function dispatchAcceptedSlot(
   ticket: WorkflowCronSlotTicket,
   opts: { onAdmitted?: (receipt: WorkflowAdmissionReceipt) => unknown } | undefined,
   deps: TriggerBridgeDeps
-): Promise<void> {
+): Promise<TriggerDispatchOutcome> {
+  let outcome: TriggerDispatchOutcome
   try {
-    await dispatchSingleTrigger(
+    outcome = await dispatchSingleTrigger(
       ticket.event,
       {
         onAdmitted: async (receipt) => {
@@ -166,6 +185,7 @@ async function dispatchAcceptedSlot(
     throw error
   }
   await ticket.finished()
+  return outcome
 }
 
 async function dispatchSingleTrigger(
@@ -177,7 +197,7 @@ async function dispatchSingleTrigger(
       }
     | undefined,
   deps: TriggerBridgeDeps
-): Promise<void> {
+): Promise<TriggerDispatchOutcome> {
   // Single canonical fan-in for every trigger path (cron / webhook / connector
   // / chat / plugin all route through here). Resume does NOT call this, so a
   // resumed run correctly does not re-fire the trigger hook.
@@ -195,20 +215,24 @@ async function dispatchSingleTrigger(
   // its 2xx must name a durably reserved run (or handoff), and a refusal
   // must reach the sender instead of a success it never earned.
   const ack = (deps.admissionAck ?? webhookAdmissionAck)(normalizedEvent)
-  let notifiedCaller = false
+  let admitted: WorkflowAdmissionReceipt | undefined
   try {
     const placed = await deps.dispatchPlaced({
       event: normalizedEvent,
       triggeredBy: opts?.triggeredBy ?? AUTOMATIC_TRIGGER_ORIGIN,
       idempotencyKey,
       onAdmitted: async (receipt) => {
-        getPluginEventHooks().dispatchWorkflowTriggerFired(
-          normalizedEvent.workflowId,
-          normalizedEvent.kind,
-          normalizedEvent.payload
-        )
-        if (!notifiedCaller) {
-          notifiedCaller = true
+        // A redelivered occurrence joins the run its first delivery started;
+        // the trigger fired once.
+        if (receipt.kind === "handoff" || !receipt.reused) {
+          getPluginEventHooks().dispatchWorkflowTriggerFired(
+            normalizedEvent.workflowId,
+            normalizedEvent.kind,
+            normalizedEvent.payload
+          )
+        }
+        if (!admitted) {
+          admitted = receipt
           await opts?.onAdmitted?.(receipt)
         }
         await ack?.admitted(receipt)
@@ -220,25 +244,29 @@ async function dispatchSingleTrigger(
       placed.kind === "local"
         ? { kind: "run", runId: placed.runId }
         : { kind: "handoff", dispatchId: placed.dispatchId, targetRef: placed.targetRef }
-    if (!notifiedCaller) {
-      notifiedCaller = true
+    if (!admitted) {
+      admitted = fallbackReceipt
       await opts?.onAdmitted?.(fallbackReceipt)
     }
     await ack?.admitted(fallbackReceipt)
+    return { kind: "admitted", receipt: admitted }
   } catch (error) {
     await ack?.rejected(error)
     if (error instanceof WorkflowAdmissionError && error.code === "deployment-not-found") {
       console.warn(
         `workflow trigger bridge: workflow ${normalizedEvent.workflowId} not deployed; ignoring`
       )
-      return
+      return { kind: "ignored", reason: "not-deployed" }
     }
     if (
       error instanceof WorkflowAdmissionError &&
       (error.code === "trigger-binding-invalid" || error.code === WORKFLOW_TRIGGER_PAUSED_CODE)
     ) {
       console.warn(`workflow trigger bridge: ${error.message}; ignoring`)
-      return
+      return {
+        kind: "ignored",
+        reason: error.code === WORKFLOW_TRIGGER_PAUSED_CODE ? "paused" : "trigger-binding-invalid",
+      }
     }
     throw error
   }

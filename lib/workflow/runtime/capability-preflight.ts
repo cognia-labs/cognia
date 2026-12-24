@@ -72,9 +72,10 @@ export function preflightCapabilities(
     if (node.type.startsWith("annotation.") || node.data?.disabled) continue
     if (restrict && !restrict.has(node.id)) continue
     if (seeded.has(node.id)) continue
-    const missing = missingCapabilities(nodeCatalogEntry(node.type), local).filter(
-      (cap) => !remote.has(cap)
-    )
+    const missing = missingCapabilities(
+      nodeCatalogEntry(node.type, node.typeVersion),
+      local
+    ).filter((cap) => !remote.has(cap))
     if (missing.length > 0) failures.push({ nodeId: node.id, kind: node.type, missing })
   }
   return failures

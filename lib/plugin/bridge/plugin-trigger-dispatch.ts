@@ -1,36 +1,31 @@
 /**
- * Plugin trigger dispatch — Phase 2 of ADR-0016 / ADR-0006.
+ * Plugin trigger dispatch (ADR-0016, ADR-0017): the one way an event a plugin
+ * emits reaches the workflow runtime. Plugin code never imports the
+ * orchestrator.
  *
- * (Renamed from `trigger-bridge.ts` in W4.4: two same-named `trigger-bridge`
- * modules — this one and `lib/workflow/runtime/trigger-bridge.ts` — invited
- * wrong-import bugs.)
+ * An emission names a workflow, so it is resolved against that workflow's
+ * published version: the draft in the editor neither receives events nor
+ * blocks them. It resolves as soon as the runtime has durably accepted or
+ * declined the event, and never waits for the run.
  *
- * Replaces the Phase-1 stub at `lib/plugin/core/context.ts:1966` that only
- * logged. Now plugin-emitted trigger events resolve to the prefixed kind,
- * verify ownership, and fan out through the same orchestrator path that
- * `lib/db/messages.ts:dispatchChatMessageTriggers` uses for the built-in
- * `trigger.chat.message`.
- *
- * Boundary rules:
- *   1. Pluginlibrary code calls `dispatchPluginTrigger({ pluginId, workflowId,
- *      kind, payload })` — never imports the workflow orchestrator
- *      directly.
- *   2. We prefix `kind` via the shared `prefixPluginKind` helper, then
- *      check the trigger registry to ensure `pluginId` actually owns the
- *      resulting prefixed kind (defense against prototype-pollution-style
- *      misuse of the public API).
- *   3. Dispatch failures are routed through `recordSilentFailure` so the
- *      plugin author sees the issue in the Audit panel rather than only
- *      in the browser console.
+ * `prefixPluginKind` namespaces the kind under the calling plugin, so a plugin
+ * can only reach triggers it owns. Everything the runtime declined for a reason
+ * the plugin author can fix goes through `recordSilentFailure` into the Audit
+ * panel, and each emission lands in the devtools' trigger log.
  */
 
-import { recordSilentFailure } from "../contracts/diagnostics-store"
-import { getWorkflow } from "@/lib/db/workflows"
+import type {
+  PluginTriggerEmitResult,
+  PluginTriggerRejection,
+} from "@cognia/plugin-contract/types/plugin/plugin-workflow"
+import { recordTriggerAuditEntry } from "@/lib/chat/trigger-audit-ring"
+import { resolveWorkflowDeployment } from "@/lib/db/workflow-deployments"
 import {
   getPluginTrigger,
   isTriggerMuted,
   listPluginTriggers,
 } from "@/lib/workflow/triggers/registry"
+import { recordSilentFailure } from "../contracts/diagnostics-store"
 import { prefixPluginKind } from "./kind-prefix"
 
 export interface DispatchPluginTriggerInput {
@@ -42,145 +37,132 @@ export interface DispatchPluginTriggerInput {
   payload: unknown
   /** Exact trigger-node root. Required when the workflow has duplicate kinds. */
   triggerId?: string
+  /** The event's identity at its source; a repeat joins the first event's run. */
+  eventId?: string
 }
 
-export interface DispatchPluginTriggerResult {
-  ok: boolean
-  prefixedKind: string
-  rejectedReason?:
-    "not-registered" | "dispatch-failed" | "muted" | "trigger-node-not-found" | "ambiguous-trigger"
-}
+/** Runtime state the user chose or has yet to choose; nothing for the author to fix. */
+const EXPECTED_REJECTIONS: ReadonlySet<PluginTriggerRejection> = new Set(["muted", "paused"])
 
-/**
- * Resolve the plugin trigger, verify ownership, and call the workflow
- * orchestrator's `dispatchTrigger`. Returns a structured result so the
- * caller (plugin context `emitTriggerEvent`) can decide whether to
- * surface a developer-facing log line in addition to the diagnostic
- * entry written here.
- *
- * Never throws — every failure mode is captured in
- * `recordSilentFailure` and returned as `ok: false`.
- */
+/** Never rejects: each way an event can be declined is a `reason`. */
 export async function dispatchPluginTrigger(
   input: DispatchPluginTriggerInput
-): Promise<DispatchPluginTriggerResult> {
-  const { pluginId, workflowId, kind, payload, triggerId } = input
-  const prefixedKind = prefixPluginKind(pluginId, kind)
+): Promise<PluginTriggerEmitResult> {
+  const { pluginId, workflowId } = input
+  const kind = prefixPluginKind(pluginId, input.kind)
+  const audit = { sessionId: `plugin:${pluginId}`, messageId: null, kind, pluginId, workflowId }
 
-  // No explicit not-owned check: `prefixPluginKind` always namespaces
-  // under the calling pluginId, so by construction the resulting kind is
-  // owned. A bypass would require an attacker who can already call
-  // `dispatchPluginTrigger` with a forged pluginId, in which case there
-  // is no namespace boundary to enforce in the first place.
-
-  // Mute gate: per-(plugin, kind, workflow) preference set from the
-  // plugin detail Triggers tab. Muted triggers resolve silently as
-  // `muted` so the caller can distinguish "user paused this" from a
-  // genuine routing failure.
-  if (isTriggerMuted(pluginId, prefixedKind, workflowId)) {
-    return { ok: false, prefixedKind, rejectedReason: "muted" }
-  }
-
-  // The trigger must be registered with a version. We don't know which
-  // version the workflow is bound to, so we look up the latest match by
-  // scanning the registry; this is cheap because plugin trigger counts
-  // stay small (≤ a few per plugin).
-  const registration = findAnyTriggerVersion(prefixedKind)
-  if (!registration) {
-    recordSilentFailure(
-      pluginId,
-      {
-        site: "trigger.dispatch",
-        message: `Plugin trigger ${prefixedKind} has no live registration; emit ignored`,
-        expected: false,
-      },
-      new Error("not-registered")
-    )
-    return { ok: false, prefixedKind, rejectedReason: "not-registered" }
+  const reject = (
+    reason: PluginTriggerRejection,
+    message: string,
+    error: unknown = new Error(reason)
+  ): PluginTriggerEmitResult => {
+    if (!EXPECTED_REJECTIONS.has(reason)) {
+      recordSilentFailure(pluginId, { site: "trigger.dispatch", message, expected: false }, error)
+    }
+    recordTriggerAuditEntry({
+      ...audit,
+      status: reason === "dispatch-failed" ? "error" : "rejected",
+      errorMessage: message,
+    })
+    return { accepted: false, reason }
   }
 
   try {
-    const workflow = await getWorkflow(workflowId)
-    const matchingNodes =
-      workflow?.nodes.filter((node) => node.type === prefixedKind && node.data.disabled !== true) ??
-      []
-    const explicitTriggerId = triggerId?.trim()
-    const triggerNode = explicitTriggerId
-      ? matchingNodes.find((node) => node.id === explicitTriggerId)
-      : matchingNodes.length === 1
-        ? matchingNodes[0]
-        : undefined
-
-    if (!triggerNode) {
-      const ambiguous = !explicitTriggerId && matchingNodes.length > 1
-      const rejectedReason = ambiguous ? "ambiguous-trigger" : "trigger-node-not-found"
-      const message = ambiguous
-        ? `Plugin trigger ${prefixedKind} has multiple enabled nodes on workflow ${workflowId}; emitTriggerEvent must include triggerId`
-        : `Plugin trigger ${prefixedKind} has no enabled node ${explicitTriggerId ?? ""} on workflow ${workflowId}`
-      recordSilentFailure(
-        pluginId,
-        { site: "trigger.dispatch", message, expected: false },
-        new Error(rejectedReason)
-      )
-      return { ok: false, prefixedKind, rejectedReason }
+    if (isTriggerMuted(pluginId, kind, workflowId)) {
+      return reject("muted", `Plugin trigger ${kind} is muted for workflow ${workflowId}`)
+    }
+    if (!listPluginTriggers().some((registration) => registration.kind === kind)) {
+      return reject("not-registered", `Plugin trigger ${kind} has no live registration`)
+    }
+    const deployed = await resolveWorkflowDeployment(workflowId)
+    if (!deployed) {
+      return reject("not-deployed", `Workflow ${workflowId} has no active published version`)
     }
 
-    // Bind to the exact node-authored version. A newer registration must not
-    // silently execute a workflow node that still targets an older contract.
-    if (!getPluginTrigger(prefixedKind, triggerNode.typeVersion)) {
-      recordSilentFailure(
-        pluginId,
-        {
-          site: "trigger.dispatch",
-          message: `Plugin trigger ${prefixedKind}@${triggerNode.typeVersion} has no live registration; emit ignored`,
-          expected: false,
-        },
-        new Error("not-registered")
+    const roots = deployed.workflow.nodes.filter(
+      (node) => (node.type as string) === kind && node.data.disabled !== true
+    )
+    const triggerId = input.triggerId?.trim()
+    if (!triggerId && roots.length > 1) {
+      return reject(
+        "ambiguous-trigger",
+        `Workflow ${workflowId} has multiple enabled ${kind} nodes; emitTriggerEvent must include triggerId`
       )
-      return { ok: false, prefixedKind, rejectedReason: "not-registered" }
+    }
+    const root = triggerId ? roots.find((node) => node.id === triggerId) : roots[0]
+    if (!root) {
+      return reject(
+        "trigger-node-not-found",
+        `The published version of workflow ${workflowId} has no enabled ${kind} node${triggerId ? ` ${triggerId}` : ""}`
+      )
+    }
+    // A newer registration is another contract; it must not start a root that
+    // was published against the version the plugin no longer serves.
+    if (!getPluginTrigger(kind, root.typeVersion)) {
+      return reject(
+        "not-registered",
+        `Plugin trigger ${kind}@${root.typeVersion} has no live registration`
+      )
     }
 
-    // Lazy-load the orchestrator to keep startup paths cheap — same
-    // pattern as `lib/db/messages.ts:dispatchChatMessageTriggers`.
+    // Lazy-load the orchestrator to keep startup paths cheap.
     const { dispatchTrigger } = await import("@/lib/workflow/runtime/trigger-bridge")
-    await dispatchTrigger({
-      workflowId,
-      // Plugin-contributed kinds extend the canonical WorkflowNodeKind
-      // union at runtime; cast through `never` to satisfy the closed
-      // type while preserving the prefixed string for the orchestrator
-      // catalog lookup. Same pattern as `lib/plugin/core/context.ts`.
-      kind: prefixedKind as never,
-      triggerId: triggerNode.id,
-      payload,
-      originAt: Date.now(),
+    return await new Promise<PluginTriggerEmitResult>((resolve) => {
+      let accepted = false
+      dispatchTrigger(
+        {
+          workflowId,
+          kind: root.type,
+          triggerId: root.id,
+          payload: input.payload,
+          originAt: Date.now(),
+          ...(input.eventId ? { occurrenceKey: input.eventId } : {}),
+        },
+        {
+          onAdmitted: (receipt) => {
+            accepted = true
+            recordTriggerAuditEntry({ ...audit, status: "dispatched" })
+            resolve(
+              receipt.kind === "run"
+                ? { accepted: true, runId: receipt.runId, duplicate: receipt.reused === true }
+                : { accepted: true, dispatchId: receipt.dispatchId }
+            )
+          },
+        }
+      ).then(
+        (outcome) => {
+          if (outcome.kind === "admitted") return
+          resolve(
+            reject(
+              outcome.reason === "slot-taken" ? "dispatch-failed" : outcome.reason,
+              `Workflow ${workflowId} declined ${kind}: ${outcome.reason}`
+            )
+          )
+        },
+        (error) => {
+          // After acceptance the run row carries its own failure.
+          if (accepted) return
+          resolve(
+            reject(
+              isAtCapacity(error) ? "at-capacity" : "dispatch-failed",
+              `Plugin trigger dispatch failed for ${kind} on workflow ${workflowId}`,
+              error
+            )
+          )
+        }
+      )
     })
-    return { ok: true, prefixedKind }
   } catch (error) {
-    recordSilentFailure(
-      pluginId,
-      {
-        site: "trigger.dispatch",
-        message: `Plugin trigger dispatch failed for ${prefixedKind} on workflow ${workflowId}`,
-        // Orchestrator failures are real bugs whether or not we're in
-        // Tauri — the workflow runtime lives in TS, not Rust.
-        expected: false,
-      },
+    return reject(
+      "dispatch-failed",
+      `Plugin trigger dispatch failed for ${kind} on workflow ${workflowId}`,
       error
     )
-    return { ok: false, prefixedKind, rejectedReason: "dispatch-failed" }
   }
 }
 
-/**
- * Find the highest-versioned registration of `kind` by scanning the actual
- * registrations (W4.4). The previous implementation brute-forced typeVersion
- * 1..50, so a trigger registered above 50 was silently unfindable.
- */
-function findAnyTriggerVersion(prefixedKind: string): ReturnType<typeof getPluginTrigger> {
-  let best: ReturnType<typeof getPluginTrigger>
-  for (const reg of listPluginTriggers()) {
-    if (reg.kind !== prefixedKind) continue
-    if (!best || reg.typeVersion > best.typeVersion) best = reg
-  }
-  return best
+function isAtCapacity(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code
+  return code === "workflow-concurrency-limit" || code === "workflow-queue-full"
 }

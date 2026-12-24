@@ -27,10 +27,12 @@ describe("workflowNodeCategory", () => {
     expect(workflowNodeCategory("annotation.note")).toBe("annotation")
   })
 
-  it("falls back to annotation for unknown prefixes", () => {
-    // Plugin-contributed kinds that don't match a built-in prefix should not
-    // crash; they're treated as annotations until the registry resolves them.
-    expect(workflowNodeCategory("custom.plugin.thing" as WorkflowNodeKind)).toBe("annotation")
+  it("reads a plugin kind by its own category segment, and never as an annotation", () => {
+    const category = (kind: string) => workflowNodeCategory(kind as WorkflowNodeKind)
+    expect(category("trigger.acme.newTicket")).toBe("trigger")
+    expect(category("acme.desk.data.lookup")).toBe("data")
+    expect(category("acme.action.fetchPage")).toBe("action")
+    expect(category("acme.fetchPage")).toBe("action")
   })
 })
 

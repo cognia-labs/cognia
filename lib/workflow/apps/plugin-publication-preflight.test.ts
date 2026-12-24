@@ -203,6 +203,47 @@ describe("assertWorkflowPluginPublicationPreflight", () => {
     ).rejects.toMatchObject({ code: "plugin-contribution-version-mismatch" })
   })
 
+  it("matches triggers by their trigger.<plugin> kind and any version a manifest declares", async () => {
+    const contribution = {
+      label: "Item",
+      description: "An item",
+      iconName: "Box" as const,
+      paramsSchema: { type: "object" },
+    }
+    const custom = plugin("demo.plugin", {
+      capabilities: ["workflow", "workflow-trigger"],
+      tools: undefined,
+      workflows: {
+        nodes: [1, 2].map((typeVersion) => ({
+          ...contribution,
+          kind: "action.transform",
+          typeVersion,
+          category: "plugin" as const,
+        })),
+        triggers: [{ ...contribution, kind: "trigger.arrived", typeVersion: 1 }],
+      },
+    })
+    const publish = (...nodes: WorkflowNode[]) =>
+      assertWorkflowPluginPublicationPreflight(workflowVersion(nodes), {
+        plugins: [custom],
+        verifySignature: jest.fn().mockResolvedValue(true),
+      })
+
+    await expect(
+      publish(
+        node("trigger.demo.plugin.arrived"),
+        node("demo.plugin.action.transform", {}, 1),
+        node("demo.plugin.action.transform", {}, 2)
+      )
+    ).resolves.toMatchObject({ "demo.plugin": { version: "1.0.0" } })
+    await expect(publish(node("demo.plugin.trigger.arrived"))).rejects.toMatchObject({
+      code: "plugin-contribution-unresolved",
+    })
+    await expect(publish(node("demo.plugin.action.transform", {}, 3))).rejects.toThrow(
+      "declares type version 1, 2"
+    )
+  })
+
   it("rejects unresolved plugin contributions and desktop-only Headless capabilities", async () => {
     await expect(
       assertWorkflowPluginPublicationPreflight(

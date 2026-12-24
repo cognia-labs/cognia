@@ -25,7 +25,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import type { EditorStore, EditorState } from "@/lib/workflow/editor/store"
-import { workflowNodeCategory } from "@cognia/plugin-contract/types/workflow/visual"
+import { isRunnableNodeKind } from "@/lib/workflow/nodes/catalog"
 import { validateConnection } from "@/lib/workflow/editor/connection-validator"
 import {
   firePluginContextMenuItem,
@@ -203,8 +203,7 @@ export function CanvasContextMenu({
         {target.kind === "node" && activeNode
           ? (() => {
               const kind = activeNode.data.kind
-              const category = workflowNodeCategory(kind)
-              const runnable = category !== "trigger" && category !== "annotation"
+              const runnable = isRunnableNodeKind(kind)
               const disabled = activeNode.data.disabled === true
               return (
                 <>

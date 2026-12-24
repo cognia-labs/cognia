@@ -17,7 +17,7 @@ import type {
   VisualWorkflow,
   WorkflowRunEventRow,
 } from "@cognia/plugin-contract/types/workflow/visual"
-import { workflowNodeCategory } from "@cognia/plugin-contract/types/workflow/visual"
+import { nodeCategory } from "@/lib/workflow/nodes/catalog"
 import { formatDurationMs, buildSpans } from "./format"
 export { buildSpans, type StepSpan } from "./format"
 
@@ -83,8 +83,7 @@ export function RunTimeline({
       {spans.map((span) => {
         const node = workflow.nodes.find((n) => n.id === span.stepId)
         const label = node?.data.label ?? span.stepId
-        const kind = node?.type
-        const category = kind ? workflowNodeCategory(kind) : "annotation"
+        const category = node ? nodeCategory(node.type, node.typeVersion) : "annotation"
         const left = ((span.startTs - startedAt) / totalSafe) * 100
         const widthRaw = ((span.endTs - span.startTs) / totalSafe) * 100
         const width = Math.max(widthRaw, 0.5) // ensure tiny spans are still visible

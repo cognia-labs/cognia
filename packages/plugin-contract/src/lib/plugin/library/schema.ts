@@ -83,13 +83,18 @@ export function cloneLibraryJson<T>(value: T, maxBytes: number): T {
   return copy(value, 0) as T
 }
 
+/** Why `schema` is not a well-formed draft-07 schema, or null when it is. */
+export function draft07SchemaError(schema: unknown): string | null {
+  const meta = new Validator().validate(schema, draft07 as unknown as Schema)
+  return meta.valid
+    ? null
+    : `Invalid draft-07 schema: ${meta.errors[0].property} ${meta.errors[0].name}`
+}
+
 function prepareSchema(schema: unknown): { validator: Validator; schema: Schema } {
   const clean = cloneLibraryJson(schema, SCHEMA_BYTES)
-  const meta = new Validator().validate(clean, draft07 as unknown as Schema)
-  if (!meta.valid)
-    throw new TypeError(
-      `Invalid draft-07 schema: ${meta.errors[0].property} ${meta.errors[0].name}`
-    )
+  const invalid = draft07SchemaError(clean)
+  if (invalid) throw new TypeError(invalid)
   const resources = new Map<string, unknown>([[BASE_URI, clean]])
   const schemaObjects = new Set<object>()
   const references: Array<{ uri: string }> = []

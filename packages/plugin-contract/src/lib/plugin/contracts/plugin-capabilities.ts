@@ -1328,7 +1328,6 @@ export const PLUGIN_CAPABILITY_CONTRACTS: readonly PluginCapabilityContract[] = 
       "registerWorkflowTemplate + workflow-template-registry overlay + validateWorkflowTemplateRequires",
     hostBindings: [
       "lib/plugin/registries/workflow-template-registry.ts",
-      "lib/workflow/templates/project-plugin-workflow-template.ts",
       "components/workflow/editor/right-sidebar/settings/plugin-capabilities-section.tsx",
     ],
     typescriptSdk: ["packages/plugin-sdk/src/define/define-workflow-template.ts"],

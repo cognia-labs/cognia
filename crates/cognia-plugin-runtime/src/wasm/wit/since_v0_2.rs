@@ -330,16 +330,10 @@ impl cognia::plugin::workflow::Host for HostState {
             .and_then(|s| s.renderer_bridge())
             .ok_or_else(|| host_unavailable("workflow.emit-event"))?;
 
-        // The guest hands us opaque bytes. Forward them as parsed JSON when
-        // they are JSON, and as a base64-free byte array otherwise, so the
-        // renderer never has to guess an encoding.
-        let parsed: serde_json::Value =
-            serde_json::from_slice(&event.payload).unwrap_or(serde_json::Value::Null);
-
         let body = serde_json::json!({
             "workflowId": event.workflow_id,
             "kind": event.kind,
-            "payload": parsed,
+            "payload": event.payload,
         });
 
         let timeout = Duration::from_millis(effective_timeout_ms(self.call_timeout_ms));
@@ -927,7 +921,9 @@ mod tests {
         bridge.resolve(WasmRendererResponse {
             request_id: frame["requestId"].as_str().unwrap().to_string(),
             plugin_id: "demo".into(),
-            result: Some(serde_json::json!({ "ok": true, "prefixedKind": "demo:tick" })),
+            result: Some(
+                serde_json::json!({ "accepted": true, "runId": "run-1", "duplicate": false }),
+            ),
             error: None,
         });
 
@@ -935,23 +931,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn emit_event_forwards_non_json_payloads_as_null() {
-        // Opaque bytes are legal on the WIT side; the renderer must not be
-        // handed a half-parsed value it has to guess about.
+    async fn emit_event_refuses_a_payload_that_is_not_json() {
         let transport = Arc::new(RecordingWasmBridgeTransport::new());
         let bridge = WasmRendererBridge::new(transport.clone());
         let services = Arc::new(RecordingWasmHostServices::empty().with_bridge(bridge));
         let mut st = test_host_state_with("demo", &["extension:workflow"], Some(services), 30_000);
 
-        tokio::spawn(async move {
-            let _ = st
-                .emit_event("wf".into(), "tick".into(), vec![0xff, 0xfe])
-                .await;
-        });
-        tokio::time::sleep(Duration::from_millis(20)).await;
-
-        let frame = transport.frames_for(REQUEST_EVENT).remove(0);
-        assert_eq!(frame["payload"]["payload"], serde_json::Value::Null);
+        let err = st
+            .emit_event("wf".into(), "tick".into(), vec![0xff, 0xfe])
+            .await
+            .unwrap_err();
+        assert!(err.starts_with("INVALID_REQUEST: "), "{err}");
+        assert!(transport.frames_for(REQUEST_EVENT).is_empty());
     }
 
     #[tokio::test]

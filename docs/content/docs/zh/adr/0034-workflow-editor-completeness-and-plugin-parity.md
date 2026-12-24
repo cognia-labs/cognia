@@ -22,7 +22,7 @@ Visual Workflows 子系统（ADR-0011/0017/0022）已拥有成熟的画布 + 混
 - **Settings 标签页。** 新增右侧栏 **Settings** 标签页，编辑 `WorkflowSettings`（错误策略、超时、并发、重试、时区）、作者级 `variables` 映射（以 `{{ $vars.KEY }}` 引用）以及 credential refs — 全部通过编辑器 store 的信封变更器，由既有的保存路径持久化。`variables` 是附加的可选字段（无需 schema version 升级）。
 - **Runs 标签页。** 新增右侧栏 **Runs** 标签页，复用既有的 `RunTimeline` / `RunStepDetail` / `RunStatusPill` / 格式化器（路由解耦，非重建），选中步骤可在画布上高亮定位。
 - **错误分支路由。** `errorPolicy: "branch"` 完整实现：节点暴露第二个 `error` 源 handle，边携带 `kind: "error"`，编排器将失败节点沿其 error 边路由（保持运行继续），复用既有的 decision/`propagateSkip` 引擎。`"continue"` 也已实现（跳过下游，完成运行）。
-- **插件对等性（ADR-0032 镜像）。** 新增 `workflow-template` overlay capability：`PluginWorkflowTemplateDef` + `workflow-template-registry` + `validateWorkflowTemplateRequires`（非阻塞警告）+ `projectPluginWorkflowTemplate` + `defineWorkflowTemplate` SDK helper，接入 `OVERLAY_REGISTRY_CAPABILITIES` 和 `PLUGIN_CAPABILITY_CONTRACTS`（`support: "supported"`）。四个新生命周期钩子（`onWorkflowNodeStart/Complete/Error`、`onWorkflowTriggerFired`）从编排器 + 触发桥 dispatch。`action.skill.invoke` 和 `action.mcp.invokeTool` 在 Dexie 表未命中时回退到 skill / mcp-server-preset overlay registry。模板在 Settings 标签页的"Plugins & capabilities"区域展示，带"Use"操作。
+- **插件对等性（ADR-0032 镜像）。** 新增 `workflow-template` overlay capability：`PluginWorkflowTemplateDef` + `workflow-template-registry` + `validateWorkflowTemplateRequires`（非阻塞警告）+ `defineWorkflowTemplate` SDK helper，接入 `OVERLAY_REGISTRY_CAPABILITIES` 和 `PLUGIN_CAPABILITY_CONTRACTS`（`support: "supported"`）。四个新生命周期钩子（`onWorkflowNodeStart/Complete/Error`、`onWorkflowTriggerFired`）从编排器 + 触发桥 dispatch。`action.skill.invoke` 和 `action.mcp.invokeTool` 在 Dexie 表未命中时回退到 skill / mcp-server-preset overlay registry。模板在 Settings 标签页的"Plugins & capabilities"区域展示，带"Use"操作。该区域从模板目录（ADR-0100）读取，因此也包含模板包里的模板。
 
 ## 后果
 

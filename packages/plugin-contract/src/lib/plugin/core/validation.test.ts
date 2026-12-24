@@ -678,6 +678,53 @@ describe("Plugin Validation", () => {
       })
     })
 
+    describe("workflow kinds", () => {
+      const declared = { typeVersion: 1, label: "L", description: "D", iconName: "Box" }
+      const kindIssues = (workflows: object) =>
+        (
+          validatePluginManifest({
+            ...createValidManifest(),
+            capabilities: ["workflow", "workflow-trigger"],
+            workflows,
+          }).diagnostics ?? []
+        ).filter(({ code }) => code.startsWith("manifest.workflows."))
+
+      it("accepts what registration accepts, including several versions of a kind", () => {
+        expect(
+          kindIssues({
+            nodes: [
+              { ...declared, kind: "action.fetchPage" },
+              { ...declared, kind: "action.fetchPage", typeVersion: 2 },
+              { ...declared, kind: "save_rows" },
+            ],
+            triggers: [{ ...declared, kind: "trigger.desk.newTicket" }],
+          })
+        ).toEqual([])
+      })
+
+      it.each([
+        ["nodes", "action.fetch page", "manifest.workflows.kind_malformed"],
+        ["nodes", "", "manifest.workflows.kind_malformed"],
+        ["nodes", undefined, "manifest.workflows.kind_malformed"],
+        ["nodes", "trigger.newTicket", "manifest.workflows.kind_group"],
+        ["triggers", "newTicket", "manifest.workflows.kind_group"],
+      ])("refuses workflows.%s kind %p", (group, kind, code) => {
+        expect(kindIssues({ [group]: [{ ...declared, kind }] })).toEqual([
+          expect.objectContaining({ code, field: `workflows.${group}[0].kind`, severity: "error" }),
+        ])
+      })
+
+      it("refuses the same kind and version twice", () => {
+        const node = { ...declared, kind: "action.fetch" }
+        expect(kindIssues({ nodes: [node, node] })).toEqual([
+          expect.objectContaining({
+            code: "manifest.workflows.kind_duplicate",
+            field: "workflows.nodes[1].kind",
+          }),
+        ])
+      })
+    })
+
     it.each([42, {}, [], null, "", "   "])("rejects invalid plugin identity icon %p", (icon) => {
       expect(validatePluginManifest({ ...createValidManifest(), icon }).diagnostics).toContainEqual(
         expect.objectContaining({

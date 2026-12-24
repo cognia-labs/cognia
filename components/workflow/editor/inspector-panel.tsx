@@ -23,11 +23,10 @@ import { Separator } from "@/components/ui/separator"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { cn } from "@/lib/utils"
 import {
-  workflowNodeCategory,
   type WorkflowNodeErrorHandling,
   type WorkflowNodeKind,
 } from "@cognia/plugin-contract/types/workflow/visual"
-import { nodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
+import { nodeCatalogEntry, nodeCategory } from "@/lib/workflow/nodes/catalog"
 import { tNodeField } from "@/lib/workflow/i18n/node-translate"
 import { getNodeIndex } from "@/lib/workflow/editor/node-index"
 import { supportsErrorHandling } from "@/lib/workflow/editor/node-handles"
@@ -126,7 +125,8 @@ function InspectorPanelInner({
   const fieldFocusRequest = useStore((s: EditorState) => s.requestedFieldFocus)
 
   const entry = useMemo(
-    () => (node ? nodeCatalogEntry(node.data.kind as WorkflowNodeKind) : null),
+    () =>
+      node ? nodeCatalogEntry(node.data.kind as WorkflowNodeKind, node.data.typeVersion) : null,
     [node]
   )
   const capabilityInfo = useMissingNodeCapabilities(entry ?? {})
@@ -234,7 +234,7 @@ function InspectorPanelInner({
     )
   }
 
-  const category = workflowNodeCategory(node.data.kind as WorkflowNodeKind)
+  const category = nodeCategory(node.data.kind as WorkflowNodeKind, node.data.typeVersion)
   const errorCount = validation?.hasErrors ? Object.keys(validation.fields).length : 0
 
   return (

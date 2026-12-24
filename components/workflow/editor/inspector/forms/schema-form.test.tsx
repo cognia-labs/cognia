@@ -188,6 +188,56 @@ describe("SchemaForm", () => {
     expect(readState()).toEqual({ retries: 3, mode: "auto" })
   })
 
+  it("shows an unset number as empty, and unsets it again when emptied", () => {
+    render(
+      <Harness
+        schema={{ type: "object", required: ["n"], properties: { n: { type: "integer" } } }}
+      />
+    )
+    const input = screen.getByRole("spinbutton")
+    expect(input).toHaveValue(null)
+    expect(readState()).toEqual({})
+    fireEvent.change(input, { target: { value: "3" } })
+    expect(readState()).toEqual({ n: 3 })
+    fireEvent.change(input, { target: { value: "" } })
+    expect(readState()).toEqual({})
+  })
+
+  it("writes what a required switch and list already show", () => {
+    render(
+      <Harness
+        schema={{
+          type: "object",
+          required: ["on", "tags"],
+          properties: {
+            on: { type: "boolean" },
+            tags: { type: "array", items: { type: "string" } },
+            optional: { type: "boolean" },
+          },
+        }}
+      />
+    )
+    expect(readState()).toEqual({ on: false, tags: [] })
+  })
+
+  it("unsets an emptied text field only when its schema refuses an empty string", () => {
+    render(
+      <Harness
+        schema={{
+          type: "object",
+          properties: {
+            note: { type: "string", title: "Note" },
+            code: { type: "string", title: "Code", minLength: 2 },
+          },
+        }}
+        initial={{ note: "a", code: "ab" }}
+      />
+    )
+    fireEvent.change(screen.getByLabelText("Note"), { target: { value: "" } })
+    fireEvent.change(screen.getByLabelText("Code"), { target: { value: "" } })
+    expect(readState()).toEqual({ note: "" })
+  })
+
   it("renders a string-array as a tag list with add/remove", () => {
     render(
       <Harness

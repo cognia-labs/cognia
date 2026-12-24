@@ -3018,31 +3018,44 @@ export type PluginContext = Omit<
 /**
  * Plugin-facing API for contributing workflow nodes and triggers to the
  * editor catalog + runtime. Each `register*` returns an unsubscribe
- * function the host calls during `deactivate`. Internally the host
- * prefixes `kind` with `<pluginId>.` automatically; plugin authors should
- * not include the prefix themselves.
+ * function for that one version of the kind; the host removes whatever is
+ * left when the plugin deactivates. The host namespaces `kind` with the
+ * plugin id; plugin authors should not include it themselves.
  */
 export interface PluginWorkflowAPI extends PluginWorkflowAuthorAPI {
   /**
    * Contribute a custom node executor. The kind is auto-prefixed with the
    * plugin id, so a plugin with id `acme.fetch` registering kind
-   * `"action.fetchPage"` ends up as `"action.acme.fetch.fetchPage"` in
-   * the editor.
+   * `"action.fetchPage"` ends up as `"acme.fetch.action.fetchPage"` in
+   * the editor. Throws when `kind` is not dotted segments of letters, digits,
+   * `-` and `_`, because no workflow could be saved with it.
    */
   registerNode(def: import("./plugin-workflow").PluginNodeDef): () => void
 
-  /** Contribute a trigger source (long-running event emitter). */
+  /**
+   * Contribute a trigger source (long-running event emitter). The plugin id
+   * goes after the leading `trigger.` segment: `"trigger.newTicket"` from
+   * `acme.desk` becomes `"trigger.acme.desk.newTicket"`. Throws when `kind`
+   * does not start with `trigger.` or is malformed.
+   */
   registerTrigger(def: import("./plugin-workflow").PluginTriggerDef): () => void
 
   /**
    * Convenience for plugins whose triggers want to forward an event
    * synthesized from outside the trigger context (e.g. a webhook the
-   * plugin registered with the host's HTTP router). Routes to the
-   * orchestrator's standard trigger queue. Pass `triggerId` when a workflow
-   * can contain multiple enabled nodes of this kind; legacy calls are
-   * inferred only when exactly one matching root exists.
+   * plugin registered with the host's HTTP router). The event goes to the
+   * workflow's published version. Pass `triggerId` when that version can
+   * contain multiple enabled nodes of this kind; without it the event is
+   * accepted only when there is exactly one. Resolves with what the runtime
+   * did with the event and never rejects.
    */
-  emitTriggerEvent(workflowId: string, kind: string, payload: unknown, triggerId?: string): void
+  emitTriggerEvent(
+    workflowId: string,
+    kind: string,
+    payload: unknown,
+    triggerId?: string,
+    options?: import("./plugin-workflow").PluginTriggerEmitOptions
+  ): Promise<import("./plugin-workflow").PluginTriggerEmitResult>
 }
 
 export interface PluginLogger {

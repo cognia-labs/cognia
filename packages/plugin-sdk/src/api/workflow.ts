@@ -11,6 +11,9 @@
  * Source: `types/plugin/plugin-workflow.ts`.
  */
 
+/** The kind your node or trigger has in the catalog, in templates and in saved workflows. */
+export { prefixPluginKind } from "@cognia/plugin-contract/lib/plugin/bridge/kind-prefix"
+
 export type {
   PluginNodeDef,
   PluginNodeExecuteFn,
@@ -18,6 +21,9 @@ export type {
   PluginTriggerHandle,
   PluginTriggerStartContext,
   PluginTriggerLogger,
+  PluginTriggerEmitOptions,
+  PluginTriggerEmitResult,
+  PluginTriggerRejection,
   PluginManifestNodeDef,
   PluginManifestTriggerDef,
   PluginManifestWorkflowsBlock,

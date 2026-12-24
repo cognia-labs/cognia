@@ -12,7 +12,11 @@ import {
   type TriggerRegistration,
 } from "./registry"
 
-const dispatchPluginTrigger = jest.fn(async (_input: unknown) => ({ ok: true }))
+const dispatchPluginTrigger = jest.fn(async (_input: unknown) => ({
+  accepted: true,
+  runId: "run-1",
+  duplicate: false,
+}))
 const listWorkflows = jest.fn(async () => [] as VisualWorkflow[])
 const resolveWorkflowDeployment = jest.fn()
 jest.mock("@/lib/plugin/bridge/plugin-trigger-dispatch", () => ({
@@ -34,6 +38,16 @@ import {
   initPluginTriggerLifecycle,
   syncPluginTriggerInstances,
 } from "./lifecycle"
+import {
+  getWorkflowTriggerHealth,
+  resetWorkflowTriggerHealthForTest,
+} from "@/lib/workflow/runtime/trigger-registration-health"
+
+/** The recorded state of one root, without its timestamp. */
+function health(triggerId: string) {
+  const row = getWorkflowTriggerHealth().registrations.find((r) => r.triggerId === triggerId)
+  return row && { status: row.status, ...(row.error ? { error: row.error } : {}) }
+}
 
 function workflow(params: Record<string, unknown> = { channel: "alpha" }): VisualWorkflow {
   return {
@@ -85,6 +99,7 @@ function registration(
 
 beforeEach(() => {
   __resetTriggerRegistryForTesting()
+  resetWorkflowTriggerHealthForTest()
   dispatchPluginTrigger.mockClear()
   listWorkflows.mockReset().mockResolvedValue([])
   resolveWorkflowDeployment.mockReset().mockResolvedValue(undefined)
@@ -110,13 +125,18 @@ it("starts one exact-root instance and routes its emitted payload with triggerId
     triggerId: "root-1",
     params: { channel: "alpha" },
   })
-  ctx.emit({ event: 1 })
+  await expect(ctx.emit({ event: 1 }, { eventId: "delivery-1" })).resolves.toEqual({
+    accepted: true,
+    runId: "run-1",
+    duplicate: false,
+  })
   expect(dispatchPluginTrigger).toHaveBeenCalledWith({
     pluginId: "foo",
     workflowId: "wf-1",
     kind: "trigger.watch",
     triggerId: "root-1",
     payload: { event: 1 },
+    eventId: "delivery-1",
   })
 })
 
@@ -148,7 +168,7 @@ it("continues reconciliation when a plugin source throws during stop", async () 
   registerPluginTrigger(reg)
   await syncPluginTriggerInstances(workflow())
 
-  await expect(syncPluginTriggerInstances(workflow({ channel: "beta" }))).resolves.toBeUndefined()
+  await expect(syncPluginTriggerInstances(workflow({ channel: "beta" }))).resolves.toEqual([])
 
   expect(failingStop).toHaveBeenCalledTimes(1)
   expect(start).toHaveBeenCalledTimes(2)
@@ -280,4 +300,70 @@ it("reconciles existing workflows when a trigger registers after runtime startup
 
   expect(listWorkflows).toHaveBeenCalledTimes(1)
   expect(reg.instances.has("wf-1::root-1")).toBe(true)
+})
+
+it("records which roots are served, and starts only the ones that are not", async () => {
+  const wf = workflow()
+  const root = wf.nodes[0]
+  wf.nodes = [
+    root,
+    { ...root, id: "root-2", data: { label: "Watch", params: { channel: "down" } } },
+    { ...root, id: "root-3", typeVersion: 2 },
+  ]
+  let down = true
+  const start = jest.fn(async (ctx: PluginTriggerStartContext) => {
+    if (down && ctx.params.channel === "down") throw new Error("connection refused")
+    return { stop: jest.fn(async () => undefined) }
+  })
+  registerPluginTrigger(registration(start as unknown as jest.Mock))
+
+  await expect(syncPluginTriggerInstances(wf)).resolves.toEqual([
+    "Plugin trigger trigger.foo.watch did not start: connection refused",
+    "No running plugin provides trigger.foo.watch version 2",
+  ])
+  expect(health("root-1")).toEqual({ status: "registered" })
+  expect(health("root-2")).toEqual({ status: "failed", error: "connection refused" })
+  expect(health("root-3")).toEqual({
+    status: "failed",
+    error: "No running plugin provides trigger.foo.watch version 2",
+  })
+
+  // Trying again leaves the running source alone.
+  down = false
+  start.mockClear()
+  await syncPluginTriggerInstances({ ...wf, nodes: wf.nodes.slice(0, 2) })
+  expect(start.mock.calls.map(([ctx]) => ctx.triggerId)).toEqual(["root-2"])
+  expect(health("root-2")).toEqual({ status: "registered" })
+})
+
+it("records a root as unserved once its plugin stops", async () => {
+  const wf = workflow()
+  listWorkflows.mockResolvedValue([wf])
+  resolveWorkflowDeployment.mockResolvedValue({ workflow: wf })
+  registerPluginTrigger(registration())
+  await syncPluginTriggerInstances(wf)
+  expect(health("root-1")).toEqual({ status: "registered" })
+
+  await unregisterPluginTrigger("trigger.foo.watch", 3)
+  await Promise.resolve()
+  await _waitForPluginTriggerReconciliationForTest()
+  expect(health("root-1")).toMatchObject({ status: "failed" })
+})
+
+it("serves the triggers a plugin registers together with one pass over the deployments", async () => {
+  const workflows = Array.from({ length: 5 }, (_, index) => ({ ...workflow(), id: `wf-${index}` }))
+  listWorkflows.mockResolvedValue(workflows)
+  resolveWorkflowDeployment.mockImplementation(async (id: string) => ({
+    workflow: workflows.find((candidate) => candidate.id === id),
+  }))
+
+  const reg = registration()
+  for (let version = 1; version <= 10; version += 1) {
+    registerPluginTrigger(version === 3 ? reg : { ...registration(), typeVersion: version })
+  }
+  await Promise.resolve()
+  await _waitForPluginTriggerReconciliationForTest()
+
+  expect(resolveWorkflowDeployment).toHaveBeenCalledTimes(5)
+  expect(reg.instances.size).toBe(5)
 })

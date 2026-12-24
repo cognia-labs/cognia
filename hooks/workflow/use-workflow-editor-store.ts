@@ -7,9 +7,10 @@
  * breakpoint and the edits have to be in both.
  */
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 
 import { createEditorStore, type EditorStore } from "@/lib/workflow/editor/store"
+import { subscribePluginCatalog } from "@/lib/workflow/nodes/catalog"
 import { consumeRunReproHandoff } from "@/lib/workflow/runs/run-repro"
 import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
@@ -30,7 +31,28 @@ export function useWorkflowEditorStore(seed: WorkflowEditorSeed): EditorStore {
     // A store is a function, which React would take for an updater.
     setStore(() => seedEditorStore(seed))
   }
+  useEffect(() => judgeAgainstLivePlugins(store), [store])
   return store
+}
+
+/**
+ * A plugin's nodes are judged by what it registered, and it can start, stop or
+ * reload while its nodes are on the canvas. One plugin registers its nodes in
+ * one go, so they are judged once after it.
+ */
+function judgeAgainstLivePlugins(store: EditorStore): () => void {
+  let pending: ReturnType<typeof setTimeout> | undefined
+  const unsubscribe = subscribePluginCatalog(() => {
+    pending ??= setTimeout(() => {
+      pending = undefined
+      store.getState().revalidateAll()
+      store.getState().recomputeDiagnostics()
+    }, 0)
+  })
+  return () => {
+    unsubscribe()
+    clearTimeout(pending)
+  }
 }
 
 function seedEditorStore({

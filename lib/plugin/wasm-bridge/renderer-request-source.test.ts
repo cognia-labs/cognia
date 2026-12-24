@@ -71,7 +71,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   __resetWasmRequestRegistryForTesting()
   mockAiGenerateText.mockResolvedValue({ text: "generated" })
-  mockWorkflowEmitEvent.mockResolvedValue({ ok: true, prefixedKind: "p:tick" })
+  mockWorkflowEmitEvent.mockResolvedValue({ accepted: true, runId: "run-1", duplicate: false })
 })
 
 afterEach(() => {
@@ -158,7 +158,7 @@ describe("request dispatch", () => {
 
     expect(mockWorkflowEmitEvent).toHaveBeenCalledTimes(1)
     expect(mockAiGenerateText).not.toHaveBeenCalled()
-    expect(h.responses()[0]).toMatchObject({ result: { ok: true } })
+    expect(h.responses()[0]).toMatchObject({ result: { accepted: true } })
   })
 
   it("answers an unknown operation with INVALID_REQUEST instead of hanging", async () => {

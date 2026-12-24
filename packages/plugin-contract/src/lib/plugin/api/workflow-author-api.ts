@@ -136,6 +136,11 @@ export interface PluginWorkflowAuthorAPI {
     command: PluginWorkflowEditorCommand
   ): PluginWorkflowEditorMutationResult
   stageProposal(input: StageWorkflowProposalInput): ProposalPayload
+  /**
+   * Lay out the open canvas. Nodes the user adds, moves or deletes meanwhile
+   * keep the user's state. Resolves with the number of nodes on the canvas, or
+   * 0 when no layout was applied: a newer one replaced it, or there is none.
+   */
   autoLayoutEditor(workflowId: string, direction?: AutoLayoutDirection): Promise<number>
   explainEditorValidation(workflowId: string): ExplainedValidation[]
   explainEditorLastRun(workflowId: string): ExplainedLastRun

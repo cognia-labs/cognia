@@ -310,6 +310,7 @@ describe("editor store — graph mutations", () => {
     __resetPluginCatalogForTesting()
     addPluginCatalogEntry({
       kind: "demo.action.format" as never,
+      typeVersion: 1,
       category: "plugin",
       label: "Format",
       description: "Format text",

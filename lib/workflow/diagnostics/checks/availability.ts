@@ -8,6 +8,8 @@
  *   • `pluginUnavailable` (warning) — a plugin-contributed node kind whose
  *     provider isn't currently installed/registered. Gated behind an injected
  *     predicate so this module stays pure.
+ *   • `pluginVersionUnavailable` (error) — the provider is installed but does
+ *     not serve the version the node was authored for, so the step would fail.
  *   • `kindRetired` (error) — an unavailable kind that this app used to
  *     provide and no longer does. Split out from `pluginUnavailable` because
  *     that message tells the user to install a plugin, which for a retired
@@ -49,14 +51,27 @@ export function checkCredentials(wf: VisualWorkflow): Diagnostic[] {
 
 export function checkKindAvailability(
   wf: VisualWorkflow,
-  isKindAvailable: (kind: string) => boolean
+  isKindAvailable: (kind: string) => boolean,
+  isVersionAvailable: (kind: string, typeVersion: number) => boolean = () => true
 ): Diagnostic[] {
   const out: Diagnostic[] = []
   for (const node of wf.nodes) {
     // Availability wins over retirement: the compatibility plugin re-registers
     // the retired kind strings, so a workflow whose provider is installed is
     // not broken and must not be reported as such.
-    if (isKindAvailable(node.type)) continue
+    if (isKindAvailable(node.type)) {
+      if (!isVersionAvailable(node.type, node.typeVersion)) {
+        out.push(
+          makeDiagnostic({
+            severity: "error",
+            code: "pluginVersionUnavailable",
+            nodeId: node.id,
+            messageParams: { kind: node.type, typeVersion: node.typeVersion },
+          })
+        )
+      }
+      continue
+    }
     const retired = retiredNodeKind(node.type)
     out.push(
       retired

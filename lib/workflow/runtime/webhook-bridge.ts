@@ -207,7 +207,8 @@ async function syncWorkflowTriggersNow(
     })
   )
   if (options.signal?.aborted) return
-  await syncPluginTriggerInstances(workflow)
+  const unserved = await syncPluginTriggerInstances(workflow)
+  if (unserved.length > 0) throw new Error(unserved.join("; "))
 }
 
 function validateTriggerForSync(node: WorkflowNode): void {

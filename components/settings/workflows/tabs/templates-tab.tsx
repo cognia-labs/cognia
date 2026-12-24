@@ -1,9 +1,7 @@
 "use client"
 
 import { useLiveQuery } from "dexie-react-hooks"
-import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
-import { useMemo, useState } from "react"
 import { PlayIcon, SparklesIcon } from "lucide-react"
 import { listTemplateWorkflows } from "@/lib/db/workflows"
 import { WorkflowCard } from "@/components/workflow/library/workflow-card"
@@ -12,39 +10,18 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
-import { usePlatform } from "@/hooks/use-platform"
 import { useTemplateCatalog } from "@/hooks/use-template-catalog"
-import { getTemplateRuntime } from "@/lib/templates/runtime"
+import { useCreateFromTemplate } from "@/hooks/workflow/use-create-from-template"
+import { isWorkflowNodeGroupDefinition } from "@/lib/workflow/node-groups/materialize"
 
 export function TemplatesTab() {
   const t = useTranslations("workflows.templateLibrary")
-  const router = useRouter()
-  const platform = usePlatform()
-  const runtime = useMemo(() => getTemplateRuntime(), [])
+  const { create, creating } = useCreateFromTemplate()
   const legacyTemplates = useLiveQuery(() => listTemplateWorkflows(), [])
-  const { definitions } = useTemplateCatalog({ domain: "workflow" })
-  const [creating, setCreating] = useState<string>()
-
-  const instantiate = async (definition: (typeof definitions)[number]) => {
-    setCreating(definition.contentHash)
-    try {
-      const plan = await runtime.service.preflight({
-        definitionId: definition.id,
-        ...(definition.version ? { version: definition.version } : {}),
-        platform: platform === "mobile" ? "mobile" : platform === "web" ? "web" : "desktop",
-        bindings: {},
-      })
-      if (plan.status !== "ready") {
-        router.push(`/templates?definition=${encodeURIComponent(definition.id)}`)
-        return
-      }
-      const result = await runtime.service.instantiate({ plan, confirmed: false })
-      const workflowId = result.resources.find((resource) => resource.domain === "workflow")?.id
-      if (workflowId) router.push(`/workflows/editor?id=${encodeURIComponent(workflowId)}`)
-    } finally {
-      setCreating(undefined)
-    }
-  }
+  // A node group is inserted into an open canvas; it is not a workflow to create.
+  const definitions = useTemplateCatalog({ domain: "workflow" }).definitions.filter(
+    (definition) => !isWorkflowNodeGroupDefinition(definition)
+  )
 
   if (legacyTemplates === undefined && definitions.length === 0) {
     return (
@@ -89,7 +66,7 @@ export function TemplatesTab() {
               </p>
               <Button
                 size="sm"
-                onClick={() => void instantiate(definition)}
+                onClick={() => void create(definition)}
                 disabled={creating === definition.contentHash}
               >
                 <PlayIcon className="size-4" />

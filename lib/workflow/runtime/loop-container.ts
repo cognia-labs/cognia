@@ -44,6 +44,8 @@ import type {
   WorkflowRunSecurityContext,
   WorkflowTriggeredFrom,
 } from "@cognia/plugin-contract/types/workflow/visual"
+import type { WorkflowHookRun } from "@cognia/plugin-contract/types/plugin/plugin-hooks"
+import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import type { LoopItemError, LoopNodeParams } from "@cognia/plugin-contract/types/workflow/visual"
 import type { WorkflowExecutionBinding } from "@cognia/plugin-contract/types/workflow/deployment"
 import { resolveDeep, resolveExpression } from "./expression"
@@ -107,6 +109,8 @@ export interface RunLoopContainerInput {
    * plus outer iterations). Each iteration adds its own approvals on top.
    */
   approvedApprovalIds: ReadonlySet<string>
+  /** Which run, attempt and enclosing rounds the body's node hooks report. */
+  hookRun: Omit<WorkflowHookRun, "source" | "outcome">
 }
 
 export interface LoopContainerExecution {
@@ -479,6 +483,11 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
   // Approvals this iteration's own body approved, on top of the enclosing
   // scope's. Never shared across iterations: each item is approved on its own.
   const approvedApprovals = new Set(input.approvedApprovalIds)
+  const hooks = getPluginEventHooks()
+  const roundRun: RunLoopContainerInput["hookRun"] = {
+    ...input.hookRun,
+    iterations: [...(input.hookRun.iterations ?? []), { loopId, index: iterationIndex }],
+  }
 
   /** Steps leading into `id` that have neither run nor been skipped yet. */
   const awaited = (id: string): string[] => [
@@ -504,6 +513,29 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
     }
   }
 
+  // The orchestrator reports the steps it schedules itself; these are the same
+  // events for the steps of this round.
+  const reportStart = (child: WorkflowNode, replayed: boolean): void =>
+    hooks.dispatchWorkflowNodeStart(input.workflow.id, child.id, child.type, {
+      ...roundRun,
+      source: replayed ? "replay" : "native",
+    })
+  const reportComplete = (
+    child: WorkflowNode,
+    result: { output: unknown; fromCache: boolean }
+  ): void =>
+    hooks.dispatchWorkflowNodeComplete(input.workflow.id, child.id, child.type, result.output, {
+      ...roundRun,
+      source: result.fromCache ? "replay" : "native",
+    })
+  const reportError = (child: WorkflowNode, err: unknown): void =>
+    hooks.dispatchWorkflowNodeError(
+      input.workflow.id,
+      child.id,
+      err instanceof Error ? err : new Error(String(err)),
+      { ...roundRun, source: "native" }
+    )
+
   const runChild = async (child: WorkflowNode): Promise<void> => {
     if (child.data.disabled) {
       skipped.add(child.id)
@@ -513,16 +545,25 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
     // Nested container — recurse with a namespaced id so its cache key and
     // event provenance stay unique per outer iteration.
     if (child.type === "flow.loop") {
-      const nested = await runLoopContainer({
-        ...input,
-        node: child,
-        upstream: { ...input.upstream, ...outputs, ...input.extraUpstream },
-        nodesOutputs: { ...input.nodesOutputs, ...outputs },
-        cache: new PrefixedCache(input.cache, `${loopId}#${iterationIndex}#`),
-        approvedApprovalIds: approvedApprovals,
-      })
-      outputs[child.id] = nested.output
-      completed.add(child.id)
+      const cache = new PrefixedCache(input.cache, `${loopId}#${iterationIndex}#`)
+      reportStart(child, cache.has(child.id))
+      try {
+        const nested = await runLoopContainer({
+          ...input,
+          node: child,
+          upstream: { ...input.upstream, ...outputs, ...input.extraUpstream },
+          nodesOutputs: { ...input.nodesOutputs, ...outputs },
+          cache,
+          approvedApprovalIds: approvedApprovals,
+          hookRun: roundRun,
+        })
+        outputs[child.id] = nested.output
+        completed.add(child.id)
+        reportComplete(child, nested)
+      } catch (err) {
+        reportError(child, err)
+        throw err
+      }
       return
     }
 
@@ -548,6 +589,7 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
       )
     }
     let release: (() => void) | undefined
+    reportStart(child, input.cache.has(memoKey))
     try {
       const missing = awaited(child.id)
       if (joinWaits.expired(child.id) && missing.length > 0) {
@@ -599,6 +641,7 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
       })
       outputs[child.id] = result.output
       completed.add(child.id)
+      reportComplete(child, result)
       if (child.type === "action.approval.request" && isApproved(result.decision)) {
         approvedApprovals.add(child.id)
       }
@@ -631,6 +674,7 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
         if (!firstError) firstError = err
         return
       }
+      reportError(child, err)
       // The run was stopped, and this step with it: not a failure its error
       // handling may turn into a result.
       if (input.signal.aborted) {

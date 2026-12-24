@@ -1036,6 +1036,17 @@ export const HOOK_POINT_PERMISSIONS: Readonly<
   onExternalAgentToolCall: "agent:external:read",
   onExternalAgentError: "agent:external:read",
   onExternalAgentConfigChange: "agent:external:read",
+  // Workflow run hooks carry workflow names, trigger payloads and step
+  // outputs, the content the Canvas workbench snapshots guard with
+  // `workflow:read`. The registry hooks only name node kinds and stay open.
+  onWorkflowStart: "workflow:read",
+  onWorkflowStepComplete: "workflow:read",
+  onWorkflowComplete: "workflow:read",
+  onWorkflowError: "workflow:read",
+  onWorkflowNodeStart: "workflow:read",
+  onWorkflowNodeComplete: "workflow:read",
+  onWorkflowNodeError: "workflow:read",
+  onWorkflowTriggerFired: "workflow:read",
 }
 
 /** The permission a hook's delivery requires, if any. */

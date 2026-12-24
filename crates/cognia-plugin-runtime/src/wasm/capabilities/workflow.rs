@@ -15,12 +15,13 @@ use super::require;
 /// Generic payload cap for one emitted event.
 pub const MAX_PAYLOAD_BYTES: usize = 4 * 1024 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PendingTriggerEvent {
     pub plugin_id: String,
     pub workflow_id: String,
     pub kind: String,
-    pub payload: Vec<u8>,
+    /// The guest's bytes as JSON. An event without a payload carries `null`.
+    pub payload: serde_json::Value,
 }
 
 /// Check the capability, validate, then package the inbound emit-event call.
@@ -56,6 +57,18 @@ pub fn prepare(
             ),
         ));
     }
+    // A run stores its trigger payload as JSON and expressions read into it, so
+    // other bytes have no faithful form to hand over.
+    let payload = if payload.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_slice(&payload).map_err(|error| {
+            coded(
+                WasmErrorCode::InvalidRequest,
+                format!("workflow.emit-event: payload is not valid JSON: {error}"),
+            )
+        })?
+    };
     Ok(PendingTriggerEvent {
         plugin_id: state.plugin_id.clone(),
         workflow_id,
@@ -105,16 +118,31 @@ mod tests {
         let err = prepare(&s, "wf".into(), "k".into(), big).unwrap_err();
         assert!(err.starts_with("PAYLOAD_TOO_LARGE: "));
         // Exactly at the cap is fine.
-        assert!(prepare(&s, "wf".into(), "k".into(), vec![0u8; MAX_PAYLOAD_BYTES]).is_ok());
+        let mut at_cap = vec![b' '; MAX_PAYLOAD_BYTES];
+        at_cap[0] = b'1';
+        assert!(prepare(&s, "wf".into(), "k".into(), at_cap).is_ok());
     }
 
     #[test]
     fn prepare_packages_pending_event() {
         let s = st("demo");
-        let ev = prepare(&s, "wf-1".into(), "tick".into(), vec![1, 2, 3]).unwrap();
+        let ev = prepare(&s, "wf-1".into(), "tick".into(), br#"{"n":[1,2]}"#.to_vec()).unwrap();
         assert_eq!(ev.plugin_id, "demo");
         assert_eq!(ev.workflow_id, "wf-1");
         assert_eq!(ev.kind, "tick");
-        assert_eq!(ev.payload, vec![1, 2, 3]);
+        assert_eq!(ev.payload, serde_json::json!({ "n": [1, 2] }));
+    }
+
+    #[test]
+    fn a_payload_is_json_or_absent() {
+        let s = st("demo");
+        let payload = |bytes: &[u8]| prepare(&s, "wf".into(), "k".into(), bytes.to_vec());
+        assert_eq!(payload(b"").unwrap().payload, serde_json::Value::Null);
+        assert_eq!(payload(b"null").unwrap().payload, serde_json::Value::Null);
+        assert_eq!(payload(b"\"hi\"").unwrap().payload, serde_json::json!("hi"));
+        for bytes in [&b"hi"[..], &b"{\"n\":"[..], &[0xff, 0xfe][..]] {
+            let err = payload(bytes).unwrap_err();
+            assert!(err.starts_with("INVALID_REQUEST: "), "{err}");
+        }
     }
 }

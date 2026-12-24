@@ -1,3 +1,5 @@
+import type { PluginManifestWorkflowsBlock } from "@cognia/plugin-contract/types/plugin/plugin-workflow"
+
 import { getContributionsForCapability, getAllContributions } from "./capability-contributions"
 
 describe("getContributionsForCapability", () => {
@@ -67,18 +69,18 @@ describe("getContributionsForCapability", () => {
     ).toEqual([{ id: "demo-echo", label: "Demo Echo Protocol" }, { id: "bare" }])
   })
 
-  it("resolves workflow node executors via the workflows block", () => {
-    const manifest = {
-      workflows: {
-        nodeExecutors: [{ id: "node-a" }, { id: "node-b", name: "Node B" }],
-        triggers: [{ id: "trig-a" }],
-      },
+  it("names the workflow nodes and triggers a manifest declares", () => {
+    const base = { typeVersion: 1, description: "", iconName: "Box" as const, paramsSchema: {} }
+    const workflows: PluginManifestWorkflowsBlock = {
+      nodes: [{ ...base, kind: "action.format", label: "Format", category: "plugin" }],
+      triggers: [{ ...base, kind: "trigger.saved", label: "File saved" }],
     }
-    expect(getContributionsForCapability(manifest, "workflow")).toEqual([
-      { id: "node-a" },
-      { id: "node-b", label: "Node B" },
+    expect(getContributionsForCapability({ workflows }, "workflow")).toEqual([
+      { id: "action.format", label: "Format" },
     ])
-    expect(getContributionsForCapability(manifest, "workflow-trigger")).toEqual([{ id: "trig-a" }])
+    expect(getContributionsForCapability({ workflows }, "workflow-trigger")).toEqual([
+      { id: "trigger.saved", label: "File saved" },
+    ])
   })
 
   it("counts the overlay capabilities (character-pack/subagent/team-template/shared-memory/workflow-template)", () => {

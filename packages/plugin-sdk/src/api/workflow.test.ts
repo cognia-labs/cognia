@@ -1,12 +1,18 @@
+import { prefixPluginKind } from "./workflow"
 import type { PluginNodeDef, PluginTriggerDef, PluginManifestWorkflowsBlock } from "./workflow"
 
 /**
- * The workflow capability surface is type-only — the runtime API lives on
+ * Apart from `prefixPluginKind` the surface is types — the runtime API lives on
  * `PluginContext.workflow` and is re-exported under
  * `@cognia/plugin-sdk/context`. These compile-only assertions catch
  * upstream renames in `types/plugin/plugin-workflow.ts`.
  */
 describe("plugin-sdk: api/workflow", () => {
+  it("names a contribution the way the host does", () => {
+    expect(prefixPluginKind("acme", "action.fetchPage")).toBe("acme.action.fetchPage")
+    expect(prefixPluginKind("acme", "trigger.newTicket")).toBe("trigger.acme.newTicket")
+  })
+
   it("re-exports the node + trigger def shapes", () => {
     const node = {
       kind: "action.test",

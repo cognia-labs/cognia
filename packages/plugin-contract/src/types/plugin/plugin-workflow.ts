@@ -30,14 +30,22 @@ export type PluginNodeExecuteFn = (ctx: StepExecutionContext) => Promise<StepExe
 
 /**
  * A node definition the plugin contributes to the workflow editor catalog.
- * `kind` is automatically prefixed with `<pluginId>.` at registration time
- * to prevent collisions, so plugin authors should provide a short
- * unprefixed identifier (e.g., `"action.fetchPage"`).
+ * The host namespaces `kind` with the plugin id at registration: the plugin
+ * `acme.fetch` registering `"action.fetchPage"` provides
+ * `"acme.fetch.action.fetchPage"`. Plugin authors write the short form
+ * everywhere; only a saved workflow and a workflow template name the full one.
  */
 export interface PluginNodeDef {
-  /** Unprefixed kind (e.g. `"action.fetchPage"`). Runtime prefixes pluginId. */
+  /**
+   * Unprefixed kind (e.g. `"action.fetchPage"`): dotted segments of letters,
+   * digits, `-` and `_`.
+   */
   kind: string
-  /** Definition version — bump when params schema changes incompatibly. */
+  /**
+   * Definition version — bump when params schema changes incompatibly. A
+   * workflow keeps the version its node was authored with, so register every
+   * version you still support; each is its own params contract and executor.
+   */
   typeVersion: number
   /**
    * Editor category. Most plugin nodes use `"plugin"` so they land in the
@@ -66,8 +74,11 @@ export interface PluginNodeDef {
   /** Search keywords beyond label/description. Optional. */
   keywords?: string[]
   /**
-   * JSON Schema describing the node's params. Drives the auto-generated
-   * inspector form when the plugin doesn't supply a custom config component.
+   * JSON Schema (draft-07) of the node's params. It draws the inspector form
+   * when the plugin doesn't supply a custom config component, and it is the
+   * executor's contract: the editor and publishing check what the author
+   * wrote, and a step whose resolved params do not match fails before
+   * `execute`. `format` only picks the form control and is not checked.
    */
   paramsSchema: Record<string, unknown>
   /** Default param values inserted when the node is dropped on the canvas. */
@@ -97,6 +108,48 @@ export interface PluginTriggerHandle {
   stop(): Promise<void> | void
 }
 
+/** What identifies an emitted event. */
+export interface PluginTriggerEmitOptions {
+  /**
+   * The event's own id at its source, such as a delivery or message id. A
+   * second emission with the same id for the same trigger joins the run the
+   * first one started. Without an id every emission is a new event.
+   */
+  eventId?: string
+}
+
+/** Why an emitted event started nothing. */
+export type PluginTriggerRejection =
+  /** The plugin has no live trigger of this kind at the version published. */
+  | "not-registered"
+  /** The user muted this trigger for the workflow. */
+  | "muted"
+  /** The user paused the workflow or this trigger. */
+  | "paused"
+  /** The workflow has no active published version. */
+  | "not-deployed"
+  /** The published version has no enabled node of this kind (or with this id). */
+  | "trigger-node-not-found"
+  /** The published version has several; name one with `triggerId`. */
+  | "ambiguous-trigger"
+  /** The published version changed and no longer binds this trigger. */
+  | "trigger-binding-invalid"
+  /** The workflow's concurrency limit and queue are full; a later emission may pass. */
+  | "at-capacity"
+  /** The runtime failed to accept the event. */
+  | "dispatch-failed"
+
+/**
+ * What the runtime did with an emitted event, known as soon as it is durably
+ * accepted or declined. The run itself continues afterwards.
+ */
+export type PluginTriggerEmitResult =
+  /** A run on this device; `duplicate` when an earlier event with this id started it. */
+  | { accepted: true; runId: string; duplicate: boolean }
+  /** Handed to the device the workflow is placed on, which starts the run. */
+  | { accepted: true; dispatchId: string }
+  | { accepted: false; reason: PluginTriggerRejection }
+
 export interface PluginTriggerStartContext {
   /** The workflow this trigger feeds. */
   workflowId: string
@@ -105,11 +158,11 @@ export interface PluginTriggerStartContext {
   /** Workflow author's per-instance trigger params. */
   params: Record<string, unknown>
   /**
-   * Emit a trigger event. The host wraps this into a full `TriggerEvent`
-   * and dispatches it to the orchestrator (and, in headless mode, the
-   * Rust scheduler).
+   * Emit a trigger event for this exact trigger node. Resolves with what the
+   * runtime did with it and never rejects, so a source that does not care can
+   * ignore the result.
    */
-  emit(payload: unknown): void
+  emit(payload: unknown, options?: PluginTriggerEmitOptions): Promise<PluginTriggerEmitResult>
   /** Aborted on plugin teardown so long-poll loops can wind down cleanly. */
   signal: AbortSignal
   /** Plugin-scoped logger; lines flow through the host's audit log. */
@@ -124,7 +177,11 @@ export interface PluginTriggerLogger {
 }
 
 export interface PluginTriggerDef {
-  /** Unprefixed kind (e.g. `"trigger.cronEx"`). Runtime prefixes pluginId. */
+  /**
+   * Unprefixed kind, starting with `trigger.` (e.g. `"trigger.cronEx"`). The
+   * host puts the plugin id after that segment: the plugin `acme.fetch`
+   * provides `"trigger.acme.fetch.cronEx"`.
+   */
   kind: string
   typeVersion: number
   /**

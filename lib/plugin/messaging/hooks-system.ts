@@ -77,6 +77,7 @@ import type {
   ConnectorHookDecision,
   ConnectorInboundHookPayload,
   ConnectorOutboundHookPayload,
+  WorkflowHookEvents,
 } from "@cognia/plugin-contract/types/plugin/plugin-hooks"
 import type { Project, KnowledgeFile } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { Artifact } from "@cognia/plugin-contract/types/artifact/artifact"
@@ -103,6 +104,24 @@ import type { InboundLabel } from "@cognia/plugin-contract/types/connectors/inbo
 // =============================================================================
 // Unified Types
 // =============================================================================
+
+/**
+ * A hook payload value nobody else holds. `structuredClone` keeps only the
+ * built-in part of an error, and plugins read an error's own name and fields.
+ */
+function copyHookValue(value: unknown): unknown {
+  if (!(value instanceof Error)) return structuredClone(value)
+  const copy = new Error(value.message, { cause: value.cause })
+  for (const key of ["name", "stack", ...Object.keys(value)]) {
+    Object.defineProperty(copy, key, {
+      value: (value as unknown as Record<string, unknown>)[key],
+      configurable: true,
+      enumerable: key !== "name" && key !== "stack",
+      writable: true,
+    })
+  }
+  return copy
+}
 
 /**
  * Unified priority system for hook execution order
@@ -1806,8 +1825,26 @@ export class PluginEventHooks {
   // Workflow Hooks
   // =============================================================================
 
+  /**
+   * Tell observers about a workflow run. The payload is copied when the event
+   * happens and again for each plugin, so what one plugin does to it reaches
+   * neither the run nor another plugin.
+   */
+  private observeWorkflow<K extends keyof WorkflowHookEvents>(
+    hookName: K,
+    ...args: Parameters<NonNullable<WorkflowHookEvents[K]>>
+  ): void {
+    if (!hasHookContributor(hookName)) return
+    const snapshot = args.map(copyHookValue)
+    void this.executeHook(hookName, (hooks) =>
+      (hooks[hookName] as ((...args: unknown[]) => void) | undefined)?.(
+        ...snapshot.map(copyHookValue)
+      )
+    )
+  }
+
   dispatchWorkflowStart(workflowId: string, name: string, run: WorkflowHookRun) {
-    this.executeHook("onWorkflowStart", (hooks) => hooks.onWorkflowStart?.(workflowId, name, run))
+    this.observeWorkflow("onWorkflowStart", workflowId, name, run)
   }
 
   dispatchWorkflowStepComplete(
@@ -1816,9 +1853,7 @@ export class PluginEventHooks {
     result: unknown,
     run: WorkflowHookRun
   ) {
-    this.executeHook("onWorkflowStepComplete", (hooks) =>
-      hooks.onWorkflowStepComplete?.(workflowId, stepIndex, result, run)
-    )
+    this.observeWorkflow("onWorkflowStepComplete", workflowId, stepIndex, result, run)
   }
 
   dispatchWorkflowComplete(
@@ -1827,13 +1862,11 @@ export class PluginEventHooks {
     result: unknown,
     run: WorkflowHookRun
   ) {
-    this.executeHook("onWorkflowComplete", (hooks) =>
-      hooks.onWorkflowComplete?.(workflowId, success, result, run)
-    )
+    this.observeWorkflow("onWorkflowComplete", workflowId, success, result, run)
   }
 
   dispatchWorkflowError(workflowId: string, error: Error, run: WorkflowHookRun) {
-    this.executeHook("onWorkflowError", (hooks) => hooks.onWorkflowError?.(workflowId, error, run))
+    this.observeWorkflow("onWorkflowError", workflowId, error, run)
   }
 
   dispatchWorkflowNodeStart(
@@ -1842,9 +1875,7 @@ export class PluginEventHooks {
     nodeType: string,
     run: WorkflowHookRun
   ) {
-    this.executeHook("onWorkflowNodeStart", (hooks) =>
-      hooks.onWorkflowNodeStart?.(workflowId, nodeId, nodeType, run)
-    )
+    this.observeWorkflow("onWorkflowNodeStart", workflowId, nodeId, nodeType, run)
   }
 
   dispatchWorkflowNodeComplete(
@@ -1854,9 +1885,7 @@ export class PluginEventHooks {
     output: unknown,
     run: WorkflowHookRun
   ) {
-    this.executeHook("onWorkflowNodeComplete", (hooks) =>
-      hooks.onWorkflowNodeComplete?.(workflowId, nodeId, nodeType, output, run)
-    )
+    this.observeWorkflow("onWorkflowNodeComplete", workflowId, nodeId, nodeType, output, run)
   }
 
   dispatchWorkflowNodeError(
@@ -1865,15 +1894,11 @@ export class PluginEventHooks {
     error: Error,
     run: WorkflowHookRun
   ) {
-    this.executeHook("onWorkflowNodeError", (hooks) =>
-      hooks.onWorkflowNodeError?.(workflowId, nodeId, error, run)
-    )
+    this.observeWorkflow("onWorkflowNodeError", workflowId, nodeId, error, run)
   }
 
   dispatchWorkflowTriggerFired(workflowId: string, triggerKind: string, payload: unknown) {
-    this.executeHook("onWorkflowTriggerFired", (hooks) =>
-      hooks.onWorkflowTriggerFired?.(workflowId, triggerKind, payload)
-    )
+    this.observeWorkflow("onWorkflowTriggerFired", workflowId, triggerKind, payload)
   }
 
   // =============================================================================

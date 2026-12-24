@@ -3925,6 +3925,30 @@ describe("PluginManager", () => {
         tools: [
           { name: "do_thing", description: "Does a thing", parametersSchema: { type: "object" } },
         ],
+        workflows: {
+          nodes: [
+            {
+              kind: "action.format",
+              typeVersion: 1,
+              category: "plugin",
+              label: "Format",
+              description: "x",
+              iconName: "Box",
+              paramsSchema: { type: "object" },
+              requires: ["shell"],
+            },
+          ],
+          triggers: [
+            {
+              kind: "trigger.saved",
+              typeVersion: 1,
+              label: "Saved",
+              description: "x",
+              iconName: "Box",
+              paramsSchema: { type: "object" },
+            },
+          ],
+        },
       }
 
       const store = {
@@ -4007,6 +4031,21 @@ describe("PluginManager", () => {
         expect.objectContaining({ name: "demo.wasm.tools:do_thing" })
       )
       expect(manager.getRegistry().getTool("demo.wasm.tools:do_thing")).toBeDefined()
+
+      // Its declared node runs, its declared trigger takes the guest's events,
+      // and both go with the plugin.
+      const { getExecutor } = await import("@/lib/workflow/nodes/registry")
+      const { nodeCatalogEntry } = await import("@/lib/workflow/nodes/catalog")
+      const { listPluginTriggers } = await import("@/lib/workflow/triggers/registry")
+      const triggers = () => listPluginTriggers().map((reg) => `${reg.pluginId}:${reg.kind}`)
+      const nodeKind = "demo.wasm.tools.action.format" as never
+      expect(getExecutor(nodeKind, 1)).toBeDefined()
+      expect(nodeCatalogEntry(nodeKind, 1).requires).toEqual(["shell"])
+      expect(triggers()).toContain("demo.wasm.tools:trigger.demo.wasm.tools.saved")
+      const { teardownPluginWorkflowRegistrations } = await import("./context")
+      await teardownPluginWorkflowRegistrations("demo.wasm.tools")
+      expect(getExecutor(nodeKind, 1)).toBeUndefined()
+      expect(triggers()).not.toContain("demo.wasm.tools:trigger.demo.wasm.tools.saved")
     })
 
     it("fails WASM activation projection when the loaded runtime has no generation", () => {

@@ -1432,6 +1432,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
                 ...(executionBinding ? { executionBinding } : {}),
                 ...(triggeredBy ? { triggeredBy } : {}),
                 approvedApprovalIds: approvedApprovals,
+                hookRun: { runId, attempt },
               })
             : await runStep({
                 workflow: validated as VisualWorkflow,

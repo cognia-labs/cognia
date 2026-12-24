@@ -551,14 +551,52 @@ describe("dispatchTrigger", () => {
     spy.mockRestore()
   })
 
-  it("does not throw when the workflow is missing", async () => {
+  it("reports the receipt, and fires the hook once for a redelivered occurrence", async () => {
+    const wf = await createWorkflow({
+      name: "hook",
+      nodes: [
+        {
+          id: "trg_hook",
+          type: "trigger.webhook",
+          typeVersion: 1,
+          position: { x: 0, y: 0 },
+          data: { label: "hook", params: { path: "hook" } },
+        },
+      ],
+      edges: [],
+    })
+    await publishWorkflow(wf.id, 1)
+    const spy = jest.spyOn(getPluginEventHooks(), "dispatchWorkflowTriggerFired")
+    const event: TriggerEvent = {
+      workflowId: wf.id,
+      kind: "trigger.webhook",
+      triggerId: "trg_hook",
+      payload: {},
+      originAt: 1,
+      occurrenceKey: "delivery-1",
+    }
+    const first = await dispatchTrigger(event)
+    const again = await dispatchTrigger({ ...event, originAt: 2 })
+    expect(first).toEqual({ kind: "admitted", receipt: { kind: "run", runId: expect.any(String) } })
+    expect(again).toEqual({
+      kind: "admitted",
+      receipt: { ...(first as { receipt: object }).receipt, reused: true },
+    })
+    expect(spy).toHaveBeenCalledTimes(1)
+    spy.mockRestore()
+  })
+
+  it("says that a workflow with no published version ran nothing", async () => {
     const trigger: TriggerEvent = {
       workflowId: "wf_does_not_exist",
       kind: "trigger.cron",
       payload: {},
       originAt: Date.now(),
     }
-    await expect(dispatchTrigger(trigger)).resolves.toBeUndefined()
+    await expect(dispatchTrigger(trigger)).resolves.toEqual({
+      kind: "ignored",
+      reason: "not-deployed",
+    })
     const runs = await getDb().workflowRuns.toArray()
     expect(runs).toEqual([])
   })

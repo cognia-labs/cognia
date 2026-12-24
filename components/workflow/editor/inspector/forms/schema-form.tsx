@@ -18,6 +18,10 @@
  *   • Anything unrecognised — JSON textarea fallback so users always have
  *     a way to edit.
  *
+ * What the form shows is what `params` holds: opening it writes each field's
+ * `default` (and the off switch or empty list of a required one), and emptying
+ * a box unsets the field unless its schema accepts an empty string.
+ *
  * Field metadata (`title`, `description`, `default`, `examples[0]`) maps to
  * label / hint / default value / placeholder. The schema's top-level
  * `required: string[]` drives the asterisk + `name` plumbing on `Field`.
@@ -43,7 +47,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { getProviderDisplayName } from "@/lib/ai/icons"
-import { Field, FieldGroup, patchParam } from "./shared"
+import { Field, FieldGroup } from "./shared"
 import { ExpressionField } from "./shared/expression-field"
 
 // ── Schema typing ──────────────────────────────────────────────────────────
@@ -64,6 +68,7 @@ export interface JsonSchema {
   multipleOf?: number
   minLength?: number
   maxLength?: number
+  pattern?: string
 }
 
 /**
@@ -95,6 +100,36 @@ interface FieldText {
 }
 
 const NONE_SENTINEL = "__schema_form_none__"
+
+/** `params` with one field written, or removed when it has no value. */
+function withField(
+  params: Record<string, unknown>,
+  key: string,
+  value: unknown
+): Record<string, unknown> {
+  if (value !== undefined) return { ...params, [key]: value }
+  const { [key]: _unset, ...rest } = params
+  return rest
+}
+
+/** What an emptied box means: an empty string where the schema has room for one. */
+function textValue(schema: JsonSchema, text: string): string | undefined {
+  if (text !== "") return text
+  const accepted =
+    !schema.enum &&
+    !schema.minLength &&
+    (schema.pattern === undefined || new RegExp(schema.pattern).test(""))
+  return accepted ? "" : undefined
+}
+
+/** The value a field already shows before anyone touches it. */
+function initialValue(schema: JsonSchema, required: boolean): unknown {
+  if (schema.default !== undefined) return schema.default
+  if (!required) return undefined
+  if (schema.type === "boolean") return false
+  if (schema.type === "array" && schema.items?.type === "string") return []
+  return undefined
+}
 
 function isNumeric(s: JsonSchema): boolean {
   return s.type === "number" || s.type === "integer"
@@ -146,7 +181,7 @@ function StringField({
       <Field label={text.label} htmlFor={id} hint={text.hint} name={name} required={required}>
         <Select
           value={str || undefined}
-          onValueChange={(v) => onChange(v === NONE_SENTINEL ? "" : v)}
+          onValueChange={(v) => onChange(v === NONE_SENTINEL ? undefined : v)}
         >
           <SelectTrigger id={id}>
             <SelectValue placeholder={placeholder ?? t("selectPlaceholder")} />
@@ -170,7 +205,7 @@ function StringField({
         <ExpressionField
           id={id}
           value={str}
-          onChange={onChange}
+          onChange={(next) => onChange(textValue(schema, next))}
           multiline
           rows={3}
           placeholder={placeholder}
@@ -185,7 +220,7 @@ function StringField({
         <Textarea
           id={id}
           value={str}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => onChange(textValue(schema, e.target.value))}
           rows={3}
           placeholder={placeholder}
           maxLength={schema.maxLength}
@@ -209,7 +244,7 @@ function StringField({
         id={id}
         type={inputType}
         value={str}
-        onChange={(e) => onChange(e.target.value)}
+        onChange={(e) => onChange(textValue(schema, e.target.value))}
         placeholder={placeholder}
         maxLength={schema.maxLength}
         minLength={schema.minLength}
@@ -234,22 +269,22 @@ function NumberField({
   required: boolean
 }) {
   const id = useId()
-  const num =
-    typeof value === "number" && Number.isFinite(value)
-      ? value
-      : typeof schema.default === "number"
-        ? schema.default
-        : 0
+  const num = typeof value === "number" && Number.isFinite(value) ? value : ""
   return (
     <Field label={text.label} htmlFor={id} hint={text.hint} name={name} required={required}>
       <Input
         id={id}
         type="number"
         value={num}
+        placeholder={placeholderFor(schema)}
         min={schema.minimum}
         max={schema.maximum}
         step={schema.multipleOf ?? (schema.type === "integer" ? 1 : undefined)}
         onChange={(e) => {
+          if (e.target.value === "") {
+            onChange(undefined)
+            return
+          }
           const parsed = Number(e.target.value)
           if (Number.isNaN(parsed)) return
           onChange(schema.type === "integer" ? Math.round(parsed) : parsed)
@@ -261,21 +296,19 @@ function NumberField({
 
 function BooleanField({
   name,
-  schema,
   text,
   value,
   onChange,
   required,
 }: {
   name: string
-  schema: JsonSchema
   text: FieldText
   value: unknown
   onChange: (v: unknown) => void
   required: boolean
 }) {
   const id = useId()
-  const checked = typeof value === "boolean" ? value : Boolean(schema.default)
+  const checked = value === true
   return (
     <Field label={text.label} htmlFor={id} hint={text.hint} name={name} required={required}>
       <Switch id={id} checked={checked} onCheckedChange={onChange} aria-label={text.label} />
@@ -425,10 +458,11 @@ function ObjectFields({
     let mutated = false
     let next = params
     for (const [key, sub] of Object.entries(schema.properties)) {
-      if (sub.default !== undefined && !(key in params)) {
-        next = patchParam(next, key, sub.default)
-        mutated = true
-      }
+      if (key in params) continue
+      const initial = initialValue(sub, schema.required?.includes(key) === true)
+      if (initial === undefined) continue
+      next = withField(next, key, initial)
+      mutated = true
     }
     if (mutated) onChange(next)
     // We deliberately depend only on the schema reference + initial params
@@ -442,7 +476,7 @@ function ObjectFields({
   return (
     <FieldGroup>
       {Object.entries(props).map(([key, sub]) => {
-        const childOnChange = (v: unknown) => onChange(patchParam(params, key, v))
+        const childOnChange = (v: unknown) => onChange(withField(params, key, v))
         const value = params[key]
         const isReq = required.has(key)
         const fieldPath = [...path, key]
@@ -456,7 +490,7 @@ function ObjectFields({
               <ObjectFields
                 schema={sub}
                 params={(value as Record<string, unknown>) ?? {}}
-                onChange={(nested) => onChange(patchParam(params, key, nested))}
+                onChange={(nested) => onChange(withField(params, key, nested))}
                 messages={messages}
                 path={fieldPath}
               />
@@ -495,7 +529,6 @@ function ObjectFields({
             <BooleanField
               key={key}
               name={key}
-              schema={sub}
               text={text}
               value={value}
               onChange={childOnChange}

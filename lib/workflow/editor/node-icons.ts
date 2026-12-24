@@ -33,7 +33,10 @@ function iconFromCatalogName(name: string | undefined): LucideIcon | null {
   return resolveLucideIcon(name)
 }
 
-export function getNodeIcon(kind: WorkflowNodeKind | undefined | null): LucideIcon {
+export function getNodeIcon(
+  kind: WorkflowNodeKind | undefined | null,
+  typeVersion?: number
+): LucideIcon {
   if (!kind) return FALLBACK_NODE_ICON
-  return iconFromCatalogName(nodeCatalogEntry(kind).iconName) ?? FALLBACK_NODE_ICON
+  return iconFromCatalogName(nodeCatalogEntry(kind, typeVersion).iconName) ?? FALLBACK_NODE_ICON
 }

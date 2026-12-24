@@ -13,6 +13,7 @@
 import { z } from "zod"
 import {
   DEFAULT_MAX_CONCURRENCY,
+  isWorkflowNodeKind,
   WORKFLOW_NODE_KINDS,
   type VisualWorkflow,
   type WorkflowNodeKind,
@@ -21,16 +22,11 @@ import { validateConnection } from "@/lib/workflow/editor/connection-validator"
 import { defaultTypeVersionFor } from "@/lib/workflow/editor/node-handles"
 import { createGraphScope } from "./graph-scope"
 
-const workflowNodeKindSchema = z.custom<WorkflowNodeKind>(
-  (val) =>
-    typeof val === "string" &&
-    (WORKFLOW_NODE_KINDS.includes(val as WorkflowNodeKind) ||
-      // Plugin-contributed kinds: <prefix>.<...>. We accept them at the
-      // envelope layer; the registry will reject if the prefix isn't known
-      // when the workflow runs.
-      /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/.test(val)),
-  { message: "Invalid node kind" }
-)
+// A plugin kind is accepted by shape here; whether anything provides it is the
+// registry's answer when the workflow runs.
+const workflowNodeKindSchema = z.custom<WorkflowNodeKind>(isWorkflowNodeKind, {
+  message: "Invalid node kind",
+})
 
 const positionSchema = z.object({
   x: z.number().finite(),

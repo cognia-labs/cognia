@@ -25,6 +25,7 @@
   "orphanNode": "Not reachable from any trigger; it will never run.",
   "parentNotContainer": "Its container ({parentId}) isn't a loop container.",
   "pluginUnavailable": "The plugin providing this node ({kind}) isn't installed.",
+  "pluginVersionUnavailable": "The installed plugin no longer provides version {typeVersion} of {kind}. Add the node again to use the current version.",
   "revealOnCanvas": "Reveal on canvas",
   "runWithWarnings": "Running with {count} warning(s).",
   "savedWithWarnings": "Saved with {count} warning(s).",

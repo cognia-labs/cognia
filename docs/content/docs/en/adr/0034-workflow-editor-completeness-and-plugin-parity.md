@@ -52,14 +52,15 @@ runtime, but four gaps blocked "feature completeness":
 - **Plugin parity (ADR-0032 mirror).** A new `workflow-template` overlay
   capability: `PluginWorkflowTemplateDef` + `workflow-template-registry` +
   `validateWorkflowTemplateRequires` (non-blocking warnings) +
-  `projectPluginWorkflowTemplate` + `defineWorkflowTemplate` SDK helper, wired
+  `defineWorkflowTemplate` SDK helper, wired
   into `OVERLAY_REGISTRY_CAPABILITIES` and `PLUGIN_CAPABILITY_CONTRACTS`
   (`support: "supported"`). Four new lifecycle hooks
   (`onWorkflowNodeStart/Complete/Error`, `onWorkflowTriggerFired`) dispatch from
   the orchestrator + trigger bridge. `action.skill.invoke` and
   `action.mcp.invokeTool` now fall back to the skill / mcp-server-preset overlay
   registries when the Dexie table misses. Templates surface in the Settings
-  tab's "Plugins & capabilities" section with a "Use" action.
+  tab's "Plugins & capabilities" section with a "Use" action. The section lists
+  them from the template catalog (ADR-0100), so packaged templates are there too.
 
 ## Consequences
 

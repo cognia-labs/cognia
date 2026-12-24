@@ -29,11 +29,10 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { cn } from "@/lib/utils"
 import {
-  workflowNodeCategory,
   type VisualWorkflow,
   type WorkflowRunEventRow,
 } from "@cognia/plugin-contract/types/workflow/visual"
-import { nodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
+import { nodeCatalogEntry, nodeCategory } from "@/lib/workflow/nodes/catalog"
 import { tNode } from "@/lib/workflow/i18n/node-translate"
 import { reduceStepStream } from "@/hooks/workflow/use-step-stream"
 import { formatCostUsd } from "@/lib/workflow/runs/usage-aggregate"
@@ -184,8 +183,8 @@ export function RunStepDetail({
     return <div className="p-6 text-sm text-muted-foreground">{t("notInSnapshot", { stepId })}</div>
   }
 
-  const entry = nodeCatalogEntry(node.type)
-  const category = workflowNodeCategory(node.type)
+  const entry = nodeCatalogEntry(node.type, node.typeVersion)
+  const category = nodeCategory(node.type, node.typeVersion)
   const startedEv = current?.started
   const endedEv = current?.terminal
   const started = (startedEv?.payload as StartedPayload | undefined) ?? undefined

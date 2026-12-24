@@ -1,24 +1,13 @@
 /**
  * @jest-environment jsdom
  */
-import { render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 
-const snapshot: Array<{ kind: string; label: string; pluginId?: string }> = []
-jest.mock("@/lib/workflow/nodes/catalog", () => ({
-  subscribePluginCatalog: () => () => {},
-  getPluginCatalogSnapshot: () => snapshot,
-}))
-
-const mockPush = jest.fn()
-jest.mock("next/navigation", () => ({
-  useRouter: () => ({ push: mockPush }),
-}))
-
-const mockCreateWorkflow = jest.fn()
-jest.mock("@/lib/workflow/remote/host-writes", () => ({
-  createAuthoredWorkflow: (...args: unknown[]) => mockCreateWorkflow(...args),
+const mockCreate = jest.fn()
+jest.mock("@/hooks/workflow/use-create-from-template", () => ({
+  useCreateFromTemplate: () => ({ create: mockCreate, creating: undefined }),
 }))
 
 import { PluginCapabilitiesSection } from "./plugin-capabilities-section"
@@ -26,7 +15,34 @@ import {
   registerWorkflowTemplate,
   __resetWorkflowTemplatesForTesting,
 } from "@/lib/plugin/registries/workflow-template-registry"
+import { registerSkill, __resetSkillsForTesting } from "@/lib/plugin/registries/skill-registry"
+import { registerLegacyPluginTemplateCompatibility } from "@/lib/plugin/api/templates-api"
+import { templateCatalog } from "@/lib/templates/catalog"
+import { createTemplateDefinition } from "@cognia/plugin-contract/lib/templates/contracts"
+import { addPluginCatalogEntry, removePluginCatalogEntry } from "@/lib/workflow/nodes/catalog"
 import type { PluginWorkflowTemplateDef } from "@cognia/plugin-contract/types/plugin/plugin-workflow-template"
+
+const addKind = (kind: string, label: string, pluginId = "myplugin") =>
+  addPluginCatalogEntry({
+    kind: kind as never,
+    typeVersion: 1,
+    category: "plugin",
+    label,
+    description: "",
+    iconName: "Box",
+    keywords: [],
+    pluginId,
+  })
+
+/** Contribute a manifest template the way the plugin manager does. */
+async function contribute(template: PluginWorkflowTemplateDef, pluginId = "myplugin") {
+  registerWorkflowTemplate(template.id, template, { pluginId })
+  await registerLegacyPluginTemplateCompatibility({
+    pluginId,
+    workflows: [template],
+    catalog: templateCatalog,
+  })
+}
 
 const messages = {
   workflowEditor: {
@@ -79,8 +95,11 @@ const TEMPLATE: PluginWorkflowTemplateDef = {
 
 describe("PluginCapabilitiesSection", () => {
   afterEach(() => {
-    snapshot.length = 0
+    removePluginCatalogEntry("myplugin.save", 1)
+    removePluginCatalogEntry("trigger.myplugin.poll", 1)
+    for (const pluginId of ["myplugin", "other"]) templateCatalog.removeSource(`plugin:${pluginId}`)
     __resetWorkflowTemplatesForTesting()
+    __resetSkillsForTesting()
     jest.clearAllMocks()
   })
 
@@ -92,59 +111,83 @@ describe("PluginCapabilitiesSection", () => {
   })
 
   it("groups plugin-contributed nodes and triggers", () => {
-    snapshot.push(
-      { kind: "myplugin.action.fetch", label: "Fetch page", pluginId: "myplugin" },
-      { kind: "myplugin.trigger.poll", label: "Poll", pluginId: "myplugin" }
-    )
+    addKind("myplugin.save", "Fetch page")
+    addKind("trigger.myplugin.poll", "Poll")
     wrap(<PluginCapabilitiesSection />)
     expect(screen.getByText("Nodes")).toBeInTheDocument()
     expect(screen.getByText("Triggers")).toBeInTheDocument()
     expect(screen.getByText("Fetch page")).toBeInTheDocument()
-    expect(screen.getAllByText("Provided by myplugin").length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText("Provided by myplugin")).toHaveLength(2)
   })
 
-  it("lists registered plugin workflow templates with their contributor", () => {
-    snapshot.push({ kind: "myplugin.save", label: "Save", pluginId: "myplugin" })
-    registerWorkflowTemplate(TEMPLATE.id, TEMPLATE, { pluginId: "myplugin" })
-
+  it("lists a manifest template and clears its warning when the node arrives", async () => {
+    await contribute(TEMPLATE)
     wrap(<PluginCapabilitiesSection />)
-
     expect(screen.getByText("Templates")).toBeInTheDocument()
     expect(screen.getByText("Demo pipeline")).toBeInTheDocument()
-    expect(screen.getByTestId("plugin-template-use-demo-template")).toBeInTheDocument()
-    // The required plugin node is in the catalog, so no warning chips render.
+    expect(screen.getByText("Missing: myplugin.save")).toBeInTheDocument()
+
+    act(() => addKind("myplugin.save", "Save"))
     expect(screen.queryByText(/^Missing:/)).not.toBeInTheDocument()
-  })
-
-  it("surfaces requires warnings when a plugin node kind is missing", () => {
-    // Catalog left empty — `myplugin.save` is unavailable.
-    registerWorkflowTemplate(TEMPLATE.id, TEMPLATE, { pluginId: "myplugin" })
-
-    wrap(<PluginCapabilitiesSection />)
-
+    act(() => removePluginCatalogEntry("myplugin.save", 1))
     expect(screen.getByText("Missing: myplugin.save")).toBeInTheDocument()
   })
 
-  it("projects the blueprint into a new workflow and navigates on Use", async () => {
-    snapshot.push({ kind: "myplugin.save", label: "Save", pluginId: "myplugin" })
-    registerWorkflowTemplate(TEMPLATE.id, TEMPLATE, { pluginId: "myplugin" })
-    mockCreateWorkflow.mockResolvedValue({ id: "wf_new" })
-
+  it("shows a template that arrives, changes and leaves while the section is open", async () => {
     wrap(<PluginCapabilitiesSection />)
-    await userEvent.click(screen.getByTestId("plugin-template-use-demo-template"))
+    await act(() =>
+      contribute({ ...TEMPLATE, nodes: [], edges: [], requires: { skillIds: ["w"] } })
+    )
+    expect(screen.getByText("Missing: w")).toBeInTheDocument()
+    // Skills refresh the registry's warnings; the list follows without a remount.
+    const { refreshAllWorkflowTemplateWarnings } =
+      await import("@/lib/plugin/registries/workflow-template-registry")
+    act(() => {
+      registerSkill("w", { id: "w" } as never, { pluginId: "myplugin" })
+      refreshAllWorkflowTemplateWarnings()
+    })
+    expect(screen.queryByText("Missing: w")).not.toBeInTheDocument()
+    act(() => void templateCatalog.removeSource("plugin:myplugin"))
+    expect(screen.queryByText("Demo pipeline")).not.toBeInTheDocument()
+  })
 
-    await waitFor(() => expect(mockCreateWorkflow).toHaveBeenCalledTimes(1))
-    const draft = mockCreateWorkflow.mock.calls[0][0] as {
-      name: string
-      nodes: Array<{ id: string; type: string }>
-      edges: Array<{ id: string }>
-      isTemplate: boolean
-    }
-    expect(draft.name).toBe("Demo pipeline")
-    expect(draft.isTemplate).toBe(false)
-    expect(draft.nodes.map((n) => n.id)).toEqual(["trigger", "save"])
-    expect(draft.nodes[1].type).toBe("myplugin.save")
-    expect(draft.edges).toHaveLength(1)
-    await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/workflows/editor?id=wf_new"))
+  it("keeps the warnings of two plugins' templates with the same id apart", async () => {
+    const plain = { ...TEMPLATE, nodes: [], edges: [] }
+    await contribute({ ...plain, name: "First", requires: { skillIds: ["first-skill"] } })
+    await contribute(
+      { ...plain, name: "Second", requires: { skillIds: ["second-skill"] } },
+      "other"
+    )
+    wrap(<PluginCapabilitiesSection />)
+    expect(screen.getByTestId("plugin-template-myplugin:demo-template")).toHaveTextContent(
+      "Missing: first-skill"
+    )
+    expect(screen.getByTestId("plugin-template-other:demo-template")).toHaveTextContent(
+      "Missing: second-skill"
+    )
+  })
+
+  it("lists a packaged template once, with its missing nodes, and creates from it", async () => {
+    const packaged = await createTemplateDefinition({
+      id: "myplugin:packaged",
+      domain: "workflow",
+      status: "published",
+      revision: 1,
+      version: "1.0.0",
+      metadata: { name: "Packaged flow" },
+      payload: { nodes: [{ id: "n", type: "myplugin.save" }], edges: [] },
+      inputs: [],
+      dependencies: [],
+      capabilities: [],
+      compatibility: { platforms: ["desktop", "web", "mobile"] },
+      provenance: { source: "plugin", pluginId: "myplugin", trust: "unsigned" },
+    })
+    templateCatalog.replaceSource("plugin:myplugin", [packaged])
+    wrap(<PluginCapabilitiesSection />)
+    expect(screen.getAllByText("Packaged flow")).toHaveLength(1)
+    expect(screen.getByText("Missing: myplugin.save")).toBeInTheDocument()
+
+    await userEvent.click(screen.getByTestId("plugin-template-use-myplugin:packaged"))
+    expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ id: "myplugin:packaged" }))
   })
 })

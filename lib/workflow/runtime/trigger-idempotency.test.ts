@@ -1,7 +1,6 @@
 import {
   alignOccurrenceInstant,
   deterministicTriggerIdempotencyKey,
-  isSharedTriggerKind,
   scheduledOccurrenceIdempotencyKey,
 } from "./trigger-idempotency"
 
@@ -72,13 +71,13 @@ describe("deterministicTriggerIdempotencyKey", () => {
   it("refuses to deduplicate an inherently single-host trigger", () => {
     // Two manual clicks are two runs. Collapsing them would swallow one the
     // user explicitly asked for.
-    for (const kind of ["trigger.manual", "trigger.chat", "trigger.plugin"]) {
-      expect(isSharedTriggerKind(kind)).toBe(false)
+    for (const kind of ["trigger.manual", "trigger.chat.message", "trigger.file.watch"]) {
       expect(
         deterministicTriggerIdempotencyKey({
           workflowId: "wf_1",
           triggerKind: kind,
           originAt: 1_700_000_000_000,
+          occurrenceKey: "evt_1",
         })
       ).toBeUndefined()
     }
@@ -90,10 +89,10 @@ describe("deterministicTriggerIdempotencyKey", () => {
       "trigger.connector.inbound",
       "trigger.connector.system",
       "trigger.integration.event",
+      "trigger.acme.desk.newTicket",
     ]
     for (const triggerKind of kinds) {
       const base = { workflowId: "wf_1", triggerKind, triggerId: "t_1" }
-      expect(isSharedTriggerKind(triggerKind)).toBe(true)
       // Two payloads in the same second with no source id: neither is keyed,
       // so the ledger cannot fold the second into the first.
       expect(

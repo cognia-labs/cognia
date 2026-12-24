@@ -7,7 +7,9 @@
  */
 
 import type { z, ZodError, ZodIssue } from "zod"
+import { nodeCatalogEntry } from "./catalog"
 import { paramsSchemaFor } from "./params-schemas"
+import { validatePluginParams } from "./plugin-params"
 import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
 import type {
   FieldError,
@@ -84,13 +86,23 @@ function extractIssueParams(issue: ZodIssue): Record<string, string | number> | 
 }
 
 /**
- * Validate a single node's params. Plugin / unknown kinds return an empty
- * result (their JSON Schema-driven Schema Form does its own validation).
+ * Validate a single node's authored params: a built-in kind against its zod
+ * schema, a plugin kind against the JSON Schema registered for exactly this
+ * `typeVersion` (the newest one when the caller has no version). A kind or
+ * version nobody registered has no contract to judge; the availability check
+ * reports it.
  */
 export function validateNodeParams(
   kind: WorkflowNodeKind,
-  params: Record<string, unknown> | undefined
+  params: Record<string, unknown> | undefined,
+  typeVersion?: number
 ): NodeValidationResult {
+  const entry = nodeCatalogEntry(kind, typeVersion)
+  if (entry.pluginId) {
+    return entry.paramsSchema
+      ? validatePluginParams(entry.paramsSchema, params ?? {}, "authored")
+      : { fields: {}, summary: [], hasErrors: false }
+  }
   const schema = paramsSchemaFor(kind)
   const parsed = schema.safeParse(params ?? {})
   if (parsed.success) {
@@ -130,7 +142,11 @@ export function validateAllNodes(
 ): Record<string, NodeValidationResult> {
   const out: Record<string, NodeValidationResult> = {}
   for (const node of nodes) {
-    const result = validateNodeParams(node.data.kind as WorkflowNodeKind, node.data.params)
+    const result = validateNodeParams(
+      node.data.kind as WorkflowNodeKind,
+      node.data.params,
+      node.data.typeVersion
+    )
     if (result.hasErrors) out[node.id] = result
   }
   return out

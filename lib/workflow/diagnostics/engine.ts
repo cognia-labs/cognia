@@ -23,11 +23,15 @@ import { checkSynthesizerOnly } from "./checks/synthesizer-only"
 import { checkWebhookReplyPlacement } from "./checks/webhook-reply-placement"
 import type { Diagnostic, DiagnosticCode, DiagnosticsInput, DiagnosticsResult } from "./types"
 
-/** Per-node Zod param validation → one diagnostic per failing field. */
+/** Per-node param validation (built-in and plugin) → one diagnostic per failing field. */
 function adaptNodeParams(wf: VisualWorkflow): Diagnostic[] {
   const out: Diagnostic[] = []
   for (const node of wf.nodes) {
-    const result = validateNodeParams(node.type as WorkflowNodeKind, node.data?.params)
+    const result = validateNodeParams(
+      node.type as WorkflowNodeKind,
+      node.data?.params,
+      node.typeVersion
+    )
     if (!result.hasErrors) continue
     for (const [field, fieldError] of Object.entries(result.fields)) {
       out.push({
@@ -84,7 +88,7 @@ function indexDiagnostics(list: Diagnostic[]): DiagnosticsResult {
 }
 
 export function runDiagnostics(input: DiagnosticsInput): DiagnosticsResult {
-  const { workflow, isWeb, isKindAvailable } = input
+  const { workflow, isWeb, isKindAvailable, isVersionAvailable } = input
   const all: Diagnostic[] = [
     ...adaptNodeParams(workflow),
     ...adaptGraphIntegrity(workflow),
@@ -92,7 +96,9 @@ export function runDiagnostics(input: DiagnosticsInput): DiagnosticsResult {
     ...checkLoopBodyJoinPolicy(workflow),
     ...checkExpressionRefs(workflow),
     ...checkCredentials(workflow),
-    ...(isKindAvailable ? checkKindAvailability(workflow, isKindAvailable) : []),
+    ...(isKindAvailable
+      ? checkKindAvailability(workflow, isKindAvailable, isVersionAvailable)
+      : []),
     ...checkDesktopOnly(workflow, isWeb),
     ...checkSynthesizerOnly(workflow),
     ...checkWebhookReplyPlacement(workflow),

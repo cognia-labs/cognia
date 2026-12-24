@@ -15,6 +15,10 @@ export default defineHostModule({
   // squads builds on templates, so the agent-team store is reached through
   // the port. Without it squad templates cannot be instantiated.
   requires: ["squad-templates?"],
+  // Creating a workflow from a template, for the workflow editor and settings.
+  provides: [
+    { port: "workflow-from-template", load: () => import("./ports/workflow-from-template") },
+  ],
   // What other modules may import: the dialogs and instance card other
   // screens embed, the catalog, contracts, domain ports, repository, runtime
   // and service, packages, publisher identity (cogpacks sign with it), shared

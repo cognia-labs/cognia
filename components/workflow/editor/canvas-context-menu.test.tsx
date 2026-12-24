@@ -128,6 +128,14 @@ describe("CanvasContextMenu — node", () => {
     expect(screen.getByTestId("ctx-node-run-from")).not.toHaveAttribute("data-disabled")
   })
 
+  it("lets a plugin action run on its own, whatever its kind is called", () => {
+    const { store } = buildSeeded()
+    const nodeId = store.getState().addNode("acme.fetchPage" as never, { x: 0, y: 0 })
+    renderMenu({ kind: "node", nodeId }, store)
+    expect(screen.getByTestId("ctx-node-run-step")).not.toHaveAttribute("data-disabled")
+    expect(screen.getByTestId("ctx-node-run-from")).not.toHaveAttribute("data-disabled")
+  })
+
   it("Disable toggles data.disabled", () => {
     const { store, aiId } = buildSeeded()
     renderMenu({ kind: "node", nodeId: aiId }, store)

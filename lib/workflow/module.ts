@@ -131,6 +131,8 @@ export default defineHostModule({
     // The Squad nodes' pickers list Squads through it; without one the
     // field still takes an expression.
     "squad-directory?",
+    // "Use" on a plugin's template; without it the template library opens.
+    "workflow-from-template?",
   ],
   // The companion pull of the definitions a paired client mirrors, which
   // holds back a row the client's queued Host write has not landed for yet.

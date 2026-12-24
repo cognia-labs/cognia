@@ -121,8 +121,21 @@ import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 import type {
   PluginNodeDef,
   PluginTriggerDef,
+  PluginTriggerEmitOptions,
+  PluginTriggerEmitResult,
 } from "@cognia/plugin-contract/types/plugin/plugin-workflow"
-import { registerNodeExecutor, unregisterNodeExecutor } from "@/lib/workflow/nodes/registry"
+import {
+  getExecutor,
+  registerNodeExecutor,
+  unregisterNodeExecutor,
+  type NodeExecutorRegistration,
+} from "@/lib/workflow/nodes/registry"
+import { pluginParamsSchemaProblems } from "@/lib/workflow/nodes/plugin-params"
+import { runTriggerPassthrough } from "@/lib/workflow/nodes/triggers/passthrough"
+import {
+  isWorkflowNodeKind,
+  type WorkflowNodeKind,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import { registerMcpServerPreset } from "@/lib/plugin/registries/mcp-server-preset-registry"
 import { registerNativeAnthropicTool } from "@/lib/plugin/registries/native-anthropic-tool-registry"
 import { registerSkill } from "@/lib/plugin/registries/skill-registry"
@@ -138,16 +151,8 @@ import {
   registerPluginProtocolAdapter,
   type ProtocolAdapterFactory,
 } from "@/lib/ai/agent/external/protocol-adapter"
-import {
-  addPluginCatalogEntry,
-  removePluginCatalogEntry,
-  type NodeCatalogEntry,
-} from "@/lib/workflow/nodes/catalog"
-import {
-  registerPluginTrigger,
-  unregisterPluginTrigger,
-  type TriggerRegistration,
-} from "@/lib/workflow/triggers/registry"
+import { addPluginCatalogEntry, removePluginCatalogEntry } from "@/lib/workflow/nodes/catalog"
+import { registerPluginTrigger, unregisterPluginTrigger } from "@/lib/workflow/triggers/registry"
 import type { AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-mode"
 import { usePluginStore } from "@/stores/plugin-runtime"
 import type { PluginManager } from "./manager"
@@ -4335,50 +4340,67 @@ function createSchedulerAPI(
 // =============================================================================
 
 /**
- * Per-plugin teardown bookkeeping. The PluginContext is recreated on
- * activate/deactivate, but we track registrations on a module-level map
- * keyed by pluginId so a manager-driven force-disable still finds the
- * right rows to clean up.
+ * What each plugin has registered, keyed `node|trigger:<kind>@<typeVersion>`,
+ * with the function that removes exactly that version. Module-level rather than
+ * on the PluginContext, which is recreated on activate/deactivate, so a
+ * manager-driven force-disable still finds everything to clean up.
  */
-const pluginWorkflowRegistrations = new Map<
-  string,
-  {
-    nodes: Set<string> // prefixed kinds to unregister
-    nodeVersions: Map<string, number> // version per kind, for unregisterNodeExecutor
-    triggers: Set<string> // prefixed kinds to unregister
-    triggerVersions: Map<string, number>
-  }
->()
+const pluginWorkflowRegistrations = new Map<string, Map<string, () => Promise<void>>>()
 
-function getOrCreatePluginRegistry(pluginId: string) {
-  let row = pluginWorkflowRegistrations.get(pluginId)
-  if (!row) {
-    row = {
-      nodes: new Set(),
-      nodeVersions: new Map(),
-      triggers: new Set(),
-      triggerVersions: new Map(),
-    }
-    pluginWorkflowRegistrations.set(pluginId, row)
+/** Remember a registration; the returned disposer never removes its replacement. */
+function trackWorkflowRegistration(
+  pluginId: string,
+  key: string,
+  remove: () => Promise<void>
+): () => void {
+  const row = pluginWorkflowRegistrations.get(pluginId) ?? new Map<string, () => Promise<void>>()
+  pluginWorkflowRegistrations.set(pluginId, row)
+  row.set(key, remove)
+  return () => {
+    if (row.get(key) !== remove) return
+    row.delete(key)
+    void remove()
   }
-  return row
 }
 
-// Re-export under the legacy local name so the surrounding callsites stay
-// readable. Single source of truth lives in `lib/plugin/bridge/kind-prefix.ts`.
-const prefixKind = prefixPluginKind
+/** The namespaced kind, refused here because a workflow with a malformed one cannot be saved. */
+function contributedKind(pluginId: string, rawKind: string): WorkflowNodeKind {
+  const kind = prefixPluginKind(pluginId, rawKind)
+  if (!isWorkflowNodeKind(kind)) {
+    throw new Error(
+      `Workflow kind "${rawKind}" is malformed: use dotted segments of letters, digits, "-" and "_"`
+    )
+  }
+  return kind
+}
+
+/** Tell the plugin author what the params contract does not do for them. */
+function reviewParamsSchema(
+  pluginId: string,
+  kind: string,
+  typeVersion: number,
+  schema: Record<string, unknown> = {}
+): void {
+  for (const problem of pluginParamsSchemaProblems(schema)) {
+    recordSilentFailure(
+      pluginId,
+      {
+        site: "workflow.paramsSchema",
+        message: `The paramsSchema of ${kind}@${typeVersion} has a problem`,
+        expected: false,
+      },
+      new Error(problem)
+    )
+  }
+}
 
 export function createWorkflowAPI(pluginId: string): PluginWorkflowAPI {
   return {
     ...createWorkflowAuthorAPI(pluginId),
     registerNode(def: PluginNodeDef): () => void {
-      const prefixed = prefixKind(pluginId, def.kind)
-      const registry = getOrCreatePluginRegistry(pluginId)
-      // Cast — the registry's `WorkflowNodeKind` is a closed union of
-      // built-ins, but plugin-contributed kinds intentionally extend it
-      // at runtime. Catalog merging is the only consumer that cares.
-      registerNodeExecutor({
-        kind: prefixed as never,
+      const kind = contributedKind(pluginId, def.kind)
+      const executor: NodeExecutorRegistration = {
+        kind,
         typeVersion: def.typeVersion,
         execute: (ctx) =>
           withPluginContentDispatch(
@@ -4393,9 +4415,16 @@ export function createWorkflowAPI(pluginId: string): PluginWorkflowAPI {
         // Tag the owner so the registry's first-wins-cross-plugin policy can
         // protect built-ins and reject a second plugin claiming the same kind.
         pluginId,
-      })
-      const catalogEntry: NodeCatalogEntry = {
-        kind: prefixed as never,
+      }
+      registerNodeExecutor(executor)
+      if (getExecutor(kind, def.typeVersion) !== executor) {
+        throw new Error(
+          `Workflow node "${kind}" version ${def.typeVersion} is already provided by another plugin`
+        )
+      }
+      reviewParamsSchema(pluginId, kind, def.typeVersion, def.paramsSchema)
+      addPluginCatalogEntry({
+        kind,
         typeVersion: def.typeVersion,
         category: def.category,
         label: def.label,
@@ -4409,33 +4438,44 @@ export function createWorkflowAPI(pluginId: string): PluginWorkflowAPI {
         // instead of falling back to a raw-JSON editor.
         paramsSchema: def.paramsSchema,
         defaultParams: def.defaultParams,
-      }
-      addPluginCatalogEntry(catalogEntry)
-      registry.nodes.add(prefixed)
-      registry.nodeVersions.set(prefixed, def.typeVersion)
-      return () => {
-        unregisterNodeExecutor(prefixed as never, def.typeVersion)
-        removePluginCatalogEntry(prefixed)
-        registry.nodes.delete(prefixed)
-        registry.nodeVersions.delete(prefixed)
-      }
+      })
+      return trackWorkflowRegistration(pluginId, `node:${kind}@${def.typeVersion}`, async () => {
+        unregisterNodeExecutor(kind, def.typeVersion)
+        removePluginCatalogEntry(kind, def.typeVersion)
+      })
     },
 
     registerTrigger(def: PluginTriggerDef): () => void {
-      const prefixed = prefixKind(pluginId, def.kind)
-      const registry = getOrCreatePluginRegistry(pluginId)
-      const reg: TriggerRegistration = {
-        kind: prefixed,
+      if (!def.kind.startsWith("trigger.")) {
+        throw new Error(`Workflow trigger kind "${def.kind}" must start with "trigger."`)
+      }
+      const kind = contributedKind(pluginId, def.kind)
+      // The root of a run is a step like any other. A trigger's step hands its
+      // event on, so the host provides it: a plugin only supplies the source.
+      const executor: NodeExecutorRegistration = {
+        kind,
+        typeVersion: def.typeVersion,
+        execute: runTriggerPassthrough,
+        pluginId,
+      }
+      registerNodeExecutor(executor)
+      if (getExecutor(kind, def.typeVersion) !== executor) {
+        throw new Error(
+          `Workflow trigger "${kind}" version ${def.typeVersion} is already provided by another plugin`
+        )
+      }
+      reviewParamsSchema(pluginId, kind, def.typeVersion, def.paramsSchema)
+      registerPluginTrigger({
+        kind,
         typeVersion: def.typeVersion,
         pluginId,
         def: bindPluginCallbacks(pluginId, def, () => HOST_BACKGROUND),
         instances: new Map(),
-      }
-      registerPluginTrigger(reg)
+      })
       // Plugin triggers also surface as a sidebar entry under the trigger
       // category so authors can drag them onto canvases.
       addPluginCatalogEntry({
-        kind: prefixed as never,
+        kind,
         typeVersion: def.typeVersion,
         category: "trigger",
         label: def.label,
@@ -4447,50 +4487,33 @@ export function createWorkflowAPI(pluginId: string): PluginWorkflowAPI {
         paramsSchema: def.paramsSchema,
         defaultParams: def.defaultParams,
       })
-      registry.triggers.add(prefixed)
-      registry.triggerVersions.set(prefixed, def.typeVersion)
-      return () => {
-        void unregisterPluginTrigger(prefixed, def.typeVersion)
-        removePluginCatalogEntry(prefixed)
-        registry.triggers.delete(prefixed)
-        registry.triggerVersions.delete(prefixed)
-      }
+      return trackWorkflowRegistration(pluginId, `trigger:${kind}@${def.typeVersion}`, async () => {
+        unregisterNodeExecutor(kind, def.typeVersion)
+        removePluginCatalogEntry(kind, def.typeVersion)
+        await unregisterPluginTrigger(kind, def.typeVersion)
+      })
     },
 
-    emitTriggerEvent(workflowId: string, kind: string, payload: unknown, triggerId?: string): void {
-      // Phase 2: route into the orchestrator via `dispatchPluginTrigger`,
-      // which prefixes the kind, verifies registration, and hands off to
-      // `lib/workflow/runtime/trigger-bridge.dispatchTrigger`. Fire-and-
-      // forget — failures land in the audit panel through
-      // `recordSilentFailure`, not in the plugin's call stack.
+    async emitTriggerEvent(
+      workflowId: string,
+      kind: string,
+      payload: unknown,
+      triggerId?: string,
+      options?: PluginTriggerEmitOptions
+    ): Promise<PluginTriggerEmitResult> {
       const logSource = personalLogEgressSource(pluginExecutionContext(pluginId))
-      void dispatchPluginTrigger({
+      const result = await dispatchPluginTrigger({
         pluginId,
         workflowId,
         kind,
         payload,
         triggerId,
-      }).then((result) => {
-        if (!result.ok) {
-          withLogEgressSource(logSource, () =>
-            loggers.manager.debug("plugin emitTriggerEvent rejected", {
-              pluginId,
-              workflowId,
-              kind,
-              prefixedKind: result.prefixedKind,
-              reason: result.rejectedReason,
-            })
-          )
-        } else {
-          withLogEgressSource(logSource, () =>
-            loggers.manager.debug("plugin emitTriggerEvent dispatched", {
-              pluginId,
-              workflowId,
-              prefixedKind: result.prefixedKind,
-            })
-          )
-        }
+        eventId: options?.eventId,
       })
+      withLogEgressSource(logSource, () =>
+        loggers.manager.debug("plugin emitTriggerEvent", { pluginId, workflowId, kind, ...result })
+      )
+      return result
     },
   }
 }
@@ -4503,15 +4526,8 @@ export function createWorkflowAPI(pluginId: string): PluginWorkflowAPI {
 export async function teardownPluginWorkflowRegistrations(pluginId: string): Promise<void> {
   const row = pluginWorkflowRegistrations.get(pluginId)
   if (!row) return
-  for (const kind of row.nodes) {
-    const v = row.nodeVersions.get(kind) ?? 1
-    unregisterNodeExecutor(kind as never, v)
-    removePluginCatalogEntry(kind)
-  }
-  for (const kind of row.triggers) {
-    const v = row.triggerVersions.get(kind) ?? 1
-    await unregisterPluginTrigger(kind, v)
-    removePluginCatalogEntry(kind)
-  }
   pluginWorkflowRegistrations.delete(pluginId)
+  const removals = [...row.values()]
+  row.clear()
+  for (const remove of removals) await remove()
 }

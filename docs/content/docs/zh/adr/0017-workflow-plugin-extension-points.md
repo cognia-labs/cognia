@@ -33,7 +33,7 @@ export const CANONICAL_RUNTIME_POINTS = [
 
 ```ts
 interface PluginNodeDef {
-  kind: string // 无前缀；运行时补上 <pluginId>.
+  kind: string // 无前缀；见“类型前缀”
   typeVersion: number
   category: WorkflowNodeCategory | "plugin"
   label: string
@@ -42,6 +42,7 @@ interface PluginNodeDef {
   paramsSchema: Record<string, unknown>
   defaultParams?: Record<string, unknown>
   desktopOnly?: boolean
+  requires?: readonly CapabilityId[]
   retryable?: boolean
   timeoutMs?: number
   execute: (ctx: StepExecutionContext) => Promise<StepExecutionResult>
@@ -68,7 +69,13 @@ interface PluginTriggerDef {
 interface PluginWorkflowAPI {
   registerNode(def: PluginNodeDef): () => void
   registerTrigger(def: PluginTriggerDef): () => void
-  emitTriggerEvent(workflowId: string, kind: string, payload: unknown): void
+  emitTriggerEvent(
+    workflowId: string,
+    kind: string,
+    payload: unknown,
+    triggerId?: string,
+    options?: { eventId?: string }
+  ): Promise<PluginTriggerEmitResult>
 }
 ```
 
@@ -76,7 +83,14 @@ interface PluginWorkflowAPI {
 
 ### 类型前缀
 
-插件作者提供无前缀的 kind（例如 `"action.fetchPage"`）。运行时自动补上 `<pluginId>.` 前缀 —— 于是该 kind 在注册表 / 目录 / 已保存工作流中最终变为 `action.<pluginId>.fetchPage`。触发器 kind 保留开头的 `trigger.` 段（`trigger.<pluginId>.<rest>`），使编排器中基于命名空间的模式匹配仍然有效。
+插件作者提供无前缀的 kind（例如 `"action.fetchPage"`）。SDK 导出的 `prefixPluginKind(pluginId, kind)` 给出注册表、目录和已保存工作流中使用的 kind：
+
+| 插件 | 声明的 kind | 工作流中的 kind |
+| --- | --- | --- |
+| `acme` | `action.fetchPage` | `acme.action.fetchPage` |
+| `acme` | `trigger.newTicket` | `trigger.acme.newTicket` |
+
+触发器保留开头的 `trigger.` 段，运行时据此区分根节点和步骤，所以触发器的 kind 必须以它开头。kind 由点分隔的段组成，每段只能包含字母、数字、`-` 和 `_`。清单校验和注册都会拒绝其他写法。
 
 ### 注册表订阅
 
@@ -98,7 +112,7 @@ interface PluginWorkflowAPI {
 ### 负面
 
 - `WorkflowNodeKind` 是内置项的封闭联合类型；插件 kind 在注册时通过 `as never` 强转在运行时扩展它。长期看我们可能想把该类型放宽为 `string`，并依赖目录做已知形状校验。在 Phase 1 我们接受这次强转。
-- 触发器 emit 路径（`emitTriggerEvent`）在 Phase 1 是一个桩；实际投递进编排器的触发队列要等到 Phase 2，届时 `trigger-bridge.ts` 会获得一个 `dispatchPluginTrigger` 入口点。
+- 系统信任插件只为启动过它或告知过它的工作流调用 `emitTriggerEvent`；工作流由调用方自己指定。
 
 ### 中性
 
@@ -120,6 +134,27 @@ interface PluginWorkflowAPI {
 ```
 
 并从 `activate` 调用 `context.workflow.registerNode` /`registerTrigger`。宿主会在 deactivate 时自动调用返回的取消订阅函数。
+
+## 修订 —— 2026-12-25：版本、回执与观察者
+
+**一个贡献由 `kind` 和 `typeVersion` 共同确定。** 目录、参数 schema、执行器、触发源和清单声明都同时按这两者查找。用版本 1 保存的工作流，在版本 2 并存时仍使用版本 1 的 schema 和执行器；版本 1 不在时，编辑器和发布会明确指出，而不会退回到版本 2。
+
+**`paramsSchema` 是契约。** 编辑器和发布会用它检查作者填写的内容，表达式留给运行时。步骤会在解析后的值上再检查一次，不符合就在 `execute` 之前失败。`format` 只决定表单控件。
+
+**事件送往已发布的版本。** `emit` 和 `emitTriggerEvent` 在当前部署中查找根节点，不看草稿，并在事件被持久接受或拒绝后返回：
+
+- `{ accepted: true, runId, duplicate }`；由另一台 Host 运行时返回 `dispatchId`；
+- `{ accepted: false, reason }`，例如 `not-deployed`、`paused` 或 `ambiguous-trigger`。
+
+传入 `eventId`（来源自己的事件 id）后，同一事件第二次送达会返回第一次的运行，并带 `duplicate: true`。
+
+**启动失败的触发源会被报告。** 每个已发布的根节点调用一次 `start`。如果它抛错，或没有运行中的插件提供该版本，发布界面会指出失败的根节点，并可只重试这些。
+
+**工作流钩子只用于观察。** 它们需要 `workflow:read`，每个插件拿到自己的一份数据副本，循环内的步骤带有 `run.iterations`。
+
+**WASM 插件**贡献清单中声明的内容。它的触发源就是 guest 本身，由 guest 调用 `workflow.emit-event`；负载必须是 JSON。
+
+**发布为应用的工作流**只能使用插件在 `manifest.workflows` 中声明过的贡献，因为发布时按清单锁定插件。
 
 ## 参考
 

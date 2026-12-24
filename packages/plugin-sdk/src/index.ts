@@ -537,12 +537,16 @@ export type {
 export type { Artifact, ArtifactLanguage } from "./api/canvas"
 
 /** Visual workflows — the graph a contributed node or trigger runs inside. */
+export { prefixPluginKind } from "./api/workflow"
 export type {
   PluginNodeDef,
   PluginNodeExecuteFn,
   PluginTriggerDef,
+  PluginTriggerEmitOptions,
+  PluginTriggerEmitResult,
   PluginTriggerHandle,
   PluginTriggerLogger,
+  PluginTriggerRejection,
   PluginTriggerStartContext,
   StepExecutionContext,
   StepExecutionResult,

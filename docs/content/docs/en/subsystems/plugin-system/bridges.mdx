@@ -255,10 +255,12 @@ never throws, and errors are collected; `unregisterPluginThemes(pluginId)` (`:28
 
 The `kind-prefix` namespacing is visible at the trigger seam:
 
-```ts title="trigger-bridge.ts:57"
-const prefixedKind = prefixPluginKind(pluginId, kind)
-const registration = findAnyTriggerVersion(prefixedKind)
-await dispatchTrigger({ workflowId, kind: prefixedKind as never, payload, originAt })
+```ts title="plugin-trigger-dispatch.ts"
+const kind = prefixPluginKind(input.pluginId, input.kind)
+const artifact = await resolveWorkflowDeployment(input.workflowId)
+const roots = artifact.version.definition.nodes.filter(
+  (node) => node.type === kind && !node.data.disabled
+)
 ```
 
 ## Notable bridges

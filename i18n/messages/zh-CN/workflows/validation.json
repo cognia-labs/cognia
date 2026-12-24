@@ -1,4 +1,7 @@
 {
+  "aboveValue": "必须大于 {min}",
+  "allowedValues": "请从以下选项中选择：{values}",
+  "belowValue": "必须小于 {max}",
   "blockedRunTitle": "请先修复校验问题再运行",
   "blockedSaveTitle": "工作流已保存，但仍有 {count} 个未解决的问题",
   "cronExpr": "请使用五字段 cron 表达式（分 时 日 月 周），或在最前面加上秒的六字段表达式",
@@ -11,6 +14,8 @@
   "loopBatchSizeMode": "批次大小仅适用于「遍历数组」循环",
   "loopConditionTimingMode": "条件判断时机仅适用于「条件循环」",
   "loopSourceRequired": "请按所选循环模式提供数据源、迭代次数或循环条件",
+  "maxItems": "最多保留 {max} 项",
+  "maxLength": "长度至多为 {max} 个字符",
   "maxValue": "数值至多为 {max}",
   "minItems": "至少添加 {min} 项",
   "minLength": "长度至少为 {min} 个字符",
@@ -20,6 +25,7 @@
   "summary": "{count} 个校验问题",
   "switchCasesRequired": "至少添加一个 case",
   "twinIngestSourceRequired": "请提供内容（粘贴模式）或 URL（拉取模式）",
+  "unknownField": "该节点没有这个字段",
   "variableName": "请使用合法标识符（字母 / 数字 / 下划线，且不能以数字开头）",
   "webCloneExclusive": "URL 与本地快照路径二选一，不能同时填写",
   "webhookPath": "仅支持字母、数字、短划线、下划线和斜杠"

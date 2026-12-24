@@ -1,3 +1,4 @@
+import { __resetPluginCatalogForTesting, addPluginCatalogEntry } from "./catalog"
 import { flattenSummary, validateAllNodes, validateNodeParams } from "./validate-params"
 import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
 
@@ -125,5 +126,51 @@ describe("flattenSummary", () => {
 
   it("returns an empty list when there are no errors", () => {
     expect(flattenSummary({})).toEqual([])
+  })
+})
+
+describe("plugin kinds", () => {
+  const kind = "demo.action.fetchPage" as WorkflowNodeKind
+  const register = (typeVersion: number, field: string) =>
+    addPluginCatalogEntry({
+      kind,
+      typeVersion,
+      category: "plugin",
+      label: "Fetch",
+      description: "",
+      iconName: "Box",
+      keywords: [],
+      pluginId: "demo",
+      paramsSchema: {
+        type: "object",
+        required: [field],
+        properties: { [field]: { type: "string" } },
+      },
+    })
+
+  beforeEach(() => {
+    register(1, "url")
+    register(2, "address")
+  })
+  afterEach(() => __resetPluginCatalogForTesting())
+
+  it("judges a node against the schema of its own version", () => {
+    expect(validateNodeParams(kind, { url: "https://a" }, 1).hasErrors).toBe(false)
+    expect(validateNodeParams(kind, { url: "https://a" }, 2).fields).toEqual({
+      address: { key: "required" },
+    })
+    expect(
+      Object.keys(
+        validateAllNodes([
+          { id: "old", data: { kind, typeVersion: 1, params: {} } },
+          { id: "new", data: { kind, typeVersion: 2, params: { address: "{{ $x }}" } } },
+        ])
+      )
+    ).toEqual(["old"])
+  })
+
+  it("claims nothing about a version or kind nobody provides", () => {
+    expect(validateNodeParams(kind, {}, 9).hasErrors).toBe(false)
+    expect(validateNodeParams("gone.action.x" as WorkflowNodeKind, {}).hasErrors).toBe(false)
   })
 })

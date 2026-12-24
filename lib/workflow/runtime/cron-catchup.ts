@@ -104,7 +104,7 @@ export type LiveWorkflowCronDecision =
 type SlotDispatch = (
   event: TriggerEvent,
   opts: { onAdmitted: () => Promise<void> }
-) => Promise<void>
+) => Promise<unknown>
 
 function isMissedRunPolicy(value: unknown): value is TaskMissedRunPolicy {
   return value === "skip" || value === "latest" || value === "bounded-all"

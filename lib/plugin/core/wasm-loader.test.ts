@@ -39,6 +39,7 @@ import {
   unloadWasmPlugin,
   buildWasmToolDefinitions,
   buildWasmNodeDefs,
+  buildWasmTriggerDefs,
   updateWasmPluginConfig,
 } from "./wasm-loader"
 import { TOOL_TIMEOUT_SLACK_MS, resolveResilienceConfig } from "@/lib/plugin/resilience/config"
@@ -324,10 +325,37 @@ describe("buildWasmNodeDefs", () => {
           paramsSchema: { type: "object", properties: { source: { type: "string" } } },
           retryable: false,
           timeoutMs: 5000,
+          requires: ["shell"],
+        },
+      ],
+      triggers: [
+        {
+          kind: "trigger.saved",
+          typeVersion: 2,
+          label: "File saved",
+          description: "A file was saved",
+          iconName: "Box",
+          paramsSchema: { type: "object" },
+          defaultParams: { glob: "*" },
         },
       ],
     },
   }
+
+  it("keeps every declared field of a node and of a trigger", async () => {
+    const [node] = buildWasmNodeDefs(nodeManifest, "wasm-gen-1")
+    expect(node).toEqual({ ...nodeManifest.workflows!.nodes![0], execute: expect.any(Function) })
+    const [trigger] = buildWasmTriggerDefs(nodeManifest)
+    expect(trigger).toEqual({
+      ...nodeManifest.workflows!.triggers![0],
+      start: expect.any(Function),
+    })
+    // The guest emits on its own, so stopping the source asks nothing of it.
+    invokeMock.mockClear()
+    await (await trigger.start({} as never)).stop()
+    expect(invokeMock).not.toHaveBeenCalled()
+    expect(buildWasmTriggerDefs(baseManifest)).toEqual([])
+  })
 
   it("projects manifest.workflows.nodes into executors that route through workflow-node-execute", async () => {
     invokeMock.mockResolvedValue(JSON.stringify({ formatted: "ok" }))

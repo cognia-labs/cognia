@@ -1,3 +1,5 @@
+import type { PluginTriggerRejection } from "@cognia/plugin-contract/types/plugin/plugin-workflow"
+
 import { MAX_PAYLOAD_BYTES } from "../protocol"
 
 const mockDispatchPluginTrigger = jest.fn()
@@ -18,14 +20,15 @@ const payload = (over: Record<string, unknown> = {}) => ({
 
 beforeEach(() => {
   jest.clearAllMocks()
-  mockDispatchPluginTrigger.mockResolvedValue({ ok: true, prefixedKind: "p:tick" })
+  mockDispatchPluginTrigger.mockResolvedValue({ accepted: true, runId: "run-1", duplicate: false })
 })
 
 describe("success", () => {
-  it("reports success only when the bridge result is ok", async () => {
+  it("returns the receipt of an accepted event", async () => {
     await expect(workflowEmitEvent("p", payload(), signal())).resolves.toEqual({
-      ok: true,
-      prefixedKind: "p:tick",
+      accepted: true,
+      runId: "run-1",
+      duplicate: false,
     })
   })
 
@@ -49,41 +52,28 @@ describe("success", () => {
 })
 
 describe("rejection", () => {
-  // dispatchPluginTrigger never throws — every failure comes back as
-  // { ok: false }. A naive `await` + `return` would report all five of these
+  // dispatchPluginTrigger never throws: every refusal comes back as
+  // { accepted: false }. A naive `await` + `return` would report all of these
   // as delivered.
   it.each([
     "not-registered",
-    "dispatch-failed",
-    "muted",
+    "not-deployed",
     "trigger-node-not-found",
     "ambiguous-trigger",
-  ])("maps rejectedReason=%s to WORKFLOW_REJECTED", async (rejectedReason) => {
-    mockDispatchPluginTrigger.mockResolvedValue({
-      ok: false,
-      prefixedKind: "p:tick",
-      rejectedReason,
-    })
-    await expect(workflowEmitEvent("p", payload(), signal())).rejects.toMatchObject({
-      code: "WORKFLOW_REJECTED",
-    })
-  })
-
-  it("carries the reason in the message so a guest can distinguish them", async () => {
-    mockDispatchPluginTrigger.mockResolvedValue({
-      ok: false,
-      prefixedKind: "p:tick",
-      rejectedReason: "ambiguous-trigger",
-    })
-    await expect(workflowEmitEvent("p", payload(), signal())).rejects.toThrow(/ambiguous-trigger/)
-  })
-
-  it("still rejects when no reason was supplied", async () => {
-    mockDispatchPluginTrigger.mockResolvedValue({ ok: false, prefixedKind: "p:tick" })
-    await expect(workflowEmitEvent("p", payload(), signal())).rejects.toMatchObject({
-      code: "WORKFLOW_REJECTED",
-    })
-  })
+    "trigger-binding-invalid",
+    "paused",
+    "at-capacity",
+    "muted",
+    "dispatch-failed",
+  ] satisfies PluginTriggerRejection[])(
+    "maps %s to WORKFLOW_REJECTED and names it",
+    async (reason) => {
+      mockDispatchPluginTrigger.mockResolvedValue({ accepted: false, reason })
+      const refused = workflowEmitEvent("p", payload(), signal())
+      await expect(refused).rejects.toMatchObject({ code: "WORKFLOW_REJECTED" })
+      await expect(refused).rejects.toThrow(reason)
+    }
+  )
 })
 
 describe("validation", () => {
@@ -122,7 +112,7 @@ describe("cancellation", () => {
     const controller = new AbortController()
     mockDispatchPluginTrigger.mockImplementation(async () => {
       controller.abort()
-      return { ok: true, prefixedKind: "p:tick" }
+      return { accepted: true, runId: "run-1", duplicate: false }
     })
     await expect(workflowEmitEvent("p", payload(), controller.signal)).rejects.toMatchObject({
       code: "CANCELLED",

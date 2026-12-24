@@ -27,6 +27,7 @@ import type { SecretResolver } from "./secret-resolver"
 import { createStreamSink } from "./stream-sink"
 import { isLeaseLostError } from "./run-lease"
 import { assertCircuitClosed, recordCircuitFailure, recordCircuitSuccess } from "./circuit-breaker"
+import { validatePluginParams } from "@/lib/workflow/nodes/plugin-params"
 import { validateNodeParams } from "@/lib/workflow/nodes/validate-params"
 import { nodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
 import { keepItemExpressions, withItemScope } from "@/lib/workflow/nodes/shared/item-expressions"
@@ -331,13 +332,21 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
   // Built-in Zod schemas describe the authored inspector payload. Validate
   // that payload before expression substitution: a valid expression string
   // may resolve to a boolean, number, object, or array that intentionally no
-  // longer matches the editor field's source type. Plugin JSON Schemas, by
-  // contrast, are execution contracts and therefore validate resolved input.
-  const paramErrors = validateNodeParams(node.type, node.data.params).summary
-  const pluginParamsSchema = nodeCatalogEntry(node.type).paramsSchema
-  if (pluginParamsSchema) {
-    const pluginValidation = validateAgainstJsonSchema(pluginParamsSchema, resolvedParamRecord)
-    if (!pluginValidation.ok) paramErrors.push(...pluginValidation.errors)
+  // longer matches the editor field's source type. A plugin's JSON Schema is
+  // the contract of its executor, so the resolved input is judged against the
+  // schema registered for this node's version.
+  const catalogEntry = nodeCatalogEntry(node.type, node.typeVersion)
+  const paramErrors: string[] = []
+  if (catalogEntry.pluginId) {
+    if (catalogEntry.paramsSchema) {
+      paramErrors.push(
+        ...validatePluginParams(catalogEntry.paramsSchema, resolvedParamRecord, "resolved").summary
+      )
+    }
+  } else {
+    paramErrors.push(...validateNodeParams(node.type, node.data.params).summary)
+    const resolved = validateAgainstJsonSchema(catalogEntry.paramsSchema, resolvedParamRecord)
+    if (!resolved.ok) paramErrors.push(...resolved.errors)
   }
   if (paramErrors.length > 0) {
     throw await failBeforeExecution(new InvalidNodeParamsError(node, paramErrors))

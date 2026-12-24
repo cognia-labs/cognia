@@ -66,8 +66,8 @@ The catalog is the palette / search layer; it is intentionally separate from the
 | `NodeCatalogEntry` | L18-45 | `{kind, category WorkflowNodeCategory \| "plugin", label, description, iconName, keywords[], hidden?, desktopOnly?, pluginId?, paramsSchema?}`. |
 | `ENTRIES` | L53-482 | `Partial<Record<...>>` — partial because synthesizer-only `pattern.*` ship **no** palette metadata. |
 | `NODE_CATALOG` | L489-493 | `WORKFLOW_NODE_KINDS.flatMap(...)`, skips kinds with no `ENTRIES`. |
-| plugin entries | L497-553 | `addPluginCatalogEntry` / `removePluginCatalogEntry` / `subscribePluginCatalog` / `getPluginCatalogSnapshot` (useSyncExternalStore-friendly). |
-| `nodeCatalogEntry(kind)` | L563-574 | Fallback synthesized entry, `iconName "Box"`. |
+| plugin entries | L497-553 | `addPluginCatalogEntry` / `removePluginCatalogEntry` / `subscribePluginCatalog` / `getPluginCatalogSnapshot` (useSyncExternalStore-friendly). Kept per `kind` and `typeVersion`; the snapshot has the newest version of each kind. |
+| `nodeCatalogEntry(kind, typeVersion?)` | L563-574 | Fallback synthesized entry, `iconName "Box"`. |
 | `groupedCatalog()` | L584-611 | Order trigger / action / ai / flow / data / io / annotation + virtual `"plugin"`. |
 | `searchCatalog()` | L624-651 | Weighted fuzzy: label-exact 100 → kind-contains 10. |
 
@@ -128,7 +128,7 @@ This is the editor-time "block run on errors" gate, independent from runtime che
 | `looksLikeI18nKey(...)` | L19-22 | Detects already-localizable messages. |
 | `FieldError` / `NodeValidationResult` | L29-41 | Per-field + per-node result shapes. |
 | `mapIssueToFieldError(...)` | L47-83 | Trusts i18n-key messages; maps zod4 codes `invalid_type` / `too_small` / `too_big` → `required` / `minItems` / `minValue` / `maxValue`. |
-| `validateNodeParams(kind, params)` | L101-111 | `paramsSchemaFor(kind).safeParse`; plugin/unknown → empty. |
+| `validateNodeParams(kind, params, typeVersion?)` | L101-111 | `paramsSchemaFor(kind).safeParse`; a plugin kind is checked against the `paramsSchema` of that version (`plugin-params.ts`). |
 | `validateAllNodes(nodes)` | L136-148 | Returns only error entries. |
 | `flattenSummary(...)` | L154-162 | Collapses to a flat list. |
 

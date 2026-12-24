@@ -12,7 +12,7 @@ import type { VisualWorkflow, WorkflowNode } from "@cognia/plugin-contract/types
 const mockRegister = jest.fn().mockResolvedValue("registered")
 const mockUnregister = jest.fn().mockResolvedValue(undefined)
 const mockGetUrl = jest.fn().mockResolvedValue("http://127.0.0.1:9999/webhook/x")
-const mockPluginSync = jest.fn().mockResolvedValue(undefined)
+const mockPluginSync = jest.fn(async (..._args: unknown[]): Promise<string[]> => [])
 const mockPluginUnsync = jest.fn().mockResolvedValue(undefined)
 
 jest.mock("./tauri-bridge", () => ({
@@ -111,6 +111,13 @@ describe("syncWorkflowTriggers", () => {
     await syncWorkflowTriggers(wf)
     expect(mockRegister).not.toHaveBeenCalled()
     expect(mockPluginSync).toHaveBeenCalledWith(wf)
+  })
+
+  it("fails the sync when a plugin source does not run", async () => {
+    mockPluginSync.mockResolvedValueOnce(["Plugin trigger trigger.acme.x did not start: refused"])
+    await expect(syncWorkflowTriggers(workflow([]))).rejects.toThrow(
+      "Plugin trigger trigger.acme.x did not start: refused"
+    )
   })
 
   it("registers a trigger.cron with the cron expression", async () => {

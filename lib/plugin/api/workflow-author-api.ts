@@ -29,7 +29,7 @@ import type { NodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
 
 import { getEditorStore, listEditorStores } from "@/lib/workflow/editor/store-registry"
 import { useProposalStore } from "@/lib/workflow/editor/proposal-store"
-import { autoLayout, applyAutoLayoutPositions } from "@/lib/workflow/editor/auto-layout"
+import { runAutoLayoutForStore } from "@/lib/workflow/editor/auto-layout"
 import { explainLastRun, explainValidation } from "@/lib/workflow/runtime/error-explainer"
 import { listCopilotTemplates, materializeCopilotTemplate } from "@/lib/workflow/copilot-templates"
 import {
@@ -308,11 +308,9 @@ export function createWorkflowAuthorAPI(pluginId?: string): PluginWorkflowAuthor
 
     async autoLayoutEditor(workflowId, direction) {
       if (currentRemoteEditor(pluginId)) throw new Error("Remote workflows cannot modify a canvas")
-      const state = requireEditor(workflowId).getState()
-      const positions = await autoLayout(state.nodes, state.edges, { direction })
-      const next = applyAutoLayoutPositions(state.nodes, positions)
-      state.setNodes(next)
-      return next.length
+      const store = requireEditor(workflowId)
+      const outcome = await runAutoLayoutForStore(store, { direction })
+      return outcome === "applied" ? store.getState().nodes.length : 0
     },
 
     explainEditorValidation(workflowId) {

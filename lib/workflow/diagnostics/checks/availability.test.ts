@@ -129,6 +129,26 @@ describe("checkKindAvailability", () => {
     expect(checkKindAvailability(wf([retired]), () => true)).toEqual([])
   })
 
+  it("reports a node whose version its installed plugin no longer serves", () => {
+    const old = node("a")
+    old.type = "acme.action.doThing" as WorkflowNode["type"]
+    old.typeVersion = 1
+    const current = { ...old, id: "b", typeVersion: 2 }
+    const diags = checkKindAvailability(
+      wf([old, current]),
+      () => true,
+      (_kind, typeVersion) => typeVersion === 2
+    )
+    expect(diags).toEqual([
+      expect.objectContaining({
+        severity: "error",
+        code: "pluginVersionUnavailable",
+        nodeId: "a",
+        messageParams: { kind: "acme.action.doThing", typeVersion: 1 },
+      }),
+    ])
+  })
+
   it("still warns rather than erroring for an unavailable non-retired plugin kind", () => {
     const third = node("a")
     third.type = "action.acme.doThing" as WorkflowNode["type"]

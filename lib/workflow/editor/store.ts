@@ -66,7 +66,7 @@ import type { WorkflowReproSession } from "@/lib/workflow/runs/run-repro"
 import type { DraftRevisionStep } from "@/lib/workflow/publish/publication-lifecycle"
 import { runDiagnostics } from "@/lib/workflow/diagnostics/engine"
 import { EMPTY_DIAGNOSTICS, type DiagnosticsResult } from "@/lib/workflow/diagnostics/types"
-import { listRegisteredKinds } from "@/lib/workflow/nodes/registry"
+import { getExecutor, listRegisteredKinds } from "@/lib/workflow/nodes/registry"
 import { isTauri } from "@/lib/platform/detect"
 import type { WorkflowNodeGroupDefinition } from "@cognia/plugin-sdk/templates"
 import {
@@ -1748,7 +1748,8 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
             }
             const result = validateNodeParams(
               node.data.kind as WorkflowNodeKind,
-              (node.data.params as Record<string, unknown> | undefined) ?? {}
+              (node.data.params as Record<string, unknown> | undefined) ?? {},
+              node.data.typeVersion as number | undefined
             )
             if (result.hasErrors) nextValidation[id] = result
             else delete nextValidation[id]
@@ -1918,7 +1919,8 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
           if (!node) return { fields: {}, summary: [], hasErrors: false }
           const result = validateNodeParams(
             node.data.kind as WorkflowNodeKind,
-            (node.data.params as Record<string, unknown> | undefined) ?? {}
+            (node.data.params as Record<string, unknown> | undefined) ?? {},
+            node.data.typeVersion as number | undefined
           )
           const current = get().validationByStepId
           if (!result.hasErrors) {
@@ -1990,14 +1992,16 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
           // editor loads first. `WORKFLOW_NODE_KINDS` is the static taxonomy,
           // so it answers the same regardless of load order.
           //
-          // Node typeVersion is deliberately not consulted: a version mismatch
-          // is a different diagnostic, and asking about the kind alone keeps a
-          // node whose provider registered a newer version out of this report.
-          const available = new Set<string>([...WORKFLOW_NODE_KINDS, ...listRegisteredKinds()])
+          // A version mismatch is its own diagnostic. A built-in kind's version
+          // is judged with the graph, so only a plugin's is asked for here.
+          const builtIn = new Set<string>(WORKFLOW_NODE_KINDS)
+          const available = new Set<string>([...builtIn, ...listRegisteredKinds()])
           const result = runDiagnostics({
             workflow,
             isWeb: !isTauri(),
             isKindAvailable: (kind) => available.has(kind),
+            isVersionAvailable: (kind, typeVersion) =>
+              builtIn.has(kind) || !!getExecutor(kind as WorkflowNodeKind, typeVersion),
           })
           const prev = get().diagnostics
           if (diagnosticsSignature(prev) === diagnosticsSignature(result)) return prev

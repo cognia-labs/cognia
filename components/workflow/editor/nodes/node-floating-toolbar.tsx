@@ -26,7 +26,7 @@ import { cn } from "@/lib/utils"
 import { HOVER_REVEAL_GROUP_CLASS } from "@/lib/ui/hover-reveal"
 import { Surface } from "@/components/surface/surface"
 import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
-import { workflowNodeCategory } from "@cognia/plugin-contract/types/workflow/visual"
+import { isRunnableNodeKind } from "@/lib/workflow/nodes/catalog"
 import { Toolbar } from "@/components/ai-elements/toolbar"
 import { Position } from "@xyflow/react"
 
@@ -56,8 +56,7 @@ export function NodeFloatingToolbar({
   onMore,
 }: NodeFloatingToolbarProps) {
   const t = useTranslations("workflows.editor.miniToolbar")
-  const category = workflowNodeCategory(kind)
-  const runnable = category !== "trigger" && category !== "annotation"
+  const runnable = isRunnableNodeKind(kind)
   const moreBtnRef = useRef<HTMLButtonElement | null>(null)
 
   return (

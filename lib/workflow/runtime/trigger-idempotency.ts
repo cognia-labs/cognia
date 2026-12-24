@@ -9,8 +9,9 @@
  * - **Time-derived triggers** (cron, schedule) key on the slot the schedule
  *   named. The cron daemon reports the slot, not its wake time, so a host that
  *   slept through the slot and fires it late computes the same key.
- * - **Event triggers** (webhook, connector, integration) key on the source's
- *   own id for the event: a provider delivery id, a platform message id. A
+ * - **Event triggers** (webhook, connector, integration, and every trigger a
+ *   plugin contributes) key on the source's own id for the event: a provider
+ *   delivery id, a platform message id, the `eventId` a plugin emits with. A
  *   timestamp is never an event's identity — two webhooks in the same second
  *   are two runs. An event with no such id gets no key and runs once per
  *   arrival.
@@ -26,10 +27,12 @@
  * the key is what a cross-host fence would compare.
  */
 
+import { WORKFLOW_NODE_KINDS } from "@cognia/plugin-contract/types/workflow/visual"
+
 /** Triggers whose occurrence is a slot of a schedule. */
 const SLOT_TRIGGER_KINDS = new Set(["trigger.cron", "trigger.schedule"])
 
-/** Triggers whose occurrence is identified by the source that sent it. */
+/** Built-in triggers whose occurrence is identified by the source that sent it. */
 const EVENT_TRIGGER_KINDS = new Set([
   "trigger.webhook",
   "trigger.connector.inbound",
@@ -56,9 +59,9 @@ export interface TriggerIdempotencyInput {
   occurrenceKey?: string
 }
 
-/** True when the trigger kind can be keyed at all. */
-export function isSharedTriggerKind(kind: string): boolean {
-  return SLOT_TRIGGER_KINDS.has(kind) || EVENT_TRIGGER_KINDS.has(kind)
+function isEventTrigger(kind: string): boolean {
+  if (EVENT_TRIGGER_KINDS.has(kind)) return true
+  return kind.startsWith("trigger.") && !(WORKFLOW_NODE_KINDS as readonly string[]).includes(kind)
 }
 
 /** Align an instant to the slot granularity. */
@@ -80,7 +83,7 @@ export function deterministicTriggerIdempotencyKey(
     if (typeof input.originAt !== "number" || !Number.isFinite(input.originAt)) return undefined
     return `${scope}:${alignOccurrenceInstant(input.originAt)}`
   }
-  if (EVENT_TRIGGER_KINDS.has(input.triggerKind)) {
+  if (isEventTrigger(input.triggerKind)) {
     const occurrence = input.occurrenceKey?.trim()
     return occurrence ? `${scope}:occ:${occurrence}` : undefined
   }

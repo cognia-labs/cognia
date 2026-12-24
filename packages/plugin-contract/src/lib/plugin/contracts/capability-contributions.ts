@@ -83,8 +83,8 @@ interface ContributionManifestShape {
   cliTools?: Array<{ id?: string; name?: string }>
   piPackages?: Array<{ id?: string; name?: string }>
   workflows?: {
-    nodeExecutors?: Array<{ id?: string; name?: string }>
-    triggers?: Array<{ id?: string; name?: string }>
+    nodes?: Array<{ kind?: string; label?: string }>
+    triggers?: Array<{ kind?: string; label?: string }>
   }
 }
 
@@ -197,9 +197,9 @@ export function getContributionsForCapability(
       // Scheduled tasks are keyed by `name` (no `id` field).
       return compact(asArray(m.scheduledTasks).map((s) => entry(s.name, s.name)))
     case "workflow":
-      return compact(asArray(m.workflows?.nodeExecutors).map((s) => entry(s.id, s.name)))
+      return compact(asArray(m.workflows?.nodes).map((s) => entry(s.kind, s.label)))
     case "workflow-trigger":
-      return compact(asArray(m.workflows?.triggers).map((s) => entry(s.id, s.name)))
+      return compact(asArray(m.workflows?.triggers).map((s) => entry(s.kind, s.label)))
     case "character-pack":
       return compact(asArray(m.characterPacks).map((s) => entry(s.id, s.name)))
     case "subagent":

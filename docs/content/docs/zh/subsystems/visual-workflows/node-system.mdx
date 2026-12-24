@@ -66,8 +66,8 @@ flowchart LR
 | `NodeCatalogEntry` | L18-45 | `{kind, category WorkflowNodeCategory \| "plugin", label, description, iconName, keywords[], hidden?, desktopOnly?, pluginId?, paramsSchema?}`。 |
 | `ENTRIES` | L53-482 | `Partial<Record<...>>`——之所以 partial，是因为仅合成器使用的 `pattern.*` 不携带任何调色板元数据。 |
 | `NODE_CATALOG` | L489-493 | `WORKFLOW_NODE_KINDS.flatMap(...)`，跳过 `ENTRIES` 中没有的 kind。 |
-| 插件条目 | L497-553 | `addPluginCatalogEntry` / `removePluginCatalogEntry` / `subscribePluginCatalog` / `getPluginCatalogSnapshot`（适配 useSyncExternalStore）。 |
-| `nodeCatalogEntry(kind)` | L563-574 | 回退合成条目，`iconName "Box"`。 |
+| 插件条目 | L497-553 | `addPluginCatalogEntry` / `removePluginCatalogEntry` / `subscribePluginCatalog` / `getPluginCatalogSnapshot`（适配 useSyncExternalStore）。按 `kind` 和 `typeVersion` 保存；快照只含每个 kind 的最新版本。 |
+| `nodeCatalogEntry(kind, typeVersion?)` | L563-574 | 回退合成条目，`iconName "Box"`。 |
 | `groupedCatalog()` | L584-611 | 顺序 trigger / action / ai / flow / data / io / annotation + 虚拟 `"plugin"`。 |
 | `searchCatalog()` | L624-651 | 加权模糊：label 精确 100 → kind 包含 10。 |
 
@@ -128,7 +128,7 @@ const LoopParams = z.object({
 | `looksLikeI18nKey(...)` | L19-22 | 识别已可本地化的消息。 |
 | `FieldError` / `NodeValidationResult` | L29-41 | 逐字段 + 逐节点的结果形状。 |
 | `mapIssueToFieldError(...)` | L47-83 | 信任 i18n-key 消息；把 zod4 码 `invalid_type` / `too_small` / `too_big` 映射为 `required` / `minItems` / `minValue` / `maxValue`。 |
-| `validateNodeParams(kind, params)` | L101-111 | `paramsSchemaFor(kind).safeParse`；插件 / 未知 → 空。 |
+| `validateNodeParams(kind, params, typeVersion?)` | L101-111 | `paramsSchemaFor(kind).safeParse`；插件 kind 按该版本的 `paramsSchema` 检查（`plugin-params.ts`）。 |
 | `validateAllNodes(nodes)` | L136-148 | 仅返回错误条目。 |
 | `flattenSummary(...)` | L154-162 | 折叠为扁平列表。 |
 

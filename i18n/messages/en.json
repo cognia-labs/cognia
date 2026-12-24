@@ -75069,6 +75069,7 @@
       "orphanNode": "Not reachable from any trigger; it will never run.",
       "parentNotContainer": "Its container ({parentId}) isn't a loop container.",
       "pluginUnavailable": "The plugin providing this node ({kind}) isn't installed.",
+      "pluginVersionUnavailable": "The installed plugin no longer provides version {typeVersion} of {kind}. Add the node again to use the current version.",
       "revealOnCanvas": "Reveal on canvas",
       "runWithWarnings": "Running with {count} warning(s).",
       "savedWithWarnings": "Saved with {count} warning(s).",
@@ -81954,6 +81955,9 @@
       "unsavedChanges": "Unsaved changes"
     },
     "validation": {
+      "aboveValue": "Must be greater than {min}",
+      "allowedValues": "Choose one of: {values}",
+      "belowValue": "Must be less than {max}",
       "blockedRunTitle": "Fix validation issues before running",
       "blockedSaveTitle": "Workflow saved with {count, plural, one {# unresolved issue} other {# unresolved issues}}",
       "cronExpr": "Use a 5-field cron expression (minute hour day month weekday), or 6 fields with seconds first",
@@ -81966,6 +81970,8 @@
       "loopBatchSizeMode": "Batch size only applies to \"for each\" loops",
       "loopConditionTimingMode": "Condition timing only applies to \"while\" loops",
       "loopSourceRequired": "Provide the source, iteration count, or while expression required by this loop mode",
+      "maxItems": "Keep at most {max} item(s)",
+      "maxLength": "Must be at most {max} characters",
       "maxValue": "Must be at most {max}",
       "minItems": "Add at least {min} item(s)",
       "minLength": "Must be at least {min} characters",
@@ -81975,6 +81981,7 @@
       "summary": "{count, plural, one {# validation issue} other {# validation issues}}",
       "switchCasesRequired": "Add at least one case",
       "twinIngestSourceRequired": "Provide content (paste mode) or a URL (fetch mode)",
+      "unknownField": "This node has no such field",
       "variableName": "Use a valid identifier (letters, digits, underscores; not starting with a digit)",
       "webCloneExclusive": "Provide either a URL or a local snapshot path — not both",
       "webhookPath": "Use letters, digits, dashes, underscores, and slashes only"

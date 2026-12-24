@@ -3,6 +3,7 @@
  */
 import { act, renderHook } from "@testing-library/react"
 
+import { addPluginCatalogEntry, removePluginCatalogEntry } from "@/lib/workflow/nodes/catalog"
 import { stageRunReproHandoff } from "@/lib/workflow/runs/run-repro"
 import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import { useWorkflowEditorStore } from "./use-workflow-editor-store"
@@ -63,5 +64,51 @@ describe("useWorkflowEditorStore", () => {
       requestedTemplateId: "tpl",
       reproSession: { sourceRunId: "run_1", pinData: { n: 1 } },
     })
+  })
+
+  it("judges plugin nodes again when the plugin that provides them changes", () => {
+    jest.useFakeTimers()
+    const kind = "acme.action.fetchPage"
+    const seed = workflow("wf_a")
+    seed.nodes = [
+      {
+        id: "n",
+        type: kind as never,
+        typeVersion: 1,
+        position: { x: 0, y: 0 },
+        data: { label: "Fetch", params: {} },
+      },
+    ]
+    const { result, unmount } = renderHook(() => useWorkflowEditorStore({ workflow: seed }))
+    expect(result.current.getState().validationByStepId).toEqual({})
+
+    act(() => {
+      addPluginCatalogEntry({
+        kind: kind as never,
+        typeVersion: 1,
+        category: "plugin",
+        label: "Fetch",
+        description: "",
+        iconName: "Box",
+        keywords: [],
+        pluginId: "acme",
+        paramsSchema: { type: "object", required: ["url"] },
+      })
+      jest.runAllTimers()
+    })
+    expect(result.current.getState().validationByStepId.n.fields).toEqual({
+      url: { key: "required" },
+    })
+    expect(result.current.getState().diagnostics.byNodeId.n).toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: "nodeParam", field: "url" })])
+    )
+
+    unmount()
+    act(() => {
+      removePluginCatalogEntry(kind, 1)
+      jest.runAllTimers()
+    })
+    expect(result.current.getState().validationByStepId.n).toBeDefined()
+    jest.useRealTimers()
   })
 })

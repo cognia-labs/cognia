@@ -3,18 +3,16 @@
 /**
  * PluginCapabilitiesSection — lists the workflow capabilities contributed by
  * installed plugins: custom nodes + triggers (ADR-0017, via the node catalog)
- * and complete workflow templates (ADR-0032-style overlay registry —
- * `workflow-template-registry`).
+ * and complete workflow templates (the template catalog, which holds both
+ * `manifest.workflowTemplates` and template packages).
  *
  * Nodes/triggers are read-only here (registration is owned by the plugin
- * manager). Templates carry `requires` warning chips and a "Use" action that
- * projects the blueprint into a new workflow.
+ * manager). Templates carry a chip per missing dependency and a "Use" action
+ * that creates a workflow the way the template library does.
  */
 
 import { useSyncExternalStore } from "react"
-import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
-import { toast } from "sonner"
 import { Boxes, FileStackIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
@@ -23,11 +21,13 @@ import {
   type NodeCatalogEntry,
 } from "@/lib/workflow/nodes/catalog"
 import {
-  getWorkflowTemplateWarnings,
-  listWorkflowTemplateEntries,
+  getWorkflowTemplatesRevision,
+  subscribeWorkflowTemplates,
 } from "@/lib/plugin/registries/workflow-template-registry"
-import { projectPluginWorkflowTemplate } from "@/lib/workflow/templates/project-plugin-workflow-template"
-import { createAuthoredWorkflow } from "@/lib/workflow/remote/host-writes"
+import { useTemplateCatalog } from "@/hooks/use-template-catalog"
+import { useCreateFromTemplate } from "@/hooks/workflow/use-create-from-template"
+import { isWorkflowNodeGroupDefinition } from "@/lib/workflow/node-groups/materialize"
+import { missingTemplateDependencies } from "@/lib/workflow/templates/template-dependencies"
 
 function usePluginCatalog(): readonly NodeCatalogEntry[] {
   return useSyncExternalStore(
@@ -39,34 +39,22 @@ function usePluginCatalog(): readonly NodeCatalogEntry[] {
 
 export function PluginCapabilitiesSection() {
   const t = useTranslations("workflowEditor.settings.plugins")
-  const router = useRouter()
+  const { create, creating } = useCreateFromTemplate()
   const entries = usePluginCatalog()
-  const triggers = entries.filter((e) => e.kind.includes("trigger"))
-  const nodes = entries.filter((e) => !e.kind.includes("trigger"))
-  // Re-read on each render (the section re-renders when the catalog changes;
-  // template register/unregister rides the same plugin enable/disable cycle).
-  const templates = listWorkflowTemplateEntries()
+  const triggers = entries.filter((e) => e.kind.startsWith("trigger."))
+  const nodes = entries.filter((e) => !e.kind.startsWith("trigger."))
+  const templates = useTemplateCatalog({ domain: "workflow", source: "plugin" }).definitions.filter(
+    (definition) => !isWorkflowNodeGroupDefinition(definition)
+  )
+  // Render again when a template's declared dependencies come or go.
+  useSyncExternalStore(
+    subscribeWorkflowTemplates,
+    getWorkflowTemplatesRevision,
+    getWorkflowTemplatesRevision
+  )
 
   if (entries.length === 0 && templates.length === 0) {
     return <p className="text-xs text-muted-foreground">{t("empty")}</p>
-  }
-
-  const instantiateTemplate = async (entry: (typeof templates)[number]) => {
-    try {
-      const projected = projectPluginWorkflowTemplate(entry)
-      const row = await createAuthoredWorkflow({
-        name: projected.name,
-        description: projected.description,
-        icon: projected.icon,
-        nodes: projected.nodes,
-        edges: projected.edges,
-        settings: projected.settings,
-        isTemplate: false,
-      })
-      router.push(`/workflows/editor?id=${encodeURIComponent(row.id)}`)
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
-    }
   }
 
   return (
@@ -90,11 +78,12 @@ export function PluginCapabilitiesSection() {
           <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
             {t("sections.templates")}
           </p>
-          {templates.map(({ id, entry, pluginId }) => {
-            const warnings = getWorkflowTemplateWarnings(id)
+          {templates.map((template) => {
+            const { id, version, metadata, provenance } = template
+            const missing = missingTemplateDependencies(template)
             return (
               <div
-                key={id}
+                key={`${id}@${version}`}
                 className="rounded-md border border-transparent bg-muted/50 px-2 py-1.5"
                 data-testid={`plugin-template-${id}`}
               >
@@ -104,10 +93,10 @@ export function PluginCapabilitiesSection() {
                     aria-hidden="true"
                   />
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium">{entry.name}</p>
-                    {pluginId ? (
+                    <p className="truncate text-sm font-medium">{metadata.name}</p>
+                    {provenance.pluginId ? (
                       <p className="truncate text-[11px] text-muted-foreground">
-                        {t("contributedBy", { plugin: pluginId })}
+                        {t("contributedBy", { plugin: provenance.pluginId })}
                       </p>
                     ) : null}
                   </div>
@@ -115,20 +104,21 @@ export function PluginCapabilitiesSection() {
                     type="button"
                     size="sm"
                     variant="outline"
-                    onClick={() => instantiateTemplate({ id, entry, pluginId })}
+                    disabled={creating !== undefined}
+                    onClick={() => void create(template)}
                     data-testid={`plugin-template-use-${id}`}
                   >
                     {t("useTemplate")}
                   </Button>
                 </div>
-                {warnings.length > 0 ? (
+                {missing.length > 0 ? (
                   <div className="mt-1 flex flex-wrap gap-1">
-                    {warnings.map((w) => (
+                    {missing.map((missingId) => (
                       <span
-                        key={`${w.code}:${w.missingId}`}
+                        key={missingId}
                         className="rounded bg-amber-500/15 px-1.5 py-px text-[10px] text-amber-700 dark:text-amber-300"
                       >
-                        {t("missingDep", { id: w.missingId })}
+                        {t("missingDep", { id: missingId })}
                       </span>
                     ))}
                   </div>

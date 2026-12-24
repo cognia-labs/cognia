@@ -17,7 +17,7 @@ jest.mock("@/lib/task-workspace/remote-workflow", () => ({ remoteWorkflowSession
 
 import { getEditorStore, listEditorStores } from "@/lib/workflow/editor/store-registry"
 import { useProposalStore } from "@/lib/workflow/editor/proposal-store"
-import { autoLayout, applyAutoLayoutPositions } from "@/lib/workflow/editor/auto-layout"
+import { runAutoLayoutForStore } from "@/lib/workflow/editor/auto-layout"
 import { explainLastRun, explainValidation } from "@/lib/workflow/runtime/error-explainer"
 import { listCopilotTemplates, materializeCopilotTemplate } from "@/lib/workflow/copilot-templates"
 import {
@@ -52,8 +52,7 @@ jest.mock("@/lib/workflow/editor/proposal-store", () => ({
   useProposalStore: { getState: jest.fn() },
 }))
 jest.mock("@/lib/workflow/editor/auto-layout", () => ({
-  autoLayout: jest.fn(),
-  applyAutoLayoutPositions: jest.fn(),
+  runAutoLayoutForStore: jest.fn(),
 }))
 jest.mock("@/lib/workflow/runtime/error-explainer", () => ({
   explainLastRun: jest.fn(),
@@ -449,12 +448,11 @@ describe("createWorkflowAuthorAPI", () => {
   })
 
   it("governs editor helpers and delegates non-editor workflow capabilities", async () => {
-    const { state } = installEditor()
+    const { store } = installEditor()
     const proposal = { proposalId: "proposal-1" }
     const openProposal = jest.fn(() => proposal)
     jest.mocked(useProposalStore.getState).mockReturnValue({ openProposal } as never)
-    jest.mocked(autoLayout).mockResolvedValue({ "node-1": { x: 10, y: 20 } })
-    jest.mocked(applyAutoLayoutPositions).mockReturnValue(state.nodes as never)
+    jest.mocked(runAutoLayoutForStore).mockResolvedValueOnce("applied")
     jest.mocked(explainValidation).mockReturnValue([{ nodeId: "node-1" }] as never)
     jest.mocked(explainLastRun).mockReturnValue({ status: "succeeded" } as never)
     jest.mocked(listCopilotTemplates).mockReturnValue([{ id: "template-1" }] as never)
@@ -473,7 +471,10 @@ describe("createWorkflowAuthorAPI", () => {
       })
     ).toBe(proposal)
     expect(await api.autoLayoutEditor("wf-1", "LR")).toBe(1)
-    expect(state.setNodes).toHaveBeenCalledWith(state.nodes)
+    expect(runAutoLayoutForStore).toHaveBeenCalledWith(store, { direction: "LR" })
+    // The user switched workflows or asked for another layout meanwhile.
+    jest.mocked(runAutoLayoutForStore).mockResolvedValueOnce("stale")
+    expect(await api.autoLayoutEditor("wf-1")).toBe(0)
     expect(api.explainEditorValidation("wf-1")).toEqual([{ nodeId: "node-1" }])
     expect(api.explainEditorLastRun("wf-1")).toEqual({ status: "succeeded" })
     expect(api.listCopilotTemplates()).toEqual([{ id: "template-1" }])

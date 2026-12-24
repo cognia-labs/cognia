@@ -16,7 +16,10 @@ import type {
   PluginManifest,
   PluginTool,
 } from "@cognia/plugin-contract/types/plugin/index"
-import type { PluginNodeDef } from "@cognia/plugin-contract/types/plugin/plugin-workflow"
+import type {
+  PluginNodeDef,
+  PluginTriggerDef,
+} from "@cognia/plugin-contract/types/plugin/plugin-workflow"
 import { persistRuntimeStubWarning, RUNTIME_STUB_WARNINGS } from "./runtime-stub-warning"
 import { manifestWithGrantedPreopens } from "../security/wasm-grant"
 import {
@@ -333,18 +336,7 @@ export function buildWasmNodeDefs(manifest: PluginManifest, generation?: string)
   if (nodes.length === 0) return []
   const boundGeneration = generation
   return nodes.map((node) => ({
-    kind: node.kind,
-    typeVersion: node.typeVersion,
-    category: node.category,
-    label: node.label,
-    description: node.description,
-    iconName: node.iconName,
-    keywords: node.keywords,
-    paramsSchema: node.paramsSchema,
-    defaultParams: node.defaultParams,
-    desktopOnly: node.desktopOnly,
-    retryable: node.retryable,
-    timeoutMs: node.timeoutMs,
+    ...node,
     // The guest dispatches by the UNPREFIXED manifest kind; the registry uses
     // the pluginId-prefixed kind (applied by registerNode). Pass the resolved
     // params + upstream outputs so the guest node has its inputs.
@@ -365,6 +357,19 @@ export function buildWasmNodeDefs(manifest: PluginManifest, generation?: string)
       )
       return { output }
     },
+  }))
+}
+
+/**
+ * Project a WASM plugin's declared `manifest.workflows.triggers` into
+ * `PluginTriggerDef`s. The guest is the source: it calls the
+ * `workflow.emit-event` import whenever something happens, so there is nothing
+ * for the host to start or stop. The registration is what lets those events in.
+ */
+export function buildWasmTriggerDefs(manifest: PluginManifest): PluginTriggerDef[] {
+  return (manifest.workflows?.triggers ?? []).map((trigger) => ({
+    ...trigger,
+    start: async () => ({ stop: async () => {} }),
   }))
 }
 

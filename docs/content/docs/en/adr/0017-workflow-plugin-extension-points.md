@@ -47,7 +47,7 @@ audit (`auditPluginPointContracts`) traverses all three.
 
 ```ts
 interface PluginNodeDef {
-  kind: string // unprefixed; runtime adds <pluginId>.
+  kind: string // unprefixed; see "Kind prefixing"
   typeVersion: number
   category: WorkflowNodeCategory | "plugin"
   label: string
@@ -56,6 +56,7 @@ interface PluginNodeDef {
   paramsSchema: Record<string, unknown>
   defaultParams?: Record<string, unknown>
   desktopOnly?: boolean
+  requires?: readonly CapabilityId[]
   retryable?: boolean
   timeoutMs?: number
   execute: (ctx: StepExecutionContext) => Promise<StepExecutionResult>
@@ -85,7 +86,13 @@ plugin's `main` entry on activate.
 interface PluginWorkflowAPI {
   registerNode(def: PluginNodeDef): () => void
   registerTrigger(def: PluginTriggerDef): () => void
-  emitTriggerEvent(workflowId: string, kind: string, payload: unknown): void
+  emitTriggerEvent(
+    workflowId: string,
+    kind: string,
+    payload: unknown,
+    triggerId?: string,
+    options?: { eventId?: string }
+  ): Promise<PluginTriggerEmitResult>
 }
 ```
 
@@ -97,11 +104,18 @@ clean up everything in one shot.
 ### Kind prefixing
 
 Plugin authors supply unprefixed kinds (e.g., `"action.fetchPage"`).
-The runtime prefixes with `<pluginId>.` automatically — so the kind
-ends up as `action.<pluginId>.fetchPage` in the registry / catalog /
-saved workflows. Trigger kinds preserve the leading `trigger.` segment
-(`trigger.<pluginId>.<rest>`) so namespace-based pattern matching in the
-orchestrator still works.
+`prefixPluginKind(pluginId, kind)`, which the SDK exports, gives the kind
+used in the registry, the catalog and saved workflows:
+
+| Plugin | Declared kind | Kind in a workflow |
+| --- | --- | --- |
+| `acme` | `action.fetchPage` | `acme.action.fetchPage` |
+| `acme` | `trigger.newTicket` | `trigger.acme.newTicket` |
+
+A trigger keeps the leading `trigger.` segment, which is how the runtime
+tells a root from a step, so a trigger kind has to start with it. Kinds are
+dotted segments of letters, digits, `-` and `_`. The manifest validator and
+registration refuse anything else.
 
 ### Registry subscribe
 
@@ -143,9 +157,8 @@ entries in scoring.
   extend it at runtime via `as never` casts at registration time.
   Long-term we may want to widen the type to `string` and rely on the
   catalog for known-shape validation. For Phase 1 we accept the cast.
-- The trigger emit path (`emitTriggerEvent`) is a Phase 1 stub; actual
-  delivery into the orchestrator's trigger queue lands in Phase 2 when
-  `trigger-bridge.ts` gets a `dispatchPluginTrigger` entry point.
+- A plugin is trusted to call `emitTriggerEvent` only for workflows it was
+  started for or was told about; the call names the workflow itself.
 
 ### Neutral
 
@@ -172,6 +185,46 @@ opting into the new surface declare:
 and call `context.workflow.registerNode` / `registerTrigger` from
 `activate`. The host calls the returned unsubscribe automatically on
 deactivate.
+
+## Amendment — 2026-12-25: versions, receipts and observers
+
+**A contribution is `kind` and `typeVersion`.** The catalog, the params
+schema, the executor, the trigger source and the manifest declaration are all
+looked up by both. A workflow saved with version 1 keeps version 1's schema
+and executor while version 2 is installed next to it, and when version 1 is
+gone the editor and publishing say so instead of falling back to version 2.
+
+**`paramsSchema` is a contract.** The editor and publishing check it against
+what the author wrote, leaving expressions to the run. The step checks it
+again on the resolved values and fails before `execute`. `format` only picks
+a form control.
+
+**Events go to the published version.** `emit` and `emitTriggerEvent` find
+the root in the active deployment, never in the draft, and resolve once the
+event is durably accepted or declined:
+
+- `{ accepted: true, runId, duplicate }`, or `dispatchId` when another Host
+  runs it;
+- `{ accepted: false, reason }`, for example `not-deployed`, `paused` or
+  `ambiguous-trigger`.
+
+Passing `eventId`, the source's own id of the event, makes a second delivery
+of the same event return the first run with `duplicate: true`.
+
+**A source that does not start is reported.** `start` runs once per published
+root. When it throws, or no running plugin provides the version, publishing
+shows which root failed and offers a retry that starts only those.
+
+**Workflow hooks only observe.** They need `workflow:read`, each plugin gets
+its own copy of the payload, and steps inside loops are reported with
+`run.iterations`.
+
+**A WASM plugin** contributes what its manifest declares. The guest is the
+source of its triggers and calls `workflow.emit-event`; the payload must be
+JSON.
+
+**A published workflow app** may only use contributions its plugins declare
+in `manifest.workflows`, because the release locks plugins by their manifest.
 
 ## References
 

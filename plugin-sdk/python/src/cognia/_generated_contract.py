@@ -2876,6 +2876,7 @@ PLUGIN_POINT_CONTRACTS = [
         "stability": "stable",
         "status": "implemented",
         "introducedIn": "0.1.0",
+        "permission": "workflow:read",
     },
     {
         "id": "onWorkflowStepComplete",
@@ -2883,6 +2884,7 @@ PLUGIN_POINT_CONTRACTS = [
         "stability": "stable",
         "status": "implemented",
         "introducedIn": "0.1.0",
+        "permission": "workflow:read",
     },
     {
         "id": "onWorkflowComplete",
@@ -2890,6 +2892,7 @@ PLUGIN_POINT_CONTRACTS = [
         "stability": "stable",
         "status": "implemented",
         "introducedIn": "0.1.0",
+        "permission": "workflow:read",
     },
     {
         "id": "onWorkflowError",
@@ -2897,6 +2900,7 @@ PLUGIN_POINT_CONTRACTS = [
         "stability": "stable",
         "status": "implemented",
         "introducedIn": "0.1.0",
+        "permission": "workflow:read",
     },
     {
         "id": "onWorkflowNodeStart",
@@ -2904,6 +2908,7 @@ PLUGIN_POINT_CONTRACTS = [
         "stability": "stable",
         "status": "implemented",
         "introducedIn": "0.1.0",
+        "permission": "workflow:read",
     },
     {
         "id": "onWorkflowNodeComplete",
@@ -2911,6 +2916,7 @@ PLUGIN_POINT_CONTRACTS = [
         "stability": "stable",
         "status": "implemented",
         "introducedIn": "0.1.0",
+        "permission": "workflow:read",
     },
     {
         "id": "onWorkflowNodeError",
@@ -2918,6 +2924,7 @@ PLUGIN_POINT_CONTRACTS = [
         "stability": "stable",
         "status": "implemented",
         "introducedIn": "0.1.0",
+        "permission": "workflow:read",
     },
     {
         "id": "onWorkflowTriggerFired",
@@ -2925,6 +2932,7 @@ PLUGIN_POINT_CONTRACTS = [
         "stability": "stable",
         "status": "implemented",
         "introducedIn": "0.1.0",
+        "permission": "workflow:read",
     },
     {
         "id": "onSidebarToggle",

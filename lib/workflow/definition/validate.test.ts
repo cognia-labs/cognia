@@ -71,6 +71,24 @@ describe("visualWorkflowSchema", () => {
     expect(visualWorkflowSchema.safeParse(malformed).success).toBe(false)
   })
 
+  it("accepts a plugin kind in the case its author wrote", () => {
+    for (const kind of [
+      "cognia-clipboard-tools.action.readText",
+      "acme.desk_v2.action.issue_create",
+      "trigger.acme.newTicket",
+      "acme.fetchPage",
+    ]) {
+      const wf = baseWorkflow()
+      wf.nodes[1].type = kind as never
+      expect(visualWorkflowSchema.safeParse(wf).success).toBe(true)
+    }
+    for (const kind of ["fetchPage", "acme.", "acme..fetch", "Acme.fetch", "acme.fetch page"]) {
+      const wf = baseWorkflow()
+      wf.nodes[1].type = kind as never
+      expect(visualWorkflowSchema.safeParse(wf).success).toBe(false)
+    }
+  })
+
   it("rejects an empty name", () => {
     const result = visualWorkflowSchema.safeParse(baseWorkflow({ name: "" }))
     expect(result.success).toBe(false)

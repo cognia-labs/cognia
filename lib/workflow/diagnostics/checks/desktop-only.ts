@@ -15,7 +15,7 @@ export function checkDesktopOnly(wf: VisualWorkflow, isWeb: boolean): Diagnostic
   if (!isWeb) return []
   const out: Diagnostic[] = []
   for (const node of wf.nodes) {
-    if (nodeCatalogEntry(node.type).desktopOnly) {
+    if (nodeCatalogEntry(node.type, node.typeVersion).desktopOnly) {
       out.push(makeDiagnostic({ severity: "warning", code: "desktopOnlyInWeb", nodeId: node.id }))
     }
   }

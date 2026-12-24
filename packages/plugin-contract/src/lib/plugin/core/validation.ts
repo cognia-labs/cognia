@@ -34,6 +34,8 @@ import {
 } from "../../../types/plugin"
 import { hasLucideExport, hasLucideIcon } from "../../icons/lucide-icon-names"
 import { toLucideIconName } from "../../icons/lucide-icon-name"
+import { isWorkflowNodeKind } from "../../../types/workflow/visual"
+import { prefixPluginKind } from "../bridge/kind-prefix"
 import { checkResilienceBudget, resolveResilienceConfig } from "../resilience/config"
 import { loggers } from "./logger"
 import {
@@ -1612,6 +1614,49 @@ const NATIVE_LUCIDE_ICON_PATHS = [
   "workflows.triggers[].iconName",
   "integrations[].icon",
 ] as const
+
+/**
+ * A declared node or trigger is found again by `kind` and `typeVersion`: when
+ * the plugin registers it, when a workflow is saved, and when one is published
+ * as an app. Refuse here what registration refuses.
+ */
+function validateWorkflowKinds(
+  manifest: PluginManifest,
+  pushError: (field: string, code: string, message: string, hint?: string) => void
+): void {
+  for (const group of ["nodes", "triggers"] as const) {
+    const declared = manifest.workflows?.[group]
+    if (!Array.isArray(declared)) continue
+    const seen = new Set<string>()
+    declared.forEach((contribution, index) => {
+      const field = `workflows.${group}[${index}].kind`
+      const kind: unknown = contribution?.kind
+      if (typeof kind !== "string" || !isWorkflowNodeKind(prefixPluginKind(manifest.id, kind))) {
+        pushError(
+          field,
+          "manifest.workflows.kind_malformed",
+          `"${field}" must be dotted segments of letters, digits, "-" and "_"`
+        )
+        return
+      }
+      if (kind.startsWith("trigger.") !== (group === "triggers")) {
+        pushError(
+          field,
+          "manifest.workflows.kind_group",
+          group === "triggers"
+            ? `Trigger kind "${kind}" must start with "trigger."`
+            : `Node kind "${kind}" starts with "trigger."; declare it under workflows.triggers`
+        )
+        return
+      }
+      const identity = `${kind}@${contribution.typeVersion}`
+      if (seen.has(identity)) {
+        pushError(field, "manifest.workflows.kind_duplicate", `"${identity}" is declared twice`)
+      }
+      seen.add(identity)
+    })
+  }
+}
 
 /** True when the name is a key `lucide-react` actually exports. */
 function isExportedLucideIcon(name: string): boolean {
@@ -3419,6 +3464,7 @@ export function validatePluginManifest(
   validateAuthProviders(m.authProviders, pushError)
   validateExternalServices(m as unknown as PluginManifest, pushError)
   validateNativeLucideIcons(m as unknown as PluginManifest, pushError, pushWarning)
+  validateWorkflowKinds(m as unknown as PluginManifest, pushError)
   validateLazyFactoryArray(
     m.workspaceBackends,
     { field: "workspaceBackends" },

@@ -727,6 +727,65 @@ describe("runtime parameter and timeout integrity", () => {
     ).rejects.toThrow(/Invalid params.*token/i)
     expect(execute).not.toHaveBeenCalled()
   })
+
+  it("holds each version of a plugin node to its own whole params contract", async () => {
+    const kind = "demo.action.resize" as WorkflowNode["type"]
+    const execute = jest.fn(async (ctx: { params: unknown }) => ({ output: ctx.params }))
+    const register = (typeVersion: number, properties: Record<string, unknown>) => {
+      addPluginCatalogEntry({
+        kind,
+        typeVersion,
+        category: "plugin",
+        label: "Resize",
+        description: "",
+        iconName: "Box",
+        keywords: [],
+        pluginId: "demo",
+        paramsSchema: {
+          type: "object",
+          required: Object.keys(properties),
+          additionalProperties: false,
+          properties,
+        },
+      })
+      registerNodeExecutor({ kind, typeVersion, execute: execute as never })
+    }
+    register(1, { width: { type: "number", minimum: 1 } })
+    register(2, { size: { type: "string", enum: ["s", "m"] } })
+
+    const run = async (typeVersion: number, params: Record<string, unknown>) => {
+      const pluginNode: WorkflowNode = {
+        id: "n_versioned",
+        type: kind,
+        typeVersion,
+        position: { x: 0, y: 0 },
+        data: { label: "resize", params },
+      }
+      const runId = `run_versioned_${typeVersion}_${JSON.stringify(params)}`
+      return runStep({
+        workflow: { ...makeWorkflow(), nodes: [pluginNode] },
+        node: pluginNode,
+        trigger: { ...trigger, payload: { width: 0, size: "m" } },
+        upstream: {},
+        runId,
+        signal: new AbortController().signal,
+        cache: await IdempotencyCache.hydrate(runId),
+        retryPolicy: { attempts: 1, backoff: "fixed", baseMs: 0 },
+        secretResolver: NoopSecretResolver,
+        logger: createRunLogger(runId),
+      })
+    }
+
+    await expect(run(1, { width: 4 })).resolves.toMatchObject({ output: { width: 4 } })
+    await expect(run(2, { size: "{{ $trigger.payload.size }}" })).resolves.toMatchObject({
+      output: { size: "m" },
+    })
+    execute.mockClear()
+    await expect(run(1, { width: "{{ $trigger.payload.width }}" })).rejects.toThrow(/width/)
+    await expect(run(2, { size: "xl" })).rejects.toThrow(/size/)
+    await expect(run(2, { size: "s", width: 4 })).rejects.toThrow(/width/)
+    expect(execute).not.toHaveBeenCalled()
+  })
 })
 
 describe("runStep with no registered executor", () => {

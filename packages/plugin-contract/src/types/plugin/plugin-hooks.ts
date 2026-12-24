@@ -471,6 +471,11 @@ export interface WorkflowHookRun {
    */
   source: "native" | "replay"
   /**
+   * On node hooks of a step inside a loop: the round it ran in, one entry per
+   * enclosing loop, outermost first. The same `nodeId` reports once per round.
+   */
+  iterations?: ReadonlyArray<{ loopId: string; index: number }>
+  /**
    * How the run ended, on `onWorkflowComplete` only. `cancelled` runs report
    * `success: false` and no result.
    */
@@ -478,7 +483,9 @@ export interface WorkflowHookRun {
 }
 
 /**
- * Workflow integration hook events
+ * Workflow integration hook events: observers of runs, delivered to plugins
+ * with the `workflow:read` permission. Every payload is the plugin's own copy,
+ * so changing one changes nothing in the run or for another plugin.
  */
 export interface WorkflowHookEvents {
   /**
@@ -489,7 +496,11 @@ export interface WorkflowHookEvents {
    */
   onWorkflowStart?: (workflowId: string, name: string, run: WorkflowHookRun) => void
 
-  /** Called when a workflow step completes */
+  /**
+   * Called when a workflow step completes. `stepIndex` counts the steps of the
+   * workflow itself, a whole loop as one; `onWorkflowNodeComplete` also reports
+   * the steps inside it.
+   */
   onWorkflowStepComplete?: (
     workflowId: string,
     stepIndex: number,
@@ -513,8 +524,8 @@ export interface WorkflowHookEvents {
   onWorkflowError?: (workflowId: string, error: Error, run: WorkflowHookRun) => void
 
   /** Called immediately before a node executor runs (per-node; may interleave
-   * under concurrency — correlate by `nodeId`). A step a resume restores
-   * reports `run.source: "replay"`. */
+   * under concurrency — correlate by `nodeId`, and by `run.iterations` inside a
+   * loop). A step a resume restores reports `run.source: "replay"`. */
   onWorkflowNodeStart?: (
     workflowId: string,
     nodeId: string,

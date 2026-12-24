@@ -151,6 +151,7 @@ describe("WorkflowNodeComponent", () => {
     function registerDemoNode() {
       addPluginCatalogEntry({
         kind: "demo.action.format" as never,
+        typeVersion: 1,
         category: "plugin",
         label: "Format Rust",
         description: "Run rustfmt on a Rust source string",

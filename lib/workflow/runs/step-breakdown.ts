@@ -11,7 +11,7 @@ import type {
   WorkflowNodeCategory,
   WorkflowRunEventRow,
 } from "@cognia/plugin-contract/types/workflow/visual"
-import { workflowNodeCategory } from "@cognia/plugin-contract/types/workflow/visual"
+import { nodeCategory } from "@/lib/workflow/nodes/catalog"
 import { buildSpans } from "@/components/workflow/runs/run-timeline"
 import { aggregateRunUsage } from "./usage-aggregate"
 
@@ -71,7 +71,7 @@ export function computeStepBreakdown(
       stepId: span.stepId,
       label: node?.data.label ?? span.stepId,
       kind,
-      category: kind ? workflowNodeCategory(kind) : "annotation",
+      category: node ? nodeCategory(node.type, node.typeVersion) : "annotation",
       status: span.status,
       durationMs,
       attempts: span.attemptCount,

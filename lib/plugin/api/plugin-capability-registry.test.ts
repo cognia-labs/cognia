@@ -144,7 +144,7 @@ describe("getPluginCapabilities", () => {
       { pluginId: PLUGIN }
     )
     registerWorkflowTemplate(
-      `${PLUGIN}:tpl-a`,
+      "tpl-a",
       { id: "tpl-a", name: "Template A", description: "tpl", category: "demo", nodes: [] } as never,
       { pluginId: PLUGIN }
     )
@@ -174,6 +174,7 @@ describe("getPluginCapabilities", () => {
     __setPluginCapabilityDepsForTesting(makeDeps())
     addPluginCatalogEntry({
       kind: `${PLUGIN}.save` as never,
+      typeVersion: 1,
       category: "plugin",
       label: "Save rows",
       description: "saves",

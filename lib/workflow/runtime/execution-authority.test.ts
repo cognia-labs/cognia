@@ -1267,7 +1267,7 @@ describe("ExecutionAuthority", () => {
     })
 
     expect(execution.runId).toBe("run_explicit")
-    expect(admitted).toHaveBeenCalledWith("run_explicit")
+    expect(admitted).toHaveBeenCalledWith("run_explicit", false)
     expect(persisted).toHaveBeenCalledWith("run_explicit")
     await expect(getDb().workflowRuns.get("run_explicit")).resolves.toMatchObject({
       triggerId: "manual",
@@ -1438,7 +1438,7 @@ describe("ExecutionAuthority", () => {
         deploymentRevision: 0,
         idempotencyKey: "legacy-retry",
       })
-      expect(admitted).toHaveBeenCalledWith("run_legacy_retry")
+      expect(admitted).toHaveBeenCalledWith("run_legacy_retry", false)
       expect(persisted).toHaveBeenCalledWith("run_legacy_retry")
       await expect(getDb().workflowRuns.get("run_legacy_retry")).resolves.toMatchObject({
         triggerId: "manual",

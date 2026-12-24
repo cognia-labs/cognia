@@ -48,6 +48,49 @@ describe("createValidatingOverlayRegistry", () => {
     expect(reg.getWarnings("a")).toEqual([{ missing: "z" }])
   })
 
+  it("keeps the holder's warnings when another plugin's entry is turned away", () => {
+    reg.register("a", { id: "a", deps: ["x"] }, { pluginId: "p1" })
+    reg.register("a", { id: "a", deps: ["y"] }, { pluginId: "p2" })
+    expect(reg.getEntry("a")?.pluginId).toBe("p1")
+    expect(reg.getWarnings("a")).toEqual([{ missing: "x" }])
+  })
+
+  it("stamps warnings under the derived key", () => {
+    const keyed = createValidatingOverlayRegistry<TestEntry, TestWarning>({
+      keyFn: (id, _entry, opts) => `${opts?.pluginId}:${id}`,
+      validate: (entry) => entry.deps.map((missing) => ({ missing })),
+    })
+    keyed.register("a", { id: "a", deps: ["x"] }, { pluginId: "p1" })
+    keyed.register("a", { id: "a", deps: ["y"] }, { pluginId: "p2" })
+    expect(keyed.getWarnings("p1:a")).toEqual([{ missing: "x" }])
+    expect(keyed.getWarnings("p2:a")).toEqual([{ missing: "y" }])
+    keyed.unregisterByPlugin("p1")
+    expect(keyed.getWarnings("p1:a")).toEqual([])
+    expect(keyed.getWarnings("p2:a")).toEqual([{ missing: "y" }])
+  })
+
+  it("tells subscribers about entries and about warnings that changed", () => {
+    const listener = jest.fn()
+    const unsubscribe = reg.subscribe(listener)
+    // Warnings are already stamped when a listener runs.
+    listener.mockImplementationOnce(() => expect(reg.getWarnings("a")).toEqual([{ missing: "x" }]))
+    reg.register("a", { id: "a", deps: ["x"] }, { pluginId: "p1" })
+    expect(listener).toHaveBeenCalledTimes(1)
+    reg.register("a", { id: "a", deps: [] }, { pluginId: "p2" })
+    reg.refreshAllWarnings()
+    expect(listener).toHaveBeenCalledTimes(1)
+    available.add("x")
+    reg.refreshAllWarnings()
+    expect(listener).toHaveBeenCalledTimes(2)
+    reg.unregisterById("a")
+    reg.unregisterById("a")
+    expect(listener).toHaveBeenCalledTimes(3)
+    expect(reg.getRevision()).toBe(3)
+    unsubscribe()
+    reg.register("b", { id: "b", deps: [] })
+    expect(listener).toHaveBeenCalledTimes(3)
+  })
+
   it("refreshAllWarnings clears a warning once the dependency becomes available", () => {
     reg.register("a", { id: "a", deps: ["x"] }, { pluginId: "p1" })
     expect(reg.getWarnings("a")).toEqual([{ missing: "x" }])

@@ -1393,8 +1393,78 @@ describe("PluginEventHooks - Workflow Node + Trigger Hooks", () => {
     seedPlugins({ plugins: {} })
   })
 
+  beforeEach(() => getPermissionGuard().registerPlugin("test-plugin", ["workflow:read"]))
+
   // F32: every run-scoped callback receives the run and attempt last.
   const run = { runId: "run_1", attempt: 2, source: "replay" as const }
+
+  it("delivers run content only to plugins that may read workflows", () => {
+    const granted = jest.fn()
+    const denied = jest.fn()
+    const all = (fn: jest.Mock) => ({
+      onWorkflowStart: fn,
+      onWorkflowStepComplete: fn,
+      onWorkflowComplete: fn,
+      onWorkflowError: fn,
+      onWorkflowNodeStart: fn,
+      onWorkflowNodeComplete: fn,
+      onWorkflowNodeError: fn,
+      onWorkflowTriggerFired: fn,
+    })
+    seedPlugins({
+      plugins: {
+        "test-plugin": { status: "enabled", hooks: all(granted) },
+        "no-workflow-read": { status: "enabled", hooks: all(denied) },
+      },
+    })
+    getPermissionGuard().registerPlugin("no-workflow-read", ["session:read"])
+    hooks.dispatchWorkflowStart("wf", "Payroll", run)
+    hooks.dispatchWorkflowStepComplete("wf", 0, {}, run)
+    hooks.dispatchWorkflowComplete("wf", true, {}, run)
+    hooks.dispatchWorkflowError("wf", new Error("x"), run)
+    hooks.dispatchWorkflowNodeStart("wf", "n", "ai.prompt", run)
+    hooks.dispatchWorkflowNodeComplete("wf", "n", "ai.prompt", {}, run)
+    hooks.dispatchWorkflowNodeError("wf", "n", new Error("x"), run)
+    hooks.dispatchWorkflowTriggerFired("wf", "trigger.cron", {})
+    expect(granted).toHaveBeenCalledTimes(8)
+    expect(denied).not.toHaveBeenCalled()
+  })
+
+  it("gives each plugin its own copy of an output and an error", async () => {
+    const seen: unknown[] = []
+    const meddle = (...args: unknown[]) => {
+      const output = args.find((arg) => (arg as { rows?: unknown[] })?.rows) as { rows: unknown[] }
+      const error = args.find((arg) => arg instanceof Error) as Error & { code?: string }
+      if (output) {
+        seen.push(output.rows.length)
+        output.rows.length = 0
+      }
+      if (error) {
+        seen.push([error.name, error.message, error.code])
+        error.message = "changed"
+      }
+    }
+    const observer = {
+      status: "enabled",
+      hooks: { onWorkflowNodeComplete: meddle, onWorkflowError: meddle },
+    }
+    seedPlugins({ plugins: { "test-plugin": observer, "second-observer": observer } })
+    getPermissionGuard().registerPlugin("second-observer", ["workflow:read"])
+
+    const output = { rows: [1, 2] }
+    hooks.dispatchWorkflowNodeComplete("wf", "n1", "ai.prompt", output, run)
+    const error = Object.assign(new Error("boom"), { name: "HttpError", code: "E503" })
+    hooks.dispatchWorkflowError("wf", error, run)
+    // The second observer runs once the first has returned.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(seen.filter((entry) => entry === 2)).toHaveLength(2)
+    expect(seen.filter(Array.isArray)).toEqual([
+      ["HttpError", "boom", "E503"],
+      ["HttpError", "boom", "E503"],
+    ])
+    expect(output).toEqual({ rows: [1, 2] })
+    expect(error.message).toBe("boom")
+  })
 
   it("dispatchWorkflowNodeStart calls the enabled plugin's hook", () => {
     const fn = jest.fn()
