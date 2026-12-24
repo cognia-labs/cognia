@@ -172,6 +172,8 @@ function resolveProtocol(provider: string, credentials?: AdapterCredentials, mod
  */
 import {
   errorToMessage,
+  isContextOverflowError,
+  providerErrorText,
   terminalErrorMessage,
   stripReasoningParts,
   toAiSdkUserContent,
@@ -2431,11 +2433,9 @@ export function dispatchAiSdk({
             if (!cancelled && !closing && sentToolCount() <= reportedToolLimit) continue
           }
           const meta = extractHttpErrorMeta(streamError)
-          const detail = [meta.code, record(streamError).code, errorToMessage(streamError)].join(
-            " "
-          )
+          const detail = providerErrorText(streamError)
           const providerError = classifyProviderError(detail)
-          const contextOverflow = providerError === "context-window-exceeded"
+          const contextOverflow = isContextOverflowError(streamError)
           if (
             !reverted &&
             !closing &&

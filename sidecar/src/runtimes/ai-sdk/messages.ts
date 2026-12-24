@@ -1,3 +1,4 @@
+import { classifyProviderError } from "@cognia/provider-routing/error-classifier"
 import { extractHttpErrorMeta } from "../../providers/http-error-meta.ts"
 import { isImageMediaType, type ConversationMessage } from "../../context/compaction.ts"
 export function record(value: unknown): Record<string, unknown> {
@@ -12,6 +13,26 @@ export function errorToMessage(err: unknown): string {
   } catch {
     return String(err)
   }
+}
+
+/** The text of a provider failure as the error classifier reads it: its codes, then its message. */
+export function providerErrorText(err: unknown): string {
+  return [extractHttpErrorMeta(err).code, record(err).code, errorToMessage(err)].join(" ")
+}
+
+/** Statuses that say something other than the size of the request, whatever the message words. */
+const NOT_A_SIZE_REFUSAL = new Set([401, 402, 403, 408, 429])
+
+/**
+ * Whether the provider refused the request because its input is too long for
+ * the model. A throttled account answers "too many tokens" as well, so the
+ * HTTP status rules that reading out first.
+ */
+export function isContextOverflowError(err: unknown): boolean {
+  const { httpStatus } = extractHttpErrorMeta(err)
+  if (httpStatus !== undefined && (httpStatus >= 500 || NOT_A_SIZE_REFUSAL.has(httpStatus)))
+    return false
+  return classifyProviderError(providerErrorText(err)) === "context-window-exceeded"
 }
 
 /** Terminal events expose safe refusal fields, while recovery keeps its original message. */

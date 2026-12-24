@@ -2759,3 +2759,164 @@ test("the summary input keeps a bash spill reference its clip would cut", async 
   await forceCompact(f)
   assert.match(JSON.stringify(f.starts[0]?.messages), /synthetic-audit-output\.log/)
 })
+
+const TOO_LONG = Object.assign(new Error("This model's maximum context length is 300 tokens"), {
+  statusCode: 400,
+  responseBody: JSON.stringify({ error: { code: "context_length_exceeded" } }),
+})
+const sentTokens = (call: Parameters<ProtocolAdapter["start"]>[0]) =>
+  estimatePromptTokens(call.messages.map((message) => message.content))
+
+/** A provider that refuses every request over `accepts` tokens, whatever the catalog says. */
+function smallerWindowFixture(accepts: number) {
+  const f = fixture({
+    compaction: { summaryInputBudget: 4000, contextWindow: 10_000, maxSummaryTokens: 100 },
+    script: (call) =>
+      sentTokens(f.starts[call - 1]!) > accepts
+        ? [{ type: "error", error: TOO_LONG }]
+        : [
+            { type: "text-delta", text: `part ${call}` },
+            { type: "finish", finishReason: "stop" },
+          ],
+  })
+  f.conversation.splice(0, f.conversation.length, {
+    role: "user",
+    content: "Original goal: investigate; no edits",
+  })
+  for (let i = 0; i < 8; i++)
+    f.conversation.push(
+      {
+        role: "assistant",
+        content: [{ type: "tool-call", toolCallId: `call-${i}`, toolName: "read", input: {} }],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: `call-${i}`,
+            toolName: "read",
+            output: { type: "text", value: `finding-${i} ${"fact ".repeat(80)}` },
+          },
+        ],
+      }
+    )
+  return f
+}
+
+test("a summary the provider refuses as too long is sent again in smaller parts", async () => {
+  const f = smallerWindowFixture(600)
+  await forceCompact(f)
+  assert.equal(boundaries(f.events).length, 1, "the history is compacted after all")
+  assert.equal(outcomes(f.events).length, 0)
+  const [refused, ...rest] = f.starts
+  assert.ok(sentTokens(refused!) > 600)
+  assert.ok(sentTokens(rest[0]!) < sentTokens(refused!), "the next request is smaller")
+  const accepted = f.starts.filter((call) => sentTokens(call) <= 600)
+  const text = accepted.map((call) => JSON.stringify(call.messages)).join("\n")
+  assert.match(text, /Original goal: investigate; no edits/)
+  // Everything the refused request carried reaches the model, and no tool call
+  // is separated from its result on the way.
+  const carried = [...JSON.stringify(refused!.messages).matchAll(/finding-\d/g)].map(([id]) => id)
+  assert.ok(carried.length > 1)
+  for (const id of carried) assert.ok(text.includes(id), `${id} was dropped`)
+  for (const call of accepted) {
+    const body = JSON.stringify(call.messages)
+    assert.equal(
+      body.split("[tool call read]").length,
+      body.split("[tool result read]").length,
+      "calls and results stay paired"
+    )
+  }
+})
+
+test("the size a provider refused is remembered for the next compaction", async () => {
+  const f = smallerWindowFixture(700)
+  await forceCompact(f)
+  const seen = f.starts.length
+  assert.equal(f.starts.filter((call) => sentTokens(call) > 700).length, 1)
+  for (let i = 0; i < 30; i++)
+    f.conversation.push({
+      role: i % 2 ? "assistant" : "user",
+      content: `later ${i} ${"more evidence ".repeat(40)}`,
+    })
+  await f.compact({}, {}, { force: true })
+  const later = f.starts.slice(seen).map(sentTokens)
+  assert.ok(later.length > 1, "the second compaction splits its material from the start")
+  assert.ok(
+    later.every((tokens) => tokens <= 700),
+    `the refused size went out again: ${later}`
+  )
+  assert.equal(boundaries(f.events).length, 2)
+})
+
+test("only a refusal for size is answered with a smaller summary request", async () => {
+  const failures = [
+    Object.assign(new Error("invalid x-api-key"), { statusCode: 401 }),
+    Object.assign(new Error("Too many tokens, please wait before trying again."), {
+      statusCode: 429,
+    }),
+    Object.assign(new Error("maximum context length exceeded"), {
+      statusCode: 400,
+      responseHeaders: { "x-should-retry": "false" },
+    }),
+  ]
+  for (const error of failures) {
+    const f = fixture({
+      compaction: { summaryInputBudget: 4000, contextWindow: 10_000 },
+      script: () => [{ type: "error", error }],
+    })
+    const before = structuredClone(f.conversation)
+    await forceCompact(f)
+    assert.equal(f.calls(), 1, error.message)
+    assert.deepEqual(f.conversation, before)
+    assert.equal(outcomes(f.events)[0]?.compact_outcome, "failed")
+  }
+})
+
+test("a provider that refuses every size ends in one failure with the history intact", async () => {
+  const f = smallerWindowFixture(0)
+  const before = structuredClone(f.conversation)
+  await forceCompact(f)
+  assert.ok(f.calls() <= 4, "one request and at most three smaller ones")
+  for (let i = 1; i < f.starts.length; i++)
+    assert.ok(sentTokens(f.starts[i]!) < sentTokens(f.starts[i - 1]!))
+  assert.deepEqual(f.conversation, before)
+  assert.equal(boundaries(f.events).length, 0)
+  const [outcome, ...rest] = outcomes(f.events)
+  assert.equal(rest.length, 0)
+  assert.match(String(outcome?.content), /^Compaction failed: .*Nothing was compacted\.$/)
+})
+
+test("a refused exchange that cannot be split says so instead of blaming the estimate", async () => {
+  const f = fixture({
+    compaction: { summaryInputBudget: 4000, contextWindow: 10_000 },
+    script: () => [{ type: "error", error: TOO_LONG }],
+  })
+  f.conversation[1]!.content = "indivisible evidence ".repeat(300)
+  const before = structuredClone(f.conversation)
+  await forceCompact(f)
+  assert.equal(f.calls(), 1)
+  assert.deepEqual(f.conversation, before)
+  assert.match(
+    String(outcomes(f.events)[0]?.content),
+    /provider refused the summary request as too long.*indivisible/
+  )
+})
+
+test("cancelling after a refusal for size sends no smaller request", async () => {
+  const controller = new AbortController()
+  const f = fixture({
+    compaction: { summaryInputBudget: 4000, contextWindow: 10_000 },
+    script: () => {
+      controller.abort()
+      return [{ type: "error", error: TOO_LONG }]
+    },
+  })
+  f.state.activeAbortController = controller
+  const before = structuredClone(f.conversation)
+  await forceCompact(f).catch(() => undefined)
+  assert.equal(f.calls(), 1)
+  assert.deepEqual(f.conversation, before)
+  assert.equal(boundaries(f.events).length, 0)
+})

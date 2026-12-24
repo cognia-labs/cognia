@@ -43,13 +43,14 @@ import { capToolResults } from "../../context/tool-result-cap.ts"
 import { unpairedToolCallIds, toolPairUnits } from "../../context/tool-message-pairing.ts"
 import { resolveAdapter } from "../../providers/protocol-adapters/registry.ts"
 import { SIWC_PROTOCOL } from "../../providers/siwc-fetch.ts"
+import { providerForbidsRetry } from "../../providers/http-error-meta.ts"
 import {
   drainSideCallStream,
   estimatePromptTokens,
   rawUsageFromAiSdk,
   runLedgeredSideCall,
 } from "../common/call-ledger-gate.ts"
-import { errorToMessage, record } from "./messages.ts"
+import { errorToMessage, isContextOverflowError, record } from "./messages.ts"
 import {
   PROGRESS_CHECKPOINT_PROMPT,
   parseProgressCheckpoint,
@@ -72,6 +73,13 @@ const MAX_FROZEN_SUMMARIES = 4
  * frozen retention message back into one under the same bound.
  */
 const MAX_RETAINED_IMAGES = 4
+/**
+ * How often one preparation may halve its summary requests after the provider
+ * refused one as too long. The budget is an estimate against the catalog's
+ * window; a relay's real one can be smaller. Three halvings reach an eighth of
+ * the refused size, and past that the size is not what is wrong.
+ */
+const MAX_SUMMARY_INPUT_CUTS = 3
 function toolResultIds(messages: readonly ConversationMessage[]): string[] {
   return messages.flatMap((message) =>
     Array.isArray(message.content)
@@ -337,6 +345,9 @@ export function createCompactor({
   // Missing usage retains the conservative reservation heuristic.
   let summaryCalibration:
     { contextKey: string; ratio: number; nonAsciiFraction: number } | undefined
+  // What the provider accepts per summary request, learned from a refusal, in
+  // the same estimated tokens as `summaryInputBudget`.
+  let summaryInputCeiling: { contextKey: string; tokens: number } | undefined
   let warnedThinkingContext: string | undefined
   const running = new Set<Job>()
 
@@ -348,6 +359,7 @@ export function createCompactor({
     rejected = undefined
     softRearmTokens = 0
     summaryCalibration = undefined
+    summaryInputCeiling = undefined
     warnedThinkingContext = undefined
   }
 
@@ -698,6 +710,33 @@ export function createCompactor({
         profile.nonAsciiFraction <= summaryCalibration.nonAsciiFraction + 0.01
       return Math.ceil(profile.base * (calibrated ? summaryCalibration!.ratio : 1)) + 32
     }
+    /** The most one summary request may be estimated at; undefined is unbounded. */
+    const summaryInputLimit = (): number | undefined => {
+      const learned =
+        summaryInputCeiling?.contextKey === job.contextKey ? summaryInputCeiling.tokens : undefined
+      return learned === undefined
+        ? comp.summaryInputBudget
+        : Math.min(learned, comp.summaryInputBudget ?? Infinity)
+    }
+    let summaryInputCuts = 0
+    /** After a refusal for size: halve what the next request may carry, or say it is no use. */
+    const cutSummaryInput = (refusedTokens: number): boolean => {
+      if (signal.aborted || summaryInputCuts >= MAX_SUMMARY_INPUT_CUTS) return false
+      summaryInputCuts++
+      summaryFailure = undefined
+      const tokens = Math.floor(refusedTokens / 2)
+      summaryInputCeiling = { contextKey: job.contextKey, tokens }
+      log(
+        "info",
+        "ai_sdk.compaction.summary_input_cut " +
+          JSON.stringify({ refusedTokens, nextLimit: tokens, cut: summaryInputCuts })
+      )
+      return true
+    }
+    const indivisibleInputFailure = () =>
+      summaryInputCuts > 0
+        ? "the provider refused the summary request as too long, and the required prior context or one indivisible tool exchange does not fit a smaller one"
+        : "required prior context or one indivisible tool exchange exceeds the summary model input budget"
     const summaryInputTokens = (
       messages: ConversationMessage[],
       prior: ConversationMessage[],
@@ -756,14 +795,13 @@ export function createCompactor({
       draft?: SummaryDraft
     ): Promise<string | null> => {
       signal.throwIfAborted()
-      const inputBudget = comp.summaryInputBudget
+      const inputBudget = summaryInputLimit()
       const inputTokens = (messages: ConversationMessage[], prior: ConversationMessage[]) =>
         summaryInputTokens(messages, prior, refinement === 0)
       if (useAI && inputBudget !== undefined && inputTokens(messages, prior) >= inputBudget) {
         const units = toolPairUnits(messages)
         if (units.some((unit) => inputTokens(unit, prior) >= inputBudget)) {
-          summaryFailure =
-            "required prior context or one indivisible tool exchange exceeds the summary model input budget"
+          summaryFailure = indivisibleInputFailure()
           return null
         }
         const parts: string[] = []
@@ -786,8 +824,7 @@ export function createCompactor({
             chunk.push(...units[cursor++]!)
           }
           if (!chunk.length) {
-            summaryFailure =
-              "required prior context or one indivisible tool exchange exceeds the summary model input budget"
+            summaryFailure = indivisibleInputFailure()
             return null
           }
           const part = await summarize(chunk, context, refinement)
@@ -809,9 +846,16 @@ export function createCompactor({
         const cap = Math.max(0, checkpointBudget * 4 - suffix.length)
         return transcript.length > cap ? `${transcript.slice(0, cap)}${suffix}` : transcript
       }
-      const text = (
-        await summarizeOnce(transcript, summaryCap, renderForSummary(prior), refinement === 0)
-      ).text
+      const { text, refusedTokens } = await summarizeOnce(
+        transcript,
+        summaryCap,
+        renderForSummary(prior),
+        refinement === 0
+      )
+      // The estimate fitted and the provider still refused the size. Go again
+      // under the smaller limit, which splits this material into more parts.
+      if (refusedTokens !== undefined && cutSummaryInput(refusedTokens))
+        return summarizeUncached(messages, prior, refinement, draft)
       if (!text || !progressFormat) return text
       let previous: ProgressCheckpoint | null = null
       for (const message of prior) {
@@ -914,8 +958,18 @@ export function createCompactor({
       maxOutputTokens: number,
       priorContext = "",
       allowCalibration = true
-    ): Promise<{ text: string | null; finishReason?: string }> => {
+    ): Promise<{
+      text: string | null
+      finishReason?: string
+      /** Estimated size of a request the provider refused as too long. */
+      refusedTokens?: number
+    }> => {
       let drained: { finishReason?: string; error?: unknown } = {}
+      let sentTokens: number | undefined
+      const refusedForSize = (error: unknown) =>
+        sentTokens !== undefined && isContextOverflowError(error) && !providerForbidsRetry(error)
+          ? { refusedTokens: sentTokens }
+          : {}
       try {
         const sum = comp.summary ?? {}
         const summaryModel = sum.model || state.model
@@ -1010,12 +1064,10 @@ export function createCompactor({
         if (!hasNoLeakingPiiDeep(messages))
           throw new Error("Compaction summary blocked by the PII gate")
         const estimatedInputTokens = estimateSummaryInput(messages, allowCalibration)
-        if (
-          comp.summaryInputBudget !== undefined &&
-          estimatedInputTokens >= comp.summaryInputBudget
-        )
+        const inputLimit = summaryInputLimit()
+        if (inputLimit !== undefined && estimatedInputTokens >= inputLimit)
           throw new Error(
-            `Compaction summary exceeds the summary model input budget (${estimatedInputTokens} estimated tokens; limit ${comp.summaryInputBudget})`
+            `Compaction summary exceeds the summary model input budget (${estimatedInputTokens} estimated tokens; limit ${inputLimit})`
           )
         // Router + Fusion: inside a ledgered turn the summary is a reserved call
         // like any other; a refusal skips the AI summary.
@@ -1029,6 +1081,7 @@ export function createCompactor({
           },
           () =>
             abortable(signal, async () => {
+              sentTokens = estimatedInputTokens
               const run = await summaryAdapter.start({
                 sessionId,
                 model: summaryModel,
@@ -1109,7 +1162,11 @@ export function createCompactor({
                   ? emptySummaryReason(drained, maxOutputTokens)
                   : `the summary ended without a normal stop (finish reason: ${drained.finishReason}; visible characters: ${outcome.value.length})`
           log("warn", `compaction summary rejected: ${summaryFailure}`)
-          return { text: null, finishReason: drained.finishReason }
+          return {
+            text: null,
+            ...(drained.finishReason ? { finishReason: drained.finishReason } : {}),
+            ...refusedForSize(drained.error),
+          }
         }
         const text = outcome.value.trim()
         if (text)
@@ -1124,7 +1181,7 @@ export function createCompactor({
         if (signal.aborted) throw err
         log("warn", `compaction summary failed, skipping: ${errorToMessage(err)}`)
         summaryFailure = `the summary call failed: ${errorToMessage(err)}`
-        return { text: null }
+        return { text: null, ...refusedForSize(err) }
       }
     }
 
