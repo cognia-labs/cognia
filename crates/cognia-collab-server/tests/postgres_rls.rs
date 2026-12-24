@@ -1839,6 +1839,110 @@ async fn the_member_desktop_ledger_holds_its_host_to_the_rules() {
     database.cleanup().await;
 }
 
+/// A disk is its member's to delete. Once they left it is sealed for 30 days,
+/// and then an owner or admin has to confirm (ADR-0272 Q2, ADR-0276).
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL instance"]
+async fn a_desktop_disk_is_destroyed_only_by_its_member_or_after_its_retention() {
+    use cognia_collab_server::store::member_desktops::Request;
+    use cognia_collab_server::store::StoreError;
+    use cognia_tenant_auth::OrgRole;
+    use serde_json::{json, Value};
+    let database = TestDatabase::create().await;
+    let store = PgStore::connect_admin(&database.url, 4).await.unwrap();
+    let scope = bootstrap("disks");
+    store.bootstrap_operator(&scope).await.unwrap();
+    let org = &scope.org_id;
+    let owner = &scope.user_id;
+    let mut people = Vec::new();
+    for (name, role) in [("disks_ann", OrgRole::Member), ("disks_ben", OrgRole::Member), ("disks_eve", OrgRole::Admin)] {
+        let mut peer = bootstrap(name);
+        peer.org_id = org.clone();
+        peer.logto_organization_id = scope.logto_organization_id.clone();
+        peer.workspace_id = scope.workspace_id.clone();
+        store.bootstrap_operator(&peer).await.unwrap();
+        store.set_org_member(org, &peer.user_id, role, standing_context(owner)).await.unwrap();
+        people.push(peer.user_id);
+    }
+    let [ann, ben, eve] = &people[..] else { unreachable!() };
+    let sql = |text: String| { let client = &database; async move {
+        let (admin, connection) = tokio_postgres::connect(&client.url, NoTls).await.unwrap();
+        let task = tokio::spawn(connection);
+        admin.batch_execute(&text).await.unwrap();
+        drop(admin);
+        let _ = task.await;
+    }};
+    for (id, person, state, receipt) in [("a1", ann, "active", "NULL"), ("b1", ben, "settled", "'r'")] {
+        let usage = if state == "settled" { "'{}'" } else { "NULL" };
+        sql(format!("SET app.tenant_id='{org}';
+            INSERT INTO member_partitions (org_id,subject_id,partition_id,membership_epoch,data_generation,home_host_id,state)
+                VALUES ('{org}','{person}','pb_{id}',1,1,'h1','active');
+            INSERT INTO member_desktop_allocations (allocation_id,org_id,owner_id,host_id,provider_account_ref,
+                provider_instance_id,template_digest,data_generation,state,quote_max_cents,hard_deadline_at,
+                settlement_kind,provider_destroy_receipt,usage_receipt)
+                VALUES ('{id}','{org}','{person}','h1','host:h1','desktop-{id}','sha256:x',1,'{state}',0,now(),
+                'usage',{receipt},{usage})")).await;
+    }
+    let ask = async |host: &str, body: Value| {
+        store.member_desktops(org, host, serde_json::from_value::<Request>(body).unwrap()).await
+    };
+    let disk = |person: &str, generation: i64| json!({ "ownerId": person, "dataGeneration": generation });
+    let discard = async |actor: &str, person: &str| {
+        match ask("h1", json!({ "operation": "discard", "actorId": actor, "disk": disk(person, 1) })).await {
+            Ok(_) => "yes".to_string(),
+            Err(StoreError::Forbidden) => "forbidden".into(),
+            Err(StoreError::Conflict(why)) => why["code"].as_str().unwrap().to_string(),
+            Err(other) => panic!("{other:?}"),
+        }
+    };
+    let disks = async |host: &str| {
+        let all = json!([disk(ann, 1), disk(ben, 1), disk(ben, 2), disk("usr_nobody", 1)]);
+        ask(host, json!({ "operation": "disks", "disks": all })).await.unwrap()["disks"].clone()
+    };
+
+    let seen = disks("h1").await;
+    assert_eq!(seen.as_array().unwrap().len(), 2, "{seen}");
+    assert!(seen.as_array().unwrap().iter().all(|disk| disk["keptUntilMs"].is_null()), "{seen}");
+    // A Host asks about its own disks only.
+    assert_eq!(disks("h2").await, json!([]));
+
+    assert_eq!(discard(ann, ann).await, "member_desktop_disk_in_use");
+    assert_eq!(discard(ann, ben).await, "forbidden");
+    assert_eq!(discard(eve, ben).await, "member_desktop_disk_in_membership");
+    assert_eq!(discard(eve, "usr_nobody").await, "member_desktop_disk_not_found");
+    assert_eq!(discard(ann, "usr_nobody").await, "forbidden");
+    assert_eq!(discard(ben, ben).await, "yes");
+
+    store.offboard_org_member(org, ben, standing_context(owner)).await.unwrap();
+    let kept = disks("h1").await[1].clone();
+    assert_eq!(kept["ownerId"], json!(ben));
+    let days = |ms: i64| ms / 86_400_000;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    assert!((29..=30).contains(&days(kept["keptUntilMs"].as_i64().unwrap() - now)), "{kept}");
+    assert!(!kept["displayName"].as_str().unwrap().is_empty());
+    // Nobody shortens the 30 days, and the member who left decides nothing.
+    for (actor, answer) in [(owner, "member_desktop_disk_retained"), (eve, "member_desktop_disk_retained"), (ann, "forbidden"), (ben, "forbidden")] {
+        assert_eq!(discard(actor, ben).await, answer, "{actor}");
+    }
+    let over = format!("SET app.tenant_id='{org}';
+        UPDATE member_partitions SET retention_expires_at=now() WHERE subject_id='{ben}'");
+    sql(over).await;
+    assert_eq!(discard(ann, ben).await, "forbidden");
+    assert_eq!(discard(eve, ben).await, "yes");
+
+    let (admin, connection) = tokio_postgres::connect(&database.url, NoTls).await.unwrap();
+    let task = tokio::spawn(connection);
+    let recorded: Vec<(String, String, String)> = admin.query("SELECT actor_user_id, reason, source->>'hostId'
+        FROM authorization_audit_events WHERE action='org.desktop_disk.deletion_confirmed' AND target_user_id=$1
+        ORDER BY reason", &[ben]).await.unwrap().iter().map(|row| (row.get(0), row.get(1), row.get(2))).collect();
+    let entry = |actor: &str, reason: &str| (actor.to_string(), reason.to_string(), "h1".to_string());
+    assert_eq!(recorded, [entry(ben, "own_disk"), entry(eve, "retention_over")]);
+    drop(admin);
+    let _ = task.await;
+    drop(store);
+    database.cleanup().await;
+}
+
 fn confirmed_again(answer: &(u16, serde_json::Value)) -> serde_json::Value {
     assert_eq!(answer.0, 200, "{answer:?}");
     answer.1["authorizationId"].clone()

@@ -16310,9 +16310,29 @@
           "items": {
             "$ref": "#/$defs/MemberDesktop"
           }
+        },
+        "disk": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "generation": {
+                  "type": "integer"
+                },
+                "deleting": {
+                  "type": "boolean"
+                }
+              },
+              "required": ["generation", "deleting"],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
-      "required": ["scope", "desktops"],
+      "required": ["scope", "desktops", "disk"],
       "additionalProperties": false,
       "x-cognia-wire-source": "crates/cognia-companion-rpc/src/managed_desktops.rs"
     },
@@ -16503,6 +16523,38 @@
             "required": ["id", "generation", "ownerId", "state", "deadlineMs", "usage"],
             "additionalProperties": false
           }
+        },
+        "disks": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "ownerId": {
+                    "type": "string"
+                  },
+                  "ownerName": {
+                    "type": "string"
+                  },
+                  "generation": {
+                    "type": "integer"
+                  },
+                  "keptUntilMs": {
+                    "type": "integer"
+                  },
+                  "deleting": {
+                    "type": "boolean"
+                  }
+                },
+                "required": ["ownerId", "ownerName", "generation", "keptUntilMs", "deleting"],
+                "additionalProperties": false
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -16513,7 +16565,8 @@
         "isolation",
         "requiredIsolation",
         "allowedDomains",
-        "desktops"
+        "desktops",
+        "disks"
       ],
       "additionalProperties": false,
       "x-cognia-wire-source": "crates/cognia-companion-rpc/src/member_desktop_host.rs"
@@ -21113,6 +21166,20 @@
     },
     "managed_desktop_org_pause": {
       "$ref": "#/$defs/OrgDesktops"
+    },
+    "managed_desktop_org_disk_delete": {
+      "$ref": "#/$defs/OrgDesktops"
+    },
+    "managed_desktop_disk_delete": {
+      "type": "object",
+      "properties": {
+        "deleted": {
+          "type": "boolean"
+        }
+      },
+      "required": ["deleted"],
+      "additionalProperties": false,
+      "x-cognia-wire-source": "crates/cognia-companion-rpc/src/managed_desktops.rs"
     },
     "managed_desktop_create": {
       "oneOf": [

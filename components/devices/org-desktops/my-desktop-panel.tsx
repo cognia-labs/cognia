@@ -42,6 +42,7 @@ import {
 import type { NativeFrameStreamDeps } from "@/lib/remote-desktop/native-stream"
 import {
   acceptDesktop,
+  deleteMyDisk,
   endDesktop,
   offerDesktop,
   ORG_DESKTOP_SECONDS,
@@ -51,9 +52,11 @@ import {
   orgDesktopTarget,
   runningMs,
   type OrgDesktop,
+  type OrgDesktopDisk,
   type OrgDesktopOffer,
 } from "@/lib/remote-host/org-desktops"
 
+import { MyDisk } from "./my-disk"
 import { useDesktopError, type DesktopPhase, desktopPhase } from "./org-desktop-text"
 
 export interface MyDesktopPanelDeps {
@@ -61,6 +64,7 @@ export interface MyDesktopPanelDeps {
   accept?: typeof acceptDesktop
   end?: typeof endDesktop
   opener?: typeof orgDesktopOpener
+  removeDisk?: typeof deleteMyDisk
 }
 
 const PHASE_VARIANT: Record<DesktopPhase, "default" | "secondary" | "destructive"> = {
@@ -74,11 +78,13 @@ const PHASE_VARIANT: Record<DesktopPhase, "default" | "secondary" | "destructive
 export function MyDesktopPanel({
   hostRef,
   desktops,
+  disk,
   onChanged,
   deps = {},
 }: {
   hostRef: string
   desktops: OrgDesktop[]
+  disk: OrgDesktopDisk | null
   /** Read the list again; resolves once it is on screen. */
   onChanged: () => Promise<void>
   deps?: MyDesktopPanelDeps
@@ -98,7 +104,12 @@ export function MyDesktopPanel({
           />
         ))
       ) : (
-        <RequestForm hostRef={hostRef} onChanged={onChanged} deps={deps} />
+        <>
+          <RequestForm hostRef={hostRef} onChanged={onChanged} deps={deps} />
+          {disk ? (
+            <MyDisk hostRef={hostRef} disk={disk} onChanged={onChanged} remove={deps.removeDisk} />
+          ) : null}
+        </>
       )}
     </div>
   )

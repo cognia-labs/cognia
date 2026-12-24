@@ -62,6 +62,26 @@ pub struct Approved<Q> {
     pub data_generation: u64,
 }
 
+/// The disk of one membership: a person who comes back gets another one.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskRef {
+    pub owner_id: String,
+    pub data_generation: u64,
+}
+
+/// Whose a disk is, as far as the organization knows.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskStanding {
+    pub owner_id: String,
+    pub data_generation: u64,
+    pub display_name: String,
+    /// Absent while it is a current member's. After that nobody may destroy it
+    /// before this time, and then an owner or admin has to say so.
+    pub kept_until_ms: Option<i64>,
+}
+
 #[derive(Clone, Debug)]
 pub struct MemberDesktopLedger {
     config: CollabServiceConfig,
@@ -215,6 +235,23 @@ impl MemberDesktopLedger {
         let answer: Answer<A> = self.ask(json!({ "operation": "list" })).await?;
         Ok(answer.allocations)
     }
+
+    /// Whose `disks` are now. One the organization does not know is left out.
+    pub async fn disks(&self, disks: &[DiskRef]) -> Result<Vec<DiskStanding>, LedgerError> {
+        #[derive(Deserialize)]
+        struct Answer {
+            disks: Vec<DiskStanding>,
+        }
+        let answer: Answer = self.ask(json!({ "operation": "disks", "disks": disks })).await?;
+        Ok(answer.disks)
+    }
+
+    /// Ask for, and put on record, that `actor` may destroy `disk`.
+    pub async fn discard(&self, actor: &str, disk: &DiskRef) -> Result<(), LedgerError> {
+        self.ask::<Value>(json!({ "operation": "discard", "actorId": actor, "disk": disk }))
+            .await
+            .map(|_| ())
+    }
 }
 
 #[cfg(test)]
@@ -271,6 +308,16 @@ mod tests {
                 json!({ "state": "active" }),
             ),
             (json!({ "operation": "list" }), json!({ "allocations": [row] })),
+            (
+                json!({ "operation": "disks", "disks": [{ "ownerId": "u", "dataGeneration": 1 }] }),
+                json!({ "disks": [{ "ownerId": "u", "dataGeneration": 1, "displayName": "Ann",
+                    "keptUntilMs": 9 }] }),
+            ),
+            (
+                json!({ "operation": "discard", "actorId": "admin",
+                    "disk": { "ownerId": "u", "dataGeneration": 1 } }),
+                json!({ "ownerId": "u", "dataGeneration": 1 }),
+            ),
         ] {
             Mock::given(method("POST"))
                 .and(path("/internal/v1/orgs/org_acme/member-desktops"))
@@ -291,6 +338,10 @@ mod tests {
         ledger.reserve(&offer(), "yes", 2, &row).await.unwrap();
         ledger.persist(&"reserved", &row).await.unwrap();
         assert_eq!(ledger.list::<Value>().await.unwrap(), [row]);
+        let disk = DiskRef { owner_id: "u".into(), data_generation: 1 };
+        let standing = ledger.disks(std::slice::from_ref(&disk)).await.unwrap();
+        assert_eq!((&*standing[0].display_name, standing[0].kept_until_ms), ("Ann", Some(9)));
+        ledger.discard("admin", &disk).await.unwrap();
     }
 
     #[tokio::test]

@@ -27,6 +27,7 @@ pub const COMMANDS: &[&str] = &[
     "managed_desktop_org_get",
     "managed_desktop_org_set",
     "managed_desktop_org_pause",
+    "managed_desktop_org_disk_delete",
     "managed_desktop_results_get_results",
     "managed_desktop_results_get_result",
     "managed_desktop_results_read_evidence",
@@ -72,6 +73,7 @@ pub const COMMANDS: &[&str] = &[
     "managed_desktop_connect",
     "managed_desktop_health",
     "managed_desktop_delete",
+    "managed_desktop_disk_delete",
     "managed_desktop_control_status",
     "managed_desktop_control_frame",
     "managed_desktop_control_acquire",
@@ -1748,6 +1750,12 @@ fn org_command(name: &str) -> bool {
     name.starts_with("managed_desktop_org_")
 }
 
+/// What a member can always do with what is theirs, also on a Host that offers
+/// no desktops any more.
+fn cleans_up(name: &str) -> bool {
+    matches!(name, "managed_desktop_delete" | "managed_desktop_disk_delete")
+}
+
 /// Desktops on this Host come before those of a provider outside it.
 fn with_member_pool(
     provider: &Arc<dyn ManagedDesktopProvider>,
@@ -1778,7 +1786,7 @@ impl<'a> std::ops::Deref for MemberPool<'a> {
 
 /// What an administrator does with the desktops of the organization's members.
 /// None of it shows a screen.
-async fn org_dispatch(name: &str, args: Value, actions: &[String]) -> Result<Value> {
+async fn org_dispatch(name: &str, args: Value, actor: &str, actions: &[String]) -> Result<Value> {
     if !may_reclaim(actions) {
         return Err(refused("managed_desktop_forbidden"));
     }
@@ -1795,6 +1803,18 @@ async fn org_dispatch(name: &str, args: Value, actions: &[String]) -> Result<Val
                     .pause_for(&input.desktop_id, input.generation)
                     .await?;
             }
+            "managed_desktop_org_disk_delete" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct Args {
+                    owner_id: String,
+                    generation: u64,
+                }
+                let input: Args = decode(args)?;
+                desktops
+                    .discard(actor, &input.owner_id, input.generation)
+                    .await?;
+            }
             _ => {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
@@ -1804,7 +1824,7 @@ async fn org_dispatch(name: &str, args: Value, actions: &[String]) -> Result<Val
         }
         return desktops.overview().await;
     }
-    let _ = (name, args);
+    let _ = (name, args, actor);
     Err(refused("managed_desktop_member_provider_unqualified"))
 }
 
@@ -1820,8 +1840,9 @@ fn member_gate(name: &str, enabled: bool) -> Result<()> {
     {
         return Err(refused("managed_desktop_delegation_unsupported_deployment"));
     }
-    // Reclaim and reconciliation stay possible under the kill switch.
-    if !enabled && name != "managed_desktop_delete" && !org_command(name) {
+    // Reclaim and reconciliation stay possible under the kill switch, and so
+    // does deleting one's own files.
+    if !enabled && !cleans_up(name) && !org_command(name) {
         return Err(refused("managed_desktop_member_disabled"));
     }
     if !matches!(
@@ -1836,6 +1857,8 @@ fn member_gate(name: &str, enabled: bool) -> Result<()> {
             | "managed_desktop_org_get"
             | "managed_desktop_org_set"
             | "managed_desktop_org_pause"
+            | "managed_desktop_org_disk_delete"
+            | "managed_desktop_disk_delete"
             | "remote_desktop_session_open"
             | "remote_desktop_session_renew"
             | "remote_desktop_session_close"
@@ -1957,6 +1980,17 @@ fn member_outlook(row: &member_allocation::MemberDesktopAllocation) -> Value {
     Value::Null
 }
 
+/// What is kept for a member between two desktops. Not knowing it is no reason
+/// to hide their desktops.
+async fn member_disk(member: &member_allocation::DesktopMember) -> Value {
+    #[cfg(unix)]
+    if let Some(desktops) = crate::member_desktop_host::installed() {
+        return desktops.own_disk(member).await.unwrap_or(Value::Null);
+    }
+    let _ = member;
+    Value::Null
+}
+
 async fn member_dispatch(
     service: &ManagedDesktopService,
     host: &str,
@@ -1967,9 +2001,9 @@ async fn member_dispatch(
     use member_allocation::*;
     let (member, actions) = member_identity(caller, host).await?;
     if org_command(name) {
-        return org_dispatch(name, args, &actions).await;
+        return org_dispatch(name, args, &member.user_id, &actions).await;
     }
-    if name != "managed_desktop_delete" {
+    if !cleans_up(name) {
         require_member_proofs(false, member_proof)?;
     }
     let provider = service.diagnostic_provider();
@@ -1987,6 +2021,20 @@ async fn member_dispatch(
         })
     };
     match name {
+        #[cfg(unix)]
+        "managed_desktop_disk_delete" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Args {
+                generation: u64,
+            }
+            let input: Args = decode(args)?;
+            let desktops = crate::member_desktop_host::installed()
+                .ok_or_else(|| refused("managed_desktop_member_action_unavailable"))?;
+            let owner = &member.user_id;
+            let deleted = desktops.discard(owner, owner, input.generation).await?;
+            Ok(serde_json::json!({ "deleted": deleted }))
+        }
         "managed_desktop_quote" => {
             let input: QuoteArgs = decode(args)?;
             let offer = pool
@@ -2050,7 +2098,9 @@ async fn member_dispatch(
             let rows: Vec<_> = ledger.owned(&member).map(summary).collect();
             // A positive mode marker also distinguishes an empty member
             // inventory from an empty single-user provider registry.
-            Ok(serde_json::json!({"scope":"member","desktops":rows}))
+            Ok(serde_json::json!({
+                "scope": "member", "desktops": rows, "disk": member_disk(&member).await,
+            }))
         }
         "managed_desktop_health" => {
             let input: DesktopArgs = decode(args)?;
@@ -2731,8 +2781,12 @@ pub async fn dispatch(
             execute_input(&service, &principal, &authority, a, runtime).await?;
             Ok(Value::Null)
         }
-        // An organization's Host answers these in `org_dispatch`.
-        "managed_desktop_org_get" | "managed_desktop_org_set" | "managed_desktop_org_pause" => {
+        // Only an organization's Host has these.
+        "managed_desktop_org_get"
+        | "managed_desktop_org_set"
+        | "managed_desktop_org_pause"
+        | "managed_desktop_org_disk_delete"
+        | "managed_desktop_disk_delete" => {
             Err(refused("managed_desktop_member_provider_unqualified"))
         }
         _ => Err(refused("managed_desktop_unknown_command")),
@@ -4859,14 +4913,17 @@ mod tests {
             (vec!["compute.reclaim"], "managed_desktop_member_provider_unqualified"),
         ] {
             let actions: Vec<String> = actions.into_iter().map(String::from).collect();
-            let refused = org_dispatch("managed_desktop_org_get", Value::Null, &actions).await;
-            assert_eq!(refused.unwrap_err().code, code);
+            for name in ["managed_desktop_org_get", "managed_desktop_org_disk_delete"] {
+                let refused = org_dispatch(name, Value::Null, "u", &actions).await;
+                assert_eq!(refused.unwrap_err().code, code, "{name}");
+            }
         }
     }
 
     #[test]
     fn organization_desktop_switch_never_opens_legacy_account_routes() {
         assert!(member_gate("managed_desktop_delete", false).is_ok());
+        assert!(member_gate("managed_desktop_disk_delete", false).is_ok());
         assert!(member_gate("managed_desktop_create", false).is_err());
         assert!(member_gate("managed_desktop_create", true).is_ok());
         for name in COMMANDS {

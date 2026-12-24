@@ -1681,9 +1681,15 @@ fn managed_desktop_mutations_require_admin_leases_but_observation_does_not() {
                 | "managed_desktop_results_abort_delete"
                 | "managed_desktop_handoff_revoke_source"
         );
-        // The organization's own settings: the caller's role in it decides, and
+        // Only on an organization's Host: the caller's role in it decides, and
         // there is no lease to ask for.
-        let organization = matches!(*name, "managed_desktop_org_set" | "managed_desktop_org_pause");
+        let organization = matches!(
+            *name,
+            "managed_desktop_org_set"
+                | "managed_desktop_org_pause"
+                | "managed_desktop_org_disk_delete"
+                | "managed_desktop_disk_delete"
+        );
         let expected = if mutation || organization {
             "host.admin"
         } else if execute {

@@ -51,6 +51,19 @@ pub enum Request {
     Persist { prior: String, allocation: Value },
     /// Everything this Host has not settled.
     List,
+    /// Whose the disks on this Host are now. Only this side knows who left.
+    Disks { disks: Vec<Disk> },
+    /// `actor` wants a disk destroyed for good. The answer is the permission,
+    /// and it is on record before anything is deleted.
+    Discard { actor_id: String, disk: Disk },
+}
+
+/// The disk of one membership: a person who comes back gets another one.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Disk {
+    owner_id: String,
+    data_generation: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -392,6 +405,97 @@ pub(super) async fn apply(
             let rows: Vec<Value> = rows.iter().map(|row| row.get(0)).collect();
             json!({ "allocations": rows })
         }
+        Request::Disks { disks } => {
+            let (owners, generations): (Vec<_>, Vec<_>) = disks
+                .into_iter()
+                .map(|disk| (disk.owner_id, disk.data_generation))
+                .unzip();
+            let rows = tx
+                .query(
+                    "SELECT p.subject_id, p.data_generation, coalesce(u.display_name,''),
+                        CASE WHEN p.state <> 'active' THEN
+                            floor(extract(epoch FROM p.retention_expires_at) * 1000)::bigint END
+                     FROM unnest($3::text[], $4::bigint[]) AS disk(owner_id, generation)
+                     JOIN member_partitions p ON p.org_id=$1 AND p.subject_id=disk.owner_id
+                        AND p.data_generation=disk.generation
+                     LEFT JOIN users u ON u.id=p.subject_id
+                     WHERE (p.state='active' OR p.retention_expires_at IS NOT NULL)
+                       AND EXISTS (SELECT 1 FROM member_desktop_allocations a WHERE a.org_id=$1
+                        AND a.owner_id=p.subject_id AND a.data_generation=p.data_generation
+                        AND a.host_id=$2)
+                     ORDER BY 4 NULLS FIRST, 1, 2",
+                    &[&org, &host, &owners, &generations],
+                )
+                .await
+                .map_err(db)?;
+            let disks: Vec<Value> = rows
+                .iter()
+                .map(|row| {
+                    json!({
+                        "ownerId": row.get::<_, &str>(0),
+                        "dataGeneration": row.get::<_, i64>(1),
+                        "displayName": row.get::<_, &str>(2),
+                        // Absent while the disk is a current member's.
+                        "keptUntilMs": row.get::<_, Option<i64>>(3),
+                    })
+                })
+                .collect();
+            json!({ "disks": disks })
+        }
+        Request::Discard { actor_id, disk } => {
+            // Serialized with leaving, coming back and reserving a desktop.
+            let role = member_under_fence(&tx, org, &actor_id).await?;
+            let row = tx
+                .query_opt(
+                    "SELECT p.state='active' AS current,
+                        coalesce(p.retention_expires_at <= clock_timestamp(), false) AS released,
+                        EXISTS (SELECT 1 FROM member_desktop_allocations a WHERE a.org_id=$1
+                            AND a.owner_id=$2 AND a.data_generation=$3 AND a.host_id=$4
+                            AND a.state <> 'settled') AS used
+                     FROM member_partitions p
+                     WHERE p.org_id=$1 AND p.subject_id=$2 AND p.data_generation=$3
+                       AND EXISTS (SELECT 1 FROM member_desktop_allocations a WHERE a.org_id=$1
+                        AND a.owner_id=$2 AND a.data_generation=$3 AND a.host_id=$4)
+                     FOR UPDATE OF p",
+                    &[&org, &disk.owner_id, &disk.data_generation, &host],
+                )
+                .await
+                .map_err(db)?;
+            let current = row.as_ref().is_some_and(|row| row.get("current"));
+            let own = current && actor_id == disk.owner_id;
+            if !own && !matches!(role.as_str(), "owner" | "admin") {
+                return Err(StoreError::Forbidden);
+            }
+            let row = row.ok_or_else(|| conflict("member_desktop_disk_not_found"))?;
+            if current && !own {
+                return Err(conflict("member_desktop_disk_in_membership"));
+            }
+            // ADR-0272 Q2: sealed for 30 days, and then a person confirms.
+            if !current && !row.get::<_, bool>("released") {
+                return Err(conflict("member_desktop_disk_retained"));
+            }
+            if row.get("used") {
+                return Err(conflict("member_desktop_disk_in_use"));
+            }
+            let context = super::AuthorizationContext {
+                actor_user_id: actor_id,
+                reason: if own { "own_disk" } else { "retention_over" }.into(),
+                request_id: uuid::Uuid::new_v4().to_string(),
+                grant_id: None,
+                source: json!({
+                    "resourceType": "member_desktop_disk",
+                    "resourceId": format!("{}:{}", disk.owner_id, disk.data_generation),
+                    "hostId": host,
+                }),
+                now: super::wall_clock_ms(),
+            };
+            let action = "org.desktop_disk.deletion_confirmed";
+            let owner = &disk.owner_id;
+            let event =
+                super::membership_audit_event(org, None, owner, action, None, None, context);
+            super::insert_authorization_audit(&tx, &event).await?;
+            json!({ "ownerId": disk.owner_id, "dataGeneration": disk.data_generation })
+        }
     };
     tx.commit().await.map_err(db)?;
     Ok(answer)
@@ -418,6 +522,11 @@ mod tests {
         assert!(!parses(
             json!({ "operation": "settle", "allocationId": "a" })
         ));
+        let disk = json!({ "ownerId": "u", "dataGeneration": 1 });
+        assert!(parses(json!({ "operation": "disks", "disks": [disk] })));
+        assert!(parses(json!({ "operation": "discard", "actorId": "a", "disk": disk })));
+        // Nobody is taken to be the owner because a name is missing.
+        assert!(!parses(json!({ "operation": "discard", "disk": disk })));
     }
 
     #[test]

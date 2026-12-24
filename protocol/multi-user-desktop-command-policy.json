@@ -12,7 +12,7 @@
   },
   "groups": {
     "managed_desktop_": {
-      "expectedCount": 59,
+      "expectedCount": 61,
       "dispositions": {
         "member-lifecycle": [
           "managed_desktop_quote",
@@ -21,6 +21,7 @@
           "managed_desktop_health",
           "managed_desktop_monitor",
           "managed_desktop_delete",
+          "managed_desktop_disk_delete",
           "managed_desktop_release_status"
         ],
         "scoped-session-channel": [
@@ -85,7 +86,8 @@
         "org-administration-without-content": [
           "managed_desktop_org_get",
           "managed_desktop_org_set",
-          "managed_desktop_org_pause"
+          "managed_desktop_org_pause",
+          "managed_desktop_org_disk_delete"
         ]
       }
     },

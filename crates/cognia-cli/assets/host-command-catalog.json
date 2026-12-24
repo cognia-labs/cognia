@@ -54169,6 +54169,58 @@
       "outputTyped": true
     },
     {
+      "name": "managed_desktop_disk_delete",
+      "category": "automation",
+      "resource": "managed",
+      "target": "execution",
+      "operation": "write",
+      "capability": "host.admin",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "summary": "managed_desktop_disk_delete (host.admin)",
+      "description": "Loopback service-token command. Target: execution; risk: high.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "generation": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "admin_lease": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        },
+        "required": [
+          "generation"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "deleted"
+        ],
+        "additionalProperties": false,
+        "x-cognia-wire-source": "crates/cognia-companion-rpc/src/managed_desktops.rs"
+      },
+      "outputTyped": true
+    },
+    {
       "name": "managed_desktop_files_read",
       "category": "automation",
       "resource": "managed",
@@ -55205,11 +55257,35 @@
                   "additionalProperties": false,
                   "x-cognia-wire-source": "crates/cognia-companion-rpc/src/managed_desktops.rs"
                 }
+              },
+              "disk": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "generation": {
+                        "type": "integer"
+                      },
+                      "deleting": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "generation",
+                      "deleting"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             },
             "required": [
               "scope",
-              "desktops"
+              "desktops",
+              "disk"
             ],
             "additionalProperties": false,
             "x-cognia-wire-source": "crates/cognia-companion-rpc/src/managed_desktops.rs"
@@ -55785,16 +55861,339 @@
                   "additionalProperties": false,
                   "x-cognia-wire-source": "crates/cognia-companion-rpc/src/managed_desktops.rs"
                 }
+              },
+              "disk": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "generation": {
+                        "type": "integer"
+                      },
+                      "deleting": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "generation",
+                      "deleting"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             },
             "required": [
               "scope",
-              "desktops"
+              "desktops",
+              "disk"
             ],
             "additionalProperties": false,
             "x-cognia-wire-source": "crates/cognia-companion-rpc/src/managed_desktops.rs"
           }
         ]
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "managed_desktop_org_disk_delete",
+      "category": "automation",
+      "resource": "managed",
+      "target": "execution",
+      "operation": "write",
+      "capability": "host.admin",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "summary": "managed_desktop_org_disk_delete (host.admin)",
+      "description": "Loopback service-token command. Target: execution; risk: high.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "ownerId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "admin_lease": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        },
+        "required": [
+          "ownerId",
+          "generation"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer"
+          },
+          "desktopCpuMillis": {
+            "type": "integer"
+          },
+          "desktopMemoryMib": {
+            "type": "integer"
+          },
+          "capacity": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "cpuMillis": {
+                    "type": "object",
+                    "properties": {
+                      "limit": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "held": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "limit",
+                      "held"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "memoryMib": {
+                    "type": "object",
+                    "properties": {
+                      "limit": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "held": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "limit",
+                      "held"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "waiting": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "cpuMillis",
+                  "memoryMib",
+                  "waiting"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "isolation": {
+            "enum": [
+              "gvisor",
+              "microvm"
+            ]
+          },
+          "requiredIsolation": {
+            "enum": [
+              "gvisor",
+              "microvm"
+            ]
+          },
+          "allowedDomains": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "revision": {
+                    "type": "integer"
+                  },
+                  "domains": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "revision",
+                  "domains"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "desktops": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "generation": {
+                  "type": "integer"
+                },
+                "ownerId": {
+                  "type": "string"
+                },
+                "state": {
+                  "enum": [
+                    "quoted",
+                    "reserved",
+                    "provisioning",
+                    "verified",
+                    "active",
+                    "paused",
+                    "destroying",
+                    "pending_reconcile",
+                    "settled",
+                    "quarantined"
+                  ]
+                },
+                "deadlineMs": {
+                  "type": "integer"
+                },
+                "usage": {
+                  "type": "object",
+                  "properties": {
+                    "pausesAtMs": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "stopsAtMs": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "startedAtMs": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "pausedAtMs": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "pausedMs": {
+                      "type": "integer"
+                    },
+                    "cpuMillis": {
+                      "type": "integer"
+                    },
+                    "memoryMib": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "pausesAtMs",
+                    "stopsAtMs",
+                    "startedAtMs",
+                    "pausedAtMs",
+                    "pausedMs",
+                    "cpuMillis",
+                    "memoryMib"
+                  ],
+                  "additionalProperties": false,
+                  "x-cognia-wire-source": "crates/cognia-companion-rpc/src/member_desktop_host.rs"
+                }
+              },
+              "required": [
+                "id",
+                "generation",
+                "ownerId",
+                "state",
+                "deadlineMs",
+                "usage"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "disks": {
+            "oneOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "ownerId": {
+                      "type": "string"
+                    },
+                    "ownerName": {
+                      "type": "string"
+                    },
+                    "generation": {
+                      "type": "integer"
+                    },
+                    "keptUntilMs": {
+                      "type": "integer"
+                    },
+                    "deleting": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ownerId",
+                    "ownerName",
+                    "generation",
+                    "keptUntilMs",
+                    "deleting"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "limit",
+          "desktopCpuMillis",
+          "desktopMemoryMib",
+          "capacity",
+          "isolation",
+          "requiredIsolation",
+          "allowedDomains",
+          "desktops",
+          "disks"
+        ],
+        "additionalProperties": false,
+        "x-cognia-wire-source": "crates/cognia-companion-rpc/src/member_desktop_host.rs"
       },
       "outputTyped": true
     },
@@ -56018,6 +56417,44 @@
               ],
               "additionalProperties": false
             }
+          },
+          "disks": {
+            "oneOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "ownerId": {
+                      "type": "string"
+                    },
+                    "ownerName": {
+                      "type": "string"
+                    },
+                    "generation": {
+                      "type": "integer"
+                    },
+                    "keptUntilMs": {
+                      "type": "integer"
+                    },
+                    "deleting": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ownerId",
+                    "ownerName",
+                    "generation",
+                    "keptUntilMs",
+                    "deleting"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -56028,7 +56465,8 @@
           "isolation",
           "requiredIsolation",
           "allowedDomains",
-          "desktops"
+          "desktops",
+          "disks"
         ],
         "additionalProperties": false,
         "x-cognia-wire-source": "crates/cognia-companion-rpc/src/member_desktop_host.rs"
@@ -56278,6 +56716,44 @@
               ],
               "additionalProperties": false
             }
+          },
+          "disks": {
+            "oneOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "ownerId": {
+                      "type": "string"
+                    },
+                    "ownerName": {
+                      "type": "string"
+                    },
+                    "generation": {
+                      "type": "integer"
+                    },
+                    "keptUntilMs": {
+                      "type": "integer"
+                    },
+                    "deleting": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ownerId",
+                    "ownerName",
+                    "generation",
+                    "keptUntilMs",
+                    "deleting"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -56288,7 +56764,8 @@
           "isolation",
           "requiredIsolation",
           "allowedDomains",
-          "desktops"
+          "desktops",
+          "disks"
         ],
         "additionalProperties": false,
         "x-cognia-wire-source": "crates/cognia-companion-rpc/src/member_desktop_host.rs"
@@ -56555,6 +57032,44 @@
               ],
               "additionalProperties": false
             }
+          },
+          "disks": {
+            "oneOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "ownerId": {
+                      "type": "string"
+                    },
+                    "ownerName": {
+                      "type": "string"
+                    },
+                    "generation": {
+                      "type": "integer"
+                    },
+                    "keptUntilMs": {
+                      "type": "integer"
+                    },
+                    "deleting": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ownerId",
+                    "ownerName",
+                    "generation",
+                    "keptUntilMs",
+                    "deleting"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -56565,7 +57080,8 @@
           "isolation",
           "requiredIsolation",
           "allowedDomains",
-          "desktops"
+          "desktops",
+          "disks"
         ],
         "additionalProperties": false,
         "x-cognia-wire-source": "crates/cognia-companion-rpc/src/member_desktop_host.rs"
@@ -121173,5 +121689,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "85466c801681e0297b8cd4db29ef6392cd8a1d9c7f2b5240301d5b378bcdff20"
+  "catalogHash": "6eb7bb3a55f6d15b2c246be81acf336d997f747e4562a3f402cb39ace68f43e3"
 }

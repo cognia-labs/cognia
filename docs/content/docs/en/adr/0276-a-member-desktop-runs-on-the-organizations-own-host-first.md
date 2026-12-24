@@ -36,6 +36,7 @@ A check on 2026-12-23 ran that image under gVisor (release-20261019.0, Docker 29
 6. **No internet unless the organization allows a domain.** Every desktop has its own isolated network whose only neighbour is the Host's desktop gateway. The gateway admits HTTPS to the organization's allowed domains, records the domain and the decision, and refuses private, loopback, link-local and metadata addresses after resolving the name. An allowed domain is shown as a way for data to leave.
 7. **A desktop on the Host settles by usage.** The receipt lists CPU, memory, disk and time, and what became of the container, the network and the disk. It is issued only after the Host has seen that the container is gone and the volume is closed or destroyed, and it releases the quota. It carries no price. A provider that charges money still needs its own final bill, as ADR-0272 says.
 8. **The desktops a Host may hold follow from its configured capacity**, checked together with its tasks. The constant of two remains the default. One desktop per member stays.
+9. **A person confirms every deletion of a disk.** The member may delete their own at any time while no desktop uses it. When they leave or are paused, the disk is sealed and follows ADR-0272 Q2: nobody can delete it for 30 days, nothing deletes it by itself after that, and an owner or administrator then confirms it. A person who comes back gets a new disk. The collaboration server decides who may delete and records it before the Host destroys anything. The Host marks the disk first, so a deletion that was interrupted is finished and never undone.
 
 ## Consequences
 
@@ -45,6 +46,7 @@ A check on 2026-12-23 ran that image under gVisor (release-20261019.0, Docker 29
 - Chromium runs without its own sandbox inside the container, so the container is the only boundary around a web page.
 - Installing a Host for desktops needs root once more, for the volume service.
 - Container names do not resolve inside gVisor on these networks, so the gateway is reached by address.
+- Disks of people who left take up space until somebody confirms their deletion. The device page counts them.
 - The volume keys are sealed under the Host's master key, outside its secret store. After that key is rotated, `cognia-member-volumes rekey` has to seal them again.
 - The Host's Docker proxy admits a desktop only when the request equals the one shape built from the operator's settings. Changing the shape means changing that one place.
 - The gateway stands on every desktop's network, so it refuses to start while its container forwards packets.
@@ -55,5 +57,6 @@ A check on 2026-12-23 ran that image under gVisor (release-20261019.0, Docker 29
 - **KubeVirt.** The most complete lifecycle and isolation, and the most to operate. It fits an organization that already runs such a cluster, and can be added behind the same interface.
 - **E2B's cloud for members.** Rejected as the first provider: no bill per sandbox was found, and data leaves the organization.
 - **A microVM first.** Rejected: it needs a second machine or KVM, and rests on young software.
+- **Delete a sealed disk by itself after 30 days, or let an administrator delete it earlier.** Rejected on 2026-12-24: a mistake could not be undone, and ADR-0272 Q2 already asks for a confirmation.
 - **Pause only.** Rejected: paused desktops would hold the Host's memory all day.
 - **Rely on full-disk encryption of the Host.** Rejected: it cannot destroy one member's data by deleting a key.

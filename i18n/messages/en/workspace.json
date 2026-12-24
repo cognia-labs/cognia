@@ -614,6 +614,7 @@
         "invitationCreated": "Invitation created",
         "invitationRedeemed": "Invitation accepted",
         "invitationRevoked": "Invitation revoked",
+        "orgDesktopDiskDeletionConfirmed": "Desktop disk deletion confirmed",
         "orgMemberChanged": "Organization role set",
         "directoryUserUpdated": "Directory profile updated",
         "orgMemberPaused": "Member access paused",

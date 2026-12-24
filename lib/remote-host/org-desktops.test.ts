@@ -6,6 +6,8 @@ jest.mock("@/lib/remote-host/management-channel", () => ({
 import {
   acceptDesktop,
   changeOrgDesktops,
+  deleteMyDisk,
+  deleteSealedDisk,
   endDesktop,
   listMyDesktops,
   offerDesktop,
@@ -44,8 +46,10 @@ describe("a member's calls", () => {
         { id: "alloc_0", state: "settled" },
       ],
     })
-    const rows = await listMyDesktops("companion:org")
-    expect(rows.map((row) => row.id)).toEqual(["alloc_1"])
+    const mine = await listMyDesktops("companion:org")
+    expect(mine.desktops.map((row) => row.id)).toEqual(["alloc_1"])
+    // An older Host says nothing about the disk.
+    expect(mine.disk).toBeNull()
     expect(withManagementChannel).toHaveBeenCalledWith(
       "companion:org",
       expect.any(Function),
@@ -69,6 +73,15 @@ describe("a member's calls", () => {
     })
     const error = await listMyDesktops("h").catch((cause: unknown) => cause)
     expect(orgDesktopRefusal(error)).toBe("outdated")
+  })
+
+  it("reads the disk that is kept and names exactly that one to delete it", async () => {
+    const disk = { generation: 2, deleting: false }
+    transportCall.mockResolvedValueOnce({ scope: "member", desktops: [], disk })
+    expect(await listMyDesktops("h")).toEqual({ desktops: [], disk })
+    transportCall.mockResolvedValueOnce({ deleted: false })
+    expect(await deleteMyDisk("h", disk)).toBe(false)
+    expect(transportCall).toHaveBeenLastCalledWith("managed_desktop_disk_delete", { generation: 2 })
   })
 
   it("asks this Host itself for an offer and spends consent once", async () => {
@@ -110,11 +123,13 @@ describe("an administrator's calls", () => {
     await changeOrgDesktops("h", { allowedDomains: { revision: 4, domains: ["example.com"] } })
     await pauseDesktopFor("h", desktop)
     await endDesktop("h", desktop)
+    await deleteSealedDisk("h", { ownerId: "usr_ada", generation: 1 })
     expect(transportCall.mock.calls).toEqual([
       ["managed_desktop_org_get", {}],
       ["managed_desktop_org_set", { allowedDomains: { revision: 4, domains: ["example.com"] } }],
       ["managed_desktop_org_pause", { desktopId: "alloc_1", generation: 3 }],
       ["managed_desktop_delete", { desktopId: "alloc_1", generation: 3 }],
+      ["managed_desktop_org_disk_delete", { ownerId: "usr_ada", generation: 1 }],
     ])
   })
 })
@@ -174,6 +189,7 @@ describe("orgDesktopRefusal", () => {
     [new Error("member_desktop_host_full: try later"), "hostFull"],
     ["desktop_domains_changed", "domainsChanged"],
     [{ code: "command_failed", message: "member_desktop_cap_reached" }, "onePerMember"],
+    [new Error("member_desktop_disk_retained"), "diskRetained"],
     [new Error("socket closed"), null],
     [undefined, null],
   ])("reads %p as %p", (error, expected) => {

@@ -253,6 +253,9 @@ impl Engine {
             return Ok(run);
         }
         let disk = match self.journal.disk(&request.owner).map_err(journal_error)? {
+            Some(disk) if disk.doomed => {
+                return Err(fail("desktop_disk_being_deleted", &disk.volume));
+            }
             Some(disk) => {
                 if let Some(holder) = self.journal.holder(&disk.volume).map_err(journal_error)? {
                     return Err(fail("desktop_disk_in_use", holder.allocation));
@@ -264,6 +267,7 @@ impl Engine {
                     volume: random_hex::<16>(),
                     owner: request.owner.clone(),
                     made: false,
+                    doomed: false,
                 };
                 self.journal.write_disk(&disk).map_err(journal_error)?;
                 disk
@@ -806,12 +810,53 @@ impl Engine {
     }
 
     async fn put_disk_away(&self, run: &Run) -> Outcome<(DiskOutcome, u64)> {
-        let volume = &run.volume;
         let made = self
             .journal
             .disk(&run.owner)
             .map_err(journal_error)?
-            .is_some_and(|disk| disk.volume == *volume && disk.made);
+            .is_some_and(|disk| disk.volume == run.volume && disk.made);
+        self.close_disk(&run.volume, made, run.keep_disk).await
+    }
+
+    /// Every disk on this Host, also while no desktop uses it.
+    pub fn disks(&self) -> Outcome<Vec<Disk>> {
+        self.journal.disks().map_err(journal_error)
+    }
+
+    /// Destroy a member's disk and every file on it. Recorded first, so from
+    /// then on nothing opens it, and after an error the same call finishes it.
+    pub async fn discard_disk(&self, owner: &DiskOwner) -> Outcome<()> {
+        let disk = {
+            let _claiming = self.claiming.lock();
+            let Some(mut disk) = self.journal.disk(owner).map_err(journal_error)? else {
+                return Ok(());
+            };
+            if let Some(holder) = self.journal.holder(&disk.volume).map_err(journal_error)? {
+                return Err(fail("desktop_disk_in_use", holder.allocation));
+            }
+            if !disk.doomed {
+                disk.doomed = true;
+                self.journal.write_disk(&disk).map_err(journal_error)?;
+            }
+            disk
+        };
+        let _turn = self.turn(&disk.volume).await;
+        // Another call may have finished meanwhile, and the member may have a
+        // new disk since.
+        let current = self.journal.disk(owner).map_err(journal_error)?;
+        if current.is_none_or(|current| current.volume != disk.volume) {
+            return Ok(());
+        }
+        self.close_disk(&disk.volume, disk.made, false).await?;
+        self.journal.forget_disk(owner).map_err(journal_error)
+    }
+
+    async fn close_disk(
+        &self,
+        volume: &str,
+        made: bool,
+        keep: bool,
+    ) -> Outcome<(DiskOutcome, u64)> {
         match self.volume("status", volume).await? {
             Ok(_) => {}
             Err(code) if code == "volume_not_found" && !made => {
@@ -821,7 +866,7 @@ impl Engine {
         }
         // Closing a closed volume succeeds, and so does destroying a destroyed
         // one; the state in the answer is what counts.
-        let steps: &[&str] = if run.keep_disk {
+        let steps: &[&str] = if keep {
             &["close"]
         } else {
             &["close", "destroy"]
@@ -838,7 +883,7 @@ impl Engine {
             .map_err(|code| fail("desktop_disk_missing", code))?;
         let size = status["sizeMib"].as_u64().unwrap_or(0);
         match text(&status, "/state") {
-            "closed" if run.keep_disk => Ok((DiskOutcome::Closed, size)),
+            "closed" if keep => Ok((DiskOutcome::Closed, size)),
             "destroyed" => Ok((DiskOutcome::Destroyed, size)),
             state => Err(fail(
                 "desktop_disk_not_put_away",

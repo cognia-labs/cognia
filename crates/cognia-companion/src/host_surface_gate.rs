@@ -1139,7 +1139,8 @@ pub(crate) fn member_desktop_command(name: &str) -> bool {
     matches!(name, "managed_desktop_quote" | "managed_desktop_authorize"
         | "managed_desktop_create" | "managed_desktop_list" | "managed_desktop_health"
         | "managed_desktop_monitor" | "managed_desktop_delete" | "managed_desktop_org_get"
-        | "managed_desktop_org_set" | "managed_desktop_org_pause" | "remote_desktop_session_open"
+        | "managed_desktop_org_set" | "managed_desktop_org_pause" | "managed_desktop_org_disk_delete"
+        | "managed_desktop_disk_delete" | "remote_desktop_session_open"
         | "remote_desktop_session_renew" | "remote_desktop_session_close")
 }
 
@@ -1669,7 +1670,8 @@ mod tests {
 
     #[test]
     fn member_viewer_routes_exclude_operator_and_global_execution_surfaces() {
-        for command in ["managed_desktop_list", "managed_desktop_quote", "remote_desktop_session_open"] {
+        for command in ["managed_desktop_list", "managed_desktop_quote", "managed_desktop_disk_delete",
+            "managed_desktop_org_disk_delete", "remote_desktop_session_open"] {
             assert!(member_desktop_command(command));
         }
         for command in ["managed_desktop_config_save", "managed_desktop_release_status",

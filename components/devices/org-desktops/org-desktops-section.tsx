@@ -22,7 +22,7 @@ import {
   listMyDesktops,
   orgDesktopRefusal,
   orgDesktops,
-  type OrgDesktop,
+  type MyOrgDesktops,
   type OrgDesktopOverview,
 } from "@/lib/remote-host/org-desktops"
 import { getOrgUsage } from "@/lib/remote-host/org-models"
@@ -47,7 +47,7 @@ export interface OrgDesktopsSectionDeps {
 type Read<T> = { value: T } | { error: unknown }
 
 interface Loaded {
-  mine: Read<OrgDesktop[]>
+  mine: Read<MyOrgDesktops>
   admin: Read<OrgDesktopOverview>
 }
 
@@ -62,12 +62,15 @@ function settle<T>(work: Promise<T>): Promise<Read<T>> {
 function pace(loaded: Loaded | null): number | null {
   if (!loaded) return null
   const states = [
-    ...("value" in loaded.mine ? loaded.mine.value : []),
+    ...("value" in loaded.mine ? loaded.mine.value.desktops : []),
     ...("value" in loaded.admin
       ? loaded.admin.value.desktops.filter((entry) => entry.state !== "settled")
       : []),
   ].map((entry) => desktopPhase(entry.state))
-  if (states.length === 0) return null
+  const deleting =
+    ("value" in loaded.mine && loaded.mine.value.disk?.deleting) ||
+    ("value" in loaded.admin && loaded.admin.value.disks?.some((disk) => disk.deleting))
+  if (states.length === 0) return deleting ? LATER_MS : null
   return states.some((phase) => phase === "starting" || phase === "ending") ? SOON_MS : LATER_MS
 }
 
@@ -172,7 +175,8 @@ function HostDesktops({
         ) : "value" in loaded.mine ? (
           <MyDesktopPanel
             hostRef={hostRef}
-            desktops={loaded.mine.value}
+            desktops={loaded.mine.value.desktops}
+            disk={loaded.mine.value.disk}
             onChanged={reload}
             deps={deps.mine}
           />

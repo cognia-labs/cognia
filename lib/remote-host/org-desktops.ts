@@ -71,6 +71,30 @@ export interface OrgDesktop {
   usage: OrgDesktopUsage | null
 }
 
+/** What is kept of the caller between two desktops: their files, encrypted. */
+export interface OrgDesktopDisk {
+  generation: number
+  /** Confirmed, and not finished yet. It can no longer be opened. */
+  deleting: boolean
+}
+
+export interface MyOrgDesktops {
+  /** Those that are not over yet. */
+  desktops: OrgDesktop[]
+  disk: OrgDesktopDisk | null
+}
+
+/** The disk of somebody who left or was paused. Nobody can open it again. */
+export interface SealedDesktopDisk {
+  ownerId: string
+  /** Empty when the organization has no name for them. */
+  ownerName: string
+  generation: number
+  /** Nobody can delete it before then, and nothing deletes it by itself after. */
+  keptUntilMs: number
+  deleting: boolean
+}
+
 export interface OrgDesktopOffer {
   id: string
   providerConfigId: string
@@ -111,6 +135,8 @@ export interface OrgDesktopOverview {
   /** `null` while the Host cannot reach the part that enforces them. */
   allowedDomains: { revision: number; domains: string[] } | null
   desktops: OrgDesktopEntry[]
+  /** `null` while the Host cannot ask who left; absent from an older Host. */
+  disks?: SealedDesktopDisk[] | null
 }
 
 export interface OrgDesktopChange {
@@ -150,20 +176,19 @@ export class OrgDesktopError extends Error {
 }
 
 /**
- * The caller's desktops that are not over yet. Anything but a member's list
- * (a Host with one user answers with its owner's cloud desktops) is not an
- * organization's desktop service.
+ * The caller's desktops and disk. Anything but a member's list (a Host with
+ * one user answers with its owner's cloud desktops) is not an organization's
+ * desktop service.
  */
 export async function listMyDesktops(
   hostRef: string,
   deps: OrgDesktopDeps = {}
-): Promise<OrgDesktop[]> {
-  const answer = await call<{ scope?: unknown; desktops?: unknown } | null>(
-    hostRef,
-    "managed_desktop_list",
-    {},
-    deps
-  )
+): Promise<MyOrgDesktops> {
+  const answer = await call<{
+    scope?: unknown
+    desktops?: unknown
+    disk?: OrgDesktopDisk | null
+  } | null>(hostRef, "managed_desktop_list", {}, deps)
   if (answer?.scope !== "member" || !Array.isArray(answer.desktops)) {
     throw new OrgDesktopError("managed_desktop_member_disabled")
   }
@@ -172,7 +197,11 @@ export async function listMyDesktops(
     // A state from a newer Host: showing it as anything else would be a guess.
     throw new OrgDesktopError("remote_desktop_host_outdated")
   }
-  return rows.filter((row) => row.state !== "settled")
+  return {
+    desktops: rows.filter((row) => row.state !== "settled"),
+    // An older Host keeps disks too, but has no way to delete one.
+    disk: answer.disk ?? null,
+  }
 }
 
 export function offerDesktop(
@@ -222,6 +251,35 @@ export async function endDesktop(
     hostRef,
     "managed_desktop_delete",
     { desktopId: desktop.id, generation: desktop.generation },
+    deps
+  )
+}
+
+/** Destroy the caller's own disk. `false` when the Host is still at it. */
+export async function deleteMyDisk(
+  hostRef: string,
+  disk: Pick<OrgDesktopDisk, "generation">,
+  deps: OrgDesktopDeps = {}
+): Promise<boolean> {
+  const { deleted } = await call<{ deleted: boolean }>(
+    hostRef,
+    "managed_desktop_disk_delete",
+    { generation: disk.generation },
+    deps
+  )
+  return deleted
+}
+
+/** Confirm, as an administrator, that a sealed disk is destroyed. */
+export function deleteSealedDisk(
+  hostRef: string,
+  disk: Pick<SealedDesktopDisk, "ownerId" | "generation">,
+  deps: OrgDesktopDeps = {}
+): Promise<OrgDesktopOverview> {
+  return call(
+    hostRef,
+    "managed_desktop_org_disk_delete",
+    { ownerId: disk.ownerId, generation: disk.generation },
     deps
   )
 }
@@ -341,6 +399,11 @@ const REFUSALS = {
     "managed_desktop_not_found",
     "desktop_reconciliation_required",
   ],
+  diskInUse: ["member_desktop_disk_in_use", "desktop_disk_in_use"],
+  diskRetained: ["member_desktop_disk_retained"],
+  diskInMembership: ["member_desktop_disk_in_membership"],
+  diskGone: ["member_desktop_disk_not_found"],
+  diskDeleting: ["desktop_disk_being_deleted"],
   controlBusy: ["remote_desktop_control_busy"],
   viewerRefused: ["remote_desktop_member_binding_required", "managed_desktop_viewer_refused"],
   domainsChanged: ["desktop_domains_changed"],

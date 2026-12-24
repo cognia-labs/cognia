@@ -2,7 +2,9 @@ import { render } from "@testing-library/react"
 
 import type { DeviceRow } from "@/lib/devices/types"
 import type {
+  MyOrgDesktops,
   OrgDesktop,
+  OrgDesktopDisk,
   OrgDesktopOffer,
   OrgDesktopOverview,
   OrgDesktopUsage,
@@ -68,11 +70,14 @@ export const overview = (over: Partial<OrgDesktopOverview> = {}): OrgDesktopOver
   ],
   ...over,
 })
+/** What `listMyDesktops` answers. */
+export const list = (desktops: OrgDesktop[], disk: OrgDesktopDisk | null = null) =>
+  jest.fn(async (): Promise<MyOrgDesktops> => ({ desktops, disk }))
 export const refuse = (code: string) => jest.fn(async () => Promise.reject(new Error(code)))
 
 export function show(over: OrgDesktopsSectionDeps = {}) {
   const deps = {
-    list: jest.fn(async () => [mine()]),
+    list: list([mine()]),
     overview: refuse("managed_desktop_forbidden"),
     usage: jest.fn(async () => ({ month: "", defaultMonthlyTokens: null, members: [] })),
     ...over,

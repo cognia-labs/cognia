@@ -2,8 +2,8 @@
 
 /**
  * What an owner or admin manages about members' desktops (ADR-0276): the room
- * they take on the Host, what they may reach, how isolated they must be, and
- * pausing or ending one. There is no way to a screen from here.
+ * they take on the Host, what they may reach, how isolated they must be,
+ * pausing or ending one, and the disks of people who left. There is no way to a screen from here.
  *
  * An allowed site is also a way for the organization's data to leave, and the
  * form says so where the list is edited. The list is saved against the
@@ -39,6 +39,7 @@ import {
 import { Textarea } from "@/components/ui/textarea"
 import {
   changeOrgDesktops,
+  deleteSealedDisk,
   endDesktop,
   parseDomains,
   pauseDesktopFor,
@@ -50,11 +51,13 @@ import {
 } from "@/lib/remote-host/org-desktops"
 
 import { desktopPhase, useDesktopError } from "./org-desktop-text"
+import { SealedDisks } from "./sealed-disks"
 
 export interface OrgDesktopsAdminDeps {
   change?: typeof changeOrgDesktops
   pause?: typeof pauseDesktopFor
   end?: typeof endDesktop
+  removeDisk?: typeof deleteSealedDisk
 }
 
 export function OrgDesktopsAdmin({
@@ -237,6 +240,16 @@ export function OrgDesktopsAdmin({
         <p className="text-sm text-muted-foreground">{t("empty")}</p>
       )}
       <p className="text-xs text-muted-foreground">{t("privacy")}</p>
+
+      {overview.disks === undefined ? null : (
+        <SealedDisks
+          hostRef={hostRef}
+          disks={overview.disks}
+          names={names}
+          onChanged={onChanged}
+          remove={deps.removeDisk}
+        />
+      )}
 
       <div className="space-y-1.5">
         <Label htmlFor={domainsId}>{t("domains.title")}</Label>

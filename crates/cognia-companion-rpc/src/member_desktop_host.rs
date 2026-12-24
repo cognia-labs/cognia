@@ -29,12 +29,14 @@ use cognia_automation::cua_sandbox::managed::{
     AuthorizationPurpose, CreateManagedDesktop, DesktopAuthorization, ManagedDesktopError, Result,
 };
 use cognia_automation::cua_sandbox::member_screen::{GuestPort, GuestStream, MemberScreens};
-use cognia_companion::member_desktop_ledger::{LedgerError, MemberDesktopLedger, Offer};
+use cognia_companion::member_desktop_ledger::{
+    DiskRef, DiskStanding, LedgerError, MemberDesktopLedger, Offer,
+};
 use cognia_host_service::member_desktop::DesktopShape;
 use cognia_member_desktop::{
     engine::{AllowedDomains, Condition, Engine, Failure, Progress, Provisioned, Request, Timing},
     idle::{first_to_go, Policy, Step, Use},
-    journal::{DiskOutcome, DiskOwner, Journal, Released},
+    journal::{Disk, DiskOutcome, DiskOwner, Journal, Released},
     port::{Sockets, SERVER_PORT},
 };
 use cognia_remote_desktop::{
@@ -87,6 +89,8 @@ trait Runner: Send + Sync {
         revision: u64,
         domains: &[String],
     ) -> std::result::Result<AllowedDomains, Failure>;
+    fn disks(&self) -> std::result::Result<Vec<Disk>, Failure>;
+    async fn discard_disk(&self, owner: &DiskOwner) -> std::result::Result<(), Failure>;
 }
 
 #[async_trait]
@@ -130,6 +134,12 @@ impl Runner for Engine {
     ) -> std::result::Result<AllowedDomains, Failure> {
         Engine::allow_domains(self, revision, domains).await
     }
+    fn disks(&self) -> std::result::Result<Vec<Disk>, Failure> {
+        Engine::disks(self)
+    }
+    async fn discard_disk(&self, owner: &DiskOwner) -> std::result::Result<(), Failure> {
+        Engine::discard_disk(self, owner).await
+    }
 }
 
 /// What is asked of the organization's ledger.
@@ -159,6 +169,11 @@ trait Book: Send + Sync {
         row: &Row,
     ) -> std::result::Result<(), LedgerError>;
     async fn list(&self) -> std::result::Result<Vec<Row>, LedgerError>;
+    async fn disks(
+        &self,
+        disks: &[DiskRef],
+    ) -> std::result::Result<Vec<DiskStanding>, LedgerError>;
+    async fn discard(&self, actor: &str, disk: &DiskRef) -> std::result::Result<(), LedgerError>;
 }
 
 #[async_trait]
@@ -200,6 +215,15 @@ impl Book for MemberDesktopLedger {
     }
     async fn list(&self) -> std::result::Result<Vec<Row>, LedgerError> {
         MemberDesktopLedger::list(self).await
+    }
+    async fn disks(
+        &self,
+        disks: &[DiskRef],
+    ) -> std::result::Result<Vec<DiskStanding>, LedgerError> {
+        MemberDesktopLedger::disks(self, disks).await
+    }
+    async fn discard(&self, actor: &str, disk: &DiskRef) -> std::result::Result<(), LedgerError> {
+        MemberDesktopLedger::discard(self, actor, disk).await
     }
 }
 
@@ -327,6 +351,13 @@ fn request(row: &Row) -> Request {
             generation: row.data_generation,
         },
         keep_disk: row.persistence_mode == PersistenceMode::EncryptedMemberVolume,
+    }
+}
+
+fn disk_ref(owner: &DiskOwner) -> DiskRef {
+    DiskRef {
+        owner_id: owner.member.clone(),
+        data_generation: owner.generation,
     }
 }
 
@@ -466,6 +497,7 @@ impl HostDesktops {
     /// Look after every desktop once. An error concerns the ledger; what goes
     /// wrong with one desktop does not keep the others waiting.
     pub async fn tend(&self) -> Result<()> {
+        self.finish_deletions().await;
         let rows = self.rows().await?;
         let room = self.room.ledger().await?;
         if let Some(ledger) = &room {
@@ -661,6 +693,98 @@ impl HostDesktops {
         Ok(())
     }
 
+    /// Destroy what a person already confirmed, also when the ledger is out of
+    /// reach.
+    async fn finish_deletions(&self) {
+        let disks = self.runner.disks().unwrap_or_else(|failure| {
+            log::warn!("member desktop disks cannot be read: {failure}");
+            Vec::new()
+        });
+        for disk in disks.into_iter().filter(|disk| disk.doomed) {
+            match self.runner.discard_disk(&disk.owner).await {
+                Ok(()) => {
+                    self.troubles.lock().remove(&disk.volume);
+                }
+                Err(failure) => {
+                    let code = failure.code.to_string();
+                    let last = self.troubles.lock().insert(disk.volume, code.clone());
+                    if last != Some(code) {
+                        log::warn!("a member desktop disk is not destroyed yet: {failure}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The disks here with what the organization knows of them, for one member
+    /// or for all.
+    async fn disks_of(&self, member: Option<&str>) -> Result<Vec<(Disk, DiskStanding)>> {
+        let mut disks = self.runner.disks().map_err(engine_error)?;
+        disks.retain(|disk| {
+            disk.owner.org == self.org && member.is_none_or(|member| disk.owner.member == member)
+        });
+        if disks.is_empty() {
+            return Ok(Vec::new());
+        }
+        let asked: Vec<_> = disks.iter().map(|disk| disk_ref(&disk.owner)).collect();
+        let known = self.book.disks(&asked).await.map_err(ledger_error)?;
+        Ok(known
+            .into_iter()
+            .filter_map(|standing| {
+                let of = |disk: &Disk| {
+                    disk.owner.member == standing.owner_id
+                        && disk.owner.generation == standing.data_generation
+                };
+                let at = disks.iter().position(of)?;
+                Some((disks.swap_remove(at), standing))
+            })
+            .collect())
+    }
+
+    /// The disk a member's next desktop would get, if they have one. A disk
+    /// from before they left is not theirs any more.
+    pub async fn own_disk(&self, member: &DesktopMember) -> Result<Value> {
+        let disks = self.disks_of(Some(&member.user_id)).await?;
+        let own = disks.iter().find(|(_, of)| of.kept_until_ms.is_none());
+        Ok(own.map_or(Value::Null, |(disk, _)| {
+            json!({ "generation": disk.owner.generation, "deleting": disk.doomed })
+        }))
+    }
+
+    /// Destroy the disk of `owner`. The organization decides whether `actor`
+    /// may, and keeps the record. `false` when it is not finished yet: then it
+    /// can no longer be opened, and the next rounds go on with it.
+    pub async fn discard(&self, actor: &str, owner: &str, generation: u64) -> Result<bool> {
+        let disks = self.runner.disks().map_err(engine_error)?;
+        let disk = disks
+            .into_iter()
+            .find(|disk| {
+                disk.owner.org == self.org
+                    && disk.owner.member == owner
+                    && disk.owner.generation == generation
+            })
+            .ok_or_else(|| refused("member_desktop_disk_not_found"))?;
+        if !disk.doomed {
+            let permission = self.book.discard(actor, &disk_ref(&disk.owner)).await;
+            permission.map_err(ledger_error)?;
+        }
+        let Err(failure) = self.runner.discard_disk(&disk.owner).await else {
+            return Ok(true);
+        };
+        if failure.code == "desktop_disk_in_use" {
+            return Err(refused("member_desktop_disk_in_use"));
+        }
+        let recorded = self.runner.disks().is_ok_and(|disks| {
+            let same = |left: &&Disk| left.volume == disk.volume;
+            disks.iter().find(same).is_none_or(|left| left.doomed)
+        });
+        if !recorded {
+            return Err(engine_error(failure));
+        }
+        log::warn!("a member desktop disk is destroyed later: {failure}");
+        Ok(false)
+    }
+
     pub fn image_digest(&self) -> &str {
         &self.image_digest
     }
@@ -699,6 +823,19 @@ impl HostDesktops {
         // Either may be out of reach while the rest is still worth showing.
         let domains = self.runner.allowed_domains().await.ok();
         let room = self.room.ledger().await.ok().flatten();
+        // Only the disks nobody can use any more: a member's own is theirs.
+        let disks = self.disks_of(None).await.ok().map(|disks| {
+            let sealed = disks.into_iter().filter_map(|(disk, standing)| {
+                Some(json!({
+                    "ownerId": standing.owner_id,
+                    "ownerName": standing.display_name,
+                    "generation": standing.data_generation,
+                    "keptUntilMs": standing.kept_until_ms?,
+                    "deleting": disk.doomed,
+                }))
+            });
+            sealed.collect::<Vec<_>>()
+        });
         let capacity = room.map(|ledger| {
             let view = ledger.view();
             let of = |dimension: Dimension| {
@@ -733,6 +870,7 @@ impl HostDesktops {
             "requiredIsolation": settings.required_isolation,
             "allowedDomains": domains,
             "desktops": desktops,
+            "disks": disks,
         }))
     }
 

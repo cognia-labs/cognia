@@ -420,6 +420,74 @@ async fn a_member_has_one_disk_in_one_desktop_and_a_new_generation_has_another()
     assert_eq!(b.fake.0.lock().volumes.len(), 3);
 }
 
+#[tokio::test]
+async fn a_kept_disk_is_destroyed_on_request_and_only_when_no_desktop_holds_it() {
+    let b = bench();
+    let request = request("x", true);
+    b.engine.provision(&request).await.unwrap();
+    let held = b.engine.discard_disk(&request.owner).await.unwrap_err();
+    assert_eq!(held.code, "desktop_disk_in_use");
+    assert!(!b.engine.disks().unwrap()[0].doomed);
+
+    b.engine.release(&request).await.unwrap();
+    b.engine.discard_disk(&request.owner).await.unwrap();
+    assert_eq!(b.engine.disks().unwrap(), []);
+    assert_eq!(b.fake.0.lock().volumes.values().collect::<Vec<_>>(), [&"destroyed"]);
+    // Asked again, there is nothing to do, and nobody else's is touched.
+    b.engine.discard_disk(&request.owner).await.unwrap();
+
+    let mut next = request.clone();
+    next.allocation = "y".into();
+    b.engine.provision(&next).await.unwrap();
+    assert_eq!(b.fake.0.lock().volumes.len(), 2);
+}
+
+/// Die at every request of the deletion. The disk is never opened again, and
+/// the next start finishes it.
+#[tokio::test]
+async fn a_deletion_that_was_interrupted_is_finished_and_never_undone() {
+    for arrives in [true, false] {
+        for step in 0.. {
+            assert!(step < 20, "the sequence never ran to its end");
+            let why = format!("arrives={arrives} step={step}");
+            let mut b = bench();
+            let request = request("x", true);
+            b.engine.provision(&request).await.unwrap();
+            b.engine.release(&request).await.unwrap();
+            b.fake.0.lock().dies = Some((step, arrives));
+            let finished = b.engine.discard_disk(&request.owner).await.is_ok();
+            b.fake.0.lock().dies = None;
+            b.engine = engine(&b.fake, b.dir.path());
+            if !finished {
+                assert!(b.engine.disks().unwrap()[0].doomed, "{why}");
+                let mut next = request.clone();
+                next.allocation = "y".into();
+                let refused = b.engine.provision(&next).await.unwrap_err();
+                assert_eq!(refused.code, "desktop_disk_being_deleted", "{why}");
+                b.engine.discard_disk(&request.owner).await.unwrap();
+            }
+            assert_eq!(b.engine.disks().unwrap(), [], "{why}");
+            let world = b.fake.0.lock();
+            assert!(world.volumes.values().all(|state| *state == "destroyed"), "{why}");
+            if finished {
+                break;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_disk_that_is_still_there_is_not_forgotten() {
+    let b = bench();
+    let request = request("x", true);
+    b.engine.provision(&request).await.unwrap();
+    b.engine.release(&request).await.unwrap();
+    b.fake.0.lock().ignored = Some("destroy");
+    let refused = b.engine.discard_disk(&request.owner).await.unwrap_err();
+    assert_eq!(refused.code, "desktop_disk_not_put_away");
+    assert!(b.engine.disks().unwrap()[0].doomed);
+}
+
 /// Die at every request, both before it arrives and before its answer does,
 /// then start again and go on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

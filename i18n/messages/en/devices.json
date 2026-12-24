@@ -1014,7 +1014,18 @@
       "attention": "The host is still checking what became of this desktop. Shut it down, or ask an admin if this stays.",
       "endTitle": "Shut down your desktop?",
       "endBodyKept": "Open programs close and unsaved work is lost. Files in your home folder are kept for next time.",
-      "endBodyLost": "Open programs close, and every file on this desktop is deleted."
+      "endBodyLost": "Open programs close, and every file on this desktop is deleted.",
+      "disk": {
+        "kept": "Your files from last time are kept on your encrypted disk.",
+        "deleting": "Your files are being deleted. After that, a new desktop starts empty.",
+        "deleted": "Your files are deleted",
+        "delete": "Delete my files",
+        "busy": "Deleting…",
+        "confirmTitle": "Delete your desktop files?",
+        "confirmBody": "Every file on your encrypted disk is destroyed, and nobody can bring them back. Your next desktop starts empty.",
+        "cancel": "Cancel",
+        "confirm": "Delete permanently"
+      }
     },
     "admin": {
       "title": "Everyone's desktops",
@@ -1060,6 +1071,23 @@
         "hint": "Applies to desktops started from now on.",
         "saved": "Saved the required isolation",
         "unavailable": "This host can't run desktops in virtual machines, so members can't start one while this is required."
+      },
+      "disks": {
+        "title": "Disks of people who left",
+        "hint": "A disk is sealed when its person leaves or is paused, and is kept for 30 days. Nobody can open it again, even if they come back. After that it stays until an admin confirms its deletion.",
+        "unknown": "The host can't ask your organization who left right now.",
+        "due": "{count, plural, one {# disk has passed 30 days and still takes} other {# disks have passed 30 days and still take}} up space. Confirm each one to delete it.",
+        "deleting": "Being deleted",
+        "since": "Can be deleted since {date}",
+        "keptUntil": "Kept until {date}. It can't be deleted earlier.",
+        "delete": "Delete",
+        "deleteAria": "Delete the disk of {name}",
+        "deleted": "Deleted the disk of {name}",
+        "deletingSoon": "The disk of {name} is being deleted",
+        "confirmTitle": "Delete the disk of {name}?",
+        "confirmBody": "Every file on it is destroyed, and nobody can bring them back. Your organization's audit log records that you confirmed this.",
+        "cancel": "Cancel",
+        "confirm": "Delete permanently"
       }
     },
     "errors": {
@@ -1081,6 +1109,11 @@
       "domainsInvalid": "One of these isn't a site name that can be allowed. IP addresses and names without a dot can't be.",
       "domainsUnavailable": "The part of the host that enforces the list doesn't answer. Nothing was saved.",
       "settingsUnreadable": "The host can't read or save its desktop settings. Its operator has to look into it.",
+      "diskInUse": "A desktop is still using this disk. Shut it down first.",
+      "diskRetained": "This disk is kept for 30 days after its person left. It can't be deleted yet.",
+      "diskInMembership": "This disk belongs to a current member. Only they can delete it.",
+      "diskGone": "This disk is already deleted.",
+      "diskDeleting": "Your old files are still being deleted. Try again in a moment.",
       "unknown": "The host didn't do this: {detail}"
     }
   },

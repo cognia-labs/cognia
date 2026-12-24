@@ -2,7 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import type { OrgDesktopsSectionDeps } from "./org-desktops-section"
-import { overview, refuse, show } from "./test-fixtures"
+import { list, overview, refuse, show } from "./test-fixtures"
 
 const toastSuccess = jest.fn()
 const toastError = jest.fn()
@@ -18,7 +18,7 @@ beforeEach(() => jest.clearAllMocks())
 describe("an administrator's part", () => {
   const admin = (over: OrgDesktopsSectionDeps = {}) =>
     show({
-      list: jest.fn(async () => []),
+      list: list([]),
       overview: jest.fn(async () => overview()),
       usage: jest.fn(async () => ({
         month: "",

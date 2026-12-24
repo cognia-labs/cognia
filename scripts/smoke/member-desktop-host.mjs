@@ -14,7 +14,10 @@
  *   node scripts/smoke/member-desktop-host.mjs \
  *     --prove "<command that writes the proof>" \
  *     --revoke "<command that removes it>" \
- *     [--restart "<command>"] [--picture <file.jpg>]
+ *     [--restart "<command>"] [--picture <file.jpg>] [--depart "<command>"]
+ *
+ * `--depart` removes the member from the organization and ends the 30 days
+ * their disk is kept, so it is the last thing the run does with them.
  */
 import { exec as execCb } from "node:child_process"
 import { writeFileSync } from "node:fs"
@@ -205,10 +208,14 @@ async function offer(person) {
   })
 }
 
-async function mine(person) {
+async function belongings(person) {
   const { status, body } = await ask(person, "managed_desktop_list")
   if (status !== 200) throw new Error(`managed_desktop_list: ${status} ${JSON.stringify(body)}`)
-  return body.desktops
+  return body
+}
+
+async function mine(person) {
+  return (await belongings(person)).desktops
 }
 
 /** Waits until the person's desktop `id` satisfies `done`; the last row seen. */
@@ -270,6 +277,7 @@ async function main() {
       prove: { type: "string" },
       revoke: { type: "string" },
       restart: { type: "string" },
+      depart: { type: "string" },
       // Where to save the first picture, to look at it.
       picture: { type: "string" },
     },
@@ -434,6 +442,43 @@ async function walkThrough(options, member, owner, live) {
       )
     }
   }
+  if (live.length === 0) await disks(options, member, owner)
+}
+
+/** What is kept after a desktop, and who may destroy it (ADR-0272 Q2). */
+async function disks(options, member, owner) {
+  const kept = (await belongings(member)).disk
+  if (!check("the member's disk is kept", kept?.deleting === false, kept)) return
+  const theirs = { ownerId: member.userId, generation: kept.generation }
+  const grab = await ask(owner, "managed_desktop_org_disk_delete", theirs)
+  check(
+    "the owner cannot destroy a current member's disk",
+    refusal(grab) === "member_desktop_disk_in_membership",
+    grab
+  )
+  const own = await ask(member, "managed_desktop_disk_delete", { generation: kept.generation })
+  check("the member destroys their own", own.status === 200 && own.body.deleted === true, own)
+  const none = (await belongings(member)).disk
+  check("and it is gone", none === null, none)
+  if (!options.depart) return
+
+  // A new desktop makes a new disk, which then outlives the membership.
+  const last = await create(member)
+  if (!last) return
+  await until(member, last.row.id, (row) => row?.state === "active")
+  const ended = await ask(member, "managed_desktop_delete", ref(last.row))
+  check("a desktop on a new disk was used and ended", ended.status === 200, ended)
+  await exec(options.depart)
+  const sealed = async () => {
+    const { body } = await ask(owner, "managed_desktop_org_get")
+    return body?.disks?.find((disk) => disk.ownerId === member.userId)
+  }
+  const left = await sealed()
+  check("the owner sees the disk of the member who left", left?.keptUntilMs <= Date.now(), left)
+  const gone = await ask(owner, "managed_desktop_org_disk_delete", theirs)
+  check("the owner confirms its deletion", gone.status === 200, gone)
+  const after = await sealed()
+  check("and no disk is left", after === undefined, after)
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

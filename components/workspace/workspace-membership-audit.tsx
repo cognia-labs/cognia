@@ -60,6 +60,7 @@ export const MEMBERSHIP_AUDIT_ACTIONS = [
   "invitation.redeemed",
   "invitation.revoked",
   "org.access_review.policy_changed",
+  "org.desktop_disk.deletion_confirmed",
   "org.member.changed",
   "org.member.offboarded",
   "org.member.paused",

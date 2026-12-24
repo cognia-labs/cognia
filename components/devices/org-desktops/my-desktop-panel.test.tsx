@@ -1,9 +1,7 @@
 import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
-import type { OrgDesktop } from "@/lib/remote-host/org-desktops"
-
-import { mine, MINUTE, offer, refuse, show, usage } from "./test-fixtures"
+import { list as listed, mine, MINUTE, offer, refuse, show, usage } from "./test-fixtures"
 
 const viewer = jest.fn()
 jest.mock("@/components/devices/remote-desktop/native-desktop-viewer", () => ({
@@ -18,7 +16,7 @@ describe("asking for a desktop", () => {
   it("starts nothing until the shown terms are accepted", async () => {
     const accept = jest.fn(async () => undefined)
     const ask = jest.fn(async () => offer())
-    const list = jest.fn(async (): Promise<OrgDesktop[]> => [])
+    const list = listed([])
     show({ list, mine: { offer: ask, accept } })
     const user = userEvent.setup()
 
@@ -34,7 +32,10 @@ describe("asking for a desktop", () => {
     const create = screen.getByRole("button", { name: "Start the desktop" })
     expect(create).toBeDisabled()
     await user.click(screen.getByRole("checkbox"))
-    list.mockResolvedValue([mine({ state: "provisioning", usage: null })])
+    list.mockResolvedValue({
+      desktops: [mine({ state: "provisioning", usage: null })],
+      disk: null,
+    })
     await user.click(create)
     expect(accept).toHaveBeenCalledWith("org", expect.objectContaining({ id: "q1" }))
     expect(await screen.findByText("Starting")).toBeInTheDocument()
@@ -43,7 +44,7 @@ describe("asking for a desktop", () => {
   // The test formatter prints the amount without its currency.
   it("names the price of a provider that has one, and what is not kept", async () => {
     show({
-      list: jest.fn(async () => []),
+      list: listed([]),
       mine: {
         offer: jest.fn(async () =>
           offer({ maximumCostCents: 125, persistenceMode: "ephemeral_ack_by_owner" })
@@ -58,7 +59,7 @@ describe("asking for a desktop", () => {
 
   it("cannot accept terms that expired", async () => {
     show({
-      list: jest.fn(async () => []),
+      list: listed([]),
       mine: { offer: jest.fn(async () => offer({ expiresAt: Date.now() - 1 })) },
     })
     await userEvent.click(await screen.findByRole("button", { name: "See the terms" }))
@@ -68,7 +69,7 @@ describe("asking for a desktop", () => {
   })
 
   it("explains a refusal and looks whether the desktop is there after all", async () => {
-    const list = jest.fn(async () => [])
+    const list = listed([])
     show({ list, mine: { offer: refuse("member_desktop_host_full") } })
     await userEvent.click(await screen.findByRole("button", { name: "See the terms" }))
     expect(await screen.findByText(/no room for another desktop/)).toBeInTheDocument()
@@ -98,7 +99,7 @@ describe("a member's desktop", () => {
       /or it shuts down and they close/,
     ],
   ])("warns before it %s", async (_what, desktop, words) => {
-    show({ list: jest.fn(async () => [desktop]) })
+    show({ list: listed([desktop]) })
     expect(await screen.findByRole("status")).toHaveTextContent(words)
   })
 
@@ -109,7 +110,7 @@ describe("a member's desktop", () => {
       return jest.fn()
     })
     show({
-      list: jest.fn(async () => [mine({ state: "paused" })]),
+      list: listed([mine({ state: "paused" })]),
       mine: { opener: opener as never },
     })
     await userEvent.click(await screen.findByRole("button", { name: "Resume" }))

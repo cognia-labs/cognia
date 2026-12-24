@@ -614,6 +614,7 @@
         "invitationCreated": "已创建邀请",
         "invitationRedeemed": "邀请已接受",
         "invitationRevoked": "邀请已撤销",
+        "orgDesktopDiskDeletionConfirmed": "确认删除桌面磁盘",
         "orgMemberChanged": "已设置组织角色",
         "directoryUserUpdated": "已更新企业目录人员信息",
         "orgMemberPaused": "已暂停成员访问",

@@ -15561,6 +15561,29 @@
       ],
       "additionalProperties": false
     },
+    "managed_desktop_disk_delete": {
+      "type": "object",
+      "properties": {
+        "generation": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "adminLease": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "admin_lease": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "generation"
+      ],
+      "additionalProperties": false
+    },
     "managed_desktop_files_read": {
       "type": "object",
       "properties": {
@@ -15832,6 +15855,35 @@
       "type": "object",
       "properties": {},
       "required": [],
+      "additionalProperties": false
+    },
+    "managed_desktop_org_disk_delete": {
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "adminLease": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "admin_lease": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "ownerId",
+        "generation"
+      ],
       "additionalProperties": false
     },
     "managed_desktop_org_get": {

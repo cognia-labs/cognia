@@ -14,6 +14,13 @@ struct World {
     paused_at: BTreeMap<String, i64>,
     released: BTreeMap<String, Released>,
     domains: AllowedDomains,
+    disks: Vec<Disk>,
+    /// Until when the disks of people who left are kept; all others are used.
+    kept: BTreeMap<(String, u64), i64>,
+    /// Who was given permission to destroy whose disk.
+    confirmed: Vec<(String, DiskRef)>,
+    /// The volume service answers with an error.
+    stuck: bool,
     /// Calls until the process dies, and whether the last one still arrives.
     dies: Option<(usize, bool)>,
 }
@@ -168,6 +175,25 @@ impl Runner for Fake {
         };
         Ok(world.domains.clone())
     }
+    fn disks(&self) -> std::result::Result<Vec<Disk>, Failure> {
+        Ok(self.0.lock().disks.clone())
+    }
+    async fn discard_disk(&self, owner: &DiskOwner) -> std::result::Result<(), Failure> {
+        self.step(|world| {
+            for disk in world.disks.iter_mut().filter(|disk| disk.owner == *owner) {
+                disk.doomed = true;
+            }
+            if world.stuck {
+                return Err(Failure {
+                    code: "desktop_volumes_unavailable",
+                    reason: String::new(),
+                });
+            }
+            world.disks.retain(|disk| disk.owner != *owner);
+            Ok(())
+        })
+        .unwrap_or_else(|| Err(dead()))
+    }
 }
 
 type Answer<T> = std::result::Result<T, LedgerError>;
@@ -245,6 +271,34 @@ impl Book for Fake {
     }
     async fn list(&self) -> Answer<Vec<Row>> {
         unheard(self.step(|world| Ok(world.rows.clone())))
+    }
+    async fn disks(&self, disks: &[DiskRef]) -> Answer<Vec<DiskStanding>> {
+        unheard(self.step(|world| {
+            let standing = |disk: &DiskRef| DiskStanding {
+                owner_id: disk.owner_id.clone(),
+                data_generation: disk.data_generation,
+                display_name: disk.owner_id.to_uppercase(),
+                kept_until_ms: world
+                    .kept
+                    .get(&(disk.owner_id.clone(), disk.data_generation))
+                    .copied(),
+            };
+            Ok(disks.iter().map(standing).collect())
+        }))
+    }
+    async fn discard(&self, actor: &str, disk: &DiskRef) -> Answer<()> {
+        unheard(self.step(|world| {
+            let kept = world.kept.get(&(disk.owner_id.clone(), disk.data_generation));
+            match kept {
+                None if actor != disk.owner_id => {
+                    return refuse("member_desktop_disk_in_membership")
+                }
+                Some(until) if *until > now_ms() => return refuse("member_desktop_disk_retained"),
+                _ => {}
+            }
+            world.confirmed.push((actor.into(), disk.clone()));
+            Ok(())
+        }))
     }
 }
 
@@ -562,6 +616,92 @@ async fn an_administrator_sees_who_has_a_desktop_and_nothing_of_it() {
             "usage"
         ]
     );
+}
+
+fn disk(who: &str, generation: u64) -> Disk {
+    Disk {
+        volume: format!("{who}-{generation}"),
+        owner: DiskOwner {
+            org: "org_a".into(),
+            member: who.into(),
+            generation,
+        },
+        made: true,
+        doomed: false,
+    }
+}
+
+fn fits_its_contract(command: &str, answer: &Value) {
+    let contract = cognia_companion::command_manifest::headless_contract().unwrap();
+    let checked = contract.validate_output(command, answer);
+    checked.unwrap_or_else(|error| panic!("{command}: {error:?}"));
+}
+
+#[tokio::test]
+async fn a_member_destroys_their_own_disk_and_only_the_current_one() {
+    let b = bench(None);
+    b.fake.0.lock().disks = vec![disk("ana", 1), disk("ana", 2), disk("bo", 1)];
+    // Ana left once: what she had then is sealed and not shown to her.
+    b.fake.0.lock().kept.insert(("ana".into(), 1), now_ms() + 1000);
+    let own = b.host.own_disk(&member("ana")).await.unwrap();
+    assert_eq!(own, json!({ "generation": 2, "deleting": false }));
+    let sealed = b.host.discard("ana", "ana", 1).await;
+    assert_eq!(code(sealed), "member_desktop_disk_retained");
+    let unknown = b.host.discard("ana", "ana", 3).await;
+    assert_eq!(code(unknown), "member_desktop_disk_not_found");
+
+    assert!(b.host.discard("ana", "ana", 2).await.unwrap());
+    assert_eq!(b.host.own_disk(&member("ana")).await.unwrap(), Value::Null);
+    assert_eq!(b.fake.0.lock().disks, [disk("ana", 1), disk("bo", 1)]);
+    for disk in [Value::Null, own] {
+        fits_its_contract(
+            "managed_desktop_list",
+            &json!({ "scope": "member", "desktops": [], "disk": disk }),
+        );
+    }
+    fits_its_contract("managed_desktop_disk_delete", &json!({ "deleted": true }));
+}
+
+#[tokio::test]
+async fn an_administrator_sees_the_disks_of_people_who_left_and_when_they_may_go() {
+    let b = bench(None);
+    let mut elsewhere = disk("cy", 1);
+    elsewhere.owner.org = "org_b".into();
+    b.fake.0.lock().disks = vec![disk("ana", 1), disk("bo", 1), elsewhere];
+    b.fake.0.lock().kept.insert(("bo".into(), 1), 5);
+    let seen = b.host.overview().await.unwrap();
+    assert_eq!(
+        seen["disks"],
+        json!([{ "ownerId": "bo", "ownerName": "BO", "generation": 1, "keptUntilMs": 5, "deleting": false }])
+    );
+    fits_its_contract("managed_desktop_org_get", &seen);
+
+    let current = b.host.discard("admin", "ana", 1).await;
+    assert_eq!(code(current), "member_desktop_disk_in_membership");
+    assert!(b.host.discard("admin", "bo", 1).await.unwrap());
+    let after = b.host.overview().await.unwrap();
+    assert_eq!(after["disks"], json!([]));
+    fits_its_contract("managed_desktop_org_disk_delete", &after);
+}
+
+/// A confirmed deletion does not need anybody again, not even the ledger.
+#[tokio::test]
+async fn a_deletion_that_could_not_finish_is_finished_by_the_next_round() {
+    let mut b = bench(None);
+    b.fake.0.lock().disks = vec![disk("ana", 1), disk("bo", 1)];
+    b.fake.0.lock().stuck = true;
+    assert!(!b.host.discard("ana", "ana", 1).await.unwrap());
+    let own = b.host.own_disk(&member("ana")).await.unwrap();
+    assert_eq!(own, json!({ "generation": 1, "deleting": true }));
+    b.host.tend().await.unwrap();
+    assert_eq!(b.fake.0.lock().disks.len(), 2);
+
+    b.host = host(&b.fake, b.dir.path(), None);
+    b.fake.0.lock().stuck = false;
+    b.host.tend().await.unwrap();
+    let world = b.fake.0.lock();
+    assert_eq!(world.disks, [disk("bo", 1)]);
+    assert_eq!(world.confirmed.len(), 1);
 }
 
 #[tokio::test]

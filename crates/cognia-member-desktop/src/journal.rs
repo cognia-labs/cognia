@@ -30,6 +30,9 @@ pub struct Disk {
     pub owner: DiskOwner,
     /// The volume service has made it. If it is missing later, files are lost.
     pub made: bool,
+    /// It is to be destroyed, and nothing may use it again.
+    #[serde(default)]
+    pub doomed: bool,
 }
 
 /// One desktop, from the first step to its release.
@@ -121,6 +124,15 @@ impl Journal {
         }
     }
 
+    /// Every disk that has not been forgotten.
+    pub fn disks(&self) -> io::Result<Vec<Disk>> {
+        let mut disks = Vec::new();
+        for path in records(&self.root.join("disks"))? {
+            disks.extend(read::<Disk>(&path)?);
+        }
+        Ok(disks)
+    }
+
     pub fn write_disk(&self, disk: &Disk) -> io::Result<()> {
         write(&self.disk_path(&disk.owner), disk)
     }
@@ -150,11 +162,7 @@ impl Journal {
 
     /// The desktop that still holds `volume`, if any.
     pub fn holder(&self, volume: &str) -> io::Result<Option<Run>> {
-        for entry in fs::read_dir(self.root.join("runs"))? {
-            let path = entry?.path();
-            if path.extension().is_none_or(|kind| kind != "json") {
-                continue;
-            }
+        for path in records(&self.root.join("runs"))? {
             if let Some(run) = read::<Run>(&path)? {
                 if run.volume == volume && run.released.is_none() {
                     return Ok(Some(run));
@@ -163,6 +171,18 @@ impl Journal {
         }
         Ok(None)
     }
+}
+
+/// The finished records in `dir`, without one that was being written.
+fn records(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|kind| kind == "json") {
+            paths.push(path);
+        }
+    }
+    Ok(paths)
 }
 
 fn read<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
@@ -234,8 +254,12 @@ mod tests {
             volume: "a".repeat(32),
             owner: owner("a", 1),
             made: true,
+            doomed: false,
         };
         journal.write_disk(&disk).unwrap();
+        // Not a record yet, and never one if the process died here.
+        fs::write(dir.path().join("disks/half.new"), b"{").unwrap();
+        assert_eq!(journal.disks().unwrap(), [disk.clone()]);
         let reopened = Journal::open(dir.path()).unwrap();
         assert_eq!(reopened.disk(&owner("a", 1)).unwrap(), Some(disk));
         for other in [owner("a", 2), owner("b", 1), owner("../a", 1)] {
@@ -244,6 +268,14 @@ mod tests {
         reopened.forget_disk(&owner("a", 1)).unwrap();
         reopened.forget_disk(&owner("a", 1)).unwrap();
         assert_eq!(reopened.disk(&owner("a", 1)).unwrap(), None);
+        assert_eq!(reopened.disks().unwrap(), []);
+    }
+
+    /// Hosts have records from before a disk could be deleted by itself.
+    #[test]
+    fn an_older_disk_record_is_read_as_one_to_keep() {
+        let older = r#"{"volume":"v","owner":{"org":"o","member":"a","generation":1},"made":true}"#;
+        assert!(!serde_json::from_str::<Disk>(older).unwrap().doomed);
     }
 
     #[test]

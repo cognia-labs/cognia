@@ -1927,3 +1927,15 @@ machine.
 `scripts/smoke/member-desktop-host.mjs` then drives the running Host as two
 signed-in people: one opens, uses and ends a desktop, the other administers it.
 It uses the sign-in of the persons tier of `compose-smoke.mjs`.
+
+### Disks of people who left
+
+A member's encrypted disk stays on the Host after their desktop ends. The member
+can delete it at any time while no desktop uses it. When a person leaves or is
+paused, their disk is sealed, and nobody can open it again. It is kept for 30
+days. After that it still stays until an owner or administrator confirms its
+deletion in the Desktops section of the Host's device page, which lists the
+disks that wait. Each confirmation is in the organization's audit log.
+
+A confirmed deletion erases the key first and then the image. If the volume
+service does not answer, the Host finishes it later and logs why it could not.
