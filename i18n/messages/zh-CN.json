@@ -49283,6 +49283,7 @@
       "channelStatuses": {
         "delivered": "已送达",
         "failed": "送达失败",
+        "queued": "已入队",
         "skipped": "已跳过"
       },
       "channels": {
@@ -49293,9 +49294,25 @@
         "webhook": "Webhook"
       },
       "reasons": {
+        "already-sent": "该事件已通知过",
+        "delivery-target-missing": "该会话还没有可用的投递地址，需要机器人先在其中收到一条消息",
+        "expired": "消息在发送前已过期",
+        "held-as-draft": "已存为草稿，等待你批准",
         "im-target-missing": "未配置 IM 对话目标",
+        "no-channel": "没有连接器负责该会话",
+        "no-conversation": "没有可发送的 IM 会话",
+        "no-session": "该会话未绑定到聊天",
         "notifications-disabled": "未启用通知",
+        "opt-in-off": "该会话已关闭主动消息",
+        "os-permission": "系统不允许 Cognia 显示通知",
+        "pii-blocked": "已拦截：消息包含个人信息",
+        "platform-unconfirmed": "已发出，但平台尚未确认",
+        "preferences": "按你的通知设置未发送",
+        "queue-record-gone": "出站队列中已没有这条消息",
+        "quiet-hours": "勿扰时段内未发送",
         "routine-maintenance": "例行维护通知已静默",
+        "snoozed": "该通知已稍后提醒",
+        "unavailable": "此设备不支持该渠道",
         "unchanged": "已抑制：监测结果无变化",
         "webhook-url-missing": "未配置 Webhook 地址"
       },
@@ -49305,6 +49322,7 @@
       "resendFailedWith": "通知重发失败：{error}",
       "resendNoChannels": "该任务未配置任何通知渠道",
       "resendRemoteUnsupported": "暂不支持在配对主机上直接重发通知",
+      "resendSkipped": "未发送：{reason}",
       "resendSuccess": "通知已重发",
       "resending": "正在重发...",
       "sectionTitle": "通知交付",
@@ -49312,6 +49330,7 @@
         "delivered": "已送达",
         "failed": "交付失败",
         "partial": "部分送达",
+        "queued": "等待发送",
         "skipped": "未发送"
       }
     },

@@ -17,10 +17,47 @@ import { selectAutoWake } from "./snooze"
 import { cachedNotificationScopeKey } from "./scope"
 import { shouldPlayNotificationSound } from "./sound"
 import { mergePersonalSinkContexts, type PersonalSinkContext } from "@/lib/execution/personal-sink"
+import type { ImDeliverOutcome } from "./im-deliver"
 
 /** Host call sites establish provenance separately from public notification input. */
 export interface NotifyHostOptions {
   personalContext: PersonalSinkContext
+}
+
+/** Why a channel was left out of one emit. */
+export type NotifySkipReason =
+  /** Quiet hours hold interruptive channels back. */
+  | "quiet-hours"
+  /** The person's own settings: a muted source or workspace, a level gate. */
+  | "preferences"
+  /** The row this repeats is snoozed, and activity does not wake it. */
+  | "snoozed"
+  /** This very event was handled before (`operationKey`). */
+  | "already-sent"
+  /** The fact was out of date before it was sent. */
+  | "expired"
+  /** This host has no such channel. */
+  | "unavailable"
+  /** The system does not let the app notify. */
+  | "os-permission"
+  | Extract<ImDeliverOutcome, { status: "skipped" }>["reason"]
+
+/** What one channel did with one emit. */
+export type NotifyChannelOutcome =
+  | { status: "delivered" }
+  /**
+   * In the durable outbound queue under `jobId`: it leaves from there, and may
+   * yet fail.
+   */
+  | { status: "queued"; jobId: string }
+  | { status: "skipped"; reason: NotifySkipReason }
+  | { status: "failed"; error?: string }
+
+export interface NotifyReceipt {
+  /** The center record (the existing one on a bump); empty when none was written. */
+  id: string
+  /** Every channel that was asked for or routed to. */
+  channels: Partial<Record<NotificationChannel, NotifyChannelOutcome>>
 }
 
 export interface NotifyDbPort {
@@ -62,9 +99,9 @@ export interface NotifyDeps {
    * IM proactive-push fan-out (control-plane notifications). Routes the record
    * to a bound IM conversation (resolved from `record.sourceRef`), gated on the
    * per-conversation opt-in + PII. Wired in `runtime.ts` to
-   * `lib/notifications/im-deliver`. Returning `false` means skipped/not pushed.
+   * `lib/notifications/im-deliver`.
    */
-  imDeliver?: (rec: NotificationRecord) => boolean | void | Promise<boolean | void>
+  imDeliver?: (rec: NotificationRecord) => Promise<ImDeliverOutcome>
   /** Gate OS delivery on permission (defaults to allowed). */
   isOsPermitted?: () => boolean | Promise<boolean>
   /** Reactive store hook — called after persist so the badge/panel update. */
@@ -87,25 +124,39 @@ export interface NotifyDeps {
   resolveSessionWorkspace?: (sessionId: string) => Promise<string | null | undefined>
 }
 
-async function runSafely(label: string, fn: () => void | Promise<void>): Promise<boolean> {
+async function runSafely(
+  label: string,
+  fn: () => void | NotifyChannelOutcome | Promise<void | NotifyChannelOutcome>
+): Promise<NotifyChannelOutcome> {
   try {
-    await fn()
-    return true
+    return (await fn()) ?? { status: "delivered" }
   } catch (err) {
     // A failing channel must never break the others or the persist.
     console.warn(`notify: ${label} channel failed`, err)
-    return false
+    return { status: "failed", error: err instanceof Error ? err.message : String(err) }
   }
 }
 
-async function runSafelyIm(fn: () => boolean | void | Promise<boolean | void>): Promise<boolean> {
-  try {
-    const res = await fn()
-    return res !== false
-  } catch (err) {
-    console.warn("notify: im channel failed", err)
-    return false
-  }
+function imChannelOutcome(outcome: ImDeliverOutcome): NotifyChannelOutcome {
+  if (outcome.status === "pushed") return { status: "queued", jobId: outcome.jobId }
+  if (outcome.status === "skipped") return { status: "skipped", reason: outcome.reason }
+  return { status: "failed", ...(outcome.error ? { error: outcome.error } : {}) }
+}
+
+/**
+ * Whether anything the bumped row shows still comes from an earlier occurrence.
+ * Only then must a check of who may read it cover the earlier sources too; a
+ * row whose content is this occurrence's alone answers for this one alone, or a
+ * recurring task would carry (and re-read) every run it ever had.
+ */
+function keepsEarlierContent(existing: NotificationRecord, input: NotificationInput): boolean {
+  const kept = (now: unknown, before: unknown) => now === undefined && before !== undefined
+  return (
+    kept(input.href, existing.href) ||
+    kept(input.icon, existing.icon) ||
+    kept(input.meta, existing.meta) ||
+    kept(input.actions, existing.actions)
+  )
 }
 
 const dbKeyLocks = new WeakMap<NotifyDbPort, Map<string, Promise<void>>>()
@@ -172,20 +223,36 @@ async function resolveSourceWorkspace(
   }
 }
 
-/**
- * Emit a notification. Persists the durable `center` record (insert or coalesce
- * bump), fans out to the resolved channels, updates the reactive store, and
- * triggers best-effort retention. Returns the record id (existing id on bump).
- */
+/** {@link notifyWithReceipt} for a caller that needs only the record id. */
 export async function notify(
   input: NotificationInput,
   deps: NotifyDeps,
   host: NotifyHostOptions
 ): Promise<string> {
+  return (await notifyWithReceipt(input, deps, host)).id
+}
+
+/**
+ * Emit a notification. Persists the durable `center` record (insert or coalesce
+ * bump), fans out to the resolved channels, updates the reactive store, and
+ * triggers best-effort retention. The receipt says what each channel did.
+ */
+export async function notifyWithReceipt(
+  input: NotificationInput,
+  deps: NotifyDeps,
+  host: NotifyHostOptions
+): Promise<NotifyReceipt> {
   const now = deps.now()
+  const channels: NotifyReceipt["channels"] = {}
+  const skipRest = (reason: NotifySkipReason) => {
+    for (const channel of input.channels ?? []) {
+      channels[channel] ??= { status: "skipped", reason }
+    }
+  }
   // V1/V2 validity deadline: an expired fact is dropped before persistence or fan-out.
   if (input.validUntil !== undefined && input.validUntil <= now) {
-    return ""
+    skipRest("expired")
+    return { id: "", channels }
   }
 
   const prefs = await deps.loadPrefs()
@@ -236,10 +303,17 @@ export async function notify(
     let bumpStillSnoozed = false
 
     if (action === "bump" && existing) {
-      const personalContext = mergePersonalSinkContexts(
-        existing.personalContext,
-        host.personalContext
-      )
+      const personalContext = keepsEarlierContent(existing, input)
+        ? mergePersonalSinkContexts(existing.personalContext, host.personalContext)
+        : { ...host.personalContext }
+      // Coalescing joins rows in the feed. Where this occurrence goes is its
+      // own: a task that now names another conversation must not push to the one
+      // its first run named.
+      const routing = {
+        sourceRef: input.sourceRef ?? existing.sourceRef,
+        groupKey: input.groupKey ?? existing.groupKey,
+        actions: input.actions ?? existing.actions,
+      }
       const wasSnoozed = existing.snoozedUntil !== undefined && existing.snoozedUntil > now
       bumpStillSnoozed = wasSnoozed && !prefs.snoozeAutoWakeOnActivity
       const patch = buildBumpPatch(
@@ -259,6 +333,7 @@ export async function notify(
       outboundRecord = {
         ...existing,
         ...patch,
+        ...routing,
         personalContext,
         ...(input.operationKey ? { correlationId: input.operationKey } : {}),
       }
@@ -272,6 +347,8 @@ export async function notify(
         actions: localRecord.actions,
         icon: localRecord.icon,
         meta: localRecord.meta,
+        sourceRef: localRecord.sourceRef,
+        groupKey: localRecord.groupKey,
         ...(input.operationKey ? { correlationId: input.operationKey } : {}),
       })
     } else {
@@ -336,8 +413,10 @@ export async function notify(
   })
 
   if (persistedOutcome.alreadyHandledId !== undefined) {
-    return persistedOutcome.alreadyHandledId
+    skipRest("already-sent")
+    return { id: persistedOutcome.alreadyHandledId, channels }
   }
+  channels.center = { status: "delivered" }
 
   let { record } = persistedOutcome
   const { outboundRecord, bumpStillSnoozed } = persistedOutcome
@@ -364,45 +443,42 @@ export async function notify(
   }
 
   // 3. Fan out (center is already persisted above).
-  const delivered: NotificationChannel[] = ["center"]
   for (const channel of decision.channels) {
     if (channel === "center") continue
     // A channel may await (permission bridges, IM delivery); the partition
     // can change in between. The record belongs to the one it was stored in.
     deps.db.assertCurrent?.()
     if (channel === "toast" && deps.toast) {
-      if (await runSafely("toast", () => deps.toast!(record))) delivered.push("toast")
+      channels.toast = await runSafely("toast", () => deps.toast!(record))
     } else if (channel === "os" && deps.osNotify) {
-      let permitted = true
-      if (deps.isOsPermitted) {
-        try {
-          permitted = await deps.isOsPermitted()
-        } catch (err) {
-          console.warn("notify: os permission check failed", err)
-          permitted = false
+      channels.os = await runSafely("os", async () => {
+        if (deps.isOsPermitted && !(await deps.isOsPermitted())) {
+          return { status: "skipped", reason: "os-permission" }
         }
-      }
-      if (permitted) {
         const silent = !shouldPlayNotificationSound(record, prefs).play
-        if (
-          await runSafely("os", () =>
-            deps.osNotify!({
-              title: record.title,
-              body: record.body,
-              href: record.href,
-              ...(silent ? { silent: true } : {}),
-            })
-          )
-        ) {
-          delivered.push("os")
-        }
-      }
+        await deps.osNotify!({
+          title: record.title,
+          body: record.body,
+          href: record.href,
+          ...(silent ? { silent: true } : {}),
+        })
+      })
     } else if (channel === "push" && deps.push) {
-      if (await runSafely("push", () => deps.push!(record))) delivered.push("push")
+      channels.push = await runSafely("push", () => deps.push!(record))
     } else if (channel === "im" && deps.imDeliver) {
-      if (await runSafelyIm(() => deps.imDeliver!(outboundRecord))) delivered.push("im")
+      channels.im = await runSafely("im", async () =>
+        imChannelOutcome(await deps.imDeliver!(outboundRecord))
+      )
+    } else {
+      channels[channel] = { status: "skipped", reason: "unavailable" }
     }
   }
+  skipRest(bumpStillSnoozed ? "snoozed" : decision.suppressedByDnd ? "quiet-hours" : "preferences")
+  const delivered = (["center", ...decision.channels] as NotificationChannel[]).filter(
+    (channel, index, all) =>
+      all.indexOf(channel) === index &&
+      (channels[channel]?.status === "delivered" || channels[channel]?.status === "queued")
+  )
 
   // 4. Record honest `deliveredVia` diagnostics when additional channels succeeded (N06).
   if (
@@ -429,5 +505,5 @@ export async function notify(
     })
     .catch(() => {})
 
-  return record.id
+  return { id: record.id, channels }
 }

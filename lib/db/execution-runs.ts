@@ -605,6 +605,21 @@ export async function listExecutionRunBindings(runId: string): Promise<Execution
   return getDb().executionRunBindings.where("runId").equals(runId).toArray()
 }
 
+/**
+ * The conversation a run reports to now, of all it was ever bound to. A
+ * `disabled` binding is one the run moved away from (`/resume` in another
+ * channel) or that was withdrawn: it is never the answer, even when it is the
+ * only one left.
+ */
+export function currentRunBinding<T extends Pick<ExecutionRunBinding, "status" | "updatedAt">>(
+  bindings: readonly T[]
+): T | undefined {
+  const rank = { active: 0, degraded: 1, finished: 2, disabled: 3 } as const
+  return bindings
+    .filter((binding) => binding.status !== "disabled")
+    .sort((a, b) => rank[a.status] - rank[b.status] || b.updatedAt - a.updatedAt)[0]
+}
+
 export async function updateExecutionRunBinding(
   bindingId: string,
   patch: Partial<ExecutionRunBinding>

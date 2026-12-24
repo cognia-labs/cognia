@@ -169,7 +169,18 @@ describe("resolveOriginConversationKeys", () => {
       createdAt: 0,
       updatedAt: 0,
     } as never)
+    await createExecutionRunBinding({
+      id: "b-left",
+      runId: "r-origin",
+      platform: "slack",
+      adapterId: "slack",
+      conversationKey: "ck-left",
+      status: "disabled",
+      createdAt: 0,
+      updatedAt: 1,
+    } as never)
     const keys = await resolveOriginConversationKeys("r-origin")
+    // The channel the run moved away from is no origin any more.
     expect(keys).toEqual(["ck-origin-1"])
   })
 })

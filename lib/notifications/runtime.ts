@@ -15,7 +15,12 @@ import type {
   NotificationRecord,
 } from "@/types/notifications"
 import { captureNotificationStore, type ScopedNotificationStore } from "@/lib/db/notifications"
-import { notify as notifyCore, type NotifyDeps, type NotifyHostOptions } from "./notify"
+import {
+  notifyWithReceipt as notifyCore,
+  type NotifyDeps,
+  type NotifyHostOptions,
+  type NotifyReceipt,
+} from "./notify"
 import { createImDeliver } from "./im-deliver"
 import { resolvePersonalNoticeI18n } from "@/lib/execution/personal-notice-i18n"
 import { resolvePreferences } from "./preferences"
@@ -289,6 +294,14 @@ const imDeliverFn = createImDeliver()
 
 /** The single notification entry point for the whole app. */
 export async function notify(input: NotificationInput, host: NotifyHostOptions): Promise<string> {
+  return (await notifyWithReceipt(input, host)).id
+}
+
+/** {@link notify}, for a caller that must know what became of each channel. */
+export async function notifyWithReceipt(
+  input: NotificationInput,
+  host: NotifyHostOptions
+): Promise<NotifyReceipt> {
   return notifyCore(
     input,
     {

@@ -34,15 +34,24 @@ jest.mock("sonner", () => ({
 }))
 
 // Desktop + toast now funnel through the Notification Center core (ADR-0042).
+const mockDelivered = {
+  id: "center-id",
+  channels: {
+    center: { status: "delivered" },
+    toast: { status: "delivered" },
+    os: { status: "delivered" },
+    im: { status: "queued", jobId: "job-1" },
+  },
+}
 jest.mock("@/lib/notifications/runtime", () => ({
-  notify: jest.fn().mockResolvedValue("center-id"),
+  notifyWithReceipt: jest.fn(async () => mockDelivered),
 }))
 
 // The `im` channel test pushes through the conversation notifier (which owns the
 // DND / opt-in / PII gating downstream); stub it so the assertion is about what
 // the scheduler asked for, not about delivery.
 jest.mock("@/lib/notifications/conversation-notify", () => ({
-  notifyConversationOverIM: jest.fn().mockResolvedValue("center-id"),
+  notifyConversationOverIM: jest.fn(async () => mockDelivered),
 }))
 
 // Lazily imported by the IM fallback resolution when no test reader is injected.
@@ -75,7 +84,7 @@ const egressFixture = createDbTestFixture()
 beforeAll(egressFixture.initialize)
 afterAll(egressFixture.dispose)
 import { notify } from "@/lib/tauri/notification"
-import { notify as centerNotify } from "@/lib/notifications/runtime"
+import { notifyWithReceipt as centerNotify } from "@/lib/notifications/runtime"
 import { notifyConversationOverIM } from "@/lib/notifications/conversation-notify"
 import { getSettings } from "@/lib/db/settings"
 import { toast } from "sonner"
@@ -505,8 +514,7 @@ describe("notification-integration", () => {
 
           const result = await testNotificationChannel("im")
 
-          expect(result.success).toBe(false)
-          expect(result.error).toContain("No IM conversation is configured")
+          expect(result).toEqual({ success: false, reason: "im-target-missing" })
         })
 
         it("pushes through the conversation notifier using the passed key", async () => {
@@ -521,6 +529,27 @@ describe("notification-integration", () => {
               source: "scheduler",
             })
           )
+        })
+
+        // The receipt carries the real answer: a conversation that has proactive
+        // messages off must not read as a passed test.
+        it("does not pass a test the conversation would not receive", async () => {
+          mockNotifyConversationOverIM.mockResolvedValueOnce({
+            id: "center-id",
+            channels: { im: { status: "skipped", reason: "opt-in-off" } },
+          })
+          expect(await testNotificationChannel("im", undefined, "discord:a1:ch_typed")).toEqual({
+            success: false,
+            reason: "opt-in-off",
+          })
+          mockNotifyConversationOverIM.mockResolvedValueOnce({
+            id: "center-id",
+            channels: { im: { status: "failed", error: "queue down" } },
+          })
+          expect(await testNotificationChannel("im", undefined, "discord:a1:ch_typed")).toEqual({
+            success: false,
+            error: "queue down",
+          })
         })
 
         it("falls back to the global ops channel when no key is passed", async () => {
@@ -611,6 +640,45 @@ describe("notification-integration", () => {
 
       await expect(notifyTaskEvent(mockTask, mockExecution, "start")).resolves.toBeUndefined()
       // Should not throw, just log error
+    })
+
+    it("records what each channel really did, not that it was asked", async () => {
+      const task = {
+        ...mockTask,
+        notification: {
+          ...mockTask.notification,
+          channels: ["toast", "desktop", "im"] as const,
+          imTarget: { conversationKey: "lark:a:oc_1" },
+        },
+      } as unknown as ScheduledTask
+
+      const queued = await deliverTaskNotification(task, mockExecution, "complete")
+      expect(queued.status).toBe("queued")
+      expect(queued.channels).toContainEqual(
+        expect.objectContaining({ channel: "im", status: "queued", outboundJobId: "job-1" })
+      )
+      expect(queued.channels.find((c) => c.channel === "im")).not.toHaveProperty("deliveredAt")
+
+      mockCenterNotify.mockResolvedValueOnce({
+        id: "center-id",
+        channels: {
+          center: { status: "delivered" },
+          toast: { status: "skipped", reason: "preferences" },
+          os: { status: "failed", error: "no permission bridge" },
+          im: { status: "skipped", reason: "opt-in-off" },
+        },
+      })
+      const refused = await deliverTaskNotification(task, mockExecution, "complete")
+      expect(refused.status).toBe("failed")
+      expect(refused.channels).toEqual([
+        expect.objectContaining({ channel: "toast", status: "skipped", reason: "preferences" }),
+        expect.objectContaining({
+          channel: "desktop",
+          status: "failed",
+          error: "no permission bridge",
+        }),
+        expect.objectContaining({ channel: "im", status: "skipped", reason: "opt-in-off" }),
+      ])
     })
 
     it("tracks partial delivery when toast succeeds and webhook fails, and upgrades to delivered on resend", async () => {

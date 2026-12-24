@@ -119,17 +119,23 @@ export type TaskExecutionTriggerSource =
   "schedule" | "run-now" | "retry" | "event" | "dependency" | "catch-up" | "remote" | "backfill"
 
 /** Aggregate delivery outcome for a run's notifications (separate from execution status). */
-export type TaskDeliveryStatus = "delivered" | "partial" | "failed" | "skipped"
+export type TaskDeliveryStatus = "delivered" | "queued" | "partial" | "failed" | "skipped"
 
 /** Per-channel notification delivery record attached to a `TaskExecution`. */
 export interface TaskChannelDeliveryRecord {
   channel: NotificationChannel
-  status: "delivered" | "failed" | "skipped"
+  /**
+   * `queued`: handed to the connector's outbound queue, which sends it from
+   * there. The platform has not confirmed it; `outboundJobId` is where its
+   * answer lands.
+   */
+  status: "delivered" | "queued" | "failed" | "skipped"
   eventType: "start" | "progress" | "complete" | "error" | "needs-approval" | "auto-paused"
   attempts: number
   attemptedAt: number
   deliveredAt?: number
   httpStatus?: number
+  outboundJobId?: string
   error?: string
   reason?: string
 }

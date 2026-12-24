@@ -30,7 +30,8 @@ export async function resolveOriginConversationKeys(runId: string): Promise<stri
   try {
     const bindings = await listExecutionRunBindings(runId)
     for (const b of bindings) {
-      if (b.conversationKey) keys.add(b.conversationKey)
+      // A run that moved to another channel answers no more in the one it left.
+      if (b.conversationKey && b.status !== "disabled") keys.add(b.conversationKey)
     }
     const db = getDb()
     const run = await db.executionRuns.get(runId)

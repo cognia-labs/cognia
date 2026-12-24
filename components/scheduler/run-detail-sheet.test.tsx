@@ -16,6 +16,11 @@ jest.mock("@/lib/db/run-acknowledgements", () => ({
   acknowledgeRuns: (keys: string[]) => acknowledgeRuns(keys),
 }))
 
+const settledDelivery = jest.fn((delivery: UnifiedExecutionRun["delivery"]) => delivery)
+jest.mock("@/hooks/scheduler/use-settled-delivery", () => ({
+  useSettledDelivery: (delivery: UnifiedExecutionRun["delivery"]) => settledDelivery(delivery),
+}))
+
 import { RunDetailSheet, runProgressFraction } from "./run-detail-sheet"
 
 function makeRun(overrides: Partial<UnifiedExecutionRun> = {}): UnifiedExecutionRun {
@@ -394,6 +399,38 @@ describe("RunDetailSheet · stopping a run from where it is read", () => {
     fireEvent.click(screen.getByTestId("run-sheet-resend-notification"))
     expect(onResendNotification).toHaveBeenCalledWith(run)
     await screen.findByText("Resend notification")
+  })
+
+  it("reads a queued channel from the outbound queue, and says why one was skipped", () => {
+    settledDelivery.mockReturnValueOnce({
+      status: "queued",
+      eventType: "complete",
+      updatedAt: 1,
+      channels: [
+        {
+          channel: "im",
+          status: "queued",
+          eventType: "complete",
+          attempts: 1,
+          attemptedAt: 1,
+          outboundJobId: "job-1",
+        },
+        {
+          channel: "desktop",
+          status: "skipped",
+          eventType: "complete",
+          attempts: 0,
+          attemptedAt: 1,
+          reason: "quiet-hours",
+        },
+      ],
+    })
+    render(<RunDetailSheet open onOpenChange={jest.fn()} run={makeRun()} />)
+    expect(screen.getByTestId("run-sheet-delivery-status")).toHaveTextContent("Queued for delivery")
+    expect(screen.getByTestId("run-sheet-delivery-channel-im")).toHaveTextContent("Queued")
+    expect(screen.getByTestId("run-sheet-delivery-channel-desktop")).toHaveTextContent(
+      "Held back by quiet hours"
+    )
   })
 })
 

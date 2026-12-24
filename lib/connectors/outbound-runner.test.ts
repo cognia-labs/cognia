@@ -150,6 +150,60 @@ it("rechecks personal taint acquired after enqueue and sends only a fixed withhe
   }
 })
 
+describe("a proactive push that waited in the queue", () => {
+  const chat = "telegram:proactive:chat"
+  const push = (proactivePushKey?: string) =>
+    enqueueOutbound({
+      adapterId: "proactive",
+      conversationKey: chat,
+      request: {
+        conversationRef: { platform: "telegram", adapterId: "proactive" },
+        segments: [{ type: "text", text: "digest" }],
+        metadata: { idempotencyKey: crypto.randomUUID() },
+      },
+      source: "ai-run",
+      ...(proactivePushKey ? { proactivePushKey } : {}),
+    })
+  const allow = (conversationKey: string, proactivePush: boolean) =>
+    upsertByConversationKey({ conversationKey, sessionId: "s1", proactivePush })
+
+  it("is dropped once the person turned proactive messages off, and only it is", async () => {
+    await allow(chat, true)
+    const dropped = await push(chat)
+    const answered = await push()
+    await allow(chat, false)
+    const send = jest.fn(async () => ({ ok: true, platformMessageId: "m" }))
+    const runner = createRunner(new Map([["proactive", makeAdapter("proactive", send)]]))
+    try {
+      const rows = await waitForJobs((rows) =>
+        rows.some((row) => row.id === answered.id && row.status === "sent")
+      )
+      expect(rows.some((row) => row.id === dropped.id)).toBe(false)
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(
+        (await listRecent("proactive")).filter((row) => row.kind === "notify.im_skipped")
+      ).toEqual([expect.objectContaining({ conversationKey: chat, reason: "opt_in_off" })])
+    } finally {
+      runner.stop()
+      await runner.promise
+    }
+  })
+
+  it("asks the conversation that let it in, which a reroute leaves behind", async () => {
+    await allow("telegram:origin:chat", true)
+    const job = await push("telegram:origin:chat")
+    const send = jest.fn(async () => ({ ok: true, platformMessageId: "m" }))
+    const runner = createRunner(new Map([["proactive", makeAdapter("proactive", send)]]))
+    try {
+      await waitForJobs((rows) => rows.some((row) => row.id === job.id && row.status === "sent"))
+      expect(send).toHaveBeenCalledTimes(1)
+    } finally {
+      runner.stop()
+      await runner.promise
+    }
+  })
+})
+
 it("blocks a later conversation job until its pending provider head settles", async () => {
   const first = await enqueue("fifo-audit", "telegram:fifo-audit:chat", "head")
   const second = await enqueue("fifo-audit", first.conversationKey, "tail")
@@ -2325,7 +2379,17 @@ describe("outbound-runner — circuit-open failover", () => {
       updatedAt: 1,
     })
     const personalSourceContext = personalSinkHost.sessionPersonalSinkContext("reroute-source")
-    await getDb().outboundQueue.update(second.id, { authorizedBy, personalSourceContext })
+    const chat = `telegram:${primary}:chat`
+    await upsertByConversationKey({
+      conversationKey: chat,
+      sessionId: "reroute-source",
+      proactivePush: true,
+    })
+    await getDb().outboundQueue.update(second.id, {
+      authorizedBy,
+      personalSourceContext,
+      proactivePushKey: chat,
+    })
 
     const { promise, stop } = createRunner(adapters)
     const jobs = await waitForJobs((rows) =>
@@ -2346,6 +2410,7 @@ describe("outbound-runner — circuit-open failover", () => {
     expect(rerouted!.idempotencyKey).toBe(`k_fo_2:fo:${sibling}`)
     // The same chat through a sibling bot: what authorized it carries over (ADR-0239).
     expect(rerouted!.authorizedBy).toEqual(authorizedBy)
+    expect(rerouted!.proactivePushKey).toBe(chat)
     expect(rerouted!.personalSourceContext).toMatchObject({
       personalSources: expect.arrayContaining([personalSourceContext]),
     })

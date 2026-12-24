@@ -1,10 +1,14 @@
 import * as personalSinkHost from "@/lib/execution/personal-sink"
-import { notify, type NotifyDeps, type NotifyDbPort } from "./notify"
-import { DEFAULT_NOTIFICATION_PREFERENCES, type NotificationRecord } from "@/types/notifications"
+import { notify, notifyWithReceipt, type NotifyDeps, type NotifyDbPort } from "./notify"
+import {
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  type NotificationChannel,
+  type NotificationRecord,
+} from "@/types/notifications"
 import { resolvePreferences } from "./preferences"
 import { COALESCE_UNTIL_ARCHIVED } from "./dedup"
 
-it("persists only Host-supplied provenance and retains both coalesced producers", async () => {
+it("persists only Host-supplied provenance and answers for both producers of a mixed row", async () => {
   const deps = baseDeps()
   const input = {
     source: "scheduler" as const,
@@ -12,7 +16,9 @@ it("persists only Host-supplied provenance and retains both coalesced producers"
     title: "Result",
     dedupeKey: "task-result",
   }
-  await notify(input, deps, { personalContext: { executionRunId: "host-run" } })
+  await notify({ ...input, href: "/runs/first" }, deps, {
+    personalContext: { executionRunId: "host-run" },
+  })
   expect(deps.db.rows.get("fixed-id")?.personalContext).toEqual({ executionRunId: "host-run" })
   await notify(
     Object.assign(
@@ -31,7 +37,11 @@ it("persists only Host-supplied provenance and retains both coalesced producers"
 })
 
 it("cannot replace a retained private href/meta's execution with a clean fixed-notice origin", async () => {
-  const imDeliver = jest.fn(async () => {})
+  const imDeliver = jest.fn(async () => ({
+    status: "pushed" as const,
+    conversationKey: "c",
+    jobId: "job-1",
+  }))
   const deps = baseDeps({
     imDeliver,
     loadPrefs: () => resolvePreferences({ globalDefaultChannels: ["center", "im"] }),
@@ -65,7 +75,11 @@ it("cannot replace a retained private href/meta's execution with a clean fixed-n
 })
 
 it("projects local surfaces while leaving IM content for its own recipient check", async () => {
-  const imDeliver = jest.fn(async () => {})
+  const imDeliver = jest.fn(async () => ({
+    status: "pushed" as const,
+    conversationKey: "c",
+    jobId: "job-1",
+  }))
   const deps = baseDeps({
     imDeliver,
     loadPrefs: () => resolvePreferences({ globalDefaultChannels: ["center", "im"] }),
@@ -279,7 +293,11 @@ describe("notify — insert", () => {
   })
 
   it("fans out to the im channel when requested and records deliveredVia", async () => {
-    const imDeliver = jest.fn()
+    const imDeliver = jest.fn(async () => ({
+      status: "pushed" as const,
+      conversationKey: "c",
+      jobId: "job-1",
+    }))
     const deps = baseDeps({ imDeliver })
     await notify(
       {
@@ -772,9 +790,133 @@ describe("notify — audit regressions (F01, F14, F15, F16, N06)", () => {
       osNotify: () => {
         throw new Error("native send failed")
       },
-      imDeliver: async () => false,
+      imDeliver: async () => ({
+        status: "skipped",
+        reason: "opt-in-off",
+        conversationKey: "telegram:tg-1:9",
+      }),
     })
-    const id = await notify({ source: "connector", level: "warning", title: "Test" }, deps, host)
+    const { id, channels } = await notifyWithReceipt(
+      { source: "connector", level: "warning", title: "Test" },
+      deps,
+      host
+    )
     expect(deps.db.rows.get(id)?.deliveredVia).toEqual(["center"])
+    expect(channels).toEqual({
+      center: { status: "delivered" },
+      os: { status: "failed", error: "native send failed" },
+      im: { status: "skipped", reason: "opt-in-off" },
+    })
+  })
+})
+
+const receiptHost = {
+  personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice"),
+}
+
+describe("the receipt of an emit", () => {
+  const input = {
+    source: "scheduler" as const,
+    level: "error" as const,
+    title: "Task failed",
+    channels: ["center", "toast", "os", "im"] as NotificationChannel[],
+  }
+  const imDeliver = async () => ({
+    status: "pushed" as const,
+    conversationKey: "telegram:tg-1:9",
+    jobId: "job-1",
+  })
+  const sinks = { toast: () => {}, osNotify: () => {}, imDeliver }
+
+  it("says a push that entered the outbound queue is queued, not delivered", async () => {
+    const deps = baseDeps({ ...sinks, isOsPermitted: () => false })
+    const { channels } = await notifyWithReceipt(input, deps, receiptHost)
+    expect(channels).toEqual({
+      center: { status: "delivered" },
+      toast: { status: "delivered" },
+      os: { status: "skipped", reason: "os-permission" },
+      im: { status: "queued", jobId: "job-1" },
+    })
+  })
+
+  it("names quiet hours, the person's settings and a missing channel apart", async () => {
+    const quiet = baseDeps({
+      ...sinks,
+      loadPrefs: () =>
+        resolvePreferences({ quietHours: { enabled: true, start: "00:00", end: "23:59" } }),
+    })
+    expect((await notifyWithReceipt(input, quiet, receiptHost)).channels.os).toEqual({
+      status: "skipped",
+      reason: "quiet-hours",
+    })
+
+    const muted = baseDeps({
+      ...sinks,
+      loadPrefs: () => resolvePreferences({ perSource: { scheduler: { enabled: false } } }),
+    })
+    expect((await notifyWithReceipt(input, muted, receiptHost)).channels.toast).toEqual({
+      status: "skipped",
+      reason: "preferences",
+    })
+
+    const { channels } = await notifyWithReceipt(input, baseDeps(), receiptHost)
+    expect(channels.im).toEqual({ status: "skipped", reason: "unavailable" })
+  })
+
+  it("says so when the very event was handled before, or came too late", async () => {
+    const deps = baseDeps(sinks)
+    await notifyWithReceipt({ ...input, operationKey: "op-1" }, deps, receiptHost)
+    expect(
+      (await notifyWithReceipt({ ...input, operationKey: "op-1" }, deps, receiptHost)).channels.im
+    ).toEqual({ status: "skipped", reason: "already-sent" })
+    expect(await notifyWithReceipt({ ...input, validUntil: 1 }, deps, receiptHost)).toMatchObject({
+      id: "",
+      channels: { im: { status: "skipped", reason: "expired" } },
+    })
+  })
+})
+
+describe("a repeated event that joins an earlier row", () => {
+  const conversation = (id: string) => ({ kind: "conversation", id })
+  const input = {
+    source: "scheduler" as const,
+    level: "info" as const,
+    title: "Task done",
+    dedupeKey: "task:t1:complete",
+    coalesceWindowMs: Number.POSITIVE_INFINITY,
+    channels: ["center", "im"] as NotificationChannel[],
+  }
+  const sender = () =>
+    jest.fn(async (_record: NotificationRecord) => ({
+      status: "pushed" as const,
+      conversationKey: "c",
+      jobId: "job-1",
+    }))
+
+  it.each([
+    ["another conversation", conversation("lark:a:A"), conversation("lark:a:B")],
+    ["a conversation after none", { kind: "task", id: "t1" }, conversation("lark:a:B")],
+    ["no conversation after one", conversation("lark:a:A"), { kind: "task", id: "t1" }],
+  ])("goes where this occurrence points: %s", async (_name, first, second) => {
+    const imDeliver = sender()
+    const deps = baseDeps({ imDeliver })
+    await notify({ ...input, sourceRef: first }, deps, receiptHost)
+    await notify({ ...input, sourceRef: second }, deps, receiptHost)
+    expect(imDeliver.mock.calls.map(([record]) => record.sourceRef)).toEqual([first, second])
+    expect(deps.db.rows.size).toBe(1)
+    expect(deps.db.rows.get("fixed-id")).toMatchObject({ count: 2, sourceRef: second })
+  })
+
+  it("answers for this occurrence's run alone while it brings all its own content", async () => {
+    const deps = baseDeps({ imDeliver: sender() })
+    const own = { ...input, href: "/scheduler?taskId=t1", meta: { runCount: 1 } }
+    for (let run = 1; run <= 100; run += 1) {
+      await notify(own, deps, { personalContext: { executionRunId: `run-${run}` } })
+    }
+    expect(deps.db.rows.get("fixed-id")).toMatchObject({
+      count: 100,
+      personalContext: { executionRunId: "run-100" },
+    })
+    expect(deps.db.rows.get("fixed-id")!.personalContext).not.toHaveProperty("personalSources")
   })
 })

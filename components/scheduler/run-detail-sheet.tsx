@@ -38,6 +38,7 @@ import { formatDuration } from "@/lib/scheduler/format-utils"
 import { runApprovalRequest, type UnifiedExecutionRun } from "@/types/scheduler/unified-runs"
 
 import { useAcknowledgeRun } from "@/hooks/use-acknowledge-run"
+import { useSettledDelivery } from "@/hooks/scheduler/use-settled-delivery"
 import { scheduledRunWorkKey } from "@/lib/island/work-keys"
 import { KindIcon } from "./kind-visuals"
 import { RunArtifactLinks } from "./run-artifact-links"
@@ -126,6 +127,7 @@ export function RunDetailSheet({
   const [isResending, setIsResending] = useState(false)
 
   useAcknowledgeRun(open && run ? scheduledRunWorkKey(run) : null, run?.finishedAt)
+  const delivery = useSettledDelivery(open ? run?.delivery : undefined)
 
   if (!run) return null
 
@@ -270,7 +272,7 @@ export function RunDetailSheet({
             {run.phases && run.phases.length > 0 ? <RunPhaseBreakdown phases={run.phases} /> : null}
           </section>
 
-          {run.delivery ? (
+          {delivery ? (
             <section data-testid="run-sheet-delivery">
               <div className="mb-2 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -279,14 +281,14 @@ export function RunDetailSheet({
                   </h3>
                   <Badge
                     variant={
-                      run.delivery.status === "failed" || run.delivery.status === "partial"
+                      delivery.status === "failed" || delivery.status === "partial"
                         ? "destructive"
                         : "outline"
                     }
                     className="h-4 rounded-pill px-1.5 text-[10px] font-normal"
                     data-testid="run-sheet-delivery-status"
                   >
-                    {tDelivery(`statuses.${run.delivery.status}`)}
+                    {tDelivery(`statuses.${delivery.status}`)}
                   </Badge>
                 </div>
                 {onResendNotification && run.status !== "running" ? (
@@ -294,7 +296,7 @@ export function RunDetailSheet({
                     type="button"
                     size="xs"
                     variant={
-                      run.delivery.status === "failed" || run.delivery.status === "partial"
+                      delivery.status === "failed" || delivery.status === "partial"
                         ? "default"
                         : "outline"
                     }
@@ -319,7 +321,7 @@ export function RunDetailSheet({
                 ) : null}
               </div>
               <FactList>
-                {run.delivery.channels.map((record) => (
+                {delivery.channels.map((record) => (
                   <FactRow
                     key={`${record.channel}-${record.eventType}`}
                     label={tDelivery(`channels.${record.channel}`)}
@@ -352,10 +354,8 @@ export function RunDetailSheet({
                     </div>
                   </FactRow>
                 ))}
-                {run.delivery.resendCount && run.delivery.resendCount > 0 ? (
-                  <FactRow label={tDelivery("resendCount")}>
-                    {String(run.delivery.resendCount)}
-                  </FactRow>
+                {delivery.resendCount && delivery.resendCount > 0 ? (
+                  <FactRow label={tDelivery("resendCount")}>{String(delivery.resendCount)}</FactRow>
                 ) : null}
               </FactList>
             </section>

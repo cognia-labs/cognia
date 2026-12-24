@@ -432,6 +432,7 @@ function DefaultsCard({ defaults, onChange, tDefaults }: DefaultsCardProps) {
   const edef = defaults?.execution ?? {}
 
   const tNotification = useTranslations("scheduler.settings.defaults.notification")
+  const tDelivery = useTranslations("scheduler.delivery")
   const tTrigger = useTranslations("scheduler.settings.defaults.trigger")
   const tExecution = useTranslations("scheduler.settings.defaults.execution")
 
@@ -510,7 +511,10 @@ function DefaultsCard({ defaults, onChange, tDefaults }: DefaultsCardProps) {
         toast.success(tNotification("testSuccess", { channel: channelLabel }))
       } else {
         toast.error(
-          tNotification("testFailure", { channel: channelLabel, error: result.error || "" })
+          tNotification("testFailure", {
+            channel: channelLabel,
+            error: result.reason ? tDelivery(`reasons.${result.reason}`) : result.error || "",
+          })
         )
       }
     } catch (err) {

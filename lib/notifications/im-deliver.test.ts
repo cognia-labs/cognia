@@ -7,6 +7,7 @@
 
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 import { createImDeliver, deliverRecordToIM, type ImDeliverDeps } from "./im-deliver"
+import type { ExecutionRunBinding } from "@cognia/plugin-contract/types/execution/run"
 import type { NotificationRecord } from "@/types/notifications"
 import type { ConversationChannel } from "@/types/modules/ports/conversation-channel"
 
@@ -31,7 +32,7 @@ function rec(over: Partial<NotificationRecord> = {}): NotificationRecord {
 
 function harness(opts: {
   sessions?: Record<string, { platformBinding?: { conversationKey?: string } }>
-  runBindings?: Record<string, Array<{ conversationKey?: string }>>
+  runBindings?: Record<string, Array<Partial<ExecutionRunBinding>>>
   /** No active channel serves the conversation. */
   noChannel?: boolean
 }) {
@@ -41,7 +42,11 @@ function harness(opts: {
     deliverNotification: jest.fn(
       async (input: { record: NotificationRecord; conversationKey: string }) => {
         delivered.push(input)
-        return { status: "pushed" as const, conversationKey: input.conversationKey }
+        return {
+          status: "pushed" as const,
+          conversationKey: input.conversationKey,
+          jobId: "job-1",
+        }
       }
     ),
   }
@@ -63,6 +68,7 @@ describe("deliverRecordToIM", () => {
     expect(await deliverRecordToIM(rec(), h.deps)).toEqual({
       status: "pushed",
       conversationKey: "telegram:tg-1:9",
+      jobId: "job-1",
     })
     expect(h.asked).toEqual(["telegram:tg-1:9"])
     expect(h.delivered).toEqual([{ record: rec(), conversationKey: "telegram:tg-1:9" }])
@@ -86,16 +92,10 @@ describe("deliverRecordToIM", () => {
     })
   })
 
-  it("never throws when the channel rejects (fail-closed) and reports pushed boolean via createImDeliver (N06)", async () => {
+  it("never throws when the channel rejects, and says what went wrong", async () => {
     const h = harness({})
-    await expect(createImDeliver(h.deps)(rec())).resolves.toBe(true)
     h.channel.deliverNotification.mockRejectedValueOnce(new Error("queue down"))
-    expect(await deliverRecordToIM(rec(), h.deps)).toEqual({ status: "error" })
-    h.channel.deliverNotification.mockRejectedValueOnce(new Error("queue down"))
-    await expect(createImDeliver(h.deps)(rec())).resolves.toBe(false)
-    await expect(
-      createImDeliver(h.deps)(rec({ sourceRef: { kind: "run", id: "unlinked" } }))
-    ).resolves.toBe(false)
+    expect(await createImDeliver(h.deps)(rec())).toEqual({ status: "error", error: "queue down" })
   })
 })
 
@@ -129,17 +129,36 @@ describe("deliverRecordToIM: conversation resolution", () => {
   it.each(["run", "team-run", "background-run"])(
     "reaches IM for a %s through its execution-run binding",
     async (kind) => {
-      const h = harness({ runBindings: { r1: [{ conversationKey: "telegram:tg-1:9" }] } })
+      const h = harness({
+        runBindings: { r1: [{ conversationKey: "telegram:tg-1:9", status: "active" }] },
+      })
       await deliverRecordToIM(rec({ sourceRef: { kind, id: "r1" } }), h.deps)
       expect(h.delivered).toHaveLength(1)
     }
   )
 
+  it("follows a run that was resumed in another conversation", async () => {
+    const h = harness({
+      runBindings: {
+        r1: [
+          { conversationKey: "telegram:tg-1:9", status: "disabled", updatedAt: 2 },
+          { conversationKey: "lark:a:oc_1", status: "active", updatedAt: 1 },
+        ],
+        left: [{ conversationKey: "telegram:tg-1:9", status: "disabled", updatedAt: 2 }],
+      },
+    })
+    await deliverRecordToIM(rec({ sourceRef: { kind: "run", id: "r1" } }), h.deps)
+    expect(h.delivered.map((d) => d.conversationKey)).toEqual(["lark:a:oc_1"])
+    expect(
+      await deliverRecordToIM(rec({ sourceRef: { kind: "run", id: "left" } }), h.deps)
+    ).toEqual({ status: "skipped", reason: "no-conversation" })
+  })
+
   // A run started on the desktop has no binding, and a record naming nothing
   // resolves to nothing. Widening WHERE a push can land must not widen WHETHER
   // one happens: the channel's opt-in still decides that.
   it("stays quiet for a run that never came from IM", async () => {
-    const h = harness({ runBindings: { r1: [{}] } })
+    const h = harness({ runBindings: { r1: [{ status: "active" }] } })
     await deliverRecordToIM(rec({ sourceRef: { kind: "run", id: "r1" } }), h.deps)
     expect(h.delivered).toHaveLength(0)
   })

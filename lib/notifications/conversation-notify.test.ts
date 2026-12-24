@@ -4,10 +4,11 @@
  */
 
 import * as personalSinkHost from "@/lib/execution/personal-sink"
-const notifyMock = jest.fn(async (..._args: unknown[]) => "rec_1")
+const receipt = { id: "rec_1", channels: { im: { status: "queued", jobId: "job-1" } } }
+const notifyMock = jest.fn(async (..._args: unknown[]) => receipt)
 jest.mock("./runtime", () => ({
   __esModule: true,
-  notify: (...args: unknown[]) => notifyMock(...(args as [])),
+  notifyWithReceipt: (...args: unknown[]) => notifyMock(...(args as [])),
 }))
 
 import { notifyConversationOverIM } from "./conversation-notify"
@@ -26,8 +27,8 @@ describe("notifyConversationOverIM", () => {
       personalContext: { executionRunId: "host-run" },
     })
   })
-  it("funnels through notify() with center+im channels and a conversation sourceRef", async () => {
-    const id = await notifyConversationOverIM(
+  it("funnels through the center with center+im channels and a conversation sourceRef", async () => {
+    const answer = await notifyConversationOverIM(
       {
         conversationKey: "telegram:tg-1:9",
         title: "Done",
@@ -35,7 +36,7 @@ describe("notifyConversationOverIM", () => {
       },
       { personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice") }
     )
-    expect(id).toBe("rec_1")
+    expect(answer).toBe(receipt)
     const input = notifyMock.mock.calls[0][0] as Record<string, unknown>
     expect(input).toMatchObject({
       source: "connector",

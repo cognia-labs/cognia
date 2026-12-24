@@ -158,6 +158,7 @@ describe("executeImPushTask", () => {
           metadata: { idempotencyKey: "task-im:exec-im" },
         },
         source: "manual",
+        proactivePushKey: "c1",
         personalContext: { executionRunId: "exec-im" },
         // Nobody watches the push when it fires: the task's own origin decides.
         authorization: {

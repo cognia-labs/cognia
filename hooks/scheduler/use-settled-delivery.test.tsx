@@ -1,0 +1,79 @@
+/** @jest-environment jsdom */
+
+import { act, renderHook, waitFor } from "@testing-library/react"
+
+import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { getDb } from "@/lib/db/schema"
+import type { OutboundJobRow } from "@/lib/db/connector-types"
+import type { TaskExecutionDeliverySummary } from "@/types/scheduler"
+
+import { useSettledDelivery } from "./use-settled-delivery"
+
+const fixture = createDbTestFixture()
+beforeAll(fixture.initialize)
+beforeEach(fixture.restore)
+afterAll(fixture.dispose)
+
+const job = (over: Partial<OutboundJobRow>): OutboundJobRow =>
+  ({
+    id: "job-1",
+    adapterId: "a",
+    conversationKey: "lark:a:oc_1",
+    status: "pending",
+    attempts: 0,
+    createdAt: 1,
+    updatedAt: 1,
+    orderSeq: 1,
+    nextAttemptAt: 1,
+    idempotencyKey: "k-1",
+    source: "ai-run",
+    request: { segments: [], metadata: { idempotencyKey: "k-1" } },
+    ...over,
+  }) as unknown as OutboundJobRow
+
+const delivery: TaskExecutionDeliverySummary = {
+  status: "queued",
+  eventType: "complete",
+  updatedAt: 1,
+  channels: [
+    {
+      channel: "im",
+      status: "queued",
+      eventType: "complete",
+      attempts: 1,
+      attemptedAt: 1,
+      outboundJobId: "job-1",
+    },
+  ],
+}
+
+it("follows the queued message to the platform's answer, over a reroute", async () => {
+  await getDb().outboundQueue.add(job({}))
+  const { result } = renderHook(() => useSettledDelivery(delivery))
+  await waitFor(() => expect(result.current?.status).toBe("queued"))
+
+  await act(async () => {
+    await getDb().outboundQueue.add(
+      job({ id: "job-2", idempotencyKey: "k-2", status: "sent", updatedAt: 7 })
+    )
+    await getDb().outboundQueue.update("job-1", {
+      status: "deadlettered",
+      reroutedToJobId: "job-2",
+    })
+  })
+  await waitFor(() => expect(result.current?.status).toBe("delivered"))
+  expect(result.current?.channels[0]).toMatchObject({ status: "delivered", deliveredAt: 7 })
+})
+
+it("turns a refusal by the platform into a failure", async () => {
+  await getDb().outboundQueue.add(job({ status: "deadlettered", lastError: "chat not found" }))
+  const { result } = renderHook(() => useSettledDelivery(delivery))
+  await waitFor(() => expect(result.current?.status).toBe("failed"))
+  expect(result.current?.channels[0].error).toBe("chat not found")
+})
+
+it("returns a ledger with nothing queued as it is", () => {
+  const done = { ...delivery, status: "delivered" as const, channels: [] }
+  expect(renderHook(() => useSettledDelivery(done)).result.current).toMatchObject(done)
+  expect(renderHook(() => useSettledDelivery(undefined)).result.current).toBeUndefined()
+})

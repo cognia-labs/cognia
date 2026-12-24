@@ -657,6 +657,10 @@ function SchedulerPageBody() {
         toast.info(t("delivery.resendNoChannels"))
       } else if (outcome.error) {
         toast.error(t("delivery.resendFailedWith", { error: outcome.error }))
+      } else if (outcome.skipReason) {
+        toast.info(
+          t("delivery.resendSkipped", { reason: t(`delivery.reasons.${outcome.skipReason}`) })
+        )
       } else {
         toast.error(t("delivery.resendFailed"))
       }

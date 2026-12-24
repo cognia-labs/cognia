@@ -188,6 +188,7 @@
     "channelStatuses": {
       "delivered": "Delivered",
       "failed": "Failed",
+      "queued": "Queued",
       "skipped": "Skipped"
     },
     "channels": {
@@ -198,9 +199,25 @@
       "webhook": "Webhook"
     },
     "reasons": {
+      "already-sent": "This event was already announced",
+      "delivery-target-missing": "The conversation has no delivery address yet. The bot has to receive a message there first",
+      "expired": "The message was out of date before it could be sent",
+      "held-as-draft": "Held as a draft for you to approve",
       "im-target-missing": "No IM conversation configured",
+      "no-channel": "No connector serves this conversation",
+      "no-conversation": "No IM conversation to send to",
+      "no-session": "This conversation is not bound to a chat",
       "notifications-disabled": "Notifications disabled",
+      "opt-in-off": "Proactive messages are off for this conversation",
+      "os-permission": "The system does not allow Cognia to show notifications",
+      "pii-blocked": "Blocked: the message contains personal data",
+      "platform-unconfirmed": "Sent, but the platform has not confirmed it",
+      "preferences": "Held back by your notification settings",
+      "queue-record-gone": "The queued message is no longer in the outbound queue",
+      "quiet-hours": "Held back by quiet hours",
       "routine-maintenance": "Suppressed for routine maintenance",
+      "snoozed": "This notification is snoozed",
+      "unavailable": "Not available on this device",
       "unchanged": "Suppressed: monitored result unchanged",
       "webhook-url-missing": "Webhook URL is not configured"
     },
@@ -210,6 +227,7 @@
     "resendFailedWith": "Notification resend failed: {error}",
     "resendNoChannels": "No notification channels are configured for this task",
     "resendRemoteUnsupported": "Resending notifications on a paired host is not supported yet",
+    "resendSkipped": "Nothing was sent: {reason}",
     "resendSuccess": "Notification resent",
     "resending": "Resending...",
     "sectionTitle": "Notification Delivery",
@@ -217,6 +235,7 @@
       "delivered": "Delivered",
       "failed": "Delivery failed",
       "partial": "Partial delivery",
+      "queued": "Queued for delivery",
       "skipped": "Delivery skipped"
     }
   },

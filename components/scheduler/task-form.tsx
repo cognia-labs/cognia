@@ -719,7 +719,11 @@ export function TaskForm({
       try {
         const result = await testNotificationChannel(channel, undefined, imConversationKey)
         updateForm({
-          notificationTestResult: { channel, success: result.success, error: result.error },
+          notificationTestResult: {
+            channel,
+            success: result.success,
+            error: result.reason ? t(`delivery.reasons.${result.reason}`) : result.error,
+          },
           isTestingNotification: false,
         })
       } catch (err) {
@@ -733,7 +737,7 @@ export function TaskForm({
         })
       }
     },
-    [imConversationKey]
+    [imConversationKey, t]
   )
 
   // ---- Payload editor mode + task-type change -----------------------------

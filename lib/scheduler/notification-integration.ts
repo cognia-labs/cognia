@@ -7,7 +7,6 @@ import type {
   NotificationChannel,
   ScheduledTask,
   TaskChannelDeliveryRecord,
-  TaskDeliveryStatus,
   TaskExecution,
   TaskExecutionDeliverySummary,
 } from "@/types/scheduler"
@@ -21,10 +20,12 @@ import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/e
 import type { NotificationChannel as CenterChannel, NotificationLevel } from "@/types/notifications"
 import type { OutboundWebhookEvent, WebhookHeader } from "@/types/webhooks"
 import { notify } from "@/lib/tauri/notification"
-import { notify as centerNotify } from "@/lib/notifications/runtime"
+import { notifyWithReceipt } from "@/lib/notifications/runtime"
+import type { NotifyChannelOutcome } from "@/lib/notifications/notify"
 import { COALESCE_UNTIL_ARCHIVED } from "@/lib/notifications/dedup"
 import { truncateInline } from "@/lib/error/serialize-error"
 import { loggers } from "@cognia/logging"
+import { aggregateDeliveryStatus } from "./delivery-status"
 import { SchedulerError } from "./errors"
 import { formatDuration } from "./format-utils"
 import { isMaintenanceTask } from "./maintenance-tasks"
@@ -89,17 +90,6 @@ function centerLevelFor(eventType: TaskEventType): NotificationLevel {
   return "info"
 }
 
-function aggregateDeliveryStatus(
-  channels: readonly TaskChannelDeliveryRecord[]
-): TaskDeliveryStatus {
-  const delivered = channels.filter((c) => c.status === "delivered").length
-  const failed = channels.filter((c) => c.status === "failed").length
-  if (failed > 0 && delivered > 0) return "partial"
-  if (failed > 0) return "failed"
-  if (delivered > 0) return "delivered"
-  return "skipped"
-}
-
 /**
  * Merge a new notification delivery pass (initial or resend) onto an existing
  * execution delivery summary. Keeps previously delivered channels intact when a
@@ -132,6 +122,36 @@ export function mergeDeliverySummary(
     updatedAt: next.updatedAt,
     ...(resendCount > 0 ? { resendCount } : {}),
     channels,
+  }
+}
+
+/** What the Notification Center says one channel did, as a ledger row. */
+function channelRecord(
+  channel: NotificationChannel,
+  outcome: NotifyChannelOutcome | undefined,
+  eventType: TaskEventType,
+  at: number
+): TaskChannelDeliveryRecord {
+  const row = { channel, eventType, attemptedAt: at }
+  switch (outcome?.status) {
+    case "delivered":
+      return { ...row, status: "delivered", attempts: 1, deliveredAt: at }
+    case "queued":
+      return { ...row, status: "queued", attempts: 1, outboundJobId: outcome.jobId }
+    case "failed":
+      return {
+        ...row,
+        status: "failed",
+        attempts: 1,
+        ...(outcome.error ? { error: outcome.error } : {}),
+      }
+    default:
+      return {
+        ...row,
+        status: "skipped",
+        attempts: 0,
+        reason: outcome?.reason ?? "unavailable",
+      }
   }
 }
 
@@ -306,7 +326,7 @@ export async function deliverTaskNotification(
                 ]
               : undefined
 
-      await centerNotify(
+      const receipt = await notifyWithReceipt(
         {
           source: "scheduler",
           level: centerLevelFor(eventType),
@@ -334,54 +354,29 @@ export async function deliverTaskNotification(
         { personalContext: { executionRunId: execution.id } }
       )
       if (wantsToast) {
-        records.push({
-          channel: "toast",
-          status: "delivered",
-          eventType,
-          attempts: 1,
-          attemptedAt: now,
-          deliveredAt: now,
-        })
+        records.push(channelRecord("toast", receipt.channels.toast, eventType, now))
       }
       if (wantsDesktop) {
-        records.push({
-          channel: "desktop",
-          status: "delivered",
-          eventType,
-          attempts: 1,
-          attemptedAt: now,
-          deliveredAt: now,
-        })
+        records.push(channelRecord("desktop", receipt.channels.os, eventType, now))
       }
       if (wantsIm) {
-        if (imAllowed) {
-          records.push({
-            channel: "im",
-            status: "delivered",
-            eventType,
-            attempts: 1,
-            attemptedAt: now,
-            deliveredAt: now,
-          })
-        } else if (imError) {
-          records.push({
-            channel: "im",
-            status: "failed",
-            eventType,
-            attempts: 1,
-            attemptedAt: now,
-            error: imError,
-          })
-        } else {
-          records.push({
-            channel: "im",
-            status: "skipped",
-            eventType,
-            attempts: 0,
-            attemptedAt: now,
-            reason: "im-target-missing",
-          })
-        }
+        const outcome: NotifyChannelOutcome | undefined = imAllowed
+          ? receipt.channels.im
+          : imError
+            ? { status: "failed", error: imError }
+            : undefined
+        records.push(
+          outcome
+            ? channelRecord("im", outcome, eventType, now)
+            : {
+                channel: "im",
+                status: "skipped",
+                eventType,
+                attempts: 0,
+                attemptedAt: now,
+                reason: "im-target-missing",
+              }
+        )
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
@@ -740,7 +735,12 @@ export async function testNotificationChannel(
   channel: NotificationChannel,
   webhookUrl?: string,
   imConversationKey?: string
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{
+  success: boolean
+  error?: string
+  /** Why nothing was sent, as a `scheduler.delivery.reasons` key. */
+  reason?: string
+}> {
   try {
     switch (channel) {
       case "im": {
@@ -749,14 +749,10 @@ export async function testNotificationChannel(
         const conversationKey =
           imConversationKey?.trim() || (await resolveFallbackConversationKey())
         if (!conversationKey) {
-          return {
-            success: false,
-            error:
-              "No IM conversation is configured for this task, and no global ops channel is set.",
-          }
+          return { success: false, reason: "im-target-missing" }
         }
         const { notifyConversationOverIM } = await import("@/lib/notifications/conversation-notify")
-        await notifyConversationOverIM(
+        const receipt = await notifyConversationOverIM(
           {
             conversationKey,
             source: "scheduler",
@@ -766,13 +762,14 @@ export async function testNotificationChannel(
           },
           { personalContext: explicitHostPersonalSinkContext("fixed-notice") }
         )
-        // Honest wording: the push is opt-in and asynchronous (it goes through
-        // the durable outbound queue), so a queued test is NOT proof of arrival.
-        // `proactivePush` being off on the conversation is audited downstream as
-        // `notify.im_skipped`, not reported here.
+        const outcome = receipt.channels.im
+        // The push leaves through the durable outbound queue, so an accepted
+        // test is queued, not proof of arrival.
+        if (outcome?.status === "queued") return { success: true }
+        if (outcome?.status === "skipped") return { success: false, reason: outcome.reason }
         return {
-          success: true,
-          error: undefined,
+          success: false,
+          ...(outcome?.status === "failed" && outcome.error ? { error: outcome.error } : {}),
         }
       }
       case "desktop":

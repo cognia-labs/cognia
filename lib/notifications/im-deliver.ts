@@ -12,7 +12,7 @@
 import type { NotificationRecord } from "@/types/notifications"
 import type { ConversationNotificationOutcome } from "@/types/modules/ports/conversation-channel"
 import { conversationChannelFor } from "@/lib/chat/conversation-channel"
-import { listExecutionRunBindings } from "@/lib/db/execution-runs"
+import { currentRunBinding, listExecutionRunBindings } from "@/lib/db/execution-runs"
 import { getDb } from "@/lib/db/schema"
 
 export interface ImDeliverDeps {
@@ -67,13 +67,13 @@ async function resolveConversationKey(
     if (key) return key
   }
 
-  // A run knows the conversation that started it: `ExecutionRunBinding` is
-  // minted with `conversationKey` when the run is dispatched from IM. A run
-  // started on the desktop has no binding, and resolves to nothing.
+  // A run knows the conversation it reports to: `ExecutionRunBinding` is
+  // minted with `conversationKey` when the run is dispatched from IM, and
+  // `/resume` moves it. A run started on the desktop has no binding, and
+  // resolves to nothing.
   if (ref && RUN_SOURCE_KINDS.has(ref.kind)) {
     const bindings = await deps.listRunBindings(ref.id).catch(() => [])
-    const bound = bindings.find((b) => b.conversationKey)
-    if (bound?.conversationKey) return bound.conversationKey
+    return currentRunBinding(bindings)?.conversationKey
   }
 
   return undefined
@@ -114,23 +114,20 @@ export async function deliverRecordToIM(
     const channel = await channelFor({ conversationKey })
     if (!channel) return { status: "skipped", reason: "no-channel", conversationKey }
     return await channel.deliverNotification({ record: rec, conversationKey })
-  } catch {
+  } catch (error) {
     // Fail-closed: a delivery error must never propagate into notify()'s
     // persist / other channels.
-    return { status: "error" }
+    return { status: "error", error: error instanceof Error ? error.message : String(error) }
   }
 }
 
 /**
- * Build the `imDeliver` fn the Notification Center calls — returns `true` only
- * when the record was actually pushed onto the outbound queue (`status === "pushed"`),
- * so `notify()` never stamps `"im"` into `deliveredVia` for skipped/errored routes.
+ * Build the `imDeliver` fn the Notification Center calls. Its outcome says what
+ * became of the push: `notify()` stamps `"im"` into `deliveredVia` only for one
+ * that reached the outbound queue, and hands the rest to its receipt.
  */
 export function createImDeliver(
   deps: ImDeliverDeps = {}
-): (rec: NotificationRecord) => Promise<boolean> {
-  return async (rec: NotificationRecord): Promise<boolean> => {
-    const outcome = await deliverRecordToIM(rec, deps)
-    return outcome.status === "pushed"
-  }
+): (rec: NotificationRecord) => Promise<ImDeliverOutcome> {
+  return (rec) => deliverRecordToIM(rec, deps)
 }

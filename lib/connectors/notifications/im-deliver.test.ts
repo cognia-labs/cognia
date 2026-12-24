@@ -63,6 +63,7 @@ interface Harness {
     idempotencyKey?: string
     segments: Array<Record<string, unknown>>
     authorization?: unknown
+    proactivePushKey?: string
     personalContext?: NotificationRecord["personalContext"]
   }>
   audits: string[]
@@ -93,6 +94,7 @@ function harness(opts: {
         segments: Array<Record<string, unknown>>
       }
       authorization?: unknown
+      proactivePushKey?: string
       personalContext?: NotificationRecord["personalContext"]
     }) => {
       enqueued.push({
@@ -101,6 +103,7 @@ function harness(opts: {
         idempotencyKey: job.request.metadata?.idempotencyKey,
         segments: job.request.segments,
         authorization: job.authorization,
+        proactivePushKey: job.proactivePushKey,
         personalContext: job.personalContext,
       })
       if (opts.heldAsDraft) return { kind: "drafted", draft: { id: "cdr_1" } }
@@ -134,9 +137,15 @@ describe("deliverNotificationToConversation", () => {
   })
   it("enqueues a text push when opted in + PII-safe", async () => {
     const h = harness({ proactivePush: true, piiSafe: true })
-    expect(await deliver(rec(), h.deps)).toEqual({ status: "pushed", conversationKey: KEY })
+    expect(await deliver(rec(), h.deps)).toEqual({
+      status: "pushed",
+      conversationKey: KEY,
+      jobId: "job-1",
+    })
     expect(h.enqueued).toHaveLength(1)
     expect(h.enqueued[0]).toMatchObject({
+      // The runner asks this conversation again before the wire.
+      proactivePushKey: KEY,
       adapterId: "tg-1",
       conversationKey: "telegram:tg-1:9",
       idempotencyKey: "notify:n1",
@@ -197,7 +206,7 @@ describe("deliverNotificationToConversation", () => {
         throw new Error("dexie down")
       },
     }
-    await expect(deliver(rec(), deps)).resolves.toEqual({ status: "error" })
+    await expect(deliver(rec(), deps)).resolves.toEqual({ status: "error", error: "dexie down" })
   })
 })
 

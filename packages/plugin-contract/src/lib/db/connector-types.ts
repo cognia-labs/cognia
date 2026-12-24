@@ -758,6 +758,14 @@ export interface OutboundJobRow {
    * work it authorizes. Non-indexed JSON column; no Dexie schema bump.
    */
   authorizationProvenance?: OutboundJobAuthorizationProvenance
+  /**
+   * Set on a message nobody in the chat asked for: the conversation whose
+   * `proactivePush` switch let it in the queue. The runner reads that switch
+   * again before the wire, so turning it off also stops what already waits.
+   * Kept as it is over a reroute, where `conversationKey` names the sibling
+   * bot. Non-indexed column.
+   */
+  proactivePushKey?: string
 }
 
 export interface OutboundJobAuthorizationProvenance {

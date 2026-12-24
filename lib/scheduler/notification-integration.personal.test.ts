@@ -4,7 +4,9 @@
 jest.mock("@/lib/connectors/personal-delivery", () => ({
   resolveConnectorSinkAudience: jest.fn(async () => ({ kind: "group" })),
 }))
-jest.mock("@/lib/notifications/runtime", () => ({ notify: jest.fn(async () => "local-center") }))
+jest.mock("@/lib/notifications/runtime", () => ({
+  notifyWithReceipt: jest.fn(async () => ({ id: "local-center", channels: {} })),
+}))
 jest.mock("@/lib/webhooks/delivery", () => ({ deliverWebhook: jest.fn() }))
 jest.mock("@/lib/webhooks/egress-registry", () => ({ publishOutboundEvent: jest.fn() }))
 jest.mock("@/lib/webhooks/audit", () => ({ appendWebhookAudit: jest.fn() }))
@@ -15,7 +17,7 @@ jest.mock("./webhook-outbound-config", () => ({
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import { LOCAL_PERSON_RUN, startToolExecutionRun } from "@/lib/execution/acting-authority"
-import { notify as centerNotify } from "@/lib/notifications/runtime"
+import { notifyWithReceipt as centerNotify } from "@/lib/notifications/runtime"
 import { deliverWebhook } from "@/lib/webhooks/delivery"
 import { publishOutboundEvent } from "@/lib/webhooks/egress-registry"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"

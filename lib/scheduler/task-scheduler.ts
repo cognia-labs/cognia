@@ -213,6 +213,8 @@ export type ResendNotificationOutcome =
         "not-found" | "still-running" | "no-channels" | "delivery-failed" | "unsupported-on-remote"
       delivery?: TaskExecution["delivery"]
       error?: string
+      /** Why no channel sent anything, as a `scheduler.delivery.reasons` key. */
+      skipReason?: string
     }
 
 // Logger
@@ -3475,7 +3477,7 @@ class TaskSchedulerImpl {
       logs: [
         ...execution.logs,
         this.createLog(
-          merged.status === "delivered" ? "info" : "warn",
+          merged.status === "delivered" || merged.status === "queued" ? "info" : "warn",
           `Resent notification (${targetChannels.join(", ")}): ${merged.status}`
         ),
       ],
@@ -3483,15 +3485,18 @@ class TaskSchedulerImpl {
     await home.updateExecution(updated)
     publishExecutionEvent(task, updated)
 
-    if (merged.status === "delivered") {
+    if (merged.status === "delivered" || merged.status === "queued") {
       return { ok: true, delivery: merged }
     }
     const firstError = merged.channels.find((c) => c.status === "failed")?.error
+    const skipReason =
+      merged.status === "skipped" ? merged.channels.find((c) => c.reason)?.reason : undefined
     return {
       ok: false,
       reason: "delivery-failed",
       delivery: merged,
       ...(firstError ? { error: firstError } : {}),
+      ...(skipReason ? { skipReason } : {}),
     }
   }
 

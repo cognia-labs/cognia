@@ -800,6 +800,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
               },
             },
             source: job.source,
+            ...(job.proactivePushKey ? { proactivePushKey: job.proactivePushKey } : {}),
             ...(job.source === "workflow" && job.sourceWorkflow
               ? { sourceWorkflow: job.sourceWorkflow }
               : {}),
@@ -1918,6 +1919,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       | "adapter_rotated"
       | "not_owned"
       | "notification_revoked"
+      | "proactive_push_off"
       | "muted"
       | "quiet_hours"
       | "card_expired"
@@ -1940,6 +1942,14 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         const live = await raceRunnerSignal(verifyNotificationJobLive(job, wireNow))
         if (!live.ok || opts.signal.aborted) {
           preWireAbort = opts.signal.aborted ? "stopped" : "notification_revoked"
+          return false
+        }
+      }
+      if (job.proactivePushKey) {
+        // A failed read is not an answer: it throws, and the job is retried.
+        const optIn = await raceRunnerSignal(readForResolution(job.proactivePushKey))
+        if (opts.signal.aborted || optIn?.proactivePush !== true) {
+          preWireAbort = opts.signal.aborted ? "stopped" : "proactive_push_off"
           return false
         }
       }
@@ -2178,6 +2188,18 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     if (preWireAbort !== null) {
       if (preWireAbort === "notification_revoked") {
         await deleteOutboundJob(job.id)
+        return
+      }
+      if (preWireAbort === "proactive_push_off") {
+        await deleteOutboundJob(job.id)
+        await appendAudit({
+          adapterId,
+          kind: "notify.im_skipped",
+          at: clock(),
+          conversationKey,
+          idempotencyKey,
+          reason: "opt_in_off",
+        })
         return
       }
       if (preWireAbort === "card_settled" || preWireAbort === "card_expired") {

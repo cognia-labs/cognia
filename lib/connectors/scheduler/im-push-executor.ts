@@ -189,6 +189,7 @@ export function createImPushExecutor(deps: ImPushExecutorDeps = {}) {
             metadata: { idempotencyKey },
           },
           source: "manual",
+          proactivePushKey: conversationKey,
           personalContext: { executionRunId: execution.id },
           authorization: {
             kind: "unattended",

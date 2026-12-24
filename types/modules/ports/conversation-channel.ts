@@ -89,7 +89,8 @@ export interface ConversationCallbackBinding {
  * names why it did not (`lib/notifications/im-deliver.ts` reads these).
  */
 export type ConversationNotificationOutcome =
-  | { status: "pushed"; conversationKey: string }
+  /** In the outbound queue; `jobId` is where the platform's answer will be found. */
+  | { status: "pushed"; conversationKey: string; jobId: string }
   | {
       status: "skipped"
       reason:
@@ -100,7 +101,7 @@ export type ConversationNotificationOutcome =
         | "held-as-draft" // the outbound policy held it for a person (ADR-0239)
       conversationKey: string
     }
-  | { status: "error" } // a transport or persistence fault; the audit log holds the evidence
+  | { status: "error"; error?: string } // a transport or persistence fault
 
 export interface ConversationChannel {
   /** Whether this channel binds the conversation. Synchronous and deterministic. */

@@ -298,6 +298,24 @@ describe("ScheduledTasksSection — defaults card", () => {
     )
   })
 
+  it("says why a channel test sent nothing", async () => {
+    mockedTestChannel.mockResolvedValueOnce({ success: false, reason: "opt-in-off" })
+    const { toast: mockedToast } = jest.requireMock("sonner") as { toast: { error: jest.Mock } }
+    useSchedulerStore.setState({
+      permissionPolicy: {
+        ...useSchedulerStore.getState().permissionPolicy,
+        taskDefaults: { notification: { channels: ["toast"] } },
+      },
+    })
+    render(<ScheduledTasksSection />)
+    fireEvent.click(screen.getByTestId("test-channel-toast"))
+    await waitFor(() =>
+      expect(mockedToast.error).toHaveBeenCalledWith(
+        expect.stringContaining("Proactive messages are off for this conversation")
+      )
+    )
+  })
+
   it("toasts on test failure (channel returns success=false)", async () => {
     mockedTestChannel.mockResolvedValueOnce({ success: false, error: "boom" })
     const { toast: mockedToast } = jest.requireMock("sonner") as {

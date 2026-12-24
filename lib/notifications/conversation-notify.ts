@@ -15,8 +15,8 @@ import type {
   NotificationLevel,
   NotificationSource,
 } from "@/types/notifications"
-import { notify } from "./runtime"
-import type { NotifyHostOptions } from "./notify"
+import { notifyWithReceipt } from "./runtime"
+import type { NotifyHostOptions, NotifyReceipt } from "./notify"
 
 export interface NotifyConversationInput {
   conversationKey: string
@@ -40,14 +40,14 @@ export interface NotifyConversationInput {
 }
 
 /**
- * Emit a proactive notification targeted at an IM conversation. Resolves to the
- * Notification Center record id. The IM push itself is best-effort + opt-in;
- * the center record is always written.
+ * Emit a proactive notification targeted at an IM conversation. The center
+ * record is always written; the IM push is best-effort and opt-in, and the
+ * receipt says what became of it.
  */
 export async function notifyConversationOverIM(
   input: NotifyConversationInput,
   host: NotifyHostOptions
-): Promise<string> {
+): Promise<NotifyReceipt> {
   const notification = {
     source: input.source ?? ("connector" as const),
     level: input.level ?? ("info" as const),
@@ -60,5 +60,5 @@ export async function notifyConversationOverIM(
     icon: input.icon,
     sourceRef: { kind: "conversation", id: input.conversationKey },
   }
-  return notify(notification, host)
+  return notifyWithReceipt(notification, host)
 }

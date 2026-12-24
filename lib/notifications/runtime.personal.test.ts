@@ -152,7 +152,7 @@ it("keeps unverified remote/system content on the Host-local feed and toast", as
   )
 })
 
-it("coalesces verified notification producers into a live verified taint union", async () => {
+it("answers for every producer whose content a coalesced row still shows", async () => {
   const { readRunPersonalTaint } = await import("@/lib/execution/personal-sink")
   const a = await startToolExecutionRun(undefined, { localAuthorization: LOCAL_PERSON_RUN })
   const b = await startToolExecutionRun(undefined, { localAuthorization: LOCAL_PERSON_RUN })
@@ -163,12 +163,15 @@ it("coalesces verified notification producers into a live verified taint union",
     dedupeKey: "verified-union",
     channels: ["center" as const],
   }
-  const id = await notify(input, { personalContext: { executionRunId: a.id } })
+  const id = await notify(
+    { ...input, href: "/runs/a" },
+    { personalContext: { executionRunId: a.id } }
+  )
   expect(
     await notify({ ...input, body: "Retained body" }, { personalContext: { executionRunId: b.id } })
   ).toBe(id)
   const record = (await getDb().notifications.get(id))!
-  expect(record.title).toBe("Clean")
+  expect(record).toMatchObject({ title: "Clean", href: "/runs/a", body: "Retained body" })
   expect(await readRunPersonalTaint(record.personalContext)).toEqual({ verified: true, marks: [] })
   const markA = { person: { kind: "local-person" as const }, source: "source-a", markedAt: 1 }
   const markB = {

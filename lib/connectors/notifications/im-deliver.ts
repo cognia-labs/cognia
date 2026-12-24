@@ -188,6 +188,7 @@ export async function deliverNotificationToConversation(
         },
       },
       source: "ai-run",
+      proactivePushKey: conversationKey,
       // The conversation is the one the record's session is bound to, so it is
       // that session's origin thread; a fence on it still holds (ADR-0239).
       authorization: {
@@ -206,10 +207,10 @@ export async function deliverNotificationToConversation(
       conversationKey,
       fields: { notificationId: rec.id, level: rec.level },
     })
-    return { status: "pushed", conversationKey }
-  } catch {
+    return { status: "pushed", conversationKey, jobId: delivered.job.id }
+  } catch (error) {
     // Fail-closed: a delivery error must never propagate into notify()'s
     // persist / other channels.
-    return { status: "error" }
+    return { status: "error", error: error instanceof Error ? error.message : String(error) }
   }
 }
