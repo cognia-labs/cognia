@@ -8,34 +8,34 @@ import "fake-indexeddb/auto"
 import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { RadarPanel } from "./radar-panel"
-import { getLatestRadarReport, listAllRadarReports } from "@/lib/db/radar-reports"
+import { getLatestRadarReport, listRadarReportHistory } from "@/lib/db/radar-reports"
 import { runRadarReport, NoRadarModelError } from "@/lib/radar/radar-runner"
-import { syncRadarCronToScheduler } from "@/lib/radar/radar-cron-bridge"
-import { getSettings, saveSettings } from "@/lib/db/settings"
+import { saveRadarSettings } from "@/lib/radar/radar-cron-bridge"
+import { getSettings } from "@/lib/db/settings"
 import { toast } from "sonner"
 import type { RadarReport } from "@cognia/plugin-contract/types/radar/index"
 
 jest.mock("@/lib/db/radar-reports", () => ({
   getLatestRadarReport: jest.fn(),
   getRadarReport: jest.fn(),
-  listAllRadarReports: jest.fn(async () => []),
+  listRadarReportHistory: jest.fn(),
 }))
 jest.mock("@/lib/radar/radar-runner", () => {
   class NoRadarModelError extends Error {}
   return { runRadarReport: jest.fn(), NoRadarModelError }
 })
-jest.mock("@/lib/radar/radar-cron-bridge", () => ({
-  ...jest.requireActual("@/lib/radar/radar-cron-bridge"),
-  syncRadarCronToScheduler: jest.fn(),
+jest.mock("@/lib/radar/radar-cron-bridge", () => ({ saveRadarSettings: jest.fn() }))
+jest.mock("@/lib/db/settings", () => ({ getSettings: jest.fn() }))
+jest.mock("./radar-schedule-status", () => ({ RadarScheduleStatus: () => null }))
+jest.mock("sonner", () => ({
+  toast: { success: jest.fn(), error: jest.fn(), warning: jest.fn() },
 }))
-jest.mock("@/lib/db/settings", () => ({ getSettings: jest.fn(), saveSettings: jest.fn() }))
-jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 
 const mockLatest = getLatestRadarReport as jest.Mock
 const mockRun = runRadarReport as jest.Mock
-const mockSync = syncRadarCronToScheduler as jest.Mock
+const mockHistory = listRadarReportHistory as jest.Mock
 const mockGetSettings = getSettings as jest.Mock
-const mockSaveSettings = saveSettings as jest.Mock
+const mockSave = saveRadarSettings as jest.Mock
 
 function report(): RadarReport {
   return {
@@ -60,8 +60,8 @@ beforeEach(() => {
   jest.clearAllMocks()
   mockLatest.mockResolvedValue(undefined)
   mockGetSettings.mockResolvedValue({})
-  mockSaveSettings.mockResolvedValue(undefined)
-  mockSync.mockResolvedValue({ action: "created" })
+  mockHistory.mockResolvedValue({ rows: [], total: 0 })
+  mockSave.mockResolvedValue({ action: "created" })
 })
 
 describe("RadarPanel", () => {
@@ -91,12 +91,12 @@ describe("RadarPanel", () => {
   })
 
   it("runs the radar and toasts", async () => {
-    mockRun.mockResolvedValue(report())
+    mockRun.mockResolvedValue({ status: "saved", report: report() })
     render(<RadarPanel />)
     await userEvent.click(screen.getByRole("button", { name: /generate a new radar report/i }))
     await waitFor(() =>
       expect(mockRun).toHaveBeenCalledWith({
-        force: true,
+        trigger: "manual",
         signal: expect.any(AbortSignal),
       })
     )
@@ -104,12 +104,12 @@ describe("RadarPanel", () => {
   })
 
   it("passes fresh: true when Force regenerate is clicked (B3)", async () => {
-    mockRun.mockResolvedValue(report())
+    mockRun.mockResolvedValue({ status: "saved", report: report() })
     render(<RadarPanel />)
     await userEvent.click(screen.getByTestId("radar-force-regenerate"))
     await waitFor(() =>
       expect(mockRun).toHaveBeenCalledWith({
-        force: true,
+        trigger: "manual",
         fresh: true,
         signal: expect.any(AbortSignal),
       })
@@ -158,34 +158,78 @@ describe("RadarPanel", () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalled())
   })
 
-  it("saves settings + syncs the schedule", async () => {
+  it("says why a run made no report", async () => {
+    mockRun.mockResolvedValue({ status: "skipped", reason: "sources-unavailable" })
+    render(<RadarPanel />)
+    await userEvent.click(screen.getByRole("button", { name: /generate a new radar report/i }))
+    await waitFor(() =>
+      expect(toast.warning).toHaveBeenCalledWith(
+        expect.stringMatching(/No report was made: some sources could not be read/)
+      )
+    )
+    expect(toast.success).not.toHaveBeenCalled()
+  })
+
+  it("shows what the report could not read, and nothing when it read all (R07)", async () => {
+    mockLatest.mockResolvedValue({
+      ...report(),
+      coverage: [
+        { source: "lark", status: "ok" },
+        { source: "gmail", status: "unavailable", reason: "timeout" },
+        { source: "obligation", status: "partial", omitted: 3 },
+      ],
+    })
+    const { unmount } = render(<RadarPanel />)
+    const notice = await screen.findByTestId("radar-coverage")
+    expect(notice).toHaveTextContent("Gmail could not be read: it did not answer in time.")
+    expect(notice).toHaveTextContent("3 more open items are not listed here.")
+    expect(notice).not.toHaveTextContent("Lark")
+    unmount()
+
+    mockLatest.mockResolvedValue({ ...report(), coverage: [{ source: "lark", status: "ok" }] })
+    render(<RadarPanel />)
+    await screen.findByText("you are deep in rust ownership")
+    expect(screen.queryByTestId("radar-coverage")).toBeNull()
+  })
+
+  it("saves the settings and their schedule in one call", async () => {
     render(<RadarPanel />)
     await userEvent.click(await screen.findByTestId("radar-settings-save"))
-    await waitFor(() => expect(mockSaveSettings).toHaveBeenCalled())
-    expect(mockSync).toHaveBeenCalled()
+    await waitFor(() =>
+      expect(mockSave).toHaveBeenCalledWith(
+        { enabled: false, windowDays: 14 },
+        expect.objectContaining({ assertActive: expect.any(Function) })
+      )
+    )
     expect(toast.success).toHaveBeenCalled()
   })
 
-  it("does not save an enabled invalid schedule over the previous settings", async () => {
-    mockGetSettings.mockResolvedValue({
-      attentionRadar: {
-        enabled: true,
-        windowDays: 14,
-        intervalDays: 3,
-        schedule: { mode: "custom", customCron: "invalid" },
-      },
-    })
+  it("reports a schedule that was refused", async () => {
+    mockSave.mockResolvedValue({ action: "invalid", invalidExpression: "every day" })
     render(<RadarPanel />)
-    await waitFor(() => expect(screen.getByRole("switch", { name: /enable radar/i })).toBeChecked())
+    await userEvent.click(await screen.findByTestId("radar-settings-save"))
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("every day"))
+    )
+    expect(toast.success).not.toHaveBeenCalled()
+  })
+
+  // R15: switched on without a schedule, the radar never ran.
+  it("gives a radar that is switched on a schedule", async () => {
+    render(<RadarPanel />)
+    await userEvent.click(await screen.findByRole("switch", { name: /scheduled reports/i }))
     await userEvent.click(screen.getByTestId("radar-settings-save"))
-    await waitFor(() => expect(toast.error).toHaveBeenCalled())
-    expect(mockSaveSettings).not.toHaveBeenCalled()
-    expect(mockSync).not.toHaveBeenCalled()
+    await waitFor(() =>
+      expect(mockSave).toHaveBeenCalledWith(
+        { enabled: true, windowDays: 14, schedule: { mode: "daily" } },
+        expect.anything()
+      )
+    )
   })
 
   it("picks a past report from the shared Select, dated in the app locale", async () => {
     const past = { ...report(), id: "r0", generatedAt: Date.UTC(2026, 6, 1, 9, 30) }
-    ;(listAllRadarReports as jest.Mock).mockResolvedValue([past])
+    mockHistory.mockResolvedValue({ rows: [past], total: 1 })
     render(<RadarPanel />)
     const user = userEvent.setup()
     const trigger = await screen.findByRole("combobox", { name: /history|decisions\.history/i })
@@ -196,6 +240,26 @@ describe("RadarPanel", () => {
       timeStyle: "short",
     }).format(past.generatedAt)
     expect(await screen.findByRole("option", { name: new RegExp(expected) })).toBeInTheDocument()
+  })
+
+  it("shows older reports a page at a time (B08)", async () => {
+    mockHistory.mockImplementation(async (limit: number) => ({
+      rows: Array.from({ length: Math.min(limit, 45) }, (_, i) => ({
+        id: `r${i}`,
+        generatedAt: i,
+        verdict: "v",
+      })),
+      total: 45,
+    }))
+    render(<RadarPanel />)
+    expect(await screen.findByText("20 of 45 reports")).toBeInTheDocument()
+    const more = () => userEvent.click(screen.getByRole("button", { name: "Show older reports" }))
+    await more()
+    expect(await screen.findByText("40 of 45 reports")).toBeInTheDocument()
+    await more()
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Show older reports" })).toBeNull()
+    )
   })
 
   it("links to the Personal data sources wizard in Settings -> Connections (F7)", async () => {
@@ -212,19 +276,17 @@ describe("RadarPanel", () => {
     await userEvent.click(gmailSwitch)
     await userEvent.click(screen.getByTestId("radar-settings-save"))
     await waitFor(() =>
-      expect(mockSaveSettings).toHaveBeenCalledWith(
-        {
-          attentionRadar: expect.objectContaining({
-            externalSources: expect.objectContaining({ lark: true, gmail: true }),
-          }),
-        },
-        expect.objectContaining({ scope: expect.anything() })
+      expect(mockSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          externalSources: expect.objectContaining({ lark: true, gmail: true }),
+        }),
+        expect.anything()
       )
     )
   })
 
   it("keeps busy state active when Force regenerate supersedes an in-flight run (Wave 7 #9b)", async () => {
-    let resolveSecond!: (val: null) => void
+    let resolveSecond!: (outcome: unknown) => void
     ;(runRadarReport as jest.Mock)
       .mockImplementationOnce(
         ({ signal }: { signal?: AbortSignal }) =>
@@ -256,7 +318,7 @@ describe("RadarPanel", () => {
     await Promise.resolve()
     expect(runBtn).toBeDisabled()
 
-    resolveSecond(null)
+    resolveSecond({ status: "saved", report: report() })
     await waitFor(() => expect(runBtn).not.toBeDisabled())
   })
 })

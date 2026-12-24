@@ -15,6 +15,17 @@ jest.mock("@/components/mobile/workflow/workflow-list-route", () => ({
   WorkflowListRoute: () => <div data-testid="workflow-list-mobile-stub" />,
 }))
 
+jest.mock("@/components/mobile/workflow/pending-human-input-card", () => ({
+  PendingHumanInputCard: ({ linkedId }: { linkedId?: string }) => (
+    <div data-testid="form-stub">{linkedId}</div>
+  ),
+}))
+
+let mockSearch = ""
+jest.mock("next/navigation", () => ({
+  useSearchParams: () => new URLSearchParams(mockSearch),
+}))
+
 let mockIsMobile = false
 jest.mock("@/hooks/ui/use-mobile", () => ({
   useIsMobile: () => mockIsMobile,
@@ -31,6 +42,18 @@ describe("WorkflowsLibraryPage", () => {
     const wrapper = container.querySelector("[data-bg-target='canvas']")
     expect(wrapper).not.toBeNull()
     expect(wrapper?.className).toContain("h-full")
+  })
+
+  it("shows the form a link named above the library, where the phone's list is not shown", () => {
+    mockIsMobile = false
+    const { unmount } = render(<WorkflowsLibraryPage />)
+    expect(screen.queryByTestId("form-stub")).not.toBeInTheDocument()
+    unmount()
+    mockSearch = "form=f1"
+    render(<WorkflowsLibraryPage />)
+    expect(screen.getByTestId("form-stub")).toHaveTextContent("f1")
+    expect(screen.getByTestId("workflow-library-stub")).toBeInTheDocument()
+    mockSearch = ""
   })
 
   it("renders the mobile list directly on mobile (no canvas wrapper)", () => {

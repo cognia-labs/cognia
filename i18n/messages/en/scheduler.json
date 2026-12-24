@@ -207,6 +207,7 @@
       "no-channel": "No connector serves this conversation",
       "no-conversation": "No IM conversation to send to",
       "no-session": "This conversation is not bound to a chat",
+      "nothing-to-decide": "No suggestion was waiting for a decision",
       "notifications-disabled": "Notifications disabled",
       "opt-in-off": "Proactive messages are off for this conversation",
       "os-permission": "The system does not allow Cognia to show notifications",

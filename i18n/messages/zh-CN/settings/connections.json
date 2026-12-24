@@ -1654,6 +1654,11 @@
     "hostRequiredNotice": "个人数据源配置及 CLI / MCP 连通性探测需要桌面端或已配对的常驻宿主。",
     "includeInRadarLabel": "纳入注意力雷达摘要",
     "larkSetupHint": "飞书日历与任务复用内置 lark-cli 与 Cognia 飞书连接器的用户 OAuth 授权。请先在「适配器」中完成飞书账号授权，再点击「探测验证」。",
+    "lastRead": {
+      "failed": "上次读取（{date}）失败：{reason}",
+      "never": "还没有报告读取过这个来源。",
+      "read": "上次为报告成功读取：{date}"
+    },
     "mcpAuthHint": "请在宿主终端完成交互式登录后再点击「探测验证」：",
     "openOutboundPolicy": "查看外发授权策略",
     "outboundGovernanceHint": "对外写入工具（send_email、send-mail、reply-mail-message、create-event、create-calendar-event、lark_calendar_create_event、lark_task_assign）统一受「出站收件人授权」策略约束。",

@@ -45,14 +45,21 @@ import {
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
-import { getLatestRadarReport, getRadarReport, listAllRadarReports } from "@/lib/db/radar-reports"
+import {
+  getLatestRadarReport,
+  getRadarReport,
+  listRadarReportHistory,
+  type RadarReportHistory,
+} from "@/lib/db/radar-reports"
+import { RadarCoverageNotice } from "./radar-coverage"
+import { RadarScheduleStatus } from "./radar-schedule-status"
 import { RadarSource, RadarSuggestions } from "./radar-suggestions"
 import { RadarReportSkeleton } from "./radar-report-skeleton"
 import { runRadarReport, NoRadarModelError } from "@/lib/radar/radar-runner"
-import { resolveRadarCron, syncRadarCronToScheduler } from "@/lib/radar/radar-cron-bridge"
+import { saveRadarSettings } from "@/lib/radar/radar-cron-bridge"
 import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
-import { captureDatabaseScope, getDb, onActiveDatabaseChange } from "@/lib/db/schema"
-import { getSettings, saveSettings } from "@/lib/db/settings"
+import { captureDatabaseScope, onActiveDatabaseChange } from "@/lib/db/schema"
+import { getSettings } from "@/lib/db/settings"
 import {
   DEFAULT_RADAR_SETTINGS,
   type RadarExternalSourceId,
@@ -70,6 +77,7 @@ const RADAR_EXTERNAL_SOURCE_IDS: readonly RadarExternalSourceId[] = [
 
 /** Radix `Select` reserves "" for "no value", so "latest" needs a real id. */
 const LATEST_REPORT = "__latest__"
+const HISTORY_PAGE = 20
 
 function isExpectedRadarCancellation(err: unknown, signal?: AbortSignal): boolean {
   if (signal?.aborted) return true
@@ -93,11 +101,12 @@ export function RadarPanel() {
 
   const dbEpoch = useActiveDatabaseEpoch()
   const [reportId, setReportId] = useState("")
-  const reportsResult = useLiveQuery(
-    async () => ({ epoch: dbEpoch, rows: await listAllRadarReports() }),
-    [dbEpoch]
+  const [historyLimit, setHistoryLimit] = useState(HISTORY_PAGE)
+  const historyResult = useLiveQuery<RadarReportHistory & { epoch: number }>(
+    async () => ({ epoch: dbEpoch, ...(await listRadarReportHistory(historyLimit)) }),
+    [dbEpoch, historyLimit]
   )
-  const reports = reportsResult && reportsResult.epoch === dbEpoch ? reportsResult.rows : undefined
+  const history = historyResult && historyResult.epoch === dbEpoch ? historyResult : undefined
   const reportResult = useLiveQuery<{
     epoch: number
     reportId: string
@@ -138,6 +147,7 @@ export function RadarPanel() {
       setBusy(false)
       setSaving(false)
       setReportId("")
+      setHistoryLimit(HISTORY_PAGE)
       setSettings(DEFAULT_RADAR_SETTINGS)
       reloadSettings()
     })
@@ -158,13 +168,14 @@ export function RadarPanel() {
       const scope = captureDatabaseScope()
       setBusy(true)
       try {
-        const r = await runRadarReport({
-          force: true,
+        const outcome = await runRadarReport({
+          trigger: "manual",
           ...(fresh ? { fresh: true } : {}),
           signal: controller.signal,
         })
         if (!mountedRef.current || !scope.isActive() || controller.signal.aborted) return
-        toast.success(r ? t("toast.generated") : t("toast.skipped"))
+        if (outcome.status === "saved") toast.success(t("toast.generated"))
+        else toast.warning(t("toast.skipped", { reason: t(`skip.${outcome.reason}`) }))
       } catch (err) {
         if (
           !mountedRef.current ||
@@ -194,20 +205,7 @@ export function RadarPanel() {
     const scope = captureDatabaseScope()
     setSaving(true)
     try {
-      if (
-        settings.enabled &&
-        settings.schedule?.mode === "custom" &&
-        resolveRadarCron(settings.schedule) === null
-      ) {
-        toast.error(
-          t("settings.scheduleInvalidCron", { expression: settings.schedule.customCron ?? "" })
-        )
-        return
-      }
-      const settingsScope = { db: getDb(), assertActive: () => scope.assertActive() }
-      await saveSettings({ attentionRadar: settings }, { scope: settingsScope })
-      if (!mountedRef.current || !scope.isActive()) return
-      const action = await syncRadarCronToScheduler(settings.schedule, settings.enabled, scope)
+      const action = await saveRadarSettings(settings, scope)
       if (!mountedRef.current || !scope.isActive()) return
       if (action.action === "invalid") {
         toast.error(
@@ -269,7 +267,7 @@ export function RadarPanel() {
             <Select
               value={reportId || LATEST_REPORT}
               onValueChange={(value) => setReportId(value === LATEST_REPORT ? "" : value)}
-              disabled={reports === undefined}
+              disabled={history === undefined}
             >
               <SelectTrigger
                 id="radar-history"
@@ -282,7 +280,7 @@ export function RadarPanel() {
               <SelectContent>
                 <SelectGroup>
                   <SelectItem value={LATEST_REPORT}>{t("decisions.latest")}</SelectItem>
-                  {reports?.map((row) => (
+                  {history?.rows.map((row) => (
                     <SelectItem key={row.id} value={row.id}>
                       {t("decisions.historyOption", {
                         date: dateTimeFormat.format(row.generatedAt),
@@ -293,6 +291,23 @@ export function RadarPanel() {
                 </SelectGroup>
               </SelectContent>
             </Select>
+            {history && history.total > history.rows.length ? (
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <span>
+                  {t("decisions.historyShown", {
+                    shown: history.rows.length,
+                    total: history.total,
+                  })}
+                </span>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => setHistoryLimit((limit) => limit + HISTORY_PAGE)}
+                >
+                  {t("decisions.historyMore")}
+                </Button>
+              </div>
+            ) : null}
           </div>
           {report === undefined ? (
             <RadarReportSkeleton testId="radar-report-loading" count={3} />
@@ -331,9 +346,20 @@ export function RadarPanel() {
               <Switch
                 id="radar-enabled"
                 checked={settings.enabled}
-                onCheckedChange={(enabled) => setSettings({ ...settings, enabled })}
+                onCheckedChange={(enabled) =>
+                  setSettings({
+                    ...settings,
+                    enabled,
+                    // On without a schedule would make no report at all.
+                    ...(enabled && scheduleMode === "off"
+                      ? { schedule: { ...settings.schedule, mode: "daily" } }
+                      : {}),
+                  })
+                }
               />
             </Field>
+
+            <RadarScheduleStatus epoch={dbEpoch} />
 
             <Field orientation="responsive">
               <FieldLabel htmlFor="radar-window-days">{t("settings.windowDays")}</FieldLabel>
@@ -344,20 +370,6 @@ export function RadarPanel() {
                 value={settings.windowDays}
                 onChange={(e) =>
                   setSettings({ ...settings, windowDays: Number(e.target.value) || 1 })
-                }
-                className="w-full @md/field-group:w-52"
-              />
-            </Field>
-
-            <Field orientation="responsive">
-              <FieldLabel htmlFor="radar-interval-days">{t("settings.intervalDays")}</FieldLabel>
-              <Input
-                id="radar-interval-days"
-                type="number"
-                min={1}
-                value={settings.intervalDays}
-                onChange={(e) =>
-                  setSettings({ ...settings, intervalDays: Number(e.target.value) || 1 })
                 }
                 className="w-full @md/field-group:w-52"
               />
@@ -379,9 +391,6 @@ export function RadarPanel() {
                   const nextMode = mode as RadarScheduleMode
                   setSettings({
                     ...settings,
-                    ...(nextMode === "daily" && settings.intervalDays > 1
-                      ? { intervalDays: 1 }
-                      : {}),
                     schedule: { ...settings.schedule, mode: nextMode },
                   })
                 }}
@@ -488,6 +497,7 @@ function RadarReportView({
       <Alert>
         <AlertDescription className="font-medium italic">{report.verdict}</AlertDescription>
       </Alert>
+      <RadarCoverageNotice coverage={report.coverage} />
 
       <ReportSection title={t("section.atAGlance")}>
         <ul className="list-disc space-y-1 pl-4">

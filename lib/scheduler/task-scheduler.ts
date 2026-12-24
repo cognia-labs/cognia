@@ -20,6 +20,7 @@ import {
   type ScheduledTaskProvenance,
   type TaskExecutionTriggerSource,
   type TaskExecutionTerminalReason,
+  type TaskExecutionDeliverySummary,
   type TaskExecutorResult,
   DEFAULT_EXECUTION_CONFIG,
   DEFAULT_NOTIFICATION_CONFIG,
@@ -219,6 +220,13 @@ export type ResendNotificationOutcome =
 
 // Logger
 const log = loggers.scheduler
+
+/** Whether a goal run finished its work and left the result for the person to accept. */
+function awaitsAcceptance(execution: Pick<TaskExecution, "terminalReason" | "output">): boolean {
+  return (
+    execution.terminalReason === "needs-approval" && execution.output?.awaitingAcceptance === true
+  )
+}
 
 // Task executor registry
 export type TaskExecutor = (
@@ -3441,32 +3449,40 @@ class TaskSchedulerImpl {
     if (!home.isActive() || !task) {
       return { ok: false, reason: "not-found" }
     }
-    const configured: NotificationChannel[] = (task.notification.channels ?? []).filter(
-      (ch) => ch !== "none"
-    )
-    if (configured.length === 0) {
-      return { ok: false, reason: "no-channels" }
+    let summary: TaskExecutionDeliverySummary | null = null
+    if (task.type === "radar-report") {
+      // Such a run announces its report itself, so the same notice goes out again.
+      const { resendRadarNotice } = await import("./executors/radar-report-executor")
+      summary = await resendRadarNotice(execution)
     }
-    const failedChannels =
-      execution.delivery?.channels
-        .filter((record) => record.status === "failed" && configured.includes(record.channel))
-        .map((record) => record.channel) ?? []
-    const targetChannels =
-      options.failedOnly !== false && failedChannels.length > 0 ? failedChannels : configured
+    if (!summary) {
+      const configured: NotificationChannel[] = (task.notification.channels ?? []).filter(
+        (ch) => ch !== "none"
+      )
+      if (configured.length === 0) {
+        return { ok: false, reason: "no-channels" }
+      }
+      const failedChannels =
+        execution.delivery?.channels
+          .filter((record) => record.status === "failed" && configured.includes(record.channel))
+          .map((record) => record.channel) ?? []
+      const targetChannels =
+        options.failedOnly !== false && failedChannels.length > 0 ? failedChannels : configured
 
-    const eventType: TaskEventType =
-      execution.delivery?.eventType ??
-      (execution.status === "completed"
-        ? "complete"
-        : execution.terminalReason === "needs-approval"
-          ? "needs-approval"
-          : execution.terminalReason === "auto-paused"
-            ? "auto-paused"
-            : "error")
+      const eventType: TaskEventType =
+        execution.delivery?.eventType ??
+        (execution.status === "completed"
+          ? "complete"
+          : execution.terminalReason === "needs-approval"
+            ? "needs-approval"
+            : execution.terminalReason === "auto-paused"
+              ? "auto-paused"
+              : "error")
 
-    const summary = await deliverTaskNotification(task, execution, eventType, {
-      channels: targetChannels,
-    })
+      summary = await deliverTaskNotification(task, execution, eventType, {
+        channels: targetChannels,
+      })
+    }
     if (!home.isActive()) {
       return { ok: false, reason: "not-found" }
     }
@@ -3478,7 +3494,7 @@ class TaskSchedulerImpl {
         ...execution.logs,
         this.createLog(
           merged.status === "delivered" || merged.status === "queued" ? "info" : "warn",
-          `Resent notification (${targetChannels.join(", ")}): ${merged.status}`
+          `Resent notification (${summary.channels.map((row) => row.channel).join(", ")}): ${merged.status}`
         ),
       ],
     }
@@ -4704,7 +4720,7 @@ class TaskSchedulerImpl {
       }
 
       // Execute with timeout (controller is shared with cancel-previous aborts)
-      const result =
+      const result: TaskExecutorResult =
         refusedByHost ??
         (await this.executeWithTimeout(
           (signal) => {
@@ -4750,6 +4766,7 @@ class TaskSchedulerImpl {
       // Update execution
       execution.status = result.success ? "completed" : "failed"
       execution.output = result.output
+      if (result.delivery) execution.delivery = result.delivery
       execution.error = result.success
         ? undefined
         : result.error || "Executor returned unsuccessful result"
@@ -6027,6 +6044,11 @@ class TaskSchedulerImpl {
       if (!runBudgetReserved) updates.runCount = current.runCount + 1
       if (execution.status === "completed") {
         updates.successCount = current.successCount + 1
+        updates.lastError = undefined
+        updates.consecutiveFailures = 0
+      } else if (awaitsAcceptance(execution)) {
+        // The work is done and waits for the person to accept it. Counted as a
+        // failure, a few unread results would pause the task for being broken.
         updates.lastError = undefined
         updates.consecutiveFailures = 0
       } else if (execution.status === "failed") {

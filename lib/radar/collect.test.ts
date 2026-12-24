@@ -1,11 +1,30 @@
-import { collectRadarItems, computeHeatmap } from "./collect"
+import {
+  collectLocalObligations,
+  collectRadarItems,
+  computeHeatmap,
+  readRadarObligation,
+} from "./collect"
+import * as obligations from "@/lib/db/obligations"
+import { listCapturedItemsSince } from "@/lib/db/captured-items"
+import type { ConnectorDraftRow, ConversationOverrideRow } from "@/lib/db/connector-types"
+import type { DBScheduledTask } from "@/lib/db/scheduled-task-types"
 import { listMemories } from "@/lib/db/memories"
+import type { Goal } from "@cognia/plugin-contract/types/goal"
 import type { Memory } from "@cognia/plugin-contract/types/memory/memory"
 import type { RadarDataItem } from "@cognia/plugin-contract/types/radar/index"
 
 jest.mock("@/lib/db/memories", () => ({ listMemories: jest.fn() }))
 jest.mock("@/lib/db/captured-items", () => ({ listCapturedItemsSince: jest.fn(async () => []) }))
+jest.mock("@/lib/db/obligations", () => ({
+  ...jest.requireActual("@/lib/db/obligations"),
+  listOverdueConversations: jest.fn(async () => []),
+  listOpenDrafts: jest.fn(async () => []),
+  listStalledGoals: jest.fn(async () => []),
+  listFailedTasks: jest.fn(async () => []),
+  readOpenObligation: jest.fn(async () => null),
+}))
 const mockList = listMemories as jest.Mock
+const open = jest.mocked(obligations)
 
 function mem(id: string, text: string, updatedAt: number, importance = 5): Memory {
   return {
@@ -28,7 +47,23 @@ function mem(id: string, text: string, updatedAt: number, importance = 5): Memor
 
 const NOW = 10 * 86_400_000
 
-beforeEach(() => jest.clearAllMocks())
+/** The items alone; coverage and activity have tests of their own. */
+const collected = async (options: Parameters<typeof collectRadarItems>[0]) =>
+  (await collectRadarItems(options)).items
+const owed = (items: Omit<RadarDataItem, "source">[]) => async () => ({
+  items: items.map((item): RadarDataItem => ({ ...item, source: "obligation" })),
+  coverage: { source: "obligation" as const, status: "ok" as const },
+})
+const fakeIndexedDb = () => {
+  const before = globalThis.indexedDB
+  Object.defineProperty(globalThis, "indexedDB", { value: {}, configurable: true })
+  return () => Object.defineProperty(globalThis, "indexedDB", { value: before, configurable: true })
+}
+
+beforeEach(() => {
+  jest.clearAllMocks()
+  mockList.mockResolvedValue([])
+})
 
 describe("collectRadarItems", () => {
   it("maps in-window memories and drops out-of-window ones", async () => {
@@ -36,7 +71,7 @@ describe("collectRadarItems", () => {
       mem("recent", "learned about vector databases today", NOW - 86_400_000),
       mem("old", "ancient note", NOW - 40 * 86_400_000),
     ])
-    const out = await collectRadarItems({ windowDays: 14, now: NOW })
+    const out = await collected({ windowDays: 14, now: NOW })
     expect(out.map((i) => i.id)).toEqual(["recent"])
     expect(out[0].source).toBe("memory")
   })
@@ -46,7 +81,7 @@ describe("collectRadarItems", () => {
       mem("clean", "notes about rust ownership", NOW),
       mem("leak", "email me at bob@example.com", NOW),
     ])
-    const out = await collectRadarItems({ windowDays: 14, now: NOW })
+    const out = await collected({ windowDays: 14, now: NOW })
     expect(out.map((i) => i.id)).toEqual(["clean"])
   })
 
@@ -57,17 +92,19 @@ describe("collectRadarItems", () => {
       mem("clean", "notes about rust ownership", NOW),
       mem("split", "call +86 138\n1234\n5678 tomorrow", NOW),
     ])
-    const out = await collectRadarItems({ windowDays: 14, now: NOW })
+    const out = await collected({ windowDays: 14, now: NOW })
     expect(out.map((i) => i.id)).toEqual(["clean"])
   })
 
-  it("folds in extra items (captures)", async () => {
-    mockList.mockResolvedValue([])
-    const extra: RadarDataItem[] = [
-      { id: "cap1", text: "saved article about kubernetes", source: "capture", at: NOW },
-    ]
-    const out = await collectRadarItems({ windowDays: 14, now: NOW, extra })
-    expect(out.map((i) => i.id)).toEqual(["cap1"])
+  it("folds in captures, cut to what a report can use of them", async () => {
+    jest
+      .mocked(listCapturedItemsSince)
+      .mockResolvedValueOnce([
+        { id: "cap1", kind: "page", text: "kubernetes ".repeat(5_000), capturedAt: NOW },
+      ] as never)
+    const out = await collected({ windowDays: 14, now: NOW })
+    expect(out.map((i) => [i.id, i.source, i.kind])).toEqual([["cap1", "capture", "page"]])
+    expect(out[0].text.length).toBeLessThanOrEqual(2_000)
   })
 
   it("applies standard recall governance: excludes expired, quarantined, conflict, and unverified procedural memories (B2)", async () => {
@@ -88,20 +125,19 @@ describe("collectRadarItems", () => {
         reviewStatus: "verified",
       },
     ])
-    const out = await collectRadarItems({ windowDays: 14, now: NOW })
+    const out = await collected({ windowDays: 14, now: NOW })
     expect(out.map((i) => i.id)).toEqual(["valid", "proc-verified"])
   })
 
   it("includes local high-value obligations and PII-filters them (F6)", async () => {
     mockList.mockResolvedValue([])
-    const out = await collectRadarItems({
+    const out = await collected({
       windowDays: 14,
       now: NOW,
-      loadObligations: async () => [
+      loadObligations: owed([
         {
           id: "draft:d1",
           text: "Pending outbound draft awaiting approval: Q4 launch update",
-          source: "obligation",
           at: NOW - 1000,
           importance: 8,
           kind: "pending-draft",
@@ -109,12 +145,11 @@ describe("collectRadarItems", () => {
         {
           id: "draft:pii",
           text: "Pending outbound draft to secret@example.com",
-          source: "obligation",
           at: NOW - 500,
           importance: 8,
           kind: "pending-draft",
         },
-      ],
+      ]),
     })
     expect(out.map((i) => i.id)).toEqual(["draft:d1"])
     expect(out[0]?.source).toBe("obligation")
@@ -122,19 +157,23 @@ describe("collectRadarItems", () => {
 
   it("collects opted-in external personal sources and respects per-source toggles (F6)", async () => {
     mockList.mockResolvedValue([])
-    const loadExternalSignals = jest.fn(async () => [
-      {
-        id: "ext:gmail:email:m1",
-        text: "Unread email awaiting reply (Gmail): Launch checklist",
-        source: "external" as const,
-        at: NOW - 1000,
-        importance: 8,
-        kind: "external-email",
-      },
-    ])
+    const sources = [{ source: "gmail" as const, status: "ok" as const }]
+    const loadExternalSignals = jest.fn(async () => ({
+      sources,
+      items: [
+        {
+          id: "ext:gmail:email:m1",
+          text: "Unread email awaiting reply (Gmail): Launch checklist",
+          source: "external" as const,
+          at: NOW - 1000,
+          importance: 8,
+          kind: "external-email",
+        },
+      ],
+    }))
 
     // When all external sources are disabled, loader is never invoked.
-    const disabled = await collectRadarItems({
+    const disabled = await collected({
       windowDays: 14,
       now: NOW,
       externalSources: { gmail: false, lark: false },
@@ -151,22 +190,22 @@ describe("collectRadarItems", () => {
       loadExternalSignals,
     })
     expect(loadExternalSignals).toHaveBeenCalledWith({ gmail: true, lark: false }, NOW, undefined)
-    expect(enabled.map((i) => i.id)).toEqual(["ext:gmail:email:m1"])
-    expect(enabled[0]?.source).toBe("external")
+    expect(enabled.items.map((i) => i.id)).toEqual(["ext:gmail:email:m1"])
+    expect(enabled.items[0]?.source).toBe("external")
+    expect(enabled.coverage).toEqual([{ source: "obligation", status: "ok" }, ...sources])
   })
 })
 
 describe("collectRadarItems Wave 7 phone & credential-path scrubbing (Decision 2)", () => {
   it("scrubs phone numbers and credential paths from surviving obligations while still dropping strong PII leaks", async () => {
     mockList.mockResolvedValue([])
-    const items = await collectRadarItems({
+    const items = await collected({
       windowDays: 14,
       now: NOW,
-      loadObligations: async () => [
+      loadObligations: owed([
         {
           id: "draft:phone-path",
           text: "Follow up at 13800138000 about ~/.ssh/id_rsa rotation",
-          source: "obligation",
           at: NOW - 1000,
           importance: 9,
           kind: "pending-draft",
@@ -174,12 +213,11 @@ describe("collectRadarItems Wave 7 phone & credential-path scrubbing (Decision 2
         {
           id: "draft:email-leak",
           text: "Send contract to bob@example.com",
-          source: "obligation",
           at: NOW - 1000,
           importance: 9,
           kind: "pending-draft",
         },
-      ],
+      ]),
     })
     expect(items.map((i) => i.id)).toEqual(["draft:phone-path"])
     expect(items[0]?.text).not.toContain("13800138000")
@@ -187,16 +225,188 @@ describe("collectRadarItems Wave 7 phone & credential-path scrubbing (Decision 2
   })
 })
 
+describe("what a report is made of (R01, R02)", () => {
+  it("keeps every obligation, however alike they read", async () => {
+    const out = await collected({
+      now: NOW,
+      loadObligations: owed(
+        Array.from({ length: 10 }, (_, i) => ({
+          id: `sla:c${i}`,
+          text: "Conversation response SLA overdue by 30 minutes",
+          at: NOW - i,
+          importance: 9,
+        }))
+      ),
+    })
+    expect(out).toHaveLength(10)
+  })
+
+  it("seats what is owed before what was saved, and fills the rest with knowledge", async () => {
+    mockList.mockResolvedValue(
+      Array.from({ length: 80 }, (_, i) =>
+        mem(`m${i}`, `subject ${i * 7919} of note ${i}`, NOW, 10)
+      )
+    )
+    const { items } = await collectRadarItems({
+      now: NOW,
+      loadObligations: owed([{ id: "sla:c", text: "Overdue reply", at: NOW, importance: 9 }]),
+    })
+    expect(items).toHaveLength(60)
+    expect(items[0].id).toBe("sla:c")
+  })
+
+  it("leaves room for knowledge and says how many commitments did not fit", async () => {
+    mockList.mockResolvedValue([mem("m", "learned about vector databases", NOW)])
+    const { items, coverage } = await collectRadarItems({
+      now: NOW,
+      maxItems: 6,
+      externalSources: { gmail: true },
+      loadObligations: owed([
+        { id: "draft:1", text: "one", at: NOW, importance: 9 },
+        { id: "draft:2", text: "two", at: NOW, importance: 9 },
+        { id: "draft:3", text: "three", at: NOW, importance: 7 },
+      ]),
+      loadExternalSignals: async () => ({
+        items: ["a", "b", "c"].map((id) => ({
+          id: `ext:gmail:email:${id}`,
+          text: `mail ${id}`,
+          source: "external" as const,
+          at: NOW,
+          importance: 8,
+        })),
+        sources: [{ source: "gmail", status: "partial", omitted: 2 }],
+      }),
+    })
+    expect(items.map((item) => item.id)).toEqual([
+      "draft:1",
+      "draft:2",
+      "ext:gmail:email:a",
+      "ext:gmail:email:b",
+      "m",
+    ])
+    expect(coverage).toEqual([
+      { source: "obligation", status: "partial", omitted: 1 },
+      { source: "gmail", status: "partial", omitted: 3 },
+    ])
+  })
+})
+
+describe("collectLocalObligations", () => {
+  let restore: () => void
+  beforeEach(() => {
+    restore = fakeIndexedDb()
+  })
+  afterEach(() => restore())
+
+  const draft = (id: string, text: string, updatedAt = NOW) =>
+    ({
+      id,
+      updatedAt,
+      createdAt: updatedAt,
+      segments: [{ type: "text", text }],
+    }) as never as ConnectorDraftRow
+
+  it("words each kind for what it is", async () => {
+    open.listOverdueConversations.mockResolvedValueOnce([
+      { id: "lark:c", nextResponseDueAt: NOW - 30 * 60_000 } as ConversationOverrideRow,
+    ])
+    open.listOpenDrafts.mockResolvedValueOnce([draft("d", "Q4 launch update")])
+    open.listStalledGoals.mockResolvedValueOnce([
+      { id: "g1", status: "paused", safeObjective: "Ship it", updatedAt: NOW },
+      {
+        id: "g2",
+        status: "paused",
+        safeObjective: "Write it",
+        awaitingAcceptance: { turn: 1 },
+        updatedAt: NOW,
+      },
+    ] as never as Goal[])
+    open.listFailedTasks.mockResolvedValueOnce([
+      { id: "t1", name: "Nightly", lastError: "no disk", updatedAt: new Date(NOW) },
+      {
+        id: "t2",
+        name: "Digest",
+        lastError: "needs approval",
+        lastTerminalReason: "needs-approval",
+        updatedAt: new Date(NOW),
+      },
+    ] as never as DBScheduledTask[])
+    const { items, coverage } = await collectLocalObligations(0, NOW)
+    expect(items.map((item) => [item.id, item.text])).toEqual([
+      ["sla:lark:c", "Conversation response SLA overdue by 30 minutes"],
+      ["draft:d", "Pending outbound draft awaiting approval: Q4 launch update"],
+      ["goal:g1", "Goal requires attention (paused): Ship it"],
+      ["goal:g2", "Finished goal waiting for the user to accept its result: Write it"],
+      ["task:t1", "Scheduled task failed: Nightly — no disk"],
+      ["task:t2", "Scheduled task stopped for an approval: Digest"],
+    ])
+    expect(coverage).toEqual({ source: "obligation", status: "ok" })
+  })
+
+  it("keeps an obligation whose words may not be sent, without the words", async () => {
+    open.listOpenDrafts.mockResolvedValueOnce([draft("d", "Send it to bob@example.com")])
+    const { items } = await collectLocalObligations(0, NOW)
+    expect(items.map((item) => item.text)).toEqual(["Pending outbound draft awaiting approval"])
+  })
+
+  it("does not lose the other kinds to one that cannot be read, and says so", async () => {
+    open.listStalledGoals.mockRejectedValueOnce(new Error("table is broken"))
+    open.listOpenDrafts.mockResolvedValueOnce([draft("d", "x"), draft("old", "y", 1)])
+    const { items, coverage } = await collectLocalObligations(2, NOW)
+    expect(items.map((item) => item.id)).toEqual(["draft:d"])
+    expect(coverage).toEqual({
+      source: "obligation",
+      status: "partial",
+      reason: "failed",
+      omitted: 1,
+    })
+  })
+
+  it("reports all of them unavailable when none could be read", async () => {
+    open.listOverdueConversations.mockRejectedValueOnce(new Error("x"))
+    open.listOpenDrafts.mockRejectedValueOnce(new Error("x"))
+    open.listStalledGoals.mockRejectedValueOnce(new Error("x"))
+    open.listFailedTasks.mockRejectedValueOnce(new Error("x"))
+    expect(await collectLocalObligations(0, NOW)).toEqual({
+      items: [],
+      coverage: { source: "obligation", status: "unavailable", reason: "failed" },
+    })
+  })
+})
+
+describe("readRadarObligation", () => {
+  it("reads what an obligation is now, or null once it is settled", async () => {
+    open.readOpenObligation.mockResolvedValueOnce({
+      kind: "goal",
+      row: { safeObjective: "Ship it" } as never,
+    })
+    expect(await readRadarObligation("goal:g")).toEqual({ kind: "goal", detail: "Ship it" })
+    expect(await readRadarObligation("goal:g")).toBeNull()
+  })
+})
+
 describe("computeHeatmap", () => {
-  it("produces one cell per window day with correct counts", () => {
-    const items: RadarDataItem[] = [
-      { id: "a", text: "x", source: "memory", at: NOW },
-      { id: "b", text: "y", source: "memory", at: NOW },
-      { id: "c", text: "z", source: "memory", at: NOW - 86_400_000 },
-    ]
-    const heat = computeHeatmap(items, 3, NOW)
-    expect(heat).toHaveLength(3)
-    const today = new Date(NOW).toISOString().slice(0, 10)
-    expect(heat.find((h) => h.day === today)?.count).toBe(2)
+  it("counts each day of the person's own calendar (R14)", () => {
+    // 01:00 on the 23rd in Shanghai is still the 22nd in UTC.
+    const now = Date.UTC(2026, 11, 22, 17)
+    const heat = computeHeatmap([now, now, now - 2 * 3_600_000, 0], 3, now, "Asia/Shanghai")
+    expect(heat).toEqual([
+      { day: "2026-12-21", count: 0 },
+      { day: "2026-12-22", count: 1 },
+      { day: "2026-12-23", count: 2 },
+    ])
+  })
+
+  it("has every day once across a clock change", () => {
+    const now = Date.UTC(2026, 9, 26, 12)
+    const days = computeHeatmap([], 5, now, "Europe/Berlin").map((cell) => cell.day)
+    expect(days).toEqual(["2026-10-22", "2026-10-23", "2026-10-24", "2026-10-25", "2026-10-26"])
+  })
+
+  it("is counted from everything saved, not only from what the report was written from", async () => {
+    mockList.mockResolvedValue([mem("a", "the same note", NOW), mem("b", "the same note", NOW - 1)])
+    const { items, activity } = await collectRadarItems({ now: NOW })
+    expect(items).toHaveLength(1)
+    expect(activity).toEqual([NOW, NOW - 1])
   })
 })

@@ -7,6 +7,7 @@ import {
   approvalId,
   getPendingApproval,
   listPendingApprovals,
+  listStoredApprovals,
   registerPendingApproval,
   respondToApproval,
   subscribePendingApprovals,
@@ -53,10 +54,12 @@ describe("durable approval registry", () => {
     await registerPendingApproval(entry({ approvalId: "apr_open" }))
     // Still `pending` in the store: the waiter that writes `timed_out` slept.
     await registerPendingApproval(entry({ approvalId: "apr_late", timeoutAt: now }))
-    expect((await listPendingApprovals(now)).map((approval) => approval.approvalId)).toEqual([
-      "apr_live",
-      "apr_open",
-    ])
+    for (const list of [listPendingApprovals, listStoredApprovals]) {
+      expect((await list(now)).map((approval) => approval.approvalId)).toEqual([
+        "apr_live",
+        "apr_open",
+      ])
+    }
     await expect(
       respondToApproval("apr_late", { decision: "approved", respondedBy: "phone" })
     ).resolves.toEqual({ ok: false, reason: "expired" })

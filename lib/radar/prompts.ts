@@ -5,7 +5,8 @@
 
 import type { ModulePromptsModule } from "@/lib/modules/manifest-types"
 import { definePrompt } from "@/lib/prompts/types"
-import type { RadarDataItem } from "@cognia/plugin-contract/types/radar/index"
+import { formatDateKeyInTimezone } from "@/lib/scheduler/runtime-policy"
+import type { RadarDataItem, RadarSourceCoverage } from "@cognia/plugin-contract/types/radar/index"
 
 export const RADAR_SYSTEM_PROMPT = definePrompt({
   id: "knowledge.radar",
@@ -56,26 +57,71 @@ export function radarItemPromptText(item: RadarDataItem): string {
   return item.text.replace(/\s+/g, " ").trim().slice(0, 400)
 }
 
-/** Format one item line: `[i] (source, ISO-date) text…`. */
-function formatItem(item: RadarDataItem, index: number): string {
-  const date = new Date(item.at).toISOString().slice(0, 10)
+/** Format one item line: `[i] (source, date) text…`, the date in the user's own calendar. */
+function formatItem(item: RadarDataItem, index: number, timeZone?: string): string {
+  const date = formatDateKeyInTimezone(new Date(item.at), timeZone)
   return `[${index}] (${item.source}, ${date}) ${radarItemPromptText(item)}`
 }
 
-export function buildRadarUserMessage(items: readonly RadarDataItem[], locale?: string): string {
-  const localeHint = locale ? `UI locale: ${locale}\n` : ""
+const SOURCE_NAMES: Record<RadarSourceCoverage["source"], string> = {
+  obligation: "The user's own drafts, replies, goals and tasks",
+  lark: "Lark",
+  gmail: "Gmail",
+  "google-calendar": "Google Calendar",
+  outlook: "Outlook / Microsoft 365",
+}
+
+/** What the items below do not show, so the report does not take silence for "all clear". */
+function coverageLines(coverage: readonly RadarSourceCoverage[]): string[] {
+  return coverage.flatMap((row) => {
+    const name = SOURCE_NAMES[row.source]
+    if (row.status === "unavailable") {
+      return [`- ${name}: could not be read. Do not say or imply that nothing is open there.`]
+    }
+    if (row.status === "ok") return []
+    const parts = [
+      ...(row.reason ? ["was read only in part"] : []),
+      ...(row.omitted ? [`${row.omitted} more open items are not listed`] : []),
+    ]
+    return [`- ${name}: ${parts.join("; ")}.`]
+  })
+}
+
+export interface RadarUserMessageOptions {
+  locale?: string
+  /** When the report is written, for "today" and "overdue". */
+  now?: number
+  /** The user's zone: dates in the message are days of their own calendar. */
+  timeZone?: string
+  coverage?: readonly RadarSourceCoverage[]
+}
+
+export function buildRadarUserMessage(
+  items: readonly RadarDataItem[],
+  { locale, now, timeZone, coverage = [] }: RadarUserMessageOptions = {}
+): string {
   const hasActionableSignals = items.some(
     (item) => item.source === "obligation" || item.source === "external"
   )
-  const lines = items.map((item, i) => formatItem(item, i)).join("\n")
+  const header = [
+    ...(locale ? [`UI locale: ${locale}`] : []),
+    ...(now !== undefined
+      ? [
+          `Today: ${formatDateKeyInTimezone(new Date(now), timeZone)}${timeZone ? ` (${timeZone})` : ""}`,
+        ]
+      : []),
+  ]
+  const gaps = coverageLines(coverage)
   const closing = hasActionableSignals
     ? "Prioritize urgent calendar conflicts, overdue replies, pending drafts/approvals, and external tasks in `verdict`, `atAGlance`, and `actions`, then summarize themes and return the JSON object described in the system prompt."
     : "Analyze the user's information diet and return the JSON object described in the system prompt."
-  return (
-    `${localeHint}Here are ${items.length} recent items (index in brackets):\n\n` +
-    `${lines}\n\n` +
-    closing
-  )
+  return [
+    ...(header.length > 0 ? [header.join("\n")] : []),
+    `Here are ${items.length} recent items (index in brackets):`,
+    items.map((item, i) => formatItem(item, i, timeZone)).join("\n"),
+    ...(gaps.length > 0 ? [`What this list does not cover:\n${gaps.join("\n")}`] : []),
+    closing,
+  ].join("\n\n")
 }
 
 /** What radar's manifest contributes to the prompt catalog (ADR-0250 §14, M3). */

@@ -1,24 +1,42 @@
 /**
  * @jest-environment jsdom
  */
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { NeedsMeCenter } from "./needs-me-center"
 import { usePersonalResponsibilities } from "@/hooks/inbox/use-personal-responsibilities"
+import type { PersonalResponsibilityItem } from "@/lib/inbox/responsibilities"
+import type { ResponsibilityList } from "@/hooks/inbox/responsibility-feed"
+import type { InboxWriteRoute } from "@/lib/connectors/inbox-writes/route"
 import { mutateConversationOverride } from "@/lib/connectors/inbox-writes"
-import { decideRadarSuggestion } from "@/lib/radar/suggestions"
-import { toast } from "sonner"
 import { respondRunApproval } from "@/lib/execution/run-approvals"
+import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
+import { respondToApproval } from "@/lib/workflow/runtime/approval-registry"
+import { toast } from "sonner"
 
 const mockPush = jest.fn()
-jest.mock("next/navigation", () => ({ useRouter: () => ({ push: mockPush }) }))
+let mockSearch = ""
+jest.mock("next/navigation", () => ({
+  useRouter: () => ({ push: mockPush }),
+  useSearchParams: () => new URLSearchParams(mockSearch),
+}))
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn(), info: jest.fn() } }))
 const mockTransportCall = jest.fn()
 jest.mock("@/lib/tauri/transport-instance", () => ({
   transport: { call: (...args: unknown[]) => mockTransportCall(...args) },
 }))
+jest.mock("@/hooks/companion/use-companion-config", () => ({
+  useCompanionConfig: () => ({ config: { hostName: "Studio Mac" } }),
+}))
+let mockNow = 0
+jest.mock("@/hooks/fleet/use-now-ticker", () => ({ useNowTicker: () => mockNow }))
 jest.mock("./draft-editor", () => ({
   DraftEditor: ({ draft }: { draft: { id: string } }) => (
     <div data-testid={`stub-draft-editor-${draft.id}`} />
+  ),
+}))
+jest.mock("@/components/radar/radar-suggestions", () => ({
+  RadarSuggestionCard: (props: { suggestion: { id: string }; text: string }) => (
+    <pre data-testid={`stub-radar-${props.suggestion.id}`}>{JSON.stringify(props)}</pre>
   ),
 }))
 jest.mock("@/hooks/inbox/use-personal-responsibilities", () => ({
@@ -27,530 +45,438 @@ jest.mock("@/hooks/inbox/use-personal-responsibilities", () => ({
 jest.mock("@/lib/connectors/inbox-writes", () => ({
   mutateConversationOverride: jest.fn(async () => undefined),
 }))
-jest.mock("@/lib/radar/suggestions", () => ({
-  decideRadarSuggestion: jest.fn(async () => ({ status: "accepted" })),
-}))
 jest.mock("@/lib/execution/run-approvals", () => ({
   respondRunApproval: jest.fn(async () => ({ ok: true, status: "approved" })),
 }))
+jest.mock("@/lib/workflow/runtime/approval-registry", () => ({
+  respondToApproval: jest.fn(async () => ({ ok: true })),
+}))
+const mockSetSchedulerHost = jest.fn()
+jest.mock("@/lib/scheduler/scheduler-host-target", () => ({
+  setPreferredSchedulerHostTarget: (...args: unknown[]) => mockSetSchedulerHost(...args),
+}))
 
-const mockHook = usePersonalResponsibilities as jest.Mock
+type Approval = Extract<PersonalResponsibilityItem, { kind: "hitl_approval" }>
+const approval = (id: string, over: Partial<Approval> = {}, type = "tool_approval"): Approval => ({
+  id: `hitl:${id}`,
+  kind: "hitl_approval",
+  priority: "urgent",
+  title: `Approve ${id}`,
+  createdAt: 10,
+  origin: "local",
+  attention: {
+    id: `run:${id}`,
+    source: "run",
+    kind: "run-approval",
+    title: `Approve ${id}`,
+    openedAt: 10,
+    stale: false,
+    interrupt: { id, runId: "run", type, status: "pending" } as never,
+  },
+  ...over,
+})
+const overdue = (id: string): PersonalResponsibilityItem => ({
+  id: `sla:${id}`,
+  kind: "sla_overdue",
+  priority: "urgent",
+  title: `Thread ${id}`,
+  createdAt: 20,
+  dueAt: 60_000,
+  conversationKey: id,
+  sessionId: "s1",
+  override: { id, conversationKey: id, sessionId: "s1" } as never,
+})
+const radar = (
+  reportId: string,
+  state: "pending" | "dispatch-failed" = "pending"
+): PersonalResponsibilityItem => ({
+  id: `radar:${reportId}`,
+  kind: "radar_suggestion",
+  priority: "normal",
+  title: `Suggestion of ${reportId}`,
+  createdAt: 30,
+  suggestion: {
+    reportId,
+    generatedAt: 30,
+    suggestionId: `${reportId}:action:0`,
+    text: `Suggestion of ${reportId}`,
+    sources: [],
+    state,
+  },
+})
+const blocked = (
+  commitment: Extract<PersonalResponsibilityItem, { kind: "blocked_commitment" }>["commitment"]
+): PersonalResponsibilityItem => ({
+  id: `blocked:${commitment.kind}`,
+  kind: "blocked_commitment",
+  priority: "high",
+  title: `Blocked ${commitment.kind}`,
+  createdAt: 2,
+  commitment,
+})
+
+const refresh = jest.fn(async () => undefined)
+function show(
+  items: PersonalResponsibilityItem[],
+  over: Partial<ResponsibilityList> & { route?: InboxWriteRoute } = {}
+) {
+  const countsByKind = {
+    outbound_draft: 0,
+    hitl_approval: 0,
+    sla_overdue: 0,
+    blocked_commitment: 0,
+    radar_suggestion: 0,
+  }
+  for (const item of items) countsByKind[item.kind] += 1
+  ;(usePersonalResponsibilities as jest.Mock).mockReturnValue({
+    loading: false,
+    gaps: [],
+    route: "local",
+    refresh,
+    items,
+    countsByKind,
+    ...over,
+  })
+  return render(<NeedsMeCenter />)
+}
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockSearch = ""
+  mockNow = 0
+  useRemoteHostStore.setState({ activeHostId: null, hosts: [] })
 })
 
-describe("NeedsMeCenter (F10)", () => {
-  it("renders the empty state when nothing requires operator action", () => {
-    mockHook.mockReturnValue({
-      loading: false,
-      items: [],
-      countsByKind: {
-        outbound_draft: 0,
-        hitl_approval: 0,
-        sla_overdue: 0,
-        blocked_commitment: 0,
-        radar_suggestion: 0,
-      },
-    })
-    render(<NeedsMeCenter />)
-    expect(screen.getByTestId("needs-me-empty")).toBeInTheDocument()
+describe("what an empty list means (N09)", () => {
+  it("is all caught up only when every queue answered and nothing waits", () => {
+    show([])
+    expect(screen.getByTestId("needs-me-empty-clear")).toHaveTextContent("All caught up")
   })
 
-  it("filters across responsibility categories and executes inline HITL, SLA, and Radar actions", async () => {
-    mockHook.mockReturnValue({
-      loading: false,
-      items: [
-        {
-          id: "hitl:int_1",
-          kind: "hitl_approval",
-          priority: "urgent",
-          title: "Send email to partner",
-          createdAt: 10,
-          attention: {
-            id: "run:int_1",
-            source: "run",
-            kind: "run-approval",
-            title: "Send email to partner",
-            openedAt: 10,
-            stale: false,
-            interrupt: { id: "int_1", runId: "run_1", type: "tool_approval", status: "pending" },
-          },
-        },
-        {
-          id: "sla:lark:b1:c1",
-          kind: "sla_overdue",
-          priority: "urgent",
-          title: "Escalated VIP thread",
-          createdAt: 20,
-          dueAt: 5,
-          overdueMinutes: 15,
-          conversationKey: "lark:b1:c1",
-          sessionId: "s1",
-          override: { id: "co1", conversationKey: "lark:b1:c1", sessionId: "s1" },
-        },
-        {
-          id: "radar:r1:action:0",
-          kind: "radar_suggestion",
-          priority: "normal",
-          title: "Follow up Q4 pricing",
-          createdAt: 30,
-          radar: {
-            reportId: "r1",
-            generatedAt: 30,
-            suggestionId: "r1:action:0",
-            actionIndex: 0,
-            text: "Follow up Q4 pricing",
-            verdict: "Pricing thread stalled",
-          },
-        },
+  it("is just an empty category while something waits in another", () => {
+    show([overdue("a")])
+    fireEvent.click(screen.getByTestId("needs-me-filter-radar_suggestion"))
+    const empty = screen.getByTestId("needs-me-empty-category")
+    expect(empty).toHaveTextContent("Nothing in Radar")
+    expect(empty).not.toHaveTextContent("All caught up")
+    fireEvent.click(within(empty).getByRole("button", { name: "Show all (1)" }))
+    expect(screen.getByText("Thread a")).toBeInTheDocument()
+  })
+
+  it("is not known yet while a queue has not answered", () => {
+    show([overdue("a")], { loading: true })
+    fireEvent.click(screen.getByTestId("needs-me-filter-outbound_draft"))
+    expect(screen.getByTestId("needs-me-empty-checking")).toBeInTheDocument()
+  })
+
+  it("shows the list as loading before anything answered", () => {
+    show([], { loading: true })
+    expect(screen.getByTestId("needs-me-loading")).toBeInTheDocument()
+  })
+})
+
+describe("queues that could not be read (N03, N04)", () => {
+  it("names them, says how old their rows are, and asks again", async () => {
+    let done!: () => void
+    refresh.mockImplementationOnce(
+      () => new Promise((resolve) => (done = () => resolve(undefined)))
+    )
+    show([], {
+      gaps: [
+        { source: "goals", reason: "failed" },
+        { source: "drafts", reason: "failed", readAt: Date.UTC(2026, 11, 25, 9) },
+        { source: "tasks", reason: "not-permitted" },
       ],
-      countsByKind: {
-        outbound_draft: 0,
-        hitl_approval: 1,
-        sla_overdue: 1,
-        blocked_commitment: 0,
-        radar_suggestion: 1,
-      },
     })
+    const gaps = within(screen.getByTestId("needs-me-gaps"))
+    expect(gaps.getByText("Goals: could not be read")).toBeInTheDocument()
+    expect(gaps.getByText(/^Drafts: could not be read; shown as of .*2026/)).toBeInTheDocument()
+    expect(gaps.getByText(/^Scheduled tasks: this device has no permission/)).toBeInTheDocument()
+    expect(screen.getByTestId("needs-me-empty-unsure")).toBeInTheDocument()
 
-    render(<NeedsMeCenter />)
-    expect(screen.getByTestId("needs-me-total-badge")).toHaveTextContent("3")
+    const retry = gaps.getByRole("button", { name: "Try again" })
+    fireEvent.click(retry)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(retry).toBeDisabled()
+    await act(async () => done())
+    expect(retry).toBeEnabled()
+  })
 
-    fireEvent.click(screen.getByTestId("needs-me-approve-hitl:int_1"))
+  it("offers no retry for what only a permission can change", () => {
+    show([], { gaps: [{ source: "tasks", reason: "not-permitted" }] })
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument()
+  })
+})
+
+describe("Radar suggestions (N08, N10)", () => {
+  it("shows the whole suggestion where it is decided, and one whose task did not start", () => {
+    show([radar("r1"), radar("r2", "dispatch-failed")])
+    expect(JSON.parse(screen.getByTestId("stub-radar-r1:action:0").textContent!)).toEqual({
+      reportId: "r1",
+      suggestion: { id: "r1:action:0", status: "pending" },
+      text: "Suggestion of r1",
+      sources: [],
+    })
+    expect(JSON.parse(screen.getByTestId("stub-radar-r2:action:0").textContent!)).toMatchObject({
+      suggestion: { status: "accepted", dispatchError: "dispatch-failed" },
+    })
+    expect(screen.getAllByText(/^From the briefing of /)).toHaveLength(2)
+  })
+
+  it("opens a notification's briefing first and marks it", () => {
+    mockSearch = "report=r2"
+    show([overdue("a"), radar("r1"), radar("r2")])
+    expect(screen.queryByText("Thread a")).not.toBeInTheDocument()
+    const cards = screen.getAllByTestId(/^needs-me-item-radar:/)
+    expect(cards.map((card) => card.dataset.testid)).toEqual([
+      "needs-me-item-radar:r2",
+      "needs-me-item-radar:r1",
+    ])
+    expect(cards[0]!.closest("[aria-current]")).not.toBeNull()
+    expect(cards[1]!.closest("[aria-current]")).toBeNull()
+  })
+
+  it("follows a second notification while the page is open", () => {
+    const { rerender } = show([overdue("a"), radar("r1")])
+    expect(screen.getByText("Thread a")).toBeInTheDocument()
+    mockSearch = "report=r1"
+    rerender(<NeedsMeCenter />)
+    expect(screen.queryByText("Thread a")).not.toBeInTheDocument()
+  })
+
+  it("says when a briefing has nothing left to decide, once that is known", () => {
+    mockSearch = "report=gone"
+    const { unmount } = show([radar("r1")])
+    expect(screen.getByText("This briefing has nothing left to decide.")).toBeInTheDocument()
+    unmount()
+    show([radar("r1")], { gaps: [{ source: "suggestions", reason: "failed" }] })
+    expect(screen.queryByText("This briefing has nothing left to decide.")).not.toBeInTheDocument()
+  })
+
+  it("names the Host that keeps the briefings on a paired device (N06)", () => {
+    mockSearch = "report=r1"
+    const { unmount } = show([], { route: "remote" })
+    expect(screen.getByText(/Radar suggestions are kept on Studio Mac/)).toBeInTheDocument()
+    expect(screen.queryByTestId("needs-me-empty-clear")).not.toBeInTheDocument()
+    unmount()
+    useRemoteHostStore.setState({
+      activeHostId: "h",
+      hosts: [{ id: "h", label: "Build box" }] as never,
+    })
+    show([], { route: "remote" })
+    expect(screen.getByText(/Radar suggestions are kept on Build box/)).toBeInTheDocument()
+  })
+})
+
+describe("answering an approval", () => {
+  it("answers this device's own ask here, also while it drives a remote Host (#6a)", async () => {
+    show([approval("mine")], { route: "remote" })
+    fireEvent.click(screen.getByTestId("needs-me-approve-hitl:mine"))
     await waitFor(() =>
       expect(respondRunApproval).toHaveBeenCalledWith(
-        expect.objectContaining({ interruptId: "int_1", decision: "approve" })
+        expect.objectContaining({ interruptId: "mine", decision: "approve" })
       )
     )
-
-    fireEvent.click(screen.getByTestId("needs-me-resolve-sla-sla:lark:b1:c1"))
-    await waitFor(() =>
-      expect(mutateConversationOverride).toHaveBeenCalledWith(
-        expect.objectContaining({
-          kind: "upsert",
-          input: expect.objectContaining({
-            conversationKey: "lark:b1:c1",
-            status: "resolved",
-          }),
-        })
-      )
-    )
-
-    fireEvent.click(screen.getByTestId("needs-me-filter-radar_suggestion"))
-    expect(screen.queryByText("Escalated VIP thread")).not.toBeInTheDocument()
-    fireEvent.click(screen.getByTestId("needs-me-accept-radar-radar:r1:action:0"))
-    await waitFor(() =>
-      expect(decideRadarSuggestion).toHaveBeenCalledWith("r1", "r1:action:0", "accepted")
-    )
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Approval granted"))
+    expect(mockTransportCall).not.toHaveBeenCalled()
+    expect(refresh).not.toHaveBeenCalled()
   })
 
-  it("relays HITL approvals over execution_run_approval_respond and guards host-only Radar actions on a paired thin client (F27)", async () => {
-    const refreshRemoteApprovals = jest.fn(async () => undefined)
-    mockTransportCall.mockResolvedValueOnce({ ok: true, status: "approved" })
-    mockHook.mockReturnValue({
-      loading: false,
-      route: "remote",
-      refreshRemoteApprovals,
-      items: [
-        {
-          id: "hitl:run:int_remote",
-          kind: "hitl_approval",
-          priority: "urgent",
-          title: "Approve remote mail",
-          createdAt: 10,
-          attention: {
-            id: "run:int_remote",
-            source: "run",
-            kind: "run-approval",
-            title: "Approve remote mail",
-            openedAt: 10,
-            stale: false,
-            interrupt: {
-              id: "int_remote",
-              runId: "run_9",
-              type: "tool_approval",
-              status: "pending",
-            },
-          },
-        },
-        {
-          id: "radar:r9:action:0",
-          kind: "radar_suggestion",
-          priority: "normal",
-          title: "Host-only suggestion",
-          createdAt: 20,
-          radar: {
-            reportId: "r9",
-            generatedAt: 20,
-            suggestionId: "r9:action:0",
-            actionIndex: 0,
-            text: "Host-only suggestion",
-            verdict: "Verdict",
-          },
-        },
-      ],
-      countsByKind: {
-        outbound_draft: 0,
-        hitl_approval: 1,
-        sla_overdue: 0,
-        blocked_commitment: 0,
-        radar_suggestion: 1,
-      },
-    })
-
-    render(<NeedsMeCenter />)
-    fireEvent.click(screen.getByTestId("needs-me-approve-hitl:run:int_remote"))
+  it("answers the Host's ask on the Host and reads the list again (F27)", async () => {
+    mockTransportCall.mockResolvedValueOnce({ ok: true, status: "denied" })
+    show([approval("theirs", { origin: "remote" })], { route: "remote" })
+    fireEvent.click(screen.getByTestId("needs-me-deny-hitl:theirs"))
     await waitFor(() =>
       expect(mockTransportCall).toHaveBeenCalledWith("execution_run_approval_respond", {
-        interruptId: "int_remote",
-        decision: "approve",
+        interruptId: "theirs",
+        decision: "deny",
       })
     )
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1))
     expect(respondRunApproval).not.toHaveBeenCalled()
-    expect(refreshRemoteApprovals).toHaveBeenCalledTimes(1)
-
-    expect(screen.getByTestId("needs-me-accept-radar-radar:r9:action:0")).toBeDisabled()
-    expect(screen.getByTestId("needs-me-dismiss-radar-radar:r9:action:0")).toBeDisabled()
   })
 
-  it("disables HITL and SLA mutations and renders a notice when route is unavailable (A6.1)", () => {
-    mockHook.mockReturnValue({
-      loading: false,
-      route: "unavailable",
-      items: [
-        {
-          id: "hitl:int_u1",
-          kind: "hitl_approval",
-          priority: "urgent",
-          title: "Unpaired HITL",
-          createdAt: 10,
-          attention: {
-            id: "run:int_u1",
-            source: "run",
-            kind: "run-approval",
-            title: "Unpaired HITL",
-            openedAt: 10,
-            stale: false,
-            interrupt: { id: "int_u1", runId: "run_u1", type: "tool_approval", status: "pending" },
-          },
-        },
-        {
-          id: "sla:lark:b1:c1",
-          kind: "sla_overdue",
-          priority: "urgent",
-          title: "Unpaired SLA",
-          createdAt: 20,
-          dueAt: 5,
-          overdueMinutes: 15,
-          conversationKey: "lark:b1:c1",
-          sessionId: "s1",
-          override: { id: "co1", conversationKey: "lark:b1:c1", sessionId: "s1" },
-        },
+  it("answers a workflow's approval step on the machine that waits for it (N05)", async () => {
+    const workflow = { kind: "approval" as const, id: "apr", workflowId: "wf" }
+    const ask = (origin: "local" | "remote") => {
+      const item = approval("w", { origin, workflow })
+      return { ...item, attention: { ...item.attention, runId: "run", interrupt: undefined } }
+    }
+    mockTransportCall.mockResolvedValueOnce({ ok: true })
+    const { unmount } = show([ask("remote")], { route: "remote" })
+    fireEvent.click(screen.getByTestId("needs-me-approve-hitl:w"))
+    await waitFor(() =>
+      expect(mockTransportCall).toHaveBeenCalledWith("workflow_approval_respond", {
+        approvalId: "apr",
+        decision: "approved",
+      })
+    )
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole("button", { name: "Open" }))
+    expect(mockPush).toHaveBeenCalledWith("/workflows/run?id=wf&runId=run")
+    unmount()
+
+    ;(respondToApproval as jest.Mock).mockResolvedValueOnce({ ok: false, reason: "expired" })
+    show([ask("local")])
+    fireEvent.click(screen.getByTestId("needs-me-deny-hitl:w"))
+    await waitFor(() =>
+      expect(respondToApproval).toHaveBeenCalledWith("apr", {
+        decision: "rejected",
+        respondedBy: "desktop-needs-me",
+      })
+    )
+    await waitFor(() =>
+      expect(toast.info).toHaveBeenCalledWith("Request already resolved or expired")
+    )
+  })
+
+  it("opens a workflow form instead of offering a yes or no", () => {
+    show(
+      [
+        approval("f", {
+          origin: "remote",
+          workflow: { kind: "form", id: "form 1", workflowId: "wf" },
+        }),
       ],
-      countsByKind: {
-        outbound_draft: 0,
-        hitl_approval: 1,
-        sla_overdue: 1,
-        blocked_commitment: 0,
-        radar_suggestion: 0,
-      },
-    })
-
-    render(<NeedsMeCenter />)
-    expect(screen.getByTestId("needs-me-host-unavailable")).toBeInTheDocument()
-    expect(screen.getByTestId("needs-me-approve-hitl:int_u1")).toBeDisabled()
-    expect(screen.getByTestId("needs-me-deny-hitl:int_u1")).toBeDisabled()
-    expect(screen.getByTestId("needs-me-resolve-sla-sla:lark:b1:c1")).toBeDisabled()
-    expect(respondRunApproval).not.toHaveBeenCalled()
-    expect(mutateConversationOverride).not.toHaveBeenCalled()
+      { route: "remote" }
+    )
+    expect(screen.queryByTestId("needs-me-approve-hitl:f")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Fill in form" }))
+    expect(mockPush).toHaveBeenCalledWith("/workflows?form=form+1")
   })
 
-  it("hides inline Approve/Deny for non-run-approval interrupts such as plan_approval and workflow_approval (A6.2)", () => {
-    mockHook.mockReturnValue({
-      loading: false,
-      route: "local",
-      items: [
-        {
-          id: "hitl:plan_1",
-          kind: "hitl_approval",
-          priority: "urgent",
-          title: "Review squad plan",
-          createdAt: 10,
-          attention: {
-            id: "run:plan_1",
-            source: "run",
-            kind: "run-approval",
-            title: "Review squad plan",
-            openedAt: 10,
-            stale: false,
-            runId: "run_plan",
-            interrupt: {
-              id: "plan_1",
-              runId: "run_plan",
-              type: "plan_approval",
-              status: "pending",
-            },
-          },
-        },
-        {
-          id: "hitl:bot_1",
-          kind: "hitl_approval",
-          priority: "urgent",
-          title: "Bot approval step",
-          createdAt: 11,
-          attention: {
-            id: "run:bot_1",
-            source: "run",
-            kind: "run-approval",
-            title: "Bot approval step",
-            openedAt: 11,
-            stale: false,
-            runId: "run_bot",
-            interrupt: { id: "bot_1", runId: "run_bot", type: "bot_approval", status: "pending" },
-          },
-        },
-      ],
-      countsByKind: {
-        outbound_draft: 0,
-        hitl_approval: 2,
-        sla_overdue: 0,
-        blocked_commitment: 0,
-        radar_suggestion: 0,
-      },
-    })
-
-    render(<NeedsMeCenter />)
-    expect(screen.queryByTestId("needs-me-approve-hitl:plan_1")).not.toBeInTheDocument()
-    expect(screen.queryByTestId("needs-me-deny-hitl:plan_1")).not.toBeInTheDocument()
-    expect(screen.getByTestId("needs-me-approve-hitl:bot_1")).toBeInTheDocument()
-    expect(screen.getByTestId("needs-me-deny-hitl:bot_1")).toBeInTheDocument()
+  it("answers inline only what has a yes or no: not a squad plan (A6.2)", () => {
+    show([approval("plan", {}, "plan_approval"), approval("bot", {}, "bot_approval")])
+    expect(screen.queryByTestId("needs-me-approve-hitl:plan")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("needs-me-deny-hitl:plan")).not.toBeInTheDocument()
+    expect(screen.getByTestId("needs-me-approve-hitl:bot")).toBeInTheDocument()
+    expect(screen.getByTestId("needs-me-deny-hitl:bot")).toBeInTheDocument()
   })
 
-  it("renders OutboundRecipients and shows localized refused toast instead of raw machine reason codes (B4, B8)", async () => {
-    const refreshRemoteApprovals = jest.fn(async () => undefined)
+  it("shows who it reaches, and words a refusal for people (B4, B8)", async () => {
     mockTransportCall.mockResolvedValueOnce({ ok: false, reason: "revision_conflict" })
-    mockHook.mockReturnValue({
-      loading: false,
-      route: "remote",
-      refreshRemoteApprovals,
-      items: [
-        {
-          id: "hitl:run:int_mail",
-          kind: "hitl_approval",
-          priority: "urgent",
-          title: "Send outbound email",
-          createdAt: 10,
+    show(
+      [
+        approval("mail", {
+          origin: "remote",
           risk: "high",
           outbound: {
             recipients: [{ kind: "mail", channel: "gmail", recipient: "partner@example.com" }],
             allowForRequest: false,
           },
-          attention: {
-            id: "run:int_mail",
-            source: "run",
-            kind: "run-approval",
-            title: "Send outbound email",
-            openedAt: 10,
-            stale: false,
-            interrupt: {
-              id: "int_mail",
-              runId: "run_mail",
-              type: "tool_approval",
-              status: "pending",
-            },
-          },
-        },
+        }),
       ],
-      countsByKind: {
-        outbound_draft: 0,
-        hitl_approval: 1,
-        sla_overdue: 0,
-        blocked_commitment: 0,
-        radar_suggestion: 0,
-      },
-    })
-
-    render(<NeedsMeCenter />)
-    expect(screen.getByTestId("outbound-recipients")).toBeInTheDocument()
+      { route: "remote" }
+    )
     expect(screen.getByTestId("outbound-recipient")).toHaveTextContent("partner@example.com")
     expect(screen.getByTestId("outbound-deny-fences")).toBeInTheDocument()
-
-    fireEvent.click(screen.getByTestId("needs-me-approve-hitl:run:int_mail"))
-    await waitFor(() => {
-      expect(toast.error).toHaveBeenCalledTimes(1)
-    })
-    const msg = (toast.error as jest.Mock).mock.calls[0]?.[0] as string
-    expect(msg).not.toBe("revision_conflict")
-    expect(refreshRemoteApprovals).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByTestId("needs-me-approve-hitl:mail"))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1))
+    expect((toast.error as jest.Mock).mock.calls[0]?.[0]).not.toContain("revision_conflict")
+    expect(refresh).toHaveBeenCalledTimes(1)
   })
 
-  it("tracks busy state per card so concurrent actions on two cards lock independently (C1)", async () => {
-    let resolveFirst!: (val: { ok: true; status: "approved" }) => void
-    let resolveSecond!: (val: { ok: true; status: "approved" }) => void
-    ;(respondRunApproval as jest.Mock)
-      .mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            resolveFirst = resolve
-          })
-      )
-      .mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            resolveSecond = resolve
-          })
-      )
-
-    mockHook.mockReturnValue({
-      loading: false,
-      route: "local",
-      items: [
-        {
-          id: "hitl:int_a",
-          kind: "hitl_approval",
-          priority: "urgent",
-          title: "Card A",
-          createdAt: 10,
-          attention: {
-            id: "run:int_a",
-            source: "run",
-            kind: "run-approval",
-            title: "Card A",
-            openedAt: 10,
-            stale: false,
-            interrupt: { id: "int_a", runId: "r_a", type: "tool_approval", status: "pending" },
-          },
-        },
-        {
-          id: "hitl:int_b",
-          kind: "hitl_approval",
-          priority: "urgent",
-          title: "Card B",
-          createdAt: 20,
-          attention: {
-            id: "run:int_b",
-            source: "run",
-            kind: "run-approval",
-            title: "Card B",
-            openedAt: 20,
-            stale: false,
-            interrupt: { id: "int_b", runId: "r_b", type: "tool_approval", status: "pending" },
-          },
-        },
-      ],
-      countsByKind: {
-        outbound_draft: 0,
-        hitl_approval: 2,
-        sla_overdue: 0,
-        blocked_commitment: 0,
-        radar_suggestion: 0,
-      },
-    })
-
-    render(<NeedsMeCenter />)
-    fireEvent.click(screen.getByTestId("needs-me-approve-hitl:int_a"))
-    fireEvent.click(screen.getByTestId("needs-me-approve-hitl:int_b"))
-
-    expect(screen.getByTestId("needs-me-approve-hitl:int_a")).toBeDisabled()
-    expect(screen.getByTestId("needs-me-approve-hitl:int_b")).toBeDisabled()
-
-    resolveFirst({ ok: true, status: "approved" })
-    await waitFor(() => {
-      expect(screen.getByTestId("needs-me-approve-hitl:int_a")).not.toBeDisabled()
-    })
-    // Card B must STILL remain disabled until its own promise resolves.
-    expect(screen.getByTestId("needs-me-approve-hitl:int_b")).toBeDisabled()
-
-    resolveSecond({ ok: true, status: "approved" })
-    await waitFor(() => {
-      expect(screen.getByTestId("needs-me-approve-hitl:int_b")).not.toBeDisabled()
-    })
-  })
-
-  it("routes local-origin HITL interrupts locally even when Desktop is connected to a remote host (Wave 7 #6a)", async () => {
-    const refreshRemoteApprovals = jest.fn(async () => undefined)
-    mockHook.mockReturnValue({
-      loading: false,
-      route: "remote",
-      refreshRemoteApprovals,
-      items: [
-        {
-          id: "hitl:run:int_local_on_desktop",
-          kind: "hitl_approval",
-          priority: "urgent",
-          title: "Local desktop interrupt",
-          createdAt: 10,
-          origin: "local",
-          attention: {
-            id: "run:int_local_on_desktop",
-            source: "run",
-            kind: "run-approval",
-            title: "Local desktop interrupt",
-            openedAt: 10,
-            stale: false,
-            interrupt: {
-              id: "int_local_on_desktop",
-              runId: "run_local",
-              type: "tool_approval",
-              status: "pending",
-            },
-          },
-        },
-      ],
-      countsByKind: {
-        outbound_draft: 0,
-        hitl_approval: 1,
-        sla_overdue: 0,
-        blocked_commitment: 0,
-        radar_suggestion: 0,
-      },
-    })
-
-    render(<NeedsMeCenter />)
-    fireEvent.click(screen.getByTestId("needs-me-approve-hitl:run:int_local_on_desktop"))
-    await waitFor(() =>
-      expect(respondRunApproval).toHaveBeenCalledWith(
-        expect.objectContaining({ interruptId: "int_local_on_desktop", decision: "approve" })
-      )
+  it("locks each card on its own (C1)", async () => {
+    const answers: Record<string, (value: unknown) => void> = {}
+    ;(respondRunApproval as jest.Mock).mockImplementation(
+      ({ interruptId }: { interruptId: string }) =>
+        new Promise((resolve) => (answers[interruptId] = resolve))
     )
-    expect(mockTransportCall).not.toHaveBeenCalled()
-    expect(refreshRemoteApprovals).not.toHaveBeenCalled()
+    show([approval("a"), approval("b")])
+    fireEvent.click(screen.getByTestId("needs-me-approve-hitl:a"))
+    fireEvent.click(screen.getByTestId("needs-me-approve-hitl:b"))
+    expect(screen.getByTestId("needs-me-approve-hitl:a")).toBeDisabled()
+    expect(screen.getByTestId("needs-me-approve-hitl:b")).toBeDisabled()
+    answers.a!({ ok: true, status: "approved" })
+    await waitFor(() => expect(screen.getByTestId("needs-me-approve-hitl:a")).toBeEnabled())
+    expect(screen.getByTestId("needs-me-approve-hitl:b")).toBeDisabled()
+    answers.b!({ ok: true, status: "approved" })
+    await waitFor(() => expect(screen.getByTestId("needs-me-approve-hitl:b")).toBeEnabled())
   })
 })
 
-it("offers confirmed Host recovery even without a local conversation", async () => {
-  mockHook.mockReturnValue({
-    route: "remote",
-    items: [
-      {
-        id: "recovery:j",
-        kind: "blocked_commitment",
-        priority: "high",
-        title: "Host room",
-        createdAt: 2,
-        commitmentKind: "inbound_recovery",
-        inboundJob: { id: "j", conversationKey: "room", sourceMessageId: "source", updatedAt: 2 },
-      },
-    ],
-    countsByKind: { blocked_commitment: 1 },
+it("counts on how long a conversation is overdue, and marks it resolved", async () => {
+  mockNow = 60_000 + 15 * 60_000
+  const { rerender } = show([overdue("lark:b1:c1")])
+  expect(screen.getByText("Response SLA overdue by 15 min")).toBeInTheDocument()
+  mockNow += 60_000
+  rerender(<NeedsMeCenter />)
+  expect(screen.getByText("Response SLA overdue by 16 min")).toBeInTheDocument()
+  fireEvent.click(screen.getByTestId("needs-me-resolve-sla-sla:lark:b1:c1"))
+  await waitFor(() =>
+    expect(mutateConversationOverride).toHaveBeenCalledWith({
+      kind: "upsert",
+      input: { conversationKey: "lark:b1:c1", sessionId: "s1", status: "resolved" },
+    })
+  )
+})
+
+it("lets nothing be decided while no Host is reachable (A6.1)", () => {
+  show([approval("u"), overdue("a")], { route: "unavailable" })
+  expect(screen.getByTestId("needs-me-host-unavailable")).toBeInTheDocument()
+  expect(screen.getByTestId("needs-me-approve-hitl:u")).toBeDisabled()
+  expect(screen.getByTestId("needs-me-deny-hitl:u")).toBeDisabled()
+  expect(screen.getByTestId("needs-me-resolve-sla-sla:a")).toBeDisabled()
+})
+
+describe("blocked work (N02)", () => {
+  it("says in the reader's words why it stopped", () => {
+    show([
+      blocked({
+        kind: "goal",
+        goal: { id: "g", sessionId: "s", status: "paused", awaitingAcceptance: true } as never,
+      }),
+      blocked({ kind: "scheduled_task", taskId: "t", needsApproval: false, error: "ENOENT" }),
+    ])
+    expect(screen.getByText("awaiting acceptance")).toBeInTheDocument()
+    expect(screen.getByText("The last run failed")).toBeInTheDocument()
+    expect(screen.getByText("ENOENT")).toBeInTheDocument()
   })
-  mockTransportCall.mockResolvedValueOnce({ changed: true })
-  const { __setInboxWriteRouteDepsForTests } = await import("@/lib/connectors/inbox-writes/route")
-  const restore = __setInboxWriteRouteDepsForTests({ isRemoteHostActive: () => true })
-  try {
-    render(<NeedsMeCenter />)
-    fireEvent.click(screen.getByRole("button", { name: "Retry from start" }))
-    expect(mockTransportCall).not.toHaveBeenCalled()
-    fireEvent.click(await screen.findByRole("button", { name: "Retry from start" }))
-    await waitFor(() =>
-      expect(mockTransportCall).toHaveBeenCalledWith(
-        "connector_inbound_recovery_resolve",
-        expect.objectContaining({ id: "j", action: "retry", confirmed: true }),
-        expect.anything()
+
+  it("does not call a task that waits for approval a failure", () => {
+    show([blocked({ kind: "scheduled_task", taskId: "t", needsApproval: true })])
+    expect(screen.getByText("Stopped because a step needs your approval")).toBeInTheDocument()
+    expect(screen.queryByText("The last run failed")).not.toBeInTheDocument()
+  })
+
+  it("opens the Host's task in the Host's schedule (N06)", () => {
+    const task = blocked({ kind: "scheduled_task", taskId: "t 1", needsApproval: false })
+    const { unmount } = show([task])
+    fireEvent.click(screen.getByRole("button", { name: "Open task" }))
+    expect(mockSetSchedulerHost).not.toHaveBeenCalled()
+    unmount()
+    show([task], { route: "remote" })
+    fireEvent.click(screen.getByRole("button", { name: "Open task" }))
+    expect(mockSetSchedulerHost).toHaveBeenCalledWith("paired")
+    expect(mockPush).toHaveBeenLastCalledWith("/scheduler?taskId=t%201")
+  })
+
+  it("offers confirmed Host recovery even without a local conversation", async () => {
+    mockTransportCall.mockResolvedValueOnce({ changed: true })
+    const { __setInboxWriteRouteDepsForTests } = await import("@/lib/connectors/inbox-writes/route")
+    const restore = __setInboxWriteRouteDepsForTests({ isRemoteHostActive: () => true })
+    try {
+      show(
+        [
+          blocked({
+            kind: "inbound_recovery",
+            job: { id: "j", conversationKey: "room", sourceMessageId: "source", updatedAt: 2 },
+          }),
+        ],
+        { route: "remote" }
       )
-    )
-  } finally {
-    restore()
-  }
+      fireEvent.click(screen.getByRole("button", { name: "Retry from start" }))
+      expect(mockTransportCall).not.toHaveBeenCalled()
+      fireEvent.click(await screen.findByRole("button", { name: "Retry from start" }))
+      await waitFor(() =>
+        expect(mockTransportCall).toHaveBeenCalledWith(
+          "connector_inbound_recovery_resolve",
+          expect.objectContaining({ id: "j", action: "retry", confirmed: true }),
+          expect.anything()
+        )
+      )
+    } finally {
+      restore()
+    }
+  })
 })

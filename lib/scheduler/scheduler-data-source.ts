@@ -264,7 +264,7 @@ function hydrateExecution(execution: ExecutionWire): TaskExecution {
  * Deliberately narrow: anything else is rethrown, since reporting a dropped
  * connection as "unsupported" would send the user looking at the wrong machine.
  */
-function isUnknownCommandError(error: unknown): boolean {
+export function isUnknownCommandError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error)
   return /unknown (desktop-write )?command|unsupported command|method not found/i.test(message)
 }
@@ -459,7 +459,8 @@ class RemoteSchedulerDataSource implements SchedulerDataSource {
 }
 
 const localDataSource = new LocalSchedulerDataSource()
-const remoteDataSource = new RemoteSchedulerDataSource()
+/** The paired host's schedule, whichever one the scheduler page is set to show. */
+export const pairedSchedulerDataSource: SchedulerDataSource = new RemoteSchedulerDataSource()
 
 /**
  * The data source for the schedule the UI currently manages: the paired /
@@ -468,5 +469,7 @@ const remoteDataSource = new RemoteSchedulerDataSource()
  * chosen. `host` on the returned source tells callers which one they got.
  */
 export function getSchedulerDataSource(): SchedulerDataSource {
-  return getEffectiveSchedulerHostTarget() === "paired" ? remoteDataSource : localDataSource
+  return getEffectiveSchedulerHostTarget() === "paired"
+    ? pairedSchedulerDataSource
+    : localDataSource
 }

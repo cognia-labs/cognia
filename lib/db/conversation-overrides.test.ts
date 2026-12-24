@@ -13,6 +13,7 @@ import {
   setQQDeveloperAdminGroup,
   setGroupAutoSpeakPolicy,
   effectiveStatus,
+  isOverdue,
   setStatus,
   wakeSnoozedConversations,
   setAssignee,
@@ -913,5 +914,24 @@ describe("setGroupAutoSpeakPolicy (QQ-08)", () => {
 
     await setGroupAutoSpeakPolicy(key, undefined)
     expect((await readForResolution(key))?.groupAutoSpeak).toBeUndefined()
+  })
+})
+
+describe("isOverdue", () => {
+  const BASE = Date.UTC(2026, 5, 10, 8, 0, 0)
+
+  it("is false when there is no row or no due time", () => {
+    expect(isOverdue(undefined, BASE)).toBe(false)
+    expect(isOverdue({ status: "open" }, BASE)).toBe(false)
+  })
+
+  it("is true when the next-response due time is in the past and not resolved", () => {
+    expect(isOverdue({ nextResponseDueAt: BASE - 1, status: "open" }, BASE)).toBe(true)
+    expect(isOverdue({ nextResponseDueAt: BASE - 1, status: "pending" }, BASE)).toBe(true)
+  })
+
+  it("is false at exactly the due time and false once resolved", () => {
+    expect(isOverdue({ nextResponseDueAt: BASE, status: "open" }, BASE)).toBe(false)
+    expect(isOverdue({ nextResponseDueAt: BASE - 10_000, status: "resolved" }, BASE)).toBe(false)
   })
 })

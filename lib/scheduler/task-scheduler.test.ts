@@ -4930,6 +4930,27 @@ describe("TaskScheduler", () => {
         )
       })
 
+      // N02: a goal that finished its work and waits to be accepted did not fail.
+      it("does not count a finished goal that waits to be accepted as a failure", async () => {
+        registerTaskExecutor(
+          "test",
+          jest.fn().mockResolvedValue({
+            ...needsApprovalResult,
+            output: { goalId: "g1", awaitingAcceptance: true },
+          })
+        )
+        const task = withRetries({ failureCount: 0, consecutiveFailures: 1, lastError: "earlier" })
+        mockSchedulerDb.getTask.mockResolvedValue(task)
+
+        await scheduler.runTaskNow(task.id)
+
+        const stored = mockSchedulerDb.updateTask.mock.calls
+          .map(([row]: [ScheduledTask]) => row)
+          .find((row: ScheduledTask) => row.lastTerminalReason === "needs-approval")
+        expect(stored).toMatchObject({ failureCount: 0, consecutiveFailures: 0 })
+        expect(stored?.lastError).toBeUndefined()
+      })
+
       it("still retries an ordinary failure under the same policy", async () => {
         const executor = jest
           .fn()

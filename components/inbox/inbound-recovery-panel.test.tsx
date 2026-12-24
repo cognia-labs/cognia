@@ -8,7 +8,7 @@ const mockResolve = jest.fn(async () => true)
 jest.mock("@/lib/connectors/inbox-writes/use-inbox-write-route", () => ({
   useInboxWriteRoute: () => mockRoute,
 }))
-jest.mock("@/hooks/connectors/use-inbound-recovery-jobs", () => ({
+jest.mock("@/lib/connectors/inbound-recovery", () => ({
   resolveRemoteRecovery: (...args: unknown[]) => mockResolve(...(args as [])),
 }))
 const mockContinue = jest.fn(async (_id: string) => ({ resumed: true as const }))

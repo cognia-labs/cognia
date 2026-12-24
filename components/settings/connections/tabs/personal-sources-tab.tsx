@@ -9,7 +9,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
-import { useTranslations } from "next-intl"
+import { useLiveQuery } from "dexie-react-hooks"
+import { useLocale, useTranslations } from "next-intl"
 import {
   CheckCircle2Icon,
   ExternalLinkIcon,
@@ -34,6 +35,7 @@ import {
   type PersonalDataSourceHealth,
   type PersonalDataSourceStatus,
 } from "@/lib/integrations/personal-sources/health-probe"
+import { lastSourceReads, type RadarSourceRead } from "@/lib/radar/source-reads"
 import {
   PERSONAL_DATA_SOURCE_PRESETS,
   findPersonalSourceMcpServer,
@@ -85,6 +87,31 @@ interface McpDraftState {
   enabled: boolean
 }
 
+/** Whether a report really got anything from the source, next to whether its tools were found. */
+function SourceLastRead({ id, read }: { id: PersonalDataSourceId; read?: RadarSourceRead }) {
+  const t = useTranslations("settings.connections.personalSources.lastRead")
+  const tReason = useTranslations("radar.coverage.reasons")
+  const locale = useLocale()
+  const format = (at: number) =>
+    new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(at)
+  return (
+    <div
+      className="space-y-0.5 text-[11px] text-muted-foreground"
+      data-testid={`personal-source-last-read-${id}`}
+    >
+      {read?.failure ? (
+        <p className="text-destructive">
+          {t("failed", {
+            date: format(read.failure.at),
+            reason: tReason(read.failure.reason),
+          })}
+        </p>
+      ) : null}
+      <p>{read?.readAt !== undefined ? t("read", { date: format(read.readAt) }) : t("never")}</p>
+    </div>
+  )
+}
+
 export function PersonalSourcesTab(props: PersonalSourcesTabProps) {
   // Key by active database epoch so switching Companion Hosts / accounts cleanly
   // drops unsaved drafts (including secrets), health probes, and save queues (#5d).
@@ -100,6 +127,7 @@ function PersonalSourcesTabContent({ hostAvailable = true }: PersonalSourcesTabP
   const [probingId, setProbingId] = useState<PersonalDataSourceId | "all" | null>(null)
   const [savingId, setSavingId] = useState<PersonalDataSourceId | null>(null)
   const [radarSources, setRadarSources] = useState<RadarExternalSourcesSettings>({})
+  const reads = useLiveQuery(() => lastSourceReads(), [])
   const dirtyIdsRef = useRef<Set<Exclude<PersonalDataSourceId, "lark">>>(new Set())
   const radarSaveChainRef = useRef<Promise<void>>(Promise.resolve())
   const [drafts, setDrafts] = useState<
@@ -449,6 +477,8 @@ function PersonalSourcesTabContent({ hostAvailable = true }: PersonalSourcesTabP
                     {health.detail}
                   </p>
                 ) : null}
+
+                {radarSources[id] === true ? <SourceLastRead id={id} read={reads?.[id]} /> : null}
 
                 <Surface className="flex items-center justify-between gap-2 rounded-md border bg-muted/10 px-2.5 py-2 text-xs">
                   <Label htmlFor={`source-radar-${id}`} className="text-xs font-medium">

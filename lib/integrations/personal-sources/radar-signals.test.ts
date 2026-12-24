@@ -1,5 +1,5 @@
 import type { McpServer } from "@cognia/agent-config-types"
-import { collectExternalRadarSignals, describeExternalRadarSource } from "./radar-signals"
+import { collectExternalRadarSignals, parseExternalRadarSource } from "./radar-signals"
 
 const NOW = Date.UTC(2026, 10, 28, 9, 0, 0)
 
@@ -18,7 +18,7 @@ function makeMcpServer(id: string, name: string): McpServer {
 }
 
 describe("collectExternalRadarSignals (F6)", () => {
-  it("returns empty when no external sources are opted in or host is unavailable", async () => {
+  it("reads nothing, and reports on nothing, when no source is opted in", async () => {
     const execLarkCli = jest.fn()
     const invokeMcpTool = jest.fn()
     expect(
@@ -27,15 +27,7 @@ describe("collectExternalRadarSignals (F6)", () => {
         now: NOW,
         deps: { execLarkCli, invokeMcpTool },
       })
-    ).toEqual([])
-    expect(
-      await collectExternalRadarSignals({
-        enabledSources: { lark: true },
-        hostAvailable: false,
-        now: NOW,
-        deps: { execLarkCli, invokeMcpTool },
-      })
-    ).toEqual([])
+    ).toEqual({ items: [], sources: [] })
     expect(execLarkCli).not.toHaveBeenCalled()
     expect(invokeMcpTool).not.toHaveBeenCalled()
   })
@@ -162,7 +154,7 @@ describe("collectExternalRadarSignals (F6)", () => {
       }
     })
 
-    const items = await collectExternalRadarSignals({
+    const { items } = await collectExternalRadarSignals({
       enabledSources: {
         lark: true,
         gmail: true,
@@ -199,7 +191,7 @@ describe("collectExternalRadarSignals (F6)", () => {
   })
 
   it("fails soft on an offline source without blocking other enabled sources, and respects AbortSignal", async () => {
-    const items = await collectExternalRadarSignals({
+    const { items } = await collectExternalRadarSignals({
       enabledSources: { gmail: true, "google-calendar": true },
       now: NOW,
       deps: {
@@ -239,7 +231,7 @@ describe("collectExternalRadarSignals (F6)", () => {
   it("resolves server-advertised underscore tool names from capability cache and retries separator variants (F6/F7)", async () => {
     const gcalServer = makeMcpServer("srv-gcal-u", "personal-google-calendar")
     const called: string[] = []
-    const items = await collectExternalRadarSignals({
+    const { items } = await collectExternalRadarSignals({
       enabledSources: { "google-calendar": true },
       now: NOW,
       deps: {
@@ -273,7 +265,7 @@ describe("collectExternalRadarSignals (F6)", () => {
 
     // Uncached fallback: first call gets unknown-tool error, retries underscore variant automatically.
     const uncachedCalls: string[] = []
-    const fallbackItems = await collectExternalRadarSignals({
+    const { items: fallbackItems } = await collectExternalRadarSignals({
       enabledSources: { "google-calendar": true },
       now: NOW,
       deps: {
@@ -309,7 +301,7 @@ describe("collectExternalRadarSignals (F6)", () => {
   it("uses get-calendar-view and passes todoTaskListId to list-todo-tasks for Outlook (F25)", async () => {
     const outlookServer = makeMcpServer("srv-outlook-v2", "personal-outlook")
     const calls: Array<{ toolName: string; args?: Record<string, unknown> }> = []
-    const items = await collectExternalRadarSignals({
+    const { items } = await collectExternalRadarSignals({
       enabledSources: { outlook: true },
       now: NOW,
       deps: {
@@ -377,10 +369,18 @@ describe("collectExternalRadarSignals (F6)", () => {
     expect(items[1].text).toContain("Review Q4 budget")
   })
 
-  it("describes persisted external references without storing message bodies (B1)", () => {
-    expect(describeExternalRadarSource("ext:gmail:email:msg1")).toContain("Gmail unread email")
-    expect(describeExternalRadarSource("ext:lark:calendar:ev1")).toContain("Lark calendar event")
-    expect(describeExternalRadarSource("invalid-ref")).toBeNull()
+  it("names the service and kind behind a stored reference, and nothing of its content (B1)", () => {
+    expect(parseExternalRadarSource("ext:gmail:email:msg1")).toEqual({
+      sourceId: "gmail",
+      kind: "email",
+    })
+    expect(parseExternalRadarSource("ext:lark:calendar:ev1")).toEqual({
+      sourceId: "lark",
+      kind: "calendar",
+    })
+    expect(parseExternalRadarSource("ext:other:email:x")).toBeNull()
+    expect(parseExternalRadarSource("ext:gmail:body:x")).toBeNull()
+    expect(parseExternalRadarSource("invalid-ref")).toBeNull()
   })
 
   it("parses plain-text Gmail search_emails, formats GCal RFC3339 without ms, scrubs phones/paths, hashes messageId, and falls back Outlook calendar on cold cache (A3, A4, B5)", async () => {
@@ -391,7 +391,7 @@ describe("collectExternalRadarSignals (F6)", () => {
       "google-calendar": makeMcpServer("srv-gc", "personal-google-calendar"),
       outlook: makeMcpServer("srv-ol", "personal-outlook"),
     }
-    const items = await collectExternalRadarSignals({
+    const { items } = await collectExternalRadarSignals({
       enabledSources: { gmail: true, "google-calendar": true, outlook: true },
       now: NOW,
       deps: {
@@ -472,5 +472,185 @@ describe("collectExternalRadarSignals (F6)", () => {
     // Outlook cold cache fell back from get-calendar-view -> list-calendar-events!
     expect(outlookCalls).toContain("list-calendar-events")
     expect(items.some((i) => i.text.includes("Fallback review"))).toBe(true)
+  })
+})
+
+describe("what a source gave, and what it did not (R03-R07)", () => {
+  const ok = (structuredContent: unknown) => ({
+    serverId: "srv",
+    toolName: "t",
+    isError: false,
+    content: [],
+    structuredContent,
+  })
+  const gcalEvents = (events: unknown[]) => ({
+    findMcpServer: async () => makeMcpServer("srv", "personal-google-calendar"),
+    listCachedTools: async () => ["list-events"],
+    invokeMcpTool: async () => ok({ events }),
+  })
+  const at = (hour: number, minute = 0) => ({
+    dateTime: new Date(Date.UTC(2026, 10, 28, hour, minute)).toISOString(),
+  })
+
+  it("finds a conflict between two services, with both ends of the meeting", async () => {
+    const execLarkCli = jest.fn(async ({ args }: { args: readonly string[] }) => ({
+      status: "ok" as const,
+      adapterId: "a",
+      identity: "user" as const,
+      data:
+        args[0] === "calendar"
+          ? [
+              {
+                event_id: "l1",
+                summary: "Lark review",
+                start_time: { datetime: "2026-11-28T18:00:00+08:00" },
+                end_time: { datetime: "2026-11-28T20:00:00+08:00" },
+              },
+            ]
+          : [],
+      stderr: "",
+      durationMs: 1,
+    }))
+    const { items } = await collectExternalRadarSignals({
+      enabledSources: { lark: true, "google-calendar": true },
+      now: NOW,
+      timeZone: "Asia/Shanghai",
+      deps: {
+        ...gcalEvents([{ id: "g1", summary: "Board call", start: at(11), end: at(13) }]),
+        execLarkCli,
+      },
+    })
+    expect(items.map((item) => item.kind)).toEqual([
+      "external-calendar-conflict",
+      "external-calendar-conflict",
+    ])
+    expect(items[0].text).toBe(
+      "Calendar conflict (Lark): Lark review at 2026-11-28 18:00-20:00, overlaps Board call (2026-11-28 19:00-21:00)"
+    )
+    // The CLI answers for today alone unless it is given both ends.
+    const agenda = execLarkCli.mock.calls.find(([call]) => call.args[0] === "calendar")![0].args
+    expect(agenda).toEqual([
+      "calendar",
+      "+agenda",
+      "--start",
+      "2026-11-28T09:00:00Z",
+      "--end",
+      "2026-11-30T09:00:00Z",
+    ])
+  })
+
+  it("looks for conflicts in everything it read, then cuts the list and says by how much", async () => {
+    const events = Array.from({ length: 14 }, (_, i) => ({
+      id: `e${i}`,
+      summary: `Meeting ${i}`,
+      start: at(10 + i),
+      end: at(10 + i, i === 12 ? 90 : 30),
+    }))
+    const { items, sources } = await collectExternalRadarSignals({
+      enabledSources: { "google-calendar": true },
+      now: NOW,
+      deps: gcalEvents(events),
+    })
+    expect(items).toHaveLength(12)
+    expect(
+      items.filter((item) => item.kind === "external-calendar-conflict").map((item) => item.text)
+    ).toEqual([expect.stringContaining("Meeting 12"), expect.stringContaining("Meeting 13")])
+    expect(sources).toEqual([{ source: "google-calendar", status: "partial", omitted: 2 }])
+  })
+
+  it("does not call a cancelled, declined or free event a conflict", async () => {
+    const span = { start: at(10), end: at(11) }
+    const { items } = await collectExternalRadarSignals({
+      enabledSources: { "google-calendar": true },
+      now: NOW,
+      deps: gcalEvents([
+        { id: "real", summary: "Real", ...span },
+        { id: "gone", summary: "Cancelled", status: "cancelled", ...span },
+        { id: "free", summary: "Office hours", transparency: "transparent", ...span },
+        {
+          id: "no",
+          summary: "Declined",
+          attendees: [{ self: true, responseStatus: "declined" }],
+          ...span,
+        },
+      ]),
+    })
+    expect(items.map((item) => [item.kind, item.text])).toEqual([
+      ["external-calendar", expect.stringContaining("Real")],
+      ["external-calendar", expect.stringContaining("Office hours")],
+    ])
+  })
+
+  it("tells an empty source from one that failed, timed out, or is not connected", async () => {
+    const read = (deps: Parameters<typeof collectExternalRadarSignals>[0] & object) =>
+      collectExternalRadarSignals({
+        enabledSources: { "google-calendar": true },
+        now: NOW,
+        ...deps,
+      }).then(({ items, sources }) => [items.length, sources])
+
+    expect(await read({ deps: gcalEvents([]) })).toEqual([
+      0,
+      [{ source: "google-calendar", status: "ok" }],
+    ])
+    expect(
+      await read({
+        deps: {
+          ...gcalEvents([]),
+          invokeMcpTool: async () => ({ ...ok(undefined), isError: true }),
+        },
+      })
+    ).toEqual([0, [{ source: "google-calendar", status: "unavailable", reason: "failed" }]])
+    // An answer in a shape nobody here knows is not an empty calendar either.
+    expect(
+      await read({
+        deps: {
+          ...gcalEvents([]),
+          invokeMcpTool: async () => ({
+            serverId: "srv",
+            toolName: "t",
+            isError: false,
+            content: [{ type: "text", text: "Token expired, please sign in again" }],
+          }),
+        },
+      })
+    ).toEqual([0, [{ source: "google-calendar", status: "unavailable", reason: "failed" }]])
+    expect(
+      await read({
+        timeoutMs: 5,
+        deps: {
+          ...gcalEvents([]),
+          invokeMcpTool: ({ signal }) =>
+            new Promise((_, reject) =>
+              signal?.addEventListener("abort", () => reject(new Error("aborted")))
+            ),
+        },
+      })
+    ).toEqual([0, [{ source: "google-calendar", status: "unavailable", reason: "timeout" }]])
+    expect(
+      await read({ deps: { ...gcalEvents([]), findMcpServer: async () => undefined } })
+    ).toEqual([0, [{ source: "google-calendar", status: "unavailable", reason: "not-connected" }]])
+  })
+
+  it("reports a source that was read only in part", async () => {
+    const { items, sources } = await collectExternalRadarSignals({
+      enabledSources: { outlook: true },
+      now: NOW,
+      deps: {
+        findMcpServer: async () => makeMcpServer("srv", "personal-outlook"),
+        listCachedTools: async () => ["get-calendar-view"],
+        invokeMcpTool: async ({ toolName }) =>
+          toolName === "list-mail-messages"
+            ? { ...ok(undefined), isError: true }
+            : ok({
+                value:
+                  toolName === "get-calendar-view"
+                    ? [{ id: "o1", subject: "Sync", start: at(10), end: at(11) }]
+                    : [],
+              }),
+      },
+    })
+    expect(items).toHaveLength(1)
+    expect(sources).toEqual([{ source: "outlook", status: "partial", reason: "failed" }])
   })
 })

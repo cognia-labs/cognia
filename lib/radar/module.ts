@@ -17,7 +17,12 @@ export default defineHostModule({
   // The report store: only the radar reads and writes it (ADR-0250 M2). The
   // pet's console read it too until ADR-0273 deleted that console.
   owns: ["lib/db/radar-reports.ts"],
-  api: ["lib/radar/suggestions.ts"],
+  // Needs me lists the open suggestions and decides them with the same card.
+  api: [
+    "components/radar/radar-suggestions.tsx",
+    "lib/radar/briefing-link.ts",
+    "lib/radar/suggestions.ts",
+  ],
   // The report's system prompt, for the Prompt Center.
   prompts: () => import("./prompts"),
   messages: "radar",

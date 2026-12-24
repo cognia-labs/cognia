@@ -5,15 +5,19 @@
  *
  * Surfaces everything waiting on the owner in one actionable Inbox view:
  *  - Pending outbound drafts (`connectorDrafts`)
- *  - Live & durable HITL approvals (`AttentionItem`s / `executionRunInterrupts`)
+ *  - Live & durable HITL approvals (`AttentionItem`s / `executionRunInterrupts`),
+ *    and what workflows wait on
  *  - Overdue SLA conversations (`conversationOverrides`)
  *  - Blocked commitments (stalled inbound jobs, paused/limited Goals, failed tasks)
  *  - Undecided Attention Radar suggestions (`radarReports`)
+ *
+ * It says "all caught up" only when every queue answered. `?report=` names the
+ * briefing a notification was about: its suggestions come first and are marked.
  */
 
-import { useRef, useState } from "react"
-import { useRouter } from "next/navigation"
-import { useTranslations } from "next-intl"
+import { useRef, useState, type ReactNode } from "react"
+import { useRouter, useSearchParams } from "next/navigation"
+import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
   AlertTriangleIcon,
@@ -21,33 +25,42 @@ import {
   ClockIcon,
   ExternalLinkIcon,
   FileTextIcon,
+  InboxIcon,
   ShieldAlertIcon,
   SparklesIcon,
 } from "lucide-react"
 
 import { InboundRecoveryNotice } from "./inbound-recovery-panel"
 import { OutboundRecipients } from "@/components/chat/decisions/outbound-recipients"
+import { RadarSuggestionCard } from "@/components/radar/radar-suggestions"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Item, ItemActions, ItemContent, ItemGroup, ItemTitle } from "@/components/ui/item"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Surface } from "@/components/surface/surface"
+import type { ResponsibilityGap, ResponsibilityList } from "@/hooks/inbox/responsibility-feed"
+import type { PersonalResponsibilityItem, ResponsibilityKind } from "@/lib/inbox/responsibilities"
 import { mutateConversationOverride } from "@/lib/connectors/inbox-writes"
 import { type InboxWriteRoute } from "@/lib/connectors/inbox-writes/route"
 import { dismissConnectorInboundJobRecovery } from "@/lib/db/connector-inbound-jobs"
 import { isRunApprovalType } from "@/lib/execution/run-approval-push"
 import { respondRunApproval, type RunApprovalRespondOutcome } from "@/lib/execution/run-approvals"
-import { transport } from "@/lib/tauri/transport-instance"
+import { isAwaitingAcceptance } from "@/lib/goal/overview-filter"
 import { inboxConversationHref, inboxSessionHref } from "@/lib/inbox/conversation-href"
-import { decideRadarSuggestion } from "@/lib/radar/suggestions"
-import {
-  usePersonalResponsibilities,
-  type PersonalResponsibilityItem,
-  type ResponsibilityKind,
-} from "@/hooks/inbox/use-personal-responsibilities"
+import { BRIEFING_REPORT_PARAM } from "@/lib/radar/briefing-link"
+import { setPreferredSchedulerHostTarget } from "@/lib/scheduler/scheduler-host-target"
+import { transport } from "@/lib/tauri/transport-instance"
+import { respondToApproval } from "@/lib/workflow/runtime/approval-registry"
+import { workflowRunHref } from "@/lib/workflow/runs/run-href"
+import { workflowRequestHref } from "@/lib/workflow/runs/workflow-push-tap"
+import { useCompanionConfig } from "@/hooks/companion/use-companion-config"
+import { useNowTicker } from "@/hooks/fleet/use-now-ticker"
+import { usePersonalResponsibilities } from "@/hooks/inbox/use-personal-responsibilities"
+import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
 import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
+import { cn } from "@/lib/utils"
 import { DraftEditor } from "./draft-editor"
 import { PlatformBadge } from "./platform-badge"
 import { StateCard } from "./state/state-card"
@@ -66,18 +79,23 @@ const FILTER_ORDER: readonly FilterKind[] = [
 export function NeedsMeCenter() {
   const t = useTranslations("inbox.needsMe")
   const router = useRouter()
-  const {
-    loading,
-    items,
-    countsByKind,
-    route = "local",
-    refreshRemoteApprovals,
-  } = usePersonalResponsibilities()
-  const [filter, setFilter] = useState<FilterKind>("all")
+  const reportId = useSearchParams().get(BRIEFING_REPORT_PARAM)
+  const list = usePersonalResponsibilities()
+  const { loading, items, countsByKind, gaps, route, refresh } = list
+  const [filter, setFilter] = useState<FilterKind>(reportId ? "radar_suggestion" : "all")
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set())
   const busyIdsRef = useRef<Set<string>>(new Set())
+  // A briefing opened while the page is already showing moves it there too.
+  const [openedReport, setOpenedReport] = useState(reportId)
+  if (reportId !== openedReport) {
+    setOpenedReport(reportId)
+    if (reportId) setFilter("radar_suggestion")
+  }
 
-  const filtered = filter === "all" ? items : items.filter((item) => item.kind === filter)
+  const ofReport = (item: PersonalResponsibilityItem) =>
+    reportId !== null && item.kind === "radar_suggestion" && item.suggestion.reportId === reportId
+  const inCategory = filter === "all" ? items : items.filter((item) => item.kind === filter)
+  const filtered = [...inCategory.filter(ofReport), ...inCategory.filter((item) => !ofReport(item))]
 
   const runAction = async (id: string, fn: () => Promise<void>) => {
     if (busyIdsRef.current.has(id)) return
@@ -108,7 +126,7 @@ export function NeedsMeCenter() {
     )
   }
 
-  if (loading && items.length === 0) {
+  if (loading && items.length === 0 && gaps.length === 0) {
     return (
       <div
         className="flex-1"
@@ -170,45 +188,204 @@ export function NeedsMeCenter() {
             {t("hostUnavailable")}
           </p>
         )}
+        <GapNotice gaps={gaps} onRetry={refresh} />
+        <BriefingNotice
+          shown={filter === "radar_suggestion" || items.length === 0}
+          reportId={reportId}
+          list={list}
+          remote={route === "remote"}
+          found={items.some(ofReport)}
+        />
       </div>
 
       {filtered.length === 0 ? (
-        <Empty className="flex-1 border-0" data-testid="needs-me-empty">
-          <EmptyHeader>
-            <EmptyMedia variant="icon">
-              <CheckCircle2Icon />
-            </EmptyMedia>
-            <EmptyTitle>{t("emptyTitle")}</EmptyTitle>
-            <EmptyDescription>{t("emptyDescription")}</EmptyDescription>
-          </EmptyHeader>
-        </Empty>
+        <NothingHere
+          list={list}
+          filter={filter}
+          remote={route === "remote"}
+          onShowAll={() => setFilter("all")}
+        />
       ) : (
         <ScrollArea className="min-h-0 flex-1">
           <div className="space-y-3 p-4">
             {filtered.map((item) => (
-              <ResponsibilityCard
+              <div
                 key={item.id}
-                item={item}
-                route={route}
-                refreshRemoteApprovals={refreshRemoteApprovals}
-                busy={busyIds.has(item.id)}
-                onRunAction={(fn) => runAction(item.id, fn)}
-                onOpenConversation={(conversationKey, sessionId) =>
-                  router.push(
-                    sessionId
-                      ? inboxSessionHref(conversationKey, sessionId)
-                      : inboxConversationHref(conversationKey)
-                  )
-                }
-                onOpenSession={openChatSession}
-                onNavigate={(href) => router.push(href)}
-              />
+                aria-current={ofReport(item) || undefined}
+                className={cn("rounded-xl", ofReport(item) && "ring-2 ring-primary")}
+              >
+                <ResponsibilityCard
+                  item={item}
+                  route={route}
+                  refresh={refresh}
+                  busy={busyIds.has(item.id)}
+                  onRunAction={(fn) => runAction(item.id, fn)}
+                  onOpenConversation={(conversationKey, sessionId) =>
+                    router.push(
+                      sessionId
+                        ? inboxSessionHref(conversationKey, sessionId)
+                        : inboxConversationHref(conversationKey)
+                    )
+                  }
+                  onOpenSession={openChatSession}
+                  onNavigate={(href) => router.push(href)}
+                />
+              </div>
             ))}
           </div>
         </ScrollArea>
       )}
     </div>
   )
+}
+
+/** The queues that did not answer, so nobody takes a shorter list for a finished one. */
+function GapNotice({
+  gaps,
+  onRetry,
+}: {
+  gaps: readonly ResponsibilityGap[]
+  onRetry: () => Promise<void>
+}) {
+  const t = useTranslations("inbox.needsMe.gaps")
+  const locale = useLocale()
+  const [retrying, setRetrying] = useState(false)
+  if (gaps.length === 0) return null
+  const failed = gaps.some((gap) => gap.reason === "failed")
+  const time = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" })
+  return (
+    <div
+      role="status"
+      className="flex items-start justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs"
+      data-testid="needs-me-gaps"
+    >
+      <div className="min-w-0 space-y-0.5">
+        <p className="font-medium">{t("title")}</p>
+        <ul className="text-muted-foreground">
+          {gaps.map((gap) => (
+            <li key={gap.source}>
+              {gap.reason === "not-permitted"
+                ? t("notPermitted", { source: t(`sources.${gap.source}`) })
+                : gap.readAt === undefined
+                  ? t("failed", { source: t(`sources.${gap.source}`) })
+                  : t("failedSince", {
+                      source: t(`sources.${gap.source}`),
+                      time: time.format(gap.readAt),
+                    })}
+            </li>
+          ))}
+        </ul>
+      </div>
+      {failed ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="h-7 shrink-0 px-2.5 text-xs"
+          disabled={retrying}
+          onClick={() => {
+            setRetrying(true)
+            void onRetry().finally(() => setRetrying(false))
+          }}
+        >
+          {t("retry")}
+        </Button>
+      ) : null}
+    </div>
+  )
+}
+
+/** Where the briefing a link named went, and where a paired Host keeps its own. */
+function BriefingNotice({
+  shown,
+  reportId,
+  list,
+  remote,
+  found,
+}: {
+  shown: boolean
+  reportId: string | null
+  list: ResponsibilityList
+  remote: boolean
+  found: boolean
+}) {
+  const t = useTranslations("inbox.needsMe.briefing")
+  if (!shown) return null
+  // Briefings stay on the machine that wrote them.
+  if (remote) return <HostBriefings />
+  const unread = list.loading || list.gaps.some((gap) => gap.source === "suggestions")
+  if (reportId === null || found || unread) return null
+  return <Note>{t("settled")}</Note>
+}
+
+function Note({ children }: { children: ReactNode }) {
+  return (
+    <p role="status" className="text-xs text-muted-foreground">
+      {children}
+    </p>
+  )
+}
+
+/** Names the paired Host, so the person knows which machine to go to. */
+function HostBriefings() {
+  const t = useTranslations("inbox.needsMe.briefing")
+  const driven = useRemoteHostStore(
+    (state) => state.hosts.find((host) => host.id === state.activeHostId)?.label
+  )
+  const { config } = useCompanionConfig()
+  const host = driven || config?.hostName
+  return <Note>{host ? t("onHost", { host }) : t("onPairedHost")}</Note>
+}
+
+function NothingHere({
+  list,
+  filter,
+  remote,
+  onShowAll,
+}: {
+  list: ResponsibilityList
+  filter: FilterKind
+  remote: boolean
+  onShowAll: () => void
+}) {
+  const t = useTranslations("inbox.needsMe")
+  const elsewhere = list.items.length
+  // The paired Host's briefings are not read here: the notice above says where.
+  const unread = filter === "radar_suggestion" && remote
+  const state = list.loading
+    ? "checking"
+    : list.gaps.length > 0 || unread
+      ? "unsure"
+      : elsewhere > 0
+        ? "category"
+        : "clear"
+  return (
+    <Empty className="flex-1 border-0" data-testid={`needs-me-empty-${state}`}>
+      <EmptyHeader>
+        <EmptyMedia variant="icon">
+          {state === "clear" ? <CheckCircle2Icon /> : <InboxIcon />}
+        </EmptyMedia>
+        <EmptyTitle>
+          {state === "category"
+            ? t("empty.category.title", { category: t(`filters.${filter}`) })
+            : t(`empty.${state}.title`)}
+        </EmptyTitle>
+        <EmptyDescription>{t(`empty.${state}.description`)}</EmptyDescription>
+      </EmptyHeader>
+      {elsewhere > 0 ? (
+        <Button type="button" size="sm" variant="outline" onClick={onShowAll}>
+          {t("empty.showAll", { count: elsewhere })}
+        </Button>
+      ) : null}
+    </Empty>
+  )
+}
+
+/** Kept current by itself: the list only recomputes when something changes hands. */
+function OverdueBy({ dueAt }: { dueAt: number }) {
+  const t = useTranslations("inbox.needsMe")
+  const minutes = Math.max(1, Math.round((useNowTicker() - dueAt) / 60_000))
+  return <p className="text-xs text-destructive">{t("slaOverdueDetail", { minutes })}</p>
 }
 
 function safePlatform(conversationKey: string): PlatformKind | undefined {
@@ -219,10 +396,55 @@ function safePlatform(conversationKey: string): PlatformKind | undefined {
   }
 }
 
+type ApprovalItem = Extract<PersonalResponsibilityItem, { kind: "hitl_approval" }>
+type AnswerOutcome = "done" | "gone" | "refused"
+
+/**
+ * How an approval is answered right here, or null when it has to be opened.
+ * The item says whose it is: a desktop driving a remote Host still answers its
+ * own asks itself.
+ */
+function approvalAnswer(
+  item: ApprovalItem
+): ((decision: "approve" | "deny") => Promise<AnswerOutcome>) | null {
+  const remote = item.origin === "remote"
+  const { workflow } = item
+  if (workflow?.kind === "form") return null
+  if (workflow) {
+    return async (answer) => {
+      const decision = answer === "approve" ? "approved" : "rejected"
+      const result = remote
+        ? await transport.call<{ ok?: boolean } | null>("workflow_approval_respond", {
+            approvalId: workflow.id,
+            decision,
+          })
+        : await respondToApproval(workflow.id, { decision, respondedBy: "desktop-needs-me" })
+      return result?.ok ? "done" : "gone"
+    }
+  }
+  const { interrupt } = item.attention
+  if (!interrupt || !isRunApprovalType(interrupt.type)) return null
+  const interruptId = interrupt.id
+  return async (decision) => {
+    const result = remote
+      ? await transport.call<RunApprovalRespondOutcome | null>("execution_run_approval_respond", {
+          interruptId,
+          decision,
+        })
+      : await respondRunApproval({
+          interruptId,
+          decision,
+          callerDeviceId: "local-inbox-operator",
+        })
+    if (result?.ok) return "done"
+    return result?.reason === "gone" ? "gone" : "refused"
+  }
+}
+
 function ResponsibilityCard({
   item,
   route,
-  refreshRemoteApprovals,
+  refresh,
   busy,
   onRunAction,
   onOpenConversation,
@@ -231,7 +453,7 @@ function ResponsibilityCard({
 }: {
   item: PersonalResponsibilityItem
   route: InboxWriteRoute
-  refreshRemoteApprovals?: () => Promise<void>
+  refresh: () => Promise<void>
   busy: boolean
   onRunAction: (fn: () => Promise<void>) => Promise<void>
   onOpenConversation: (conversationKey: string, sessionId?: string) => void
@@ -239,12 +461,40 @@ function ResponsibilityCard({
   onNavigate: (href: string) => void
 }) {
   const t = useTranslations("inbox.needsMe")
+  const goalStatus = useTranslations("goal.status")
+  const locale = useLocale()
+
+  if (item.kind === "radar_suggestion") {
+    const { reportId, suggestionId, generatedAt, text, sources, state } = item.suggestion
+    return (
+      <div className="space-y-1" data-testid={`needs-me-item-${item.id}`}>
+        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <SparklesIcon className="size-3.5 shrink-0 text-primary" aria-hidden />
+          {t("fromBriefing", {
+            date: new Intl.DateTimeFormat(locale, {
+              dateStyle: "medium",
+              timeStyle: "short",
+            }).format(generatedAt),
+          })}
+        </p>
+        <RadarSuggestionCard
+          reportId={reportId}
+          suggestion={
+            state === "pending"
+              ? { id: suggestionId, status: "pending" }
+              : { id: suggestionId, status: "accepted", dispatchError: state }
+          }
+          text={text}
+          sources={sources}
+        />
+      </div>
+    )
+  }
 
   if (
     route === "remote" &&
     item.kind === "blocked_commitment" &&
-    item.commitmentKind === "inbound_recovery" &&
-    item.inboundJob
+    item.commitment.kind === "inbound_recovery"
   ) {
     return (
       <Surface
@@ -253,7 +503,7 @@ function ResponsibilityCard({
         data-testid={`needs-me-item-${item.id}`}
       >
         <span className="block truncate text-xs font-medium">{item.title}</span>
-        <InboundRecoveryNotice jobs={[item.inboundJob]} />
+        <InboundRecoveryNotice jobs={[item.commitment.job]} />
       </Surface>
     )
   }
@@ -288,52 +538,31 @@ function ResponsibilityCard({
     )
   }
 
-  const canInlineRespond =
-    item.kind === "hitl_approval" &&
-    Boolean(item.attention.interrupt && isRunApprovalType(item.attention.interrupt.type))
-  const hostOnlyTitle =
-    route === "unavailable"
-      ? t("hostUnavailable")
-      : route !== "local"
-        ? t("hostRequiredAction")
-        : undefined
+  const answer = item.kind === "hitl_approval" ? approvalAnswer(item) : null
+  const blocked = item.kind === "blocked_commitment" ? item.commitment : null
+  const needsHost = route === "unavailable" ? t("hostUnavailable") : undefined
 
-  const handleApprovalDecision = (decision: "approve" | "deny") => {
-    if (
-      item.kind !== "hitl_approval" ||
-      !canInlineRespond ||
-      !item.attention.interrupt ||
-      route === "unavailable"
-    ) {
-      return
-    }
-    const interruptId = item.attention.interrupt.id
-    // Respect item origin so a Desktop driving a remote Host answers local
-    // interrupts locally instead of misrouting them to the remote Host (#6a).
-    const useRemoteRpc = item.origin ? item.origin === "remote" : route === "remote"
+  const decide = (decision: "approve" | "deny") => {
+    if (!answer || route === "unavailable") return
     void onRunAction(async () => {
-      const res = useRemoteRpc
-        ? ((await transport.call("execution_run_approval_respond", {
-            interruptId,
-            decision,
-          })) as RunApprovalRespondOutcome | null)
-        : await respondRunApproval({
-            interruptId,
-            decision,
-            callerDeviceId: "local-inbox-operator",
-          })
-      if (res?.ok) {
+      const outcome = await answer(decision)
+      if (outcome === "done") {
         toast.success(t(decision === "approve" ? "toasts.approved" : "toasts.denied"))
-        if (useRemoteRpc) await refreshRemoteApprovals?.()
-      } else if (res?.reason === "gone") {
-        toast.info(t("toasts.gone"))
-        if (useRemoteRpc) await refreshRemoteApprovals?.()
-      } else {
-        toast.error(t("toasts.refused"))
-        if (useRemoteRpc) await refreshRemoteApprovals?.()
-      }
+      } else if (outcome === "gone") toast.info(t("toasts.gone"))
+      else toast.error(t("toasts.refused"))
+      // This device's own queues report their changes themselves.
+      if (item.kind === "hitl_approval" && item.origin === "remote") await refresh()
     })
   }
+
+  const subtitle =
+    blocked?.kind === "goal"
+      ? goalStatus(isAwaitingAcceptance(blocked.goal) ? "awaitingAcceptance" : blocked.goal.status)
+      : blocked?.kind === "scheduled_task"
+        ? blocked.needsApproval
+          ? t("taskNeedsApproval")
+          : t("taskFailed")
+        : item.subtitle
 
   return (
     <Surface radius="panel" className="border p-3" data-testid={`needs-me-item-${item.id}`}>
@@ -349,9 +578,6 @@ function ResponsibilityCard({
               )}
               {item.kind === "blocked_commitment" && (
                 <AlertTriangleIcon className="size-3.5 shrink-0 text-amber-500" aria-hidden />
-              )}
-              {item.kind === "radar_suggestion" && (
-                <SparklesIcon className="size-3.5 shrink-0 text-primary" aria-hidden />
               )}
               <Badge
                 variant={item.priority === "urgent" ? "destructive" : "outline"}
@@ -370,11 +596,12 @@ function ResponsibilityCard({
               <ItemTitle className="max-w-full truncate text-sm">{item.title}</ItemTitle>
             </div>
             {item.kind === "sla_overdue" ? (
-              <p className="text-xs text-destructive">
-                {t("slaOverdueDetail", { minutes: item.overdueMinutes })}
-              </p>
-            ) : item.subtitle ? (
-              <p className="truncate text-xs text-muted-foreground">{item.subtitle}</p>
+              <OverdueBy dueAt={item.dueAt} />
+            ) : subtitle ? (
+              <p className="truncate text-xs text-muted-foreground">{subtitle}</p>
+            ) : null}
+            {blocked?.kind === "scheduled_task" && blocked.error ? (
+              <p className="line-clamp-2 text-xs text-muted-foreground">{blocked.error}</p>
             ) : null}
             {item.kind === "hitl_approval" && item.detail !== undefined ? (
               <pre
@@ -392,7 +619,7 @@ function ResponsibilityCard({
             item.outbound.recipients.length > 0 ? (
               <OutboundRecipients
                 targets={item.outbound.recipients}
-                fenceNotice={canInlineRespond}
+                fenceNotice={answer !== null}
                 className="pt-1"
               />
             ) : null}
@@ -401,16 +628,16 @@ function ResponsibilityCard({
           <ItemActions className="flex flex-wrap items-center gap-1.5">
             {item.kind === "hitl_approval" && (
               <>
-                {canInlineRespond && (
+                {answer && (
                   <>
                     <Button
                       type="button"
                       size="sm"
                       className="h-7 px-2.5 text-xs"
                       disabled={busy || route === "unavailable"}
-                      title={route === "unavailable" ? t("hostUnavailable") : undefined}
+                      title={needsHost}
                       data-testid={`needs-me-approve-${item.id}`}
-                      onClick={() => handleApprovalDecision("approve")}
+                      onClick={() => decide("approve")}
                     >
                       {t("actions.approve")}
                     </Button>
@@ -420,9 +647,9 @@ function ResponsibilityCard({
                       variant="outline"
                       className="h-7 px-2.5 text-xs"
                       disabled={busy || route === "unavailable"}
-                      title={route === "unavailable" ? t("hostUnavailable") : undefined}
+                      title={needsHost}
                       data-testid={`needs-me-deny-${item.id}`}
-                      onClick={() => handleApprovalDecision("deny")}
+                      onClick={() => decide("deny")}
                     >
                       {t("actions.deny")}
                     </Button>
@@ -434,7 +661,11 @@ function ResponsibilityCard({
                   variant="ghost"
                   className="h-7 gap-1 px-2 text-xs"
                   onClick={() => {
-                    if (item.attention.sessionId) {
+                    if (item.workflow?.kind === "form") {
+                      onNavigate(workflowRequestHref("form", item.workflow.id))
+                    } else if (item.workflow && item.attention.runId) {
+                      onNavigate(workflowRunHref(item.workflow.workflowId, item.attention.runId))
+                    } else if (item.attention.sessionId) {
                       onOpenSession(item.attention.sessionId)
                     } else if (item.attention.runId) {
                       onNavigate(`/agent-runs?run=${encodeURIComponent(item.attention.runId)}`)
@@ -446,7 +677,7 @@ function ResponsibilityCard({
                   }}
                 >
                   <ExternalLinkIcon className="size-3" aria-hidden />
-                  {t("actions.open")}
+                  {item.workflow?.kind === "form" ? t("actions.openForm") : t("actions.open")}
                 </Button>
               </>
             )}
@@ -467,7 +698,7 @@ function ResponsibilityCard({
                   variant="outline"
                   className="h-7 px-2.5 text-xs"
                   disabled={busy || route === "unavailable"}
-                  title={route === "unavailable" ? t("hostUnavailable") : undefined}
+                  title={needsHost}
                   data-testid={`needs-me-resolve-sla-${item.id}`}
                   onClick={() => {
                     if (route === "unavailable") return
@@ -489,88 +720,16 @@ function ResponsibilityCard({
               </>
             )}
 
-            {item.kind === "blocked_commitment" && (
-              <>
-                {item.commitmentKind === "inbound_recovery" && item.inboundJob && (
-                  <>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="h-7 px-2.5 text-xs"
-                      onClick={() => onOpenConversation(item.inboundJob!.conversationKey)}
-                    >
-                      {t("actions.openConversation")}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="h-7 px-2 text-xs"
-                      disabled={busy || route !== "local"}
-                      title={hostOnlyTitle}
-                      data-testid={`needs-me-dismiss-recovery-${item.id}`}
-                      onClick={() => {
-                        if (route !== "local") return
-                        void onRunAction(async () => {
-                          await dismissConnectorInboundJobRecovery(item.inboundJob!.id)
-                          toast.success(t("toasts.dismissed"))
-                        })
-                      }}
-                    >
-                      {t("actions.dismiss")}
-                    </Button>
-                  </>
-                )}
-                {item.commitmentKind === "goal" && item.sessionId && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-7 px-2.5 text-xs"
-                    onClick={() => onOpenSession(item.sessionId!)}
-                  >
-                    {t("actions.openGoal")}
-                  </Button>
-                )}
-                {item.commitmentKind === "scheduled_task" && item.taskId && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-7 px-2.5 text-xs"
-                    onClick={() =>
-                      onNavigate(`/scheduler?taskId=${encodeURIComponent(item.taskId!)}`)
-                    }
-                  >
-                    {t("actions.openTask")}
-                  </Button>
-                )}
-              </>
-            )}
-
-            {item.kind === "radar_suggestion" && (
+            {blocked?.kind === "inbound_recovery" && (
               <>
                 <Button
                   type="button"
                   size="sm"
+                  variant="outline"
                   className="h-7 px-2.5 text-xs"
-                  disabled={busy || route !== "local"}
-                  title={hostOnlyTitle}
-                  data-testid={`needs-me-accept-radar-${item.id}`}
-                  onClick={() => {
-                    if (route !== "local") return
-                    void onRunAction(async () => {
-                      await decideRadarSuggestion(
-                        item.radar.reportId,
-                        item.radar.suggestionId,
-                        "accepted"
-                      )
-                      toast.success(t("toasts.radarAccepted"))
-                    })
-                  }}
+                  onClick={() => onOpenConversation(blocked.job.conversationKey)}
                 >
-                  {t("actions.acceptAndRun")}
+                  {t("actions.openConversation")}
                 </Button>
                 <Button
                   type="button"
@@ -578,16 +737,11 @@ function ResponsibilityCard({
                   variant="ghost"
                   className="h-7 px-2 text-xs"
                   disabled={busy || route !== "local"}
-                  title={hostOnlyTitle}
-                  data-testid={`needs-me-dismiss-radar-${item.id}`}
+                  title={needsHost}
+                  data-testid={`needs-me-dismiss-recovery-${item.id}`}
                   onClick={() => {
-                    if (route !== "local") return
                     void onRunAction(async () => {
-                      await decideRadarSuggestion(
-                        item.radar.reportId,
-                        item.radar.suggestionId,
-                        "dismissed"
-                      )
+                      await dismissConnectorInboundJobRecovery(blocked.job.id)
                       toast.success(t("toasts.dismissed"))
                     })
                   }}
@@ -595,6 +749,32 @@ function ResponsibilityCard({
                   {t("actions.dismiss")}
                 </Button>
               </>
+            )}
+            {blocked?.kind === "goal" && blocked.goal.sessionId && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 px-2.5 text-xs"
+                onClick={() => onOpenSession(blocked.goal.sessionId)}
+              >
+                {t("actions.openGoal")}
+              </Button>
+            )}
+            {blocked?.kind === "scheduled_task" && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 px-2.5 text-xs"
+                onClick={() => {
+                  // The task is on the paired Host, so the schedule must show that one.
+                  if (route === "remote") setPreferredSchedulerHostTarget("paired")
+                  onNavigate(`/scheduler?taskId=${encodeURIComponent(blocked.taskId)}`)
+                }}
+              >
+                {t("actions.openTask")}
+              </Button>
             )}
           </ItemActions>
         </Item>

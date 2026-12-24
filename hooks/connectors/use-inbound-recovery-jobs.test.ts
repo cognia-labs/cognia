@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import { renderHook } from "@testing-library/react"
+import { act, renderHook } from "@testing-library/react"
 
 const mockUseLiveQuery = jest.fn()
 jest.mock("dexie-react-hooks", () => ({
@@ -32,7 +32,8 @@ jest.mock("@/lib/connectors/inbox-writes/use-inbox-write-route", () => ({
 jest.mock("@/lib/tauri/transport-instance", () => ({
   transport: { call: (...args: unknown[]) => mockCall(...args) },
 }))
-import { useInboundRecoveryJobs, resolveRemoteRecovery } from "./use-inbound-recovery-jobs"
+import { resolveRemoteRecovery } from "@/lib/connectors/inbound-recovery"
+import { useInboundRecoveryJobs } from "./use-inbound-recovery-jobs"
 
 beforeEach(() => {
   jest.clearAllMocks()
@@ -98,31 +99,23 @@ describe("useInboundRecoveryJobs", () => {
   })
 })
 
-it("reads recovery from the active Host and sends a revision-bound decision", async () => {
+it("reads recovery from the active Host, again after a decision", async () => {
   mockRoute = "remote"
   const job = { id: "job", sourceMessageId: "m", conversationKey: "room", updatedAt: 123 }
   mockUseLiveQuery.mockReturnValue({ epoch: 0, conversationKey: "room", rows: [{ id: "local" }] })
   mockCall.mockResolvedValueOnce({ jobs: [job] }).mockResolvedValueOnce({ changed: true })
-  const { result, unmount } = renderHook(() => useInboundRecoveryJobs("room"))
+  const { result } = renderHook(() => useInboundRecoveryJobs("room"))
   expect(result.current).toEqual([])
   expect(await runFactory()).toMatchObject({ remote: true, rows: [job] })
   expect(mockCall).toHaveBeenCalledWith("connector_inbound_recovery_get", {
     conversationKey: "room",
   })
   expect(mockWhere).not.toHaveBeenCalled()
-  unmount()
-  await expect(resolveRemoteRecovery(job, "retry")).resolves.toBe(true)
-  expect(mockCall).toHaveBeenCalledWith(
-    "connector_inbound_recovery_resolve",
-    {
-      id: "job",
-      conversationKey: "room",
-      action: "retry",
-      confirmed: true,
-      updatedAt: 123,
-    },
-    { idempotencyKey: expect.any(String) }
-  )
+  expect(mockUseLiveQuery.mock.calls.at(-1)![1]).toEqual(["room", 0, true, 0, true])
+  await act(async () => {
+    await resolveRemoteRecovery(job, "dismiss")
+  })
+  expect(mockUseLiveQuery.mock.calls.at(-1)![1]).toEqual(["room", 0, true, 1, true])
 })
 
 it("reports a failed Host read without exposing unrelated local jobs", async () => {

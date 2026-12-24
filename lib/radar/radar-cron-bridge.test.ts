@@ -1,8 +1,13 @@
+/** @jest-environment jsdom */
+import "fake-indexeddb/auto"
 import {
-  syncRadarCronToScheduler,
+  reconcileRadarSchedule,
   resolveRadarCron,
+  saveRadarSettings,
+  syncRadarCronToScheduler,
   RADAR_REPORT_TASK_ID,
 } from "./radar-cron-bridge"
+import { getSettings, saveSettings } from "@/lib/db/settings"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { validateCronExpression } from "@/lib/scheduler/cron-parser"
 
@@ -11,6 +16,7 @@ it("removes an existing schedule when the master switch is disabled", async () =
   expect((await syncRadarCronToScheduler({ mode: "daily" }, false)).action).toBe("deleted")
 })
 
+jest.mock("@/lib/db/settings", () => ({ getSettings: jest.fn(), saveSettings: jest.fn() }))
 jest.mock("@/lib/scheduler/scheduler-db", () => ({
   schedulerDb: {
     getTask: jest.fn(),
@@ -86,50 +92,95 @@ describe("syncRadarCronToScheduler", () => {
     expect((await syncRadarCronToScheduler(undefined)).action).toBe("skipped")
   })
 
-  it("upgrades legacy default Radar tasks to enable runMissedOnStartup while preserving explicit user missedRunPolicy (Wave 7 #9a)", async () => {
-    const legacyTask = {
+  it("keeps what the person set on the task itself, and the time it runs from the settings", async () => {
+    db.getTask.mockResolvedValue({
       id: RADAR_REPORT_TASK_ID,
-      type: "radar-report",
-      config: {
-        timeout: 180_000,
-        maxRetries: 1,
-        retryDelay: 60_000,
-        runMissedOnStartup: false,
-        allowConcurrent: false,
-      },
-      notification: { onStart: false, onComplete: false, onError: true },
-      tags: ["radar", "insights"],
-    }
-    db.getTask.mockResolvedValueOnce(legacyTask as never)
-    const res = await syncRadarCronToScheduler({ mode: "daily" })
-    expect(res.action).toBe("updated")
+      config: { missedRunPolicy: "skip" },
+      notification: { onStart: false, onComplete: false, onError: false },
+    } as never)
+    const schedule = { mode: "weekly" as const, timezone: "Asia/Tokyo" }
+    expect((await syncRadarCronToScheduler(schedule)).action).toBe("updated")
     expect(mockArmRadar).toHaveBeenCalledWith(
       RADAR_REPORT_TASK_ID,
       expect.objectContaining({
-        config: expect.objectContaining({
-          runMissedOnStartup: true,
-          missedRunPolicy: "latest",
-          maxMissedRuns: 1,
-        }),
+        trigger: { type: "cron", cronExpression: "0 9 * * 1", timezone: "Asia/Tokyo" },
+        payload: { schedule },
+        config: { missedRunPolicy: "skip" },
+        notification: { onStart: false, onComplete: false, onError: false },
       })
     )
+  })
+})
 
-    // Explicit user choice ("skip") must be preserved untouched.
-    mockArmRadar.mockClear()
-    const userCustomTask = {
-      ...legacyTask,
-      config: { ...legacyTask.config, runMissedOnStartup: false, missedRunPolicy: "skip" },
-    }
-    db.getTask.mockResolvedValueOnce(userCustomTask as never)
-    await syncRadarCronToScheduler({ mode: "daily" })
-    expect(mockArmRadar).toHaveBeenCalledWith(
-      RADAR_REPORT_TASK_ID,
-      expect.objectContaining({
-        config: expect.objectContaining({
-          runMissedOnStartup: false,
-          missedRunPolicy: "skip",
-        }),
-      })
+const settings = (mode: "off" | "daily" | "weekly", enabled = true) => ({
+  enabled,
+  windowDays: 14,
+  schedule: { mode },
+})
+
+describe("saveRadarSettings", () => {
+  // R11: the panel used to save first and sync only while it was still mounted.
+  it("saves and brings the schedule in line as one operation", async () => {
+    db.getTask.mockResolvedValue(null)
+    expect((await saveRadarSettings(settings("daily"))).action).toBe("created")
+    expect(saveSettings).toHaveBeenCalledWith(
+      { attentionRadar: settings("daily") },
+      { scope: expect.objectContaining({ assertActive: expect.any(Function) }) }
     )
+    expect(mockCreateRadar).toHaveBeenCalledTimes(1)
+
+    db.getTask.mockResolvedValue({ id: RADAR_REPORT_TASK_ID } as never)
+    expect((await saveRadarSettings(settings("off"))).action).toBe("deleted")
+    expect(mockDeleteRadar).toHaveBeenCalledWith(RADAR_REPORT_TASK_ID)
+  })
+
+  it("saves nothing for a cron expression that cannot run", async () => {
+    mockValidate.mockReturnValue({ valid: false })
+    expect(
+      await saveRadarSettings({
+        enabled: true,
+        windowDays: 14,
+        schedule: { mode: "custom", customCron: " every day " },
+      })
+    ).toEqual({ action: "invalid", invalidExpression: "every day" })
+    expect(saveSettings).not.toHaveBeenCalled()
+  })
+
+  it("reports a scheduler that refuses, rather than calling it saved", async () => {
+    db.getTask.mockResolvedValue(null)
+    mockCreateRadar.mockRejectedValueOnce(new Error("scheduler refused"))
+    await expect(saveRadarSettings(settings("daily"))).rejects.toThrow("scheduler refused")
+  })
+})
+
+describe("reconcileRadarSchedule", () => {
+  const stored = (radar: ReturnType<typeof settings> | undefined, applied?: unknown) => {
+    jest.mocked(getSettings).mockResolvedValue({ attentionRadar: radar } as never)
+    db.getTask.mockResolvedValue(
+      applied === undefined
+        ? null
+        : ({ id: RADAR_REPORT_TASK_ID, payload: { schedule: applied } } as never)
+    )
+  }
+
+  it("applies at start what the last save did not get through", async () => {
+    stored(settings("daily"))
+    expect((await reconcileRadarSchedule()).action).toBe("created")
+    stored(settings("weekly"), { mode: "daily" })
+    expect((await reconcileRadarSchedule()).action).toBe("updated")
+    stored(settings("off"), { mode: "daily" })
+    expect((await reconcileRadarSchedule()).action).toBe("deleted")
+    stored(settings("daily", false), { mode: "daily" })
+    expect((await reconcileRadarSchedule()).action).toBe("deleted")
+  })
+
+  it("leaves alone a task that was built from the present settings, or a radar never set up", async () => {
+    stored(settings("daily"), { mode: "daily" })
+    expect((await reconcileRadarSchedule()).action).toBe("skipped")
+    stored(undefined)
+    expect((await reconcileRadarSchedule()).action).toBe("skipped")
+    expect(mockArmRadar).not.toHaveBeenCalled()
+    expect(mockCreateRadar).not.toHaveBeenCalled()
+    expect(mockDeleteRadar).not.toHaveBeenCalled()
   })
 })

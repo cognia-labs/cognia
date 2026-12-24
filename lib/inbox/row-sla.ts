@@ -7,7 +7,7 @@
  * overdue, or due within {@link SLA_NEAR_DUE_MS}. Everything else stays quiet.
  */
 
-import { isOverdue } from "@/lib/connectors/sla"
+import { isOverdue } from "@/lib/db/conversation-overrides"
 import type { ConversationOverrideRow } from "@/lib/db/connector-types"
 
 /** A reply due within this window is flagged on the row. */

@@ -22,10 +22,20 @@ import {
 import { invokeMcpTool, type InvokeMcpToolInput, type InvokeMcpToolResult } from "@/lib/mcp/invoke"
 import type { McpServer } from "@cognia/agent-config-types"
 import type {
+  RadarCoverageReason,
   RadarDataItem,
   RadarExternalSourcesSettings,
+  RadarSourceCoverage,
 } from "@cognia/plugin-contract/types/radar/index"
 import { getDb } from "@/lib/db/schema"
+import { deviceTimeZone } from "@/lib/profile/timezone"
+import {
+  overdueFrom,
+  parseCalendarEvents,
+  parseMoment,
+  planAgenda,
+  type CalendarEvent,
+} from "./calendar"
 import {
   PERSONAL_DATA_SOURCE_PRESETS,
   findPersonalSourceMcpServer,
@@ -35,7 +45,15 @@ import {
 
 const DEFAULT_SOURCE_TIMEOUT_MS = 5_000
 const CALENDAR_LOOKAHEAD_MS = 48 * 60 * 60 * 1_000
-const MAX_ITEMS_PER_SIGNAL = 8
+/** What each service is asked for: conflicts and overdue work are looked for in all of it. */
+const EVENTS_PER_READ = 50
+const MAILS_PER_READ = 20
+const TASK_LISTS_PER_READ = 20
+const TASKS_PER_READ = 20
+/** What reaches the briefing; the rest is counted, not dropped in silence. */
+const MAX_EVENTS = 12
+const MAX_MAILS_PER_SOURCE = 8
+const MAX_TASKS_PER_SOURCE = 8
 const MAX_SUMMARY_CHARS = 220
 
 export interface ExternalRadarSignalDeps {
@@ -147,8 +165,15 @@ export interface CollectExternalRadarOptions {
   now?: number
   signal?: AbortSignal
   timeoutMs?: number
-  hostAvailable?: boolean
+  /** The person's zone, for the times a summary names. Defaults to the device's. */
+  timeZone?: string
   deps?: ExternalRadarSignalDeps
+}
+
+export interface ExternalRadarSignals {
+  items: RadarDataItem[]
+  /** One row per enabled source: what was read of it, and what was not. */
+  sources: RadarSourceCoverage[]
 }
 
 function throwIfAborted(signal?: AbortSignal): void {
@@ -239,6 +264,30 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined
 }
 
+const NOTHING_FOUND = /^(?:no\b|0 |none\b|there are no\b)/i
+
+/**
+ * The rows of one answer, or `null` for an answer this reader cannot make out:
+ * a shape it does not know is not an empty calendar.
+ */
+function readRows(result: InvokeMcpToolResult | undefined): Record<string, unknown>[] | null {
+  if (!result || result.isError) return null
+  const payload = parseMcpToolPayload(result)
+  if (typeof payload === "string" && !NOTHING_FOUND.test(payload)) return null
+  return extractRecords(payload)
+}
+
+/** Whether the service says there is more than it returned. */
+function hasMore(result: InvokeMcpToolResult | undefined): boolean {
+  if (!result) return false
+  const payload = asRecord(parseMcpToolPayload(result))
+  if (!payload) return false
+  return (
+    Boolean(payload["@odata.nextLink"] ?? payload.nextPageToken) ||
+    (Array.isArray(payload.partialFailures) && payload.partialFailures.length > 0)
+  )
+}
+
 function extractRecords(data: unknown): Record<string, unknown>[] {
   if (Array.isArray(data)) {
     return data.map(asRecord).filter((row): row is Record<string, unknown> => Boolean(row))
@@ -288,171 +337,90 @@ function pickString(rec: Record<string, unknown>, keys: readonly string[]): stri
   for (const key of keys) {
     const val = rec[key]
     if (typeof val === "string" && val.trim()) return val.trim()
-    const nested = asRecord(val)
-    if (nested) {
-      for (const inner of ["dateTime", "date", "timestamp", "text", "name", "subject"]) {
-        if (typeof nested[inner] === "string" && (nested[inner] as string).trim()) {
-          return (nested[inner] as string).trim()
-        }
-      }
-    }
   }
   return ""
 }
 
-function parseTimestamp(value: unknown): number | undefined {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return value > 1e11 ? value : value * 1000
-  }
-  if (typeof value === "string" && value.trim()) {
-    const asNum = Number(value.trim())
-    if (Number.isFinite(asNum) && asNum > 0) {
-      return asNum > 1e11 ? asNum : asNum * 1000
-    }
-    const parsed = Date.parse(value.trim())
-    if (!Number.isNaN(parsed)) return parsed
-  }
-  const nested = asRecord(value)
-  if (nested) {
-    return (
-      parseTimestamp(nested.dateTime) ??
-      parseTimestamp(nested.timestamp) ??
-      parseTimestamp(nested.date)
-    )
-  }
-  return undefined
+/** What one source gave: rows for the merged agenda, items of its own, and what it held back. */
+interface SourceRead {
+  events: CalendarEvent[]
+  items: RadarDataItem[]
+  /** One entry per read the source needed; `false` when that read failed. */
+  reads: boolean[]
+  omitted: number
+  truncated: boolean
 }
 
-function extractCalendarItems(
-  sourceId: PersonalDataSourceId,
-  sourceLabel: string,
-  payload: unknown,
-  now: number
-): RadarDataItem[] {
-  const rows = extractRecords(payload).slice(0, MAX_ITEMS_PER_SIGNAL)
-  const parsed: Array<{
-    id: string
-    title: string
-    startMs?: number
-    endMs?: number
-    when: string
-  }> = []
+class SourceNotConnectedError extends Error {}
 
-  rows.forEach((row, idx) => {
-    const title = pickString(row, ["summary", "subject", "title", "name"])
-    if (!title) return
-    const startMs = parseTimestamp(row.start ?? row.start_time ?? row.startTime)
-    const endMs = parseTimestamp(row.end ?? row.end_time ?? row.endTime)
-    const when = pickString(row, ["start", "start_time", "startTime"])
-    const id = pickString(row, ["id", "event_id", "eventId"]) || `ev${idx}`
-    parsed.push({ id, title, startMs, endMs, when })
-  })
-
-  // Detect overlapping meetings within the collected window.
-  const conflictIds = new Set<string>()
-  for (let i = 0; i < parsed.length; i += 1) {
-    for (let j = i + 1; j < parsed.length; j += 1) {
-      const a = parsed[i]
-      const b = parsed[j]
-      if (
-        a.startMs !== undefined &&
-        a.endMs !== undefined &&
-        b.startMs !== undefined &&
-        b.endMs !== undefined &&
-        a.startMs < b.endMs &&
-        b.startMs < a.endMs
-      ) {
-        conflictIds.add(a.id)
-        conflictIds.add(b.id)
-      }
-    }
-  }
-
-  const out: RadarDataItem[] = []
-  for (const entry of parsed) {
-    const isConflict = conflictIds.has(entry.id)
-    const prefix = isConflict
-      ? `Calendar conflict (${sourceLabel})`
-      : `Upcoming calendar event (${sourceLabel})`
-    const text = scrubExternalSummary(
-      entry.when ? `${prefix}: ${entry.title} at ${entry.when}` : `${prefix}: ${entry.title}`
-    )
-    if (!text) continue
-    out.push({
-      id: `ext:${sourceId}:calendar:${stableExternalItemKey(entry.id)}`,
-      text,
-      source: "external",
-      at: entry.startMs && entry.startMs <= now ? entry.startMs : now,
-      importance: isConflict ? 9 : 7,
-      kind: isConflict ? "external-calendar-conflict" : "external-calendar",
-    })
-  }
-  return out
+function emptyRead(): SourceRead {
+  return { events: [], items: [], reads: [], omitted: 0, truncated: false }
 }
 
-function extractEmailItems(
+function addMails(
+  into: SourceRead,
   sourceId: PersonalDataSourceId,
   sourceLabel: string,
-  payload: unknown,
+  rows: readonly Record<string, unknown>[],
   now: number
-): RadarDataItem[] {
-  const parsedRows =
-    typeof payload === "string" ? extractGmailTextRecords(payload) : extractRecords(payload)
-  const rows = parsedRows.slice(0, MAX_ITEMS_PER_SIGNAL)
-  const out: RadarDataItem[] = []
-  rows.forEach((row, idx) => {
+): void {
+  const mails = rows.flatMap((row, idx) => {
     // Never fall back to raw message body `snippet`.
     const subject = pickString(row, ["subject", "title", "name"])
-    if (!subject) return
-    const id = pickString(row, ["id", "threadId", "messageId"]) || `mail${idx}`
-    const receivedMs =
-      parseTimestamp(row.receivedDateTime ?? row.internalDate ?? row.date ?? row.receivedAt) ?? now
+    if (!subject) return []
     const text = scrubExternalSummary(`Unread email awaiting reply (${sourceLabel}): ${subject}`)
-    if (!text) return
-    out.push({
+    if (!text) return []
+    const id = pickString(row, ["id", "threadId", "messageId"]) || `mail${idx}`
+    const received = parseMoment(
+      row.receivedDateTime ?? row.internalDate ?? row.date ?? row.receivedAt
+    )
+    const item: RadarDataItem = {
       id: `ext:${sourceId}:email:${stableExternalItemKey(id)}`,
       text,
       source: "external",
-      at: receivedMs,
+      at: received?.at ?? now,
       importance: 8,
       kind: "external-email",
-    })
+    }
+    return [item]
   })
-  return out
+  into.items.push(...mails.slice(0, MAX_MAILS_PER_SOURCE))
+  into.omitted += Math.max(0, mails.length - MAX_MAILS_PER_SOURCE)
 }
 
-function extractTaskItems(
+function addTasks(
+  into: SourceRead,
   sourceId: PersonalDataSourceId,
   sourceLabel: string,
-  payload: unknown,
+  rows: readonly Record<string, unknown>[],
   now: number
-): RadarDataItem[] {
-  const rows = extractRecords(payload).slice(0, MAX_ITEMS_PER_SIGNAL)
-  const out: RadarDataItem[] = []
-  rows.forEach((row, idx) => {
+): void {
+  const tasks = rows.flatMap((row, idx) => {
     const summary = pickString(row, ["summary", "title", "subject", "name"])
-    if (!summary) return
-    const id = pickString(row, ["guid", "id", "taskId", "task_guid"]) || `task${idx}`
-    const dueStr = pickString(row, ["due", "dueDateTime", "due_time", "dueAt"])
-    const dueMs = parseTimestamp(row.due ?? row.dueDateTime ?? row.due_time ?? row.dueAt)
-    const overdue = dueMs !== undefined && dueMs < now
-    const prefix = overdue
-      ? `Overdue external task (${sourceLabel})`
-      : `Pending external task (${sourceLabel})`
+    if (!summary) return []
+    const due = parseMoment(row.due ?? row.dueDateTime ?? row.due_time ?? row.due_at ?? row.dueAt)
+    const overdueAt = overdueFrom(due)
+    const overdue = overdueAt !== undefined && overdueAt < now
+    const label = overdue ? "Overdue external task" : "Pending external task"
     const text = scrubExternalSummary(
-      dueStr ? `${prefix}: ${summary} (due ${dueStr})` : `${prefix}: ${summary}`
+      `${label} (${sourceLabel}): ${summary}${due ? ` (due ${due.raw})` : ""}`
     )
-    if (!text) return
-    out.push({
+    if (!text) return []
+    const id = pickString(row, ["guid", "id", "taskId", "task_guid"]) || `task${idx}`
+    const item: RadarDataItem = {
       id: `ext:${sourceId}:task:${stableExternalItemKey(id)}`,
       text,
       source: "external",
-      at: dueMs && dueMs <= now ? dueMs : now,
+      at: overdue ? overdueAt : now,
       importance: overdue ? 9 : 8,
       kind: "external-task",
-    })
+    }
+    return [{ item, dueAt: overdueAt ?? Infinity }]
   })
-  return out
+  // The most overdue first, then the soonest due.
+  tasks.sort((a, b) => a.dueAt - b.dueAt)
+  into.items.push(...tasks.slice(0, MAX_TASKS_PER_SOURCE).map((task) => task.item))
+  into.omitted += Math.max(0, tasks.length - MAX_TASKS_PER_SOURCE)
 }
 
 function isUsableMcpServer(server: McpServer | undefined): server is McpServer {
@@ -461,256 +429,285 @@ function isUsableMcpServer(server: McpServer | undefined): server is McpServer {
   return trustState === "trusted" || trustState === "legacy"
 }
 
-async function collectFromLark(
+async function readLark(
   now: number,
   timeoutMs: number,
-  signal: AbortSignal,
   deps: ExternalRadarSignalDeps
-): Promise<RadarDataItem[]> {
+): Promise<SourceRead> {
   const exec = deps.execLarkCli ?? execLarkCli
-  const items: RadarDataItem[] = []
-  const [agendaRes, taskRes] = await Promise.all([
-    exec({
-      args: ["calendar", "+agenda"],
-      identity: "user",
-      timeoutMs,
-    }).catch(() => undefined),
-    exec({
-      args: ["task", "+get-my-tasks", "--complete=false", "--page-limit", "15"],
-      identity: "user",
-      timeoutMs,
-    }).catch(() => undefined),
-  ])
-  if (signal.aborted) return items
-  if (agendaRes?.status === "ok") {
-    items.push(...extractCalendarItems("lark", "Lark", agendaRes.data, now))
-  }
-  if (taskRes?.status === "ok") {
-    items.push(...extractTaskItems("lark", "Lark", taskRes.data, now))
-  }
-  return items
-}
-
-async function collectFromGmail(
-  now: number,
-  timeoutMs: number,
-  signal: AbortSignal,
-  deps: ExternalRadarSignalDeps
-): Promise<RadarDataItem[]> {
-  const findServer = deps.findMcpServer ?? findPersonalSourceMcpServer
-  const invoke = deps.invokeMcpTool ?? invokeMcpTool
-  const listTools = deps.listCachedTools ?? ((srv: McpServer) => defaultListCachedTools(srv, now))
-  const server = await findServer("gmail")
-  if (!isUsableMcpServer(server)) return []
-  const advertised = await listTools(server).catch(() => [])
-  const { res } = await invokeResolvedMcpTool(
-    invoke,
-    server,
-    advertised,
-    ["search_emails"],
-    { query: "is:unread newer_than:7d", maxResults: MAX_ITEMS_PER_SIGNAL },
-    signal,
-    timeoutMs
+  const read = emptyRead()
+  const [agenda, tasks] = await Promise.all(
+    [
+      // `+agenda` covers today only unless it is given both ends.
+      [
+        "calendar",
+        "+agenda",
+        "--start",
+        toRfc3339Seconds(now),
+        "--end",
+        toRfc3339Seconds(now + CALENDAR_LOOKAHEAD_MS),
+      ],
+      ["task", "+get-my-tasks", "--complete=false", "--page-limit", String(TASKS_PER_READ)],
+    ].map((args) => exec({ args, identity: "user", timeoutMs }).catch(() => undefined))
   )
-  if (!res || res.isError) return []
-  return extractEmailItems("gmail", "Gmail", parseMcpToolPayload(res), now)
+  read.reads.push(agenda?.status === "ok", tasks?.status === "ok")
+  if (agenda?.status === "ok") {
+    read.events.push(...parseCalendarEvents("lark", extractRecords(agenda.data)))
+  }
+  if (tasks?.status === "ok") {
+    addTasks(read, "lark", "Lark", extractRecords(tasks.data), now)
+  }
+  return read
 }
 
-async function collectFromGoogleCalendar(
+/** The MCP server a source goes through, ready to call its read-only tools. */
+async function openMcpSource(
+  sourceId: PersonalDataSourceId,
   now: number,
   timeoutMs: number,
   signal: AbortSignal,
   deps: ExternalRadarSignalDeps
-): Promise<RadarDataItem[]> {
+) {
   const findServer = deps.findMcpServer ?? findPersonalSourceMcpServer
   const invoke = deps.invokeMcpTool ?? invokeMcpTool
   const listTools = deps.listCachedTools ?? ((srv: McpServer) => defaultListCachedTools(srv, now))
-  const server = await findServer("google-calendar")
-  if (!isUsableMcpServer(server)) return []
+  const server = await findServer(sourceId)
+  if (!isUsableMcpServer(server)) throw new SourceNotConnectedError()
   const advertised = await listTools(server).catch(() => [])
-  const { res } = await invokeResolvedMcpTool(
-    invoke,
-    server,
-    advertised,
-    ["list-events"],
-    {
-      calendarId: "primary",
-      timeMin: toRfc3339Seconds(now),
-      timeMax: toRfc3339Seconds(now + CALENDAR_LOOKAHEAD_MS),
-    },
-    signal,
-    timeoutMs
-  )
-  if (!res || res.isError) return []
-  return extractCalendarItems("google-calendar", "Google Calendar", parseMcpToolPayload(res), now)
+  const call = (candidates: readonly string[], args: Record<string, unknown>) =>
+    invokeResolvedMcpTool(invoke, server, advertised, candidates, args, signal, timeoutMs).then(
+      ({ res }) => res
+    )
+  return { advertised, call }
 }
 
-async function collectFromOutlook(
+type McpSource = Awaited<ReturnType<typeof openMcpSource>>
+
+async function readGmail(source: McpSource, now: number): Promise<SourceRead> {
+  const read = emptyRead()
+  const res = await source.call(["search_emails"], {
+    query: "is:unread newer_than:7d",
+    maxResults: MAILS_PER_READ,
+  })
+  const text = res && !res.isError ? parseMcpToolPayload(res) : undefined
+  // This server writes its errors as ordinary text, so text without a single
+  // message in it is not an empty inbox.
+  const written = typeof text === "string" ? extractGmailTextRecords(text) : []
+  const rows = written.length > 0 ? written : readRows(res)
+  read.reads.push(rows !== null)
+  addMails(read, "gmail", "Gmail", rows ?? [], now)
+  read.truncated = (rows?.length ?? 0) >= MAILS_PER_READ
+  return read
+}
+
+async function readGoogleCalendar(source: McpSource, now: number): Promise<SourceRead> {
+  const read = emptyRead()
+  const res = await source.call(["list-events"], {
+    calendarId: "primary",
+    timeMin: toRfc3339Seconds(now),
+    timeMax: toRfc3339Seconds(now + CALENDAR_LOOKAHEAD_MS),
+  })
+  const rows = readRows(res)
+  read.reads.push(rows !== null)
+  read.events.push(...parseCalendarEvents("google-calendar", rows ?? []))
+  read.truncated = hasMore(res)
+  return read
+}
+
+async function readOutlook(
+  source: McpSource,
   now: number,
-  timeoutMs: number,
-  signal: AbortSignal,
-  deps: ExternalRadarSignalDeps
-): Promise<RadarDataItem[]> {
-  const findServer = deps.findMcpServer ?? findPersonalSourceMcpServer
-  const invoke = deps.invokeMcpTool ?? invokeMcpTool
-  const listTools = deps.listCachedTools ?? ((srv: McpServer) => defaultListCachedTools(srv, now))
-  const server = await findServer("outlook")
-  if (!isUsableMcpServer(server)) return []
-  const advertised = await listTools(server).catch(() => [])
+  signal: AbortSignal
+): Promise<SourceRead> {
+  const read = emptyRead()
   const startIso = new Date(now).toISOString()
   const endIso = new Date(now + CALENDAR_LOOKAHEAD_MS).toISOString()
-
-  const calResolution = resolveAdvertisedToolName(advertised, [
+  const view = resolveAdvertisedToolName(source.advertised, [
     "get-calendar-view",
     "list-calendar-events",
   ])
-  const usesCalendarView = normalizePersonalToolName(calResolution.toolName) === "get_calendar_view"
-  const calArgs = usesCalendarView
-    ? { startDateTime: startIso, endDateTime: endIso }
-    : {
-        filter: `start/dateTime ge '${startIso}' and start/dateTime le '${endIso}'`,
-        top: MAX_ITEMS_PER_SIGNAL,
-      }
-
-  const invokeOutlookCalendar = async () => {
-    const primary = await invokeResolvedMcpTool(
-      invoke,
-      server,
-      advertised,
-      ["get-calendar-view", "list-calendar-events"],
-      calArgs,
-      signal,
-      timeoutMs
-    )
-    if (
-      !signal.aborted &&
-      usesCalendarView &&
-      !calResolution.matchedFromCache &&
-      isUnknownToolError(primary.res)
-    ) {
-      return invokeResolvedMcpTool(
-        invoke,
-        server,
-        advertised,
-        ["list-calendar-events"],
-        {
-          filter: `start/dateTime ge '${startIso}' and start/dateTime le '${endIso}'`,
-          top: MAX_ITEMS_PER_SIGNAL,
-        },
-        signal,
-        timeoutMs
-      )
-    }
-    return primary
+  const listEvents = () =>
+    source.call(["list-calendar-events"], {
+      // Whatever still runs at `now` counts too, so the end is compared.
+      filter: `end/dateTime ge '${startIso}' and start/dateTime le '${endIso}'`,
+      top: EVENTS_PER_READ,
+    })
+  const readCalendar = async () => {
+    if (normalizePersonalToolName(view.toolName) !== "get_calendar_view") return listEvents()
+    const res = await source.call(["get-calendar-view"], {
+      startDateTime: startIso,
+      endDateTime: endIso,
+      top: EVENTS_PER_READ,
+    })
+    return !signal.aborted && !view.matchedFromCache && isUnknownToolError(res) ? listEvents() : res
   }
 
-  const [{ res: calRes }, { res: mailRes }, { res: listsRes }] = await Promise.all([
-    invokeOutlookCalendar(),
-    invokeResolvedMcpTool(
-      invoke,
-      server,
-      advertised,
-      ["list-mail-messages"],
-      { filter: "isRead eq false", top: MAX_ITEMS_PER_SIGNAL },
-      signal,
-      timeoutMs
-    ),
-    invokeResolvedMcpTool(
-      invoke,
-      server,
-      advertised,
-      ["list-todo-task-lists"],
-      { top: 5 },
-      signal,
-      timeoutMs
-    ),
+  const [calendar, mail, lists] = await Promise.all([
+    readCalendar(),
+    source.call(["list-mail-messages"], { filter: "isRead eq false", top: MAILS_PER_READ }),
+    source.call(["list-todo-task-lists"], { top: TASK_LISTS_PER_READ }),
   ])
 
-  const items: RadarDataItem[] = []
-  if (calRes && !calRes.isError) {
-    items.push(...extractCalendarItems("outlook", "Outlook", parseMcpToolPayload(calRes), now))
-  }
-  if (mailRes && !mailRes.isError) {
-    items.push(...extractEmailItems("outlook", "Outlook", parseMcpToolPayload(mailRes), now))
-  }
-  if (listsRes && !listsRes.isError && !signal.aborted) {
-    const taskListIds = extractRecords(parseMcpToolPayload(listsRes))
-      .map((row) => pickString(row, ["id", "todoTaskListId"]))
-      .filter((id): id is string => Boolean(id))
-      .slice(0, 3)
-    const taskResults = await Promise.all(
-      taskListIds.map((todoTaskListId) =>
-        invokeResolvedMcpTool(
-          invoke,
-          server,
-          advertised,
-          ["list-todo-tasks"],
-          {
+  const events = readRows(calendar)
+  const mails = readRows(mail)
+  const taskLists = readRows(lists)
+  read.reads.push(events !== null, mails !== null, taskLists !== null)
+  read.events.push(...parseCalendarEvents("outlook", events ?? []))
+  addMails(read, "outlook", "Outlook", mails ?? [], now)
+
+  const listIds = (taskLists ?? [])
+    .map((row) => pickString(row, ["id", "todoTaskListId"]))
+    .filter(Boolean)
+  const perList = signal.aborted
+    ? []
+    : await Promise.all(
+        listIds.map((todoTaskListId) =>
+          source.call(["list-todo-tasks"], {
             todoTaskListId,
             filter: "status ne 'completed'",
-            top: MAX_ITEMS_PER_SIGNAL,
-          },
-          signal,
-          timeoutMs
+            top: TASKS_PER_READ,
+          })
         )
       )
-    )
-    for (const { res: taskRes } of taskResults) {
-      if (taskRes && !taskRes.isError) {
-        items.push(...extractTaskItems("outlook", "Outlook", parseMcpToolPayload(taskRes), now))
-      }
+  const tasks = perList.map(readRows)
+  if (tasks.length > 0) read.reads.push(tasks.every((rows) => rows !== null))
+  addTasks(
+    read,
+    "outlook",
+    "Outlook",
+    tasks.flatMap((rows) => rows ?? []),
+    now
+  )
+  read.truncated = [calendar, mail, lists, ...perList].some(hasMore)
+  return read
+}
+
+function agendaItems(
+  events: readonly CalendarEvent[],
+  now: number,
+  timeZone: string
+): { items: RadarDataItem[]; omitted: Map<PersonalDataSourceId, number> } {
+  const omitted = new Map<PersonalDataSourceId, number>()
+  const items: RadarDataItem[] = []
+  for (const event of planAgenda(events, now, timeZone)) {
+    const [sourceId] = event.sources
+    if (items.length >= MAX_EVENTS) {
+      omitted.set(sourceId, (omitted.get(sourceId) ?? 0) + 1)
+      continue
     }
+    const conflict = event.overlaps.length > 0
+    const label = conflict ? "Calendar conflict" : "Upcoming calendar event"
+    const others = event.overlaps.slice(0, 2).join(" and ")
+    const more = event.overlaps.length - 2
+    const text = scrubExternalSummary(
+      `${label} (${event.sources.map((id) => SOURCE_LABELS[id]).join(", ")}): ${event.title}` +
+        (event.when ? ` at ${event.when}` : "") +
+        (conflict ? `, overlaps ${others}${more > 0 ? ` and ${more} more` : ""}` : "")
+    )
+    if (!text) continue
+    items.push({
+      id: `ext:${sourceId}:calendar:${stableExternalItemKey(event.id)}`,
+      text,
+      source: "external",
+      at: event.startsAt !== undefined && event.startsAt <= now ? event.startsAt : now,
+      importance: conflict ? 9 : 7,
+      kind: conflict ? "external-calendar-conflict" : "external-calendar",
+    })
   }
-  return items
+  return { items, omitted }
+}
+
+function coverageOf(
+  source: PersonalDataSourceId,
+  read: SourceRead,
+  omitted: number,
+  timedOut: boolean
+): RadarSourceCoverage {
+  const failed = read.reads.filter((ok) => !ok).length
+  const reason: RadarCoverageReason | undefined =
+    failed > 0 ? (timedOut ? "timeout" : "failed") : read.truncated ? "truncated" : undefined
+  return {
+    source,
+    status:
+      failed > 0 && failed === read.reads.length
+        ? "unavailable"
+        : reason || omitted > 0
+          ? "partial"
+          : "ok",
+    ...(reason ? { reason } : {}),
+    ...(omitted > 0 ? { omitted } : {}),
+  }
 }
 
 /**
- * Collect read-only external calendar, unread mail, and task signals for the
- * sources opted into Attention Radar. Fails soft per source so an expired token
- * or offline server never blocks local Radar generation.
+ * Read calendars, unread mail and tasks from the sources the person opted in.
+ * One that cannot be read never blocks the others, and is reported as such: an
+ * empty answer and no answer are different things to a briefing.
  */
 export async function collectExternalRadarSignals(
   options: CollectExternalRadarOptions = {}
-): Promise<RadarDataItem[]> {
+): Promise<ExternalRadarSignals> {
   throwIfAborted(options.signal)
-  if (options.hostAvailable === false) return []
-  const enabled = options.enabledSources
-  if (!enabled) return []
-
+  const enabled = options.enabledSources ?? {}
   const activeSources = PERSONAL_DATA_SOURCE_PRESETS.map((preset) => preset.id).filter(
     (id) => enabled[id] === true
   )
-  if (activeSources.length === 0) return []
-
   const now = options.now ?? Date.now()
   const timeoutMs = options.timeoutMs ?? DEFAULT_SOURCE_TIMEOUT_MS
   const deps = options.deps ?? {}
 
-  const batches = await Promise.all(
+  const results = await Promise.all(
     activeSources.map(async (sourceId) => {
       const timed = createTimedSignal(options.signal, timeoutMs)
       try {
-        switch (sourceId) {
-          case "lark":
-            return await collectFromLark(now, timeoutMs, timed.signal, deps)
-          case "gmail":
-            return await collectFromGmail(now, timeoutMs, timed.signal, deps)
-          case "google-calendar":
-            return await collectFromGoogleCalendar(now, timeoutMs, timed.signal, deps)
-          case "outlook":
-            return await collectFromOutlook(now, timeoutMs, timed.signal, deps)
+        let read: SourceRead
+        if (sourceId === "lark") {
+          read = await readLark(now, timeoutMs, deps)
+        } else {
+          const source = await openMcpSource(sourceId, now, timeoutMs, timed.signal, deps)
+          read =
+            sourceId === "gmail"
+              ? await readGmail(source, now)
+              : sourceId === "google-calendar"
+                ? await readGoogleCalendar(source, now)
+                : await readOutlook(source, now, timed.signal)
         }
+        return { sourceId, read, timedOut: timed.signal.aborted }
       } catch (err) {
         if (options.signal?.aborted) throw err
-        return []
+        const failure: RadarCoverageReason =
+          err instanceof SourceNotConnectedError
+            ? "not-connected"
+            : timed.signal.aborted
+              ? "timeout"
+              : "failed"
+        return { sourceId, failure }
       } finally {
         timed.dispose()
       }
     })
   )
-
   throwIfAborted(options.signal)
-  return batches.flat()
+
+  const reads = results.flatMap(({ read }) => (read ? [read] : []))
+  const agenda = agendaItems(
+    reads.flatMap((read) => read.events),
+    now,
+    options.timeZone ?? deviceTimeZone()
+  )
+  return {
+    items: [...agenda.items, ...reads.flatMap((read) => read.items)],
+    sources: results.map(({ sourceId, read, timedOut, failure }) =>
+      read
+        ? coverageOf(
+            sourceId,
+            read,
+            read.omitted + (agenda.omitted.get(sourceId) ?? 0),
+            timedOut === true
+          )
+        : { source: sourceId, status: "unavailable", reason: failure }
+    ),
+  }
 }
 
 const SOURCE_LABELS: Record<PersonalDataSourceId, string> = {
@@ -720,23 +717,23 @@ const SOURCE_LABELS: Record<PersonalDataSourceId, string> = {
   outlook: "Outlook / Microsoft 365",
 }
 
-const KIND_LABELS: Record<string, string> = {
-  calendar: "calendar event",
-  email: "unread email",
-  task: "task",
-}
+export type ExternalRadarItemKind = "calendar" | "email" | "task"
+
+const ITEM_KINDS: ReadonlySet<string> = new Set<ExternalRadarItemKind>([
+  "calendar",
+  "email",
+  "task",
+])
 
 /**
- * Describe an external Radar source reference without storing or re-displaying
- * cached message/event bodies (B1 zero-copy invariant).
+ * What a stored external reference points at: the service and the kind of item.
+ * Nothing of its content is kept (B1 zero-copy invariant), so there is no more
+ * to say about it here.
  */
-export function describeExternalRadarSource(id: string): string | null {
-  const parts = id.split(":")
-  if (parts.length < 4 || parts[0] !== "ext") return null
-  const sourceId = parts[1] as PersonalDataSourceId
-  const kind = parts[2]
-  const sourceLabel = SOURCE_LABELS[sourceId]
-  const kindLabel = KIND_LABELS[kind]
-  if (!sourceLabel || !kindLabel) return null
-  return `${sourceLabel} ${kindLabel} (live external source; open ${sourceLabel} to inspect current content)`
+export function parseExternalRadarSource(
+  id: string
+): { sourceId: PersonalDataSourceId; kind: ExternalRadarItemKind } | null {
+  const [prefix, sourceId, kind, key] = id.split(":")
+  if (prefix !== "ext" || !key || !(sourceId in SOURCE_LABELS) || !ITEM_KINDS.has(kind)) return null
+  return { sourceId: sourceId as PersonalDataSourceId, kind: kind as ExternalRadarItemKind }
 }

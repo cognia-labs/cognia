@@ -27774,20 +27774,42 @@
     "needsMe": {
       "actionFailed": "操作失败，请刷新后重试。",
       "actions": {
-        "acceptAndRun": "接受并执行",
         "approve": "批准",
         "deny": "拒绝",
         "dismiss": "忽略",
         "markResolved": "标为已解决",
         "open": "打开",
         "openConversation": "打开对话",
+        "openForm": "填写表单",
         "openGoal": "查看目标",
         "openTask": "查看任务",
         "replyNow": "去回复"
       },
+      "briefing": {
+        "onHost": "雷达建议保存在 {host} 上，请在那里打开此页面处理。",
+        "onPairedHost": "雷达建议保存在已配对的主机上，请在那里打开此页面处理。",
+        "settled": "这份简报没有需要你决定的事项了。"
+      },
       "detailTruncated": "提案内容过长，无法在此预览；请在宿主设备上查看详情。",
-      "emptyDescription": "当前没有等待你决策或跟进的个人责任事项。",
-      "emptyTitle": "已全部处理完毕",
+      "empty": {
+        "category": {
+          "description": "其他类别里还有事项等着你。",
+          "title": "“{category}”中没有事项"
+        },
+        "checking": {
+          "description": "部分列表尚未返回结果。",
+          "title": "还在检查…"
+        },
+        "clear": {
+          "description": "当前没有等待你决策或跟进的个人责任事项。",
+          "title": "已全部处理完毕"
+        },
+        "showAll": "显示全部（{count}）",
+        "unsure": {
+          "description": "有些内容没能读到，可能仍有事项等着你。",
+          "title": "没有可显示的事项"
+        }
+      },
       "filterAria": "筛选待处理事项",
       "filters": {
         "all": "全部",
@@ -27797,7 +27819,26 @@
         "radar_suggestion": "雷达建议",
         "sla_overdue": "超时 SLA"
       },
-      "hostRequiredAction": "请在运行雷达或连接器的宿主设备上执行此操作",
+      "fromBriefing": "来自 {date} 的简报",
+      "gaps": {
+        "failed": "{source}：读取失败",
+        "failedSince": "{source}：读取失败，显示的是 {time} 的内容",
+        "notPermitted": "{source}：此设备没有在主机上读取它的权限",
+        "retry": "重试",
+        "sources": {
+          "approvals": "主机上的审批",
+          "attention": "此设备上的审批",
+          "conversations": "超时会话",
+          "drafts": "草稿",
+          "goals": "目标",
+          "recoveries": "中断的消息",
+          "suggestions": "雷达建议",
+          "tasks": "定时任务",
+          "workflowApprovals": "工作流审批",
+          "workflowForms": "工作流表单"
+        },
+        "title": "这份列表可能不完整"
+      },
       "hostUnavailable": "连接宿主设备后才可审批请求或更新对话状态。",
       "kinds": {
         "blocked_commitment": "受阻任务",
@@ -27814,13 +27855,14 @@
       },
       "slaOverdueDetail": "回复时限已超时 {minutes} 分钟",
       "subtitle": "汇总待审批请求、外发草稿、超时回复、受阻委托与雷达建议。",
+      "taskFailed": "上次运行失败",
+      "taskNeedsApproval": "已停止：有步骤需要你审批",
       "title": "待我处理",
       "toasts": {
         "approved": "已批准请求",
         "denied": "已拒绝请求",
         "dismissed": "已忽略该事项",
         "gone": "该审批请求已处理或已过期",
-        "radarAccepted": "已从雷达建议创建目标任务",
         "refused": "宿主未能应用该决策，正在刷新列表。",
         "resolved": "已标记对话为已解决"
       }
@@ -35799,6 +35841,10 @@
         "orientationPending": "正在检查屏幕方向锁定…",
         "orientationUnavailable": "此设备无法锁定屏幕方向",
         "orientationUnlock": "允许竖屏",
+        "previewFailed": "无法启动预览：{message}",
+        "previewHostPending": "桌面端尚未收到最新保存，请稍后再运行。",
+        "previewRefused": "桌面端无法启动此预览：{detail}",
+        "previewSaveRefused": "桌面端未接受最新保存，因此没有运行：{detail}",
         "previewStarted": "预览已开始。",
         "publicationInvalidated": "工作流已保存，但因可调用接口发生变化而自动下架。请重新发布以开放新契约。",
         "redo": "重做",
@@ -46833,31 +46879,76 @@
       "description": "你采集的网页和笔记是雷达分析的素材，可以在这里选择采集哪些内容。",
       "title": "采集来源"
     },
+    "coverage": {
+      "omitted": "{source}：还有 {count} 项未处理内容没有列在这里。",
+      "partial": "{source}：{reason}。",
+      "reasons": {
+        "failed": "没有返回可用的结果",
+        "not-connected": "尚未连接",
+        "timeout": "没有及时响应",
+        "truncated": "内容超出一次读取的数量"
+      },
+      "sources": {
+        "gmail": "Gmail",
+        "google-calendar": "Google 日历",
+        "lark": "飞书",
+        "obligation": "你的草稿、回复、目标和任务",
+        "outlook": "Outlook"
+      },
+      "title": "这份报告不完整",
+      "unavailable": "没能读取{source}：{reason}。那里可能还有未处理的事项。"
+    },
     "decisions": {
       "accept": "接受并执行",
       "acceptHelp": "接受后会创建带最终确认步骤的持续目标。需要审批的工具会暂停等待你处理。执行主机必须可用；重启后可补执行尚未开始的任务。",
       "accepted": "已接受",
+      "cancelReview": "取消",
       "capture": "收集项",
       "dismiss": "忽略",
       "dismissed": "已忽略",
-      "dispatchFailed": "已保存接受的任务，但需要重试调度或由本主机恢复。",
+      "dispatchFailed": "已接受，但任务没能启动。重试会启动同一个任务。",
       "external": "外部信号",
+      "externalKind": {
+        "calendar": "{source} 中的日程。Cognia 不保存副本，请到那里核对。",
+        "email": "{source} 中的未读邮件。Cognia 不保存副本，请到那里核对。",
+        "task": "{source} 中的任务。Cognia 不保存副本，请到那里核对。"
+      },
       "failed": "未能完成此决定，请先检查任务状态再重试。",
       "history": "报告历史",
+      "historyMore": "显示更早的报告",
       "historyOption": "{date} — {verdict}",
+      "historyShown": "已显示 {shown} / {total} 份报告",
       "latest": "最新报告",
       "loading": "正在加载来源…",
       "memory": "记忆",
-      "noEvidence": "此建议未提供经过校验的来源引用。",
+      "noEvidence": "报告没有为这条建议给出依据，它只是模型的猜测。执行前请先核对指令。",
       "obligation": "待办事项",
+      "obligationKind": {
+        "draft": "等待你批准的草稿",
+        "goal": "需要你处理的目标",
+        "sla": "已超过回复时限的会话",
+        "task": "需要你处理的定时任务"
+      },
       "openSource": "打开记忆",
       "retry": "重试调度",
+      "review": "核对后执行",
+      "reviewLabel": "要 Cognia 做什么",
+      "runReviewed": "执行这条指令",
+      "settled": "这件事已经处理完，不需要再执行。",
+      "sourceNames": {
+        "gmail": "Gmail",
+        "google-calendar": "Google 日历",
+        "lark": "飞书",
+        "outlook": "Outlook"
+      },
+      "sourceSettled": "报告生成后已处理完。",
       "track": "查看任务、结果与重试操作",
-      "unavailable": "来源已删除、归档或不可用。",
+      "unavailable": "来源已删除或归档。",
+      "unreadable": "暂时读不到这个来源。",
       "viewSource": "显示当前来源"
     },
     "notify": {
-      "briefingBody": "打开「待我处理」查看最新建议与来源详情。",
+      "briefingBody": "打开“待我处理”，查看建议及其依据。",
       "briefingTitle": "个人助理简报：{count} 项待处理建议"
     },
     "panel": {
@@ -46870,6 +46961,17 @@
       "runAria": "生成新的雷达报告",
       "title": "注意力雷达"
     },
+    "schedule": {
+      "failed": "上次运行（{date}）失败：{error}",
+      "made": "上次运行（{date}）生成了报告。",
+      "next": "下一份报告：{date}",
+      "none": "目前没有排期，只有手动运行时才会生成报告。",
+      "notActive": "排期已在定时任务中暂停。",
+      "notPlanned": "排期没有下一次运行时间。",
+      "open": "在定时任务中打开",
+      "running": "正在运行。",
+      "skipped": "上次运行（{date}）没有生成报告：{reason}"
+    },
     "section": {
       "actions": "行动",
       "atAGlance": "速览",
@@ -46881,8 +46983,8 @@
       "topics": "主题"
     },
     "settings": {
-      "enabled": "启用雷达",
-      "enabledDesc": "自动生成报告并通过桌宠提示。",
+      "enabled": "定时生成报告",
+      "enabledDesc": "按下方排期生成报告。有建议时会通知你，建议会保留在“待我处理”中。",
       "externalSourceNames": {
         "gmail": "Gmail（待回复邮件）",
         "google-calendar": "Google Calendar（日程）",
@@ -46891,7 +46993,6 @@
       },
       "externalSourcesDesc": "按数据源勾选是否将只读日程、待回复邮件与外部任务摘要纳入注意力雷达。不会把邮件或日程原文副本保存到报告中。",
       "externalSourcesTitle": "纳入雷达的外部数据源",
-      "intervalDays": "最小间隔（天）",
       "personalSourcesAction": "配置数据源",
       "personalSourcesDesc": "接入飞书日历与任务、Gmail、Google Calendar 或 Outlook，让助理可读取日程、邮件与待办变化。",
       "personalSourcesLabel": "个人数据源",
@@ -46918,11 +47019,21 @@
       "description": "定期分析你采集和阅读的内容：主题、盲区与建议行动。",
       "label": "注意力雷达"
     },
+    "skip": {
+      "disabled": "雷达已关闭。",
+      "empty-result": "模型返回的内容为空。",
+      "nothing-to-report": "没有未处理的事项，近期也没有保存内容。",
+      "recent-report": "刚刚已生成过一份报告。",
+      "schedule-off": "排期已关闭。",
+      "sources-changed": "生成期间，报告所依据的内容被删除了。",
+      "sources-unavailable": "部分来源无法读取，其余来源中没有发现内容。",
+      "too-few-items": "没有未处理的事项，近期保存的内容也太少。"
+    },
     "toast": {
       "failed": "雷达运行失败：{message}",
       "generated": "已生成雷达报告。",
       "noModel": "未配置 LLM API 密钥。请在 设置 → 提供商 中添加。",
-      "skipped": "近期活动不足，暂无可报告内容。"
+      "skipped": "没有生成报告：{reason}"
     }
   },
   "regionPicker": {
@@ -49298,6 +49409,7 @@
         "no-channel": "没有连接器负责该会话",
         "no-conversation": "没有可发送的 IM 会话",
         "no-session": "该会话未绑定到聊天",
+        "nothing-to-decide": "没有等待你决定的建议",
         "notifications-disabled": "未启用通知",
         "opt-in-off": "该会话已关闭主动消息",
         "os-permission": "系统不允许 Cognia 显示通知",
@@ -56490,6 +56602,11 @@
         "hostRequiredNotice": "个人数据源配置及 CLI / MCP 连通性探测需要桌面端或已配对的常驻宿主。",
         "includeInRadarLabel": "纳入注意力雷达摘要",
         "larkSetupHint": "飞书日历与任务复用内置 lark-cli 与 Cognia 飞书连接器的用户 OAuth 授权。请先在「适配器」中完成飞书账号授权，再点击「探测验证」。",
+        "lastRead": {
+          "failed": "上次读取（{date}）失败：{reason}",
+          "never": "还没有报告读取过这个来源。",
+          "read": "上次为报告成功读取：{date}"
+        },
         "mcpAuthHint": "请在宿主终端完成交互式登录后再点击「探测验证」：",
         "openOutboundPolicy": "查看外发授权策略",
         "outboundGovernanceHint": "对外写入工具（send_email、send-mail、reply-mail-message、create-event、create-calendar-event、lark_calendar_create_event、lark_task_assign）统一受「出站收件人授权」策略约束。",
@@ -74487,7 +74604,6 @@
         "hint": "把该工作流发布为类型化可调用单元——agent 工具、类型化子工作流目标、技能。未保存的改动会先保存，发布的是已保存的工作流。用「手动触发」的输入结构与「输出」节点声明其接口。",
         "noVersions": "没有符合筛选条件的版本。",
         "notPublished": "未发布。以下仍可查看历史版本。",
-        "onHost": "该工作流在已配对的 Host 上运行。请在此保存修改，然后到 Host 上发布。",
         "preflight": {
           "credentials": "凭据",
           "eval": "评测 Eval",
@@ -74515,7 +74631,6 @@
         "publishedAs": "已发布为工具",
         "releaseNotes": "发布说明",
         "releaseNotesPlaceholder": "说明行为变化和评审证据",
-        "reloadLatest": "重新加载最新版本",
         "republish": "重新发布",
         "restoreConfirm": {
           "cancel": "取消",
@@ -74525,13 +74640,10 @@
           "title": "恢复历史版本到草稿？"
         },
         "restoreDraft": "恢复到草稿",
-        "retryTriggers": "重新更新触发器",
         "rollback": "回滚",
-        "savedElsewhere": "打开之后，该工作流又在其他地方保存过，因此没有发布任何内容。请先重新加载最新版本并确认。",
         "stagingBadge": "Staging",
         "stagingSummary": "Staging 版本 v{sequence} · 修订 {revision}",
         "title": "发布",
-        "triggersNotRegistered": "变更已生效，但触发器未能更新：{error}",
         "unknownAuthor": "未知",
         "unnamedVersion": "版本 {sequence}",
         "unpublish": "取消发布",
@@ -74727,18 +74839,7 @@
     "canvasToast": {
       "completed": "工作流执行完成",
       "exported": "已下载工作流 JSON",
-      "extractRefused": {
-        "between": "“{step}”在选中的步骤之间运行，请一并选中。",
-        "empty": "请至少选中一个要提取的步骤。触发器和输出步骤会留在当前工作流中。",
-        "entry": "“{step}”不一定与其他选中的步骤同时运行，请把它前面的分支步骤一并选中。",
-        "exit": "“{step}”之后只有部分分支会继续运行，请把该分支的其余步骤一并选中。",
-        "loopControl": "“{step}”控制着它所在的循环，不能移出该循环。",
-        "loops": "选中的步骤分属不同的循环，请只选择同一个循环里的步骤。",
-        "previous": "“{step}”直接处理上一步的结果，请将这两个步骤一起提取，或都不提取。",
-        "trigger": "“{step}”的脚本读取了当前工作流的触发器，子工作流中没有这个触发器。"
-      },
-      "extracted": "已提取为“{name}”。请先发布它，再运行当前工作流。",
-      "extractedName": "{name}（提取）",
+      "extracted": "已将选中节点提取为新的子工作流",
       "imageExportFailed": "导出工作流图片失败",
       "imageExported": "已下载工作流图片",
       "importFailed": "导入工作流 JSON 失败",
@@ -74754,7 +74855,7 @@
       "saveConflict": "该工作流已在其他编辑器中被保存。请先重新加载最新版本，避免覆盖他人改动。",
       "saveFailed": "保存工作流失败",
       "savedOk": "工作流已保存",
-      "startedOnHost": "已在桌面端开始运行",
+      "startFailed": "启动运行失败",
       "triggerRegistrationFailed": "工作流已保存，但触发器注册失败。启动时将重新尝试注册。",
       "waitingForHuman": "正在等待审批或人工输入"
     },
@@ -75078,17 +75179,12 @@
       "edge": {
         "edgeKind": {
           "approved": "已批准",
-          "conditional": "条件",
-          "conflict": "有冲突",
           "default": "默认",
+          "else": "否则",
           "error": "错误时",
           "false": "假",
-          "loop": "循环",
-          "ok": "通过",
-          "parallel": "并行",
-          "problems": "有问题",
           "rejected": "已拒绝",
-          "restacked": "已重排",
+          "then": "然后",
           "true": "真"
         },
         "editLabelHint": "双击编辑标签",
@@ -76457,9 +76553,6 @@
             "label": "数据集 ID",
             "placeholder": "evds_…"
           },
-          "judgeModel": {
-            "hint": "留空时使用评测设置中的裁判模型。"
-          },
           "k": {
             "hint": "每个用例的重复次数，用于 pass^k 可靠性。",
             "label": "重复次数（k）"
@@ -76469,8 +76562,9 @@
             "label": "运行标签"
           },
           "model": {
-            "hint": "回答用例的模型。没有默认值，必须选择。",
-            "label": "模型"
+            "hint": "聊天目标的模型 ID。",
+            "label": "模型",
+            "placeholder": "claude-opus-4-8"
           },
           "scorerIds": {
             "hint": "逗号分隔的评分器 ID。留空 = 全部评分器。",
@@ -79045,7 +79139,7 @@
       "import": {
         "button": "导入",
         "empty": "未找到有效的工作流",
-        "failed": "{count} 项导入失败",
+        "failed": "{count} 个文件导入失败",
         "success": "已导入 {count} 个工作流",
         "unresolvedReferences": "有 {count} 个外部子工作流引用在当前账户中未找到。"
       },
@@ -81401,12 +81495,6 @@
       "readOnlySave": "该工作流为只读。分离后才能保存修改。",
       "sourceUnavailable": "该工作流跟随的流程（{skillId}）已无法编译，当前显示的是上次编译的副本。修正流程之前无法运行。",
       "tooManyBody": "它调用了超过 {limit} 个流程。请减少它调用的流程后重新打开。"
-    },
-    "previewRun": {
-      "failed": "无法开始运行：{message}",
-      "hostPending": "桌面端尚未收到最新保存，请稍后再运行。",
-      "refused": "桌面端无法开始这次运行：{detail}",
-      "saveRefused": "桌面端未接受最新保存，因此没有运行：{detail}"
     },
     "reproBanner": {
       "badge": "隔离复现",

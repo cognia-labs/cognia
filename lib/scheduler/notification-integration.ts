@@ -126,7 +126,7 @@ export function mergeDeliverySummary(
 }
 
 /** What the Notification Center says one channel did, as a ledger row. */
-function channelRecord(
+export function channelRecord(
   channel: NotificationChannel,
   outcome: NotifyChannelOutcome | undefined,
   eventType: TaskEventType,

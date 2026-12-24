@@ -894,8 +894,6 @@
     "subtitle": "Pending approvals, drafts, overdue SLAs, blocked commitments, and Radar suggestions.",
     "loading": "Loading items waiting on you…",
     "filterAria": "Filter responsibility items",
-    "emptyTitle": "All caught up",
-    "emptyDescription": "Nothing is currently waiting on your decision or follow-up.",
     "slaOverdueDetail": "Response SLA overdue by {minutes} min",
     "actionFailed": "Action failed. Please refresh and try again.",
     "filters": {
@@ -922,26 +920,70 @@
       "markResolved": "Resolve",
       "openGoal": "Open goal",
       "openTask": "Open task",
-      "acceptAndRun": "Accept & run",
-      "dismiss": "Dismiss"
+      "dismiss": "Dismiss",
+      "openForm": "Fill in form"
     },
     "toasts": {
       "approved": "Approval granted",
       "denied": "Request denied",
       "resolved": "Conversation marked resolved",
-      "radarAccepted": "Goal scheduled from Radar suggestion",
       "dismissed": "Item dismissed",
       "gone": "Request already resolved or expired",
       "refused": "The host could not apply this decision. Refreshing the list."
     },
-    "hostRequiredAction": "Available on the host running Radar / connectors",
     "detailTruncated": "Proposal is too large to preview inline; open on host to inspect.",
     "hostUnavailable": "Connect to a host to approve requests or update conversation status.",
     "risk": {
       "high": "High risk",
       "low": "Low risk",
       "medium": "Medium risk"
-    }
+    },
+    "empty": {
+      "category": {
+        "title": "Nothing in {category}",
+        "description": "Other things are still waiting on you."
+      },
+      "checking": {
+        "title": "Still checking…",
+        "description": "Not every list has answered yet."
+      },
+      "clear": {
+        "title": "All caught up",
+        "description": "Nothing is currently waiting on your decision or follow-up."
+      },
+      "unsure": {
+        "title": "Nothing to show",
+        "description": "Not everything could be read, so something may still be waiting on you."
+      },
+      "showAll": "Show all ({count})"
+    },
+    "gaps": {
+      "title": "This list may be incomplete",
+      "failed": "{source}: could not be read",
+      "failedSince": "{source}: could not be read; shown as of {time}",
+      "notPermitted": "{source}: this device has no permission to read it on the host",
+      "retry": "Try again",
+      "sources": {
+        "approvals": "Approvals on the host",
+        "attention": "Approvals on this device",
+        "conversations": "Overdue conversations",
+        "drafts": "Drafts",
+        "goals": "Goals",
+        "recoveries": "Interrupted messages",
+        "suggestions": "Radar suggestions",
+        "tasks": "Scheduled tasks",
+        "workflowApprovals": "Workflow approvals",
+        "workflowForms": "Workflow forms"
+      }
+    },
+    "briefing": {
+      "onHost": "Radar suggestions are kept on {host}. Open this page there to decide on them.",
+      "onPairedHost": "Radar suggestions are kept on the paired host. Open this page there to decide on them.",
+      "settled": "This briefing has nothing left to decide."
+    },
+    "fromBriefing": "From the briefing of {date}",
+    "taskFailed": "The last run failed",
+    "taskNeedsApproval": "Stopped because a step needs your approval"
   },
   "sla": {
     "dueAria": "SLA: reply due in {time}",

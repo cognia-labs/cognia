@@ -20,10 +20,7 @@ import { resumeCrashedAgentRun } from "@/lib/ai/agent/recovery/reconcile-crashed
 import { getBus } from "@/lib/connectors/bus"
 import { toast } from "sonner"
 import { useInboxWriteRoute } from "@/lib/connectors/inbox-writes/use-inbox-write-route"
-import {
-  resolveRemoteRecovery,
-  type InboundRecoveryJob,
-} from "@/hooks/connectors/use-inbound-recovery-jobs"
+import { resolveRemoteRecovery, type InboundRecoveryJob } from "@/lib/connectors/inbound-recovery"
 import { NoticeItem } from "./notices/notice-item"
 
 export interface InboundRecoveryNoticeProps {

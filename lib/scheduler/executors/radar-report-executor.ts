@@ -1,87 +1,82 @@
 // Cron-driven Attention Radar executor.
 //
-// Pairs with the settings card in `components/settings/radar/radar-card.tsx`:
-// the card creates one `radar-report` task; this executor runs
-// `runRadarReport()` on each fire (respecting the interval guard unless the
-// report is due) and surfaces the outcome. Not Tauri-gated — it reads Dexie +
-// a renderer-side LLM client, both of which exist in web mode too.
+// The radar's settings create one `radar-report` task
+// (`lib/radar/radar-cron-bridge.ts`). Each fire runs `runRadarReport()`; the run
+// keeps what came of it: the report, or why there is none, and separately what
+// became of the notice. What else the scheduler needs of the radar goes through
+// here too. Not Tauri-gated: it reads Dexie and calls a
+// renderer-side LLM client, both of which exist in web mode too.
 
-import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
-import { captureDatabaseScope } from "@/lib/db/schema"
-import { explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
-import { getRuntimeTranslator } from "@/lib/i18n/runtime-translator"
-import { notify as centerNotify } from "@/lib/notifications/runtime"
+import type {
+  ScheduledTask,
+  TaskExecution,
+  TaskExecutionDeliverySummary,
+  TaskExecutorResult,
+} from "@/types/scheduler"
+import { sendBriefingNotice } from "@/lib/radar/briefing-notice"
 import { runRadarReport, NoRadarModelError } from "@/lib/radar/radar-runner"
 import { loggers } from "@cognia/logging"
 
 const log = loggers.scheduler
 
-interface ExecutorResult {
-  success: boolean
-  output?: Record<string, unknown>
-  error?: string
+/** Bring the radar's task in step with its settings, at scheduler start. */
+export async function reconcileRadarTask(): Promise<void> {
+  // Loaded late: saving the settings creates the task, so that file needs the scheduler.
+  const { reconcileRadarSchedule } = await import("@/lib/radar/radar-cron-bridge")
+  await reconcileRadarSchedule()
+}
+
+/** Send the notice of the report this run made once more; null when it made none. */
+export async function resendRadarNotice(
+  execution: Pick<TaskExecution, "output" | "taskId">
+): Promise<TaskExecutionDeliverySummary | null> {
+  const reportId = execution.output?.reportId
+  return typeof reportId === "string" ? sendBriefingNotice(reportId, execution.taskId) : null
 }
 
 export async function executeRadarReportTask(
   task: ScheduledTask,
   execution: TaskExecution,
   signal: AbortSignal
-): Promise<ExecutorResult> {
+): Promise<TaskExecutorResult> {
   if (signal.aborted) {
     return { success: false, error: "Radar report cancelled" }
   }
-  const scope = captureDatabaseScope()
-  const isManualRun = execution.triggerSource === "run-now"
   try {
-    const report = await runRadarReport(
-      isManualRun ? { signal, force: true } : { signal, scheduled: true }
-    )
-    if (!report) {
-      log.info("Scheduler radar-report skipped (guard)", {
+    const outcome = await runRadarReport({
+      trigger: execution.triggerSource === "run-now" ? "manual" : "schedule",
+      signal,
+    })
+    if (outcome.status === "skipped") {
+      log.info("Scheduler radar-report skipped", {
         taskId: task.id,
         executionId: execution.id,
+        reason: outcome.reason,
       })
-      return { success: true, output: { skipped: true } }
+      return {
+        success: true,
+        output: {
+          skipped: true,
+          reason: outcome.reason,
+          ...(outcome.coverage ? { coverage: outcome.coverage } : {}),
+        },
+      }
     }
+    const { report } = outcome
     log.info("Scheduler radar-report complete", {
       taskId: task.id,
       executionId: execution.id,
       itemCount: report.itemCount,
     })
-    // Actionable-only, content-free localized notification (F6, A4, B8):
-    // never place LLM-generated private prose inside a `fixed-notice` envelope
-    // that fans out to lock-screen OS notifications and remote companion feeds;
-    // verify the originating account scope is still active before writing.
-    const actionCount = Array.isArray(report.actions) ? report.actions.length : 0
-    if (actionCount > 0 && scope.isActive()) {
-      try {
-        const t = await getRuntimeTranslator("radar")
-        if (!scope.isActive()) {
-          return { success: true, output: { itemCount: report.itemCount, reportId: report.id } }
-        }
-        await centerNotify(
-          {
-            source: "scheduler",
-            level: "info",
-            directed: true,
-            title: t("notify.briefingTitle", { count: actionCount }),
-            body: t("notify.briefingBody"),
-            href: "/inbox/needs-me",
-            dedupeKey: `radar-report:actionable:${report.id}`,
-            groupKey: `task:${task.id}`,
-            sourceRef: { kind: "radar-report", id: report.id },
-          },
-          { personalContext: explicitHostPersonalSinkContext("fixed-notice") }
-        )
-      } catch (notifyErr) {
-        log.error("Failed to dispatch actionable radar notification", {
-          taskId: task.id,
-          reportId: report.id,
-          error: notifyErr instanceof Error ? notifyErr.message : String(notifyErr),
-        })
-      }
+    return {
+      success: true,
+      output: {
+        reportId: report.id,
+        itemCount: report.itemCount,
+        ...(report.coverage ? { coverage: report.coverage } : {}),
+      },
+      delivery: await sendBriefingNotice(report.id, task.id),
     }
-    return { success: true, output: { itemCount: report.itemCount, reportId: report.id } }
   } catch (err) {
     const error =
       err instanceof NoRadarModelError

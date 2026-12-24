@@ -207,6 +207,7 @@
       "no-channel": "没有连接器负责该会话",
       "no-conversation": "没有可发送的 IM 会话",
       "no-session": "该会话未绑定到聊天",
+      "nothing-to-decide": "没有等待你决定的建议",
       "notifications-disabled": "未启用通知",
       "opt-in-off": "该会话已关闭主动消息",
       "os-permission": "系统不允许 Cognia 显示通知",

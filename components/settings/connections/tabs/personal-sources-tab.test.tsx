@@ -2,6 +2,7 @@
  * @jest-environment jsdom
  */
 
+import "fake-indexeddb/auto"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { PersonalSourcesTab } from "./personal-sources-tab"
 
@@ -13,6 +14,8 @@ const mockSetEnabled = jest.fn()
 const mockGetSettings = jest.fn()
 const mockSaveSettings = jest.fn()
 
+const mockReads = jest.fn()
+jest.mock("@/lib/radar/source-reads", () => ({ lastSourceReads: () => mockReads() }))
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 jest.mock("@/lib/db/settings", () => ({
   getSettings: (...args: unknown[]) => mockGetSettings(...args),
@@ -38,9 +41,10 @@ beforeEach(() => {
   jest.clearAllMocks()
   mockFindMcp.mockResolvedValue(undefined)
   mockGetSettings.mockResolvedValue({
-    attentionRadar: { enabled: true, intervalDays: 3, windowDays: 14, externalSources: {} },
+    attentionRadar: { enabled: true, windowDays: 14, externalSources: {} },
   })
   mockSaveSettings.mockResolvedValue(undefined)
+  mockReads.mockResolvedValue({})
   mockProbeAll.mockResolvedValue({
     lark: {
       sourceId: "lark",
@@ -175,5 +179,25 @@ describe("PersonalSourcesTab (F7)", () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalled())
     const msg = (toast.error as jest.Mock).mock.calls.at(-1)?.[0] as string
     expect(msg).not.toContain("IndexedDB quota exceeded raw detail")
+  })
+
+  // R08: tools that were found can still refuse the first real request.
+  it("shows the last real read next to a source reports use", async () => {
+    mockGetSettings.mockResolvedValue({
+      attentionRadar: {
+        enabled: true,
+        windowDays: 14,
+        externalSources: { lark: true, gmail: true },
+      },
+    })
+    mockReads.mockResolvedValue({ lark: { readAt: 100, failure: { at: 200, reason: "failed" } } })
+    render(<PersonalSourcesTab hostAvailable />)
+    const lark = await screen.findByTestId("personal-source-last-read-lark")
+    await waitFor(() => expect(lark).toHaveTextContent(/Last attempt .* failed: it gave no usable/))
+    expect(lark).toHaveTextContent(/Last read for a report:/)
+    expect(screen.getByTestId("personal-source-last-read-gmail")).toHaveTextContent(
+      "No report has read this source yet."
+    )
+    expect(screen.queryByTestId("personal-source-last-read-outlook")).toBeNull()
   })
 })

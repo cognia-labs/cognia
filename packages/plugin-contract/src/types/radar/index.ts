@@ -30,6 +30,29 @@ export interface RadarDataItem {
   kind?: string
 }
 
+/** Why a source gave less than it holds, or nothing. */
+export type RadarCoverageReason =
+  /** The source is not set up, or is switched off. */
+  | "not-connected"
+  /** It was asked and gave no usable answer. */
+  | "failed"
+  | "timeout"
+  /** It holds more than one read returns. */
+  | "truncated"
+
+/**
+ * What a report read of one source. A source that answered "nothing" is `ok`;
+ * one that did not answer is not, so a report never claims a calendar it could
+ * not open is clear.
+ */
+export interface RadarSourceCoverage {
+  source: "obligation" | RadarExternalSourceId
+  status: "ok" | "partial" | "unavailable"
+  reason?: RadarCoverageReason
+  /** Items that were read but did not fit the report. */
+  omitted?: number
+}
+
 /** A "forgotten but valuable" item worth revisiting. */
 export interface RadarGraveyardItem {
   /** 0-based index into the analyzed item list — lets the UI link back. */
@@ -81,6 +104,8 @@ export interface RadarLlmOutput {
 export interface RadarReport extends RadarLlmOutput {
   /** References only: deleted source text is never retained here as a second copy. */
   sources?: Array<Pick<RadarDataItem, "id" | "source" | "at">>
+  /** What each source gave this report. */
+  coverage?: RadarSourceCoverage[]
   suggestions?: RadarSuggestion[]
   id: string
   /** Analysis scope — currently always "self". */
@@ -114,10 +139,8 @@ export interface RadarScheduleSettings {
 }
 
 export interface RadarSettings {
-  /** Master switch for auto-generation + pet teasers. */
+  /** Whether the schedule may make reports. Asking for one by hand always works. */
   enabled: boolean
-  /** Minimum days between auto reports (skip if the last one is newer). */
-  intervalDays: number
   /** Activity window (days) to analyze. */
   windowDays: number
   /** Cron schedule for background generation. */
@@ -128,7 +151,6 @@ export interface RadarSettings {
 
 export const DEFAULT_RADAR_SETTINGS: RadarSettings = {
   enabled: false,
-  intervalDays: 3,
   windowDays: 14,
 }
 

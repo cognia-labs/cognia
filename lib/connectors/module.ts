@@ -99,6 +99,7 @@ export default defineHostModule({
     "lib/connectors/group-links.ts",
     "lib/connectors/hitl/plan-approval.ts",
     "lib/connectors/identity-bind-code.ts",
+    "lib/connectors/inbound-recovery.ts",
     "lib/connectors/inbox-writes/index.ts",
     "lib/connectors/inbox-writes/local.ts",
     "lib/connectors/inbox-writes/override-mutation.ts",

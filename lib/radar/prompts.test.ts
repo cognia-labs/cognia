@@ -18,11 +18,40 @@ describe("buildRadarUserMessage", () => {
       { id: "a", text: "first thing", source: "memory", at: 0 },
       { id: "b", text: "second thing", source: "capture", at: 0 },
     ]
-    const msg = buildRadarUserMessage(items, "en")
+    const msg = buildRadarUserMessage(items, { locale: "en" })
     expect(msg).toContain("[0] (memory, 1970-01-01) first thing")
     expect(msg).toContain("[1] (capture, 1970-01-01) second thing")
     expect(msg).toContain("UI locale: en")
     expect(msg).toContain("2 recent items")
+  })
+})
+
+describe("what the message says about time and gaps", () => {
+  const items: RadarDataItem[] = [
+    { id: "a", text: "late note", source: "memory", at: Date.UTC(2026, 11, 22, 17) },
+  ]
+
+  it("dates items and today in the user's own calendar (R14)", () => {
+    const msg = buildRadarUserMessage(items, {
+      now: Date.UTC(2026, 11, 22, 18),
+      timeZone: "Asia/Shanghai",
+    })
+    expect(msg).toContain("[0] (memory, 2026-12-23) late note")
+    expect(msg).toContain("Today: 2026-12-23 (Asia/Shanghai)")
+  })
+
+  it("tells the model which sources it must not call clear (R07)", () => {
+    const msg = buildRadarUserMessage(items, {
+      coverage: [
+        { source: "lark", status: "ok" },
+        { source: "google-calendar", status: "unavailable", reason: "timeout" },
+        { source: "obligation", status: "partial", omitted: 4 },
+      ],
+    })
+    expect(msg).toContain("Google Calendar: could not be read. Do not say or imply")
+    expect(msg).toContain("goals and tasks: 4 more open items are not listed.")
+    expect(msg).not.toContain("Lark:")
+    expect(buildRadarUserMessage(items)).not.toContain("does not cover")
   })
 })
 
@@ -44,7 +73,7 @@ describe("briefing prioritization for obligation/external signals (F26)", () => 
           at: 0,
         },
       ],
-      "zh-CN"
+      { locale: "zh-CN" }
     )
     expect(msg).toContain("Prioritize urgent calendar conflicts")
     expect(RADAR_SYSTEM_PROMPT.defaultBody).toContain("personal assistant")

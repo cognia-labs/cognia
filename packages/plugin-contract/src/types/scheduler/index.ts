@@ -416,6 +416,8 @@ export interface TaskExecutorResult {
   output?: Record<string, unknown>
   error?: string
   terminalReason?: TaskExecutionTerminalReason
+  /** What became of a notice the executor sent itself, kept on the execution. */
+  delivery?: TaskExecutionDeliverySummary
 }
 
 export type ScheduledTaskPayload =

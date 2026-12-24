@@ -3,27 +3,53 @@
     "accept": "接受并执行",
     "acceptHelp": "接受后会创建带最终确认步骤的持续目标。需要审批的工具会暂停等待你处理。执行主机必须可用；重启后可补执行尚未开始的任务。",
     "accepted": "已接受",
+    "cancelReview": "取消",
     "capture": "收集项",
     "dismiss": "忽略",
     "dismissed": "已忽略",
-    "dispatchFailed": "已保存接受的任务，但需要重试调度或由本主机恢复。",
+    "dispatchFailed": "已接受，但任务没能启动。重试会启动同一个任务。",
     "external": "外部信号",
+    "externalKind": {
+      "calendar": "{source} 中的日程。Cognia 不保存副本，请到那里核对。",
+      "email": "{source} 中的未读邮件。Cognia 不保存副本，请到那里核对。",
+      "task": "{source} 中的任务。Cognia 不保存副本，请到那里核对。"
+    },
     "failed": "未能完成此决定，请先检查任务状态再重试。",
     "history": "报告历史",
+    "historyMore": "显示更早的报告",
     "historyOption": "{date} — {verdict}",
+    "historyShown": "已显示 {shown} / {total} 份报告",
     "latest": "最新报告",
     "loading": "正在加载来源…",
     "memory": "记忆",
-    "noEvidence": "此建议未提供经过校验的来源引用。",
+    "noEvidence": "报告没有为这条建议给出依据，它只是模型的猜测。执行前请先核对指令。",
     "obligation": "待办事项",
+    "obligationKind": {
+      "draft": "等待你批准的草稿",
+      "goal": "需要你处理的目标",
+      "sla": "已超过回复时限的会话",
+      "task": "需要你处理的定时任务"
+    },
     "openSource": "打开记忆",
     "retry": "重试调度",
+    "review": "核对后执行",
+    "reviewLabel": "要 Cognia 做什么",
+    "runReviewed": "执行这条指令",
+    "settled": "这件事已经处理完，不需要再执行。",
+    "sourceNames": {
+      "gmail": "Gmail",
+      "google-calendar": "Google 日历",
+      "lark": "飞书",
+      "outlook": "Outlook"
+    },
+    "sourceSettled": "报告生成后已处理完。",
     "track": "查看任务、结果与重试操作",
-    "unavailable": "来源已删除、归档或不可用。",
+    "unavailable": "来源已删除或归档。",
+    "unreadable": "暂时读不到这个来源。",
     "viewSource": "显示当前来源"
   },
   "notify": {
-    "briefingBody": "打开「待我处理」查看最新建议与来源详情。",
+    "briefingBody": "打开“待我处理”，查看建议及其依据。",
     "briefingTitle": "个人助理简报：{count} 项待处理建议"
   },
   "panel": {
@@ -47,8 +73,8 @@
     "topics": "主题"
   },
   "settings": {
-    "enabled": "启用雷达",
-    "enabledDesc": "自动生成报告并通过桌宠提示。",
+    "enabled": "定时生成报告",
+    "enabledDesc": "按下方排期生成报告。有建议时会通知你，建议会保留在“待我处理”中。",
     "externalSourceNames": {
       "gmail": "Gmail（待回复邮件）",
       "google-calendar": "Google Calendar（日程）",
@@ -57,7 +83,6 @@
     },
     "externalSourcesDesc": "按数据源勾选是否将只读日程、待回复邮件与外部任务摘要纳入注意力雷达。不会把邮件或日程原文副本保存到报告中。",
     "externalSourcesTitle": "纳入雷达的外部数据源",
-    "intervalDays": "最小间隔（天）",
     "personalSourcesAction": "配置数据源",
     "personalSourcesDesc": "接入飞书日历与任务、Gmail、Google Calendar 或 Outlook，让助理可读取日程、邮件与待办变化。",
     "personalSourcesLabel": "个人数据源",
@@ -84,7 +109,7 @@
     "failed": "雷达运行失败：{message}",
     "generated": "已生成雷达报告。",
     "noModel": "未配置 LLM API 密钥。请在 设置 → 提供商 中添加。",
-    "skipped": "近期活动不足，暂无可报告内容。"
+    "skipped": "没有生成报告：{reason}"
   },
   "settingsSection": {
     "label": "注意力雷达",
@@ -93,5 +118,45 @@
   "captureSources": {
     "title": "采集来源",
     "description": "你采集的网页和笔记是雷达分析的素材，可以在这里选择采集哪些内容。"
+  },
+  "coverage": {
+    "title": "这份报告不完整",
+    "omitted": "{source}：还有 {count} 项未处理内容没有列在这里。",
+    "partial": "{source}：{reason}。",
+    "unavailable": "没能读取{source}：{reason}。那里可能还有未处理的事项。",
+    "reasons": {
+      "failed": "没有返回可用的结果",
+      "not-connected": "尚未连接",
+      "timeout": "没有及时响应",
+      "truncated": "内容超出一次读取的数量"
+    },
+    "sources": {
+      "gmail": "Gmail",
+      "google-calendar": "Google 日历",
+      "lark": "飞书",
+      "obligation": "你的草稿、回复、目标和任务",
+      "outlook": "Outlook"
+    }
+  },
+  "schedule": {
+    "failed": "上次运行（{date}）失败：{error}",
+    "made": "上次运行（{date}）生成了报告。",
+    "next": "下一份报告：{date}",
+    "none": "目前没有排期，只有手动运行时才会生成报告。",
+    "notActive": "排期已在定时任务中暂停。",
+    "notPlanned": "排期没有下一次运行时间。",
+    "open": "在定时任务中打开",
+    "running": "正在运行。",
+    "skipped": "上次运行（{date}）没有生成报告：{reason}"
+  },
+  "skip": {
+    "disabled": "雷达已关闭。",
+    "empty-result": "模型返回的内容为空。",
+    "nothing-to-report": "没有未处理的事项，近期也没有保存内容。",
+    "recent-report": "刚刚已生成过一份报告。",
+    "schedule-off": "排期已关闭。",
+    "sources-changed": "生成期间，报告所依据的内容被删除了。",
+    "sources-unavailable": "部分来源无法读取，其余来源中没有发现内容。",
+    "too-few-items": "没有未处理的事项，近期保存的内容也太少。"
   }
 }

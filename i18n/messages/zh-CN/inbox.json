@@ -894,8 +894,6 @@
     "subtitle": "汇总待审批请求、外发草稿、超时回复、受阻委托与雷达建议。",
     "loading": "正在加载待处理事项…",
     "filterAria": "筛选待处理事项",
-    "emptyTitle": "已全部处理完毕",
-    "emptyDescription": "当前没有等待你决策或跟进的个人责任事项。",
     "slaOverdueDetail": "回复时限已超时 {minutes} 分钟",
     "actionFailed": "操作失败，请刷新后重试。",
     "filters": {
@@ -922,26 +920,70 @@
       "markResolved": "标为已解决",
       "openGoal": "查看目标",
       "openTask": "查看任务",
-      "acceptAndRun": "接受并执行",
-      "dismiss": "忽略"
+      "dismiss": "忽略",
+      "openForm": "填写表单"
     },
     "toasts": {
       "approved": "已批准请求",
       "denied": "已拒绝请求",
       "resolved": "已标记对话为已解决",
-      "radarAccepted": "已从雷达建议创建目标任务",
       "dismissed": "已忽略该事项",
       "gone": "该审批请求已处理或已过期",
       "refused": "宿主未能应用该决策，正在刷新列表。"
     },
-    "hostRequiredAction": "请在运行雷达或连接器的宿主设备上执行此操作",
     "detailTruncated": "提案内容过长，无法在此预览；请在宿主设备上查看详情。",
     "hostUnavailable": "连接宿主设备后才可审批请求或更新对话状态。",
     "risk": {
       "high": "高风险",
       "low": "低风险",
       "medium": "中风险"
-    }
+    },
+    "empty": {
+      "category": {
+        "title": "“{category}”中没有事项",
+        "description": "其他类别里还有事项等着你。"
+      },
+      "checking": {
+        "title": "还在检查…",
+        "description": "部分列表尚未返回结果。"
+      },
+      "clear": {
+        "title": "已全部处理完毕",
+        "description": "当前没有等待你决策或跟进的个人责任事项。"
+      },
+      "unsure": {
+        "title": "没有可显示的事项",
+        "description": "有些内容没能读到，可能仍有事项等着你。"
+      },
+      "showAll": "显示全部（{count}）"
+    },
+    "gaps": {
+      "title": "这份列表可能不完整",
+      "failed": "{source}：读取失败",
+      "failedSince": "{source}：读取失败，显示的是 {time} 的内容",
+      "notPermitted": "{source}：此设备没有在主机上读取它的权限",
+      "retry": "重试",
+      "sources": {
+        "approvals": "主机上的审批",
+        "attention": "此设备上的审批",
+        "conversations": "超时会话",
+        "drafts": "草稿",
+        "goals": "目标",
+        "recoveries": "中断的消息",
+        "suggestions": "雷达建议",
+        "tasks": "定时任务",
+        "workflowApprovals": "工作流审批",
+        "workflowForms": "工作流表单"
+      }
+    },
+    "briefing": {
+      "onHost": "雷达建议保存在 {host} 上，请在那里打开此页面处理。",
+      "onPairedHost": "雷达建议保存在已配对的主机上，请在那里打开此页面处理。",
+      "settled": "这份简报没有需要你决定的事项了。"
+    },
+    "fromBriefing": "来自 {date} 的简报",
+    "taskFailed": "上次运行失败",
+    "taskNeedsApproval": "已停止：有步骤需要你审批"
   },
   "sla": {
     "dueAria": "服务时限：需在 {time} 内回复",

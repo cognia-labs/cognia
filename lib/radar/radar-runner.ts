@@ -1,18 +1,20 @@
 /**
  * Attention Radar runner — orchestrates collect → generate → persist.
  *
- * Guards (mirroring OpenWiki): skip when fewer than `RADAR_MIN_ITEMS` items are
- * available, or when the last report is newer than `intervalDays` (unless
- * `force`). Reads settings + resolves the utility LLM client the same way the
- * conversation-title generator does.
+ * How often a report is made is the schedule's business alone; a run that makes
+ * none says why. Reads settings + resolves the utility LLM client the same way
+ * the conversation-title generator does.
  */
 
 import { registerPendingAccountWriteFlusher } from "@/lib/accounts/pending-write-flush"
 import { activeDatabaseEpoch, activeDatabaseName, onActiveDatabaseChange } from "@/lib/db/schema"
 import { getSettings } from "@/lib/db/settings"
 import { buildUtilityLlmClient } from "@/lib/ai/generation/utility-client"
+import { readOpenObligation } from "@/lib/db/obligations"
+import { resolveFormattingTimeZone } from "@/lib/profile/timezone"
 import { collectRadarItems, computeHeatmap } from "./collect"
 import { generateRadarReport } from "./generate"
+import { isCommitment } from "./prefilter"
 import {
   getLatestRadarReport,
   saveRadarReport,
@@ -22,11 +24,16 @@ import {
 import {
   DEFAULT_RADAR_SETTINGS,
   RADAR_MIN_ITEMS,
+  type RadarDataItem,
+  type RadarLlmOutput,
   type RadarReport,
+  type RadarSourceCoverage,
 } from "@cognia/plugin-contract/types/radar/index"
 
-const DAY_MS = 86_400_000
-/** Short duplicate-fire guard for cron-scheduled briefings. */
+/**
+ * A scheduled run this soon after a report repeats it: a catch-up run and the
+ * regular one that follow each other, or a cron finer than a report is worth.
+ */
 const SCHEDULED_DEDUPE_WINDOW_MS = 5 * 60 * 1_000
 
 /** Thrown when no renderer-side LLM key resolves for the radar. */
@@ -38,14 +45,11 @@ export class NoRadarModelError extends Error {
 }
 
 export interface RunRadarOptions {
-  /** Bypass the interval + skip guards (the "Run now" button). */
-  force?: boolean
   /**
-   * True when triggered by the cron scheduler (`daily` / `weekly` / `custom`).
-   * Scheduled fires honor their own cron cadence rather than `intervalDays` so
-   * daily briefings are not silently skipped under default `intervalDays: 3`.
+   * Who asks. The person may always have a report; the schedule only while the
+   * radar is on and has a schedule, read when the run starts.
    */
-  scheduled?: boolean
+  trigger: "manual" | "schedule"
   /**
    * Supersede any in-flight generation for the active account instead of
    * joining it (the "Force regenerate" action, B3).
@@ -57,8 +61,28 @@ export interface RunRadarOptions {
   signal?: AbortSignal
 }
 
+/** Why a run ended without a new report. */
+export type RadarSkipReason =
+  | "disabled"
+  | "schedule-off"
+  | "recent-report"
+  /** Every source answered, and nothing is open or was saved. */
+  | "nothing-to-report"
+  /** Nothing was found, but not every source could be read. */
+  | "sources-unavailable"
+  /** Nothing is open, and too little was saved to say anything about. */
+  | "too-few-items"
+  /** What the report was written from was deleted meanwhile. */
+  | "sources-changed"
+  /** The model answered without content. */
+  | "empty-result"
+
+export type RadarRunOutcome =
+  | { status: "saved"; report: RadarReport }
+  | { status: "skipped"; reason: RadarSkipReason; coverage?: RadarSourceCoverage[] }
+
 interface InFlightRadarRun {
-  promise: Promise<RadarReport | null>
+  promise: Promise<RadarRunOutcome>
   controller: AbortController
   subscribers: Set<{ aborted: boolean }>
   superseded: boolean
@@ -80,17 +104,57 @@ function throwIfAborted(signal?: AbortSignal): void {
   throw err
 }
 
+function skipped(reason: RadarSkipReason, coverage?: RadarSourceCoverage[]): RadarRunOutcome {
+  return { status: "skipped", reason, ...(coverage ? { coverage } : {}) }
+}
+
+/** Whether these items are worth a report, and if not, why. */
+function reasonToSkip(
+  items: readonly RadarDataItem[],
+  coverage: readonly RadarSourceCoverage[]
+): RadarSkipReason | null {
+  if (items.length >= RADAR_MIN_ITEMS || items.some(isCommitment)) return null
+  if (coverage.some((row) => row.status === "unavailable" || row.reason === "failed")) {
+    return "sources-unavailable"
+  }
+  return items.length === 0 ? "nothing-to-report" : "too-few-items"
+}
+
+/**
+ * The actions still worth offering: one that rests only on obligations the
+ * person has settled while the model wrote is left out. An obligation that
+ * cannot be read counts as open.
+ */
+async function openActionIndexes(
+  out: RadarLlmOutput,
+  items: readonly RadarDataItem[]
+): Promise<number[]> {
+  const now = Date.now()
+  const settled = async (item: RadarDataItem | undefined) =>
+    item?.source === "obligation" &&
+    (await readOpenObligation(item.id, now).catch(() => undefined)) === null
+  const open = await Promise.all(
+    out.actions.map(async (_, index) => {
+      const evidence = out.actionEvidence?.[index] ?? []
+      if (evidence.length === 0) return true
+      const done = await Promise.all(evidence.map((source) => settled(items[source])))
+      return !done.every(Boolean)
+    })
+  )
+  return out.actions.flatMap((_, index) => (open[index] ? [index] : []))
+}
+
 function awaitWithCallerSignal(
   flight: InFlightRadarRun,
   callerSignal?: AbortSignal
-): Promise<RadarReport | null> {
+): Promise<RadarRunOutcome> {
   if (callerSignal?.aborted) {
     throwIfAborted(callerSignal)
   }
   const subscriber = { aborted: false }
   flight.subscribers.add(subscriber)
 
-  return new Promise<RadarReport | null>((resolve, reject) => {
+  return new Promise<RadarRunOutcome>((resolve, reject) => {
     const cleanup = () => {
       callerSignal?.removeEventListener("abort", onCallerAbort)
       flight.subscribers.delete(subscriber)
@@ -131,16 +195,14 @@ function awaitWithCallerSignal(
 }
 
 /**
- * Generate a radar report. Returns the saved report, or `null` when a guard
- * skipped generation (too soon since the last report, too few items, or all
- * sources deleted before commit). Throws {@link NoRadarModelError} when no
- * model key is available.
+ * Generate a radar report. Returns the saved report, or why none was made.
+ * Throws {@link NoRadarModelError} when no model key is available.
  *
  * Overlapping calls on the same database scope share a single in-flight
  * generation by default (`B3`); pass `fresh: true` to supersede an in-flight
  * run and start anew with fresh collection.
  */
-export async function runRadarReport(opts: RunRadarOptions = {}): Promise<RadarReport | null> {
+export async function runRadarReport(opts: RunRadarOptions): Promise<RadarRunOutcome> {
   if (opts.signal?.aborted) {
     throwIfAborted(opts.signal)
   }
@@ -168,25 +230,25 @@ export async function runRadarReport(opts: RunRadarOptions = {}): Promise<RadarR
     throw new RadarAccountChangedError(expectedDatabase, activeDatabaseName())
   }
   const radar = settings?.attentionRadar ?? DEFAULT_RADAR_SETTINGS
-  if (!opts.force && !radar.enabled) return null
   const now = opts.now ?? Date.now()
   const windowDays = radar.windowDays ?? DEFAULT_RADAR_SETTINGS.windowDays
-  const intervalDays = radar.intervalDays ?? DEFAULT_RADAR_SETTINGS.intervalDays
+  const timeZone = resolveFormattingTimeZone(settings?.profile)
 
-  if (!opts.force) {
+  if (opts.trigger === "schedule") {
+    if (!radar.enabled) return skipped("disabled")
+    if ((radar.schedule?.mode ?? "off") === "off") return skipped("schedule-off")
     const latest = await getLatestRadarReport("self", dbGuard)
     if (opts.signal?.aborted) throwIfAborted(opts.signal)
     if (activeDatabaseName() !== expectedDatabase || activeDatabaseEpoch() !== expectedEpoch) {
       throw new RadarAccountChangedError(expectedDatabase, activeDatabaseName())
     }
-    const minGapMs = opts.scheduled ? SCHEDULED_DEDUPE_WINDOW_MS : intervalDays * DAY_MS
-    if (latest && now - latest.generatedAt < minGapMs) {
-      return null
+    if (latest && now - latest.generatedAt < SCHEDULED_DEDUPE_WINDOW_MS) {
+      return skipped("recent-report")
     }
   }
 
   // Re-check single-flight in case another caller entered generation while we
-  // were checking settings/interval guards.
+  // were reading settings.
   const raced = inFlightByScope.get(scopeKey)
   if (raced && !raced.controller.signal.aborted) {
     if (opts.fresh) {
@@ -205,7 +267,7 @@ export async function runRadarReport(opts: RunRadarOptions = {}): Promise<RadarR
     controller: runController,
     subscribers: new Set(),
     superseded: false,
-    promise: Promise.resolve(null),
+    promise: Promise.resolve(skipped("nothing-to-report")),
   }
   const stopDbWatch = onActiveDatabaseChange((nextName) => {
     runController.abort(new RadarAccountChangedError(expectedDatabase, nextName))
@@ -233,23 +295,20 @@ export async function runRadarReport(opts: RunRadarOptions = {}): Promise<RadarR
       // once from surviving sources when the live corpus actually changed.
       for (let attempt = 0; attempt < 2; attempt += 1) {
         assertActiveAndNotAborted()
-        const items = await collectRadarItems({
+        const { items, coverage, activity } = await collectRadarItems({
           windowDays,
           now,
+          timeZone,
           ...(radar.externalSources ? { externalSources: radar.externalSources } : {}),
           signal: runController.signal,
         })
         assertActiveAndNotAborted()
-        const hasUrgentPersonalSignal = items.some(
-          (item) => item.source === "obligation" || item.source === "external"
-        )
-        if (items.length === 0 || (!hasUrgentPersonalSignal && items.length < RADAR_MIN_ITEMS)) {
-          return null
-        }
+        const reason = reasonToSkip(items, coverage)
+        if (reason) return skipped(reason, coverage)
 
         const corpusKey = items.map((item) => `${item.source}:${item.id}:${item.at}`).join("|")
         if (attempt > 0 && corpusKey === previousCorpusKey) {
-          return null
+          return skipped("sources-changed", coverage)
         }
         previousCorpusKey = corpusKey
 
@@ -258,6 +317,9 @@ export async function runRadarReport(opts: RunRadarOptions = {}): Promise<RadarR
         const out = await generateRadarReport(client, {
           items,
           locale: settings?.language,
+          now,
+          timeZone,
+          coverage,
           signal: runController.signal,
         })
         assertActiveAndNotAborted()
@@ -267,8 +329,10 @@ export async function runRadarReport(opts: RunRadarOptions = {}): Promise<RadarR
           out.actions.length === 0 &&
           out.topicCloud.length === 0
         ) {
-          return null
+          return skipped("empty-result", coverage)
         }
+        const actionIndexes = await openActionIndexes(out, items)
+        assertActiveAndNotAborted()
         const reportId = newReportId(now)
         const report: RadarReport = {
           id: reportId,
@@ -276,10 +340,11 @@ export async function runRadarReport(opts: RunRadarOptions = {}): Promise<RadarR
           generatedAt: now,
           windowDays,
           itemCount: items.length,
-          heatmap: computeHeatmap(items, windowDays, now),
+          heatmap: computeHeatmap(activity, windowDays, now, timeZone),
           ...out,
+          coverage,
           sources: items.map(({ id, source, at }) => ({ id, source, at })),
-          suggestions: out.actions.map((_, actionIndex) => ({
+          suggestions: actionIndexes.map((actionIndex) => ({
             id: `${reportId}:action:${actionIndex}`,
             actionIndex,
             status: "pending",
@@ -299,10 +364,8 @@ export async function runRadarReport(opts: RunRadarOptions = {}): Promise<RadarR
               verifyLiveSources: true,
               now,
             })
-            // `saveRadarReport` returns `null` when `verifyLiveSources` rejects
-            // a report tainted by deleted/ineligible sources (`B1`), and
-            // `undefined` in legacy void mocks.
-            savedReport = persisted === null ? null : (persisted ?? report)
+            // `null`: a source of the report was deleted or became ineligible (`B1`).
+            savedReport = persisted
             if (savedReport !== null) {
               await pruneRadarReports(undefined, dbGuard)
             }
@@ -312,10 +375,10 @@ export async function runRadarReport(opts: RunRadarOptions = {}): Promise<RadarR
           unregisterFlusher()
         }
         if (savedReport !== null) {
-          return savedReport
+          return { status: "saved", report: savedReport }
         }
       }
-      return null
+      return skipped("sources-changed")
     } finally {
       stopDbWatch()
       if (inFlightByScope.get(scopeKey) === flight) {

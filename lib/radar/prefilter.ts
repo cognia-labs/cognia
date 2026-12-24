@@ -1,11 +1,15 @@
 /**
- * Smart pre-filter for radar items — borrows OpenWiki's `content_filter`
- * pattern: importance-score each item, drop near-duplicates (keeping the more
- * important one), then take the top-N. Keeps the analyzer's token cost bounded
- * and its input high-signal. Pure + deterministic.
+ * Which items a report is written from.
+ *
+ * Two kinds of input share its budget and are chosen differently. An
+ * obligation or a calendar signal is one particular thing to do: it is never
+ * merged with another that happens to read the same, and it is seated first.
+ * Memories and captures are knowledge: they fill what is left, best first,
+ * skipping near-duplicates.
  */
 
 import type { RadarDataItem } from "@cognia/plugin-contract/types/radar/index"
+import { radarItemPromptText } from "./prompts"
 
 /** N-gram size for the Jaccard similarity dedup. */
 const NGRAM_SIZE = 3
@@ -38,42 +42,60 @@ export function ngrams(text: string, n = NGRAM_SIZE): Set<string> {
   return out
 }
 
-/** Jaccard similarity between two n-gram sets. */
-export function jaccard(a: Set<string>, b: Set<string>): number {
-  if (a.size === 0 && b.size === 0) return 1
-  let inter = 0
-  for (const g of a) if (b.has(g)) inter++
-  const union = a.size + b.size - inter
-  return union === 0 ? 0 : inter / union
-}
-
-/**
- * Drop near-duplicate items, keeping the higher-importance one from each
- * cluster. O(n²) but n is capped small by the caller.
- */
-export function dedupeSimilar(items: readonly RadarDataItem[]): RadarDataItem[] {
-  const kept: { item: RadarDataItem; grams: Set<string>; score: number }[] = []
-  for (const item of items) {
-    const grams = ngrams(item.text)
-    const score = computeImportance(item)
-    const dupIndex = kept.findIndex((k) => jaccard(k.grams, grams) >= SIMILARITY_THRESHOLD)
-    if (dupIndex === -1) {
-      kept.push({ item, grams, score })
-    } else if (score > kept[dupIndex].score) {
-      kept[dupIndex] = { item, grams, score }
-    }
+/** Whether two n-gram sets are at least `threshold` alike (Jaccard). */
+export function alike(
+  a: ReadonlySet<string>,
+  b: ReadonlySet<string>,
+  threshold = SIMILARITY_THRESHOLD
+): boolean {
+  const [small, large] = a.size <= b.size ? [a, b] : [b, a]
+  if (large.size === 0) return true
+  // Sets this different in size cannot reach the threshold.
+  if (small.size < threshold * large.size) return false
+  // The overlap that puts intersection / union at the threshold.
+  const needed = (threshold / (1 + threshold)) * (small.size + large.size)
+  let shared = 0
+  let left = small.size
+  for (const gram of small) {
+    if (large.has(gram)) shared += 1
+    left -= 1
+    if (shared >= needed) return true
+    if (shared + left < needed) return false
   }
-  return kept.map((k) => k.item)
+  return shared >= needed
+}
+
+/** Highest score first; among equals, the most recent. */
+export function bySalience(a: RadarDataItem, b: RadarDataItem): number {
+  return computeImportance(b) - computeImportance(a) || b.at - a.at
+}
+
+export function isCommitment(item: RadarDataItem): boolean {
+  return item.source === "obligation" || item.source === "external"
 }
 
 /**
- * Score → dedup → sort by (importance desc, recency desc) → cap at `maxItems`.
+ * The best `budget` knowledge items, near-duplicates left out in favour of the
+ * better one. `admit` is the privacy gate: it returns the item as it may be
+ * used, or `null`.
+ *
+ * Stops as soon as the budget is filled, so each candidate is gated and
+ * compared with at most `budget` others however much the person has saved.
+ * Compared is what the model will read of an item, not its full text.
  */
-export function smartPreFilter(items: readonly RadarDataItem[], maxItems: number): RadarDataItem[] {
-  const deduped = dedupeSimilar(items)
-  return deduped
-    .map((item) => ({ item, score: computeImportance(item) }))
-    .sort((a, b) => b.score - a.score || b.item.at - a.item.at)
-    .slice(0, maxItems)
-    .map((s) => s.item)
+export function selectKnowledge(
+  candidates: readonly RadarDataItem[],
+  budget: number,
+  admit: (item: RadarDataItem) => RadarDataItem | null
+): RadarDataItem[] {
+  const kept: { item: RadarDataItem; grams: Set<string> }[] = []
+  for (const candidate of [...candidates].sort(bySalience)) {
+    if (kept.length >= budget) break
+    const item = admit(candidate)
+    if (!item) continue
+    const grams = ngrams(radarItemPromptText(item))
+    if (kept.some((other) => alike(other.grams, grams))) continue
+    kept.push({ item, grams })
+  }
+  return kept.map(({ item }) => item)
 }

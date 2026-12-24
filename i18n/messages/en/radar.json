@@ -3,27 +3,53 @@
     "accept": "Accept and run",
     "acceptHelp": "Accept creates a tracked goal with a final confirmation step. Tools that need approval pause for you. The execution host must remain available; a missed start can resume after restart.",
     "accepted": "Accepted",
+    "cancelReview": "Cancel",
     "capture": "Capture",
     "dismiss": "Dismiss",
     "dismissed": "Dismissed",
-    "dispatchFailed": "The accepted task is saved, but dispatch needs to be retried or resumed by this host.",
+    "dispatchFailed": "Accepted, but the task could not be started. Retrying starts the same task.",
     "external": "External signal",
+    "externalKind": {
+      "calendar": "Calendar event in {source}. Cognia keeps no copy; check it there.",
+      "email": "Unread mail in {source}. Cognia keeps no copy; check it there.",
+      "task": "Task in {source}. Cognia keeps no copy; check it there."
+    },
     "failed": "Could not finish this decision. Check the task status before retrying.",
     "history": "Report history",
+    "historyMore": "Show older reports",
     "historyOption": "{date} — {verdict}",
+    "historyShown": "{shown} of {total} reports",
     "latest": "Latest report",
     "loading": "Loading source…",
     "memory": "Memory",
-    "noEvidence": "No verified source reference was provided for this suggestion.",
+    "noEvidence": "The report names no source for this suggestion, so it is the model's own guess. Check the instruction before it runs.",
     "obligation": "Obligation",
+    "obligationKind": {
+      "draft": "Draft waiting for your approval",
+      "goal": "Goal that needs your attention",
+      "sla": "Conversation past its reply time",
+      "task": "Scheduled task that needs your attention"
+    },
     "openSource": "Open memory",
     "retry": "Retry dispatch",
+    "review": "Review and run",
+    "reviewLabel": "What Cognia should do",
+    "runReviewed": "Run this",
+    "settled": "Already dealt with. There is nothing left to run.",
+    "sourceNames": {
+      "gmail": "Gmail",
+      "google-calendar": "Google Calendar",
+      "lark": "Lark",
+      "outlook": "Outlook"
+    },
+    "sourceSettled": "Dealt with since this report.",
     "track": "View task, results, and retry controls",
-    "unavailable": "Source was deleted, archived, or is unavailable.",
+    "unavailable": "This source was deleted or archived.",
+    "unreadable": "This source could not be read just now.",
     "viewSource": "Show current source"
   },
   "notify": {
-    "briefingBody": "Open Needs Me to review pending suggestions and source details.",
+    "briefingBody": "Open Needs me to review the suggestions and what they are based on.",
     "briefingTitle": "Assistant briefing: {count, plural, one {# new suggestion} other {# new suggestions}}"
   },
   "panel": {
@@ -47,8 +73,8 @@
     "topics": "Topics"
   },
   "settings": {
-    "enabled": "Enable radar",
-    "enabledDesc": "Auto-generate reports and nudge via the pet.",
+    "enabled": "Scheduled reports",
+    "enabledDesc": "Makes a report on the schedule below. You are notified when it has suggestions, and they wait for you in Needs me.",
     "externalSourceNames": {
       "gmail": "Gmail (unread mail)",
       "google-calendar": "Google Calendar",
@@ -57,7 +83,6 @@
     },
     "externalSourcesDesc": "Choose which connected external sources contribute read-only schedule, mail, and task summaries. Raw messages are never copied into reports.",
     "externalSourcesTitle": "External Radar sources",
-    "intervalDays": "Min interval (days)",
     "personalSourcesAction": "Configure sources",
     "personalSourcesDesc": "Connect Lark, Gmail, Google Calendar, or Outlook so your assistant can inspect schedules, mail, and tasks.",
     "personalSourcesLabel": "Personal data sources",
@@ -84,7 +109,7 @@
     "failed": "Radar failed: {message}",
     "generated": "Radar report generated.",
     "noModel": "No LLM API key configured. Add one in Settings → Providers.",
-    "skipped": "Not enough recent activity yet — nothing to report."
+    "skipped": "No report was made: {reason}"
   },
   "settingsSection": {
     "label": "Attention Radar",
@@ -93,5 +118,45 @@
   "captureSources": {
     "title": "Capture sources",
     "description": "Pages and notes you capture are part of what the radar reads. Choose what gets captured here."
+  },
+  "coverage": {
+    "title": "This report is not complete",
+    "omitted": "{source}: {count, plural, one {# more open item is} other {# more open items are}} not listed here.",
+    "partial": "{source}: {reason}.",
+    "unavailable": "{source} could not be read: {reason}. Something may still be open there.",
+    "reasons": {
+      "failed": "it gave no usable answer",
+      "not-connected": "it is not connected",
+      "timeout": "it did not answer in time",
+      "truncated": "it holds more than one read returns"
+    },
+    "sources": {
+      "gmail": "Gmail",
+      "google-calendar": "Google Calendar",
+      "lark": "Lark",
+      "obligation": "Your drafts, replies, goals and tasks",
+      "outlook": "Outlook"
+    }
+  },
+  "schedule": {
+    "failed": "Last run {date} failed: {error}",
+    "made": "Last run {date} made a report.",
+    "next": "Next report: {date}",
+    "none": "Nothing is scheduled. Reports are made only when you run one.",
+    "notActive": "The schedule is paused in the scheduler.",
+    "notPlanned": "The schedule has no next run.",
+    "open": "Open in the scheduler",
+    "running": "A run is in progress.",
+    "skipped": "Last run {date} made no report: {reason}"
+  },
+  "skip": {
+    "disabled": "the radar was off.",
+    "empty-result": "the model answered without content.",
+    "nothing-to-report": "nothing is open, and nothing was saved recently.",
+    "recent-report": "a report had just been made.",
+    "schedule-off": "the schedule was off.",
+    "sources-changed": "what it was written from was deleted meanwhile.",
+    "sources-unavailable": "some sources could not be read, and nothing was found in the others.",
+    "too-few-items": "nothing is open, and too little was saved recently."
   }
 }

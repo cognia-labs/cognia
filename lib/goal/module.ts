@@ -16,6 +16,7 @@ export default defineHostModule({
     "components/goal/use-active-goal.ts",
     "lib/goal/analytics.ts",
     "lib/goal/judge-client.ts",
+    "lib/goal/overview-filter.ts",
     "lib/goal/pacing.ts",
     "lib/goal/prompts.ts",
     "lib/goal/redact-objective.ts",

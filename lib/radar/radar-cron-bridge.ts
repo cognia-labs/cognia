@@ -1,10 +1,11 @@
 /**
- * Attention Radar cron-bridge — reconciles `AppSettings.attentionRadar.schedule`
- * with the single `radar-report::singleton` scheduler row; `mode === "off"`
- * deletes the row.
+ * Attention Radar cron-bridge — keeps the single `radar-report::singleton`
+ * scheduler row in step with `AppSettings.attentionRadar`; a radar that is off,
+ * or has no schedule, has no row.
  */
 
-import { captureDatabaseScope, type DatabaseScopeSnapshot } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "@/lib/db/schema"
+import { getSettings, saveSettings } from "@/lib/db/settings"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { getTaskScheduler } from "@/lib/scheduler/task-scheduler"
 import { saveManagedTask } from "@/lib/scheduler/managed-tasks"
@@ -13,6 +14,7 @@ import type { ScheduledTask, TaskExecutionConfig, TaskNotificationConfig } from 
 import {
   RADAR_REPORT_TASK_ID,
   type RadarScheduleSettings,
+  type RadarSettings,
 } from "@cognia/plugin-contract/types/radar/index"
 
 export { RADAR_REPORT_TASK_ID }
@@ -65,21 +67,10 @@ function buildTask(
     description: "Cron-driven info-diet analysis over recent memories + captures.",
     type: "radar-report",
     trigger: { type: "cron", cronExpression, timezone: schedule.timezone },
-    payload: {},
-    // Upgrade legacy default Radar tasks (where missedRunPolicy was unset and
-    // runMissedOnStartup defaulted to false) to enable catch-up without
-    // overriding an explicit user-configured missedRunPolicy (#9a).
-    config: existing?.config
-      ? existing.config.runMissedOnStartup === false &&
-        existing.config.missedRunPolicy === undefined
-        ? {
-            ...existing.config,
-            runMissedOnStartup: true,
-            missedRunPolicy: "latest",
-            maxMissedRuns: 1,
-          }
-        : existing.config
-      : defaultConfig(),
+    // What the row was built from, so a start can tell a setting that never
+    // reached it from a time the person changed in the scheduler.
+    payload: { schedule },
+    config: existing?.config ?? defaultConfig(),
     notification: existing?.notification ?? defaultNotification(),
     status: "active",
     tags: existing?.tags ?? ["radar", "insights"],
@@ -138,4 +129,48 @@ export async function syncRadarCronToScheduler(
   }
   await saveManagedTask(getTaskScheduler(), next, null)
   return { action: "created" }
+}
+
+/**
+ * Save the radar's settings and bring its schedule in line, as one operation
+ * that does not depend on the panel it was started from staying open. An
+ * invalid cron expression saves nothing.
+ */
+export async function saveRadarSettings(
+  settings: RadarSettings,
+  scope: DatabaseScopeSnapshot = captureDatabaseScope()
+): Promise<SyncRadarCronResult> {
+  const { schedule } = settings
+  if (settings.enabled && schedule?.mode === "custom" && resolveRadarCron(schedule) === null) {
+    return { action: "invalid", invalidExpression: schedule.customCron?.trim() ?? "" }
+  }
+  await saveSettings(
+    { attentionRadar: settings },
+    { scope: { db: getDb(), assertActive: () => scope.assertActive() } }
+  )
+  return syncRadarCronToScheduler(schedule, settings.enabled, scope)
+}
+
+function sameSchedule(applied: unknown, wanted: RadarScheduleSettings | undefined): boolean {
+  const row = (applied ?? {}) as Partial<RadarScheduleSettings>
+  return (["mode", "customCron", "timezone"] as const).every((key) => row[key] === wanted?.[key])
+}
+
+/**
+ * At scheduler start: apply settings whose schedule change did not get through
+ * (the app closed, or the scheduler refused it). A row that was built from the
+ * present settings is left alone, whatever the person changed on it since.
+ */
+export async function reconcileRadarSchedule(): Promise<SyncRadarCronResult> {
+  const scope = captureDatabaseScope()
+  const radar = (await getSettings())?.attentionRadar
+  scope.assertActive()
+  const wanted = radar?.enabled === true && (radar.schedule?.mode ?? "off") !== "off"
+  const db =
+    typeof schedulerDb.pinned === "function" ? schedulerDb.pinned(scope.databaseName) : schedulerDb
+  const existing = await db.getTask(RADAR_REPORT_TASK_ID)
+  if (wanted && existing && sameSchedule(existing.payload?.schedule, radar.schedule)) {
+    return { action: "skipped" }
+  }
+  return syncRadarCronToScheduler(radar?.schedule, wanted, scope)
 }

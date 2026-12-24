@@ -13,6 +13,7 @@ const installProviderDiagnosticsRefreshScheduleMock = jest.fn(async () => undefi
 const installConversationAutoArchiveScheduleMock = jest.fn(async () => undefined)
 const installFilesTrashPurgeScheduleMock = jest.fn(async () => undefined)
 const installHarnessEvolutionSweepScheduleMock = jest.fn(async () => undefined)
+const reconcileRadarScheduleMock = jest.fn(async () => undefined)
 
 jest.mock("@/lib/provider-diagnostics/refresh", () => ({
   installProviderDiagnosticsRefreshSchedule: () => installProviderDiagnosticsRefreshScheduleMock(),
@@ -28,6 +29,10 @@ jest.mock("@/lib/files-library/trash-purge-schedule", () => ({
 
 jest.mock("@/lib/harness/runtime/background", () => ({
   installHarnessEvolutionSweepSchedule: () => installHarnessEvolutionSweepScheduleMock(),
+}))
+
+jest.mock("@/lib/radar/radar-cron-bridge", () => ({
+  reconcileRadarSchedule: () => reconcileRadarScheduleMock(),
 }))
 
 jest.mock("./executors", () => ({
@@ -170,6 +175,7 @@ describe("initSchedulerSystem", () => {
     expect(installConversationAutoArchiveScheduleMock).toHaveBeenCalled()
     expect(installFilesTrashPurgeScheduleMock).toHaveBeenCalled()
     expect(installHarnessEvolutionSweepScheduleMock).toHaveBeenCalled()
+    expect(reconcileRadarScheduleMock).toHaveBeenCalled()
   })
 
   it("forwards an injected timing driver to the scheduler singleton", async () => {

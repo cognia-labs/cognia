@@ -4,8 +4,7 @@ import {
   saveRadarReport,
   getRadarReport,
   getLatestRadarReport,
-  listAllRadarReports,
-  listRadarReports,
+  listRadarReportHistory,
   pruneRadarReports,
   RadarAccountChangedError,
 } from "./radar-reports"
@@ -66,23 +65,28 @@ describe("radar-reports CRUD", () => {
 
   it("lists newest-first and prunes to the newest N", async () => {
     for (let i = 0; i < 5; i++) await saveRadarReport(report(`p${i}`, i * 1000))
-    const list = await listRadarReports(3)
-    expect(list.map((r) => r.id)).toEqual(["p4", "p3", "p2"])
+    const { rows } = await listRadarReportHistory(3)
+    expect(rows.map((r) => r.id)).toEqual(["p4", "p3", "p2"])
 
     const pruned = await pruneRadarReports(2)
     expect(pruned).toBeGreaterThanOrEqual(1)
-    expect((await listRadarReports(50)).length).toBe(2)
+    expect((await listRadarReportHistory(50)).total).toBe(2)
   })
 
-  it("lists every report newest-first, past the capped list's default", async () => {
-    // The panel's history picker. It used to pass `Number.MAX_SAFE_INTEGER`
-    // as a limit, which a real browser's IndexedDB refuses (`getAll` takes an
-    // unsigned long count), so the panel threw before rendering.
-    for (let i = 0; i < 25; i++) await saveRadarReport(report(`a${i}`, i * 1000))
-    const all = await listAllRadarReports()
-    expect(all).toHaveLength(25)
-    expect(all[0]!.id).toBe("a24")
-    expect(all.at(-1)!.id).toBe("a0")
+  // B08: reports with a decision on them are kept for good.
+  it("reads the history a page at a time, without the reports themselves", async () => {
+    await getDb().radarReports.bulkPut(
+      Array.from({ length: 1_000 }, (_, i) => ({
+        ...report(`a${i}`, i),
+        infoDiet: "long text",
+      }))
+    )
+    const first = await listRadarReportHistory(20)
+    expect(first.total).toBe(1_000)
+    expect(first.rows).toHaveLength(20)
+    expect(first.rows[0]).toEqual({ id: "a999", generatedAt: 999, verdict: "v" })
+    // The oldest is still within reach.
+    expect((await listRadarReportHistory(1_000)).rows.at(-1)?.id).toBe("a0")
   })
 
   it("retains legacy reports with undecided actions and never deletes one concurrently accepted into a Goal (F23)", async () => {
@@ -94,7 +98,9 @@ describe("radar-reports CRUD", () => {
 
     const [pruned, accepted] = await Promise.all([
       pruneRadarReports(1),
-      decideRadarSuggestion("legacy", "legacy:action:0", "accepted"),
+      decideRadarSuggestion("legacy", "legacy:action:0", "accepted", {
+        instruction: "Review the Juniper launch",
+      }),
     ])
     expect(pruned).toBe(0)
     expect(accepted.status).toBe("accepted")

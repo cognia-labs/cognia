@@ -8,7 +8,7 @@ import { hasNoLeakingPii } from "@cognia/redact"
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import { extractJson } from "@/lib/twin/distill/llm"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
-import { RADAR_SYSTEM_PROMPT, buildRadarUserMessage } from "./prompts"
+import { RADAR_SYSTEM_PROMPT, buildRadarUserMessage, type RadarUserMessageOptions } from "./prompts"
 import type { RadarDataItem, RadarLlmOutput } from "@cognia/plugin-contract/types/radar/index"
 
 /** Thrown when the radar request still carries PII; nothing was sent. */
@@ -19,9 +19,8 @@ export class RadarPiiBlockedError extends Error {
   }
 }
 
-export interface GenerateRadarArgs {
+export interface GenerateRadarArgs extends RadarUserMessageOptions {
   items: readonly RadarDataItem[]
-  locale?: string
   signal?: AbortSignal
 }
 
@@ -124,10 +123,10 @@ function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T>
 
 export async function generateRadarReport(
   client: LlmClient,
-  { items, locale, signal }: GenerateRadarArgs
+  { items, signal, ...message }: GenerateRadarArgs
 ): Promise<RadarLlmOutput> {
   if (signal?.aborted) throw abortReasonError(signal)
-  const prompt = buildRadarUserMessage(items, locale)
+  const prompt = buildRadarUserMessage(items, message)
   // `collectRadarItems` drops leaking items; this is the gate on the exact
   // request, for any caller that built its items elsewhere (X13).
   if (!hasNoLeakingPii(prompt)) throw new RadarPiiBlockedError()

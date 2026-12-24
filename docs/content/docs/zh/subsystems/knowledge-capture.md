@@ -58,23 +58,25 @@ packages/document/.../html-parser.ts
 
 ## 注意力雷达：带守卫，而非无脑定时
 
-`radar-runner.ts` 编排 `collect → generate → persist`，并且会拒绝跑得比应该的更频繁。两个守卫沿用 OpenWiki 的行为：可用条目少于 `RADAR_MIN_ITEMS` 时跳过；上一份报告比 `intervalDays` 更新时跳过 —— 除非调用方传入 `force`。它解析模型的方式与会话标题生成器一致，都经由 `buildUtilityLlmClient()`，因此一份后台报告绝不会悄悄消耗主聊天提供方的额度。
+`radar-runner.ts` 编排 `collect → generate → persist`。多久跑一次完全由定时任务决定。如果雷达或它的计划在此期间被关闭，或者刚刚才产出过一份报告，定时运行就不再产出报告。条目少于 `RADAR_MIN_ITEMS` 时，任何运行都不产出报告，除非其中有待办事项或来自已连接账号的信号。没有产出报告的运行会说明原因（`RadarSkipReason`），「没有可报告的内容」与「某个来源读取失败」是两种不同的结果。它解析模型的方式与会话标题生成器一致，都经由 `buildUtilityLlmClient()`，因此一份后台报告绝不会悄悄消耗主聊天提供方的额度。
 
-`prefilter.ts` 是最值得一读的部分：`computeImportance()` 为条目打分，`ngrams()` + `jaccard()` 驱动 `dedupeSimilar()`，`smartPreFilter()` 裁剪到 `maxItems` ——近重复的捕获在抵达模型**之前**就被折叠，而不是之后。
+`collect.ts` 返回条目，同时返回每个来源的覆盖情况：已读取、被截断或失败。提示词和保存的报告也带着这份覆盖情况。待办事项来自 `lib/db/obligations.ts`，与「待我处理」列表用的是同一份读取。它们有自己的名额，彼此之间无论措辞多相似都不会合并。其余名额留给知识类条目：`prefilter.ts` 的 `selectKnowledge()` 按重要度选取，并略过与已选条目重复的内容，因此计算量随名额增长，而不是随全部条目数的平方增长。
 
 ```
 lib/radar/
   radar-runner.ts     # collect → generate → persist，含守卫
   collect.ts          # 汇集条目 + computeHeatmap
-  prefilter.ts        # 重要度 · n-gram · jaccard · 去重 · 裁剪
+  prefilter.ts        # 重要度 · 近重复 · 选取
   generate.ts  prompts.ts
-  radar-cron-bridge.ts   # 调度器调用的入口
+  radar-cron-bridge.ts   # 保存设置，并让定时任务与之保持一致
+  suggestions.ts      # 仍待决定的建议，以及决定本身
+  briefing-notice.ts  # 定时报告的不含内容的通知
 lib/db/radar-reports.ts · packages/plugin-contract/src/types/radar/
 components/radar/radar-settings-section.tsx · components/radar/radar-panel.tsx
 lib/scheduler/executors/radar-report-executor.ts
 ```
 
-报告有自己的设置区「设置 → 注意力雷达」，由雷达模块的 UI 清单（`components/radar/module.ui.ts`）贡献。`radar-panel.tsx` 展示最新报告、「立即运行」按钮以及采集与调度设置。它原先放在桌宠控制台的「扩展」标签页里，新报告还会弹出一个桌宠气泡；ADR-0273 把两者都删除了。现在，定时运行产出的报告如果带有可执行建议，会发出一条不含内容、点开进入收件箱的通知（`radar-report-executor.ts`）；报告正文从不进入通知。
+报告有自己的设置区「设置 → 注意力雷达」，由雷达模块的 UI 清单（`components/radar/module.ui.ts`）贡献。`radar-panel.tsx` 展示最新报告、「立即运行」按钮以及采集与调度设置。它原先放在桌宠控制台的「扩展」标签页里，新报告还会弹出一个桌宠气泡；ADR-0273 把两者都删除了。现在，定时运行产出的报告如果带有可执行建议，会发出一条不含内容的通知，点开就是「待我处理」中这份报告的建议（`briefing-notice.ts`）；报告正文从不进入通知。
 
 ## 相关文档
 

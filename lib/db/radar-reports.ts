@@ -49,7 +49,7 @@ function hasRetainedSuggestion(row: RadarReport): boolean {
   if (row.suggestions !== undefined) {
     return row.suggestions.some((suggestion) => suggestion.status !== "dismissed")
   }
-  // Legacy reports without `suggestions` synthesize one `pending` suggestion per action.
+  // A report without `suggestions` has one `pending` suggestion per action.
   return row.actions.length > 0
 }
 
@@ -144,18 +144,30 @@ export async function getLatestRadarReport(
     .last()
 }
 
-/** Newest-first list, capped. */
-export async function listRadarReports(limit = 20): Promise<RadarReport[]> {
-  return getDb().radarReports.orderBy("generatedAt").reverse().limit(limit).toArray()
+/** What the history picker shows of a report. */
+export type RadarReportSummary = Pick<RadarReport, "id" | "generatedAt" | "verdict">
+
+export interface RadarReportHistory {
+  /** Newest first. */
+  rows: RadarReportSummary[]
+  /** How many reports are stored. */
+  total: number
 }
 
 /**
- * Every report, newest first: the panel's history picker. Uncapped by leaving
- * the limit off, never by a huge one: IndexedDB's `getAll` count is an
- * unsigned long, so `limit(Number.MAX_SAFE_INTEGER)` throws in a real browser.
+ * The newest `limit` reports, as the history picker lists them. Reports with a
+ * decision on them are kept for good, so the list is read a page at a time.
  */
-export async function listAllRadarReports(): Promise<RadarReport[]> {
-  return getDb().radarReports.orderBy("generatedAt").reverse().toArray()
+export async function listRadarReportHistory(limit: number): Promise<RadarReportHistory> {
+  const { radarReports } = getDb()
+  const [rows, total] = await Promise.all([
+    radarReports.orderBy("generatedAt").reverse().limit(limit).toArray(),
+    radarReports.count(),
+  ])
+  return {
+    rows: rows.map(({ id, generatedAt, verdict }) => ({ id, generatedAt, verdict })),
+    total,
+  }
 }
 
 /** Trim to the newest `keep` reports (called after each write). */

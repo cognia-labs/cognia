@@ -37,6 +37,19 @@ export function effectiveStatus(row: ConversationOverrideRow | undefined): Conve
 }
 
 /**
+ * Whether the conversation has breached its next-response SLA: a due time set,
+ * in the past, and the conversation is not already resolved.
+ */
+export function isOverdue(
+  row: Pick<ConversationOverrideRow, "nextResponseDueAt" | "status"> | undefined,
+  now: number = Date.now()
+): boolean {
+  if (!row?.nextResponseDueAt) return false
+  if (row.status === "resolved") return false
+  return row.nextResponseDueAt < now
+}
+
+/**
  * A write that sets `status` without naming the operation behind it ends the
  * previous triage operation's claim on the row: an Undo fenced on that
  * operation must then conflict instead of reverting the newer status.

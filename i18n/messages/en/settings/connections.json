@@ -1654,6 +1654,11 @@
     "hostRequiredNotice": "Personal data source setup and CLI/MCP verification require the desktop app or a paired runtime host.",
     "includeInRadarLabel": "Include in Attention Radar summaries",
     "larkSetupHint": "Lark Calendar and Tasks reuse the built-in lark-cli binary together with your Cognia Feishu Connector user OAuth token. Connect your Lark adapter under Adapters, then click Verify.",
+    "lastRead": {
+      "failed": "Last attempt {date} failed: {reason}",
+      "never": "No report has read this source yet.",
+      "read": "Last read for a report: {date}"
+    },
     "mcpAuthHint": "Sign in on the host terminal before verifying:",
     "openOutboundPolicy": "Outbound policy",
     "outboundGovernanceHint": "External writes (send_email, send-mail, reply-mail-message, create-event, create-calendar-event, lark_calendar_create_event, lark_task_assign) are governed by Outbound Recipient Authorization.",

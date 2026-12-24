@@ -88,10 +88,31 @@ export async function getPendingApproval(id: string): Promise<PendingApproval | 
  * own list (`workflow_approval_list` in the companion RPC) applies the same rule.
  */
 export async function listPendingApprovals(now: number = Date.now()): Promise<PendingApproval[]> {
-  const rows = [
-    ...(await listPendingWorkflowWaitpoints("approval")),
-    ...(await listPendingWorkflowWaitpoints("risk_gate")),
-  ]
+  return answerable(
+    [
+      ...(await listPendingWorkflowWaitpoints("approval")),
+      ...(await listPendingWorkflowWaitpoints("risk_gate")),
+    ],
+    now
+  )
+}
+
+/**
+ * The same list from this device's database alone. It only reads, so a live
+ * query can run it; `listPendingApprovals` also copies the native rows in.
+ */
+export async function listStoredApprovals(now: number = Date.now()): Promise<PendingApproval[]> {
+  const rows = await getDb()
+    .workflowWaitpoints.where("[kind+status]")
+    .anyOf([
+      ["approval", "pending"],
+      ["risk_gate", "pending"],
+    ])
+    .toArray()
+  return answerable(rows, now)
+}
+
+function answerable(rows: readonly WorkflowWaitpoint[], now: number): PendingApproval[] {
   return rows
     .filter((row) => row.expiresAt === undefined || row.expiresAt > now)
     .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))

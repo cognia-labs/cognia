@@ -44,6 +44,9 @@ let lastJournalRef: readonly unknown[] | null = null
  */
 let runInterrupts: readonly ExecutionRunInterrupt[] = []
 let lastInterruptsRef: readonly unknown[] | null = null
+/** Whether `runInterrupts` is an answer: none of them is not "could not look". */
+export type AttentionReadState = "loading" | "ready" | "failed"
+let interruptsRead: AttentionReadState = "loading"
 
 function collectApprovalRefs(): Map<string, readonly unknown[]> {
   const refs = new Map<string, readonly unknown[]>()
@@ -106,21 +109,22 @@ function subscribeRunInterrupts(): () => void {
   // module also imports the `Dexie` default. See `lib/db/outbound-jobs.ts`.
   let active = true
   const db = getDb()
-  const subscription = Dexie.liveQuery(() =>
-    db.executionRunInterrupts.where("status").equals("pending").toArray()
-  ).subscribe({
-    next(rows) {
-      if (!active) return
-      runInterrupts = rows
-      recompute()
-    },
-    // A database that cannot be read must not strand the other three sources.
-    // An empty list here is honest: this surface then shows what it does know.
-    error() {
-      if (!active) return
-      runInterrupts = []
-      recompute()
-    },
+  // A query that throws ends its subscription, so the failure travels as a
+  // value: the other three sources keep showing, and the next change to the
+  // table reads it again.
+  const subscription = Dexie.liveQuery(async () => {
+    try {
+      return await db.executionRunInterrupts.where("status").equals("pending").toArray()
+    } catch {
+      return null
+    }
+  }).subscribe((rows) => {
+    if (!active) return
+    runInterrupts = rows ?? []
+    const read: AttentionReadState = rows ? "ready" : "failed"
+    const changed = read !== interruptsRead
+    interruptsRead = read
+    recompute(changed)
   })
   return () => {
     active = false
@@ -132,6 +136,7 @@ function rebindRunInterrupts(): void {
   unsubscribeRunInterrupts?.()
   unsubscribeRunInterrupts = null
   runInterrupts = []
+  interruptsRead = "loading"
   recompute(true)
   unsubscribeRunInterrupts = subscribeRunInterrupts()
 }
@@ -160,6 +165,7 @@ function detach(): void {
   lastFleetRef = null
   lastJournalRef = null
   runInterrupts = []
+  interruptsRead = "loading"
   lastInterruptsRef = null
 }
 
@@ -178,6 +184,11 @@ export function subscribeAttention(onChange: () => void): () => void {
 
 export function getAttentionSnapshot(): readonly AttentionItem[] {
   return snapshot
+}
+
+/** Whether the snapshot includes what the runs ask. */
+export function getAttentionReadState(): AttentionReadState {
+  return interruptsRead
 }
 
 export function getAttentionServerSnapshot(): readonly AttentionItem[] {

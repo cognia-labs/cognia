@@ -67,23 +67,28 @@ packages/document/.../html-parser.ts
 
 ## Attention Radar: guarded, not scheduled-blindly
 
-`radar-runner.ts` orchestrates `collect → generate → persist`, and it declines to run more often than it
-should. Two guards mirror the OpenWiki behaviour: skip when fewer than `RADAR_MIN_ITEMS` items are
-available, and skip when the last report is newer than `intervalDays` — unless the caller passes `force`.
-It resolves its model the same way the conversation-title generator does, through
-`buildUtilityLlmClient()`, so a background report never silently consumes the main chat provider.
+`radar-runner.ts` orchestrates `collect → generate → persist`. How often it runs is the scheduled task's business alone.
+A scheduled run makes no report when the radar or its schedule was switched off in the meantime, or right after another
+report. No run makes one from fewer than `RADAR_MIN_ITEMS` items, unless one of them is an obligation or a signal
+from a connected account. A run that makes no report says why (`RadarSkipReason`), and "nothing to report" is kept apart from "a source could not be read". The
+runner resolves its model through `buildUtilityLlmClient()`, as the conversation-title generator does, so a background
+report never silently consumes the main chat provider.
 
-`prefilter.ts` is the part worth reading: `computeImportance()` scores items, `ngrams()` + `jaccard()`
-drive `dedupeSimilar()`, and `smartPreFilter()` trims to `maxItems` — near-duplicate captures are collapsed
-*before* anything reaches the model rather than after.
+`collect.ts` returns the items together with the coverage of each source: read, cut short or failed. The prompt and the
+stored report carry the coverage too. Obligations come from `lib/db/obligations.ts`, the same reading the Needs me
+list uses. They keep their own seats and are never merged with one another, however alike they read. The remaining seats
+go to knowledge: `selectKnowledge()` in `prefilter.ts` takes it by importance and leaves out what repeats an item already
+chosen, so the work grows with the seats and not with the square of everything collected.
 
 ```
 lib/radar/
   radar-runner.ts     # collect → generate → persist, with the guards
   collect.ts          # gather items + computeHeatmap
-  prefilter.ts        # importance · n-grams · jaccard · dedupe · trim
+  prefilter.ts        # importance · near-duplicates · selection
   generate.ts  prompts.ts
-  radar-cron-bridge.ts   # what the scheduler calls
+  radar-cron-bridge.ts   # saves the settings and keeps the scheduled task in step
+  suggestions.ts      # what is still open to decide, and the decision
+  briefing-notice.ts  # the content-free notice of a scheduled report
 lib/db/radar-reports.ts · packages/plugin-contract/src/types/radar/
 components/radar/radar-settings-section.tsx · components/radar/radar-panel.tsx
 lib/scheduler/executors/radar-report-executor.ts
@@ -93,7 +98,7 @@ The report has its own Settings section, Settings → Attention Radar, which the
 (`components/radar/module.ui.ts`) contributes. `radar-panel.tsx` shows the latest report, a "Run now" trigger and the
 capture and schedule settings. It used to fill the pet console's Extensions tab, and a new report used to raise a pet
 bubble; ADR-0273 deleted both. A scheduled run whose report has actions now raises one content-free notification that
-opens the inbox (`radar-report-executor.ts`); the report's prose never goes into it.
+opens that report's suggestions in Needs me (`briefing-notice.ts`); the report's prose never goes into it.
 
 ## Related
 

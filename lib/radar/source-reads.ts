@@ -1,0 +1,52 @@
+/**
+ * When each external source was last really read, taken from what reports and
+ * scheduled runs already recorded. A source whose tools are found can still
+ * refuse the first real request, so this is told apart from "ready".
+ */
+
+import { getDb } from "@/lib/db/schema"
+import { schedulerDb } from "@/lib/scheduler/scheduler-db"
+import {
+  RADAR_REPORT_TASK_ID,
+  type RadarCoverageReason,
+  type RadarExternalSourceId,
+  type RadarSourceCoverage,
+} from "@cognia/plugin-contract/types/radar/index"
+
+/** How far back to look; a source nobody read in this many reports counts as never read. */
+const RECENT = 20
+
+export interface RadarSourceRead {
+  /** The last time it answered, in full or in part. */
+  readAt?: number
+  /** The latest attempt, when that one gave nothing. */
+  failure?: { at: number; reason: RadarCoverageReason }
+}
+
+export async function lastSourceReads(): Promise<
+  Partial<Record<RadarExternalSourceId, RadarSourceRead>>
+> {
+  const [reports, runs] = await Promise.all([
+    getDb().radarReports.orderBy("generatedAt").reverse().limit(RECENT).toArray(),
+    schedulerDb.getTaskExecutions(RADAR_REPORT_TASK_ID, RECENT),
+  ])
+  const attempts = [
+    ...reports.map((report) => ({ at: report.generatedAt, coverage: report.coverage })),
+    ...runs.map((run) => ({
+      at: (run.completedAt ?? run.startedAt).getTime(),
+      coverage: run.output?.coverage as RadarSourceCoverage[] | undefined,
+    })),
+  ].sort((a, b) => b.at - a.at)
+
+  const reads: Partial<Record<RadarExternalSourceId, RadarSourceRead>> = {}
+  for (const { at, coverage } of attempts) {
+    for (const row of coverage ?? []) {
+      if (row.source === "obligation") continue
+      const read = (reads[row.source] ??= {})
+      if (read.readAt !== undefined) continue
+      if (row.status !== "unavailable") read.readAt = at
+      else read.failure ??= { at, reason: row.reason ?? "failed" }
+    }
+  }
+  return reads
+}

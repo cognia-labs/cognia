@@ -25,7 +25,11 @@ function id(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null
 }
 
-function requestHref(kind: keyof typeof WORKFLOW_REQUEST_PARAMS, requestId: string): string {
+/** The workflow page with one approval or form first, to answer it. */
+export function workflowRequestHref(
+  kind: keyof typeof WORKFLOW_REQUEST_PARAMS,
+  requestId: string
+): string {
   return `/workflows?${new URLSearchParams({ [WORKFLOW_REQUEST_PARAMS[kind]]: requestId })}`
 }
 
@@ -35,9 +39,9 @@ export function workflowPushTapHref(data: Record<string, unknown> | undefined): 
   const runId = id(data?.runId)
   if (!data || !workflowId || !runId) return null
   const approvalId = id(data.approvalId)
-  if (approvalId) return requestHref("approval", approvalId)
+  if (approvalId) return workflowRequestHref("approval", approvalId)
   const requestId = id(data.requestId)
-  if (requestId && !id(data.targetDeviceId)) return requestHref("form", requestId)
+  if (requestId && !id(data.targetDeviceId)) return workflowRequestHref("form", requestId)
   if (requestId || id(data.status)) return workflowRunHref(workflowId, runId)
   return null
 }

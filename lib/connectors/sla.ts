@@ -35,19 +35,6 @@ export function computeDueAt(
 }
 
 /**
- * Whether the conversation has breached its next-response SLA: a due time set,
- * in the past, and the conversation is not already resolved.
- */
-export function isOverdue(
-  row: Pick<ConversationOverrideRow, "nextResponseDueAt" | "status"> | undefined,
-  now: number = Date.now()
-): boolean {
-  if (!row?.nextResponseDueAt) return false
-  if (row.status === "resolved") return false
-  return row.nextResponseDueAt < now
-}
-
-/**
  * Stamp `nextResponseDueAt` for a conversation from
  * `override.slaResponseMinutes ?? adapter.defaultSlaResponseMinutes`
  * (IM delegation slice 1B — bot-wide SLA default). Idempotent: only writes

@@ -24,6 +24,7 @@ jest.mock("@tauri-apps/api/event", () => ({
 import {
   subscribeAttention,
   getAttentionSnapshot,
+  getAttentionReadState,
   getAttentionServerSnapshot,
   resetAttentionForTests,
 } from "./attention-store"
@@ -137,6 +138,25 @@ describe("attention-store", () => {
     // Snapshot no longer updates after detach.
     useChatStore.getState().pushApproval(approval("r9"))
     expect(getAttentionSnapshot()).toEqual([])
+  })
+
+  it("tells runs that ask nothing from runs it could not read, and recovers (N03)", async () => {
+    const where = jest.spyOn(getDb().executionRunInterrupts, "where")
+    where.mockImplementationOnce(() => {
+      throw new Error("closed")
+    })
+    const onChange = jest.fn()
+    const unsub = subscribeAttention(onChange)
+    expect(getAttentionReadState()).toBe("loading")
+    await waitFor(() => expect(getAttentionReadState()).toBe("failed"))
+    onChange.mockClear()
+
+    unsub()
+    const resubscribed = subscribeAttention(onChange)
+    await waitFor(() => expect(getAttentionReadState()).toBe("ready"))
+    expect(onChange).toHaveBeenCalled()
+    resubscribed()
+    where.mockRestore()
   })
 
   it("clears previous account executionRunInterrupts immediately on activateAccountDatabase and loads the next account (A5)", async () => {

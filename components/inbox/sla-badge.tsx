@@ -15,7 +15,7 @@
 import { useTranslations } from "next-intl"
 import { InboxChip } from "./inbox-chip"
 import { useSharedNow } from "@/hooks/use-shared-now"
-import { isOverdue } from "@/lib/connectors/sla"
+import { isOverdue } from "@/lib/db/conversation-overrides"
 import type { ConversationStatus } from "@/lib/db/conversation-overrides"
 
 export interface SlaBadgeProps {

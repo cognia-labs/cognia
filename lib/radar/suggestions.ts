@@ -1,4 +1,5 @@
 /** Radar-specific decision lifecycle; execution stays in the existing scheduler. */
+import { readOpenObligation } from "@/lib/db/obligations"
 import { captureDatabaseScope, getDb, type DatabaseScopeSnapshot } from "@/lib/db/schema"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { DEFAULT_EXECUTION_CONFIG, type ScheduledTask } from "@/types/scheduler"
@@ -15,52 +16,121 @@ export function radarSuggestions(report: RadarReport): RadarSuggestion[] {
   )
 }
 
-export interface PendingRadarSuggestionItem {
-  reportId: string
-  generatedAt: number
-  suggestionId: string
+export type RadarSourceRef = NonNullable<RadarReport["sources"]>[number]
+
+/** What a suggestion rests on, as references into the report's own sources. */
+export function suggestionSources(
+  report: Pick<RadarReport, "actionEvidence" | "sources">,
   actionIndex: number
-  text: string
-  verdict: string
+): RadarSourceRef[] {
+  return (report.actionEvidence?.[actionIndex] ?? []).flatMap((index) =>
+    report.sources?.[index] ? [report.sources[index]] : []
+  )
 }
 
 /**
- * List undecided (`pending`) Radar action suggestions across recent reports,
- * newest report first, for unified personal-responsibility surfaces.
+ * Whether everything a suggestion was made for has been dealt with since: it
+ * rests on obligations alone, and none of them is open. One that cannot be read
+ * counts as open.
  */
-export async function listPendingRadarSuggestions(
-  limit = 25
-): Promise<PendingRadarSuggestionItem[]> {
-  if (typeof indexedDB === "undefined") return []
-  try {
-    const reports = await getDb().radarReports.orderBy("generatedAt").reverse().limit(10).toArray()
-    const out: PendingRadarSuggestionItem[] = []
-    for (const report of reports) {
-      for (const suggestion of radarSuggestions(report)) {
-        if (suggestion.status !== "pending") continue
-        const text = report.actions[suggestion.actionIndex]?.trim()
-        if (!text) continue
-        out.push({
+export async function isSuggestionSettled(
+  sources: readonly RadarSourceRef[],
+  now = Date.now()
+): Promise<boolean> {
+  if (sources.length === 0 || sources.some((row) => row.source !== "obligation")) return false
+  const open = await Promise.all(
+    sources.map((row) => readOpenObligation(row.id, now).catch(() => "unknown" as const))
+  )
+  return open.every((row) => row === null)
+}
+
+export interface OpenRadarSuggestion {
+  reportId: string
+  generatedAt: number
+  suggestionId: string
+  text: string
+  sources: RadarSourceRef[]
+  /**
+   * `pending` waits for a decision. `dispatch-failed` was accepted, but its
+   * task could not be started: accepting it again retries that same task.
+   */
+  state: "pending" | "dispatch-failed"
+}
+
+/** Every suggestion that still wants something of the person, newest report first. */
+export async function listOpenRadarSuggestions(): Promise<OpenRadarSuggestion[]> {
+  const reports = await getDb().radarReports.orderBy("generatedAt").toArray()
+  return reports.reverse().flatMap((report) =>
+    radarSuggestions(report).flatMap((suggestion): OpenRadarSuggestion[] => {
+      const state =
+        suggestion.status === "pending"
+          ? "pending"
+          : suggestion.status === "accepted" && suggestion.dispatchError
+            ? "dispatch-failed"
+            : null
+      const text = report.actions[suggestion.actionIndex]?.trim()
+      if (!state || !text) return []
+      return [
+        {
           reportId: report.id,
           generatedAt: report.generatedAt,
           suggestionId: suggestion.id,
-          actionIndex: suggestion.actionIndex,
           text,
-          verdict: report.verdict,
-        })
-        if (out.length >= limit) return out
-      }
-    }
-    return out
-  } catch {
-    return []
+          sources: suggestionSources(report, suggestion.actionIndex),
+          state,
+        },
+      ]
+    })
+  )
+}
+
+/** Leaves out what was settled since the report, and what a restart started after all. */
+export async function dropSettledSuggestions(
+  suggestions: readonly OpenRadarSuggestion[]
+): Promise<OpenRadarSuggestion[]> {
+  const done = await Promise.all(
+    suggestions.map(async (row) =>
+      row.state === "pending"
+        ? isSuggestionSettled(row.sources)
+        : ((await getDb().scheduledTasks.get(radarTaskId(row.suggestionId)))?.runCount ?? 0) > 0
+    )
+  )
+  return suggestions.filter((_, index) => !done[index])
+}
+
+function radarTaskId(suggestionId: string): string {
+  return `radar-action:${suggestionId}`
+}
+
+/** What the suggestion was made for has been dealt with; there is nothing to run. */
+export class RadarSuggestionSettledError extends Error {
+  constructor() {
+    super("What this suggestion was made for has already been dealt with")
+    this.name = "RadarSuggestionSettledError"
   }
+}
+
+/** The report names no source for the action, so the person has to say what to do. */
+export class RadarSuggestionNeedsReviewError extends Error {
+  constructor() {
+    super("This suggestion has no verified source. Review its instruction before running it")
+    this.name = "RadarSuggestionNeedsReviewError"
+  }
+}
+
+export interface DecideRadarSuggestionOptions {
+  /**
+   * What to run, as the person reviewed it. Required for a suggestion without a
+   * source, whose text is the model's guess.
+   */
+  instruction?: string
 }
 
 export async function decideRadarSuggestion(
   reportId: string,
   suggestionId: string,
-  decision: "accepted" | "dismissed"
+  decision: "accepted" | "dismissed",
+  options: DecideRadarSuggestionOptions = {}
 ): Promise<RadarSuggestion> {
   const scope = captureDatabaseScope()
   const pinnedSchedulerDb =
@@ -71,6 +141,15 @@ export async function decideRadarSuggestion(
     scope.assertActive()
     const unsupported = assertTaskTypeSupportedOnHost("goal")
     if (unsupported) throw new Error(unsupported.error)
+    const report = await getDb().radarReports.get(reportId)
+    const suggestion = report && radarSuggestions(report).find((row) => row.id === suggestionId)
+    if (suggestion?.status === "pending") {
+      const sources = suggestionSources(report!, suggestion.actionIndex)
+      if (await isSuggestionSettled(sources)) throw new RadarSuggestionSettledError()
+      if (sources.length === 0 && !options.instruction?.trim()) {
+        throw new RadarSuggestionNeedsReviewError()
+      }
+    }
   }
   scope.assertActive()
   const db = getDb()
@@ -88,12 +167,10 @@ export async function decideRadarSuggestion(
     }
     const now = new Date()
     if (decision === "accepted") {
-      const text = report.actions[suggestion.actionIndex]?.trim()
+      const text = options.instruction?.trim() || report.actions[suggestion.actionIndex]?.trim()
       if (!text) throw new Error("Radar suggestion has no instruction")
-      const taskId = `radar-action:${suggestion.id}`
-      const sources = (report.actionEvidence?.[suggestion.actionIndex] ?? []).flatMap((index) =>
-        report.sources?.[index] ? [report.sources[index]] : []
-      )
+      const taskId = radarTaskId(suggestion.id)
+      const sources = suggestionSources(report, suggestion.actionIndex)
       const task: ScheduledTask = {
         id: taskId,
         name: text.slice(0, 120),

@@ -1,4 +1,4 @@
-import { computeDueAt, isOverdue, stampSlaDeadline } from "./sla"
+import { computeDueAt, stampSlaDeadline } from "./sla"
 import type { ConversationOverrideRow } from "@/lib/db/connector-types"
 
 // 2026-06-10T08:00:00Z baseline for deterministic math.
@@ -26,23 +26,6 @@ describe("computeDueAt", () => {
     const start = Date.UTC(2026, 5, 10, 22, 0, 0)
     const due = computeDueAt(start, 30, { from: "21:00", to: "23:00", tz: "UTC" })
     expect(due).toBe(Date.UTC(2026, 5, 10, 23, 0, 0))
-  })
-})
-
-describe("isOverdue", () => {
-  it("is false when there is no row or no due time", () => {
-    expect(isOverdue(undefined, BASE)).toBe(false)
-    expect(isOverdue({ status: "open" }, BASE)).toBe(false)
-  })
-
-  it("is true when the next-response due time is in the past and not resolved", () => {
-    expect(isOverdue({ nextResponseDueAt: BASE - 1, status: "open" }, BASE)).toBe(true)
-    expect(isOverdue({ nextResponseDueAt: BASE - 1, status: "pending" }, BASE)).toBe(true)
-  })
-
-  it("is false at exactly the due time and false once resolved", () => {
-    expect(isOverdue({ nextResponseDueAt: BASE, status: "open" }, BASE)).toBe(false)
-    expect(isOverdue({ nextResponseDueAt: BASE - 10_000, status: "resolved" }, BASE)).toBe(false)
   })
 })
 

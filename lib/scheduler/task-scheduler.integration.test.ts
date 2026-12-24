@@ -7,6 +7,7 @@ import type {
   ScheduledTask,
   SchedulerTimingDriver,
   TaskExecution,
+  TaskExecutionDeliverySummary,
   TaskExecutorResult,
 } from "@/types/scheduler"
 import { registerTaskPrewarmer, unregisterTaskPrewarmer } from "./prewarm"
@@ -48,6 +49,10 @@ jest.mock("./notification-integration", () => {
     mergeDeliverySummary: actual.mergeDeliverySummary,
   }
 })
+const mockBriefingNotice = jest.fn()
+jest.mock("@/lib/radar/briefing-notice", () => ({
+  sendBriefingNotice: (...args: unknown[]) => mockBriefingNotice(...args),
+}))
 jest.mock("./event-integration", () => ({ emitSchedulerEvent: jest.fn(async () => {}) }))
 jest.mock("./task-completion-linkage", () => ({
   dispatchScheduledTaskSettled: jest.fn(async () => {}),
@@ -2321,6 +2326,50 @@ describe("notification delivery tracking and standalone resend", () => {
         expect.objectContaining({ channel: "webhook", status: "delivered", attempts: 2 }),
       ])
     )
+  })
+})
+
+describe("a briefing that announces itself (R13)", () => {
+  it("keeps what became of its notice, and sends that notice again without a new report", async () => {
+    const row = { channel: "desktop", eventType: "complete", attemptedAt: 1 } as const
+    const failed: TaskExecutionDeliverySummary = {
+      status: "failed",
+      eventType: "complete",
+      updatedAt: 1,
+      channels: [{ ...row, status: "failed", attempts: 1, error: "center is full" }],
+    }
+    const task = liveDraft({
+      id: "briefing",
+      type: "radar-report",
+      notification: { onStart: false, onComplete: false, onError: true },
+    })
+    await schedulerDb.createTask(task)
+    const executor = jest.fn(async () => ({
+      success: true,
+      output: { reportId: "r1" },
+      delivery: failed,
+    }))
+    registerTaskExecutor("radar-report", executor)
+
+    const run = await scheduler.runTaskNow(task.id)
+    // The report was made; only telling the person failed.
+    expect(await schedulerDb.getExecution(run!.id)).toMatchObject({
+      status: "completed",
+      delivery: failed,
+    })
+
+    mockBriefingNotice.mockResolvedValueOnce({
+      ...failed,
+      status: "delivered",
+      channels: [{ ...row, status: "delivered", attempts: 1 }],
+    })
+    expect((await scheduler.resendExecutionNotification(run!.id)).ok).toBe(true)
+    expect(mockBriefingNotice).toHaveBeenCalledWith("r1", "briefing")
+    expect(executor).toHaveBeenCalledTimes(1)
+    expect((await schedulerDb.getExecution(run!.id))?.delivery).toMatchObject({
+      status: "delivered",
+      resendCount: 1,
+    })
   })
 })
 

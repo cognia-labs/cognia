@@ -163,6 +163,8 @@ export async function initSchedulerSystem(driver?: SchedulerTimingDriver): Promi
   await installFilesTrashPurgeSchedule()
   const { installHarnessEvolutionSweepSchedule } = await import("@/lib/harness/runtime/background")
   await installHarnessEvolutionSweepSchedule()
+  const { reconcileRadarTask } = await import("./executors/radar-report-executor")
+  await reconcileRadarTask()
   log.info("[Scheduler] Scheduler system initialized")
 }
 
