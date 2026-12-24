@@ -1,8 +1,8 @@
 /**
  * flow.loop — container sub-canvas execution (Dify-style).
  *
- * The container node owns a body subgraph: every node whose `parentId`
- * points at the container. Per iteration the body runs under the SAME
+ * The container node owns a body subgraph: every step whose nearest loop it
+ * is (`definition/graph-scope.ts`; visual groups are transparent). Per iteration the body runs under the SAME
  * ready-set semantics as the top-level orchestrator (deps, branch-decision
  * skips, error propagation), with three additions:
  *
@@ -21,9 +21,11 @@
  * to live inside a loop body.
  *
  * Concurrency: `iterationConcurrency` (forEach/times; default 1) is capped
- * by the process-wide gate (`run-concurrency-gate.ts`, default 16) — every
- * child step holds a gate slot while executing, so nested parallel loops
- * cannot multiply unbounded. `while` mode is always sequential (the
+ * by the process-wide gate (`run-concurrency-gate.ts`, default 16): every
+ * child step that does work holds a gate slot while executing, so nested
+ * parallel loops cannot multiply unbounded. A step that only waits (for its own
+ * body, another run, an event or a person) holds none: the work it waits for
+ * may need the slot. `while` mode is always sequential (the
  * condition depends on the previous round).
  *
  * Idempotency / resume: the container memoizes under its own node id like
@@ -47,13 +49,15 @@ import type { WorkflowExecutionBinding } from "@cognia/plugin-contract/types/wor
 import { resolveDeep, resolveExpression } from "./expression"
 import { IdempotencyCache, iterationCacheKey, type StepRouting } from "./idempotency"
 import type { RunLogger, StepEventMeta } from "./event-log"
-import { recordStepInputs } from "./step-event-payload"
 import type { SecretResolver } from "./secret-resolver"
 import { nanoid } from "nanoid"
 import { runStep, stepExecutionMetaOf } from "./step-executor"
 import { applyNodeRiskGate } from "./risk-gate"
 import { getGlobalRunGate } from "./run-concurrency-gate"
 import { createEdgeFlow } from "./edge-flow"
+import { createJoinWaits, joinTimeoutMs, JoinTimeoutError } from "./join-wait"
+import { describeStepError, recordStepInputs } from "./step-event-payload"
+import { createGraphScope } from "@/lib/workflow/definition/graph-scope"
 import { buildErrorOutput, isErrorEdge, resolveNodeFailure } from "./node-failure"
 import { createWorkflowGraphIndex, type WorkflowGraphIndex } from "./topo-sort"
 
@@ -61,6 +65,14 @@ import { createWorkflowGraphIndex, type WorkflowGraphIndex } from "./topo-sort"
 const LOOP_HARD_CAP = 100_000
 /** Default `maxIterations` for while mode when the author didn't set one. */
 const DEFAULT_WHILE_MAX = 1_000
+/** Body steps that wait for something else instead of working. */
+const WAITING_KINDS: ReadonlySet<string> = new Set([
+  "flow.loop",
+  "flow.subworkflow",
+  "flow.wait",
+  "action.approval.request",
+  "action.humanInput.request",
+])
 
 export interface RunLoopContainerInput {
   workflow: VisualWorkflow
@@ -128,7 +140,7 @@ export async function runLoopContainer(
   }
   if (signal.aborted) throw new Error("Workflow run aborted")
 
-  const children = workflow.nodes.filter((n) => n.parentId === loopId)
+  const children = [...createGraphScope(workflow.nodes).bodyOf(loopId)]
   const childIds = new Set(children.map((n) => n.id))
   const bodyGraph = createWorkflowGraphIndex({
     nodes: children,
@@ -321,7 +333,7 @@ export async function runLoopContainer(
       if (!Number.isFinite(n) || n < 0) {
         throw nonRetryable(`flow.loop: times did not resolve to a non-negative number`)
       }
-      source = Array.from({ length: Math.floor(n) }, (_, i) => i)
+      source = Array.from({ length: Math.min(Math.floor(n), maxIterations) }, (_, i) => i)
     }
     if (source.length > maxIterations) source = source.slice(0, maxIterations)
     const total = source.length
@@ -461,16 +473,35 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
   })
   const outputs: Record<string, unknown> = {}
   const inflight = new Map<string, Promise<void>>()
+  const joinWaits = createJoinWaits()
   let loopSignal: "break" | "continue" | null = null
   let firstError: unknown
   // Approvals this iteration's own body approved, on top of the enclosing
   // scope's. Never shared across iterations: each item is approved on its own.
   const approvedApprovals = new Set(input.approvedApprovalIds)
 
+  /** Steps leading into `id` that have neither run nor been skipped yet. */
+  const awaited = (id: string): string[] => [
+    ...new Set(
+      edgeFlow
+        .incoming(id)
+        .map((e) => e.source)
+        .filter((source) => !completed.has(source) && !skipped.has(source))
+    ),
+  ]
   const isReady = (id: string): boolean => {
     if (completed.has(id) || skipped.has(id) || inflight.has(id)) return false
     if (firstError || loopSignal) return false
-    return edgeFlow.incoming(id).every((e) => completed.has(e.source) || skipped.has(e.source))
+    return joinWaits.expired(id) || awaited(id).length === 0
+  }
+  const startJoinWaits = (): void => {
+    for (const child of children) {
+      const timeoutMs = joinTimeoutMs(child)
+      if (!timeoutMs || completed.has(child.id) || skipped.has(child.id)) continue
+      if (edgeFlow.incoming(child.id).some((e) => completed.has(e.source) && edgeFlow.isLive(e))) {
+        joinWaits.start(child.id, timeoutMs)
+      }
+    }
   }
 
   const runChild = async (child: WorkflowNode): Promise<void> => {
@@ -482,21 +513,16 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
     // Nested container — recurse with a namespaced id so its cache key and
     // event provenance stay unique per outer iteration.
     if (child.type === "flow.loop") {
-      const release = await gate.acquire(input.signal)
-      try {
-        const nested = await runLoopContainer({
-          ...input,
-          node: child,
-          upstream: { ...input.upstream, ...outputs, ...input.extraUpstream },
-          nodesOutputs: { ...input.nodesOutputs, ...outputs },
-          cache: new PrefixedCache(input.cache, `${loopId}#${iterationIndex}#`),
-          approvedApprovalIds: approvedApprovals,
-        })
-        outputs[child.id] = nested.output
-        completed.add(child.id)
-      } finally {
-        release()
-      }
+      const nested = await runLoopContainer({
+        ...input,
+        node: child,
+        upstream: { ...input.upstream, ...outputs, ...input.extraUpstream },
+        nodesOutputs: { ...input.nodesOutputs, ...outputs },
+        cache: new PrefixedCache(input.cache, `${loopId}#${iterationIndex}#`),
+        approvedApprovalIds: approvedApprovals,
+      })
+      outputs[child.id] = nested.output
+      completed.add(child.id)
       return
     }
 
@@ -521,8 +547,18 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
         { ...routing, cacheKey: input.cache.keyFor(memoKey) }
       )
     }
-    const release = await gate.acquire(input.signal)
+    let release: (() => void) | undefined
     try {
+      const missing = awaited(child.id)
+      if (joinWaits.expired(child.id) && missing.length > 0) {
+        const error = new JoinTimeoutError(child.id, joinTimeoutMs(child), missing)
+        await input.logger.stepFailed(
+          child.id,
+          { ...describeStepError(error), retryable: false },
+          { loopId, iterationIndex }
+        )
+        throw error
+      }
       // The orchestrator's pre-step risk gate covers only the nodes it
       // schedules itself, so the body applies it per iteration. A step that
       // already completed (resume) is not asked again.
@@ -537,6 +573,7 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
           signal: input.signal,
         })
       }
+      if (!WAITING_KINDS.has(child.type)) release = await gate.acquire(input.signal)
       const result = await runStep({
         workflow: input.workflow,
         node: child,
@@ -594,6 +631,12 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
         if (!firstError) firstError = err
         return
       }
+      // The run was stopped, and this step with it: not a failure its error
+      // handling may turn into a result.
+      if (input.signal.aborted) {
+        if (!firstError) firstError = err
+        return
+      }
       const failure = resolveNodeFailure(child)
       if (failure.mode === "continue") {
         await recordHandled(buildErrorOutput(err), err)
@@ -610,7 +653,7 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
       }
       if (!firstError) firstError = err
     } finally {
-      release()
+      release?.()
     }
   }
 
@@ -619,6 +662,7 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
     if (firstError || loopSignal) break
     if (input.signal.aborted && inflight.size === 0) break
 
+    startJoinWaits()
     for (const id of order) {
       if (!isReady(id)) continue
       const child = children.find((n) => n.id === id)!
@@ -629,8 +673,9 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
     // empty in-flight set here means zero progress is possible — e.g. a
     // dependency cycle inside the body. Exit instead of spinning.
     if (inflight.size === 0) break
-    await Promise.race(inflight.values())
+    await Promise.race([...inflight.values(), joinWaits.nextExpiry()])
   }
+  joinWaits.dispose()
   if (inflight.size > 0) await Promise.allSettled(inflight.values())
 
   if (firstError) throw firstError

@@ -37,6 +37,8 @@ export interface DispatchRemoteStepInput {
   params: Record<string, unknown>
   runId: string
   stepId: string
+  /** Tells the iterations of a step in a loop apart; absent outside one. */
+  stepKey?: string
   workflowId: string
   timeoutMs: number
   signal?: AbortSignal
@@ -61,7 +63,7 @@ export class RemoteStepExecutionError extends Error {
 }
 
 function stableRequestId(input: DispatchRemoteStepInput): string {
-  return `rst_${encodeURIComponent(input.runId)}_${encodeURIComponent(input.stepId)}_${encodeURIComponent(input.targetDeviceId)}`
+  return `rst_${encodeURIComponent(input.runId)}_${encodeURIComponent(input.stepKey ?? input.stepId)}_${encodeURIComponent(input.targetDeviceId)}`
 }
 
 function resultError(result: Extract<RemoteStepResult, { ok: false }>): RemoteStepExecutionError {
@@ -186,7 +188,7 @@ export async function dispatchRemoteStep(
     targetRef: input.targetDeviceId,
     kind: input.kind,
     payload: request as unknown as Record<string, unknown>,
-    idempotencyKey: `mobile-step:${input.runId}:${input.stepId}:${input.targetDeviceId}`,
+    idempotencyKey: `mobile-step:${input.runId}:${input.stepKey ?? input.stepId}:${input.targetDeviceId}`,
     runId: input.runId,
     stepId: input.stepId,
     expiresAt: timeoutAt,

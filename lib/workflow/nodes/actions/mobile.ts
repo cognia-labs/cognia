@@ -140,6 +140,7 @@ export async function runMobileStep(
         params,
         runId: ctx.runId,
         stepId: ctx.stepId,
+        ...(ctx.stepKey ? { stepKey: ctx.stepKey } : {}),
         workflowId: ctx.workflowId,
         timeoutMs: remainingMs,
         signal: ctx.signal,

@@ -1,4 +1,5 @@
 import { resolvePublishedWorkflowApp } from "@/lib/db/workflow-apps"
+import { isRunSettled } from "@/lib/workflow/runtime/await-run"
 import { authenticateWorkflowAppApiKey, WorkflowAppKeyError } from "./api-key-service"
 import { executePublishedWorkflowApp } from "./app-execution"
 
@@ -128,11 +129,17 @@ export async function handleWorkflowAppMcpRequest(input: {
       idempotencyKey: `mcp:${authenticated.key.id}:${String(id)}`,
       entrypoint: "mcp",
     })
-    const output = execution.result.output
+    const { status, output, error: runError } = execution.result
+    // A queued or waiting run has no output to answer with, and a tool with an
+    // output schema may only leave it out of an error result. Say what the run
+    // is doing, so the client does not take it for a failed one.
+    const answer = isRunSettled(execution.result)
+      ? (output ?? runError?.message)
+      : `Run ${execution.runId} has not finished yet (status: ${status}).`
     return response(id, {
-      content: [{ type: "text", text: text(output ?? execution.result.error?.message) }],
+      content: [{ type: "text", text: text(answer) }],
       ...(output === undefined ? {} : { structuredContent: output }),
-      isError: execution.result.status !== "succeeded",
+      isError: status !== "succeeded",
     })
   }
   return error(id, -32601, "Method not found")

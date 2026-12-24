@@ -1668,7 +1668,7 @@
       }
     },
     "timeoutMs": {
-      "hint": "0 = wait forever. Otherwise abort the join after this long.",
+      "hint": "Counted from the first branch to arrive: the join fails if a branch is still missing after this long. 0 = wait forever.",
       "label": "Timeout (ms, optional)"
     }
   },

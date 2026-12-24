@@ -234,6 +234,21 @@ describe("action.session.appendMessage", () => {
     expect(messages[0].id).toBe("msg_wf_run1_s1")
   })
 
+  it("keeps the message of every round of a loop", async () => {
+    await seedSession()
+    for (const round of [0, 1]) {
+      await run(
+        "action.session.appendMessage",
+        { sessionId: "sess1", text: `round ${round}` },
+        { stepKey: `loop#${round}#s1` }
+      )
+    }
+    expect((await listMessages("sess1")).map((m) => m.id)).toEqual([
+      "msg_wf_run1_loop#0#s1",
+      "msg_wf_run1_loop#1#s1",
+    ])
+  })
+
   it("says a user message did not start a turn", async () => {
     await seedSession()
     const out = (await run("action.session.appendMessage", { sessionId: "sess1", text: "x" }))

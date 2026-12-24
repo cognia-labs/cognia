@@ -91,6 +91,21 @@ describe("dispatchRemoteStep / resolveRemoteStep", () => {
     await expect(promise).resolves.toBe(1)
   })
 
+  it("asks the device again in every round of a loop", async () => {
+    const answers: unknown[] = []
+    for (const stepKey of ["loop#0#step", "loop#1#step"]) {
+      const { frames, deps } = makeDeps()
+      const promise = dispatchRemoteStep({ ...baseInput, stepKey }, deps)
+      const { requestId } = await waitForRequest(frames)
+      await resolveRemoteStep(
+        "dev-7",
+        chunkRemoteStepResult(requestId, { ok: true, output: stepKey })[0]
+      )
+      answers.push(await promise)
+    }
+    expect(answers).toEqual(["loop#0#step", "loop#1#step"])
+  })
+
   it("does not claim an older dispatch from another domain", async () => {
     const timestamp = 1_700_000_000_000
     const unrelated = await enqueueHostDispatch({

@@ -322,6 +322,54 @@ describe("workflow waitpoint persistence", () => {
     await expect(getDb().workflowWaitpoints.get("native_race")).resolves.toEqual(nativeWinner)
   })
 
+  it("frees an event for the next wait when the native store already ended the first", async () => {
+    await createWorkflowWaitpoint(waitpoint({ id: "ended", kind: "event_wait", key: "deploy" }))
+    await createWorkflowWaitpoint(
+      waitpoint({ id: "open", kind: "event_wait", key: "deploy", createdAt: 2_000 })
+    )
+    const timedOut = waitpoint({
+      id: "ended",
+      kind: "event_wait",
+      key: "deploy",
+      status: "timed_out",
+      resolution: { outcome: "timed_out", resolvedAt: 1_500 },
+    })
+    jest
+      .mocked(getNativeWorkflowWaitpoint)
+      .mockImplementation(async (id) => (id === "ended" ? timedOut : null))
+    const seen: string[] = []
+    const off = subscribeWorkflowWaitpointChanges((w) => seen.push(`${w.id}:${w.status}`))
+
+    const stored = await emitWorkflowWaitEvent(
+      createWorkflowWaitEvent({ id: "ev", key: "deploy", source: "ci", emittedAt: 1_600 })
+    )
+    off()
+
+    expect(await getDb().workflowWaitpoints.get("ended")).toEqual(timedOut)
+    expect(stored).toMatchObject({ consumedByWaitpointId: "open" })
+    expect(await getDb().workflowWaitpoints.get("open")).toMatchObject({
+      status: "resolved",
+      resolution: { outcome: "event", eventId: "ev" },
+    })
+    expect(seen).not.toContain("ended:resolved")
+  })
+
+  it("keeps an event nobody could take for a later wait", async () => {
+    await createWorkflowWaitpoint(waitpoint({ id: "ended", kind: "event_wait", key: "deploy" }))
+    jest
+      .mocked(getNativeWorkflowWaitpoint)
+      .mockImplementation(async (id) =>
+        id === "ended" ? waitpoint({ id: "ended", status: "timed_out" }) : null
+      )
+    const stored = await emitWorkflowWaitEvent(
+      createWorkflowWaitEvent({ id: "ev", key: "deploy", source: "ci", emittedAt: 1_600 })
+    )
+    expect(stored.consumedByWaitpointId).toBeUndefined()
+    await expect(
+      createWorkflowWaitpoint(waitpoint({ id: "later", kind: "event_wait", key: "deploy" }))
+    ).resolves.toMatchObject({ status: "resolved", resolution: { eventId: "ev" } })
+  })
+
   it("refuses a human decision that arrives after the deadline, even with no waiter alive", async () => {
     await createWorkflowWaitpoint(waitpoint({ id: "late", expiresAt: 5_000 }))
 

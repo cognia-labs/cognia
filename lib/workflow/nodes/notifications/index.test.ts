@@ -88,6 +88,12 @@ describe("action.notify.send", () => {
     expect(notifyMock.mock.calls[0][0]).toMatchObject({ dedupeKey: "run1:s1" })
   })
 
+  it("notifies in every round of a loop, not once for all of them", async () => {
+    await putNotification(record())
+    await run("action.notify.send", { title: "T" }, { stepKey: "loop#1#s1" })
+    expect(notifyMock.mock.calls[0][0]).toMatchObject({ dedupeKey: "run1:loop#1#s1" })
+  })
+
   it("refuses authored actions, which would render a button that does nothing", async () => {
     // `NotificationAction.command` resolves through the action registry at
     // click time. An unregistered command logs a warning and does nothing.

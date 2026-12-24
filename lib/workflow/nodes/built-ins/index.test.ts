@@ -2519,11 +2519,11 @@ describe("flow.subworkflow", () => {
 
     const first = {
       ...makeCtx("flow.subworkflow", { workflowId: sub.id }),
-      iteration: { loopId: "loop", iterationIndex: 0 },
+      stepKey: "loop#0#n_test",
     } as StepExecutionContext<Record<string, unknown>>
     const second = {
       ...makeCtx("flow.subworkflow", { workflowId: sub.id }),
-      iteration: { loopId: "loop", iterationIndex: 1 },
+      stepKey: "loop#1#n_test",
     } as StepExecutionContext<Record<string, unknown>>
 
     await exec("flow.subworkflow", first)

@@ -109,7 +109,7 @@ registerNodeExecutor({
         groupKey: str(p, "groupKey") ?? ctx.workflowId,
         // A retry of the same step is the same event. Coalescing on the step
         // bumps the existing row's count instead of stacking duplicates.
-        dedupeKey: str(p, "dedupeKey") ?? `${ctx.runId}:${ctx.stepId}`,
+        dedupeKey: str(p, "dedupeKey") ?? `${ctx.runId}:${ctx.stepKey ?? ctx.stepId}`,
         ttlMs: int(p, "ttlMs"),
         // ADR-0144 attribution: a notification that cannot name its workspace
         // makes the user click through to find out which one it came from.

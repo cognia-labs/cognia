@@ -54,7 +54,7 @@ export async function runHumanInputRequest(
     throw new Error("action.humanInput.request: params.assignees is required")
   }
 
-  const id = humanInputRequestId(ctx.runId, ctx.stepId)
+  const id = humanInputRequestId(ctx.runId, ctx.stepKey ?? ctx.stepId)
   const existing = await getHumanInputRequest(id)
   const run = existing ? undefined : await getDb().workflowRuns.get(ctx.runId)
   const triggeredBy = run?.triggeredBy

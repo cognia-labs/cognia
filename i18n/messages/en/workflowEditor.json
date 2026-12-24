@@ -283,7 +283,7 @@
       "publishRequired": "Publish this workflow before selecting remote placement."
     },
     "timeoutMs": {
-      "hint": "Hard ceiling on a single run's wall-clock time.",
+      "hint": "The most time one run may take, pauses and resumes included. Time while the app was closed is not counted.",
       "label": "Run timeout"
     },
     "timezone": {

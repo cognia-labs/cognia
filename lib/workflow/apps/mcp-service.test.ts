@@ -91,6 +91,31 @@ it("invokes the frozen release through ExecutionAuthority with service-key prove
   )
 })
 
+it("says a queued run has not finished instead of reporting it as failed", async () => {
+  jest.mocked(executePublishedWorkflowApp).mockResolvedValue({
+    runId: "run-9",
+    result: { runId: "run-9", status: "pending" },
+  } as never)
+
+  await expect(
+    handleWorkflowAppMcpRequest({
+      apiKey: "secret",
+      appSlug: "release-review",
+      request: {
+        jsonrpc: "2.0",
+        id: "call-8",
+        method: "tools/call",
+        params: { name: "run_release_review", arguments: { topic: "v2" } },
+      },
+    })
+  ).resolves.toMatchObject({
+    result: {
+      content: [{ type: "text", text: "Run run-9 has not finished yet (status: pending)." }],
+      isError: true,
+    },
+  })
+})
+
 it("rejects a key invalidated by the app MCP token version", async () => {
   jest.mocked(authenticateWorkflowAppApiKey).mockResolvedValue({
     key: { id: "key-1", mcpTokenVersion: 3 },

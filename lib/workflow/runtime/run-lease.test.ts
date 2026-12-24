@@ -5,6 +5,7 @@ import "fake-indexeddb/auto"
 import {
   DEFAULT_LEASE_TTL_MS,
   claimRunLease,
+  claimRunLeaseFence,
   getExecutorId,
   heldRunIds,
   releaseRunLease,
@@ -80,6 +81,26 @@ describe("claimRunLease", () => {
     expect(await claimRunLease("run_lease", { nowMs: 1_000 + DEFAULT_LEASE_TTL_MS + 1 })).toBe(
       "claimed"
     )
+  })
+
+  it("adds up the time executors drove the run, up to a vanished one's last beat", async () => {
+    await claimRunLease("run_lease", { ownerId: "exec_other", nowMs: 1_000 })
+    await renewRunLease("run_lease", { ownerId: "exec_other", nowMs: 21_000 })
+    // It was gone for an hour before this executor took over.
+    expect(await claimRunLeaseFence("run_lease", { nowMs: 3_600_000 })).toMatchObject({
+      outcome: "claimed",
+      drivenMs: 20_000,
+    })
+    expect((await getDb().workflowRuns.get("run_lease"))?.drivenMs).toBe(20_000)
+  })
+
+  it("books the time of a lease it is handed back", async () => {
+    await claimRunLease("run_lease", { nowMs: Date.now() - 5_000 })
+    await releaseRunLease("run_lease")
+    const row = await getDb().workflowRuns.get("run_lease")
+    expect(row?.lease).toBeUndefined()
+    expect(row?.drivenMs).toBeGreaterThanOrEqual(5_000)
+    expect(row?.drivenMs).toBeLessThan(6_000)
   })
 
   it("reports not-found for unknown runs", async () => {

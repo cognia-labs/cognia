@@ -969,7 +969,11 @@ export interface WorkflowSettings {
    * gated and existing work is left exactly as it was.
    */
   riskGating?: boolean
-  /** Hard ceiling on a single run's wall-clock time. */
+  /**
+   * Ceiling on the time one run may take. It covers the whole run: a resumed
+   * run gets what is left, and time nobody drove it (the app was closed) is
+   * not counted.
+   */
   timeoutMs: number
   /**
    * Spend ceiling for one run, in USD, counted from the usage its steps report
@@ -1281,6 +1285,11 @@ export interface WorkflowRunRow {
   triggeredBySource?: string
   /** Execution lease (ADR 0061 P4) — see {@link WorkflowRunLease}. */
   lease?: WorkflowRunLease
+  /**
+   * Time executors spent on the run under earlier leases. A resumed run has
+   * `settings.timeoutMs` minus this left; time nobody drove it is not counted.
+   */
+  drivenMs?: number
   /**
    * Epoch ms when a cancel was requested by a surface that could NOT abort
    * the run locally (the lease is held by another live executor). The lease

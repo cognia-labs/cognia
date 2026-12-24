@@ -89,9 +89,12 @@ describe("findCatchNodes", () => {
     const wf = buildWorkflow([
       triggerNode,
       catchNode,
+      { ...catchNode, id: "n_loop", type: "flow.loop" as const, typeVersion: 2 },
       { ...catchNode, id: "n_child_catch", parentId: "n_loop" },
+      { ...catchNode, id: "n_frame", type: "annotation.group" as const, typeVersion: 2 },
+      { ...catchNode, id: "n_framed_catch", parentId: "n_frame" },
     ])
-    expect(findCatchNodes(wf).map((n) => n.id)).toEqual(["n_catch"])
+    expect(findCatchNodes(wf).map((n) => n.id)).toEqual(["n_catch", "n_framed_catch"])
   })
 })
 

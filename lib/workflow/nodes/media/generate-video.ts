@@ -80,8 +80,7 @@ export function jobOfStep(
         o.surface === "workflow" &&
         o.runId === origin.runId &&
         o.stepId === origin.stepId &&
-        o.iteration?.loopId === origin.iteration?.loopId &&
-        o.iteration?.iterationIndex === origin.iteration?.iterationIndex
+        o.stepKey === origin.stepKey
       )
     })
     .sort((a, b) => b.createdAt - a.createdAt)[0]
@@ -170,7 +169,7 @@ registerNodeExecutor({
       surface: "workflow",
       runId: ctx.runId,
       stepId: ctx.stepId,
-      ...(ctx.iteration ? { iteration: ctx.iteration } : {}),
+      ...(ctx.stepKey ? { stepKey: ctx.stepKey } : {}),
     }
     const resumed = jobOfStep(await deps.liveJobs(), origin)
     const jobId = resumed ? resumed.id : await startJob(ctx, p, prompt, origin, deps)

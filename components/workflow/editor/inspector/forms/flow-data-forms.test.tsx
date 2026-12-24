@@ -66,3 +66,12 @@ it("keeps JSON form controls in sync with the current draft validity", () => {
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "{}" } })
   expect(screen.getByRole("button")).toBeEnabled()
 })
+
+it("offers a join timeout only when the join waits for every branch", () => {
+  const { rerender } = render(<JoinConfig params={{ joinPolicy: "all" }} onChange={jest.fn()} />)
+  expect(screen.getByRole("spinbutton")).toBeInTheDocument()
+  rerender(<JoinConfig params={{ joinPolicy: "any" }} onChange={jest.fn()} />)
+  expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument()
+  rerender(<JoinConfig params={{ joinPolicy: "race" }} onChange={jest.fn()} />)
+  expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument()
+})

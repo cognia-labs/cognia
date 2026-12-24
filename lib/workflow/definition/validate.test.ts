@@ -229,6 +229,30 @@ describe("visualWorkflowSchema", () => {
       expect(r.ok).toBe(true)
     })
 
+    it("accepts flow.break in a visual group inside a loop body", () => {
+      const wf = withLoop()
+      const at = { position: { x: 20, y: 20 } }
+      wf.nodes.push(
+        {
+          id: "frame",
+          type: "annotation.group",
+          typeVersion: 2,
+          parentId: "loop",
+          ...at,
+          data: { label: "Frame", params: {} },
+        },
+        {
+          id: "brk",
+          type: "flow.break",
+          typeVersion: 1,
+          parentId: "frame",
+          ...at,
+          data: { label: "Break", params: {} },
+        }
+      )
+      expect(validateWorkflow(wf).ok).toBe(true)
+    })
+
     it("rejects edges that cross the container boundary", () => {
       const wf = withLoop()
       wf.edges.push({ id: "e2", source: "n1", target: "child" })

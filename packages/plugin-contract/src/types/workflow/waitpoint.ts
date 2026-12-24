@@ -7,6 +7,8 @@ export interface WorkflowWaitpointResolution {
   outcome: "approved" | "rejected" | "event" | "timed_out" | "cancelled"
   respondedBy?: string
   data?: unknown
+  /** The event that resolved an event wait. */
+  eventId?: string
   resolvedAt: number
 }
 

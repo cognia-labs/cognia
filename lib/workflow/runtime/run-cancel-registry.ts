@@ -23,9 +23,14 @@ export class WorkflowRunCancelledError extends Error {
 
 const runControllers = new Map<string, AbortController>()
 
-/** Register a live run's abort controller. Called by the orchestrator. */
-export function registerRun(runId: string, controller: AbortController): void {
+/**
+ * Register a live run's abort controller. Called by the orchestrator. False
+ * when this runtime already drives the run: the caller must not drive it too.
+ */
+export function registerRun(runId: string, controller: AbortController): boolean {
+  if (runControllers.has(runId)) return false
   runControllers.set(runId, controller)
+  return true
 }
 
 /** Drop a run from the registry. Called by the orchestrator on every exit. */

@@ -16,8 +16,9 @@ import {
 import { getDb } from "./schema"
 import { createWorkflowWaitpoint, decideWorkflowWaitpoint } from "./workflow-waitpoints"
 
-export function humanInputRequestId(runId: string, stepId: string): string {
-  return `hir_${runId}_${stepId}`
+/** `stepKey` tells the iterations of one step apart; outside a loop it is the step id. */
+export function humanInputRequestId(runId: string, stepKey: string): string {
+  return `hir_${runId}_${stepKey}`
 }
 
 function assigneeKey(assignee: HumanInputAssignee): string {

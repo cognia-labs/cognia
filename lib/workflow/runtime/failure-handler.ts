@@ -15,6 +15,7 @@
  */
 
 import type { VisualWorkflow, WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
+import { createGraphScope } from "@/lib/workflow/definition/graph-scope"
 import type { SecretResolver } from "./secret-resolver"
 import { runFromStep } from "./run-from-step"
 
@@ -34,11 +35,11 @@ export interface CatchPhaseResult {
 }
 
 /**
- * Top-level `flow.catch` nodes. Loop-body catch nodes (`parentId` set) are
- * excluded — they belong to a container subgraph, not the run-level safety net.
+ * Top-level `flow.catch` nodes. Those in a loop's body are excluded: they
+ * belong to a container subgraph, not the run-level safety net.
  */
 export function findCatchNodes(workflow: VisualWorkflow): WorkflowNode[] {
-  return workflow.nodes.filter((n) => n.type === "flow.catch" && !n.parentId)
+  return createGraphScope(workflow.nodes).topLevel.filter((n) => n.type === "flow.catch")
 }
 
 export async function runCatchHandlers(input: {

@@ -70,8 +70,8 @@ export type VideoJobOrigin =
       surface: "workflow"
       runId: string
       stepId: string
-      /** The loop iteration, when the step runs inside a loop. */
-      iteration?: { loopId: string; iterationIndex: number }
+      /** Tells the iterations of a step in a loop apart; absent outside one. */
+      stepKey?: string
     }
   | { surface: "executor" }
 

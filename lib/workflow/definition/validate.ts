@@ -19,6 +19,7 @@ import {
 } from "@cognia/plugin-contract/types/workflow/visual"
 import { validateConnection } from "@/lib/workflow/editor/connection-validator"
 import { defaultTypeVersionFor } from "@/lib/workflow/editor/node-handles"
+import { createGraphScope } from "./graph-scope"
 
 const workflowNodeKindSchema = z.custom<WorkflowNodeKind>(
   (val) =>
@@ -500,20 +501,7 @@ export function collectGraphIntegrityIssues(wf: VisualWorkflow): GraphIntegrityI
   }
   const isContainer = (id: string | undefined): boolean =>
     isLoopContainer(id) || isGroupContainer(id)
-  // Nearest LOOP-container ancestor (walking up parentId). Group nesting is
-  // transparent to the loop boundary; used by the edge-boundary check below.
-  const nearestLoopAncestor = (id: string): string | undefined => {
-    let p = nodeById.get(id)?.parentId
-    const seen = new Set<string>()
-    while (p && !seen.has(p)) {
-      seen.add(p)
-      const pn = nodeById.get(p)
-      if (!pn) break
-      if (pn.type === "flow.loop") return p
-      p = pn.parentId
-    }
-    return undefined
-  }
+  const { loopOf } = createGraphScope(wf.nodes)
   for (const node of wf.nodes) {
     if (node.parentId !== undefined) {
       if (node.parentId === node.id) {
@@ -536,7 +524,7 @@ export function collectGraphIntegrityIssues(wf: VisualWorkflow): GraphIntegrityI
     }
     if (
       (node.type === "flow.break" || node.type === "flow.continue") &&
-      !isLoopContainer(node.parentId)
+      loopOf(node.id) === undefined
     ) {
       issues.push({
         severity: "error",
@@ -555,7 +543,7 @@ export function collectGraphIntegrityIssues(wf: VisualWorkflow): GraphIntegrityI
     const s = nodeById.get(edge.source)
     const t = nodeById.get(edge.target)
     if (!s || !t) continue
-    if ((nearestLoopAncestor(edge.source) ?? null) !== (nearestLoopAncestor(edge.target) ?? null)) {
+    if (loopOf(edge.source) !== loopOf(edge.target)) {
       issues.push({
         severity: "error",
         code: "containerBoundary",

@@ -1,7 +1,6 @@
 import { evaluateWorkflowScript } from "../shared/script-runtime"
 import { registerNodeExecutor } from "../registry"
 import { assertPersonalSink } from "@/lib/execution/personal-sink"
-import { iterationCacheKey } from "@/lib/workflow/runtime/idempotency"
 import { respondToWebhook } from "@/lib/workflow/runtime/tauri-bridge"
 import {
   evaluateConditionGroup,
@@ -268,7 +267,7 @@ registerNodeExecutor({
         const run = await getWorkflowRun(ctx.runId)
         const createdAt = Date.now()
         const waitpoint = await createWorkflowWaitpoint({
-          id: `wpe_${ctx.runId}_${ctx.stepId}`,
+          id: `wpe_${ctx.runId}_${ctx.stepKey ?? ctx.stepId}`,
           kind: "event_wait",
           status: "pending",
           runId: ctx.runId,
@@ -505,8 +504,11 @@ registerNodeExecutor({
       )
     }
     // Lazy-imports avoid a circular dep through the node registry.
-    const { executeDeployedWorkflow, WorkflowAdmissionError } =
-      await import("@/lib/workflow/runtime/execution-authority")
+    const [{ executeDeployedWorkflow, WorkflowAdmissionError }, { isRunSettled, waitForRunEnd }] =
+      await Promise.all([
+        import("@/lib/workflow/runtime/execution-authority"),
+        import("@/lib/workflow/runtime/await-run"),
+      ])
     let execution: Awaited<ReturnType<typeof executeDeployedWorkflow>>
     try {
       const lockedDependency = ctx.executionBinding?.dependencyLock?.workflows[ctx.stepId]
@@ -514,9 +516,7 @@ registerNodeExecutor({
         workflowId,
         entrypoint: "subworkflow",
         caller: `run:${ctx.runId}`,
-        idempotencyKey: ctx.iteration
-          ? iterationCacheKey(ctx.iteration.loopId, ctx.iteration.iterationIndex, ctx.stepId)
-          : ctx.stepId,
+        idempotencyKey: ctx.stepKey ?? ctx.stepId,
         ...(lockedDependency ? { lockedDependency } : {}),
         triggerKind: "trigger.manual",
         payload: {
@@ -547,9 +547,13 @@ registerNodeExecutor({
       }
       throw error
     }
-    const result = execution.result
+    // Admitted is not finished: the child may wait in its workflow's queue or
+    // for a person, or run elsewhere after a restart. This step ends with it.
+    const result = isRunSettled(execution.result)
+      ? execution.result
+      : await waitForRunEnd(execution.runId, ctx.signal)
     if (result.status !== "succeeded") {
-      const message = result.error?.message ?? "subworkflow run failed"
+      const message = result.error?.message ?? `subworkflow run ${result.status}`
       throw nonRetryable(`flow.subworkflow: ${message}`)
     }
     // Validate the terminal output against the declared output schema.

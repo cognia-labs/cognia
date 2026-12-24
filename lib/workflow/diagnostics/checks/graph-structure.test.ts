@@ -58,6 +58,29 @@ describe("checkReachability", () => {
     expect(diags).toHaveLength(1)
     expect(diags[0]).toMatchObject({ code: "orphanNode", nodeId: "island" })
   })
+
+  it("flags an island drawn in a visual group, but not one in a loop's body", () => {
+    const w = wf(
+      [
+        node("t", "trigger.manual"),
+        node("frame", "annotation.group", { typeVersion: 2 }),
+        node("island", "flow.set", { parentId: "frame" }),
+        node("loop", "flow.loop", { typeVersion: 2 }),
+        node("inner", "annotation.group", { typeVersion: 2, parentId: "loop" }),
+        node("body", "flow.set", { parentId: "inner" }),
+      ],
+      [{ id: "e1", source: "t", target: "loop" }]
+    )
+    expect(checkReachability(w).map((d) => d.nodeId)).toEqual(["island"])
+  })
+
+  it("does not call a failure path unreachable: the failure phase starts it", () => {
+    const w = wf(
+      [node("t", "trigger.manual"), node("rescue", "flow.catch"), node("tell")],
+      [{ id: "e1", source: "rescue", target: "tell" }]
+    )
+    expect(checkReachability(w)).toEqual([])
+  })
 })
 
 describe("checkLoopBodyJoinPolicy", () => {

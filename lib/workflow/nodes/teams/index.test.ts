@@ -1,5 +1,6 @@
 import "."
 import { getExecutor } from "../registry"
+import { listMessages } from "@/lib/db/messages"
 import { createSession } from "@/lib/db/sessions"
 
 describe("team-nodes registration", () => {
@@ -73,6 +74,25 @@ describe("action.character.send", () => {
         role: "user",
         metadata: { automatedTurn: { producer: "workflow" } },
       }),
+    ])
+  })
+
+  it("keeps the message of every round of a loop, and one copy of a replayed round", async () => {
+    mockGetCharacter.mockResolvedValue({ id: "c1", name: "Ada" })
+    const executor = getExecutor("action.character.send" as never, 1)!
+    const earlier = [{ id: "msg_wf_run1_loop#0#s1" }, { id: "msg_wf_run1_loop#1#s1" }]
+    jest.mocked(listMessages).mockResolvedValueOnce(earlier as never)
+    await executor.execute({
+      params: { characterId: "c1", sessionId: "sess-1", content: "again" },
+      workflowId: "wf1",
+      runId: "run1",
+      stepId: "s1",
+      stepKey: "loop#1#s1",
+    } as never)
+    const [, written] = mockPersistMessages.mock.calls.at(-1)!
+    expect((written as { id: string }[]).map((message) => message.id)).toEqual([
+      "msg_wf_run1_loop#0#s1",
+      "msg_wf_run1_loop#1#s1",
     ])
   })
 })

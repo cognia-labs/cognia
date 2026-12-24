@@ -204,7 +204,7 @@ describe("action.media.generateVideo", () => {
   })
 
   it("keys the job to its loop iteration", async () => {
-    const iteration = { loopId: "loop", iterationIndex: 2 }
+    const stepKey = "outer#1#loop#0#s1"
     deps.liveJobs.mockResolvedValue([
       row({
         id: "vjob_other_iteration",
@@ -212,16 +212,16 @@ describe("action.media.generateVideo", () => {
           surface: "workflow",
           runId: "run1",
           stepId: "s1",
-          iteration: { loopId: "loop", iterationIndex: 1 },
+          stepKey: "outer#0#loop#0#s1",
         },
       }),
     ])
-    await run({ prompt: "a" }, undefined, { iteration })
+    await run({ prompt: "a" }, undefined, { stepKey })
     expect(deps.start.mock.calls[0]![0].origin).toEqual({
       surface: "workflow",
       runId: "run1",
       stepId: "s1",
-      iteration,
+      stepKey,
     })
   })
 
@@ -248,14 +248,12 @@ describe("jobOfStep", () => {
       row({ id: "chat", origin: { surface: "slash", sessionId: "s" }, createdAt: 5 }),
       row({
         id: "looped",
-        origin: { ...origin, iteration: { loopId: "l", iterationIndex: 0 } },
+        origin: { ...origin, stepKey: "l#0#s" },
         createdAt: 6,
       }),
     ]
     expect(jobOfStep(rows, origin)?.id).toBe("new")
-    expect(jobOfStep(rows, { ...origin, iteration: { loopId: "l", iterationIndex: 0 } })?.id).toBe(
-      "looped"
-    )
+    expect(jobOfStep(rows, { ...origin, stepKey: "l#0#s" })?.id).toBe("looped")
     expect(jobOfStep([], origin)).toBeUndefined()
   })
 })

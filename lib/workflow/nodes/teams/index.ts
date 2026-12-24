@@ -192,7 +192,7 @@ registerNodeExecutor({
 
     type UIMessageLike = Parameters<typeof persistMessages>[1][number]
     const existing = await listMessages(sessionId)
-    const id = `msg_wf_${ctx.runId}_${ctx.stepId}`
+    const id = `msg_wf_${ctx.runId}_${ctx.stepKey ?? ctx.stepId}`
     const message = {
       id,
       role,
@@ -200,7 +200,8 @@ registerNodeExecutor({
       // A workflow wrote it, not the person (ADR-0239).
       metadata: automatedTurnMetadata("workflow"),
     } as unknown as UIMessageLike
-    const next: UIMessageLike[] = [...existing, message]
+    // A replayed step writes its message again, never a second copy of it.
+    const next: UIMessageLike[] = [...existing.filter((m) => m.id !== id), message]
     await persistMessages(sessionId, next)
     return {
       output: {

@@ -1165,6 +1165,49 @@ describe("nested loops", () => {
   })
 })
 
+describe("what belongs to a loop's body", () => {
+  it("runs what a visual group inside the loop holds, and never the group", async () => {
+    const { workflow, loopNode } = loopWorkflow({ mode: "times", times: 2 }, [
+      node("frame", "annotation.group", {}, "loop1", 2),
+      node("note", "annotation.note", { text: "why" }, "frame"),
+      node("framed", "flow.set", { variable: "v", value: "1" }, "frame"),
+    ])
+    const runId = "run_loop_group"
+    await run(workflow, loopNode, { runId })
+    const completed = (await listRunEvents(runId)).filter((e) => e.type === "step_completed")
+    expect(completed.map((e) => e.stepId)).toEqual(["framed", "framed", "loop1"])
+  })
+
+  it("allocates no more rounds than it may run", async () => {
+    const { workflow, loopNode } = loopWorkflow(
+      { mode: "times", times: 2 ** 32, maxIterations: 1 },
+      [node("body", "flow.set", { variable: "v", value: "1" }, "loop1")]
+    )
+    expect((await run(workflow, loopNode)).output).toMatchObject({ count: 1 })
+  })
+
+  it("fails a round whose join gave up on a branch", async () => {
+    registerNodeExecutor({
+      kind: "action.test.slow-branch" as never,
+      typeVersion: 1,
+      execute: () => new Promise((resolve) => setTimeout(() => resolve({ output: 1 }), 150)),
+    })
+    const { workflow, loopNode } = loopWorkflow(
+      { mode: "times", times: 1 },
+      [
+        node("fast", "flow.set", { variable: "v", value: "1" }, "loop1"),
+        node("slow", "action.test.slow-branch" as never, {}, "loop1"),
+        node("join", "flow.join", { timeoutMs: 20 }, "loop1"),
+      ],
+      [
+        { id: "e1", source: "fast", target: "join" },
+        { id: "e2", source: "slow", target: "join" },
+      ]
+    )
+    await expect(run(workflow, loopNode)).rejects.toThrow(/Join join waited 20ms.*slow/)
+  })
+})
+
 describe("per-iteration identity, gating and routing replay", () => {
   it("gives every iteration's step its own execution key", async () => {
     const keys: Array<string | undefined> = []

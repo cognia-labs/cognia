@@ -142,7 +142,11 @@ describe("runWorkflow capability preflight integration", () => {
       createdAt: 0,
       updatedAt: 0,
       nodes,
-      edges: [],
+      edges: nodes.slice(1).map((target, index) => ({
+        id: `e_${index}`,
+        source: nodes[index]!.id,
+        target: target.id,
+      })),
       settings: {
         errorPolicy: "stop",
         timeoutMs: 60_000,
@@ -190,6 +194,12 @@ describe("runWorkflow capability preflight integration", () => {
       undefined,
       { ...hookRun, outcome: "failed" }
     )
+  })
+
+  it("does not hold a run back for a step it will never reach", async () => {
+    const wf = buildWorkflow([node("n_t", "trigger.manual"), node("n_git", "action.git.commit")])
+    const result = await runWorkflow({ workflow: { ...wf, edges: [] }, trigger })
+    expect(result.status).toBe("succeeded")
   })
 
   it("runs capability-clean workflows unchanged on web", async () => {

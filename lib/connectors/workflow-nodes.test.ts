@@ -134,6 +134,18 @@ describe("action.connector.send and the outbound policy (ADR-0239)", () => {
     expect(output).toMatchObject({ jobId: "job-1" })
   })
 
+  it("sends in every round of a loop, not once for all of them", async () => {
+    mockWorkflowRun.mockResolvedValue({ triggeredBy: { conversationKey: "lark:bot-a:oc_1" } })
+    mockEnqueueAuthorized.mockResolvedValue({ kind: "queued", job: { id: "job" } })
+    const executor = getExecutor("action.connector.send" as never, 1)!
+    for (const stepKey of ["loop#0#step-1", "loop#1#step-1"]) {
+      await executor.execute({ ...ctx, stepKey } as never)
+    }
+    expect(
+      mockEnqueueAuthorized.mock.calls.map(([job]) => job.request.metadata.idempotencyKey)
+    ).toEqual(["run-1:loop#0#step-1", "run-1:loop#1#step-1"])
+  })
+
   it("reports the canonical destination and partial receipts when waiting", async () => {
     mockEnqueueAuthorized.mockResolvedValue({ kind: "queued", job: { id: "original" } })
     const settled = {

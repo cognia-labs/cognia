@@ -117,7 +117,8 @@ registerNodeExecutor({
     if (!adapterId) throw nonRetryable("action.connector.send requires 'adapterId'")
     if (!rawConversationKey) throw nonRetryable("action.connector.send requires 'conversationKey'")
     if (!content) throw nonRetryable("action.connector.send requires non-empty 'content'")
-    const idempotencyKey = params.idempotencyKey?.trim() || `${ctx.runId}:${ctx.stepId}`
+    const idempotencyKey =
+      params.idempotencyKey?.trim() || `${ctx.runId}:${ctx.stepKey ?? ctx.stepId}`
     // An explicit `threadId` param targets a thread inside the conversation
     // and extends the FIFO lane key; the address is then resolved for that
     // thread's own key (`workflowDeliveryAddress`).
@@ -225,7 +226,7 @@ registerNodeExecutor({
       segments = [
         {
           type: "a2ui",
-          surfaceId: `wf:${ctx.runId}:${ctx.stepId}`,
+          surfaceId: `wf:${ctx.runId}:${ctx.stepKey ?? ctx.stepId}`,
           content: surface,
           plainTextMirror: content,
         },
@@ -377,7 +378,7 @@ registerNodeExecutor({
     const expiresAt =
       typeof params.ttlMs === "number" && params.ttlMs > 0 ? Date.now() + params.ttlMs : undefined
     const segments = [{ type: "text" as const, text: content }]
-    const idempotencyKey = `wf-draft:${ctx.runId}:${ctx.stepId ?? "draft"}`
+    const idempotencyKey = `wf-draft:${ctx.runId}:${ctx.stepKey ?? ctx.stepId ?? "draft"}`
     await assertPersonalSink(
       { executionRunId: `execution:workflow:${ctx.runId}` },
       { kind: "host-local" },

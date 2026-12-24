@@ -54,7 +54,8 @@ export interface CapabilityPreflightOptions {
 
 /**
  * Check every executable node (loop-container children included — they run
- * via the loop runtime; `annotation.*` excluded — no execution) against
+ * via the loop runtime; `annotation.*` and disabled nodes excluded — no
+ * execution) against
  * `local`. Returns one failure per node with unmet requirements, in node
  * order. Empty array = clear to run.
  */
@@ -68,7 +69,7 @@ export function preflightCapabilities(
   const remote = new Set(opts.remoteCapabilities ?? [])
   const failures: CapabilityPreflightFailure[] = []
   for (const node of workflow.nodes) {
-    if (node.type.startsWith("annotation.")) continue
+    if (node.type.startsWith("annotation.") || node.data?.disabled) continue
     if (restrict && !restrict.has(node.id)) continue
     if (seeded.has(node.id)) continue
     const missing = missingCapabilities(nodeCatalogEntry(node.type), local).filter(

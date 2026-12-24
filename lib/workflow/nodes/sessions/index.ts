@@ -251,7 +251,7 @@ registerNodeExecutor({
     const existing = await listMessages(session.id)
     // Deterministic id, matching `action.character.send`. A replayed step
     // writes the same message rather than a second copy of it.
-    const messageId = `msg_wf_${ctx.runId}_${ctx.stepId}`
+    const messageId = `msg_wf_${ctx.runId}_${ctx.stepKey ?? ctx.stepId}`
     const message = {
       id: messageId,
       role,

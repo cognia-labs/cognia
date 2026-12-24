@@ -42,7 +42,14 @@ export function getExecutorId(): string {
 export type ClaimOutcome = "claimed" | "held" | "not-found" | "terminal"
 
 export type ClaimFenceResult =
-  | { outcome: "claimed"; lease: WorkflowRunLease; attempt: number; firstStart: boolean }
+  | {
+      outcome: "claimed"
+      lease: WorkflowRunLease
+      attempt: number
+      firstStart: boolean
+      /** Time executors spent on the run before this claim. */
+      drivenMs: number
+    }
   | { outcome: "terminal"; row: WorkflowRunRow }
   | { outcome: "held" | "not-found" }
 
@@ -84,6 +91,23 @@ function isLive(lease: WorkflowRunLease | undefined, nowMs: number): lease is Wo
 }
 
 /**
+ * How long the run has been driven, once the lease that is ending is counted.
+ * An executor that vanished is counted up to its last heartbeat, so the time
+ * nobody drove the run (the app was closed) is never held against it.
+ */
+function drivenMsAfter(
+  row: Pick<WorkflowRunRow, "drivenMs" | "lease">,
+  nowMs: number,
+  ttlMs: number
+): number {
+  const before = row.drivenMs ?? 0
+  if (!row.lease) return before
+  const { claimedAt, expiresAt } = row.lease
+  const lastSeen = expiresAt > nowMs ? nowMs : expiresAt - ttlMs
+  return before + Math.max(0, lastSeen - claimedAt)
+}
+
+/**
  * Claim (or re-claim) the run's lease and return the exact lease fence stamped
  * on the row. Taking over an unleased or expired row always advances
  * `claimedAt` monotonically so stale executors cannot match a newer claim even
@@ -110,10 +134,9 @@ export async function claimRunLeaseFence(
         if (live && existingLease && existingLease.ownerId !== ownerId) {
           return { outcome: "held" as const }
         }
-        const claimedAt =
-          live && existingLease && existingLease.ownerId === ownerId
-            ? existingLease.claimedAt
-            : Math.max(now, (existingLease?.claimedAt ?? 0) + 1)
+        const ownLease = live && existingLease?.ownerId === ownerId ? existingLease : undefined
+        const claimedAt = ownLease?.claimedAt ?? Math.max(now, (existingLease?.claimedAt ?? 0) + 1)
+        const drivenMs = drivenMsAfter(row, now, ttlMs)
         const lease: WorkflowRunLease = {
           ownerId,
           claimedAt,
@@ -121,11 +144,14 @@ export async function claimRunLeaseFence(
         }
         const priorAttempts = row.attempt ?? 0
         const attempt = priorAttempts + 1
-        return db.workflowRuns.update(runId, { lease, attempt }).then(() => ({
+        // An own live lease goes on under its original claim, which books it.
+        const patch = { lease, attempt, ...(ownLease ? {} : { drivenMs }) }
+        return db.workflowRuns.update(runId, patch).then(() => ({
           outcome: "claimed" as const,
           lease,
           attempt,
           firstStart: priorAttempts === 0,
+          drivenMs,
         }))
       })
     )
@@ -167,7 +193,10 @@ export async function renewRunLease(
   })
 }
 
-/** Drop the lease if this owner (and optional fence generation) holds it. Idempotent. */
+/**
+ * Drop the lease if this owner (and optional fence generation) holds it, and
+ * count the time it was held. Idempotent.
+ */
 export async function releaseRunLease(
   runId: string,
   ownerId: string = getExecutorId(),
@@ -184,6 +213,7 @@ export async function releaseRunLease(
           .equals(runId)
           .modify((candidate) => {
             if (matchesLeaseFence(candidate.lease, { ownerId, claimedAt })) {
+              candidate.drivenMs = drivenMsAfter(candidate, Date.now(), DEFAULT_LEASE_TTL_MS)
               delete candidate.lease
             }
           })

@@ -71,13 +71,22 @@ import { withStartInputs } from "./start-inputs"
 import { buildErrorOutput, isErrorEdge, resolveNodeFailure } from "./node-failure"
 import { isJoinCancel, JoinCancelError, losingBranchScope } from "./branch-scope"
 import { createEdgeFlow } from "./edge-flow"
+import { createJoinWaits, joinTimeoutMs, JoinTimeoutError } from "./join-wait"
+import { createGraphScope, stepsOfFullRun } from "@/lib/workflow/definition/graph-scope"
+import { describeStepError } from "./step-event-payload"
 import { getDefaultSecretResolver } from "./secret-resolver-keyring"
 import { recordMirrorPersistFailure } from "./trigger-registration-health"
 import { ackRunCompleted, persistRunState } from "./tauri-bridge"
-import { registerRun, unregisterRun, WorkflowRunCancelledError } from "./run-cancel-registry"
+import {
+  isRunLive,
+  registerRun,
+  unregisterRun,
+  WorkflowRunCancelledError,
+} from "./run-cancel-registry"
 import {
   claimRunLeaseFence,
   getExecutorId,
+  isLeaseLostError,
   matchesLeaseFence,
   releaseRunLease,
   startLeaseHeartbeat,
@@ -330,9 +339,11 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     }
   }
   if (
-    existingRow?.lease &&
-    existingRow.lease.expiresAt > Date.now() &&
-    existingRow.lease.ownerId !== getExecutorId()
+    existingRow &&
+    (isRunLive(runId) ||
+      (existingRow.lease &&
+        existingRow.lease.expiresAt > Date.now() &&
+        existingRow.lease.ownerId !== getExecutorId()))
   ) {
     return { runId, status: existingRow.status }
   }
@@ -475,6 +486,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
         if (
           current &&
           (TERMINAL_RUN_STATUSES.has(current.status) ||
+            isRunLive(runId) ||
             (current.lease &&
               current.lease.expiresAt > Date.now() &&
               current.lease.ownerId !== getExecutorId()))
@@ -510,10 +522,13 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
         // Preserve the durable `attempt` counter here; `claimRunLeaseFence`
         // atomically increments `attempt` and decides `firstStart` when this
         // executor wins the lease, preventing double/zero `run_started` races
-        // between concurrent entries (WT-02).
+        // between concurrent entries (WT-02). The previous lease and the time
+        // already spent stay too: the claim books the one into the other.
         const admittedRow: WorkflowRunRow = {
           ...runRow,
           ...(current?.attempt !== undefined ? { attempt: current.attempt } : {}),
+          ...(current?.lease ? { lease: current.lease } : {}),
+          ...(current?.drivenMs !== undefined ? { drivenMs: current.drivenMs } : {}),
         }
         runRow = admittedRow
         await db.workflowRuns.put(admittedRow)
@@ -673,9 +688,15 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   // Register before any asynchronous startup work. A cancellation between the
   // admission commit and registration is caught by the durable re-read below.
   const ac = new AbortController()
-  registerRun(runId, ac)
+  // A second entry for the same run may have got this far first. One of them
+  // drives it; the other reports what the first is doing.
+  if (!registerRun(runId, ac)) return { runId, status: runRow.status }
   let timeoutHandle: ReturnType<typeof setTimeout> | undefined
-  const externalAbort = () => ac.abort(new WorkflowRunCancelledError("Workflow run aborted"))
+  const externalAbort = () => {
+    // The caller was replaced, not cancelled: its successor waits for this run.
+    if (isLeaseLostError(input.signal?.reason)) return
+    ac.abort(new WorkflowRunCancelledError("Workflow run aborted"))
+  }
   if (input.signal) {
     if (input.signal.aborted) externalAbort()
     else input.signal.addEventListener("abort", externalAbort, { once: true })
@@ -846,15 +867,34 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   // requires, instead of an executor-internal throw after earlier steps ran
   // with side effects. Re-runs on resume by design (the resuming device must
   // also hold the caps).
-  const includedSteps = scope.restrictToStepIds ? new Set(scope.restrictToStepIds) : null
+  //
+  // A run of the whole graph never enters steps no trigger leads to, so what
+  // those would need cannot stop it.
+  const graphScope = createGraphScope(validated.nodes as WorkflowNode[])
+  const bounded = Boolean(scope.startStepId || scope.restrictToStepIds)
+  const fullRunSteps = bounded ? undefined : stepsOfFullRun(validated as VisualWorkflow, graphScope)
+  const outermostStepOf = (nodeId: string): string => {
+    const loopId = graphScope.loopOf(nodeId)
+    return loopId === undefined ? nodeId : outermostStepOf(loopId)
+  }
+  const includedSteps = scope.restrictToStepIds
+    ? new Set(scope.restrictToStepIds)
+    : fullRunSteps
+      ? new Set(
+          validated.nodes
+            .filter((node) => fullRunSteps.has(outermostStepOf(node.id)))
+            .map((node) => node.id)
+        )
+      : undefined
   const browserNode = validated.nodes.find(
     (node) =>
       node.type.startsWith("action.browser.") &&
+      !node.data.disabled &&
       (!includedSteps || includedSteps.has(node.id)) &&
       !Object.hasOwn(scope.seedOutputs ?? {}, node.id)
   )
   const preflightFailures = preflightCapabilities(validated, undefined, {
-    restrictToNodeIds: scope.restrictToStepIds,
+    restrictToNodeIds: includedSteps && [...includedSteps],
     seededNodeIds: scope.seedOutputs ? Object.keys(scope.seedOutputs) : undefined,
     // ADR 0061 P3 — requirements satisfiable via a paired device pass here;
     // the mobile proxy executors own run-time reachability failures.
@@ -934,19 +974,23 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       ac.abort(new WorkflowLeaseLostError("Workflow run lease was taken over by another executor"))
     },
   })
-  // Wall-clock timeout for the whole run. Step-level timeouts already exist;
-  // this guards against scenarios where many short steps + retries collectively
-  // run past the user's expectation. Set to 0 to disable.
+  // Time limit for the whole run. Step-level timeouts already exist; this
+  // guards against scenarios where many short steps + retries collectively
+  // run past the user's expectation. Set to 0 to disable. A resumed run has
+  // what earlier attempts left of it, not a fresh limit.
   const wallClockTimeoutMs =
     typeof validated.settings.timeoutMs === "number" && validated.settings.timeoutMs > 0
       ? validated.settings.timeoutMs
       : 0
   let wallClockExpired = false
   if (wallClockTimeoutMs > 0) {
-    timeoutHandle = setTimeout(() => {
+    const expire = () => {
       wallClockExpired = true
       ac.abort(new Error(`Workflow run exceeded ${wallClockTimeoutMs}ms wall-clock timeout`))
-    }, wallClockTimeoutMs)
+    }
+    const remainingMs = wallClockTimeoutMs - claim.drivenMs
+    if (remainingMs > 0) timeoutHandle = setTimeout(expire, remainingMs)
+    else expire()
   }
   const cache = await IdempotencyCache.hydrate(runId)
   // Pre-seed reused upstream outputs (runSingleNode) so seeded nodes cache-hit
@@ -991,29 +1035,16 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       })
   }
 
-  // Loop-container bodies: nodes whose parent is a flow.loop
-  // container belong to that container's sub-canvas and are executed by the
-  // loop runtime — they must NEVER be scheduled at the top level.
-  //
-  // annotation.group children ALSO carry `parentId` (for the canvas's visual
-  // nesting), but a group is NOT an execution boundary — its children are
-  // ordinary top-level nodes at run time. So only LOOP children are excluded.
-  const loopContainerIds = new Set(
-    validated.nodes.filter((n) => n.type === "flow.loop").map((n) => n.id)
-  )
-  const childNodeIds = new Set(
-    validated.nodes
-      .filter((n) => n.parentId !== undefined && loopContainerIds.has(n.parentId))
-      .map((n) => n.id)
-  )
-  const topLevelNodeCount = validated.nodes.length - childNodeIds.size
+  // Steps in a loop's body belong to the loop runtime and annotations never
+  // run; neither is ever scheduled here.
+  const topLevelIds = new Set(graphScope.topLevel.map((node) => node.id))
 
   // 4. Topo-sort. If sort throws (cycles snuck past validation), fail loudly.
   let order: string[]
   let backEdgeIds: Set<string>
   try {
     const sortResult = topoSort(validated as VisualWorkflow, workflowGraph)
-    order = sortResult.order.filter((id) => !childNodeIds.has(id))
+    order = sortResult.order.filter((id) => topLevelIds.has(id))
     backEdgeIds = new Set(sortResult.backEdges.map((e) => e.id))
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
@@ -1070,7 +1101,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   // Forward-edge dependency map for cheap ready checks (top-level only —
   // body-internal edges are the loop runtime's concern).
   const topLevelForwardEdges = validated.edges.filter(
-    (e) => !backEdgeIds.has(e.id) && !childNodeIds.has(e.source) && !childNodeIds.has(e.target)
+    (e) => !backEdgeIds.has(e.id) && topLevelIds.has(e.source) && topLevelIds.has(e.target)
   )
   const edgeFlow = createEdgeFlow(
     createWorkflowGraphIndex({ nodes: validated.nodes, edges: topLevelForwardEdges }),
@@ -1078,9 +1109,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     markSkipped
   )
   const stepDeps = new Map<string, Set<string>>()
-  for (const n of validated.nodes) {
-    if (!childNodeIds.has(n.id)) stepDeps.set(n.id, new Set())
-  }
+  for (const id of topLevelIds) stepDeps.set(id, new Set())
   for (const edge of topLevelForwardEdges) {
     stepDeps.get(edge.target)?.add(edge.source)
   }
@@ -1091,10 +1120,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   // "all" (the loop runtime has its own readiness; documented limitation).
   const joinPolicyOf = (stepId: string): "any" | "race" | null => {
     const n = workflowGraph.nodeById.get(stepId)
-    // A join inside a LOOP body falls back to "all"; a join inside an
-    // annotation.group is still a top-level join (group is visual-only).
-    const isLoopChild = n?.parentId !== undefined && loopContainerIds.has(n.parentId)
-    if (!n || n.type !== "flow.join" || isLoopChild) return null
+    if (!n || n.type !== "flow.join" || !topLevelIds.has(stepId)) return null
     const policy = (n.data.params as { joinPolicy?: unknown }).joinPolicy
     return policy === "any" || policy === "race" ? policy : null
   }
@@ -1198,18 +1224,24 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   // only considers the triggers inside it: "Run from here" below a cron trigger
   // starts manually, and a manual trigger elsewhere must not empty it.
   const triggerNodes = validated.nodes.filter(
-    (node) =>
-      !childNodeIds.has(node.id) && !skipped.has(node.id) && node.type.startsWith("trigger.")
+    (node) => topLevelIds.has(node.id) && !skipped.has(node.id) && node.type.startsWith("trigger.")
   )
   const activates = (node: WorkflowNode): boolean =>
     trigger.triggerId ? node.id === trigger.triggerId : node.type === trigger.kind
-  const bounded = Boolean(scope.startStepId || scope.restrictToStepIds)
   if (triggerNodes.some(activates) || (trigger.triggerId && !bounded)) {
     const inactiveTriggerIds = triggerNodes
       .filter((node) => !activates(node))
       .map((node) => node.id)
     for (const id of inactiveTriggerIds) markSkipped(id)
     edgeFlow.leave(inactiveTriggerIds)
+  }
+
+  // Steps no trigger leads to never run, as the editor says of them. Neither
+  // does a catch path: the failure phase starts it on its own.
+  if (fullRunSteps) {
+    const outside = order.filter((stepId) => !fullRunSteps.has(stepId))
+    for (const id of outside) markSkipped(id, "No trigger leads to this step")
+    edgeFlow.leave(outside)
   }
 
   // Flush only newly-skipped steps. Sorting the small dirty set by topological
@@ -1226,6 +1258,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   await flushNewSkipLogs()
 
   const inflight = new Map<string, Promise<void>>()
+  const joinWaits = createJoinWaits()
 
   /** The step whose completion led the run into `stepId`, if one has. */
   const arrivedAt = (stepId: string): string | undefined =>
@@ -1241,10 +1274,22 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     // "any"/"race" joins proceed on their FIRST arriving branch — late
     // arrivals drain (any) or get cancelled (race) afterwards.
     if (joinPolicyOf(stepId) && arrivedAt(stepId) !== undefined) return true
+    if (joinWaits.expired(stepId)) return true
     for (const dep of deps) {
       if (!completed.has(dep) && !skipped.has(dep)) return false
     }
     return true
+  }
+
+  /** Start the clock of every waiting join a branch has reached. */
+  const timedJoins = order.filter(
+    (stepId) => joinTimeoutMs(workflowGraph.nodeById.get(stepId)) > 0 && !joinPolicyOf(stepId)
+  )
+  const startJoinWaits = (): void => {
+    for (const stepId of timedJoins) {
+      if (completed.has(stepId) || skipped.has(stepId) || arrivedAt(stepId) === undefined) continue
+      joinWaits.start(stepId, joinTimeoutMs(workflowGraph.nodeById.get(stepId)))
+    }
   }
 
   /**
@@ -1349,6 +1394,14 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
             approvedApprovalIds: approvedApprovals,
             signal: stepAc.signal,
           })
+        }
+        const missing = [...(stepDeps.get(stepId) ?? [])].filter(
+          (dep) => !completed.has(dep) && !skipped.has(dep)
+        )
+        if (joinWaits.expired(stepId) && missing.length > 0) {
+          const error = new JoinTimeoutError(stepId, joinTimeoutMs(node), missing)
+          await logger.stepFailed(stepId, { ...describeStepError(error), retryable: false })
+          throw error
         }
         // Loop containers run their body subgraph through
         // the loop runtime; everything else goes through the plain step path.
@@ -1526,6 +1579,12 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
           return
         }
         getPluginEventHooks().dispatchWorkflowNodeError(workflow.id, stepId, errorObj, hookRun())
+        // The run was stopped, and this step with it. That is no failure of
+        // the step, so its error handling must not turn it into a result.
+        if (ac.signal.aborted) {
+          if (wallClockExpired && !firstFailure) firstFailure = { stepId, err: errorObj }
+          return
+        }
         const policy = validated.settings.errorPolicy
         const hasErrorEdge = edgeFlow.outgoing(stepId).some(isErrorEdge)
 
@@ -1589,15 +1648,17 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   }
 
   // Main scheduling loop. Continue while there is more work and no failure.
-  while (completed.size + skipped.size < topLevelNodeCount) {
+  while (completed.size + skipped.size < topLevelIds.size) {
     if (firstFailure) break
     // Spent: start nothing more, and let the drain below settle what runs.
     if (ac.signal.reason instanceof RunBudgetError) break
     if (ac.signal.aborted && inflight.size === 0) break
 
+    startJoinWaits()
     let scheduledThisTick = 0
     for (const stepId of order) {
-      if (inflight.size >= concurrency.get()) break
+      // A join that gave up only reports it, which needs no slot.
+      if (inflight.size >= concurrency.get() && !joinWaits.expired(stepId)) continue
       if (!isReady(stepId)) continue
       const promise = scheduleOne(stepId).finally(() => {
         inflight.delete(stepId)
@@ -1655,9 +1716,10 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       continue
     }
 
-    await Promise.race(inflight.values())
+    await Promise.race([...inflight.values(), joinWaits.nextExpiry()])
     await flushNewSkipLogs()
   }
+  joinWaits.dispose()
 
   // Drain any still-pending tasks so we don't leak unresolved promises.
   if (inflight.size > 0) {
@@ -1695,6 +1757,12 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       err: budgetStop,
       code: runBudgetErrorCode(budgetStop),
     }
+  }
+
+  // Time ran out between two steps: none was running to report it.
+  if (wallClockExpired && !firstFailure) {
+    const pendingStepId = order.find((stepId) => !completed.has(stepId) && !skipped.has(stepId))
+    if (pendingStepId) firstFailure = { stepId: pendingStepId, err: ac.signal.reason }
   }
 
   if (firstFailure) {
@@ -1805,7 +1873,11 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   if (timeoutHandle) clearTimeout(timeoutHandle)
 
   // 6. Wrap up. The "output" of a run is the output of its terminal node(s).
-  const terminalIds = computeTerminalNodes(validated as VisualWorkflow, workflowGraph)
+  const terminalIds = order.filter(
+    (id) =>
+      !workflowGraph.outgoingEdgesByNode.get(id)?.length &&
+      !workflowGraph.nodeById.get(id)?.type.startsWith("trigger.")
+  )
   const terminalOutputs: Record<string, unknown> = {}
   for (const id of terminalIds) {
     if (skipped.has(id)) continue
@@ -1864,26 +1936,4 @@ function isEmptyScope(scope: WorkflowRunDraftScope): boolean {
 
 function isApprovedDecision(decision: string | string[] | undefined): boolean {
   return Array.isArray(decision) ? decision.includes("approved") : decision === "approved"
-}
-
-function computeTerminalNodes(
-  workflow: VisualWorkflow,
-  graph = createWorkflowGraphIndex(workflow)
-): string[] {
-  const loopContainerIds = new Set(
-    workflow.nodes.filter((n) => n.type === "flow.loop").map((n) => n.id)
-  )
-  return workflow.nodes
-    .filter(
-      (n) =>
-        (graph.outgoingEdgesByNode.get(n.id)?.length ?? 0) === 0 &&
-        !n.type.startsWith("trigger.") &&
-        // Annotations never produce run output.
-        !n.type.startsWith("annotation.") &&
-        // Loop-body children are internal to their container — the container
-        // itself is the visible terminal when nothing follows it. (group
-        // children are ordinary top-level nodes, so they CAN be terminal.)
-        !(n.parentId !== undefined && loopContainerIds.has(n.parentId))
-    )
-    .map((n) => n.id)
 }

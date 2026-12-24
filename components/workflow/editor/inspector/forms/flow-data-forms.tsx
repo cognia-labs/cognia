@@ -648,20 +648,23 @@ export function JoinConfig({ params, onChange }: ConfigProps) {
           </SelectContent>
         </Select>
       </Field>
-      <Field
-        label={t("timeoutMs.label")}
-        htmlFor="jn-timeout"
-        hint={t("timeoutMs.hint")}
-        name="timeoutMs"
-      >
-        <Input
-          id="jn-timeout"
-          type="number"
-          min={0}
-          value={timeoutMs}
-          onChange={(e) => onChange(patchParam(params, "timeoutMs", Number(e.target.value) || 0))}
-        />
-      </Field>
+      {/* Only "all" waits for the branches still missing. */}
+      {joinPolicy === "all" ? (
+        <Field
+          label={t("timeoutMs.label")}
+          htmlFor="jn-timeout"
+          hint={t("timeoutMs.hint")}
+          name="timeoutMs"
+        >
+          <Input
+            id="jn-timeout"
+            type="number"
+            min={0}
+            value={timeoutMs}
+            onChange={(e) => onChange(patchParam(params, "timeoutMs", Number(e.target.value) || 0))}
+          />
+        </Field>
+      ) : null}
       {/* Optional gather→reduce (D6③): reuse the aggregate form on a nested param. */}
       <Field
         label={t("aggregate.label")}

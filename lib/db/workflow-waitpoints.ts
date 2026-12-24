@@ -40,7 +40,7 @@ function eventMatches(waitpoint: WorkflowWaitpoint, event: WorkflowWaitEvent): b
     waitpoint.key === event.key &&
     (!waitpoint.correlationId || waitpoint.correlationId === event.correlationId) &&
     event.emittedAt >= waitpoint.notBefore &&
-    !event.consumedByWaitpointId
+    (!event.consumedByWaitpointId || event.consumedByWaitpointId === waitpoint.id)
   )
 }
 
@@ -112,37 +112,62 @@ async function recordWorkflowWaitpointReceipt(waitpoint: WorkflowWaitpoint): Pro
   })
 }
 
-async function consumeEarliestEvent(
-  waitpoint: WorkflowWaitpoint
+/**
+ * Let `waitpointId` take the event. The event is claimed before the wait is
+ * decided, so no other wait can take it meanwhile, and freed again when the
+ * wait turns out to be over already (the native store decides that first).
+ * Returns the resolved wait, or `undefined` when the event is still free.
+ */
+async function deliverEvent(
+  eventId: string,
+  waitpointId: string
 ): Promise<WorkflowWaitpoint | undefined> {
   const db = getDb()
-  const events = await db.workflowWaitEvents
-    .where("[key+emittedAt]")
-    .between([waitpoint.key, waitpoint.notBefore], [waitpoint.key, DexieMaxKey])
-    .toArray()
-  const event = events.find(
-    (candidate) =>
-      eventMatches(waitpoint, candidate) &&
-      !arrivesAfterDeadline(waitpoint, { outcome: "event", resolvedAt: candidate.emittedAt })
+  const event = await db.transaction(
+    "rw",
+    db.workflowWaitpoints,
+    db.workflowWaitEvents,
+    async () => {
+      const [waitpoint, candidate] = await Promise.all([
+        db.workflowWaitpoints.get(waitpointId),
+        db.workflowWaitEvents.get(eventId),
+      ])
+      if (!waitpoint || !candidate || !eventMatches(waitpoint, candidate)) return undefined
+      const claimed: WorkflowWaitEvent = {
+        ...candidate,
+        consumedByWaitpointId: waitpointId,
+        consumedAt: Date.now(),
+      }
+      await db.workflowWaitEvents.put(claimed)
+      return claimed
+    }
   )
   if (!event) return undefined
-  const now = Date.now()
-  event.consumedByWaitpointId = waitpoint.id
-  event.consumedAt = now
-  const resolved: WorkflowWaitpoint = {
-    ...waitpoint,
-    status: "resolved",
-    resolution: {
-      outcome: "event",
-      respondedBy: event.source,
-      data: event.data,
-      resolvedAt: event.emittedAt,
-    },
-    updatedAt: now,
-  }
-  await db.workflowWaitEvents.put(event)
-  await db.workflowWaitpoints.put(resolved)
-  return resolved
+  const decision = await decideWorkflowWaitpoint(waitpointId, {
+    outcome: "event",
+    respondedBy: event.source,
+    data: event.data,
+    eventId,
+    resolvedAt: event.emittedAt,
+  })
+  if (decision.ok) return decision.waitpoint
+  return db.transaction("rw", db.workflowWaitpoints, db.workflowWaitEvents, async () => {
+    const waitpoint = await db.workflowWaitpoints.get(waitpointId)
+    // The emitter and a new wait may deliver the same event at once.
+    if (waitpoint?.resolution?.eventId === eventId) return waitpoint
+    const { consumedByWaitpointId: _claim, consumedAt: _at, ...free } = event
+    await db.workflowWaitEvents.put(free)
+    return undefined
+  })
+}
+
+/** Resolve a new wait with the earliest event that was already there for it. */
+async function deliverEarliestEvent(waitpoint: WorkflowWaitpoint): Promise<void> {
+  const events = await getDb()
+    .workflowWaitEvents.where("[key+emittedAt]")
+    .between([waitpoint.key, waitpoint.notBefore], [waitpoint.key, DexieMaxKey])
+    .toArray()
+  for (const event of events) if (await deliverEvent(event.id, waitpoint.id)) return
 }
 
 // Dexie's public max-key sentinel is not available in every bundled build;
@@ -155,19 +180,22 @@ export async function createWorkflowWaitpoint(
 ): Promise<WorkflowWaitpoint> {
   const db = getDb()
   let stored = waitpoint
-  await db.transaction("rw", db.workflowWaitpoints, db.workflowWaitEvents, async () => {
+  await db.transaction("rw", db.workflowWaitpoints, async () => {
     const existing = await db.workflowWaitpoints.get(waitpoint.id)
     if (existing) {
       stored = existing
       return
     }
     await db.workflowWaitpoints.add(waitpoint)
-    stored = (await consumeEarliestEvent(waitpoint)) ?? waitpoint
   })
   const native = await createNativeWorkflowWaitpoint(stored)
   if (native) {
     stored = native
     await db.workflowWaitpoints.put(native)
+  }
+  if (stored.kind === "event_wait" && stored.status === "pending") {
+    await deliverEarliestEvent(stored)
+    stored = (await db.workflowWaitpoints.get(stored.id)) ?? stored
   }
   if (stored.status !== "pending") await recordWorkflowWaitpointReceipt(stored)
   notify(stored)
@@ -293,52 +321,20 @@ export function cancelWorkflowWaitpoint(
 export async function emitWorkflowWaitEvent(event: WorkflowWaitEvent): Promise<WorkflowWaitEvent> {
   const db = getDb()
   await persistNativeWorkflowWaitEvent(event)
-  let stored = event
-  let resolved: WorkflowWaitpoint | undefined
-  await db.transaction("rw", db.workflowWaitpoints, db.workflowWaitEvents, async () => {
-    const existing = await db.workflowWaitEvents.get(event.id)
-    if (existing) {
-      stored = existing
-      return
-    }
+  const isNew = await db.transaction("rw", db.workflowWaitEvents, async () => {
+    if (await db.workflowWaitEvents.get(event.id)) return false
     await db.workflowWaitEvents.add(event)
-    const candidates = await db.workflowWaitpoints
+    return true
+  })
+  if (isNew) {
+    const waiting = await db.workflowWaitpoints
       .where("[key+status]")
       .equals([event.key, "pending"])
       .toArray()
-    const waitpoint = candidates
-      .filter(
-        (candidate) =>
-          eventMatches(candidate, event) &&
-          !arrivesAfterDeadline(candidate, { outcome: "event", resolvedAt: event.emittedAt })
-      )
-      .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))[0]
-    if (!waitpoint) return
-    const consumedAt = Date.now()
-    stored = {
-      ...event,
-      consumedByWaitpointId: waitpoint.id,
-      consumedAt,
-    }
-    resolved = {
-      ...waitpoint,
-      status: "resolved",
-      resolution: {
-        outcome: "event",
-        respondedBy: event.source,
-        data: event.data,
-        resolvedAt: event.emittedAt,
-      },
-      updatedAt: consumedAt,
-    }
-    await db.workflowWaitEvents.put(stored)
-    await db.workflowWaitpoints.put(resolved)
-  })
-  if (resolved) {
-    await decideNativeWorkflowWaitpoint(resolved.id, resolved.resolution!)
-    notify(resolved)
+    waiting.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+    for (const { id } of waiting) if (await deliverEvent(event.id, id)) break
   }
-  return stored
+  return (await db.workflowWaitEvents.get(event.id)) ?? event
 }
 
 export async function pruneExpiredWorkflowWaitEvents(now = Date.now()): Promise<number> {
