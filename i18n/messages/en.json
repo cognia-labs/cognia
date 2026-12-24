@@ -2325,6 +2325,7 @@
         "settingsHint": "{count, plural, one {# setting meant for every device} other {# settings meant for every device}}. The other settings stay on this device.",
         "title": "What syncs"
       },
+      "clientTooOld": "One of your devices syncs with a newer version of Cognia. Update Cognia on this device to keep syncing.",
       "clockSkew": "This device's clock is too far out of sync with the server. Check your system date and time, then try syncing again.",
       "error": "Sync is having trouble: {message}",
       "follower": "Syncing in another Cognia window.",
@@ -2339,6 +2340,7 @@
       "parkedKey": "{count, plural, one {# change is} other {# changes are}} waiting for a key this device does not have yet. They apply after the next device list update.",
       "parkedSchema": "{count, plural, one {# change} other {# changes}} from your other devices need a newer version of Cognia. Update Cognia to see them.",
       "pending": "{count, plural, one {# change} other {# changes}} waiting to upload",
+      "restoring": "Downloading your data… {done} of {total}",
       "seeding": "Preparing your data for sync…",
       "seedingProgress": "Preparing your data for sync… {done} of {total}",
       "spaceCleared": "Your cloud sync space is empty or was cleared on the server. Local data on this device was kept.",

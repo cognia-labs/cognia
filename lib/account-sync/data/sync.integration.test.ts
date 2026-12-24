@@ -9,8 +9,11 @@ import "fake-indexeddb/auto"
 import { encodeHlc, type OpHeader } from "@cognia/sync-protocol"
 
 import { revokeDevice } from "../enrollment/manage"
+import { TEST_SPACE } from "../enrollment/test-support"
 import { __clearAccountSyncKeyCache } from "../vault-store"
 import { OpIntegrityError, parkedCounts } from "./applier"
+import { markRemoteTransaction } from "./capture-middleware"
+import { applyClasses, replaceWithAccount } from "./join"
 import { OpOriginError } from "./op-origin"
 import { SyncDeviceRemovedError } from "./sync-round"
 import {
@@ -67,6 +70,38 @@ async function syncedView(device: SyncDevice, table: "sessions" | "characters" |
 }
 
 describe("replicating data", () => {
+  it("gives a device that emptied its database its own rows back (S06)", async () => {
+    const { devices } = await syncedDevices(["a", "b"])
+    const [a, b] = devices as [SyncDevice, SyncDevice]
+    await a.db.sessions.bulkPut([session("mine"), session("mine-too")])
+    await settleAll(devices)
+    const target = {
+      db: a.db,
+      spaceId: TEST_SPACE,
+      deviceId: (await a.keys()).deviceId,
+      now: Date.now,
+    }
+    await replaceWithAccount(target)
+    expect(await a.db.sessions.count()).toBe(0)
+    // It writes and pushes again before it pulled, so the server settles its sequence.
+    await a.db.sessions.put(session("new"))
+    await a.round({ pushOnly: true })
+    await a.round({ pullOnly: true })
+    expect(await syncedView(a, "sessions")).toHaveLength(3)
+    // And it still knows which ops are not its database's when it pulls everything once more.
+    await a.db.transaction("rw", a.db.sessions, async (tx) => {
+      markRemoteTransaction(tx.idbtrans)
+      await a.db.sessions.delete("mine")
+    })
+    await a.db.syncFieldClocks.delete(["sessions", "mine"])
+    await applyClasses(target, { content: true, settings: false })
+    await applyClasses(target, { content: true, settings: true })
+    await settleAll(devices)
+    expect(await syncedView(a, "sessions")).toEqual(await syncedView(b, "sessions"))
+    expect(await a.db.sessions.get("mine")).toBeDefined()
+    closeAll(devices)
+  })
+
   it.each(["bot", "plugin"])(
     "refuses a synced owned %s turn after its device-local owner disappears",
     async (kind) => {

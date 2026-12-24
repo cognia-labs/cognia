@@ -36,6 +36,7 @@ import {
   toBase64Url,
   utf8,
   type ClockedValue,
+  type HlcTime,
   type Op,
   type OpHeader,
   type OpPayload,
@@ -45,7 +46,7 @@ import type { DeviceKeys, EpochKeyChain } from "@/lib/account-sync/crypto"
 import type { PushView } from "@/lib/account-sync/sync-api"
 import type { CogniaDB } from "@/lib/db/schema"
 
-import { assertBound, assertRunning, type SyncBinding } from "./binding"
+import { assertBound, assertRunning, cursorOf, type SyncBinding } from "./binding"
 import { SETTINGS_VALUE_FIELD, classOn } from "./capture-middleware"
 import { propertyValueToPush, wholeValueToPush } from "./settings-properties"
 import {
@@ -58,7 +59,6 @@ import {
 } from "./tables"
 import type {
   AccountSyncCaptureState,
-  AccountSyncCursorState,
   AccountSyncOutboxRow,
   SyncFieldClocksRow,
   SyncedTableName,
@@ -68,89 +68,6 @@ import type {
 const OP_ENVELOPE_BYTES = 400
 /** Outbox rows read per round. */
 const OUTBOX_PAGE = 512
-/** Minimum JSON byte length before optional gzip compression is attempted (Track 5 Q6). */
-export const OP_COMPRESSION_MIN_BYTES = 1024
-/** Hard cap on decompressed op payloads to neutralize zip-bomb attacks. */
-export const MAX_DECOMPRESSED_OP_BYTES = 2 * 1024 * 1024
-
-/**
- * Optional gzip compression helper for op payloads (Track 5 `comp: "gzip"`).
- * Returns compressed bytes only when CompressionStream is available and gzip
- * actually shrinks the payload; otherwise returns null.
- */
-export async function compressOpPlaintext(plaintext: Uint8Array): Promise<Uint8Array | null> {
-  if (plaintext.length < OP_COMPRESSION_MIN_BYTES) return null
-  if (typeof CompressionStream === "undefined") return null
-  const stream = new CompressionStream("gzip")
-  const writer = stream.writable.getWriter()
-  const writeDone = writer
-    .write(plaintext.slice())
-    .then(() => writer.close())
-    .catch(() => undefined)
-  const reader = stream.readable.getReader()
-  const chunks: Uint8Array[] = []
-  let total = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    if (value) {
-      chunks.push(value)
-      total += value.byteLength
-    }
-  }
-  await writeDone
-  if (total >= plaintext.length) return null
-  const out = new Uint8Array(total)
-  let offset = 0
-  for (const chunk of chunks) {
-    out.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  return out
-}
-
-/**
- * Bounded gzip decompressor enforcing {@link MAX_DECOMPRESSED_OP_BYTES}.
- */
-export async function decompressOpPlaintext(
-  compressed: Uint8Array,
-  maxBytes = MAX_DECOMPRESSED_OP_BYTES
-): Promise<Uint8Array> {
-  if (typeof DecompressionStream === "undefined") {
-    throw new Error("gzip decompression is unavailable in this runtime")
-  }
-  const stream = new DecompressionStream("gzip")
-  const writer = stream.writable.getWriter()
-  const writeDone = writer
-    .write(compressed.slice())
-    .then(() => writer.close())
-    .catch(() => undefined)
-  const reader = stream.readable.getReader()
-  const chunks: Uint8Array[] = []
-  let total = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    if (value) {
-      total += value.byteLength
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => undefined)
-        await writeDone
-        throw new Error(`decompressed op exceeds ${maxBytes} bytes`)
-      }
-      chunks.push(value)
-    }
-  }
-  await writeDone
-  const out = new Uint8Array(total)
-  let offset = 0
-  for (const chunk of chunks) {
-    out.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  return out
-}
-
 export interface PushDeps {
   db: CogniaDB
   spaceId: string
@@ -175,16 +92,15 @@ interface Outgoing {
   payload: OpPayload
 }
 
-async function readCursor(db: CogniaDB, spaceId: string): Promise<AccountSyncCursorState> {
-  const stored = (await db.accountSyncState.get("cursor")) as AccountSyncCursorState | undefined
-  return stored?.spaceId === spaceId
-    ? stored
-    : { id: "cursor", spaceId, serverSeq: 0, deviceSeq: 0 }
-}
+/** What to read a row's payload for: the fields queued, or with `resend` all of them. */
+export type PayloadRequest = Pick<
+  AccountSyncOutboxRow,
+  "table" | "rowId" | "fields" | "deleted" | "resend"
+>
 
-/** The op for one outbox entry, or null when there is nothing to send. */
+/** The op payload for one row, or null when there is nothing to send. */
 function payloadFor(
-  entry: AccountSyncOutboxRow,
+  entry: PayloadRequest,
   row: Record<string, unknown> | undefined,
   clocks: SyncFieldClocksRow | undefined
 ): OpPayload | null {
@@ -241,6 +157,16 @@ function payloadFor(
   return { t: entry.table, id: entry.rowId, k: "upsert", f, ...(u ? { u } : {}) }
 }
 
+/** The stores {@link readPayloads} reads; a caller's transaction must cover them all. */
+export function payloadStores(db: CogniaDB) {
+  return [
+    ...SYNCED_TABLES.map((table) => db.table(table)),
+    db.syncFieldClocks,
+    db.adapterInstances,
+    db.accountSyncState,
+  ]
+}
+
 /**
  * Rows and their clocks, read in one transaction so an op never pairs a value
  * with a clock from before or after it (the pull lane may be applying meanwhile).
@@ -253,22 +179,25 @@ function readOutgoing(
   entries: AccountSyncOutboxRow[]
 ): Promise<(Outgoing | null)[]> {
   const { db } = binding
-  const stores = [
-    ...SYNCED_TABLES.map((table) => db.table(table)),
-    db.syncFieldClocks,
-    db.adapterInstances,
-    db.accountSyncState,
-  ]
-  return db.transaction("r", stores, async () => {
+  return db.transaction("r", payloadStores(db), async () => {
     await assertBound(binding)
-    return readOutgoingIn(db, entries)
+    const payloads = await readPayloads(db, entries)
+    return entries.map((entry, index) => {
+      const payload = payloads[index]
+      return payload ? { entry, payload } : null
+    })
   })
 }
 
-async function readOutgoingIn(
+/**
+ * The payloads that carry these rows as they are now, null where there is
+ * nothing to carry. Runs inside the caller's transaction
+ * ({@link payloadStores}).
+ */
+export async function readPayloads(
   db: CogniaDB,
-  entries: AccountSyncOutboxRow[]
-): Promise<(Outgoing | null)[]> {
+  entries: readonly PayloadRequest[]
+): Promise<(OpPayload | null)[]> {
   const keys = entries.map((entry) => [entry.table, entry.rowId] as [string, string])
   const clocks = await db.syncFieldClocks.bulkGet(keys)
   let settingsRow: Record<string, unknown> | undefined
@@ -290,7 +219,7 @@ async function readOutgoingIn(
     const found = (await db.table(table).bulkGet(ids)) as (Record<string, unknown> | undefined)[]
     ids.forEach((id, index) => rows.set(`${table}\u0000${id}`, found[index]))
   }
-  const outgoing: (Outgoing | null)[] = []
+  const payloads: (OpPayload | null)[] = []
   for (const [index, entry] of entries.entries()) {
     let row =
       entry.table === "settings" ? settingsRow : rows.get(`${entry.table}\u0000${entry.rowId}`)
@@ -308,12 +237,13 @@ async function readOutgoingIn(
       const clock = maxHlc(Object.values(payload.f).map(([, at]) => at))
       if (clock) payload.f.metadata = [row.metadata, clock]
     }
-    outgoing.push(payload ? { entry, payload } : null)
+    payloads.push(payload)
   }
-  return outgoing
+  return payloads
 }
 
-function opClock(payload: OpPayload): { ms: number; c: number } {
+/** The newest clock a payload carries. */
+export function payloadClock(payload: OpPayload): HlcTime {
   const newest =
     payload.k === "delete" ? payload.at : maxHlc(Object.values(payload.f).map(([, hlc]) => hlc))!
   const parsed = parseHlc(newest)!
@@ -358,7 +288,7 @@ async function sealAll(
     const header: OpHeader = {
       deviceId: deps.device.deviceId,
       deviceSeq: firstSeq + ops.length,
-      hlc: opClock(item.payload),
+      hlc: payloadClock(item.payload),
       epoch: deps.epoch,
       schemaVer: SYNC_SCHEMA_VERSION,
       cls: TABLE_POLICIES[item.entry.table].cls === "settings" ? ("s" as const) : ("c" as const),
@@ -373,13 +303,26 @@ async function sealAll(
   return { ops, sent, tooLarge }
 }
 
-/** Moves only the device sequence: the pull lane may have moved `serverSeq` meanwhile. */
-export async function storeDeviceSeq(binding: SyncBinding, deviceSeq: number): Promise<void> {
+/**
+ * Moves only the device sequence: the pull lane may have moved `serverSeq`
+ * meanwhile. `storedBefore` is how many of this device's ops the server held
+ * before the push that was answered; any past the sequence this database knew
+ * were not settled by it (`unsettledSeq`).
+ */
+export async function storeDeviceSeq(
+  binding: SyncBinding,
+  deviceSeq: number,
+  storedBefore = 0
+): Promise<void> {
   const { db, spaceId } = binding
   await db.transaction("rw", db.accountSyncState, async () => {
     await assertBound(binding)
-    const cursor = await readCursor(db, spaceId)
-    await db.accountSyncState.put({ ...cursor, deviceSeq })
+    const cursor = await cursorOf(db, spaceId)
+    await db.accountSyncState.put({
+      ...cursor,
+      deviceSeq,
+      ...(storedBefore > cursor.deviceSeq ? { unsettledSeq: storedBefore } : {}),
+    })
   })
 }
 
@@ -390,13 +333,13 @@ export async function storeDeviceSeq(binding: SyncBinding, deviceSeq: number): P
 async function settle(
   binding: SyncBinding,
   entries: readonly AccountSyncOutboxRow[],
-  deviceSeq?: number
+  answered?: { deviceSeq: number; storedBefore: number }
 ): Promise<void> {
-  if (entries.length === 0 && deviceSeq === undefined) return
+  if (entries.length === 0 && answered === undefined) return
   const { db } = binding
   await db.transaction("rw", [db.accountSyncOutbox, db.accountSyncState], async () => {
     await assertBound(binding)
-    if (deviceSeq !== undefined) await storeDeviceSeq(binding, deviceSeq)
+    if (answered) await storeDeviceSeq(binding, answered.deviceSeq, answered.storedBefore)
     const keys = entries.map((entry) => [entry.table, entry.rowId] as [string, string])
     const current = await db.accountSyncOutbox.bulkGet(keys)
     const done = keys.filter((_, index) => {
@@ -484,7 +427,7 @@ export async function pushOutbox(deps: PushDeps): Promise<PushResult> {
     result.dropped += empty.length
     const outgoing = read.filter((item): item is Outgoing => item !== null)
     if (outgoing.length === 0) continue
-    const cursor = await readCursor(deps.db, deps.spaceId)
+    const cursor = await cursorOf(deps.db, deps.spaceId)
     const { ops, sent, tooLarge } = await sealAll(deps, outgoing, cursor.deviceSeq + 1)
     if (tooLarge.length > 0) {
       await quarantine(
@@ -511,7 +454,7 @@ export async function pushOutbox(deps: PushDeps): Promise<PushResult> {
     await settle(
       binding,
       sent.slice(sent.length - stored).map((item) => item.entry),
-      answer.deviceSeq
+      { deviceSeq: answer.deviceSeq, storedBefore: answer.deviceSeq - stored }
     )
     result.pushed += stored
   }

@@ -207,10 +207,12 @@
       "socket": "Up to date. Changes arrive as they happen.",
       "poll": "Up to date. Checking for changes every few seconds."
     },
+    "restoring": "Downloading your data… {done} of {total}",
     "pending": "{count, plural, one {# change} other {# changes}} waiting to upload",
     "lastSynced": "Last synced at {time}",
     "error": "Sync is having trouble: {message}",
     "clockSkew": "This device's clock is too far out of sync with the server. Check your system date and time, then try syncing again.",
+    "clientTooOld": "One of your devices syncs with a newer version of Cognia. Update Cognia on this device to keep syncing.",
     "spaceCleared": "Your cloud sync space is empty or was cleared on the server. Local data on this device was kept.",
     "syncNow": "Sync now",
     "parkedSchema": "{count, plural, one {# change} other {# changes}} from your other devices need a newer version of Cognia. Update Cognia to see them.",

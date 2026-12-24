@@ -113,7 +113,11 @@ function RunningState({ status, onSyncNow }: { status: Running; onSyncNow: () =>
     <div className="flex flex-col gap-2">
       <div className="flex items-start justify-between gap-2">
         <div className="flex flex-col gap-0.5 text-xs" role="status" data-live={status.live}>
-          <span>{t(`live.${status.live}`)}</span>
+          <span>
+            {status.restoring
+              ? t("restoring", { done: status.restoring.done, total: status.restoring.total })
+              : t(`live.${status.live}`)}
+          </span>
           {status.pending > 0 ? (
             <span className="text-muted-foreground">{t("pending", { count: status.pending })}</span>
           ) : null}
@@ -139,7 +143,9 @@ function RunningState({ status, onSyncNow }: { status: Running; onSyncNow: () =>
             ? t("spaceCleared")
             : status.error === "clock_skew"
               ? t("clockSkew")
-              : t("error", { message: status.error })}
+              : status.error === "client_too_old"
+                ? t("clientTooOld")
+                : t("error", { message: status.error })}
         </p>
       ) : null}
       {status.parked.schema > 0 ? (

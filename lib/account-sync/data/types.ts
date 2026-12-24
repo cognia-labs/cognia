@@ -92,6 +92,21 @@ export interface AccountSyncCursorState {
   serverSeq: number
   /** Last deviceSeq the server acknowledged. */
   deviceSeq: number
+  /**
+   * This device's ops up to here were stored without this database settling
+   * them: it was emptied and joined again, or an answer was lost. A pull
+   * applies them like anyone's; past them, its own ops are skipped.
+   */
+  unsettledSeq?: number
+}
+
+/** `restore`: a snapshot being merged, chunk by chunk (`snapshot-restore.ts`). */
+export interface AccountSyncRestoreState {
+  id: "restore"
+  spaceId: string
+  snapshotId: string
+  /** Every chunk before this one is merged. */
+  nextChunk: number
 }
 
 /** `origin`: highest verified epoch seen per peer device (persisted across rounds). */
@@ -102,7 +117,10 @@ export interface AccountSyncOriginState {
 }
 
 export type AccountSyncStateRow =
-  AccountSyncCaptureState | AccountSyncCursorState | AccountSyncOriginState
+  | AccountSyncCaptureState
+  | AccountSyncCursorState
+  | AccountSyncOriginState
+  | AccountSyncRestoreState
 
 /** A pulled op this device cannot apply yet. */
 export interface AccountSyncInboxRow {

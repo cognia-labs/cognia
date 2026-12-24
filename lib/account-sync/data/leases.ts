@@ -2,7 +2,7 @@
  * Multi-host execution leases for Account Sync (tiered fail-closed policy).
  *
  * Ensures shared resources with external side effects (IM connectors, bots,
- * OAuth token refreshes, compaction, unpinned shared schedules) run on at most
+ * OAuth token refreshes, unpinned shared schedules) run on at most
  * one active host at a time, while allowing device-pinned or single-host tasks
  * to remain available during transient network outages.
  *
@@ -25,7 +25,6 @@ export type LeaseResourceKind =
   | "connector"
   | "bot"
   | "oauth_refresh"
-  | "compaction"
   | "schedule:shared"
   | "schedule:local"
   | "conversation:local"
@@ -43,7 +42,6 @@ const STRICT_RESOURCE_KINDS: ReadonlySet<LeaseResourceKind> = new Set([
   "connector",
   "bot",
   "oauth_refresh",
-  "compaction",
   "schedule:shared",
 ])
 
@@ -69,7 +67,7 @@ export function hasNoCompetingWritableHost(
 /**
  * Q7 Tiered Fail-Closed classification:
  * - External side-effect & shared resources (`connector`, `bot`, `oauth_refresh`,
- *   `compaction`, `schedule:shared`) are ALWAYS `strict` fail-closed.
+ *   `schedule:shared`) are ALWAYS `strict` fail-closed.
  * - Local scheduled tasks & local conversations are `local-resilient` ONLY when
  *   explicitly pinned to this device or when no competing writable host exists.
  */

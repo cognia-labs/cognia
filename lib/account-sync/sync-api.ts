@@ -31,6 +31,8 @@ import { createPlatformFetch, type PlatformFetch } from "@/lib/network/platform-
  * ends would end syncing with it.
  */
 export const REQUEST_TIMEOUT_MS = 30_000
+/** The slowest transfer a snapshot chunk's deadline allows for, bytes per second. */
+const MIN_TRANSFER_RATE = 100_000
 
 export type SyncApiErrorCode =
   | SyncErrorCode
@@ -38,6 +40,9 @@ export type SyncApiErrorCode =
   | "network"
   | "server"
   | "snapshot_required"
+  | "snapshot_busy"
+  | "snapshot_not_due"
+  | "snapshot_unknown"
   | "lease_held"
   | "lease_lost"
 
@@ -68,6 +73,8 @@ export interface PullView {
   more: boolean
   lastSeq: number
   registryHead: { seq: number; hash: string } | null
+  /** The service wants a new snapshot, and nobody is making one. */
+  snapshotDue?: boolean
 }
 
 export interface PushView {
@@ -76,22 +83,21 @@ export interface PushView {
   lastSeq: number | null
 }
 
-/** Snapshot chunk metadata inside a signed snapshot manifest. */
+/** One sealed chunk of a snapshot, as its signed manifest names it. */
 export interface SnapshotChunkDescriptor {
-  index: number
-  key?: string
   size: number
+  /** Unpadded base64url SHA-256 of the sealed chunk. */
   sha256: string
 }
 
-/** Signed snapshot manifest committed to the sync service. */
-export interface SnapshotManifestView {
+/** What a snapshot covers and holds, signed by the device that made it (protocol §8). */
+export interface SnapshotManifest {
   snapshotId: string
   spaceId: string
+  /** The snapshot holds every op up to this server sequence (and may hold later ones). */
   upToSeq: number
   epoch: number
   schemaVer: number
-  minAckedSeq: number
   createdBy: string
   createdAt: number
   chunks: SnapshotChunkDescriptor[]
@@ -197,6 +203,10 @@ interface RequestOptions {
   waitS?: number
 }
 
+function transferSeconds(bytes: number): number {
+  return Math.ceil(bytes / MIN_TRANSFER_RATE)
+}
+
 type Signer = Pick<DeviceKeys, "deviceId" | "sign">
 
 /** A JSON object, or null for anything else a proxy in between may answer with. */
@@ -248,6 +258,7 @@ export class SyncApi {
       headers: Record<string, string>
       body?: string | Uint8Array
       device?: Signer
+      /** Seconds to allow beyond an ordinary request's: a held answer, or a large transfer. */
       waitS?: number
       binaryResponse?: boolean
     },
@@ -426,41 +437,50 @@ export class SyncApi {
   }
 
   /** Batches after `after`; with `waitS`, the server holds the answer until ops arrive or time runs out. */
-  async pullOps(device: Signer, after: number, waitS = 0, ackedSeq?: number): Promise<PullView> {
+  async pullOps(device: Signer, after: number, waitS = 0): Promise<PullView> {
     const params = new URLSearchParams({ after: String(after) })
     if (waitS > 0) params.set("wait", String(waitS))
-    if (ackedSeq !== undefined && Number.isSafeInteger(ackedSeq) && ackedSeq >= 0) {
-      params.set("acked", String(ackedSeq))
-    }
     const view = await this.send<PullView>("GET", `/ops?${params.toString()}`, { device, waitS })
     if (!Array.isArray(view?.batches))
       throw new SyncApiError("server", 200, "the op log answer is malformed")
     return view
   }
 
-  /** Fetch the latest committed snapshot manifest, or null if none exists or snapshots are unsupported. */
-  async latestSnapshot(device: Signer): Promise<SnapshotManifestView | null> {
+  /** The space's snapshots, newest first; none on a service that has no snapshots yet. */
+  async snapshots(device: Signer): Promise<SnapshotManifest[]> {
+    let view: { snapshots?: unknown } | null
     try {
-      const view = await this.send<{ snapshot: SnapshotManifestView | null }>(
-        "GET",
-        "/snapshots/latest",
-        { device }
-      )
-      return view?.snapshot ?? null
+      view = await this.send("GET", "/snapshots", { device })
     } catch (error) {
-      if (error instanceof SyncApiError && (error.status === 404 || error.status === 501)) {
-        return null
-      }
+      if (error instanceof SyncApiError && error.status === 404) return []
       throw error
     }
+    if (!Array.isArray(view?.snapshots))
+      throw new SyncApiError("server", 200, "the snapshot list is malformed")
+    return view.snapshots as SnapshotManifest[]
   }
 
-  /** Download one encrypted snapshot chunk as raw bytes. */
-  async fetchSnapshotChunk(device: Signer, snapshotId: string, index: number): Promise<Uint8Array> {
+  /** Starts an upload. Its id is this device's turn: a device that lost it can store nothing. */
+  openSnapshot(device: Signer): Promise<{ snapshotId: string; expiresAt: number }> {
+    return this.send("POST", "/snapshots", { device })
+  }
+
+  /** One sealed chunk's bytes. `size` is what the manifest promises, for the deadline. */
+  async snapshotChunk(
+    device: Signer,
+    snapshotId: string,
+    index: number,
+    size: number
+  ): Promise<Uint8Array> {
     const { response, content } = await this.exchange(
       "GET",
-      `/snapshots/${encodeURIComponent(snapshotId)}/chunks/${index}`,
-      { headers: { accept: "application/octet-stream" }, device, binaryResponse: true },
+      `/snapshots/${snapshotId}/chunks/${index}`,
+      {
+        headers: { accept: "application/octet-stream" },
+        device,
+        waitS: transferSeconds(size),
+        binaryResponse: true,
+      },
       (answer) => answer.arrayBuffer()
     )
     const bytes = new Uint8Array(content)
@@ -469,34 +489,30 @@ export class SyncApi {
     return bytes
   }
 
-  /** Upload one encrypted snapshot chunk while holding the compaction lease. */
+  /** Stores one sealed chunk of this device's upload; sending an index again replaces it. */
   async uploadSnapshotChunk(
     device: Signer,
     snapshotId: string,
     index: number,
-    bytes: Uint8Array,
-    leaseGeneration: number
+    bytes: Uint8Array
   ): Promise<void> {
     const { response, content } = await this.exchange(
       "PUT",
-      `/snapshots/${encodeURIComponent(snapshotId)}/chunks/${index}?generation=${leaseGeneration}`,
-      { headers: { "content-type": "application/octet-stream" }, body: bytes, device },
+      `/snapshots/${snapshotId}/chunks/${index}`,
+      {
+        headers: { "content-type": "application/octet-stream" },
+        body: bytes,
+        device,
+        waitS: transferSeconds(bytes.byteLength),
+      },
       (answer) => answer.text()
     )
     if (!response.ok) throw this.refusal(response.status, parseObject(content))
   }
 
-  /** Atomically commit a signed snapshot manifest after all chunks are uploaded. */
-  commitSnapshot(
-    device: Signer,
-    snapshotId: string,
-    manifest: SnapshotManifestView,
-    leaseGeneration: number
-  ): Promise<{ ok: true }> {
-    return this.send("POST", `/snapshots/${encodeURIComponent(snapshotId)}`, {
-      body: { manifest, generation: leaseGeneration },
-      device,
-    })
+  /** Commits an upload whose chunks are all stored. The service may then drop older ops. */
+  commitSnapshot(device: Signer, manifest: SnapshotManifest): Promise<{ ok: true }> {
+    return this.send("POST", `/snapshots/${manifest.snapshotId}`, { body: { manifest }, device })
   }
 
   /** Acquire a multi-host execution lease. */

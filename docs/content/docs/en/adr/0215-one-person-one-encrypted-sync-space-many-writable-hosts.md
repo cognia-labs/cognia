@@ -5,7 +5,7 @@ description: "Cognia operates an official, optional account on Cloudflare Worker
 
 # ADR 0215 — One person, one encrypted sync space, many writable hosts
 
-**Status:** Accepted (phase 1, identity, implemented; phase 2, keys and enrollment, and phase 3a, the sync core for the first six tables, implemented behind a build flag; phase 3b and phases 4–7 not started)
+**Status:** Accepted (phase 1, identity, implemented; phase 2, keys and enrollment, phase 3a, the sync core for the first six tables, and phase 3b, snapshots and compaction, implemented behind a build flag; ids and counters and phases 4–7 not started)
 **Date:** 2026-10-04
 **Amends:** [ADR-0054](./0054-local-multi-account-isolation) (account sync in scope; at-rest encryption exists), [ADR-0097](./0097-cross-device-settings-contract-and-companion-reach) D5 (per-field clocks adopted for synced tables), [ADR-0103](./0103-cross-host-session-handoff) (single writable copy applies to a live turn, not to data), [ADR-0116](./0116-host-authoritative-session-state) (authority is the lease holder), [ADR-0136](./0136-cross-device-placement) (inter-host leases now exist), [ADR-0149](./0149-a-person-is-not-a-device) §6 (its premise for rejecting E2E is stale; personal sync is E2E)
 **Related:** [ADR-0001](./0001-backup-schema-v3) (backup package), [ADR-0021](./0021-webrtc-datachannel-wan-transport) and [ADR-0170](./0170-cognia-relay-and-connectivity-center) (pairing stays), [ADR-0027](./0027-mobile-offline-and-discovery) (companion sync stays for unsigned pairs), [ADR-0059](./0059-cloud-deployment-headless-brain) (headless host), [ADR-0091](./0091-lark-unified-identity-dual-entry) (Feishu principals), [ADR-0167](./0167-the-schedule-belongs-to-the-account) (schedules), [ADR-0209](./0209-a-cogpack-pins-plugins-and-a-cogset-owns-what-runs) (plugin intent)
@@ -75,14 +75,14 @@ On one device a Person binds to at most one LocalProfile, and a LocalProfile to 
 - The account object stores the device registry, sealed epoch envelopes, the op log, the snapshot manifest, leases and counters. WebSocket hibernation; long-poll fallback.
 - Per op it only authenticates the device session, verifies the signature against the registry (revoked devices are refused without reading content), dedupes by `(deviceId, deviceSeq)`, assigns a gapless `serverSeq` and notifies connected devices. One stored row per pushed batch.
 - Ops carry a coarse cleartext class (content, settings, secrets, CRDT, append-only); table names, row ids, field names and values are inside padded ciphertext.
-- Snapshots are made by the device holding the compaction lease, encrypted and chunked into R2; the object then drops old op batches.
+- Snapshots are made by one device at a time that holds the whole account, encrypted and chunked into R2; the object keeps the two newest and drops the op batches the older one covers. (Amended 2026-12-24: the upload itself is the turn, so there is no compaction lease.)
 - Blobs are client-encrypted and content-addressed by a keyed hash in R2.
 - Self-host runs the same Worker under `workerd` with Durable Object storage on local disk and an S3-compatible blob store, packaged in `deploy/compose`. No second implementation of the server.
 
 ### 6. Every enrolled device is a writable replica; merge is on the client
 
 - Record tables merge per field, last writer wins by `(HLC, deviceId)`. HLC generation refuses to advance more than five minutes past the local clock.
-- Deletes are a field with its own clock. Tombstones are collected only after every active device has acknowledged past them; a device unseen for 90 days restarts from a snapshot.
+- Deletes are a field with its own clock. Tombstones are kept for good, and a device that has fallen behind the log restores from a snapshot, however long it was away. (Amended 2026-12-24, see phase 3b: collecting them would have saved about 25 bytes each and required tracking and expiring devices.)
 - Messages are append-only; edits are new versions.
 - Rich text and canvas carry Yjs updates as opaque encrypted ops.
 - Schema evolution is additive. A client stores but does not apply ops from a newer schema, preserves fields it does not know and re-emits them untouched, and asks the user to update. The server enforces a minimum client version.
@@ -109,7 +109,7 @@ New ids are UUIDv7 or CSPRNG nanoid. Human issue numbers come from a counter in 
 ### 8. Data replicates everywhere; execution runs in one place
 
 - The account object grants leases `{resource, holder, generation, expiresAt}`: 30-second TTL, renewal every 10 seconds, monotonic generations that accompany every external effect so a stale holder is fenced. Resource names reach the server only as keyed hashes.
-- Leased resources: each connector instance, each scheduled task, each live session turn, compaction, and each rotating credential's refresh.
+- Leased resources: each connector instance, each scheduled task, each live session turn, and each rotating credential's refresh.
 - Placement is decided by clients: when a lease expires, devices retry in rank order (headless server, then the most recently active desktop, then other desktops), and a resource can be pinned to one device. Resources that depend on the machine (stdio MCP, local-path workspaces, computer use) are pinned to their creating device by default. A live agent turn never moves on its own; it moves only through the explicit handoff of ADR-0103.
 - Phones and browsers never take execution leases.
 - A host that cannot reach the account object stops a held resource when its lease would have expired and never grants itself one.
@@ -281,7 +281,7 @@ A device trusts an epoch key only when the verified list commits to it. It delet
 
 ## Implementation (phase 3a)
 
-Phase 3a ships the sync core for the first six tables: sessions, messages, characters, skills, memories, and settings split per key. It covers the op log, live updates, change capture, per-field merge, schema skew, and joining with local data. Desktops, browsers and headless hosts take part. Snapshots, compaction, blobs and the stale-device restart are phase 3b. The wire format is the [protocol](../data/account-sync-protocol) §5.4, §6, §7 and §9, refined from the first draft as follows.
+Phase 3a ships the sync core for the first six tables: sessions, messages, characters, skills, memories, and settings split per key. It covers the op log, live updates, change capture, per-field merge, schema skew, and joining with local data. Desktops, browsers and headless hosts take part. Snapshots, compaction and the stale-device restart followed in phase 3b, and blobs are phase 6. The wire format is the [protocol](../data/account-sync-protocol) §5.4, §6, §7 and §9, refined from the first draft as follows.
 
 - **No session tokens.** §6's challenge-and-token step is gone: the phase-2 device proof already authenticates every call. The socket uses a single-use ticket (32 bytes, 60 s) fetched with that proof, because a browser cannot put headers on a WebSocket.
 - **Each field carries its own clock** (`f: {name: [value, hlc]}`). The outbox keeps only which fields changed, and ops are built at push time from current values. That coalesces a streaming reply into one op without losing per-field order.
@@ -338,16 +338,59 @@ The schema is v236. The two-and-three-client convergence suite (`sync.integratio
 
 **Still open from phase 3a.**
 
-- No snapshots or compaction (3b): a new device replays the whole log, and the log grows until 3b. Above the read-only cap, deletes are refused too, because the server cannot tell them apart.
+- Above the read-only cap, deletes are refused too, because the server cannot tell them apart. Snapshots (3b) bring the log back under it.
 - Ops do not carry the signer's registry head yet (protocol §4.2), so equivocation is still detected only by fingerprint.
 - A message referencing an attachment or image shows it as unavailable on other devices until blobs arrive (phase 6).
 - The staging end-to-end run passed in browsers (join, live updates, offline conflicts, deletes, merge and replace, revoke) and on a headless host's command line; the headless brain's engine has not run end to end yet. `cognia-sync` is deployed to production with the flag still off in production builds. The WebView spikes on the phone shells are pending.
+
+## Implementation (phase 3b, snapshots)
+
+Added 2026-12-24. New devices no longer replay every op ever made, and the log no longer grows without end. The wire format is the [protocol](../data/account-sync-protocol) §8.
+
+**Decisions.**
+
+- **Two snapshots, and the log after the older one.** The space keeps its two newest snapshots and every op after the older. A damaged newest snapshot therefore costs a longer download, never the account. The log is trimmed for the first time when a second snapshot is stored.
+- **The upload is the turn.** `POST /snapshots` lets one device upload until 10 minutes after its last chunk. That is all the exclusion compaction needs, so it does not wait for phase 4's leases.
+- **A snapshot is due when it pays for itself:** the ops since the last one reach 16 MiB and outweigh that snapshot, or the log passes 2 GiB.
+- **Only a device that holds everything writes one.** Both classes on, nothing left to seed, nothing parked. Desktops and headless hosts go first, browsers after a minute, and a phone only when the person has nothing else.
+- **Restoring only merges.** Payloads go through the same per-field merge as ops. A row is never deleted for being absent from a snapshot, so a device that returns after a year keeps its offline edits.
+- **Tombstones are never collected.** The first draft dropped them once every active device had acknowledged past them, and made a device unseen for 90 days start over. Measured with random row ids, a tombstone costs about 25 bytes in a snapshot, or 2.5 MB for 100,000 deletions. That does not justify tracking acknowledgements, expiring devices, or the risk of bringing a deleted row back.
+
+**The server** (`services/sync-server`, `src/snapshots.ts` and `src/snapshot-store.ts`) keeps manifests in the Durable Object and chunks in R2. An R2 write cannot join a transaction, so an object is listed for deletion before it is written and taken off the list when a snapshot adopts it. An alarm deletes the rest.
+
+**The client** adds three files to `lib/account-sync/data/`:
+
+- `snapshot-format.ts` seals, opens and signs.
+- `snapshot-producer.ts` reads the synced tables page by page and uploads chunks of about 2 MiB of JSON.
+- `snapshot-restore.ts` merges one chunk per transaction, together with how far it got, so an interrupted restore goes on where it stopped. It checks signer, hash and seal, and passes over a snapshot that fails for the one before it.
+
+The account page shows the progress of a restore.
+
+**Found on the way.** A device skipped every op signed with its own key on the way in. A database that was emptied and joined again therefore never got its own rows back. It now skips only the ops that this database pushed.
+
+**Measured** 2026-12-24 with the real client in headless Chromium against the real Worker under local `workerd`, with its Durable Object and R2. Message texts were slices of this repository's docs, and each reply was pushed three times, as a streamed one is.
+
+| First run of a new device | Log replay | Snapshot |
+| --- | --- | --- |
+| 10,000 messages, bytes down | 44.4 MB | 5.6 MB |
+| 10,000 messages, requests | 63 | 11 |
+| 10,000 messages, local network | 5.8 s | 0.8 s |
+| 9,000 messages, 10 Mbit/s with 40 ms latency | 30.0 s | 5.4 s |
+
+Writing the 10,000-message snapshot took the producing device 2.2 s and 5.6 MB. The same runs checked, by comparing a digest of all synced content on every device:
+
+- an interrupted restore, which fetched only the chunks it was missing;
+- a damaged newest chunk, which fell back to the older snapshot and the log;
+- a trim, after which devices that were up to date went on as before;
+- a client built from the commit before this change. It reads and writes on while it is current. If it joins after the trim it stops with an error, loses nothing, and needs an update.
+
+**Still open from phase 3b.** Ids and counters. Nothing here has run on the phone shells or against the deployed Worker, which needs its R2 bucket first.
 
 ## Roadmap
 
 1. **Identity.** Better Auth Worker and D1; Feishu (self-built), GitHub, Google, Apple; issuer-agnostic client with the official default; profile-to-Person binding; the Feishu defects above.
 2. **Keys and enrollment** (implemented, behind a build flag). Device keys, recovery key and confirmation, approval with the six-digit code, recovery, revocation, epoch rotation.
-3. **Sync core.** Account object, op log, HLC, outbox middleware, snapshots, schema-skew handling, ids and counters. First tables: sessions, messages, characters, skills, memories, settings (split). **3a** (implemented, behind a build flag): the op log, live updates, capture, merge, schema skew, join, headless hosts. **3b**: snapshots, compaction, the stale-device restart, ids and counters.
+3. **Sync core.** Account object, op log, HLC, outbox middleware, snapshots, schema-skew handling, ids and counters. First tables: sessions, messages, characters, skills, memories, settings (split). **3a** (implemented, behind a build flag): the op log, live updates, capture, merge, schema skew, join, headless hosts. **3b**: snapshots, compaction and the stale-device restart (implemented, behind the same flag); ids and counters.
 4. **Execution leases.** Connectors, scheduler, live turns; the amendments to 0103, 0116 and 0136 take effect.
 5. **Secrets and Feishu user authorization.** Secrets class, refresh leases, BYOK keys out of `settings`.
 6. **Remaining tables and blobs**, phone as a full replica, pure web as a full replica.

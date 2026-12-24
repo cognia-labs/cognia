@@ -144,6 +144,7 @@ describe("useAccountSyncEngine", () => {
         lastSyncedAt: null,
         tooLarge: [],
         error: "DatabaseClosedError",
+        restoring: null,
         classes: { content: true, settings: true },
       })
     )

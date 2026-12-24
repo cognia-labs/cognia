@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto"
 
 import { revokeDevice } from "../enrollment/manage"
-import { TEST_SPACE } from "../enrollment/test-support"
+import { TEST_SPACE, testServer } from "../enrollment/test-support"
 import type { FakeSyncServer } from "../testing/fake-sync-server"
 import { __clearAccountSyncKeyCache } from "../vault-store"
 import {
@@ -829,5 +829,54 @@ describe("startAccountSyncEngine", () => {
     expect(attempts.map((signal) => signal.aborted)).toEqual([true])
     engine.stop()
     closeAll(devices)
+  })
+
+  it("makes the snapshot the service asks for, once, and a new device takes it in", async () => {
+    const server = testServer({ snapshotTailOps: 2 })
+    const { devices } = await syncedDevices(["a", "b"], server)
+    const [a, b] = devices as [SyncDevice, SyncDevice]
+    const first = await engineFor(a)
+    await until(() => running(first.engine))
+    await a.db.sessions.bulkPut([session("s1"), session("s2")])
+    await until(() => server.snapshots.length === 1)
+    await a.db.sessions.bulkPut([session("s3"), session("s4")])
+    await until(() => server.snapshots.length === 2)
+    expect(server.calls.filter((call) => call === "POST /snapshots")).toHaveLength(2)
+
+    const second = await engineFor(b)
+    await until(async () => (await b.db.sessions.count()) === 4)
+    await until(() => syncState(second.engine)?.lastSyncedAt != null)
+    expect(
+      second.statuses.some((status) => status.kind === "running" && status.restoring !== null)
+    ).toBe(true)
+    expect(syncState(second.engine)).toMatchObject({ restoring: null, error: null })
+    first.engine.stop()
+    second.engine.stop()
+    closeAll(devices)
+  })
+
+  it("does not try a snapshot again right after one failed, nor show it as a sync failure", async () => {
+    const server = testServer({ snapshotTailOps: 1 })
+    const { devices } = await syncedDevices(["a"], server)
+    const a = devices[0] as SyncDevice
+    const { engine } = await engineFor(a)
+    const open = jest
+      .spyOn(Object.getPrototypeOf(a.context.api) as typeof a.context.api, "openSnapshot")
+      .mockRejectedValue(new Error("the upload broke"))
+    try {
+      await a.db.sessions.put(session("s1"))
+      await until(() => open.mock.calls.length === 1)
+      const pulls = () => server.calls.filter((call) => call === "GET /ops").length
+      const before = pulls()
+      engine.syncNow()
+      await a.db.sessions.put(session("s2"))
+      await until(() => pulls() > before + 1)
+      expect(open).toHaveBeenCalledTimes(1)
+      expect(syncState(engine)?.error).toBeNull()
+    } finally {
+      open.mockRestore()
+      engine.stop()
+      closeAll(devices)
+    }
   })
 })

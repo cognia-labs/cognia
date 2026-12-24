@@ -31,6 +31,8 @@ import {
   expectedRecipients,
   fromBase64Url,
   matchesSasCommit,
+  canonicalJsonBytes,
+  labelled,
   newRequestId,
   parseDeviceProof,
   transcriptHash,
@@ -43,6 +45,8 @@ import {
   type SealedName,
   type SignedEntry,
 } from "@cognia/sync-protocol"
+
+import type { SnapshotManifest } from "../sync-api"
 
 type State =
   | "pending"
@@ -90,9 +94,17 @@ export interface FakeOpBatch {
   ops: Op[]
 }
 
+/** A committed snapshot (protocol §8). Tests may alter one to play a damaged store. */
+export interface FakeSnapshot {
+  manifest: SnapshotManifest
+  chunks: Uint8Array[]
+}
+
 export interface FakeSyncServerOptions {
   spaceId: string
   now?: () => number
+  /** Ops after the newest snapshot that make another one due; never by default. */
+  snapshotTailOps?: number
   /**
    * Accept a request whose names are not sealed to exactly the active
    * devices, as a malicious server would forward a request built against a
@@ -111,6 +123,8 @@ export interface FakeSyncServer {
   readonly calls: string[]
   /** The op log, in order. Tests may append to play a malicious server. */
   readonly batches: FakeOpBatch[]
+  /** Committed snapshots, newest first: two at most, and the log starts after the older. */
+  readonly snapshots: FakeSnapshot[]
   /** Socket tickets issued, by ticket. */
   readonly tickets: Map<string, string>
   /** Resolves the next time ops are stored. */
@@ -125,13 +139,24 @@ export function createFakeSyncServer(options: FakeSyncServerOptions): FakeSyncSe
   const requests = new Map<string, FakeRequest>()
   const calls: string[] = []
   const batches: FakeOpBatch[] = []
+  const snapshots: FakeSnapshot[] = []
+  let upload: { id: string; deviceId: string; chunks: Uint8Array[] } | null = null
+  let snapshotCount = 0
   const deviceSeqs = new Map<string, number>()
   const tickets = new Map<string, string>()
   let pushWaiters: (() => void)[] = []
   let state: RegistryState | null = null
 
   function lastServerSeq(): number {
-    return batches.at(-1)?.lastSeq ?? 0
+    return batches.at(-1)?.lastSeq ?? floor()
+  }
+  /** Ops at or below this are only in snapshots. */
+  function floor(): number {
+    return snapshots[1]?.manifest.upToSeq ?? 0
+  }
+  function snapshotDue(): boolean {
+    const covered = snapshots[0]?.manifest.upToSeq ?? 0
+    return lastServerSeq() - covered >= (options.snapshotTailOps ?? Infinity)
   }
   function expire(): void {
     for (const request of requests.values()) {
@@ -146,7 +171,7 @@ export function createFakeSyncServer(options: FakeSyncServerOptions): FakeSyncSe
 
   async function proven(
     request: Request,
-    body: string,
+    body: string | Uint8Array,
     signPubFor: (id: string) => string | null
   ): Promise<string> {
     let parsed
@@ -164,7 +189,7 @@ export function createFakeSyncServer(options: FakeSyncServerOptions): FakeSyncSe
         spaceId,
         method: request.method,
         path: url.pathname + url.search,
-        bodySha256: await bodyDigest(utf8(body)),
+        bodySha256: await bodyDigest(typeof body === "string" ? utf8(body) : body),
         now: now(),
       })
     } catch (error) {
@@ -174,7 +199,7 @@ export function createFakeSyncServer(options: FakeSyncServerOptions): FakeSyncSe
     return parsed.payload.deviceId
   }
 
-  async function active(request: Request, body: string): Promise<string> {
+  async function active(request: Request, body: string | Uint8Array): Promise<string> {
     const current = ready()
     const deviceId = await proven(request, body, (id) => current.devices[id]?.signPub ?? null)
     if (current.devices[deviceId]!.status === "revoked") throw new Refusal(403, "device_revoked")
@@ -236,6 +261,15 @@ export function createFakeSyncServer(options: FakeSyncServerOptions): FakeSyncSe
     const url = new URL(request.url)
     const path = url.pathname
     const method = request.method
+    const chunkMatch = /^\/snapshots\/(snp_[0-9A-Z]{26})\/chunks\/(\d+)$/.exec(path)
+    if (method === "PUT" && chunkMatch) {
+      const bytes = new Uint8Array(await request.arrayBuffer())
+      const deviceId = await active(request, bytes)
+      if (upload?.id !== chunkMatch[1] || upload.deviceId !== deviceId)
+        throw new Refusal(404, "snapshot_unknown")
+      upload.chunks[Number(chunkMatch[2])] = bytes
+      return { ok: true }
+    }
     const body = method === "GET" ? "" : await request.text()
     const json = () => JSON.parse(body) as Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
     if (!request.headers.get("authorization")?.startsWith("Bearer "))
@@ -507,6 +541,7 @@ export function createFakeSyncServer(options: FakeSyncServerOptions): FakeSyncSe
       await active(request, body)
       const after = Number(url.searchParams.get("after") ?? "0")
       const wait = Number(url.searchParams.get("wait") ?? "0")
+      if (after < floor()) throw new Refusal(410, "snapshot_required")
       if (wait > 0 && lastServerSeq() <= after) {
         await new Promise<void>((resolve) => {
           const timer = setTimeout(resolve, wait * 1000)
@@ -523,7 +558,62 @@ export function createFakeSyncServer(options: FakeSyncServerOptions): FakeSyncSe
         more: false,
         lastSeq: lastServerSeq(),
         registryHead: state?.head ?? null,
+        ...(snapshotDue() && !upload ? { snapshotDue: true } : {}),
       }
+    }
+    if (method === "GET" && path === "/snapshots") {
+      await active(request, body)
+      return { snapshots: snapshots.map(({ manifest }) => manifest) }
+    }
+    if (method === "POST" && path === "/snapshots") {
+      const deviceId = await active(request, body)
+      if (upload && upload.deviceId !== deviceId) throw new Refusal(409, "snapshot_busy")
+      if (!snapshotDue()) throw new Refusal(409, "snapshot_not_due")
+      const id = `snp_${String(++snapshotCount).padStart(26, "0")}`
+      upload = { id, deviceId, chunks: [] }
+      return { snapshotId: id, expiresAt: now() + 600_000 }
+    }
+    if (method === "GET" && chunkMatch) {
+      await active(request, body)
+      const found = snapshots.find(({ manifest }) => manifest.snapshotId === chunkMatch[1])
+      const bytes = found?.chunks[Number(chunkMatch[2])]
+      if (!bytes) throw new Refusal(404, "snapshot_unknown")
+      return bytes
+    }
+    if (method === "POST" && path.startsWith("/snapshots/")) {
+      const deviceId = await active(request, body)
+      if (upload?.id !== path.slice("/snapshots/".length) || upload.deviceId !== deviceId)
+        throw new Refusal(404, "snapshot_unknown")
+      const manifest = json().manifest as SnapshotManifest
+      const { sig, ...unsigned } = manifest
+      if (manifest.epoch !== ready().epoch)
+        throw new Refusal(409, "epoch_stale", { epoch: ready().epoch })
+      const stored = await Promise.all(
+        upload.chunks.map(async (bytes) => ({
+          size: bytes.length,
+          sha256: await bodyDigest(bytes),
+        }))
+      )
+      const signed = await ecdsaVerify(
+        fromBase64Url(ready().devices[deviceId]!.signPub),
+        fromBase64Url(sig),
+        labelled("op-sig", canonicalJsonBytes({ kind: "snapshot-manifest", ...unsigned }))
+      )
+      if (
+        !signed ||
+        manifest.snapshotId !== upload.id ||
+        manifest.spaceId !== spaceId ||
+        manifest.createdBy !== deviceId ||
+        manifest.upToSeq < (snapshots[0]?.manifest.upToSeq ?? 0) ||
+        manifest.upToSeq > lastServerSeq() ||
+        JSON.stringify(manifest.chunks) !== JSON.stringify(stored)
+      )
+        throw new Refusal(400, "bad_request")
+      snapshots.unshift({ manifest, chunks: upload.chunks })
+      snapshots.splice(2)
+      upload = null
+      batches.splice(0, batches.filter((batch) => batch.lastSeq <= floor()).length)
+      return { ok: true }
     }
     if (method === "POST" && path === "/socket/ticket") {
       const deviceId = await active(request, body)
@@ -539,7 +629,10 @@ export function createFakeSyncServer(options: FakeSyncServerOptions): FakeSyncSe
     calls.push(`${request.method} ${new URL(request.url).pathname}`)
     const headers = { [SERVER_TIME_HEADER]: String(now()), "content-type": "application/json" }
     try {
-      return new Response(JSON.stringify(await route(request)), { status: 200, headers })
+      const answer = await route(request)
+      return answer instanceof Uint8Array
+        ? new Response(answer.slice().buffer, { status: 200, headers })
+        : new Response(JSON.stringify(answer), { status: 200, headers })
     } catch (error) {
       if (error instanceof Refusal)
         return new Response(JSON.stringify({ ...error.details, error: error.code }), {
@@ -557,6 +650,7 @@ export function createFakeSyncServer(options: FakeSyncServerOptions): FakeSyncSe
     requests,
     calls,
     batches,
+    snapshots,
     tickets,
     state: () => state,
     nextPush: () => new Promise<void>((resolve) => pushWaiters.push(resolve)),

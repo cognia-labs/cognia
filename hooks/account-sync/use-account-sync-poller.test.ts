@@ -420,6 +420,7 @@ describe("useAccountSyncPoller", () => {
       lastSyncedAt: 1,
       tooLarge: [],
       error: null,
+      restoring: null,
       classes: { content: true, settings: true },
     })
     const poll = jest.fn(async (): Promise<PollResult> => ({
@@ -461,6 +462,7 @@ describe("useAccountSyncPoller", () => {
       lastSyncedAt: 1,
       tooLarge: [],
       error: null,
+      restoring: null,
       classes: { content: true, settings: true },
     })
     const poll = jest.fn(async (): Promise<PollResult> => ({
@@ -492,6 +494,7 @@ describe("useAccountSyncPoller", () => {
         lastSyncedAt: 1,
         tooLarge: [],
         error: null,
+        restoring: null,
         classes: { content: true, settings: true },
       })
     })

@@ -185,6 +185,21 @@ describe("createFakeSyncServer", () => {
       expect((await waiting).batches).toHaveLength(1)
     })
 
+    it("has no snapshot due, and none to serve, unless a test asks for them", async () => {
+      const { api, first, op } = await ready()
+      await api.pushOps(first, [await op(1)])
+      expect(await api.pullOps(first, 0)).not.toHaveProperty("snapshotDue")
+      expect(await api.snapshots(first)).toEqual([])
+      expect(await refusal(api.openSnapshot(first))).toMatchObject({ code: "snapshot_not_due" })
+      const id = `snp_${"0".repeat(26)}`
+      expect(await refusal(api.uploadSnapshotChunk(first, id, 0, new Uint8Array(1)))).toMatchObject(
+        {
+          code: "snapshot_unknown",
+        }
+      )
+      expect(await refusal(api.snapshotChunk(first, id, 0, 1))).toMatchObject({ status: 404 })
+    })
+
     it("issues a socket ticket bound to the device", async () => {
       const { server, api, first } = await ready()
       const { ticket, expiresAt } = await api.socketTicket(first)

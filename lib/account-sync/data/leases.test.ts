@@ -85,13 +85,7 @@ describe("hasNoCompetingWritableHost & classifyLeasePolicy", () => {
       { deviceId: "dev_peer", platform: "desktop", status: "active" },
     ])
 
-    for (const kind of [
-      "connector",
-      "bot",
-      "oauth_refresh",
-      "compaction",
-      "schedule:shared",
-    ] as const) {
+    for (const kind of ["connector", "bot", "oauth_refresh", "schedule:shared"] as const) {
       expect(classifyLeasePolicy({ kind, selfDeviceId: "dev_self", registry: solo })).toBe("strict")
       expect(
         classifyLeasePolicy({
@@ -249,7 +243,7 @@ describe("createExecutionLeaseManager", () => {
 
     // Unsupported endpoint -> strict fails closed
     api.acquireLease.mockRejectedValueOnce(new SyncApiError("bad_request", 404, "missing"))
-    expect(await manager.acquire({ kind: "compaction", resourceId: "space_1" })).toEqual({
+    expect(await manager.acquire({ kind: "bot", resourceId: "b1" })).toEqual({
       acquired: false,
       reason: "unsupported",
     })

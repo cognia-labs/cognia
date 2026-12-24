@@ -163,14 +163,17 @@ describe("SyncApi", () => {
     const device = await makeDevice()
     await api.pullOps(device, 7)
     await api.pullOps(device, 7, 25)
-    await api.pullOps(device, 7, 0, 5)
-    expect(seen).toEqual(["?after=7", "?after=7&wait=25", "?after=7&acked=5"])
+    expect(seen).toEqual(["?after=7", "?after=7&wait=25"])
     answer = { more: false }
     expect(await errorOf(api.pullOps(device, 0))).toMatchObject({ code: "server" })
   })
 
-  it("supports Phase 3b snapshot and Phase 4 lease client endpoints", async () => {
+  it("speaks the snapshot and lease routes", async () => {
     const calls: { method: string; path: string }[] = []
+    let listed: { status: number; body: unknown } = {
+      status: 200,
+      body: { snapshots: [{ snapshotId: "snp_1" }] },
+    }
     const api = new SyncApi({
       baseUrl: "https://sync.test",
       spaceId: SPACE,
@@ -178,11 +181,15 @@ describe("SyncApi", () => {
       fetchImpl: (async (url: string, init?: RequestInit) => {
         const parsed = new URL(url)
         calls.push({ method: init?.method ?? "GET", path: `${parsed.pathname}${parsed.search}` })
-        if (parsed.pathname === "/snapshots/latest") {
-          return new Response(JSON.stringify({ error: "not_found" }), { status: 404 })
+        if (parsed.pathname === "/snapshots") {
+          return init?.method === "POST"
+            ? Response.json({ snapshotId: "snp_1", expiresAt: 5 }, { status: 201 })
+            : Response.json(listed.body, { status: listed.status })
         }
         if (parsed.pathname.includes("/chunks/")) {
-          if (init?.method === "PUT") return new Response(null, { status: 204 })
+          if (parsed.pathname.endsWith("/9"))
+            return Response.json({ error: "snapshot_unknown" }, { status: 404 })
+          if (init?.method === "PUT") return Response.json({ ok: true })
           return new Response(new Uint8Array([1, 2, 3]), { status: 200 })
         }
         if (parsed.pathname.startsWith("/snapshots/")) {
@@ -201,10 +208,21 @@ describe("SyncApi", () => {
     })
     const device = await makeDevice()
 
-    expect(await api.latestSnapshot(device)).toBeNull()
-    await api.uploadSnapshotChunk(device, "snap_1", 0, new Uint8Array([1, 2, 3]), 4)
-    expect(Array.from(await api.fetchSnapshotChunk(device, "snap_1", 0))).toEqual([1, 2, 3])
-    expect(await api.commitSnapshot(device, "snap_1", {} as never, 4)).toEqual({ ok: true })
+    expect(await api.snapshots(device)).toEqual([{ snapshotId: "snp_1" }])
+    listed = { status: 200, body: {} }
+    expect(await errorOf(api.snapshots(device))).toMatchObject({ code: "server" })
+    // A service from before snapshots has none, rather than an error.
+    listed = { status: 404, body: { error: "not_found" } }
+    expect(await api.snapshots(device)).toEqual([])
+    expect(await api.openSnapshot(device)).toMatchObject({ snapshotId: "snp_1" })
+    await api.uploadSnapshotChunk(device, "snp_1", 0, new Uint8Array([1, 2, 3]))
+    expect(Array.from(await api.snapshotChunk(device, "snp_1", 0, 3))).toEqual([1, 2, 3])
+    for (const lost of [
+      api.uploadSnapshotChunk(device, "snp_1", 9, new Uint8Array(1)),
+      api.snapshotChunk(device, "snp_1", 9, 1),
+    ])
+      expect(await errorOf(lost)).toMatchObject({ code: "snapshot_unknown", status: 404 })
+    expect(await api.commitSnapshot(device, { snapshotId: "snp_1" } as never)).toEqual({ ok: true })
     expect(
       await api.acquireLease(device, {
         resourceHash: "rh",
@@ -229,10 +247,15 @@ describe("SyncApi", () => {
     ).toEqual({ ok: true })
 
     expect(calls).toEqual([
-      { method: "GET", path: "/snapshots/latest" },
-      { method: "PUT", path: "/snapshots/snap_1/chunks/0?generation=4" },
-      { method: "GET", path: "/snapshots/snap_1/chunks/0" },
-      { method: "POST", path: "/snapshots/snap_1" },
+      { method: "GET", path: "/snapshots" },
+      { method: "GET", path: "/snapshots" },
+      { method: "GET", path: "/snapshots" },
+      { method: "POST", path: "/snapshots" },
+      { method: "PUT", path: "/snapshots/snp_1/chunks/0" },
+      { method: "GET", path: "/snapshots/snp_1/chunks/0" },
+      { method: "PUT", path: "/snapshots/snp_1/chunks/9" },
+      { method: "GET", path: "/snapshots/snp_1/chunks/9" },
+      { method: "POST", path: "/snapshots/snp_1" },
       { method: "POST", path: "/leases/acquire" },
       { method: "POST", path: "/leases/renew" },
       { method: "POST", path: "/leases/release" },
@@ -332,8 +355,16 @@ describe("SyncApi", () => {
       const chunk = new Uint8Array([0, 0xff, 0xfe, 0x80, 0xc3, 0x28, 0])
       const { api, calls } = recording(async () => new Response(chunk))
       const device = await makeDevice("First")
-      expect(await api.fetchSnapshotChunk(device, "snap", 0)).toEqual(chunk)
+      expect(await api.snapshotChunk(device, "snp", 0, chunk.length)).toEqual(chunk)
       expect(calls[0]!.binaryResponse).toBe(true)
+    })
+
+    it("gives a large chunk the time a slow link needs", async () => {
+      const { api, calls } = recording(async () => Response.json({ ok: true }))
+      const device = await makeDevice("First")
+      await api.uploadSnapshotChunk(device, "snp", 0, new Uint8Array(250_000))
+      await api.snapshotChunk(device, "snp", 0, 1_000_000)
+      expect(calls.map((call) => call.timeout)).toEqual([3_040, 10_040])
     })
   })
 })

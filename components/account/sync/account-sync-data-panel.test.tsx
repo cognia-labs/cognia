@@ -23,6 +23,7 @@ const running = (
   lastSyncedAt: null,
   tooLarge: [],
   error: null,
+  restoring: null,
   classes: { content: true, settings: true },
   ...patch,
 })
@@ -128,6 +129,8 @@ describe("AccountSyncDataPanel", () => {
 
     withEngine(running({ error: "clock_skew" }))
     expect(screen.getByTestId("account-sync-data-error")).toHaveTextContent("clockSkew")
+    withEngine(running({ error: "client_too_old" }))
+    expect(screen.getByTestId("account-sync-data-error")).toHaveTextContent("clientTooOld")
   })
 
   it("switches a class through the engine, and says when that failed", async () => {

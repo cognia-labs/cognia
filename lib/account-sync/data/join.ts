@@ -160,7 +160,7 @@ export async function summarizeLocalData(db: CogniaDB): Promise<LocalDataSummary
   return { counts, total }
 }
 
-/** The account's op log length (0 before any device pushed). */
+/** The account's last op number (0 before any device pushed). */
 export async function remoteLogLength(api: SyncApi, device: DeviceKeys): Promise<number> {
   return (await api.pullOps(device, Number.MAX_SAFE_INTEGER)).lastSeq
 }
@@ -219,6 +219,8 @@ async function arm(target: JoinTarget, options: { seed: boolean }): Promise<void
     }
     const cursor: AccountSyncCursorState = { id: "cursor", spaceId, serverSeq: 0, deviceSeq: 0 }
     await db.accountSyncState.bulkPut([state, cursor])
+    // What a restore merged so far belongs to the cursor it started from.
+    await db.accountSyncState.delete("restore")
     if (previous?.spaceId && previous.spaceId !== spaceId) {
       await db.accountSyncState.delete("origin")
     }
@@ -513,6 +515,8 @@ export async function applyClasses(
     // A pull in flight cannot undo this: it moves the cursor only from where
     // it was pulled at (`assertCursorAt`).
     if (cursor) await db.accountSyncState.put({ ...cursor, serverSeq: 0 })
+    // Chunks merged while the class was off passed its rows over too.
+    await db.accountSyncState.delete("restore")
   })
   return turnedOn
 }

@@ -159,6 +159,8 @@ export function startHeadlessAccountSync(deps: HeadlessAccountSyncDeps): Headles
     if (status.kind === "join-choice") void answer(status)
     else if (status.kind === "seeding") say("info", "preparing this host's data for sync")
     else if (status.kind === "running" && status.error) say("error", status.error)
+    else if (status.kind === "running" && status.restoring)
+      say("info", `taking in the account's data (${status.restoring.total} parts)`)
     else if (status.kind === "running") say("info", `syncing (${status.live})`)
     else if (status.kind === "removed") {
       say("info", "this host was removed from sync")

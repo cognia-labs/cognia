@@ -14,7 +14,7 @@ import { __clearAccountSyncKeyCache } from "../vault-store"
 import { applyBatches } from "./applier"
 import { markRemoteTransaction } from "./capture-middleware"
 import { createOpOriginChecker } from "./op-origin"
-import { compressOpPlaintext, decompressOpPlaintext, pushOutbox, type PushDeps } from "./pusher"
+import { pushOutbox, type PushDeps } from "./pusher"
 import { closeAll, sealedOp, syncedDevices, verifiedKeys, type SyncDevice } from "./test-support"
 
 beforeEach(() => __clearAccountSyncKeyCache())
@@ -254,17 +254,6 @@ describe("pushOutbox", () => {
     expect((await a.db.accountSyncOutbox.get(["sessions", "big"]))?.state).toBe("pending")
     expect(await pushOutbox(deps())).toEqual({ pushed: 1, dropped: 0, tooLarge: [] })
     closeAll(devices)
-  })
-
-  it("compresses and decompresses op payloads while enforcing the zip-bomb byte ceiling", async () => {
-    const compressible = new TextEncoder().encode("cognia-sync-payload ".repeat(200))
-    const compressed = await compressOpPlaintext(compressible)
-    if (compressed) {
-      expect(compressed.byteLength).toBeLessThan(compressible.byteLength)
-      const roundTripped = await decompressOpPlaintext(compressed)
-      expect(roundTripped).toEqual(compressible)
-      await expect(decompressOpPlaintext(compressed, 512)).rejects.toThrow(/exceeds 512 bytes/)
-    }
   })
 
   it("splits a large outbox into pushes of at most 256 ops with consecutive sequence numbers", async () => {

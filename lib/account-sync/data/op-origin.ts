@@ -40,7 +40,7 @@ export interface OpOriginChecker {
 }
 
 /** The epoch a device's removal started, by device id. */
-function removalEpochs(registry: FoldedRegistry): Map<string, number> {
+export function removalEpochs(registry: FoldedRegistry): Map<string, number> {
   const epochs = new Map<string, number>()
   for (const { signed } of registry.entries) {
     const entry = signed.entry

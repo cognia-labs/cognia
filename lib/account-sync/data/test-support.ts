@@ -88,19 +88,24 @@ async function deviceFrom(
 /**
  * A space with `names.length` enrolled devices: the first creates it, the rest
  * recover into it. `encrypted` names the one device whose database encrypts
- * its content at rest, as an app profile's does.
+ * its content at rest, as an app profile's does; `phones`, those that are
+ * phones (the first is a desktop, the others browsers).
  */
 export async function syncedDevices(
   names: readonly string[],
   server: FakeSyncServer = createFakeSyncServer({ spaceId: TEST_SPACE }),
-  options: { encrypted?: string } = {}
+  options: { encrypted?: string; phones?: readonly string[] } = {}
 ): Promise<{ server: FakeSyncServer; devices: SyncDevice[]; recoveryKeyText: string }> {
   const [firstName, ...rest] = names
   const first = await spaceWithFirstDevice(server, firstName)
   const devices = [await deviceFrom(firstName!, first.context, options.encrypted === firstName)]
   for (const name of rest) {
     const context = testContext(server, name)
-    await recoverWithKey(context, first.recoveryKeyText, identity(name))
+    await recoverWithKey(
+      context,
+      first.recoveryKeyText,
+      identity(name, options.phones?.includes(name) ? "mobile" : "web")
+    )
     devices.push(await deviceFrom(name, context, options.encrypted === name))
   }
   return { server, devices, recoveryKeyText: first.recoveryKeyText }

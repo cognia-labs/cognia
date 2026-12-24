@@ -207,10 +207,12 @@
       "socket": "已是最新。变更会实时到达。",
       "poll": "已是最新。每隔几秒检查一次变更。"
     },
+    "restoring": "正在下载你的数据…{done} / {total}",
     "pending": "{count, plural, other {# 项变更}}等待上传",
     "lastSynced": "上次同步于 {time}",
     "error": "同步遇到问题：{message}",
     "clockSkew": "本设备系统时间与服务端偏差过大，请校准系统时间后重试同步。",
+    "clientTooOld": "你的一台设备在用更新版本的 Cognia 同步。请更新此设备上的 Cognia，然后继续同步。",
     "spaceCleared": "服务端同步空间为空或已被清除。本设备上的本地数据已保留。",
     "syncNow": "立即同步",
     "parkedSchema": "来自你其他设备的 {count, plural, other {# 项变更}}需要更新版本的 Cognia。更新 Cognia 后即可看到。",

@@ -5,8 +5,8 @@ import { TEST_SPACE, testContext, testServer } from "../enrollment/test-support"
 import { SyncApiError } from "../sync-api"
 import { __clearAccountSyncKeyCache } from "../vault-store"
 import { markRemoteTransaction } from "./capture-middleware"
-import { SyncDeviceRemovedError, runSyncRound } from "./sync-round"
-import { closeAll, syncedDevices, type SyncDevice } from "./test-support"
+import { SyncDeviceRemovedError, runSnapshotRound, runSyncRound } from "./sync-round"
+import { closeAll, settleAll, syncedDevices, type SyncDevice } from "./test-support"
 import type { AccountSyncCursorState } from "./types"
 
 beforeEach(() => __clearAccountSyncKeyCache())
@@ -182,6 +182,66 @@ describe("runSyncRound", () => {
       id: "origin",
       spaceId: TEST_SPACE,
       lastEpochByDevice: { [bId]: server.state()!.epoch },
+    })
+    closeAll(devices)
+  })
+})
+
+describe("making the snapshot the service asks for", () => {
+  const contextOf = (device: SyncDevice) => ({
+    db: device.db,
+    api: device.context.api,
+    vault: device.context.vault,
+    spaceId: TEST_SPACE,
+    now: Date.now,
+  })
+  const spaceOf = async (names: readonly string[]) =>
+    syncedDevices(names, testServer({ snapshotTailOps: 2 }))
+
+  it("asks a desktop at once and a browser later, only when one is due", async () => {
+    // The first device is a desktop, a recovered one a browser.
+    const { devices } = await spaceOf(["a", "b"])
+    const [a, b] = devices as [SyncDevice, SyncDevice]
+    await a.db.sessions.put(session("s1"))
+    expect((await a.round()).snapshotAfterMs).toBeNull()
+    await a.db.sessions.put(session("s2"))
+    expect((await a.round()).snapshotAfterMs).toBe(0)
+    expect((await b.round()).snapshotAfterMs).toBeGreaterThan(0)
+    // A push lane never hears of it.
+    expect((await a.round({ pushOnly: true })).snapshotAfterMs).toBeNull()
+    closeAll(devices)
+  })
+
+  it("leaves it to other devices on a phone, unless the account has only phones", async () => {
+    const server = testServer({ snapshotTailOps: 2 })
+    const { devices } = await syncedDevices(["a", "phone"], server, { phones: ["phone"] })
+    const [a, phone] = devices as [SyncDevice, SyncDevice]
+    await a.db.sessions.bulkPut([session("s1"), session("s2")])
+    await a.round()
+    expect((await phone.round()).snapshotAfterMs).toBeNull()
+    await revokeDevice(phone.context, await phone.keys(), (await a.keys()).deviceId)
+    expect((await phone.round()).snapshotAfterMs).toBe(0)
+    closeAll(devices)
+  })
+
+  it("makes one, and yields quietly to a device that is making or made it", async () => {
+    const { server, devices } = await spaceOf(["a", "b"])
+    const [a, b] = devices as [SyncDevice, SyncDevice]
+    await a.db.sessions.bulkPut([session("s1"), session("s2")])
+    await settleAll(devices)
+    await a.context.api.openSnapshot(await a.keys())
+    await expect(runSnapshotRound(contextOf(b), await b.keys())).resolves.toBeUndefined()
+    expect(server.snapshots).toEqual([])
+    await runSnapshotRound(contextOf(a), await a.keys())
+    expect(server.snapshots).toHaveLength(1)
+    await expect(runSnapshotRound(contextOf(b), await b.keys())).resolves.toBeUndefined()
+    expect(server.snapshots).toHaveLength(1)
+    // Anything else is the caller's to know.
+    jest
+      .spyOn(a.context.api, "openSnapshot")
+      .mockRejectedValueOnce(new SyncApiError("network", 0, "gone"))
+    await expect(runSnapshotRound(contextOf(a), await a.keys())).rejects.toMatchObject({
+      code: "network",
     })
     closeAll(devices)
   })

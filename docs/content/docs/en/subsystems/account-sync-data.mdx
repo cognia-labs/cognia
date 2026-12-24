@@ -1,11 +1,11 @@
 ---
 title: Account Sync Data
-description: Phase 3a of account sync — chats, messages, characters, skills, memories and shared settings replicate between enrolled devices through an end-to-end encrypted op log, captured from Dexie, merged per field by clock, announced over a live socket with a long-poll fallback, on desktops, browsers and headless hosts.
+description: Phase 3 of account sync — chats, messages, characters, skills, memories and shared settings replicate between enrolled devices through an end-to-end encrypted op log, captured from Dexie, merged per field by clock, announced over a live socket with a long-poll fallback, restored on new devices from encrypted snapshots, on desktops, browsers and headless hosts.
 ---
 
 # Account Sync Data
 
-<Status variant="beta">Phase 3a · the op log and the first six tables · ADR-0215 · behind a build flag</Status>
+<Status variant="beta">Phase 3 · the op log, snapshots and the first six tables · ADR-0215 · behind a build flag</Status>
 
 <TLDR>
   Every enrolled device is a writable replica. A write to a synced table records which fields
@@ -26,12 +26,13 @@ description: Phase 3a of account sync — chats, messages, characters, skills, m
 
 | Part | Lives in |
 | --- | --- |
-| Wire format | [Account Sync Protocol](../data/account-sync-protocol) §5.4, §6, §7, §9 |
+| Wire format | [Account Sync Protocol](../data/account-sync-protocol) §5.4, §6–9 |
 | Shared rules and vectors | `cognia-services/packages/sync-protocol/` (installed as `@cognia/sync-protocol`; `hlc.ts`, `padding.ts`, `ops.ts`, `merge.ts`, `fixtures/ops.json`) |
-| Server (op log, long-poll, socket) | `cognia-services/services/sync-server/` (`src/ops.ts`, `src/store.ts`, `src/space.ts`) |
+| Server (op log, long-poll, socket, snapshots) | `cognia-services/services/sync-server/` (`src/ops.ts`, `src/store.ts`, `src/space.ts`, `src/snapshots.ts`, `src/snapshot-store.ts`) |
 | What syncs, field by field | `lib/account-sync/data/tables.ts` |
 | Capture | `lib/account-sync/data/capture-middleware.ts` (Dexie middleware, level 3) |
 | Push, pull, apply | `lib/account-sync/data/{pusher,applier,op-origin,sync-round}.ts` |
+| Snapshots | `lib/account-sync/data/{snapshot-format,snapshot-producer,snapshot-restore}.ts` |
 | Join and the engine | `lib/account-sync/data/{join,engine,own-database}.ts` |
 | Local tables | `accountSyncOutbox`, `syncFieldClocks`, `accountSyncState`, `accountSyncInbox` in `lib/db/schema.ts` |
 | App | `hooks/account-sync/use-account-sync-engine.ts`, `components/account/sync/{account-sync-data-panel,join-choice-dialog}.tsx` |
@@ -80,6 +81,31 @@ device with a fast clock cannot win forever.
 That covers ops from a newer sync schema ("Update Cognia to see them") and ops under an epoch key
 it does not hold yet (applied after the next device list update). Fields a device does not know
 are kept with their clocks and sent back untouched on its next write.
+
+## Snapshots
+
+A snapshot is the account's merged state (every synced row with its clocks, every delete and
+every setting) in encrypted chunks of about 2 MiB of JSON each. A new device restores from it
+instead of replaying the log, and the server drops the ops nobody needs any more.
+
+- **Writing.** When the ops since the last snapshot reach 16 MiB and outweigh it, the server
+  answers a pull with `snapshotDue`. A device writes one only if it holds the whole account: both
+  **What syncs** switches on, nothing left to seed, nothing parked. Desktops and headless hosts
+  start at once, browsers after a minute, and a phone only if every device is a phone. One device
+  uploads at a time. A failed attempt is logged and tried again after 30 minutes.
+- **Trimming.** The server keeps the two newest snapshots and every op after the older one, so
+  the log is trimmed once a second snapshot exists.
+- **Restoring.** A device with no cursor, or one whose next ops are gone (`410 snapshot_required`),
+  merges the newest snapshot chunk by chunk and then pulls the log from there. Each chunk and the
+  progress are written in one transaction, so an interrupted restore goes on where it stopped.
+  The sync section shows how far it is.
+- **Damage.** Each chunk is checked against the signed manifest. A snapshot that fails is logged
+  and passed over for the one before it, then for the log if that is still whole.
+- **Merging only.** A row is never deleted for being absent from a snapshot. Deletes travel as
+  tombstones, which snapshots keep for good (about 25 bytes each).
+
+For 10,000 messages, a new device downloads 5.6 MB instead of 44 MB (measured in ADR-0215,
+phase 3b).
 
 ## Joining with data already on the device
 
@@ -142,8 +168,13 @@ is labelled **Preview**.
 
 ## Known limits
 
-- **No snapshots yet (3b).** A new device replays the whole op log, and the log grows until 3b
-  compacts it. Above 2.5 GB of stored ops, the space accepts no more pushes.
+- **Snapshots need a device that holds everything.** While every device has a sync switch off or
+  waits for an update, none is written and the log keeps growing. Above 2.5 GB of stored ops the
+  space accepts no more pushes until a snapshot trims it.
+- **Very large rows.** A row too large for one op is not pushed, and the sync section says so. A
+  snapshot written by the device that holds it still carries it, up to 16 MiB compressed.
+- **Older apps.** A build from before snapshots cannot join an account whose log was trimmed. It
+  has to be updated first.
 - **Attachments and images are blobs (phase 6).** On other devices, a synced message that
   references one shows it as unavailable.
 - **Settings and secrets.** Only `shared` settings sync. API keys wait for the secrets class

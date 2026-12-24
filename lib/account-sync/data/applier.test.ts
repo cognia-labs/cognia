@@ -98,8 +98,14 @@ describe("applyBatches", () => {
     closeAll(devices)
   })
 
-  it("skips this device's own ops and a table this build does not sync, but moves past them", async () => {
+  it("skips the ops this database pushed and a table this build does not sync, but moves past them", async () => {
     const { a, devices, depsFor, at, fromB, batch } = await setup()
+    await a.db.accountSyncState.put({
+      id: "cursor",
+      spaceId: TEST_SPACE,
+      serverSeq: 0,
+      deviceSeq: 1,
+    })
     const own = await sealedOp(a, {
       t: "sessions",
       id: "mine",
@@ -118,6 +124,37 @@ describe("applyBatches", () => {
     expect(((await a.db.accountSyncState.get("cursor")) as AccountSyncCursorState).serverSeq).toBe(
       2
     )
+    closeAll(devices)
+  })
+
+  it("applies this device's own ops that this database did not push (S06)", async () => {
+    const { a, devices, depsFor, at, batch } = await setup()
+    const own = (id: string, deviceSeq: number) =>
+      a
+        .keys()
+        .then((keys) =>
+          sealedOp(
+            a,
+            { t: "sessions", id, k: "upsert", f: { title: [id, at(1_000, keys.deviceId)] } },
+            { deviceSeq }
+          )
+        )
+    // Emptied and joined again: ops 1 and 2 are from before, 3 is this database's.
+    await a.db.accountSyncState.put({
+      id: "cursor",
+      spaceId: TEST_SPACE,
+      serverSeq: 0,
+      deviceSeq: 3,
+      unsettledSeq: 2,
+    })
+    const ops = [await own("one", 1), await own("two", 2), await own("three", 3)]
+    expect((await applyBatches(await depsFor(), [batch(ops)])).applied).toBe(2)
+    expect((await a.db.sessions.toCollection().primaryKeys()).sort()).toEqual(["one", "two"])
+    expect(await a.db.accountSyncState.get("cursor")).toMatchObject({
+      serverSeq: 3,
+      deviceSeq: 3,
+      unsettledSeq: 2,
+    })
     closeAll(devices)
   })
 
@@ -351,13 +388,20 @@ describe("applyBatches", () => {
       for (let i = 0; i < 3; i++) expect((await replayInbox(deps)).applied).toBe(0)
       expect(reads).not.toHaveBeenCalled()
       const pages = jest.spyOn(inbox, "bulkGet")
-      // Ops from a previous device identity now match this one and must be acknowledged.
+      const known = await Promise.all(
+        [1, 2].map((schemaVer) =>
+          fromB(
+            { t: "sessions", id: "known", k: "upsert", f: { title: ["Known", at(1_000)] } },
+            { schemaVer }
+          )
+        )
+      )
       await inbox.bulkPut(
         Array.from({ length: 505 }, (_, i) => ({
           serverSeq: 1601 + i,
           receivedAt: NOW,
           reason: "schema" as const,
-          op: { ...future, deviceId: deps.deviceId, schemaVer: (i % 2) + 1 },
+          op: known[i % 2]!,
         }))
       )
       await replayInbox(deps)

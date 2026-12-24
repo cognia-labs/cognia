@@ -58,6 +58,14 @@ export async function assertBound(binding: SyncBinding): Promise<void> {
   if (!isArmedFor(capture, binding.spaceId, binding.deviceId)) throw new StaleBindingError()
 }
 
+/** How far this database has pulled and pushed in `spaceId`; at the start for a new space. */
+export async function cursorOf(db: CogniaDB, spaceId: string): Promise<AccountSyncCursorState> {
+  const stored = (await db.accountSyncState.get("cursor")) as AccountSyncCursorState | undefined
+  return stored?.spaceId === spaceId
+    ? stored
+    : { id: "cursor", spaceId, serverSeq: 0, deviceSeq: 0 }
+}
+
 /**
  * A pulled batch may move the cursor only from the position it was pulled at.
  * A class switched on rewinds the cursor (possibly from another window), and an
@@ -68,7 +76,5 @@ export async function assertCursorAt(
   spaceId: string,
   serverSeq: number
 ): Promise<void> {
-  const cursor = (await db.accountSyncState.get("cursor")) as AccountSyncCursorState | undefined
-  if ((cursor?.spaceId === spaceId ? cursor.serverSeq : 0) !== serverSeq)
-    throw new CursorMovedError()
+  if ((await cursorOf(db, spaceId)).serverSeq !== serverSeq) throw new CursorMovedError()
 }

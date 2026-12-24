@@ -15,6 +15,9 @@
  *   without one (refused, dropped, silent, or no WebSocket), a long-poll that
  *   waits up to 25 s, while the socket is retried with backoff.
  *
+ * Beside them, when the service asks for one, it makes the account's snapshot
+ * (`snapshot-producer.ts`), so the op log can shrink.
+ *
  * A removal is believed only through the verified list (`handleRevokedAnswer`):
  * then capture is disarmed and the engine stops. Integrity failures stop
  * nothing locally and change nothing; the lane backs off and tries again.
@@ -38,6 +41,8 @@ import {
   type PlatformWebSocketOptions,
 } from "@/lib/network/platform-websocket"
 
+import { loggers } from "@cognia/logging"
+
 import { parkedCounts } from "./applier"
 import {
   applyClasses,
@@ -51,7 +56,13 @@ import {
   type LocalDataSummary,
   type SeedProgress,
 } from "./join"
-import { SyncDeviceRemovedError, runSyncRound, type SyncRoundResult } from "./sync-round"
+import type { RestoreProgress } from "./snapshot-restore"
+import {
+  SyncDeviceRemovedError,
+  runSnapshotRound,
+  runSyncRound,
+  type SyncRoundResult,
+} from "./sync-round"
 import type { AccountSyncCaptureState, SyncClasses, SyncedTableName } from "./types"
 
 export const PUSH_DEBOUNCE_MS = 1_500
@@ -66,6 +77,8 @@ export const POLL_EMPTY_IDLE_MS = 5_000
 /** The service answers every ping, so a ping without an answer by the next one means a dead link. */
 export const SOCKET_PING_MS = 30_000
 export const SOCKET_OPEN_MS = 15_000
+/** A snapshot may be hundreds of megabytes: after a failed one, wait this long to try again. */
+export const SNAPSHOT_RETRY_MS = 30 * 60_000
 /** The close code the Worker uses for a removed device's sockets. */
 export const REVOKED_CLOSE_CODE = 4403
 
@@ -97,6 +110,8 @@ export interface EngineSyncState {
    * pulling, then joining. One lane's success never clears another's failure.
    */
   error: string | null
+  /** A snapshot of the account is being taken in (a new device, or one long away). */
+  restoring: RestoreProgress | null
   /** What this device syncs. */
   classes: SyncClasses
 }
@@ -213,6 +228,7 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
     onApplied: (tables: ReadonlySet<SyncedTableName>) => {
       if (!stopped()) deps.onApplied?.(tables)
     },
+    onRestoring: (restoring: RestoreProgress | null) => publish({ restoring }),
   }
 
   const timers = new Set<ReturnType<typeof setTimeout>>()
@@ -224,6 +240,7 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
     lastSyncedAt: null,
     tooLarge: [],
     error: null,
+    restoring: null,
     classes: { content: true, settings: true },
   }
   let choose: ((choice: JoinChoice) => void) | null = null
@@ -408,8 +425,10 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
   async function runPull(waitS: number): Promise<boolean> {
     if (stopped()) return true
     try {
-      absorb(await runSyncRound(roundContext, device, { pullOnly: true, waitS }), "pull")
+      const result = await runSyncRound(roundContext, device, { pullOnly: true, waitS })
+      absorb(result, "pull")
       pullFailures = 0
+      if (result.snapshotAfterMs !== null) scheduleSnapshot(result.snapshotAfterMs)
       return true
     } catch (error) {
       pullFailures += 1
@@ -467,6 +486,28 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
     mode = "poll"
     publish({ live: "poll" })
     void pollLoop(++pollGeneration)
+  }
+
+  // ── the account's snapshot ────────────────────────────────────────────
+  let snapshotPlanned = false
+  let snapshotNotBefore = 0
+
+  /** Asked again on every pull until some device has made it; one at a time here. */
+  function scheduleSnapshot(ms: number): void {
+    if (snapshotPlanned || Date.now() < snapshotNotBefore) return
+    snapshotPlanned = true
+    later(ms, () => {
+      void runSnapshotRound(roundContext, device)
+        .catch((error: unknown) => {
+          if (stopped()) return
+          // Nothing of the person's waits on it, so it is logged, not shown.
+          loggers.sync.warn("account snapshot not made", { reason: messageOf(error) })
+          snapshotNotBefore = Date.now() + SNAPSHOT_RETRY_MS
+        })
+        .finally(() => {
+          snapshotPlanned = false
+        })
+    })
   }
 
   // ── live socket ───────────────────────────────────────────────────────

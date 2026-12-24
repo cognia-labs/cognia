@@ -2325,6 +2325,7 @@
         "settingsHint": "{count, plural, other {# 项适用于所有设备的设置}}。其余设置留在此设备上。",
         "title": "同步内容"
       },
+      "clientTooOld": "你的一台设备在用更新版本的 Cognia 同步。请更新此设备上的 Cognia，然后继续同步。",
       "clockSkew": "本设备系统时间与服务端偏差过大，请校准系统时间后重试同步。",
       "error": "同步遇到问题：{message}",
       "follower": "正在另一个 Cognia 窗口中同步。",
@@ -2339,6 +2340,7 @@
       "parkedKey": "{count, plural, other {# 项变更}}正在等待此设备尚未持有的密钥，将在下次设备列表更新后应用。",
       "parkedSchema": "来自你其他设备的 {count, plural, other {# 项变更}}需要更新版本的 Cognia。更新 Cognia 后即可看到。",
       "pending": "{count, plural, other {# 项变更}}等待上传",
+      "restoring": "正在下载你的数据…{done} / {total}",
       "seeding": "正在为同步准备你的数据…",
       "seedingProgress": "正在为同步准备你的数据…{done} / {total}",
       "spaceCleared": "服务端同步空间为空或已被清除。本设备上的本地数据已保留。",

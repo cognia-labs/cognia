@@ -6,7 +6,8 @@
  * written in one transaction the capture middleware ignores: the winning
  * fields, the clocks, the cursor and this device's clock catching up.
  *
- * - This device's own ops are skipped (already applied when written).
+ * - This device's own ops are skipped (already applied when written), except
+ *   those another life of this database pushed (`unsettledSeq`).
  * - An op from a newer sync schema, or under an epoch key this device does not
  *   hold yet, is parked in the inbox as received and replayed later.
  * - Fields this build does not know are kept with the row's clocks and sent
@@ -52,9 +53,10 @@ import { activeDatabaseName, type CogniaDB } from "@/lib/db/schema"
 import { recordTombstones } from "@/lib/db/tombstones"
 import type { SyncableTable } from "@/lib/sync/types"
 
-import { assertBound, assertCursorAt } from "./binding"
+import { assertBound, assertCursorAt, cursorOf } from "./binding"
 import { SETTINGS_VALUE_FIELD, classOn, markRemoteTransaction } from "./capture-middleware"
 import type { OpOriginChecker } from "./op-origin"
+import { payloadClock } from "./pusher"
 import {
   SETTINGS_MERGED_BY_PROPERTY,
   SETTINGS_ROW_ID,
@@ -115,15 +117,10 @@ type Prepared =
   | { kind: "apply"; serverSeq: number; op: Op; payload: OpPayload }
   | SnapshotStateItem
 
-/**
- * One row (or settings key) of a snapshot's materialized state, as the upsert
- * or delete that would rebuild it: its fields carry their own clocks, and
- * `hlc` is the newest of them, which this device's clock catches up to.
- */
-export interface SnapshotStateItem {
+/** One payload of a snapshot: the upsert or delete that would rebuild a row (`snapshot-format.ts`). */
+interface SnapshotStateItem {
   kind: "state"
   payload: OpPayload
-  hlc: HlcTime
 }
 
 /**
@@ -195,13 +192,21 @@ async function decryptWithCachedKey(
   return parseOpPayload(parsed)
 }
 
+/** Whether this database wrote `op`: this device's, and settled here when it was pushed. */
+function wroteHere(deps: ApplyDeps, op: Op, cursor: AccountSyncCursorState): boolean {
+  return (
+    op.deviceId === deps.deviceId &&
+    op.deviceSeq <= cursor.deviceSeq &&
+    op.deviceSeq > (cursor.unsettledSeq ?? 0)
+  )
+}
+
 async function prepare(
   deps: ApplyDeps,
   op: Op,
   serverSeq: number,
   keyCache: Map<number, Promise<CryptoKey>>
 ): Promise<Prepared> {
-  if (op.deviceId === deps.deviceId) return { kind: "skip", serverSeq }
   if (op.schemaVer > SYNC_SCHEMA_VERSION) return { kind: "park", serverSeq, op, reason: "schema" }
   const key = deps.chain.get(op.epoch)
   if (op.epoch > deps.registry.state.epoch || !key)
@@ -365,17 +370,20 @@ async function writeBatch(
 }
 
 /**
- * Merge a snapshot's materialized state into this device's rows, field by
- * field, exactly as the ops that built it would merge (protocol §8, §9).
+ * Merges payloads of a snapshot into this device's rows, field by field,
+ * exactly as the ops that carried them would merge (protocol §8, §9).
  * Runs inside the caller's transaction, which must cover {@link mergeStores}
  * and be marked remote.
  */
-export async function mergeSnapshotState(
+export async function mergeSnapshotPayloads(
   deps: Pick<ApplyDeps, "db" | "spaceId" | "now">,
-  items: readonly SnapshotStateItem[],
+  payloads: readonly OpPayload[],
   result: ApplyResult,
   messages: MessageIndexChanges
 ): Promise<void> {
+  const items = payloads
+    .filter((payload) => isSyncedTable(payload.t))
+    .map((payload) => ({ kind: "state" as const, payload }))
   await mergeInTransaction(deps, items, {}, result, messages)
 }
 
@@ -661,7 +669,7 @@ async function mergeInTransaction(
 
     if (wrote) result.tables.add(table)
     result.applied++
-    clock = receiveHlc(clock, item.kind === "apply" ? item.op.hlc : item.hlc, now)
+    clock = receiveHlc(clock, item.kind === "apply" ? item.op.hlc : payloadClock(payload), now)
   }
 
   // Sequential grouped writes per table (strictly one encrypted table hold at a time).
@@ -726,13 +734,7 @@ async function mergeInTransaction(
     []
   if (capture && clock) stateRows.push({ ...capture, hlc: clock })
   if (options.cursorSeq !== undefined) {
-    const cursor = (await db.accountSyncState.get("cursor")) as AccountSyncCursorState | undefined
-    stateRows.push({
-      id: "cursor",
-      spaceId: deps.spaceId,
-      deviceSeq: cursor?.spaceId === deps.spaceId ? cursor.deviceSeq : 0,
-      serverSeq: options.cursorSeq,
-    })
+    stateRows.push({ ...(await cursorOf(db, deps.spaceId)), serverSeq: options.cursorSeq })
   }
   if (epochByDevice.size > 0) {
     const storedOrigin = (await db.accountSyncState.get("origin")) as
@@ -772,6 +774,9 @@ export async function applyBatches(
   const result: ApplyResult = { applied: 0, parked: 0, tables: new Set() }
   const keyCache = new Map<number, Promise<CryptoKey>>()
   let cursorFrom = pulledFrom
+  // The push lane only raises the sequence: an op it settles meanwhile is
+  // merged instead of skipped, which changes nothing.
+  const cursor = await cursorOf(deps.db, deps.spaceId)
   for (const batch of batches) {
     const prepared: Prepared[] = []
     for (let index = 0; index < batch.ops.length; index++) {
@@ -783,7 +788,12 @@ export async function applyBatches(
           throw new OpIntegrityError(`malformed op at ${batch.firstSeq + index}`)
         throw error
       }
-      prepared.push(await prepare(deps, op, batch.firstSeq + index, keyCache))
+      const serverSeq = batch.firstSeq + index
+      prepared.push(
+        wroteHere(deps, op, cursor)
+          ? { kind: "skip", serverSeq }
+          : await prepare(deps, op, serverSeq, keyCache)
+      )
     }
     await write(
       deps,

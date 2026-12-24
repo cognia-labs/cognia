@@ -1,6 +1,8 @@
 /**
  * One sync round: verify the list, hold the current key, replay what was
- * parked, push the outbox, pull and apply until caught up. The engine runs a
+ * parked, push the outbox, pull and apply until caught up. A device with
+ * nothing pulled yet, or one whose next ops are gone from the log, takes a
+ * snapshot first (`snapshot-restore.ts`). The engine runs a
  * round whenever something may have changed (a local write, a socket notice,
  * a long-poll answer); tests run rounds directly.
  *
@@ -20,11 +22,12 @@ import type { AccountSyncVault } from "@/lib/account-sync/vault-store"
 import type { CogniaDB } from "@/lib/db/schema"
 
 import { applyBatches, replayInbox, type ApplyDeps } from "./applier"
-import { CursorMovedError, assertRunning } from "./binding"
+import { CursorMovedError, assertRunning, cursorOf } from "./binding"
 import { createOpOriginChecker, type OpOriginChecker } from "./op-origin"
 import { pushOutbox, storeDeviceSeq } from "./pusher"
-import { restoreFromLatestSnapshot } from "./snapshots"
-import type { AccountSyncCursorState, AccountSyncOriginState, SyncedTableName } from "./types"
+import { produceSnapshot } from "./snapshot-producer"
+import { restoreFromSnapshot, type RestoreProgress } from "./snapshot-restore"
+import type { AccountSyncOriginState, SyncedTableName } from "./types"
 
 export class SyncDeviceRemovedError extends Error {
   constructor() {
@@ -51,6 +54,8 @@ export interface SyncRoundContext {
    * ones, and nothing would announce them again.
    */
   onApplied?: (tables: ReadonlySet<SyncedTableName>) => void
+  /** A snapshot is being taken in, chunk by chunk; null once that is over. */
+  onRestoring?: (progress: RestoreProgress | null) => void
 }
 
 export interface SyncRoundOptions {
@@ -74,6 +79,27 @@ export interface SyncRoundResult {
   tooLarge: string[]
   /** The list's head after the round, for the caller's next comparison. */
   registryHead: { seq: number; hash: string }
+  /**
+   * How long to wait before making the snapshot the service asked for, ms;
+   * null when it did not ask, or it is not this device's to make.
+   */
+  snapshotAfterMs: number | null
+}
+
+/** A desktop or a headless host makes the snapshot at once; a browser only if none did. */
+const WEB_SNAPSHOT_DELAY_MS = 60_000
+
+/** When this device should make the account's snapshot. A phone does only if every device is one. */
+function snapshotDelay(registry: FoldedRegistry, deviceId: string): number | null {
+  const active = Object.values(registry.state.devices).filter((item) => item.status === "active")
+  switch (registry.state.devices[deviceId]!.platform) {
+    case "desktop":
+      return 0
+    case "web":
+      return WEB_SNAPSHOT_DELAY_MS
+    case "mobile":
+      return active.every((item) => item.platform === "mobile") ? 0 : null
+  }
 }
 
 interface Keys {
@@ -96,13 +122,6 @@ async function keysFor(ctx: SyncRoundContext, device: DeviceKeys): Promise<Keys>
     chain: await currentKeyChain(ctx.api, ctx.vault, registry.state, device),
     origin: createOpOriginChecker(registry, initialLastEpoch),
   }
-}
-
-async function cursorOf(ctx: SyncRoundContext): Promise<AccountSyncCursorState> {
-  const stored = (await ctx.db.accountSyncState.get("cursor")) as AccountSyncCursorState | undefined
-  return stored?.spaceId === ctx.spaceId
-    ? stored
-    : { id: "cursor", spaceId: ctx.spaceId, serverSeq: 0, deviceSeq: 0 }
 }
 
 export async function runSyncRound(
@@ -130,8 +149,13 @@ export async function runSyncRound(
     epoch: keys.registry.state.epoch,
     tooLarge: [],
     registryHead: keys.registry.state.head,
+    snapshotAfterMs: null,
   }
-  const absorb = (applied: { applied: number; parked: number; tables: Set<SyncedTableName> }) => {
+  const absorb = (applied: {
+    applied: number
+    parked: number
+    tables: ReadonlySet<SyncedTableName>
+  }) => {
     result.applied += applied.applied
     result.parked += applied.parked
     for (const table of applied.tables) result.tables.add(table)
@@ -179,36 +203,44 @@ export async function runSyncRound(
   }
 
   let waitS = options.waitS ?? 0
-  let snapshotRecovered = false
+  let snapshotError: Error | null | undefined
+  /** At most once a round: what the round before could not use, the next one may. */
+  const restore = async () => {
+    const outcome = await restoreFromSnapshot({
+      db: ctx.db,
+      api: ctx.api,
+      device,
+      registry: keys.registry,
+      chain: keys.chain,
+      spaceId: ctx.spaceId,
+      now: ctx.now,
+      signal: ctx.signal,
+      onApplied: ctx.onApplied,
+      onProgress: ctx.onRestoring,
+    })
+    snapshotError = outcome.kind === "unusable" ? outcome.error : null
+    if (outcome.kind === "restored") absorb({ ...outcome, parked: 0 })
+  }
   for (;;) {
     if (options.pushOnly) break
     assertRunning(ctx.signal)
-    const cursor = await cursorOf(ctx)
     let view
+    let pulledFrom: number
     try {
-      view = await ctx.api.pullOps(device, cursor.serverSeq, waitS)
+      pulledFrom = (await cursorOf(ctx.db, ctx.spaceId)).serverSeq
+      if (pulledFrom === 0 && snapshotError === undefined) {
+        await restore()
+        continue
+      }
+      view = await ctx.api.pullOps(device, pulledFrom, waitS)
     } catch (error) {
+      if (error instanceof CursorMovedError) continue
       if (error instanceof SyncApiError && error.code === "device_revoked")
         throw new SyncDeviceRemovedError()
-      if (
-        error instanceof SyncApiError &&
-        error.code === "snapshot_required" &&
-        !snapshotRecovered
-      ) {
-        snapshotRecovered = true
-        const restored = await restoreFromLatestSnapshot({
-          db: ctx.db,
-          api: ctx.api,
-          device,
-          registry: keys.registry,
-          chain: keys.chain,
-          spaceId: ctx.spaceId,
-          now: ctx.now,
-          signal: ctx.signal,
-        })
-        for (const table of restored.tables) result.tables.add(table)
-        if (restored.tables.size > 0) ctx.onApplied?.(restored.tables)
+      if (error instanceof SyncApiError && error.code === "snapshot_required") {
+        if (snapshotError !== undefined) throw snapshotError ?? error
         waitS = 0
+        await restore()
         continue
       }
       throw error
@@ -219,14 +251,36 @@ export async function runSyncRound(
       absorb(await replayInbox(applyDeps()))
     }
     try {
-      absorb(await applyBatches(applyDeps(), view.batches, cursor.serverSeq))
+      absorb(await applyBatches(applyDeps(), view.batches, pulledFrom))
     } catch (error) {
       if (error instanceof CursorMovedError) continue
       throw error
     }
-    if (!view.more || view.batches.length === 0) break
+    if (!view.more || view.batches.length === 0) {
+      if (view.snapshotDue) result.snapshotAfterMs = snapshotDelay(keys.registry, device.deviceId)
+      break
+    }
   }
   result.epoch = keys.registry.state.epoch
   result.registryHead = keys.registry.state.head
   return result
+}
+
+/**
+ * Makes the snapshot the service asked for (`snapshotAfterMs`). Resolves when
+ * there is one, or when this device cannot speak for the account now.
+ */
+export async function runSnapshotRound(ctx: SyncRoundContext, device: DeviceKeys): Promise<void> {
+  const { registry, chain } = await keysFor(ctx, device)
+  try {
+    await produceSnapshot({ ...ctx, device, registry, chain })
+  } catch (error) {
+    // Another device is making it, or just did.
+    if (
+      error instanceof SyncApiError &&
+      (error.code === "snapshot_busy" || error.code === "snapshot_not_due")
+    )
+      return
+    throw error
+  }
 }
