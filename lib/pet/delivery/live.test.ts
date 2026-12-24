@@ -21,6 +21,7 @@ jest.mock("@/stores/chat/chat-store", () => {
       sessions: {} as Record<string, unknown>,
       activeSessionId: null as string | null,
       appendSessionMessage: jest.fn(),
+      replaceSessionMessages: jest.fn(),
     })),
   }
 })
@@ -30,7 +31,7 @@ import { petDeliveryDeps, restoreDeliverySource, stopDeliverySource } from "./li
 
 const store = useChatStore as unknown as {
   setState(patch: object): void
-  getState(): { appendSessionMessage: jest.Mock }
+  getState(): { appendSessionMessage: jest.Mock; replaceSessionMessages: jest.Mock }
 }
 const message = { id: "m", role: "system", parts: [], metadata: { createdAt: 7 } } as never
 
@@ -59,17 +60,34 @@ describe("deliveries over the app", () => {
     expect(bumpUnread).not.toHaveBeenCalled()
   })
 
-  it("runs at once in a resting conversation and once after a running turn", () => {
-    const run = jest.fn()
-    petDeliveryDeps.whenIdle("c1", run)
-    expect(run).toHaveBeenCalledTimes(1)
+  it("takes the row off the screen again when it was not saved", async () => {
+    const other = { id: "other" }
+    store.setState({ sessions: { c1: { status: "idle", messages: [other, message] } } })
+    commitMessageDelta.mockRejectedValueOnce(new Error("disk"))
+    await expect(petDeliveryDeps.write("c1", message, "Hello")).rejects.toThrow("disk")
+    expect(store.getState().replaceSessionMessages).toHaveBeenCalledWith("c1", [other])
+    expect(bumpUnread).not.toHaveBeenCalled()
+  })
+
+  it("counts a saved row as left even when its preview is not", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
+    stampSessionLastMessage.mockRejectedValueOnce(new Error("disk"))
+    await expect(petDeliveryDeps.write("c1", message, "Hello")).resolves.toBeUndefined()
+    warn.mockRestore()
+  })
+
+  it("rests at once in a resting conversation and after a running turn", async () => {
+    await petDeliveryDeps.whenIdle("c1")
     store.setState({ sessions: { c1: { status: "streaming" } } })
-    petDeliveryDeps.whenIdle("c1", run)
+    expect(petDeliveryDeps.isBusy("c1")).toBe(true)
+    const rested = jest.fn()
+    const waiting = petDeliveryDeps.whenIdle("c1").then(rested)
     store.setState({ sessions: { c1: { status: "awaiting_approval" } } })
-    expect(run).toHaveBeenCalledTimes(1)
+    await Promise.resolve()
+    expect(rested).not.toHaveBeenCalled()
     store.setState({ sessions: { c1: { status: "idle" } } })
-    store.setState({ sessions: { c1: { status: "idle" } } })
-    expect(run).toHaveBeenCalledTimes(2)
+    await waiting
+    expect(rested).toHaveBeenCalledTimes(1)
   })
 
   it("follows the pet's quiet hours, and has nowhere to deliver without a pet", () => {

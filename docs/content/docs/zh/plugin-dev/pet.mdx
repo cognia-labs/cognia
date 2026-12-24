@@ -116,10 +116,14 @@ const result = await ctx.pet.deliver({
   link: "https://example.org/digest",
 })
 if (!result.delivered) console.log(result.reason)
+else if (result.queued) console.log("桌宠这一轮结束后留下")
 ```
 
 消息以卡片形式出现在桌宠对话里，署你的插件名，按纯文本逐字显示：没有 Markdown、图片或按钮。超过 4,000 字符会截断，不是 http 或 https 的链接会去掉。
 它不触发轮次，也不发系统通知；桌宠知道有这条消息，用户可以问它。
+
+`delivered: true` 表示消息已保存。带 `queued: true` 时桌宠正在一轮对话中，消息在这一轮结束后留下；届时会再判断一次，
+如果期间用户停止了你的插件、开启了勿扰或换了桌宠，消息就作废。
 
 被拒不会抛错，消息也不会留到以后再送。
 
@@ -131,5 +135,6 @@ if (!result.delivered) console.log(result.reason)
 | `stopped` | 用户不再接收你的插件的消息 |
 | `dnd`、`quiet` | 勿扰中，或处于桌宠的安静时段 |
 | `cap` | 你的插件今天已投递三条 |
+| `failed` | 没能保存，不计入当天的三条 |
 
 调用还有频率限制（`pet:deliver`，可突发十次），超出后 `deliver` 抛出 `RateLimitError`。

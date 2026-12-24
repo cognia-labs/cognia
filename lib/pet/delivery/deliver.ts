@@ -6,7 +6,10 @@
 //
 // It is written only while the conversation rests. A turn that runs saves the
 // transcript it started from, so a row that slipped in meanwhile would be
-// deleted again; one that arrives then waits here for the turn to end.
+// deleted again; one that arrives then waits here for the turn to end, and is
+// weighed once more when it does: the person may have stopped its source, asked
+// for quiet or changed the pet since. What is not left in the end does not
+// count toward the source's day.
 
 import { createLogger } from "@cognia/logging"
 import { isInQuietHours } from "@/lib/notifications/policy/quiet-hours"
@@ -40,9 +43,12 @@ export type PetDeliveryRefusal =
   | "dnd"
   | "quiet"
   | "cap"
+  /** It could not be saved. */
+  | "failed"
 
 export type PetDeliveryResult =
-  { delivered: true } | { delivered: false; reason: PetDeliveryRefusal }
+  /** `queued`: accepted, and written once the turn that runs has ended. */
+  { delivered: true; queued?: true } | { delivered: false; reason: PetDeliveryRefusal }
 
 export interface PetDeliveryRequest {
   source: PetDeliverySource
@@ -58,8 +64,10 @@ export interface PetDeliveryDeps {
   conversationId(): string | null
   quietHours(): PetPushSettings["quietHours"]
   updateState(change: (state: PetState) => PetState): Promise<PetState>
-  /** Run once the conversation rests; at once when it does. */
-  whenIdle(conversationId: string, run: () => void): void
+  /** A turn runs in the conversation, or waits on the person. */
+  isBusy(conversationId: string): boolean
+  /** Settles once the conversation rests. */
+  whenIdle(conversationId: string): Promise<void>
   /** Save the row, show it where the conversation is open, and count it unread. */
   write(conversationId: string, message: UIMessage, preview: string): Promise<void>
 }
@@ -104,31 +112,52 @@ export async function deliverToPet(
   const delivery = normalize(request)
   if (!delivery) return refuse("empty")
 
-  // Weighed and counted in one write, so two at once cannot both be the third.
-  const now = deps.now()
-  let refusal: PetDeliveryRefusal | null = null
-  await deps.updateState((state) => {
-    const day = localDayKey(now)
-    const counts = state.deliveryLedger.day === day ? state.deliveryLedger.counts : {}
-    const used = counts[key] ?? 0
-    refusal = state.stoppedSources.some((stopped) => stopped.key === key)
+  const barred = (state: PetState, now: number): PetDeliveryRefusal | null =>
+    state.stoppedSources.some((stopped) => stopped.key === key)
       ? "stopped"
       : isPetDndActive(state.dndUntil, now)
         ? "dnd"
         : isInQuietHours(now, deps.quietHours(), deps.timezone())
           ? "quiet"
-          : used >= DELIVERIES_PER_DAY
-            ? "cap"
-            : null
+          : null
+
+  // Weighed and counted in one write, so two at once cannot both be the third.
+  const now = deps.now()
+  const day = localDayKey(now)
+  let refusal: PetDeliveryRefusal | null = null
+  await deps.updateState((state) => {
+    const counts = state.deliveryLedger.day === day ? state.deliveryLedger.counts : {}
+    const used = counts[key] ?? 0
+    refusal = barred(state, now) ?? (used >= DELIVERIES_PER_DAY ? "cap" : null)
     return refusal
       ? state
       : { ...state, deliveryLedger: { day, counts: { ...counts, [key]: used + 1 } } }
   })
   if (refusal) return refuse(refusal)
 
-  deps.whenIdle(conversationId, () => {
-    // The conversation it was accepted for may be gone: cleared, or another pet's.
-    if (deps.conversationId() !== conversationId) return
+  const uncounted = (state: PetState): PetState => {
+    const used = state.deliveryLedger.counts[key]
+    if (state.deliveryLedger.day !== day || !used) return state
+    return {
+      ...state,
+      deliveryLedger: { day, counts: { ...state.deliveryLedger.counts, [key]: used - 1 } },
+    }
+  }
+
+  /** Write it as soon as the conversation rests, if it still may be. */
+  const leave = async (): Promise<PetDeliveryResult> => {
+    do {
+      await deps.whenIdle(conversationId)
+      // The conversation it was accepted for may be gone: cleared, or another pet's.
+      let late: PetDeliveryRefusal | null =
+        deps.conversationId() === conversationId ? null : "pet-unavailable"
+      await deps.updateState((state) => {
+        late ??= barred(state, deps.now())
+        return late ? uncounted(state) : state
+      })
+      if (late) return refuse(late)
+      // A turn may have begun while the state was read.
+    } while (deps.isBusy(conversationId))
     const id = crypto.randomUUID()
     const message = {
       id,
@@ -140,17 +169,28 @@ export async function deliverToPet(
         [PET_DELIVERY_METADATA_KEY]: delivery,
       },
     } as unknown as UIMessage
-    void deps
-      .write(conversationId, message, delivery.title ?? delivery.text)
-      .catch((error: unknown) =>
-        log.warn("pet delivery was not saved", {
-          source: key,
-          error: error instanceof Error ? error.message : String(error),
-        })
-      )
-  })
-  log.info("pet delivery accepted", { source: key })
-  return { delivered: true }
+    try {
+      await deps.write(conversationId, message, delivery.title ?? delivery.text)
+    } catch (error) {
+      log.warn("pet delivery was not saved", { source: key, error: messageOf(error) })
+      await deps.updateState(uncounted)
+      return { delivered: false, reason: "failed" }
+    }
+    log.info("pet delivery left", { source: key })
+    return { delivered: true }
+  }
+
+  if (!deps.isBusy(conversationId)) return leave()
+  // The caller is not kept waiting for a turn that may wait on the person.
+  void leave().catch((error: unknown) =>
+    log.warn("pet delivery was lost", { source: key, error: messageOf(error) })
+  )
+  log.info("pet delivery queued", { source: key })
+  return { delivered: true, queued: true }
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
 
 /** The state with `source` stopped. */

@@ -4,7 +4,7 @@ import {
   type PetState,
 } from "@cognia/plugin-contract/types/pet/index"
 
-import { createPetPushEngine, type PetPushDeps } from "./engine"
+import { createPetPushEngine, type PetPushDeps, type PetPushSendOutcome } from "./engine"
 import { PUSH_GAP_MS } from "./gate"
 
 jest.mock("./compose", () => ({
@@ -25,8 +25,14 @@ const topic = (id: string, extra: object = {}) => ({
   ...extra,
 })
 
+const sentAs = (outcome: PetPushSendOutcome, replied = true) =>
+  outcome === "accepted" ? { outcome, replied: Promise.resolve(replied) } : { outcome }
+/** Let what follows a sent push (the pet's answer, the ledger) happen. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+
 function setup(over: Partial<PetPushDeps> & { state?: Partial<PetState> } = {}) {
   const { state: initial, ...rest } = over
+  let conversationId: string | null = "c1"
   let now = morning
   let settings: PetPushSettings = DEFAULT_PET_PUSH
   let busy = false
@@ -38,23 +44,26 @@ function setup(over: Partial<PetPushDeps> & { state?: Partial<PetState> } = {}) 
     ...initial,
   } as unknown as PetState
   const sent: { text: string; kind: string; topic?: string }[] = []
+  const to: string[] = []
   const deps: PetPushDeps = {
     now: () => now,
     timezone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
     settings: () => settings,
     readState: async () => state,
     updateState: async (change) => (state = change(state)),
-    conversationId: () => "c1",
+    conversationId: () => conversationId,
     isBusy: () => busy,
-    agenda: async () => [],
+    agenda: async () => ({ planned: [], ran: [], waiting: [] }),
     dueTask: async (id) => id,
     search: jest.fn(async (name: string) => [
       { title: name, url: `https://e/${name}`, content: "" },
     ]),
+    pickNews: jest.fn(async (_id, _topic, pages) => pages),
     findTopic: jest.fn(async () => null),
-    send: async (_id, text, marker) => {
+    send: async (id, text, marker) => {
       sent.push({ text, ...marker })
-      return "accepted"
+      to.push(id)
+      return sentAs("accepted")
     },
     ...rest,
   }
@@ -63,7 +72,10 @@ function setup(over: Partial<PetPushDeps> & { state?: Partial<PetState> } = {}) 
     engine,
     deps,
     sent,
+    to,
     state: () => state,
+    change: (next: Partial<PetState>) => (state = { ...state, ...next }),
+    pet: (id: string | null) => (conversationId = id),
     at: (next: number) => (now = next),
     wait: (ms: number) => (now += ms),
     busy: (next: boolean) => (busy = next),
@@ -72,6 +84,7 @@ function setup(over: Partial<PetPushDeps> & { state?: Partial<PetState> } = {}) 
     async look() {
       engine.activity()
       await engine.tick()
+      await settle()
     },
   }
 }
@@ -192,13 +205,12 @@ describe("createPetPushEngine", () => {
   it("keeps a push the conversation did not take for the next look", async () => {
     const outcomes = ["busy", "refused", "accepted"] as const
     let call = 0
-    const send = jest.fn(async () => outcomes[call++]!)
+    const send = jest.fn(async () => sentAs(outcomes[call++]!))
     const pet = setup({ send })
     await pet.look()
-    // `activity` and `tick` each look once.
-    expect(send.mock.calls.length).toBeGreaterThanOrEqual(2)
-    await pet.engine.tick()
-    await pet.engine.tick()
+    await pet.look()
+    await pet.look()
+    await pet.look()
     expect(send).toHaveBeenCalledTimes(3)
     expect(pet.state().pushLedger.greeted).toEqual(["morning"])
   })
@@ -211,11 +223,199 @@ describe("createPetPushEngine", () => {
     expect(off.sent).toEqual([])
     expect(off.deps.search).not.toHaveBeenCalled()
 
-    const none = setup({ conversationId: () => null })
+    const none = setup()
+    none.pet(null)
     await none.look()
     expect(none.sent).toEqual([])
 
     const broken = setup({ agenda: async () => Promise.reject(new Error("db")) })
     await expect(broken.look()).resolves.toBeUndefined()
+  })
+
+  describe("what changed while something was prepared", () => {
+    const noon = new Date(2026, 11, 22, 12).getTime()
+    /** A watched topic whose search waits for `found()`. */
+    function searching(over: Partial<PetPushDeps> = {}) {
+      let found!: () => void
+      const search = jest.fn(
+        (name: string) =>
+          new Promise<{ title: string; url: string; content: string }[]>((resolve) => {
+            found = () => resolve([{ title: name, url: `https://e/${name}`, content: "" }])
+          })
+      )
+      const pet = setup({ search, state: { watchList: [topic("a")] }, ...over })
+      pet.at(noon)
+      pet.engine.activity()
+      return { pet, search, found: () => found() }
+    }
+
+    it.each([
+      ["do not disturb", (pet: ReturnType<typeof setup>) => pet.change({ dndUntil: noon * 2 })],
+      [
+        "the source switched off",
+        (pet: ReturnType<typeof setup>) => pet.configure({ brief: false }),
+      ],
+      ["the topic removed", (pet: ReturnType<typeof setup>) => pet.change({ watchList: [] })],
+      ["the pet off", (pet: ReturnType<typeof setup>) => pet.pet(null)],
+      ["the engine stopped", (pet: ReturnType<typeof setup>) => pet.engine.stop()],
+    ])("sends nothing with %s before the search ends", async (_name, change) => {
+      const { pet, search, found } = searching()
+      await settle()
+      expect(search).toHaveBeenCalledTimes(1)
+      change(pet)
+      found()
+      await settle()
+      expect(pet.sent).toEqual([])
+    })
+
+    it("does not give another pet what was prepared for this one, and tells it without a second search", async () => {
+      const { pet, search, found } = searching()
+      await settle()
+      pet.pet("c2")
+      found()
+      await settle()
+      expect(pet.sent).toEqual([])
+      await pet.look()
+      expect(pet.to).toEqual(["c2"])
+      expect(search).toHaveBeenCalledTimes(1)
+    })
+
+    it("never offers another pet a topic from what this one may recall", async () => {
+      const ledger = { day: "", briefs: 0, greeted: [], lastPushAt: null, lastOfferAt: null }
+      let found!: (topic: string) => void
+      const findTopic = jest.fn(() => new Promise<string>((resolve) => (found = resolve)))
+      const pet = setup({ findTopic, state: { pushLedger: ledger } })
+      pet.at(noon)
+      pet.engine.activity()
+      await settle()
+      pet.pet("c2")
+      found("curling")
+      await settle()
+      pet.engine.activity()
+      void pet.engine.tick()
+      await settle()
+      // Asked again as the new pet, which finds its own.
+      expect(findTopic).toHaveBeenCalledTimes(2)
+      expect(pet.sent).toEqual([])
+      found("golf")
+      await settle()
+      expect(pet.to).toEqual(["c2"])
+      expect(pet.sent).toEqual([{ text: "offer golf", kind: "offer", topic: "golf" }])
+    })
+
+    it("gives a reminder while a search is still running", async () => {
+      const { pet, found } = searching()
+      await settle()
+      await pet.engine.taskDue("water")
+      expect(pet.sent.map((push) => push.kind)).toEqual(["reminder"])
+      found()
+      await settle()
+      expect(pet.sent.map((push) => push.kind)).toEqual(["reminder", "brief"])
+    })
+  })
+
+  it("neither searches nor asks the model again while the conversation takes nothing", async () => {
+    let reachable = false
+    const findTopic = jest.fn(async (): Promise<string | null> => "curling")
+    const sent: string[] = []
+    const send = jest.fn(async (_id: string, text: string) => {
+      if (!reachable) return sentAs("unavailable")
+      sent.push(text)
+      return sentAs("accepted")
+    })
+    const ledger = { day: "", briefs: 0, greeted: [], lastPushAt: null, lastOfferAt: null }
+    const pet = setup({ findTopic, send, state: { watchList: [topic("a")], pushLedger: ledger } })
+    pet.at(new Date(2026, 11, 22, 12).getTime())
+    for (let minute = 0; minute <= 10; minute += 1) {
+      await pet.look()
+      pet.wait(60_000)
+    }
+    expect(pet.deps.search).toHaveBeenCalledTimes(1)
+    expect(findTopic).not.toHaveBeenCalled()
+    expect(send).toHaveBeenCalledTimes(11)
+    reachable = true
+    await pet.look()
+    expect(sent).toEqual(["brief a https://e/a"])
+    expect(pet.deps.search).toHaveBeenCalledTimes(1)
+  })
+
+  it("counts a brief as told only once the pet has answered", async () => {
+    const answers = [false, true]
+    const send = jest.fn(async () => sentAs("accepted", answers.shift()))
+    const pet = setup({ send, state: { watchList: [topic("a")] } })
+    pet.at(new Date(2026, 11, 22, 12).getTime())
+    await pet.look()
+    expect(pet.state().pushLedger).toMatchObject({ briefs: 0, lastPushAt: expect.any(Number) })
+    expect(pet.state().watchList[0]!.seenUrls).toEqual([])
+    await pet.look()
+    expect(send).toHaveBeenCalledTimes(1)
+    pet.wait(PUSH_GAP_MS)
+    await pet.look()
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(pet.deps.search).toHaveBeenCalledTimes(1)
+    expect(pet.state().pushLedger.briefs).toBe(1)
+    expect(pet.state().watchList[0]!.seenUrls).toEqual(["https://e/a"])
+  })
+
+  it("lets a push go that the pet keeps failing to answer", async () => {
+    const send = jest.fn(async () => sentAs("accepted", false))
+    const pet = setup({ send })
+    for (let round = 0; round < 4; round += 1) {
+      await pet.look()
+      pet.wait(PUSH_GAP_MS)
+    }
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(pet.state().pushLedger.greeted).toEqual(["morning"])
+  })
+
+  it("stays silent when the pages found bring nothing new, and does not weigh them twice", async () => {
+    const pet = setup({ pickNews: async () => [], state: { watchList: [topic("a")] } })
+    pet.at(new Date(2026, 11, 22, 12).getTime())
+    await pet.look()
+    expect(pet.sent).toEqual([])
+    expect(pet.state().pushLedger.briefs).toBe(0)
+    expect(pet.state().watchList[0]!.seenUrls).toEqual(["https://e/a"])
+  })
+
+  it("greets the person who turns up in the evening, not one last seen before it", async () => {
+    const pet = setup()
+    pet.at(new Date(2026, 11, 22, 16, 59).getTime())
+    await pet.look()
+    pet.wait(60_000)
+    await pet.engine.tick()
+    expect(pet.sent).toEqual([])
+    pet.engine.activity()
+    await settle()
+    expect(pet.sent.map((push) => push.kind)).toEqual(["greeting-evening"])
+  })
+
+  it("gives the reminders behind one the conversation turns down", async () => {
+    const tried: string[] = []
+    const send = jest.fn(async (_id: string, text: string) => {
+      tried.push(text)
+      return sentAs(text === "remind bad" ? "refused" : "accepted")
+    })
+    const pet = setup({ send })
+    pet.busy(true)
+    await pet.engine.taskDue("bad")
+    await pet.engine.taskDue("water")
+    pet.busy(false)
+    await pet.engine.tick()
+    expect(tried).toEqual(["remind bad", "remind water"])
+    await pet.engine.tick()
+    await pet.engine.tick()
+    await pet.engine.tick()
+    expect(tried).toEqual(["remind bad", "remind water", "remind bad", "remind bad"])
+  })
+
+  it("reminds once of a task whose missed runs are made up for", async () => {
+    const pet = setup()
+    await pet.engine.taskDue("digest", { catchUp: true })
+    await pet.engine.taskDue("digest", { catchUp: true })
+    expect(pet.sent).toHaveLength(1)
+    await pet.engine.taskDue("digest")
+    expect(pet.sent).toHaveLength(2)
+    const broken = setup({ dueTask: async () => Promise.reject(new Error("db")) })
+    await expect(broken.engine.taskDue("water")).resolves.toBeUndefined()
   })
 })

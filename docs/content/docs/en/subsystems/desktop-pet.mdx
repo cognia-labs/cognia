@@ -289,20 +289,28 @@ with an undo. One place dictates at a time across Cognia's windows, and live voi
 ## What the pet says on its own
 
 `usePetPushes` (`hooks/pet/use-pet-pushes.ts`) runs one engine (`lib/pet/push/engine.ts`) in the main window while the
-pet is on. It hears the person's input, a scheduled task coming due and the pet conversation falling idle, looks once a
-minute, and sends at most one message per look.
+pet is on. It hears the person's input, the scheduler beginning a planned run and the pet conversation falling idle,
+looks once a minute, and sends at most one message per look. Reminders have a lane of their own, so a slow search does not
+hold one up.
 
 | Source | When | Limit |
 | --- | --- | --- |
-| Greeting | First activity between 05:00 and 11:00, and between 17:00 and 23:00. It may mention scheduled tasks: today's in the morning, what ran and tomorrow's in the evening | Once per part of the day |
-| Interest brief | A web search on a watched topic returns pages the person was not told about | Two a day; each topic is searched once a day, five topics a day |
+| Greeting | First activity between 05:00 and 11:00, and between 17:00 and 23:00. In the morning it may mention today's scheduled tasks and what waits on the person in the activity tray; in the evening which tasks were done or failed today, and tomorrow's | Once per part of the day |
+| Interest brief | A web search on a watched topic returns pages the person was not told about, and a utility model finds news among them (`news.ts`) | Two a day; five topics are searched a day, the one left longest first |
 | Topic offer | A utility model picks a public topic from what the pet's Character may recall | One look every three days |
-| Schedule reminder | The scheduler's due event, for tasks whose "Remind when due" is on | None |
+| Schedule reminder | The scheduler began a planned run (`schedule`, or `catch-up` for one it makes up for) of a task whose "Remind when due" is on. Several missed runs made up for at once are one reminder | None |
 
 `petPushGate` weighs each one: its switch, do not disturb (stops all), quiet hours (23:00 to 08:00 by default, stops all
 but reminders), the limits above and ten minutes between two that are not reminders. The counts are in
-`petState.pushLedger`, the topics in `petState.watchList` (20 at most, 50 seen links each) and `declinedTopics`. A
-decision is logged as source, outcome and reason, never its content.
+`petState.pushLedger`, the topics in `petState.watchList` (20 at most, 50 seen links and headlines each) and
+`declinedTopics`. A page counts as seen under any spelling of its address, and a story under the same headline on another
+site. A decision is logged as source, outcome and reason, never its content.
+
+Searching and asking a model take time, so a push is weighed again right before it is sent, against the conversation it
+was prepared for: do not disturb, a source switched off, a topic removed or another pet chosen in between all stop it. What
+the conversation does not take (`busy`, `unavailable`, `refused`) is kept for the day and offered again without a second
+search or model call. The gap to the next push runs from the send; the day's counts and the seen pages are written only
+once the pet's turn has ended with an answer. A push it twice fails to answer is let go.
 
 A push is an ordinary turn of the pet conversation: `submitUnattendedChatTurn` (`hooks/chat/chat-send-bridge.ts`) sends it
 through the chat's own path, so it streams, persists and counts as unread like any reply. It differs in four ways. It
@@ -331,6 +339,7 @@ Agent (`pet_deliver`, offered with the pet tools) may leave a message in the pet
 | `stopped` | The person stopped this source |
 | `dnd`, `quiet` | Do not disturb, or the quiet hours of the pet's own messages |
 | `cap` | Three deliveries from this source today |
+| `failed` | It could not be saved |
 
 A refusal is an answer, not an error, and nothing is kept for later. The source key is `<kind>:<id>` (plugin, workflow or
 conversation id). Text is cut at 4,000 characters and marked; a link must be http or https.
@@ -338,7 +347,8 @@ conversation id). Text is cut at 4,000 characters and marked; a link must be htt
 The message is a `system` row with the content in `metadata.petDelivery` and one empty `pet-delivery` part, so no
 history conversion takes it for something said. It carries its own `turnKey`, starts no turn, updates the session's
 preview (which the figure's bubble shows) and counts as unread. It is written only while the conversation rests: a running
-turn saves the list it started from. The transcript draws it as plain text on a card (`PetDeliveryCard`), without markup,
+turn saves the list it started from. One that arrives during a turn is answered `queued: true` and weighed again when the
+turn ends. What is not left in the end (refused by then, or not saved) is taken off the source's count. The transcript draws it as plain text on a card (`PetDeliveryCard`), without markup,
 images or buttons of its own; the card's menu opens the source or stops it, and Settings → Pet → Deliveries lets it back.
 
 The model learns of deliveries only from the pet's `context` contribution (`lib/pet/context.ts`): the five most recent, at

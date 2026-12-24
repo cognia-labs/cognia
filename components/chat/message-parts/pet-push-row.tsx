@@ -52,16 +52,22 @@ function TopicAnswer({ topic }: { topic: string }) {
   const [standing, setStanding] = useState<PetTopicStanding | null>(null)
   const [answering, setAnswering] = useState(false)
 
+  // The list can change elsewhere (Settings, the pet card's other window), so
+  // it is read again whenever the person comes back to this window.
   useEffect(() => {
     let current = true
-    void companion()
-      .then((pet) => pet?.topicStanding(topic))
-      .then((next) => {
-        if (current && next) setStanding(next)
-      })
-      .catch((error: unknown) => console.warn("the pet's watch list could not be read", error))
+    const read = () =>
+      void companion()
+        .then((pet) => pet?.topicStanding(topic))
+        .then((next) => {
+          if (current && next) setStanding(next)
+        })
+        .catch((error: unknown) => console.warn("the pet's watch list could not be read", error))
+    read()
+    window.addEventListener("focus", read)
     return () => {
       current = false
+      window.removeEventListener("focus", read)
     }
     // `companion` is a fresh closure per render over the same source.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -80,18 +86,34 @@ function TopicAnswer({ topic }: { topic: string }) {
   }
 
   if (standing === null) return null
-  if (standing !== "open") return <span role="status">{t(standing)}</span>
+  if (standing === "watching" || standing === "declined") {
+    return <span role="status">{t(standing)}</span>
+  }
   return (
-    <span className="inline-flex gap-1">
-      <Button
-        size="sm"
-        variant="outline"
-        className="h-6 px-2 text-xs"
-        disabled={answering}
-        onClick={() => void answer(true)}
-      >
-        {t("watch")}
-      </Button>
+    <span className="inline-flex flex-wrap items-center gap-1">
+      {standing === "full" ? (
+        <>
+          <span role="status">{t("full")}</span>
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-6 px-2 text-xs"
+            onClick={() => void companion().then((pet) => pet?.openSettings("pushes"))}
+          >
+            {t("manage")}
+          </Button>
+        </>
+      ) : (
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-6 px-2 text-xs"
+          disabled={answering}
+          onClick={() => void answer(true)}
+        >
+          {t("watch")}
+        </Button>
+      )}
       <Button
         size="sm"
         variant="ghost"

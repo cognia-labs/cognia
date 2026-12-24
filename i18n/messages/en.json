@@ -11540,6 +11540,8 @@
         "decline": "No thanks",
         "declined": "Not watching",
         "failed": "That didn't work. Try again.",
+        "full": "The watch list is full",
+        "manage": "Edit the list",
         "watch": "Watch it",
         "watching": "On the watch list"
       },
@@ -62579,7 +62581,7 @@
           },
           "description": "They arrive in the pet's conversation and never as a system notification.",
           "greeting": {
-            "description": "Good morning and good evening, once each, when you first show up. The pet may mention what your scheduled tasks have planned.",
+            "description": "Good morning and good evening, once each, when you first show up. The pet may mention your scheduled tasks and what waits for you.",
             "label": "Greetings"
           },
           "reminder": {
@@ -62590,14 +62592,16 @@
         },
         "watch": {
           "add": "Add topic",
-          "description": "The pet searches the web for these once a day each. Up to {max}.",
+          "checked": "Last checked {when}",
+          "description": "Each day the pet searches the web for up to {perDay} of these, starting with the one it checked longest ago. Up to {max} topics.",
           "empty": "Nothing yet. Add a topic, or take the pet up on one it offers.",
           "exists": "That topic is already on the list.",
           "failed": "That didn't work. Try again.",
           "full": "The list holds {max} topics. Remove one first.",
           "placeholder": "A product, a team, a field…",
           "remove": "Stop watching {topic}",
-          "title": "Watched topics"
+          "title": "Watched topics",
+          "unchecked": "Not checked yet"
         }
       },
       "remote": {

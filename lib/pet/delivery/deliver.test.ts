@@ -18,6 +18,7 @@ function setup(initial: Partial<PetState> = {}) {
   let now = noon
   let conversationId: string | null = "c1"
   let idle = true
+  let broken = false
   const waiting: (() => void)[] = []
   let state = {
     dndUntil: null,
@@ -32,8 +33,12 @@ function setup(initial: Partial<PetState> = {}) {
     conversationId: () => conversationId,
     quietHours: () => ({ enabled: true, start: "23:00", end: "08:00" }),
     updateState: async (change) => (state = change(state)),
-    whenIdle: (_id, run) => void (idle ? run() : waiting.push(run)),
-    write: async (id, message, preview) => void written.push({ id, message, preview }),
+    isBusy: () => !idle,
+    whenIdle: () => (idle ? Promise.resolve() : new Promise((resolve) => waiting.push(resolve))),
+    write: async (id, message, preview) => {
+      if (broken) throw new Error("disk")
+      written.push({ id, message, preview })
+    },
   }
   return {
     deps,
@@ -41,8 +46,14 @@ function setup(initial: Partial<PetState> = {}) {
     state: () => state,
     at: (next: number) => (now = next),
     conversation: (id: string | null) => (conversationId = id),
+    breakWrites: (next: boolean) => (broken = next),
     busy: () => (idle = false),
-    rest: () => waiting.splice(0).forEach((run) => run()),
+    /** The turn ends, and what waited for it is done. */
+    rest: async () => {
+      idle = true
+      waiting.splice(0).forEach((run) => run())
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    },
     send: (request: Partial<PetDeliveryRequest> = {}) =>
       deliverToPet({ source, text: "hello", ...request }, deps),
   }
@@ -110,14 +121,56 @@ describe("deliverToPet", () => {
   it("waits for a running turn, and gives up when the conversation is gone by then", async () => {
     const pet = setup()
     pet.busy()
-    await expect(pet.send()).resolves.toEqual({ delivered: true })
+    await expect(pet.send()).resolves.toEqual({ delivered: true, queued: true })
     expect(pet.written).toEqual([])
-    pet.rest()
+    await pet.rest()
     expect(pet.written).toHaveLength(1)
+    pet.busy()
     await pet.send()
     pet.conversation("c2")
-    pet.rest()
+    await pet.rest()
     expect(pet.written).toHaveLength(1)
+    expect(pet.state().deliveryLedger.counts).toEqual({ "plugin:news": 1 })
+  })
+
+  it.each([
+    ["the source was stopped", (state: PetState) => withSourceStopped(state, source)],
+    ["the person asked for quiet", (state: PetState) => ({ ...state, dndUntil: noon * 2 })],
+  ])("leaves nothing after the turn when meanwhile %s", async (_name, change) => {
+    const pet = setup()
+    pet.busy()
+    await pet.send()
+    await pet.deps.updateState(change)
+    await pet.rest()
+    expect(pet.written).toEqual([])
+    expect(pet.state().deliveryLedger.counts).toEqual({ "plugin:news": 0 })
+  })
+
+  it("waits again when the next turn begins while it is being weighed", async () => {
+    const pet = setup()
+    const { updateState } = pet.deps
+    pet.busy()
+    await pet.send()
+    pet.deps.updateState = async (change) => {
+      pet.busy()
+      pet.deps.updateState = updateState
+      return updateState(change)
+    }
+    await pet.rest()
+    expect(pet.written).toEqual([])
+    await pet.rest()
+    expect(pet.written).toHaveLength(1)
+  })
+
+  it("says that a message was not saved, and does not count it", async () => {
+    const pet = setup()
+    pet.breakWrites(true)
+    for (let round = 0; round < 3; round += 1) {
+      await expect(pet.send()).resolves.toEqual({ delivered: false, reason: "failed" })
+    }
+    pet.breakWrites(false)
+    await expect(pet.send()).resolves.toEqual({ delivered: true })
+    expect(pet.state().deliveryLedger.counts).toEqual({ "plugin:news": 1 })
   })
 })
 

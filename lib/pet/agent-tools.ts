@@ -62,7 +62,7 @@ export function buildPetManifestEntries(): ModuleToolEntry[] {
     {
       name: PET_DELIVER_TOOL_NAME,
       description:
-        "Leave a message for the user in their desktop pet's conversation, where they find it when they next look. It is shown word for word under this conversation's name, starts no turn, and raises no notification. Use it for a result or a heads-up worth finding later, not for progress. At most three a day from one conversation; `delivered: false` says why a message was not left, and it is not kept for later.",
+        "Leave a message for the user in their desktop pet's conversation, where they find it when they next look. It is shown word for word under this conversation's name, starts no turn, and raises no notification. Use it for a result or a heads-up worth finding later, not for progress. At most three a day from one conversation; `delivered: false` says why a message was not left, and it is not kept for later; `queued: true` says it follows once the pet has finished its turn.",
       jsonSchema: {
         type: "object",
         additionalProperties: false,

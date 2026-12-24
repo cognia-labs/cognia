@@ -11,5 +11,5 @@ export interface PetPushMarker {
   topic?: string
 }
 
-/** Where an offered topic stands. */
-export type PetTopicStanding = "open" | "watching" | "declined"
+/** Where an offered topic stands. `full`: not answered, and the list has no room for it. */
+export type PetTopicStanding = "open" | "watching" | "declined" | "full"

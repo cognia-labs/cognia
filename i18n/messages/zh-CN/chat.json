@@ -3795,6 +3795,8 @@
       "decline": "不用了",
       "watching": "已在关注列表",
       "declined": "未关注",
+      "full": "关注列表已满",
+      "manage": "编辑列表",
       "failed": "没有成功，请重试。"
     }
   },

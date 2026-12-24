@@ -5,7 +5,7 @@ import {
   type PetSettings,
 } from "@cognia/plugin-contract/types/pet/index"
 
-let topics: { id: string; topic: string }[] | undefined = []
+let topics: { id: string; topic: string; lastResearchedAt: number | null }[] | undefined = []
 jest.mock("dexie-react-hooks", () => ({ useLiveQuery: () => topics }))
 jest.mock("@/lib/db/pet", () => ({ getPetState: jest.fn() }))
 let push: PetPushSettings | undefined
@@ -23,6 +23,7 @@ const removeWatchTopic = jest.fn(async (_id: string) => {})
 jest.mock("@/lib/pet/push/watch-list", () => ({
   TOPIC_MAX_CHARS: 120,
   WATCH_LIST_LIMIT: 20,
+  RESEARCH_PER_DAY: 5,
   addWatchTopic: (topic: string) => addWatchTopic(topic),
   removeWatchTopic: (id: string) => removeWatchTopic(id),
 }))
@@ -78,9 +79,20 @@ describe("PetPushesPane", () => {
   })
 
   it("removes a topic", () => {
-    topics = [{ id: "t1", topic: "curling" }]
+    topics = [{ id: "t1", topic: "curling", lastResearchedAt: null }]
     render(<PetPushesPane />)
     fireEvent.click(screen.getByRole("button", { name: "Stop watching curling" }))
     expect(removeWatchTopic).toHaveBeenCalledWith("t1")
+  })
+
+  it("promises no more searches than it makes, and says when each topic was last checked", () => {
+    topics = [
+      { id: "t1", topic: "curling", lastResearchedAt: null },
+      { id: "t2", topic: "chess", lastResearchedAt: new Date(2026, 11, 22, 9, 5).getTime() },
+    ]
+    render(<PetPushesPane />)
+    expect(screen.getByText(/up to 5 of these.*Up to 20 topics/)).toBeInTheDocument()
+    expect(screen.getByText("Not checked yet")).toBeInTheDocument()
+    expect(screen.getByText(/Last checked 2026-12-22/)).toBeInTheDocument()
   })
 })

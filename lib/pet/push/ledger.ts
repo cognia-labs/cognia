@@ -16,12 +16,19 @@ export function ledgerToday(ledger: PetPushLedger, now: number): PetPushLedger {
   return ledger.day === day ? ledger : { ...ledger, day, briefs: 0, greeted: [] }
 }
 
+/** The conversation took a push: the gap to the next one runs, nothing is spent yet. */
+export function ledgerAfterAttempt(ledger: PetPushLedger, now: number): PetPushLedger {
+  return { ...ledgerToday(ledger, now), lastPushAt: Math.max(ledger.lastPushAt ?? 0, now) }
+}
+
 export function ledgerAfterPush(
   ledger: PetPushLedger,
   push: { kind: "greeting"; slot: PetGreetingSlot } | { kind: "brief" } | { kind: "offer" },
   now: number
 ): PetPushLedger {
-  const today = { ...ledgerToday(ledger, now), lastPushAt: now }
+  // The pet's answer to a push of yesterday may end after midnight.
+  if (ledger.day > localDayKey(now)) return ledger
+  const today = ledgerAfterAttempt(ledger, now)
   switch (push.kind) {
     case "greeting":
       return { ...today, greeted: [...today.greeted.filter((s) => s !== push.slot), push.slot] }

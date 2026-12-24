@@ -7,6 +7,8 @@ import type { PetTopicStanding } from "@/types/pet/push"
 import type { PetState, PetWatchTopic } from "@cognia/plugin-contract/types/pet/index"
 
 export const WATCH_LIST_LIMIT = 20
+/** Topics searched a day, the one left longest first. */
+export const RESEARCH_PER_DAY = 5
 export const TOPIC_MAX_CHARS = 120
 const SEEN_LIMIT = 50
 const DECLINED_LIMIT = 100
@@ -19,16 +21,19 @@ export function normalizeTopic(topic: string): string {
 const sameTopic = (a: string, b: string) =>
   normalizeTopic(a).toLocaleLowerCase() === normalizeTopic(b).toLocaleLowerCase()
 
+/** What the person said about `topic`, whether or not the list has room for it. */
 export function topicStandingIn(
   state: Pick<PetState, "watchList" | "declinedTopics">,
   topic: string
-): PetTopicStanding {
+): Exclude<PetTopicStanding, "full"> {
   if (state.watchList.some((entry) => sameTopic(entry.topic, topic))) return "watching"
   return state.declinedTopics.some((entry) => sameTopic(entry, topic)) ? "declined" : "open"
 }
 
 export async function topicStanding(topic: string): Promise<PetTopicStanding> {
-  return topicStandingIn(await getPetState(), topic)
+  const state = await getPetState()
+  const standing = topicStandingIn(state, topic)
+  return standing === "open" && state.watchList.length >= WATCH_LIST_LIMIT ? "full" : standing
 }
 
 export type AddTopicResult = "added" | "exists" | "full" | "empty"
@@ -87,26 +92,89 @@ export async function answerTopicOffer(topic: string, watch: boolean): Promise<P
   return topicStanding(topic)
 }
 
-/** The state after `topicId` was searched, with `urls` now known to the person. */
-export function afterResearch(
+/** The little of a search result the watch list remembers. */
+export interface WatchedPage {
+  title: string
+  url: string
+}
+
+/** Query fields that say where a click came from, not which page it is. */
+const TRACKING_FIELD = /^(utm_.*|gclid|fbclid|msclkid|yclid|igshid|mc_[ce]id|spm|ref_src)$/i
+/** A shorter title ("Home", "News") names no story. */
+const TITLE_MIN_CHARS = 8
+
+/** One spelling per page: no scheme, `www.`, tracking fields, fragment or trailing slash. */
+export function pageKey(url: string): string {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return url.trim()
+  }
+  const query = [...parsed.searchParams]
+    .filter(([name]) => !TRACKING_FIELD.test(name))
+    .map(([name, value]) => `${name}=${value}`)
+    .sort()
+    .join("&")
+  const host = parsed.host.replace(/^www\./, "")
+  return `${host}${parsed.pathname.replace(/\/+$/, "")}${query ? `?${query}` : ""}`
+}
+
+/** A headline without the site it ran on, or "" when it is too short to tell a story by. */
+export function titleKey(title: string): string {
+  const headline = title.replace(/\s+[|–—-]\s+[^|–—-]{1,40}$/, "")
+  const key = headline
+    .toLocaleLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()
+  return key.length < TITLE_MIN_CHARS ? "" : key
+}
+
+/** Those of `pages` that are not known yet, each story once. */
+export function unseenPages<T extends WatchedPage>(topic: PetWatchTopic, pages: readonly T[]): T[] {
+  const urls = new Set(topic.seenUrls.map(pageKey))
+  const titles = new Set(topic.seenTitles)
+  return pages.filter((page) => {
+    const url = pageKey(page.url)
+    const title = titleKey(page.title)
+    if (urls.has(url) || (title && titles.has(title))) return false
+    urls.add(url)
+    if (title) titles.add(title)
+    return true
+  })
+}
+
+const withTopic = (
   state: PetState,
   topicId: string,
-  urls: readonly string[],
-  now: number
+  change: (topic: PetWatchTopic) => PetWatchTopic
+): PetState => ({
+  ...state,
+  watchList: state.watchList.map((entry) => (entry.id === topicId ? change(entry) : entry)),
+})
+
+/** The state after `topicId` was searched, whatever came of it. */
+export function afterResearch(state: PetState, topicId: string, now: number): PetState {
+  return withTopic(state, topicId, (topic) => ({ ...topic, lastResearchedAt: now }))
+}
+
+/** The state once `pages` are nothing new to the person any more. */
+export function afterTold(
+  state: PetState,
+  topicId: string,
+  pages: readonly WatchedPage[]
 ): PetState {
-  return {
-    ...state,
-    watchList: state.watchList.map((entry) =>
-      entry.id === topicId
-        ? {
-            ...entry,
-            lastResearchedAt: now,
-            seenUrls: [
-              ...entry.seenUrls,
-              ...urls.filter((url) => !entry.seenUrls.includes(url)),
-            ].slice(-SEEN_LIMIT),
-          }
-        : entry
+  const newest = (known: readonly string[], added: readonly string[]) =>
+    [...new Set([...known, ...added.filter(Boolean)])].slice(-SEEN_LIMIT)
+  return withTopic(state, topicId, (topic) => ({
+    ...topic,
+    seenUrls: newest(
+      topic.seenUrls,
+      pages.map((page) => page.url)
     ),
-  }
+    seenTitles: newest(
+      topic.seenTitles ?? [],
+      pages.map((page) => titleKey(page.title))
+    ),
+  }))
 }

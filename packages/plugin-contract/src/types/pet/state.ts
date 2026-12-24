@@ -30,8 +30,10 @@ export interface PetWatchTopic {
   addedAt: number
   /** Epoch ms the topic was last searched; null before the first search. */
   lastResearchedAt: number | null
-  /** Result links already seen, newest last, at most 50. */
+  /** Pages the person was told of, or that had nothing new; newest last, at most 50. */
   seenUrls: string[]
+  /** Their titles, so the same story on another site is not news again. */
+  seenTitles?: string[]
 }
 
 export interface PetState {

@@ -7,7 +7,7 @@
 
 import { useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
-import { useTranslations } from "next-intl"
+import { useFormatter, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { BellIcon, MoonStarIcon, NewspaperIcon, XIcon } from "lucide-react"
 
@@ -20,6 +20,7 @@ import { getPetState } from "@/lib/db/pet"
 import {
   addWatchTopic,
   removeWatchTopic,
+  RESEARCH_PER_DAY,
   TOPIC_MAX_CHARS,
   WATCH_LIST_LIMIT,
 } from "@/lib/pet/push/watch-list"
@@ -106,7 +107,7 @@ export function PetPushesPane() {
           settingId="pet-pushes-watch"
           icon={<NewspaperIcon />}
           title={t("watch.title")}
-          description={t("watch.description", { max: WATCH_LIST_LIMIT })}
+          description={t("watch.description", { max: WATCH_LIST_LIMIT, perDay: RESEARCH_PER_DAY })}
         >
           <WatchList />
         </SettingsBlock>
@@ -117,6 +118,7 @@ export function PetPushesPane() {
 
 function WatchList() {
   const t = useTranslations("settings.pet.pushes.watch")
+  const format = useFormatter()
   const topics = useLiveQuery(async () => (await getPetState()).watchList, [])
   const [draft, setDraft] = useState("")
 
@@ -150,8 +152,22 @@ function WatchList() {
         <ul className="divide-y divide-border/60 rounded-md border" data-testid="pet-watch-list">
           {topics.map((entry) => (
             <li key={entry.id} className="flex items-center justify-between gap-2 px-3 py-1.5">
-              <span className="min-w-0 truncate text-sm" title={entry.topic}>
-                {entry.topic}
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm" title={entry.topic}>
+                  {entry.topic}
+                </span>
+                <span className="block text-xs text-muted-foreground">
+                  {entry.lastResearchedAt === null
+                    ? t("unchecked")
+                    : t("checked", {
+                        when: format.dateTime(new Date(entry.lastResearchedAt), {
+                          month: "short",
+                          day: "numeric",
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        }),
+                      })}
+                </span>
               </span>
               <Button
                 size="icon"

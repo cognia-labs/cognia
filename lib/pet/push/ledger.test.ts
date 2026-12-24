@@ -1,4 +1,4 @@
-import { ledgerAfterPush, ledgerToday, localDayKey } from "./ledger"
+import { ledgerAfterAttempt, ledgerAfterPush, ledgerToday, localDayKey } from "./ledger"
 
 const EMPTY = { day: "", briefs: 0, greeted: [], lastPushAt: null, lastOfferAt: null }
 const monday = new Date(2026, 11, 21, 9).getTime()
@@ -29,5 +29,15 @@ describe("the push ledger", () => {
       greeted: [],
       lastOfferAt: monday + 2,
     })
+  })
+
+  it("spends nothing on an attempt, and leaves today alone for an answer to yesterday", () => {
+    expect(ledgerAfterAttempt(EMPTY, monday)).toEqual({
+      ...EMPTY,
+      day: "2026-12-21",
+      lastPushAt: monday,
+    })
+    const today = ledgerAfterPush(EMPTY, { kind: "brief" }, tuesday)
+    expect(ledgerAfterPush(today, { kind: "brief" }, monday)).toBe(today)
   })
 })

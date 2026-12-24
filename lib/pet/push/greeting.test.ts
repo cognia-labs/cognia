@@ -13,30 +13,57 @@ describe("greetings", () => {
     [23, null],
   ])("at %i o'clock the slot is %s", (hour, slot) => expect(greetingSlotAt(at(hour))).toBe(slot))
 
-  const tasks = [
-    { name: "Backup", nextRunAt: at(20), lastRunAt: at(1, 21) },
-    { name: "Digest", nextRunAt: at(9), lastRunAt: at(2) },
-    { name: "Review", nextRunAt: at(10, 23), lastRunAt: null },
-    { name: "Idle", nextRunAt: null, lastRunAt: null },
-  ]
+  const agenda = {
+    planned: [
+      { name: "Backup", at: at(20) },
+      { name: "Digest", at: at(9) },
+      { name: "Review", at: at(10, 23) },
+    ],
+    ran: [
+      { name: "Yesterday", at: at(12, 21), ok: true },
+      { name: "Digest", at: at(9), ok: true },
+      { name: "Sync", at: at(10), ok: true },
+      { name: "Sync", at: at(12), ok: false },
+    ],
+    waiting: ["Approve the release"],
+  }
+  const nothing = { planned: [], ran: [], waiting: [] }
 
-  it("mentions what is still to come in the morning, soonest first", () => {
-    expect(greetingAgenda("morning", tasks, at(8))).toBe("Today 09:00 Digest\nToday 20:00 Backup")
-  })
-
-  it("mentions what ran and what tomorrow holds in the evening", () => {
-    expect(greetingAgenda("evening", tasks, at(18))).toBe(
-      "Ran today: Digest\nTomorrow 10:00 Review"
+  it("mentions in the morning what is still to come, soonest first, and what waits", () => {
+    expect(greetingAgenda("morning", agenda, at(8))).toBe(
+      "Today 09:00 Digest\nToday 20:00 Backup\nWaits on them: Approve the release"
     )
   })
 
-  it("is empty when nothing is planned, and never a long list", () => {
-    expect(greetingAgenda("morning", [], at(8))).toBe("")
+  it("mentions in the evening how the day went, each task as it last went, and tomorrow", () => {
+    expect(greetingAgenda("evening", agenda, at(18))).toBe(
+      "Failed today: Sync\nDone today: Digest\nTomorrow 10:00 Review"
+    )
+  })
+
+  it("is empty when there is nothing, and never a long list that hides the rest", () => {
+    expect(greetingAgenda("morning", nothing, at(8))).toBe("")
     const many = Array.from({ length: 30 }, (_, index) => ({
       name: `T${index}`,
-      nextRunAt: at(9) + index,
-      lastRunAt: null,
+      at: at(9) + index,
     }))
-    expect(greetingAgenda("morning", many, at(8)).split("\n")).toHaveLength(8)
+    const morning = greetingAgenda(
+      "morning",
+      { ...nothing, planned: many, waiting: ["a", "b", "c", "d"] },
+      at(8)
+    ).split("\n")
+    expect(morning).toHaveLength(8)
+    expect(morning.slice(-3)).toEqual(["a", "b", "c"].map((name) => `Waits on them: ${name}`))
+    const evening = greetingAgenda(
+      "evening",
+      {
+        ...nothing,
+        ran: many.map((run) => ({ ...run, ok: true })),
+        planned: [{ name: "Review", at: at(10, 23) }],
+      },
+      at(18)
+    ).split("\n")
+    expect(evening).toHaveLength(8)
+    expect(evening.at(-1)).toBe("Tomorrow 10:00 Review")
   })
 })

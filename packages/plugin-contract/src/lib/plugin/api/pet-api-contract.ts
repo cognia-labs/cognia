@@ -53,9 +53,22 @@ export interface PluginPetDelivery {
  * - `stopped`: the person takes no more messages from this plugin.
  * - `dnd`, `quiet`: do not disturb runs, or it is the pet's quiet hours.
  * - `cap`: this plugin already delivered three messages today.
+ * - `failed`: it could not be saved. It does not count toward the three.
  */
 export type PluginPetDeliveryRefusal =
-  "missing-capability" | "pet-unavailable" | "empty" | "stopped" | "dnd" | "quiet" | "cap"
+  | "missing-capability"
+  | "pet-unavailable"
+  | "empty"
+  | "stopped"
+  | "dnd"
+  | "quiet"
+  | "cap"
+  | "failed"
 
+/**
+ * `queued` says the pet is in the middle of a turn: the message is left once
+ * that ends, unless the person stops the plugin, asks for quiet or changes the
+ * pet first.
+ */
 export type PluginPetDeliveryResult =
-  { delivered: true } | { delivered: false; reason: PluginPetDeliveryRefusal }
+  { delivered: true; queued?: true } | { delivered: false; reason: PluginPetDeliveryRefusal }

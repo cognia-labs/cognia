@@ -7,7 +7,9 @@ jest.mock("next/navigation", () => ({ useRouter: () => ({ push }) }))
 
 let lookResult: { look: unknown; state: unknown } = { look: null, state: undefined }
 const usePetPushes = jest.fn()
-jest.mock("@/hooks/pet/use-pet-pushes", () => ({ usePetPushes: () => usePetPushes() }))
+jest.mock("@/hooks/pet/use-pet-pushes", () => ({
+  usePetPushes: (waiting: string[]) => usePetPushes(waiting),
+}))
 jest.mock("@/hooks/pet/use-pet-look", () => ({ usePetLook: () => lookResult }))
 
 let tray: PetActivity = NO_PET_ACTIVITY

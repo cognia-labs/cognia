@@ -3,7 +3,9 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 const port = {
   openSettings: jest.fn(),
   topicStanding: jest.fn(async () => "open"),
-  answerTopic: jest.fn(async (_topic: string, watch: boolean) => (watch ? "watching" : "declined")),
+  answerTopic: jest.fn(async (_topic: string, watch: boolean): Promise<string> =>
+    watch ? "watching" : "declined"
+  ),
 }
 jest.mock("@/lib/modules/ports", () => ({ loadPort: async () => port }))
 const toastError = jest.fn()
@@ -44,6 +46,18 @@ describe("PetPushRow", () => {
     fireEvent.click(await screen.findByRole("button", { name: "No thanks" }))
     await waitFor(() => expect(toastError).toHaveBeenCalled())
     expect(screen.getByRole("button", { name: "Watch it" })).toBeEnabled()
+  })
+
+  it("says that the list is full and where to edit it, and follows the edit", async () => {
+    port.answerTopic.mockResolvedValueOnce("full")
+    render(<PetPushRow push={{ kind: "offer", topic: "curling" }} />)
+    fireEvent.click(await screen.findByRole("button", { name: "Watch it" }))
+    expect(await screen.findByRole("status")).toHaveTextContent("The watch list is full")
+    fireEvent.click(screen.getByRole("button", { name: "Edit the list" }))
+    await waitFor(() => expect(port.openSettings).toHaveBeenCalledWith("pushes"))
+    port.topicStanding.mockResolvedValueOnce("watching")
+    act(() => void window.dispatchEvent(new Event("focus")))
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("On the watch list"))
   })
 
   it("asks the surface's own pet when it brings one", async () => {

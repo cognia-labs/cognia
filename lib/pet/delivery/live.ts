@@ -43,28 +43,45 @@ export const petDeliveryDeps: PetDeliveryDeps = {
   conversationId: () => readTopic("pet.conversation")?.conversationId ?? null,
   quietHours: () => (petSettingsView.get()?.petSettings?.push ?? DEFAULT_PET_PUSH).quietHours,
   updateState: updatePetState,
-  whenIdle(conversationId, run) {
-    if (!isBusy(conversationId)) {
-      run()
-      return
-    }
-    const stop = useChatStore.subscribe(() => {
-      if (isBusy(conversationId)) return
-      stop()
-      run()
+  isBusy,
+  whenIdle(conversationId) {
+    if (!isBusy(conversationId)) return Promise.resolve()
+    return new Promise((resolve) => {
+      const stop = useChatStore.subscribe(() => {
+        if (isBusy(conversationId)) return
+        stop()
+        resolve()
+      })
     })
   },
   async write(conversationId, message, preview) {
     // An open conversation saves the list it holds: the row has to be in it
     // before the next turn does.
-    if (useChatStore.getState().sessions[conversationId]) {
-      useChatStore.getState().appendSessionMessage(conversationId, message)
+    const open = () => useChatStore.getState().sessions[conversationId]
+    if (open()) useChatStore.getState().appendSessionMessage(conversationId, message)
+    try {
+      await commitMessageDelta(conversationId, { upserts: [message] })
+    } catch (error) {
+      // Not left after all: it must not stay on screen as if it were, nor ride
+      // along in what the next turn saves.
+      const slice = open()
+      if (slice) {
+        useChatStore.getState().replaceSessionMessages(
+          conversationId,
+          slice.messages.filter((row) => row.id !== message.id)
+        )
+      }
+      throw error
     }
-    await commitMessageDelta(conversationId, { upserts: [message] })
-    const createdAt = (message.metadata as { createdAt: number }).createdAt
-    const parts = [{ type: "text", text: preview }] as UIMessage["parts"]
-    await stampSessionLastMessage(conversationId, { parts, createdAt })
-    if (!isWatched(conversationId)) await bumpUnread(conversationId)
+    // The message is there. A preview or badge that lags behind loses nothing.
+    try {
+      const createdAt = (message.metadata as { createdAt: number }).createdAt
+      const parts = [{ type: "text", text: preview }] as UIMessage["parts"]
+      await stampSessionLastMessage(conversationId, { parts, createdAt })
+      if (!isWatched(conversationId)) await bumpUnread(conversationId)
+    } catch (error) {
+      console.warn("a pet delivery was left without its preview", error)
+    }
   },
 }
 

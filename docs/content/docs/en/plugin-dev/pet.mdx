@@ -118,12 +118,17 @@ const result = await ctx.pet.deliver({
   link: "https://example.org/digest",
 })
 if (!result.delivered) console.log(result.reason)
+else if (result.queued) console.log("left once the pet has finished its turn")
 ```
 
 The message appears in the pet's conversation as a card under your plugin's name.
 It is shown word for word as plain text: no Markdown, no images, no buttons.
 Text past 4,000 characters is cut, and a link that is not http or https is left out.
 It starts no turn and raises no system notification; the pet knows of it and the person can ask about it.
+
+`delivered: true` means the message is saved.
+With `queued: true` the pet is in the middle of a turn, and the message is left when that ends.
+It is weighed again then, so it is dropped if the person stopped your plugin, asked for quiet or changed the pet in the meantime.
 
 A refusal does not throw, and the message is not kept for later.
 
@@ -135,5 +140,6 @@ A refusal does not throw, and the message is not kept for later.
 | `stopped` | The person takes no more messages from your plugin |
 | `dnd`, `quiet` | Do not disturb runs, or it is the pet's quiet hours |
 | `cap` | Your plugin already delivered three messages today |
+| `failed` | It could not be saved; it does not count toward the three |
 
 Calls are also rate limited (`pet:deliver`, a burst of ten); past that `deliver` throws a `RateLimitError`.

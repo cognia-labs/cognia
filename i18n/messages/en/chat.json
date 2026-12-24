@@ -3795,6 +3795,8 @@
       "decline": "No thanks",
       "watching": "On the watch list",
       "declined": "Not watching",
+      "full": "The watch list is full",
+      "manage": "Edit the list",
       "failed": "That didn't work. Try again."
     }
   },

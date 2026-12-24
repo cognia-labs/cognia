@@ -5,15 +5,23 @@ const engine = {
   activity: jest.fn(),
   tick: jest.fn(async () => {}),
   taskDue: jest.fn(async () => {}),
+  stop: jest.fn(),
 }
-jest.mock("@/lib/pet/push/engine", () => ({ createPetPushEngine: () => engine }))
+let engineDeps: { agenda(): Promise<unknown> } | null = null
+jest.mock("@/lib/pet/push/engine", () => ({
+  createPetPushEngine: (deps: typeof engineDeps) => {
+    engineDeps = deps
+    return engine
+  },
+}))
 jest.mock("@/lib/pet/push/live", () => ({ petPushDeps: {} }))
-let due: ((event: { taskId: string }) => void) | null = null
-const stopDue = jest.fn()
-jest.mock("@/lib/scheduler/daemon-bridge", () => ({
-  listenTaskDue: async (handler: typeof due) => {
-    due = handler
-    return stopDue
+type Run = { taskId: string; status: string; triggerSource: string }
+let run: ((event: { execution: Run }) => void) | null = null
+const stopRuns = jest.fn()
+jest.mock("@/lib/scheduler/task-scheduler", () => ({
+  subscribeToTaskExecutions: (handler: typeof run) => {
+    run = handler
+    return stopRuns
   },
 }))
 let card: ((open: boolean) => void) | null = null
@@ -37,7 +45,10 @@ const deps = {
   now: () => now,
   conversationId: () => "c1",
   isBusy: (id: string) => useChatStore.getState().sessions[id]?.status === "streaming",
+  agenda: async () => ({ planned: [], ran: [], waiting: [] }),
 } as never
+const began = (triggerSource: string, status = "running") =>
+  run!({ execution: { taskId: "t1", status, triggerSource } })
 const status = (id: string, value: string) =>
   act(() => useChatStore.setState({ sessions: { [id]: { status: value } } } as never))
 
@@ -50,7 +61,7 @@ afterEach(() => jest.useRealTimers())
 
 describe("usePetPushes", () => {
   it("tells the engine the person is there, not every keystroke", () => {
-    renderHook(() => usePetPushes(deps))
+    renderHook(() => usePetPushes([], deps))
     window.dispatchEvent(new Event("keydown"))
     window.dispatchEvent(new Event("pointerdown"))
     expect(engine.activity).toHaveBeenCalledTimes(1)
@@ -61,11 +72,31 @@ describe("usePetPushes", () => {
     expect(engine.activity).toHaveBeenCalledTimes(2)
   })
 
-  it("looks every minute, when a task is due and once the pet's turn is over", async () => {
-    const { unmount } = renderHook(() => usePetPushes(deps))
+  it("reminds of planned runs the scheduler began, and of nothing else it records", async () => {
+    renderHook(() => usePetPushes([], deps))
     await act(async () => {})
-    due!({ taskId: "t1" })
-    expect(engine.taskDue).toHaveBeenCalledWith("t1")
+    for (const source of ["event", "run-now", "retry", "dependency", "backfill"]) began(source)
+    began("schedule", "skipped")
+    began("schedule", "completed")
+    expect(engine.taskDue).not.toHaveBeenCalled()
+    began("schedule")
+    expect(engine.taskDue).toHaveBeenLastCalledWith("t1")
+    began("catch-up")
+    expect(engine.taskDue).toHaveBeenLastCalledWith("t1", { catchUp: true })
+  })
+
+  it("hands the greeting what waits on the person now", async () => {
+    const { rerender } = renderHook(({ waiting }) => usePetPushes(waiting, deps), {
+      initialProps: { waiting: ["Review"] },
+    })
+    await expect(engineDeps!.agenda()).resolves.toMatchObject({ waiting: ["Review"] })
+    rerender({ waiting: ["Ship it"] })
+    await expect(engineDeps!.agenda()).resolves.toMatchObject({ waiting: ["Ship it"] })
+  })
+
+  it("looks every minute and once the pet's turn is over", async () => {
+    const { unmount } = renderHook(() => usePetPushes([], deps))
+    await act(async () => {})
     status("c1", "streaming")
     status("other", "idle")
     engine.tick.mockClear()
@@ -77,7 +108,8 @@ describe("usePetPushes", () => {
     expect(engine.tick).toHaveBeenCalledTimes(2)
 
     unmount()
-    expect(stopDue).toHaveBeenCalled()
+    expect(stopRuns).toHaveBeenCalled()
+    expect(engine.stop).toHaveBeenCalled()
     expect(stopCard).toHaveBeenCalled()
     now += 60_000
     window.dispatchEvent(new Event("keydown"))

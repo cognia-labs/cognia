@@ -105,7 +105,6 @@ function usePetConversationUnread(conversationId: string | null): PetFigureUnrea
 export function PetMainRuntime({ settings }: { settings: Readonly<AppSettings> }) {
   const router = useRouter()
   const { look, state } = usePetLook(settings)
-  usePetPushes()
   const dndUntil = state?.dndUntil ?? null
   const conversationId = useTopic("pet.conversation")?.conversationId ?? null
   const unread = usePetConversationUnread(conversationId)
@@ -114,6 +113,15 @@ export function PetMainRuntime({ settings }: { settings: Readonly<AppSettings> }
   // The activity tray's highest state shows through while it rests.
   const tray = usePetActivity(conversationId)
   const trayTop = highestPetActivity(tray)
+  usePetPushes(
+    useMemo(
+      () =>
+        tray.rows
+          .flatMap((row) => (row.section === "needs-you" ? [row.title] : []))
+          .filter(Boolean),
+      [tray]
+    )
+  )
   const [callPhase, setCallPhase] = useState<LiveVoiceCallPhase | null>(null)
   const activity = useChatStore((s) =>
     petFigureActivityOf(

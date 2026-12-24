@@ -448,7 +448,7 @@
       "description": "They arrive in the pet's conversation and never as a system notification.",
       "greeting": {
         "label": "Greetings",
-        "description": "Good morning and good evening, once each, when you first show up. The pet may mention what your scheduled tasks have planned."
+        "description": "Good morning and good evening, once each, when you first show up. The pet may mention your scheduled tasks and what waits for you."
       },
       "brief": {
         "label": "Interest briefs",
@@ -467,10 +467,12 @@
     },
     "watch": {
       "title": "Watched topics",
-      "description": "The pet searches the web for these once a day each. Up to {max}.",
+      "description": "Each day the pet searches the web for up to {perDay} of these, starting with the one it checked longest ago. Up to {max} topics.",
       "placeholder": "A product, a team, a field…",
       "add": "Add topic",
       "remove": "Stop watching {topic}",
+      "checked": "Last checked {when}",
+      "unchecked": "Not checked yet",
       "empty": "Nothing yet. Add a topic, or take the pet up on one it offers.",
       "exists": "That topic is already on the list.",
       "full": "The list holds {max} topics. Remove one first.",
