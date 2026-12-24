@@ -40,15 +40,3 @@ export const WithFailures: Story = {
     })
   },
 }
-
-// Global view across workflows (no `workflowId` scope).
-export const GlobalScope: Story = {
-  beforeEach: async () => {
-    await seedDb(async (db) => {
-      await db.workflowRuns.bulkPut([
-        makeRun({ workflowId: "wf_a", status: "failed", error: { message: "boom" } }),
-        makeRun({ workflowId: "wf_b", status: "failed", error: { message: "kaboom" } }),
-      ])
-    })
-  },
-}

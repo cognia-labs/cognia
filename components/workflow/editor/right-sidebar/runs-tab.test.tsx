@@ -40,6 +40,9 @@ const messages = {
       revealOnCanvas: "Reveal on canvas",
       notFound: "Run not found.",
       stepRunNotFound: "No recorded run of this workflow reached that step.",
+      loadMore: "Load more ({count} remaining)",
+      eventsShownOf: "Showing {shown} of {total} events",
+      loadMoreEvents: "Load more events",
     },
   },
 }
@@ -114,6 +117,37 @@ describe("RunsTab", () => {
     expect(await screen.findByTestId("runs-tab-detail")).toBeInTheDocument()
     fireEvent.click(screen.getByLabelText("Back to runs"))
     await waitFor(() => expect(screen.getByTestId("runs-tab")).toBeInTheDocument())
+  })
+
+  it("lists the newest fifty runs and loads the rest on demand", async () => {
+    await getDb().workflowRuns.bulkPut(
+      Array.from({ length: 60 }, (_, i) => ({ ...runRow(), id: `run_${i}`, startedAt: i }))
+    )
+    mount()
+    expect(await screen.findByTestId("runs-tab-row-run_59")).toBeInTheDocument()
+    expect(screen.getAllByTestId(/^runs-tab-row-/)).toHaveLength(50)
+    fireEvent.click(screen.getByRole("button", { name: "Load more (10 remaining)" }))
+    expect(await screen.findByTestId("runs-tab-row-run_0")).toBeInTheDocument()
+    expect(screen.queryByTestId("runs-tab-load-more")).not.toBeInTheDocument()
+  })
+
+  it("reads a bounded part of a long run's log and loads the rest on demand", async () => {
+    await getDb().workflowRuns.put(runRow())
+    await getDb().workflowRunEvents.bulkPut(
+      Array.from({ length: 2_001 }, (_, i) => ({
+        id: `e${i}`,
+        runId: "run_1",
+        stepId: "n_step",
+        type: "step_stream",
+        ts: i,
+      })) as never
+    )
+    mount()
+    fireEvent.click(await screen.findByTestId("runs-tab-row-run_1"))
+    expect(await screen.findByText("Showing 2000 of 2001 events")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Load more events" }))
+    await waitFor(() => expect(screen.queryByTestId("runs-tab-truncated")).not.toBeInTheDocument())
+    expect(screen.getByTestId("step-detail")).toBeInTheDocument()
   })
 
   it("says a run is gone when it is deleted while its detail is open", async () => {

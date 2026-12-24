@@ -73,7 +73,7 @@ export class IdempotencyCache extends StepMemoCache {
    * boot to find where a crashed run should resume.
    */
   static async hydrate(runId: string): Promise<IdempotencyCache> {
-    const events = await listRunEvents(runId)
+    const events = await listRunEvents(runId, "step_completed")
     return new IdempotencyCache().hydrateFrom(stepCompletionsFromRunEvents(events))
   }
 }

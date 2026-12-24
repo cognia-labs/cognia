@@ -10,7 +10,10 @@ import {
 } from "@/lib/db/execution-runs"
 import { listForWorkflow } from "@/lib/db/workflow-fanout-subscriptions"
 import { topoSort } from "@/lib/workflow/runtime/topo-sort"
-import { mapWorkflowRunEvent } from "@/lib/execution/sources/workflow"
+import {
+  mapWorkflowRunEvent,
+  PROJECTED_WORKFLOW_EVENT_TYPES,
+} from "@/lib/execution/sources/workflow"
 import type { WorkflowFanoutSubscriptionRow } from "@/lib/db/connector-types"
 import type {
   WorkflowRunEventRow,
@@ -377,7 +380,10 @@ export function startWorkflowExecutionBridge(): () => void {
         if (candidateSignature && settledTerminalSignatures.get(run.id) === candidateSignature) {
           return
         }
-        const events = await db.workflowRunEvents.where("runId").equals(run.id).toArray()
+        const events = await db.workflowRunEvents
+          .where("[runId+type]")
+          .anyOf(PROJECTED_WORKFLOW_EVENT_TYPES.map((type) => [run.id, type]))
+          .toArray()
         // Only cache the terminal signature once the durable terminal event is
         // present — orchestrator/cancel-run commit `workflowRuns.status` before
         // appending `run_completed`/`run_failed`/`run_cancelled`.

@@ -112,10 +112,16 @@
       "replayedBadge": "已重放 ×{count}",
       "resume": "续跑",
       "resumeStarted": "已开始续跑",
+      "showMore": "显示更多（{count}）",
       "title": "失败的运行（{count}）",
       "unknownError": "运行失败"
     },
     "empty": "暂无运行记录。运行工作流后将在此显示执行历史。",
+    "eventsShown": "已显示前 {shown} 条事件",
+    "eventsShownOf": "已显示 {shown} / {total} 条事件",
+    "hostUnreachable": "无法连接保存此运行的主机。",
+    "loadMore": "加载更多（还有 {count} 条）",
+    "loadMoreEvents": "加载更多事件",
     "notFound": "未找到该运行。",
     "revealOnCanvas": "在画布中定位",
     "stepRunNotFound": "此工作流没有到达该步骤的运行记录。"

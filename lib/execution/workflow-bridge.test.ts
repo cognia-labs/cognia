@@ -666,6 +666,44 @@ describe("workflow execution bridge", () => {
       expect(await getDb().executionRuns.get("execution:workflow:wf-run-ui")).toBeDefined()
     })
   })
+
+  it("follows a streaming run without reading what it streams", async () => {
+    const row = workflowRun({ id: "wf-run-stream" })
+    const event = (sequence: number, type: "step_started" | "step_stream" | "step_completed") => ({
+      id: `e${sequence}`,
+      runId: row.id,
+      sequence,
+      ts: sequence,
+      type,
+      stepId: "step-1",
+    })
+    const db = getDb()
+    await db.workflowRuns.put(row)
+    await db.workflowRunEvents.bulkPut([
+      event(1, "step_started"),
+      ...Array.from({ length: 50 }, (_, i) => event(i + 2, "step_stream")),
+    ])
+    const read: string[] = []
+    const onRead = (event: { type: string }) => {
+      read.push(event.type)
+      return event
+    }
+    db.workflowRunEvents.hook("reading", onRead as never)
+    const steps = async () =>
+      (await db.executionRunEvents.where("runId").equals(workflowExecutionRunId(row.id)).toArray())
+        .map((projected) => projected.type)
+        .filter((type) => type.startsWith("step."))
+    try {
+      startWorkflowExecutionBridge()
+      await waitFor(async () => expect(await steps()).toEqual(["step.started"]))
+      await db.workflowRunEvents.put(event(52, "step_completed"))
+      await waitFor(async () => expect(await steps()).toHaveLength(2))
+    } finally {
+      db.workflowRunEvents.hook("reading").unsubscribe(onRead as never)
+    }
+    expect(read).toContain("step_completed")
+    expect(read).not.toContain("step_stream")
+  })
 })
 
 it("refuses a new typed workflow with a missing Host calling run", async () => {

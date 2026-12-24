@@ -74587,10 +74587,16 @@
         "replayedBadge": "replayed ×{count}",
         "resume": "Resume",
         "resumeStarted": "Resume started",
+        "showMore": "Show more ({count})",
         "title": "Failed runs ({count})",
         "unknownError": "Run failed"
       },
       "empty": "No runs yet. Run the workflow to see its execution history here.",
+      "eventsShown": "Showing the first {shown} events",
+      "eventsShownOf": "Showing {shown} of {total} events",
+      "hostUnreachable": "The host that has this run cannot be reached.",
+      "loadMore": "Load more ({count} remaining)",
+      "loadMoreEvents": "Load more events",
       "notFound": "Run not found.",
       "revealOnCanvas": "Reveal on canvas",
       "stepRunNotFound": "No recorded run of this workflow reached that step."

@@ -1,5 +1,8 @@
 import type { AppendRunEventInput } from "@/lib/db/execution-runs"
-import type { WorkflowRunEventRow } from "@cognia/plugin-contract/types/workflow/visual"
+import type {
+  RunEventType,
+  WorkflowRunEventRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 function text(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined
@@ -16,6 +19,27 @@ function errorMessage(payload: unknown): string {
   const nested = record(error)
   return text(nested.message) ?? text(row.message) ?? "Workflow failed"
 }
+
+/**
+ * The events {@link mapWorkflowRunEvent} has something to say about. Streamed
+ * output, by far the most of a run's log, is not among them, so the bridge
+ * neither reads it nor wakes for it.
+ */
+export const PROJECTED_WORKFLOW_EVENT_TYPES = [
+  "run_started",
+  "run_progress",
+  "run_completed",
+  "run_failed",
+  "run_cancelled",
+  "step_started",
+  "step_completed",
+  "step_failed",
+  "step_skipped",
+  "step_retrying",
+  "step_commentary",
+  "step.long_running.checkpoint",
+  "step.long_running.progress",
+] as const satisfies readonly RunEventType[]
 
 /** Map the durable workflow event log into the shared semantic journal. */
 export function mapWorkflowRunEvent(

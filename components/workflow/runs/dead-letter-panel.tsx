@@ -2,8 +2,8 @@
 
 /**
  * Dead-letter panel (run-fallback A3) — the recovery surface for terminally
- * failed runs. Lists unacknowledged `status: "failed"` runs (via the existing
- * `status` index — no schema change) and offers three reuse-backed actions:
+ * failed runs. Lists the workflow's unacknowledged `status: "failed"` runs, the
+ * newest first and a page at a time, and offers three reuse-backed actions:
  *
  *   • Replay      → Execution Authority against the original immutable version.
  *   • Resume      → Execution Authority from the failed step, reusing the
@@ -26,17 +26,21 @@ import { retryWorkflowRun } from "@/lib/workflow/runtime/execution-authority"
 import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { formatRunStartedAt } from "./format"
 
+/** Failed runs shown at first, and how many each "show more" adds. */
+const DEAD_LETTERS_PAGE = 10
+
 export interface DeadLetterPanelProps {
-  /** Scope to one workflow; omit for a global dead-letter view. */
-  workflowId?: string
+  workflowId: string
 }
 
 export function DeadLetterPanel({ workflowId }: DeadLetterPanelProps) {
   const t = useTranslations("workflowEditor.runs.deadLetter")
-  const rows = useLiveQuery(() => listDeadLetters(workflowId), [workflowId])
+  const [limit, setLimit] = useState(DEAD_LETTERS_PAGE)
+  const page = useLiveQuery(() => listDeadLetters(workflowId, limit), [workflowId, limit])
   const [busyId, setBusyId] = useState<string | null>(null)
 
-  if (!rows || rows.length === 0) return null
+  if (!page || page.total === 0) return null
+  const { rows, total } = page
 
   const replay = async (row: WorkflowRunRow) => {
     setBusyId(row.id)
@@ -87,7 +91,7 @@ export function DeadLetterPanel({ workflowId }: DeadLetterPanelProps) {
       <div className="flex items-center gap-2 px-3 py-2">
         <AlertTriangleIcon className="size-3.5 text-destructive" aria-hidden="true" />
         <span className="flex-1 text-xs font-semibold uppercase tracking-wide text-destructive">
-          {t("title", { count: rows.length })}
+          {t("title", { count: total })}
         </span>
       </div>
       <ul className="divide-y divide-destructive/10">
@@ -143,6 +147,20 @@ export function DeadLetterPanel({ workflowId }: DeadLetterPanelProps) {
           </li>
         ))}
       </ul>
+      {total > rows.length ? (
+        <div className="flex justify-center px-3 pb-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-6 px-2 text-[11px]"
+            onClick={() => setLimit(rows.length + DEAD_LETTERS_PAGE)}
+            data-testid="dead-letter-show-more"
+          >
+            {t("showMore", { count: total - rows.length })}
+          </Button>
+        </div>
+      ) : null}
     </section>
   )
 }

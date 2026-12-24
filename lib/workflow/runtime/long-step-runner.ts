@@ -181,7 +181,7 @@ export function runLongStep<T, S>(opts: LongStepOptions<T, S>): LongStepHandle<T
     if (opts.onResume) {
       let events: WorkflowRunEventRow[] = []
       try {
-        events = await listRunEvents(opts.runId)
+        events = await listRunEvents(opts.runId, "step.long_running.checkpoint")
       } catch (err) {
         console.warn("runLongStep: resume lookup failed; starting fresh", err)
         events = []
@@ -228,7 +228,7 @@ export async function resumeLongStep(
   if (!resumer) {
     return { ok: false, reason: `no resumer registered for key '${resumerKey}'` }
   }
-  const events = await listRunEvents(runId)
+  const events = await listRunEvents(runId, "step.long_running.checkpoint")
   const latest = findLatestCheckpoint(events, stepId)
   if (!latest) return null
   try {
@@ -244,10 +244,6 @@ export async function resumeLongStep(
   }
 }
 
-/**
- * Read the latest checkpoint payload for a step out of an event log slice.
- * Exported for tests + the resume-controller's introspection.
- */
 /**
  * The checkpoint an approval wait (authored node or risk gate) recorded for
  * ONE approval id. Loop iterations of the same step share the step id, so
@@ -273,6 +269,9 @@ export function findApprovalCheckpoint(
   return null
 }
 
+/**
+ * Read the latest checkpoint payload for a step out of an event log slice.
+ */
 export function findLatestCheckpoint(
   events: WorkflowRunEventRow[],
   stepId: string

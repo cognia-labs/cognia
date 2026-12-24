@@ -598,6 +598,28 @@ describe("collectUnauthorizedCycleNodes", () => {
 })
 
 describe("collectGraphIntegrityIssues", () => {
+  it("reads each edge a fixed number of times, however many edges there are", () => {
+    const readsPerEdge = (edgeCount: number) => {
+      let reads = 0
+      const [trigger, step] = baseWorkflow().nodes
+      const nodes = Array.from({ length: edgeCount + 1 }, (_, i) => ({
+        ...(i === 0 ? trigger : step),
+        id: `n${i}`,
+      }))
+      const edges = Array.from({ length: edgeCount }, (_, i) => ({
+        id: `e${i}`,
+        get source() {
+          reads += 1
+          return `n${i}`
+        },
+        target: `n${i + 1}`,
+      }))
+      expect(collectGraphIntegrityIssues(baseWorkflow({ nodes, edges }))).toEqual([])
+      return reads / edgeCount
+    }
+    expect(readsPerEdge(200)).toBe(readsPerEdge(20))
+  })
+
   it("returns no issues for a well-formed workflow", () => {
     expect(collectGraphIntegrityIssues(baseWorkflow())).toEqual([])
   })

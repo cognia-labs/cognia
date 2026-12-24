@@ -180,7 +180,7 @@ export async function applyNodeRiskGate(input: RiskGateInput): Promise<void> {
   let requestedAt = Date.now()
   let fresh = true
   try {
-    const events = await listRunEvents(runId)
+    const events = await listRunEvents(runId, "step.long_running.checkpoint")
     const prior = findApprovalCheckpoint(events, node.id, RISK_GATE_CHECKPOINT_KEY, id)
     if (prior) {
       requestedAt = prior.requestedAt

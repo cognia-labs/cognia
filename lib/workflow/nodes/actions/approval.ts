@@ -67,7 +67,7 @@ export async function runApprovalRequest(ctx: StepExecutionContext): Promise<Ste
   let requestedAt = Date.now()
   let fresh = true
   try {
-    const events = await listRunEvents(ctx.runId)
+    const events = await listRunEvents(ctx.runId, "step.long_running.checkpoint")
     const prior = findApprovalCheckpoint(events, ctx.stepId, APPROVAL_CHECKPOINT_KEY, id)
     if (prior) {
       requestedAt = prior.requestedAt

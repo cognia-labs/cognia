@@ -10,6 +10,7 @@ import {
   createRunLogger,
   enqueueRunEvent,
   listRunEvents,
+  readStepOutputs,
 } from "./event-log"
 import { listUsageForSession } from "@/lib/db/session-usage"
 import { getDb } from "@/lib/db/schema"
@@ -224,6 +225,43 @@ describe("event-log ts monotonicity", () => {
     const events = await listRunEvents("run_a")
     expect(events).toHaveLength(1)
     expect(events[0].stepId).toBe("x")
+  })
+})
+
+describe("reading one type of event", () => {
+  beforeEach(async () => {
+    await appendEvents([
+      { runId: "run_t", type: "step_started", stepId: "a", payload: { inputs: "large" } },
+      { runId: "run_t", type: "step_stream", stepId: "a", payload: { delta: "x" } },
+      { runId: "run_t", type: "step_completed", stepId: "a", payload: { output: 1 } },
+      { runId: "run_t", type: "step_failed", stepId: "b", payload: { message: "boom" } },
+      { runId: "run_t", type: "step_completed", stepId: "c", payload: {} },
+      { runId: "run_t", type: "step_completed", stepId: "a", payload: { output: 2 } },
+      { runId: "run_other", type: "step_completed", stepId: "a", payload: { output: 3 } },
+    ])
+  })
+
+  it("reads that type of that run in time order and leaves the rest", async () => {
+    const onRead = jest.fn((row: unknown) => row)
+    const { workflowRunEvents } = getDb()
+    workflowRunEvents.hook("reading", onRead)
+    try {
+      const events = await listRunEvents("run_t", "step_completed")
+      expect(events.map((event) => [event.stepId, event.payload])).toEqual([
+        ["a", { output: 1 }],
+        ["c", {}],
+        ["a", { output: 2 }],
+      ])
+      expect(onRead).toHaveBeenCalledTimes(3)
+    } finally {
+      workflowRunEvents.hook.reading.unsubscribe(onRead)
+    }
+    expect(await listRunEvents("run_t")).toHaveLength(6)
+  })
+
+  it("readStepOutputs keeps the last output of each completed step", async () => {
+    expect(await readStepOutputs("run_t")).toEqual({ a: 2 })
+    expect(await readStepOutputs("run_absent")).toEqual({})
   })
 })
 

@@ -7,7 +7,7 @@ jest.mock("./orchestrator", () => ({
   runWorkflow: (...args: unknown[]) => runWorkflowMock(...args),
 }))
 
-import { getRunStepOutputs, runFromStep } from "./run-from-step"
+import { runFromStep } from "./run-from-step"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import type {
@@ -63,31 +63,6 @@ const workflow: VisualWorkflow = {
     retryDefaults: { attempts: 1, backoff: "fixed", baseMs: 0 },
   },
 }
-
-describe("getRunStepOutputs", () => {
-  it("returns each step's completed output keyed by step id", async () => {
-    await getDb().workflowRunEvents.bulkPut([
-      ev({ id: "1", ts: 1, stepId: "n_a", payload: { output: { val: 42 } } }),
-      ev({ id: "2", ts: 2, stepId: "n_b", payload: { output: "done" } }),
-    ])
-    const outputs = await getRunStepOutputs("run_prior")
-    expect(outputs).toEqual({ n_a: { val: 42 }, n_b: "done" })
-  })
-
-  it("ignores non-completed events and events without an output payload", async () => {
-    await getDb().workflowRunEvents.bulkPut([
-      ev({ id: "1", ts: 1, type: "step_started", stepId: "n_a", payload: {} }),
-      ev({ id: "2", ts: 2, type: "step_failed", stepId: "n_b", payload: { message: "boom" } }),
-      ev({ id: "3", ts: 3, type: "step_completed", stepId: "n_a", payload: { output: 7 } }),
-    ])
-    const outputs = await getRunStepOutputs("run_prior")
-    expect(outputs).toEqual({ n_a: 7 })
-  })
-
-  it("returns an empty map for a run with no events", async () => {
-    expect(await getRunStepOutputs("run_absent")).toEqual({})
-  })
-})
 
 describe("runFromStep", () => {
   it("re-runs from the step with the prior run's outputs seeded", async () => {

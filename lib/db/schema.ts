@@ -449,7 +449,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 289
+export const CURRENT_SCHEMA_VERSION = 290
 
 /** Multi-entry index for a manifest containing several frozen prompt variants. */
 export function promptEvidenceKeys(manifest: EvalExperimentRow["manifest"]): string[] {
@@ -586,9 +586,9 @@ const SCHEMA_V240: Record<string, string | null> = {
   workflows:
     "&id, name, updatedAt, createdAt, isBuiltIn, isTemplate, *tags, schemaVersion, folderId",
   workflowRuns:
-    "&id, workflowId, status, startedAt, completedAt, [workflowId+startedAt], [workflowId+status], projectId, [projectId+startedAt], triggeredBySource, [triggeredBySource+startedAt], triggerKind, [syncActivityAt+id]",
+    "&id, workflowId, [status+startedAt+workflowId], startedAt, completedAt, [workflowId+startedAt], [workflowId+status+startedAt], [workflowId+acknowledgedAt], projectId, [projectId+startedAt], triggeredBySource, [triggeredBySource+startedAt], triggerKind, [syncActivityAt+id]",
   workflowRunEvents:
-    "&id, runId, [runId+ts], [runId+sequence], stepId, [runId+stepId], type, projectId",
+    "&id, runId, [runId+ts], [runId+sequence], [runId+stepId], [runId+type+ts], projectId",
   workflowTriggers: "&id, workflowId, kind, enabled, [workflowId+enabled], cron, nextFireAt",
   pairedDevices: "&deviceId, lastSeenAt, revokedAt, platform",
   sessionUsage:

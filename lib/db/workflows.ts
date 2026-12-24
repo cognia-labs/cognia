@@ -72,8 +72,9 @@ export async function projectPersistedWorkflowTriggers(
   }
 }
 
-export async function listWorkflows(): Promise<WorkflowRow[]> {
-  return getDb().workflows.orderBy("name").toArray()
+/** Workflows by name: all of them, or the first `limit`. */
+export async function listWorkflows(limit = Infinity): Promise<WorkflowRow[]> {
+  return getDb().workflows.orderBy("name").limit(limit).toArray()
 }
 
 export async function listWorkflowsByUpdated(): Promise<WorkflowRow[]> {
@@ -468,34 +469,46 @@ export async function getRunCounts(ids: string[]): Promise<Map<string, number>> 
 
 /**
  * Ids of workflows whose runs include a failure at or after `sinceMs`. Powers
- * the library's "recently failed" status filter. One query against the
- * `status` index, filtered to the time window in memory.
+ * the library's "recently failed" status filter. The index key names the
+ * workflow, so no run row (each holds a whole workflow snapshot) is read.
  */
 export async function getRecentlyFailedWorkflowIds(sinceMs: number): Promise<Set<string>> {
-  const db = getDb()
-  const rows = await db.workflowRuns.where("status").equals("failed").toArray()
-  const out = new Set<string>()
-  for (const r of rows) {
-    if (r.startedAt >= sinceMs) out.add(r.workflowId)
-  }
-  return out
+  const keys = (await getDb()
+    .workflowRuns.where("[status+startedAt+workflowId]")
+    .between(["failed", sinceMs, Dexie.minKey], ["failed", Dexie.maxKey, Dexie.maxKey])
+    .keys()) as unknown as Array<[string, number, string]>
+  return new Set(keys.map(([, , workflowId]) => workflowId))
+}
+
+export interface DeadLetterPage {
+  /** The newest `limit` runs. */
+  rows: WorkflowRunRow[]
+  /** How many there are in all. */
+  total: number
 }
 
 /**
- * Dead-letter queue: terminally-failed runs the user hasn't yet
- * acknowledged. Uses the existing status indexes to restrict the read before
- * decrypting run snapshots, then filters acknowledged rows in memory.
- * Optionally scoped to one workflow. Newest first.
+ * Dead-letter queue: the failed runs of a workflow the user has not dismissed,
+ * newest first. Index keys answer which runs those are, so a long history of
+ * dismissed failures costs keys, and only the rows shown are read.
  */
-export async function listDeadLetters(workflowId?: string): Promise<WorkflowRunRow[]> {
-  const db = getDb()
-  const query = workflowId
-    ? db.workflowRuns.where("[workflowId+status]").equals([workflowId, "failed"])
-    : db.workflowRuns.where("status").equals("failed")
-  const rows = await query.toArray()
-  return rows
-    .filter((r) => r.acknowledgedAt === undefined && (!workflowId || r.workflowId === workflowId))
-    .sort((a, b) => b.startedAt - a.startedAt)
+export async function listDeadLetters(workflowId: string, limit: number): Promise<DeadLetterPage> {
+  const { workflowRuns } = getDb()
+  const [failed, dismissed] = await Promise.all([
+    workflowRuns
+      .where("[workflowId+status+startedAt]")
+      .between([workflowId, "failed", Dexie.minKey], [workflowId, "failed", Dexie.maxKey])
+      .reverse()
+      .primaryKeys(),
+    workflowRuns
+      .where("[workflowId+acknowledgedAt]")
+      .between([workflowId, Dexie.minKey], [workflowId, Dexie.maxKey])
+      .primaryKeys(),
+  ])
+  const hidden = new Set(dismissed)
+  const open = failed.filter((id) => !hidden.has(id))
+  const rows = await workflowRuns.bulkGet(open.slice(0, limit))
+  return { rows: rows.filter((row) => row !== undefined), total: open.length }
 }
 
 /** Dismiss a failed run from the dead-letter list (stamps `acknowledgedAt`). */

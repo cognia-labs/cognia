@@ -65,10 +65,66 @@ export interface EdgeShapeForValidation {
  */
 export type ValidationResult = { valid: true } | { valid: false; reason: string; reasonKey: string }
 
+/** What the rules need to know about the graph around one connection. */
+interface ConnectionGraph {
+  node(id: string): NodeShapeForValidation | undefined
+  /** Whether another edge already joins the same ports. */
+  isJoined(params: ConnectionParams): boolean
+}
+
+/** Check a connection the user or an agent is about to add to the graph. */
 export function validateConnection(
   params: ConnectionParams,
   nodes: NodeShapeForValidation[],
   edges: EdgeShapeForValidation[],
+  options?: ValidateConnectionOptions
+): ValidationResult {
+  return checkConnection(
+    params,
+    {
+      node: (id) => nodes.find((node) => node.id === id),
+      isJoined: (connection) =>
+        edges.some(
+          (e) =>
+            e.source === connection.source &&
+            e.target === connection.target &&
+            (e.sourceHandle ?? null) === (connection.sourceHandle ?? null) &&
+            (e.targetHandle ?? null) === (connection.targetHandle ?? null)
+        ),
+    },
+    options
+  )
+}
+
+/**
+ * Check edges that already are in the graph, against the same rules. Nodes and
+ * ports are indexed once, so checking every edge costs one pass over the graph.
+ */
+export function createEdgeValidator(
+  nodes: readonly NodeShapeForValidation[],
+  edges: readonly EdgeShapeForValidation[],
+  options?: ValidateConnectionOptions
+): (edge: EdgeShapeForValidation) => ValidationResult {
+  const nodeById = new Map<string, NodeShapeForValidation>()
+  // The first node wins on a duplicated id, as it does for a new connection.
+  for (const node of nodes) if (!nodeById.has(node.id)) nodeById.set(node.id, node)
+  const portsOf = (edge: ConnectionParams) =>
+    JSON.stringify([edge.source, edge.target, edge.sourceHandle ?? null, edge.targetHandle ?? null])
+  const joined = new Map<string, number>()
+  for (const edge of edges) {
+    const ports = portsOf(edge)
+    joined.set(ports, (joined.get(ports) ?? 0) + 1)
+  }
+  const graph: ConnectionGraph = {
+    node: (id) => nodeById.get(id),
+    isJoined: (edge) => (joined.get(portsOf(edge)) ?? 0) > 1,
+  }
+  return (edge) => checkConnection(edge, graph, options)
+}
+
+function checkConnection(
+  params: ConnectionParams,
+  graph: ConnectionGraph,
   options?: ValidateConnectionOptions
 ): ValidationResult {
   if (!params.source || !params.target) {
@@ -81,8 +137,8 @@ export function validateConnection(
   if (params.source === params.target) {
     return { valid: false, reason: "Self-loops are not allowed.", reasonKey: "selfLoop" }
   }
-  const source = nodes.find((n) => n.id === params.source)
-  const target = nodes.find((n) => n.id === params.target)
+  const source = graph.node(params.source)
+  const target = graph.node(params.target)
   if (!source || !target) {
     return {
       valid: false,
@@ -148,14 +204,7 @@ export function validateConnection(
       }
     }
   }
-  const exists = edges.some(
-    (e) =>
-      e.source === params.source &&
-      e.target === params.target &&
-      (e.sourceHandle ?? null) === (params.sourceHandle ?? null) &&
-      (e.targetHandle ?? null) === (params.targetHandle ?? null)
-  )
-  if (exists) {
+  if (graph.isJoined(params)) {
     return {
       valid: false,
       reason: "Duplicate edge — these nodes are already connected.",

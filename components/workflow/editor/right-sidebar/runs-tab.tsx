@@ -21,12 +21,17 @@ import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Skeleton } from "@/components/ui/skeleton"
 import type { EditorStore, RunsPanelRequest } from "@/lib/workflow/editor/store"
-import type { WorkflowRunEventRow } from "@cognia/plugin-contract/types/workflow/visual"
+import { queryWorkflowRunListPage } from "@/lib/db/workflows"
+import { DEFAULT_RUN_FILTERS } from "@/lib/workflow/runs/run-list-filter"
+import { useRunRecord } from "@/hooks/workflow/use-run-record"
 import { RunStatusPill } from "@/components/workflow/runs/run-status-pill"
 import { RunTimeline } from "@/components/workflow/runs/run-timeline"
 import { RunStepDetail } from "@/components/workflow/runs/run-step-detail"
 import { DeadLetterPanel } from "@/components/workflow/runs/dead-letter-panel"
 import { formatRunStartedAt, formatRunDuration } from "@/components/workflow/runs/format"
+
+/** Runs the list shows at first, and how many each "load more" adds. */
+const RUNS_PAGE = 50
 
 export interface RunsTabProps {
   useStore: EditorStore
@@ -47,19 +52,18 @@ export async function resolveRequestedRun(
     const run = await db.workflowRuns.get(request.runId)
     if (run?.workflowId === workflowId) return run.id
   }
-  const events = await db.workflowRunEvents.where("stepId").equals(request.stepId).toArray()
-  const latestByRun = new Map<string, number>()
-  for (const event of events) {
-    latestByRun.set(event.runId, Math.max(latestByRun.get(event.runId) ?? 0, event.ts))
+  // Newest first, so the first run that reached the step is the answer. Only
+  // keys are read: a run row holds a whole workflow snapshot.
+  const runIds = await db.workflowRuns
+    .where("[workflowId+startedAt]")
+    .between([workflowId, 0], [workflowId, Number.MAX_SAFE_INTEGER])
+    .reverse()
+    .primaryKeys()
+  for (const runId of runIds) {
+    const reached = db.workflowRunEvents.where("[runId+stepId]").equals([runId, request.stepId])
+    if ((await reached.count()) > 0) return runId
   }
-  const runs = await db.workflowRuns.bulkGet([...latestByRun.keys()])
-  let best: { id: string; ts: number } | null = null
-  for (const run of runs) {
-    if (!run || run.workflowId !== workflowId) continue
-    const ts = latestByRun.get(run.id) ?? 0
-    if (!best || ts > best.ts) best = { id: run.id, ts }
-  }
-  return best?.id ?? null
+  return null
 }
 
 interface OpenRun {
@@ -125,17 +129,14 @@ function RunListRail({
   onSelectRun: (runId: string) => void
 }) {
   const t = useTranslations("workflowEditor.runs")
-  const runs = useLiveQuery(
-    async () =>
-      getDb()
-        .workflowRuns.where("[workflowId+startedAt]")
-        .between([workflowId, 0], [workflowId, Number.MAX_SAFE_INTEGER])
-        .reverse()
-        .toArray(),
-    [workflowId]
+  const [now] = useState(() => Date.now())
+  const [limit, setLimit] = useState(RUNS_PAGE)
+  const page = useLiveQuery(
+    () => queryWorkflowRunListPage({ workflowId, filters: DEFAULT_RUN_FILTERS, now, limit }),
+    [workflowId, now, limit]
   )
 
-  if (runs === undefined) {
+  if (page === undefined) {
     return (
       <div className="space-y-2 p-3" data-testid="runs-tab">
         {Array.from({ length: 4 }).map((_, i) => (
@@ -145,6 +146,7 @@ function RunListRail({
     )
   }
 
+  const { visible: runs, matchedTotal } = page
   if (runs.length === 0) {
     return (
       <div
@@ -185,6 +187,18 @@ function RunListRail({
           </li>
         ))}
       </ul>
+      {matchedTotal > runs.length ? (
+        <div className="flex justify-center p-3">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setLimit(runs.length + RUNS_PAGE)}
+            data-testid="runs-tab-load-more"
+          >
+            {t("loadMore", { count: matchedTotal - runs.length })}
+          </Button>
+        </div>
+      ) : null}
     </ScrollArea>
   )
 }
@@ -204,16 +218,7 @@ function RunDetailRail({
   reactFlowInstance?: ReactFlowInstance | null
 }) {
   const t = useTranslations("workflowEditor.runs")
-  // `null` is a run that is gone; `undefined` is one still being read.
-  const run = useLiveQuery(async () => (await getDb().workflowRuns.get(runId)) ?? null, [runId])
-  const events = useLiveQuery(
-    async () =>
-      getDb()
-        .workflowRunEvents.where("[runId+ts]")
-        .between([runId, 0], [runId, Number.MAX_SAFE_INTEGER])
-        .toArray(),
-    [runId]
-  )
+  const { run, events, status, log, canLoadMoreEvents, loadMoreEvents } = useRunRecord(runId)
 
   const [selectedStepId, setSelectedStepId] = useState<string | null>(initialStepId)
   const [didAutoPick, setDidAutoPick] = useState(initialStepId !== null)
@@ -270,19 +275,36 @@ function RunDetailRail({
           </Button>
         ) : null}
       </header>
-      {run === undefined || events === undefined ? (
+      {status === "loading" ? (
         <div className="space-y-2 p-3">
           {Array.from({ length: 5 }).map((_, i) => (
             <Skeleton key={i} className="h-7 w-full" />
           ))}
         </div>
-      ) : run === null ? (
-        <p className="p-6 text-center text-sm text-muted-foreground">{t("notFound")}</p>
+      ) : !run || !events ? (
+        <p className="p-6 text-center text-sm text-muted-foreground">
+          {status === "unreachable" ? t("hostUnreachable") : t("notFound")}
+        </p>
       ) : (
         <ScrollArea className="flex-1">
           <div className="space-y-3 px-3 py-3">
+            {canLoadMoreEvents ? (
+              <div
+                className="flex items-center justify-between gap-2 text-xs text-muted-foreground"
+                data-testid="runs-tab-truncated"
+              >
+                <span>
+                  {log?.totalEventCount === undefined
+                    ? t("eventsShown", { shown: events.length })
+                    : t("eventsShownOf", { shown: events.length, total: log.totalEventCount })}
+                </span>
+                <Button variant="outline" size="sm" onClick={loadMoreEvents}>
+                  {t("loadMoreEvents")}
+                </Button>
+              </div>
+            ) : null}
             <RunTimeline
-              events={events as WorkflowRunEventRow[]}
+              events={events}
               workflow={run.workflowSnapshot}
               startedAt={run.startedAt}
               completedAt={run.completedAt}
@@ -292,7 +314,7 @@ function RunDetailRail({
             <div className="rounded-md border border-transparent bg-card/40 shadow-(--card-shadow)">
               <RunStepDetail
                 workflow={run.workflowSnapshot}
-                events={events as WorkflowRunEventRow[]}
+                events={events}
                 stepId={selectedStepId}
               />
             </div>

@@ -185,27 +185,35 @@ export async function __flushRunEvents(): Promise<void> {
 }
 
 /**
- * Return all events for a run, in time order. Used by the run timeline view
- * AND by the orchestrator's resume path to compute "what's already done?".
+ * The events of a run in time order: all of them for the run timeline, or one
+ * type. Name the type wherever only that type matters. A run's log also holds
+ * every streamed chunk and resolved input, and reading by type leaves those on
+ * disk.
  */
-export async function listRunEvents(runId: string): Promise<WorkflowRunEventRow[]> {
-  return getDb()
-    .workflowRunEvents.where("[runId+ts]")
-    .between([runId, 0], [runId, Number.MAX_SAFE_INTEGER])
-    .toArray()
+export async function listRunEvents(
+  runId: string,
+  type?: RunEventType
+): Promise<WorkflowRunEventRow[]> {
+  const { workflowRunEvents } = getDb()
+  return type === undefined
+    ? workflowRunEvents
+        .where("[runId+ts]")
+        .between([runId, 0], [runId, Number.MAX_SAFE_INTEGER])
+        .toArray()
+    : workflowRunEvents
+        .where("[runId+type+ts]")
+        .between([runId, type, 0], [runId, type, Number.MAX_SAFE_INTEGER])
+        .toArray()
 }
 
-/**
- * Return the set of step ids that have completed successfully for `runId`.
- * Used by `resumeFromEventLog` to skip re-execution after a crash.
- */
-export async function completedStepIds(runId: string): Promise<Set<string>> {
-  const events = await getDb()
-    .workflowRunEvents.where("[runId+stepId]")
-    .between([runId, ""], [runId, "￿"])
-    .filter((e) => e.type === "step_completed" && !!e.stepId)
-    .toArray()
-  return new Set(events.map((e) => e.stepId as string))
+/** What each completed step of a run returned; the last completion wins. */
+export async function readStepOutputs(runId: string): Promise<Record<string, unknown>> {
+  const outputs: Record<string, unknown> = {}
+  for (const event of await listRunEvents(runId, "step_completed")) {
+    const payload = event.payload as { output?: unknown } | undefined
+    if (event.stepId && payload && "output" in payload) outputs[event.stepId] = payload.output
+  }
+  return outputs
 }
 
 /**

@@ -98,8 +98,7 @@ export async function resolveWorkflowByNameOrId(
  * response under the typical 16 KB structured-output cap.
  */
 export async function listWorkflowSummaries(limit = 50): Promise<WorkflowSummary[]> {
-  const rows = await listWorkflows()
-  return rows.slice(0, limit).map(toSummary)
+  return (await listWorkflows(limit)).map(toSummary)
 }
 
 /**
@@ -111,6 +110,6 @@ export async function listWorkflowSummaries(limit = 50): Promise<WorkflowSummary
  * (definition graph, secrets refs, run history pointers) to read one string.
  */
 export async function findWorkflowById(workflowId: string): Promise<WorkflowSummary | undefined> {
-  const row = (await listWorkflows()).find((r) => r.id === workflowId)
+  const row = await getWorkflow(workflowId)
   return row ? toSummary(row) : undefined
 }

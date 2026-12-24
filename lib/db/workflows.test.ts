@@ -714,6 +714,27 @@ describe("getRunCounts", () => {
   })
 })
 
+/** How many whole rows a table hands out while `run` queries it. */
+async function rowsRead(
+  table: { hook(event: "reading", handler: (row: unknown) => unknown): void } & {
+    hook: { reading: { unsubscribe(handler: (row: unknown) => unknown): void } }
+  },
+  run: () => Promise<void>
+): Promise<number> {
+  let count = 0
+  const onRead = (row: unknown) => {
+    if (row !== undefined) count += 1
+    return row
+  }
+  table.hook("reading", onRead)
+  try {
+    await run()
+  } finally {
+    table.hook.reading.unsubscribe(onRead)
+  }
+  return count
+}
+
 describe("getRecentlyFailedWorkflowIds", () => {
   it("collects workflow ids with a failed run at or after the cutoff", async () => {
     const a = await createWorkflow({ name: "A" })
@@ -723,9 +744,13 @@ describe("getRecentlyFailedWorkflowIds", () => {
       { id: "r2", workflowId: a.id, status: "succeeded", startedAt: 2000 },
       { id: "r3", workflowId: b.id, status: "failed", startedAt: 100 },
     ] as never)
-    const ids = await getRecentlyFailedWorkflowIds(500)
-    expect(ids.has(a.id)).toBe(true) // failed at 1000 ≥ 500
-    expect(ids.has(b.id)).toBe(false) // failed at 100 < 500
+    // a failed at 1000 ≥ 500, b at 100 < 500. The index alone answers it.
+    const read = await rowsRead(getDb().workflowRuns, async () => {
+      expect(await getRecentlyFailedWorkflowIds(500)).toEqual(new Set([a.id]))
+      expect(await getRecentlyFailedWorkflowIds(1000)).toEqual(new Set([a.id]))
+      expect(await getRecentlyFailedWorkflowIds(1001)).toEqual(new Set())
+    })
+    expect(read).toBe(0)
   })
 })
 
@@ -804,62 +829,34 @@ describe("schemaVersion 2 funnel", () => {
       })
     }
 
-    it("lists only unacknowledged failed runs, newest first", async () => {
+    const ids = async (limit = 50) =>
+      (await listDeadLetters("wf_dl", limit)).rows.map((row) => row.id)
+
+    it("lists the unacknowledged failed runs of one workflow, newest first", async () => {
       await seedRun("r1", { startedAt: 10 })
       await seedRun("r2", { startedAt: 20 })
       await seedRun("r3", { startedAt: 30, status: "succeeded" })
-      const dl = await listDeadLetters()
-      expect(dl.map((r) => r.id)).toEqual(["r2", "r1"])
+      await seedRun("r4", { startedAt: 40, acknowledgedAt: 41 })
+      await seedRun("r5", { startedAt: 50, workflowId: "other" })
+      expect(await ids()).toEqual(["r2", "r1"])
+      expect(await listDeadLetters("missing", 50)).toEqual({ rows: [], total: 0 })
     })
 
-    it("scopes to a workflow id", async () => {
-      await seedRun("r1")
-      await seedRun("r2", { workflowId: "other" })
-      expect((await listDeadLetters("wf_dl")).map((r) => r.id)).toEqual(["r1"])
-    })
-
-    it("reads scoped failures through the existing workflow/status index", async () => {
-      await seedRun("r1")
-      await seedRun("r2", { workflowId: "other" })
-      const where = jest.spyOn(getDb().workflowRuns, "where")
-      try {
-        expect((await listDeadLetters("wf_dl")).map((r) => r.id)).toEqual(["r1"])
-        expect(where).toHaveBeenCalledWith("[workflowId+status]")
-        expect(where).not.toHaveBeenCalledWith("status")
-      } finally {
-        where.mockRestore()
-      }
-    })
-
-    it("preserves stable ties, legacy timestamps and acknowledgement semantics", async () => {
-      await seedRun("a", { startedAt: 10 })
-      await seedRun("b", { startedAt: 10 })
-      await seedRun("c", { startedAt: -10 })
-      await seedRun("d", { startedAt: undefined })
-      await seedRun("e", { acknowledgedAt: null as unknown as number })
-      await seedRun("f", { acknowledgedAt: 0 })
-      await seedRun("g", { workflowId: "other", startedAt: 100 })
-      const originalOrder = (await getDb().workflowRuns.where("status").equals("failed").toArray())
-        .filter((row) => row.acknowledgedAt === undefined && row.workflowId === "wf_dl")
-        .sort((a, b) => b.startedAt - a.startedAt)
-      const actual = await listDeadLetters("wf_dl")
-      expect(actual).toEqual(originalOrder)
-      expect(actual.map((row) => row.id)).toEqual(["a", "b", "c", "d"])
-    })
-
-    it("keeps absent and empty workflow ids global and missing workflows empty", async () => {
-      await seedRun("a")
-      await seedRun("b", { workflowId: "", startedAt: 2 })
-      await seedRun("c", { workflowId: undefined, startedAt: 3 })
-      expect((await listDeadLetters()).map((row) => row.id)).toEqual(["c", "b", "a"])
-      expect(await listDeadLetters("")).toEqual(await listDeadLetters())
-      expect(await listDeadLetters("missing")).toEqual([])
+    it("reads only the rows it returns, however many failures were dismissed", async () => {
+      for (let i = 0; i < 40; i++) await seedRun(`old${i}`, { startedAt: i, acknowledgedAt: 1 })
+      for (let i = 0; i < 6; i++) await seedRun(`open${i}`, { startedAt: 100 + i })
+      const read = await rowsRead(getDb().workflowRuns, async () => {
+        const page = await listDeadLetters("wf_dl", 2)
+        expect(page.rows.map((row) => row.id)).toEqual(["open5", "open4"])
+        expect(page.total).toBe(6)
+      })
+      expect(read).toBe(2)
     })
 
     it("acknowledgeRun removes a run from the queue", async () => {
       await seedRun("r1")
       await acknowledgeRun("r1")
-      expect(await listDeadLetters()).toHaveLength(0)
+      expect(await ids()).toEqual([])
       expect((await getDb().workflowRuns.get("r1"))?.acknowledgedAt).toBeGreaterThan(0)
     })
 

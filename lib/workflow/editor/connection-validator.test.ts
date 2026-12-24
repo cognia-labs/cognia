@@ -1,4 +1,5 @@
 import {
+  createEdgeValidator,
   validateConnection,
   type EdgeShapeForValidation,
   type NodeShapeForValidation,
@@ -212,4 +213,59 @@ describe("validateConnection — error-handle gating", () => {
       validateConnection({ source: "http", target: "a", sourceHandle: "error" }, nodes, [])
     ).toEqual({ valid: true })
   })
+})
+
+describe("createEdgeValidator", () => {
+  const full = (
+    id: string,
+    kind: WorkflowNodeKind,
+    data: Partial<NodeShapeForValidation["data"]> = {}
+  ): NodeShapeForValidation => ({ id, data: { kind, typeVersion: 1, params: {}, ...data } })
+
+  const nodes = [
+    full("trg", "trigger.manual"),
+    full("a", "ai.prompt"),
+    full("b", "data.transform", { errorHandling: { onError: "errorBranch" } }),
+    full("branch", "flow.branch", { typeVersion: 2 }),
+    full("note", "annotation.note"),
+    // A duplicated id: the first node answers for it.
+    full("b", "trigger.manual"),
+  ]
+  const edges: EdgeShapeForValidation[] = [
+    { source: "trg", target: "a" },
+    { source: "a", target: "b" },
+    { source: "a", target: "b", sourceHandle: null, targetHandle: undefined },
+    { source: "a", target: "b", targetHandle: "in" },
+    { source: "a", target: "b", targetHandle: "" },
+    { source: "a", target: "a" },
+    { source: "a", target: "trg" },
+    { source: "a", target: "note" },
+    { source: "a", target: "gone" },
+    { source: "a", target: "b", sourceHandle: "error" },
+    { source: "b", target: "a", sourceHandle: "error" },
+    { source: "branch", target: "a" },
+    { source: "branch", target: "a", sourceHandle: "true" },
+    { source: "branch", target: "a", sourceHandle: "maybe" },
+  ]
+
+  it.each([undefined, { errorPolicy: "stop" as const }, { errorPolicy: "branch" as const }])(
+    "answers for every edge as validateConnection does against the other edges (%j)",
+    (options) => {
+      const validateEdge = createEdgeValidator(nodes, edges, options)
+      const answers = edges.map((edge) => validateEdge(edge))
+      expect(answers).toEqual(
+        edges.map((edge, index) =>
+          validateConnection(
+            edge,
+            nodes,
+            edges.filter((_, other) => other !== index),
+            options
+          )
+        )
+      )
+      expect(
+        answers.filter((answer) => !answer.valid && answer.reasonKey === "duplicateEdge")
+      ).toHaveLength(2)
+    }
+  )
 })

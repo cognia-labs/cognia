@@ -280,6 +280,30 @@ describe("loadLastRunSummaryByStep", () => {
     })
   })
 
+  it("leaves the streamed chunks of those runs on disk", async () => {
+    const db = getDb()
+    await db.workflowRuns.put({
+      id: "r",
+      workflowId: "w1",
+      status: "succeeded",
+      startedAt: 1,
+    } as never)
+    await db.workflowRunEvents.bulkPut([
+      { id: "e1", runId: "r", ts: 1, type: "step_started", stepId: "s1" },
+      { id: "e2", runId: "r", ts: 2, type: "step_stream", stepId: "s1", payload: { delta: "x" } },
+      { id: "e3", runId: "r", ts: 3, type: "step_log", stepId: "s1", payload: { message: "m" } },
+      { id: "e4", runId: "r", ts: 4, type: "step_completed", stepId: "s1" },
+    ] as never)
+    const onRead = jest.fn((row: unknown) => row)
+    db.workflowRunEvents.hook("reading", onRead)
+    try {
+      expect(await loadLastRunSummaryByStep("w1")).toMatchObject({ s1: { durationMs: 3 } })
+      expect(onRead).toHaveBeenCalledTimes(2)
+    } finally {
+      db.workflowRunEvents.hook.reading.unsubscribe(onRead)
+    }
+  })
+
   it("is empty for a workflow that never ran", async () => {
     await expect(loadLastRunSummaryByStep("nope")).resolves.toEqual({})
   })

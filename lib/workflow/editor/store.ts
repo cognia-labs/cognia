@@ -54,7 +54,7 @@ import {
   type ClipboardEnvelope,
 } from "./clipboard"
 import { defaultTypeVersionFor } from "./node-handles"
-import { validateConnection } from "./connection-validator"
+import { createEdgeValidator, validateConnection } from "./connection-validator"
 import { computeSplitEdges } from "./edge-insert"
 import type { ProposalOp } from "./proposal-types"
 import { workflowEditorRevision } from "./editor-revision"
@@ -1723,16 +1723,14 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
           // A configure op can change a node kind, version, handles, or error
           // policy. Revalidate every resulting edge against the final graph so
           // the batch cannot commit stale structural connections.
-          const finalNodes = [...nodeById.values()]
-          const finalEdges = [...edgeById.values()]
-          for (const edge of finalEdges) {
+          const nextNodes = [...nodeById.values()]
+          const nextEdges = [...edgeById.values()]
+          const validateEdge = createEdgeValidator(nextNodes, nextEdges, {
+            errorPolicy: get().baseWorkflow.settings.errorPolicy,
+          })
+          for (const edge of nextEdges) {
             if (!touchedNodeIds.has(edge.source) && !touchedNodeIds.has(edge.target)) continue
-            const validation = validateConnection(
-              edge,
-              finalNodes,
-              finalEdges.filter((candidate) => candidate.id !== edge.id),
-              { errorPolicy: get().baseWorkflow.settings.errorPolicy }
-            )
+            const validation = validateEdge(edge)
             if (!validation.valid) {
               return reject(`final edge "${edge.id}": ${validation.reason}`)
             }
@@ -1760,8 +1758,6 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
             if (!nodeById.has(id)) delete nextValidation[id]
           }
 
-          const nextNodes = Array.from(nodeById.values())
-          const nextEdges = Array.from(edgeById.values())
           const nextSelectedNodes = get().selectedNodeIds.filter((id) => nodeById.has(id))
           const nextSelectedEdges = get().selectedEdgeIds.filter((id) => edgeById.has(id))
           set({

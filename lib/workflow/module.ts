@@ -145,10 +145,12 @@ export default defineHostModule({
   // The Workflow Copilot a conversation in the editor runs as, which the send
   // resolver asks for by the session kind.
   // The `wf_*` tools of a remote workflow lease read and propose through the
-  // second port; the plugin tool bridge keeps the lease.
+  // second port; the plugin tool bridge keeps the lease. A plan saved as a
+  // workflow is created through the third.
   provides: [
     { port: "workflow-editor-session", load: () => import("./ports/editor-session") },
     { port: "remote-workflow-tools", load: () => import("./ports/remote-workflow-tools") },
+    { port: "workflow-authoring", load: () => import("./ports/workflow-authoring") },
   ],
   // The AI nodes' prompts and the editor Copilot's identity, quick actions and
   // slash-command turns.

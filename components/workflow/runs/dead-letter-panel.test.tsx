@@ -32,15 +32,23 @@ function makeRow(patch: Partial<WorkflowRunRow> = {}): WorkflowRunRow {
 }
 
 let currentRows: WorkflowRunRow[] = [makeRow()]
+/** What the panel's query answers, taken from `currentRows` when it runs. */
+let currentPage: unknown
 
 jest.mock("dexie-react-hooks", () => ({
-  useLiveQuery: () => currentRows,
+  useLiveQuery: (query: () => unknown) => {
+    query()
+    return currentPage
+  },
 }))
 
 const acknowledgeRun = jest.fn(async (..._a: unknown[]) => undefined)
 const markReplayed = jest.fn(async (..._a: unknown[]) => undefined)
 jest.mock("@/lib/db/workflows", () => ({
-  listDeadLetters: jest.fn(async () => currentRows),
+  listDeadLetters: (workflowId: string, limit: number) => {
+    expect(workflowId).toBe("wf")
+    currentPage = { rows: currentRows.slice(0, limit), total: currentRows.length }
+  },
   acknowledgeRun: (...a: unknown[]) => acknowledgeRun(...a),
   markReplayed: (...a: unknown[]) => markReplayed(...a),
 }))
@@ -76,6 +84,24 @@ describe("DeadLetterPanel", () => {
     expect(screen.getByText("boom")).toBeInTheDocument()
     expect(screen.getByText(/n_fail/)).toBeInTheDocument()
     expect(screen.getByText(/replayed ×2/)).toBeInTheDocument()
+  })
+
+  it("shows ten failed runs of a longer list, then ten more", () => {
+    currentRows = Array.from({ length: 25 }, (_, i) => makeRow({ id: `run_${i}` }))
+    wrap()
+    expect(screen.getByText("Failed runs (25)")).toBeInTheDocument()
+    expect(screen.getAllByTestId(/^dead-letter-row-/)).toHaveLength(10)
+    fireEvent.click(screen.getByRole("button", { name: "Show more (15)" }))
+    expect(screen.getAllByTestId(/^dead-letter-row-/)).toHaveLength(20)
+    fireEvent.click(screen.getByTestId("dead-letter-show-more"))
+    expect(screen.getAllByTestId(/^dead-letter-row-/)).toHaveLength(25)
+    expect(screen.queryByTestId("dead-letter-show-more")).not.toBeInTheDocument()
+  })
+
+  it("renders nothing without a failed run", () => {
+    currentRows = []
+    wrap()
+    expect(screen.queryByTestId("dead-letter-panel")).not.toBeInTheDocument()
   })
 
   it("resume re-runs from the failed step and links the replay", async () => {

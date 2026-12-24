@@ -18,9 +18,11 @@ import {
   type VisualWorkflow,
   type WorkflowNodeKind,
 } from "@cognia/plugin-contract/types/workflow/visual"
-import { validateConnection } from "@/lib/workflow/editor/connection-validator"
+import { createEdgeValidator } from "@/lib/workflow/editor/connection-validator"
 import { defaultTypeVersionFor } from "@/lib/workflow/editor/node-handles"
-import { createGraphScope } from "./graph-scope"
+import { createGraphScope, reachableFrom } from "./graph-scope"
+
+const BUILT_IN_KINDS: ReadonlySet<string> = new Set(WORKFLOW_NODE_KINDS)
 
 // A plugin kind is accepted by shape here; whether anything provides it is the
 // registry's answer when the workflow runs.
@@ -408,20 +410,10 @@ export function collectGraphIntegrityIssues(wf: VisualWorkflow): GraphIntegrityI
     "action.plugin.invoke",
     "io.http",
   ])
-  const outgoing = new Map<string, string[]>()
-  for (const edge of wf.edges) {
-    const next = outgoing.get(edge.source) ?? []
-    next.push(edge.target)
-    outgoing.set(edge.source, next)
-  }
-  const reachableFromConnector = new Set<string>()
-  const queue = connectorTriggers.map((trigger) => trigger.id)
-  while (queue.length > 0) {
-    const current = queue.shift()!
-    if (reachableFromConnector.has(current)) continue
-    reachableFromConnector.add(current)
-    queue.push(...(outgoing.get(current) ?? []))
-  }
+  const reachableFromConnector = reachableFrom(
+    connectorTriggers.map((trigger) => trigger.id),
+    wf.edges
+  )
   for (const node of wf.nodes) {
     const external = node.type.startsWith("ai.") || externalSinks.has(node.type)
     if (!external || !reachableFromConnector.has(node.id)) continue
@@ -438,7 +430,7 @@ export function collectGraphIntegrityIssues(wf: VisualWorkflow): GraphIntegrityI
   // Built-in kinds run at exactly one typeVersion; a node authored at any
   // other version has no executor and is refused here, before it can run.
   for (const node of wf.nodes) {
-    if (!(WORKFLOW_NODE_KINDS as readonly string[]).includes(node.type)) continue
+    if (!BUILT_IN_KINDS.has(node.type)) continue
     const current = defaultTypeVersionFor(node.type)
     if (node.typeVersion === current) continue
     issues.push({
@@ -456,23 +448,22 @@ export function collectGraphIntegrityIssues(wf: VisualWorkflow): GraphIntegrityI
   // catches malformed imported/persisted graphs too, so branch/switch output
   // handles, trigger targets, annotations, self-loops, duplicates, and error
   // routing cannot bypass the canvas validator and fail later at execution.
-  const connectionNodes = wf.nodes.map((node) => ({
-    id: node.id,
-    data: {
-      kind: node.type,
-      typeVersion: node.typeVersion,
-      params: node.data.params,
-      errorHandling: node.data.errorHandling,
-    },
-  }))
-  wf.edges.forEach((edge, edgeIndex) => {
-    if (!nodeById.has(edge.source) || !nodeById.has(edge.target)) return
-    const validation = validateConnection(
-      edge,
-      connectionNodes,
-      wf.edges.filter((_, candidateIndex) => candidateIndex !== edgeIndex),
-      { errorPolicy: wf.settings.errorPolicy }
-    )
+  const validateEdge = createEdgeValidator(
+    wf.nodes.map((node) => ({
+      id: node.id,
+      data: {
+        kind: node.type,
+        typeVersion: node.typeVersion,
+        params: node.data.params,
+        errorHandling: node.data.errorHandling,
+      },
+    })),
+    wf.edges,
+    { errorPolicy: wf.settings.errorPolicy }
+  )
+  for (const edge of wf.edges) {
+    if (!nodeById.has(edge.source) || !nodeById.has(edge.target)) continue
+    const validation = validateEdge(edge)
     if (!validation.valid) {
       issues.push({
         severity: "error",
@@ -481,7 +472,7 @@ export function collectGraphIntegrityIssues(wf: VisualWorkflow): GraphIntegrityI
         params: { reason: validation.reason },
       })
     }
-  })
+  }
 
   const isLoopContainer = (id: string | undefined): boolean => {
     if (!id) return false

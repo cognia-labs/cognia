@@ -108,6 +108,58 @@ it("keeps hook reads inside each write and queues independent reads behind it", 
   }
 })
 
+it("v290 lists failed runs and reads run events of one type without reading the rest", async () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(290)
+  const name = "workflow-run-indexes-v290"
+  const previous = new Dexie(name)
+  previous.version(289).stores({
+    ...CURRENT_SCHEMA,
+    workflowRuns:
+      "&id, workflowId, status, startedAt, completedAt, [workflowId+startedAt], [workflowId+status], projectId, [projectId+startedAt], triggeredBySource, [triggeredBySource+startedAt], triggerKind, [syncActivityAt+id]",
+    workflowRunEvents:
+      "&id, runId, [runId+ts], [runId+sequence], stepId, [runId+stepId], type, projectId",
+  })
+  await previous.open()
+  await previous.table("workflowRuns").bulkPut([
+    { id: "r1", workflowId: "w1", status: "failed", startedAt: 10 },
+    { id: "r2", workflowId: "w1", status: "failed", startedAt: 20, acknowledgedAt: 21 },
+    { id: "r3", workflowId: "w2", status: "running", startedAt: 30 },
+  ])
+  await previous.table("workflowRunEvents").bulkPut([
+    { id: "e1", runId: "r1", ts: 2, type: "step_completed" },
+    { id: "e2", runId: "r1", ts: 1, type: "step_completed" },
+    { id: "e3", runId: "r1", ts: 3, type: "step_stream" },
+  ])
+  previous.close()
+  const current = new CogniaDB(name)
+  try {
+    await current.open()
+    expect(current.verno).toBe(CURRENT_SCHEMA_VERSION)
+    // The longer indexes also answer for the status they start with.
+    expect(await current.workflowRuns.where("status").equals("running").primaryKeys()).toEqual([
+      "r3",
+    ])
+    expect(
+      await current.workflowRuns.where("[workflowId+status]").equals(["w1", "failed"]).count()
+    ).toBe(2)
+    expect(
+      await current.workflowRuns
+        .where("[workflowId+acknowledgedAt]")
+        .between(["w1", Dexie.minKey], ["w1", Dexie.maxKey])
+        .primaryKeys()
+    ).toEqual(["r2"])
+    expect(
+      await current.workflowRunEvents
+        .where("[runId+type]")
+        .equals(["r1", "step_completed"])
+        .primaryKeys()
+    ).toEqual(["e2", "e1"])
+  } finally {
+    current.close()
+    await Dexie.delete(name)
+  }
+})
+
 it("v287 keeps ctx.storage one row per key and pages plugins by change", () => {
   expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(287)
   expect(CURRENT_SCHEMA.pluginStorage).toBe("&[pluginId+key], [pluginId+bytes]")

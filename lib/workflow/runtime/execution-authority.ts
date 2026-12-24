@@ -44,7 +44,7 @@ import type {
   WorkflowTriggeredFrom,
 } from "@cognia/plugin-contract/types/workflow/visual"
 import { runWorkflow, type RunWorkflowResult } from "./orchestrator"
-import { getRunStepOutputs } from "./run-from-step"
+import { readStepOutputs } from "./event-log"
 import { isWorkflowDeploymentControlPlaneEnabled } from "./feature-flags"
 import { startInputsOf } from "./start-inputs"
 import { isWorkflowTriggerPaused, WORKFLOW_TRIGGER_PAUSED_CODE } from "./trigger-pauses"
@@ -722,7 +722,7 @@ async function executeLegacyPublishedWorkflow(
     ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
   }
   const seedOutputs = input.retry?.seedRunId
-    ? await getRunStepOutputs(input.retry.seedRunId)
+    ? await readStepOutputs(input.retry.seedRunId)
     : undefined
   if (input.triggerKind.startsWith("trigger.connector.") && input.triggerBinding?.conversationKey) {
     if (
@@ -841,7 +841,7 @@ async function driveInvocation(
     }
   }
   try {
-    const seedOutputs = input.seedRunId ? await getRunStepOutputs(input.seedRunId) : undefined
+    const seedOutputs = input.seedRunId ? await readStepOutputs(input.seedRunId) : undefined
     const result = await runWorkflow({
       workflow: input.workflow,
       trigger: input.trigger,

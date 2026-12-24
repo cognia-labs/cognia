@@ -19,7 +19,11 @@ import Dexie from "dexie"
 import { useLiveQuery } from "dexie-react-hooks"
 import { getDb } from "@/lib/db/schema"
 import { aggregateRunUsage } from "@/lib/workflow/runs/usage-aggregate"
-import type { StepUsage, WorkflowRunEventRow } from "@cognia/plugin-contract/types/workflow/visual"
+import type {
+  RunEventType,
+  StepUsage,
+  WorkflowRunEventRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 import type {
   LastRunStatus,
   LastRunSummary,
@@ -195,6 +199,15 @@ export function withStepUsage(
 
 const RECENT_SUMMARY_RUN_LIMIT = 50
 
+/** What {@link deriveLastRunSummary} and {@link withStepUsage} read. */
+const SUMMARY_EVENT_TYPES: readonly RunEventType[] = [
+  "step_started",
+  "step_completed",
+  "step_failed",
+  "step_skipped",
+  "step_usage",
+]
+
 /**
  * Live hook that aggregates `step_completed/failed/skipped` events across
  * recent runs of a workflow and returns the latest summary per stepId.
@@ -216,8 +229,9 @@ export function useLastRunSummaryByStep(
  * (the CLI copilot mirrors it into its editor store through Dexie `liveQuery`).
  *
  * Uses key-only indexed lookup on `[workflowId+startedAt]` (no full snapshot
- * deserialization) + a single batched `runId` `anyOf` event query instead of
- * N+1 serial per-run queries (ADV-12).
+ * deserialization) + a single batched event query instead of N+1 serial per-run
+ * queries (ADV-12). It reads only the event types the summaries are made of;
+ * the streamed chunks of the same runs stay on disk.
  */
 export async function loadLastRunSummaryByStep(
   workflowId: string
@@ -238,6 +252,9 @@ export async function loadLastRunSummaryByStep(
       .primaryKeys()) as string[]
   }
   if (runIds.length === 0) return {}
-  const all = await db.workflowRunEvents.where("runId").anyOf(runIds).toArray()
+  const all = await db.workflowRunEvents
+    .where("[runId+type]")
+    .anyOf(runIds.flatMap((runId) => SUMMARY_EVENT_TYPES.map((type) => [runId, type])))
+    .toArray()
   return withStepUsage(deriveLastRunSummary(all), all)
 }

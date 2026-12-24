@@ -54,69 +54,16 @@ import { formatTokens } from "@/types/system/usage"
 import { downloadRunExport, type RunExportMetadata } from "@/lib/workflow/runs/run-export"
 import { workflowRunHref } from "@/lib/workflow/runs/run-href"
 import { classifyRunResultFeedback } from "@/lib/workflow/runs/run-progress-toast"
-import { workflowWriteAuthority } from "@/lib/workflow/remote/write-authority"
 import { useAcknowledgeRun } from "@/hooks/use-acknowledge-run"
 import { runWorkKey } from "@/lib/db/run-acknowledgements"
 import { usePort } from "@/hooks/modules/use-port"
-import { DEFAULT_MAX_HOST_RUN_EVENTS, useHostRunEvents } from "@/hooks/workflow/use-host-run-events"
-
-const LOCAL_EVENTS_PAGE_STEP = 2_000
+import { useRunRecord } from "@/hooks/workflow/use-run-record"
 
 export function RunDetail({ workflowId, runId }: { workflowId: string; runId: string }) {
   const t = useTranslations("workflows.runs.detail")
   const router = useRouter()
-  // On a paired client the run belongs to the Host: its step events never
-  // reach this device's tables, so they are read from the Host page by page,
-  // and the Host's row stands in for a mirror that has not synced yet.
-  const onHost = workflowWriteAuthority() === "host"
-  const [eventLimitState, setEventLimitState] = useState<{ runId: string; limit: number }>({
-    runId,
-    limit: DEFAULT_MAX_HOST_RUN_EVENTS,
-  })
-  const eventLimit =
-    eventLimitState.runId === runId ? eventLimitState.limit : DEFAULT_MAX_HOST_RUN_EVENTS
-
-  // `?? null` so a missing row reads as "not found". `useLiveQuery` is also
-  // `undefined` while loading, and `get` of a missing key resolves `undefined`
-  // too, which used to leave an unknown run on the skeleton forever.
-  const localRun = useLiveQuery(
-    async () => (await getDb().workflowRuns.get(runId)) ?? null,
-    [runId]
-  )
-  // Bounded local event read so long runs stay responsive (R02-08).
-  // Dexie's `.limit()` mutates a Collection in place (WTA-06), so the bounded
-  // slice and total count must use independent queries.
-  const localEventsPage = useLiveQuery(async () => {
-    if (onHost) return { events: [] as WorkflowRunEventRow[], totalCount: 0 }
-    const range = () =>
-      getDb()
-        .workflowRunEvents.where("[runId+ts]")
-        .between([runId, 0], [runId, Number.MAX_SAFE_INTEGER])
-    const [events, totalCount] = await Promise.all([
-      range().limit(eventLimit).toArray(),
-      range().count(),
-    ])
-    return { events, totalCount }
-  }, [runId, onHost, eventLimit])
-
-  const hostRun = useHostRunEvents(runId, onHost, { maxEvents: eventLimit })
-  // Authoritative missing from Host (`run: null`, no transport error) MUST win
-  // over a stale cached local mirror so we never render cached success or
-  // export an empty log for a run the Host deleted (ADV-11).
-  const hostAuthoritativeMissing = onHost && hostRun.authoritativeMissing
-  const hostOfflineCached = onHost && hostRun.error !== null && !hostRun.run && Boolean(localRun)
-  const run: WorkflowRunRow | null | undefined = onHost
-    ? hostAuthoritativeMissing
-      ? null
-      : (hostRun.run ?? (hostOfflineCached ? localRun : undefined))
-    : localRun
-  const events: WorkflowRunEventRow[] | undefined = onHost
-    ? hostAuthoritativeMissing
-      ? []
-      : hostRun.run === undefined && !hostOfflineCached
-        ? undefined
-        : hostRun.events
-    : localEventsPage?.events
+  const { run, events, onHost, status, log, canLoadMoreEvents, loadMoreEvents } =
+    useRunRecord(runId)
 
   useAcknowledgeRun(runWorkKey("workflow", runId), run?.completedAt)
 
@@ -139,19 +86,12 @@ export function RunDetail({ workflowId, runId }: { workflowId: string; runId: st
     }
   }
 
-  // The Host cannot be reached and this device holds no copy of the run.
-  const hostUnreachable = onHost && hostRun.error !== null && run === undefined && localRun === null
-
-  // Loading state — both run row and events.
-  if (
-    !hostUnreachable &&
-    !hostAuthoritativeMissing &&
-    (run === undefined || events === undefined)
-  ) {
+  if (status === "loading") {
     return <RunDetailSkeleton />
   }
 
-  if (hostUnreachable || hostAuthoritativeMissing || !run || !events) {
+  if (!run || !events || !log) {
+    const hostUnreachable = status === "unreachable"
     return (
       <Empty className="mx-auto max-w-md py-20" data-testid="run-detail-not-found">
         <EmptyHeader>
@@ -175,78 +115,15 @@ export function RunDetail({ workflowId, runId }: { workflowId: string; runId: st
     )
   }
 
-  const localTotalCount = localEventsPage?.totalCount ?? events.length
-  const localTruncated = !onHost && localTotalCount > events.length
-  const exportMeta: RunExportMetadata = onHost
-    ? hostOfflineCached
-      ? {
-          completeness: "offline-snapshot",
-          source: "local-cache",
-          exportedEventCount: events.length,
-          ...(run.prunedAt !== undefined ? { prunedAt: run.prunedAt } : {}),
-          ...(run.prunedEventCount !== undefined ? { prunedEventCount: run.prunedEventCount } : {}),
-        }
-      : run.prunedAt !== undefined
-        ? {
-            completeness: "pruned",
-            source: "host",
-            exportedEventCount: events.length,
-            prunedAt: run.prunedAt,
-            ...(run.prunedEventCount !== undefined
-              ? { prunedEventCount: run.prunedEventCount }
-              : {}),
-          }
-        : hostRun.truncated
-          ? {
-              completeness: "truncated",
-              source: "host",
-              exportedEventCount: events.length,
-            }
-          : !hostRun.complete
-            ? {
-                completeness: "partial",
-                source: "host",
-                exportedEventCount: events.length,
-              }
-            : {
-                completeness: "complete",
-                source: "host",
-                exportedEventCount: events.length,
-              }
-    : run.prunedAt !== undefined
-      ? {
-          completeness: "pruned",
-          source: "local",
-          exportedEventCount: events.length,
-          totalEventCount: localTotalCount,
-          prunedAt: run.prunedAt,
-          ...(run.prunedEventCount !== undefined ? { prunedEventCount: run.prunedEventCount } : {}),
-        }
-      : {
-          completeness: localTruncated ? "truncated" : "complete",
-          source: "local",
-          exportedEventCount: events.length,
-          totalEventCount: localTotalCount,
-        }
-
-  const canLoadMoreEvents = onHost ? hostRun.truncated : localTruncated
-  const handleLoadMoreEvents = () => {
-    setEventLimitState((prev) => ({
-      runId,
-      limit:
-        (prev.runId === runId ? prev.limit : DEFAULT_MAX_HOST_RUN_EVENTS) + LOCAL_EVENTS_PAGE_STEP,
-    }))
-  }
-
   return (
     <RunDetailInner
       run={run}
       workflowId={workflowId}
       events={events}
       onHost={onHost}
-      exportMeta={exportMeta}
+      exportMeta={log}
       canLoadMoreEvents={canLoadMoreEvents}
-      onLoadMoreEvents={handleLoadMoreEvents}
+      onLoadMoreEvents={loadMoreEvents}
       selectedStepId={selectedStepId}
       setSelectedStepId={setSelectedStepId}
       busy={busy}

@@ -1,3 +1,4 @@
+import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createWorkflow } from "@/lib/db/workflows"
 import {
@@ -109,17 +110,29 @@ describe("listWorkflowSummaries", () => {
     expect(alpha?.name).toBe("Alpha")
   })
 
-  it("respects the limit argument", async () => {
-    for (let i = 0; i < 5; i++) await createWorkflow({ name: `WF ${i}` })
-    const summaries = await listWorkflowSummaries(2)
-    expect(summaries).toHaveLength(2)
+  it("reads only the first workflows by name when limited", async () => {
+    for (let i = 4; i >= 0; i--) await createWorkflow({ name: `!WF ${i}` })
+    const onRead = jest.fn((row: unknown) => row)
+    getDb().workflows.hook("reading", onRead)
+    try {
+      const summaries = await listWorkflowSummaries(2)
+      expect(summaries.map((summary) => summary.name)).toEqual(["!WF 0", "!WF 1"])
+      expect(onRead).toHaveBeenCalledTimes(2)
+    } finally {
+      getDb().workflows.hook.reading.unsubscribe(onRead)
+    }
   })
 })
 
 describe("findWorkflowById", () => {
   it("returns the index-level summary, not the whole row", async () => {
     const created = await createWorkflow({ name: "Nightly Sync", description: "runs at 2am" })
+    await createWorkflow({ name: "Another" })
+    const onRead = jest.fn((row: unknown) => row)
+    getDb().workflows.hook("reading", onRead)
     const summary = await findWorkflowById(created.id)
+    getDb().workflows.hook.reading.unsubscribe(onRead)
+    expect(onRead).toHaveBeenCalledTimes(1)
     expect(summary).toEqual({ id: created.id, name: "Nightly Sync", description: "runs at 2am" })
     expect(summary).not.toHaveProperty("definition")
   })

@@ -21,7 +21,9 @@
  * written when either is thrown.
  */
 
+import { loadPort } from "@/lib/modules/ports"
 import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
+import "@/types/modules/ports/workflow-authoring"
 import { planWorkflowDraft, type PlanWorkflowDraft } from "./workflow-conversion"
 
 export interface PlanWorkflowExportDeps {
@@ -45,8 +47,9 @@ const defaultDeps: PlanWorkflowExportDeps = {
     return (await resolvePluginToolByName(toolName))?.pluginId
   },
   async createWorkflow(draft) {
-    const { createAuthoredWorkflow } = await import("@/lib/workflow/remote/host-writes")
-    return createAuthoredWorkflow(draft)
+    const authoring = await loadPort("workflow-authoring")
+    if (!authoring) throw new Error("No module provides workflows here")
+    return authoring.create(draft)
   },
   async recordExport(planId, workflowId) {
     const { getPlanRuntime } = await import("./runtime")

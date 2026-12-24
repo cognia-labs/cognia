@@ -19,26 +19,10 @@
  *   • `runFromStep` — target + descendants WITH the prior run's upstream seeded.
  */
 
-import { getDb } from "@/lib/db/schema"
+import { readStepOutputs } from "./event-log"
 import { runWorkflow, type RunWorkflowResult } from "./orchestrator"
 import type { SecretResolver } from "./secret-resolver"
 import type { TriggerEvent, VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
-
-/** Per-step outputs from a specific run's `step_completed` events, keyed by step id. */
-export async function getRunStepOutputs(runId: string): Promise<Record<string, unknown>> {
-  const events = await getDb()
-    .workflowRunEvents.where("[runId+ts]")
-    .between([runId, 0], [runId, Number.MAX_SAFE_INTEGER])
-    .toArray()
-  const out: Record<string, unknown> = {}
-  for (const ev of events) {
-    if (ev.type === "step_completed" && ev.stepId) {
-      const payload = ev.payload as { output?: unknown } | undefined
-      if (payload && "output" in payload) out[ev.stepId] = payload.output
-    }
-  }
-  return out
-}
 
 export interface RunFromStepInput {
   workflow: VisualWorkflow
@@ -59,7 +43,7 @@ export interface RunFromStepInput {
 export async function runFromStep(input: RunFromStepInput): Promise<RunWorkflowResult> {
   const { workflow, startStepId } = input
   const seedOutputs =
-    input.seedOutputs ?? (input.seedFromRunId ? await getRunStepOutputs(input.seedFromRunId) : {})
+    input.seedOutputs ?? (input.seedFromRunId ? await readStepOutputs(input.seedFromRunId) : {})
   const trigger: TriggerEvent = input.trigger ?? {
     workflowId: workflow.id,
     kind: "trigger.manual",
