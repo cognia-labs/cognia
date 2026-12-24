@@ -1662,13 +1662,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let deployment_id = std::env::var("COGNIA_DEPLOYMENT_ID")
                     .or_else(|_| std::env::var("COGNIA_INSTANCE"))
                     .unwrap_or_else(|_| tenant_id.clone());
-                let host_public_key = std::env::var("COGNIA_HOST_PUBLIC_KEY")
-                    .ok()
-                    .map(|v| v.trim().to_string())
-                    .filter(|v| !v.is_empty())
-                    .unwrap_or_else(|| {
-                        cognia_companion::host_identity::account_binding_instance_id().to_owned()
-                    });
+                let host_public_key = cognia_server::tenant_lease::volume_host_key(
+                    std::env::var("COGNIA_HOST_PUBLIC_KEY").ok(),
+                    &deployment_id,
+                );
                 cognia_server::tenant_lease::acquire_exclusive_volume(
                     &dir,
                     &cognia_server::tenant_lease::VolumeClaim {

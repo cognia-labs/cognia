@@ -122,6 +122,16 @@ pub fn acquire(data_dir: &Path, tenant_id: &str) -> Result<HeadlessTenantLease, 
     })
 }
 
+/// The key a volume is bound to. Without a configured one it is the deployment
+/// id: whatever stands in has to be the same at the next start, or the Host
+/// refuses its own volume.
+pub fn volume_host_key(configured: Option<String>, deployment_id: &str) -> String {
+    configured
+        .map(|key| key.trim().to_owned())
+        .filter(|key| !key.is_empty())
+        .unwrap_or_else(|| deployment_id.to_owned())
+}
+
 /// Acquire both the live OS lock and verify/stamp immutable physical volume ownership
 /// (ADR-0272 F02). Refuses startup and orphan sweep when deployment ID, Host public
 /// key, or deployment mode disagree with the volume's existing ownership record.
@@ -218,6 +228,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(acquire(dir.path(), "   ").is_err());
         assert!(!dir.path().join(".cognia").exists());
+    }
+
+    #[test]
+    fn a_host_without_a_configured_key_starts_on_its_own_volume_again() {
+        let dir = tempfile::tempdir().unwrap();
+        // Compose forwards an unset variable as an empty string.
+        for (generation, configured) in [(1, None), (2, Some(String::new()))] {
+            let host_public_key = volume_host_key(configured, "acme-bj-01");
+            let claim = VolumeClaim {
+                tenant_id: "org-acme",
+                deployment_id: "acme-bj-01",
+                host_public_key: &host_public_key,
+                deployment_mode: "multi-tenant",
+            };
+            let lease = acquire_exclusive_volume(dir.path(), &claim).unwrap();
+            assert_eq!(lease.ownership().unwrap().generation, generation);
+        }
+        assert_eq!(volume_host_key(Some(" ed25519:key ".into()), "acme-bj-01"), "ed25519:key");
     }
 
     #[test]
