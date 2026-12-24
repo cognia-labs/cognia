@@ -97,6 +97,7 @@ jest.mock("@/lib/db/agent-team-runtime", () => ({
     return jest.requireActual("@/lib/db/agent-team-runtime").listAgentTeamChildRuns(...args)
   },
 }))
+import type { TurnMeter } from "@/lib/usage/turn-meter"
 import type { WorkspaceBundleTurnLease } from "@/lib/task-workspace/run-lease"
 import type { TaskRun } from "@/lib/task-workspace/types"
 import type {
@@ -2911,6 +2912,87 @@ describe("runTeamLifecycle — a Squad whose members decide (ADR-0278)", () => {
     expect((await running).status).toBe("completed")
     expect(order).toEqual(["t1", "Fix it"])
   })
+
+  it.each([
+    ["autonomous", { t1: "completed", t2: "completed" }],
+    // Its other tasks are stopped, as they always were. The one that crossed
+    // the limit still gets to its end.
+    ["coordinated", { t1: "completed" }],
+  ] as const)(
+    "%s, nobody there: a limit crossed inside a turn starts nothing new and wastes no turn",
+    async (executionMode, statuses) => {
+      const team: AgentTeam = {
+        ...autonomousTeam,
+        config: {
+          ...autonomousTeam.config,
+          executionMode,
+          maxConcurrentTeammates: 2,
+          tokenBudget: 100,
+          governancePolicy: {
+            approval: { requirePlanApproval: false, requireDelegationApproval: false },
+            budget: {
+              tokenBudget: 100,
+              warningThreshold: 0.5,
+              criticalThreshold: 1,
+              onCritical: "pause_for_review",
+            },
+            escalation: { allowOperatorPatternOverride: true, pauseOnHighRisk: false },
+          },
+        },
+      }
+      // Tasks that write the same repository take turns; these read it.
+      const tasks = [task("t1"), task("t2"), task("t3", ["t1", "t2"])].map(
+        (row) => ({ ...row, metadata: { access: "read" } }) as AgentTeamTask
+      )
+      useAgentTeamStore.setState({
+        teams: { [team.id]: { ...team, taskIds: tasks.map((t) => t.id) } },
+        teammates: Object.fromEntries(members.map((m) => [m.id, m])),
+        tasks: Object.fromEntries(tasks.map((t) => [t.id, t])),
+      })
+      let started = 0
+      let bothWork!: () => void
+      const together = new Promise<void>((resolve) => (bothWork = resolve))
+      ;(executeAgent as jest.Mock).mockImplementation(
+        async (prompt: string, config: { accounting: TurnMeter }) => {
+          if (++started === 2) bothWork()
+          await together
+          const crosses = prompt.includes(tasks[0].description!)
+          if (crosses) {
+            config.accounting.onModelCall({
+              id: "crossing",
+              startedAt: 1,
+              endedAt: 2,
+              outcome: "ok",
+              usage: {
+                inputTokens: 100,
+                outputTokens: 10,
+                cacheReadTokens: 0,
+                cacheCreationTokens: 0,
+              },
+            })
+          }
+          // More work after the limit was crossed.
+          await new Promise((resolve) => setTimeout(resolve, crosses ? 20 : 60))
+          return {
+            channel: "text",
+            text: "done",
+            usage: crosses
+              ? { promptTokens: 100, completionTokens: 10, totalTokens: 110 }
+              : { promptTokens: 5, completionTokens: 5, totalTokens: 10 },
+          }
+        }
+      )
+      const deps = buildDeps(team, tasks, members)
+      const result = await runTeamLifecycle(team.id, { ...deps, origin: "scheduler" })
+      expect(result).toMatchObject({
+        status: "cancelled",
+        reason: expect.stringMatching(/Token budget exhausted/),
+      })
+      expect(started).toBe(2)
+      expect(deps._taskStatuses).toMatchObject(statuses)
+      expect(deps._taskStatuses).not.toHaveProperty("t3")
+    }
+  )
 
   it("without a token budget it runs as the plan says, and members have no desk", async () => {
     let desk: unknown = "not read"

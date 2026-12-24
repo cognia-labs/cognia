@@ -150,7 +150,12 @@
       "patterns": "拒答模式（每行一条）",
       "patternsPlaceholder": "我无法协助\n我没办法"
     },
-    "title": "治理策略"
+    "title": "治理策略",
+    "longResults": {
+      "heading": "长结果",
+      "description": "多个任务都要用到同一份长结果时，只给每个任务目录、开头和结尾，成员需要时再读其余部分。没有小队工具的成员仍然收到全文。",
+      "brief": "长结果只给摘要"
+    }
   },
   "knowledgeTwins": {
     "empty": "还没有数字员工，请在孪生工作台创建。",

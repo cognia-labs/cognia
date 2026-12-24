@@ -150,7 +150,12 @@
       "patterns": "Refusal patterns (one per line)",
       "patternsPlaceholder": "I cannot help with that\nI'm not able to"
     },
-    "title": "Governance policy"
+    "title": "Governance policy",
+    "longResults": {
+      "heading": "Long results",
+      "description": "When several tasks build on one long result, give each its outline, beginning and end, and let the member read the rest when needed. Members without the team's tools always get all of it.",
+      "brief": "Give long results in brief"
+    }
   },
   "knowledgeTwins": {
     "empty": "No digital employees yet. Create one in the Twin workbench.",

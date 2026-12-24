@@ -27,6 +27,7 @@ import type { TaskHandoverOutcome } from "@/lib/execution/run-control-dispatch"
 import { openExternal } from "@/lib/tauri/opener"
 import { AtlasMaterialDialog } from "./atlas-material-dialog"
 import { MemberAvatar, TaskStateLabel } from "./atlas-tones"
+import { AtlasUsageDetail } from "./atlas-usage"
 import type { AtlasSelection, AtlasViewProps, GiveTask } from "./atlas-view"
 import { dockStatusLabel } from "./dock-status"
 
@@ -40,7 +41,7 @@ type InspectorProps = Omit<AtlasViewProps, "kept" | "showTokens"> & {
 
 export function AtlasInspector(props: InspectorProps) {
   const t = useTranslations("runAtlas")
-  const title = titleOf(props)
+  const title = props.selection.kind === "usage" ? t("usage.title") : titleOf(props)
   return (
     <section
       aria-label={t("inspectorLabel", { name: title })}
@@ -63,6 +64,7 @@ export function AtlasInspector(props: InspectorProps) {
       {props.selection.kind === "task" && <TaskDetail {...props} />}
       {props.selection.kind === "member" && <MemberDetail {...props} />}
       {props.selection.kind === "dock" && <DockDetail {...props} />}
+      {props.selection.kind === "usage" && <AtlasUsageDetail {...props} />}
     </section>
   )
 }
@@ -77,6 +79,8 @@ function titleOf({ atlas, text, selection }: InspectorProps): string {
       return text.member(selection.id)
     case "dock":
       return atlas.source.docks.find((dock) => dock.id === selection.id)?.name ?? ""
+    case "usage":
+      return ""
   }
 }
 

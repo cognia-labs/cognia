@@ -362,7 +362,7 @@ const RETENTION_EXECUTORS: Record<string, Omit<RetentionTarget, "id">> = {
 }
 
 /**
- * Prune expired rows across the 6 high-growth runtime event tables using
+ * Prune expired rows across the 7 high-growth runtime event tables using
  * indexed range queries and catalog-declared TTLs. Exported for unit tests.
  */
 export async function pruneRuntimeEventTables(now: number = Date.now()): Promise<number> {
@@ -408,6 +408,9 @@ export async function pruneRuntimeEventTables(now: number = Date.now()): Promise
     .below(taskRunCutoffIso)
     .filter((row) => row.status !== "running" && row.dispatch !== "queued")
     .delete()
+
+  // 7. runModelCalls (indexed `at`)
+  removed += await db.runModelCalls.where("at").below(cutoffFor("runModelCalls", 60)).delete()
 
   return removed
 }

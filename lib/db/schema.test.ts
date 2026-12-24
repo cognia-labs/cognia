@@ -6633,3 +6633,23 @@ it("v288 adds the messages between Bots and Squads", async () => {
     await Dexie.delete(name)
   }
 })
+
+it("v289 adds the model calls of a run", async () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(289)
+  const name = "run-model-calls-v289"
+  const previous = new Dexie(name)
+  const { runModelCalls: _calls, ...before } = CURRENT_SCHEMA
+  previous.version(288).stores(before)
+  await previous.open()
+  await previous.table("plugins").put({ id: "p1", name: "P1" })
+  previous.close()
+  const current = new CogniaDB(name)
+  try {
+    await current.open()
+    expect(await current.plugins.get("p1")).toMatchObject({ name: "P1" })
+    expect(await current.runModelCalls.where("runId").equals("r1").count()).toBe(0)
+  } finally {
+    current.close()
+    await Dexie.delete(name)
+  }
+})

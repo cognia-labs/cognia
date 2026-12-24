@@ -12,6 +12,9 @@ jest.mock("@/lib/execution/personal-visibility", () => ({
     readers: [],
   })),
 }))
+import type { RunModelCallRow } from "@/lib/db/run-model-calls"
+import { announceGatewayTaskCall } from "@/lib/gateway/task-attribution"
+import type { TurnMeter } from "@/lib/usage/turn-meter"
 import { preparePersonalDerivedHistory } from "@/lib/execution/personal-visibility"
 
 import { dispatchTeammate, ExternalRuntimeUnavailableError } from "./dispatch-teammate"
@@ -54,6 +57,10 @@ jest.mock("@/lib/db/session-usage", () => ({
   swallowUsageWrite: (write: Promise<unknown>) => {
     void write.catch(() => undefined)
   },
+}))
+const putRunModelCallMock = jest.fn(async (row: RunModelCallRow) => row.id)
+jest.mock("@/lib/db/run-model-calls", () => ({
+  putRunModelCall: (row: RunModelCallRow) => putRunModelCallMock(row),
 }))
 jest.mock("@/lib/usage/pricing", () => {
   const actual = jest.requireActual("@/lib/usage/pricing")
@@ -295,6 +302,7 @@ jest.mock("./twin-context", () => ({
 }))
 
 const beginDurableDispatchMock = jest.fn()
+const recordSpendMock = jest.fn(async (_spend: unknown) => undefined)
 function mockCurrentDispatch() {
   beginDurableDispatchMock.mockResolvedValue({
     childRunId: "current-child",
@@ -315,6 +323,7 @@ jest.mock("../durable/durable-dispatch", () => ({
             project()
             return true
           },
+          recordSpend: recordSpendMock,
           ...dispatch,
         }
       : dispatch
@@ -914,6 +923,25 @@ describe("dispatchTeammate — text-only fallback", () => {
     await dispatchTeammate(ctx, { taskId: "t1", prompt: (tm) => `hello ${tm.name}` })
 
     expect(executeAgentMock).toHaveBeenCalledWith("hello Skeptic", expect.any(Object))
+  })
+
+  it("tells a function prompt whether the member will have the team's tools", async () => {
+    const prompt = jest.fn(() => "go")
+    executeAgentMock.mockResolvedValue({ text: "ok" })
+    const { ctx } = makeCtx(makeTeammate())
+    const autonomous = { ...ctx, desk: {} as never }
+    await dispatchTeammate(autonomous, { taskId: "t1", prompt })
+    // The text rail runs no tools, whatever the Squad allows.
+    expect(prompt).toHaveBeenLastCalledWith(expect.anything(), { teamTools: false })
+
+    isTauriMock.mockReturnValue(true)
+    createSessionMock.mockResolvedValue({ id: "sess1" })
+    getSessionMock.mockResolvedValue({ id: "sess1", kind: "team" })
+    runAndCaptureMock.mockResolvedValue({ text: "ok", messageId: "m1" })
+    await dispatchTeammate(autonomous, { taskId: "t1", prompt })
+    expect(prompt).toHaveBeenLastCalledWith(expect.anything(), { teamTools: true })
+    await dispatchTeammate(ctx, { taskId: "t1", prompt })
+    expect(prompt).toHaveBeenLastCalledWith(expect.anything(), { teamTools: false })
   })
 
   it("forwards the team defaultMaxSteps to executeAgent", async () => {
@@ -2277,6 +2305,9 @@ describe("dispatchTeammate — tool-enabled sidecar path", () => {
         agentRef: "tm1",
         personalVisibilityDigest: "test-visibility",
         personalVisibilityHasWithheld: false,
+        // Its calls are measured under the member's span, and its row is ours.
+        traceparent: expect.stringMatching(/^00-/),
+        turnId: expect.any(String),
       },
       expect.any(Object)
     )
@@ -2764,6 +2795,55 @@ describe("dispatchTeammate — tool-enabled sidecar path", () => {
     // A Cognia-model turn is the gateway's to book: the team writes no row of
     // its own and prices nothing, or the tokens would count twice.
     expect(priceTokensMock).not.toHaveBeenCalled()
+    expect(recordTeamUsageMock).not.toHaveBeenCalled()
+  })
+
+  it("follows the requests an agent makes through the gateway instead of its own count", async () => {
+    isTauriMock.mockReturnValue(true)
+    resolveExternalMock.mockResolvedValue("agent-1")
+    const request = (id: string) => ({
+      id,
+      providerId: "p",
+      modelId: "kimi-for-coding",
+      endedAt: 20,
+      latencyMs: 5,
+      outcome: "ok" as const,
+      inputTokens: 100,
+      outputTokens: 10,
+    })
+    const { ctx } = makeCtx(
+      makeTeammate({
+        config: {
+          runtime: "codex-app-server",
+          cogniaModel: { providerId: "p", modelId: "kimi-for-coding" },
+        },
+      })
+    )
+    const add = (ctx.budget as unknown as { add: jest.Mock }).add
+    externalExecuteMock.mockImplementation(async (...args: unknown[]) => {
+      const options = args[2] as { onEvent?: (event: unknown) => void }
+      options.onEvent?.({
+        type: "session_start",
+        sessionId: "cognia-gateway:task-a:native-a",
+        timestamp: new Date(0),
+      })
+      announceGatewayTaskCall("task-a", request("r1"))
+      expect(add).toHaveBeenCalledTimes(1)
+      announceGatewayTaskCall("task-a", request("r2"))
+      return {
+        success: true,
+        sessionId: "cognia-gateway:task-a:native-a",
+        finalResponse: "ok",
+        tokenUsage: { promptTokens: 9_000, completionTokens: 1, totalTokens: 9_001 },
+      }
+    })
+    await dispatchTeammate(ctx, { taskId: "t1", prompt: "edit code" })
+    expect(add.mock.calls.map(([tokens]) => tokens.totalTokens)).toEqual([110, 110])
+    expect(putRunModelCallMock.mock.calls.map(([row]) => row)).toEqual([
+      expect.objectContaining({ id: "gateway:r1", at: 20, durationMs: 5, taskId: "t1" }),
+      expect.objectContaining({ id: "gateway:r2" }),
+    ])
+    // The gateway books the money.
     expect(recordTeamUsageMock).not.toHaveBeenCalled()
   })
 
@@ -3838,6 +3918,82 @@ describe("dispatchTeammate — usage + signal", () => {
     } finally {
       setAgentTraceWriter(null)
     }
+  })
+
+  it("draws each call from the budget as it ends, and the turn's total only for the rest", async () => {
+    const { ctx } = makeCtx(makeTeammate())
+    const add = (ctx.budget as unknown as { add: jest.Mock }).add
+    executeAgentMock.mockImplementation(async (_prompt: unknown, config: unknown) => {
+      const { accounting } = config as { accounting: TurnMeter }
+      expect(accounting.traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/)
+      accounting.onModelCall({
+        id: "call-1",
+        providerId: "openai",
+        model: "gpt-5.6-mini",
+        startedAt: 1,
+        endedAt: 2,
+        outcome: "ok",
+        usage: { inputTokens: 6, outputTokens: 2, cacheReadTokens: 3, cacheCreationTokens: 2 },
+      })
+      expect(add).toHaveBeenCalledTimes(1)
+      return textExecutorResult
+    })
+    await dispatchTeammate(ctx, { taskId: "t1", prompt: "x", phase: "review" })
+    expect(add.mock.calls).toEqual([
+      [{ promptTokens: 6, completionTokens: 2, totalTokens: 8 }],
+      [{ promptTokens: 4, completionTokens: 3, totalTokens: 7 }],
+    ])
+    expect(putRunModelCallMock.mock.calls.map(([row]) => row)).toEqual([
+      expect.objectContaining({
+        id: "call-1",
+        runId: expect.stringMatching(/^execution:team:/),
+        phase: "review",
+        taskId: "t1",
+        memberId: "tm1",
+        inputTokens: 6,
+      }),
+      expect.objectContaining({ rest: true, phase: "review", inputTokens: 4, outputTokens: 3 }),
+    ])
+  })
+
+  it("accounts for the calls of a turn that failed", async () => {
+    mockCurrentDispatch()
+    const { ctx } = makeCtx(makeTeammate())
+    executeAgentMock.mockImplementation(async (_prompt: unknown, config: unknown) => {
+      ;(config as { accounting: TurnMeter }).accounting.onModelCall({
+        id: "call-1",
+        providerId: "openai",
+        model: "gpt-5.6-mini",
+        startedAt: 1,
+        endedAt: 2,
+        outcome: "ok",
+        usage: { inputTokens: 6, outputTokens: 2, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      })
+      throw new Error("provider went away")
+    })
+    await expect(dispatchTeammate(ctx, { taskId: "t1", prompt: "x" })).rejects.toThrow(
+      "provider went away"
+    )
+    expect(recordSpendMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tokens: { promptTokens: 6, completionTokens: 2, totalTokens: 8 },
+      })
+    )
+    expect((ctx.budget as unknown as { add: jest.Mock }).add).toHaveBeenCalledTimes(1)
+    expect(recordTeamUsageMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskId: "t1",
+        usage: expect.objectContaining({ inputTokens: 6, model: "gpt-5.6-mini" }),
+      })
+    )
+  })
+
+  it("books nothing for a turn that failed before any call", async () => {
+    executeAgentMock.mockRejectedValue(new Error("no provider"))
+    const { ctx } = makeCtx(makeTeammate())
+    await expect(dispatchTeammate(ctx, { taskId: "t1", prompt: "x" })).rejects.toThrow()
+    expect(recordTeamUsageMock).not.toHaveBeenCalled()
+    expect(putRunModelCallMock).not.toHaveBeenCalled()
   })
 
   it("books a turn served from the prompt cache alone", async () => {

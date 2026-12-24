@@ -26,7 +26,7 @@ it("is a table with everything the drawn views say", () => {
       .map((cell) => cell.textContent)
   ).toEqual(["Fix the font loading", "Fix", "RRenderer", "In progress", "", "–"])
   // The heading says what is counted; the full words stay on the cell.
-  expect(within(fix).getByTitle("counted when it finishes")).toHaveTextContent("–")
+  expect(within(fix).getByTitle("nothing counted yet")).toHaveTextContent("–")
   expect(within(verify).getByText("Nobody yet")).toBeInTheDocument()
   expect(within(verify).getByText("Fix the font loading")).toBeInTheDocument()
 })

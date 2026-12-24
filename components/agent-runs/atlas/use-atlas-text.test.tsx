@@ -27,7 +27,7 @@ it("names what it knows and admits what it does not", () => {
 it("never reads an unknown amount as zero", () => {
   const { tokens } = text()
   expect(tokens({ tokens: 0, unmeasured: 1, open: 0 })).toBe("tokens not reported")
-  expect(tokens({ tokens: 0, unmeasured: 0, open: 1 })).toBe("counted when it finishes")
+  expect(tokens({ tokens: 0, unmeasured: 0, open: 1 })).toBe("nothing counted yet")
   expect(tokens({ tokens: 2_100, unmeasured: 1, open: 0 })).toBe("at least 2.1K tokens")
   expect(tokens({ tokens: 0, unmeasured: 0, open: 0 })).toBe("0 tokens")
 })

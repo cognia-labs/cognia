@@ -20,6 +20,7 @@ import type {
 } from "@cognia/agent-orchestration/collaboration-events"
 import type { ExecutionRunInterrupt } from "@cognia/plugin-contract/types/execution/run"
 
+import type { RunCallTotals } from "@/lib/db/run-model-calls"
 import type {
   RunAttempt,
   RunCollaborationSource,
@@ -575,6 +576,21 @@ export function usageOf(spans: readonly AtlasSpan[]): AtlasUsage {
   return usage
 }
 
+/**
+ * The present counts call by call, so it knows what working members have used
+ * and what the lead has. A replay only has what each attempt reported at its
+ * end, and so has a run from before calls were recorded.
+ */
+function counted(reported: AtlasUsage, calls: RunCallTotals | undefined): AtlasUsage {
+  return calls
+    ? {
+        tokens: Math.max(reported.tokens, calls.tokens),
+        unmeasured: calls.unmeasured,
+        open: reported.open,
+      }
+    : reported
+}
+
 /** How many leading happenings are at or before `at`. */
 function countUntil(happenings: readonly AtlasHappening[], at: number): number {
   let low = 0
@@ -620,6 +636,10 @@ export function atlasFrame(atlas: Atlas, at?: number): AtlasFrame {
     }
   }
 
+  const calls = live ? source.calls : undefined
+  const taskCalls = new Map(calls?.tasks.map((entry) => [entry.taskId, entry]))
+  const memberCalls = new Map(calls?.members.map((entry) => [entry.memberId, entry]))
+
   const isDone = (id: string): boolean => {
     const task = folded.get(id)
     if (!task) return true
@@ -651,7 +671,7 @@ export function atlasFrame(atlas: Atlas, at?: number): AtlasFrame {
           ended,
           boardOnly: atlas.partial,
         }),
-        ...usageOf(own),
+        ...counted(usageOf(own), taskCalls.get(task.id)),
         attempts: own.filter((item) => item.startedAt !== undefined).length,
         order: task.order,
       }
@@ -667,7 +687,14 @@ export function atlasFrame(atlas: Atlas, at?: number): AtlasFrame {
       state: ATLAS_TASK_STATES.find((state) => states.has(state)) ?? "blocked",
       done: present.filter((task) => task.state === "done").length,
       total: present.length,
-      ...usageOf(present.flatMap((task) => byTask.get(task.id) ?? [])),
+      ...present.reduce<AtlasUsage>(
+        (sum, task) => ({
+          tokens: sum.tokens + task.tokens,
+          unmeasured: sum.unmeasured + task.unmeasured,
+          open: sum.open + task.open,
+        }),
+        { tokens: 0, unmeasured: 0, open: 0 }
+      ),
     }
   })
 
@@ -693,7 +720,7 @@ export function atlasFrame(atlas: Atlas, at?: number): AtlasFrame {
             : "working",
       ...(place ? { stageId: place.stageId } : {}),
       ...(active ? { taskId: active.id } : {}),
-      ...usageOf(byMember.get(member.id) ?? []),
+      ...counted(usageOf(byMember.get(member.id) ?? []), memberCalls.get(member.id)),
       done: mine.filter((task) => task.state === "done").length,
     }
   })
@@ -708,7 +735,11 @@ export function atlasFrame(atlas: Atlas, at?: number): AtlasFrame {
     messages: [...messages.values()],
     handoffs,
     approvals,
-    ...usageOf(spans),
+    ...counted(
+      usageOf(spans),
+      // The run's own total also holds what no call of ours measured.
+      calls && { ...calls, tokens: Math.max(calls.tokens, source.run.tokens) }
+    ),
     happened: live ? atlas.happenings.length : countUntil(atlas.happenings, until),
   }
 }

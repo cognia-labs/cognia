@@ -537,6 +537,22 @@ export function GovernanceSection({ team }: GovernanceSectionProps) {
         </div>
       </div>
 
+      {/* Long results in brief (ADR-0278) */}
+      <div className="space-y-2">
+        <p className="text-xs font-medium">{t("longResults.heading")}</p>
+        <p className="text-[11px] text-muted-foreground">{t("longResults.description")}</p>
+        <div className="flex items-center justify-between">
+          <Label htmlFor="governance-long-results" className="text-xs">
+            {t("longResults.brief")}
+          </Label>
+          <Switch
+            id="governance-long-results"
+            checked={team.config.longResults === "brief"}
+            onCheckedChange={(v) => patchConfig({ longResults: v ? "brief" : "whole" })}
+          />
+        </div>
+      </div>
+
       <ConfirmActionDialog
         open={pendingCritical !== null}
         onOpenChange={(open) => {

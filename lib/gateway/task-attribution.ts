@@ -20,8 +20,29 @@ export const GATEWAY_TASK_ATTRIBUTION_GRACE_MS = 10 * 60_000
 /** Tasks kept at once; the oldest goes first. */
 export const GATEWAY_TASK_ATTRIBUTION_LIMIT = 1024
 
-interface Attribution {
+/** One request the gateway served for a task, with the tokens the provider reported. */
+export interface GatewayTaskCall {
+  id: string
+  providerId: string
+  modelId: string
+  endedAt: number
+  latencyMs: number
+  outcome: "ok" | "error" | "incomplete"
+  /** Absent when the provider reported neither. */
+  inputTokens?: number
+  outputTokens?: number
+}
+
+export interface GatewayTaskAttribution {
+  /** The conversation the task works for, or `team:<runId>` for a Squad's member. */
   chatSessionId: string
+  /** The workspace, for a task whose `chatSessionId` names no stored conversation. */
+  projectId?: string
+  /** Hears of every request the task makes, the last ones after its turn ended. */
+  onCall?: (call: GatewayTaskCall) => void
+}
+
+interface Attribution extends GatewayTaskAttribution {
   timer?: ReturnType<typeof setTimeout>
 }
 
@@ -53,12 +74,12 @@ export function gatewayTaskIdOfSession(sessionId: string | null | undefined): st
  */
 export function registerGatewayTaskAttribution(
   taskId: string,
-  attribution: { chatSessionId: string }
+  attribution: GatewayTaskAttribution
 ): () => void {
   const previous = tasks.get(taskId)
   if (previous?.timer) clearTimeout(previous.timer)
   tasks.delete(taskId)
-  const entry: Attribution = { chatSessionId: attribution.chatSessionId }
+  const entry: Attribution = { ...attribution }
   tasks.set(taskId, entry)
   while (tasks.size > GATEWAY_TASK_ATTRIBUTION_LIMIT) {
     const oldest = tasks.keys().next().value as string
@@ -74,6 +95,15 @@ export function registerGatewayTaskAttribution(
     // A grace timer must never keep a headless process alive.
     ;(entry.timer as { unref?: () => void }).unref?.()
   }
+}
+
+/** Tell whoever registered the task about a request the gateway served for it. */
+export function announceGatewayTaskCall(
+  sessionId: string | null | undefined,
+  call: GatewayTaskCall
+): void {
+  const taskId = gatewayTaskIdOfSession(sessionId)
+  if (taskId) tasks.get(taskId)?.onCall?.(call)
 }
 
 /** The conversation a gateway outcome's task runs for, if one registered it. */
@@ -92,6 +122,8 @@ export async function gatewayTaskProjectId(
 ): Promise<string | undefined> {
   const chatSessionId = gatewayTaskConversation(sessionId)
   if (!chatSessionId) return undefined
+  const known = tasks.get(gatewayTaskIdOfSession(sessionId)!)?.projectId
+  if (known) return known
   try {
     // Lazily, so the manager that registers tasks takes no Dexie edge from here.
     const { getSession } = await import("@/lib/db/sessions")

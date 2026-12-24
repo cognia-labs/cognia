@@ -49,6 +49,7 @@ async function execute(ctx: StepExecutionContext): Promise<StepExecutionResult> 
     teamCtx,
     {
       taskId: `${ctx.stepId}:critic`,
+      phase: "review",
       prompt: resolvePrompt(CRITIC_PROMPT, {
         ...promptScope,
         values: { objective, findings: findingsBlock },

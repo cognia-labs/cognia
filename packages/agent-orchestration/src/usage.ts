@@ -1,9 +1,9 @@
 /**
  * Run-level resource accounting (ADR-0217): a run's usage is the fold of its
- * children's, recomputed from the children so it never drifts from them.
+ * children's and its lead's own turns, recomputed from them so it never drifts.
  */
 
-import type { AgentTeamChildRun, AgentTeamResourceUsage } from "./records"
+import type { AgentTeamChildRun, AgentTeamResourceUsage, AgentTeamRunRecord } from "./records"
 import type { TeamRunStore } from "./store"
 
 export const EMPTY_RESOURCE_USAGE: Readonly<AgentTeamResourceUsage> = Object.freeze({
@@ -54,14 +54,69 @@ export function sumChildUsage(
   )
 }
 
-/** Recompute and store a run's usage from its children in one atomic unit. */
+/** What one turn used, as far as anyone measured it. */
+export interface TurnSpend {
+  /** Absent when the turn reported no tokens at all. */
+  tokens?: { promptTokens: number; completionTokens: number; totalTokens: number }
+  /** The tokens are a lower bound: some call reported none. */
+  incomplete?: boolean
+  /** Absent when the cost could not be established. */
+  costUsd?: number
+}
+
+/** `usage` with one more turn on it. What nobody reported is counted as missing, never as zero. */
+export function addTurnSpend(
+  usage: AgentTeamResourceUsage,
+  spend: TurnSpend
+): AgentTeamResourceUsage {
+  const { tokens, costUsd } = spend
+  const unmeteredTurns = (usage.unmeteredTurns ?? 0) + (!tokens || spend.incomplete ? 1 : 0)
+  const unpricedTurns = (usage.unpricedTurns ?? 0) + (costUsd === undefined ? 1 : 0)
+  return {
+    ...usage,
+    promptTokens: usage.promptTokens + (tokens?.promptTokens ?? 0),
+    completionTokens: usage.completionTokens + (tokens?.completionTokens ?? 0),
+    totalTokens: usage.totalTokens + (tokens?.totalTokens ?? 0),
+    ...(costUsd !== undefined ? { costUsd: (usage.costUsd ?? 0) + costUsd } : {}),
+    ...(unmeteredTurns ? { unmeteredTurns } : {}),
+    ...(unpricedTurns ? { unpricedTurns } : {}),
+  }
+}
+
+/** A run's whole usage: its children's and its lead's. */
+export function sumRunUsage(
+  run: Pick<AgentTeamRunRecord, "leadUsage"> | undefined,
+  children: readonly Pick<AgentTeamChildRun, "resourceUsage">[]
+): AgentTeamResourceUsage {
+  return sumChildUsage(run?.leadUsage ? [...children, { resourceUsage: run.leadUsage }] : children)
+}
+
+/** Put one turn of the lead on the run's account. A run nobody stored has none. */
+export function recordLeadSpend<TConstraints>(
+  store: TeamRunStore<TConstraints>,
+  runId: string,
+  spend: TurnSpend,
+  updatedAt: number
+): Promise<AgentTeamResourceUsage | undefined> {
+  return store.atomically(async (tx) => {
+    const run = await tx.getRun(runId)
+    if (!run) return undefined
+    const leadUsage = addTurnSpend(run.leadUsage ?? EMPTY_RESOURCE_USAGE, spend)
+    const resourceUsage = sumRunUsage({ leadUsage }, await tx.listChildren(runId))
+    await tx.updateRun(runId, { leadUsage, resourceUsage, updatedAt })
+    return resourceUsage
+  })
+}
+
+/** Recompute and store a run's usage in one atomic unit. */
 export function recordRunUsage<TConstraints>(
   store: TeamRunStore<TConstraints>,
   runId: string,
   updatedAt: number
 ): Promise<AgentTeamResourceUsage> {
   return store.atomically(async (tx) => {
-    const resourceUsage = sumChildUsage(await tx.listChildren(runId))
+    const [run, children] = [await tx.getRun(runId), await tx.listChildren(runId)]
+    const resourceUsage = sumRunUsage(run, children)
     await tx.updateRun(runId, { resourceUsage, updatedAt })
     return resourceUsage
   })

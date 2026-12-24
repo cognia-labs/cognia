@@ -35,7 +35,7 @@ description: 所有 Agent Team 模式共用的派发原语，包括按队员设�
 8. **运行**（259-270）—— `runToolEnabled` 或 `runTextOnly`。
 9. **失败路径**（271-287）—— `pool.recordFailure` + `setTaskStatus("failed")` + 释放钩子 + 重抛。
 10. **输出校验**（299-321）—— 空 / 低于 `minOutputChars` → `EMPTY_OUTPUT` 错误。
-11. **成功记账**（323-334）—— `recordSuccess` + `budget.add` + `result_share` 消息 + `setTaskStatus("completed")`。
+11. **成功记账** —— 本轮剩余用量（见[逐次记录调用](#逐次记录调用)）+ `recordSuccess` + `result_share` 消息 + `setTaskStatus("completed")`。
 
 ### 超时合并
 
@@ -86,12 +86,11 @@ if (args.validateOutput !== false) {
 
 ### 成功记账
 
-成功时池、预算与 store 全部更新；共享的 `result_share` 消息被截断到 1200 字符：
+成功时池与 store 都会更新；共享的 `result_share` 消息被截断到 1200 字符：
 
 ```typescript
 // lib/squads/teammate/dispatch-teammate.ts:323-334
 teamCtx.pool.recordSuccess(teammate.id)
-if (turn.usage) teamCtx.budget.add(turn.usage)
 if (args.recordToStore) {
   teamCtx.storeWriter.addMessage({
     teamId: teamCtx.teamId,
@@ -260,7 +259,26 @@ const handleCritical = (): void => {
 - **reduce_concurrency** —— 把并发上限定为 1，警告任务将串行化。
 - **handoff_to_background** —— 限定并发上限、降档模型（`modelCtrl.downshift()`）、挂起通知器，并发出 `entered_background_mode`。
 
-**`extendLimit(extraTokens)`**（160-163）抬高上限**并**重置 `warned`/`critical`，因此预算闸门的批准路径允许同一次运行在用量再次跃升时重新触发阈值。`status()`（159）返回 `{ used, limit, level }`，其中 level 为 "ok" / "warning" / "critical"。`budget.add(turn.usage)` 在每次成功后从 `dispatch-teammate.ts:324` 调用。
+**`extendLimit(extraTokens)`**（160-163）抬高上限**并**重置 `warned`/`critical`，因此预算闸门的批准路径允许同一次运行在用量再次跃升时重新触发阈值。`status()`（159）返回 `{ used, limit, level }`，其中 level 为 "ok" / "warning" / "critical"。每次模型调用结束时，由本轮的计量器从预算中扣除。
+
+### 逐次记录调用
+
+`openTurnMeter`（`lib/usage/turn-meter.ts`）跟随一轮执行。每次模型调用一结束它就会收到，随即从预算中扣除用量，并写入一行 `runModelCalls`（`lib/db/run-model-calls.ts`），内容包括运行、尝试、任务、成员、模型，以及四种阶段之一（`plan`、`work`、`review`、`summary`）。一轮结束时执行一次 `settle()`，失败或被停止时也一样。如果引擎报告的整轮用量多于各次调用之和，差额记为一行，并标记 `rest`。
+
+| 执行方式 | 由谁测量每次调用 |
+|---|---|
+| Claude 与 Cognia 引擎 | sidecar，每次调用发出一帧 `agent_trace_span`，由 `modelCallFromSidecarEvent` 读取 |
+| 仅文本 | `executeAgent` 自己 |
+| 使用 Cognia 模型的外部 Agent | 本地网关，归到它所服务的任务 |
+| 使用自己账号的外部 Agent | 无法测量，整轮总量记为一行 `rest` |
+
+负责人的每一轮也经过同一个计量器（`accountLeadTurn`），因此规划、审查和汇总同样计入小队的上限。Token 的口径与上限一致：缓存输入会记录，但不计入。费用不从这些行推算，仍按轮记账一次。
+
+如果上限配置为 `pause_for_review`，越过时又没有人能答复，运行不再开始新的工作，并在越过上限的那一轮结束后停止。自主模式会等所有进行中的轮次结束（`gates/turns-in-flight.ts`）。运行会注明 Token 预算已用尽。
+
+### 较长的结果
+
+任务的提示词带有它所依赖的结果。设为 `config.longResults: "brief"` 时，如果一份结果达到 6,000 个字符，且至少有两个任务依赖它，成员先收到它的提纲、开头和结尾（`memory/result-brief.ts`），再用 `team_read_memory` 按每页 8,000 个字符读取其余部分。只有一个读者的结果始终完整给出，没有团队工具的成员也始终收到全文。
 
 ## 5. `team-notifier` —— 按级别路由扇出
 

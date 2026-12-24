@@ -462,6 +462,40 @@ describe("runTeamTool", () => {
     expect(filtered).toEqual([{ key: "k2", value: "v2", writerName: "Ada" }])
   })
 
+  it("team_read_memory hands out a long value in pages, and an overview in part", async () => {
+    const long = `${"a".repeat(8_000)}the end`
+    const { deps } = makeDeps({
+      listMemory: () =>
+        [
+          { key: "task:t1", value: long, writerName: "Ada" },
+          { key: "short", value: "v", writerName: "Ada" },
+          { key: "table", value: { rows: ["r".repeat(2_000)] }, writerName: "Ada" },
+        ] as unknown as SharedMemoryEntry[],
+    })
+    const readKeys = (args: Record<string, unknown>) =>
+      runTeamTool(TEAM_TOOL_NAMES.readMemory, args, caller, deps) as Promise<
+        Array<{ key: string; value: string; from?: number; size?: number; next?: number | null }>
+      >
+    const [first] = await readKeys({ keys: ["task:t1"] })
+    expect(first).toMatchObject({ from: 0, size: long.length, next: 8_000 })
+    expect(first.value).toHaveLength(8_000)
+    expect(await readKeys({ keys: ["task:t1"], from: first.next })).toEqual([
+      {
+        key: "task:t1",
+        value: "the end",
+        writerName: "Ada",
+        from: 8_000,
+        size: long.length,
+        next: null,
+      },
+    ])
+    const overview = await readKeys({})
+    expect(overview.map((entry) => entry.value.length)).toEqual([600, 1, 600])
+    expect(overview[1]).toEqual({ key: "short", value: "v", writerName: "Ada" })
+    // One offset cannot mean the same place in two values.
+    expect((await readKeys({ keys: ["task:t1", "short"], from: 5 }))[1].value).toBe("v")
+  })
+
   it("team_request_consensus needs a question and >=2 options", async () => {
     const { deps, calls } = makeDeps()
     expect(

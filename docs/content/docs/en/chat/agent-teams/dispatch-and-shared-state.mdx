@@ -39,7 +39,7 @@ The orchestrator handles retries. This page describes the dispatch path and the 
 8. **Run** (259-270) — `runToolEnabled` or `runTextOnly`.
 9. **Failure path** (271-287) — `pool.recordFailure` + `setTaskStatus("failed")` + release hook + rethrow.
 10. **Output validation** (299-321) — empty / below-`minOutputChars` → `EMPTY_OUTPUT` error.
-11. **Success accounting** (323-334) — `recordSuccess` + `budget.add` + `result_share` message + `setTaskStatus("completed")`.
+11. **Success accounting** — the turn's remaining spend (see [Accounting for calls](#accounting-for-calls)) + `recordSuccess` + `result_share` message + `setTaskStatus("completed")`.
 
 ### Timeout combine
 
@@ -90,12 +90,11 @@ if (args.validateOutput !== false) {
 
 ### Success accounting
 
-On success the pool, budget, and store are all updated; the shared `result_share` message is truncated to 1200 chars:
+On success the pool and store are updated; the shared `result_share` message is truncated to 1200 chars:
 
 ```typescript
 // lib/squads/teammate/dispatch-teammate.ts:323-334
 teamCtx.pool.recordSuccess(teammate.id)
-if (turn.usage) teamCtx.budget.add(turn.usage)
 if (args.recordToStore) {
   teamCtx.storeWriter.addMessage({
     teamId: teamCtx.teamId,
@@ -264,7 +263,26 @@ const handleCritical = (): void => {
 - **reduce_concurrency** — caps concurrency at 1, warns that tasks will serialize.
 - **handoff_to_background** — caps concurrency, downshifts the model (`modelCtrl.downshift()`), suspends the notifier, and emits `entered_background_mode`.
 
-**`extendLimit(extraTokens)`** (160-163) raises the cap AND resets `warned`/`critical`, so the budget gate's approve path lets the same run re-trigger thresholds if usage jumps again. `status()` (159) returns `{ used, limit, level }` where level is "ok" / "warning" / "critical". `budget.add(turn.usage)` is called from `dispatch-teammate.ts:324` after each success.
+**`extendLimit(extraTokens)`** (160-163) raises the cap AND resets `warned`/`critical`, so the budget gate's approve path lets the same run re-trigger thresholds if usage jumps again. `status()` (159) returns `{ used, limit, level }` where level is "ok" / "warning" / "critical". The turn meter draws from the guard as each model call ends.
+
+### Accounting for calls
+
+`openTurnMeter` (`lib/usage/turn-meter.ts`) follows one turn. It hears of every model call as the call ends, draws its tokens from the budget and writes one `runModelCalls` row (`lib/db/run-model-calls.ts`): run, attempt, task, member, model and one of four phases (`plan`, `work`, `review`, `summary`). `settle()` runs once when the turn is over, also when it failed or was stopped. If the engine reported more for the turn than its calls add up to, the difference becomes one row marked `rest`.
+
+| Turn | Who measures a call |
+|---|---|
+| Claude and Cognia engines | The sidecar, one `agent_trace_span` frame per call, read by `modelCallFromSidecarEvent` |
+| Text only | `executeAgent` itself |
+| External agent on a Cognia model | The local gateway, for the task it served |
+| External agent on its own account | Nobody: the turn's total becomes one `rest` row |
+
+The lead's turns go through the same meter (`accountLeadTurn`), so planning, reviewing and summing up count against the Squad's limit too. Tokens are in the terms the limit is set in: cached input is recorded and does not count. The money is not derived from these rows. It is booked once per turn, as before.
+
+When a limit with `pause_for_review` is crossed and nobody can answer, the run starts nothing new and stops after the turn that crossed it. An autonomous run waits for all running turns (`gates/turns-in-flight.ts`). The run then says that its token budget is exhausted.
+
+### Long results
+
+A task's prompt carries the results it builds on. With `config.longResults: "brief"`, a result of 6,000 characters or more that at least two tasks build on arrives as an outline with its beginning and end (`memory/result-brief.ts`). The member reads the rest with `team_read_memory`, in pages of 8,000 characters. A result with one reader arrives whole, and so does every result for a member without the team's tools.
 
 ## 5. `team-notifier` — level-routed fan-out
 

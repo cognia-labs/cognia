@@ -4553,6 +4553,11 @@
           "pause_for_review": "暂停以待审核",
           "reduce_concurrency": "并发降到 1"
         },
+        "longResults": {
+          "brief": "长结果只给摘要",
+          "description": "多个任务都要用到同一份长结果时，只给每个任务目录、开头和结尾，成员需要时再读其余部分。没有小队工具的成员仍然收到全文。",
+          "heading": "长结果"
+        },
         "nudges": {
           "busySignalHint": "若成员在该窗口内有工具活动则跳过 —— 说明它在干活，不是卡住了。",
           "busySignalWindowMs": "忙信号窗口（毫秒）",
@@ -48472,12 +48477,39 @@
     "tokens": "{tokens} Token",
     "tokensAtLeast": "至少 {tokens} Token",
     "tokensOfBudget": "用量：{used}，上限 {budget}",
-    "tokensPending": "做完后统计",
+    "tokensPending": "还没有用量",
     "tokensUnknown": "用量未上报",
     "tokensUsed": "用量：{used}",
     "unfoldDone": "显示 {count, number} 个已完成的任务",
     "unknownMember": "不在这次运行里的成员",
     "unknownTask": "已没有记录的任务",
+    "usage": {
+      "cache": "未计入：从服务商缓存读取 {read}，写入缓存 {written}",
+      "calls": "{count, number} 次模型调用",
+      "callsAtLeast": "至少 {count, number} 次模型调用",
+      "limitLabel": "已用上限的比例",
+      "limitNear": "快到上限了。",
+      "limitReached": "已到上限。",
+      "members": "按成员",
+      "models": "按模型",
+      "ofLimit": "{used} / {limit} Token",
+      "open": "看看用量花在哪里",
+      "phase": {
+        "plan": "规划",
+        "review": "审查",
+        "summary": "汇总",
+        "work": "做任务"
+      },
+      "phases": "按工作类型",
+      "present": "这是整次运行的用量，不只是当前回放的时刻。",
+      "rest": "另外 {count, number} 项：{tokens}",
+      "rowTokens": "{tokens} · {share}",
+      "tasks": "按任务",
+      "title": "用量",
+      "unmeasured": "有 {count, number} 次调用没有报告用量，实际只会更多。",
+      "unrecorded": "有 {tokens} Token 没有逐次记录，下面的明细不含这部分。",
+      "used": "{used} Token"
+    },
     "views": {
       "graph": "依赖",
       "list": "列表",

@@ -225,6 +225,12 @@ function AtlasPanel({
   // The panel's own size, not what an open inspector leaves: opening it moves nothing.
   const room = { width, height: full ? width * 0.5 : narrow ? 600 : 520 }
   const tight = width > 0 && width < TIGHT
+  // On a narrow screen the details follow the view, which can be longer than the screen.
+  const below = narrow && !full
+  const details = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (below && selection) details.current?.scrollIntoView?.({ block: "nearest" })
+  }, [below, selection])
   const waiting = frame.approvals.filter((approval) => approval.status === "pending").length
   const latest = latestHappenings(atlas, frame)
   const viewProps: AtlasViewProps = {
@@ -239,16 +245,34 @@ function AtlasPanel({
 
   // Beside the views where there is room, else under the filters.
   const roomy = width >= ROOMY
+  const spent = source.run.maxTokens
+    ? t("tokensOfBudget", {
+        used: text.tokens(frame),
+        budget: formatTokens(source.run.maxTokens),
+      })
+    : t("tokensUsed", { used: text.tokens(frame) })
   const usage = (
     <span
       className={cn("text-xs text-muted-foreground tabular-nums", roomy && "ml-auto text-right")}
     >
-      {source.run.maxTokens
-        ? t("tokensOfBudget", {
-            used: text.tokens(frame),
-            budget: formatTokens(source.run.maxTokens),
-          })
-        : t("tokensUsed", { used: text.tokens(frame) })}
+      {source.calls ? (
+        <button
+          type="button"
+          aria-expanded={selection?.kind === "usage"}
+          title={t("usage.open")}
+          onClick={() =>
+            patch({
+              selection:
+                selection?.kind === "usage" ? undefined : { kind: "usage", id: source.run.id },
+            })
+          }
+          className="rounded-sm underline decoration-dotted underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {spent}
+        </button>
+      ) : (
+        spent
+      )}
       {source.chain && (
         <span className="block" title={t("chainHint", { count: source.chain.runs })}>
           {t(source.chain.partial ? "chainAtLeast" : "chain", {
@@ -302,9 +326,10 @@ function AtlasPanel({
           pressed={showTokens}
           onPressedChange={(pressed) => patch({ showTokens: pressed })}
           className={cn("gap-1.5 px-2.5 text-xs", PRESSED)}
+          {...(tight ? { "aria-label": t("showTokens"), title: t("showTokens") } : {})}
         >
           <CoinsIcon className="size-3.5" aria-hidden="true" />
-          {t("showTokens")}
+          {!tight && t("showTokens")}
         </Toggle>
         {roomy && usage}
         <Button
@@ -435,7 +460,15 @@ function AtlasPanel({
           )}
         </div>
         {selection && (
-          <div className={cn("flex min-h-0 flex-col border-l", narrow && "border-t border-l-0")}>
+          <div
+            ref={details}
+            className={cn(
+              "flex min-h-0 flex-col border-l",
+              narrow && "border-t border-l-0",
+              // Clear of what stays put above and below: the tabs and the question's dock.
+              below && "scroll-mt-14 scroll-mb-20"
+            )}
+          >
             <AtlasInspector
               {...viewProps}
               selection={selection}

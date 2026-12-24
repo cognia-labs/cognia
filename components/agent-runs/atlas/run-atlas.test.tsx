@@ -119,6 +119,26 @@ describe("the other views", () => {
     expect(screen.getByTestId("atlas-list").tagName).toBe("UL")
     expect(screen.getByText("Waiting for Fix the font loading")).toBeInTheDocument()
   })
+
+  it("brings the details into sight in a narrow pane, where they follow the view", () => {
+    const scrolled = jest.fn()
+    const before = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = scrolled
+    try {
+      const { unmount } = open({ initialView: "list" })
+      fireEvent.click(screen.getAllByRole("button", { name: /^Fix the font loading/ })[0])
+      expect(scrolled).not.toHaveBeenCalled()
+      unmount()
+      mockWidth = 350
+      open({ initialView: "list" })
+      fireEvent.click(screen.getAllByRole("button", { name: /^Fix the font loading/ })[0])
+      expect(scrolled).toHaveBeenCalledTimes(1)
+      expect(scrolled.mock.contexts[0]).toContainElement(screen.getByTestId("atlas-inspector"))
+      expect(screen.getByRole("button", { name: "Tokens" })).not.toHaveTextContent("Tokens")
+    } finally {
+      Element.prototype.scrollIntoView = before
+    }
+  })
 })
 
 describe("finding", () => {
@@ -234,6 +254,32 @@ describe("around the run", () => {
     expect(
       screen.getByText("Everything linked to it: at least 3.3K tokens, 0.12")
     ).toBeInTheDocument()
+  })
+
+  it("opens where the tokens went, when each call is on record", () => {
+    const totals = { calls: 3, unmeasured: 0, tokens: 4_000, cacheRead: 0, cacheWritten: 0 }
+    open({
+      initialView: "list",
+      source: atlasSourceFixture({
+        calls: {
+          ...totals,
+          wholeTurns: 0,
+          phases: [{ ...totals, phase: "work" }],
+          members: [],
+          tasks: [{ ...totals, taskId: "t2" }],
+          models: [],
+        },
+      }),
+    })
+    // Counted as it happens: the task is still being worked on.
+    const usage = screen.getByRole("button", { name: /^Usage: 4K tokens, limit 20K/ })
+    fireEvent.click(usage)
+    expect(usage).toHaveAttribute("aria-expanded", "true")
+    expect(screen.getByRole("region", { name: "Details of Usage" })).toHaveTextContent(
+      "By kind of work"
+    )
+    fireEvent.click(usage)
+    expect(screen.queryByTestId("atlas-inspector")).not.toBeInTheDocument()
   })
 
   it("points at the question that is open", () => {

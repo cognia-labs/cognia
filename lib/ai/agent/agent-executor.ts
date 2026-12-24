@@ -57,6 +57,8 @@ import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { EXECUTOR_FALLBACK_PROMPT } from "@/lib/agent/prompts/executor"
 import { estimateCJKTokenCount } from "@cognia/rag/cjk-tokenizer"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
+import { claimedTurn } from "@/lib/usage/claimed-turn-usage"
+import type { CapturedModelCall } from "@/lib/ai/agent/execution/capture-types"
 import { RoutingAttemptController } from "@cognia/provider-routing"
 import {
   applyCircuitBreakerSettings,
@@ -264,6 +266,12 @@ export interface ExecuteAgentConfig {
    * these come from the capture loop; on the text channel only text deltas.
    */
   onEvent?: (event: CaptureStreamEvent) => void
+  /**
+   * Set by a caller that accounts for this run itself (`lib/usage/turn-meter.ts`):
+   * it hears of every model call, and it books the run's usage row, so nobody
+   * else does. `traceparent` is the span the calls belong under.
+   */
+  accounting?: { onModelCall: (call: CapturedModelCall) => void; traceparent?: string }
   /** Independent lifetime evidence; capture completion/timeout is not stop. */
   onExecutorStarted?: (stopped: Promise<void>) => void
   /**
@@ -800,6 +808,8 @@ async function runToolEnabledStandalone(
       ;(sendOptions as Record<string, unknown>).toolResultReviewEnabled = true
     }
 
+    if (config.accounting?.traceparent) sendOptions.traceparent = config.accounting.traceparent
+
     const plan = sendOptions.routingPlan
     const controller = plan
       ? new RoutingAttemptController(
@@ -856,41 +866,48 @@ async function runToolEnabledStandalone(
       }
       let committed = false
       try {
-        result = await runner.runAndCaptureAssistantReply(session.id, prompt, attemptOptions, {
-          signal: config.abortSignal,
-          ...(config.onExecutorStarted ? { onExecutorStarted: config.onExecutorStarted } : {}),
-          preserveBudgetEvidence: config.isDispatchedSubagent === true,
-          ...(typeof config.timeoutMs === "number" || config.isDispatchedSubagent
-            ? { timeoutMs: config.timeoutMs ?? 0 }
-            : {}),
-          onEvent: (event) => {
-            const commits =
-              (event.type === "text-delta" && event.delta.length > 0) || event.type === "tool-call"
-            if (commits && !committed) {
-              committed = true
-              controller?.commit()
-              if (plan && sendOptions.spanId && traceEmitter) {
-                traceEmitter.recordEvent(sendOptions.spanId, {
-                  name: "routing.commit",
-                  at: Date.now(),
-                  attributes: {
-                    decisionId: plan.decisionId,
-                    attemptIndex,
-                    trigger: event.type,
-                  },
-                })
+        result = await runner.runAndCaptureAssistantReply(
+          session.id,
+          prompt,
+          config.accounting ? claimedTurn(session.id, attemptOptions) : attemptOptions,
+          {
+            signal: config.abortSignal,
+            ...(config.onExecutorStarted ? { onExecutorStarted: config.onExecutorStarted } : {}),
+            preserveBudgetEvidence: config.isDispatchedSubagent === true,
+            ...(typeof config.timeoutMs === "number" || config.isDispatchedSubagent
+              ? { timeoutMs: config.timeoutMs ?? 0 }
+              : {}),
+            onEvent: (event) => {
+              const commits =
+                (event.type === "text-delta" && event.delta.length > 0) ||
+                event.type === "tool-call"
+              if (commits && !committed) {
+                committed = true
+                controller?.commit()
+                if (plan && sendOptions.spanId && traceEmitter) {
+                  traceEmitter.recordEvent(sendOptions.spanId, {
+                    name: "routing.commit",
+                    at: Date.now(),
+                    attributes: {
+                      decisionId: plan.decisionId,
+                      attemptIndex,
+                      trigger: event.type,
+                    },
+                  })
+                }
               }
-            }
-            config.onEvent?.(event)
-          },
-          execution: {
-            kind: "subagent",
-            label: `Subagent ${session.id.slice(0, 8)}`,
-            ...(session.projectId ? { projectId: session.projectId } : {}),
-          },
-          onPermissionRequest: permissionResponderFor(config.canUseTool, config.abortSignal),
-          ...(onToolResultReview ? { onToolResultReview } : {}),
-        })
+              config.onEvent?.(event)
+            },
+            ...(config.accounting ? { onModelCall: config.accounting.onModelCall } : {}),
+            execution: {
+              kind: "subagent",
+              label: `Subagent ${session.id.slice(0, 8)}`,
+              ...(session.projectId ? { projectId: session.projectId } : {}),
+            },
+            onPermissionRequest: permissionResponderFor(config.canUseTool, config.abortSignal),
+            ...(onToolResultReview ? { onToolResultReview } : {}),
+          }
+        )
         controller?.complete()
         break
       } catch (error) {
@@ -1320,6 +1337,7 @@ export async function runCompletionRail(
   const sessionId = config.sessionId ?? operationId
 
   while (candidate) {
+    const asked = candidate
     const attemptController = new AbortController()
     const attemptSignal = config.abortSignal
       ? AbortSignal.any([config.abortSignal, attemptController.signal])
@@ -1328,6 +1346,8 @@ export async function runCompletionRail(
     let lease: import("@/lib/ai/ledgered-model-call").LedgeredGenerationLease | null = null
     let budget: import("@/lib/execution/run-budget-rail").RailBudget | undefined
     let sent = false
+    let sentAt = 0
+    let answered = false
     let streamed = false
     let metered: import("@/lib/execution/run-budget-rail").MeteredUsage | undefined
     let billed: ReturnType<typeof usageOfResult> = null
@@ -1448,6 +1468,7 @@ export async function runCompletionRail(
       const signal = budget?.signal ?? attemptSignal
       signal.throwIfAborted()
       sent = true
+      sentAt = Date.now()
       const result = streamText(options as Parameters<typeof streamText>[0])
       let text = ""
       let providerText = ""
@@ -1483,6 +1504,7 @@ export async function runCompletionRail(
       if (lease) await lease.succeeded(billed)
       await budget?.finish(metered, true)
       controller.complete()
+      answered = true
       return {
         text,
         finishReason,
@@ -1533,6 +1555,26 @@ export async function runCompletionRail(
       candidate = controller.failAndAdvance()
     } finally {
       attemptController.abort()
+      if (sent) {
+        config.accounting?.onModelCall({
+          id: `text:${crypto.randomUUID()}`,
+          providerId: asked.providerId,
+          model: asked.modelId,
+          startedAt: sentAt,
+          endedAt: Date.now(),
+          outcome: answered ? "ok" : streamed || metered ? "incomplete" : "error",
+          ...(metered
+            ? {
+                usage: {
+                  inputTokens: metered.inputTokens ?? 0,
+                  outputTokens: metered.outputTokens ?? 0,
+                  cacheReadTokens: metered.cacheReadTokens ?? 0,
+                  cacheCreationTokens: metered.cacheCreationTokens ?? 0,
+                },
+              }
+            : {}),
+        })
+      }
     }
   }
 

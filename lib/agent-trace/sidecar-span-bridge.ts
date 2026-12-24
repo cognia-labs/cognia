@@ -16,6 +16,16 @@
  * Shaped after `lib/mcp/log-bridge.ts`, which does the same for `mcp_log`.
  */
 
+import {
+  REQUEST_MODEL_ATTRIBUTE,
+  RESPONSE_MODEL_ATTRIBUTE,
+  SIDECAR_SPAN_ACCOUNTING_SCOPE_ATTRIBUTE,
+  SIDECAR_SPAN_OUTCOME_ATTRIBUTE,
+  SIDECAR_SPAN_OUTCOME_REASON_ATTRIBUTE,
+  SIDECAR_SPAN_USAGE_ATTRIBUTE,
+  measuredUsageOf,
+  nonEmptyString,
+} from "@/lib/ai/agent/execution/model-call-frame"
 import { onClaudeMessage } from "@/lib/ai/agent/execution/sidecar-client"
 import { isAgentTraceSpanEvent, type AgentTraceSpanEvent } from "@cognia/agent-config-types"
 import { emitFinishedSpan, providerNameFromId } from "@cognia/agent-trace"
@@ -23,10 +33,12 @@ import { LOCAL_ONLY_METADATA_KEY } from "@cognia/agent-trace/span-locality"
 import type {
   AgentTraceSpan,
   SpanOperationName,
-  SpanUsage,
 } from "@cognia/plugin-contract/types/agent-trace/span"
 
 import { parseTraceparent } from "./trace-context"
+
+/** On a span that belongs to this device only, like the pair in `model-call-frame.ts`. */
+const SIDECAR_SPAN_LOCAL_ATTRIBUTE = "cognia.span.local"
 
 const KNOWN_OPERATIONS: ReadonlySet<string> = new Set([
   "invoke_agent",
@@ -43,31 +55,9 @@ function operationOf(event: AgentTraceSpanEvent): SpanOperationName {
 }
 
 /**
- * The two attributes the sidecar puts on a span that ended without an error
- * but did not finish (`SPAN_OUTCOME_ATTRIBUTE` / `SPAN_OUTCOME_REASON_ATTRIBUTE`
- * in `sidecar/src/platform/telemetry/local-spans.ts`). The frame has no status
- * field, so these keys are the wire contract between the two.
- */
-export const SIDECAR_SPAN_OUTCOME_ATTRIBUTE = "cognia.span.outcome"
-export const SIDECAR_SPAN_OUTCOME_REASON_ATTRIBUTE = "cognia.span.outcome_reason"
-
-/**
- * The keys a repatriated MODEL CALL carries (F05; `SPAN_USAGE_ATTRIBUTE`,
- * `SPAN_ACCOUNTING_SCOPE_ATTRIBUTE`, `SPAN_LOCAL_ATTRIBUTE` in the sidecar's
- * `local-spans.ts`, written by `sidecar/src/runtimes/ai-sdk/step-spans.ts`).
- * Like the outcome pair they encode typed span fields the frame does not have,
- * so they are lifted out of the attributes and never kept as metadata.
- */
-export const SIDECAR_SPAN_USAGE_ATTRIBUTE = "cognia.span.usage"
-export const SIDECAR_SPAN_ACCOUNTING_SCOPE_ATTRIBUTE = "cognia.accounting.scope"
-export const SIDECAR_SPAN_LOCAL_ATTRIBUTE = "cognia.span.local"
-
-/**
  * OpenTelemetry GenAI attributes with a typed home on the span. They stay in
  * the metadata as well: they are real attributes, not wire encodings.
  */
-const REQUEST_MODEL_ATTRIBUTE = "gen_ai.request.model"
-const RESPONSE_MODEL_ATTRIBUTE = "gen_ai.response.model"
 const FINISH_REASONS_ATTRIBUTE = "gen_ai.response.finish_reasons"
 
 /** Status, finish reason and the remaining attributes of a repatriated span. */
@@ -90,36 +80,6 @@ function settlementOf(event: AgentTraceSpanEvent): {
   }
 }
 
-function tokenCount(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined
-}
-
-/**
- * The call's usage, already in `SpanUsage` terms on the wire. A value that is
- * not a usage block is dropped rather than read as zero: "no usage reported"
- * and "a call that used nothing" are different facts to the accounting.
- */
-function usageOf(value: unknown): SpanUsage | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
-  const raw = value as Record<string, unknown>
-  const inputTokens = tokenCount(raw.inputTokens)
-  const outputTokens = tokenCount(raw.outputTokens)
-  if (inputTokens === undefined && outputTokens === undefined) return undefined
-  const fiveMinutes = tokenCount(raw.cacheCreation5mTokens)
-  const oneHour = tokenCount(raw.cacheCreation1hTokens)
-  return {
-    inputTokens: inputTokens ?? 0,
-    outputTokens: outputTokens ?? 0,
-    cacheReadTokens: tokenCount(raw.cacheReadTokens) ?? 0,
-    cacheCreationTokens: tokenCount(raw.cacheCreationTokens) ?? 0,
-    ...(fiveMinutes !== undefined ? { cacheCreation5mTokens: fiveMinutes } : {}),
-    ...(oneHour !== undefined ? { cacheCreation1hTokens: oneHour } : {}),
-  }
-}
-
-const nonEmptyString = (value: unknown): string | undefined =>
-  typeof value === "string" && value.length > 0 ? value : undefined
-
 /** The model-call fields lifted out of the attributes, and what stays as metadata. */
 function modelCallOf(attributes: Record<string, unknown>): {
   fields: Pick<AgentTraceSpan, "requestModel" | "responseModel" | "usage" | "finishReasons">
@@ -137,7 +97,7 @@ function modelCallOf(attributes: Record<string, unknown>): {
   const finishReasons = Array.isArray(reasons)
     ? reasons.filter((reason): reason is string => typeof reason === "string" && reason.length > 0)
     : []
-  const measured = usageOf(usage)
+  const measured = measuredUsageOf(usage)
   return {
     fields: {
       ...(requestModel ? { requestModel } : {}),

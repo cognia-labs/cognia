@@ -1,6 +1,7 @@
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { getDb } from "@/lib/db/schema"
+import { putRunModelCall } from "@/lib/db/run-model-calls"
 import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { ProjectEnvironmentVersion } from "@cognia/plugin-contract/types/project-environment"
 import { createLocalTauriExecutionEnvironment } from "@/lib/ai/agent/execution/local-tauri-environment"
@@ -2119,6 +2120,78 @@ describe("durable dispatch bridge", () => {
 
     const child = await getDb().agentTeamChildRuns.get(resumed.childRunId)
     expect(child?.resourceUsage).toMatchObject({ attempts: 2, failures: 1 })
+  })
+
+  describe("spend across attempts (ADR-0278)", () => {
+    const tokens = (totalTokens: number) => ({
+      promptTokens: totalTokens - 1,
+      completionTokens: 1,
+      totalTokens,
+    })
+    const begin = (coordinator: ReturnType<typeof createDurableTeamCoordinator>, runId: string) =>
+      beginDurableDispatch({
+        coordinator,
+        team,
+        runId,
+        teammateId: "mate",
+        taskId: "task-spend",
+        access: "read",
+        repositoryId: "primary",
+      })
+
+    it("keeps what a failed attempt used and adds the next one to it", async () => {
+      const coordinator = createDurableTeamCoordinator()
+      await coordinator.prepareRun(team, "run-spend")
+      const first = await begin(coordinator, "run-spend")
+      await first.recordSpend({ tokens: tokens(40), costUsd: 0.5 })
+      // On the run before the attempt is over.
+      expect((await getDb().agentTeamRuns.get("run-spend"))?.resourceUsage?.totalTokens).toBe(40)
+      await first.fail(new Error("provider unavailable"))
+      expect((await getDb().agentTeamChildRuns.get(first.childRunId))?.resourceUsage).toMatchObject(
+        { totalTokens: 40, costUsd: 0.5, failures: 1 }
+      )
+      const failed = (await runtimeDb.listAgentTeamTrajectory("run-spend")).find(
+        (event) => event.kind === "child_failed"
+      )
+      expect(failed?.payload).toMatchObject({ usage: tokens(40) })
+      await acknowledge(coordinator, first.childRunId)
+
+      const second = await begin(coordinator, "run-spend")
+      await second.recordSpend({ tokens: tokens(60), costUsd: 0.25 })
+      await completeDisposed(second, { text: "Recovered result" })
+      const usage = (await getDb().agentTeamChildRuns.get(second.childRunId))?.resourceUsage
+      expect(usage).toMatchObject({ totalTokens: 100, costUsd: 0.75, attempts: 2, failures: 1 })
+      expect(usage).not.toHaveProperty("unmeteredTurns")
+      expect((await getDb().agentTeamRuns.get("run-spend"))?.resourceUsage?.totalTokens).toBe(100)
+    })
+
+    it("finds the calls of an attempt the host died in", async () => {
+      const coordinator = createDurableTeamCoordinator()
+      await coordinator.prepareRun(team, "run-crash")
+      const first = await begin(coordinator, "run-crash")
+      await putRunModelCall({
+        id: "call-1",
+        runId: "execution:team:run-crash",
+        attemptId: first.childRunId,
+        phase: "work",
+        at: 1,
+        durationMs: 1,
+        outcome: "ok",
+        inputTokens: 30,
+        outputTokens: 5,
+        cacheReadTokens: 100,
+        cacheCreationTokens: 0,
+      })
+      await first.fail(new Error("the host went away"))
+      await acknowledge(coordinator, first.childRunId)
+
+      const second = await begin(coordinator, "run-crash")
+      await second.recordSpend({ tokens: tokens(10), costUsd: 0 })
+      await completeDisposed(second, { text: "Recovered result" })
+      expect(
+        (await getDb().agentTeamChildRuns.get(second.childRunId))?.resourceUsage
+      ).toMatchObject({ totalTokens: 45 })
+    })
   })
 
   it("refreshes queued children to the latest accepted decision version at the turn boundary", async () => {

@@ -186,7 +186,8 @@ A choice inside a question is a card with a line on what it does (`DecisionDeck`
 
 - **Stages** come from the plan. The Lead names a stage when it splits the work. A run without stage names shows its steps by dependency depth, as "Step 1" and so on.
 - **Everything drawn is a record.** The view is a projection of the run's own event log (`agentTeamTrajectory`), its attempts and its results. No model is called. `lib/execution/atlas/model.ts` builds it and `atlasFrame(atlas, at)` answers how the run stood at any moment, which is what **Replay** steps through. Replay moves the picture only and runs nothing again.
-- **Unknown stays unknown.** An amount some runtime did not report reads "at least", a running attempt reads "counted when it finishes", and a run from before plans were recorded says that its task names come from the board as it is now.
+- **Unknown stays unknown.** An amount some runtime did not report reads "at least", a running attempt reads "nothing counted yet" until its first model call has ended, and a run from before plans were recorded says that its task names come from the board as it is now.
+- **Usage opens into a breakdown.** Choosing the run's usage shows how much of its limit is used, how many model calls it made, and the same total split by kind of work, member, task and model. Tokens read from or written to a provider's cache stand apart, since they do not count towards the limit.
 - **What it all cost** stands beside the run's own usage: the run together with every Bot and Squad run linked to it, each counted once.
 - **A task nobody started can be given to another member** from its details. Everything else that steers the run stays in its masthead and its answer dock.
 - **Results** are listed by task. Their text is read when one is opened, up to 60,000 characters.

@@ -78,6 +78,7 @@ function source(
     omittedMaterials: 0,
     docks: [],
     ...(patch.board ? { board: patch.board } : {}),
+    ...(patch.calls ? { calls: patch.calls } : {}),
   }
 }
 
@@ -506,4 +507,53 @@ it("folds a very large run quickly enough to follow a replay", () => {
   // Far above what it takes, so only a change of complexity fails it.
   expect(built - started).toBeLessThan(1_500)
   expect(folded).toBeLessThan(250)
+})
+
+describe("usage counted call by call", () => {
+  const totals = { calls: 1, unmeasured: 0, cacheRead: 0, cacheWritten: 0 }
+  const events: Draft[] = [
+    plan([task("t1"), task("t2")]),
+    { kind: "attempt", at: 2, attemptId: "a1", phase: "started" },
+    { kind: "attempt", at: 3, attemptId: "a1", phase: "completed", tokens: 100 },
+    { kind: "attempt", at: 4, attemptId: "a2", phase: "started" },
+  ]
+  const atlas = buildAtlas({
+    source: source(events, {
+      attempts: [
+        attempt("a1", { status: "completed", tokens: 100 }),
+        attempt("a2", { taskId: "t2", memberId: "rd" }),
+      ],
+      calls: {
+        ...totals,
+        tokens: 220,
+        wholeTurns: 0,
+        phases: [],
+        models: [],
+        // The first task was also reviewed; the second is still being done.
+        tasks: [
+          { ...totals, taskId: "t1", tokens: 130 },
+          { ...totals, taskId: "t2", tokens: 40 },
+        ],
+        members: [
+          { ...totals, memberId: "fe", tokens: 100 },
+          { ...totals, memberId: "lead", tokens: 80 },
+          { ...totals, memberId: "rd", tokens: 40 },
+        ],
+      },
+    }),
+  })
+
+  it("knows in the present what working members and the lead have used", () => {
+    const frame = atlasFrame(atlas)
+    expect(frame.tokens).toBe(220)
+    expect(frame.tasks.map((item) => item.tokens)).toEqual([130, 40])
+    expect(frame.members.map((item) => item.tokens)).toEqual([80, 100, 40])
+    expect(frame.stages.reduce((sum, stage) => sum + stage.tokens, 0)).toBe(170)
+  })
+
+  it("keeps a replay to what was reported by then", () => {
+    const frame = atlasFrame(atlas, 3)
+    expect(frame.tokens).toBe(100)
+    expect(frame.members.map((item) => item.tokens)).toEqual([0, 100, 0])
+  })
 })

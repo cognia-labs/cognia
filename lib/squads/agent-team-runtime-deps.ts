@@ -48,6 +48,14 @@ import {
   teamPromptContext,
 } from "./team-prompts"
 import { getTeamRunContextForTeam, visibleTeamDerivedTextForTeam } from "./team-run-context"
+import { accountLeadTurn } from "./run-record/lead-turn-account"
+import type { TurnMeter } from "@/lib/usage/turn-meter"
+import type { RunCallPhase } from "@/lib/db/run-model-calls"
+
+const LEAD_TURN_PHASES: Record<"planning" | "review", RunCallPhase> = {
+  planning: "plan",
+  review: "review",
+}
 
 export interface TeamPromptResolveOptions {
   /**
@@ -184,6 +192,8 @@ export function buildAgentTeamRuntimeDeps(
     prompt: string
     systemPrompt: string
     phase: "planning" | "review"
+    /** The task under review. */
+    taskId?: string
     signal: AbortSignal
   }): Promise<string> => {
     const { team, lead, prompt, phase, signal } = params
@@ -242,12 +252,28 @@ export function buildAgentTeamRuntimeDeps(
           : inflight
             ? agentTeamExecutionRunId(inflight)
             : undefined)
-      const result = await executeAgent(fields.prompt, {
-        ...(runId ? { executionIdentity: { runId } } : {}),
-        ...execution,
-        systemPrompt: fields.systemPrompt,
-        abortSignal: signal,
-      })
+      const send = (accounting?: TurnMeter) =>
+        executeAgent(fields.prompt, {
+          ...(runId ? { executionIdentity: { runId } } : {}),
+          ...execution,
+          systemPrompt: fields.systemPrompt,
+          abortSignal: signal,
+          ...(accounting ? { accounting } : {}),
+        })
+      const squadRunId = teamContext?.runId ?? inflight
+      const result = squadRunId
+        ? await accountLeadTurn(
+            {
+              runId: squadRunId,
+              team,
+              lead,
+              phase: LEAD_TURN_PHASES[phase],
+              ...(params.taskId ? { taskId: params.taskId } : {}),
+              ...(teamContext ? { budget: teamContext.budget } : {}),
+            },
+            send
+          )
+        : await send()
       void firePostCallHooks(firer, hookCtx, { success: true })
       return visibleTeamDerivedTextForTeam(team.id, result.text ?? "", `team-lead-result:${phase}`)
     } catch (err) {
@@ -375,6 +401,7 @@ export function buildAgentTeamRuntimeDeps(
         await resolvePromptAsync(LEAD_REVIEW_PROMPT, { context: teamPromptContext(team) })
       ).text,
       phase: "review",
+      taskId: task.id,
       signal,
     })
 

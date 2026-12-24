@@ -297,6 +297,7 @@
   "retrievalTombstones": "metadata-only",
   "retrievalTraces": "encrypted-content",
   "runAcknowledgements": "metadata-only",
+  "runModelCalls": "metadata-only",
   "runLearningProposals": "metadata-only",
   "runRecords": "metadata-only",
   "runResultSummaries": "encrypted-content",

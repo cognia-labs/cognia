@@ -522,7 +522,7 @@ describe("dispatchTeamTask", () => {
       validateOutput: true,
       recordToStore: true,
     })
-    const prompt = options.prompt({ id: "mate" })
+    const prompt = options.prompt({ id: "mate" }, { teamTools: false })
     expect(prompt).toContain("### Research (by Ada)\nfound it")
     expect(prompt.indexOf("base prompt")).toBeGreaterThan(prompt.indexOf("found it"))
     expect(autoPublishTaskResult).toHaveBeenCalledWith(
@@ -546,6 +546,42 @@ describe("dispatchTeamTask", () => {
     })
   })
 
+  describe("a long upstream result", () => {
+    const long = `# Findings\n${"x".repeat(9_000)}\nLoad it once.`
+    const promptFor = async (
+      config: Record<string, unknown>,
+      dependents: string[],
+      teamTools = true
+    ) => {
+      getTeamRunContext.mockReturnValue({
+        team: { ...team, config },
+        runId: "run-1",
+        teamId: "team-1",
+        storeWriter: {},
+      })
+      getStoredTeamTasks.mockReturnValue(dependents.map((id) => ({ id, dependencies: ["dep"] })))
+      readDependencyResults.mockReturnValue([{ taskId: "dep", taskTitle: "Research", value: long }])
+      dispatchTeammate.mockResolvedValue({ text: "done", teammateId: "m", teammateName: "M" })
+      await dispatchTeamTask(ctx({ teamId: "team-1", taskId: "t1", dependencies: ["dep"] }))
+      return dispatchTeammate.mock.calls[0][1].prompt({ id: "m" }, { teamTools }) as string
+    }
+
+    it("comes in brief to a member that can read the rest, when several tasks build on it", async () => {
+      const prompt = await promptFor({ longResults: "brief" }, ["t1", "t2"])
+      expect(prompt).not.toContain(long)
+      expect(prompt).toContain('keys ["task:dep"]')
+      expect(prompt).toContain("Load it once.")
+    })
+
+    it.each<[string, Record<string, unknown>, string[], boolean]>([
+      ["the Squad did not ask for briefs", {}, ["t1", "t2"], true],
+      ["only this task builds on it", { longResults: "brief" }, ["t1"], true],
+      ["the member has no way to read on", { longResults: "brief" }, ["t1", "t2"], false],
+    ])("comes whole when %s", async (_name, config, dependents, teamTools) => {
+      expect(await promptFor(config, dependents, teamTools)).toContain(long)
+    })
+  })
+
   it("keeps read access, defaults the task kind to code and still completes when publishing fails", async () => {
     getTeamRunContext.mockReturnValue({ team, storeWriter: {} })
     dispatchTeammate.mockResolvedValue({ text: "notes", teammateId: "m", teammateName: "M" })
@@ -555,7 +591,9 @@ describe("dispatchTeamTask", () => {
 
     const result = await dispatchTeamTask(ctx({ teamId: "team-1", taskId: "t1", access: "read" }))
 
-    expect(dispatchTeammate.mock.calls[0][1].prompt({ id: "m" })).toBe("base prompt")
+    expect(dispatchTeammate.mock.calls[0][1].prompt({ id: "m" }, { teamTools: false })).toBe(
+      "base prompt"
+    )
     expect(result.output).toMatchObject({ text: "notes", access: "read", taskKind: "code" })
   })
 
@@ -582,7 +620,7 @@ describe("dispatchTeamTask", () => {
     getTeamRunContext.mockReturnValue({ team, storeWriter: {} })
     dispatchTeammate.mockResolvedValue({ text: "done", teammateId: "m", teammateName: "M" })
     await dispatchTeamTask(ctx({ teamId: "team-1", taskId: "t1", dependencies: ["dep"] }))
-    const prompt = dispatchTeammate.mock.calls[0][1].prompt({ id: "m" })
+    const prompt = dispatchTeammate.mock.calls[0][1].prompt({ id: "m" }, { teamTools: false })
     expect(prompt).toContain("### dep\n(The result of this finished task is not available to you.")
   })
 
@@ -649,7 +687,7 @@ describe("dispatchTeamTask", () => {
       dispatchTeammate.mockClear()
       getTeamRunContext.mockReturnValue({ team: { ...team, config }, storeWriter: {} })
       await dispatchTeamTask(ctx({ teamId: "team-1", taskId: "t1", taskKind }))
-      return dispatchTeammate.mock.calls[0][1].prompt({ id: "m" })
+      return dispatchTeammate.mock.calls[0][1].prompt({ id: "m" }, { teamTools: false })
     }
     expect(await promptFor("ui")).toContain("take a screenshot")
     expect(await promptFor("code")).toBe("base prompt")
@@ -671,7 +709,7 @@ describe("dispatchTeamTask", () => {
 
     await dispatchTeamTask(ctx({ teamId: "team-1", taskId: "t1", dependencies: ["dep"] }))
 
-    expect(dispatchTeammate.mock.calls[0][1].prompt({ id: "m" })).toBe(
+    expect(dispatchTeammate.mock.calls[0][1].prompt({ id: "m" }, { teamTools: false })).toBe(
       "Prior results:\n\n### dep\nfound it\n\n\nbase prompt"
     )
     // The teammate prompt is built against the same snapshot the step froze.
@@ -936,6 +974,8 @@ it("runs reconciliation judging under the Squad Host run", async () => {
   await reconcileTeamRun(ctx({ mode: "select", selectStrategy: "judge" }))
   expect(executeAgent).toHaveBeenCalledWith(expect.any(String), {
     executionIdentity: { runId: "judge-child" },
+    // Picking between results is the run's spend like any other turn.
+    accounting: expect.objectContaining({ onModelCall: expect.any(Function) }),
   })
   expect(startToolExecutionRun).toHaveBeenCalledWith(undefined, {
     parentRunId: "execution:team:owner",

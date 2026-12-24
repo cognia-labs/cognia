@@ -186,6 +186,7 @@ export async function dispatchTeamTask(ctx: StepExecutionContext): Promise<StepE
     { resolvePrompt },
     { loadPromptOverrideSnapshot },
     { TEAMMATE_UPSTREAM_RESULTS_PROMPT, teamPromptContext },
+    { briefResult },
   ] = await Promise.all([
     import("@/lib/squads/team-run-context"),
     import("@/lib/squads/agent-team-runtime-deps"),
@@ -194,6 +195,7 @@ export async function dispatchTeamTask(ctx: StepExecutionContext): Promise<StepE
     import("@/lib/prompts/resolve"),
     import("@/lib/prompts/snapshot"),
     import("@/lib/squads/team-prompts"),
+    import("@/lib/squads/memory/result-brief"),
   ])
   const teamCtx = getTeamRunContext(ctx.runId)
   if (!teamCtx) {
@@ -307,7 +309,19 @@ export async function dispatchTeamTask(ctx: StepExecutionContext): Promise<StepE
     // revision set.
     const promptSnapshot = await loadPromptOverrideSnapshot().catch(() => null)
     const promptContext = teamPromptContext(teamCtx.team)
-    const upstreamBlock =
+    // A result one task alone builds on is what that task is about: it gets it
+    // whole. One that several build on is seldom needed whole by each (ADR-0278).
+    const briefs = new Map<string, string>()
+    if (teamCtx.team.config?.longResults === "brief") {
+      const { useAgentTeamStore } = await import("@/stores/squads/agent-team-store/store")
+      const tasks = useAgentTeamStore.getState().getTeamTasks(teamId)
+      for (const result of upstream) {
+        const readers = tasks.filter((row) => row.dependencies.includes(result.taskId)).length
+        const brief = readers > 1 ? briefResult(`task:${result.taskId}`, result.value) : undefined
+        if (brief) briefs.set(result.taskId, brief)
+      }
+    }
+    const upstreamBlock = (teamTools: boolean) =>
       upstream.length > 0 || missing.length > 0
         ? [
             resolvePrompt(TEAMMATE_UPSTREAM_RESULTS_PROMPT, {
@@ -316,7 +330,7 @@ export async function dispatchTeamTask(ctx: StepExecutionContext): Promise<StepE
             }).text,
             ...upstream.map(
               (u) =>
-                `### ${u.taskTitle ?? u.taskId}${u.writerName ? ` (by ${u.writerName})` : ""}\n${u.value}`
+                `### ${u.taskTitle ?? u.taskId}${u.writerName ? ` (by ${u.writerName})` : ""}\n${(teamTools && briefs.get(u.taskId)) || u.value}`
             ),
             ...missing.map(
               (id) =>
@@ -331,11 +345,11 @@ export async function dispatchTeamTask(ctx: StepExecutionContext): Promise<StepE
       taskId,
       // Persona-aware prompt built from the teammate the pool actually claims,
       // prefixed with any upstream dependency results.
-      prompt: (teammate) => {
+      prompt: (teammate, { teamTools }) => {
         const base = buildTeammatePrompt(teamCtx.team, teammate, task, { snapshot: promptSnapshot })
         const wantsPicture =
           taskKind === "ui" && teamCtx.team.config?.evidencePolicy?.requireVisualForUi !== false
-        return [upstreamBlock, base, wantsPicture ? UI_EVIDENCE_NOTE : ""]
+        return [upstreamBlock(teamTools), base, wantsPicture ? UI_EVIDENCE_NOTE : ""]
           .filter(Boolean)
           .join("\n")
       },
@@ -916,13 +930,24 @@ export async function reconcileTeamRun(ctx: StepExecutionContext): Promise<StepE
                 `Pick the best candidate key only.\n\n${prompt}`,
                 "team-reconcile-judge"
               )
-              const text = (
-                await executeAgent(visiblePrompt, {
-                  executionIdentity: {
-                    runId: entry.id,
+              const { accountLeadTurn } = await import("../run-record/lead-turn-account")
+              const { text } = await accountLeadTurn(
+                {
+                  runId: teamCtx.runId,
+                  team: teamCtx.team,
+                  lead: {
+                    id: teamCtx.lead?.id ?? teamCtx.team.leadId,
+                    name: "Squad reconcile judge",
                   },
-                })
-              ).text
+                  phase: "review",
+                  budget: teamCtx.budget,
+                },
+                (accounting) =>
+                  executeAgent(visiblePrompt, {
+                    executionIdentity: { runId: entry.id },
+                    accounting,
+                  })
+              )
               failed = false
               return candidates.find((candidate) => text?.includes(candidate.key))?.key ?? null
             } finally {

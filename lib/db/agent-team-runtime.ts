@@ -55,7 +55,7 @@ import {
   type MarkCheckpointInput,
 } from "@cognia/agent-orchestration/rules"
 import type { TeamRunStore } from "@cognia/agent-orchestration/store"
-import { sumChildUsage } from "@cognia/agent-orchestration/usage"
+import { sumRunUsage } from "@cognia/agent-orchestration/usage"
 import { getDb } from "./schema"
 import { appendRunEventInsideTransaction, type AppendRunEventInput } from "./execution-runs"
 
@@ -741,7 +741,7 @@ export async function aggregateAgentTeamRunUsage(
   const db = getDb()
   return db.transaction("rw", db.agentTeamChildRuns, db.agentTeamRuns, async () => {
     const children = await db.agentTeamChildRuns.where("runId").equals(runId).toArray()
-    const resourceUsage = sumChildUsage(children)
+    const resourceUsage = sumRunUsage(await db.agentTeamRuns.get(runId), children)
     await db.agentTeamRuns.update(runId, { resourceUsage, updatedAt })
     return resourceUsage
   })
@@ -797,6 +797,7 @@ async function purgeAgentTeamRunRows(
       db.agentTeamDeliveryNodes,
       db.agentTeamRetrospectives,
       db.agentTeamContentObjects,
+      db.runModelCalls,
     ],
     async () => {
       const [removedTrajectory, removedEvidence, removedRetrospectives] = await Promise.all([
@@ -831,6 +832,7 @@ async function purgeAgentTeamRunRows(
         db.agentTeamDeliveryGraphs.where("runId").equals(runId).delete(),
         db.agentTeamDeliveryNodes.where("runId").equals(runId).delete(),
         db.agentTeamRetrospectives.where("runId").equals(runId).delete(),
+        db.runModelCalls.where("runId").equals(`execution:team:${runId}`).delete(),
       ])
       if (graphIds.length > 0) {
         await db.agentTeamDeliveryNodes

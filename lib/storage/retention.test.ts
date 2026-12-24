@@ -225,6 +225,10 @@ describe("pruneRetainedTables", () => {
       { id: "tr-old", runId: "r1", sequence: 1, createdAt: now - 70 * MS_PER_DAY } as never,
       { id: "tr-new", runId: "r1", sequence: 2, createdAt: now - 10 * MS_PER_DAY } as never,
     ])
+    await db.runModelCalls.bulkPut([
+      { id: "mc-old", runId: "r1", at: now - 70 * MS_PER_DAY } as never,
+      { id: "mc-new", runId: "r1", at: now - 10 * MS_PER_DAY } as never,
+    ])
     await db.a2uiEventHistory.bulkPut([
       { id: "a2-old", surfaceId: "s1", timestamp: now - 40 * MS_PER_DAY } as never,
       { id: "a2-new", surfaceId: "s1", timestamp: now - 5 * MS_PER_DAY } as never,
@@ -274,7 +278,8 @@ describe("pruneRetainedTables", () => {
     ])
 
     const removed = await pruneRuntimeEventTables(now)
-    expect(removed).toBe(6)
+    expect(removed).toBe(7)
+    expect((await db.runModelCalls.toArray()).map((r) => r.id)).toEqual(["mc-new"])
     expect((await db.executionRunEvents.toArray()).map((r) => r.id)).toEqual(["er-new"])
     expect((await db.workflowRunEvents.toArray()).map((r) => r.id)).toEqual(["wre-new"])
     expect((await db.agentTeamTrajectory.toArray()).map((r) => r.id)).toEqual(["tr-new"])

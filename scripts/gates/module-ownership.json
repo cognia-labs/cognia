@@ -61,7 +61,7 @@
     },
     "agent-trace": {
       "class": "module",
-      "api": ["lib/agent-trace/instrument.ts"]
+      "api": ["lib/agent-trace/instrument.ts", "lib/agent-trace/trace-context.ts"]
     },
     "ai": {
       "class": "kernel"

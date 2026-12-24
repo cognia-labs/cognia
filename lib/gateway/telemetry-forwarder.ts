@@ -12,7 +12,11 @@ import { activeDatabaseName } from "@/lib/db/schema"
 import { recordSurfaceUsage, swallowUsageWrite } from "@/lib/db/session-usage"
 import type { GatewayRequestOutcome } from "@/types/gateway"
 
-import { gatewayTaskConversation, gatewayTaskProjectId } from "./task-attribution"
+import {
+  announceGatewayTaskCall,
+  gatewayTaskConversation,
+  gatewayTaskProjectId,
+} from "./task-attribution"
 
 /** Map a gateway outcome onto the chat-plane `ProviderOutcome` shape. */
 export function gatewayOutcomeToProviderOutcome(o: GatewayRequestOutcome): ProviderOutcome {
@@ -77,6 +81,17 @@ export function forwardGatewayOutcome(o: GatewayRequestOutcome, now: number = Da
   // Client-initiated cancellations still record RPM/TPM usage inside
   // `recordProviderOutcome` while skipping health metrics and circuit breakers.
   recordProviderOutcome(gatewayOutcomeToProviderOutcome(o))
+  // Whoever books the money, the run that made the request accounts for it.
+  announceGatewayTaskCall(o.sessionId, {
+    id: o.attemptId || gatewayUsageOperationId(o, now),
+    providerId: o.providerId,
+    modelId: o.modelId,
+    endedAt: now,
+    latencyMs: o.latencyMs,
+    outcome: o.cancelled ? "incomplete" : o.ok ? "ok" : "error",
+    ...(o.inputTokens != null ? { inputTokens: o.inputTokens } : {}),
+    ...(o.outputTokens != null ? { outputTokens: o.outputTokens } : {}),
+  })
   if (o.ledgered) return
   const inputTokens = o.inputTokens ?? 0
   const outputTokens = o.outputTokens ?? 0

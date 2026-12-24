@@ -93,6 +93,7 @@ async function execute(ctx: StepExecutionContext): Promise<StepExecutionResult> 
         teamCtx,
         {
           taskId: `${ctx.stepId}:verify:${job.fi}:${job.si}`,
+          phase: "review",
           prompt: resolvePrompt(VERIFY_SKEPTIC_PROMPT, {
             ...promptScope,
             values: {

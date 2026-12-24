@@ -11,6 +11,7 @@
  * Per ADR-0022 §3.8.
  */
 
+import { approvedBudgetExtension } from "@/lib/execution/budget-extensions"
 import { nanoid } from "nanoid"
 import { loggers } from "@cognia/logging"
 import type {
@@ -49,6 +50,7 @@ import {
 import { registerActiveSquadRunWorkspace } from "./squad/active-run-registry"
 import { synthesizeTeamIntegration, synthesizeTeamWorkflow } from "./synthesize-workflow"
 import { resolveEffectiveSquadBudget } from "./gates/budget-guard"
+import { createTurnsInFlight } from "./gates/turns-in-flight"
 import { applyGateBehavior, resolveGatePolicy, type TeamRunOrigin } from "./gates/gate-policy"
 import { buildTeamRiskInput } from "./risk-input"
 import { isTaskReviewEnabled } from "./gates/task-review-policy"
@@ -57,6 +59,7 @@ import { requiredCeremony } from "@/lib/policy/risk/ceremony"
 import { createDeadlockHandler } from "./gates/deadlock-gate"
 import { runTeamWaves } from "./team-wave-runner"
 import { openSquadPlanDesk } from "./autonomy/desk"
+import { isAutonomousSquad } from "./autonomy/mode"
 import { runSquadPasses } from "./autonomy/run-passes"
 import { isNotStarted } from "./autonomy/task-board"
 import { createLedgerCheckpoint } from "./ledger/progress-ledger-checkpoint"
@@ -1051,9 +1054,13 @@ export async function runTeamLifecycle(
         const usage = await aggregateAgentTeamRunUsage(runId).catch(
           () => persistedRun.resourceUsage
         )
+        // A turn the host died in wrote no total, but its calls are on record.
+        const { budgetedTokens, listRunModelCalls } = await import("@/lib/db/run-model-calls")
+        const calls = await listRunModelCalls(agentTeamExecutionRunId(runId)).catch(() => [])
         initialUsedTokens = Math.max(
           0,
-          usage?.totalTokens ?? persistedRun.resourceUsage?.totalTokens ?? 0
+          usage?.totalTokens ?? persistedRun.resourceUsage?.totalTokens ?? 0,
+          budgetedTokens(calls).totalTokens
         )
       }
       const interrupts = await getDb()
@@ -1061,7 +1068,6 @@ export async function runTeamLifecycle(
         .equals(agentTeamExecutionRunId(runId))
         .toArray()
         .catch(() => [])
-      const seenExtensions = new Set<string>()
       for (const row of interrupts) {
         if (row.reviewKind !== "budget_extension") continue
         const match = /:crossing-(\d+)$/.exec(row.id)
@@ -1071,17 +1077,7 @@ export async function runTeamLifecycle(
             Number.parseInt(match[1]!, 10) || 0
           )
         }
-        if (row.status === "approved" && !seenExtensions.has(row.id)) {
-          seenExtensions.add(row.id)
-          const dec = row.decision as { kind?: string; extraTokens?: number } | undefined
-          if (
-            dec?.kind === "budget_extension" &&
-            typeof dec.extraTokens === "number" &&
-            dec.extraTokens > 0
-          ) {
-            approvedExtraTokens += dec.extraTokens
-          }
-        }
+        approvedExtraTokens += approvedBudgetExtension(row)?.extraTokens ?? 0
       }
     }
     const { createRunBudgetGovernor } = await import("@/lib/ai/agent/execution/run-budget-governor")
@@ -1097,6 +1093,7 @@ export async function runTeamLifecycle(
       modelCtrl: modelPref,
     })
     const budget = governor.guard
+    const turns = createTurnsInFlight()
 
     // ── Guarded rate-limit resume controller ──
     // On a teammate rate-limit failure, dispatch-teammate reports the cooldown
@@ -1245,13 +1242,20 @@ export async function runTeamLifecycle(
 
     let budgetResolverActive = false
     let budgetCrossings = initialBudgetCrossings
+    let limitStop: string | undefined
     subs.push(
       budget.on("pause_for_review", () => {
         if (ac.signal.aborted || budgetResolverActive) return
         if (gatePolicy.budget !== "block") {
           // Headless: nobody can grant an extension — abort instead of
-          // parking the run at concurrency 0 forever.
-          ac.abort(new Error(`Token budget exhausted (headless ${origin} run)`))
+          // parking the run at concurrency 0 forever. The limit is found
+          // crossed in the middle of a turn, which is let to its end; an
+          // autonomous Squad lets every running task finish (ADR-0278).
+          concurrency.holdGate?.()
+          limitStop = `Token budget exhausted (headless ${origin} run)`
+          void (isAutonomousSquad(team.config) ? turns.afterAll() : turns.afterNext()).then(() =>
+            ac.abort(new Error(limitStop))
+          )
           return
         }
         budgetResolverActive = true
@@ -1358,6 +1362,7 @@ export async function runTeamLifecycle(
       team,
       pool,
       budget,
+      turns,
       governor,
       notifier,
       concurrency,
@@ -1676,6 +1681,8 @@ export async function runTeamLifecycle(
               : "failed"
         finalReason = result.error?.message
       }
+      // The cut-short waves only know they were stopped, not that the limit did it.
+      if (finalStatus === "cancelled") finalReason ??= limitStop
       if (finalStatus === "completed" && !ultracodeActive) {
         if (blockedByCancelledTaskIds.size > 0) {
           finalStatus = "failed"

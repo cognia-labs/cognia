@@ -447,6 +447,13 @@ export interface AgentTeamConfig {
   executionMode: TeamExecutionMode
   /** Preferred higher-level execution pattern derived from legacy execution mode or user override */
   preferredExecutionPattern?: TeamExecutionPattern
+  /**
+   * How a task gets a long result that several tasks build on (ADR-0278).
+   * `brief`: its outline, beginning and end, and the member reads the rest when
+   * it needs to. Members without the team's tools always get it whole.
+   * Absent: `whole`.
+   */
+  longResults?: "whole" | "brief"
   /** Display mode for UI */
   displayMode: TeamDisplayMode
   /**

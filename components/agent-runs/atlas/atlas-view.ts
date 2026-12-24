@@ -8,7 +8,8 @@ import type { AtlasText } from "./use-atlas-text"
 export type GiveTask = (taskId: string, memberId: string) => Promise<TaskHandoverOutcome>
 
 export interface AtlasSelection {
-  kind: "stage" | "task" | "member" | "dock"
+  /** `usage` is the run's own spending; its id is the run's. */
+  kind: "stage" | "task" | "member" | "dock" | "usage"
   id: string
 }
 

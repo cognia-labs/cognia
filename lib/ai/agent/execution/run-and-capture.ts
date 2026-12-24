@@ -54,6 +54,8 @@ import type {
   SendOptions,
   BetaContentBlock,
 } from "@cognia/agent-config-types"
+import { isAgentTraceSpanEvent } from "@cognia/agent-config-types"
+import { modelCallFromSidecarEvent } from "@/lib/ai/agent/execution/model-call-frame"
 import { applyExternalAgentEventToParts } from "@/lib/ai/agent/external/session/event-to-parts"
 import type { CanonicalAgentEvent } from "@cognia/agent-config-types/agent-execution"
 import type { A2UISegmentContent } from "@cognia/plugin-contract/types/connectors/segment"
@@ -1191,6 +1193,15 @@ async function captureAssistantReplyCore(
       const eventTurnId = (evt as { turnId?: string }).turnId
       if (eventTurnId !== undefined && eventTurnId !== turnId) {
         return
+      }
+
+      if (cap?.onModelCall && isAgentTraceSpanEvent(evt)) {
+        const call = modelCallFromSidecarEvent(evt)
+        try {
+          if (call) cap.onModelCall(call)
+        } catch {
+          // An account of the turn never fails the turn.
+        }
       }
 
       if (evt.type === "permission_request") {

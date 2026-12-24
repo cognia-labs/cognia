@@ -17,7 +17,10 @@ jest.mock("../agent-team-runtime", () => ({
 }))
 const setTeamStatus = jest.fn()
 jest.mock("@/stores/squads/agent-team-store/store", () => ({
-  useAgentTeamStore: { getState: () => ({ setTeamStatus, teams: {}, teammates: {}, tasks: {} }) },
+  useAgentTeamStore: {
+    getState: () => ({ setTeamStatus, teams: {}, teammates: {}, tasks: {}, messages: {} }),
+    subscribe: () => () => undefined,
+  },
 }))
 
 import { getDb } from "@/lib/db/schema"

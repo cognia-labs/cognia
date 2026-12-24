@@ -227,7 +227,7 @@ export async function runReplanCheckpoint(
     (async ({ teamCtx: ctx, prompt, signal: sig }) => {
       const r = await dispatchStructured(
         ctx,
-        { taskId: `replan:${runId}`, prompt, ...(sig ? { signal: sig } : {}) },
+        { taskId: `replan:${runId}`, phase: "plan", prompt, ...(sig ? { signal: sig } : {}) },
         replanDecisionSchemaFor(scope),
         {
           schemaHint: `${REPLAN_SCHEMA_HINT}\nAt most ${maxInjected} newTasks and ${maxInjected} newMembers.`,

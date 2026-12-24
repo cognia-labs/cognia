@@ -51,6 +51,7 @@ export async function planUltracodeWorkflow(
     teamCtx,
     {
       taskId: "ultracode-plan",
+      phase: "plan",
       prompt,
       signal: opts.signal,
       // Planning is pure reasoning — no repo tools needed.

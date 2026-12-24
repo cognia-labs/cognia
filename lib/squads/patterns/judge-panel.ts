@@ -112,6 +112,7 @@ async function execute(ctx: StepExecutionContext): Promise<StepExecutionResult> 
         teamCtx,
         {
           taskId: `${ctx.stepId}:judge:${job.ai}:${job.ji}`,
+          phase: "review",
           prompt: resolvePrompt(JUDGE_SCORE_PROMPT, {
             ...promptScope,
             values: { objective, angle: job.attempt.angle, content: job.attempt.content },

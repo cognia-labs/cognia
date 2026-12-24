@@ -1,6 +1,13 @@
 import { contractChild, contractRun } from "./store-contract"
 import { createMemoryTeamRunStore } from "./memory-store"
-import { EMPTY_RESOURCE_USAGE, recordRunUsage, sumChildUsage } from "./usage"
+import {
+  addTurnSpend,
+  EMPTY_RESOURCE_USAGE,
+  recordLeadSpend,
+  recordRunUsage,
+  sumChildUsage,
+  sumRunUsage,
+} from "./usage"
 
 const usage = (overrides: Partial<typeof EMPTY_RESOURCE_USAGE>) => ({
   ...EMPTY_RESOURCE_USAGE,
@@ -91,5 +98,55 @@ describe("recordRunUsage", () => {
 
     expect(recorded).toMatchObject({ totalTokens: 14, attempts: 3 })
     expect(await store.getRun("run-1")).toMatchObject({ resourceUsage: recorded, updatedAt: 500 })
+  })
+})
+
+describe("addTurnSpend", () => {
+  it("adds a turn's tokens and cost", () => {
+    const tokens = { promptTokens: 3, completionTokens: 2, totalTokens: 5 }
+    const once = addTurnSpend(EMPTY_RESOURCE_USAGE, { tokens, costUsd: 0.5 })
+    expect(addTurnSpend(once, { tokens, costUsd: 0.25 })).toEqual(
+      usage({ promptTokens: 6, completionTokens: 4, totalTokens: 10, costUsd: 0.75 })
+    )
+  })
+
+  it("counts what nobody reported as missing", () => {
+    expect(addTurnSpend(EMPTY_RESOURCE_USAGE, {})).toMatchObject({
+      totalTokens: 0,
+      unmeteredTurns: 1,
+      unpricedTurns: 1,
+    })
+    expect(
+      addTurnSpend(EMPTY_RESOURCE_USAGE, {
+        tokens: { promptTokens: 1, completionTokens: 0, totalTokens: 1 },
+        incomplete: true,
+        costUsd: 0,
+      })
+    ).toEqual(usage({ promptTokens: 1, totalTokens: 1, costUsd: 0, unmeteredTurns: 1 }))
+  })
+})
+
+describe("the lead's share of a run", () => {
+  it("is part of the run's usage", () => {
+    const children = [{ resourceUsage: usage({ totalTokens: 10 }) }]
+    expect(sumRunUsage(undefined, children).totalTokens).toBe(10)
+    expect(sumRunUsage({ leadUsage: usage({ totalTokens: 7 }) }, children).totalTokens).toBe(17)
+  })
+
+  it("survives a recount from the children", async () => {
+    const store = createMemoryTeamRunStore()
+    await store.createRun(contractRun())
+    await store.createChild({ ...contractChild(), resourceUsage: usage({ totalTokens: 10 }) })
+    const spend = { tokens: { promptTokens: 4, completionTokens: 1, totalTokens: 5 }, costUsd: 0 }
+    await recordLeadSpend(store, "run-1", spend, 600)
+    expect(await recordLeadSpend(store, "run-1", spend, 700)).toMatchObject({ totalTokens: 20 })
+    expect(await recordRunUsage(store, "run-1", 800)).toMatchObject({ totalTokens: 20 })
+    expect((await store.getRun("run-1"))?.leadUsage).toMatchObject({ totalTokens: 10 })
+  })
+
+  it("has nowhere to go for a run nobody stored", async () => {
+    await expect(
+      recordLeadSpend(createMemoryTeamRunStore(), "gone", {}, 1)
+    ).resolves.toBeUndefined()
   })
 })

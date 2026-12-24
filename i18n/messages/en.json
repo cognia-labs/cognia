@@ -4553,6 +4553,11 @@
           "pause_for_review": "Pause for review",
           "reduce_concurrency": "Reduce concurrency to 1"
         },
+        "longResults": {
+          "brief": "Give long results in brief",
+          "description": "When several tasks build on one long result, give each its outline, beginning and end, and let the member read the rest when needed. Members without the team's tools always get all of it.",
+          "heading": "Long results"
+        },
         "nudges": {
           "busySignalHint": "Skipped if the member produced tool activity inside this window — it is working, not stuck.",
           "busySignalWindowMs": "Busy-signal window (ms)",
@@ -48472,12 +48477,39 @@
     "tokens": "{tokens} tokens",
     "tokensAtLeast": "at least {tokens} tokens",
     "tokensOfBudget": "Usage: {used}, limit {budget}",
-    "tokensPending": "counted when it finishes",
+    "tokensPending": "nothing counted yet",
     "tokensUnknown": "tokens not reported",
     "tokensUsed": "Usage: {used}",
     "unfoldDone": "Show {count, plural, one {# finished task} other {# finished tasks}}",
     "unknownMember": "Someone outside this run",
     "unknownTask": "A task that is no longer recorded",
+    "usage": {
+      "cache": "Not counted: {read} read from the provider's cache, {written} written to it",
+      "calls": "{count, plural, one {# model call} other {# model calls}}",
+      "callsAtLeast": "at least {count, plural, one {# model call} other {# model calls}}",
+      "limitLabel": "Share of the token limit used",
+      "limitNear": "Close to the limit.",
+      "limitReached": "The limit is reached.",
+      "members": "By member",
+      "models": "By model",
+      "ofLimit": "{used} of {limit} tokens",
+      "open": "Show where the tokens went",
+      "phase": {
+        "plan": "Planning",
+        "review": "Reviewing",
+        "summary": "Summing up",
+        "work": "Tasks"
+      },
+      "phases": "By kind of work",
+      "present": "This covers the whole run, not only the moment shown.",
+      "rest": "{count, plural, one {# more} other {# more}}: {tokens}",
+      "rowTokens": "{tokens} · {share}",
+      "tasks": "By task",
+      "title": "Usage",
+      "unmeasured": "{count, plural, one {# call} other {# calls}} reported no usage, so these figures are a lower bound.",
+      "unrecorded": "{tokens} tokens were not recorded call by call, so the lists below leave them out.",
+      "used": "{used} tokens"
+    },
     "views": {
       "graph": "Dependencies",
       "list": "List",

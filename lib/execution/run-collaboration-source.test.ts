@@ -14,6 +14,7 @@ import {
 } from "@/lib/db/agent-team-runtime"
 import { recordBotInvocationCost } from "@/lib/bot/runtime/run-cost"
 import type { PeerMessageRow } from "@/lib/db/peer-messages"
+import { putRunModelCall } from "@/lib/db/run-model-calls"
 import { getDb } from "@/lib/db/schema"
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import {
@@ -406,4 +407,58 @@ describe("opening a material", () => {
     expect(material).toMatchObject({ truncated: true })
     expect(material!.text).toHaveLength(60_000)
   })
+})
+
+describe("where the tokens went", () => {
+  it("is absent for a run whose calls were not recorded", async () => {
+    await seedRun()
+    expect(await read()).not.toHaveProperty("calls")
+  })
+
+  it("splits the run's own calls, and follows them live", async () => {
+    await seedRun()
+    const call = {
+      runId: RUN,
+      phase: "work" as const,
+      taskId: "t1",
+      at: 1,
+      durationMs: 1,
+      outcome: "ok" as const,
+      inputTokens: 10,
+      outputTokens: 2,
+      cacheReadTokens: 30,
+      cacheCreationTokens: 0,
+    }
+    await putRunModelCall({ ...call, id: "a" })
+    await putRunModelCall({ ...call, id: "elsewhere", runId: "execution:team:run-2" })
+    expect((await read())?.calls).toMatchObject({
+      calls: 1,
+      tokens: 12,
+      cacheRead: 30,
+      tasks: [{ taskId: "t1", tokens: 12 }],
+    })
+    const seen: (number | undefined)[] = []
+    const live = liveQuery(() => read()).subscribe((source) => seen.push(source?.calls?.tokens))
+    await waitFor(() => expect(seen).toEqual([12]))
+    await putRunModelCall({ ...call, id: "b", phase: "review" })
+    await waitFor(() => expect(seen.at(-1)).toBe(24))
+    live.unsubscribe()
+  })
+})
+
+it("counts what a person added to the token limit", async () => {
+  await seedRun()
+  await getDb().agentTeamRuns.update("run-1", {
+    executionConstraints: { version: 1, teamConfig: { tokenBudget: 1_000 } } as never,
+  })
+  expect((await read())?.run.maxTokens).toBe(1_000)
+  await getDb().executionRunInterrupts.put({
+    id: "ask-1",
+    runId: RUN,
+    status: "approved",
+    reviewKind: "budget_extension",
+    decision: { kind: "budget_extension", extraTokens: 500 },
+    createdAt: 1,
+  } as never)
+  expect((await read())?.run.maxTokens).toBe(1_500)
 })

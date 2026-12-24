@@ -1,7 +1,7 @@
 {
-  "latestVersion": 288,
-  "schemaSha256": "b87bec5c0886eb27d73fe805ee5623c44332f33cd6c565342ad17fe47c265124",
-  "staticTableCount": 402,
+  "latestVersion": 289,
+  "schemaSha256": "8b5d14bd88ed25b798cf409dbc43a250ba2d7570f22d2735dc47df48119b518e",
+  "staticTableCount": 403,
   "companionSyncTableCount": 59,
   "companionSyncTables": [
     "adapterInstances",

@@ -38,6 +38,12 @@ import {
   listAgentTeamSteeringReceipts,
 } from "@/lib/db/agent-team-runtime"
 import { getExecutionRun } from "@/lib/db/execution-runs"
+import {
+  breakDownRunCalls,
+  listRunModelCalls,
+  type RunCallBreakdown,
+} from "@/lib/db/run-model-calls"
+import { listApprovedBudgetExtensions } from "@/lib/execution/budget-extensions"
 import { getDb } from "@/lib/db/schema"
 import { loadPort } from "@/lib/modules/ports"
 import type { BotDispatchPort, BotRunExchange } from "@/types/modules/ports/bot-dispatch"
@@ -152,6 +158,7 @@ export interface RunCollaborationSource {
     tokens: number
     costUsd?: number
     unmeteredTurns?: number
+    /** The token limit, with what a person has added to it since. */
     maxTokens?: number
     createdAt: number
     startedAt?: number
@@ -171,6 +178,11 @@ export interface RunCollaborationSource {
   omittedMaterials: number
   docks: RunDock[]
   chain?: RunChainUsage
+  /**
+   * Where the tokens went, up to this moment. Absent for a run from before its
+   * calls were recorded, and once they are pruned.
+   */
+  calls?: RunCallBreakdown
   /**
    * Names and links from the Squad's board, for a run that recorded no plan.
    * They are today's, not necessarily what the run saw. Sent with the first
@@ -464,13 +476,16 @@ export async function readRunCollaboration(
   const self = await getExecutionRun(executionRunId)
   const run = self?.kind === "team" ? await getAgentTeamRun(self.sourceId) : undefined
   if (!self || !run) return undefined
-  const [page, children, receipts, evidence, neighbours] = await Promise.all([
+  const [page, children, receipts, evidence, neighbours, calls, extensions] = await Promise.all([
     readEvents(run.id, after),
     listAgentTeamChildRuns(run.id),
     listAgentTeamSteeringReceipts(run.id),
     listAgentTeamEvidence(run.id),
     readNeighbours(self),
+    listRunModelCalls(self.id),
+    listApprovedBudgetExtensions(self.id),
   ])
+  const breakdown = breakDownRunCalls(calls)
   const attempts = children.map(toAttempt)
   // A run records its plan before anything else, so the first page settles it.
   const planned = after > 0 || page.events.some((event) => event.kind === "plan_recorded")
@@ -487,7 +502,9 @@ export async function readRunCollaboration(
       tokens: usage?.totalTokens ?? 0,
       ...(usage?.costUsd !== undefined ? { costUsd: usage.costUsd } : {}),
       ...(usage?.unmeteredTurns ? { unmeteredTurns: usage.unmeteredTurns } : {}),
-      ...(maxTokens ? { maxTokens } : {}),
+      ...(maxTokens
+        ? { maxTokens: extensions.reduce((sum, item) => sum + item.extraTokens, maxTokens) }
+        : {}),
       createdAt: run.createdAt,
       ...(run.startedAt !== undefined ? { startedAt: run.startedAt } : {}),
       ...(run.completedAt !== undefined ? { completedAt: run.completedAt } : {}),
@@ -506,6 +523,7 @@ export async function readRunCollaboration(
     materials: materials.slice(-COLLABORATION_MATERIALS),
     omittedMaterials: Math.max(0, materials.length - COLLABORATION_MATERIALS),
     ...neighbours,
+    ...(breakdown ? { calls: breakdown } : {}),
     ...(planned ? {} : { board: await readBoard(run.teamId, attempts) }),
   }
 }

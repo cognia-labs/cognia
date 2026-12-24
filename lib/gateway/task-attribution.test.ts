@@ -1,6 +1,7 @@
 import {
   GATEWAY_TASK_ATTRIBUTION_GRACE_MS,
   GATEWAY_TASK_ATTRIBUTION_LIMIT,
+  announceGatewayTaskCall,
   gatewayTaskConversation,
   gatewayTaskIdOfSession,
   gatewayTaskProjectId,
@@ -94,5 +95,37 @@ describe("gateway task attribution", () => {
     expect(gatewayTaskConversation(`t${GATEWAY_TASK_ATTRIBUTION_LIMIT}`)).toBe(
       `chat-${GATEWAY_TASK_ATTRIBUTION_LIMIT}`
     )
+  })
+})
+
+describe("a task that accounts for its own requests", () => {
+  const call = {
+    id: "a1",
+    providerId: "p",
+    modelId: "m",
+    endedAt: 2,
+    latencyMs: 1,
+    outcome: "ok" as const,
+  }
+
+  it("hears of its requests, however its session is scoped, also in the grace window", () => {
+    const onCall = jest.fn()
+    const release = registerGatewayTaskAttribution("t1", { chatSessionId: "team:r1", onCall })
+    announceGatewayTaskCall("t1", call)
+    announceGatewayTaskCall(JSON.stringify(["host-task", "", "t1"]), call)
+    release()
+    announceGatewayTaskCall("t1", call)
+    expect(onCall).toHaveBeenCalledTimes(3)
+    jest.advanceTimersByTime(GATEWAY_TASK_ATTRIBUTION_GRACE_MS)
+    announceGatewayTaskCall("t1", call)
+    announceGatewayTaskCall("t2", call)
+    announceGatewayTaskCall(null, call)
+    expect(onCall).toHaveBeenCalledTimes(3)
+  })
+
+  it("names its workspace itself, without a stored conversation", async () => {
+    registerGatewayTaskAttribution("t1", { chatSessionId: "team:r1", projectId: "proj-1" })
+    await expect(gatewayTaskProjectId("t1")).resolves.toBe("proj-1")
+    expect(mockGetSession).not.toHaveBeenCalled()
   })
 })

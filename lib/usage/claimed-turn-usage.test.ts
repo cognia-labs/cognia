@@ -2,6 +2,7 @@ import {
   MAX_CLAIMED_TURNS,
   __resetClaimedTurnUsageForTesting,
   claimTurnUsage,
+  claimedTurn,
   isTurnUsageClaimed,
   trackCaptureUsage,
 } from "./claimed-turn-usage"
@@ -43,6 +44,23 @@ describe("claimTurnUsage", () => {
     claimTurnUsage("s", "overflow")
     expect(isTurnUsageClaimed("s", "keep")).toBe(true)
     expect(isTurnUsageClaimed("s", "t0")).toBe(false)
+  })
+})
+
+describe("claimedTurn", () => {
+  it("names the turn and claims it under that name", () => {
+    const options = claimedTurn("s1", { model: "m" } as { model: string; turnId?: string })
+    expect(options).toMatchObject({ model: "m", turnId: expect.any(String) })
+    expect(isTurnUsageClaimed("s1", options.turnId)).toBe(true)
+  })
+
+  it("keeps a name the turn already has", () => {
+    expect(claimedTurn("s1", { turnId: "t1" })).toEqual({ turnId: "t1" })
+    expect(isTurnUsageClaimed("s1", "t1")).toBe(true)
+  })
+
+  it("gives a turn without options a name too", () => {
+    expect(isTurnUsageClaimed("s1", claimedTurn("s1").turnId)).toBe(true)
   })
 })
 

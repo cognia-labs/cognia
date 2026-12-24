@@ -70,6 +70,7 @@ async function execute(ctx: StepExecutionContext): Promise<StepExecutionResult> 
     teamCtx,
     {
       taskId: `${ctx.stepId}:synthesize`,
+      phase: "summary",
       prompt: resolvePrompt(SYNTHESIZE_REPORT_PROMPT, {
         ...promptScope,
         values: { objective, findingsBlock, winnerBlock, gapsBlock },

@@ -26,6 +26,7 @@ export default defineHostModule({
   dependsOn: [
     "agent",
     "agent-runs",
+    "agent-trace",
     "background-tasks",
     "board",
     "chat",

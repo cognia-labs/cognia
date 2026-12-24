@@ -52,6 +52,7 @@ jest.mock("@/lib/execution/personal-sink", () => ({
  */
 
 import { streamText } from "ai"
+import { isTurnUsageClaimed } from "@/lib/usage/claimed-turn-usage"
 import { createFeatureProviderModel } from "@/lib/ai/provider-consumption"
 import { resolveFeatureProvider } from "@/lib/ai/provider-resolution"
 import { isTauri } from "@/lib/tauri"
@@ -360,6 +361,43 @@ describe("executeAgent", () => {
       )
       await expect(runCompletionRail("hi")).rejects.toThrow("blocked completion")
       expect(mockStreamText).not.toHaveBeenCalled()
+    })
+
+    it("reports its one call to whoever accounts for the turn, answered or not", async () => {
+      primeTextChannel(["ok"])
+      mockStreamText.mockReturnValue({
+        textStream: (async function* () {
+          yield "ok"
+        })(),
+        finishReason: Promise.resolve("stop"),
+        usage: Promise.resolve({ inputTokens: 40, outputTokens: 2 }),
+      } as never)
+      const onModelCall = jest.fn()
+      await runCompletionRail("hi", { accounting: { onModelCall } } as never)
+      expect(onModelCall).toHaveBeenCalledTimes(1)
+      expect(onModelCall).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: expect.stringMatching(/^text:/),
+          providerId: "openai",
+          model: "gpt-4o",
+          outcome: "ok",
+          usage: expect.objectContaining({ inputTokens: 40, outputTokens: 2 }),
+        })
+      )
+
+      onModelCall.mockClear()
+      mockStreamText.mockReturnValue({
+        textStream: (async function* () {
+          throw Object.assign(new Error("bad request"), { statusCode: 400 })
+        })(),
+        finishReason: Promise.resolve("error"),
+        usage: Promise.resolve({}),
+      } as never)
+      await expect(
+        runCompletionRail("hi", { accounting: { onModelCall } } as never)
+      ).rejects.toThrow()
+      expect(onModelCall.mock.calls.at(-1)?.[0]).toMatchObject({ outcome: "error" })
+      expect(onModelCall.mock.calls.at(-1)?.[0]).not.toHaveProperty("usage")
     })
 
     it("bounds the one model step by its run tree's ledger hold and settles its usage", async () => {
@@ -1902,6 +1940,32 @@ describe("executeAgent", () => {
       )
       expect(mockDeleteSession).not.toHaveBeenCalled()
       expect(closeSession).not.toHaveBeenCalled()
+    })
+
+    it("has the engine measure its calls, and claims the row, for a turn someone accounts for", async () => {
+      mockGetSession.mockResolvedValue({ id: "sess-x", characterId: "char-1" } as never)
+      mockResolveCharacter.mockResolvedValue({ id: "char-1", name: "Persona" } as never)
+      mockRunAndCapture.mockResolvedValue({
+        text: "ok",
+        messageId: "m1",
+        a2uiSurfaces: {},
+        a2uiSurfaceOrder: [],
+      })
+      const onModelCall = jest.fn()
+      await executeAgent("x", {
+        toolsEnabled: true,
+        sessionId: "sess-x",
+        accounting: { onModelCall, traceparent: "00-a-b-01" },
+      })
+      const [, , options, capture] = mockRunAndCapture.mock.calls[0]
+      expect(options).toMatchObject({ traceparent: "00-a-b-01", turnId: expect.any(String) })
+      expect(isTurnUsageClaimed("sess-x", options!.turnId)).toBe(true)
+      expect(capture).toMatchObject({ onModelCall })
+
+      // Nobody asked: the chat runtime books it, as before.
+      await executeAgent("x", { toolsEnabled: true, sessionId: "sess-x" })
+      expect(isTurnUsageClaimed("sess-x", mockRunAndCapture.mock.calls[1][2]?.turnId)).toBe(false)
+      expect(mockRunAndCapture.mock.calls[1][3]).not.toHaveProperty("onModelCall")
     })
 
     it("throws when the persistent session id is not found", async () => {

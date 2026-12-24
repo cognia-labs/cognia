@@ -49,6 +49,7 @@ import {
 } from "./gates/message-guard"
 import { preparePersonalDerivedHistory } from "@/lib/execution/personal-visibility"
 import { filterSharedMemoryEntriesForRun } from "@/lib/squads/memory/shared-memory-orchestrator"
+import { readPage, RESULT_PAGE_CHARS } from "@/lib/squads/memory/result-brief"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import type { SquadPlanDesk } from "./autonomy/desk"
 import { isSquadTaskTool, runSquadTaskTool, SQUAD_TASK_TOOLS } from "./autonomy/task-tools"
@@ -66,6 +67,8 @@ export const TEAM_MESSAGING_PROTOCOL = `TEAM MESSAGING PROTOCOL:
 - Record durable findings, decisions, and results as a task comment (task_add_comment) — that is what the operator reads on the board; direct messages are ephemeral.
 - If you must pass operational instructions to a teammate that the human operator should NOT see, wrap ONLY that hidden part in <info_for_agent> ... </info_for_agent>. Keep normal human-readable coordination outside the block. NEVER use this block in a message addressed to the user.`
 
+/** How much of each value an overview of the blackboard shows. */
+const OVERVIEW_CHARS = 600
 /** How far back the message guard windows recent team messages (ms). */
 const MESSAGE_GUARD_WINDOW_MS = 60_000
 
@@ -338,7 +341,13 @@ const READ_MEMORY_SCHEMA = {
     keys: {
       type: "array",
       items: { type: "string" },
-      description: "Optional key filter. Omit to read every entry you may access.",
+      description:
+        "The entries to read. Omit for an overview: every entry you may access, long ones in part.",
+    },
+    from: {
+      type: "number",
+      description:
+        "With one key: the character to start at. A long value comes in pages, and `next` says where the following one starts.",
     },
   },
 } as const
@@ -533,7 +542,7 @@ export function buildTeamToolEntries(opts: BuildTeamToolEntriesOptions = {}): Mo
     ),
     entry(
       TEAM_TOOL_NAMES.readMemory,
-      "Read entries from the team's shared-memory blackboard.",
+      "Read entries from the team's shared-memory blackboard, such as a finished task's result (`task:<taskId>`).",
       READ_MEMORY_SCHEMA as unknown as Record<string, unknown>
     ),
     entry(
@@ -1289,12 +1298,20 @@ export async function runTeamTool(
           value: e.value,
           writerName: e.writerName,
         }))
-        return picked.length > 0
-          ? await filterSharedMemoryEntriesForRun(caller.teamId, picked, {
-              sessionId: caller.toolCall?.sessionId,
-              executionRunId: caller.executionRunId,
-            })
-          : "No readable shared-memory entries."
+        if (picked.length === 0) return "No readable shared-memory entries."
+        const readable = await filterSharedMemoryEntriesForRun(caller.teamId, picked, {
+          sessionId: caller.toolCall?.sessionId,
+          executionRunId: caller.executionRunId,
+        })
+        const from = filter?.size === 1 && typeof args.from === "number" ? args.from : 0
+        return readable.map((entry) => {
+          const text = typeof entry.value === "string" ? entry.value : JSON.stringify(entry.value)
+          const page = readPage(text ?? "", from, filter ? RESULT_PAGE_CHARS : OVERVIEW_CHARS)
+          // What fits is handed over as it was published.
+          return from === 0 && page.next === undefined
+            ? entry
+            : { ...entry, value: page.text, from, size: page.size, next: page.next ?? null }
+        })
       }
       case TEAM_TOOL_NAMES.requestConsensus: {
         const question = asString(args.question).trim()

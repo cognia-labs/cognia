@@ -14,8 +14,15 @@ import {
 } from "@cognia/agent-orchestration/replay"
 import { assessStoredTaskRecovery } from "@cognia/agent-orchestration/coordinator"
 import { isTerminalTeamStatus, rejectedEpochEvent } from "@cognia/agent-orchestration/rules"
-import { recordRunUsage } from "@cognia/agent-orchestration/usage"
-import { reportTeamRunUsage } from "@/lib/execution/agent-team-bridge"
+import {
+  addTurnSpend,
+  EMPTY_RESOURCE_USAGE,
+  recordRunUsage,
+  type TurnSpend,
+} from "@cognia/agent-orchestration/usage"
+import type { AgentTeamResourceUsage } from "@cognia/agent-orchestration/records"
+import { agentTeamExecutionRunId, reportTeamRunUsage } from "@/lib/execution/agent-team-bridge"
+import { budgetedTokens, listRunModelCalls } from "@/lib/db/run-model-calls"
 import type { AgentTeam } from "@cognia/plugin-contract/types/agent/agent-team"
 import type {
   AgentTeamSideEffect,
@@ -134,6 +141,9 @@ export async function beginDurableDispatch(input: BeginDurableDispatchInput) {
   let retryTargetHostRef: string | undefined
   let attempt = 1
   let previousFailures = 0
+  // What earlier attempts of this child used. Each attempt adds to it.
+  let usedBefore: AgentTeamResourceUsage = EMPTY_RESOURCE_USAGE
+  let spentNow: TurnSpend | undefined
   let dispatchEpoch = 0
   let admissionRefusal: string | undefined
   let startedAt = now()
@@ -175,6 +185,7 @@ export async function beginDurableDispatch(input: BeginDurableDispatchInput) {
         childRunId = plan.child.id
         retryTargetHostRef = plan.retryTargetHostRef
         previousFailures = plan.previousFailures
+        usedBefore = plan.child.resourceUsage
         dispatchEpoch = plan.child.dispatchEpoch ?? 0
         const resumed = await tx.updateChildIfCurrent(childRunId, plan.child, {
           status: "running",
@@ -222,6 +233,15 @@ export async function beginDurableDispatch(input: BeginDurableDispatchInput) {
       startedAt = now()
     }
     if (admissionRefusal) throw new DispatchControlConflictError(admissionRefusal)
+    if (attempt > 1) {
+      // An attempt the host died in wrote no total, but its calls are on record.
+      const made = budgetedTokens(
+        (await listRunModelCalls(agentTeamExecutionRunId(input.runId))).filter(
+          (call) => call.attemptId === childRunId
+        )
+      )
+      if (made.totalTokens > usedBefore.totalTokens) usedBefore = { ...usedBefore, ...made }
+    }
   } catch (error) {
     if (error instanceof DispatchControlConflictError || input.signal?.aborted) throw error
     const parking = await Promise.allSettled([
@@ -1154,6 +1174,31 @@ export async function beginDurableDispatch(input: BeginDurableDispatchInput) {
 
     checkpointPause,
 
+    /**
+     * What this attempt's turn used, written as soon as the turn is over: an
+     * attempt whose result is refused, or that was stopped, still used it.
+     */
+    async recordSpend(spend: TurnSpend): Promise<void> {
+      spentNow = spend
+      const at = now()
+      await store.atomically(async (tx) => {
+        const child = await tx.getChild(childRunId)
+        if (!child || child.attempt !== attempt) return
+        const { attempts, failures, wallTimeMs } = child.resourceUsage
+        await tx.updateChild(childRunId, {
+          resourceUsage: {
+            ...addTurnSpend(usedBefore, spend),
+            attempts,
+            failures,
+            wallTimeMs,
+            toolTimeMs,
+          },
+          updatedAt: at,
+        })
+      })
+      await recordRunUsage(store, input.runId, at)
+    },
+
     async complete(result: {
       text: string
       usage?: { promptTokens: number; completionTokens: number; totalTokens: number }
@@ -1298,14 +1343,14 @@ export async function beginDurableDispatch(input: BeginDurableDispatchInput) {
         completedAt,
         updatedAt: completedAt,
         resourceUsage: {
-          promptTokens: result.usage?.promptTokens ?? 0,
-          completionTokens: result.usage?.completionTokens ?? 0,
-          totalTokens: result.usage?.totalTokens ?? 0,
-          ...(result.costUsd !== undefined ? { costUsd: result.costUsd } : {}),
-          // A missing figure is booked as 0 above; these say so, so the run's
-          // total reads as a floor rather than a measured zero.
-          ...(!result.usage || result.usageIncomplete ? { unmeteredTurns: 1 } : {}),
-          ...(result.costUsd === undefined ? { unpricedTurns: 1 } : {}),
+          ...addTurnSpend(
+            usedBefore,
+            spentNow ?? {
+              ...(result.usage ? { tokens: result.usage } : {}),
+              ...(result.usageIncomplete ? { incomplete: true } : {}),
+              ...(result.costUsd !== undefined ? { costUsd: result.costUsd } : {}),
+            }
+          ),
           wallTimeMs: Math.max(0, completedAt - startedAt),
           toolTimeMs,
           attempts: attempt,
@@ -1362,7 +1407,7 @@ export async function beginDurableDispatch(input: BeginDurableDispatchInput) {
           childRunId,
           kind: "child_failed",
           correlationId: childRunId,
-          payload: { error: message },
+          payload: { error: message, ...(spentNow?.tokens ? { usage: spentNow.tokens } : {}) },
           createdAt: failedAt,
         })
         const effects = [...sideEffects.values()].map((effect) =>
@@ -1405,9 +1450,7 @@ export async function beginDurableDispatch(input: BeginDurableDispatchInput) {
           completedAt: failedAt,
           updatedAt: failedAt,
           resourceUsage: {
-            promptTokens: 0,
-            completionTokens: 0,
-            totalTokens: 0,
+            ...(spentNow ? addTurnSpend(usedBefore, spentNow) : usedBefore),
             wallTimeMs: Math.max(0, failedAt - startedAt),
             toolTimeMs,
             // A preparation failure did not admit this attempt's executor.

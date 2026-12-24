@@ -190,6 +190,48 @@ describe("forwardGatewayOutcome", () => {
     )
   })
 
+  it("tells the task about each of its requests, whoever books them", () => {
+    const onCall = jest.fn()
+    registerGatewayTaskAttribution("t1", { chatSessionId: "team:r1", onCall })
+    forwardGatewayOutcome({ ...base, sessionId: "t1", requestId: "r", ledgered: true }, 1000)
+    forwardGatewayOutcome(
+      {
+        ...base,
+        sessionId: "t1",
+        requestId: "s",
+        ok: false,
+        cancelled: true,
+        inputTokens: null,
+        outputTokens: null,
+      },
+      2000
+    )
+    expect(onCall.mock.calls).toEqual([
+      [
+        {
+          id: "gw:r",
+          providerId: "openai",
+          modelId: "gpt-4o",
+          endedAt: 1000,
+          latencyMs: 120,
+          outcome: "ok",
+          inputTokens: 10,
+          outputTokens: 5,
+        },
+      ],
+      [
+        {
+          id: "gw:s",
+          providerId: "openai",
+          modelId: "gpt-4o",
+          endedAt: 2000,
+          latencyMs: 120,
+          outcome: "incomplete",
+        },
+      ],
+    ])
+  })
+
   it("skips a success that reported no tokens at all", async () => {
     forwardGatewayOutcome({ ...base, inputTokens: null, outputTokens: null })
     await settle()

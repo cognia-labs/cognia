@@ -23,6 +23,7 @@ import type { ConcurrencyController } from "@/lib/workflow/runtime/concurrency-c
 import type { ModelPreferenceController } from "@/lib/workflow/runtime/model-preference-controller"
 import type { TeammatePool } from "./teammate/teammate-pool"
 import type { BudgetGuard } from "./gates/budget-guard"
+import type { TurnsInFlight } from "./gates/turns-in-flight"
 import type { TeamNotifier } from "./team-notifier"
 import type { AgentTeamWorkspaceController } from "./workspace/registry-controller"
 
@@ -114,6 +115,8 @@ export interface TeamRunContext {
   readonly team: AgentTeam
   readonly pool: TeammatePool
   readonly budget: BudgetGuard
+  /** Members' turns under way, so that a run stopping at its limit lets them finish. */
+  readonly turns?: TurnsInFlight
   /**
    * ADR-0090 Phase 7: the run's ONE budget authority. When present, teammate
    * dispatch draws usage through `governor.allocate(childRunId)` (attempts /

@@ -45,6 +45,16 @@ export function claimTurnUsage(sessionId: string, turnId: string): void {
   }
 }
 
+/** The options of a turn the caller books itself: named, and claimed under that name. */
+export function claimedTurn<T extends { turnId?: string }>(
+  sessionId: string,
+  options?: T
+): T & { turnId: string } {
+  const turnId = options?.turnId ?? crypto.randomUUID()
+  claimTurnUsage(sessionId, turnId)
+  return { ...options, turnId } as T & { turnId: string }
+}
+
 /** True when a headless caller books this turn's usage itself. */
 export function isTurnUsageClaimed(sessionId: string, turnId: string | undefined): boolean {
   if (!sessionId || !turnId) return false

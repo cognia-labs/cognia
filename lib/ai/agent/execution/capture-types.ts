@@ -21,8 +21,23 @@ import type { ExternalAgentEvent } from "@cognia/plugin-contract/types/agent/ext
 import type { ExecutionOrigin } from "@/types/execution/origin"
 import type { FileHandoffItem } from "@/types/execution/file-handoff"
 import type { A2UISegmentContent } from "@cognia/plugin-contract/types/connectors/segment"
+import type { SpanUsage } from "@cognia/plugin-contract/types/agent-trace/span"
 
 export type { CaptureStreamEvent } from "@cognia/plugin-contract/lib/claude/run-and-capture"
+
+/** One finished call to a model inside a turn, as the engine that made it measured it. */
+export interface CapturedModelCall {
+  /** Unique across engines and turns; a repeated report carries the same one. */
+  id: string
+  providerId?: string
+  /** The model that answered, else the one that was asked. */
+  model?: string
+  startedAt: number
+  endedAt: number
+  outcome: "ok" | "error" | "incomplete"
+  /** Absent when the provider reported none, which is not the same as zero. */
+  usage?: SpanUsage
+}
 
 export interface RunAndCaptureResult {
   /** The accumulated assistant reply text (concatenated text blocks). */
@@ -343,6 +358,12 @@ export interface RunAndCaptureOptions {
    * throwing callback is swallowed. Default `undefined` → no events emitted.
    */
   onEvent?: (event: CaptureStreamEvent) => void
+  /**
+   * Each call to a model this turn finished, for a caller that accounts for
+   * them one by one. The engine only measures its calls under a trace, so the
+   * turn's options need a `traceparent`. A throwing callback is swallowed.
+   */
+  onModelCall?: (call: CapturedModelCall) => void
   /**
    * Called at the sidecar send boundary with independent executor stop evidence.
    * Resolves for a disposed runtime session/process, or a

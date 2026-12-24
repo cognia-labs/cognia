@@ -383,6 +383,7 @@ export const CORE_TABLE_NAMES = [
   "runRecords",
   "runResultSummaries",
   "runAcknowledgements",
+  "runModelCalls",
   "runRetrospectives",
   "sandboxConnections",
   "sandboxRunReceipts",
@@ -2316,6 +2317,14 @@ const RETENTION_OVERRIDES: Partial<Record<CoreTableName, DataRetentionPolicy>> =
     executorId: "runtimeEvents",
     reason:
       "The central runtime-events sweep removes team trajectory steps older than 60 days through the `createdAt` index.",
+  },
+  runModelCalls: {
+    mode: "ttl",
+    days: 60,
+    enforcement: "central",
+    executorId: "runtimeEvents",
+    reason:
+      "The central runtime-events sweep removes model call records older than 60 days through the `at` index; deleting a Squad run removes its own at once.",
   },
   a2uiEventHistory: {
     mode: "ttl",

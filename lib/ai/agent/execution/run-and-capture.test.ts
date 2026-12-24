@@ -1221,6 +1221,54 @@ describe("runAndCaptureAssistantReply", () => {
     await expect(promise).resolves.toMatchObject({ text: "Hello from this turn" })
   })
 
+  it("hands over each model call of this turn, and of no other", async () => {
+    const onModelCall = jest.fn(() => {
+      throw new Error("an account never fails the turn")
+    })
+    const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, {
+      timeoutMs: 1_000,
+      onModelCall,
+    })
+    await flushUntilSubscribed()
+    await flushMicrotasks()
+    const mine = stampedTurnId()
+    const span = (spanId: string, operationName = "chat") =>
+      ({
+        type: "agent_trace_span",
+        sessionId: SESSION,
+        traceparent: `00-${"a".repeat(32)}-${"b".repeat(16)}-01`,
+        spanId,
+        name: `gen_ai.${operationName}`,
+        operationName,
+        providerName: "openai",
+        startTime: 1,
+        endTime: 2,
+        attributes: {
+          "cognia.span.usage": {
+            inputTokens: 7,
+            outputTokens: 3,
+            cacheReadTokens: 0,
+            cacheCreationTokens: 0,
+          },
+          "cognia.accounting.scope": "component",
+        },
+      }) as unknown as ClaudeEvent
+    fire(withTurn(span("1".repeat(16)), "an-earlier-turn"))
+    fire(withTurn(span("2".repeat(16)), mine))
+    fire(withTurn(span("3".repeat(16), "execute_tool"), mine))
+    fire(withTurn(assistantEvent("done"), mine))
+    fire(withTurn(sessionEnded(), mine))
+    await expect(promise).resolves.toMatchObject({ text: "done" })
+    expect(onModelCall.mock.calls).toEqual([
+      [
+        expect.objectContaining({
+          id: `sidecar:${"2".repeat(16)}`,
+          usage: expect.objectContaining({ inputTokens: 7, outputTokens: 3 }),
+        }),
+      ],
+    ])
+  })
+
   it("keeps events with no turnId so an unstamped sidecar still works", async () => {
     const promise = runAndCaptureAssistantReply(SESSION, "hi", undefined, { timeoutMs: 1_000 })
     await flushUntilSubscribed()

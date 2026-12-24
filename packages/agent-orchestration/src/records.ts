@@ -144,6 +144,8 @@ export interface AgentTeamRunRecord<TConstraints = unknown> {
   recoveryReason?: string
   stop?: AgentTeamStopRecord
   resourceUsage?: AgentTeamResourceUsage
+  /** What the lead's own turns used (planning, reviews); part of `resourceUsage`. */
+  leadUsage?: AgentTeamResourceUsage
   createdAt: number
   startedAt?: number
   completedAt?: number

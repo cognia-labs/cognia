@@ -449,7 +449,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 288
+export const CURRENT_SCHEMA_VERSION = 289
 
 /** Multi-entry index for a manifest containing several frozen prompt variants. */
 export function promptEvidenceKeys(manifest: EvalExperimentRow["manifest"]): string[] {
@@ -1325,6 +1325,10 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   peerRoutes: "&id, fromKey, toKey",
   peerMessages:
     "&id, status, createdAt, [fromKey+createdAt], [toKey+createdAt], [fromKey+toKey+createdAt], chainId, sourceRunId, delegationRunId, targetRunId",
+  // v289 (ADR-0278) — each call to a model a run made, with the task, member
+  // and phase it was for. Explains the run's spend and is never added to
+  // `sessionUsage`, which stays the money. See `lib/db/run-model-calls.ts`.
+  runModelCalls: "&id, runId, at",
 }
 
 // Encryption, clock allocation and capture all await work before issuing a
@@ -2100,6 +2104,8 @@ export class CogniaDB extends Dexie {
   // v288 — see `lib/db/peer-messages.ts`.
   peerRoutes!: Table<import("./peer-messages").PeerRouteRow, string>
   peerMessages!: Table<import("./peer-messages").PeerMessageRow, string>
+  // v289 — see `lib/db/run-model-calls.ts`.
+  runModelCalls!: Table<import("./run-model-calls").RunModelCallRow, string>
   // v216 — ADR-0162 SFTP transfer queue. LOCAL ONLY, and deliberately so: a
   // row carries the bytes still to be uploaded, and the machine on the other
   // end is reachable from this host and not from a phone that synced the row.

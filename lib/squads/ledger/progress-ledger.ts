@@ -178,7 +178,12 @@ export async function judgeProgress(deps: JudgeProgressDeps): Promise<ProgressLe
     (async ({ teamCtx, prompt, signal }) => {
       const r = await dispatchStructured(
         teamCtx,
-        { taskId: `progress-ledger:${teamCtx.runId}`, prompt, ...(signal ? { signal } : {}) },
+        {
+          taskId: `progress-ledger:${teamCtx.runId}`,
+          phase: "review",
+          prompt,
+          ...(signal ? { signal } : {}),
+        },
         progressLedgerVerdictSchema,
         { schemaHint: resolvePrompt(PROGRESS_LEDGER_SCHEMA_HINT_PROMPT).text }
       )

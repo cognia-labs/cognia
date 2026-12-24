@@ -115,9 +115,33 @@ describe("GovernanceSection", () => {
   it("renders all governance switches incl. adaptive re-planning + progress ledger + refusal detect", () => {
     render(<GovernanceSection team={makeTeam()} />)
     const switches = screen.getAllByRole("switch")
-    // 13 switches: 4 approval (incl. the ADR-0071 task review) + 2 escalation
+    // 14 switches: 4 approval (incl. the ADR-0071 task review) + 2 escalation
     // + 2 adaptiveReplan + 3 progressLedger + 1 refusal detect + 1 nudges
-    expect(switches.length).toBe(13)
+    // + 1 long results
+    expect(switches.length).toBe(14)
+  })
+
+  it("gives long results whole until asked for briefs", () => {
+    const team = makeTeam()
+    const { rerender } = render(<GovernanceSection team={team} />)
+    const briefs = () => screen.getByRole("switch", { name: "longResults.brief" })
+    expect(briefs()).not.toBeChecked()
+    fireEvent.click(briefs())
+    expect(updateTeamConfigMock).toHaveBeenLastCalledWith(
+      "t1",
+      expect.objectContaining({ longResults: "brief" })
+    )
+    rerender(
+      <GovernanceSection
+        team={{ ...team, config: { ...team.config, longResults: "brief" } } as AgentTeam}
+      />
+    )
+    expect(briefs()).toBeChecked()
+    fireEvent.click(briefs())
+    expect(updateTeamConfigMock).toHaveBeenLastCalledWith(
+      "t1",
+      expect.objectContaining({ longResults: "whole" })
+    )
   })
 
   it("toggles progressLedger.enabled and patches the config", () => {
