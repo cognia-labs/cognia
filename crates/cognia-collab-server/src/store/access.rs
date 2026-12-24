@@ -4,8 +4,8 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 
-/// The most requests one listing carries, newest first.
-pub const MAX_ACCESS_REQUESTS: i64 = 200;
+/// How many people of one workspace a search across workspaces names.
+pub const HOLDER_SAMPLE: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -58,6 +58,24 @@ pub struct AccessRequestQuery {
     /// `None` is every workspace of the organization.
     pub workspace_ids: Option<Vec<String>>,
     pub status: Option<AccessRequestStatus>,
+    /// The longest waiting first, rather than the newest.
+    pub oldest_first: bool,
+    /// Continue after the request with this creation time and id.
+    pub after: Option<RequestKey>,
+}
+
+pub type RequestKey = (i64, String);
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AccessRequestPage {
+    pub requests: Vec<AccessRequest>,
+    /// Everything the query matches, on this page or not.
+    pub total: i64,
+    pub next: Option<RequestKey>,
+}
+
+fn request_key(request: &AccessRequest) -> RequestKey {
+    (request.created_at, request.id.clone())
 }
 
 #[derive(Debug, Clone)]
@@ -99,7 +117,10 @@ pub struct SeatHolder {
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceHolders {
     pub workspace_id: String,
+    /// The first [`HOLDER_SAMPLE`] of them, by id.
     pub holders: Vec<SeatHolder>,
+    /// How many people of this workspace match.
+    pub total: i64,
 }
 
 #[async_trait]
@@ -118,7 +139,8 @@ pub trait AccessStore: Send + Sync {
     ) -> Result<Option<(WorkspaceRole, Option<i64>)>, StoreError>;
 
     /// The seats usable at `now` whose holder's name or id contains `query`
-    /// (literally, in any case) and whose role is `role`, by workspace.
+    /// (literally, in any case) and whose role is `role`, by workspace: how
+    /// many there are, and the first few of them.
     async fn workspace_seat_holders(
         &self, org_id: &str, query: &str, role: Option<WorkspaceRole>, now: i64,
     ) -> Result<Vec<WorkspaceHolders>, StoreError>;
@@ -137,7 +159,7 @@ pub trait AccessStore: Send + Sync {
 
     async fn access_request(&self, org_id: &str, id: &str) -> Result<Option<AccessRequest>, StoreError>;
 
-    async fn list_access_requests(&self, org_id: &str, query: &AccessRequestQuery) -> Result<Vec<AccessRequest>, StoreError>;
+    async fn list_access_requests(&self, org_id: &str, query: &AccessRequestQuery) -> Result<AccessRequestPage, StoreError>;
 
     /// Decide a pending request. An approval commits with its seat; a seat
     /// already held is kept as it is and reported as what was granted.
@@ -255,7 +277,9 @@ impl AccessStore for InMemoryStore {
         }
         Ok(found.into_iter().map(|(workspace_id, mut holders)| {
             holders.sort_by(|a, b| a.user_id.cmp(&b.user_id));
-            WorkspaceHolders { workspace_id, holders }
+            let total = holders.len() as i64;
+            holders.truncate(HOLDER_SAMPLE);
+            WorkspaceHolders { workspace_id, holders, total }
         }).collect())
     }
 
@@ -315,7 +339,7 @@ impl AccessStore for InMemoryStore {
         Ok(tables.access_requests.get(id).filter(|request| request.org_id == org_id).map(|request| tables.named_request(request)))
     }
 
-    async fn list_access_requests(&self, org_id: &str, query: &AccessRequestQuery) -> Result<Vec<AccessRequest>, StoreError> {
+    async fn list_access_requests(&self, org_id: &str, query: &AccessRequestQuery) -> Result<AccessRequestPage, StoreError> {
         let tables = self.tables.read();
         let mut requests: Vec<AccessRequest> = tables.access_requests.values()
             .filter(|request| request.org_id == org_id
@@ -324,9 +348,16 @@ impl AccessStore for InMemoryStore {
                 && query.status.is_none_or(|status| status == request.status))
             .map(|request| tables.named_request(request))
             .collect();
-        requests.sort_by(|a, b| (b.created_at, &b.id).cmp(&(a.created_at, &a.id)));
-        requests.truncate(MAX_ACCESS_REQUESTS as usize);
-        Ok(requests)
+        let total = requests.len() as i64;
+        requests.sort_by_key(request_key);
+        if !query.oldest_first {
+            requests.reverse();
+        }
+        if let Some(after) = &query.after {
+            requests.retain(|request| if query.oldest_first { request_key(request) > *after } else { request_key(request) < *after });
+        }
+        let next = crate::paging::cut(&mut requests, request_key);
+        Ok(AccessRequestPage { requests, total, next })
     }
 
     async fn review_access_request(
@@ -499,19 +530,22 @@ impl AccessStore for PgStore {
         let mut client = self.client().await?;
         let tx = self.scoped(&mut client, org_id).await?;
         let rows = tx.query(
-            "SELECT m.workspace_id, m.user_id, u.display_name, m.role, m.expires_at \
-             FROM unpaused_workspace_memberships m JOIN users u ON u.id = m.user_id \
-             WHERE m.org_id = $1 AND (m.expires_at IS NULL OR m.expires_at > $2) \
-               AND ($3::text IS NULL OR m.role = $3) \
-               AND ($4::text = '' OR strpos(lower(m.user_id), lower($4)) > 0 OR strpos(lower(u.display_name), lower($4)) > 0) \
-             ORDER BY m.workspace_id, m.user_id",
-            &[&org_id, &now, &role.map(WorkspaceRole::as_str), &query],
+            "SELECT workspace_id, user_id, display_name, role, expires_at, total FROM ( \
+               SELECT m.workspace_id, m.user_id, u.display_name, m.role, m.expires_at, \
+                      count(*) OVER (PARTITION BY m.workspace_id) AS total, \
+                      row_number() OVER (PARTITION BY m.workspace_id ORDER BY m.user_id) AS place \
+               FROM unpaused_workspace_memberships m JOIN users u ON u.id = m.user_id \
+               WHERE m.org_id = $1 AND (m.expires_at IS NULL OR m.expires_at > $2) \
+                 AND ($3::text IS NULL OR m.role = $3) \
+                 AND ($4::text = '' OR strpos(lower(m.user_id), lower($4)) > 0 OR strpos(lower(u.display_name), lower($4)) > 0) \
+             ) held WHERE place <= $5 ORDER BY workspace_id, user_id",
+            &[&org_id, &now, &role.map(WorkspaceRole::as_str), &query, &(HOLDER_SAMPLE as i64)],
         ).await.map_err(db)?;
         let mut found: Vec<WorkspaceHolders> = Vec::new();
         for row in rows {
             let workspace_id: String = row.get(0);
             if found.last().is_none_or(|last| last.workspace_id != workspace_id) {
-                found.push(WorkspaceHolders { workspace_id, holders: Vec::new() });
+                found.push(WorkspaceHolders { workspace_id, holders: Vec::new(), total: row.get(5) });
             }
             found.last_mut().expect("pushed above").holders.push(SeatHolder {
                 user_id: row.get(1), display_name: row.get(2), role: seat_role(row.get(3))?, expires_at: row.get(4),
@@ -605,18 +639,28 @@ impl AccessStore for PgStore {
         pg_request(&tx, org_id, id).await
     }
 
-    async fn list_access_requests(&self, org_id: &str, query: &AccessRequestQuery) -> Result<Vec<AccessRequest>, StoreError> {
+    async fn list_access_requests(&self, org_id: &str, query: &AccessRequestQuery) -> Result<AccessRequestPage, StoreError> {
         let mut client = self.client().await?;
         let tx = self.scoped(&mut client, org_id).await?;
-        tx.query(
+        const MATCHES: &str = "r.org_id = $1 AND ($2::text IS NULL OR r.requester_user_id = $2) \
+            AND ($3::text[] IS NULL OR r.workspace_id = ANY($3)) AND ($4::text IS NULL OR r.status = $4)";
+        let status = query.status.map(AccessRequestStatus::as_str);
+        let total = tx.query_one(
+            &format!("SELECT count(*) FROM workspace_access_requests r WHERE {MATCHES}"),
+            &[&org_id, &query.requester_user_id, &query.workspace_ids, &status],
+        ).await.map_err(db)?.get(0);
+        let (past, order) = if query.oldest_first { (">", "ASC") } else { ("<", "DESC") };
+        let (at, id) = query.after.as_ref().map(|(at, id)| (*at, id.as_str())).unzip();
+        let mut requests = tx.query(
             &format!(
                 "SELECT {REQUEST_COLUMNS} FROM workspace_access_requests r LEFT JOIN users u ON u.id = r.requester_user_id \
-                 WHERE r.org_id = $1 AND ($2::text IS NULL OR r.requester_user_id = $2) \
-                   AND ($3::text[] IS NULL OR r.workspace_id = ANY($3)) AND ($4::text IS NULL OR r.status = $4) \
-                 ORDER BY r.created_at DESC, r.id DESC LIMIT $5"
+                 WHERE {MATCHES} AND ($5::bigint IS NULL OR (r.created_at, r.id) {past} ($5, $6::text)) \
+                 ORDER BY r.created_at {order}, r.id {order} LIMIT $7"
             ),
-            &[&org_id, &query.requester_user_id, &query.workspace_ids, &query.status.map(AccessRequestStatus::as_str), &MAX_ACCESS_REQUESTS],
-        ).await.map_err(db)?.iter().map(request_from_row).collect()
+            &[&org_id, &query.requester_user_id, &query.workspace_ids, &status, &at, &id, &(crate::paging::PAGE_ROWS as i64 + 1)],
+        ).await.map_err(db)?.iter().map(request_from_row).collect::<Result<Vec<_>, _>>()?;
+        let next = crate::paging::cut(&mut requests, request_key);
+        Ok(AccessRequestPage { requests, total, next })
     }
 
     async fn review_access_request(

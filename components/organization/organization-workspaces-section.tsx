@@ -12,7 +12,7 @@
  * switcher and the shared view read.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useMemo, useState } from "react"
 import { useFormatter, useNow, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
@@ -53,19 +53,25 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { StaleAnswer } from "@/components/workspace/server-list-notes"
 import { WorkspaceMembers } from "@/components/workspace/workspace-members"
 import { WorkspaceActivity } from "@/components/workspace/workspace-activity"
 import { isWorkspaceSeatActive, WORKSPACE_ROLES, type WorkspaceRole } from "@/types/identity"
 import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
+import { useServerAnswer } from "@/hooks/collab/use-server-answer"
+import { useServerPages } from "@/hooks/collab/use-server-pages"
 import {
   membershipFailureMessage,
   toMembershipAdminFailure,
   useMembershipAdmin,
-  type MembershipAdminFailure,
   type UseMembershipAdminDeps,
 } from "@/hooks/workspace/use-membership-admin"
-import type { CollabWorkspace, CollabWorkspaceState } from "@/lib/collab/client"
+import type {
+  CollabWorkspace,
+  CollabWorkspaceHolders,
+  CollabWorkspaceState,
+} from "@/lib/collab/client"
 import { sharedWorkspaceStateOf, SHARED_WORKSPACE_STATES } from "@/lib/collab/shared-workspaces"
 
 /** The server's limit on a workspace name, in characters. */
@@ -114,14 +120,8 @@ export function validWorkspaceName(raw: string): string | null {
   return name
 }
 
-type SeatHolder = { name: string; role: WorkspaceRole; expiresAt?: number }
 type Filters = { term: string; state: string; person: string; role: string }
 const DEFAULT_FILTERS: Filters = { term: "", state: "all", person: "", role: "all" }
-
-type ListView =
-  | { status: "idle" | "loading" }
-  | { status: "ready"; workspaces: CollabWorkspace[] }
-  | { status: "error"; failure: MembershipAdminFailure }
 
 type NameDialog = { mode: "create" } | { mode: "rename"; workspace: CollabWorkspace }
 
@@ -148,21 +148,14 @@ export function OrganizationWorkspacesSection({
   const format = useFormatter()
   const now = useNow({ updateInterval: 60_000 }).getTime()
   const admin = useMembershipAdmin(null, adminDeps)
-  const [scopedView, setScopedView] = useState<{ scope: string; view: ListView } | null>(null)
   const [filterView, setFilterView] = useState<{ scope: string | null; filters: Filters } | null>(
     null
   )
-  const [holders, setHolders] = useState<{
-    key: string
-    rows?: Map<string, SeatHolder[]>
-    error?: MembershipAdminFailure
-  } | null>(null)
   const [detail, setDetail] = useState<{
     scope: string | null
     id: string
     section: "members" | "activity"
   } | null>(null)
-  const [reload, setReload] = useState(0)
   const [nameDialogState, setNameDialogState] = useState<{
     scope: string
     dialog: NameDialog
@@ -180,9 +173,13 @@ export function OrganizationWorkspacesSection({
     allowed && admin.context
       ? [admin.context.client.baseUrl, admin.context.orgId, admin.context.userId].join("\u0000")
       : null
-  const view: ListView = useMemo(
-    () => (scopeKey && scopedView?.scope === scopeKey ? scopedView.view : { status: "idle" }),
-    [scopeKey, scopedView]
+  const context = allowed ? admin.context : null
+  // Read again as others change it, with the rows on screen until the answer is in.
+  const directory = useServerAnswer(
+    context,
+    "shared-workspaces",
+    ["workspace", "membership"],
+    (current, signal) => current.client.listWorkspaces(current.orgId, { signal })
   )
   const nameDialog = scopeKey && nameDialogState?.scope === scopeKey ? nameDialogState.dialog : null
   const retireTarget = scopeKey && retireState?.scope === scopeKey ? retireState.target : null
@@ -191,37 +188,6 @@ export function OrganizationWorkspacesSection({
   const setRetireTarget = (target: CollabWorkspace | null) =>
     setRetireState(target && scopeKey ? { scope: scopeKey, target } : null)
 
-  const latestRef = useRef({ context: admin.context, scopeKey })
-  useEffect(() => {
-    latestRef.current = { context: admin.context, scopeKey }
-  })
-
-  const load = useCallback(async (signal: AbortSignal, askedScope: string) => {
-    const context = latestRef.current.context
-    if (!context || latestRef.current.scopeKey !== askedScope) return
-    setScopedView({ scope: askedScope, view: { status: "loading" } })
-    try {
-      const workspaces = await context.client.listWorkspaces(context.orgId, { signal })
-      if (!signal.aborted && latestRef.current.scopeKey === askedScope) {
-        setScopedView({ scope: askedScope, view: { status: "ready", workspaces } })
-      }
-    } catch (cause) {
-      if (!signal.aborted && latestRef.current.scopeKey === askedScope) {
-        setScopedView({
-          scope: askedScope,
-          view: { status: "error", failure: toMembershipAdminFailure(cause) },
-        })
-      }
-    }
-  }, [])
-
-  useEffect(() => {
-    if (!scopeKey) return
-    const controller = new AbortController()
-    queueMicrotask(() => void load(controller.signal, scopeKey))
-    return () => controller.abort()
-  }, [scopeKey, reload, load])
-
   const filters = filterView?.scope === scopeKey ? filterView.filters : DEFAULT_FILTERS
   const update = (patch: Partial<Filters>) =>
     setFilterView({ scope: scopeKey, filters: { ...filters, ...patch } })
@@ -229,70 +195,49 @@ export function OrganizationWorkspacesSection({
   const role = filters.role
   // Asked only while somebody filters by who holds a seat; the server finds
   // the workspaces, so the organization's people are never paged through here.
-  const lookup =
-    scopeKey && (person || role !== "all") ? JSON.stringify([scopeKey, person, role, reload]) : null
-  useEffect(() => {
-    if (!lookup) return
-    const controller = new AbortController()
-    const { signal } = controller
-    const fetchHolders = async () => {
-      const context = latestRef.current.context
-      if (!context) return
-      try {
-        const found = await context.client.listWorkspaceHolders(context.orgId, {
-          signal,
-          ...(person ? { q: person } : {}),
-          ...(role !== "all" ? { role: role as WorkspaceRole } : {}),
-        })
-        if (signal.aborted) return
-        const rows = new Map(
-          found.map(({ workspaceId, holders }) => [
-            workspaceId,
-            holders.map((holder) => ({
-              name: holder.displayName || holder.userId,
-              role: holder.role,
-              expiresAt: holder.expiresAt,
-            })),
-          ])
-        )
-        setHolders({ key: lookup, rows })
-      } catch (cause) {
-        if (!signal.aborted) setHolders({ key: lookup, error: toMembershipAdminFailure(cause) })
-      }
-    }
-    const timer = setTimeout(() => void fetchHolders(), 220)
-    return () => {
-      clearTimeout(timer)
-      controller.abort()
-    }
-  }, [lookup, person, role])
+  const lookup = person !== "" || role !== "all"
+  const holders = useServerPages<CollabWorkspaceHolders[]>(lookup ? context : null, {
+    question: JSON.stringify(["seat-holders", person, role]),
+    changedBy: ["membership", "workspace"],
+    delayMs: 220,
+    nextOf: () => null,
+    ask: (current, { signal }) =>
+      current.client.listWorkspaceHolders(current.orgId, {
+        signal,
+        ...(person ? { q: person } : {}),
+        ...(role !== "all" ? { role: role as WorkspaceRole } : {}),
+      }),
+  })
   const matches = useMemo(() => {
-    if (!holders || holders.key !== lookup) return null
-    if (!holders.rows) return holders
-    const rows = new Map<string, SeatHolder[]>()
-    for (const [workspaceId, people] of holders.rows) {
-      const active = people.filter((seat) => isWorkspaceSeatActive(seat, now))
-      if (active.length) rows.set(workspaceId, active)
+    if (!holders.pages) return null
+    const rows = new Map<string, CollabWorkspaceHolders>()
+    for (const found of holders.pages.flat()) {
+      // Seats that ran out since the answer no longer hold the workspace.
+      const active = found.holders.filter((seat) => isWorkspaceSeatActive(seat, now))
+      const total = found.total - (found.holders.length - active.length)
+      if (total > 0) rows.set(found.workspaceId, { ...found, holders: active, total })
     }
-    return { ...holders, rows }
-  }, [holders, lookup, now])
+    return rows
+  }, [holders.pages, now])
   const workspaces = useMemo(() => {
-    if (view.status !== "ready") return []
     const term = filters.term.trim().toLowerCase()
-    return orderSharedWorkspaces(view.workspaces).filter(
+    return orderSharedWorkspaces(directory.value ?? []).filter(
       (row) =>
         (filters.state === "all" || filters.state === row.state) &&
-        (!lookup || matches?.rows?.has(row.id)) &&
+        (!lookup || matches?.has(row.id)) &&
         (!term || row.id.toLowerCase().includes(term) || row.name.toLowerCase().includes(term))
     )
-  }, [view, filters, lookup, matches])
+  }, [directory.value, filters, lookup, matches])
   const opened = detail?.scope === scopeKey ? workspaces.find((row) => row.id === detail.id) : null
 
   const explain = (cause: unknown): string => {
     const { key, values } = membershipFailureMessage(toMembershipAdminFailure(cause))
     return tMembers(key, values)
   }
-  const reread = () => setReload((value) => value + 1)
+  const reread = () => {
+    directory.reload()
+    holders.reload()
+  }
 
   const busy = admin.busy
   const run = async (write: () => Promise<unknown>, success: string): Promise<boolean> => {
@@ -363,7 +308,7 @@ export function OrganizationWorkspacesSection({
               size="sm"
               variant="outline"
               onClick={reread}
-              disabled={view.status === "loading"}
+              disabled={!directory.value && !directory.error}
               data-testid="org-workspaces-refresh"
             >
               <RefreshCwIcon aria-hidden className="size-3.5" />
@@ -426,21 +371,17 @@ export function OrganizationWorkspacesSection({
   return (
     <div className="flex flex-col gap-4" data-testid="org-workspaces">
       {header}
-      {view.status === "error" ? (
+      {directory.error && !directory.value ? (
         <SettingsAlert variant="destructive" title={t("loadFailed")}>
-          {tMembers(
-            membershipFailureMessage(view.failure).key,
-            membershipFailureMessage(view.failure).values
-          )}
+          {explain(directory.error)}
         </SettingsAlert>
       ) : null}
+      <StaleAnswer answer={directory} data-testid="org-workspaces-stale" />
       <SettingsCard
         icon={<FolderKanbanIcon className="size-4" />}
         title={t("listTitle")}
         description={
-          view.status === "ready"
-            ? t("listCount", { count: view.workspaces.length })
-            : t("lifecycle")
+          directory.value ? t("listCount", { count: directory.value.length }) : t("lifecycle")
         }
       >
         <div className="grid gap-2 pb-2 sm:grid-cols-2">
@@ -481,21 +422,25 @@ export function OrganizationWorkspacesSection({
             ))}
           </NativeSelect>
         </div>
-        {matches?.error ? (
-          <p role="alert">{t("loadFailed")}</p>
-        ) : view.status !== "ready" || (lookup && !matches) ? (
-          view.status === "error" ? null : (
+        <StaleAnswer answer={holders} data-testid="org-workspaces-holders-stale" />
+        {lookup && holders.error && !matches ? (
+          <p role="alert" className="text-xs text-destructive">
+            {explain(holders.error)}
+          </p>
+        ) : !directory.value || (lookup && !matches) ? (
+          directory.error && !directory.value ? null : (
             <Skeleton className="h-16 w-full" data-testid="org-workspaces-list-loading" />
           )
         ) : workspaces.length === 0 ? (
           <p className="text-xs text-muted-foreground" data-testid="org-workspaces-empty">
-            {t(view.workspaces.length ? "noMatches" : "empty")}
+            {t(directory.value.length ? "noMatches" : "empty")}
           </p>
         ) : (
           <ul className="flex flex-col divide-y">
             {workspaces.map((workspace) => {
               const actions = workspaceActionsFor(workspace.state)
               const purge = purgeDate(workspace)
+              const held = lookup ? matches?.get(workspace.id) : undefined
               return (
                 <li
                   key={workspace.id}
@@ -530,14 +475,30 @@ export function OrganizationWorkspacesSection({
                       {t(section === "members" ? "openMembers" : "openActivity")}
                     </Button>
                   ))}
-                  {matches?.rows?.get(workspace.id)?.map((holder, index) => (
-                    <Badge key={index} variant="secondary">
+                  {held?.holders.map((holder) => (
+                    <Badge key={holder.userId} variant="secondary" title={holder.userId}>
                       {t("seatHolder", {
-                        name: holder.name,
+                        name: holder.displayName || holder.userId,
                         role: tMembers(`role.${holder.role}`),
                       })}
                     </Badge>
                   ))}
+                  {held && held.total > held.holders.length ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 px-1.5 text-xs"
+                      aria-label={t("moreHoldersOf", {
+                        count: held.total - held.holders.length,
+                        name: workspace.name || workspace.id,
+                      })}
+                      onClick={() =>
+                        setDetail({ scope: scopeKey, id: workspace.id, section: "members" })
+                      }
+                    >
+                      {t("moreHolders", { count: held.total - held.holders.length })}
+                    </Button>
+                  ) : null}
                   {actions.includes("rename") ? (
                     <Button
                       size="icon-sm"

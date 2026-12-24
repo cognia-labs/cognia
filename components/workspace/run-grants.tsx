@@ -55,7 +55,7 @@ export function RunGrants({ orgId, workspaceId, resolveContext }: RunGrantsProps
   const tMembers = useTranslations("workspace.members")
   const now = useNow({ updateInterval: 10_000 }).getTime()
   const context = useCollabContext(orgId, resolveContext)
-  const { value, error, reload } = useRunGrants(context)
+  const { value, error, reload } = useRunGrants(context, workspaceId)
   const [busy, setBusy] = useState(false)
   const [offering, setOffering] = useState(false)
 
@@ -304,8 +304,9 @@ function OfferForm({
   const [actions, setActions] = useState<RunGrantAction[]>(["private.content.read"])
   const [minutes, setMinutes] = useState<number>(MINUTES[0])
   const [purpose, setPurpose] = useState("")
-  // A run that ended while the form was open is no longer offered.
-  const run = runs.find((item) => item.runId === runId) ?? runs[0]!
+  // The run this offer is about, or nothing once it ended. Another run is only
+  // ever offered because the person picked it, with a reason given for it.
+  const run = runs.find((item) => item.runId === runId)
   const people = members.value?.filter(
     (member) => member.orgMember && member.userId !== context.userId
   )
@@ -314,6 +315,7 @@ function OfferForm({
       className="flex flex-col gap-2 rounded-md border p-3"
       onSubmit={(event) => {
         event.preventDefault()
+        if (!run) return
         onOffer({
           runId: run.runId,
           recipientId,
@@ -325,26 +327,42 @@ function OfferForm({
     >
       <Field label={t("runLabel")}>
         {(id) => (
-          <NativeSelect
-            id={id}
-            size="sm"
-            value={run.runId}
-            disabled={busy}
-            onChange={(event) => setRunId(event.target.value)}
-          >
-            {runs.map((item) => (
-              <NativeSelectOption key={item.runId} value={item.runId}>
-                {t("runStarted", {
-                  id: shortId(item.runId),
-                  host: item.hostId,
-                  time: format.dateTime(new Date(item.startedAt), {
-                    dateStyle: "short",
-                    timeStyle: "short",
-                  }),
-                })}
-              </NativeSelectOption>
-            ))}
-          </NativeSelect>
+          <>
+            <NativeSelect
+              id={id}
+              size="sm"
+              value={run?.runId ?? ""}
+              disabled={busy}
+              aria-describedby={run ? undefined : `${id}-ended`}
+              onChange={(event) => {
+                setRunId(event.target.value)
+                if (!run) setPurpose("")
+              }}
+            >
+              {run ? null : (
+                <NativeSelectOption value="" disabled>
+                  {t("pickRun")}
+                </NativeSelectOption>
+              )}
+              {runs.map((item) => (
+                <NativeSelectOption key={item.runId} value={item.runId}>
+                  {t("runStarted", {
+                    id: shortId(item.runId),
+                    host: item.hostId,
+                    time: format.dateTime(new Date(item.startedAt), {
+                      dateStyle: "short",
+                      timeStyle: "short",
+                    }),
+                  })}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
+            {run ? null : (
+              <p id={`${id}-ended`} role="alert" className="text-destructive">
+                {t("runEnded")}
+              </p>
+            )}
+          </>
         )}
       </Field>
       <Field label={t("recipient")}>
@@ -423,7 +441,7 @@ function OfferForm({
           type="submit"
           size="sm"
           className="h-8 text-xs"
-          disabled={busy || !recipientId || !actions.length || !purpose.trim()}
+          disabled={busy || !run || !recipientId || !actions.length || !purpose.trim()}
         >
           {t("send")}
         </Button>

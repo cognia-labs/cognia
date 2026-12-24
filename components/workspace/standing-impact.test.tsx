@@ -28,6 +28,8 @@ const held: CollabMemberResources = {
   activeRuns: 2,
   runGrants: 1,
   services: [service("bot", "active"), service("cron", "paused_owner_departed")],
+  activeServicesTotal: 1,
+  pausedServicesTotal: 1,
 }
 const answer = (over: Partial<ServerAnswer<CollabMemberResources>>) => ({
   value: null,
@@ -52,7 +54,7 @@ it("says what restoring does not bring back", () => {
   render(<StandingImpact restoring answer={answer({ value: held })} />)
   expect(lines()).toEqual([
     "impact.stillSealed(date(9))",
-    "impact.stillPaused(2,bot, cron)",
+    "impact.stillPaused(1,cron)",
     "impact.grantAgain",
   ])
 })
@@ -64,6 +66,8 @@ it("tells nothing affected from not knowing, and leaves an older server unmentio
     activeRuns: 0,
     runGrants: 0,
     services: [],
+    activeServicesTotal: 0,
+    pausedServicesTotal: 0,
   }
   const { rerender, container } = render(<StandingImpact answer={answer({ value: nothing })} />)
   expect(screen.getByText("impact.none")).toBeInTheDocument()
@@ -77,4 +81,12 @@ it("tells nothing affected from not knowing, and leaves an older server unmentio
   expect(impactPending(failed)).toBe(false)
   rerender(<StandingImpact answer={answer({ error: new CollabError(404, "no") })} />)
   expect(container).toBeEmptyDOMElement()
+})
+
+it("counts every service, and names a few (A08)", () => {
+  const services = Array.from({ length: 20 }, (_, index) => service(`s${index}`, "active"))
+  render(
+    <StandingImpact answer={answer({ value: { ...held, services, activeServicesTotal: 130 } })} />
+  )
+  expect(lines()).toContain("impact.services(130,impact.names(s0, s1, s2, s3, s4,125))")
 })

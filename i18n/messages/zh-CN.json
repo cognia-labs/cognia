@@ -37354,6 +37354,7 @@
       "opensNot": "无法进入。",
       "orgRole": "组织角色：{role}",
       "paused": "访问自 {date} 起暂停",
+      "readAt": "读取于 {time}",
       "reason": {
         "member_paused": "访问已暂停",
         "no_standing": "在此没有角色或席位",
@@ -37362,6 +37363,7 @@
         "workspace_archived": "空间已归档",
         "workspace_retired": "空间已停用"
       },
+      "refresh": "刷新",
       "seat": "直接席位：{role}",
       "seatEnded": "已于 {date} 到期",
       "seatEnds": "{date} 到期",
@@ -37415,17 +37417,19 @@
           "storageMib": "存储"
         },
         "failed": "无法加载额度占用：{message}",
+        "membersMore": "还有其他成员占用了资源。",
         "of": "{held} / {limit}",
         "refresh": "刷新",
         "scope": "统计整个组织的所有 Host，截至 {time}。数值为任务预留量，不是实际用量。",
         "title": "运行任务占用的额度",
-        "truncated": "只显示占用最多的成员。",
         "unmeasured": "流量、供应商费用和交互预留目前没有计量，因此不显示。"
       },
       "departures": {
         "assign": "指派负责人",
         "assigned": "服务已移交",
         "cancel": "取消",
+        "candidatesFailed": "无法加载可以接手的人：{message}",
+        "candidatesMore": "还有其他人可以接手。",
         "confirm": "指派并启动",
         "failed": "无法加载成员留下的内容：{message}",
         "kept": "保留到 {date}（还剩 {days} 天）",
@@ -37440,12 +37444,13 @@
         "retry": "重试",
         "service": "{workspace} 的{kind}，原负责人 {name}，每月预算 {budget}",
         "servicesHint": "负责人失去访问权限后，这些团队服务已停止。指派新负责人后会重新启动，不会带走任何私人数据。",
+        "servicesMore": "已显示 {shown} 个已停服务，共 {total} 个。",
         "storageHint": "私人存储仍在保留，你看不到其中的内容。成员回来后也不会自动解封。",
-        "title": "成员离开后留下的内容",
-        "truncated": "还有更多条目未显示。"
+        "storageMore": "已显示 {shown} 条存储记录，共 {total} 条。",
+        "title": "成员离开后留下的内容"
       },
       "directory": {
-        "applied": "已应用 {count} 人的变更。",
+        "applied": "已更改 {count} 人和 {mappings} 个组的空间映射。",
         "apply": "应用已核对的变更",
         "changed": "成员信息已变化，请重新核对后再应用。",
         "description": "对照最近收到的 SCIM 分配记录，核对组织成员与空间席位。",
@@ -37474,7 +37479,6 @@
       "empty": "这个组织里还没有人。",
       "explainAccess": "查看 {name} 的权限说明",
       "loadFailed": "无法加载人员列表。",
-      "loadMore": "加载更多",
       "noMatches": "没有匹配的人。",
       "noPaused": "没有已暂停的成员。",
       "noSeats": "没有工作区席位",
@@ -37541,6 +37545,8 @@
       "listTitle": "工作区",
       "loadFailed": "无法加载共享工作区。",
       "members": "{name} 的成员",
+      "moreHolders": "另外 {count} 人",
+      "moreHoldersOf": "{name} 中另外 {count} 位席位持有人",
       "nameLabel": "名称",
       "namePlaceholder": "工作区名称",
       "noMatches": "没有匹配的空间。",
@@ -81931,6 +81937,7 @@
       "failed": "无法加载你的申请。{message}",
       "granted": "你已获得{role}席位。",
       "grantedUntil": "你已获得{role}席位，有效期至 {date}。",
+      "more": "已显示 {shown} 条，共 {total} 条。",
       "none": "你还没有申请访问任何空间。",
       "noteLabel": "需要访问的原因（选填）",
       "notePlaceholder": "告诉空间管理者你在做什么",
@@ -82426,6 +82433,7 @@
         "denied": "已拒绝申请。",
         "deny": "拒绝",
         "failed": "无法加载访问申请。{message}",
+        "more": "已显示 {shown} 条，共 {total} 条。",
         "reasonApproved": "已批准访问申请",
         "reasonAria": "给 {name} 的理由",
         "reasonDenied": "已拒绝访问申请",
@@ -82441,6 +82449,8 @@
         "demoteOwner": "改为管理员",
         "demoteTitle": "更改 {name} 的组织角色？",
         "demotedToast": "已更改组织角色。",
+        "elsewhere": "你在其他工作区还有待复核的访问权限：",
+        "elsewhereLink": "{name}（{count}）",
         "explain": "解释 {name} 的权限",
         "failed": "无法加载权限复核。{message}",
         "granted": "自 {date} 起",
@@ -82453,6 +82463,7 @@
         "limit": "设置期限",
         "limitClosed": "需先恢复工作区，才能为席位设置期限。",
         "limitedToast": "已为席位设置期限。",
+        "more": "已显示 {shown} 项，共 {total} 项。",
         "period": "再次询问间隔",
         "periodDays": "{days} 天",
         "periodHint": "就没有期限的访客、工作区维护者和组织管理角色，定期询问负责人。无人答复时，任何人的权限都不会改变。",
@@ -82466,9 +82477,7 @@
         "seat": "{workspace} 的{role}",
         "seatHere": "此工作区的{role}",
         "settingTitle": "权限复核",
-        "stale": "刷新失败，以下内容读取于 {time}。{message}",
-        "title": "{count, plural, other {# 项权限待复核}}",
-        "truncated": "还有更多条目，处理完这些后会继续显示。"
+        "title": "{count, plural, other {# 项权限待复核}}"
       },
       "allRoles": "全部角色",
       "audit": {
@@ -82585,6 +82594,7 @@
         "grantAgain": "之前的临时运行授权需要重新发出。",
         "grants": "{count, plural, other {# 项临时运行授权会失效}}，之后需要重新授权。",
         "loading": "正在检查还会影响什么…",
+        "names": "{names} 等另外 {rest} 个",
         "none": "没有会受影响的运行任务、私人存储或团队服务。",
         "runs": "{count, plural, other {# 个运行中的任务会停止。}}",
         "services": "{count, plural, other {# 个团队服务会暂停}}，直到有人接手：{names}",
@@ -82734,7 +82744,8 @@
         "termDays": "{days, plural, other {从现在起 # 天}}",
         "termLabel": "新的到期时间",
         "termNone": "不设到期",
-        "title": "{name} 的席位何时到期？"
+        "title": "{name} 的席位何时到期？",
+        "titleLimit": "{name} 的席位应在何时到期？"
       },
       "renewal": {
         "lead": "席位提醒期限",
@@ -82753,6 +82764,12 @@
       "roleAria": "工作区角色",
       "roleFilterAria": "按角色筛选成员",
       "seatEnds": "席位于 {date} 到期",
+      "serverList": {
+        "loadMore": "加载更多",
+        "moreFailed": "无法加载更多。{message}",
+        "retry": "重试",
+        "stale": "刷新失败，以下内容读取于 {time}。{message}"
+      },
       "sessionRole": {
         "maintainer": "维护者",
         "member": "成员",
@@ -82827,10 +82844,12 @@
       "offered": "已发出授权",
       "pickDevice": "选择已配对的 Host",
       "pickRecipient": "选择成员",
+      "pickRun": "选择运行",
       "purpose": "原因",
       "recipient": "成员",
       "refresh": "刷新",
       "run": "{host} 上的运行 {id}",
+      "runEnded": "你选择的运行已经结束。请重新选择运行，并重新填写原因。",
       "runLabel": "运行",
       "runStarted": "{host} 上的 {id}，{time} 开始",
       "send": "发出授权",

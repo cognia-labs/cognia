@@ -88,6 +88,15 @@ export function sharedWorkspaceHref(orgId: string, workspaceId: string): string 
   return `${SHARED_WORKSPACE_PATH}?${params.toString()}`
 }
 
+/** A shared workspace opened for somebody who decides about access there, at what they decide. */
+export function reviewAccessHref(
+  orgId: string,
+  workspaceId: string,
+  section: "workspace-access-requests" | "access-reviews" | "run-grants"
+): string {
+  return `${sharedWorkspaceHref(orgId, workspaceId)}&review=access#${section}`
+}
+
 /** The requests for access this person made in one org. */
 export function ownAccessRequestsHref(orgId: string): string {
   return `${SHARED_WORKSPACE_PATH}?${new URLSearchParams({ org: orgId, requests: "mine" })}`

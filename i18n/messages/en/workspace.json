@@ -714,7 +714,8 @@
       "termDays": "{days, plural, one {# day} other {# days}} from now",
       "termNone": "No end",
       "confirm": "Save",
-      "changedMeanwhile": "Somebody else changed this seat's end while you were choosing. The date above is the current one."
+      "changedMeanwhile": "Somebody else changed this seat's end while you were choosing. The date above is the current one.",
+      "titleLimit": "When should {name}'s seat end?"
     },
     "renewal": {
       "lead": "Seat reminder period",
@@ -729,7 +730,6 @@
       "title": "{count, plural, one {# access to review} other {# accesses to review}}",
       "settingTitle": "Access review",
       "hint": "Nobody has decided about these for {days} days. Nothing changes until you decide.",
-      "truncated": "More are waiting. They appear as you work through these.",
       "seat": "{role} in {workspace}",
       "seatHere": "{role} here",
       "guest": "guest",
@@ -753,13 +753,15 @@
       "removedToast": "Seat removed.",
       "demotedToast": "Organization role changed.",
       "failed": "Could not load the access review. {message}",
-      "stale": "Could not refresh. This is from {time}. {message}",
       "period": "Ask again after",
       "periodOff": "Off",
       "periodDays": "{days} days",
       "periodHint": "Asks whoever is responsible about guests, workspace maintainers and organization managers whose access has no end. Nobody loses access when no one answers.",
       "periodReason": "Review period changed in the people settings",
-      "periodSaved": "Review period saved."
+      "periodSaved": "Review period saved.",
+      "more": "{shown} of {total} shown.",
+      "elsewhere": "Also waiting for you in other workspaces:",
+      "elsewhereLink": "{name} ({count})"
     },
     "accessRequests": {
       "title": "{count, plural, one {# person asks for access} other {# people ask for access}}",
@@ -775,7 +777,8 @@
       "deny": "Deny",
       "approved": "Access given.",
       "denied": "Request denied.",
-      "failed": "Could not load access requests. {message}"
+      "failed": "Could not load access requests. {message}",
+      "more": "{shown} of {total} shown."
     },
     "impact": {
       "loading": "Checking what else this affects…",
@@ -787,7 +790,14 @@
       "services": "{count, plural, one {A team service pauses} other {# team services pause}} until someone else takes over: {names}",
       "stillSealed": "Private storage from before stays sealed until {date}.",
       "stillPaused": "{count, plural, one {A team service stays paused} other {# team services stay paused}} until assigned to someone: {names}",
-      "grantAgain": "Temporary run access from before has to be granted again."
+      "grantAgain": "Temporary run access from before has to be granted again.",
+      "names": "{names} and {rest, plural, one {# more} other {# more}}"
+    },
+    "serverList": {
+      "stale": "Could not refresh. This is from {time}. {message}",
+      "retry": "Try again",
+      "loadMore": "Load more",
+      "moreFailed": "Could not load more. {message}"
     }
   },
   "activity": {
@@ -1070,7 +1080,8 @@
       "approved": "Approved",
       "denied": "Denied",
       "withdrawn": "Withdrawn"
-    }
+    },
+    "more": "{shown} of {total} shown."
   },
   "runGrants": {
     "title": "Temporary run access",
@@ -1109,6 +1120,8 @@
     "minutes": "{minutes} minutes",
     "purpose": "Reason",
     "send": "Send offer",
-    "cancel": "Cancel"
+    "cancel": "Cancel",
+    "pickRun": "Choose a run",
+    "runEnded": "The run you chose has ended. Choose another one and say why again."
   }
 }

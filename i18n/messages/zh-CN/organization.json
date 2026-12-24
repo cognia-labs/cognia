@@ -45,7 +45,6 @@
       "ownershipTransferred": "从人员列表转让所有权",
       "assigned": "从组织人员页批量分配"
     },
-    "loadMore": "加载更多",
     "assignPerson": "选择 {name} 分配到空间",
     "assignOpen": "分配空间（{count} 人）",
     "assignClear": "清空选择",
@@ -60,7 +59,7 @@
       "apply": "应用已核对的变更",
       "disabled": "此组织尚未配置企业目录。",
       "report": "目录中有 {users} 人、{groups} 个组，涉及 {count} 人的变更",
-      "applied": "已应用 {count} 人的变更。",
+      "applied": "已更改 {count} 人和 {mappings} 个组的空间映射。",
       "mappingChanges": "有 {count} 个组的空间映射将变化。",
       "unmapped": "以下组尚未映射到空间：{groups}",
       "remove": "移除席位",
@@ -109,7 +108,10 @@
       "assigned": "服务已移交",
       "storageHint": "私人存储仍在保留，你看不到其中的内容。成员回来后也不会自动解封。",
       "kept": "保留到 {date}（还剩 {days} 天）",
-      "truncated": "还有更多条目未显示。"
+      "servicesMore": "已显示 {shown} 个已停服务，共 {total} 个。",
+      "storageMore": "已显示 {shown} 条存储记录，共 {total} 条。",
+      "candidatesMore": "还有其他人可以接手。",
+      "candidatesFailed": "无法加载可以接手的人：{message}"
     },
     "capacity": {
       "title": "运行任务占用的额度",
@@ -118,7 +120,6 @@
       "scope": "统计整个组织的所有 Host，截至 {time}。数值为任务预留量，不是实际用量。",
       "of": "{held} / {limit}",
       "byMember": "按成员",
-      "truncated": "只显示占用最多的成员。",
       "unmeasured": "流量、供应商费用和交互预留目前没有计量，因此不显示。",
       "dimension": {
         "runs": "运行中的任务",
@@ -135,7 +136,8 @@
         "pids": "{value}",
         "storageMib": "{value} MiB",
         "inodes": "{value}"
-      }
+      },
+      "membersMore": "还有其他成员占用了资源。"
     }
   },
   "workspaces": {
@@ -194,7 +196,9 @@
     "members": "{name} 的成员",
     "activity": "{name} 的活动",
     "openMembers": "成员",
-    "openActivity": "活动"
+    "openActivity": "活动",
+    "moreHolders": "另外 {count} 人",
+    "moreHoldersOf": "{name} 中另外 {count} 位席位持有人"
   },
   "access": {
     "title": "{name} 的权限说明",
@@ -231,6 +235,8 @@
       "workspace_retired": "空间已停用"
     },
     "withoutSeat": "移除直接席位后",
-    "withoutSeatNothing": "不保留任何权限。"
+    "withoutSeatNothing": "不保留任何权限。",
+    "readAt": "读取于 {time}",
+    "refresh": "刷新"
   }
 }

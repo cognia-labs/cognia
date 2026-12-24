@@ -11,6 +11,7 @@
  */
 
 import { useId, useState } from "react"
+import Link from "next/link"
 import { useFormatter, useTranslations } from "next-intl"
 import { toast } from "sonner"
 
@@ -46,17 +47,17 @@ import {
   renewWorkspaceSeat,
 } from "@/lib/collab/membership-admin"
 import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
+import { reviewAccessHref } from "@/lib/collab/shared-workspaces"
 import type { OrgRole } from "@/types/identity"
 
 import { RenewSeatDialog } from "./renew-seat-dialog"
+import { MorePages, StaleAnswer } from "./server-list-notes"
 
 export interface AccessReviewsProps {
   admin: Pick<
     MembershipAdminState,
     "status" | "context" | "workspaceId" | "canManageWorkspace" | "canManageOrg"
   >
-  /** What an item's workspace is called, where the list covers several. */
-  workspaceName?: (workspaceId: string) => string
   onExplain?: (person: { userId: string; name: string }) => void
   /** A seat or a role changed. */
   onChanged?: () => void
@@ -69,10 +70,9 @@ const itemKey = (item: CollabReviewItem) => JSON.stringify([item.workspaceId ?? 
 const demotedRole = (item: CollabReviewItem): OrgRole =>
   item.role === "owner" ? "admin" : "member"
 
-export function AccessReviews({ admin, workspaceName, onExplain, onChanged }: AccessReviewsProps) {
+export function AccessReviews({ admin, onExplain, onChanged }: AccessReviewsProps) {
   const t = useTranslations("workspace.members")
   const tCommon = useTranslations("common")
-  const format = useFormatter()
   const headingId = useId()
   const [busy, setBusy] = useState(false)
   const [limiting, setLimiting] = useState<Decision | null>(null)
@@ -81,7 +81,8 @@ export function AccessReviews({ admin, workspaceName, onExplain, onChanged }: Ac
   const allowed =
     admin.status === "ready" && (workspaceId ? admin.canManageWorkspace : admin.canManageOrg)
   const context = allowed ? admin.context : null
-  const { value, readAt, error, reload } = useAccessReviews(context, workspaceId)
+  const list = useAccessReviews(context, workspaceId)
+  const { pages, error, reload } = list
 
   const describe = (cause: unknown) => {
     const { key, values } = membershipFailureMessage(toMembershipAdminFailure(cause))
@@ -120,7 +121,7 @@ export function AccessReviews({ admin, workspaceName, onExplain, onChanged }: Ac
       "accessReviews.keptToast",
       false
     )
-  const limit = ({ item, reason }: Decision, expiresAt: number | null) =>
+  const limit = ({ item, reason }: Decision, expiresAt: number) =>
     decide(
       (ready) =>
         renewWorkspaceSeat(ready, {
@@ -151,15 +152,20 @@ export function AccessReviews({ admin, workspaceName, onExplain, onChanged }: Ac
 
   // A server from before reviews has nothing to say about them.
   if (!context || (error instanceof CollabError && error.status === 404)) return null
-  if (!value) {
+  const setsPeriod = !workspaceId && admin.canManageOrg
+  const items = pages?.flatMap((page) => page.items) ?? []
+  const last = pages?.at(-1)
+  const quiet = !setsPeriod && !items.length && !last?.elsewhere.length
+  if (!last || quiet) {
     return error ? (
       <p role="alert" className="text-xs text-destructive" data-testid="access-reviews-error">
-        {t("accessReviews.failed", { message: describe(error) })}
+        {t("accessReviews.failed", { message: describe(error) })}{" "}
+        <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={reload}>
+          {t("serverList.retry")}
+        </Button>
       </p>
     ) : null
   }
-  const setsPeriod = !workspaceId && admin.canManageOrg
-  if (!setsPeriod && value.items.length === 0) return null
   const nameOf = (item: CollabReviewItem) => item.displayName || item.userId
 
   return (
@@ -170,13 +176,13 @@ export function AccessReviews({ admin, workspaceName, onExplain, onChanged }: Ac
       data-testid="access-reviews"
     >
       <h3 id={headingId} className="text-sm font-medium">
-        {value.items.length
-          ? t("accessReviews.title", { count: value.items.length })
+        {items.length
+          ? t("accessReviews.title", { count: last.total })
           : t("accessReviews.settingTitle")}
       </h3>
       {setsPeriod ? (
         <ReviewPeriod
-          value={value.periodDays}
+          value={last.periodDays}
           busy={busy}
           onChange={(periodDays) =>
             void decide(
@@ -191,28 +197,25 @@ export function AccessReviews({ admin, workspaceName, onExplain, onChanged }: Ac
           }
         />
       ) : null}
-      {error && readAt !== null ? (
-        <p role="alert" className="text-xs text-destructive" data-testid="access-reviews-stale">
-          {t("accessReviews.stale", {
-            time: format.dateTime(new Date(readAt), { dateStyle: "medium", timeStyle: "short" }),
-            message: describe(error),
-          })}
-        </p>
-      ) : null}
-      {value.items.length ? (
+      <StaleAnswer answer={list} data-testid="access-reviews-stale" />
+      {items.length ? (
         <>
-          {value.periodDays ? (
+          {last.periodDays ? (
             <p className="text-xs text-muted-foreground">
-              {t("accessReviews.hint", { days: value.periodDays })}
+              {t("accessReviews.hint", { days: last.periodDays })}
             </p>
           ) : null}
           <ul className="flex flex-col divide-y">
-            {value.items.map((item) => (
+            {items.map((item) => (
               <ReviewRow
                 key={itemKey(item)}
                 item={item}
                 name={nameOf(item)}
-                workspace={item.workspaceId ? workspaceName?.(item.workspaceId) : undefined}
+                workspace={
+                  item.workspaceId && !workspaceId
+                    ? item.workspaceName || item.workspaceId
+                    : undefined
+                }
                 busy={busy}
                 onKeep={(reason) => void keep({ item, reason })}
                 onLimit={(reason) => setLimiting({ item, reason })}
@@ -223,12 +226,33 @@ export function AccessReviews({ admin, workspaceName, onExplain, onChanged }: Ac
               />
             ))}
           </ul>
-          {value.truncated ? (
-            <p className="text-xs text-muted-foreground">{t("accessReviews.truncated")}</p>
-          ) : null}
+          <MorePages
+            list={list}
+            hint={t("accessReviews.more", { shown: items.length, total: last.total })}
+          />
         </>
       ) : null}
+      {last.elsewhere.length ? (
+        <p className="text-xs text-muted-foreground" data-testid="access-reviews-elsewhere">
+          {t("accessReviews.elsewhere")}{" "}
+          {last.elsewhere.map((place, index) => (
+            <span key={place.workspaceId}>
+              {index ? " · " : null}
+              <Link
+                href={reviewAccessHref(context.orgId, place.workspaceId, "access-reviews")}
+                className="text-foreground underline underline-offset-2 hover:text-primary"
+              >
+                {t("accessReviews.elsewhereLink", {
+                  name: place.workspaceName || place.workspaceId,
+                  count: place.count,
+                })}
+              </Link>
+            </span>
+          ))}
+        </p>
+      ) : null}
       <RenewSeatDialog
+        mustEnd
         target={limiting && { userId: limiting.item.userId, name: nameOf(limiting.item) }}
         busy={busy}
         onCancel={() => setLimiting(null)}

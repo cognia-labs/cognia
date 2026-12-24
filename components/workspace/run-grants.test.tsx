@@ -17,7 +17,9 @@ jest.mock("@/stores/remote-host/remote-host-store", () => ({
   useRemoteHostStore: (select: (state: unknown) => unknown) => select({ hosts }),
 }))
 
+import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { CollabError } from "@/lib/collab/client"
+import { publishCollabAccessSignal } from "@/lib/collab/feed"
 import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
 import { getNativeSelect } from "@/lib/testing/select-option"
 import { RunGrants } from "./run-grants"
@@ -154,4 +156,53 @@ it("explains a refusal and reads again, and stays away from servers without runs
     })
     expect(container).toBeEmptyDOMElement()
   }
+})
+
+it("never offers another run than the one chosen when that one ends (A04)", async () => {
+  const other = { ...RUN, runId: "22223333-y" }
+  const listRunGrants = jest
+    .fn()
+    .mockResolvedValueOnce({ runs: [RUN, other], grants: [] })
+    .mockResolvedValue({ runs: [other], grants: [] })
+  const offerRunGrant = jest.fn(async () => undefined)
+  await setup({
+    listRunGrants,
+    offerRunGrant,
+    listWorkspaceMembers: jest.fn(async () => [
+      { userId: "usr_b", displayName: "Bo", role: "viewer", orgMember: true },
+    ]),
+  })
+  // Asked about this workspace only.
+  expect(listRunGrants).toHaveBeenCalledWith("org_a", expect.objectContaining({ workspaceId: "w" }))
+  fireEvent.click(await screen.findByRole("button", { name: "offer" }))
+  const run = getNativeSelect(screen.getByRole("combobox", { name: "runLabel" }))
+  const recipient = getNativeSelect(screen.getByRole("combobox", { name: "recipient" }))
+  await waitFor(() => expect(recipient.options).toHaveLength(2))
+  fireEvent.change(recipient, { target: { value: "usr_b" } })
+  const purpose = screen.getByRole("textbox", { name: "purpose" })
+  fireEvent.change(purpose, { target: { value: "look at the first run" } })
+  const send = screen.getByRole("button", { name: "send" })
+  expect(send).toBeEnabled()
+
+  act(() =>
+    publishCollabAccessSignal(getActiveAccountId(), { reason: "changed", entity: "run_grant" })
+  )
+  expect(await screen.findByText("runEnded")).toBeInTheDocument()
+  expect(run).toHaveValue("")
+  expect(send).toBeDisabled()
+  fireEvent.submit(send.closest("form")!)
+  expect(offerRunGrant).not.toHaveBeenCalled()
+
+  // Choosing the other run is a new offer: the reason was about the first.
+  fireEvent.change(run, { target: { value: other.runId } })
+  expect(screen.queryByText("runEnded")).toBeNull()
+  expect(purpose).toHaveValue("")
+  fireEvent.change(purpose, { target: { value: "and this one" } })
+  fireEvent.click(send)
+  await waitFor(() =>
+    expect(offerRunGrant).toHaveBeenCalledWith(
+      "org_a",
+      expect.objectContaining({ runId: other.runId, purpose: "and this one" })
+    )
+  )
 })

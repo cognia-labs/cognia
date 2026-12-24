@@ -9,14 +9,16 @@ import {
   useExecutionCapacity,
   useMemberResources,
   useRunGrants,
+  useServiceCandidates,
 } from "./use-member-resources"
 
 const client = {
   baseUrl: "b",
   getMemberResources: jest.fn(async () => "resources"),
-  listDepartures: jest.fn(async () => "departures"),
-  getExecutionCapacity: jest.fn(async () => "capacity"),
+  listDepartures: jest.fn(async () => ({ name: "departures", nextCursor: null })),
+  getExecutionCapacity: jest.fn(async () => ({ name: "capacity", nextCursor: null })),
   listRunGrants: jest.fn(async () => "grants"),
+  listTeamServiceCandidates: jest.fn(async () => ({ people: ["usr_c"], nextCursor: null })),
 }
 const context = { orgId: "org_a", userId: "usr_a", client } as unknown as CurrentCollabContext
 
@@ -26,13 +28,20 @@ it("asks each question, and run grants again when one changes", async () => {
       resources: useMemberResources(context, userId),
       departures: useDepartures(context),
       capacity: useExecutionCapacity(context),
-      grants: useRunGrants(context),
+      candidates: useServiceCandidates(context, "bot"),
+      grants: useRunGrants(context, "w"),
     }),
     { initialProps: null as string | null }
   )
   await waitFor(() => expect(result.current.grants.value).toBe("grants"))
-  expect(result.current.departures.value).toBe("departures")
-  expect(result.current.capacity.value).toBe("capacity")
+  expect(result.current.departures.pages).toMatchObject([{ name: "departures" }])
+  expect(result.current.capacity.pages).toMatchObject([{ name: "capacity" }])
+  expect(result.current.candidates.pages).toMatchObject([{ people: ["usr_c"] }])
+  expect(client.listTeamServiceCandidates).toHaveBeenCalledWith("org_a", "bot", expect.anything())
+  expect(client.listRunGrants).toHaveBeenCalledWith("org_a", {
+    workspaceId: "w",
+    signal: expect.any(AbortSignal),
+  })
   // Nobody is about to be decided about.
   expect(client.getMemberResources).not.toHaveBeenCalled()
   rerender("usr_b")

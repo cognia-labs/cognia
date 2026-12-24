@@ -514,9 +514,12 @@ async fn shared_chat_metrics(
 /// approve an image is the Host's rule, and the Host has a case this service
 /// cannot see: its own owner principal on a single-tenant deployment.
 async fn run_grant(
-    State(state): State<AppState>, headers: HeaderMap, Path(org): Path<String>,
-    Json(request): Json<crate::store::execution::RunGrant>,
+    State(state): State<AppState>, headers: HeaderMap, Path(org): Path<String>, Query(scope): Query<RunGrantScope>,
+    Json(mut request): Json<crate::store::execution::RunGrant>,
 ) -> Result<Json<serde_json::Value>, Failure> {
+    if let crate::store::execution::RunGrant::List { workspace_id } = &mut request {
+        *workspace_id = scope.workspace_id;
+    }
     let claims = verify_grant(&state.signer, authorization(&headers), &org).await?;
     if caller_membership(state.store.as_ref(), &claims, None).await?.org_role.is_none() {
         return Err(StoreError::Forbidden.into());
@@ -524,6 +527,14 @@ async fn run_grant(
     let change = state.store.run_grant(&org, claims.user_id.as_str(), None, request).await?;
     crate::resources_api::announce(&state, &org, &change).await;
     Ok(Json(change))
+}
+
+/// Which of the caller's runs and grants a listing covers. Every other
+/// operation names its own.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RunGrantScope {
+    workspace_id: Option<String>,
 }
 
 async fn check_run_grant(

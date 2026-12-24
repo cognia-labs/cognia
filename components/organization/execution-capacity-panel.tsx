@@ -12,6 +12,7 @@ import { useFormatter, useTranslations } from "next-intl"
 
 import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
+import { MorePages } from "@/components/workspace/server-list-notes"
 import { useExecutionCapacity } from "@/hooks/collab/use-member-resources"
 import {
   membershipFailureMessage,
@@ -28,7 +29,11 @@ export function ExecutionCapacityPanel({ context }: { context: CurrentCollabCont
   const tMembers = useTranslations("workspace.members")
   const format = useFormatter()
   const headingId = useId()
-  const { value, readAt, error, reload } = useExecutionCapacity(context)
+  const list = useExecutionCapacity(context)
+  const { pages, readAt, error, reload } = list
+  // Limits and the total are the organization's on every page: the last read is the newest.
+  const value = pages?.at(-1) ?? null
+  const members = pages?.flatMap((page) => page.members) ?? []
   if (error instanceof CollabError && error.status === 404) return null
   const failure = error ? membershipFailureMessage(toMembershipAdminFailure(error)) : null
   // Without limits the organization runs nothing here, and has nothing to show.
@@ -100,9 +105,9 @@ export function ExecutionCapacityPanel({ context }: { context: CurrentCollabCont
               )
             })}
           </ul>
-          {value.members.length ? (
+          {members.length ? (
             <ul className="flex flex-col divide-y" aria-label={t("byMember")}>
-              {value.members.map((member) => (
+              {members.map((member) => (
                 <li
                   key={member.userId}
                   className="flex flex-wrap justify-between gap-2 py-1.5"
@@ -116,7 +121,7 @@ export function ExecutionCapacityPanel({ context }: { context: CurrentCollabCont
               ))}
             </ul>
           ) : null}
-          {value.truncated ? <p className="text-muted-foreground">{t("truncated")}</p> : null}
+          <MorePages list={list} hint={t("membersMore")} />
           <p className="text-muted-foreground">{t("unmeasured")}</p>
         </>
       ) : null}

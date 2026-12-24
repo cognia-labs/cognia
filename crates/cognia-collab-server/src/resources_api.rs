@@ -2,27 +2,48 @@
 //! admins, and telling both sides of a run grant what became of it. See
 //! [`crate::store::resources`].
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
     api::{authorization_context, authorize_org_management, trimmed, AppState, Failure},
     feed::FeedFrame,
     notifications::{NewNotification, NotificationKind, NotificationSubject},
-    store::resources::{Departures, ExecutionCapacity, MemberResources},
+    paging,
+    store::resources::{Departures, ExecutionCapacity, MemberResources, ServiceCandidate},
 };
 
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/v1/orgs/{org_id}/members/{user_id}/resources", get(member_resources))
         .route("/v1/orgs/{org_id}/departures", get(departures))
+        .route("/v1/orgs/{org_id}/team-services/{service_id}/candidates", get(candidates))
         .route("/v1/orgs/{org_id}/team-services/{service_id}/handover", post(hand_over))
         .route("/v1/orgs/{org_id}/execution-capacity", get(capacity))
+}
+
+#[derive(Debug, Deserialize)]
+struct PageQuery {
+    cursor: Option<String>,
+}
+
+/// One page of a listing, saying where the next one starts.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Paged<T> {
+    #[serde(flatten)]
+    page: T,
+    next_cursor: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct Candidates {
+    people: Vec<ServiceCandidate>,
 }
 
 async fn member_resources(
@@ -33,17 +54,28 @@ async fn member_resources(
 }
 
 async fn departures(
-    State(state): State<AppState>, Path(org): Path<String>, headers: HeaderMap,
-) -> Result<Json<Departures>, Failure> {
+    State(state): State<AppState>, Path(org): Path<String>, Query(query): Query<PageQuery>, headers: HeaderMap,
+) -> Result<Json<Paged<Departures>>, Failure> {
     authorize_org_management(&state, &org, &headers).await?;
-    Ok(Json(state.store.departures(&org).await?))
+    let page = state.store.departures(&org, paging::decode(query.cursor.as_deref())?).await?;
+    Ok(Json(Paged { next_cursor: page.next.as_ref().map(paging::encode), page }))
+}
+
+async fn candidates(
+    State(state): State<AppState>, Path((org, service)): Path<(String, String)>, Query(query): Query<PageQuery>, headers: HeaderMap,
+) -> Result<Json<Paged<Candidates>>, Failure> {
+    authorize_org_management(&state, &org, &headers).await?;
+    let after = paging::decode(query.cursor.as_deref())?;
+    let (people, next) = state.store.service_candidates(&org, &service, after, (state.now)()).await?;
+    Ok(Json(Paged { page: Candidates { people }, next_cursor: next.as_ref().map(paging::encode) }))
 }
 
 async fn capacity(
-    State(state): State<AppState>, Path(org): Path<String>, headers: HeaderMap,
-) -> Result<Json<ExecutionCapacity>, Failure> {
+    State(state): State<AppState>, Path(org): Path<String>, Query(query): Query<PageQuery>, headers: HeaderMap,
+) -> Result<Json<Paged<ExecutionCapacity>>, Failure> {
     authorize_org_management(&state, &org, &headers).await?;
-    Ok(Json(state.store.execution_capacity(&org).await?))
+    let page = state.store.execution_capacity(&org, paging::decode(query.cursor.as_deref())?).await?;
+    Ok(Json(Paged { next_cursor: page.next.as_ref().map(paging::encode), page }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -263,11 +295,16 @@ mod tests {
         let sealed = &left["sealedStorage"][0];
         assert_eq!(sealed["displayName"], "Ann");
         assert_eq!(sealed["keptUntil"].as_i64().unwrap() - sealed["sealedAt"].as_i64().unwrap(), 30 * 86_400_000);
-        assert_eq!((&left["pausedServices"][0]["workspaceName"], &left["truncated"]), (&json!("Workspace"), &json!(false)));
+        assert_eq!((&left["pausedServices"][0]["workspaceName"], &left["nextCursor"]), (&json!("Workspace"), &Value::Null));
+        assert_eq!((&left["pausedServicesTotal"], &left["sealedStorageTotal"]), (&json!(1), &json!(1)));
 
         // Whoever takes the service over has to be able to run work there.
         let revision = left["pausedServices"][0]["revision"].as_i64().unwrap();
         let hand_over = |to: &str, revision: i64| { let (state, body) = (state.clone(), json!({"responsibleUserId": to, "revision": revision, "reason": "left"})); async move { call(&state, "POST", "team-services/svc/handover", OWNER, body).await } };
+        // The owner sits nowhere in it, and may: a viewer's seat would not stop them either.
+        let candidates = call(&state, "GET", "team-services/svc/candidates", OWNER, Value::Null).await.1;
+        assert_eq!(candidates, json!({"people": [{"userId": OWNER, "displayName": "Olive"}, {"userId": ANN, "displayName": "Ann"}], "nextCursor": null}));
+        assert_eq!(call(&state, "GET", "team-services/none/candidates", OWNER, Value::Null).await.0, StatusCode::NOT_FOUND);
         for unable in [VIEWER, SEATLESS, "usr_nobody"] {
             assert_eq!(hand_over(unable, revision).await.1["reason"], "recipient_ineligible", "{unable}");
         }
@@ -279,6 +316,29 @@ mod tests {
         assert_eq!(hand_over(ANN, revision).await.0, StatusCode::NO_CONTENT);
         assert_eq!(hand_over(ANN, revision).await.1["reason"], "service_changed");
         assert_eq!(departures().await["pausedServices"], json!([]));
+
+        // Every row is reachable without deciding any, and the counts are of all of them.
+        sql.batch_execute(&format!("
+            INSERT INTO team_service_principals (service_id,org_id,workspace_id,entry_kind,responsible_user_id,budget_cents_monthly,state)
+              SELECT 'old_'||lpad(n::text,3,'0'),'{ORG}','w','im_bot','{ANN}',1,'paused_owner_departed' FROM generate_series(1,201) n;
+            INSERT INTO users (id,display_name,created_at,updated_at) SELECT 'usr_bulk_'||lpad(n::text,3,'0'),'Bulk',1,1 FROM generate_series(1,201) n;
+            INSERT INTO org_memberships (org_id,user_id,role,created_at,updated_at) SELECT '{ORG}',id,'admin',1,1 FROM users WHERE id LIKE 'usr_bulk_%';
+            INSERT INTO member_partitions (org_id,subject_id,partition_id,membership_epoch,data_generation,home_host_id,state) SELECT '{ORG}',id,id,1,1,'h','active' FROM users WHERE id LIKE 'usr_bulk_%';
+            INSERT INTO org_capacity_reservations (reservation_id,org_id,owner_id,host_id,pool_id,provider_account_ref,operation_id,request_digest,traffic_class,cpu_millis,memory_mib,pids,storage_mib,inodes,billing_period,state,deadline_at,workspace_id)
+              SELECT 'b'||id,'{ORG}',id,'h','h','self-hosted','b'||id,'d','interactive',1,1,1,1,1,'2026-12','active',now(),'w' FROM users WHERE id LIKE 'usr_bulk_%';
+        ")).await.unwrap();
+        // `svc` runs again and sorts after everything that stopped.
+        let busy = resources().await;
+        assert_eq!((&busy["activeServicesTotal"], &busy["pausedServicesTotal"], &busy["services"][0]["serviceId"]), (&json!(1), &json!(201), &json!("svc")));
+        for (path, list) in [("departures", "pausedServices"), ("execution-capacity", "members"), ("team-services/svc/candidates", "people")] {
+            let first = call(&state, "GET", path, OWNER, Value::Null).await.1;
+            assert_eq!(first[list].as_array().unwrap().len(), 200, "{path}");
+            let cursor = first["nextCursor"].as_str().unwrap();
+            let last = call(&state, "GET", &format!("{path}?cursor={cursor}"), OWNER, Value::Null).await.1;
+            assert_eq!(last["nextCursor"], Value::Null, "{path}");
+            let rows = last[list].as_array().unwrap();
+            assert!(!rows.is_empty() && rows.iter().all(|row| !first[list].as_array().unwrap().contains(row)), "{path}: {rows:?}");
+        }
         // Storage past its retention is no longer offered as kept.
         sql.batch_execute("UPDATE member_partitions SET retention_expires_at=now()").await.unwrap();
         assert_eq!(departures().await["sealedStorage"], json!([]));

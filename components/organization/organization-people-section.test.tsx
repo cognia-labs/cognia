@@ -69,22 +69,36 @@ function deps(client: Record<string, jest.Mock>, refresh = jest.fn(async () => n
     orgId: ORG,
     userId: "usr_ada",
     client: {
-      listAccessRequests: jest.fn(async () => []),
+      listAccessRequests: jest.fn(async () => ({ requests: [], total: 0, nextCursor: null })),
       getMemberResources: async () => ({
         storageActive: true,
         sealedStorage: [],
         activeRuns: 0,
         runGrants: 0,
         services: [],
+        activeServicesTotal: 0,
+        pausedServicesTotal: 0,
       }),
-      listDepartures: async () => ({ sealedStorage: [], pausedServices: [], truncated: false }),
+      listDepartures: async () => ({
+        sealedStorage: [],
+        pausedServices: [],
+        sealedStorageTotal: 0,
+        pausedServicesTotal: 0,
+        nextCursor: null,
+      }),
       getExecutionCapacity: async () => ({
         limits: null,
         held: { runs: 0 },
         members: [],
-        truncated: false,
+        nextCursor: null,
       }),
-      listAccessReviews: jest.fn(async () => ({ periodDays: null, items: [], truncated: false })),
+      listAccessReviews: jest.fn(async () => ({
+        periodDays: null,
+        items: [],
+        total: 0,
+        nextCursor: null,
+        elsewhere: [],
+      })),
       listOwnerlessSessions: jest.fn(async () => []),
       ...client,
     } as unknown as CurrentCollabContext["client"],
@@ -172,7 +186,7 @@ describe("OrganizationPeopleSection", () => {
     expect(reviewDirectory).toHaveBeenCalledWith(ORG, undefined)
     fireEvent.click(screen.getByRole("button", { name: "directory.apply" }))
     await waitFor(() => expect(reviewDirectory).toHaveBeenCalledWith(ORG, "p1"))
-    expect(await screen.findByText("directory.applied:1")).toBeVisible()
+    expect(await screen.findByText("directory.applied:1,1")).toBeVisible()
     expect(screen.queryByRole("button", { name: "directory.apply" })).toBeNull()
   })
 
@@ -446,7 +460,7 @@ describe("OrganizationPeopleSection", () => {
         adminDeps={{
           resolveContext: async () => ({
             client: {
-              listAccessRequests: async () => [],
+              listAccessRequests: async () => ({ requests: [], total: 0, nextCursor: null }),
               getMemberResources: async () => ({
                 storageActive: true,
                 sealedStorage: [],
@@ -457,15 +471,23 @@ describe("OrganizationPeopleSection", () => {
               listDepartures: async () => ({
                 sealedStorage: [],
                 pausedServices: [],
-                truncated: false,
+                sealedStorageTotal: 0,
+                pausedServicesTotal: 0,
+                nextCursor: null,
               }),
               getExecutionCapacity: async () => ({
                 limits: null,
                 held: { runs: 0 },
                 members: [],
-                truncated: false,
+                nextCursor: null,
               }),
-              listAccessReviews: async () => ({ periodDays: null, items: [], truncated: false }),
+              listAccessReviews: async () => ({
+                periodDays: null,
+                items: [],
+                total: 0,
+                nextCursor: null,
+                elsewhere: [],
+              }),
               listOwnerlessSessions: async () => [],
               ...clientB,
             } as never,
@@ -508,11 +530,11 @@ describe("OrganizationPeopleSection", () => {
         .mockResolvedValueOnce(roster({ people: [] })),
     }
     render(<OrganizationPeopleSection adminDeps={deps(client)} />)
-    await screen.findByRole("button", { name: "loadMore" })
+    await screen.findByRole("button", { name: "serverList.loadMore" })
     fireEvent.change(screen.getByRole("textbox", { name: "searchPlaceholder" }), {
       target: { value: "Changed" },
     })
-    expect(screen.queryByRole("button", { name: "loadMore" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "serverList.loadMore" })).toBeNull()
     await waitFor(() =>
       expect(client.listOrgRoster).toHaveBeenCalledWith(
         ORG,
@@ -533,7 +555,7 @@ describe("OrganizationPeopleSection", () => {
         ),
     }
     render(<OrganizationPeopleSection adminDeps={deps(client)} />)
-    fireEvent.click(await screen.findByRole("button", { name: "loadMore" }))
+    fireEvent.click(await screen.findByRole("button", { name: "serverList.loadMore" }))
     expect(await screen.findByTestId("org-person-usr_last")).toBeVisible()
     expect(screen.getByTestId("org-person-usr_cleo")).toBeVisible()
     expect(client.listOrgRoster).toHaveBeenNthCalledWith(
@@ -613,7 +635,7 @@ describe("OrganizationPeopleSection", () => {
     const answers = [first, second, first, second]
     const listOrgRoster = jest.fn(async () => answers.shift()!)
     render(<OrganizationPeopleSection adminDeps={deps({ listOrgRoster })} />)
-    fireEvent.click(await screen.findByRole("button", { name: "loadMore" }))
+    fireEvent.click(await screen.findByRole("button", { name: "serverList.loadMore" }))
     fireEvent.click(await screen.findByRole("checkbox", { name: "assignPerson:Owen" }))
     fireEvent.click(screen.getByRole("checkbox", { name: "assignPerson:Cleo" }))
     // Another administrator paused Cleo and renamed Owen.

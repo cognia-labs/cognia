@@ -45,7 +45,6 @@
       "ownershipTransferred": "Ownership transferred from the people list",
       "assigned": "Assigned from the organization directory"
     },
-    "loadMore": "Load more",
     "assignPerson": "Select {name} for workspace assignment",
     "assignOpen": "Assign workspaces ({count})",
     "assignClear": "Clear selection",
@@ -60,7 +59,7 @@
       "apply": "Apply reviewed changes",
       "disabled": "No directory is configured for this organization.",
       "report": "{users} people, {groups} groups, {count} people with changes",
-      "applied": "Applied changes for {count} people.",
+      "applied": "Changed {count, plural, one {# person} other {# people}} and the workspace mappings of {mappings, plural, one {# group} other {# groups}}.",
       "mappingChanges": "Workspace mappings will change for {count} groups.",
       "unmapped": "Groups with no workspace mapping: {groups}",
       "remove": "Remove seat",
@@ -109,7 +108,10 @@
       "assigned": "Service handed over",
       "storageHint": "Private storage is kept, and its content is not visible to you. It does not reopen when someone returns.",
       "kept": "Kept until {date} ({days, plural, one {# day} other {# days}} left)",
-      "truncated": "There are more entries than shown here."
+      "servicesMore": "{shown} of {total} stopped services shown.",
+      "storageMore": "{shown} of {total} storage records shown.",
+      "candidatesMore": "More people can take it over.",
+      "candidatesFailed": "Could not load who can take it over: {message}"
     },
     "capacity": {
       "title": "Reserved by running tasks",
@@ -118,7 +120,6 @@
       "scope": "Whole organization, all Hosts, as of {time}. These are the amounts tasks reserved, not what they actually use.",
       "of": "{held} of {limit}",
       "byMember": "By member",
-      "truncated": "Only the members holding the most are shown.",
       "unmeasured": "Traffic, provider cost and reserved interactive capacity are not measured, so they are not shown.",
       "dimension": {
         "runs": "Running tasks",
@@ -135,7 +136,8 @@
         "pids": "{value}",
         "storageMib": "{value} MiB",
         "inodes": "{value}"
-      }
+      },
+      "membersMore": "More members hold reservations."
     }
   },
   "workspaces": {
@@ -194,7 +196,9 @@
     "members": "Members of {name}",
     "activity": "Activity in {name}",
     "openMembers": "Members",
-    "openActivity": "Activity"
+    "openActivity": "Activity",
+    "moreHolders": "{count, plural, one {# more} other {# more}}",
+    "moreHoldersOf": "{count, plural, one {# more seat holder} other {# more seat holders}} in {name}"
   },
   "access": {
     "title": "What {name} can do",
@@ -231,6 +235,8 @@
       "workspace_retired": "the workspace is retired"
     },
     "withoutSeat": "If the direct seat is removed",
-    "withoutSeatNothing": "Nothing remains."
+    "withoutSeatNothing": "Nothing remains.",
+    "readAt": "As of {time}",
+    "refresh": "Refresh"
   }
 }

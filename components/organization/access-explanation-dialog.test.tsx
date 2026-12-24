@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import { fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 jest.mock("next-intl", () => ({
   useTranslations: (namespace: string) => (key: string, values?: Record<string, unknown>) =>
@@ -7,7 +7,9 @@ jest.mock("next-intl", () => ({
   useFormatter: () => ({ dateTime: (date: Date) => `date(${date.getTime()})` }),
 }))
 
+import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { CollabError, type CollabAccessExplanation } from "@/lib/collab/client"
+import { publishCollabAccessSignal } from "@/lib/collab/feed"
 import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
 import en from "@/i18n/messages/en.json"
 import { getNativeSelect } from "@/lib/testing/select-option"
@@ -104,4 +106,39 @@ it("has words for every reason the server gives", () => {
     "workspace_archived",
     "workspace_retired",
   ])
+})
+
+it("answers again when a seat changes, when it runs out and on demand, and says when (A12)", async () => {
+  const seat = { role: "member" as const, expiresAt: Date.now() + 60_000, active: true }
+  const explainAccess = jest
+    .fn()
+    .mockResolvedValueOnce(explanation({ seat, workspaceState: "active" }))
+    .mockResolvedValueOnce(explanation({ seat: { ...seat, role: "viewer" } }))
+    .mockResolvedValueOnce(explanation({ seat: { ...seat, active: false } }))
+    .mockRejectedValue(new CollabError(500, "down"))
+  await open(explainAccess)
+  const dialog = screen.getByTestId("access-explanation")
+  await waitFor(() => expect(dialog).toHaveTextContent("seat(workspace.members.role.member)"))
+  expect(screen.getByTestId("access-explanation-read-at")).toHaveTextContent("readAt(date(")
+
+  jest.useFakeTimers()
+  try {
+    await act(async () => {
+      publishCollabAccessSignal(getActiveAccountId(), { reason: "changed", entity: "membership" })
+      await jest.advanceTimersByTimeAsync(400)
+    })
+    expect(dialog).toHaveTextContent("seat(workspace.members.role.viewer)")
+    // Nothing announces a seat running out.
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(70_000)
+    })
+    expect(dialog).toHaveTextContent("seatEnded")
+    expect(explainAccess).toHaveBeenCalledTimes(3)
+  } finally {
+    jest.useRealTimers()
+  }
+  fireEvent.click(screen.getByRole("button", { name: "organization.access.refresh" }))
+  // A failed re-read leaves the last answer, and says so.
+  expect(await screen.findByTestId("server-list-stale")).toBeInTheDocument()
+  expect(dialog).toHaveTextContent("seatEnded")
 })

@@ -13,13 +13,14 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
-import { useDepartures } from "@/hooks/collab/use-member-resources"
-import { useServerAnswer } from "@/hooks/collab/use-server-answer"
+import { MorePages, StaleAnswer } from "@/components/workspace/server-list-notes"
+import { useDepartures, useServiceCandidates } from "@/hooks/collab/use-member-resources"
 import {
   membershipFailureMessage,
   toMembershipAdminFailure,
 } from "@/hooks/workspace/use-membership-admin"
 import { CollabError, type CollabTeamService } from "@/lib/collab/client"
+import { personLabels } from "@/lib/collab/person-labels"
 import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
 
 const DAY_MS = 86_400_000
@@ -30,8 +31,11 @@ export function DeparturesPanel({ context, now }: { context: CurrentCollabContex
   const format = useFormatter()
   const headingId = useId()
   const [assigning, setAssigning] = useState<string | null>(null)
-  const { value, error, reload } = useDepartures(context)
-  if (error && !(error instanceof CollabError && error.status === 404)) {
+  const list = useDepartures(context)
+  const { pages, error, reload } = list
+  // A server from before this has nothing to say about it.
+  if (error instanceof CollabError && error.status === 404) return null
+  if (error && !pages) {
     const { key, values } = membershipFailureMessage(toMembershipAdminFailure(error))
     return (
       <p role="alert" className="text-xs text-destructive" data-testid="departures-error">
@@ -42,9 +46,11 @@ export function DeparturesPanel({ context, now }: { context: CurrentCollabContex
       </p>
     )
   }
-  const storage = value?.sealedStorage.filter((item) => item.keptUntil > now) ?? []
-  const services = value?.pausedServices ?? []
-  if (!storage.length && !services.length) return null
+  if (!pages) return null
+  const storage = pages.flatMap((page) => page.sealedStorage).filter((item) => item.keptUntil > now)
+  const services = pages.flatMap((page) => page.pausedServices)
+  const { sealedStorageTotal, pausedServicesTotal } = pages.at(-1)!
+  if (!storage.length && !services.length && !list.hasMore && !error) return null
   return (
     <section
       aria-labelledby={headingId}
@@ -54,6 +60,7 @@ export function DeparturesPanel({ context, now }: { context: CurrentCollabContex
       <h3 id={headingId} className="text-sm font-medium">
         {t("title")}
       </h3>
+      <StaleAnswer answer={list} data-testid="departures-error" />
       {services.length ? (
         <div className="flex flex-col gap-1">
           <p className="text-muted-foreground">{t("servicesHint")}</p>
@@ -124,7 +131,19 @@ export function DeparturesPanel({ context, now }: { context: CurrentCollabContex
           </ul>
         </div>
       ) : null}
-      {value?.truncated ? <p className="text-muted-foreground">{t("truncated")}</p> : null}
+      <MorePages
+        list={list}
+        hint={[
+          services.length < pausedServicesTotal
+            ? t("servicesMore", { shown: services.length, total: pausedServicesTotal })
+            : null,
+          storage.length < sealedStorageTotal
+            ? t("storageMore", { shown: storage.length, total: sealedStorageTotal })
+            : null,
+        ]
+          .filter((line) => line !== null)
+          .join(" ")}
+      />
     </section>
   )
 }
@@ -145,23 +164,20 @@ function HandoverForm({
   const [to, setTo] = useState("")
   const [reason, setReason] = useState("")
   const [busy, setBusy] = useState(false)
-  const members = useServerAnswer(
-    context,
-    JSON.stringify(["members", service.workspaceId]),
-    ["membership"],
-    (current) => current.client.listWorkspaceMembers(current.orgId, service.workspaceId)
-  )
+  const candidates = useServiceCandidates(context, service.serviceId)
   const describe = (cause: unknown) => {
     const { key, values } = membershipFailureMessage(toMembershipAdminFailure(cause))
     return tMembers(key, values)
   }
-  // The server decides who may; this leaves out who plainly cannot run anything.
-  const people = members.value?.filter((member) => member.orgMember && member.role !== "viewer")
+  const people = candidates.pages?.flatMap((page) => page.people)
+  const labels = personLabels(people ?? [])
+  // Whoever was picked may have lost the right to run it since.
+  const chosen = people?.some((person) => person.userId === to) ? to : ""
   const submit = async () => {
     setBusy(true)
     try {
       await context.client.handOverTeamService(context.orgId, service.serviceId, {
-        responsibleUserId: to,
+        responsibleUserId: chosen,
         revision: service.revision,
         reason: reason.trim(),
       })
@@ -174,10 +190,16 @@ function HandoverForm({
       onSettled()
     }
   }
-  if (members.error && !people) {
+  if (candidates.error && !people) {
     return (
       <p role="alert" className="text-destructive">
-        {t("failed", { message: describe(members.error) })}
+        {t("candidatesFailed", { message: describe(candidates.error) })}{" "}
+        <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={candidates.reload}>
+          {t("retry")}
+        </Button>
+        <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={onClose}>
+          {t("cancel")}
+        </Button>
       </p>
     )
   }
@@ -192,19 +214,20 @@ function HandoverForm({
       <NativeSelect
         size="sm"
         aria-label={t("newPerson")}
-        value={to}
+        value={chosen}
         disabled={busy || !people}
         onChange={(event) => setTo(event.target.value)}
       >
         <NativeSelectOption value="">
           {people?.length === 0 ? t("nobody") : t("newPerson")}
         </NativeSelectOption>
-        {people?.map((member) => (
-          <NativeSelectOption key={member.userId} value={member.userId}>
-            {member.displayName || member.userId}
+        {people?.map((person) => (
+          <NativeSelectOption key={person.userId} value={person.userId}>
+            {labels.get(person.userId)}
           </NativeSelectOption>
         ))}
       </NativeSelect>
+      <MorePages list={candidates} hint={t("candidatesMore")} />
       <Input
         className="h-8 min-w-40 flex-1 text-xs"
         value={reason}
@@ -217,7 +240,7 @@ function HandoverForm({
         type="submit"
         size="sm"
         className="h-8 text-xs"
-        disabled={busy || !to || !reason.trim()}
+        disabled={busy || !chosen || !reason.trim()}
       >
         {t("confirm")}
       </Button>

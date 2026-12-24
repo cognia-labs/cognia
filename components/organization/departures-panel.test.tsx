@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { toast } from "sonner"
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
@@ -36,16 +36,19 @@ const left = {
       revision: 3,
     },
   ],
-  truncated: false,
+  sealedStorageTotal: 2,
+  pausedServicesTotal: 1,
+  nextCursor: null,
 }
-const nothing = { sealedStorage: [], pausedServices: [], truncated: false }
-const member = (userId: string, over: object = {}) => ({
-  userId,
-  displayName: userId,
-  role: "member",
-  orgMember: true,
-  ...over,
-})
+const nothing = {
+  sealedStorage: [],
+  pausedServices: [],
+  sealedStorageTotal: 0,
+  pausedServicesTotal: 0,
+  nextCursor: null,
+}
+const person = (userId: string, displayName = userId) => ({ userId, displayName })
+const people = (...listed: ReturnType<typeof person>[]) => ({ people: listed, nextCursor: null })
 function setup(client: Record<string, jest.Mock>) {
   const context = {
     orgId: "org_a",
@@ -60,30 +63,31 @@ beforeEach(() => jest.clearAllMocks())
 it("lists storage still kept, and hands a stopped service to somebody who can run it", async () => {
   const listDepartures = jest.fn().mockResolvedValueOnce(left).mockResolvedValue(nothing)
   const handOverTeamService = jest.fn(async () => undefined)
-  const listWorkspaceMembers = jest.fn(async () => [
-    member("usr_c"),
-    member("usr_v", { role: "viewer" }),
-    member("usr_g", { orgMember: false }),
-  ])
-  setup({ listDepartures, handOverTeamService, listWorkspaceMembers })
+  // An owner without a seat in the workspace may take it over as well: the
+  // server says who, and nothing here second-guesses it (A01).
+  const listTeamServiceCandidates = jest.fn(async () =>
+    people(person("usr_owner"), person("usr_c"))
+  )
+  setup({ listDepartures, handOverTeamService, listTeamServiceCandidates })
   expect(await screen.findByText(`kept(date(${30 * DAY}),28)`)).toBeInTheDocument()
   expect(screen.queryByText("Bo")).toBeNull()
   expect(screen.getByTestId("departed-service-bot")).toHaveTextContent(
     "service(kind.im_bot,Work,Ann,50)"
   )
   // Nobody's list is read until somebody is about to be chosen.
-  expect(listWorkspaceMembers).not.toHaveBeenCalled()
+  expect(listTeamServiceCandidates).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole("button", { name: "assign" }))
-  const people = getNativeSelect(screen.getByRole("combobox", { name: "newPerson" }))
-  await waitFor(() => expect(people).toBeEnabled())
-  expect([...people.options].map((option) => option.value)).toEqual(["", "usr_c"])
-  fireEvent.change(people, { target: { value: "usr_c" } })
+  const select = getNativeSelect(screen.getByRole("combobox", { name: "newPerson" }))
+  await waitFor(() => expect(select).toBeEnabled())
+  expect(listTeamServiceCandidates).toHaveBeenCalledWith("org_a", "bot", expect.anything())
+  expect([...select.options].map((option) => option.value)).toEqual(["", "usr_owner", "usr_c"])
+  fireEvent.change(select, { target: { value: "usr_owner" } })
   expect(screen.getByRole("button", { name: "confirm" })).toBeDisabled()
   fireEvent.change(screen.getByRole("textbox", { name: "reason" }), { target: { value: " left " } })
   fireEvent.click(screen.getByRole("button", { name: "confirm" }))
   await waitFor(() =>
     expect(handOverTeamService).toHaveBeenCalledWith("org_a", "bot", {
-      responsibleUserId: "usr_c",
+      responsibleUserId: "usr_owner",
       revision: 3,
       reason: "left",
     })
@@ -96,15 +100,15 @@ it("reads again when somebody else moved the service first", async () => {
   const listDepartures = jest.fn(async () => left)
   setup({
     listDepartures,
-    listWorkspaceMembers: jest.fn(async () => [member("usr_c")]),
+    listTeamServiceCandidates: jest.fn(async () => people(person("usr_c"))),
     handOverTeamService: jest.fn(async () => {
       throw new CollabError(409, "service_changed", "service_changed")
     }),
   })
   fireEvent.click(await screen.findByRole("button", { name: "assign" }))
-  const people = getNativeSelect(screen.getByRole("combobox", { name: "newPerson" }))
-  await waitFor(() => expect(people).toBeEnabled())
-  fireEvent.change(people, { target: { value: "usr_c" } })
+  const select = getNativeSelect(screen.getByRole("combobox", { name: "newPerson" }))
+  await waitFor(() => expect(select).toBeEnabled())
+  fireEvent.change(select, { target: { value: "usr_c" } })
   fireEvent.change(screen.getByRole("textbox", { name: "reason" }), { target: { value: "left" } })
   fireEvent.click(screen.getByRole("button", { name: "confirm" }))
   await waitFor(() =>
@@ -130,4 +134,60 @@ it("says a failed read, and nothing when there is nothing or an older server", a
   const { container } = setup({ listDepartures: old })
   await waitFor(() => expect(old).toHaveBeenCalled())
   expect(container).toBeEmptyDOMElement()
+})
+
+it("says how much is left, and reaches the rest of the services and of the candidates (A09)", async () => {
+  const service = (serviceId: string) => ({ ...left.pausedServices[0]!, serviceId })
+  const listDepartures = jest.fn(async (_org: string, { cursor }: { cursor?: string }) =>
+    cursor
+      ? { ...nothing, pausedServices: [service("last")], pausedServicesTotal: 2 }
+      : { ...nothing, pausedServices: [service("bot")], pausedServicesTotal: 2, nextCursor: "p2" }
+  )
+  const listTeamServiceCandidates = jest.fn(
+    async (_org: string, _service: string, { cursor }: { cursor?: string }) =>
+      cursor
+        ? people(person("usr_2", "Li Wei"))
+        : { ...people(person("usr_1", "Li Wei")), nextCursor: "c2" }
+  )
+  setup({ listDepartures, listTeamServiceCandidates })
+  expect(await screen.findByText("servicesMore(1,2)")).toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "serverList.loadMore" }))
+  fireEvent.click(
+    within(await screen.findByTestId("departed-service-last")).getByRole("button", {
+      name: "assign",
+    })
+  )
+  expect(screen.queryByText("servicesMore(1,2)")).toBeNull()
+  fireEvent.click(await screen.findByRole("button", { name: "serverList.loadMore" }))
+  const select = getNativeSelect(screen.getByRole("combobox", { name: "newPerson" }))
+  // Two of one name: the id says which is which.
+  await waitFor(() =>
+    expect([...select.options].map((option) => option.text)).toEqual([
+      "newPerson",
+      "Li Wei (usr_1)",
+      "Li Wei (usr_2)",
+    ])
+  )
+})
+
+it("keeps what it read beside a failed re-read", async () => {
+  const listDepartures = jest
+    .fn()
+    .mockResolvedValueOnce(left)
+    .mockRejectedValue(new CollabError(500, "down"))
+  setup({
+    listDepartures,
+    listTeamServiceCandidates: jest.fn(async () => people(person("usr_c"))),
+    handOverTeamService: jest.fn(async () => {
+      throw new CollabError(409, "service_changed", "service_changed")
+    }),
+  })
+  fireEvent.click(await screen.findByRole("button", { name: "assign" }))
+  const select = getNativeSelect(screen.getByRole("combobox", { name: "newPerson" }))
+  await waitFor(() => expect(select).toBeEnabled())
+  fireEvent.change(select, { target: { value: "usr_c" } })
+  fireEvent.change(screen.getByRole("textbox", { name: "reason" }), { target: { value: "left" } })
+  fireEvent.click(screen.getByRole("button", { name: "confirm" }))
+  expect(await screen.findByTestId("departures-error")).toHaveTextContent("serverList.stale")
+  expect(screen.getByTestId("departed-service-bot")).toBeInTheDocument()
 })

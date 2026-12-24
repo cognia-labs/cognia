@@ -714,7 +714,8 @@
       "termDays": "{days, plural, other {从现在起 # 天}}",
       "termNone": "不设到期",
       "confirm": "保存",
-      "changedMeanwhile": "在你选择期间，其他人改过这个席位的期限。上方是当前日期。"
+      "changedMeanwhile": "在你选择期间，其他人改过这个席位的期限。上方是当前日期。",
+      "titleLimit": "{name} 的席位应在何时到期？"
     },
     "renewal": {
       "lead": "席位提醒期限",
@@ -729,7 +730,6 @@
       "title": "{count, plural, other {# 项权限待复核}}",
       "settingTitle": "权限复核",
       "hint": "这些权限已超过 {days} 天没有人确认。在你决定之前，一切保持不变。",
-      "truncated": "还有更多条目，处理完这些后会继续显示。",
       "seat": "{workspace} 的{role}",
       "seatHere": "此工作区的{role}",
       "guest": "访客",
@@ -753,13 +753,15 @@
       "removedToast": "已移除席位。",
       "demotedToast": "已更改组织角色。",
       "failed": "无法加载权限复核。{message}",
-      "stale": "刷新失败，以下内容读取于 {time}。{message}",
       "period": "再次询问间隔",
       "periodOff": "关闭",
       "periodDays": "{days} 天",
       "periodHint": "就没有期限的访客、工作区维护者和组织管理角色，定期询问负责人。无人答复时，任何人的权限都不会改变。",
       "periodReason": "在人员设置中更改了复核周期",
-      "periodSaved": "已保存复核周期。"
+      "periodSaved": "已保存复核周期。",
+      "more": "已显示 {shown} 项，共 {total} 项。",
+      "elsewhere": "你在其他工作区还有待复核的访问权限：",
+      "elsewhereLink": "{name}（{count}）"
     },
     "accessRequests": {
       "title": "{count, plural, other {# 人申请访问}}",
@@ -775,7 +777,8 @@
       "deny": "拒绝",
       "approved": "已授予访问权限。",
       "denied": "已拒绝申请。",
-      "failed": "无法加载访问申请。{message}"
+      "failed": "无法加载访问申请。{message}",
+      "more": "已显示 {shown} 条，共 {total} 条。"
     },
     "impact": {
       "loading": "正在检查还会影响什么…",
@@ -787,7 +790,14 @@
       "services": "{count, plural, other {# 个团队服务会暂停}}，直到有人接手：{names}",
       "stillSealed": "之前的私人存储仍保持封存，保留到 {date}。",
       "stillPaused": "{count, plural, other {# 个团队服务仍保持暂停}}，需要指派负责人：{names}",
-      "grantAgain": "之前的临时运行授权需要重新发出。"
+      "grantAgain": "之前的临时运行授权需要重新发出。",
+      "names": "{names} 等另外 {rest} 个"
+    },
+    "serverList": {
+      "stale": "刷新失败，以下内容读取于 {time}。{message}",
+      "retry": "重试",
+      "loadMore": "加载更多",
+      "moreFailed": "无法加载更多。{message}"
     }
   },
   "activity": {
@@ -1070,7 +1080,8 @@
       "approved": "已批准",
       "denied": "已拒绝",
       "withdrawn": "已撤回"
-    }
+    },
+    "more": "已显示 {shown} 条，共 {total} 条。"
   },
   "runGrants": {
     "title": "临时运行授权",
@@ -1109,6 +1120,8 @@
     "minutes": "{minutes} 分钟",
     "purpose": "原因",
     "send": "发出授权",
-    "cancel": "取消"
+    "cancel": "取消",
+    "pickRun": "选择运行",
+    "runEnded": "你选择的运行已经结束。请重新选择运行，并重新填写原因。"
   }
 }

@@ -7,10 +7,12 @@ import type {
   CollabExecutionCapacity,
   CollabMemberResources,
   CollabRunGrants,
+  CollabServiceCandidates,
 } from "@/lib/collab/client"
 import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
 
 import { useServerAnswer, type ServerAnswer } from "./use-server-answer"
+import { useServerPages, type ServerPages } from "./use-server-pages"
 
 type Context = CurrentCollabContext | null
 
@@ -27,22 +29,45 @@ export function useMemberResources(
   )
 }
 
-export function useDepartures(context: Context): ServerAnswer<CollabDepartures> {
-  return useServerAnswer(context, "departures", ["membership"], (current, signal) =>
-    current.client.listDepartures(current.orgId, { signal })
-  )
+export function useDepartures(context: Context): ServerPages<CollabDepartures> {
+  return useServerPages<CollabDepartures>(context, {
+    question: "departures",
+    changedBy: ["membership"],
+    nextOf: (page) => page.nextCursor,
+    ask: (current, page) => current.client.listDepartures(current.orgId, page),
+  })
+}
+
+/** Who may take `serviceId` over: a seat or an organization role changes it. */
+export function useServiceCandidates(
+  context: Context,
+  serviceId: string
+): ServerPages<CollabServiceCandidates> {
+  return useServerPages<CollabServiceCandidates>(context, {
+    question: JSON.stringify(["service-candidates", serviceId]),
+    changedBy: ["membership"],
+    nextOf: (page) => page.nextCursor,
+    ask: (current, page) =>
+      current.client.listTeamServiceCandidates(current.orgId, serviceId, page),
+  })
 }
 
 /** Nothing announces a run starting or ending, so callers offer a re-read. */
-export function useExecutionCapacity(context: Context): ServerAnswer<CollabExecutionCapacity> {
-  return useServerAnswer(context, "capacity", ["membership"], (current, signal) =>
-    current.client.getExecutionCapacity(current.orgId, { signal })
-  )
+export function useExecutionCapacity(context: Context): ServerPages<CollabExecutionCapacity> {
+  return useServerPages<CollabExecutionCapacity>(context, {
+    question: "capacity",
+    changedBy: ["membership"],
+    nextOf: (page) => page.nextCursor,
+    ask: (current, page) => current.client.getExecutionCapacity(current.orgId, page),
+  })
 }
 
-/** This person's own runs, and access to a run they gave or got. */
-export function useRunGrants(context: Context): ServerAnswer<CollabRunGrants> {
-  return useServerAnswer(context, "run-grants", ["run_grant", "membership"], (current, signal) =>
-    current.client.listRunGrants(current.orgId, { signal })
+/** This person's own runs in a workspace, and access to a run there they gave or got. */
+export function useRunGrants(context: Context, workspaceId: string): ServerAnswer<CollabRunGrants> {
+  return useServerAnswer(
+    context,
+    JSON.stringify(["run-grants", workspaceId]),
+    ["run_grant", "membership"],
+    (current, signal) => current.client.listRunGrants(current.orgId, { workspaceId, signal })
   )
 }

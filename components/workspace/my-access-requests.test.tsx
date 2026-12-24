@@ -35,12 +35,19 @@ const resolver = (client: Record<string, jest.Mock>, orgId = "org_a") => {
   return async () => context
 }
 
+const page = (requests: object[], over: object = {}) => ({
+  requests,
+  total: requests.length,
+  nextCursor: null,
+  ...over,
+})
+
 beforeEach(() => jest.clearAllMocks())
 
 it("asks for a seat, then shows it waiting and lets it be withdrawn", async () => {
   let rows: object[] = []
   const client = {
-    listAccessRequests: jest.fn(async () => rows),
+    listAccessRequests: jest.fn(async () => page(rows)),
     requestWorkspaceAccess: jest.fn(async () => {
       rows = [request()]
     }),
@@ -72,10 +79,9 @@ it("asks for a seat, then shows it waiting and lets it be withdrawn", async () =
 
 it("shows why a request was refused and lets the person ask again", async () => {
   const client = {
-    listAccessRequests: jest.fn(async () => [
-      request({ status: "denied", decisionReason: "ask Mia" }),
-      request({ id: "war_0" }),
-    ]),
+    listAccessRequests: jest.fn(async () =>
+      page([request({ status: "denied", decisionReason: "ask Mia" }), request({ id: "war_0" })])
+    ),
     requestWorkspaceAccess: jest.fn(async () => {
       throw new CollabError(409, "access_already_held", "access_already_held")
     }),
@@ -94,10 +100,12 @@ it("shows why a request was refused and lets the person ask again", async () => 
 
 it("lists every request without a workspace, and offers no form there", async () => {
   const client = {
-    listAccessRequests: jest.fn(async () => [
-      request({ status: "approved", grantedRole: "viewer", grantedExpiresAt: 9 }),
-      request({ id: "war_2", workspaceId: "w2", status: "approved", grantedRole: "member" }),
-    ]),
+    listAccessRequests: jest.fn(async () =>
+      page([
+        request({ status: "approved", grantedRole: "viewer", grantedExpiresAt: 9 }),
+        request({ id: "war_2", workspaceId: "w2", status: "approved", grantedRole: "member" }),
+      ])
+    ),
   }
   const resolveContext = resolver(client)
   render(<MyAccessRequests orgId="org_a" workspaceId={null} resolveContext={resolveContext} />)
@@ -109,9 +117,48 @@ it("lists every request without a workspace, and offers no form there", async ()
 })
 
 it("asks nothing of another organization's server", async () => {
-  const listAccessRequests = jest.fn(async () => [])
+  const listAccessRequests = jest.fn(async () => page([]))
   const resolveContext = jest.fn(resolver({ listAccessRequests }, "org_b"))
   render(<MyAccessRequests orgId="org_a" workspaceId="w1" resolveContext={resolveContext} />)
   await waitFor(() => expect(resolveContext).toHaveBeenCalled())
   expect(listAccessRequests).not.toHaveBeenCalled()
+})
+
+it("reaches requests older than the first page (A05)", async () => {
+  const listAccessRequests = jest.fn(async (_org: string, { cursor }: { cursor?: string }) =>
+    cursor
+      ? page([request({ id: "war_old" })], { total: 201 })
+      : page([request()], { total: 201, nextCursor: "p2" })
+  )
+  render(
+    <MyAccessRequests
+      orgId="org_a"
+      workspaceId={null}
+      resolveContext={resolver({ listAccessRequests })}
+    />
+  )
+  expect(await screen.findByText("more(1,201)")).toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "serverList.loadMore" }))
+  expect(await screen.findByTestId("my-access-request-war_old")).toBeInTheDocument()
+  expect(screen.getByTestId("my-access-request-war_1")).toBeInTheDocument()
+})
+
+it("says when what it shows is from before a failed read (A06)", async () => {
+  const listAccessRequests = jest
+    .fn()
+    .mockResolvedValueOnce(page([request()]))
+    .mockRejectedValue(new CollabError(500, "down"))
+  render(
+    <MyAccessRequests
+      orgId="org_a"
+      workspaceId="w1"
+      resolveContext={resolver({
+        listAccessRequests,
+        withdrawAccessRequest: jest.fn(async () => undefined),
+      })}
+    />
+  )
+  fireEvent.click(await screen.findByRole("button", { name: "withdraw" }))
+  expect(await screen.findByTestId("server-list-stale")).toHaveTextContent("serverList.stale(date(")
+  expect(screen.getByTestId("my-access-request-war_1")).toBeInTheDocument()
 })

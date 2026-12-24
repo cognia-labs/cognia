@@ -1558,24 +1558,48 @@ describe("membership administration (grant routes)", () => {
         method: init?.method,
         ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}),
       })
-      return jsonResponse({ results: ["r"], workspaces: ["w"], requests: ["q"] })
+      // What an older server says: one page, and no counts.
+      return jsonResponse({
+        results: ["r"],
+        workspaces: [{ workspaceId: "w", holders: ["h"] }],
+        requests: ["q"],
+        items: ["i"],
+        services: [{ state: "active" }, { state: "paused_by_admin" }],
+        sealedStorage: [],
+        pausedServices: ["s", "s2"],
+      })
     }
     const c = client(fetchImpl)
     const seats = { userIds: ["usr_a"], role: "viewer" as const, expiresAt: 9, reason: "r" }
     await expect(c.assignWorkspaceMembers(ORG, "w/1", seats)).resolves.toEqual(["r"])
-    await expect(c.listWorkspaceHolders(ORG, { q: "Cleo", role: "viewer" })).resolves.toEqual(["w"])
+    await expect(c.listWorkspaceHolders(ORG, { q: "Cleo", role: "viewer" })).resolves.toEqual([
+      { workspaceId: "w", holders: ["h"], total: 1 },
+    ])
     await c.explainAccess(ORG, { userId: "usr_a", workspaceId: "w/1" })
     await c.requestWorkspaceAccess(ORG, "w/1", { role: "member", note: "why" })
-    await expect(c.listAccessRequests(ORG, { mine: true })).resolves.toEqual(["q"])
-    await c.listAccessRequests(ORG, { workspaceId: "w/1", status: "pending" })
+    await expect(c.listAccessRequests(ORG, { mine: true })).resolves.toMatchObject({
+      requests: ["q"],
+      total: 1,
+    })
+    await c.listAccessRequests(ORG, { workspaceId: "w/1", status: "pending", cursor: "a+b" })
     await c.listAccessRequests(ORG)
     await c.reviewAccessRequest(ORG, "war_1", { decision: "deny", reason: "no" })
     await c.withdrawAccessRequest(ORG, "war_1")
-    await c.listAccessReviews(ORG, { workspaceId: "w/1" })
+    await expect(c.listAccessReviews(ORG, { workspaceId: "w/1" })).resolves.toMatchObject({
+      total: 1,
+      elsewhere: [],
+    })
     await c.confirmAccessReview(ORG, { userId: "usr_a", role: "admin", reason: "yes" })
     await c.setAccessReviewPolicy(ORG, { periodDays: null, reason: "off" })
-    await c.getMemberResources(ORG, "usr/a")
-    await c.listDepartures(ORG)
+    await expect(c.getMemberResources(ORG, "usr/a")).resolves.toMatchObject({
+      activeServicesTotal: 1,
+      pausedServicesTotal: 1,
+    })
+    await expect(c.listDepartures(ORG, { cursor: "2" })).resolves.toMatchObject({
+      sealedStorageTotal: 0,
+      pausedServicesTotal: 2,
+    })
+    await c.listTeamServiceCandidates(ORG, "svc/1")
     await c.handOverTeamService(ORG, "svc/1", {
       responsibleUserId: "usr_b",
       revision: 2,
@@ -1583,6 +1607,7 @@ describe("membership administration (grant routes)", () => {
     })
     await c.getExecutionCapacity(ORG)
     await c.listRunGrants(ORG)
+    await c.listRunGrants(ORG, { workspaceId: "w/1" })
     await c.offerRunGrant(ORG, {
       runId: "r",
       recipientId: "usr_b",
@@ -1602,7 +1627,10 @@ describe("membership administration (grant routes)", () => {
         body: { role: "member", note: "why" },
       },
       { path: "access-requests?mine=true", method: undefined },
-      { path: "access-requests?workspaceId=w%2F1&status=pending", method: undefined },
+      {
+        path: "access-requests?workspaceId=w%2F1&status=pending&cursor=a%2Bb",
+        method: undefined,
+      },
       { path: "access-requests", method: undefined },
       {
         path: "access-requests/war_1/review",
@@ -1623,7 +1651,8 @@ describe("membership administration (grant routes)", () => {
         body: { periodDays: null, reason: "off" },
       },
       { path: "members/usr%2Fa/resources", method: undefined },
-      { path: "departures", method: undefined },
+      { path: "departures?cursor=2", method: undefined },
+      { path: "team-services/svc%2F1/candidates", method: undefined },
       {
         path: "team-services/svc%2F1/handover",
         method: "POST",
@@ -1631,6 +1660,7 @@ describe("membership administration (grant routes)", () => {
       },
       { path: "execution-capacity", method: undefined },
       { path: "run-grants", method: "POST", body: { operation: "list" } },
+      { path: "run-grants?workspaceId=w%2F1", method: "POST", body: { operation: "list" } },
       {
         path: "run-grants",
         method: "POST",

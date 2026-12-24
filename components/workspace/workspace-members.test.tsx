@@ -252,7 +252,7 @@ describe("WorkspaceMembers", () => {
       // The ownerless-conversations section reads on mount for an org admin.
       client: {
         listOwnerlessSessions: jest.fn(async () => []),
-        listAccessRequests: jest.fn(async () => []),
+        listAccessRequests: jest.fn(async () => ({ requests: [], total: 0, nextCursor: null })),
         getMemberResources: async () => ({
           storageActive: true,
           sealedStorage: [],
@@ -260,7 +260,13 @@ describe("WorkspaceMembers", () => {
           runGrants: 0,
           services: [],
         }),
-        listAccessReviews: jest.fn(async () => ({ periodDays: null, items: [], truncated: false })),
+        listAccessReviews: jest.fn(async () => ({
+          periodDays: null,
+          items: [],
+          total: 0,
+          nextCursor: null,
+          elsewhere: [],
+        })),
         seatReminderDays: jest.fn(async () => 7),
         ...client,
       } as unknown as CurrentCollabContext["client"],

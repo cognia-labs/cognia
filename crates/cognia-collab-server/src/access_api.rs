@@ -21,6 +21,7 @@ use crate::{
     auth::{caller_membership, grant_covers, readable_scope, verify_grant, AuthError},
     feed::FeedFrame,
     notifications::{self, Draft, NotificationKind, NotificationSubject},
+    paging,
     store::{
         access::{AccessDecision, AccessFacts, AccessRequest, AccessRequestQuery, AccessRequestStatus, WorkspaceHolders},
         StoreError, WorkspaceState,
@@ -320,11 +321,15 @@ struct RequestsQuery {
     mine: bool,
     workspace_id: Option<String>,
     status: Option<AccessRequestStatus>,
+    cursor: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct RequestsResponse {
     requests: Vec<AccessRequest>,
+    total: i64,
+    next_cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -382,8 +387,9 @@ async fn request_access(
     Ok((StatusCode::CREATED, Json(request)))
 }
 
-/// The caller's own requests, or those they may decide: an org manager's are
-/// the whole organization's, a maintainer's their own workspaces'.
+/// The caller's own requests, the newest first, or those they may decide, the
+/// longest waiting first: an org manager's are the whole organization's, a
+/// maintainer's their own workspaces'.
 async fn list_requests(
     State(state): State<AppState>, Path(org_id): Path<String>, Query(query): Query<RequestsQuery>, headers: HeaderMap,
 ) -> Result<Json<RequestsResponse>, Failure> {
@@ -397,7 +403,12 @@ async fn list_requests(
     if !grant_covers(&claims, named.as_deref()) {
         return Err(AuthError::Forbidden.into());
     }
-    let mut filter = AccessRequestQuery { status: query.status, ..Default::default() };
+    let mut filter = AccessRequestQuery {
+        status: query.status,
+        oldest_first: !query.mine,
+        after: paging::decode(query.cursor.as_deref())?,
+        ..Default::default()
+    };
     if query.mine {
         if claims.workspace_id.is_none() {
             // Someone removed from the organization reads nothing.
@@ -422,7 +433,8 @@ async fn list_requests(
             filter.workspace_ids = Some(managed);
         }
     }
-    Ok(Json(RequestsResponse { requests: state.store.list_access_requests(&org_id, &filter).await? }))
+    let page = state.store.list_access_requests(&org_id, &filter).await?;
+    Ok(Json(RequestsResponse { requests: page.requests, total: page.total, next_cursor: page.next.as_ref().map(paging::encode) }))
 }
 
 async fn review_request(
@@ -658,7 +670,7 @@ mod tests {
         }
         let plain = json!({"workspaces": [{"workspaceId": "w", "holders": [
             {"userId": PLAIN, "displayName": "Pat 100%", "role": "member", "expiresAt": plane.now + DAY},
-        ]}]});
+        ], "total": 1}]});
         for query in ["q=pAt", "q=0%25", "q=CCCCCCCC", "q=pat&role=member"] {
             assert_eq!(plane.get(&format!("workspace-seats?{query}"), OWNER).await.1, plain, "{query}");
         }
@@ -667,7 +679,7 @@ mod tests {
             assert_eq!(plane.get(&format!("workspace-seats?{query}"), OWNER).await.1, json!({"workspaces": []}), "{query}");
         }
         let (_, viewers) = plane.get("workspace-seats?role=viewer", OWNER).await;
-        assert_eq!(viewers, json!({"workspaces": [{"workspaceId": "x", "holders": [{"userId": GUEST, "displayName": "Gus", "role": "viewer"}]}]}));
+        assert_eq!(viewers, json!({"workspaces": [{"workspaceId": "x", "holders": [{"userId": GUEST, "displayName": "Gus", "role": "viewer"}], "total": 1}]}));
     }
 
     async fn requests(plane: &Plane) {
@@ -706,9 +718,9 @@ mod tests {
             ("access-requests?mine=true", EXTRA), ("access-requests?workspaceId=w&status=pending", MAINT),
             ("access-requests?status=pending", MAINT), ("access-requests", OWNER),
         ] {
-            assert_eq!(plane.get(path, user).await, (StatusCode::OK, json!({"requests": [asked]})), "{path}");
+            assert_eq!(plane.get(path, user).await, (StatusCode::OK, json!({"requests": [asked], "total": 1, "nextCursor": null})), "{path}");
         }
-        assert_eq!(plane.get("access-requests?status=denied", OWNER).await.1, json!({"requests": []}));
+        assert_eq!(plane.get("access-requests?status=denied", OWNER).await.1, json!({"requests": [], "total": 0, "nextCursor": null}));
         for (path, user) in [("access-requests?workspaceId=w", PLAIN), ("access-requests", PLAIN), ("access-requests?workspaceId=x", MAINT), ("access-requests?mine=true", OUTSIDER)] {
             assert_eq!(plane.get(path, user).await.0, StatusCode::FORBIDDEN, "{path}");
         }
@@ -805,6 +817,32 @@ mod tests {
         seats(plane).await;
         requests(plane).await;
         reminders(plane).await;
+        long_histories(plane).await;
+    }
+
+    /// Nothing has to be decided to reach what lies past the first page (A05).
+    async fn long_histories(plane: &Plane) {
+        let count = |body: &Value| body["requests"].as_array().unwrap().len();
+        let before = plane.get("access-requests?mine=true", PLAIN).await.1["total"].as_i64().unwrap();
+        for turn in 0..=crate::paging::PAGE_ROWS as i64 {
+            let at = Plane::new(plane.state.clone(), plane.now + 1 + turn / 2);
+            let (status, asked) = at.call("POST", "workspaces/x/access-requests", PLAIN, json!({"role": "viewer"})).await;
+            assert_eq!(status, StatusCode::CREATED, "{asked}");
+            let id = asked["id"].as_str().unwrap();
+            assert_eq!(at.call("POST", &format!("access-requests/{id}/withdraw"), PLAIN, json!({})).await.0, StatusCode::OK);
+        }
+        for (path, user, newest_first) in [("access-requests?mine=true", PLAIN, true), ("access-requests?workspaceId=x", OWNER, false)] {
+            let (_, first) = plane.get(path, user).await;
+            assert_eq!(count(&first), crate::paging::PAGE_ROWS, "{path}");
+            let (_, last) = plane.get(&format!("{path}&cursor={}", first["nextCursor"].as_str().unwrap()), user).await;
+            assert_eq!((count(&first) + count(&last)) as i64, first["total"].as_i64().unwrap(), "{path}");
+            assert_eq!((&last["nextCursor"], &last["total"]), (&Value::Null, &first["total"]));
+            let rows: Vec<(i64, &str)> = first["requests"].as_array().unwrap().iter().chain(last["requests"].as_array().unwrap())
+                .map(|row| (row["createdAt"].as_i64().unwrap(), row["id"].as_str().unwrap())).collect();
+            assert!(rows.windows(2).all(|pair| if newest_first { pair[0] > pair[1] } else { pair[0] < pair[1] }), "{path}");
+        }
+        assert_eq!(plane.get("access-requests?mine=true", PLAIN).await.1["total"], before + 1 + crate::paging::PAGE_ROWS as i64);
+        assert_eq!(plane.get("access-requests?mine=true&cursor=7", PLAIN).await.0, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
@@ -917,7 +955,7 @@ mod tests {
         reminders(&plane).await;
 
         // Another tenant sees none of it.
-        assert!(store.list_access_requests("org_other", &AccessRequestQuery::default()).await.unwrap().is_empty());
+        assert_eq!(store.list_access_requests("org_other", &AccessRequestQuery::default()).await.unwrap(), Default::default());
         // Rows of the kinds 0037 added survive the migrations every boot replays.
         let kinds: i64 = sql.query_one("SELECT count(*) FROM collab_notifications WHERE kind LIKE 'workspace.access_%'", &[]).await.unwrap().get(0);
         assert!(kinds > 0);

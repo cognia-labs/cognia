@@ -17,7 +17,7 @@ const capacity = {
   limits: { org: charge, member: charge, maxRuns: 4, maxMemberRuns: 2 },
   held,
   members: [{ userId: "usr_a", displayName: "Ann", held }],
-  truncated: false,
+  nextCursor: null,
 }
 function setup(getExecutionCapacity: jest.Mock) {
   const context = {
@@ -78,4 +78,18 @@ it("keeps the last reading beside a failed refresh", async () => {
     "failed(errors.server(down))"
   )
   expect(screen.getByTestId("execution-capacity-usr_a")).toBeInTheDocument()
+})
+
+it("reaches the members after the first page (A09)", async () => {
+  const read = jest.fn(async (_org: string, { cursor }: { cursor?: string }) =>
+    cursor
+      ? { ...capacity, members: [{ userId: "usr_z", displayName: "Zoe", held }] }
+      : { ...capacity, nextCursor: "p2" }
+  )
+  setup(read)
+  expect(await screen.findByText("membersMore")).toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "serverList.loadMore" }))
+  expect(await screen.findByTestId("execution-capacity-usr_z")).toBeInTheDocument()
+  expect(screen.getByTestId("execution-capacity-usr_a")).toBeInTheDocument()
+  expect(screen.queryByText("membersMore")).toBeNull()
 })

@@ -378,8 +378,12 @@ pub enum RunGrant {
         device_id: String,
         action: cognia_tenant_auth::private_actions::PrivateAction,
     },
-    /// The caller's own active runs, and every live grant they gave or got.
-    List,
+    /// The caller's own active runs, and every live grant they gave or got:
+    /// in one workspace, or anywhere in the organization.
+    List {
+        #[serde(skip)]
+        workspace_id: Option<String>,
+    },
 }
 
 impl RunGrant {
@@ -416,12 +420,13 @@ pub(super) async fn run_grant(
     let mut client = store.client().await?;
     let tx = store.scoped(&mut client, org).await?;
     let output = match (host, request) {
-        (None, RunGrant::List) => {
+        (None, RunGrant::List { workspace_id }) => {
             let runs: Vec<Value> = tx.query("SELECT operation_id,workspace_id,host_id,
                     floor(extract(epoch from created_at)*1000)::bigint
                 FROM org_capacity_reservations WHERE org_id=$1 AND owner_id=$2 AND state='active'
-                AND workspace_id IS NOT NULL ORDER BY created_at DESC,operation_id LIMIT 500",
-                &[&org, &actor]).await.map_err(db)?.iter().map(|row| json!({
+                AND workspace_id IS NOT NULL AND ($3::text IS NULL OR workspace_id=$3)
+                ORDER BY created_at DESC,operation_id LIMIT 500",
+                &[&org, &actor, &workspace_id]).await.map_err(db)?.iter().map(|row| json!({
                     "runId":row.get::<_,String>(0),"workspaceId":row.get::<_,String>(1),
                     "hostId":row.get::<_,String>(2),"startedAt":row.get::<_,i64>(3)})).collect();
             let grants: Vec<Value> = tx.query(&format!("SELECT g.grant_id,g.owner_id=$2,r.operation_id,r.workspace_id,r.host_id,
@@ -429,9 +434,9 @@ pub(super) async fn run_grant(
                     (SELECT display_name FROM users WHERE id=CASE WHEN g.owner_id=$2 THEN g.recipient_id ELSE g.owner_id END),g.actions,g.purpose,floor(extract(epoch from g.not_after)*1000)::bigint,
                     floor(extract(epoch from g.recipient_confirmed_at)*1000)::bigint,
                     CASE WHEN g.recipient_id=$2 THEN g.device_id END
-                FROM {LIVE_GRANT} AND $2 IN (g.owner_id,g.recipient_id)
+                FROM {LIVE_GRANT} AND $2 IN (g.owner_id,g.recipient_id) AND ($3::text IS NULL OR r.workspace_id=$3)
                 ORDER BY g.not_after,g.grant_id LIMIT 500"),
-                &[&org, &actor]).await.map_err(db)?.iter().map(|row| json!({
+                &[&org, &actor, &workspace_id]).await.map_err(db)?.iter().map(|row| json!({
                     "grantId":row.get::<_,String>(0),
                     "direction":if row.get::<_,bool>(1) {"outgoing"} else {"incoming"},
                     "runId":row.get::<_,String>(2),"workspaceId":row.get::<_,String>(3),"hostId":row.get::<_,String>(4),

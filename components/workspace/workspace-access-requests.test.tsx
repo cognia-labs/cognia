@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { toast } from "sonner"
 
@@ -10,7 +10,9 @@ jest.mock("next-intl", () => ({
   useFormatter: () => ({ dateTime: (date: Date) => `date(${date.getTime()})` }),
 }))
 
+import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { CollabError, type CollabAccessRequest } from "@/lib/collab/client"
+import { publishCollabAccessSignal } from "@/lib/collab/feed"
 import { getNativeSelect } from "@/lib/testing/select-option"
 import { WorkspaceAccessRequests } from "./workspace-access-requests"
 
@@ -32,6 +34,13 @@ const request = (over: Partial<CollabAccessRequest> = {}): CollabAccessRequest =
   ...over,
 })
 
+const page = (requests: CollabAccessRequest[], over: object = {}) => ({
+  requests,
+  total: requests.length,
+  nextCursor: null,
+  ...over,
+})
+
 function admin(client: Record<string, jest.Mock>, over: object = {}) {
   return {
     status: "ready",
@@ -47,7 +56,7 @@ function admin(client: Record<string, jest.Mock>, over: object = {}) {
 beforeEach(() => jest.clearAllMocks())
 
 it("reads nothing for somebody who cannot decide, and stays silent when nobody waits", async () => {
-  const listAccessRequests = jest.fn(async () => [])
+  const listAccessRequests = jest.fn(async () => page([]))
   const { rerender } = render(
     <WorkspaceAccessRequests admin={admin({ listAccessRequests }, { canManageWorkspace: false })} />
   )
@@ -58,7 +67,10 @@ it("reads nothing for somebody who cannot decide, and stays silent when nobody w
 })
 
 it("approves with the role and end chosen here, then reads the list again", async () => {
-  const listAccessRequests = jest.fn().mockResolvedValueOnce([request()]).mockResolvedValue([])
+  const listAccessRequests = jest
+    .fn()
+    .mockResolvedValueOnce(page([request()]))
+    .mockResolvedValue(page([]))
   const reviewAccessRequest = jest.fn(async () => request({ status: "approved" }))
   const onReviewed = jest.fn()
   jest.spyOn(Date, "now").mockReturnValue(1_000)
@@ -99,7 +111,7 @@ it("approves with the role and end chosen here, then reads the list again", asyn
 })
 
 it("denies with the reason typed, and explains a request somebody else settled", async () => {
-  const listAccessRequests = jest.fn(async () => [request({ requesterName: "" })])
+  const listAccessRequests = jest.fn(async () => page([request({ requesterName: "" })]))
   const reviewAccessRequest = jest.fn(async () => {
     throw new CollabError(409, "request_already_resolved", "request_already_resolved")
   })
@@ -142,4 +154,46 @@ it("says when the list cannot be read", async () => {
   expect(await screen.findByTestId("access-requests-error")).toHaveTextContent(
     "accessRequests.failed(errors.server(down))"
   )
+})
+
+it("counts everybody who waits, and reaches the rest (A05)", async () => {
+  const listAccessRequests = jest.fn(async (_org: string, { cursor }: { cursor?: string }) =>
+    cursor
+      ? page([request({ id: "war_z" })], { total: 201 })
+      : page([request()], { total: 201, nextCursor: "p2" })
+  )
+  render(<WorkspaceAccessRequests admin={admin({ listAccessRequests })} />)
+  expect(await screen.findByText("accessRequests.title(201)")).toBeInTheDocument()
+  expect(screen.getByText("accessRequests.more(1,201)")).toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "serverList.loadMore" }))
+  expect(await screen.findByTestId("access-request-war_z")).toBeInTheDocument()
+})
+
+it("says when its rows are from before a failed read, and when nobody was waiting (A06)", async () => {
+  const failing = (first: CollabAccessRequest[]) =>
+    jest.fn().mockResolvedValueOnce(page(first)).mockRejectedValue(new CollabError(500, "down"))
+  const reviewAccessRequest = jest.fn(async () => request())
+  const { unmount } = render(
+    <WorkspaceAccessRequests
+      admin={admin({ listAccessRequests: failing([request()]), reviewAccessRequest })}
+    />
+  )
+  fireEvent.click(await screen.findByRole("button", { name: "accessRequests.deny" }))
+  expect(await screen.findByTestId("access-requests-stale")).toHaveTextContent(
+    "errors.server(down)"
+  )
+  expect(screen.getByTestId("access-request-war_1")).toBeInTheDocument()
+  unmount()
+
+  const listAccessRequests = failing([])
+  render(<WorkspaceAccessRequests admin={admin({ listAccessRequests })} />)
+  await waitFor(() => expect(listAccessRequests).toHaveBeenCalled())
+  act(() =>
+    publishCollabAccessSignal(getActiveAccountId(), {
+      reason: "changed",
+      entity: "access_request",
+    })
+  )
+  // An empty list that could not be read again no longer means nobody waits.
+  expect(await screen.findByTestId("access-requests-error")).toBeInTheDocument()
 })

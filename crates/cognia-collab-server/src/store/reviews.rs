@@ -22,6 +22,8 @@ pub struct ReviewItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_state: Option<WorkspaceState>,
     pub user_id: String,
     pub display_name: String,
@@ -43,10 +45,55 @@ pub struct ReviewItem {
     pub reviewers: BTreeSet<String>,
 }
 
+/// Where an item stands in the listing: how long it has been undecided, then
+/// whose it is.
+pub type ReviewKey = (i64, Option<String>, String);
+
 impl ReviewItem {
     fn undecided_since(&self) -> i64 {
         self.decided_at.unwrap_or(self.granted_at)
     }
+
+    pub fn key(&self) -> ReviewKey {
+        (self.undecided_since(), self.workspace_id.clone(), self.user_id.clone())
+    }
+}
+
+/// Reviews of one workspace a maintainer did not ask about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewPlace {
+    pub workspace_id: String,
+    pub workspace_name: String,
+    pub count: usize,
+}
+
+/// What waits for one reviewer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DueReviews {
+    /// The longest undecided first.
+    pub items: Vec<ReviewItem>,
+    /// Where else something waits for a maintainer who asked about one
+    /// workspace. They have no list of the whole organization to find it in;
+    /// its managers do, so nothing is said here for them.
+    pub elsewhere: Vec<ReviewPlace>,
+}
+
+/// Split what a maintainer answers for into the workspace asked about and the
+/// rest.
+fn split_places(items: Vec<ReviewItem>, workspace: Option<&str>) -> DueReviews {
+    let items = in_order(items);
+    let Some(workspace) = workspace else { return DueReviews { items, elsewhere: Vec::new() } };
+    let (here, others): (Vec<_>, Vec<_>) = items.into_iter().partition(|item| item.workspace_id.as_deref() == Some(workspace));
+    let mut elsewhere: Vec<ReviewPlace> = Vec::new();
+    for item in others {
+        let Some(workspace_id) = item.workspace_id else { continue };
+        match elsewhere.iter_mut().find(|place| place.workspace_id == workspace_id) {
+            Some(place) => place.count += 1,
+            None => elsewhere.push(ReviewPlace { workspace_id, workspace_name: item.workspace_name.unwrap_or_default(), count: 1 }),
+        }
+    }
+    DueReviews { items: here, elsewhere }
 }
 
 /// Who may answer for anybody's standing in the organization right now.
@@ -87,7 +134,7 @@ fn directory_grants(directory: &Directory, item: &ReviewItem) -> bool {
 }
 
 fn in_order(mut items: Vec<ReviewItem>) -> Vec<ReviewItem> {
-    items.sort_by(|a, b| (a.undecided_since(), &a.workspace_id, &a.user_id).cmp(&(b.undecided_since(), &b.workspace_id, &b.user_id)));
+    items.sort_by_cached_key(ReviewItem::key);
     items
 }
 
@@ -123,6 +170,10 @@ pub trait ReviewStore: Send + Sync {
     /// answer for, the longest undecided first.
     async fn due_reviews(&self, org_id: &str, now: i64) -> Result<Vec<ReviewItem>, StoreError>;
 
+    /// The part of [`Self::due_reviews`] `reviewer` answers for, in `workspace`
+    /// or anywhere. Reads what they may answer for, not the organization.
+    async fn due_reviews_of(&self, org_id: &str, reviewer: &str, workspace: Option<&str>, now: i64) -> Result<DueReviews, StoreError>;
+
     /// Keep one standing as the caller saw it. `Forbidden` unless they answer
     /// for it, `Refused("review_subject_changed")` when its role is another
     /// or it has an end by now. Commits with its audit row.
@@ -157,10 +208,12 @@ impl Tables {
     fn reviewable(&self, org_id: &str, now: i64) -> Vec<ReviewItem> {
         let item = |workspace_id: Option<&str>, user_id: &str, role: &str| {
             let decision = self.last_decision(org_id, workspace_id, user_id);
+            let workspace = workspace_id.and_then(|id| self.workspaces.get(&(org_id.to_owned(), id.to_owned())));
             let kept_by = decision.filter(|event| event.action.ends_with(".reviewed")).map(|event| event.actor_user_id.clone());
             ReviewItem {
                 workspace_id: workspace_id.map(str::to_owned),
-                workspace_state: workspace_id.and_then(|id| self.workspaces.get(&(org_id.to_owned(), id.to_owned()))).map(|workspace| workspace.state),
+                workspace_name: workspace.map(|workspace| workspace.name.clone()),
+                workspace_state: workspace.map(|workspace| workspace.state),
                 user_id: user_id.to_owned(),
                 display_name: self.users.get(user_id).cloned().unwrap_or_default(),
                 role: role.to_owned(),
@@ -223,6 +276,16 @@ impl ReviewStore for InMemoryStore {
         Ok(in_order(tables.reviewable(org_id, now).into_iter().filter(|item| item.undecided_since() <= cutoff).collect()))
     }
 
+    async fn due_reviews_of(&self, org_id: &str, reviewer: &str, workspace: Option<&str>, now: i64) -> Result<DueReviews, StoreError> {
+        let mut items = self.due_reviews(org_id, now).await?;
+        items.retain(|item| item.reviewers.contains(reviewer));
+        let manages = self.tables.read().active_org_role(org_id, reviewer).is_some_and(OrgRole::can_traverse_workspaces);
+        if manages && workspace.is_some() {
+            items.retain(|item| item.workspace_id.as_deref() == workspace);
+        }
+        Ok(split_places(items, workspace))
+    }
+
     async fn keep_standing(
         &self, org_id: &str, workspace_id: Option<&str>, user_id: &str, role: &str, context: AuthorizationContext,
     ) -> Result<(), StoreError> {
@@ -280,39 +343,49 @@ fn db(error: tokio_postgres::Error) -> StoreError {
     StoreError::Database(error.to_string())
 }
 
-/// One reviewable standing, whether it is due or not.
-struct Subject<'a> {
-    workspace_id: Option<&'a str>,
-    user_id: &'a str,
+/// Which reviewable standing to read.
+enum Reach<'a> {
+    /// All of it undecided since `cutoff`.
+    Org { cutoff: i64 },
+    /// Of that, one workspace's seats.
+    Workspace { cutoff: i64, id: &'a str },
+    /// Of that, the guests below maintainer in these: what their maintainers
+    /// are asked about.
+    Guests { cutoff: i64, of: &'a [String] },
+    /// One standing, due or not.
+    One { workspace_id: Option<&'a str>, user_id: &'a str },
 }
 
-/// The reviewable standing undecided since `cutoff`, or the one of `only`.
 async fn pg_reviewable(
-    tx: &tokio_postgres::Transaction<'_>, org_id: &str, cutoff: i64, only: Option<Subject<'_>>, now: i64,
+    tx: &tokio_postgres::Transaction<'_>, org_id: &str, reach: Reach<'_>, now: i64,
 ) -> Result<Vec<ReviewItem>, StoreError> {
-    let (one, workspace, user) = match &only {
-        Some(subject) => (true, subject.workspace_id, Some(subject.user_id)),
-        None => (false, None, None),
+    let (cutoff, workspaces, guests_only, one, workspace, user) = match reach {
+        Reach::Org { cutoff } => (cutoff, None, false, false, None, None),
+        Reach::Workspace { cutoff, id } => (cutoff, Some(vec![id]), false, false, None, None),
+        Reach::Guests { cutoff, of } => (cutoff, Some(of.iter().map(String::as_str).collect()), true, false, None, None),
+        Reach::One { workspace_id, user_id } => (0, None, false, true, workspace_id, Some(user_id)),
     };
     let rows = tx.query(
         "SELECT s.*, COALESCE(u.display_name, '') AS display_name, k.display_name AS reviewer_name FROM ( \
-           SELECT m.workspace_id, w.state, m.user_id, m.role, o.user_id IS NULL AS guest, m.created_at, m.decided_at, m.reviewed_by_user_id \
+           SELECT m.workspace_id, w.name AS workspace_name, w.state, m.user_id, m.role, o.user_id IS NULL AS guest, m.created_at, m.decided_at, m.reviewed_by_user_id \
            FROM workspace_memberships m \
            JOIN workspaces w ON w.org_id = m.org_id AND w.id = m.workspace_id AND w.state <> 'retired' \
            LEFT JOIN org_memberships o ON o.org_id = m.org_id AND o.user_id = m.user_id \
            WHERE m.org_id = $1 AND m.expires_at IS NULL AND o.paused_at IS NULL AND (m.role = 'maintainer' OR o.user_id IS NULL) \
+             AND ($6::text[] IS NULL OR m.workspace_id = ANY($6)) AND NOT ($7 AND (m.role = 'maintainer' OR o.user_id IS NOT NULL)) \
            UNION ALL \
-           SELECT NULL, NULL, user_id, role, false, created_at, decided_at, reviewed_by_user_id FROM org_memberships \
-           WHERE org_id = $1 AND role IN ('owner', 'admin') AND paused_at IS NULL \
+           SELECT NULL, NULL, NULL, user_id, role, false, created_at, decided_at, reviewed_by_user_id FROM org_memberships \
+           WHERE org_id = $1 AND role IN ('owner', 'admin') AND paused_at IS NULL AND $6::text[] IS NULL \
          ) s LEFT JOIN users u ON u.id = s.user_id LEFT JOIN users k ON k.id = s.reviewed_by_user_id \
          WHERE CASE WHEN $3 THEN s.user_id = $5 AND s.workspace_id IS NOT DISTINCT FROM $4 \
                     ELSE COALESCE(s.decided_at, s.created_at) <= $2 END",
-        &[&org_id, &cutoff, &one, &workspace, &user],
+        &[&org_id, &cutoff, &one, &workspace, &user, &workspaces, &guests_only],
     ).await.map_err(db)?;
     let mut items = Vec::with_capacity(rows.len());
     for row in &rows {
         items.push(ReviewItem {
             workspace_id: row.get("workspace_id"),
+            workspace_name: row.get("workspace_name"),
             workspace_state: row.get::<_, Option<&str>>("state").map(WorkspaceState::parse).transpose()?,
             user_id: row.get("user_id"),
             display_name: row.get("display_name"),
@@ -389,7 +462,31 @@ impl ReviewStore for PgStore {
         let mut client = self.client().await?;
         let tx = self.scoped(&mut client, org_id).await?;
         let Some(days) = pg_review_period(&tx, org_id).await? else { return Ok(Vec::new()) };
-        pg_reviewable(&tx, org_id, now - i64::from(days) * DAY_MS, None, now).await.map(in_order)
+        pg_reviewable(&tx, org_id, Reach::Org { cutoff: now - i64::from(days) * DAY_MS }, now).await.map(in_order)
+    }
+
+    async fn due_reviews_of(&self, org_id: &str, reviewer: &str, workspace: Option<&str>, now: i64) -> Result<DueReviews, StoreError> {
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org_id).await?;
+        let Some(days) = pg_review_period(&tx, org_id).await? else { return Ok(DueReviews::default()) };
+        let cutoff = now - i64::from(days) * DAY_MS;
+        let row = tx.query_opt(
+            "SELECT o.role, ARRAY(SELECT m.workspace_id FROM workspace_memberships m WHERE m.org_id = o.org_id AND m.user_id = o.user_id \
+               AND m.role = 'maintainer' AND (m.expires_at IS NULL OR m.expires_at > $3)) \
+             FROM org_memberships o WHERE o.org_id = $1 AND o.user_id = $2 AND o.paused_at IS NULL",
+            &[&org_id, &reviewer, &now],
+        ).await.map_err(db)?;
+        let Some(row) = row else { return Ok(DueReviews::default()) };
+        let role = OrgRole::parse(row.get(0)).map_err(|error| StoreError::Corrupt(error.to_string()))?;
+        let maintained: Vec<String> = row.get(1);
+        let reach = match workspace {
+            Some(id) if role.can_traverse_workspaces() => Reach::Workspace { cutoff, id },
+            None if role.can_traverse_workspaces() => Reach::Org { cutoff },
+            _ => Reach::Guests { cutoff, of: &maintained },
+        };
+        let mut items = pg_reviewable(&tx, org_id, reach, now).await?;
+        items.retain(|item| item.reviewers.contains(reviewer));
+        Ok(split_places(items, workspace))
     }
 
     async fn keep_standing(
@@ -420,7 +517,7 @@ impl ReviewStore for PgStore {
         if held != role || ends {
             return Err(CHANGED);
         }
-        let item = pg_reviewable(&tx, org_id, 0, Some(Subject { workspace_id, user_id }), context.now).await?.pop();
+        let item = pg_reviewable(&tx, org_id, Reach::One { workspace_id, user_id }, context.now).await?.pop();
         if !item.is_some_and(|item| item.reviewers.contains(&context.actor_user_id)) {
             return Err(StoreError::Forbidden);
         }
@@ -472,7 +569,7 @@ mod tests {
 
     fn item(workspace: Option<&str>, user: &str, role: &str) -> ReviewItem {
         ReviewItem {
-            workspace_id: workspace.map(str::to_owned), workspace_state: None, user_id: user.into(), display_name: String::new(),
+            workspace_id: workspace.map(str::to_owned), workspace_name: workspace.map(str::to_uppercase), workspace_state: None, user_id: user.into(), display_name: String::new(),
             role: role.into(), guest: false, granted_at: 1, decided_at: None, reviewed_by_user_id: None, reviewed_by_name: None,
             reviewers: BTreeSet::new(),
         }
@@ -491,6 +588,17 @@ mod tests {
         assert_eq!(who(Some("w"), "admin", "maintainer"), Some(vec!["owner".to_owned()]));
         assert_eq!(who(None, "admin", "admin"), Some(vec!["owner".to_owned()]));
         assert_eq!(who(None, "owner", "owner"), None, "an only owner has nobody to ask");
+    }
+
+    #[test]
+    fn a_maintainer_asking_about_one_workspace_hears_where_else_they_are_awaited() {
+        let items = || vec![item(Some("w"), "a", "viewer"), item(Some("x"), "a", "viewer"), item(Some("x"), "b", "viewer"), item(Some("y"), "a", "viewer")];
+        let split = split_places(items(), Some("w"));
+        assert_eq!(split.items.iter().map(|item| item.workspace_id.as_deref().unwrap()).collect::<Vec<_>>(), ["w"]);
+        let place = |id: &str, count| ReviewPlace { workspace_id: id.into(), workspace_name: id.to_uppercase(), count };
+        assert_eq!(split.elsewhere, vec![place("x", 2), place("y", 1)]);
+        let all = split_places(items(), None);
+        assert_eq!((all.items.len(), all.elsewhere.len()), (4, 0));
     }
 
     #[test]

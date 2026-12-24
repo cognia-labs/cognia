@@ -26,6 +26,7 @@ import type { CollabAccessRequest, ReviewCollabAccessRequestInput } from "@/lib/
 import type { WorkspaceRole } from "@/types/identity"
 
 import { seatEndAt, SeatTermSelect, type SeatTerm } from "./seat-term-select"
+import { MorePages, StaleAnswer } from "./server-list-notes"
 
 export interface WorkspaceAccessRequestsProps {
   admin: Pick<
@@ -49,10 +50,8 @@ export function WorkspaceAccessRequests({
   const allowed =
     admin.status === "ready" && (admin.workspaceId ? admin.canManageWorkspace : admin.canManageOrg)
   const context = allowed ? admin.context : null
-  const { requests, error, reload } = useAccessRequests(context, {
-    mine: false,
-    workspaceId: admin.workspaceId,
-  })
+  const list = useAccessRequests(context, { mine: false, workspaceId: admin.workspaceId })
+  const { requests, total, error, reload } = list
 
   const describe = (cause: unknown) => {
     const { key, values } = membershipFailureMessage(toMembershipAdminFailure(cause))
@@ -77,10 +76,13 @@ export function WorkspaceAccessRequests({
   }
 
   if (!context) return null
-  if (error && !requests) {
+  if (error && !requests?.length) {
     return (
       <p role="alert" className="text-xs text-destructive" data-testid="access-requests-error">
-        {t("accessRequests.failed", { message: describe(error) })}
+        {t("accessRequests.failed", { message: describe(error) })}{" "}
+        <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={reload}>
+          {t("serverList.retry")}
+        </Button>
       </p>
     )
   }
@@ -94,8 +96,9 @@ export function WorkspaceAccessRequests({
       data-testid="workspace-access-requests"
     >
       <h3 id={headingId} className="text-sm font-medium">
-        {t("accessRequests.title", { count: requests.length })}
+        {t("accessRequests.title", { count: total })}
       </h3>
+      <StaleAnswer answer={list} data-testid="access-requests-stale" />
       <ul className="flex flex-col divide-y">
         {requests.map((request) => (
           <AccessRequestRow
@@ -108,6 +111,7 @@ export function WorkspaceAccessRequests({
           />
         ))}
       </ul>
+      <MorePages list={list} hint={t("accessRequests.more", { shown: requests.length, total })} />
     </section>
   )
 }

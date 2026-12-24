@@ -25,6 +25,7 @@ import { AccessReviews } from "./access-reviews"
 
 const guest: CollabReviewItem = {
   workspaceId: "w1",
+  workspaceName: "Mercury",
   workspaceState: "active",
   userId: "usr_gus",
   displayName: "Gus",
@@ -45,7 +46,9 @@ const admin: CollabReviewItem = {
 const answer = (items: CollabReviewItem[], over: object = {}) => ({
   periodDays: 180,
   items,
-  truncated: false,
+  total: items.length,
+  nextCursor: null,
+  elsewhere: [],
   ...over,
 })
 
@@ -122,6 +125,11 @@ it("gives a seat an end against the one that was shown, and removes one only aft
   const row = await screen.findByTestId("access-review-w1-usr_gus")
   type(row, "done soon")
   press(row, "accessReviews.limit")
+  // "Set an end" never submits a seat without one (A02).
+  fireEvent.click(await screen.findByTestId("workspace-renew-seat-term"))
+  expect(await screen.findByRole("option", { name: "termDays(30)" })).toBeInTheDocument()
+  expect(screen.queryByRole("option", { name: "termNone" })).toBeNull()
+  fireEvent.click(screen.getByRole("option", { name: "termDays(90)" }))
   fireEvent.click(await screen.findByTestId("workspace-renew-seat-confirm"))
   await waitFor(() =>
     expect(renewWorkspaceSeat).toHaveBeenCalledWith(context, {
@@ -165,7 +173,7 @@ it("offers an organization role one step down, and says who kept it last", async
   const { context } = setup(
     { listAccessReviews: jest.fn(async () => answer([admin, owner, archived])) },
     ORG_PAGE,
-    { workspaceName: (id) => `name-of-${id}`, onExplain }
+    { onExplain }
   )
   const row = await screen.findByTestId("access-review-org-usr_ada")
   expect(row).toHaveTextContent("Ada orgRole.admin")
@@ -188,7 +196,7 @@ it("offers an organization role one step down, and says who kept it last", async
   expect(within(own).getByRole("button", { name: "accessReviews.demoteOwner" })).toBeInTheDocument()
   // An archived workspace takes no new end; its seats can still go.
   const closed = screen.getByTestId("access-review-w1-usr_gus")
-  expect(closed).toHaveTextContent("accessReviews.seat(role.viewer,name-of-w1)")
+  expect(closed).toHaveTextContent("accessReviews.seat(role.viewer,Mercury)")
   type(closed, "r")
   expect(within(closed).getByRole("button", { name: "accessReviews.limit" })).toBeDisabled()
   expect(within(closed).getByRole("button", { name: "accessReviews.remove" })).toBeEnabled()
@@ -257,4 +265,37 @@ it("says when the list is from before a failed read, and nothing on a server wit
     }),
   })
   expect(await screen.findByTestId("access-reviews-error")).toHaveTextContent("errors.server(busy)")
+})
+
+it("counts everything that waits, and reaches the rest (A09)", async () => {
+  const listAccessReviews = jest.fn(async (_org: string, { cursor }: { cursor?: string }) =>
+    cursor
+      ? answer([{ ...guest, userId: "usr_z", displayName: "Zoe" }], { total: 201 })
+      : answer([guest], { total: 201, nextCursor: "p2" })
+  )
+  setup({ listAccessReviews })
+  expect(await screen.findByText("accessReviews.title(201)")).toBeInTheDocument()
+  expect(screen.getByText("accessReviews.more(1,201)")).toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "serverList.loadMore" }))
+  expect(await screen.findByTestId("access-review-w1-usr_z")).toBeInTheDocument()
+  expect(screen.getByTestId("access-review-w1-usr_gus")).toBeInTheDocument()
+})
+
+it("points at the other workspaces that wait for the same maintainer (A13)", async () => {
+  setup({
+    listAccessReviews: jest.fn(async () =>
+      answer([], {
+        elsewhere: [
+          { workspaceId: "w2", workspaceName: "Venus", count: 3 },
+          { workspaceId: "w3", workspaceName: "", count: 1 },
+        ],
+      })
+    ),
+  })
+  expect(
+    await screen.findByRole("link", { name: "accessReviews.elsewhereLink(Venus,3)" })
+  ).toHaveAttribute("href", expect.stringMatching(/id=w2&review=access#access-reviews$/))
+  expect(
+    screen.getByRole("link", { name: "accessReviews.elsewhereLink(w3,1)" })
+  ).toBeInTheDocument()
 })

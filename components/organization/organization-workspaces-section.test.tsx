@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { toast } from "sonner"
 
@@ -30,6 +30,7 @@ jest.mock("next-intl", () => ({
 
 import { putOrgMembership } from "@/lib/db/identity"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
+import { publishCollabAccessSignal } from "@/lib/collab/feed"
 import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
 import { __resetOrgCapabilitiesCacheForTesting } from "@/hooks/collab/use-org-capabilities"
 
@@ -307,12 +308,14 @@ describe("OrganizationWorkspacesSection", () => {
           ? [
               {
                 workspaceId: "proj_a",
+                total: 8,
                 holders: [{ userId: "usr_z", displayName: "Cleo", role: "maintainer" }],
               },
             ]
           : [
               {
                 workspaceId: "proj_old",
+                total: 1,
                 holders: [{ userId: "usr_a", displayName: "Cleo", role: "viewer" }],
               },
             ]
@@ -345,6 +348,10 @@ describe("OrganizationWorkspacesSection", () => {
       role: "maintainer",
       signal: expect.any(AbortSignal),
     })
+    // The first few are named, the rest are a count that opens the members (P07).
+    fireEvent.click(screen.getByRole("button", { name: "moreHoldersOf:7,Zeta" }))
+    expect(await screen.findByRole("dialog", { name: "members:Zeta" })).toBeInTheDocument()
+    fireEvent.keyDown(document, { key: "Escape" })
     fireEvent.click(screen.getByRole("button", { name: "members:Zeta" }))
     expect(await screen.findByRole("dialog", { name: "members:Zeta" })).toHaveTextContent(
       "members-proj_a"
@@ -354,5 +361,60 @@ describe("OrganizationWorkspacesSection", () => {
     expect(await screen.findByRole("dialog", { name: "activity:Zeta" })).toHaveTextContent(
       "activity-proj_a"
     )
+  })
+
+  it("follows what others change, with the rows in place while it reads again (A07)", async () => {
+    await putOrgMembership({ orgId: ORG, userId: "usr_ada", role: "admin", now: 1 })
+    let answer!: (rows: CollabWorkspace[]) => void
+    const client = {
+      listWorkspaces: jest
+        .fn()
+        .mockResolvedValueOnce(list())
+        .mockImplementationOnce(
+          () => new Promise<CollabWorkspace[]>((resolve) => (answer = resolve))
+        )
+        .mockRejectedValue(new CollabError(500, "down")),
+      listWorkspaceHolders: jest
+        .fn()
+        .mockResolvedValueOnce([
+          {
+            workspaceId: "proj_a",
+            total: 1,
+            holders: [{ userId: "usr_c", displayName: "Cleo", role: "viewer" }],
+          },
+        ])
+        .mockResolvedValue([]),
+    }
+    render(<OrganizationWorkspacesSection adminDeps={deps(client)} />)
+    await screen.findByTestId("org-workspace-proj_a")
+    fireEvent.change(screen.getByRole("textbox", { name: "filterPerson" }), {
+      target: { value: "Cleo" },
+    })
+    expect(await screen.findByText("seatHolder:Cleo,role.viewer")).toBeInTheDocument()
+
+    const changed = () =>
+      act(async () => {
+        publishCollabAccessSignal(getActiveAccountId(), {
+          reason: "changed",
+          entity: "membership",
+        })
+        await new Promise((resolve) => setTimeout(resolve, 350))
+      })
+    await changed()
+    expect(client.listWorkspaces).toHaveBeenCalledTimes(2)
+    expect(screen.queryByTestId("org-workspaces-list-loading")).toBeNull()
+    // Cleo's seat went: the search is asked again too.
+    expect(await screen.findByTestId("org-workspaces-empty")).toHaveTextContent("noMatches")
+    fireEvent.change(screen.getByRole("textbox", { name: "filterPerson" }), {
+      target: { value: "" },
+    })
+    expect(screen.getByTestId("org-workspace-proj_a")).toBeInTheDocument()
+    await act(async () => answer([workspace({ id: "proj_new", name: "Nova" })]))
+    expect(await screen.findByTestId("org-workspace-proj_new")).toBeInTheDocument()
+    expect(screen.queryByTestId("org-workspace-proj_a")).toBeNull()
+
+    await changed()
+    expect(await screen.findByTestId("org-workspaces-stale")).toHaveTextContent("errors.server")
+    expect(screen.getByTestId("org-workspace-proj_new")).toBeInTheDocument()
   })
 })

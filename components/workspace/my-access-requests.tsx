@@ -28,6 +28,8 @@ import {
 import type { CollabAccessRequest } from "@/lib/collab/client"
 import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
 
+import { MorePages, StaleAnswer } from "./server-list-notes"
+
 /** The server's limit on a note, in characters. */
 export const ACCESS_REQUEST_NOTE_MAX = 500
 
@@ -43,7 +45,8 @@ export function MyAccessRequests({ orgId, workspaceId, resolveContext }: MyAcces
   const t = useTranslations("workspace.accessRequest")
   const tMembers = useTranslations("workspace.members")
   const context = useCollabContext(orgId, resolveContext)
-  const { requests, error, reload } = useAccessRequests(context, { mine: true, workspaceId })
+  const list = useAccessRequests(context, { mine: true, workspaceId })
+  const { requests, total, error, reload } = list
   const [busy, setBusy] = useState(false)
 
   const run = async (write: () => Promise<unknown>, done: string) => {
@@ -76,6 +79,7 @@ export function MyAccessRequests({ orgId, workspaceId, resolveContext }: MyAcces
   const asking = workspaceId !== null && shown[0]?.status !== "pending"
   return (
     <div className="flex w-full flex-col gap-3 text-left" data-testid="my-access-requests">
+      <StaleAnswer answer={list} />
       {shown.length ? (
         <ul className="flex flex-col gap-2">
           {shown.map((request) => (
@@ -95,6 +99,9 @@ export function MyAccessRequests({ orgId, workspaceId, resolveContext }: MyAcces
         </ul>
       ) : workspaceId ? null : (
         <p className="text-sm text-muted-foreground">{t("none")}</p>
+      )}
+      {workspaceId ? null : (
+        <MorePages list={list} hint={t("more", { shown: requests.length, total })} />
       )}
       {asking ? (
         <AskForm

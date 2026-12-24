@@ -880,9 +880,20 @@ export type CollabMemberAssignment = { userId: string } & (
   | { status: "failed"; reason: string }
 )
 
-/** One workspace and the matching people seated in it. */
+/** A page of rows, and where the next one starts. Ask for it with `cursor`. */
+export interface CollabPage {
+  nextCursor: string | null
+}
+
+export interface CollabPageQuery {
+  cursor?: string | undefined
+  signal?: AbortSignal
+}
+
+/** One workspace and the matching people seated in it: how many, and the first few. */
 export interface CollabWorkspaceHolders {
   workspaceId: string
+  total: number
   holders: { userId: string; displayName: string; role: WorkspaceRole; expiresAt?: number }[]
 }
 
@@ -906,6 +917,13 @@ export interface CollabAccessRequest {
   grantedExpiresAt: number | null
   createdAt: number
   updatedAt: number
+}
+
+/** The caller's own requests come newest first, those to decide the longest waiting first. */
+export interface CollabAccessRequestPage extends CollabPage {
+  requests: CollabAccessRequest[]
+  /** All that match, on this page or not. */
+  total: number
 }
 
 export type ReviewCollabAccessRequestInput =
@@ -933,16 +951,24 @@ interface CollabReviewSubject {
 /** A seat without an end, or an organization role, waiting for its reviewer. */
 export type CollabReviewItem = CollabReviewSubject &
   (
-    | { workspaceId: string; workspaceState: CollabWorkspaceState; role: WorkspaceRole }
+    | {
+        workspaceId: string
+        workspaceName: string
+        workspaceState: CollabWorkspaceState
+        role: WorkspaceRole
+      }
     | { workspaceId?: undefined; role: OrgRole }
   )
 
-export interface CollabAccessReviews {
+export interface CollabAccessReviews extends CollabPage {
   /** Null while the organization does not review. */
   periodDays: AccessReviewPeriod | null
   /** What waits for the caller's own decision, the longest undecided first. */
   items: CollabReviewItem[]
-  truncated: boolean
+  /** All that wait here, on this page or not. */
+  total: number
+  /** What else waits for a maintainer who asked about one workspace. */
+  elsewhere: { workspaceId: string; workspaceName: string; count: number }[]
 }
 
 /** Private storage kept after its member was paused or removed. Its content is never shown. */
@@ -971,13 +997,22 @@ export interface CollabMemberResources {
   sealedStorage: CollabSealedStorage[]
   activeRuns: number
   runGrants: number
+  /** The first few, active ones before paused. The counts are of all of them. */
   services: CollabTeamService[]
+  activeServicesTotal: number
+  pausedServicesTotal: number
 }
 
-export interface CollabDepartures {
+export interface CollabDepartures extends CollabPage {
   sealedStorage: CollabSealedStorage[]
   pausedServices: CollabTeamService[]
-  truncated: boolean
+  sealedStorageTotal: number
+  pausedServicesTotal: number
+}
+
+/** People who may take one team service over. */
+export interface CollabServiceCandidates extends CollabPage {
+  people: { userId: string; displayName: string }[]
 }
 
 export interface CollabExecutionCharge {
@@ -992,7 +1027,7 @@ export interface CollabExecutionHeld extends CollabExecutionCharge {
 }
 
 /** Reserved across every Host: what runs asked for, not what they use. */
-export interface CollabExecutionCapacity {
+export interface CollabExecutionCapacity extends CollabPage {
   /** Null when the operator set none, and nothing is admitted. */
   limits: {
     org: CollabExecutionCharge
@@ -1001,8 +1036,8 @@ export interface CollabExecutionCapacity {
     maxMemberRuns: number
   } | null
   held: CollabExecutionHeld
+  /** The most runs first. `held` is everybody's, on this page or not. */
   members: { userId: string; displayName: string; held: CollabExecutionHeld }[]
-  truncated: boolean
 }
 
 /** What may be granted on somebody else's run. */
@@ -1602,7 +1637,7 @@ export class CollabClient {
       `/v1/orgs/${encodeURIComponent(orgId)}/workspace-seats?${params}`,
       query.signal ? { signal: query.signal } : {}
     )
-    return answer.workspaces
+    return answer.workspaces.map((row) => ({ ...row, total: row.total ?? row.holders.length }))
   }
 
   /** What somebody may do in a workspace, and what stands in the way. Owners and admins only. */
@@ -1644,19 +1679,20 @@ export class CollabClient {
       mine?: boolean
       workspaceId?: string
       status?: CollabAccessRequestStatus
-      signal?: AbortSignal
-    } = {}
-  ): Promise<CollabAccessRequest[]> {
+    } & CollabPageQuery = {}
+  ): Promise<CollabAccessRequestPage> {
     const params = new URLSearchParams()
     if (query.mine) params.set("mine", "true")
     if (query.workspaceId) params.set("workspaceId", query.workspaceId)
     if (query.status) params.set("status", query.status)
-    const answer = await this.json<{ requests: CollabAccessRequest[] }>(
+    if (query.cursor) params.set("cursor", query.cursor)
+    const answer = await this.json<CollabAccessRequestPage>(
       orgId,
       `/v1/orgs/${encodeURIComponent(orgId)}/access-requests${params.size ? `?${params}` : ""}`,
       query.signal ? { signal: query.signal } : {}
     )
-    return answer.requests
+    // Here and below: an older server answers with one page and counts nothing.
+    return { ...answer, total: answer.total ?? answer.requests.length }
   }
 
   /** Approve (seating them at once) or deny. The requester is told. */
@@ -1684,15 +1720,21 @@ export class CollabClient {
   /** Access without an end that the caller answers for and nobody decided about for a while. */
   async listAccessReviews(
     orgId: string,
-    query: { workspaceId?: string; signal?: AbortSignal } = {}
+    query: { workspaceId?: string } & CollabPageQuery = {}
   ): Promise<CollabAccessReviews> {
     const params = new URLSearchParams()
     if (query.workspaceId) params.set("workspaceId", query.workspaceId)
-    return this.json(
+    if (query.cursor) params.set("cursor", query.cursor)
+    const answer = await this.json<CollabAccessReviews>(
       orgId,
       `/v1/orgs/${encodeURIComponent(orgId)}/access-reviews${params.size ? `?${params}` : ""}`,
       query.signal ? { signal: query.signal } : {}
     )
+    return {
+      ...answer,
+      total: answer.total ?? answer.items.length,
+      elsewhere: answer.elsewhere ?? [],
+    }
   }
 
   /**
@@ -1728,19 +1770,49 @@ export class CollabClient {
     userId: string,
     options: { signal?: AbortSignal } = {}
   ): Promise<CollabMemberResources> {
-    return this.json(
+    const answer = await this.json<CollabMemberResources>(
       orgId,
       `/v1/orgs/${encodeURIComponent(orgId)}/members/${encodeURIComponent(userId)}/resources`,
       options
     )
+    const active = answer.services.filter((service) => service.state === "active").length
+    return {
+      ...answer,
+      activeServicesTotal: answer.activeServicesTotal ?? active,
+      pausedServicesTotal: answer.pausedServicesTotal ?? answer.services.length - active,
+    }
   }
 
   /** Owners and admins only: what members left behind. */
-  async listDepartures(
+  async listDepartures(orgId: string, page: CollabPageQuery = {}): Promise<CollabDepartures> {
+    const answer = await this.page<CollabDepartures>(orgId, "departures", page)
+    return {
+      ...answer,
+      sealedStorageTotal: answer.sealedStorageTotal ?? answer.sealedStorage.length,
+      pausedServicesTotal: answer.pausedServicesTotal ?? answer.pausedServices.length,
+    }
+  }
+
+  /** Whom {@link handOverTeamService} would accept for this service. */
+  async listTeamServiceCandidates(
     orgId: string,
-    options: { signal?: AbortSignal } = {}
-  ): Promise<CollabDepartures> {
-    return this.json(orgId, `/v1/orgs/${encodeURIComponent(orgId)}/departures`, options)
+    serviceId: string,
+    page: CollabPageQuery = {}
+  ): Promise<CollabServiceCandidates> {
+    return this.page(orgId, `team-services/${encodeURIComponent(serviceId)}/candidates`, page)
+  }
+
+  private page<T extends CollabPage>(
+    orgId: string,
+    path: string,
+    { cursor, signal }: CollabPageQuery
+  ): Promise<T> {
+    const query = cursor ? `?${new URLSearchParams({ cursor })}` : ""
+    return this.json(
+      orgId,
+      `/v1/orgs/${encodeURIComponent(orgId)}/${path}${query}`,
+      signal ? { signal } : {}
+    )
   }
 
   /**
@@ -1762,13 +1834,18 @@ export class CollabClient {
   /** Owners and admins only. */
   async getExecutionCapacity(
     orgId: string,
-    options: { signal?: AbortSignal } = {}
+    page: CollabPageQuery = {}
   ): Promise<CollabExecutionCapacity> {
-    return this.json(orgId, `/v1/orgs/${encodeURIComponent(orgId)}/execution-capacity`, options)
+    return this.page(orgId, "execution-capacity", page)
   }
 
-  private runGrant<T>(orgId: string, body: object, signal?: AbortSignal): Promise<T> {
-    return this.json<T>(orgId, `/v1/orgs/${encodeURIComponent(orgId)}/run-grants`, {
+  private runGrant<T>(
+    orgId: string,
+    body: object,
+    { workspaceId, signal }: { workspaceId?: string; signal?: AbortSignal } = {}
+  ): Promise<T> {
+    const query = workspaceId ? `?${new URLSearchParams({ workspaceId })}` : ""
+    return this.json<T>(orgId, `/v1/orgs/${encodeURIComponent(orgId)}/run-grants${query}`, {
       method: "POST",
       body: JSON.stringify(body),
       ...(signal ? { signal } : {}),
@@ -1777,9 +1854,9 @@ export class CollabClient {
 
   async listRunGrants(
     orgId: string,
-    options: { signal?: AbortSignal } = {}
+    options: { workspaceId?: string; signal?: AbortSignal } = {}
   ): Promise<CollabRunGrants> {
-    return this.runGrant(orgId, { operation: "list" }, options.signal)
+    return this.runGrant(orgId, { operation: "list" }, options)
   }
 
   /** Offer somebody access to one of the caller's own active runs. */

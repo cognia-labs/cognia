@@ -8,6 +8,7 @@ use axum::{
     routing::{get, post, put},
     Json, Router,
 };
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -16,14 +17,13 @@ use crate::{
     auth::{grant_covers, readable_scope, verify_grant, AuthError},
     feed::FeedFrame,
     notifications::{NewNotification, NotificationKind, NotificationSubject},
+    paging,
     store::{
-        reviews::{ReviewItem, REVIEW_PERIODS},
+        reviews::{DueReviews, ReviewItem, ReviewKey, ReviewPlace, REVIEW_PERIODS},
         StoreError,
     },
 };
 
-/// The most items one listing carries, the longest undecided first.
-pub const MAX_REVIEW_ITEMS: usize = 200;
 const DAY_MS: i64 = 86_400_000;
 /// How long after telling somebody that they have reviews waiting they are
 /// not told again.
@@ -44,6 +44,7 @@ fn stated_reason(raw: &str) -> Result<String, Failure> {
 #[serde(rename_all = "camelCase")]
 struct ReviewsQuery {
     workspace_id: Option<String>,
+    cursor: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -51,8 +52,12 @@ struct ReviewsQuery {
 struct ReviewsResponse {
     /// `None` while the organization does not review.
     period_days: Option<i32>,
+    /// One page of them, the longest undecided first.
     items: Vec<ReviewItem>,
-    truncated: bool,
+    /// Everything that waits here, on this page or not.
+    total: usize,
+    next_cursor: Option<String>,
+    elsewhere: Vec<ReviewPlace>,
 }
 
 /// What waits for the caller's own decision; nothing for anybody else.
@@ -66,11 +71,21 @@ async fn list_reviews(
         return Err(AuthError::Forbidden.into());
     }
     readable_scope(state.store.as_ref(), &claims).await?;
-    let mut items = state.store.due_reviews(&org_id, (state.now)()).await?;
-    items.retain(|item| item.reviewers.contains(claims.user_id.as_str()) && (named.is_none() || item.workspace_id == named));
-    let truncated = items.len() > MAX_REVIEW_ITEMS;
-    items.truncate(MAX_REVIEW_ITEMS);
-    Ok(Json(ReviewsResponse { period_days: state.store.review_period(&org_id).await?, items, truncated }))
+    let after: Option<ReviewKey> = paging::decode(query.cursor.as_deref())?;
+    let DueReviews { mut items, mut elsewhere } =
+        state.store.due_reviews_of(&org_id, claims.user_id.as_str(), named.as_deref(), (state.now)()).await?;
+    if claims.workspace_id.is_some() {
+        elsewhere.clear();
+    }
+    let total = items.len();
+    if let Some(after) = after {
+        items.retain(|item| item.key() > after);
+    }
+    let next = paging::cut(&mut items, ReviewItem::key);
+    Ok(Json(ReviewsResponse {
+        period_days: state.store.review_period(&org_id).await?,
+        items, total, next_cursor: next.as_ref().map(paging::encode), elsewhere,
+    }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -124,11 +139,13 @@ async fn set_policy(
 /// Tell everyone with reviews waiting, once per [`NOTICE_INTERVAL_MS`] however
 /// many wait. Runs on the seat reminders' clock.
 pub(crate) async fn sweep(state: &AppState) -> Result<(), StoreError> {
-    for org in state.store.reviewing_orgs().await? {
-        if let Err(error) = notify_org(state, &org).await {
-            tracing::warn!(%error, "access review notices pending");
-        }
-    }
+    futures_util::stream::iter(state.store.reviewing_orgs().await?)
+        .for_each_concurrent(crate::seat_reminders::SWEPT_ORGS, |org| async move {
+            if let Err(error) = notify_org(state, &org).await {
+                tracing::warn!(%error, "access review notices pending");
+            }
+        })
+        .await;
     Ok(())
 }
 
@@ -283,6 +300,18 @@ mod tests {
         assert!(plane.waiting(PLAIN).await.is_empty() && plane.waiting(GUEST).await.is_empty());
         let (_, one) = plane.call("GET", "access-reviews?workspaceId=x", OWNER, Value::Null).await;
         assert_eq!((one["items"].as_array().unwrap().len(), &one["periodDays"], &one["items"][0]["guest"]), (1, &json!(180), &json!(true)));
+        // A maintainer of two workspaces who opens one is told about the other;
+        // whoever runs the organization has the whole list and is not.
+        let (_, led) = plane.call("GET", "access-reviews?workspaceId=w", LEAD, Value::Null).await;
+        assert_eq!((&led["total"], &led["elsewhere"]), (&json!(1), &json!([])));
+        let (status, _) = plane.call("POST", &format!("workspaces/x/members/{LEAD}"), OWNER, json!({"role": "maintainer", "reason": "r"})).await;
+        assert!(status.is_success());
+        let (_, led) = plane.call("GET", "access-reviews?workspaceId=w", LEAD, Value::Null).await;
+        assert_eq!((&led["total"], &led["elsewhere"]), (&json!(1), &json!([{"workspaceId": "x", "workspaceName": "Workspace", "count": 1}])));
+        assert_eq!(plane.scoped("GET", "access-reviews", LEAD, Some("w"), Value::Null).await.1["elsewhere"], json!([]));
+        assert_eq!(plane.call("GET", "access-reviews?workspaceId=w", OWNER, Value::Null).await.1["elsewhere"], json!([]));
+        assert!(plane.call("DELETE", &format!("workspaces/x/members/{LEAD}"), OWNER, json!({"reason": "r"})).await.0.is_success());
+        assert_eq!(one["elsewhere"], json!([]));
         // A grant for one workspace neither reads nor decides about another.
         assert_eq!(plane.scoped("GET", "access-reviews?workspaceId=x", LEAD, Some("w"), Value::Null).await.0, StatusCode::FORBIDDEN);
         assert_eq!(plane.scoped("GET", "access-reviews", LEAD, Some("w"), Value::Null).await.1["items"].as_array().unwrap().len(), 1);

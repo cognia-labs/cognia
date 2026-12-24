@@ -20,16 +20,18 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Skeleton } from "@/components/ui/skeleton"
+import { StaleAnswer } from "@/components/workspace/server-list-notes"
+import { useServerAnswer } from "@/hooks/collab/use-server-answer"
 import {
   membershipFailureMessage,
   toMembershipAdminFailure,
-  type MembershipAdminFailure,
 } from "@/hooks/workspace/use-membership-admin"
 import { COLLAB_ACTIONS } from "@/lib/collab/capabilities"
-import type { CollabAccessExplanation, CollabWorkspace } from "@/lib/collab/client"
+import type { CollabAccessExplanation } from "@/lib/collab/client"
 import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
 
 export interface AccessExplanationDialogProps {
@@ -38,7 +40,9 @@ export interface AccessExplanationDialogProps {
   onClose: () => void
 }
 
-type Loaded<T> = { value: T } | { failure: MembershipAdminFailure } | null
+/** Past the end by this much, so a clock slightly ahead of the server's asks only once more. */
+const PAST_END_MS = 5_000
+const MAX_TIMEOUT_MS = 2_147_483_647
 
 export function AccessExplanationDialog({
   context,
@@ -48,53 +52,40 @@ export function AccessExplanationDialog({
   const t = useTranslations("organization.access")
   const tMembers = useTranslations("workspace.members")
   const workspaceLabel = useId()
-  const [workspaces, setWorkspaces] = useState<Loaded<CollabWorkspace[]>>(null)
+  const format = useFormatter()
   const [workspaceId, setWorkspaceId] = useState("")
-  const [answer, setAnswer] = useState<{
-    workspaceId: string
-    result: NonNullable<Loaded<CollabAccessExplanation>>
-  } | null>(null)
+  const workspaces = useServerAnswer(
+    context,
+    "workspaces",
+    ["workspace", "membership"],
+    (current, signal) => current.client.listWorkspaces(current.orgId, { signal })
+  )
+  const answer = useServerAnswer(
+    workspaceId ? context : null,
+    JSON.stringify(["access", person.userId, workspaceId]),
+    ["membership", "workspace"],
+    (current, signal) =>
+      current.client.explainAccess(current.orgId, { userId: person.userId, workspaceId, signal })
+  )
 
+  // Nothing announces a seat running out, and what it opened goes with it.
+  const { value: explanation, reload } = answer
   useEffect(() => {
-    const controller = new AbortController()
-    void context.client.listWorkspaces(context.orgId, { signal: controller.signal }).then(
-      (value) => {
-        if (!controller.signal.aborted) setWorkspaces({ value })
-      },
-      (cause) => {
-        if (!controller.signal.aborted) setWorkspaces({ failure: toMembershipAdminFailure(cause) })
-      }
-    )
-    return () => controller.abort()
-  }, [context])
+    const seat = explanation?.seat
+    if (!seat?.active || seat.expiresAt === null) return
+    const wait = Math.max(seat.expiresAt - Date.now(), 0) + PAST_END_MS
+    const timer = setTimeout(reload, Math.min(wait, MAX_TIMEOUT_MS))
+    return () => clearTimeout(timer)
+  }, [explanation, reload])
 
-  useEffect(() => {
-    if (!workspaceId) return
-    const controller = new AbortController()
-    const { signal } = controller
-    void context.client
-      .explainAccess(context.orgId, { userId: person.userId, workspaceId, signal })
-      .then(
-        (value) => {
-          if (!signal.aborted) setAnswer({ workspaceId, result: { value } })
-        },
-        (cause) => {
-          if (!signal.aborted)
-            setAnswer({ workspaceId, result: { failure: toMembershipAdminFailure(cause) } })
-        }
-      )
-    return () => controller.abort()
-  }, [context, person.userId, workspaceId])
-
-  const failure = (value: MembershipAdminFailure) => {
-    const { key, values } = membershipFailureMessage(value)
+  const failure = (cause: unknown) => {
+    const { key, values } = membershipFailureMessage(toMembershipAdminFailure(cause))
     return (
       <p role="alert" className="text-sm text-destructive">
         {tMembers(key, values)}
       </p>
     )
   }
-  const result = answer?.workspaceId === workspaceId ? answer.result : null
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -103,10 +94,12 @@ export function AccessExplanationDialog({
           <DialogTitle>{t("title", { name: person.name })}</DialogTitle>
           <DialogDescription>{t("description")}</DialogDescription>
         </DialogHeader>
-        {!workspaces ? (
-          <Skeleton className="h-9 w-full" />
-        ) : "failure" in workspaces ? (
-          failure(workspaces.failure)
+        {!workspaces.value ? (
+          workspaces.error ? (
+            failure(workspaces.error)
+          ) : (
+            <Skeleton className="h-9 w-full" />
+          )
         ) : (
           <div className="flex flex-col gap-1.5">
             <Label htmlFor={workspaceLabel}>{t("workspace")}</Label>
@@ -126,12 +119,30 @@ export function AccessExplanationDialog({
             </NativeSelect>
           </div>
         )}
-        {!workspaceId ? null : !result ? (
-          <Skeleton className="h-32 w-full" />
-        ) : "failure" in result ? (
-          failure(result.failure)
+        {!workspaceId ? null : !explanation ? (
+          answer.error ? (
+            failure(answer.error)
+          ) : (
+            <Skeleton className="h-32 w-full" />
+          )
         ) : (
-          <Explanation explanation={result.value} />
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span data-testid="access-explanation-read-at">
+                {t("readAt", {
+                  time: format.dateTime(new Date(answer.readAt ?? 0), {
+                    dateStyle: "medium",
+                    timeStyle: "medium",
+                  }),
+                })}
+              </span>
+              <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={reload}>
+                {t("refresh")}
+              </Button>
+            </div>
+            <StaleAnswer answer={answer} />
+            <Explanation explanation={explanation} />
+          </>
         )}
       </DialogContent>
     </Dialog>

@@ -84,7 +84,7 @@ import { useNotificationStore } from "@/stores/notifications/notification-store"
 import type { CollabClient, CollabNotification, CollabNotificationReadCursor } from "./client"
 import { subscribeCollabNotificationSignals, type CollabNotificationSignal } from "./feed"
 import { resolveCollabClient } from "./refresh"
-import { ownAccessRequestsHref, sharedWorkspaceHref } from "./shared-workspaces"
+import { ownAccessRequestsHref, reviewAccessHref, sharedWorkspaceHref } from "./shared-workspaces"
 import { targetedInviteHref } from "./targeted-invite-link"
 
 const log = loggers.shell
@@ -354,7 +354,7 @@ export async function describeCollabNotification(
         title: t("accessRequestedTitle", { actor }),
         body: t("accessRequestedBody"),
         href: row.workspaceId
-          ? `${sharedWorkspaceHref(context.orgId, row.workspaceId)}&review=access#workspace-access-requests`
+          ? reviewAccessHref(context.orgId, row.workspaceId, "workspace-access-requests")
           : undefined,
       }
     case "workspace.access_decided":
@@ -377,7 +377,7 @@ export async function describeCollabNotification(
         title: t("accessReviewDueTitle"),
         body: t("accessReviewDueBody"),
         href: row.workspaceId
-          ? `${sharedWorkspaceHref(context.orgId, row.workspaceId)}&review=access#access-reviews`
+          ? reviewAccessHref(context.orgId, row.workspaceId, "access-reviews")
           : `${settingsHref("organization-people")}#access-reviews`,
       }
     case "run.grant_offered":
@@ -385,7 +385,7 @@ export async function describeCollabNotification(
         title: t("runGrantOfferedTitle", { actor }),
         body: t("runGrantOfferedBody"),
         href: row.workspaceId
-          ? `${sharedWorkspaceHref(context.orgId, row.workspaceId)}&review=access#run-grants`
+          ? reviewAccessHref(context.orgId, row.workspaceId, "run-grants")
           : undefined,
       }
     case "issue.assigned":

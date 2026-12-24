@@ -116,4 +116,26 @@ describe("RenewSeatDialog", () => {
     rerender(dialog({ userId: "b", name: "B" }))
     expect(confirmed()).toBe(30 * DAY)
   })
+
+  it("only ever gives an end where one must be set (A02)", async () => {
+    const user = userEvent.setup()
+    const onConfirm = jest.fn()
+    render(
+      <RenewSeatDialog
+        mustEnd
+        target={{ userId: "usr_gus", name: "Gus" }}
+        busy={false}
+        onCancel={jest.fn()}
+        onConfirm={onConfirm}
+        now={() => 0}
+      />
+    )
+    expect(screen.getByTestId("workspace-renew-seat")).toHaveTextContent("renew.titleLimit:Gus")
+    await user.click(screen.getByTestId("workspace-renew-seat-term"))
+    expect(await screen.findAllByRole("option")).toHaveLength(4)
+    expect(screen.queryByRole("option", { name: "workspace.members.renew.termNone" })).toBeNull()
+    await user.keyboard("{Escape}")
+    fireEvent.click(screen.getByTestId("workspace-renew-seat-confirm"))
+    expect(onConfirm).toHaveBeenCalledWith(30 * DAY)
+  })
 })

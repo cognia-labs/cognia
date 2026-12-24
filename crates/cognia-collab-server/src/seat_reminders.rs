@@ -1,5 +1,6 @@
 //! Personal windows for the holder and each eligible renewer. A reminder
 //! belongs to a particular end date. Renewal changes its identity.
+use futures_util::StreamExt;
 use crate::{
     api::{authorization, AppState, Failure},
     auth::{authorize_workspace_role_mutation, readable_scope, verify_grant},
@@ -361,47 +362,59 @@ async fn send(state: &AppState, org: &str, r: &Reminder) -> Result<(), StoreErro
     }
     state.store.acknowledge_reminder(org, r).await
 }
+/// How many organizations one sweep serves at a time, so one whose gateway
+/// answers slowly holds back a place in the line and not the line.
+pub(crate) const SWEPT_ORGS: usize = 4;
+
 pub(crate) async fn sweep(state: &AppState) -> Result<(), StoreError> {
-    use futures_util::StreamExt;
     let now = (state.now)();
-    for org in state.store.upcoming_orgs(now).await? {
-        if state.store.org_suspended(&org).await? {
-            continue;
-        }
-        let rows = match state.store.seat_reminders(&org, None, now).await {
-            Ok(rows) => rows,
-            Err(error) => {
+    futures_util::stream::iter(state.store.upcoming_orgs(now).await?)
+        .for_each_concurrent(SWEPT_ORGS, |org| async move {
+            if let Err(error) = remind_org(state, &org, now).await {
                 tracing::warn!(%error,"reminder lookup failed");
-                continue;
             }
-        };
-        futures_util::stream::iter(rows)
-            .for_each_concurrent(8, |row| {
-                let org = &org;
-                async move {
-                    if let Err(error) = send(state, org, &row).await {
-                        tracing::warn!(%error,"reminder pending");
-                    }
-                }
-            })
-            .await;
-    }
+        })
+        .await;
     Ok(())
 }
+async fn remind_org(state: &AppState, org: &str, now: i64) -> Result<(), StoreError> {
+    if state.store.org_suspended(org).await? {
+        return Ok(());
+    }
+    futures_util::stream::iter(state.store.seat_reminders(org, None, now).await?)
+        .for_each_concurrent(8, |row| async move {
+            if let Err(error) = send(state, org, &row).await {
+                tracing::warn!(%error,"reminder pending");
+            }
+        })
+        .await;
+    Ok(())
+}
+/// Seat reminders and access review notices, each on its own clock: neither
+/// waits for the other's organizations.
 pub fn spawn(state: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_secs(300));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            tick.tick().await;
-            if let Err(error) = sweep(&state).await {
-                tracing::warn!(%error,"seat reminder sweep failed");
-            }
-            if let Err(error) = crate::review_api::sweep(&state).await {
-                tracing::warn!(%error,"access review sweep failed");
-            }
-        }
+        tokio::join!(
+            every_five_minutes(|| async {
+                if let Err(error) = sweep(&state).await {
+                    tracing::warn!(%error,"seat reminder sweep failed");
+                }
+            }),
+            every_five_minutes(|| async {
+                if let Err(error) = crate::review_api::sweep(&state).await {
+                    tracing::warn!(%error,"access review sweep failed");
+                }
+            }),
+        );
     })
+}
+async fn every_five_minutes<F: std::future::Future<Output = ()>>(work: impl Fn() -> F) {
+    let mut tick = tokio::time::interval(Duration::from_secs(300));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        work().await;
+    }
 }
 #[cfg(test)]
 mod tests {

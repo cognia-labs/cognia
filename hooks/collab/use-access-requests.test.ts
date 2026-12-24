@@ -6,6 +6,7 @@ import { publishCollabAccessSignal } from "@/lib/collab/feed"
 import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
 import { useAccessRequests } from "./use-access-requests"
 
+const page = (requests: object[]) => ({ requests, total: requests.length, nextCursor: null })
 const contextFor = (listAccessRequests: jest.Mock, orgId = "org_a") =>
   ({
     localAccountId: "a",
@@ -15,7 +16,7 @@ const contextFor = (listAccessRequests: jest.Mock, orgId = "org_a") =>
   }) as unknown as CurrentCollabContext
 
 it("asks for one's own, or for the pending ones to decide, and nothing without a context", async () => {
-  const list = jest.fn(async () => [{ id: "war_1" }])
+  const list = jest.fn(async () => page([{ id: "war_1" }]))
   const context = contextFor(list)
   const { result, rerender } = renderHook(
     (props: { context: CurrentCollabContext | null; mine: boolean }) =>
@@ -25,9 +26,11 @@ it("asks for one's own, or for the pending ones to decide, and nothing without a
   expect(list).not.toHaveBeenCalled()
   rerender({ context, mine: true })
   await waitFor(() => expect(result.current.requests).toEqual([{ id: "war_1" }]))
+  expect(result.current.total).toBe(1)
   expect(list).toHaveBeenLastCalledWith("org_a", {
     mine: true,
     workspaceId: "w1",
+    cursor: undefined,
     signal: expect.any(AbortSignal),
   })
   rerender({ context, mine: false })
@@ -37,6 +40,7 @@ it("asks for one's own, or for the pending ones to decide, and nothing without a
   expect(list).toHaveBeenLastCalledWith("org_a", {
     status: "pending",
     workspaceId: "w1",
+    cursor: undefined,
     signal: expect.any(AbortSignal),
   })
 })
@@ -44,7 +48,7 @@ it("asks for one's own, or for the pending ones to decide, and nothing without a
 it("reads again when a request changes, and keeps the rows over a failed read", async () => {
   const list = jest
     .fn()
-    .mockResolvedValueOnce([{ id: "war_1" }])
+    .mockResolvedValueOnce(page([{ id: "war_1" }]))
     .mockRejectedValue(new Error("x"))
   const context = contextFor(list)
   const { result } = renderHook(() =>

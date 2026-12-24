@@ -83,6 +83,7 @@ pub mod seat_reminders;
 pub mod scim;
 pub mod workspace_purge;
 pub mod notifications;
+pub(crate) mod paging;
 pub mod session_files;
 pub mod socket_hub;
 pub mod store;

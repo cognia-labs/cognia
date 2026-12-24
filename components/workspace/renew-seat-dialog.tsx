@@ -7,6 +7,9 @@
  * lets somebody in, the seat is what they keep. The server removes a seat
  * once its end has passed (within a minute), so renewing is how a guest
  * stays. Judged by the server like any change to that seat.
+ *
+ * With `mustEnd` it only gives an end: an access review keeps a seat without
+ * one by confirming it, not by "changing" it to what it already is.
  */
 
 import { useState } from "react"
@@ -35,22 +38,42 @@ export interface RenewSeatTarget {
   changedMeanwhile?: boolean
 }
 
-export interface RenewSeatDialogProps {
+interface RenewSeatDialogBase {
   target: RenewSeatTarget | null
   busy: boolean
   onCancel: () => void
-  /** `null` makes the seat last until it is removed. */
-  onConfirm: (expiresAt: number | null) => void
   /** Test seam. */
   now?: () => number
 }
 
-export function RenewSeatDialog({ target, onCancel, ...form }: RenewSeatDialogProps) {
+export type RenewSeatDialogProps = RenewSeatDialogBase &
+  (
+    | { mustEnd: true; onConfirm: (expiresAt: number) => void }
+    | {
+        mustEnd?: false
+        /** `null` makes the seat last until it is removed. */
+        onConfirm: (expiresAt: number | null) => void
+      }
+  )
+
+export function RenewSeatDialog(props: RenewSeatDialogProps) {
+  const { target, busy, onCancel, now = Date.now } = props
   return (
     <AlertDialog open={target !== null} onOpenChange={(open) => !open && onCancel()}>
       <AlertDialogContent data-testid="workspace-renew-seat">
         {/* Mounted per opening and person, so no choice carries over to the next. */}
-        {target ? <RenewSeatForm key={target.userId} target={target} {...form} /> : null}
+        {target ? (
+          <RenewSeatForm
+            key={target.userId}
+            target={target}
+            busy={busy}
+            mustEnd={props.mustEnd === true}
+            onConfirm={(term) => {
+              if (!props.mustEnd) props.onConfirm(seatEndAt(term, now()))
+              else if (term !== "none") props.onConfirm(seatEndAt(term, now()))
+            }}
+          />
+        ) : null}
       </AlertDialogContent>
     </AlertDialog>
   )
@@ -59,9 +82,14 @@ export function RenewSeatDialog({ target, onCancel, ...form }: RenewSeatDialogPr
 function RenewSeatForm({
   target,
   busy,
+  mustEnd,
   onConfirm,
-  now = Date.now,
-}: Omit<RenewSeatDialogProps, "target" | "onCancel"> & { target: RenewSeatTarget }) {
+}: {
+  target: RenewSeatTarget
+  busy: boolean
+  mustEnd: boolean
+  onConfirm: (term: SeatTerm) => void
+}) {
   const t = useTranslations("workspace.members.renew")
   const tCommon = useTranslations("common")
   const format = useFormatter()
@@ -70,7 +98,9 @@ function RenewSeatForm({
   return (
     <>
       <AlertDialogHeader>
-        <AlertDialogTitle>{t("title", { name: target.name })}</AlertDialogTitle>
+        <AlertDialogTitle>
+          {t(mustEnd ? "titleLimit" : "title", { name: target.name })}
+        </AlertDialogTitle>
         <AlertDialogDescription>
           {target.expiresAt
             ? t("currentEnd", {
@@ -91,6 +121,7 @@ function RenewSeatForm({
           data-testid="workspace-renew-seat-term"
           value={term}
           onChange={setTerm}
+          mustEnd={mustEnd}
         />
       </div>
       <AlertDialogFooter>
@@ -100,7 +131,7 @@ function RenewSeatForm({
           data-testid="workspace-renew-seat-confirm"
           onClick={(event) => {
             event.preventDefault()
-            onConfirm(seatEndAt(term, now()))
+            onConfirm(term)
           }}
         >
           {t("confirm")}

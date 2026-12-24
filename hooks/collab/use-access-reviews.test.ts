@@ -7,7 +7,13 @@ import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
 import { useAccessReviews } from "./use-access-reviews"
 
 it("asks about one workspace or the organization, and again when a seat or a review changes", async () => {
-  const listAccessReviews = jest.fn(async () => ({ periodDays: 180, items: [], truncated: false }))
+  const listAccessReviews = jest.fn(async () => ({
+    periodDays: 180,
+    items: [],
+    total: 0,
+    nextCursor: null,
+    elsewhere: [],
+  }))
   const context = {
     localAccountId: "a",
     orgId: "org_a",
@@ -17,7 +23,7 @@ it("asks about one workspace or the organization, and again when a seat or a rev
   const { result, rerender } = renderHook((id: string | null) => useAccessReviews(context, id), {
     initialProps: "w1" as string | null,
   })
-  await waitFor(() => expect(result.current.value?.periodDays).toBe(180))
+  await waitFor(() => expect(result.current.pages?.[0]?.periodDays).toBe(180))
   expect(listAccessReviews).toHaveBeenLastCalledWith("org_a", {
     workspaceId: "w1",
     signal: expect.any(AbortSignal),
@@ -26,7 +32,7 @@ it("asks about one workspace or the organization, and again when a seat or a rev
   await waitFor(() =>
     expect(listAccessReviews).toHaveBeenLastCalledWith("org_a", { signal: expect.any(AbortSignal) })
   )
-  await waitFor(() => expect(result.current.value).not.toBeNull())
+  await waitFor(() => expect(result.current.pages).not.toBeNull())
   for (const entity of ["access_review", "membership"] as const) {
     listAccessReviews.mockClear()
     await act(async () => {

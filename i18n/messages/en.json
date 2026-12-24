@@ -37354,6 +37354,7 @@
       "opensNot": "Cannot open it.",
       "orgRole": "Organization role: {role}",
       "paused": "Access paused since {date}",
+      "readAt": "As of {time}",
       "reason": {
         "member_paused": "their access is paused",
         "no_standing": "no role or seat here",
@@ -37362,6 +37363,7 @@
         "workspace_archived": "the workspace is archived",
         "workspace_retired": "the workspace is retired"
       },
+      "refresh": "Refresh",
       "seat": "Direct seat: {role}",
       "seatEnded": "ended {date}",
       "seatEnds": "ends {date}",
@@ -37415,17 +37417,19 @@
           "storageMib": "Storage"
         },
         "failed": "Could not load the reservations: {message}",
+        "membersMore": "More members hold reservations.",
         "of": "{held} of {limit}",
         "refresh": "Refresh",
         "scope": "Whole organization, all Hosts, as of {time}. These are the amounts tasks reserved, not what they actually use.",
         "title": "Reserved by running tasks",
-        "truncated": "Only the members holding the most are shown.",
         "unmeasured": "Traffic, provider cost and reserved interactive capacity are not measured, so they are not shown."
       },
       "departures": {
         "assign": "Assign someone",
         "assigned": "Service handed over",
         "cancel": "Cancel",
+        "candidatesFailed": "Could not load who can take it over: {message}",
+        "candidatesMore": "More people can take it over.",
         "confirm": "Assign and start",
         "failed": "Could not load what members left behind: {message}",
         "kept": "Kept until {date} ({days, plural, one {# day} other {# days}} left)",
@@ -37440,12 +37444,13 @@
         "retry": "Try again",
         "service": "{kind} in {workspace}, previously {name}, {budget} a month",
         "servicesHint": "These team services stopped when the person responsible lost access. Assign someone to start them again. Nothing private moves with them.",
+        "servicesMore": "{shown} of {total} stopped services shown.",
         "storageHint": "Private storage is kept, and its content is not visible to you. It does not reopen when someone returns.",
-        "title": "Left behind by members",
-        "truncated": "There are more entries than shown here."
+        "storageMore": "{shown} of {total} storage records shown.",
+        "title": "Left behind by members"
       },
       "directory": {
-        "applied": "Applied changes for {count} people.",
+        "applied": "Changed {count, plural, one {# person} other {# people}} and the workspace mappings of {mappings, plural, one {# group} other {# groups}}.",
         "apply": "Apply reviewed changes",
         "changed": "The membership list changed. Review the latest changes before applying.",
         "description": "Compare organization membership and workspace seats with the latest SCIM assignments.",
@@ -37474,7 +37479,6 @@
       "empty": "Nobody is in this organization yet.",
       "explainAccess": "Explain what {name} can do",
       "loadFailed": "The people list could not be loaded.",
-      "loadMore": "Load more",
       "noMatches": "Nobody matches that search.",
       "noPaused": "No members are paused.",
       "noSeats": "No workspace seats",
@@ -37541,6 +37545,8 @@
       "listTitle": "Workspaces",
       "loadFailed": "The shared workspaces could not be loaded.",
       "members": "Members of {name}",
+      "moreHolders": "{count, plural, one {# more} other {# more}}",
+      "moreHoldersOf": "{count, plural, one {# more seat holder} other {# more seat holders}} in {name}",
       "nameLabel": "Name",
       "namePlaceholder": "Workspace name",
       "noMatches": "No matching workspaces.",
@@ -81931,6 +81937,7 @@
       "failed": "Could not load your requests. {message}",
       "granted": "You were given a {role} seat.",
       "grantedUntil": "You were given a {role} seat until {date}.",
+      "more": "{shown} of {total} shown.",
       "none": "You have not asked for access to a workspace.",
       "noteLabel": "Why you need access (optional)",
       "notePlaceholder": "Tell the people who manage it what you are working on",
@@ -82426,6 +82433,7 @@
         "denied": "Request denied.",
         "deny": "Deny",
         "failed": "Could not load access requests. {message}",
+        "more": "{shown} of {total} shown.",
         "reasonApproved": "Access request approved",
         "reasonAria": "Reason for {name}",
         "reasonDenied": "Access request denied",
@@ -82441,6 +82449,8 @@
         "demoteOwner": "Make an admin",
         "demoteTitle": "Change the organization role of {name}?",
         "demotedToast": "Organization role changed.",
+        "elsewhere": "Also waiting for you in other workspaces:",
+        "elsewhereLink": "{name} ({count})",
         "explain": "Explain what {name} can do",
         "failed": "Could not load the access review. {message}",
         "granted": "Since {date}",
@@ -82453,6 +82463,7 @@
         "limit": "Set an end",
         "limitClosed": "Restore the workspace before giving a seat an end.",
         "limitedToast": "The seat has an end now.",
+        "more": "{shown} of {total} shown.",
         "period": "Ask again after",
         "periodDays": "{days} days",
         "periodHint": "Asks whoever is responsible about guests, workspace maintainers and organization managers whose access has no end. Nobody loses access when no one answers.",
@@ -82466,9 +82477,7 @@
         "seat": "{role} in {workspace}",
         "seatHere": "{role} here",
         "settingTitle": "Access review",
-        "stale": "Could not refresh. This is from {time}. {message}",
-        "title": "{count, plural, one {# access to review} other {# accesses to review}}",
-        "truncated": "More are waiting. They appear as you work through these."
+        "title": "{count, plural, one {# access to review} other {# accesses to review}}"
       },
       "allRoles": "All roles",
       "audit": {
@@ -82585,6 +82594,7 @@
         "grantAgain": "Temporary run access from before has to be granted again.",
         "grants": "{count, plural, one {# temporary run access ends} other {# temporary run accesses end}} and must be granted again.",
         "loading": "Checking what else this affects…",
+        "names": "{names} and {rest, plural, one {# more} other {# more}}",
         "none": "They have no running work, private storage or team services that this affects.",
         "runs": "{count, plural, one {# running task stops.} other {# running tasks stop.}}",
         "services": "{count, plural, one {A team service pauses} other {# team services pause}} until someone else takes over: {names}",
@@ -82734,7 +82744,8 @@
         "termDays": "{days, plural, one {# day} other {# days}} from now",
         "termLabel": "New end",
         "termNone": "No end",
-        "title": "When does {name}'s seat end?"
+        "title": "When does {name}'s seat end?",
+        "titleLimit": "When should {name}'s seat end?"
       },
       "renewal": {
         "lead": "Seat reminder period",
@@ -82753,6 +82764,12 @@
       "roleAria": "Workspace role",
       "roleFilterAria": "Filter members by role",
       "seatEnds": "Seat ends {date}",
+      "serverList": {
+        "loadMore": "Load more",
+        "moreFailed": "Could not load more. {message}",
+        "retry": "Try again",
+        "stale": "Could not refresh. This is from {time}. {message}"
+      },
       "sessionRole": {
         "maintainer": "Maintainer",
         "member": "Member",
@@ -82827,10 +82844,12 @@
       "offered": "Offer sent",
       "pickDevice": "Choose the paired Host",
       "pickRecipient": "Choose a member",
+      "pickRun": "Choose a run",
       "purpose": "Reason",
       "recipient": "Member",
       "refresh": "Refresh",
       "run": "Run {id} on {host}",
+      "runEnded": "The run you chose has ended. Choose another one and say why again.",
       "runLabel": "Run",
       "runStarted": "{id} on {host}, started {time}",
       "send": "Send offer",
