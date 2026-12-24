@@ -1895,6 +1895,11 @@ The last one is
 
 ### Qualify a Host
 
+Desktops share the budget of the sandbox pool, so the Host needs
+`COGNIA_EXECUTION=enabled` and an environment baseline that names an agent
+bundle. Without them it accepts no proof and answers every member with
+`managed_desktop_member_provider_unqualified`.
+
 A Host offers desktops only while a current proof says that its isolation holds.
 Two steps produce one:
 
@@ -1918,3 +1923,7 @@ the kernel, Docker, gVisor (`runsc` and the `gvisor-bin/` beside it), an image o
 the CPU architecture differs from the record, the command removes the proof and says what changed. Nobody can start a
 desktop then until step 1 has passed again. Do not copy a record to another
 machine.
+
+`scripts/smoke/member-desktop-host.mjs` then drives the running Host as two
+signed-in people: one opens, uses and ends a desktop, the other administers it.
+It uses the sign-in of the persons tier of `compose-smoke.mjs`.

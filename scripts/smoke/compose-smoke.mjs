@@ -2499,6 +2499,7 @@ export {
   deviceProof,
   hostStateAction,
   pairDevice,
+  pairPerson,
   partitionAccountId,
   rpc,
   SERVER_URL,
