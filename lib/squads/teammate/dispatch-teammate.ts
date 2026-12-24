@@ -411,6 +411,9 @@ async function runToolEnabled(
     programmaticCreator: "team-teammate",
     kind: "team",
     characterId: character.id,
+    // The Squad's workspace, whichever one this device has open: its
+    // environment and settings are the ones the member works under.
+    ...(teamCtx.team.projectId ? { projectId: teamCtx.team.projectId } : {}),
     ...(remoteWorkspace
       ? { executionContext: remoteWorkspaceExecutionContext(remoteWorkspace) }
       : cwd

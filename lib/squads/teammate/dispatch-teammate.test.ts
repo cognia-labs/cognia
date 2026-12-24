@@ -2322,6 +2322,21 @@ describe("dispatchTeammate — tool-enabled sidecar path", () => {
     expect(executeAgentMock).not.toHaveBeenCalled()
   })
 
+  it("puts the member's session in the Squad's workspace", async () => {
+    isTauriMock.mockReturnValue(true)
+    createSessionMock.mockResolvedValue({ id: "sess1" })
+    getSessionMock.mockResolvedValue({ id: "sess1", kind: "team" })
+    runAndCaptureMock.mockResolvedValue({ text: "done", messageId: "m1" })
+    const { ctx } = makeCtx(makeTeammate())
+    ;(ctx.team as AgentTeam).projectId = "project1"
+
+    await dispatchTeammate(ctx, { taskId: "t1", prompt: "look" })
+
+    expect(createSessionMock).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "team", projectId: "project1" })
+    )
+  })
+
   it("joins ephemeral teammate deletion before returning its result", async () => {
     isTauriMock.mockReturnValue(true)
     createSessionMock.mockResolvedValue({ id: "sess1" })
