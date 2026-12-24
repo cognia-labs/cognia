@@ -190,7 +190,10 @@ describe("createSquadBotExecutor", () => {
     const start = jest.fn(async () => ({ started: true, runId: "sq_1" }))
     await createSquadBotExecutor({ start, squadRunStatus: () => "completed" })(ctx())
 
-    expect(start).toHaveBeenCalledWith(expect.objectContaining({ runId: "run_1" }))
+    // Under the Bot run, so the Bot's run budget and authority bound the Squad.
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: "run_1", authorityParentRunId: "run_1" })
+    )
   })
 
   it("completes only once the Squad itself has settled", async () => {

@@ -170,7 +170,7 @@ it("heads the view with the Squad's masthead", () => {
 it("keys the masthead's run estimate on this Squad's members' runtimes", () => {
   render(<SquadDetailView squadId="a" route={route()} tab="overview" onEdit={onEdit} />)
   // m1 runs Codex, m2 the built-in lane: a mixed roster.
-  expect(hintMock.mock.lastCall?.[0].queries[0]).toMatchObject({
+  expect(hintMock.mock.lastCall?.[0].query).toMatchObject({
     surface: "team",
     harness: "mixed",
   })

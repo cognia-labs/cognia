@@ -39,6 +39,7 @@ describe("decomposeTasks (model path)", () => {
               description: "b",
               assignedTo: 2,
               dependencies: [0],
+              stage: "  Implementation ",
               expectedOutput: "code",
             },
           ],
@@ -49,6 +50,8 @@ describe("decomposeTasks (model path)", () => {
     expect(tasks[1].dependencies).toEqual([0])
     expect(tasks[1].assignedTo).toBe(2)
     expect(tasks[1].expectedOutput).toBe("code")
+    expect(tasks[1].stage).toBe("Implementation")
+    expect(tasks[0]).not.toHaveProperty("stage")
   })
 
   it("drops forward / self dependency edges (keeps the DAG acyclic)", async () => {

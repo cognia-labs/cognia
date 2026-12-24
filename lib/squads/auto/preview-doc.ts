@@ -68,7 +68,7 @@ export function renderProposalDoc(proposal: AutoOrchestrationProposal): string {
     const deps = t.dependencies.length
       ? ` · after ${t.dependencies.map((d) => `#${d}`).join(", ")}`
       : ""
-    lines.push(`${i}. **${t.title}** → ${assignee}${deps}`)
+    lines.push(`${i}. **${t.title}** → ${assignee}${t.stage ? ` · ${t.stage}` : ""}${deps}`)
     lines.push(`   ${t.description}`)
     if (t.expectedOutput) lines.push(`   _Expected:_ ${t.expectedOutput}`)
   })

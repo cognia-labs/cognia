@@ -94,10 +94,12 @@ describe("normalizeAgentTeamTask", () => {
     const out = normalizeAgentTeamTask({
       title: "  trim me  ",
       description: " no edge whitespace ",
+      stage: " Research ",
       expectedOutput: " yep ",
     })
     expect(out.title).toBe("trim me")
     expect(out.description).toBe("no edge whitespace")
+    expect(out.stage).toBe("Research")
     expect(out.expectedOutput).toBe("yep")
   })
 

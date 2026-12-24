@@ -52,6 +52,7 @@
     "resync": "已重新同步"
   },
   "coordination": {
+    "receiptsApplied": "已采纳 {count}",
     "receiptsDelivered": "已送达 {count}",
     "receiptsExpired": "已过期／拒绝 {count}",
     "receiptsLabel": "消息与改令回执",

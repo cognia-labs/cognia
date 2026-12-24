@@ -33,7 +33,13 @@ const proposal: AutoOrchestrationProposal = {
     },
   ],
   tasks: [
-    { title: "Find issues", description: "scan auth", assignedTo: 1, dependencies: [] },
+    {
+      title: "Find issues",
+      description: "scan auth",
+      assignedTo: 1,
+      dependencies: [],
+      stage: "Research",
+    },
     {
       title: "Synthesize",
       description: "write report",
@@ -69,7 +75,7 @@ describe("renderProposalDoc", () => {
 
   it("renders task assignees, dependencies and expected output", () => {
     const doc = renderProposalDoc(proposal)
-    expect(doc).toContain("**Find issues** → Security")
+    expect(doc).toContain("**Find issues** → Security · Research")
     expect(doc).toContain("**Synthesize** → Lead · after #0")
     expect(doc).toContain("_Expected:_ report")
   })

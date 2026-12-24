@@ -1114,6 +1114,8 @@ export interface AgentTeamTask {
   dependencies: string[]
   /** Tags for categorization */
   tags: string[]
+  /** Name of the work stage the plan put it in; tasks sharing one belong together. */
+  stage?: string
   /** Expected deliverable description */
   expectedOutput?: string
   /** Actual result/output */
@@ -1698,6 +1700,7 @@ export interface CreateTaskInput {
   priority?: SubAgentPriority
   dependencies?: string[]
   tags?: string[]
+  stage?: string
   expectedOutput?: string
   assignedTo?: string
   estimatedDuration?: number

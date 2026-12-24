@@ -3,7 +3,9 @@ import type { AgentTeamChildRun } from "@cognia/plugin-contract/types/agent/agen
 const recoveryChildren = jest.fn(async () => [] as AgentTeamChildRun[])
 const getAgentTeamRun = jest.fn(async (_runId: string) => undefined as unknown)
 const updateAgentTeamRun = jest.fn(async (_runId: string, _patch: unknown) => true)
+const appendAgentTeamTrajectory = jest.fn(async (_event: unknown) => undefined)
 jest.mock("@/lib/db/agent-team-runtime", () => ({
+  appendAgentTeamTrajectory: (event: unknown) => appendAgentTeamTrajectory(event),
   listAgentTeamChildRuns: () => recoveryChildren(),
   dexieTeamRunStore: {
     listChildren: () => recoveryChildren(),
@@ -586,6 +588,41 @@ describe("runSquadLifecycle", () => {
         sessionWorkingDir: "/work",
       })
     )
+  })
+
+  it("records the plan and its changes on the run, and stops with it", async () => {
+    const store = useAgentTeamStore.getState()
+    store.upsertTeam(makeTeam())
+    store.upsertTask(makeTask("a", { title: "Read" }))
+    store.upsertTask(makeTask("b", { title: "Another run's" }))
+    getAgentTeamRun.mockResolvedValue({
+      id: "run-1",
+      teamId: "t1",
+      status: "running",
+      executionConstraints: { version: 1, teamConfig: {}, taskScope: ["a"] },
+    })
+    const failure = new Error("lifecycle failed")
+    const run = jest.fn(async () => {
+      useAgentTeamStore.getState().setTaskStatus("a", "completed")
+      useAgentTeamStore.getState().setTaskStatus("b", "completed")
+      throw failure
+    })
+    await expect(
+      runSquadLifecycle({ teamId: "t1", runId: "run-1", resume: true }, { run })
+    ).rejects.toBe(failure)
+    useAgentTeamStore.getState().setTaskStatus("a", "failed")
+    expect(appendAgentTeamTrajectory.mock.calls.map(([event]) => event)).toMatchObject([
+      {
+        runId: "run-1",
+        kind: "plan_recorded",
+        payload: { reason: "resumed", tasks: [{ id: "a", status: "pending" }] },
+      },
+      {
+        runId: "run-1",
+        kind: "task_changed",
+        payload: { task: { id: "a", status: "completed" }, fields: ["status"] },
+      },
+    ])
   })
 
   it("builds persona-bound deps when the caller enters as a Character", async () => {

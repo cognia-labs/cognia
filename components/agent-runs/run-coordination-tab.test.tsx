@@ -90,12 +90,25 @@ describe("RunCoordinationTab", () => {
     receipts = [
       { id: "sr-1", status: "delivered" },
       { id: "sr-2", status: "queued" },
-      { id: "sr-3", status: "expired" },
+      { id: "sr-3", status: "rejected" },
     ]
     render(<RunCoordinationTab row={row()} />)
     const banner = screen.getByTestId("run-coordination-receipts")
     expect(banner.textContent).toContain('coordination.receiptsDelivered:{"count":1}')
     expect(banner.textContent).toContain('coordination.receiptsQueued:{"count":1}')
     expect(banner.textContent).toContain('coordination.receiptsExpired:{"count":1}')
+  })
+
+  it("counts a message the teammate acted on as acted on, not as refused", () => {
+    receipts = [
+      { id: "sr-1", status: "applied" },
+      { id: "sr-2", status: "applied" },
+      { id: "sr-3", status: "delivered" },
+    ]
+    render(<RunCoordinationTab row={row()} />)
+    const banner = screen.getByTestId("run-coordination-receipts")
+    expect(banner.textContent).toContain('coordination.receiptsApplied:{"count":2}')
+    expect(banner.textContent).toContain('coordination.receiptsDelivered:{"count":1}')
+    expect(banner.textContent).not.toContain("coordination.receiptsExpired")
   })
 })

@@ -777,6 +777,7 @@ export const createAgentTeamActionsSlice = (
       assignedTo: input.assignedTo,
       dependencies: input.dependencies || [],
       tags: input.tags || [],
+      ...(input.stage?.trim() ? { stage: input.stage } : {}),
       expectedOutput: input.expectedOutput,
       createdAt: new Date(),
       estimatedDuration: input.estimatedDuration,

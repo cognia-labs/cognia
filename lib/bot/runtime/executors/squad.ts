@@ -41,6 +41,8 @@ export interface SquadStartInput {
    * re-entered from the top by design, so that is not an edge case.
    */
   runId?: string
+  /** The Bot run the Squad runs under (its run budget and authority parent). */
+  authorityParentRunId?: string
   characterId?: string
   permissionCeiling?: AgentPermissionCeiling
   requirePlanApprovalFloor?: boolean
@@ -174,6 +176,9 @@ export function createSquadBotExecutor(deps: SquadExecutorDeps = {}): BotExecuto
           // Derived from the delivery, so a re-entry lands on the run the
           // previous attempt started instead of forking a second one.
           runId: ctx.runId,
+          // The Squad is the Bot run's work: it runs under the Bot run, so the
+          // Bot's run budget bounds every model call its teammates make.
+          authorityParentRunId: ctx.runId,
           surface: {
             kind: "bot",
             triggeredFrom: botTriggeredFrom(ctx),

@@ -253,6 +253,16 @@ describe("useAgentTeamStore updateTeamConfig", () => {
     })
   })
 
+  it("keeps the stage a plan names, and none for a blank one", () => {
+    const store = useAgentTeamStore.getState()
+    const team = store.createTeam({ name: "Alpha", task: "a" })
+    const create = (stage?: string) =>
+      store.createTask({ teamId: team.id, title: "T", description: "", stage })
+    expect(create(" Research ").stage).toBe("Research")
+    expect(create("  ")).not.toHaveProperty("stage")
+    expect(create()).not.toHaveProperty("stage")
+  })
+
   it("enforces atomic task claim and team ownership on comments and direct messages", () => {
     const store = useAgentTeamStore.getState()
     const teamA = store.createTeam({ name: "Alpha", task: "a" })

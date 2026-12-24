@@ -10,6 +10,7 @@
  * Hosts implement the store over their own database; nothing here touches a database, UI or process.
  */
 export * from "./aggregate"
+export * from "./collaboration-events"
 export * from "./content"
 export * from "./coordinator"
 export * from "./decision-ledger"

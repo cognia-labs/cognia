@@ -73,6 +73,8 @@ export interface ProposedTask {
   dependencies: number[]
   /** Index into `roster[]` this task is assigned to. */
   assignedTo: number
+  /** Work stage name, shared by tasks that belong together. */
+  stage?: string
   expectedOutput?: string
 }
 

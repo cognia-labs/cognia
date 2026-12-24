@@ -52,6 +52,7 @@
     "resync": "Resynced"
   },
   "coordination": {
+    "receiptsApplied": "{count} acted on",
     "receiptsDelivered": "{count} delivered",
     "receiptsExpired": "{count} expired/refused",
     "receiptsLabel": "Message & steer receipts",

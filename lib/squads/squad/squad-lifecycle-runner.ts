@@ -15,6 +15,7 @@
 
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { stackedDeliveryOn } from "@/lib/stack/team-policy"
+import { startCollaborationRecorder } from "../run-record/collaboration-recorder"
 import { parkActiveSquadRun } from "./squad-run-records"
 import { isTaskInRunScope } from "./task-scope"
 import type {
@@ -524,6 +525,17 @@ export async function runSquadLifecycle(
     ...(input.traceId ? { traceId: input.traceId } : {}),
   })
 
+  const recorder = admitted
+    ? startCollaborationRecorder(
+        {
+          runId,
+          teamId,
+          ...(input.taskScope ? { taskScope: input.taskScope } : {}),
+          ...(input.resume ? { resumed: true } : {}),
+        },
+        { source: useAgentTeamStore }
+      )
+    : undefined
   const result = await run(
     teamId,
     {
@@ -570,7 +582,7 @@ export async function runSquadLifecycle(
           : {}),
     },
     ...(input.recovery?.signal ? ([input.recovery.signal] as const) : ([] as const))
-  )
+  ).finally(() => recorder?.stop())
 
   if (input.recovery?.signal?.aborted) return result
   rememberSquadLifecycleResult(result)

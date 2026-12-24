@@ -3144,6 +3144,7 @@
       "resync": "已重新同步"
     },
     "coordination": {
+      "receiptsApplied": "已采纳 {count}",
       "receiptsDelivered": "已送达 {count}",
       "receiptsExpired": "已过期／拒绝 {count}",
       "receiptsLabel": "消息与改令回执",
@@ -3874,6 +3875,8 @@
       "rosterLabel": "阵容（{count}）",
       "specializationLabel": "专长",
       "specializationPlaceholder": "例如：安全、测试",
+      "stageLabel": "阶段",
+      "stagePlaceholder": "例如：调研",
       "taskDescriptionPlaceholder": "需要完成什么？",
       "taskTitlePlaceholder": "任务标题",
       "tasksLabel": "任务（{count}）",

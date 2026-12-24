@@ -78,7 +78,12 @@ async function buildPrompt(
       : "(no captured output)"
   const remainingLines =
     remaining.length > 0
-      ? remaining.map((t) => `- [${t.id}] ${t.title}: ${t.description}`).join("\n")
+      ? remaining
+          .map(
+            (t) =>
+              `- [${t.id}] ${t.title}${t.stage ? ` (stage: ${t.stage})` : ""}: ${t.description}`
+          )
+          .join("\n")
       : "(none)"
   // Recruiting is only offered when the run can materialize members AND there
   // are digital employees (twins) to bring in.
@@ -177,6 +182,7 @@ function materialize(
         teamId: teamCtx.teamId,
         title: task.title,
         description: task.description,
+        ...(task.stage ? { stage: task.stage } : {}),
         ...(task.expectedOutput ? { expectedOutput: task.expectedOutput } : {}),
         ...(assignee ? { assignedTo: idOf(assignee, members) } : {}),
         dependencies: dependencies.map((dep) => idOf(dep, tasks)),

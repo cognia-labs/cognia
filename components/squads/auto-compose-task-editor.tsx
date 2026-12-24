@@ -128,6 +128,23 @@ export function AutoComposeTaskEditor({
               </Select>
             </div>
 
+            <div className="flex items-center gap-2">
+              <Label
+                htmlFor={`auto-compose-task-stage-${i}`}
+                className="text-[10px] text-muted-foreground"
+              >
+                {t("stageLabel")}
+              </Label>
+              <Input
+                id={`auto-compose-task-stage-${i}`}
+                value={task.stage ?? ""}
+                onChange={(e) => patchTask(i, { stage: e.target.value || undefined })}
+                placeholder={t("stagePlaceholder")}
+                className="h-7 flex-1 text-xs"
+                data-testid={`auto-compose-task-stage-${i}`}
+              />
+            </div>
+
             <div className="space-y-1">
               <Label className="text-[10px] text-muted-foreground">{t("dependenciesLabel")}</Label>
               {i === 0 ? (

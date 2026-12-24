@@ -15,6 +15,8 @@ export const replanNewTaskSchema = z.object({
   title: z.string().min(1),
   description: z.string().min(1),
   expectedOutput: z.string().optional(),
+  /** Work stage it belongs to: one the plan already uses, or a new name. */
+  stage: z.string().optional(),
   /** Id or name of a member, or the name of one in `newMembers`. */
   assignedTo: z.string().optional(),
   /** Ids or titles of tasks in the plan, or titles of sibling new tasks. */
@@ -62,7 +64,7 @@ export type ReplanDecision = z.infer<typeof replanDecisionSchema>
 export const REPLAN_SCHEMA_HINT = [
   '{ "action": "continue" | "inject" | "cancel" | "reorder" | "finish" | "recruit",',
   '  "reasoning": string,',
-  '  "newTasks": [{ "title": string, "description": string, "expectedOutput"?: string, "assignedTo"?: string (member id, or the name of a new member), "dependsOn"?: string[] (task ids, or titles of other newTasks) }],',
+  '  "newTasks": [{ "title": string, "description": string, "expectedOutput"?: string, "stage"?: string (a stage of the plan, or a new short name), "assignedTo"?: string (member id, or the name of a new member), "dependsOn"?: string[] (task ids, or titles of other newTasks) }],',
   '  "newMembers": [{ "name": string, "twinId"?: string, "specialization"?: string, "description"?: string }],',
   '  "cancelTaskIds": string[],',
   '  "reorderTaskIds": string[] }',

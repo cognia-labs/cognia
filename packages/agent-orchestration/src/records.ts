@@ -220,6 +220,11 @@ export type AgentTeamTrajectoryKind =
   | "run_controlled"
   | "child_completed"
   | "child_failed"
+  // What teammates planned and said (`./collaboration-events`).
+  | "plan_recorded"
+  | "task_changed"
+  | "peer_message"
+  | "peer_message_delivered"
 
 export interface AgentTeamTrajectoryEvent {
   id: string

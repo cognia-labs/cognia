@@ -72,6 +72,8 @@
   "rosterLabel": "Roster ({count})",
   "specializationLabel": "Specialization",
   "specializationPlaceholder": "e.g., security, testing",
+  "stageLabel": "Stage",
+  "stagePlaceholder": "e.g., research",
   "taskDescriptionPlaceholder": "What needs to be done?",
   "taskTitlePlaceholder": "Task title",
   "tasksLabel": "Tasks ({count})",

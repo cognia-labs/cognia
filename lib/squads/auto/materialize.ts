@@ -111,6 +111,7 @@ export function materializeProposal(
       assignedTo,
       dependencies,
       order: i,
+      ...(t.stage ? { stage: t.stage } : {}),
       ...(t.expectedOutput ? { expectedOutput: t.expectedOutput } : {}),
     })
     taskIds.push(task.id)

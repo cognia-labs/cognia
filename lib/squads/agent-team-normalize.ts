@@ -84,7 +84,7 @@ export function normalizeAgentTeamConfig<T>(config: T): T {
 
 /**
  * Light-weight normalizer for task-shaped objects. Trims `title` /
- * `description` / `expectedOutput`; clamps negative `order` / `priority`-ish
+ * `description` / `stage` / `expectedOutput`; clamps negative `order` / `priority`-ish
  * numerics. Non-object inputs pass through unchanged.
  */
 export function normalizeAgentTeamTask<T>(task: T): T {
@@ -93,7 +93,7 @@ export function normalizeAgentTeamTask<T>(task: T): T {
   let dirty = false
   const next: Record<string, unknown> = { ...src }
 
-  for (const key of ["title", "description", "expectedOutput"] as const) {
+  for (const key of ["title", "description", "stage", "expectedOutput"] as const) {
     const value = src[key]
     if (typeof value === "string") {
       const trimmed = value.trim()

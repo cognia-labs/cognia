@@ -42,10 +42,11 @@ Rules:
 - Produce 1 to ${MAX_TASKS} tasks, ordered first-to-last; later tasks may depend on earlier ones (by index).
 - Each task: a short imperative title, a one-line description, an "assignedTo" (a teammate index), and "dependencies" (indices of earlier tasks, or []).
 - Assign by specialization — match each task to the teammate best suited to it.
+- "stage": the short name (2 to 5 words, in the objective's language) of the phase of work the task belongs to. Reuse the exact name for tasks of the same phase; 1 to 5 phases in total.
 - Concrete and verifiable. No meta tasks like "understand the goal".
 
 Reply ONLY with one JSON object on one line, no prose:
-{"tasks":[{"title":"...","description":"...","assignedTo":0,"dependencies":[],"expectedOutput":"..."}]}`,
+{"tasks":[{"title":"...","description":"...","stage":"...","assignedTo":0,"dependencies":[],"expectedOutput":"..."}]}`,
 })
 
 function renderRoster(roster: ProposedTeammate[]): string {
@@ -81,6 +82,7 @@ interface ParsedTask {
   description?: unknown
   assignedTo?: unknown
   dependencies?: unknown
+  stage?: unknown
   expectedOutput?: unknown
 }
 interface ParsedTasks {
@@ -145,6 +147,9 @@ function normalizeTasks(parsed: ParsedTasks, rosterSize: number): ProposedTask[]
       description: str(entry.description, title),
       assignedTo: clampAssignee(entry.assignedTo, rosterSize),
       dependencies: cleanDependencies(entry.dependencies, index),
+      ...(typeof entry.stage === "string" && entry.stage.trim()
+        ? { stage: entry.stage.trim().slice(0, 60) }
+        : {}),
       ...(typeof entry.expectedOutput === "string" && entry.expectedOutput.trim()
         ? { expectedOutput: entry.expectedOutput.trim().slice(0, 200) }
         : {}),

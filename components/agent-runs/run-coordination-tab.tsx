@@ -32,6 +32,7 @@ import { DelegationsPanel } from "@/components/squads/delegations-panel"
 import { useClientLiveQuery } from "@/hooks/data"
 import { getAgentTeamRun, listAgentTeamSteeringReceipts } from "@/lib/db/agent-team-runtime"
 import type { UnifiedExecutionRow } from "@/lib/execution/monitor-model"
+import type { AgentTeamSteeringStatus } from "@cognia/agent-orchestration/records"
 
 /** Whether a row is a Squad run at all. Nothing else has coordination. */
 export function isSquadRun(row: UnifiedExecutionRow): boolean {
@@ -71,9 +72,13 @@ export function RunCoordinationTab({ row }: RunCoordinationTabProps) {
   }
 
   const receiptsList = Array.isArray(steeringReceipts) ? steeringReceipts : []
-  const deliveredCount = receiptsList.filter((r) => r.status === "delivered").length
-  const queuedCount = receiptsList.filter((r) => r.status === "queued").length
-  const undeliveredCount = receiptsList.length - deliveredCount - queuedCount
+  const countOf = (status: AgentTeamSteeringStatus) =>
+    receiptsList.filter((r) => r.status === status).length
+  // `applied` is a delivered message the teammate then acted on, not a refusal.
+  const appliedCount = countOf("applied")
+  const deliveredCount = countOf("delivered")
+  const queuedCount = countOf("queued")
+  const rejectedCount = countOf("rejected")
 
   return (
     <div className="flex flex-col gap-3" data-testid="run-coordination">
@@ -83,6 +88,11 @@ export function RunCoordinationTab({ row }: RunCoordinationTabProps) {
           data-testid="run-coordination-receipts"
         >
           <span className="font-medium">{t("coordination.receiptsLabel")}</span>
+          {appliedCount > 0 ? (
+            <Badge variant="secondary" className="text-[10px]">
+              {t("coordination.receiptsApplied", { count: appliedCount })}
+            </Badge>
+          ) : null}
           <Badge variant="secondary" className="text-[10px]">
             {t("coordination.receiptsDelivered", { count: deliveredCount })}
           </Badge>
@@ -91,9 +101,9 @@ export function RunCoordinationTab({ row }: RunCoordinationTabProps) {
               {t("coordination.receiptsQueued", { count: queuedCount })}
             </Badge>
           ) : null}
-          {undeliveredCount > 0 ? (
+          {rejectedCount > 0 ? (
             <Badge variant="outline" className="text-[10px] text-muted-foreground">
-              {t("coordination.receiptsExpired", { count: undeliveredCount })}
+              {t("coordination.receiptsExpired", { count: rejectedCount })}
             </Badge>
           ) : null}
         </div>

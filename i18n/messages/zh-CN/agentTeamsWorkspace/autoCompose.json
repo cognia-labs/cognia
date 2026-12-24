@@ -72,6 +72,8 @@
   "rosterLabel": "阵容（{count}）",
   "specializationLabel": "专长",
   "specializationPlaceholder": "例如：安全、测试",
+  "stageLabel": "阶段",
+  "stagePlaceholder": "例如：调研",
   "taskDescriptionPlaceholder": "需要完成什么？",
   "taskTitlePlaceholder": "任务标题",
   "tasksLabel": "任务（{count}）",

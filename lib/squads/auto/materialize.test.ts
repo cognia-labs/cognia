@@ -37,6 +37,7 @@ const proposal: AutoOrchestrationProposal = {
       description: "scan code",
       assignedTo: 1,
       dependencies: [],
+      stage: "Research",
       expectedOutput: "list",
     },
     { title: "Document", description: "write docs", assignedTo: 2, dependencies: [0] },
@@ -77,6 +78,8 @@ describe("materializeProposal", () => {
     const doc = state.tasks[result.taskIds[1]]
     expect(scan.assignedTo).toBe(result.teammateIds[1])
     expect(scan.expectedOutput).toBe("list")
+    expect(scan.stage).toBe("Research")
+    expect(doc).not.toHaveProperty("stage")
     expect(doc.assignedTo).toBe(result.teammateIds[2])
     expect(doc.dependencies).toEqual([result.taskIds[0]])
   })

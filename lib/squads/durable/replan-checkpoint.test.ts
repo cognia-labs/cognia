@@ -173,12 +173,18 @@ describe("runReplanCheckpoint", () => {
           newTasks: [
             // Listed before the task it waits for.
             { title: "B", description: "db", dependsOn: ["A", "t2"], assignedTo: "Member w1" },
-            { title: "A", description: "da", dependsOn: ["Research", "t0"], assignedTo: "w1" },
+            {
+              title: "A",
+              description: "da",
+              stage: "Follow-up",
+              dependsOn: ["Research", "t0"],
+              assignedTo: "w1",
+            },
           ],
         }),
     })
     expect(addTask.mock.calls.map(([input]) => input)).toMatchObject([
-      { title: "A", dependencies: ["t1", "t0"], assignedTo: "w1" },
+      { title: "A", stage: "Follow-up", dependencies: ["t1", "t0"], assignedTo: "w1" },
       { title: "B", dependencies: ["new-1", "t2"], assignedTo: "w1" },
     ])
     expect(out.remaining.map((t) => t.id)).toEqual(["t2", "new-1", "new-2"])

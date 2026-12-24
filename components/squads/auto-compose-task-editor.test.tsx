@@ -71,6 +71,17 @@ describe("AutoComposeTaskEditor", () => {
     expect(screen.getByTestId("auto-compose-task-1-dep-0")).toBeInTheDocument()
   })
 
+  it("names a task's stage, and drops an emptied one", () => {
+    const { onChange } = setup([{ ...tasks()[0]!, stage: "Research" }, tasks()[1]!])
+    expect(screen.getByTestId("auto-compose-task-stage-0")).toHaveValue("Research")
+    fireEvent.change(screen.getByTestId("auto-compose-task-stage-1"), {
+      target: { value: "Delivery" },
+    })
+    expect(onChange.mock.lastCall?.[0][1]).toMatchObject({ stage: "Delivery" })
+    fireEvent.change(screen.getByTestId("auto-compose-task-stage-0"), { target: { value: "" } })
+    expect(onChange.mock.lastCall?.[0][0].stage).toBeUndefined()
+  })
+
   it("reports title edits immutably", () => {
     const { onChange } = setup()
     fireEvent.change(screen.getByTestId("auto-compose-task-title-0"), {
