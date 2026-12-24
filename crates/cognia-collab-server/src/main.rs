@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use clap::{Parser, Subcommand};
+use clap::{builder::TypedValueParser as _, Parser, Subcommand};
 use cognia_collab_server::api::AccountControlConfig;
 use cognia_collab_server::object_layer::{spawn_reaper, ObjectLayer, ObjectLimits, DEFAULT_MAX_OBJECT_BYTES};
 use cognia_collab_server::object_storage::ObjectStorage;
@@ -74,7 +74,9 @@ struct Args {
     #[arg(long, env = "COLLAB_OBJECT_STORE")]
     object_store: Option<String>,
     /// Directory for the local backend. Defaults to `./data/collab-attachments`.
-    #[arg(long, env = "COLLAB_OBJECT_STORE_LOCAL_DIR")]
+    /// Blank is unset, as Compose forwards it; clap's own path parser refuses it.
+    #[arg(long, env = "COLLAB_OBJECT_STORE_LOCAL_DIR",
+          value_parser = clap::builder::OsStringValueParser::new().map(std::path::PathBuf::from))]
     object_store_local_dir: Option<std::path::PathBuf>,
     /// The S3 service endpoint, without the bucket. Unset means AWS.
     #[arg(long, env = "COLLAB_S3_ENDPOINT")]
@@ -547,6 +549,27 @@ async fn shutdown() {
 
 #[cfg(test)]
 mod tests {
+    /// `docker-compose.yml` forwards every unset storage variable as "".
+    #[test]
+    fn blank_storage_settings_start_on_the_default_directory() {
+        use super::{ObjectStoreArgs, ObjectStoreSettings};
+        use clap::Parser;
+        let args = super::Args::try_parse_from([
+            "cognia-collab-server", "--object-store", "", "--object-store-local-dir", "", "--s3-bucket", "",
+        ])
+        .unwrap();
+        let resolve = |local_dir| {
+            ObjectStoreSettings::resolve(ObjectStoreArgs {
+                backend: args.object_store.clone(),
+                local_dir,
+                s3_bucket: args.s3_bucket.clone(),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        assert_eq!(resolve(args.object_store_local_dir.clone()), resolve(None));
+    }
+
     #[test]
     fn host_scope_flags_parse_without_changing_no_subcommand_startup() {
         use clap::Parser;
