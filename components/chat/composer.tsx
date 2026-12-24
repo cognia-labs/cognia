@@ -333,6 +333,7 @@ import { useComposerSkillChips } from "./composer/hooks/use-composer-skill-chips
 import { useComposerGhostFeed } from "./composer/hooks/use-composer-ghost-feed"
 import { useComposerSendButton } from "./composer/hooks/use-composer-send-button"
 import { useUnifiedComposerResume } from "./composer/hooks/use-unified-composer-resume"
+import { randomIdPart } from "@/lib/db/row-id"
 
 /**
  * Imperative handle exposed by `<Composer>`. The desktop shell uses it to
@@ -2012,7 +2013,7 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
           ? [{ type: "text", text: payload }]
           : [{ type: DIAGNOSTICS_PART_TYPE, data: payload }]
       appendMessageToSession(session?.id ?? null, {
-        id: `sys-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        id: `sys-${Date.now()}-${randomIdPart()}`,
         role: "system",
         parts: parts as UIMessage["parts"],
       })

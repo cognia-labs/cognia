@@ -22,6 +22,7 @@ import type { ChatTemplateParamValue } from "@/lib/chat/template/binding"
 import type { ChatTemplateLaunchSpec } from "@/lib/chat/template/launch-spec"
 import { recordTombstones } from "./tombstones"
 import type { ChatTemplateRow } from "@cognia/plugin-contract/lib/db/chat-templates"
+import { randomIdPart } from "./row-id"
 export type { ChatTemplateRow } from "@cognia/plugin-contract/lib/db/chat-templates"
 
 /**
@@ -79,7 +80,7 @@ function newId(name: string): string {
   // and a timestamp alone collides for two templates saved in the same
   // millisecond — which silently overwrites the first. Same shape as
   // `prompt-presets.ts`.
-  const suffix = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+  const suffix = `${Date.now().toString(36)}_${randomIdPart()}`
   return `tpl_${templateSlug(name)}_${suffix}`
 }
 

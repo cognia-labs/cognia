@@ -27,13 +27,14 @@ import type { GeneratedDraft, GenerationProvenance } from "./state-machine"
 import type { InputVariable } from "./input-variables"
 import type { StepEdits } from "./step-model"
 import type { AssetId, RecordingId } from "./types"
+import { newRowId } from "@/lib/db/row-id"
 
 function newSkillId(): string {
-  return `sk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+  return newRowId("sk")
 }
 
 function newResourceId(): string {
-  return `skres_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+  return newRowId("skres")
 }
 
 export interface SaveRecordedSkillInput {

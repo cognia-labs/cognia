@@ -28,7 +28,8 @@ import {
   type DeferredMessageRefPatch,
 } from "./apply-package"
 import { withBackupLock } from "./backup-write-lock"
-import { CopyCandidates, newRestoreId, planRestoreCopies, remapToCopies } from "./restore-copies"
+import { newRowId } from "@/lib/db/row-id"
+import { CopyCandidates, planRestoreCopies, remapToCopies } from "./restore-copies"
 import { asPartialRestore, captureRestoreTarget } from "./restore-target"
 import { getDb, type DatabaseScopeSnapshot, type SessionStateRow } from "@/lib/db/schema"
 import { putMessageMedia } from "@/lib/db/message-media"
@@ -1061,7 +1062,7 @@ export async function applyBackupStreamPackage(
                 exportedSessionIds.add(session.id)
                 const id =
                   copies.copyOf("sessions", session.id) ??
-                  (existing && duplicating ? newRestoreId("s") : session.id)
+                  (existing && duplicating ? newRowId("s") : session.id)
                 sessionMapping.set(session.id, id)
                 restoredSessionIds.add(id)
                 const row: ChatSession = { ...session, id }

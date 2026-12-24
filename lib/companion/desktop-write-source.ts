@@ -219,6 +219,7 @@ import { canonicalHostStateJson, sessionStateChannel } from "@cognia/agent-confi
 import type { CanonicalSession } from "@cognia/agent-config-types/canonical-session"
 import type { PersonAgentsManifest } from "@/lib/platform/host-feature-manifest"
 import { isAgentEventEnvelope } from "@cognia/agent-config-types/agent-execution"
+import { newRowId } from "@/lib/db/row-id"
 
 const REQUEST_EVENT = "companion://desktop-write-request"
 const RESPONSE_COMMAND = "companion_desktop_write_response"
@@ -2686,7 +2687,7 @@ async function connectorSend(payload: Record<string, unknown>): Promise<{ messag
   if (text.length === 0) {
     throw new Error("connector_send.segments yielded no text content")
   }
-  const id = "m_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8)
+  const id = newRowId("m")
   const row: StoredMessage = {
     id,
     sessionId,

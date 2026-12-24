@@ -36,6 +36,7 @@ import type {
   PromptOverrideRevisionRow,
   PromptRevisionOrigin,
 } from "@cognia/plugin-contract/lib/db/prompt-overrides"
+import { newRowId } from "./row-id"
 export type {
   PromptOverrideBindingRow,
   PromptOverrideRevisionRow,
@@ -102,10 +103,6 @@ function notify(): void {
       // A listener failure must not turn a committed write into an error.
     }
   }
-}
-
-function newId(prefix: string): string {
-  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
 }
 
 function normalizeTarget(target: PromptTargetRef): PromptTargetRef {
@@ -241,7 +238,7 @@ async function runMutation(
       // ahead of ours) still orders this revision after the previous one.
       const now = Math.max(input.now ?? Date.now(), (existing?.updatedAt ?? -1) + 1)
       const binding: PromptOverrideBindingRow = existing ?? {
-        id: newId("pob"),
+        id: newRowId("pob"),
         promptId: input.promptId,
         scope,
         targetId,
@@ -285,7 +282,7 @@ function revision(
   fields: Pick<PromptOverrideRevisionRow, "kind" | "body" | "contractVersion" | "baseDigest">
 ): PromptOverrideRevisionRow {
   return {
-    id: newId("por"),
+    id: newRowId("por"),
     bindingId: binding.id,
     promptId: binding.promptId,
     parentId: binding.activeRevisionId,
@@ -378,7 +375,7 @@ export async function publishPromptOverrideBatch(
         }
         const now = Math.max(input.now ?? Date.now(), (existing?.updatedAt ?? -1) + 1)
         const binding: PromptOverrideBindingRow = existing ?? {
-          id: newId("pob"),
+          id: newRowId("pob"),
           promptId: input.promptId,
           scope,
           targetId,

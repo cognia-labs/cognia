@@ -5,6 +5,7 @@ import {
   missingInheritedSessionConfig,
 } from "@/lib/chat/session-config-inheritance"
 import { surfaceBindingKey } from "@/lib/db/surface-binding-key"
+import { randomIdPart } from "@/lib/db/row-id"
 
 export interface ResourceSessionRepository {
   get: (id: string) => Promise<ChatSession | undefined>
@@ -140,7 +141,7 @@ export function isPrimaryResourceWorkbenchSessionId(
  * same conversation different asides in a dock and a sheet.
  */
 export function newResourceWorkbenchSessionId(binding: SessionSurfaceBinding): string {
-  const suffix = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
+  const suffix = `${Date.now().toString(36)}${randomIdPart()}`
   return `${resourceWorkbenchSessionId(binding)}#${suffix}`
 }
 

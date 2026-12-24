@@ -122,7 +122,7 @@ describe("memories CRUD", () => {
 
   it("createMemory generates an id when none is supplied", async () => {
     const row = await createMemory(buildInput())
-    expect(row.id).toMatch(/^mem_\d+_[a-z0-9]+$/)
+    expect(row.id).toMatch(/^mem_[0-9a-z]+_[0-9a-z]{16}$/)
   })
 
   it("createMemory defaults tags and pinned when omitted", async () => {

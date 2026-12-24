@@ -176,13 +176,9 @@ import {
   isTwinSourceOriginalKey,
   reconcileTwinSourceOriginals,
 } from "@/lib/db/twin-source-originals"
+import { newRowId } from "@/lib/db/row-id"
 import { withBackupLock } from "./backup-write-lock"
-import {
-  newRestoreId as newId,
-  planPackageCopies,
-  remapToCopies,
-  type RestoreCopies,
-} from "./restore-copies"
+import { planPackageCopies, remapToCopies, type RestoreCopies } from "./restore-copies"
 import { asPartialRestore, captureRestoreTarget } from "./restore-target"
 import { putMessageMedia } from "@/lib/db/message-media"
 
@@ -778,7 +774,7 @@ async function applyBackupPackageLocked(
             sessionMapping.set(
               session.id,
               copies.copyOf("sessions", session.id) ??
-                (existing && opts.mergeStrategy === "duplicate" ? newId("s") : session.id)
+                (existing && opts.mergeStrategy === "duplicate" ? newRowId("s") : session.id)
             )
           }
         }
@@ -787,7 +783,7 @@ async function applyBackupPackageLocked(
         db,
         env,
         opts,
-        newId,
+        newRowId,
         (name, rows) =>
           applyCollection({
             rows,
@@ -1379,7 +1375,7 @@ async function applyBackupPackageLocked(
               importedPluginIds.set(row.id, safeRow.id)
               break
             case "duplicate": {
-              const copy: PluginRow = { ...safeRow, id: newId("plugin") }
+              const copy: PluginRow = { ...safeRow, id: newRowId("plugin") }
               await writePlugin(copy)
               incrementCounter(summary.added, "plugins")
               importedPluginIds.set(row.id, copy.id)
@@ -1450,7 +1446,7 @@ async function applyBackupPackageLocked(
         pluginIdMap: importedPluginIds,
         opts,
         summary,
-        newId,
+        newId: newRowId,
       })
 
       await renewRestoreTransactionZone()
@@ -1807,7 +1803,7 @@ async function applyBackupPackageLocked(
       function resolveCaseId(id: string, copiedDataset: boolean) {
         const mapped = relations.caseIds.get(id)
         if (mapped || !copiedDataset) return mapped ?? id
-        const copy = newId("ecase")
+        const copy = newRowId("ecase")
         relations.caseIds.set(id, copy)
         return copy
       }
@@ -2337,7 +2333,7 @@ export async function applyCollection<T extends { id: string }>(args: ApplyArgs<
       const planned = duplicating ? args.duplicateIds?.get(row.id) : undefined
       const plannedCopy = planned !== undefined && planned !== row.id ? planned : undefined
       if (duplicating && (existing || plannedCopy)) {
-        const copy = { ...row, id: plannedCopy ?? newId(idPrefix) }
+        const copy = { ...row, id: plannedCopy ?? newRowId(idPrefix) }
         args.duplicateIds?.set(row.id, copy.id)
         if ("isBuiltIn" in copy) {
           ;(copy as Record<string, unknown>).isBuiltIn = false
@@ -2428,7 +2424,7 @@ async function applyUniqueIndexedCollection<T extends { id: string }>(args: {
     // Overwrite a natural-key match in place. Removing it would leave the
     // device's versions, resources and other local references dangling.
     const duplicate = conflict && opts.mergeStrategy === "duplicate"
-    const id = duplicate ? newId(kind) : (conflict?.id ?? row.id)
+    const id = duplicate ? newRowId(kind) : (conflict?.id ?? row.id)
     await table.put(id === row.id ? row : { ...row, id })
     written.push(id)
     args.idMap?.set(row.id, id)
@@ -2494,7 +2490,7 @@ export async function applyMessagesBatch(args: {
       }
       const id =
         opts.mergeStrategy === "duplicate"
-          ? (localMessageIdMap.get(message.id) ?? (existing ? newId("m") : message.id))
+          ? (localMessageIdMap.get(message.id) ?? (existing ? newRowId("m") : message.id))
           : message.id
       if (id !== message.id) {
         localMessageIdMap.set(message.id, id)
@@ -3357,7 +3353,7 @@ async function applyMappedRow<T extends { id: string }>(
     incrementCounter(summary.overwritten, kind)
     return row.id
   }
-  const id = newId(idPrefix)
+  const id = newRowId(idPrefix)
   await table.put({ ...row, id })
   incrementCounter(summary.added, kind)
   return id

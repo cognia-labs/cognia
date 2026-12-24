@@ -189,6 +189,7 @@ import type { SendFn } from "./agent-chat-turn-tasks"
 import { closeOpenToolParts, hasOpenToolParts } from "@/lib/chat/phantom-run"
 import { toolCallExecutionRunId, toolCallEgressRunId } from "@/lib/execution/acting-authority"
 import { contextSourcesOf } from "@/lib/ai/agent/execution/contributions/context-sources"
+import { randomIdPart } from "@/lib/db/row-id"
 
 const chatLog = loggers.chat
 
@@ -2513,7 +2514,7 @@ export async function handleEvent(
               if (!isCurrentEvent()) return
               if (outcome.kind === "exit") {
                 useChatStore.getState().appendMessageToSession(sessionId, {
-                  id: `sys-loop-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                  id: `sys-loop-${Date.now()}-${randomIdPart()}`,
                   role: "system",
                   parts: [
                     {
@@ -2560,7 +2561,7 @@ export async function handleEvent(
                 if (!goalJudgeClientWarned.has(goal.id)) {
                   goalJudgeClientWarned.add(goal.id)
                   useChatStore.getState().appendMessageToSession(sessionId, {
-                    id: `sys-goal-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                    id: `sys-goal-${Date.now()}-${randomIdPart()}`,
                     role: "system",
                     parts: [
                       {
@@ -2612,7 +2613,7 @@ export async function handleEvent(
                   // Into this goal's own conversation: it may not be the one in
                   // front, now that its turns go on in the background.
                   useChatStore.getState().appendMessageToSession(sessionId, {
-                    id: `sys-goal-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                    id: `sys-goal-${Date.now()}-${randomIdPart()}`,
                     role: "system",
                     parts: [
                       {

@@ -68,6 +68,7 @@ import {
 import { markSnapshotDelivered } from "@cognia/memory"
 import { artifactPartFromToolResult } from "@/lib/artifacts/tool-part"
 import type { UsageInfo } from "@cognia/plugin-contract/lib/claude/adapter"
+import { randomIdPart } from "@/lib/db/row-id"
 export type { UsageInfo } from "@cognia/plugin-contract/lib/claude/adapter"
 
 type Parts = UIMessage["parts"]
@@ -1561,7 +1562,7 @@ export function makeUserMessage(
   id?: string,
   manifest?: readonly AttachmentManifestEntry[]
 ): UIMessage {
-  const messageId = id ?? `user-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  const messageId = id ?? `user-${Date.now()}-${randomIdPart()}`
   for (const entry of manifest ?? [])
     for (const handle of Object.values(entry.pluginHandles ?? {}))
       bindPluginAttachmentMessage(handle, messageId)

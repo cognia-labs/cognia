@@ -138,6 +138,7 @@ import { type RoutingDecision } from "@/lib/ai/agent/external/delegation-router"
 import { type AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
 import { type RendererToolHost } from "@/lib/ai/agent/external/session/renderer-tool-host"
 import { loggers } from "@cognia/logging"
+import { randomIdPart } from "@/lib/db/row-id"
 
 const chatLog = loggers.chat
 
@@ -503,7 +504,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
       )
     }
   }
-  const assistantId = `assistant-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  const assistantId = `assistant-${Date.now()}-${randomIdPart()}`
   bindPersonalMessageRun(assistantId, executionRunId)
   const handleExternalFailure = async (message: string, error?: Error): Promise<void> => {
     // Before the fallback re-issues this turn on the sidecar: the

@@ -73,9 +73,11 @@ the persisted shape.
 
 ## IDs
 
-- **Row records** use a sortable, collision-resistant id:
-  `"<prefix>_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8)`
-  (e.g. `char_`, `s_`, `m_`, `bh_`). Pick a short, table-specific prefix.
+- **Row records** use `newRowId("<prefix>")` from `./row-id`: sortable by time,
+  with a random part from the secure source (e.g. `char_`, `s_`, `m_`, `bh_`).
+  Pick a short, table-specific prefix. Tables that sync between a person's
+  devices must use it (ADR-0215): rows merge by id. A table that still builds
+  its id from `Math.random()` switches before it starts syncing.
 - **Append-only events / audit entries** use `crypto.randomUUID()` (e.g. goal
   events, connector audit) — they are not user-facing and benefit from being
   unguessable and globally unique.

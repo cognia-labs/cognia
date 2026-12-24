@@ -9,6 +9,7 @@ import { resolveScopeProjectId } from "./project-scope"
 import { stampOrganizationalWrite } from "./session-row-stamps"
 import { assertSessionWritable } from "@/lib/chat/session-write-guard"
 import { recordTombstones } from "./tombstones"
+import { newRowId } from "./row-id"
 
 /**
  * Conversation folders (conversation-list overhaul, Dexie v90). A lightweight,
@@ -41,7 +42,7 @@ import { recordTombstones } from "./tombstones"
  */
 
 function newFolderId() {
-  return "f_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8)
+  return newRowId("f")
 }
 
 /** Folders for one workspace, in manual `order` (defaults to the active project). */

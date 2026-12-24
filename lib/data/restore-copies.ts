@@ -18,6 +18,7 @@ import type { LibraryItemRow } from "@/lib/db/files-library-types"
 import type { TwinChunk, TwinProfile } from "@cognia/plugin-contract/types/twin/index"
 import type { AuthoredContentTable, AuthoredIdMaps } from "./authored-content"
 import type { BackupPayloadV3, ImportOptions } from "./types"
+import { newRowId } from "@/lib/db/row-id"
 
 /** Sections whose rows other rows name, with the prefix of a copy's id. */
 const COPY_PREFIX = {
@@ -55,10 +56,6 @@ const CONVERSATION_SECTIONS: ReadonlySet<CopiedSection> = new Set(["sessions", "
 
 function isCopiedSection(section: string): section is CopiedSection {
   return Object.hasOwn(COPY_PREFIX, section)
-}
-
-export function newRestoreId(prefix: string): string {
-  return prefix + "_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8)
 }
 
 /** The ids a backup carries for the rows other rows name. */
@@ -122,7 +119,7 @@ export async function planRestoreCopies(
       const existing = WITH_BUILT_INS.has(section)
         ? (await table.bulkGet(batch)).flatMap((row) => (row && !row.isBuiltIn ? [row.id] : []))
         : await table.where(":id").anyOf(batch).primaryKeys()
-      for (const id of existing) planned.set(id, newRestoreId(COPY_PREFIX[section]))
+      for (const id of existing) planned.set(id, newRowId(COPY_PREFIX[section]))
     }
   }
   return copies

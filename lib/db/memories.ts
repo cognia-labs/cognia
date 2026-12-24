@@ -31,9 +31,10 @@ import { buildRevisionSnapshot, isRevisionSnapshot } from "@cognia/memory/lifecy
 import { memoryScopeSpecificity } from "@cognia/memory/retrieve/retriever"
 import { captureDatabaseScope, getDb } from "./schema"
 import { recordTombstones } from "./tombstones"
+import { newRowId } from "./row-id"
 
 function newMemoryId(): string {
-  return `mem_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
+  return newRowId("mem")
 }
 
 /**

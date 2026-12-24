@@ -37,6 +37,7 @@ import { recordTombstones } from "@/lib/db/tombstones"
 import { collectUnreferencedMessageMedia, messageMediaRefRows } from "@/lib/db/message-media-refs"
 import { getDb, type DatabaseScopeSnapshot } from "@/lib/db/schema"
 import { collectMediaRefsFromMessages } from "./importers/cognia-import"
+import { randomIdPart } from "@/lib/db/row-id"
 
 type Db = ReturnType<typeof getDb>
 
@@ -110,7 +111,7 @@ function isDbInstance(value: unknown): value is Db {
 }
 
 function mintDuplicateConversation(conv: ImportedConversation): ImportedConversation {
-  const suffix = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
+  const suffix = `${Date.now().toString(36)}_${randomIdPart()}`
   const newSessionId = `${conv.session.id}_copy_${suffix}`
   const msgIdMap = new Map<string, string>()
   for (let i = 0; i < conv.messages.length; i++) {

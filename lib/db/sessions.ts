@@ -71,6 +71,7 @@ import {
 import { isTauri } from "@/lib/platform/detect"
 import { publishChatLifecycleEvent } from "@/lib/chat/lifecycle-events"
 import { sameTaskWorkspaceOrigin } from "@/lib/task-workspace/origin"
+import { newRowId } from "./row-id"
 
 export interface SessionPersistenceScope {
   db: ReturnType<typeof getDb>
@@ -81,7 +82,7 @@ export interface SessionPersistenceScope {
 }
 
 function newId() {
-  return "s_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8)
+  return newRowId("s")
 }
 
 async function assertSessionsWritable(

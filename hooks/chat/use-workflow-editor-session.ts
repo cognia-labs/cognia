@@ -22,6 +22,7 @@ import { useEffect, useState } from "react"
 import { getDb } from "@/lib/db/schema"
 import type { ChatSession } from "@cognia/agent-config-types"
 import { loggers } from "@cognia/logging"
+import { randomIdPart } from "@/lib/db/row-id"
 
 const chatLog = loggers.chat
 
@@ -70,7 +71,7 @@ export async function createWorkflowEditorSession(
   title: string
 ): Promise<string> {
   const now = Date.now()
-  const id = `${workflowSessionId(workflowId)}:${Math.random().toString(36).slice(2, 8)}`
+  const id = `${workflowSessionId(workflowId)}:${randomIdPart()}`
   const row: ChatSession = {
     id,
     title,

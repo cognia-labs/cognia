@@ -20,12 +20,9 @@
 import type { CogniaDB } from "@/lib/db/schema"
 import type { PromptOverrideBindingRow, PromptOverrideRevisionRow } from "@/lib/db/prompt-overrides"
 import type { ImportOptions, ImportSummary } from "./types"
+import { newRowId } from "@/lib/db/row-id"
 
 const KIND = "promptOverrides"
-
-function remint(prefix: string): string {
-  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
-}
 
 function bump(counter: Record<string, number>): void {
   counter[KIND] = (counter[KIND] ?? 0) + 1
@@ -63,12 +60,12 @@ export async function applyPromptOverrideBackup(args: {
     }
 
     const bindingId =
-      (await db.promptOverrides.get(imported.id)) === undefined ? imported.id : remint("pob")
+      (await db.promptOverrides.get(imported.id)) === undefined ? imported.id : newRowId("pob")
     const idMap = new Map<string, string>()
     const revisions = revisionsByBinding.get(imported.id) ?? []
     for (const row of revisions) {
       const taken = (await db.promptOverrideRevisions.get(row.id)) !== undefined
-      idMap.set(row.id, taken ? remint("por") : row.id)
+      idMap.set(row.id, taken ? newRowId("por") : row.id)
     }
     const mapRef = (id: string | null) => (id === null ? null : (idMap.get(id) ?? null))
     await db.promptOverrideRevisions.bulkPut(

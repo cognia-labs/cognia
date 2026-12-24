@@ -40,6 +40,7 @@ import { useChatStore } from "@/stores/chat"
 import { commitMessageDelta } from "@/lib/db/messages"
 import { renderPlanExitCard } from "./agent-chat-turn-tasks"
 import { loggers } from "@cognia/logging"
+import { randomIdPart } from "@/lib/db/row-id"
 
 const chatLog = loggers.chat
 
@@ -152,7 +153,7 @@ export async function driveInSessionPlanAfterTurn(
     }
     if (outcome.kind === "exit") {
       const card: UIMessage = {
-        id: `sys-plan-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        id: `sys-plan-${Date.now()}-${randomIdPart()}`,
         role: "system",
         parts: [
           {

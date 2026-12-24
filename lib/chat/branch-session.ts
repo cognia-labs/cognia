@@ -44,6 +44,7 @@ import {
   mergePersonalMarks,
   type PersonalMarkV1,
 } from "@cognia/plugin-contract/types/execution/acting-identity"
+import { newRowId } from "@/lib/db/row-id"
 
 export type BranchMode = "direct" | "summary"
 export type BranchWorkingSetPolicy = "as-of" | "current" | "initial"
@@ -109,11 +110,11 @@ export interface BranchSessionParams {
 }
 
 function newMessageId(): string {
-  return "m_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8)
+  return newRowId("m")
 }
 
 function newSessionId(): string {
-  return "s_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8)
+  return newRowId("s")
 }
 
 const ROLE_LABEL: Record<string, string> = {

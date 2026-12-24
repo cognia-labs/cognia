@@ -80,9 +80,10 @@ import { stripPromptPreambleFromParts } from "@/lib/chat/prompt-preamble"
 import { extractPlainText } from "@/lib/chat/message-text"
 import { emptyWorkingSet } from "@/lib/chat/working-set"
 import { inboundPartsForReplay } from "@/lib/db/inbound-stored-parts"
+import { newRowId } from "./row-id"
 
 function newId() {
-  return "m_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8)
+  return newRowId("m")
 }
 
 /** Max characters kept in the denormalized {@link ChatSession.lastMessagePreview}. */

@@ -12,9 +12,10 @@
 
 import type { SystemPromptPreset } from "@cognia/agent-config-types"
 import { getDb } from "./schema"
+import { newRowId } from "./row-id"
 
 function newId() {
-  return "p_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8)
+  return newRowId("p")
 }
 
 /** Fields that may be supplied to `createPreset`. Name + content are required. */

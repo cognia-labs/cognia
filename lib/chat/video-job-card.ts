@@ -11,11 +11,12 @@ import type { UIMessage } from "ai"
 import { commitMessageDelta } from "@/lib/db/messages"
 import { DIAGNOSTICS_PART_TYPE, type VideoJobBlock } from "@/lib/slash-commands/system-blocks"
 import { useChatStore } from "@/stores/chat"
+import { randomIdPart } from "@/lib/db/row-id"
 
 export function buildVideoJobCardMessage(jobId: string, now: number = Date.now()): UIMessage {
   const block: VideoJobBlock = { kind: "video-job", jobId }
   return {
-    id: `sys-video-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+    id: `sys-video-${now.toString(36)}-${randomIdPart()}`,
     role: "system",
     parts: [{ type: DIAGNOSTICS_PART_TYPE, data: block }] as UIMessage["parts"],
   }

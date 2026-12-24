@@ -1,6 +1,7 @@
 import type { UIMessage } from "ai"
 
 import type { Character } from "@cognia/agent-config-types"
+import { randomIdPart } from "@/lib/db/row-id"
 
 /**
  * Build the seed assistant greeting for a character (ADR-0030
@@ -17,7 +18,7 @@ export function buildOpeningMessage(character: Character | null | undefined): UI
   const text = character?.persona?.openingMessage?.trim()
   if (!text) return null
   return {
-    id: `opening-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    id: `opening-${Date.now()}-${randomIdPart()}`,
     role: "assistant",
     parts: [{ type: "text", text, state: "done" }],
   } as UIMessage

@@ -45,6 +45,7 @@ import { removeMessageProjections, searchProjectionStores } from "@/lib/db/chat-
 import { recordTombstones } from "@/lib/db/tombstones"
 import { markSessionDirty } from "@/lib/chat/search/indexer"
 import { assertSessionWritable } from "@/lib/chat/session-write-guard"
+import { newRowId, randomIdPart } from "@/lib/db/row-id"
 
 export interface HandoffMessage {
   role: "user" | "assistant" | "system"
@@ -158,7 +159,7 @@ export interface ImportHandoffParams {
 }
 
 function newMessageId(seed: string): string {
-  return `m_${seed}_${Math.random().toString(36).slice(2, 8)}`
+  return `m_${seed}_${randomIdPart()}`
 }
 
 /**
@@ -176,7 +177,7 @@ function withHistoryImportMarker(message: UIMessage): UIMessage {
 }
 
 function newSessionId(): string {
-  return `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+  return newRowId("s")
 }
 
 function toUiMessages(messages: HandoffMessage[]): UIMessage[] {

@@ -21,9 +21,10 @@ import {
   type BudgetOutcome,
   type SkillPromptBudget,
 } from "@/lib/skills/prompt-budget"
+import { newRowId } from "./row-id"
 
 function newId() {
-  return "skill_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8)
+  return newRowId("skill")
 }
 
 export async function listSkills(

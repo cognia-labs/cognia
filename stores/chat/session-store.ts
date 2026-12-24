@@ -32,6 +32,7 @@ import type {
   CreateSessionInput,
   UpdateSessionInput,
 } from "@cognia/plugin-contract/types/plugin/_compat"
+import { newRowId } from "@/lib/db/row-id"
 
 interface SessionStoreState {
   sessions: Session[]
@@ -98,7 +99,7 @@ interface SessionStoreState {
  */
 function buildLocalSession(options: CreateSessionInput): Session {
   const now = Date.now()
-  const id = `s_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+  const id = newRowId("s", now)
   return {
     id,
     title: options.title ?? "New chat",

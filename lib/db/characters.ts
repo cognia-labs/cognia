@@ -33,6 +33,7 @@ import {
   materializeVariantProfile,
 } from "@cognia/agent-config-types/agent-variant"
 import { loggers } from "@cognia/logging"
+import { newRowId } from "./row-id"
 
 // Resolved on first use: this module is imported by many surfaces, some under
 // test doubles of the logging package, and none of them should fail at import.
@@ -43,7 +44,7 @@ const log = {
 }
 
 function newId() {
-  return "char_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8)
+  return newRowId("char")
 }
 
 /**
