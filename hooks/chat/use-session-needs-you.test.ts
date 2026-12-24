@@ -5,7 +5,11 @@ import { useAskUserStore } from "@/stores/agent/ask-user-store"
 import { useExternalElicitationStore } from "@/stores/agent/external-elicitation-store"
 import { useSessionMessages, useSessionPendingApprovals } from "@/stores/chat"
 
-import { messagesForToolCalls, useSessionNeedsYou } from "./use-session-needs-you"
+import {
+  messagesForToolCalls,
+  useSessionNeedsYou,
+  useSessionPendingRequests,
+} from "./use-session-needs-you"
 
 jest.mock("ai", () => {
   throw new Error("Session indicators must not load the AI runtime")
@@ -168,4 +172,18 @@ it("updates when a question for the session is queued", () => {
   expect(result.current.items).toEqual([
     { kind: "question", id: "q1", label: "Proceed?", messageId: null },
   ])
+})
+
+it("lists what a session waits for without reading its messages", () => {
+  jest.mocked(useSessionPendingApprovals).mockReturnValue([
+    { requestId: "a1", toolUseID: "call-1", toolName: "Bash", status: "pending" },
+    { requestId: "a2", toolUseID: "call-2", toolName: "Bash", status: "interrupted" },
+  ] as never)
+  useAskUserStore.setState({ active: question("q1", "other", "Not this one") })
+  jest.mocked(useSessionMessages).mockClear()
+  const { result } = renderHook(() => useSessionPendingRequests("s1"))
+  expect(result.current).toEqual([
+    { kind: "approval", id: "a1", label: "Bash", toolCallId: "call-1" },
+  ])
+  expect(useSessionMessages).not.toHaveBeenCalled()
 })

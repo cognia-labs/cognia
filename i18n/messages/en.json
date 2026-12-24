@@ -6763,6 +6763,12 @@
       "streamTitle": "Live Computer Use preview",
       "title": "Computer Use",
       "viewLarger": "View larger",
+      "waiting": {
+        "approval": "Waiting for your approval",
+        "notInHistory": "The request is not in the loaded messages. Answer it above the message box.",
+        "plan": "Waiting for your plan decision",
+        "question": "Waiting for your answer"
+      },
       "waitingForFrame": "Waiting for the first screenshot…"
     },
     "sandboxConnections": {

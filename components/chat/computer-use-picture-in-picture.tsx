@@ -3,6 +3,7 @@
 import {
   CircleCheckBig,
   EyeOff,
+  HandIcon,
   LoaderCircle,
   Maximize2,
   MonitorPlay,
@@ -13,6 +14,7 @@ import {
 import { motion, useReducedMotion } from "motion/react"
 import { useTranslations } from "next-intl"
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { toast } from "sonner"
 
 import { SANDBOX_DESKTOP_PANEL_ID } from "@/components/artifacts/dock-panel-meta"
 import { useSessionSandboxDesktop } from "@/hooks/automation/use-session-sandbox-desktop"
@@ -44,7 +46,9 @@ import {
   type PictureInPicturePoint,
   type PictureInPictureRect,
 } from "@/lib/automation/picture-in-picture-layout"
+import { jumpToSessionMessage } from "@/lib/chat/cross-session-jump"
 import { cn } from "@/lib/utils"
+import { messagesForToolCalls, useSessionPendingRequests } from "@/hooks/chat/use-session-needs-you"
 import {
   useComputerUsePipHost,
   type ComputerUsePipHostGeometry,
@@ -53,7 +57,8 @@ import {
   loadComputerUsePipPreference,
   useComputerUsePipClock,
 } from "@/lib/automation/computer-use-pip-resources"
-import { useSessionRunId, useSessionStatus } from "@/stores/chat"
+import { usePlanDecisionStore } from "@/stores/agent/plan-decision-store"
+import { useChatStore, useSessionRunId, useSessionStatus } from "@/stores/chat"
 import { ComputerUseStreamPreview } from "./computer-use-stream-preview"
 
 const ALIGNMENTS: PictureInPictureAlignment[] = ["bottomRight", "bottomLeft", "topLeft", "topRight"]
@@ -208,6 +213,76 @@ export function ComputerUsePictureInPicture({ sessionId }: { sessionId: string }
   )
 }
 
+type PipWaitingKind = "approval" | "question" | "plan"
+
+/** What the run is waiting on the person for, or null while it is working. */
+function usePipWaiting(
+  sessionId: string
+): { kind: PipWaitingKind; label?: string; toolCallId: string | null } | null {
+  const [request] = useSessionPendingRequests(sessionId)
+  const planWaits = usePlanDecisionStore((state) => {
+    const owner = state.owners[sessionId]
+    return owner !== undefined && !owner.busy && !owner.refining
+  })
+  if (request) {
+    return {
+      kind: request.kind === "approval" ? "approval" : "question",
+      label: request.label,
+      toolCallId: request.toolCallId,
+    }
+  }
+  return planWaits ? { kind: "plan", toolCallId: null } : null
+}
+
+/** Says the run has stopped for the person, and leads to the request. */
+function ComputerUsePipWaiting({
+  sessionId,
+  kind,
+  label,
+  toolCallId,
+}: {
+  sessionId: string
+  kind: PipWaitingKind
+  label?: string
+  toolCallId: string | null
+}) {
+  const t = useTranslations("automation.pictureInPicture.waiting")
+  const className =
+    "flex h-6 w-full shrink-0 items-center gap-1.5 border-b bg-warning/10 px-2 text-2xs font-medium text-warning-ink"
+  const content = (
+    <>
+      <HandIcon className="size-3 shrink-0" aria-hidden />
+      <span className="truncate" role="status">
+        {t(kind)}
+      </span>
+    </>
+  )
+  if (toolCallId === null) {
+    return (
+      <div className={className} title={label} data-testid="pip-waiting">
+        {content}
+      </div>
+    )
+  }
+  const show = async () => {
+    const messages = useChatStore.getState().sessions[sessionId]?.messages ?? []
+    const messageId = messagesForToolCalls(messages, new Set([toolCallId])).get(toolCallId)
+    if (messageId && (await jumpToSessionMessage(sessionId, messageId))) return
+    toast.info(t("notInHistory"))
+  }
+  return (
+    <button
+      type="button"
+      className={cn(className, "hover:bg-warning/20 pointer-coarse:h-11")}
+      title={label}
+      data-testid="pip-waiting"
+      onClick={() => void show()}
+    >
+      {content}
+    </button>
+  )
+}
+
 function ComputerUsePipSelector({
   sessionId,
   ids,
@@ -347,6 +422,7 @@ function ComputerUsePipSurface({
     [streamKey]
   )
   const busy = status === "streaming" || status === "awaiting_approval"
+  const waiting = usePipWaiting(sessionId)
   const terminalErrored = snapshot.phase === "error" || (snapshot.ended && status === "error")
   const reduce = useReducedMotion()
   const rootRef = useRef<HTMLDivElement>(null)
@@ -680,7 +756,7 @@ function ComputerUsePipSurface({
                   ? tWindow("slot", { slot: activity.slot })
                   : (label ?? (dims.width >= 220 ? t("title") : null))}
               </span>
-              {snapshot.phase === "running" && !snapshot.ended && (
+              {snapshot.phase === "running" && !snapshot.ended && !waiting && (
                 <LoaderCircle className="size-3.5 animate-spin text-muted-foreground" aria-hidden />
               )}
               {/* Reveal the dock only when it still represents this presentation's target. */}
@@ -761,6 +837,7 @@ function ComputerUsePipSurface({
                 </TooltipContent>
               </Tooltip>
             </div>
+            {waiting && <ComputerUsePipWaiting sessionId={sessionId} {...waiting} />}
             {activity ? (
               <div className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto bg-muted/30 px-2 py-2 text-center">
                 <div

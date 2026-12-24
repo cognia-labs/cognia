@@ -639,6 +639,12 @@
     "show": "显示画中画",
     "title": "桌面自动化",
     "viewLarger": "查看大图",
+    "waiting": {
+      "approval": "等待你审批",
+      "question": "等待你回答",
+      "plan": "等待你确认方案",
+      "notInHistory": "已加载的消息里找不到这条请求，请在输入框上方处理。"
+    },
     "waitingForFrame": "正在等待第一张截图……",
     "live": "实时",
     "previewUnavailable": "预览暂不可用",

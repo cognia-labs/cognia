@@ -33,6 +33,12 @@ jest.mock("@/hooks/automation/use-session-sandbox-desktop", () => ({
   useSessionSandboxDesktop: (_sessionId: string, target?: string | null) =>
     target ? (mockTargetDesktop ?? mockSandboxDesktop) : mockSandboxDesktop,
 }))
+const jumpToSessionMessage = jest.fn(async (..._args: unknown[]) => true)
+jest.mock("@/lib/chat/cross-session-jump", () => ({
+  jumpToSessionMessage: (...args: unknown[]) => jumpToSessionMessage(...args),
+}))
+const toastInfo = jest.fn()
+jest.mock("sonner", () => ({ toast: { info: (...args: unknown[]) => toastInfo(...args) } }))
 jest.mock("@/lib/artifacts/reveal", () => ({
   revealSessionPanel: (...args: unknown[]) => revealSessionPanel(...args),
 }))
@@ -101,6 +107,8 @@ import {
   COMPUTER_USE_PIP_RETENTION_MS,
   publishComputerUsePipFrame,
 } from "@/lib/automation/computer-use-pip"
+import { useAskUserStore } from "@/stores/agent/ask-user-store"
+import { usePlanDecisionStore } from "@/stores/agent/plan-decision-store"
 import { makeSessionSlice, useChatStore } from "@/stores/chat"
 import { ComputerUsePictureInPicture, resizeGrowth } from "./computer-use-picture-in-picture"
 
@@ -447,6 +455,109 @@ describe("resizeGrowth", () => {
     expect(resizeGrowth("bottomLeft", 40, -10)).toBe(40)
     expect(resizeGrowth("topLeft", 10, 40)).toBe(40)
     expect(resizeGrowth("topRight", -10, 40)).toBe(40)
+  })
+})
+
+describe("a run that has stopped for the person", () => {
+  const approval = {
+    requestId: "a1",
+    toolUseID: "call-1",
+    toolName: "left_click",
+    title: "Click Send",
+    status: "pending",
+  }
+  const asked = {
+    id: "m1",
+    role: "assistant",
+    parts: [
+      {
+        type: "dynamic-tool",
+        toolName: "left_click",
+        toolCallId: "call-1",
+        state: "input-available",
+        input: {},
+      },
+    ],
+  }
+  const seed = (slice: Record<string, unknown>) =>
+    useChatStore.setState({
+      sessions: {
+        [SID]: { ...makeSessionSlice(), status: "awaiting_approval", ...slice } as never,
+      },
+    })
+  const mount = async () => {
+    publishComputerUseActivity(SID, "left_click")
+    render(
+      <div data-computer-use-pip-host>
+        <ComputerUsePictureInPicture sessionId={SID} />
+      </div>
+    )
+    return screen.findByRole("region")
+  }
+
+  afterEach(() => {
+    useAskUserStore.setState({ active: null, queue: [] })
+    usePlanDecisionStore.setState({ owners: {} })
+    jumpToSessionMessage.mockClear()
+    toastInfo.mockClear()
+  })
+
+  it("shows work in progress as work, with nothing to answer", async () => {
+    seed({ status: "streaming" })
+    const region = await mount()
+    expect(region.querySelector(".animate-spin")).not.toBeNull()
+    expect(screen.queryByTestId("pip-waiting")).toBeNull()
+  })
+
+  it("says it waits for an approval instead of spinning, and leads to the request", async () => {
+    seed({ pendingApprovals: [approval], messages: [asked] })
+    const region = await mount()
+    const waiting = screen.getByRole("button", { name: "Waiting for your approval" })
+    expect(waiting).toHaveAttribute("title", "Click Send")
+    expect(region.querySelector(".animate-spin")).toBeNull()
+    fireEvent.click(waiting)
+    await waitFor(() => expect(jumpToSessionMessage).toHaveBeenCalledWith(SID, "m1"))
+    expect(toastInfo).not.toHaveBeenCalled()
+
+    // Answered: the run goes on.
+    act(() => seed({ status: "streaming", messages: [asked] }))
+    expect(screen.queryByTestId("pip-waiting")).toBeNull()
+  })
+
+  it("says so when the request is not in the loaded messages", async () => {
+    seed({ pendingApprovals: [approval], messages: [] })
+    await mount()
+    fireEvent.click(screen.getByTestId("pip-waiting"))
+    await waitFor(() =>
+      expect(toastInfo).toHaveBeenCalledWith(expect.stringContaining("not in the loaded messages"))
+    )
+    expect(jumpToSessionMessage).not.toHaveBeenCalled()
+  })
+
+  it("tells a question apart from an approval", async () => {
+    seed({ status: "streaming" })
+    useAskUserStore.setState({
+      active: {
+        id: "q1",
+        sessionId: SID,
+        request: { question: "Which account?", options: [], multiSelect: false, allowText: true },
+        resolve: jest.fn(),
+      },
+    } as never)
+    await mount()
+    expect(screen.getByTestId("pip-waiting")).toHaveTextContent("Waiting for your answer")
+  })
+
+  it("names a plan waiting for a decision, but not one being decided", async () => {
+    seed({ status: "streaming" })
+    const owner = { handlers: {}, busy: false, refining: false }
+    usePlanDecisionStore.setState({ owners: { [SID]: owner } } as never)
+    await mount()
+    expect(screen.getByTestId("pip-waiting")).toHaveTextContent("Waiting for your plan decision")
+    act(() =>
+      usePlanDecisionStore.setState({ owners: { [SID]: { ...owner, busy: true } } } as never)
+    )
+    expect(screen.queryByTestId("pip-waiting")).toBeNull()
   })
 })
 

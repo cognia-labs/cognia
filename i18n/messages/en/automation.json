@@ -639,6 +639,12 @@
     "show": "Show picture in picture",
     "title": "Computer Use",
     "viewLarger": "View larger",
+    "waiting": {
+      "approval": "Waiting for your approval",
+      "question": "Waiting for your answer",
+      "plan": "Waiting for your plan decision",
+      "notInHistory": "The request is not in the loaded messages. Answer it above the message box."
+    },
     "waitingForFrame": "Waiting for the first screenshot…",
     "live": "Live",
     "previewUnavailable": "Preview unavailable",

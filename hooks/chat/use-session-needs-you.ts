@@ -45,7 +45,7 @@ export interface SessionNeedsYou {
 
 const NO_ELICITATIONS: never[] = []
 
-interface PendingRequest {
+export interface SessionPendingRequest {
   kind: NeedsYouKind
   id: string
   label: string
@@ -71,17 +71,21 @@ export function messagesForToolCalls(
   return found
 }
 
-export function useSessionNeedsYou(sessionId: string): SessionNeedsYou {
+/**
+ * What a session is waiting for, without placing it in the transcript. For a
+ * surface that stays mounted through a turn: it does not read the messages, so
+ * a streamed token re-renders nothing.
+ */
+export function useSessionPendingRequests(sessionId: string): SessionPendingRequest[] {
   const approvals = useSessionPendingApprovals(sessionId)
   const elicitations = useExternalElicitationStore(
     (state) => state.bySession[sessionId] ?? NO_ELICITATIONS
   )
   const activeAsk = useAskUserStore((state) => state.active)
   const queuedAsks = useAskUserStore((state) => state.queue)
-  const messages = useSessionMessages(sessionId)
 
-  const pending = useMemo<PendingRequest[]>(() => {
-    const list: PendingRequest[] = []
+  return useMemo<SessionPendingRequest[]>(() => {
+    const list: SessionPendingRequest[] = []
     for (const approval of approvals) {
       // An interrupted approval was already denied; its dialog only explains why.
       if (approval.status === "interrupted") continue
@@ -111,6 +115,11 @@ export function useSessionNeedsYou(sessionId: string): SessionNeedsYou {
     }
     return list
   }, [approvals, activeAsk, queuedAsks, elicitations, sessionId])
+}
+
+export function useSessionNeedsYou(sessionId: string): SessionNeedsYou {
+  const pending = useSessionPendingRequests(sessionId)
+  const messages = useSessionMessages(sessionId)
 
   return useMemo(() => {
     const wanted = new Set(
