@@ -40,6 +40,8 @@ export interface GithubMarketplaceSourceError {
 
 export interface UseGithubMarketplaceSources {
   sources: PluginMarketplaceSourceRow[]
+  /** False until the saved sources have been read, so "none" is not claimed early. */
+  sourcesLoaded: boolean
   entries: GithubMarketplaceEntry[]
   /** Catalog-declared preset bundles, same per-source ordering as `entries`. */
   presets: MarketplacePreset[]
@@ -78,7 +80,8 @@ export function canonicalSourceId(repoRef: string): string {
 }
 
 export function useGithubMarketplaceSources(): UseGithubMarketplaceSources {
-  const liveSources = useLiveQuery(() => listMarketplaceSources(), [], [])
+  const liveSources = useLiveQuery(() => listMarketplaceSources(), [])
+  const sourcesLoaded = liveSources !== undefined
   const sources = useMemo(() => liveSources ?? [], [liveSources])
   const catalogs = usePluginCatalogStore((state) => state.sources)
   const loadingRefs = usePluginCatalogStore((state) => state.loadingRefs)
@@ -137,6 +140,7 @@ export function useGithubMarketplaceSources(): UseGithubMarketplaceSources {
     }
     return {
       sources,
+      sourcesLoaded,
       ...listed,
       loading: syncingIds.size > 0,
       syncingIds,
@@ -162,5 +166,5 @@ export function useGithubMarketplaceSources(): UseGithubMarketplaceSources {
         if (row) await refreshSourceCatalog(row)
       },
     }
-  }, [sources, fetchable, listed, syncingIds])
+  }, [sources, sourcesLoaded, fetchable, listed, syncingIds])
 }

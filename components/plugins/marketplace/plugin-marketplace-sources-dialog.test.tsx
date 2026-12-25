@@ -14,6 +14,7 @@ let syncingIds: Set<string> = new Set()
 jest.mock("@/hooks/plugins/use-github-marketplace-sources", () => ({
   useGithubMarketplaceSources: () => ({
     sources,
+    sourcesLoaded: true,
     syncingIds,
     preview,
     commitPreview,

@@ -27,7 +27,6 @@ describe("PluginRecommendedSources", () => {
     const { container } = renderList()
     expect(screen.getByText("Acme Plugins")).toBeInTheDocument()
     expect(screen.getByText("beta/labs")).toBeInTheDocument()
-    expect(screen.getByText("Or paste any GitHub repository above.")).toBeInTheDocument()
     // The description is worded from the kind, so it is translated.
     expect(
       screen.getAllByText("First-party plugins and cogpacks, maintained by the Cognia team.")

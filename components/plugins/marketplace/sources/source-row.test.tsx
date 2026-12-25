@@ -33,6 +33,13 @@ describe("PluginMarketplaceSourceRow", () => {
     expect(container.querySelector("[data-slot='item']")).not.toBeNull()
   })
 
+  it("does not place a sync that finished after the row appeared in the future", () => {
+    renderRow({ kind: "ok", pluginCount: 10, lastSyncedAt: Date.now() + 60_000 })
+    // The shared next-intl stub words a relative time as its ISO instant.
+    const shown = screen.getByTestId("marketplace-source-status-ok").textContent!.split("Synced ")[1]
+    expect(Date.parse(shown)).toBeLessThanOrEqual(Date.now())
+  })
+
   it("distinguishes never-synced from zero plugins", () => {
     renderRow({ kind: "never" })
     expect(screen.getByText("Not synced yet")).toBeInTheDocument()

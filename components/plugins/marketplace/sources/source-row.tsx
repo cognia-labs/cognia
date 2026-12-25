@@ -48,6 +48,9 @@ export function PluginMarketplaceSourceRow({ source, onRefresh, onRemove, onOpen
   // `useNow()` also keeps every row on the same reference instant, so two
   // sources synced together can't render as "2 minutes ago" and "3 minutes ago".
   const now = useNow()
+  // `now` is the moment the row mounted, so a sync that finished while it was on
+  // screen is later than it and would read "in 1 second".
+  const ago = (at: number) => format.relativeTime(new Date(Math.min(at, now.getTime())), now)
   const { sync } = source
   const syncing = sync.kind === "syncing"
 
@@ -64,7 +67,7 @@ export function PluginMarketplaceSourceRow({ source, onRefresh, onRemove, onOpen
         return t("syncFailed")
       case "ok":
         return `${t("pluginCount", { count: sync.pluginCount })} · ${t("syncedAt", {
-          time: format.relativeTime(new Date(sync.lastSyncedAt), now),
+          time: ago(sync.lastSyncedAt),
         })}`
     }
   })()
@@ -158,7 +161,7 @@ export function PluginMarketplaceSourceRow({ source, onRefresh, onRemove, onOpen
       {sync.kind === "error" && lastSyncedAt !== undefined && (
         <ItemFooter>
           <p className="text-xs text-muted-foreground">
-            {t("syncedAt", { time: format.relativeTime(new Date(lastSyncedAt), now) })}
+            {t("syncedAt", { time: ago(lastSyncedAt) })}
           </p>
         </ItemFooter>
       )}

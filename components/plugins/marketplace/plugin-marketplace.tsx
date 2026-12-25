@@ -36,12 +36,14 @@ import {
   useGithubMarketplaceSources,
   type UseGithubMarketplaceSources,
 } from "@/hooks/plugins/use-github-marketplace-sources"
+import { useRecommendedSources } from "@/hooks/plugins/use-recommended-sources"
 import {
   matchesQuery,
   pluginEntryKey,
   pluginEntrySource,
 } from "@/lib/plugin/package/entry-identity"
 import { runPresetInstall } from "@/lib/plugin/marketplace/preset-install"
+import { RECOMMENDED_MARKETPLACE_SOURCES } from "@/lib/plugin/package/recommended-marketplace-sources"
 import type {
   CatalogCogpack,
   GithubMarketplaceEntry,
@@ -54,6 +56,7 @@ import { PluginMarketplaceDetail } from "./plugin-marketplace-detail"
 import { PluginMarketplaceFavorites } from "./plugin-marketplace-favorites"
 import { PluginMarketplaceSourcesDialog } from "./plugin-marketplace-sources-dialog"
 import { PluginSourceFailures } from "./plugin-source-failures"
+import { PluginRecommendedSources } from "./sources/recommended-sources"
 import { PluginInstallFromGithubDialog } from "../dialogs/plugin-install-from-github-dialog"
 import { PluginDiscovery } from "../plugin-discovery"
 import { PluginDiscoveryRecommendations } from "../plugin-discovery-recommendations"
@@ -76,6 +79,9 @@ import {
 import { configuredPluginRegistryUrl } from "@/lib/plugin/package/registry-url"
 
 const PAGE_SIZE = 12
+
+/** The offer goes away with the first saved source, so none is ever shown as added. */
+const NO_SOURCES: ReadonlySet<string> = new Set()
 
 /**
  * Per installed VS Code extension, a string list the adapter persisted on its
@@ -220,6 +226,7 @@ export function PluginMarketplace() {
   const [visibleCount, setVisibleCount] = useState<number>(PAGE_SIZE)
   const [selectedEntry, setSelectedEntry] = useState<PluginMarketplaceEntry | null>(null)
   const sources = useGithubMarketplaceSources()
+  const recommended = useRecommendedSources(sources)
   const [sourcesDialogOpen, setSourcesDialogOpen] = useState(false)
   const [githubInstallRef, setGithubInstallRef] = useState<string | null>(null)
   /** Which preset is mid-run plus how far it got — `null` when idle. */
@@ -572,8 +579,12 @@ export function PluginMarketplace() {
 
   const isEmpty = sectionEntries.length === 0 && !showPresets && !showCogpacks
   const sourceErrors = showCatalog ? sources.errors : []
-  // "Nothing in this section yet" is not known while a source is unread.
-  const emptyUnknown = isEmpty && query === "" && sourceErrors.length > 0
+  // A search that found something is not interrupted; one that found nothing is
+  // where a person learns there is more to look through.
+  const offersSource = showCatalog && recommended.offered && (query === "" || isEmpty)
+  // "Nothing in this section yet" is not known while a source is unread, and is
+  // answered better by the source on offer.
+  const emptyExplained = isEmpty && query === "" && (sourceErrors.length > 0 || offersSource)
   // Under "All sources" the registry is one source of several: its failure is
   // said above what the others answered, not in place of it.
   const showContent =
@@ -724,13 +735,21 @@ export function PluginMarketplace() {
       ) : status.kind === "error" ? (
         <PluginErrorCard message={status.message} onRetry={status.retry} />
       ) : null}
+      {offersSource && (
+        <PluginRecommendedSources
+          sources={RECOMMENDED_MARKETPLACE_SOURCES}
+          addedIds={NO_SOURCES}
+          busyRepoRef={recommended.busyRef}
+          onAdd={(repoRef) => void recommended.add(repoRef)}
+        />
+      )}
       <PluginSourceFailures
         errors={sourceErrors}
         retrying={sources.loading}
         onRetry={() => void sources.refresh()}
         onManage={() => setSourcesDialogOpen(true)}
       />
-      {!showContent || emptyUnknown ? null : isEmpty ? (
+      {!showContent || emptyExplained ? null : isEmpty ? (
         // Say which empty this is and offer the way out of it. A search that
         // matched nothing is cleared; a catalog with nothing in it is filled
         // by adding a source. "Nothing in this section yet" with no action

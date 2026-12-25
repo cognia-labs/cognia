@@ -225,12 +225,15 @@ export function PluginMarketplaceSourcesDialogView({
                 vanish, and the second one would be reachable only by typing
                 its reference by hand. */}
             {hasUnaddedRecommendations && (
-              <PluginRecommendedSources
-                sources={recommended}
-                addedIds={addedIds}
-                busyRepoRef={busyRecommendedRef}
-                onAdd={onAddRecommended}
-              />
+              <div className="flex flex-col gap-2">
+                <PluginRecommendedSources
+                  sources={recommended}
+                  addedIds={addedIds}
+                  busyRepoRef={busyRecommendedRef}
+                  onAdd={onAddRecommended}
+                />
+                <p className="text-xs text-muted-foreground">{t("recommendedHint")}</p>
+              </div>
             )}
           </div>
         </ScrollArea>

@@ -121,6 +121,7 @@ describe("PluginMarketplaceSourcesDialogView", () => {
   it("prefers the curated list over the empty sentence", () => {
     renderView({ recommended: RECOMMENDED })
     expect(screen.getByTestId("marketplace-recommended-sources")).toBeInTheDocument()
+    expect(screen.getByText("Or paste any GitHub repository above.")).toBeInTheDocument()
     expect(screen.queryByText("No sources added yet.")).not.toBeInTheDocument()
   })
 

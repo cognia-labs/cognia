@@ -114,6 +114,15 @@ describe("useGithubMarketplaceSources", () => {
     recordSourceSync.mockReset()
   })
 
+  it("tells saved sources that are still being read from none", () => {
+    liveRows = undefined
+    const { result, rerender } = renderHook(() => useGithubMarketplaceSources())
+    expect(result.current).toMatchObject({ sources: [], sourcesLoaded: false })
+    liveRows = []
+    rerender()
+    expect(result.current).toMatchObject({ sources: [], sourcesLoaded: true })
+  })
+
   it("loads catalog entries for saved sources", async () => {
     liveRows = [{ id: "acme/store", repoRef: "acme/store", name: "Acme", addedAt: 1 }]
     fetchAllSourceEntries.mockResolvedValue(

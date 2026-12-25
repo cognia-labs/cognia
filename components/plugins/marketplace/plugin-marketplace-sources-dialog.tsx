@@ -11,10 +11,10 @@
 
 import { useState } from "react"
 import { useTranslations } from "next-intl"
-import { toast } from "sonner"
 
 import { openUrl } from "@/lib/native/opener"
 import { useGithubMarketplaceSources } from "@/hooks/plugins/use-github-marketplace-sources"
+import { useRecommendedSources } from "@/hooks/plugins/use-recommended-sources"
 import { githubRepoUrl, parseGithubPluginRef } from "@/lib/plugin/package/github-source"
 import { sourceFailureCode, type MarketplaceCatalog } from "@/lib/plugin/package/github-marketplace"
 import { RECOMMENDED_MARKETPLACE_SOURCES } from "@/lib/plugin/package/recommended-marketplace-sources"
@@ -77,8 +77,9 @@ function toSyncState(
 
 export function PluginMarketplaceSourcesDialog({ open, onOpenChange }: Props) {
   const t = useTranslations("plugins.marketplaceSources")
-  const { sources, syncingIds, preview, commitPreview, subscribe, remove, refresh, refreshSource } =
-    useGithubMarketplaceSources()
+  const saved = useGithubMarketplaceSources()
+  const { sources, syncingIds, preview, commitPreview, remove, refresh, refreshSource } = saved
+  const recommended = useRecommendedSources(saved)
   const describeFailure = (message: string) => {
     const code = sourceFailureCode(message)
     return code ? t(`catalogError.${code}` as never) : message
@@ -88,7 +89,6 @@ export function PluginMarketplaceSourcesDialog({ open, onOpenChange }: Props) {
   const [previewState, setPreviewState] = useState<SourcePreviewState>({ kind: "idle" })
   const [adding, setAdding] = useState(false)
   const [refreshingAll, setRefreshingAll] = useState(false)
-  const [busyRecommendedRef, setBusyRecommendedRef] = useState<string | null>(null)
   // The catalog behind the current preview, kept so confirming costs no second
   // fetch — the whole point of previewing is that we already paid for it.
   const [previewCatalog, setPreviewCatalog] = useState<MarketplaceCatalog | null>(null)
@@ -178,25 +178,6 @@ export function PluginMarketplaceSourcesDialog({ open, onOpenChange }: Props) {
     }
   }
 
-  /**
-   * One click subscribes: the row is saved first and its first sync records
-   * what it found. A recommended repository whose catalog is not published yet
-   * stays listed with "no catalog found" and starts listing on a later sync,
-   * instead of the button refusing until then.
-   */
-  const addRecommended = async (repoRef: string) => {
-    setBusyRecommendedRef(repoRef)
-    try {
-      await subscribe(repoRef)
-    } catch (err) {
-      // No preview card is on screen for this path, so the error has nowhere
-      // inline to live.
-      toast.error(t("addError", { message: err instanceof Error ? err.message : String(err) }))
-    } finally {
-      setBusyRecommendedRef(null)
-    }
-  }
-
   const refreshAll = async () => {
     setRefreshingAll(true)
     try {
@@ -225,8 +206,8 @@ export function PluginMarketplaceSourcesDialog({ open, onOpenChange }: Props) {
       onRemoveSource={(id) => void remove(id)}
       onOpenRepo={(url) => void openUrl(url)}
       recommended={RECOMMENDED_MARKETPLACE_SOURCES}
-      busyRecommendedRef={busyRecommendedRef}
-      onAddRecommended={(repoRef) => void addRecommended(repoRef)}
+      busyRecommendedRef={recommended.busyRef}
+      onAddRecommended={(repoRef) => void recommended.add(repoRef)}
     />
   )
 }

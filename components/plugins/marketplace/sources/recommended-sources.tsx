@@ -1,11 +1,12 @@
 "use client"
 
-// Curated marketplaces offered when the user has no sources yet.
+// Curated marketplaces offered when the user has no sources yet, in the sources
+// dialog and in Discover itself.
 //
 // The old empty state was a dead end ("No sources added yet.") — it named the
 // thing that was missing without saying where to get one. This is the Scoop
 // `known buckets` / HACS default-repositories move: one click to a working
-// first source, with the free-form input still there for anything else.
+// first source.
 //
 // Renders nothing when the curated list is empty, so the caller can fall back
 // to its plain empty state rather than showing an empty heading.
@@ -81,7 +82,6 @@ export function PluginRecommendedSources({ sources, addedIds, busyRepoRef, onAdd
           )
         })}
       </ItemGroup>
-      <p className="text-xs text-muted-foreground">{t("recommendedHint")}</p>
     </div>
   )
 }

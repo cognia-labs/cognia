@@ -21,6 +21,8 @@ jest.mock("@/lib/native/utils", () => ({
 jest.mock("next-intl", () => ({
   useLocale: () => "en",
   useTranslations: () => (key: string) => key,
+  useFormatter: () => ({ relativeTime: () => "now" }),
+  useNow: () => new Date(0),
 }))
 jest.mock("@/lib/plugin/telemetry/query", () => ({
   listPluginUsageSummaries: async () => [],
@@ -65,7 +67,10 @@ jest.mock("../dialogs/plugin-install-from-github-dialog", () => ({
 }))
 jest.mock("@/hooks/plugins/use-github-marketplace-sources", () => ({
   useGithubMarketplaceSources: () => ({
-    sources: [],
+    sources: mockSavedSources,
+    sourcesLoaded: mockSourcesLoaded,
+    syncingIds: new Set(),
+    subscribe: mockSubscribe,
     entries: githubSourceEntries,
     presets: githubSourcePresets,
     cogpacks: catalogPacks,
@@ -183,10 +188,18 @@ const ENTRIES = [
 
 const mockSourceErrors: Array<{ repoRef: string; message: string; code?: string }> = []
 const mockRefreshSources = jest.fn(async () => undefined)
+// One saved source by default: these suites are about the grid, not about the
+// offer Discover makes while nothing is saved.
+const SAVED = { id: "acme/store", repoRef: "acme/store", name: "Acme", lastSyncedAt: 1 }
+let mockSavedSources: Array<Record<string, unknown>> = [SAVED]
+let mockSourcesLoaded = true
+const mockSubscribe = jest.fn(async (_repoRef: string): Promise<void> => undefined)
 
 beforeEach(() => {
   process.env.NEXT_PUBLIC_COGNIA_PLUGIN_REGISTRY_URL = "https://registry.example/api/v1"
   mockSourceErrors.length = 0
+  mockSavedSources = [SAVED]
+  mockSourcesLoaded = true
   mockLoadInstallClient = null
   mockVscodeAvailable = true
   // Both Discover axes live in the plugins store now, so reset them or a
@@ -895,6 +908,65 @@ describe("a GitHub source that cannot be read", () => {
     expect(await screen.findByTestId("plugin-marketplace-source-failures")).toBeInTheDocument()
     act(() => usePluginsStore.getState().setDiscoverOrigin("registry"))
     expect(screen.queryByTestId("plugin-marketplace-source-failures")).toBeNull()
+  })
+})
+
+describe("the recommended source on offer", () => {
+  const OFFICIAL = "cognia-labs/cognia-plugins@marketplace"
+  const offer = () => screen.queryByTestId(`marketplace-recommended-${OFFICIAL}`)
+
+  it("is added from Discover itself while no source is saved", async () => {
+    mockSavedSources = []
+    render(<PluginMarketplace />)
+    await waitFor(() => expect(screen.getAllByText("Alpha").length).toBeGreaterThan(0))
+    fireEvent.click(within(offer()!).getByRole("button", { name: "add" }))
+    await waitFor(() => expect(mockSubscribe).toHaveBeenCalledWith(OFFICIAL))
+    // The dialog's sentence about the field above it has no place here.
+    expect(screen.queryByText("recommendedHint")).toBeNull()
+  })
+
+  it("stays, busy, until the source it added has answered", async () => {
+    mockSavedSources = [{ id: OFFICIAL, repoRef: OFFICIAL, name: OFFICIAL }]
+    const { rerender } = render(<PluginMarketplace />)
+    expect(within(offer()!).getByRole("button")).toBeDisabled()
+    mockSavedSources = [{ ...mockSavedSources[0], lastSyncedAt: 1, pluginCount: 10 }]
+    rerender(<PluginMarketplace key="answered" />)
+    expect(offer()).toBeNull()
+  })
+
+  it("is not made before the saved sources are read, or once one is saved", () => {
+    mockSavedSources = []
+    mockSourcesLoaded = false
+    const { unmount } = render(<PluginMarketplace />)
+    expect(offer()).toBeNull()
+    unmount()
+    mockSavedSources = [SAVED]
+    mockSourcesLoaded = true
+    render(<PluginMarketplace />)
+    expect(offer()).toBeNull()
+  })
+
+  it("replaces the empty GitHub section, and keeps out of the other sources", async () => {
+    mockSavedSources = []
+    usePluginsStore.setState({ discoverOrigin: "workspace" })
+    render(<PluginMarketplace />)
+    expect(offer()).not.toBeNull()
+    expect(screen.queryByTestId("plugin-marketplace-empty-section")).toBeNull()
+    act(() => usePluginsStore.getState().setDiscoverOrigin("registry"))
+    expect(offer()).toBeNull()
+  })
+
+  it("does not interrupt a search that found something, and helps one that did not", async () => {
+    mockSavedSources = []
+    githubSourceEntries.push({ id: "ws-1", name: "WorkspaceOne" })
+    usePluginsStore.setState({ discoverOrigin: "workspace" })
+    usePluginsStore.getState().setQuery("workspace")
+    render(<PluginMarketplace />)
+    expect(await screen.findByText("WorkspaceOne")).toBeInTheDocument()
+    expect(offer()).toBeNull()
+    act(() => usePluginsStore.getState().setQuery("kimi"))
+    expect(await screen.findByTestId("plugin-marketplace-empty-search")).toBeInTheDocument()
+    expect(offer()).not.toBeNull()
   })
 })
 
