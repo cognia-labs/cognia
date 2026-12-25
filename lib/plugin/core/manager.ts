@@ -363,6 +363,8 @@ import { invalidateConfigComponentForPlugin } from "@/lib/plugin/bridge/config-c
 import { unregisterSkillsByPlugin } from "@/lib/plugin/registries/skill-registry"
 import { refreshAllPackWarnings } from "@/lib/plugin/registries/character-pack-registry"
 import { invokeCancellable } from "./cancellable-invoke"
+import { endpointDeclareRequest } from "@/lib/plugin/endpoints/native"
+import { declineEndpointRequests } from "@/lib/plugin/endpoints/request"
 import { assertPluginManifestParity, findPluginManifestParityIssues } from "./manifest-parity"
 import { PLUGIN_MANIFEST_CONTRIBUTIONS } from "@cognia/plugin-contract/contracts/catalog"
 import {
@@ -5142,6 +5144,7 @@ export class PluginManager {
       await this.mirrorDeclaredPermissionsToLedger(pluginId, plugin.manifest.permissions || [])
       await this.syncShellAllowlistToHost(pluginId, plugin.manifest.shellCommands || [])
       await this.syncEffectiveNetworkAllowlistToHost(pluginId, plugin.manifest, false)
+      await this.syncEndpointsToHost(pluginId, plugin.manifest)
 
       // Browser builtins have no native load step. Host APIs invoked during
       // activate() still require their identity in the native status ledger.
@@ -7087,6 +7090,26 @@ export class PluginManager {
     }
   }
 
+  /** Tell the Host which endpoints the plugin may ask the user for (ADR-0279). */
+  private async syncEndpointsToHost(pluginId: string, manifest: PluginManifest): Promise<void> {
+    if (!manifest.endpoints?.length || !this.canInvokeNativeHost()) return
+    try {
+      await this.invokeNativeHost("plugin_endpoint_host", {
+        request: endpointDeclareRequest(pluginId, manifest),
+      })
+    } catch (error) {
+      recordSilentFailure(
+        pluginId,
+        {
+          site: "manager.syncEndpointsToHost",
+          message: "Could not hand the declared endpoints to the host.",
+          expected: false,
+        },
+        error
+      )
+    }
+  }
+
   private parseActivationSpec(manifest: PluginManifest): ParsedActivationSpec {
     const cached = this.activationSpecCache.get(manifest)
     if (cached) return cached
@@ -7720,6 +7743,8 @@ export class PluginManager {
     options: { unloadModule: boolean }
   ): Promise<void> {
     const plugin = usePluginStore.getState().plugins[pluginId]
+    // A question of a plugin that stops has nobody left to answer to.
+    declineEndpointRequests(pluginId)
 
     const definition = this.loader.getDefinition(pluginId)
     // No context means activate() never ran, so there is nothing of the
@@ -8089,6 +8114,7 @@ export class PluginManager {
         bindPluginCallbacks(pluginId, await this.loader.importEntry(entry, pluginId, plugin.path)),
       resolveAsset: await createPluginAssetResolver(pluginId),
       moduleExports: bindPluginCallbacks(pluginId, this.loader.getModuleExports(pluginId) ?? {}),
+      pluginContext: this.contexts.get(pluginId),
       hasPermission: (permission: string) => context.permissions.hasPermission(permission as never),
       registerAgentTool: (tool: PluginTool) => {
         this.registry.registerTool(pluginId, tool)

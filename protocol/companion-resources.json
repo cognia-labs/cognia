@@ -552,6 +552,7 @@
         }
       }
     },
+    "discovery": {},
     "document": {},
     "dsh": {
       "children": {
@@ -819,6 +820,11 @@
             "sidecar_path": {}
           }
         },
+        "sign_in": {
+          "children": {
+            "callback": {}
+          }
+        },
         "tool_rules": {}
       }
     },
@@ -938,6 +944,11 @@
         "dev_server": {},
         "directory": {},
         "enabled": {},
+        "endpoint": {
+          "children": {
+            "sign_in": {}
+          }
+        },
         "entry": {},
         "fs": {},
         "js": {},

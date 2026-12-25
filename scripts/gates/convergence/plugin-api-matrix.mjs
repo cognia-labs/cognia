@@ -33,6 +33,7 @@ export const LAYER_RULES = {
     "docsProviders",
     "prompts",
     "dexie",
+    "endpoints",
     "eval",
     "events",
     "export",
@@ -162,6 +163,12 @@ export const LAYER_RULES = {
       method: "^(getActiveArtifact|openArtifact|closeArtifact|onArtifactChange)$",
       layer: "ui",
       reason: "Reads, reveals, closes or subscribes to the artifact selected in a client.",
+    },
+    {
+      namespaces: ["endpoints"],
+      method: "^request$",
+      layer: "ui",
+      reason: "Opens the Host's dialog, in which the user picks a program or an address.",
     },
     {
       namespaces: ["artifact"],

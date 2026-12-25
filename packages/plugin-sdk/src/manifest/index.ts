@@ -123,6 +123,22 @@ export type { PluginImRateSourceDef } from "@cognia/plugin-contract/types/plugin
 export type { PluginIconName } from "@cognia/plugin-contract/types/plugin/plugin-icon"
 export type { PluginExtensionDef } from "@cognia/plugin-contract/types/plugin/plugin-extension"
 export type {
+  PluginEndpointDef,
+  PluginEndpointKind,
+  PluginEndpointPlatform,
+  PluginEndpointRequestDef,
+  PluginEndpointToolDef,
+  PluginHttpEndpointDef,
+  PluginMcpEndpointDef,
+  PluginProgramEndpointDef,
+} from "@cognia/plugin-contract/types/plugin/plugin-endpoint"
+export type {
+  DiscoveryRecordKind,
+  PluginDiscoveryActionDef,
+  PluginDiscoveryReadDef,
+  PluginDiscoverySourceDef,
+} from "@cognia/plugin-contract/types/plugin/plugin-discovery-source"
+export type {
   PluginGlanceModuleSize,
   PluginGlancePlatform,
   PluginManifestGlanceModuleDef,

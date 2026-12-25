@@ -554,3 +554,54 @@ test("IPv6 prefixes have no special meaning in public DNS names", () => {
   }
   assert.equal(isPrivateOrReservedHost("[fd00::1]"), true)
 })
+
+test("only the confirmed origin may be private, by address and by lookup", async () => {
+  const trustedOrigin = "https://box.internal:8443"
+  assert.equal(validateRemoteUrl(`${trustedOrigin}/mcp`, false, trustedOrigin).port, "8443")
+  assert.equal(
+    validateRemoteUrl("http://127.0.0.1:7001/mcp", false, "http://127.0.0.1:7001").port,
+    "7001"
+  )
+  for (const other of ["http://127.0.0.1:7002/mcp", "http://127.0.0.1/", "https://10.0.0.1/"]) {
+    assert.throws(() => validateRemoteUrl(other, false, "http://127.0.0.1:7001"))
+  }
+
+  // The name resolves to a private address. Only the pool of the confirmed
+  // origin accepts that, and not even that one accepts a metadata address.
+  let address = "10.1.2.3"
+  type Lookup = (
+    host: string,
+    options: { all: true },
+    done: (error: Error | null, rows?: unknown) => void
+  ) => void
+  class Agent {
+    lookup: Lookup
+    constructor(options: { connect: { lookup: unknown } }) {
+      this.lookup = options.connect.lookup as Lookup
+    }
+    close() {
+      return Promise.resolve()
+    }
+  }
+  const guard = createEgressGuard({
+    trustedOrigin,
+    AgentCtor: Agent as unknown as GuardAgentConstructor,
+    lookup: ((_host: string, _options: unknown, done: (error: null, rows: unknown) => void) =>
+      done(null, [{ address, family: 4 }])) as never,
+    fetchImpl: (async (url: string, init: { dispatcher: Agent }) => {
+      const host = new URL(url).hostname
+      await new Promise<void>((resolve, reject) =>
+        init.dispatcher.lookup(host, { all: true }, (error) => (error ? reject(error) : resolve()))
+      )
+      return new Response("ok")
+    }) as unknown as typeof fetch,
+  })
+  try {
+    assert.equal(await (await guard.fetch(`${trustedOrigin}/mcp`)).text(), "ok")
+    await assert.rejects(guard.fetch("https://box.internal/oauth/token"), /private or reserved/)
+    address = "169.254.169.254"
+    await assert.rejects(guard.fetch(`${trustedOrigin}/mcp`), /private or reserved/)
+  } finally {
+    await guard.close()
+  }
+})

@@ -31,6 +31,9 @@
     "notification",
     "shell:execute",
     "process:spawn",
+    "endpoint:program",
+    "endpoint:http",
+    "endpoint:mcp",
     "database:read",
     "database:write",
     "settings:read",
@@ -433,6 +436,13 @@
       "minimumHostVersion": "0.1.0"
     },
     {
+      "id": "discovery-source",
+      "support": "supported",
+      "manifestFields": ["discoverySources"],
+      "introducedIn": "1.7.0",
+      "minimumHostVersion": "0.1.0"
+    },
+    {
       "id": "mcp-server-preset",
       "support": "supported",
       "manifestFields": ["mcpServerPresets"],
@@ -729,6 +739,10 @@
     "piPackages[].nameKey",
     "piPackages[].descriptionKey",
     "cliTools[].descriptionKey",
+    "endpoints[].labelKey",
+    "discoverySources[].labelKey",
+    "discoverySources[].reads[].labelKey",
+    "discoverySources[].actions[].labelKey",
     "subscriptionProviders[].nameKey",
     "subscriptionProviders[].descriptionKey",
     "subscriptionProviders[].credentials.titleKey",
@@ -1003,6 +1017,12 @@
     },
     {
       "path": "sessionImporters[].entry",
+      "runtime": "javascript",
+      "requiredFor": [],
+      "executable": true
+    },
+    {
+      "path": "discoverySources[].entry",
       "runtime": "javascript",
       "requiredFor": [],
       "executable": true
@@ -1333,6 +1353,13 @@
       "execution": "javascript",
       "pythonExecution": "supported",
       "entryPath": "sessionImporters[].entry"
+    },
+    {
+      "field": "discoverySources",
+      "capabilities": ["discovery-source"],
+      "execution": "javascript",
+      "pythonExecution": "unsupported",
+      "entryPath": "discoverySources[].entry"
     },
     {
       "field": "mcpServerPresets",
@@ -12300,6 +12327,85 @@
       ]
     },
     {
+      "id": "endpoints",
+      "authorPath": "ctx.endpoints",
+      "type": "PluginEndpointsAPI",
+      "stability": "experimental",
+      "introducedIn": "1.7.0",
+      "runtimes": ["frontend", "hybrid"],
+      "platforms": ["desktop", "headless"],
+      "transport": "direct",
+      "factory": "context.endpoints",
+      "enforcement": "active",
+      "dataClassification": "sensitive",
+      "timeoutMs": null,
+      "retry": "never",
+      "errorPolicy": "preserve",
+      "lifecycle": "plugin",
+      "methods": [
+        {
+          "id": "endpoints.callTool",
+          "name": "callTool",
+          "requiredPermissions": ["endpoint:mcp"],
+          "consentTier": "policy",
+          "risk": "high",
+          "idempotent": false,
+          "cancellable": true,
+          "resourceEffect": {
+            "kind": "none"
+          }
+        },
+        {
+          "id": "endpoints.fetch",
+          "name": "fetch",
+          "requiredPermissions": ["endpoint:http"],
+          "consentTier": "policy",
+          "risk": "medium",
+          "idempotent": false,
+          "cancellable": true,
+          "resourceEffect": {
+            "kind": "none"
+          }
+        },
+        {
+          "id": "endpoints.list",
+          "name": "list",
+          "requiredPermissions": [],
+          "consentTier": "none",
+          "risk": "low",
+          "idempotent": true,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          }
+        },
+        {
+          "id": "endpoints.request",
+          "name": "request",
+          "requiredPermissions": [],
+          "consentTier": "none",
+          "risk": "low",
+          "idempotent": false,
+          "cancellable": false,
+          "resourceEffect": {
+            "kind": "none"
+          }
+        },
+        {
+          "id": "endpoints.run",
+          "name": "run",
+          "requiredPermissions": ["endpoint:program"],
+          "consentTier": "policy",
+          "risk": "high",
+          "idempotent": false,
+          "cancellable": true,
+          "resourceEffect": {
+            "kind": "none"
+          }
+        }
+      ]
+    },
+    {
       "id": "shell",
       "authorPath": "ctx.shell",
       "type": "PluginShellAPI",
@@ -16038,6 +16144,144 @@
         "kind": "none"
       },
       "requiredPermissions": ["auth:provide"],
+      "scopeBinding": "plugin",
+      "executionPlacement": "host-service",
+      "introducedIn": "1.7.0"
+    },
+    {
+      "id": "endpoint:list",
+      "params": {
+        "type": "object",
+        "properties": {
+          "declarationId": {
+            "type": "string"
+          }
+        }
+      },
+      "idempotent": true,
+      "resourceEffect": {
+        "kind": "none"
+      },
+      "requiredPermissions": [],
+      "scopeBinding": "plugin",
+      "executionPlacement": "host-service",
+      "introducedIn": "1.7.0"
+    },
+    {
+      "id": "endpoint:run",
+      "params": {
+        "type": "object",
+        "required": ["endpointId"],
+        "properties": {
+          "endpointId": {
+            "type": "string"
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "timeoutMs": {
+            "type": "integer"
+          },
+          "callId": {
+            "type": "string"
+          },
+          "actionRunId": {
+            "type": "string"
+          }
+        }
+      },
+      "idempotent": false,
+      "resourceEffect": {
+        "kind": "none"
+      },
+      "requiredPermissions": ["endpoint:program"],
+      "scopeBinding": "plugin",
+      "executionPlacement": "host-service",
+      "introducedIn": "1.7.0"
+    },
+    {
+      "id": "endpoint:fetch",
+      "params": {
+        "type": "object",
+        "required": ["endpointId", "path"],
+        "properties": {
+          "endpointId": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "timeoutMs": {
+            "type": "integer"
+          },
+          "callId": {
+            "type": "string"
+          },
+          "actionRunId": {
+            "type": "string"
+          }
+        }
+      },
+      "idempotent": false,
+      "resourceEffect": {
+        "kind": "none"
+      },
+      "requiredPermissions": ["endpoint:http"],
+      "scopeBinding": "plugin",
+      "executionPlacement": "host-service",
+      "introducedIn": "1.7.0"
+    },
+    {
+      "id": "endpoint:authorizeTool",
+      "params": {
+        "type": "object",
+        "required": ["endpointId", "tool"],
+        "properties": {
+          "endpointId": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "actionRunId": {
+            "type": "string"
+          }
+        }
+      },
+      "idempotent": true,
+      "resourceEffect": {
+        "kind": "none"
+      },
+      "requiredPermissions": ["endpoint:mcp"],
+      "scopeBinding": "plugin",
+      "executionPlacement": "host-service",
+      "introducedIn": "1.7.0"
+    },
+    {
+      "id": "endpoint:cancel",
+      "params": {
+        "type": "object",
+        "required": ["callId"],
+        "properties": {
+          "callId": {
+            "type": "string"
+          }
+        }
+      },
+      "idempotent": true,
+      "resourceEffect": {
+        "kind": "none"
+      },
+      "requiredPermissions": [],
       "scopeBinding": "plugin",
       "executionPlacement": "host-service",
       "introducedIn": "1.7.0"

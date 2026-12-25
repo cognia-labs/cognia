@@ -19408,6 +19408,113 @@
         "tokens": "{count} 个 token"
       }
     },
+    "otherTools": {
+      "action": {
+        "cancel": "取消",
+        "claim": "这是插件自己的说明，Cognia 无法核对程序实际做了什么。",
+        "description": "{plugin} 会让 {source} 执行这个操作。",
+        "done": "{action}：已完成。",
+        "expired": "这次确认已经过期，请重新操作。",
+        "failed": "{action} 没有成功，原因在 {host} 的日志里。",
+        "gone": "它已经不在了，请重新读取来源。",
+        "path": "目录",
+        "risk": "影响",
+        "riskDestructive": "会删除或覆盖内容",
+        "riskWrite": "会修改内容",
+        "run": "继续",
+        "running": "正在执行…",
+        "target": "对象",
+        "title": "{action}？"
+      },
+      "add": "添加来源",
+      "addKind": "{label} · {plugin}",
+      "allInUse": "找到的内容都已经在 Cognia 里使用。",
+      "description": "其他工具在 {host} 上已有的模型服务、工作树和主机。",
+      "empty": "添加一个工具，它在 {host} 上已有的内容就会显示在这里。",
+      "groups": {
+        "folders": "工作树和项目",
+        "hosts": "主机",
+        "inUse": "另有 {count} 项已经在 Cognia 里使用",
+        "services": "模型服务"
+      },
+      "item": {
+        "addModels": "添加为模型来源",
+        "anotherHost": "在其他机器上",
+        "copied": "已复制。",
+        "copyAddress": "复制地址",
+        "copyAlias": "复制 SSH 名称",
+        "copyFailed": "复制失败。",
+        "copyPath": "复制路径",
+        "modelList": "模型",
+        "models": "{count, plural, =0 {没有模型} other {# 个模型}}",
+        "modelsAddFailed": "无法添加 {name}。",
+        "modelsAdded": "{name} 已是模型来源。",
+        "more": "{name} 的更多操作",
+        "open": "打开",
+        "openFailed": "无法把 {name} 打开为工作区。",
+        "openModelSettings": "模型设置",
+        "opened": "已打开 {name}。",
+        "pluginAction": "{label} · {plugin}",
+        "ssh": "选择 SSH 配置",
+        "sshOpen": "SSH 配置",
+        "unknownPlace": "所在机器未知",
+        "usedAsModels": "模型来源",
+        "usedAsSsh": "已保存的 SSH 主机",
+        "usedAsWorkspace": "工作区"
+      },
+      "nothingFound": "这些来源目前没有可显示的内容。",
+      "otherHostActive": "Cognia 当前在另一台 Host 上工作。切换到 {host} 后才能打开目录或使用它的模型。",
+      "refresh": "重新读取全部来源",
+      "remedy": {
+        "choose-again": "重新选择",
+        "confirm": "确认",
+        "model-settings": "打开模型设置",
+        "retry": "重试",
+        "sign-in": "登录"
+      },
+      "removal": {
+        "body": "Cognia 不再使用它。{label} 本身不受影响。",
+        "bodySignIn": "Cognia 不再使用它，并删除登录信息。{label} 本身不受影响。",
+        "keep": "保留",
+        "remove": "移除",
+        "removed": "已移除 {label}。",
+        "title": "移除 {label}？"
+      },
+      "source": {
+        "chooseAgain": "换一个位置…",
+        "contacts": "{label}（会联系其他机器）",
+        "elsewhere": "不在 {host} 上",
+        "from": "通过 {plugin}",
+        "menu": "{label}，{status}。操作",
+        "readAt": "上次读取：{when}",
+        "refresh": "重新读取",
+        "remove": "移除…",
+        "signIn": "重新登录…",
+        "signInUntil": "登录有效期至 {when}",
+        "version": "版本 {version}"
+      },
+      "status": {
+        "access-denied": "权限不够",
+        "cancelled": "已停止",
+        "confirmation-required": "需要再次确认",
+        "host-failed": "{host} 没有响应",
+        "not-running": "没有运行",
+        "on-request": "点击后才读取",
+        "partial": "只读取了一部分",
+        "plugin-error": "{plugin} 出错",
+        "program-missing": "找不到",
+        "read": "已读取",
+        "reading": "正在读取…",
+        "sign-in-required": "需要登录",
+        "timeout": "没有及时响应",
+        "unexpected-output": "这个版本的输出读不懂",
+        "unreachable": "连不上",
+        "unsupported-version": "需要更新",
+        "unsupportedVersionKnown": "需要 {version} 或更新版本"
+      },
+      "title": "其他工具",
+      "unsupported": "暂不支持 Windows。"
+    },
     "overview": {
       "added": "添加于",
       "adminState": "状态",
@@ -40083,6 +40190,7 @@
         "decision-provider": "决策提供方",
         "density-preset": "密度预设",
         "deployment-filter": "部署过滤器",
+        "discovery-source": "其他工具",
         "docs-provider": "文档提供方",
         "editor": "编辑器",
         "exporters": "导出器",
@@ -41647,6 +41755,97 @@
       "retryHint": "打开插件设置查看错误并重试。",
       "title": "{pluginName} 启用失败"
     },
+    "endpoints": {
+      "access": {
+        "http": "{plugin} 只能向它发送这些请求：",
+        "label": "{plugin} 将得到什么",
+        "mcp": "{plugin} 只能调用这些工具：",
+        "program": "{plugin} 可以用任何参数、以你的身份运行这个程序，但看不到程序的位置。",
+        "scopes": "登录时申请的权限：{scopes}"
+      },
+      "add": {
+        "again": "再次确认 {label}",
+        "allow": "允许",
+        "allowing": "正在允许…",
+        "cancel": "取消",
+        "check": "检查",
+        "checking": "正在检查…",
+        "description": {
+          "http": "选择地址。在你允许之前，不会向它发送任何内容。",
+          "mcp": "选择地址。在你允许之前，不会向它发送任何内容。",
+          "program": "选择程序。在你允许之前，不会运行它。"
+        },
+        "elsewhere": "不在 {host} 上",
+        "found": "在 {host} 上找到的",
+        "gone": "提出请求的插件已经停用。",
+        "listening": "{process} 正在监听",
+        "loading": "正在 {host} 上查找…",
+        "loadingTitle": "添加来源",
+        "manual": {
+          "http": "其他地址",
+          "mcp": "其他地址",
+          "program": "其他路径"
+        },
+        "name": "名称",
+        "nameHint": "添加多个时才需要填写。",
+        "nothing": "在 {host} 上没有找到，请在下面填写。",
+        "placeholder": {
+          "http": "http://127.0.0.1:11434",
+          "mcp": "http://127.0.0.1:3773/mcp",
+          "program": "/usr/local/bin/tool"
+        },
+        "previous": "你之前允许的是 {target}。",
+        "previousSame": "{plugin} 现在要的权限比你允许过的多。",
+        "refused": {
+          "credentials-in-url": "地址里不要带用户名和密码。",
+          "https-required": "互联网上的地址必须以 https 开头。",
+          "metadata-address": "这个地址属于机器的云服务商，任何情况下都不允许。",
+          "not-a-program": "{host} 上的这个路径没有程序。",
+          "not-a-url": "这不是一个网址。",
+          "not-absolute": "请填写从根目录开始的完整路径。"
+        },
+        "title": "添加 {label}"
+      },
+      "error": {
+        "expired": "等待时间过长，请重试。",
+        "failed": "{host} 没有完成这个操作，原因在它的日志里。",
+        "gone": "它已经不在了。"
+      },
+      "localHost": "本机",
+      "risk": {
+        "destructive": "删除或覆盖",
+        "read": "读取",
+        "write": "修改"
+      },
+      "signIn": {
+        "browser": "请在浏览器里完成登录，完成后这里会自动继续。",
+        "cancel": "取消",
+        "close": "关闭",
+        "description": "浏览器会打开 {label} 的登录页面。登录信息保存在 {host} 上，{plugin} 看不到。",
+        "done": "已登录 {label}。",
+        "finish": "完成登录",
+        "finishing": "正在完成登录…",
+        "later": "稍后",
+        "notTheAddress": "这不是最后那个页面的地址，请复制完整地址。",
+        "open": "打开浏览器",
+        "page": {
+          "done": "登录成功。可以关闭这个页面，回到 Cognia。",
+          "failed": "登录没有完成。请回到 Cognia 重试。"
+        },
+        "paste": "最后浏览器会停在一个打不开的页面，这是正常的。请复制它的完整地址，粘贴到这里。",
+        "pasteLabel": "最后那个页面的地址",
+        "problem": {
+          "expired": "没有在规定时间内完成登录。",
+          "failed": "{label} 没有接受这次登录。",
+          "gone": "这个来源已经不在了。",
+          "refused": "登录在浏览器里被拒绝了。"
+        },
+        "reopen": "重新打开浏览器",
+        "retry": "重试",
+        "starting": "正在向 {label} 请求登录页面…",
+        "title": "登录 {label}"
+      }
+    },
     "errors": {
       "activation": "{pluginName} 激活失败",
       "adapter": "{pluginName} 的插件适配器运行失败",
@@ -42187,6 +42386,9 @@
         "docs:provide": "通过 Host 连接提供云文档搜索和读取能力",
         "editor:read": "查看你在项目编辑器中正在浏览的内容——当前聚焦的文件、你的选区及其诊断信息",
         "editor:write": "在项目编辑器中打开文件并定位显示修改",
+        "endpoint:http": "向你为它添加的地址发送请求",
+        "endpoint:mcp": "使用你为它添加的 MCP 服务",
+        "endpoint:program": "运行你为它添加的程序",
         "events:publish": "发出其他插件可以监听的事件",
         "events:subscribe": "监听其他插件发出的事件",
         "export:project": "将整个项目导出到应用之外",
@@ -82466,6 +82668,7 @@
         "managed": "受管",
         "permanent": "永久"
       },
+      "knownByHint": "{tool} 也在使用这个目录。",
       "loadError": "无法加载执行环境：{error}",
       "loading": "正在加载执行环境",
       "locked": "已锁定",

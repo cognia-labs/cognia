@@ -1,0 +1,91 @@
+{
+  "access": {
+    "http": "{plugin} 只能向它发送这些请求：",
+    "label": "{plugin} 将得到什么",
+    "mcp": "{plugin} 只能调用这些工具：",
+    "program": "{plugin} 可以用任何参数、以你的身份运行这个程序，但看不到程序的位置。",
+    "scopes": "登录时申请的权限：{scopes}"
+  },
+  "add": {
+    "again": "再次确认 {label}",
+    "allow": "允许",
+    "allowing": "正在允许…",
+    "cancel": "取消",
+    "check": "检查",
+    "checking": "正在检查…",
+    "description": {
+      "http": "选择地址。在你允许之前，不会向它发送任何内容。",
+      "mcp": "选择地址。在你允许之前，不会向它发送任何内容。",
+      "program": "选择程序。在你允许之前，不会运行它。"
+    },
+    "elsewhere": "不在 {host} 上",
+    "found": "在 {host} 上找到的",
+    "gone": "提出请求的插件已经停用。",
+    "listening": "{process} 正在监听",
+    "loading": "正在 {host} 上查找…",
+    "loadingTitle": "添加来源",
+    "manual": {
+      "http": "其他地址",
+      "mcp": "其他地址",
+      "program": "其他路径"
+    },
+    "name": "名称",
+    "nameHint": "添加多个时才需要填写。",
+    "nothing": "在 {host} 上没有找到，请在下面填写。",
+    "placeholder": {
+      "http": "http://127.0.0.1:11434",
+      "mcp": "http://127.0.0.1:3773/mcp",
+      "program": "/usr/local/bin/tool"
+    },
+    "previous": "你之前允许的是 {target}。",
+    "previousSame": "{plugin} 现在要的权限比你允许过的多。",
+    "refused": {
+      "credentials-in-url": "地址里不要带用户名和密码。",
+      "https-required": "互联网上的地址必须以 https 开头。",
+      "metadata-address": "这个地址属于机器的云服务商，任何情况下都不允许。",
+      "not-a-program": "{host} 上的这个路径没有程序。",
+      "not-a-url": "这不是一个网址。",
+      "not-absolute": "请填写从根目录开始的完整路径。"
+    },
+    "title": "添加 {label}"
+  },
+  "error": {
+    "expired": "等待时间过长，请重试。",
+    "failed": "{host} 没有完成这个操作，原因在它的日志里。",
+    "gone": "它已经不在了。"
+  },
+  "localHost": "本机",
+  "risk": {
+    "destructive": "删除或覆盖",
+    "read": "读取",
+    "write": "修改"
+  },
+  "signIn": {
+    "browser": "请在浏览器里完成登录，完成后这里会自动继续。",
+    "cancel": "取消",
+    "close": "关闭",
+    "description": "浏览器会打开 {label} 的登录页面。登录信息保存在 {host} 上，{plugin} 看不到。",
+    "done": "已登录 {label}。",
+    "finish": "完成登录",
+    "finishing": "正在完成登录…",
+    "later": "稍后",
+    "notTheAddress": "这不是最后那个页面的地址，请复制完整地址。",
+    "open": "打开浏览器",
+    "page": {
+      "done": "登录成功。可以关闭这个页面，回到 Cognia。",
+      "failed": "登录没有完成。请回到 Cognia 重试。"
+    },
+    "paste": "最后浏览器会停在一个打不开的页面，这是正常的。请复制它的完整地址，粘贴到这里。",
+    "pasteLabel": "最后那个页面的地址",
+    "problem": {
+      "expired": "没有在规定时间内完成登录。",
+      "failed": "{label} 没有接受这次登录。",
+      "gone": "这个来源已经不在了。",
+      "refused": "登录在浏览器里被拒绝了。"
+    },
+    "reopen": "重新打开浏览器",
+    "retry": "重试",
+    "starting": "正在向 {label} 请求登录页面…",
+    "title": "登录 {label}"
+  }
+}

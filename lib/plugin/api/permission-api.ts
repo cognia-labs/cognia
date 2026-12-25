@@ -50,6 +50,9 @@ const permissionMapping: Record<string, PluginAPIPermission[]> = {
   "clipboard:write": ["clipboard:write" as PluginAPIPermission],
   "shell:execute": ["shell:execute"],
   "process:spawn": ["process:spawn" as PluginAPIPermission],
+  "endpoint:program": ["endpoint:program" as PluginAPIPermission],
+  "endpoint:http": ["endpoint:http" as PluginAPIPermission],
+  "endpoint:mcp": ["endpoint:mcp" as PluginAPIPermission],
   "database:read": ["database:read" as PluginAPIPermission],
   "database:write": ["database:write" as PluginAPIPermission],
   "secrets:read": ["secrets:read" as PluginAPIPermission],
@@ -232,12 +235,8 @@ export function createPermissionAPI(
     })
   )
 
-  // Introspection must agree with enforcement: `ctx.git.commit()` is gated by
-  // the PermissionGuard (manifest-level perms like `git:write`), which the
-  // API-permission set knows nothing about. Consult both stores.
   const checkEither = (permission: IntrospectablePluginPermission): boolean =>
-    pluginHasApiPermission(pluginId, permission as PluginAPIPermission) ||
-    getPermissionGuard().check(pluginId, permission as PluginPermission, "permission-api")
+    pluginHoldsPermission(pluginId, permission)
 
   return {
     hasPermission: (permission: IntrospectablePluginPermission): boolean => {
@@ -405,6 +404,25 @@ export function pluginHasApiPermission(pluginId: string, permission: PluginAPIPe
   )
     return false
   return grantedPermissions.get(pluginId)?.has(permission) ?? false
+}
+
+/**
+ * Whether the plugin holds a permission. For the Host's own questions, such as
+ * whether a declared panel may be shown: `ctx.permissions` gives the same
+ * answer, but refuses to in a runtime that does not have it, such as Python.
+ *
+ * Introspection must agree with enforcement: `ctx.git.commit()` is gated by
+ * the PermissionGuard (manifest-level perms like `git:write`), which the
+ * API-permission set knows nothing about. Consult both stores.
+ */
+export function pluginHoldsPermission(
+  pluginId: string,
+  permission: IntrospectablePluginPermission
+): boolean {
+  return (
+    pluginHasApiPermission(pluginId, permission as PluginAPIPermission) ||
+    getPermissionGuard().check(pluginId, permission as PluginPermission, "permission-api")
+  )
 }
 
 /** Clear process-wide API grants when a LocalProfile locks or changes. */

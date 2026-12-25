@@ -69,12 +69,15 @@ interface CustomProviderDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   editingProviderId: string | null
+  /** What a new provider starts from. Has to stay the same object while open. */
+  prefill?: Pick<CustomProviderSettings, "customName" | "baseURL" | "customModels">
 }
 
 export function CustomProviderDialog({
   open,
   onOpenChange,
   editingProviderId,
+  prefill,
 }: CustomProviderDialogProps) {
   const t = useTranslations("providers")
   const tc = useTranslations("common")
@@ -190,12 +193,12 @@ export function CustomProviderDialog({
         setCustomHeaders(provider.customHeaders)
       } else {
         // Reset for new provider
-        setName("")
-        setBaseURL("")
+        setName(prefill?.customName ?? "")
+        setBaseURL(prefill?.baseURL ?? "")
         setApiKey("")
         setApiProtocol("openai")
         setApiFlavor("auto")
-        setModels([])
+        setModels(prefill?.customModels ?? [])
         setNewModel("")
         setDefaultModel("")
         setModelMetadata({})
@@ -210,7 +213,7 @@ export function CustomProviderDialog({
       setDiscoveryError(null)
     }, 0)
     return () => clearTimeout(timer)
-  }, [open, editingProviderId, customProviders, resetTestResult])
+  }, [open, editingProviderId, prefill, customProviders, resetTestResult])
 
   const handleAddModel = () => {
     const trimmedModel = newModel.trim()

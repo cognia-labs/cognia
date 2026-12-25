@@ -18,6 +18,9 @@ export const CANONICAL_PLUGIN_PERMISSION_IDS = [
   "notification",
   "shell:execute",
   "process:spawn",
+  "endpoint:program",
+  "endpoint:http",
+  "endpoint:mcp",
   "database:read",
   "database:write",
   "settings:read",
@@ -2465,6 +2468,21 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   "ctx.share.revoke": {
     kind: "none",
   },
+  "ctx.endpoints.callTool": {
+    kind: "none",
+  },
+  "ctx.endpoints.fetch": {
+    kind: "none",
+  },
+  "ctx.endpoints.list": {
+    kind: "none",
+  },
+  "ctx.endpoints.request": {
+    kind: "none",
+  },
+  "ctx.endpoints.run": {
+    kind: "none",
+  },
   "ctx.shell.execute": {
     kind: "none",
   },
@@ -3633,6 +3651,144 @@ export const PLUGIN_API_WIRE_OPS = {
       kind: "none",
     },
     requiredPermissions: ["auth:provide"],
+    scopeBinding: "plugin",
+    executionPlacement: "host-service",
+    introducedIn: "1.7.0",
+  },
+  "endpoint:list": {
+    id: "endpoint:list",
+    params: {
+      type: "object",
+      properties: {
+        declarationId: {
+          type: "string",
+        },
+      },
+    },
+    idempotent: true,
+    resourceEffect: {
+      kind: "none",
+    },
+    requiredPermissions: [],
+    scopeBinding: "plugin",
+    executionPlacement: "host-service",
+    introducedIn: "1.7.0",
+  },
+  "endpoint:run": {
+    id: "endpoint:run",
+    params: {
+      type: "object",
+      required: ["endpointId"],
+      properties: {
+        endpointId: {
+          type: "string",
+        },
+        args: {
+          type: "array",
+          items: {
+            type: "string",
+          },
+        },
+        timeoutMs: {
+          type: "integer",
+        },
+        callId: {
+          type: "string",
+        },
+        actionRunId: {
+          type: "string",
+        },
+      },
+    },
+    idempotent: false,
+    resourceEffect: {
+      kind: "none",
+    },
+    requiredPermissions: ["endpoint:program"],
+    scopeBinding: "plugin",
+    executionPlacement: "host-service",
+    introducedIn: "1.7.0",
+  },
+  "endpoint:fetch": {
+    id: "endpoint:fetch",
+    params: {
+      type: "object",
+      required: ["endpointId", "path"],
+      properties: {
+        endpointId: {
+          type: "string",
+        },
+        path: {
+          type: "string",
+        },
+        method: {
+          type: "string",
+        },
+        body: {
+          type: "string",
+        },
+        timeoutMs: {
+          type: "integer",
+        },
+        callId: {
+          type: "string",
+        },
+        actionRunId: {
+          type: "string",
+        },
+      },
+    },
+    idempotent: false,
+    resourceEffect: {
+      kind: "none",
+    },
+    requiredPermissions: ["endpoint:http"],
+    scopeBinding: "plugin",
+    executionPlacement: "host-service",
+    introducedIn: "1.7.0",
+  },
+  "endpoint:authorizeTool": {
+    id: "endpoint:authorizeTool",
+    params: {
+      type: "object",
+      required: ["endpointId", "tool"],
+      properties: {
+        endpointId: {
+          type: "string",
+        },
+        tool: {
+          type: "string",
+        },
+        actionRunId: {
+          type: "string",
+        },
+      },
+    },
+    idempotent: true,
+    resourceEffect: {
+      kind: "none",
+    },
+    requiredPermissions: ["endpoint:mcp"],
+    scopeBinding: "plugin",
+    executionPlacement: "host-service",
+    introducedIn: "1.7.0",
+  },
+  "endpoint:cancel": {
+    id: "endpoint:cancel",
+    params: {
+      type: "object",
+      required: ["callId"],
+      properties: {
+        callId: {
+          type: "string",
+        },
+      },
+    },
+    idempotent: true,
+    resourceEffect: {
+      kind: "none",
+    },
+    requiredPermissions: [],
     scopeBinding: "plugin",
     executionPlacement: "host-service",
     introducedIn: "1.7.0",

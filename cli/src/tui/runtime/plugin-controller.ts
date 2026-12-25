@@ -338,7 +338,9 @@ async function inspectPluginRequirements(
   const probe = deps.probeBinary ?? probeCompanionBinary
   const unique = new Map<string, CompanionRequirement>()
   for (const requirement of declared) {
-    const { name, minVersion } = requirement ?? {}
+    const { name, minVersion, optional } = requirement ?? {}
+    // What the plugin also works without is not something to install first.
+    if (optional === true) continue
     if (typeof name !== "string" || !/^[a-z0-9][a-z0-9._+-]{0,127}$/i.test(name)) continue
     const minimum =
       typeof minVersion === "string" && /^[a-z0-9._+<>=~^ -]{1,64}$/i.test(minVersion)

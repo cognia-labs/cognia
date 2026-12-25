@@ -42,6 +42,7 @@ import {
 import { sanitizePluginNetworkEgress } from "@/lib/plugin/api/plugin-pii-gate"
 import { resolvePluginRuntimeConfig } from "./config-references"
 import { effectivePluginNetworkAccess } from "./plugin-user-overrides"
+import { createEndpointsAPI, ENDPOINT_PERMISSIONS } from "@/lib/plugin/endpoints/api"
 import { resolveNetworkCredentials } from "@/lib/plugin/api/network-credentials"
 import { getActivePluginDbSync } from "@/lib/plugin/dexie/plugin-db-manager"
 import { proxyFetch, readBrowserResponseBytes } from "@/lib/network/proxy-fetch"
@@ -64,6 +65,7 @@ import type {
   PluginNetworkAPI,
   PluginFileSystemAPI,
   PluginClipboardAPI,
+  PluginEndpointsAPI,
   PluginShellAPI,
   PluginDatabaseAPI,
   PluginShortcutsAPI,
@@ -352,6 +354,16 @@ export function createPluginContext(
       SHELL_GUARD_MAP,
       undefined,
       ["spawn"]
+    ),
+    // The user has already picked every target in the Host's dialog, so a call
+    // needs no prompt. `list` and `request` cover all three permissions and
+    // check the one that the declaration needs themselves.
+    endpoints: guardNativeApi(
+      pluginId,
+      createEndpointsAPI({ id: pluginId, manifest: plugin.manifest }),
+      ENDPOINTS_GUARD_MAP,
+      ["list", "request"],
+      Object.keys(ENDPOINTS_GUARD_MAP) as Array<keyof PluginEndpointsAPI>
     ),
     db: guardNativeApi(pluginId, createDatabaseAPI(pluginId), DB_GUARD_MAP),
     shortcuts: createShortcutsAPI(pluginId),
@@ -2048,6 +2060,12 @@ const SHELL_GUARD_MAP: Partial<Record<keyof PluginShellAPI, PluginPermission>> =
   open: "shell:execute",
   showInFolder: "shell:execute",
   spawn: "process:spawn",
+}
+
+const ENDPOINTS_GUARD_MAP: Partial<Record<keyof PluginEndpointsAPI, PluginPermission>> = {
+  run: ENDPOINT_PERMISSIONS.program,
+  fetch: ENDPOINT_PERMISSIONS.http,
+  callTool: ENDPOINT_PERMISSIONS.mcp,
 }
 
 const WINDOW_GUARD_MAP: Partial<Record<keyof PluginWindowAPI, PluginPermission>> = {

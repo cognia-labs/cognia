@@ -163,6 +163,7 @@ export const PERMISSION_GROUPS: Record<string, PluginPermission[]> = {
   dangerous: [
     "shell:execute",
     "process:spawn",
+    "endpoint:program",
     "python:execute",
     "terminal:spawn",
     "debug:control",
@@ -186,6 +187,9 @@ export const PERMISSION_DESCRIPTIONS: Record<PluginPermission, string> = {
   notification: "Show system notifications",
   "shell:execute": "Execute shell commands",
   "process:spawn": "Spawn child processes",
+  "endpoint:program": "Run the programs that you add for it",
+  "endpoint:http": "Send requests to the addresses that you add for it",
+  "endpoint:mcp": "Use the MCP services that you add for it",
   "database:read": "Read from the database",
   "database:write": "Write to the database",
   "settings:read": "Read application settings",
@@ -364,6 +368,7 @@ export const DANGEROUS_PERMISSIONS: PluginPermission[] = [
   "hooks:chat-intercept",
   "shell:execute",
   "process:spawn",
+  "endpoint:program",
   "python:execute",
   "debug:control",
   "tests:run",
@@ -435,6 +440,24 @@ export const DANGEROUS_PERMISSIONS: PluginPermission[] = [
   // enable. The disk writes are the consent-worthy half, and they prompt.
   "commands:write",
 ]
+
+/**
+ * Dangerous permissions whose calls ask on their own, with more to say than the
+ * generic prompt has. They start in the silent tier. A person who chooses "ask"
+ * is asked each time.
+ *
+ * `endpoint:program` runs nothing until the user has picked the program in the
+ * Host's dialog, which says that the plugin may run it with any arguments
+ * (ADR-0279).
+ */
+export const SELF_ASKING_PERMISSIONS: ReadonlySet<PluginPermission> = new Set<PluginPermission>([
+  "endpoint:program",
+])
+
+/** Dangerous permissions that the default posture prompts for on every call. */
+function confirmsByDefault(permission: PluginPermission): boolean {
+  return DANGEROUS_PERMISSIONS.includes(permission) && !SELF_ASKING_PERMISSIONS.has(permission)
+}
 
 /**
  * WASM host capabilities declared in the WIT contract but with no real backend
@@ -534,7 +557,7 @@ export class PermissionGuard {
     const tierRow = new Map<PluginPermission, PluginPermissionTier>()
     if (this.config.confirmDangerousByDefault) {
       for (const permission of effective) {
-        if (DANGEROUS_PERMISSIONS.includes(permission)) {
+        if (confirmsByDefault(permission)) {
           tierRow.set(permission, "confirm")
         }
       }
@@ -588,11 +611,12 @@ export class PermissionGuard {
 
   /**
    * The tier a declared permission registers at when nobody chose one:
-   * dangerous permissions confirm each call under the default posture,
-   * everything else is silent. Mirrors `registerPlugin`.
+   * dangerous permissions confirm each call under the default posture, except
+   * those that ask on their own ({@link SELF_ASKING_PERMISSIONS}). Everything
+   * else is silent. Mirrors `registerPlugin`.
    */
   getDefaultTier(permission: PluginPermission): PluginPermissionTier {
-    return this.config.confirmDangerousByDefault && DANGEROUS_PERMISSIONS.includes(permission)
+    return this.config.confirmDangerousByDefault && confirmsByDefault(permission)
       ? "confirm"
       : "silent"
   }

@@ -69,7 +69,7 @@ local-ip-address = "0.6"
 cognia-exec-sandbox = { path = "../cognia-exec-sandbox" }
 cognia-connectors = { path = "../cognia-connectors" }
 serde = { workspace = true, features = ["derive"] }
-tokio = { workspace = true, features = ["rt", "process", "macros"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
 wait-timeout = "0.2"
 tempfile.workspace = true
 # Terminal QR for `cognia-server pair` (ADR-0224 A2); no image backends.

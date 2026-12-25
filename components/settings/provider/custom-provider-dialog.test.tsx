@@ -210,6 +210,21 @@ describe("CustomProviderDialog", () => {
     })
   })
 
+  it("starts a new provider from what the caller knows, and saves nothing by itself", async () => {
+    const prefill = {
+      customName: "Mine",
+      baseURL: "http://127.0.0.1:8000/v1",
+      customModels: ["qwen3"],
+    }
+    render(<CustomProviderDialog {...defaultProps} prefill={prefill} />)
+    await waitFor(() => expect(screen.getByTestId("base-url")).toHaveValue(prefill.baseURL))
+    expect(mockAddCustomProvider).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText("save"))
+    await waitFor(() =>
+      expect(mockAddCustomProvider).toHaveBeenCalledWith(expect.objectContaining(prefill))
+    )
+  })
+
   it("uses the saved provider identity for a billable connection check", async () => {
     mockCustomProviders.push({
       id: "relay",

@@ -56,7 +56,11 @@ export function nodePermissionSupport(permission: PluginPermission): NodePermiss
   ) {
     return { available: false, reason: "network-broker-missing" }
   }
-  if (permission === "shell:execute" || permission === "process:spawn") {
+  if (
+    permission === "shell:execute" ||
+    permission === "process:spawn" ||
+    permission === "endpoint:program"
+  ) {
     return { available: false, reason: "subprocess-broker-missing" }
   }
   return { available: true }

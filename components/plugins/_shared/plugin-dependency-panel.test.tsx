@@ -85,6 +85,15 @@ describe("PluginDependencyPanel", () => {
     await waitFor(() => expect(screen.getByTestId("binary-cognia")).toHaveTextContent("not found"))
   })
 
+  it("does not show a program the plugin works without as a problem", async () => {
+    detectCliMock.mockResolvedValue({ available: false, version: null, path: null, error: "web" })
+    renderPanel({ requires: { binaries: [{ name: "tool", optional: true }] } })
+    const row = screen.getByTestId("binary-tool")
+    await waitFor(() => expect(row).toHaveTextContent("not found"))
+    expect(row).toHaveTextContent("optional")
+    expect(row.querySelector(".text-destructive")).toBeNull()
+  })
+
   it("lists python dependencies", () => {
     renderPanel({ pythonDependencies: ["requests>=2", "numpy"] })
     expect(screen.getByText("requests>=2")).toBeInTheDocument()

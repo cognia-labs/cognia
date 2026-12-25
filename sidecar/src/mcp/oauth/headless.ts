@@ -9,6 +9,7 @@ import { buildProvider } from "./provider.ts"
 import { buildTransport, isUnauthorized, loadSdk } from "./transport.ts"
 import {
   msg,
+  type AuthState,
   type HeadlessInput,
   type FlowDeps,
   type FlowResult,
@@ -103,6 +104,66 @@ export async function completeHeadlessFlow(
   )
 }
 
+/**
+ * Whether the stored client registration covers this callback address. A
+ * sign-in from another device comes back somewhere else, and a server that
+ * compares the address exactly refuses the old registration. A registration
+ * without addresses was not made here, so it is kept.
+ */
+function registeredFor(client: AuthState["clientInformation"], redirectUrl?: string): boolean {
+  const registered = (client as { redirect_uris?: unknown } | undefined)?.redirect_uris
+  return !Array.isArray(registered) || registered.includes(redirectUrl)
+}
+
+const REVOKE_TIMEOUT_MS = 5_000
+
+/**
+ * Tell the server that the token is no longer used (RFC 7009), when it said how.
+ * The token is deleted here either way, so a failure is only reported.
+ */
+export async function revokeHeadlessGrant(
+  { server, entry }: Pick<HeadlessInput, "server" | "entry">,
+  deps: FlowDeps = {}
+): Promise<FlowResult> {
+  const answer = (ok: boolean, message: string): FlowResult => ({
+    result: { ok, status: ok ? "authorized" : "error", message },
+    entry: undefined,
+  })
+  const metadata = (
+    entry?.discoveryState as
+      { authorizationServerMetadata?: { revocation_endpoint?: unknown } } | undefined
+  )?.authorizationServerMetadata
+  const token = entry?.tokens?.refresh_token ?? entry?.tokens?.access_token
+  if (typeof metadata?.revocation_endpoint !== "string" || !token) {
+    return answer(false, "nothing to revoke")
+  }
+  const allowPrivateNetwork = server?.config?.allowPrivateNetwork === true
+  const trustedOrigin = server?.config?.trustedOrigin
+  const egress = (deps.createEgressGuard ?? createEgressGuard)({
+    allowPrivateNetwork,
+    ...(trustedOrigin ? { trustedOrigin } : {}),
+    ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+  })
+  try {
+    const response = await egress.fetch(metadata.revocation_endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        token,
+        ...(entry?.clientInformation?.client_id
+          ? { client_id: entry.clientInformation.client_id }
+          : {}),
+      }).toString(),
+      signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS),
+    })
+    return answer(response.ok, response.ok ? "revoked" : `revocation: HTTP ${response.status}`)
+  } catch (err) {
+    return answer(false, `revocation: ${msg(err)}`)
+  } finally {
+    await egress.close().catch(() => undefined)
+  }
+}
+
 async function runHeadlessStage(
   input: Omit<HeadlessInput, "state"> & { csrf?: string },
   deps: FlowDeps,
@@ -110,6 +171,9 @@ async function runHeadlessStage(
 ): Promise<FlowResult> {
   const { server, redirectUrl, csrf } = input
   const authState = { ...(input.entry ?? {}) }
+  if (!registeredFor(authState.clientInformation, redirectUrl)) {
+    authState.clientInformation = undefined
+  }
   if (server?.transport === "stdio") {
     return {
       result: { ok: false, status: "unsupported", message: "OAuth applies to sse/http only" },
@@ -129,7 +193,8 @@ async function runHeadlessStage(
       throw new Error("Headless OAuth redirect requires HTTPS")
     }
     const allowPrivateNetwork = server?.config?.allowPrivateNetwork === true
-    validateRemoteUrl(server?.config?.url, allowPrivateNetwork)
+    const trustedOrigin = server?.config?.trustedOrigin
+    validateRemoteUrl(server?.config?.url, allowPrivateNetwork, trustedOrigin)
     if (typeof server?.config?.clientMetadataUrl === "string" && server.config.clientMetadataUrl) {
       const parsedCimd = validateRemoteUrl(server.config.clientMetadataUrl, allowPrivateNetwork)
       if (parsedCimd.protocol !== "https:" || parsedCimd.pathname === "/") {
@@ -139,6 +204,7 @@ async function runHeadlessStage(
     }
     egress = (deps.createEgressGuard ?? createEgressGuard)({
       allowPrivateNetwork,
+      ...(trustedOrigin ? { trustedOrigin } : {}),
       ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
       ...(deps.lookup ? { lookup: deps.lookup } : {}),
       ...(deps.AgentCtor ? { AgentCtor: deps.AgentCtor } : {}),
@@ -169,7 +235,11 @@ async function runHeadlessStage(
       state: csrf,
       ...(clientMetadataUrl ? { clientMetadataUrl } : {}),
       onRedirect: async (url) => {
-        authorizationUrl = validateRemoteUrl(url, allowPrivateNetwork).href
+        authorizationUrl = validateRemoteUrl(
+          url,
+          allowPrivateNetwork,
+          server.config?.trustedOrigin
+        ).href
       },
     })
     const transport = buildTransport(sdk, server, provider, egress.fetch)

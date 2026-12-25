@@ -951,6 +951,34 @@ export const PLUGIN_CAPABILITY_CONTRACTS: readonly PluginCapabilityContract[] = 
     requiredTests: ["lib/plugin/bridge/session-importers-bridge.test.ts"],
   },
   {
+    // ADR-0279. A `discoverySources` entry ships a `(ctx) => PluginDiscoveryAdapter`
+    // factory that reads one of the plugin's `endpoints` and returns records.
+    // The coordinator shows them on the device page and beside matching
+    // worktrees, and gives them to nothing else.
+    id: "discovery-source",
+    support: "supported",
+    manifestFields: ["discoverySources"],
+    runtimeBinding: "discovery-sources-bridge → lib/plugin/discovery/registry.ts",
+    hostBindings: [
+      "lib/plugin/bridge/discovery-sources-bridge.ts",
+      "lib/plugin/discovery/registry.ts",
+      "lib/plugin/discovery/coordinator.ts",
+      "lib/plugin/contracts/module-bridge-map.ts",
+    ],
+    typescriptSdk: [
+      "packages/plugin-sdk/src/define/define-discovery-source.ts",
+      // A source always reads one of the plugin's `endpoints`.
+      "packages/plugin-sdk/src/define/define-endpoint.ts",
+    ],
+    pythonSdk: [],
+    builtinContributionPaths: [],
+    docs: "docs/content/docs/en/adr/0279-plugins-reach-what-the-user-picked-and-show-what-other-tools-know.md",
+    requiredTests: [
+      "lib/plugin/bridge/discovery-sources-bridge.test.ts",
+      "lib/plugin/discovery/coordinator.test.ts",
+    ],
+  },
+  {
     // Plugin-first Computer Use plan (M1·T4). Plugins declaring this
     // capability contribute MCP server presets (Playwright MCP, Stagehand
     // MCP, E2B sandbox, …) that flow into the dynamic overlay at

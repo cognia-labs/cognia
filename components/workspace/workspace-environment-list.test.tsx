@@ -110,6 +110,15 @@ jest.mock("@/components/ui/dropdown-menu", () => ({
   ),
 }))
 
+let mockToolsByPath = new Map<string, string[]>()
+const mockAskedPaths = jest.fn()
+jest.mock("@/hooks/workspace/use-worktree-sources", () => ({
+  useWorktreeSources: (paths: unknown) => {
+    mockAskedPaths(paths)
+    return mockToolsByPath
+  },
+}))
+
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
@@ -170,6 +179,7 @@ const prunableManual: WorkspaceEnvironmentSummary = {
 beforeEach(() => {
   jest.clearAllMocks()
   mockProjects = []
+  mockToolsByPath = new Map()
   portLeaseListMock.mockReturnValue({ status: "ready", data: null, error: null })
   listMock.mockResolvedValue([managed, manual, prunableManual])
   pinMock.mockResolvedValue(undefined)
@@ -182,6 +192,18 @@ beforeEach(() => {
   createBranchMock.mockResolvedValue({ workspaceId: "ws-1", branch: "feature/review" })
   removeMock.mockResolvedValue(undefined)
   pruneMock.mockResolvedValue(undefined)
+})
+
+it("names the other tools that know a worktree, and adds no row for them", async () => {
+  mockToolsByPath = new Map([
+    [manual.path, ["Orca", "T3 Code"]],
+    ["/work/not-listed", ["Orca"]],
+  ])
+  render(<WorkspaceEnvironmentList rootDir="/repo" />)
+  expect(await screen.findByText("Orca")).toBeInTheDocument()
+  expect(screen.getByText("T3 Code")).toBeInTheDocument()
+  expect(screen.getAllByTestId(/^workspace-environment-pulse-/)).toHaveLength(3)
+  expect(mockAskedPaths).toHaveBeenLastCalledWith([managed.path, manual.path, prunableManual.path])
 })
 
 it("shows projected leases with live occupancy and conflicts without allocating", async () => {

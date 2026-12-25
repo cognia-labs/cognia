@@ -118,6 +118,22 @@ export type {
   PluginGlanceTone,
   PluginGlanceVisibilityEvent,
 } from "@cognia/plugin-contract/types/plugin/plugin-glance"
+export type {
+  PluginEndpoint,
+  PluginEndpointCallOptions,
+  PluginEndpointErrorCode,
+  PluginEndpointsAPI,
+  PluginEndpointState,
+} from "@cognia/plugin-contract/types/plugin/plugin-endpoint"
+export type {
+  DiscoveryFailure,
+  DiscoveryFailureReason,
+  DiscoveryPlace,
+  DiscoveryReadResult,
+  DiscoveryRecord,
+  PluginDiscoveryAdapter,
+  PluginDiscoveryAdapterFactory,
+} from "@cognia/plugin-contract/types/plugin/plugin-discovery-source"
 export type { PluginAgentGuardrailsAPI } from "@cognia/plugin-contract/types/plugin/plugin-agent-guardrails"
 export type {
   PluginAgentSessionsAPI,

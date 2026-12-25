@@ -133,7 +133,8 @@ if (ctx.capabilities.shellSpawn === true) {
 每个插件最多同时持有 4 个进程，宿主总计最多 16 个。默认和最长运行时间均为
 10 分钟。退出后未读输出最多保留 60 秒。两个输出流均读完或取消且进程退出后，
 宿主会释放句柄。提前结束时请调用 `dispose()`。`kill()` 只强制终止直接子进程，
-不支持分离运行或自定义信号。
+不支持分离运行或自定义信号。需要用户指明位置的程序或本机服务，请声明
+[接入点](./endpoints-and-discovery)。
 
 `PluginContext` 是宿主传给 `activate` 与 `deactivate` 的完整表面：每个命名空间都已挂载，所以请写 `ctx.agent.registerTool(…)`，而不是 `ctx.agent?.registerTool?.(…)`——这里的可选链只会掩盖失败。（`ctx.dexie` 是唯一的可选成员，manifest 声明了 `dexie` 块时才存在。）`ctx.config` 每次访问都读取插件当前的设置。实现与 `create*API` 工厂仍然只属于宿主。
 

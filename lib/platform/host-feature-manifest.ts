@@ -158,6 +158,7 @@ export const HOST_FEATURE_IDS = [
   // (ADR-0224 A6): provider keys and git tokens, listed by name only. Its
   // absence is what the device page reads as "update the host first".
   "always-on.secrets",
+  "discovery.sources",
   // A copy of the workspace an item moving here is bound to (ADR-0224 A11),
   // so this host can clone its repository. Its absence leaves such an item
   // blocked on the missing workspace, as before.
@@ -965,6 +966,12 @@ export function buildLocalHostFeatureManifest({
     features["always-on.secrets"] = {
       version: 1,
       operations: [...ALWAYS_ON_SECRETS_HOST_OPERATIONS],
+    }
+    // "Other tools" (ADR-0279): what a plugin reads from the tools of this
+    // machine. Which plugins do that is in the answer, not here.
+    features["discovery.sources"] = {
+      version: 1,
+      operations: ["discovery_read", "discovery_mutate", "mcp_sign_in"],
     }
     // Runtime environments. Advertised by every host that carries the arms;
     // whether the pool is ON is `environment_driver_status`, and the arms say so

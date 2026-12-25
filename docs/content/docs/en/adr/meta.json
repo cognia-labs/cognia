@@ -273,6 +273,7 @@
     "0274-a-terminal-is-shared-one-session-at-a-time-and-the-share-ends",
     "0275-a-moved-task-can-pause-while-its-device-is-out-of-contact",
     "0276-a-member-desktop-runs-on-the-organizations-own-host-first",
-    "0278-bots-and-squads-decide-among-themselves-and-the-host-arbitrates"
+    "0278-bots-and-squads-decide-among-themselves-and-the-host-arbitrates",
+    "0279-plugins-reach-what-the-user-picked-and-show-what-other-tools-know"
   ]
 }

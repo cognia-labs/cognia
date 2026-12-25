@@ -27,7 +27,11 @@ export function buildTransport(
   guardedFetch: TransportOptions["fetch"]
 ): OAuthTransport {
   const allowPrivateNetwork = server.config?.allowPrivateNetwork === true
-  const url = validateRemoteUrl(server.config?.url, allowPrivateNetwork)
+  const url = validateRemoteUrl(
+    server.config?.url,
+    allowPrivateNetwork,
+    server.config?.trustedOrigin
+  )
   const rawHeaders =
     server.config?.headers && typeof server.config.headers === "object"
       ? server.config.headers

@@ -18,6 +18,14 @@ const localEngineProviderId = z.enum([
   "koboldcpp",
   "tabbyapi",
 ])
+const discoveryId = z.string().min(1).max(256)
+const discoveryLocale = z.string().min(1).max(35)
+const discoveryReadTarget = {
+  pluginId: discoveryId,
+  endpointId: discoveryId,
+  sourceId: discoveryId,
+  readId: discoveryId,
+}
 const localEngineEndpoint = {
   providerId: localEngineProviderId,
   baseUrl: z.string().max(2048).optional(),
@@ -910,6 +918,68 @@ const schemas = {
   }),
   provider_diagnostics_cancel: z.object({ jobId: z.string().min(1) }),
 
+  // "Other tools" (ADR-0279), `lib/plugin/discovery/protocol.ts`. A client names
+  // what it saw. It cannot send a path or an address to run or to store: only
+  // `add_prepare` takes one, and what it answers is a one-time token.
+  discovery_read: z.discriminatedUnion("op", [
+    z.object({ op: z.literal("overview"), locale: discoveryLocale }),
+    z.object({
+      op: z.literal("records"),
+      requestId: discoveryId,
+      refresh: z.boolean().optional(),
+      ...discoveryReadTarget,
+    }),
+    z.object({
+      op: z.literal("worktree_sources"),
+      requestId: discoveryId,
+      paths: z.array(z.string().min(1).max(4096)).max(500),
+    }),
+    z.object({ op: z.literal("cancel"), requestId: discoveryId }),
+    z.object({
+      op: z.literal("action_preview"),
+      actionId: discoveryId,
+      recordId: z.string().min(1).max(512),
+      locale: discoveryLocale,
+      ...discoveryReadTarget,
+    }),
+    z.object({ op: z.literal("sign_in_status"), pluginId: discoveryId, endpointId: discoveryId }),
+  ]),
+  discovery_mutate: z.discriminatedUnion("op", [
+    z.object({
+      op: z.literal("add_prepare"),
+      pluginId: discoveryId,
+      declarationId: discoveryId,
+      value: z.string().max(4096).optional(),
+      replaces: discoveryId.optional(),
+      locale: discoveryLocale,
+    }),
+    z.object({
+      op: z.literal("add_confirm"),
+      token: discoveryId,
+      label: z.string().max(200).optional(),
+    }),
+    z.object({ op: z.literal("remove"), pluginId: discoveryId, endpointId: discoveryId }),
+    z.object({ op: z.literal("action_run"), token: discoveryId }),
+  ]),
+  mcp_sign_in: z.discriminatedUnion("op", [
+    z.object({
+      op: z.literal("start"),
+      pluginId: discoveryId,
+      endpointId: discoveryId,
+      callback: z.discriminatedUnion("kind", [
+        z.object({ kind: z.literal("loopback"), url: z.string().min(1).max(256) }),
+        z.object({ kind: z.literal("public") }),
+      ]),
+    }),
+    z.object({
+      op: z.literal("complete"),
+      attemptId: discoveryId,
+      code: z.string().min(1).max(8192),
+      state: z.string().min(1).max(1024),
+      iss: z.string().max(2048).optional(),
+    }),
+    z.object({ op: z.literal("cancel"), attemptId: discoveryId }),
+  ]),
   // A local inference engine on the execution Host (lib/ai/local-engine/protocol.ts).
   // The Host re-validates the URL (local addresses only) and the headers.
   provider_local_engine_read: z.discriminatedUnion("op", [
@@ -1044,6 +1114,14 @@ const schemas = {
     execution: z
       .object({ id: z.string().min(1).max(200), cancel: z.boolean().optional() })
       .optional(),
+  }),
+  // The Host's brain to its native half (ADR-0279). The Rust enums
+  // `HostRequest` and `EndpointSignInRequest` check the fields of each `op`.
+  plugin_endpoint_host: z.object({
+    request: z.looseObject({ op: z.string().min(1) }),
+  }),
+  plugin_endpoint_sign_in: z.object({
+    request: z.looseObject({ op: z.string().min(1) }),
   }),
   plugin_set_network_allowlist: z.object({
     pluginId: z.string().min(1),

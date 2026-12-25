@@ -76,19 +76,21 @@ monorepo aliases or private host packages.
 
 ## Primary manifest contribution types
 
-| Manifest field   | Author type                |
-| ---------------- | -------------------------- |
-| `a2uiComponents` | `A2UIPluginComponentDef`   |
-| `a2uiTemplates`  | `A2UITemplateDef`          |
-| `tools`          | `PluginToolDef`            |
-| `cliTools`       | `PluginCliToolDef`         |
-| `modes`          | `PluginModeDef`            |
-| `commands`       | `PluginManifestCommandDef` |
-| `quickActions`   | `PluginQuickActionDef`     |
-| `scheduledTasks` | `PluginScheduledTaskDef`   |
-| `lspServers`     | `PluginLspServerDef`       |
-| `ocrProviders`   | `PluginOcrProviderDef`     |
-| `aiProviders`    | `PluginAiProviderDef`      |
+| Manifest field     | Author type                |
+| ------------------ | -------------------------- |
+| `a2uiComponents`   | `A2UIPluginComponentDef`   |
+| `a2uiTemplates`    | `A2UITemplateDef`          |
+| `tools`            | `PluginToolDef`            |
+| `cliTools`         | `PluginCliToolDef`         |
+| `endpoints`        | `PluginEndpointDef`        |
+| `discoverySources` | `PluginDiscoverySourceDef` |
+| `modes`            | `PluginModeDef`            |
+| `commands`         | `PluginManifestCommandDef` |
+| `quickActions`     | `PluginQuickActionDef`     |
+| `scheduledTasks`   | `PluginScheduledTaskDef`   |
+| `lspServers`       | `PluginLspServerDef`       |
+| `ocrProviders`     | `PluginOcrProviderDef`     |
+| `aiProviders`      | `PluginAiProviderDef`      |
 
 ## Runtime and path rules
 

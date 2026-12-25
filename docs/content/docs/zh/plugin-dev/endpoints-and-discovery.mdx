@@ -1,0 +1,235 @@
+---
+title: 接入点与发现来源
+description: 调用用户选定的程序、HTTP 服务或 MCP 服务，并在设备页显示它已有的内容。
+---
+
+# 接入点与发现来源
+
+`ctx.shell` 和 `ctx.network` 只能访问清单里写明的目标。用户自己机器上的工具不适合这种方式：
+写插件时并不知道它装在哪里、监听哪个地址。**接入点**解决这个问题。清单说明要用什么、用到什么程度，
+用户在 Cognia 的对话框里选定程序或地址，调用由 Cognia 发出。
+
+**发现来源**建立在接入点之上。它读取一个接入点，返回那个工具已有的内容：模型服务、工作树、项目、
+主机。Cognia 把它们显示在设备页的**其他工具**里。
+
+<Callout type="warn">
+  实验性功能，契约还可能改变。接入点需要 Cognia Host，桌面端和没有窗口的 Host 都可以。
+  在单独的浏览器或手机上，`ctx.endpoints` 会以 `NOT_SUPPORTED` 拒绝。Windows Host 上不提供发现来源。
+</Callout>
+
+## 声明接入点
+
+```json
+{
+  "permissions": ["endpoint:program", "endpoint:http", "endpoint:mcp"],
+  "requires": {
+    "binaries": [
+      {
+        "name": "acme",
+        "optional": true,
+        "knownLocations": { "macos": ["/Applications/Acme.app/Contents/MacOS/acme"] }
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "id": "cli",
+      "kind": "program",
+      "label": "Acme",
+      "program": { "macos": "acme", "linux": "acme" }
+    },
+    {
+      "id": "server",
+      "kind": "http",
+      "label": "Acme server",
+      "requests": [
+        { "method": "GET", "path": "/api/items", "risk": "read" },
+        { "method": "POST", "path": "/api/items/*/start", "risk": "write" }
+      ],
+      "suggestedPorts": [4040]
+    },
+    {
+      "id": "service",
+      "kind": "mcp",
+      "label": "Acme service",
+      "tools": [{ "name": "list_items", "risk": "read" }],
+      "scopes": ["items:read"]
+    }
+  ]
+}
+```
+
+| 类型      | 权限               | 由你声明                                   | 由用户决定       |
+| --------- | ------------------ | ------------------------------------------ | ---------------- |
+| `program` | `endpoint:program` | 各平台上的程序名，取自 `requires.binaries` | 具体是哪个文件   |
+| `http`    | `endpoint:http`    | 每一种请求。路径里的 `*` 代表任意文本      | 地址             |
+| `mcp`     | `endpoint:mcp`     | 每一个工具，以及登录时申请的范围           | 地址，并完成登录 |
+
+- 没有这个程序插件也能工作时，写上 `optional`。安装插件时 Cognia 就不会去找它。
+- `suggestedPorts` 里的端口有程序在监听时，Cognia 会把它列为候选，判断时不发送任何请求。
+  多数机器上被别的程序占用的端口不要写。
+- `risk` 取 `read`、`write` 或 `destructive`。
+
+插件更新后要求更多时，接入点会等用户再次确认。要求不变或更少时，什么都不用做。
+
+## 调用
+
+```ts
+const [server] = await ctx.endpoints.list("server")
+const picked = server ?? (await ctx.endpoints.request("server"))
+if (picked) {
+  const { status, body } = await ctx.endpoints.fetch(picked.id, "/api/items")
+  if (status === 200) console.log(JSON.parse(body))
+}
+```
+
+`request` 打开 Cognia 的对话框，用户关掉时返回 `null`。没有窗口的 Host 会以 `NOT_SUPPORTED` 拒绝，
+这时由用户在已配对的设备上添加接入点。
+
+| 方法                                | 结果                                                                 |
+| ----------------------------------- | -------------------------------------------------------------------- |
+| `run(id, args, options)`            | `{ exitCode, stdout, stderr }`。不经过 shell，没有输入，在主目录运行 |
+| `fetch(id, path, init, options)`    | 任何状态码都返回 `{ status, body }`。不跟随指向其他地址的重定向      |
+| `callTool(id, tool, args, options)` | `{ structured?, text? }`。工具自己报告错误时，以 `TOOL_FAILED` 拒绝  |
+
+插件拿到的是编号，拿不到路径、地址或令牌。一次调用最长 20 秒，用 `timeoutMs` 可以延长到 120 秒。
+程序最多输出 1 MB，响应最多 4 MiB。超出时调用会被拒绝，所以不会解析到半截内容。
+
+程序只得到少量环境变量：`PATH`、主目录、语言和代理设置，得不到 Cognia 的其他变量。
+
+调用被拒绝时，看 `error.code`：
+
+| 代码                    | 含义                                                     |
+| ----------------------- | -------------------------------------------------------- |
+| `TARGET_NOT_ALLOWED`    | 用户移除了接入点，或者清单没有声明这次调用               |
+| `CONFIRMATION_REQUIRED` | 需要用户先确认，或者高于 `read` 的调用没有对应的用户操作 |
+| `SIGN_IN_REQUIRED`      | MCP 服务要求登录                                         |
+| `DEPENDENCY_MISSING`    | 程序不在了                                               |
+| `UNAVAILABLE`           | 没有响应                                                 |
+| `TIMEOUT`、`CANCELLED`  | 用时太长，或者被你的 `signal` 停止                       |
+| `OUTPUT_TRUNCATED`      | 输出超过上限                                             |
+| `TOOL_FAILED`           | 工具运行了，但报告了错误。`message` 是它的原文           |
+
+## 显示工具已有的内容
+
+```json
+{
+  "capabilities": ["discovery-source"],
+  "discoverySources": [
+    {
+      "id": "acme",
+      "label": "Acme",
+      "endpoint": "cli",
+      "minimumToolVersion": "2.1.0",
+      "reads": [
+        { "id": "projects", "label": "Projects", "records": ["project"] },
+        {
+          "id": "machines",
+          "label": "Machines",
+          "records": ["host"],
+          "contactsOtherMachines": true
+        }
+      ],
+      "entry": "src/index.ts",
+      "export": "createAcmeAdapter"
+    }
+  ]
+}
+```
+
+`export` 是 `entry` 里的函数名。它接收插件的 `ctx`，返回适配器：
+
+```ts
+import {
+  discoveryFailure,
+  type PluginContext,
+  type PluginDiscoveryAdapter,
+} from "@cognia/plugin-sdk"
+
+export function createAcmeAdapter(ctx: PluginContext): PluginDiscoveryAdapter {
+  return {
+    async read({ endpointId, signal }) {
+      const { exitCode, stdout } = await ctx.endpoints.run(
+        endpointId,
+        ["projects", "list", "--json"],
+        { signal }
+      )
+      if (exitCode === 3) throw discoveryFailure("not-running")
+      const answer = JSON.parse(stdout)
+      return {
+        records: answer.projects.map((project: { id: string; name: string; path: string }) => ({
+          kind: "project" as const,
+          id: project.id,
+          name: project.name,
+          path: project.path,
+          place: "this-host" as const,
+        })),
+        complete: !answer.truncated,
+        toolVersion: answer.version,
+      }
+    },
+  }
+}
+```
+
+打开页面时 Cognia 就会读取。结果保留一分钟，一次读取最长 20 秒。如果工具为了某次读取会连接其他机器，
+请写上 `contactsOtherMachines`，这样的读取只在用户点击时才运行。
+
+### 记录
+
+| 类型          | 除 `id`、`name`、`detail` 外的字段 | 用户可以做什么                       |
+| ------------- | ---------------------------------- | ------------------------------------ |
+| `service`     | `models`、`engine`                 | 添加为模型来源                       |
+| `worktree`    | `path`、`place`、`branch`          | 打开。有这个工作树的工作区会带上标记 |
+| `project`     | `path`、`place`                    | 打开                                 |
+| `host`        | `sshAlias`、`platform`             | 选择 SSH 配置                        |
+| `environment` | `platform`、`toolVersion`          | 查看                                 |
+
+- 同一个对象每次读取的 `id` 要相同。它不会显示出来。
+- `place` 说明路径在谁的磁盘上。以工具的说法为准，工具没有说明时用 `unknown`。Cognia 只打开
+  `this-host` 的路径，接入点在另一台机器上时，会更正写成 `this-host` 的记录。
+- `complete: false` 表示有内容缺失。工具截断了列表，或者有一行读不出来时使用。
+- `engine` 是 `ollama`、`lmstudio`、`llamacpp`、`llamafile`、`vllm`、`localai`、`jan`、
+  `textgenwebui`、`koboldcpp`、`tabbyapi` 之一时，点一下就能添加。没有它时，Cognia 会打开已经填好地址的表单。
+- 工具保存过一台主机，不代表它在线，不要这样写。
+
+Cognia 把记录当作陌生人写的文字：最多接收 500 条，丢掉缺少必要字段的行，并去掉控制字符。
+
+### 失败
+
+知道读取失败的原因时，抛出 `discoveryFailure(reason, message)`。页面对每种原因有自己的说法，
+`message` 只写进插件日志。
+
+`not-running` · `unsupported-version` · `unexpected-output` · `sign-in-required` ·
+`access-denied` · `unreachable`
+
+`ctx.endpoints` 的错误原样抛出就行。其他错误会显示为插件出错。使用结果之前先检查它的结构，
+结构不对时抛出 `unexpected-output`，不要返回空列表。
+
+### 操作
+
+来源可以为它的记录提供操作：
+
+```json
+{ "id": "archive", "label": "Archive", "records": ["project"], "risk": "write" }
+```
+
+```ts
+async runAction({ endpointId, record, actionRunId, signal }) {
+  await ctx.endpoints.run(endpointId, ["projects", "archive", record.id], { actionRunId, signal })
+  return { message: "Archived." }
+}
+```
+
+`write` 和 `destructive` 每次都会询问用户。请把 `actionRunId` 传下去：没有它，高于 `read` 的请求和工具
+会被拒绝。对于程序，Cognia 判断不了参数的作用，所以对话框会写明这里的风险是插件自己的说法。
+
+## 记录不会带来什么
+
+找到的主机不是设备，找到的项目也不是工作区。记录不写入数据库，不同步，也不会交给智能体。
+用户打开或添加之后它们才有用，那时照常经过 Cognia 自己的检查。
+
+## 相关内容
+
+- [ADR-0279](../adr/0279-plugins-reach-what-the-user-picked-and-show-what-other-tools-know)
+- [外部服务连接](./external-service-connections)，用于需要账号的服务

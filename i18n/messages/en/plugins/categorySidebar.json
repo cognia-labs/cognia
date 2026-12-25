@@ -79,6 +79,7 @@
     "routing-strategy": "Routing strategies",
     "scheduler": "Scheduler",
     "session-importer": "Session importers",
+    "discovery-source": "Other tools",
     "shared-memory-adapter": "Shared memory adapters",
     "skills": "Skills",
     "subagent": "Subagents",

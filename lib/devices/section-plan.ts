@@ -18,6 +18,8 @@
  */
 
 import { manifestIsPersonPartition } from "@/lib/platform/host-feature-manifest"
+import type { DiscoveryHostRef } from "@/lib/plugin/discovery/client"
+import { hostOffersDiscovery } from "@/lib/plugin/discovery/host-support"
 import type { RemoteDesktopHostRef } from "@/lib/remote-desktop/types"
 import type { HostRuntimeSnapshot } from "@/lib/runtime/operation-availability"
 
@@ -42,6 +44,7 @@ export type DeviceSectionId =
   | "shell-tiers"
   | "sandbox"
   | "workspaces"
+  | "other-tools"
   | "identity"
   | "presence"
   | "event-plane"
@@ -139,6 +142,7 @@ const ORDER: Record<DeviceKind, readonly DeviceSectionId[]> = {
     "routing",
     "shell-tiers",
     "workspaces",
+    "other-tools",
     "sandbox",
     "remote-desktop",
     "identity",
@@ -167,6 +171,7 @@ const ORDER: Record<DeviceKind, readonly DeviceSectionId[]> = {
     "host-runtimes",
     "sandbox",
     "workspaces",
+    "other-tools",
     "remote-desktop",
     "routing",
     "shell-tiers",
@@ -252,7 +257,30 @@ export function canOwnTiming(row: DeviceRow): boolean {
   return row.kind === "local" || (row.kind === "remote-host" && Boolean(row.hostId))
 }
 
-function isApplicable(row: DeviceRow, id: DeviceSectionId): boolean {
+/**
+ * The Host whose "Other tools" this row can show (ADR-0279), or `undefined`.
+ * This window's own plugins answer for the Host it is routed to, so the local
+ * row has an answer only while that is this machine.
+ */
+export function discoveryHostOf(row: DeviceRow): DiscoveryHostRef | undefined {
+  if (row.kind === "local") {
+    return row.remoteDesktopHost === true && row.runtime.isRoutingTarget ? null : undefined
+  }
+  const hostRef = managementRefOf(row)
+  return hostRef && hostOffersDiscovery(row.featureManifest) ? hostRef : undefined
+}
+
+/** What the page has asked the Host about, beyond the row itself. */
+export interface DeviceSectionFacts {
+  /** A plugin on the Host can add a source, or one is already there. */
+  otherTools?: boolean
+}
+
+function isApplicable(
+  row: DeviceRow,
+  id: DeviceSectionId,
+  facts: DeviceSectionFacts = {}
+): boolean {
   switch (id) {
     case "always-on":
       // Moving work names the host by its store id; a `/pair` host has none,
@@ -296,6 +324,8 @@ function isApplicable(row: DeviceRow, id: DeviceSectionId): boolean {
       return Boolean(managementRefOf(row)) || row.runtime.sandbox.support === "supported"
     case "workspaces":
       return row.runtime.workspaces.support !== "unsupported"
+    case "other-tools":
+      return facts.otherTools === true && discoveryHostOf(row) !== undefined
     case "identity":
     case "presence":
       return true
@@ -408,7 +438,12 @@ function notApplicableFor(row: DeviceRow): DeviceNotApplicable[] {
   return entries
 }
 
-export function planDeviceSections(row: DeviceRow): DeviceSectionPlan {
-  const sections = ORDER[row.kind].filter((id) => isApplicable(row, id)).map((id) => ({ id }))
+export function planDeviceSections(
+  row: DeviceRow,
+  facts: DeviceSectionFacts = {}
+): DeviceSectionPlan {
+  const sections = ORDER[row.kind]
+    .filter((id) => isApplicable(row, id, facts))
+    .map((id) => ({ id }))
   return { sections, notApplicable: notApplicableFor(row) }
 }

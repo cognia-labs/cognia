@@ -340,7 +340,7 @@ export async function resolveMissingBinaries(
   manifest: PluginManifest,
   detectBinary: (name: string) => Promise<{ available: boolean; version: string | null }>
 ): Promise<PreInstallBinaryPayload["missing"]> {
-  const required = manifest.requires?.binaries ?? []
+  const required = (manifest.requires?.binaries ?? []).filter((binary) => !binary.optional)
   if (required.length === 0) return []
   const { satisfiesMinVersion } = await import("@/lib/cli-bridge/detect-cli")
   const missing: PreInstallBinaryPayload["missing"] = []

@@ -60,13 +60,45 @@ pub async fn headless_authenticate(
     server_name: &str,
     server: Value,
 ) -> Result<HeadlessAuthResultOut, String> {
-    let helper_path = headless_helper_path()?;
-    let redirect_url = headless_redirect_url()?;
+    begin_attempt(SignInTarget {
+        account_id,
+        server_name,
+        key: storage_key(account_id, server_name),
+        server,
+        helper_path: &headless_helper_path()?,
+        redirect_url: headless_redirect_url()?,
+        device_id: None,
+    })
+    .await
+}
+
+pub(super) struct SignInTarget<'a> {
+    pub(super) account_id: &'a str,
+    pub(super) server_name: &'a str,
+    pub(super) key: String,
+    pub(super) server: Value,
+    pub(super) helper_path: &'a str,
+    pub(super) redirect_url: String,
+    /// See [`HeadlessAttempt::device_id`].
+    pub(super) device_id: Option<String>,
+}
+
+pub(super) async fn begin_attempt(
+    target: SignInTarget<'_>,
+) -> Result<HeadlessAuthResultOut, String> {
+    let SignInTarget {
+        account_id,
+        server_name,
+        key,
+        server,
+        helper_path,
+        redirect_url,
+        device_id,
+    } = target;
     let attempt_id = uuid::Uuid::new_v4().to_string();
     let inflight = HeadlessInflightGuard::begin(account_id, server_name)?;
     let state = new_state();
     let expiry = expires_at_ms();
-    let key = storage_key(account_id, server_name);
     let input = serde_json::json!({
         "serverName": server_name,
         "server": server,
@@ -74,7 +106,7 @@ pub async fn headless_authenticate(
         "redirectUrl": redirect_url,
         "state": state,
     });
-    let output = run_helper_input(&input, &helper_path, "headless-prepare").await?;
+    let output = run_helper_input(&input, helper_path, "headless-prepare").await?;
     if output.result.status == "authorized" {
         let _storage_guard = owner_storage_lock(account_id, server_name).lock().await;
         ensure_inflight(account_id, server_name, &inflight.token)?;
@@ -116,22 +148,21 @@ pub async fn headless_authenticate(
         clear_entry(key.clone()).await?;
         return Err("OAuth attempt was cleared".to_string());
     }
-    insert_if_inflight(
-        account_id,
-        server_name,
-        &inflight.token,
-        HeadlessAttempt::pending(
-            attempt_id.clone(),
-            account_id.to_string(),
-            server_name.to_string(),
-            key,
-            server,
-            state,
-            redirect_url,
-            authorization_url.clone(),
-            expiry,
-        ),
-    )?;
+    let mut attempt = HeadlessAttempt::pending(
+        attempt_id.clone(),
+        account_id.to_string(),
+        server_name.to_string(),
+        key,
+        server,
+        state,
+        redirect_url,
+        authorization_url.clone(),
+        expiry,
+    );
+    if let Some(device_id) = device_id {
+        attempt = attempt.completed_by(device_id);
+    }
+    insert_if_inflight(account_id, server_name, &inflight.token, attempt)?;
     Ok(HeadlessAuthResultOut {
         ok: true,
         status: "pending".to_string(),
@@ -147,15 +178,31 @@ pub async fn headless_refresh(
     server_name: &str,
     server: Value,
 ) -> Result<Option<ProjectionOut>, String> {
-    let helper_path = headless_helper_path()?;
     let key = storage_key(account_id, server_name);
+    refresh_entry(
+        account_id,
+        server_name,
+        key,
+        server,
+        &headless_helper_path()?,
+    )
+    .await
+}
+
+pub(super) async fn refresh_entry(
+    account_id: &str,
+    server_name: &str,
+    key: String,
+    server: Value,
+    helper_path: &str,
+) -> Result<Option<ProjectionOut>, String> {
     let inflight = HeadlessInflightGuard::begin(account_id, server_name)?;
     let input = serde_json::json!({
         "serverName": server_name,
         "server": server,
         "entry": load_entry(key.clone()).await?.unwrap_or_default(),
     });
-    let output = run_helper_input(&input, &helper_path, "refresh").await?;
+    let output = run_helper_input(&input, helper_path, "refresh").await?;
     let _storage_guard = owner_storage_lock(account_id, server_name).lock().await;
     if ensure_inflight(account_id, server_name, &inflight.token).is_err() {
         return Err("OAuth refresh was cleared".to_string());
@@ -223,23 +270,69 @@ pub async fn headless_callback_handler(
         remove_attempt(&attempt.attempt_id);
         return callback_page(StatusCode::BAD_REQUEST, "Missing authorization code");
     };
-    let helper_path = match headless_helper_path() {
-        Ok(path) => path,
+    let outcome = match headless_helper_path() {
+        Ok(helper_path) => finish_attempt(&attempt, code, &helper_path).await,
         Err(_) => {
             remove_attempt(&attempt.attempt_id);
-            return callback_page(
+            Err((
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "OAuth helper is unavailable",
+                "OAuth helper is unavailable".to_string(),
+            ))
+        }
+    };
+    match outcome {
+        Ok(()) => {
+            state.event_bus.publish(
+                "mcp://oauth/login-completed".to_string(),
+                serde_json::json!({
+                    "accountId": attempt.account_id,
+                    "serverName": attempt.server_name,
+                    "attemptId": attempt.attempt_id,
+                    "status": "authorized",
+                }),
             );
+            callback_page(
+                StatusCode::OK,
+                "Authorization complete. You can close this tab.",
+            )
         }
+        Err((status, message)) => callback_page(status, &message),
+    }
+}
+
+/// Exchange the code of a consumed attempt and store the tokens. The attempt is
+/// over afterwards, whatever the outcome.
+pub(super) async fn finish_attempt(
+    attempt: &HeadlessAttempt,
+    code: String,
+    helper_path: &str,
+) -> Result<(), (StatusCode, String)> {
+    let outcome = exchange(attempt, code, helper_path).await;
+    remove_attempt(&attempt.attempt_id);
+    outcome
+}
+
+async fn exchange(
+    attempt: &HeadlessAttempt,
+    code: String,
+    helper_path: &str,
+) -> Result<(), (StatusCode, String)> {
+    let storage_failed = |_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Token storage failed".to_string(),
+        )
     };
-    let stored_entry = match load_entry(attempt.storage_key.clone()).await {
-        Ok(entry) => entry.unwrap_or_default(),
-        Err(_) => {
-            remove_attempt(&attempt.attempt_id);
-            return callback_page(StatusCode::INTERNAL_SERVER_ERROR, "Token storage failed");
-        }
+    let cleared = || {
+        (
+            StatusCode::CONFLICT,
+            "OAuth attempt was cleared".to_string(),
+        )
     };
+    let stored_entry = load_entry(attempt.storage_key.clone())
+        .await
+        .map_err(storage_failed)?
+        .unwrap_or_default();
     let input = serde_json::json!({
         "serverName": attempt.server_name,
         "server": attempt.server,
@@ -248,51 +341,32 @@ pub async fn headless_callback_handler(
         "state": attempt.state,
         "code": code,
     });
-    let output = run_helper_input(&input, &helper_path, "headless-complete").await;
+    let output = run_helper_input(&input, helper_path, "headless-complete").await;
     let _storage_guard = owner_storage_lock(&attempt.account_id, &attempt.server_name)
         .lock()
         .await;
     if !attempt_exists(&attempt.attempt_id) {
-        return callback_page(StatusCode::CONFLICT, "OAuth attempt was cleared");
+        return Err(cleared());
     }
-    let response = match output {
-        Ok(output) if output.result.ok && output.result.status == "authorized" => {
-            if let Some(entry) = output.entry {
-                if save_entry(attempt.storage_key.clone(), entry)
-                    .await
-                    .is_err()
-                {
-                    callback_page(StatusCode::INTERNAL_SERVER_ERROR, "Token storage failed")
-                } else if !attempt_exists(&attempt.attempt_id) {
-                    let _ = clear_entry(attempt.storage_key.clone()).await;
-                    callback_page(StatusCode::CONFLICT, "OAuth attempt was cleared")
-                } else {
-                    state.event_bus.publish(
-                        "mcp://oauth/login-completed".to_string(),
-                        serde_json::json!({
-                            "accountId": attempt.account_id,
-                            "serverName": attempt.server_name,
-                            "attemptId": attempt.attempt_id,
-                            "status": "authorized",
-                        }),
-                    );
-                    callback_page(
-                        StatusCode::OK,
-                        "Authorization complete. You can close this tab.",
-                    )
-                }
-            } else {
-                callback_page(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "OAuth helper returned no token state",
-                )
-            }
-        }
-        Ok(output) => callback_page(StatusCode::BAD_GATEWAY, &output.result.message),
-        Err(_) => callback_page(StatusCode::BAD_GATEWAY, "Token exchange failed"),
-    };
-    remove_attempt(&attempt.attempt_id);
-    response
+    let output =
+        output.map_err(|_| (StatusCode::BAD_GATEWAY, "Token exchange failed".to_string()))?;
+    if !output.result.ok || output.result.status != "authorized" {
+        return Err((StatusCode::BAD_GATEWAY, output.result.message));
+    }
+    let entry = output.entry.ok_or_else(|| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "OAuth helper returned no token state".to_string(),
+        )
+    })?;
+    save_entry(attempt.storage_key.clone(), entry)
+        .await
+        .map_err(storage_failed)?;
+    if !attempt_exists(&attempt.attempt_id) {
+        let _ = clear_entry(attempt.storage_key.clone()).await;
+        return Err(cleared());
+    }
+    Ok(())
 }
 
 fn callback_page(status: StatusCode, message: &str) -> Response {
@@ -310,7 +384,7 @@ fn callback_page(status: StatusCode, message: &str) -> Response {
         .into_response()
 }
 
-fn headless_helper_path() -> Result<String, String> {
+pub(super) fn headless_helper_path() -> Result<String, String> {
     let path = super::resolve_mcp_sidecar_path().with_file_name("mcp-oauth-helper.mjs");
     if !path.is_file() {
         return Err("packaged MCP OAuth helper is unavailable".to_string());
@@ -318,7 +392,7 @@ fn headless_helper_path() -> Result<String, String> {
     Ok(path.to_string_lossy().into_owned())
 }
 
-fn headless_redirect_url() -> Result<String, String> {
+pub(super) fn headless_redirect_url() -> Result<String, String> {
     let raw = std::env::var("COGNIA_PUBLIC_URL")
         .map_err(|_| "COGNIA_PUBLIC_URL is required for Headless MCP OAuth".to_string())?;
     let mut url = url::Url::parse(&raw).map_err(|_| "COGNIA_PUBLIC_URL is invalid".to_string())?;

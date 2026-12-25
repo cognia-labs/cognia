@@ -102,3 +102,15 @@ it("allows blocking managed process operations to finish without extending other
     expect(transportCommandTimeoutMs("plugin_api_invoke", { request: { api } })).toBe(30_000)
   }
 })
+
+it("waits for a program or a server that a plugin endpoint may use for two minutes", () => {
+  for (const api of ["endpoint:run", "endpoint:fetch"]) {
+    expect(transportCommandTimeoutMs("plugin_api_invoke", { request: { api } })).toBe(150_000)
+  }
+  expect(
+    transportCommandTimeoutMs("plugin_api_invoke", { request: { api: "endpoint:list" } })
+  ).toBe(30_000)
+  expect(transportCommandTimeoutMs("discovery_read", {})).toBe(150_000)
+  expect(transportCommandTimeoutMs("discovery_mutate", {})).toBe(150_000)
+  expect(transportCommandTimeoutMs("mcp_sign_in", {})).toBe(150_000)
+})

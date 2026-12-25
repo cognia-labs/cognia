@@ -34,6 +34,8 @@ pub(super) const COMMANDS: &[&str] = &[
     "plugin_permission_revoke",
     "plugin_set_shell_allowlist",
     "plugin_set_network_allowlist",
+    "plugin_endpoint_host",
+    "plugin_endpoint_sign_in",
     "plugin_python_initialize",
     "plugin_python_runtime_info",
     "plugin_python_load",
@@ -739,6 +741,31 @@ pub(super) async fn dispatch(
                 services.plugin_runtime.set_network_rules(&plugin_id, rules);
             }
             Ok(Value::Null)
+        }
+        "plugin_endpoint_host" => {
+            let services = host
+                .headless()
+                .ok_or_else(|| RpcError::headless_host_required(name))?;
+            cognia_plugin_runtime::endpoints::host_request(
+                &services.plugin_runtime,
+                required(&args, "request")?,
+            )
+            .await
+            .map_err(plugin_rpc_error)
+        }
+        // The answer to `access` is a token. This command has no transport but
+        // the channel of the Host's own brain.
+        "plugin_endpoint_sign_in" => {
+            let services = host
+                .headless()
+                .ok_or_else(|| RpcError::headless_host_required(name))?;
+            crate::mcp_oauth::endpoint_sign_in(
+                &services.plugin_runtime,
+                None,
+                required(&args, "request")?,
+            )
+            .await
+            .map_err(RpcError::internal)
         }
 
         "plugin_python_initialize" => {

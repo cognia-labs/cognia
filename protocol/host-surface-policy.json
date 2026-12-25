@@ -104,6 +104,8 @@
     "desktop_type",
     "desktop_window_op",
     "desktop_zoom",
+    "discovery_mutate",
+    "discovery_read",
     "download_cognia_cli",
     "dsh_runtime_finalize",
     "dsh_runtime_install",

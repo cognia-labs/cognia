@@ -89,6 +89,8 @@ export function transportCommandTimeoutMs(
     const request = params?.request as { api?: string } | undefined
     const api = request?.api
     if (api === "shell:wait" || api === "shell:read" || api === "shell:write") return 690_000
+    // An endpoint call may take 120s when the plugin asks for it.
+    if (api === "endpoint:run" || api === "endpoint:fetch") return 150_000
   }
   // First launch can install the broker (60s) and language pack (120s) before
   // the startup probe (30s). Leave download/proxy-install headroom, bounded so
@@ -115,6 +117,10 @@ export function transportCommandTimeoutMs(
   // A package change a device asks for runs through the Host's plugin manager,
   // which may download a tree and restart the plugin; the Host allows 300s.
   if (HOST_PACKAGE_CHANGE_COMMANDS.has(command)) return 330_000
+  // "Other tools" start programs and wait for servers: reads queue behind each
+  // other for 20s each, an action may take 120s (ADR-0279). The Host waits 140s.
+  if (command === "discovery_read" || command === "discovery_mutate" || command === "mcp_sign_in")
+    return 150_000
   return 30_000
 }
 

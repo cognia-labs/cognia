@@ -27,10 +27,11 @@ export async function runFlow(
   }
   const state = { ...(entry ?? {}) }
   const allowPrivateNetwork = server?.config?.allowPrivateNetwork === true
+  const trustedOrigin = server?.config?.trustedOrigin
   let clientMetadataUrl: string | undefined
   let egress
   try {
-    validateRemoteUrl(server?.config?.url, allowPrivateNetwork)
+    validateRemoteUrl(server?.config?.url, allowPrivateNetwork, trustedOrigin)
     if (typeof server?.config?.clientMetadataUrl === "string" && server.config.clientMetadataUrl) {
       const parsedCimd = validateRemoteUrl(server.config.clientMetadataUrl, allowPrivateNetwork)
       if (parsedCimd.protocol !== "https:" || parsedCimd.pathname === "/") {
@@ -40,6 +41,7 @@ export async function runFlow(
     }
     egress = (deps.createEgressGuard ?? createEgressGuard)({
       allowPrivateNetwork,
+      ...(trustedOrigin ? { trustedOrigin } : {}),
       ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
       ...(deps.lookup ? { lookup: deps.lookup } : {}),
       ...(deps.AgentCtor ? { AgentCtor: deps.AgentCtor } : {}),
@@ -98,7 +100,7 @@ export async function runFlow(
       ...(clientMetadataUrl ? { clientMetadataUrl } : {}),
       onRedirect: async (url) => {
         if (isRefresh) return
-        const authorizationUrl = validateRemoteUrl(url, allowPrivateNetwork)
+        const authorizationUrl = validateRemoteUrl(url, allowPrivateNetwork, trustedOrigin)
         onAuthUrl(authorizationUrl.href)
         open(authorizationUrl.href)
       },

@@ -1,0 +1,91 @@
+{
+  "access": {
+    "http": "{plugin} can send only these requests to it:",
+    "label": "What {plugin} gets",
+    "mcp": "{plugin} can call only these tools:",
+    "program": "{plugin} can run this program with any arguments, as you. It does not learn where the program is.",
+    "scopes": "Permissions asked for at sign-in: {scopes}"
+  },
+  "add": {
+    "again": "Confirm {label} again",
+    "allow": "Allow",
+    "allowing": "Allowing…",
+    "cancel": "Cancel",
+    "check": "Check",
+    "checking": "Checking…",
+    "description": {
+      "http": "Choose the address. Nothing is sent to it before you allow it.",
+      "mcp": "Choose the address. Nothing is sent to it before you allow it.",
+      "program": "Choose the program. It is not started before you allow it."
+    },
+    "elsewhere": "Not on {host}",
+    "found": "Found on {host}",
+    "gone": "The plugin that asked for this is no longer enabled.",
+    "listening": "{process} listens there",
+    "loading": "Looking on {host}…",
+    "loadingTitle": "Add a source",
+    "manual": {
+      "http": "Another address",
+      "mcp": "Another address",
+      "program": "Another path"
+    },
+    "name": "Name",
+    "nameHint": "Only needed when you add more than one.",
+    "nothing": "Nothing was found on {host}. Enter it below.",
+    "placeholder": {
+      "http": "http://127.0.0.1:11434",
+      "mcp": "http://127.0.0.1:3773/mcp",
+      "program": "/usr/local/bin/tool"
+    },
+    "previous": "You allowed {target} before.",
+    "previousSame": "{plugin} now asks for more than you allowed.",
+    "refused": {
+      "credentials-in-url": "Leave the user name and password out of the address.",
+      "https-required": "An address on the internet has to start with https.",
+      "metadata-address": "This address belongs to the cloud provider of the machine and is never allowed.",
+      "not-a-program": "There is no program at this path on {host}.",
+      "not-a-url": "This is not a web address.",
+      "not-absolute": "Enter the whole path, starting at the root."
+    },
+    "title": "Add {label}"
+  },
+  "error": {
+    "expired": "This took too long. Try again.",
+    "failed": "{host} could not do this. Its log has the reason.",
+    "gone": "This is no longer there."
+  },
+  "localHost": "this device",
+  "risk": {
+    "destructive": "deletes or overwrites",
+    "read": "reads",
+    "write": "changes"
+  },
+  "signIn": {
+    "browser": "Finish the sign-in in your browser. This page continues by itself.",
+    "cancel": "Cancel",
+    "close": "Close",
+    "description": "Your browser opens the sign-in page of {label}. The sign-in is kept on {host}. {plugin} never sees it.",
+    "done": "Signed in to {label}.",
+    "finish": "Finish sign-in",
+    "finishing": "Finishing the sign-in…",
+    "later": "Later",
+    "notTheAddress": "This is not the address of the last page. Copy all of it.",
+    "open": "Open the browser",
+    "page": {
+      "done": "You are signed in. You can close this page and go back to Cognia.",
+      "failed": "The sign-in was not finished. Go back to Cognia and try again."
+    },
+    "paste": "At the end your browser shows a page that does not open. That is expected. Copy its whole address and paste it here.",
+    "pasteLabel": "Address of the last page",
+    "problem": {
+      "expired": "The sign-in was not finished in time.",
+      "failed": "{label} did not accept the sign-in.",
+      "gone": "This source is no longer there.",
+      "refused": "The sign-in was refused in the browser."
+    },
+    "reopen": "Open the browser again",
+    "retry": "Try again",
+    "starting": "Asking {label} for its sign-in page…",
+    "title": "Sign in to {label}"
+  }
+}

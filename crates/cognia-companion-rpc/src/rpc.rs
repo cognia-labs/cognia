@@ -512,6 +512,10 @@ const KNOWN_COMMANDS: &[&str] = &[
     // answered through desktop_writes_bridge (`lib/ai/local-engine/host-rpc.ts`).
     "provider_local_engine_read",
     "provider_local_engine_mutate",
+    // "Other tools" (ADR-0279), answered by `lib/plugin/discovery/host-rpc.ts`.
+    "discovery_read",
+    "discovery_mutate",
+    "mcp_sign_in",
     // Full-text conversation history search and permalink message location from
     // a paired device whose local Dexie only holds a bounded recent window.
     "session_history_search",
@@ -1254,6 +1258,8 @@ const KNOWN_COMMANDS: &[&str] = &[
     "plugin_set_status",
     "plugin_set_shell_allowlist",
     "plugin_set_network_allowlist",
+    "plugin_endpoint_host",
+    "plugin_endpoint_sign_in",
     "plugin_python_initialize",
     "plugin_python_runtime_info",
     "plugin_python_load",
@@ -1995,6 +2001,8 @@ const CONTROL_COMMANDS: &[&str] = &[
     "provider_diagnostics_start",
     "provider_diagnostics_cancel",
     "provider_local_engine_mutate",
+    "discovery_mutate",
+    "mcp_sign_in",
     "claude_restore",
     "claude_set_mode",
     "claude_plugin_tool_response",
@@ -2684,6 +2692,11 @@ const CALLER_DEVICE_ID_COMMANDS: &[&str] = &[
     "provider_diagnostics_history",
     "provider_diagnostics_start",
     "provider_diagnostics_cancel",
+    // "Other tools": a one-time token and a sign-in answer only the device that
+    // asked for them (ADR-0279).
+    "discovery_read",
+    "discovery_mutate",
+    "mcp_sign_in",
     // Browser Companion — `browser.read-own` is scoped to the device that made
     // a submission, and the submission row records which browser sent it. Both
     // depend on an id the renderer cannot work out for itself and that a
@@ -2998,6 +3011,8 @@ const SERVICE_ONLY_COMMANDS: &[&str] = &[
     "plugin_set_status",
     "plugin_set_shell_allowlist",
     "plugin_set_network_allowlist",
+    "plugin_endpoint_host",
+    "plugin_endpoint_sign_in",
     "plugin_python_initialize",
     "plugin_python_runtime_info",
     "plugin_python_load",

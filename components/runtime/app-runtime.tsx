@@ -57,6 +57,7 @@ import { A2UIBuiltInActionsProvider } from "@/components/providers/a2ui-built-in
 import { PluginToolDispatchProvider } from "@/components/providers/plugin-tool-dispatch-provider"
 import { PluginModalRoot } from "@/components/plugins/dialogs/plugin-modal-root"
 import { PluginConsentOverlay } from "@/components/plugins/dialogs/plugin-consent-overlay"
+import { EndpointRequestDialog } from "@/components/plugins/endpoints/endpoint-request-dialog"
 import { PluginPermissionRequestHost } from "@/components/plugins/plugin-permission-request-host"
 import { PluginDataSnapshotSpaceHost } from "@/components/plugins/plugin-data-snapshot-space-host"
 import { PythonPreparePromptHost } from "@/components/plugins/python/python-prepare-prompt-host"
@@ -462,6 +463,9 @@ export function AppRuntime({
                             </RuntimeInitializerBoundary>
                             <RuntimeInitializerBoundary name="plugin-consent-overlay">
                               <PluginConsentOverlay />
+                            </RuntimeInitializerBoundary>
+                            <RuntimeInitializerBoundary name="endpoint-request-dialog">
+                              <EndpointRequestDialog />
                             </RuntimeInitializerBoundary>
                             <RuntimeInitializerBoundary name="plugin-permission-request-host">
                               <PluginPermissionRequestHost />

@@ -51,6 +51,7 @@ export const WORKSPACE_PLUGIN_PERMISSIONS: ReadonlySet<string> = new Set([
   "filesystem:write",
   "shell:execute",
   "process:spawn",
+  "endpoint:program",
   "terminal:spawn",
   "terminal:write",
   "git:write",

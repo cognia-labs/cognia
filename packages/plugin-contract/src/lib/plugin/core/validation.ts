@@ -38,6 +38,7 @@ import { isWorkflowNodeKind } from "../../../types/workflow/visual"
 import { prefixPluginKind } from "../bridge/kind-prefix"
 import { checkResilienceBudget, resolveResilienceConfig } from "../resilience/config"
 import { loggers } from "./logger"
+import { validateDiscoverySources, validateEndpoints } from "./endpoint-validation"
 import {
   CANONICAL_PLUGIN_CAPABILITIES,
   PLUGIN_CAPABILITY_CONTRACTS,
@@ -2860,6 +2861,33 @@ export function validatePluginManifest(
                 )
               }
             }
+            if (bin.optional !== undefined && typeof bin.optional !== "boolean") {
+              pushError(
+                `${field}.optional`,
+                "manifest.requires.binaries.optional.invalid",
+                `${field}.optional must be true or false`
+              )
+            }
+            if (bin.knownLocations !== undefined) {
+              const places = bin.knownLocations
+              const known = ["macos", "linux", "windows"]
+              const isPlace = (path: unknown) =>
+                typeof path === "string" && /^(~\/|\/|[A-Za-z]:[\\/])/.test(path)
+              if (
+                !places ||
+                typeof places !== "object" ||
+                !Object.entries(places).every(
+                  ([platform, paths]) =>
+                    known.includes(platform) && Array.isArray(paths) && paths.every(isPlace)
+                )
+              ) {
+                pushError(
+                  `${field}.knownLocations`,
+                  "manifest.requires.binaries.knownLocations.invalid",
+                  `${field}.knownLocations must list absolute or "~/" paths for macos, linux or windows`
+                )
+              }
+            }
             if (bin.documentation !== undefined && typeof bin.documentation !== "string") {
               pushError(
                 `${field}.documentation`,
@@ -2943,6 +2971,21 @@ export function validatePluginManifest(
   // time (argv params declared, binary refs resolvable, no traversal).
   if (m.cliTools !== undefined) {
     validateCliTools(m as unknown as PluginManifest, pushError)
+  }
+
+  if (m.endpoints !== undefined) {
+    validateEndpoints(m, pushError)
+  }
+
+  if (m.discoverySources !== undefined) {
+    validateDiscoverySources(m, pushError)
+    validateLazyFactoryArray(
+      m.discoverySources,
+      { field: "discoverySources" },
+      pushError,
+      pushWarning,
+      m.type
+    )
   }
 
   if (m.bots !== undefined) {

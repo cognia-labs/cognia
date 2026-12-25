@@ -3276,6 +3276,7 @@ dependencies = [
  "cap-fs-ext",
  "cap-std",
  "chrono",
+ "cognia-canonical-json",
  "cognia-core",
  "cognia-exec-sandbox",
  "cognia-hooks",

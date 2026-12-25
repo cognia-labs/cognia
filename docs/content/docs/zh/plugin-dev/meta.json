@@ -5,6 +5,7 @@
     "external-service-connections",
     "domain-contributions",
     "bots",
+    "endpoints-and-discovery",
     "extension-points-v2",
     "glance-modules",
     "inter-plugin-communication",

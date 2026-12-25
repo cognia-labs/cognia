@@ -1865,6 +1865,7 @@ pub async fn plugin_uninstall_for_state(
                 fs::remove_dir_all(doomed)?;
             }
         }
+        crate::endpoints::forget_plugin(&worker, &owner)?;
         Result::<()>::Ok(())
     })
     .await

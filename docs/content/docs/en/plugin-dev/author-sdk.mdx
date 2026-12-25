@@ -137,6 +137,8 @@ maximum timeout is ten minutes. After exit, unread output is retained for up
 to sixty seconds. Reading or cancelling both streams releases the handle once
 the child exits. Call `dispose()` for early cleanup. `kill()` forcibly stops
 the direct child only. Detached mode and custom signals are unsupported.
+For a program or a local server that the user has to point out, declare an
+[endpoint](./endpoints-and-discovery).
 
 `PluginContext` is the complete surface the host passes to `activate` and `deactivate`: every namespace is mounted, so call `ctx.agent.registerTool(…)`, not `ctx.agent?.registerTool?.(…)` — optional chaining there only hides a failure. (`ctx.dexie` is the one optional member; it exists when the manifest declares a `dexie` block.) `ctx.config` reads the plugin's current settings on every access. Implementations and `create*API` factories remain host-only.
 

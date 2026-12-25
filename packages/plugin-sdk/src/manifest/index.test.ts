@@ -39,6 +39,8 @@ import type {
   PluginModeDef,
   PluginNativeAnthropicToolDef,
   PluginOcrProviderDef,
+  PluginDiscoverySourceDef,
+  PluginEndpointDef,
   PluginProtocolAdapterDef,
   PluginQuickActionDef,
   PluginQuickActionSurface,
@@ -188,6 +190,8 @@ describe("plugin-sdk: manifest", () => {
         | PluginModeDef
         | PluginNativeAnthropicToolDef
         | PluginOcrProviderDef
+        | PluginDiscoverySourceDef
+        | PluginEndpointDef
         | PluginProtocolAdapterDef
         | PluginQuickActionDef
         | PluginQuickActionSurface
@@ -248,6 +252,8 @@ describe("plugin-sdk: manifest", () => {
       "PluginModeDef",
       "PluginNativeAnthropicToolDef",
       "PluginOcrProviderDef",
+      "PluginDiscoverySourceDef",
+      "PluginEndpointDef",
       "PluginProtocolAdapterDef",
       "PluginQuickActionDef",
       "PluginQuickActionSurface",

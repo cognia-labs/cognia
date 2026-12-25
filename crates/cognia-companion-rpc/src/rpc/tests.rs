@@ -3225,6 +3225,51 @@ async fn wasm_runtime_arms_use_the_headless_process_registry() {
     )
     .await
     .expect("set network allowlist");
+    // The brain's own door to the endpoints of a plugin (ADR-0279).
+    dispatch(
+        "plugin_endpoint_host",
+        json!({ "request": {
+            "op": "declare",
+            "pluginId": "demo",
+            "endpoints": [{ "id": "service", "kind": "mcp", "label": "Service", "tools": [] }],
+            "binaries": [],
+        } }),
+        &state,
+        &host,
+        "brain-local",
+        Some(ACCOUNT_ID),
+        Some("service"),
+    )
+    .await
+    .expect("declare endpoints");
+    let checked = dispatch(
+        "plugin_endpoint_host",
+        json!({ "request": {
+            "op": "check",
+            "pluginId": "demo",
+            "declarationId": "service",
+            "value": "http://169.254.169.254/mcp",
+        } }),
+        &state,
+        &host,
+        "brain-local",
+        Some(ACCOUNT_ID),
+        Some("service"),
+    )
+    .await
+    .expect("check an address");
+    assert_eq!(checked["outcome"], "refused");
+    dispatch(
+        "plugin_endpoint_sign_in",
+        json!({ "request": { "op": "status", "pluginId": "demo", "endpointId": "none" } }),
+        &state,
+        &host,
+        "brain-local",
+        Some(ACCOUNT_ID),
+        Some("service"),
+    )
+    .await
+    .expect_err("an endpoint that was never added has no sign-in");
     let services = host.headless().expect("headless services");
     assert!(services.plugin_runtime.shell_command_allowed("demo", "git"));
     assert!(services

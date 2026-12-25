@@ -39,6 +39,7 @@ interface Props {
 const DANGEROUS_PERMS = new Set([
   "shell:execute",
   "process:spawn",
+  "endpoint:program",
   "python:execute",
   "filesystem:write",
 ])

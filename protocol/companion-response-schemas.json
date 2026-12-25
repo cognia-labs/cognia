@@ -17547,6 +17547,664 @@
         }
       ]
     },
+    "DiscoveryWireError": {
+      "type": "object",
+      "x-cognia-wire-source": "lib/plugin/discovery/protocol.ts DiscoveryErrorCode.",
+      "properties": {
+        "code": {
+          "enum": ["gone", "expired", "failed"]
+        }
+      },
+      "required": ["code"],
+      "additionalProperties": false
+    },
+    "DiscoveryReadResult": {
+      "x-cognia-wire-source": "lib/plugin/discovery/host-rpc.ts handleDiscoveryRead: the op's value (overview, records, known worktrees, action preview or sign-in state) or why there is none.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "ok": {
+              "const": true
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "platform": {
+                      "enum": ["macos", "linux", "windows"]
+                    },
+                    "supported": {
+                      "type": "boolean"
+                    },
+                    "kinds": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "pluginId": {
+                            "type": "string"
+                          },
+                          "pluginName": {
+                            "type": "string"
+                          },
+                          "declarationId": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "enum": ["program", "http", "mcp"]
+                          },
+                          "label": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["pluginId", "pluginName", "declarationId", "kind", "label"],
+                        "additionalProperties": false
+                      }
+                    },
+                    "sources": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "pluginId": {
+                            "type": "string"
+                          },
+                          "pluginName": {
+                            "type": "string"
+                          },
+                          "declarationId": {
+                            "type": "string"
+                          },
+                          "endpointId": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "enum": ["program", "http", "mcp"]
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "target": {
+                            "type": "string"
+                          },
+                          "state": {
+                            "enum": ["ready", "needs-confirmation", "missing", "sign-in-required"]
+                          },
+                          "isThisHost": {
+                            "type": "boolean"
+                          },
+                          "reads": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "sourceId": {
+                                  "type": "string"
+                                },
+                                "readId": {
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "records": {
+                                  "type": "array",
+                                  "items": {
+                                    "enum": [
+                                      "service",
+                                      "worktree",
+                                      "project",
+                                      "host",
+                                      "environment"
+                                    ]
+                                  }
+                                },
+                                "contactsOtherMachines": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "sourceId",
+                                "readId",
+                                "label",
+                                "records",
+                                "contactsOtherMachines"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "actions": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "sourceId": {
+                                  "type": "string"
+                                },
+                                "actionId": {
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "records": {
+                                  "type": "array",
+                                  "items": {
+                                    "enum": [
+                                      "service",
+                                      "worktree",
+                                      "project",
+                                      "host",
+                                      "environment"
+                                    ]
+                                  }
+                                },
+                                "risk": {
+                                  "enum": ["read", "write", "destructive"]
+                                }
+                              },
+                              "required": ["sourceId", "actionId", "label", "records", "risk"],
+                              "additionalProperties": false
+                            }
+                          },
+                          "signInExpiresAtMs": {
+                            "type": "integer"
+                          }
+                        },
+                        "required": [
+                          "pluginId",
+                          "pluginName",
+                          "declarationId",
+                          "endpointId",
+                          "kind",
+                          "label",
+                          "target",
+                          "state",
+                          "isThisHost",
+                          "reads",
+                          "actions"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": ["platform", "supported", "kinds", "sources"],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "records": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "enum": ["service", "worktree", "project", "host", "environment"]
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "detail": {
+                            "type": "string"
+                          },
+                          "engine": {
+                            "type": "string"
+                          },
+                          "models": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "path": {
+                            "type": "string"
+                          },
+                          "place": {
+                            "enum": ["this-host", "another-host", "unknown"]
+                          },
+                          "branch": {
+                            "type": "string"
+                          },
+                          "sshAlias": {
+                            "type": "string"
+                          },
+                          "platform": {
+                            "type": "string"
+                          },
+                          "toolVersion": {
+                            "type": "string"
+                          },
+                          "workspaceId": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["kind", "id", "name"],
+                        "additionalProperties": false
+                      }
+                    },
+                    "complete": {
+                      "type": "boolean"
+                    },
+                    "readAt": {
+                      "type": "integer"
+                    },
+                    "toolVersion": {
+                      "type": "string"
+                    },
+                    "failure": {
+                      "type": "object",
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "not-running",
+                            "unsupported-version",
+                            "unexpected-output",
+                            "sign-in-required",
+                            "access-denied",
+                            "unreachable",
+                            "program-missing",
+                            "confirmation-required",
+                            "timeout",
+                            "cancelled",
+                            "plugin-error"
+                          ]
+                        },
+                        "minimumVersion": {
+                          "type": "string"
+                        }
+                      },
+                      "required": ["code"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["records", "complete"],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "labels": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "required": ["path", "labels"],
+                    "additionalProperties": false
+                  }
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "token": {
+                      "type": "string"
+                    },
+                    "pluginName": {
+                      "type": "string"
+                    },
+                    "sourceLabel": {
+                      "type": "string"
+                    },
+                    "actionLabel": {
+                      "type": "string"
+                    },
+                    "risk": {
+                      "enum": ["read", "write", "destructive"]
+                    },
+                    "recordName": {
+                      "type": "string"
+                    },
+                    "recordPath": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "token",
+                    "pluginName",
+                    "sourceLabel",
+                    "actionLabel",
+                    "risk",
+                    "recordName"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "signedIn": {
+                      "type": "boolean"
+                    },
+                    "expiresAtMs": {
+                      "type": ["integer", "null"]
+                    },
+                    "pendingAttemptId": {
+                      "type": ["string", "null"]
+                    }
+                  },
+                  "required": ["signedIn", "expiresAtMs", "pendingAttemptId"],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": ["ok", "value"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/DiscoveryWireError"
+            }
+          },
+          "required": ["ok", "error"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "DiscoveryMutateResult": {
+      "x-cognia-wire-source": "lib/plugin/discovery/host-rpc.ts handleDiscoveryMutate: what can be added, what was added, or the plugin's line after an action.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "ok": {
+              "const": true
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "pluginId": {
+                      "type": "string"
+                    },
+                    "pluginName": {
+                      "type": "string"
+                    },
+                    "declarationId": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "access": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "const": "program"
+                            }
+                          },
+                          "required": ["kind"],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "const": "http"
+                            },
+                            "requests": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "method": {
+                                    "type": "string"
+                                  },
+                                  "path": {
+                                    "type": "string"
+                                  },
+                                  "risk": {
+                                    "enum": ["read", "write", "destructive"]
+                                  }
+                                },
+                                "required": ["method", "path", "risk"],
+                                "additionalProperties": false
+                              }
+                            }
+                          },
+                          "required": ["kind", "requests"],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "const": "mcp"
+                            },
+                            "tools": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "name": {
+                                    "type": "string"
+                                  },
+                                  "risk": {
+                                    "enum": ["read", "write", "destructive"]
+                                  }
+                                },
+                                "required": ["name", "risk"],
+                                "additionalProperties": false
+                              }
+                            },
+                            "scopes": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "required": ["kind", "tools", "scopes"],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "choices": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "token": {
+                            "type": "string"
+                          },
+                          "target": {
+                            "type": "string"
+                          },
+                          "isThisHost": {
+                            "type": "boolean"
+                          },
+                          "process": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["token", "target", "isThisHost"],
+                        "additionalProperties": false
+                      }
+                    },
+                    "refused": {
+                      "enum": [
+                        "not-absolute",
+                        "not-a-program",
+                        "not-a-url",
+                        "credentials-in-url",
+                        "https-required",
+                        "metadata-address"
+                      ]
+                    },
+                    "previous": {
+                      "type": "object",
+                      "properties": {
+                        "target": {
+                          "type": "string"
+                        },
+                        "sameTarget": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": ["target", "sameTarget"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "pluginId",
+                    "pluginName",
+                    "declarationId",
+                    "label",
+                    "access",
+                    "choices"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "pluginId": {
+                      "type": "string"
+                    },
+                    "endpointId": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "enum": ["program", "http", "mcp"]
+                    }
+                  },
+                  "required": ["pluginId", "endpointId", "kind"],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": ["ok", "value"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/DiscoveryWireError"
+            }
+          },
+          "required": ["ok", "error"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "McpSignInResult": {
+      "x-cognia-wire-source": "lib/plugin/discovery/host-rpc.ts handleMcpSignIn: where the browser goes, never a token.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "ok": {
+              "const": true
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "const": "authorized"
+                    }
+                  },
+                  "required": ["status"],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "const": "no-public-address"
+                    }
+                  },
+                  "required": ["status"],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "const": "pending"
+                    },
+                    "attemptId": {
+                      "type": "string"
+                    },
+                    "authorizationUrl": {
+                      "type": "string"
+                    },
+                    "expiresAtMs": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": ["status", "attemptId", "authorizationUrl", "expiresAtMs"],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": ["ok", "value"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/DiscoveryWireError"
+            }
+          },
+          "required": ["ok", "error"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "EndpointAnswer": {
+      "x-cognia-wire-source": "crates/cognia-plugin-runtime/src/endpoints.rs and crates/cognia-companion-rpc/src/mcp_oauth/endpoint.rs: the op's own answer, between the brain and its native half.",
+      "type": ["object", "array", "string", "boolean", "null"]
+    },
     "LocalEngineWireError": {
       "type": "object",
       "x-cognia-wire-source": "lib/ai/local-engine/protocol.ts LocalEngineWireError.",
@@ -21321,6 +21979,9 @@
     "mcp_set_tool_rules": {
       "$ref": "#/$defs/NullResult"
     },
+    "mcp_sign_in": {
+      "$ref": "#/$defs/McpSignInResult"
+    },
     "memory_forget": {
       "$ref": "#/$defs/LegacyResult"
     },
@@ -21731,6 +22392,12 @@
     "plugin_set_network_allowlist": {
       "$ref": "#/$defs/NullResult"
     },
+    "plugin_endpoint_host": {
+      "$ref": "#/$defs/EndpointAnswer"
+    },
+    "plugin_endpoint_sign_in": {
+      "$ref": "#/$defs/EndpointAnswer"
+    },
     "plugin_set_shell_allowlist": {
       "$ref": "#/$defs/NullResult"
     },
@@ -21991,6 +22658,12 @@
     },
     "provider_local_engine_read": {
       "$ref": "#/$defs/LocalEngineReadResult"
+    },
+    "discovery_read": {
+      "$ref": "#/$defs/DiscoveryReadResult"
+    },
+    "discovery_mutate": {
+      "$ref": "#/$defs/DiscoveryMutateResult"
     },
     "provider_profiles_import": {
       "$ref": "#/$defs/ProfileVersion"

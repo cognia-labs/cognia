@@ -3,10 +3,13 @@
 //! Headless attempt state, helper IPC, and callback routing live in focused
 //! submodules so the desktop command facade does not own three runtimes.
 
+pub mod endpoint;
 mod headless;
 mod headless_store;
 mod helper;
+pub mod loopback;
 
+pub use endpoint::{endpoint_sign_in, EndpointSignInRequest};
 pub use headless::{
     headless_authenticate, headless_callback_handler, headless_clear, headless_load_entry,
     headless_refresh, headless_status,
@@ -15,7 +18,7 @@ pub use headless::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const SERVICE: &str = "com.cognia.mcp-oauth/v1";
+pub const SERVICE: &str = cognia_plugin_runtime::endpoints::MCP_OAUTH_SERVICE;
 
 /// Persisted OAuth state for one server. Field names mirror the Node helper's
 /// JSON (and the CLI `McpAuthEntry`) so stdin/stdout round trips are lossless.

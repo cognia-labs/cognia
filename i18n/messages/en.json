@@ -19408,6 +19408,113 @@
         "tokens": "{count} tokens"
       }
     },
+    "otherTools": {
+      "action": {
+        "cancel": "Cancel",
+        "claim": "The plugin says so itself. Cognia cannot check what a program does.",
+        "description": "{plugin} asks {source} to do this.",
+        "done": "{action}: done.",
+        "expired": "This question is too old. Ask again.",
+        "failed": "{action} did not work. The log of {host} has the reason.",
+        "gone": "It is no longer there. Read the source again.",
+        "path": "Folder",
+        "risk": "What it does",
+        "riskDestructive": "Deletes or overwrites something",
+        "riskWrite": "Changes something",
+        "run": "Continue",
+        "running": "Working…",
+        "target": "Applies to",
+        "title": "{action}?"
+      },
+      "add": "Add a source",
+      "addKind": "{label} · {plugin}",
+      "allInUse": "Everything they found is already in use in Cognia.",
+      "description": "Model services, worktrees and hosts that other tools already have on {host}.",
+      "empty": "Add a tool, and what it already has on {host} shows up here.",
+      "groups": {
+        "folders": "Worktrees and projects",
+        "hosts": "Hosts",
+        "inUse": "{count, plural, one {# more is} other {# more are}} already in use in Cognia",
+        "services": "Model services"
+      },
+      "item": {
+        "addModels": "Add as model source",
+        "anotherHost": "on another machine",
+        "copied": "Copied.",
+        "copyAddress": "Copy address",
+        "copyAlias": "Copy SSH name",
+        "copyFailed": "Could not copy.",
+        "copyPath": "Copy path",
+        "modelList": "Models",
+        "models": "{count, plural, =0 {no models} one {# model} other {# models}}",
+        "modelsAddFailed": "{name} could not be added.",
+        "modelsAdded": "{name} is a model source now.",
+        "more": "More for {name}",
+        "open": "Open",
+        "openFailed": "{name} could not be opened as a workspace.",
+        "openModelSettings": "Model settings",
+        "opened": "{name} is open.",
+        "pluginAction": "{label} · {plugin}",
+        "ssh": "Choose SSH setup",
+        "sshOpen": "SSH setup",
+        "unknownPlace": "machine unknown",
+        "usedAsModels": "Model source",
+        "usedAsSsh": "Saved SSH host",
+        "usedAsWorkspace": "Workspace"
+      },
+      "nothingFound": "The sources have nothing to show right now.",
+      "otherHostActive": "Cognia works on another Host now. Switch to {host} to open folders or use its models.",
+      "refresh": "Read all sources again",
+      "remedy": {
+        "choose-again": "Choose again",
+        "confirm": "Confirm",
+        "model-settings": "Open model settings",
+        "retry": "Try again",
+        "sign-in": "Sign in"
+      },
+      "removal": {
+        "body": "Cognia stops using it. {label} itself is not changed.",
+        "bodySignIn": "Cognia stops using it and forgets the sign-in. {label} itself is not changed.",
+        "keep": "Keep it",
+        "remove": "Remove",
+        "removed": "{label} was removed.",
+        "title": "Remove {label}?"
+      },
+      "source": {
+        "chooseAgain": "Choose another place…",
+        "contacts": "{label} (contacts other machines)",
+        "elsewhere": "Not on {host}",
+        "from": "Through {plugin}",
+        "menu": "{label}, {status}. Actions",
+        "readAt": "Last read {when}",
+        "refresh": "Read again",
+        "remove": "Remove…",
+        "signIn": "Sign in again…",
+        "signInUntil": "Signed in until {when}",
+        "version": "Version {version}"
+      },
+      "status": {
+        "access-denied": "access refused",
+        "cancelled": "stopped",
+        "confirmation-required": "confirm again",
+        "host-failed": "{host} did not answer",
+        "not-running": "not running",
+        "on-request": "reads only when asked",
+        "partial": "read in part",
+        "plugin-error": "error in {plugin}",
+        "program-missing": "not found",
+        "read": "read",
+        "reading": "reading…",
+        "sign-in-required": "sign-in needed",
+        "timeout": "no answer in time",
+        "unexpected-output": "this version is not understood",
+        "unreachable": "cannot be reached",
+        "unsupported-version": "needs an update",
+        "unsupportedVersionKnown": "needs {version} or newer"
+      },
+      "title": "Other tools",
+      "unsupported": "Sources are not available on Windows yet."
+    },
     "overview": {
       "added": "Added",
       "adminState": "State",
@@ -40083,6 +40190,7 @@
         "decision-provider": "Decision providers",
         "density-preset": "Density presets",
         "deployment-filter": "Deployment filters",
+        "discovery-source": "Other tools",
         "docs-provider": "Document provider",
         "editor": "Editors",
         "exporters": "Exporters",
@@ -41647,6 +41755,97 @@
       "retryHint": "Open the plugin settings to inspect the error and retry.",
       "title": "Couldn't enable {pluginName}"
     },
+    "endpoints": {
+      "access": {
+        "http": "{plugin} can send only these requests to it:",
+        "label": "What {plugin} gets",
+        "mcp": "{plugin} can call only these tools:",
+        "program": "{plugin} can run this program with any arguments, as you. It does not learn where the program is.",
+        "scopes": "Permissions asked for at sign-in: {scopes}"
+      },
+      "add": {
+        "again": "Confirm {label} again",
+        "allow": "Allow",
+        "allowing": "Allowing…",
+        "cancel": "Cancel",
+        "check": "Check",
+        "checking": "Checking…",
+        "description": {
+          "http": "Choose the address. Nothing is sent to it before you allow it.",
+          "mcp": "Choose the address. Nothing is sent to it before you allow it.",
+          "program": "Choose the program. It is not started before you allow it."
+        },
+        "elsewhere": "Not on {host}",
+        "found": "Found on {host}",
+        "gone": "The plugin that asked for this is no longer enabled.",
+        "listening": "{process} listens there",
+        "loading": "Looking on {host}…",
+        "loadingTitle": "Add a source",
+        "manual": {
+          "http": "Another address",
+          "mcp": "Another address",
+          "program": "Another path"
+        },
+        "name": "Name",
+        "nameHint": "Only needed when you add more than one.",
+        "nothing": "Nothing was found on {host}. Enter it below.",
+        "placeholder": {
+          "http": "http://127.0.0.1:11434",
+          "mcp": "http://127.0.0.1:3773/mcp",
+          "program": "/usr/local/bin/tool"
+        },
+        "previous": "You allowed {target} before.",
+        "previousSame": "{plugin} now asks for more than you allowed.",
+        "refused": {
+          "credentials-in-url": "Leave the user name and password out of the address.",
+          "https-required": "An address on the internet has to start with https.",
+          "metadata-address": "This address belongs to the cloud provider of the machine and is never allowed.",
+          "not-a-program": "There is no program at this path on {host}.",
+          "not-a-url": "This is not a web address.",
+          "not-absolute": "Enter the whole path, starting at the root."
+        },
+        "title": "Add {label}"
+      },
+      "error": {
+        "expired": "This took too long. Try again.",
+        "failed": "{host} could not do this. Its log has the reason.",
+        "gone": "This is no longer there."
+      },
+      "localHost": "this device",
+      "risk": {
+        "destructive": "deletes or overwrites",
+        "read": "reads",
+        "write": "changes"
+      },
+      "signIn": {
+        "browser": "Finish the sign-in in your browser. This page continues by itself.",
+        "cancel": "Cancel",
+        "close": "Close",
+        "description": "Your browser opens the sign-in page of {label}. The sign-in is kept on {host}. {plugin} never sees it.",
+        "done": "Signed in to {label}.",
+        "finish": "Finish sign-in",
+        "finishing": "Finishing the sign-in…",
+        "later": "Later",
+        "notTheAddress": "This is not the address of the last page. Copy all of it.",
+        "open": "Open the browser",
+        "page": {
+          "done": "You are signed in. You can close this page and go back to Cognia.",
+          "failed": "The sign-in was not finished. Go back to Cognia and try again."
+        },
+        "paste": "At the end your browser shows a page that does not open. That is expected. Copy its whole address and paste it here.",
+        "pasteLabel": "Address of the last page",
+        "problem": {
+          "expired": "The sign-in was not finished in time.",
+          "failed": "{label} did not accept the sign-in.",
+          "gone": "This source is no longer there.",
+          "refused": "The sign-in was refused in the browser."
+        },
+        "reopen": "Open the browser again",
+        "retry": "Try again",
+        "starting": "Asking {label} for its sign-in page…",
+        "title": "Sign in to {label}"
+      }
+    },
     "errors": {
       "activation": "Couldn't activate {pluginName}",
       "adapter": "Plugin adapter failed for {pluginName}",
@@ -42187,6 +42386,9 @@
         "docs:provide": "Offer cloud document search and reading through Host connections",
         "editor:read": "See what you are looking at in the project editor — the focused file, your selection, and its diagnostics",
         "editor:write": "Open files and reveal edits in the project editor",
+        "endpoint:http": "Send requests to the addresses that you add for it",
+        "endpoint:mcp": "Use the MCP services that you add for it",
+        "endpoint:program": "Run the programs that you add for it",
         "events:publish": "Emit events other plugins can listen for",
         "events:subscribe": "Listen for events other plugins emit",
         "export:project": "Export whole projects out of the app",
@@ -82466,6 +82668,7 @@
         "managed": "Managed",
         "permanent": "Permanent"
       },
+      "knownByHint": "{tool} works with this folder too.",
       "loadError": "Environments could not be loaded: {error}",
       "loading": "Loading execution environments",
       "locked": "Locked",

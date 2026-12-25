@@ -13,7 +13,11 @@ import {
   PLUGIN_SDK_VERSION,
 } from "@cognia/plugin-contract/contracts/generated"
 
-async function invokePluginHost<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+/** Call a native command of the Host that runs this client's plugins. */
+export async function invokePluginHost<T>(
+  command: string,
+  args?: Record<string, unknown>
+): Promise<T> {
   // Always use the shared transport: it resolves to Tauri locally and to the
   // active Companion route for a separated remote UI. Direct `invoke` here
   // would mutate the viewer's local permission ledger instead of the brain's.
@@ -43,6 +47,14 @@ export type PluginApiErrorCode =
    */
   | "UNAVAILABLE"
   | "INTERNAL"
+  // `ctx.endpoints` (ADR-0279), documented on `PluginEndpointErrorCode`.
+  | "TARGET_NOT_ALLOWED"
+  | "CONFIRMATION_REQUIRED"
+  | "SIGN_IN_REQUIRED"
+  | "DEPENDENCY_MISSING"
+  | "OUTPUT_TRUNCATED"
+  | "CANCELLED"
+  | "TOOL_FAILED"
 
 export interface PluginApiError {
   code: PluginApiErrorCode

@@ -599,6 +599,19 @@ export async function dispatchCommand(
       const { handleLocalEngineMutate } = await import("@/lib/ai/local-engine/host-rpc")
       return handleLocalEngineMutate(payload)
     }
+    // "Other tools" of this machine (ADR-0279, `lib/plugin/discovery/host-rpc.ts`).
+    case "discovery_read": {
+      const { handleDiscoveryRead } = await import("@/lib/plugin/discovery/host-rpc")
+      return handleDiscoveryRead(payload)
+    }
+    case "discovery_mutate": {
+      const { handleDiscoveryMutate } = await import("@/lib/plugin/discovery/host-rpc")
+      return handleDiscoveryMutate(payload)
+    }
+    case "mcp_sign_in": {
+      const { handleMcpSignIn } = await import("@/lib/plugin/discovery/host-rpc")
+      return handleMcpSignIn(payload)
+    }
     // Full-text conversation history search and permalink message lookup from
     // a paired device whose local Dexie only holds a bounded recent window.
     case "session_history_search": {

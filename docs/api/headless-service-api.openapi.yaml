@@ -52079,6 +52079,1039 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
       x-cognia-response-schema-source: contract
+  /internal/_rpc/discovery_mutate:
+    post:
+      operationId: internalRpcDiscoveryMutate
+      tags:
+        - headless-rpc
+      summary: discovery_mutate (process.spawn)
+      description: "Loopback service-token command. Target: execution; risk: high."
+      x-cognia-request-schema-source: zod-contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  properties:
+                    op:
+                      type: string
+                      const: add_prepare
+                    pluginId:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                    declarationId:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                    value:
+                      type: string
+                      maxLength: 4096
+                    replaces:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                    locale:
+                      type: string
+                      minLength: 1
+                      maxLength: 35
+                  required:
+                    - op
+                    - pluginId
+                    - declarationId
+                    - locale
+                  additionalProperties: false
+                - type: object
+                  properties:
+                    op:
+                      type: string
+                      const: add_confirm
+                    token:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                    label:
+                      type: string
+                      maxLength: 200
+                  required:
+                    - op
+                    - token
+                  additionalProperties: false
+                - type: object
+                  properties:
+                    op:
+                      type: string
+                      const: remove
+                    pluginId:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                    endpointId:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                  required:
+                    - op
+                    - pluginId
+                    - endpointId
+                  additionalProperties: false
+                - type: object
+                  properties:
+                    op:
+                      type: string
+                      const: action_run
+                    token:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                  required:
+                    - op
+                    - token
+                  additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                x-cognia-wire-source: "lib/plugin/discovery/host-rpc.ts handleDiscoveryMutate: what can be added, what was added, or the
+                  plugin's line after an action."
+                oneOf:
+                  - type: object
+                    properties:
+                      ok:
+                        const: true
+                      value:
+                        anyOf:
+                          - type: object
+                            properties:
+                              pluginId:
+                                type: string
+                              pluginName:
+                                type: string
+                              declarationId:
+                                type: string
+                              label:
+                                type: string
+                              access:
+                                oneOf:
+                                  - type: object
+                                    properties:
+                                      kind:
+                                        const: program
+                                    required:
+                                      - kind
+                                    additionalProperties: false
+                                  - type: object
+                                    properties:
+                                      kind:
+                                        const: http
+                                      requests:
+                                        type: array
+                                        items:
+                                          type: object
+                                          properties:
+                                            method:
+                                              type: string
+                                            path:
+                                              type: string
+                                            risk:
+                                              enum:
+                                                - read
+                                                - write
+                                                - destructive
+                                          required:
+                                            - method
+                                            - path
+                                            - risk
+                                          additionalProperties: false
+                                    required:
+                                      - kind
+                                      - requests
+                                    additionalProperties: false
+                                  - type: object
+                                    properties:
+                                      kind:
+                                        const: mcp
+                                      tools:
+                                        type: array
+                                        items:
+                                          type: object
+                                          properties:
+                                            name:
+                                              type: string
+                                            risk:
+                                              enum:
+                                                - read
+                                                - write
+                                                - destructive
+                                          required:
+                                            - name
+                                            - risk
+                                          additionalProperties: false
+                                      scopes:
+                                        type: array
+                                        items:
+                                          type: string
+                                    required:
+                                      - kind
+                                      - tools
+                                      - scopes
+                                    additionalProperties: false
+                              choices:
+                                type: array
+                                items:
+                                  type: object
+                                  properties:
+                                    token:
+                                      type: string
+                                    target:
+                                      type: string
+                                    isThisHost:
+                                      type: boolean
+                                    process:
+                                      type: string
+                                  required:
+                                    - token
+                                    - target
+                                    - isThisHost
+                                  additionalProperties: false
+                              refused:
+                                enum:
+                                  - not-absolute
+                                  - not-a-program
+                                  - not-a-url
+                                  - credentials-in-url
+                                  - https-required
+                                  - metadata-address
+                              previous:
+                                type: object
+                                properties:
+                                  target:
+                                    type: string
+                                  sameTarget:
+                                    type: boolean
+                                required:
+                                  - target
+                                  - sameTarget
+                                additionalProperties: false
+                            required:
+                              - pluginId
+                              - pluginName
+                              - declarationId
+                              - label
+                              - access
+                              - choices
+                            additionalProperties: false
+                          - type: object
+                            properties:
+                              pluginId:
+                                type: string
+                              endpointId:
+                                type: string
+                              kind:
+                                enum:
+                                  - program
+                                  - http
+                                  - mcp
+                            required:
+                              - pluginId
+                              - endpointId
+                              - kind
+                            additionalProperties: false
+                          - type: object
+                            properties:
+                              message:
+                                type: string
+                            required: []
+                            additionalProperties: false
+                          - type: "null"
+                    required:
+                      - ok
+                      - value
+                    additionalProperties: false
+                  - type: object
+                    properties:
+                      ok:
+                        const: false
+                      error:
+                        type: object
+                        x-cognia-wire-source: lib/plugin/discovery/protocol.ts DiscoveryErrorCode.
+                        properties:
+                          code:
+                            enum:
+                              - gone
+                              - expired
+                              - failed
+                        required:
+                          - code
+                        additionalProperties: false
+                    required:
+                      - ok
+                      - error
+                    additionalProperties: false
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          description: The request or command arguments are invalid.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Authentication failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Capability, transport, or policy authorization failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: The command is not registered.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: The idempotency key conflicts with an existing operation.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "410":
+          description: The command was renamed. details.replacement names the command to call instead.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415":
+          description: The request body is not JSON.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          description: The JSON request body does not match the endpoint shape.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "428":
+          description: A valid signed policy is required.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: The principal exceeded its command rate limit.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          description: The canonical dispatch failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: The durable security store is unavailable.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+      x-cognia-response-schema-source: contract
+  /internal/_rpc/discovery_read:
+    post:
+      operationId: internalRpcDiscoveryRead
+      tags:
+        - headless-rpc
+      summary: discovery_read (process.spawn)
+      description: "Loopback service-token command. Target: execution; risk: low."
+      x-cognia-request-schema-source: zod-contract
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  properties:
+                    op:
+                      type: string
+                      const: overview
+                    locale:
+                      type: string
+                      minLength: 1
+                      maxLength: 35
+                  required:
+                    - op
+                    - locale
+                  additionalProperties: false
+                - type: object
+                  properties:
+                    op:
+                      type: string
+                      const: records
+                    requestId:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                    refresh:
+                      type: boolean
+                    pluginId:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                    endpointId:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                    sourceId:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                    readId:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                  required:
+                    - op
+                    - requestId
+                    - pluginId
+                    - endpointId
+                    - sourceId
+                    - readId
+                  additionalProperties: false
+                - type: object
+                  properties:
+                    op:
+                      type: string
+                      const: worktree_sources
+                    requestId:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                    paths:
+                      maxItems: 500
+                      type: array
+                      items:
+                        type: string
+                        minLength: 1
+                        maxLength: 4096
+                  required:
+                    - op
+                    - requestId
+                    - paths
+                  additionalProperties: false
+                - type: object
+                  properties:
+                    op:
+                      type: string
+                      const: cancel
+                    requestId:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                  required:
+                    - op
+                    - requestId
+                  additionalProperties: false
+                - type: object
+                  properties:
+                    op:
+                      type: string
+                      const: action_preview
+                    actionId:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                    recordId:
+                      type: string
+                      minLength: 1
+                      maxLength: 512
+                    locale:
+                      type: string
+                      minLength: 1
+                      maxLength: 35
+                    pluginId:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                    endpointId:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                    sourceId:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                    readId:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                  required:
+                    - op
+                    - actionId
+                    - recordId
+                    - locale
+                    - pluginId
+                    - endpointId
+                    - sourceId
+                    - readId
+                  additionalProperties: false
+                - type: object
+                  properties:
+                    op:
+                      type: string
+                      const: sign_in_status
+                    pluginId:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                    endpointId:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                  required:
+                    - op
+                    - pluginId
+                    - endpointId
+                  additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                x-cognia-wire-source: "lib/plugin/discovery/host-rpc.ts handleDiscoveryRead: the op's value (overview, records, known
+                  worktrees, action preview or sign-in state) or why there is none."
+                oneOf:
+                  - type: object
+                    properties:
+                      ok:
+                        const: true
+                      value:
+                        anyOf:
+                          - type: object
+                            properties:
+                              platform:
+                                enum:
+                                  - macos
+                                  - linux
+                                  - windows
+                              supported:
+                                type: boolean
+                              kinds:
+                                type: array
+                                items:
+                                  type: object
+                                  properties:
+                                    pluginId:
+                                      type: string
+                                    pluginName:
+                                      type: string
+                                    declarationId:
+                                      type: string
+                                    kind:
+                                      enum:
+                                        - program
+                                        - http
+                                        - mcp
+                                    label:
+                                      type: string
+                                  required:
+                                    - pluginId
+                                    - pluginName
+                                    - declarationId
+                                    - kind
+                                    - label
+                                  additionalProperties: false
+                              sources:
+                                type: array
+                                items:
+                                  type: object
+                                  properties:
+                                    pluginId:
+                                      type: string
+                                    pluginName:
+                                      type: string
+                                    declarationId:
+                                      type: string
+                                    endpointId:
+                                      type: string
+                                    kind:
+                                      enum:
+                                        - program
+                                        - http
+                                        - mcp
+                                    label:
+                                      type: string
+                                    target:
+                                      type: string
+                                    state:
+                                      enum:
+                                        - ready
+                                        - needs-confirmation
+                                        - missing
+                                        - sign-in-required
+                                    isThisHost:
+                                      type: boolean
+                                    reads:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          sourceId:
+                                            type: string
+                                          readId:
+                                            type: string
+                                          label:
+                                            type: string
+                                          records:
+                                            type: array
+                                            items:
+                                              enum:
+                                                - service
+                                                - worktree
+                                                - project
+                                                - host
+                                                - environment
+                                          contactsOtherMachines:
+                                            type: boolean
+                                        required:
+                                          - sourceId
+                                          - readId
+                                          - label
+                                          - records
+                                          - contactsOtherMachines
+                                        additionalProperties: false
+                                    actions:
+                                      type: array
+                                      items:
+                                        type: object
+                                        properties:
+                                          sourceId:
+                                            type: string
+                                          actionId:
+                                            type: string
+                                          label:
+                                            type: string
+                                          records:
+                                            type: array
+                                            items:
+                                              enum:
+                                                - service
+                                                - worktree
+                                                - project
+                                                - host
+                                                - environment
+                                          risk:
+                                            enum:
+                                              - read
+                                              - write
+                                              - destructive
+                                        required:
+                                          - sourceId
+                                          - actionId
+                                          - label
+                                          - records
+                                          - risk
+                                        additionalProperties: false
+                                    signInExpiresAtMs:
+                                      type: integer
+                                  required:
+                                    - pluginId
+                                    - pluginName
+                                    - declarationId
+                                    - endpointId
+                                    - kind
+                                    - label
+                                    - target
+                                    - state
+                                    - isThisHost
+                                    - reads
+                                    - actions
+                                  additionalProperties: false
+                            required:
+                              - platform
+                              - supported
+                              - kinds
+                              - sources
+                            additionalProperties: false
+                          - type: object
+                            properties:
+                              records:
+                                type: array
+                                items:
+                                  type: object
+                                  properties:
+                                    kind:
+                                      enum:
+                                        - service
+                                        - worktree
+                                        - project
+                                        - host
+                                        - environment
+                                    id:
+                                      type: string
+                                    name:
+                                      type: string
+                                    detail:
+                                      type: string
+                                    engine:
+                                      type: string
+                                    models:
+                                      type: array
+                                      items:
+                                        type: string
+                                    path:
+                                      type: string
+                                    place:
+                                      enum:
+                                        - this-host
+                                        - another-host
+                                        - unknown
+                                    branch:
+                                      type: string
+                                    sshAlias:
+                                      type: string
+                                    platform:
+                                      type: string
+                                    toolVersion:
+                                      type: string
+                                    workspaceId:
+                                      type: string
+                                  required:
+                                    - kind
+                                    - id
+                                    - name
+                                  additionalProperties: false
+                              complete:
+                                type: boolean
+                              readAt:
+                                type: integer
+                              toolVersion:
+                                type: string
+                              failure:
+                                type: object
+                                properties:
+                                  code:
+                                    enum:
+                                      - not-running
+                                      - unsupported-version
+                                      - unexpected-output
+                                      - sign-in-required
+                                      - access-denied
+                                      - unreachable
+                                      - program-missing
+                                      - confirmation-required
+                                      - timeout
+                                      - cancelled
+                                      - plugin-error
+                                  minimumVersion:
+                                    type: string
+                                required:
+                                  - code
+                                additionalProperties: false
+                            required:
+                              - records
+                              - complete
+                            additionalProperties: false
+                          - type: array
+                            items:
+                              type: object
+                              properties:
+                                path:
+                                  type: string
+                                labels:
+                                  type: array
+                                  items:
+                                    type: string
+                              required:
+                                - path
+                                - labels
+                              additionalProperties: false
+                          - type: object
+                            properties:
+                              token:
+                                type: string
+                              pluginName:
+                                type: string
+                              sourceLabel:
+                                type: string
+                              actionLabel:
+                                type: string
+                              risk:
+                                enum:
+                                  - read
+                                  - write
+                                  - destructive
+                              recordName:
+                                type: string
+                              recordPath:
+                                type: string
+                            required:
+                              - token
+                              - pluginName
+                              - sourceLabel
+                              - actionLabel
+                              - risk
+                              - recordName
+                            additionalProperties: false
+                          - type: object
+                            properties:
+                              signedIn:
+                                type: boolean
+                              expiresAtMs:
+                                type:
+                                  - integer
+                                  - "null"
+                              pendingAttemptId:
+                                type:
+                                  - string
+                                  - "null"
+                            required:
+                              - signedIn
+                              - expiresAtMs
+                              - pendingAttemptId
+                            additionalProperties: false
+                          - type: "null"
+                    required:
+                      - ok
+                      - value
+                    additionalProperties: false
+                  - type: object
+                    properties:
+                      ok:
+                        const: false
+                      error:
+                        type: object
+                        x-cognia-wire-source: lib/plugin/discovery/protocol.ts DiscoveryErrorCode.
+                        properties:
+                          code:
+                            enum:
+                              - gone
+                              - expired
+                              - failed
+                        required:
+                          - code
+                        additionalProperties: false
+                    required:
+                      - ok
+                      - error
+                    additionalProperties: false
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          description: The request or command arguments are invalid.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Authentication failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Capability, transport, or policy authorization failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: The command is not registered.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: The idempotency key conflicts with an existing operation.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "410":
+          description: The command was renamed. details.replacement names the command to call instead.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415":
+          description: The request body is not JSON.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          description: The JSON request body does not match the endpoint shape.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "428":
+          description: A valid signed policy is required.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: The principal exceeded its command rate limit.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          description: The canonical dispatch failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: The durable security store is unavailable.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+      x-cognia-response-schema-source: contract
   /internal/_rpc/ensure_dir:
     post:
       operationId: internalRpcEnsureDir
@@ -135315,6 +136348,311 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
       x-cognia-response-schema-source: contract
+  /internal/_rpc/mcp_sign_in:
+    post:
+      operationId: internalRpcMcpSignIn
+      tags:
+        - headless-rpc
+      summary: mcp_sign_in (secret.manage)
+      description: "Loopback service-token command. Target: execution; risk: high."
+      x-cognia-request-schema-source: zod-contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  properties:
+                    op:
+                      type: string
+                      const: start
+                    pluginId:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                    endpointId:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                    callback:
+                      oneOf:
+                        - type: object
+                          properties:
+                            kind:
+                              type: string
+                              const: loopback
+                            url:
+                              type: string
+                              minLength: 1
+                              maxLength: 256
+                          required:
+                            - kind
+                            - url
+                          additionalProperties: false
+                        - type: object
+                          properties:
+                            kind:
+                              type: string
+                              const: public
+                          required:
+                            - kind
+                          additionalProperties: false
+                  required:
+                    - op
+                    - pluginId
+                    - endpointId
+                    - callback
+                  additionalProperties: false
+                - type: object
+                  properties:
+                    op:
+                      type: string
+                      const: complete
+                    attemptId:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                    code:
+                      type: string
+                      minLength: 1
+                      maxLength: 8192
+                    state:
+                      type: string
+                      minLength: 1
+                      maxLength: 1024
+                    iss:
+                      type: string
+                      maxLength: 2048
+                  required:
+                    - op
+                    - attemptId
+                    - code
+                    - state
+                  additionalProperties: false
+                - type: object
+                  properties:
+                    op:
+                      type: string
+                      const: cancel
+                    attemptId:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                  required:
+                    - op
+                    - attemptId
+                  additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                x-cognia-wire-source: "lib/plugin/discovery/host-rpc.ts handleMcpSignIn: where the browser goes, never a token."
+                oneOf:
+                  - type: object
+                    properties:
+                      ok:
+                        const: true
+                      value:
+                        anyOf:
+                          - type: object
+                            properties:
+                              status:
+                                const: authorized
+                            required:
+                              - status
+                            additionalProperties: false
+                          - type: object
+                            properties:
+                              status:
+                                const: no-public-address
+                            required:
+                              - status
+                            additionalProperties: false
+                          - type: object
+                            properties:
+                              status:
+                                const: pending
+                              attemptId:
+                                type: string
+                              authorizationUrl:
+                                type: string
+                              expiresAtMs:
+                                type: integer
+                            required:
+                              - status
+                              - attemptId
+                              - authorizationUrl
+                              - expiresAtMs
+                            additionalProperties: false
+                          - type: "null"
+                    required:
+                      - ok
+                      - value
+                    additionalProperties: false
+                  - type: object
+                    properties:
+                      ok:
+                        const: false
+                      error:
+                        type: object
+                        x-cognia-wire-source: lib/plugin/discovery/protocol.ts DiscoveryErrorCode.
+                        properties:
+                          code:
+                            enum:
+                              - gone
+                              - expired
+                              - failed
+                        required:
+                          - code
+                        additionalProperties: false
+                    required:
+                      - ok
+                      - error
+                    additionalProperties: false
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          description: The request or command arguments are invalid.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Authentication failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Capability, transport, or policy authorization failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: The command is not registered.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: The idempotency key conflicts with an existing operation.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "410":
+          description: The command was renamed. details.replacement names the command to call instead.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415":
+          description: The request body is not JSON.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          description: The JSON request body does not match the endpoint shape.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "428":
+          description: A valid signed policy is required.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: The principal exceeded its command rate limit.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          description: The canonical dispatch failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: The durable security store is unavailable.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+      x-cognia-response-schema-source: contract
   /internal/_rpc/memory_forget:
     post:
       operationId: internalRpcMemoryForget
@@ -147457,6 +148795,372 @@ paths:
             application/json:
               schema:
                 type: "null"
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          description: The request or command arguments are invalid.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Authentication failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Capability, transport, or policy authorization failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: The command is not registered.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: The idempotency key conflicts with an existing operation.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "410":
+          description: The command was renamed. details.replacement names the command to call instead.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415":
+          description: The request body is not JSON.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          description: The JSON request body does not match the endpoint shape.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "428":
+          description: A valid signed policy is required.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: The principal exceeded its command rate limit.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          description: The canonical dispatch failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: The durable security store is unavailable.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+      x-cognia-response-schema-source: contract
+  /internal/_rpc/plugin_endpoint_host:
+    post:
+      operationId: internalRpcPluginEndpointHost
+      tags:
+        - headless-rpc
+      summary: plugin_endpoint_host (service.internal)
+      description: "Loopback service-token command. Target: service; risk: critical."
+      x-cognia-request-schema-source: zod-contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                request:
+                  type: object
+                  properties:
+                    op:
+                      type: string
+                      minLength: 1
+                  required:
+                    - op
+                  additionalProperties: {}
+              required:
+                - request
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                x-cognia-wire-source: "crates/cognia-plugin-runtime/src/endpoints.rs and
+                  crates/cognia-companion-rpc/src/mcp_oauth/endpoint.rs: the op's own answer, between the brain and its
+                  native half."
+                type:
+                  - object
+                  - array
+                  - string
+                  - boolean
+                  - "null"
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          description: The request or command arguments are invalid.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Authentication failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Capability, transport, or policy authorization failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: The command is not registered.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: The idempotency key conflicts with an existing operation.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "410":
+          description: The command was renamed. details.replacement names the command to call instead.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415":
+          description: The request body is not JSON.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          description: The JSON request body does not match the endpoint shape.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "428":
+          description: A valid signed policy is required.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: The principal exceeded its command rate limit.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          description: The canonical dispatch failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: The durable security store is unavailable.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+      x-cognia-response-schema-source: contract
+  /internal/_rpc/plugin_endpoint_sign_in:
+    post:
+      operationId: internalRpcPluginEndpointSignIn
+      tags:
+        - headless-rpc
+      summary: plugin_endpoint_sign_in (service.internal)
+      description: "Loopback service-token command. Target: service; risk: critical."
+      x-cognia-request-schema-source: zod-contract
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                request:
+                  type: object
+                  properties:
+                    op:
+                      type: string
+                      minLength: 1
+                  required:
+                    - op
+                  additionalProperties: {}
+              required:
+                - request
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                x-cognia-wire-source: "crates/cognia-plugin-runtime/src/endpoints.rs and
+                  crates/cognia-companion-rpc/src/mcp_oauth/endpoint.rs: the op's own answer, between the brain and its
+                  native half."
+                type:
+                  - object
+                  - array
+                  - string
+                  - boolean
+                  - "null"
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:
@@ -241080,6 +242784,8 @@ components:
           - conversation_overrides_update
           - default_export_dir
           - device_capabilities_report
+          - discovery_mutate
+          - discovery_read
           - ensure_dir
           - ensure_dir_confined
           - ensure_system_lsp_host
@@ -241449,6 +243155,7 @@ components:
           - mcp_server_stop
           - mcp_set_enabled
           - mcp_set_tool_rules
+          - mcp_sign_in
           - memory_forget
           - memory_list
           - memory_mutate
@@ -241506,6 +243213,8 @@ components:
           - plugin_deactivate_js
           - plugin_deactivate_vscode
           - plugin_discard_staged_update
+          - plugin_endpoint_host
+          - plugin_endpoint_sign_in
           - plugin_finalize_staged_update
           - plugin_get_capabilities
           - plugin_install
@@ -242153,10 +243862,10 @@ x-cognia-generated:
     - protocol/companion-response-schemas.json
     - protocol/headless-command-dispositions.json
     - scripts/build/companion-request-schema-contracts.mjs
-  internalCommandCount: 1046
-  generatedRequestSchemaCount: 1046
+  internalCommandCount: 1051
+  generatedRequestSchemaCount: 1051
   runtimeInferredRequestSchemaCount: 0
-  contractRequestSchemaCount: 1046
+  contractRequestSchemaCount: 1051
   genericRequestSchemaCount: 0
-  generatedResponseSchemaCount: 1046
+  generatedResponseSchemaCount: 1051
   loopbackOnly: true

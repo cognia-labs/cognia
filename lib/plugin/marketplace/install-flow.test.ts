@@ -1473,6 +1473,22 @@ describe("runMarketplaceInstall", () => {
       expect(detectBinary).not.toHaveBeenCalled()
     })
 
+    it("does not hold back an install for a program the plugin works without", async () => {
+      const manifest = makeManifest({
+        requires: { binaries: [{ name: "git", optional: true }] },
+      } as never)
+      const detectBinary = jest.fn()
+      const client = {
+        getPlugin: jest.fn().mockResolvedValue({ manifest, name: "Demo" }),
+        installPlugin: jest.fn().mockResolvedValue({ success: true }),
+      }
+      await expect(runMarketplaceInstall(makeOpts({ client, detectBinary }))).resolves.toEqual({
+        status: "installed",
+        pluginId: "demo-plugin",
+      })
+      expect(detectBinary).not.toHaveBeenCalled()
+    })
+
     it("proceeds when all required binaries are present and satisfy minVersion", async () => {
       const client = {
         getPlugin: jest.fn().mockResolvedValue({ manifest: manifestWithBinary(), name: "Demo" }),

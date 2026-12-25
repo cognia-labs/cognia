@@ -84,6 +84,12 @@ import type { PluginDeploymentFilterDef } from "./plugin-deployment-filter"
 import type { PluginProtocolAdapterDef } from "./plugin-protocol-adapter"
 import type { PluginExternalAgentAdapterDef } from "./plugin-external-agent-adapter"
 import type { PluginSessionImporterDef } from "./plugin-session-importer"
+import type { PluginDiscoverySourceDef } from "./plugin-discovery-source"
+import type {
+  PluginEndpointDef,
+  PluginEndpointPlatform,
+  PluginEndpointsAPI,
+} from "./plugin-endpoint"
 import type { PluginContextPanelDef } from "./plugin-context-panel"
 import type { PluginExtensionDef } from "./plugin-extension"
 import type { PluginIdeManifest } from "./plugin-ide"
@@ -209,6 +215,7 @@ export type PluginCapability =
   | "external-agent-preset" // cognia-next: contributes external-agent presets (Claude Code / Codex / etc.)
   | "external-agent-adapter" // cognia-next: contributes external-agent protocol adapters (new protocols)
   | "session-importer" // cognia-next: contributes external-agent session-history importers (Cursor / Cline / Windsurf / …)
+  | "discovery-source" // Shows what another tool on this Host already knows (manifest.discoverySources, ADR-0279)
   | "mcp-server-preset" // Contributes MCP server presets to the gallery
   | "connectors" // Provides Platform Connector adapters (Task 110)
   | "integrations" // Provides Marketplace service integrations (events/actions/resources)
@@ -466,6 +473,16 @@ export interface PluginBinaryRequirement {
   minVersion?: string
   /** Optional URL the missing-binary dialog deep-links to for install help. */
   documentation?: string
+  /**
+   * Where the program is when it is not on `PATH`: absolute, or in the home
+   * directory with `~/`. Read by program endpoints (`manifest.endpoints`).
+   */
+  knownLocations?: Partial<Record<PluginEndpointPlatform, string[]>>
+  /**
+   * The plugin works without it. It is not probed at install or in the
+   * dependency list, and only an endpoint that the user adds looks for it.
+   */
+  optional?: boolean
 }
 
 /**
@@ -855,6 +872,13 @@ export interface PluginManifest {
    * the `"cli:execute"` permission (DANGEROUS, confirm-tier).
    */
   cliTools?: PluginCliToolDef[]
+
+  /**
+   * Programs, HTTP addresses and MCP services that the plugin may use after the
+   * user picked them (ADR-0279, experimental). Each kind needs its permission:
+   * `"endpoint:program"`, `"endpoint:http"` or `"endpoint:mcp"`.
+   */
+  endpoints?: PluginEndpointDef[]
 
   /**
    * Pi coding-agent packages shipped inside the plugin directory (ADR-0210).
@@ -1365,6 +1389,13 @@ export interface PluginManifest {
    * module bridge, mirroring `externalAgentAdapters`.
    */
   sessionImporters?: PluginSessionImporterDef[]
+
+  /**
+   * What another tool on this Host already knows (`discovery-source`
+   * capability, ADR-0279, experimental). Each source reads one of the
+   * `endpoints` and shows its records on the device page.
+   */
+  discoverySources?: PluginDiscoverySourceDef[]
 
   /**
    * Semantic tool routes: example utterances attached to this plugin's
@@ -2711,6 +2742,8 @@ export interface PluginBaseContext {
 
   /** Shell API for command execution */
   shell: PluginShellAPI
+  /** Programs, addresses and MCP services from `manifest.endpoints`. */
+  endpoints: PluginEndpointsAPI
 
   /** Database API */
   db: PluginDatabaseAPI

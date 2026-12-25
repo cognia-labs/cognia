@@ -82,6 +82,7 @@ Contract `1.7.0`; protocol `2.0.0`. The public author surface is `ctx.*`. Runtim
 | `ctx.session` | 16 | `session:write`, `session:delete`, `session:read` | frontend, hybrid | sensitive |
 | `ctx.settings` | 3 | `settings:read`, `settings:write` | frontend, hybrid | internal |
 | `ctx.share` | 6 | `share:create`, `share:read` | frontend, hybrid | internal |
+| `ctx.endpoints` | 5 | `endpoint:mcp`, `endpoint:http`, `endpoint:program` | frontend, hybrid | sensitive |
 | `ctx.shell` | 4 | `shell:execute`, `process:spawn` | frontend, hybrid | internal |
 | `ctx.shortcuts` | 4 | None | frontend, hybrid | internal |
 | `ctx.sites` | 5 | `database:read` | frontend, hybrid | internal |
@@ -1240,6 +1241,16 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | `share.getStats` | `share:read` | medium | Yes | frontend, hybrid |
 | `share.list` | `share:read` | medium | Yes | frontend, hybrid |
 | `share.revoke` | `share:create` | high | No | frontend, hybrid |
+
+## `ctx.endpoints`
+
+| Method | Permissions | Risk | Idempotent | Runtimes |
+| --- | --- | --- | --- | --- |
+| `endpoints.callTool` | `endpoint:mcp` | high | No | frontend, hybrid |
+| `endpoints.fetch` | `endpoint:http` | medium | No | frontend, hybrid |
+| `endpoints.list` | None | low | Yes | frontend, hybrid |
+| `endpoints.request` | None | low | No | frontend, hybrid |
+| `endpoints.run` | `endpoint:program` | high | No | frontend, hybrid |
 
 ## `ctx.shell`
 

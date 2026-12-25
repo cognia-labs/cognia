@@ -485,6 +485,24 @@ describe("openMcpClient", () => {
     expect(client.close).toHaveBeenCalled()
   })
 
+  it("tells the guard which origin the user confirmed", async () => {
+    const { ctors } = recordingCtors()
+    const createEgressGuard = jest.fn(async () => ({ fetch: jest.fn(), close: async () => {} }))
+    const origin = "http://127.0.0.1:7001"
+    await openMcpClient(srv("http", { url: `${origin}/mcp`, trustedOrigin: origin }), {}, {
+      load: async () => ({
+        Client: class {
+          constructor() {
+            return fakeClient() as never
+          }
+        } as never,
+        ctors,
+      }),
+      createEgressGuard,
+    } as never)
+    expect(createEgressGuard).toHaveBeenCalledWith(false, origin)
+  })
+
   it("owns the direct-transport DNS guard for the full remote lease", async () => {
     const client = fakeClient()
     const { ctors, calls } = recordingCtors()

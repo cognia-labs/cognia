@@ -40,6 +40,7 @@ interface ContributionManifestShape {
   externalAgentPresets?: Array<{ id?: string; name?: string }>
   externalAgentAdapters?: Array<{ id?: string; label?: string }>
   sessionImporters?: Array<{ id?: string; label?: string }>
+  discoverySources?: Array<{ id?: string; label?: string }>
   ocrProviders?: Array<{ id?: string; name?: string }>
   aiProviders?: Array<{ id?: string; name?: string }>
   decisionProviders?: Array<{ id?: string; label?: string }>
@@ -142,6 +143,8 @@ export function getContributionsForCapability(
     case "session-importer":
       // Session importers carry `label` (not `name`), like external-agent-adapters.
       return compact(asArray(m.sessionImporters).map((s) => entry(s.id, s.label)))
+    case "discovery-source":
+      return compact(asArray(m.discoverySources).map((s) => entry(s.id, s.label)))
     case "ai-provider":
     case "providers":
       return compact(asArray(m.aiProviders).map((s) => entry(s.id, s.name)))

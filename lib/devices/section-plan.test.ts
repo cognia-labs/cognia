@@ -4,6 +4,7 @@ import type { DeviceCapabilityCell, DeviceRow } from "./types"
 import {
   canOwnTiming,
   type DevicePlannedSection,
+  discoveryHostOf,
   pairedHostGrantsFrom,
   planDeviceSections,
   managementRefOf,
@@ -41,6 +42,36 @@ function row(overrides: Partial<DeviceRow> = {}): DeviceRow {
 }
 
 const ids = (sections: readonly DevicePlannedSection[]) => sections.map((section) => section.id)
+
+describe("discoveryHostOf", () => {
+  const routed = { ...row().runtime, isRoutingTarget: true }
+  const manifest = buildLocalHostFeatureManifest({
+    platform: "tauri",
+    deviceGrants: ["process.spawn"],
+  })
+
+  it("is this desktop while Cognia works on it", () => {
+    const local = { ref: "local", kind: "local", remoteDesktopHost: true } as const
+    expect(discoveryHostOf(row({ ...local, runtime: routed }))).toBeNull()
+    // The plugins of this window answer for the Host it is routed to.
+    expect(discoveryHostOf(row(local))).toBeUndefined()
+    expect(
+      discoveryHostOf(row({ ...local, remoteDesktopHost: false, runtime: routed }))
+    ).toBeUndefined()
+  })
+
+  it("is another Host that knows the command, also while Cognia works elsewhere", () => {
+    const host = { ref: "host:h1", kind: "remote-host", hostId: "h1" } as const
+    expect(discoveryHostOf(row({ ...host, featureManifest: manifest }))).toBe("h1")
+    expect(discoveryHostOf(row(host))).toBeUndefined()
+    expect(discoveryHostOf(row({ kind: "ssh-host" }))).toBeUndefined()
+    const plan = (otherTools: boolean) =>
+      ids(planDeviceSections(row({ ...host, featureManifest: manifest }), { otherTools }).sections)
+    expect(plan(false)).not.toContain("other-tools")
+    expect(plan(true)).toContain("other-tools")
+    expect(plan(true).indexOf("other-tools")).toBeLessThan(plan(true).indexOf("remote-desktop"))
+  })
+})
 
 describe("planDeviceSections", () => {
   it("leads a phone with its grants, and states what it does not host once", () => {

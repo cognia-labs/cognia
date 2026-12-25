@@ -273,7 +273,7 @@ export class McpRuntimeGateway {
         if (typeof event.latencyMs === "number" && Number.isFinite(event.latencyMs)) {
           this.bumpMetric("connectionLatencyMs", Math.max(0, Math.round(event.latencyMs)))
         }
-        this.emit(scopeId, event.server, "failed", classifyError(event.error ?? ""))
+        this.emit(scopeId, event.server, "failed", classifyMcpError(event.error ?? ""))
         break
       case "circuit_open":
         this.emit(scopeId, event.server, "degraded", "circuit-open")
@@ -356,7 +356,7 @@ export class McpRuntimeGateway {
       }
     } catch (error) {
       this.recordOperationError(error)
-      void auditOutbound(input, startedAt, this.now(), classifyError(error, "call-failed"))
+      void auditOutbound(input, startedAt, this.now(), classifyMcpError(error, "call-failed"))
       throw error
     }
   }
@@ -415,7 +415,7 @@ export class McpRuntimeGateway {
         input,
         startedAt,
         this.now(),
-        classifyError(error, "resource-read-failed"),
+        classifyMcpError(error, "resource-read-failed"),
         "call",
         "resources/read"
       )
@@ -474,7 +474,7 @@ export class McpRuntimeGateway {
         input,
         startedAt,
         this.now(),
-        classifyError(error, "prompt-get-failed"),
+        classifyMcpError(error, "prompt-get-failed"),
         "call",
         "prompts/get"
       )
@@ -537,7 +537,7 @@ export class McpRuntimeGateway {
         input,
         startedAt,
         this.now(),
-        classifyError(error, "discovery-failed"),
+        classifyMcpError(error, "discovery-failed"),
         "discover",
         "capabilities/list"
       )
@@ -794,7 +794,7 @@ export class McpRuntimeGateway {
         if (input.signal?.aborted || isExplicitUnauthorized(error)) break
       }
     }
-    const errorCode = classifyError(lastError)
+    const errorCode = classifyMcpError(lastError)
     this.bumpMetric("failedConnections")
     if (errorCode !== "blocked" && errorCode !== "needs-auth") this.recordFailure(input.server.id)
     this.emit(
@@ -836,7 +836,7 @@ export class McpRuntimeGateway {
   }
 
   private recordOperationError(error: unknown): void {
-    const code = classifyError(error)
+    const code = classifyMcpError(error)
     if (code === "timeout") this.bumpMetric("timeouts")
     if (code === "blocked") this.bumpMetric("policyDenials")
   }
@@ -928,7 +928,8 @@ async function projectManagedCapabilities(
   }
 }
 
-function classifyError(error: unknown, fallback = "connect-failed"): string {
+/** A stable code for a failed operation, as status and audit rows show it. */
+export function classifyMcpError(error: unknown, fallback = "connect-failed"): string {
   const message = error instanceof Error ? error.message : String(error)
   if (/auth|unauthorized|401/i.test(message)) return "needs-auth"
   if (/execution (?:deny|ask)|trust is blocked|pending MCP/i.test(message)) return "blocked"
@@ -949,7 +950,7 @@ function classifyError(error: unknown, fallback = "connect-failed"): string {
  * answer, and treating it as an expired token would refresh and run the tool
  * a second time, then report the refresh's failure instead of the tool's.
  */
-function isExplicitUnauthorized(error: unknown): boolean {
+export function isExplicitUnauthorized(error: unknown): boolean {
   if (!error || typeof error !== "object") return false
   const candidate = error as {
     name?: unknown

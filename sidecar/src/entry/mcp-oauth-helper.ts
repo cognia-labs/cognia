@@ -1,12 +1,20 @@
 import nodePath from "node:path"
 import { pathToFileURL } from "node:url"
 import { runFlow } from "../mcp/oauth/flow.ts"
-import { prepareHeadlessFlow, completeHeadlessFlow } from "../mcp/oauth/headless.ts"
+import {
+  prepareHeadlessFlow,
+  completeHeadlessFlow,
+  revokeHeadlessGrant,
+} from "../mcp/oauth/headless.ts"
 import { msg, type HeadlessInput } from "../mcp/oauth/types.ts"
 export { parseCallback } from "../mcp/oauth/callback.ts"
 export { randomState, buildProvider } from "../mcp/oauth/provider.ts"
 export { runFlow } from "../mcp/oauth/flow.ts"
-export { prepareHeadlessFlow, completeHeadlessFlow } from "../mcp/oauth/headless.ts"
+export {
+  prepareHeadlessFlow,
+  completeHeadlessFlow,
+  revokeHeadlessGrant,
+} from "../mcp/oauth/headless.ts"
 
 /** Read one JSON line from stdin. */
 function readStdin(): Promise<string> {
@@ -65,6 +73,9 @@ export function runMcpOauthHelper() {
           state: input.state,
           code: input.code,
         })
+      }
+      if (mode === "revoke") {
+        return revokeHeadlessGrant({ server: input.server, entry: input.entry })
       }
       return runFlow({
         server: input.server,

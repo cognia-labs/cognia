@@ -4,7 +4,15 @@ import { ipv6Groups, isPrivateOrLocalHost, normalizeHost, parseIPv4 } from "@cog
 import { fingerprintMcpDefinition } from "./server-definition"
 import { isToolDenied, normalizeToolPermissionRules } from "./tool-rules"
 
-export type McpExecutionSurface = "chat" | "workflow" | "plan" | "cli" | "settings" | "agent-sync"
+export type McpExecutionSurface =
+  | "chat"
+  | "workflow"
+  | "plan"
+  | "cli"
+  | "settings"
+  | "agent-sync"
+  /** `ctx.endpoints.callTool` (ADR-0279). */
+  | "plugin"
 export type McpPolicyDecision = "allow" | "deny" | "ask"
 
 export interface McpExecutionGrant {
@@ -143,8 +151,18 @@ function isPrivateHostname(hostname: string): boolean {
   return isPrivateOrLocalHost(host) || isDocumentationOrReservedRange(host)
 }
 
-/** Validate the configured endpoint before any remote MCP/OAuth request. */
-export function validateMcpRemoteEgress(value: string, allowPrivateNetwork: boolean): URL {
+/**
+ * Validate the configured endpoint before any remote MCP/OAuth request.
+ *
+ * `trustedOrigin` is the one origin that the user confirmed for a plugin
+ * endpoint (ADR-0279). It may be private. Every other address keeps the rules
+ * for public ones, so a server cannot lead the sign-in into the network.
+ */
+export function validateMcpRemoteEgress(
+  value: string,
+  allowPrivateNetwork: boolean,
+  trustedOrigin?: string
+): URL {
   let url: URL
   try {
     url = new URL(value)
@@ -154,6 +172,7 @@ export function validateMcpRemoteEgress(value: string, allowPrivateNetwork: bool
   if (url.protocol !== "https:" && url.protocol !== "http:") {
     throw new Error("MCP remote endpoints require HTTP(S)")
   }
+  if (trustedOrigin !== undefined && url.origin === trustedOrigin) return url
   if (url.protocol !== "https:" && !allowPrivateNetwork) {
     throw new Error("MCP remote endpoints require HTTPS")
   }

@@ -42,6 +42,7 @@ export interface RemoteServer {
   config?: {
     url?: unknown
     allowPrivateNetwork?: boolean
+    trustedOrigin?: string
     headers?: Record<string, string>
     scope?: string
     scopes?: string | string[]

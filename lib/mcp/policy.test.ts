@@ -40,6 +40,15 @@ describe("MCP policy", () => {
     ).toMatchObject({ decision: "allow" })
   })
 
+  it("lets only the origin the user confirmed be private", () => {
+    const origin = "http://127.0.0.1:7001"
+    expect(validateMcpRemoteEgress(`${origin}/mcp`, false, origin).href).toBe(`${origin}/mcp`)
+    expect(() => validateMcpRemoteEgress("http://127.0.0.1:7002/mcp", false, origin)).toThrow()
+    expect(() => validateMcpRemoteEgress("https://127.0.0.1:7001/mcp", false, origin)).toThrow(
+      "private"
+    )
+  })
+
   it("requires HTTPS and blocks private/reserved destinations by default", () => {
     expect(() => validateMcpRemoteEgress("http://example.com/mcp", false)).toThrow("HTTPS")
     for (const url of [

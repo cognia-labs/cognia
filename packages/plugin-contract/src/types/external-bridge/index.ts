@@ -319,7 +319,8 @@ export interface McpAuditLogRow {
   direction?: "outbound" | "inbound"
   phase?: "connect" | "discover" | "call" | "close"
   serverId?: string
-  executionSurface?: "chat" | "workflow" | "plan" | "cli" | "settings" | "agent-sync" | "bridge"
+  executionSurface?:
+    "chat" | "workflow" | "plan" | "cli" | "settings" | "agent-sync" | "bridge" | "plugin"
   decision?: "allow" | "deny" | "ask"
   durationMs?: number
   errorCode?: string

@@ -15,6 +15,17 @@ fn default_sync_registry() -> &'static cognia_companion::sync_registry::SyncTabl
     DEFAULT_SYNC_REGISTRY.as_ref()
 }
 
+/// How long the app may take for a command that it answers. "Other tools"
+/// (ADR-0279) start programs and wait for servers, 120 seconds at most.
+fn bridge_timeout(name: &str) -> std::time::Duration {
+    match name {
+        "discovery_read" | "discovery_mutate" | "mcp_sign_in" => {
+            std::time::Duration::from_secs(140)
+        }
+        _ => cognia_companion::desktop_writes_bridge::DEFAULT_TIMEOUT,
+    }
+}
+
 pub(super) const COMMANDS: &[&str] = &[
     "register_push_token",
     "revoke_push_token",
@@ -70,6 +81,9 @@ pub(super) const COMMANDS: &[&str] = &[
     "provider_diagnostics_cancel",
     "provider_local_engine_read",
     "provider_local_engine_mutate",
+    "discovery_read",
+    "discovery_mutate",
+    "mcp_sign_in",
     "session_history_search",
     "session_message_find",
     "session_reference_search",
@@ -917,6 +931,11 @@ pub(super) async fn dispatch(
         // other reads; the change is gated by CONTROL_COMMANDS.
         | "provider_local_engine_read"
         | "provider_local_engine_mutate"
+        // "Other tools" (ADR-0279, `lib/plugin/discovery/host-rpc.ts`). Reading
+        // starts programs, so it needs the same grant as the changes.
+        | "discovery_read"
+        | "discovery_mutate"
+        | "mcp_sign_in"
         // Full-text conversation history search and permalink message lookup from
         // a paired device. Server stamps `pairedReader` before bridging.
         | "session_history_search"
@@ -1312,12 +1331,7 @@ pub(super) async fn dispatch(
             let transport = cognia_companion::ws_bridge::resolve_bridge_transport(state)
                 .map_err(RpcError::service_unavailable)?;
             let result = bridge
-                .dispatch(
-                    transport.as_ref(),
-                    name,
-                    args,
-                    cognia_companion::desktop_writes_bridge::DEFAULT_TIMEOUT,
-                )
+                .dispatch(transport.as_ref(), name, args, bridge_timeout(name))
                 .await
                 .map_err(|error| {
                     if error.starts_with("personal_visibility_") { RpcError::transcript(error) }

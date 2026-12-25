@@ -213,7 +213,11 @@ export function buildMcpTransport(
       stderr: "pipe",
     })
   }
-  const url = validateMcpRemoteEgress(String(cfg.url ?? ""), cfg.allowPrivateNetwork === true)
+  const url = validateMcpRemoteEgress(
+    String(cfg.url ?? ""),
+    cfg.allowPrivateNetwork === true,
+    typeof cfg.trustedOrigin === "string" ? cfg.trustedOrigin : undefined
+  )
   const headers =
     cfg.headers && typeof cfg.headers === "object"
       ? (cfg.headers as Record<string, string>)
@@ -274,12 +278,18 @@ export interface OpenMcpDeps {
   /** Override the SDK loader (tests). */
   load?: typeof loadSdk
   resolveConfig?: typeof resolveMcpSecrets
-  createEgressGuard?: (allowPrivateNetwork: boolean) => Promise<McpEgressGuard>
+  createEgressGuard?: (
+    allowPrivateNetwork: boolean,
+    trustedOrigin?: string
+  ) => Promise<McpEgressGuard>
 }
 
-async function createDefaultEgressGuard(allowPrivateNetwork: boolean): Promise<McpEgressGuard> {
+async function createDefaultEgressGuard(
+  allowPrivateNetwork: boolean,
+  trustedOrigin?: string
+): Promise<McpEgressGuard> {
   const { createEgressGuard } = await import("../../sidecar/src/platform/net/egress-guard.ts")
-  return createEgressGuard({ allowPrivateNetwork })
+  return createEgressGuard({ allowPrivateNetwork, trustedOrigin })
 }
 
 /** The slice of a Node readable stream the stderr drain touches. */
@@ -396,11 +406,15 @@ export async function createMcpConnection(
     )
   }
   const remote = effectiveServer.transport !== "stdio"
-  const allowPrivateNetwork =
-    remote &&
-    (effectiveServer.config as unknown as Record<string, unknown>).allowPrivateNetwork === true
+  const { allowPrivateNetwork, trustedOrigin } = effectiveServer.config as unknown as Record<
+    string,
+    unknown
+  >
   const egressGuard = remote
-    ? await (deps.createEgressGuard ?? createDefaultEgressGuard)(allowPrivateNetwork)
+    ? await (deps.createEgressGuard ?? createDefaultEgressGuard)(
+        allowPrivateNetwork === true,
+        ...(typeof trustedOrigin === "string" ? [trustedOrigin] : [])
+      )
     : undefined
   let transport: OpenedMcp["transport"]
   try {

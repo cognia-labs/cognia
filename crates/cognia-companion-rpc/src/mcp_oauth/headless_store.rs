@@ -9,7 +9,8 @@ use sha2::{Digest, Sha256};
 
 use super::{clear, load, save, McpAuthEntry};
 
-const HEADLESS_ATTEMPT_TTL_MS: i64 = 180_000;
+/// Long enough to copy an address from a browser back into the app by hand.
+const HEADLESS_ATTEMPT_TTL_MS: i64 = 600_000;
 const MAX_HEADLESS_ATTEMPTS: usize = 64;
 
 #[derive(Clone)]
@@ -25,6 +26,9 @@ pub(super) struct HeadlessAttempt {
     pub(super) authorization_url: String,
     pub(super) expires_at_ms: i64,
     pub(super) status: String,
+    /// The device that started this sign-in and has to complete it. `None` when
+    /// the browser comes back to this Host's own callback route.
+    pub(super) device_id: Option<String>,
 }
 
 impl HeadlessAttempt {
@@ -55,7 +59,13 @@ impl HeadlessAttempt {
             authorization_url,
             expires_at_ms,
             status: "pending".to_string(),
+            device_id: None,
         }
+    }
+
+    pub(super) fn completed_by(mut self, device_id: String) -> Self {
+        self.device_id = Some(device_id);
+        self
     }
 }
 
@@ -155,12 +165,38 @@ impl HeadlessAttemptStore {
 
     fn consume_state(&mut self, state: &str, current_ms: i64) -> Option<HeadlessAttempt> {
         self.expire(current_ms);
-        let attempt_id = self.by_state.remove(&hash_state(state))?;
-        let attempt = self.by_id.get_mut(&attempt_id)?;
+        let attempt_id = self.by_state.get(&hash_state(state))?.clone();
+        // An attempt that belongs to a device never ends through the callback
+        // route, which anyone can reach.
+        if self.by_id.get(&attempt_id)?.device_id.is_some() {
+            return None;
+        }
+        self.begin_exchange(&attempt_id, state)
+    }
+
+    /// The device's own way to finish. A wrong device or state changes nothing,
+    /// so it cannot end someone else's sign-in.
+    fn consume_attempt(
+        &mut self,
+        attempt_id: &str,
+        device_id: &str,
+        state: &str,
+        current_ms: i64,
+    ) -> Option<HeadlessAttempt> {
+        self.expire(current_ms);
+        if self.by_id.get(attempt_id)?.device_id.as_deref() != Some(device_id) {
+            return None;
+        }
+        self.begin_exchange(attempt_id, state)
+    }
+
+    fn begin_exchange(&mut self, attempt_id: &str, state: &str) -> Option<HeadlessAttempt> {
+        let attempt = self.by_id.get_mut(attempt_id)?;
         if attempt.state != state || attempt.status != "pending" {
             return None;
         }
         attempt.status = "exchanging".to_string();
+        self.by_state.remove(&attempt.state_hash);
         Some(attempt.clone())
     }
 }
@@ -252,6 +288,26 @@ pub(super) fn insert_if_inflight(
 
 pub(super) fn consume_state(state: &str) -> Option<HeadlessAttempt> {
     ATTEMPTS.lock().consume_state(state, now_ms())
+}
+
+pub(super) fn consume_attempt(
+    attempt_id: &str,
+    device_id: &str,
+    state: &str,
+) -> Option<HeadlessAttempt> {
+    ATTEMPTS
+        .lock()
+        .consume_attempt(attempt_id, device_id, state, now_ms())
+}
+
+/// Give up a sign-in. Returns whether this device had started it.
+pub(super) fn cancel_attempt(attempt_id: &str, device_id: &str) -> bool {
+    let mut attempts = ATTEMPTS.lock();
+    let owned = attempts
+        .by_id
+        .get(attempt_id)
+        .is_some_and(|attempt| attempt.device_id.as_deref() == Some(device_id));
+    owned && attempts.remove(attempt_id).is_some()
 }
 
 pub(super) fn remove_attempt(attempt_id: &str) {
@@ -365,6 +421,26 @@ mod tests {
             .insert(attempt("account-a", "server-b", "expired", "c", 1))
             .unwrap();
         assert!(store.consume_state("c", now_ms()).is_none());
+    }
+
+    #[test]
+    fn a_device_attempt_is_finished_once_by_its_device_only() {
+        let now = now_ms();
+        let mut store = HeadlessAttemptStore::default();
+        let id = "attempt-device";
+        store
+            .insert(
+                attempt("account-a", "server-d", id, "secret", now + 10_000)
+                    .completed_by("laptop".into()),
+            )
+            .unwrap();
+        // Neither the public route, nor another device, nor a wrong state.
+        assert!(store.consume_state("secret", now).is_none());
+        assert!(store.consume_attempt(id, "phone", "secret", now).is_none());
+        assert!(store.consume_attempt(id, "laptop", "guess", now).is_none());
+        // None of these ended it for the device that started it.
+        assert!(store.consume_attempt(id, "laptop", "secret", now).is_some());
+        assert!(store.consume_attempt(id, "laptop", "secret", now).is_none());
     }
 
     #[test]

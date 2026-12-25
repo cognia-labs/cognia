@@ -359,8 +359,16 @@ export interface OfficialMcpClientLike {
 export interface McpEphemeralCallOptions {
   signal?: AbortSignal
   timeoutMs?: number
-  createEgressGuard?: (options: { allowPrivateNetwork: boolean }) => EgressGuard
+  createEgressGuard?: (options: {
+    allowPrivateNetwork: boolean
+    trustedOrigin?: string
+  }) => EgressGuard
   openClient?: (entry: McpServerEntry, guard?: EgressGuard) => Promise<OfficialMcpClientLike>
+}
+
+/** Set only by the Host, for an endpoint that the user confirmed (ADR-0279). */
+function trustedOriginOf(entry: McpServerEntry): string | undefined {
+  return typeof entry.trustedOrigin === "string" ? entry.trustedOrigin : undefined
 }
 
 async function openOfficialClientForEntry(
@@ -394,7 +402,7 @@ async function openOfficialClientForEntry(
     if (typeof entry.url !== "string" || !entry.url) {
       throw new Error("invalid MCP remote URL")
     }
-    validateRemoteUrl(entry.url, entry.allowPrivateNetwork === true)
+    validateRemoteUrl(entry.url, entry.allowPrivateNetwork === true, trustedOriginOf(entry))
     const url = new URL(entry.url)
     const requestInit: RequestInit = {
       ...(entry.headers && typeof entry.headers === "object" ? { headers: entry.headers } : {}),
@@ -436,7 +444,10 @@ async function withEphemeralOfficialClient<T>(
   const remote = entry.type === "http" || entry.type === "sse"
   const createGuard = options.createEgressGuard ?? createDefaultEgressGuard
   const guard = remote
-    ? createGuard({ allowPrivateNetwork: entry.allowPrivateNetwork === true })
+    ? createGuard({
+        allowPrivateNetwork: entry.allowPrivateNetwork === true,
+        ...(trustedOriginOf(entry) ? { trustedOrigin: trustedOriginOf(entry) } : {}),
+      })
     : undefined
   let client: OfficialMcpClientLike | undefined
   try {

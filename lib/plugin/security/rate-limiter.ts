@@ -77,6 +77,11 @@ export const DEFAULT_RATE_LIMITS: Record<string, RateLimitConfig> = {
   "fs:delete": { capacity: 30, refillPerSecond: 0.5 },
   "shell:execute": { capacity: 10, refillPerSecond: 0.2 },
   "process:spawn": { capacity: 5, refillPerSecond: 0.1 },
+  // One read of a discovery source can take several calls, one per page or
+  // per repository.
+  "endpoint:program": { capacity: 60, refillPerSecond: 1 },
+  "endpoint:http": { capacity: 120, refillPerSecond: 2 },
+  "endpoint:mcp": { capacity: 120, refillPerSecond: 2 },
   "db:query": { capacity: 120, refillPerSecond: 2 },
   "db:execute": { capacity: 60, refillPerSecond: 1 },
   "clipboard:read": { capacity: 60, refillPerSecond: 1 },

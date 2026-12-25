@@ -79,14 +79,24 @@ export function isPrivateOrReservedHost(hostname: string): boolean {
 /**
  * Parse a remote endpoint and enforce HTTPS and a public target. With
  * `allowPrivateNetwork`, a private target may also use plain HTTP.
+ *
+ * `trustedOrigin` is the one origin that the user confirmed for a plugin
+ * endpoint (ADR-0279). Only that origin is exempt. A sign-in or token address
+ * that the server names still has to be public, so the server cannot use the
+ * Host to reach the network around it.
  */
-export function validateRemoteUrl(value: unknown, allowPrivateNetwork = false): URL {
+export function validateRemoteUrl(
+  value: unknown,
+  allowPrivateNetwork = false,
+  trustedOrigin?: string
+): URL {
   let url: URL
   try {
     url = value instanceof URL ? value : new URL(String(value))
   } catch {
     throw new Error("MCP OAuth endpoint is not a valid URL")
   }
+  if (trustedOrigin !== undefined && url.origin === trustedOrigin) return url
   const privateTarget = isPrivateOrReservedHost(url.hostname)
   if (
     url.protocol !== "https:" &&
@@ -113,7 +123,13 @@ type LookupCallback = (
   family?: number
 ) => void
 
-function guardedLookup(allowPrivateNetwork: boolean, lookup: LookupAll): LookupFunction {
+/** Addresses where a cloud hands out the credentials of its machine. */
+function isMetadataAddress(address: string): boolean {
+  const host = address.toLowerCase().replace(/^::ffff:/, "")
+  return host.startsWith("169.254.") || host === "100.100.100.200" || host === "fd00:ec2::254"
+}
+
+function guardedLookup(isBlocked: (address: string) => boolean, lookup: LookupAll): LookupFunction {
   const guarded = (hostname: string, options: LookupOptions, callback: LookupCallback): void => {
     lookup(hostname, { ...options, all: true }, (error, addresses) => {
       if (error) {
@@ -126,7 +142,7 @@ function guardedLookup(allowPrivateNetwork: boolean, lookup: LookupAll): LookupF
         callback(new Error(`MCP OAuth DNS lookup returned no addresses for ${hostname}`))
         return
       }
-      if (!allowPrivateNetwork && rows.some((row) => isPrivateOrReservedHost(row.address))) {
+      if (rows.some((row) => isBlocked(row.address))) {
         callback(
           new Error(`MCP OAuth DNS lookup blocked a private or reserved address for ${hostname}`)
         )
@@ -148,6 +164,8 @@ export type GuardAgentConstructor = new (options: {
 
 export interface EgressGuardOptions {
   allowPrivateNetwork?: boolean
+  /** The one origin that may be private. See {@link validateRemoteUrl}. */
+  trustedOrigin?: string
   fetchImpl?: typeof fetch
   lookup?: LookupAll
   AgentCtor?: GuardAgentConstructor
@@ -276,13 +294,16 @@ function guardResponse(response: Response, mask: ReturnType<typeof requestMask>)
  */
 export function createEgressGuard({
   allowPrivateNetwork = false,
+  trustedOrigin,
   fetchImpl = process.versions.bun ? undefined : globalThis.fetch,
   lookup = nodeDns.lookup,
   AgentCtor,
 }: EgressGuardOptions = {}): EgressGuard {
   const policy = readProxyPolicy()
-  const resolvePublic = guardedLookup(false, lookup)
+  const resolvePublic = guardedLookup(isPrivateOrReservedHost, lookup)
+  const resolveTrusted = guardedLookup(isMetadataAddress, lookup)
   let direct: Dispatcher | undefined
+  let trusted: Dispatcher | undefined
   let proxied: Dispatcher | undefined
   let initializing: Promise<typeof fetch> | undefined
   let closing: Promise<void> | undefined
@@ -300,6 +321,11 @@ export function createEgressGuard({
     if (!allowPrivateNetwork) {
       if (typeof AgentCtor !== "function") throw new Error("MCP egress dispatcher is unavailable")
       direct = new AgentCtor({ connect: { lookup: resolvePublic } })
+      // A pool of its own, because the lookup only sees the name and not which
+      // origin it is for.
+      if (trustedOrigin !== undefined) {
+        trusted = new AgentCtor({ connect: { lookup: resolveTrusted } })
+      }
     }
     // The branch above supplies Bun's fetch; Node keeps its captured fetch.
     return fetchImpl!
@@ -307,7 +333,8 @@ export function createEgressGuard({
   return {
     fetch: (input, init = {}) => {
       const request = typeof Request !== "undefined" && input instanceof Request ? input : undefined
-      const url = validateRemoteUrl(request?.url ?? input, allowPrivateNetwork)
+      const url = validateRemoteUrl(request?.url ?? input, allowPrivateNetwork, trustedOrigin)
+      const isTrusted = trustedOrigin !== undefined && url.origin === trustedOrigin
       // URL is mutable: never pass it across the lazy-loading boundary after
       // validation. Request.url is immutable and its body must be preserved.
       const target = input instanceof URL ? url.href : input
@@ -325,11 +352,14 @@ export function createEgressGuard({
       return initializing.then(async (activeFetch) => {
         if (closed) throw new Error("MCP egress guard is closed")
         signal?.throwIfAborted()
-        const dispatcher = policy && !policy.bypasses(url) ? proxied : direct
+        const dispatcher =
+          policy && !policy.bypasses(url) ? proxied : isTrusted && trusted ? trusted : direct
         if (dispatcher && dispatcher === proxied && !allowPrivateNetwork) {
           await new Promise<void>((resolve, reject) =>
-            resolvePublic(url.hostname.replace(/^\[|\]$/g, ""), { all: true }, (error) =>
-              error ? reject(error) : resolve()
+            (isTrusted ? resolveTrusted : resolvePublic)(
+              url.hostname.replace(/^\[|\]$/g, ""),
+              { all: true },
+              (error) => (error ? reject(error) : resolve())
             )
           )
           signal?.throwIfAborted()
@@ -350,7 +380,7 @@ export function createEgressGuard({
       closing ??= (async () => {
         // A failed import owns no pool; cleanup must not mask its fetch error.
         await initializing?.catch(() => undefined)
-        await Promise.all([direct?.close?.(), proxied?.close?.()])
+        await Promise.all([direct?.close?.(), trusted?.close?.(), proxied?.close?.()])
       })()
       return closing
     },

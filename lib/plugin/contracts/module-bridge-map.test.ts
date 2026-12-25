@@ -70,6 +70,7 @@ function makeCtx(manifest: PluginManifest): ModuleBridgeContext {
     importer: async () => ({}),
     resolveAsset: (root, rel) => `${root}/${rel}`,
     moduleExports: {},
+    pluginContext: undefined,
     hasPermission: () => true,
     registerAgentTool: () => () => {},
   }
@@ -148,7 +149,9 @@ describe("MODULE_BRIDGE_CAPABILITIES", () => {
     // the JS factory, per-entry error isolation and the re-enable clear.
     // docs-provider adds public imperative implementations with manifest descriptors and teardown.
     // composer-decoration & ambient-effect register declarative host-rendered seasonal layers.
-    expect(MODULE_BRIDGE_CAPABILITY_KEYS).toHaveLength(33)
+    // discovery-source loads a factory with the plugin's own ctx, covered by
+    // `discovery-sources-bridge.test.ts`.
+    expect(MODULE_BRIDGE_CAPABILITY_KEYS).toHaveLength(34)
   })
 
   describe.each(MODULE_BRIDGE_CAPABILITY_KEYS)("%s", (key) => {

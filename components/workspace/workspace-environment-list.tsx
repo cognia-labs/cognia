@@ -101,6 +101,7 @@ import { openPathAsWorkspace } from "@/lib/workspace/open-folder"
 import { useIsPairedWorkspaceClient } from "@/lib/workspace/project-writes"
 import { runWorkspaceUserAction } from "@/lib/task-workspace/user-action"
 import { useWorkspaceCommandGate } from "@/hooks/workspace/use-workspace-command-gate"
+import { useWorktreeSources } from "@/hooks/workspace/use-worktree-sources"
 import { useElementWidth } from "@/hooks/use-element-width"
 import { NewWorktreeForm } from "./new-worktree-form"
 import { useWorkspaceActionController } from "@/hooks/use-workspace-action-controller"
@@ -290,6 +291,8 @@ export function WorkspaceEnvironmentList({
     enabled: rows?.some((row) => Boolean(row.portLease)) ?? false,
     refreshKey: rows,
   })
+  const paths = useMemo(() => rows?.map((row) => row.path) ?? null, [rows])
+  const toolsByPath = useWorktreeSources(paths)
   const [showAllProjects, setShowAllProjects] = useState(false)
   const [query, setQuery] = useState("")
   const [bandFilter, setBandFilter] = useState<BandFilter>("all")
@@ -740,6 +743,11 @@ export function WorkspaceEnvironmentList({
               {t("unclaimed")}
             </Badge>
           ) : null}
+          {toolsByPath.get(row.path)?.map((tool) => (
+            <Badge key={tool} variant="outline" title={t("knownByHint", { tool })}>
+              {tool}
+            </Badge>
+          ))}
           {row.locked ? (
             <Badge variant="outline" title={row.lockReason ?? undefined}>
               {t("locked")}

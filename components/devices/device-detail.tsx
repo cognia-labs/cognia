@@ -46,6 +46,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { useScrollSpy } from "@/hooks/ui/use-scroll-spy"
 import {
+  discoveryHostOf,
   NOT_APPLICABLE_SECTION_ID,
   planDeviceSections,
   remoteDesktopHostOf,
@@ -53,6 +54,7 @@ import {
 } from "@/lib/devices/section-plan"
 import type { DeviceRow } from "@/lib/devices/types"
 import type { DeviceGrantActions } from "@/hooks/devices/use-device-grant-actions"
+import { useDiscoveryOverview, type DiscoveryOverviewState } from "@/hooks/devices/use-discovery"
 
 import { AlwaysOnSection } from "./always-on/always-on-section"
 import { HostSecretsSection } from "./host-secrets/host-secrets-section"
@@ -63,6 +65,7 @@ import { HostUpdatesSection } from "./host-updates/host-updates-section"
 import { HostSystemSection } from "./host-system/host-system-section"
 import { HostInstallSection } from "./host-install/host-install-section"
 import { HostInstallSheet, hostInstallerUnavailable } from "./host-install/host-install-sheet"
+import { OtherToolsSection } from "./other-tools/other-tools-section"
 import { RemoteDesktopSection } from "./remote-desktop/remote-desktop-section"
 import { DeviceHero, DeviceStatSummary } from "./device-hero"
 import { DeviceSection } from "./device-section"
@@ -111,6 +114,7 @@ const SECTION_LABEL_KEY: Record<DeviceSectionId, string> = {
   "shell-tiers": "runtime.shellTiers",
   sandbox: "runtime.sandbox",
   workspaces: "runtime.workspaces",
+  "other-tools": "otherTools.title",
   identity: "overview.identity",
   presence: "overview.presence",
   "event-plane": "overview.eventPlane",
@@ -142,10 +146,12 @@ function PlannedSection({
   id,
   row,
   actions,
+  discovery,
 }: {
   id: DeviceSectionId
   row: DeviceRow
   actions: DeviceGrantActions
+  discovery: DiscoveryOverviewState
 }) {
   const t = useTranslations("devices")
   switch (id) {
@@ -188,6 +194,18 @@ function PlannedSection({
       return <SandboxSection row={row} />
     case "workspaces":
       return <WorkspacesSection row={row} />
+    case "other-tools": {
+      // The plan renders this only when a Host has answered with something.
+      const host = discoveryHostOf(row)
+      return host !== undefined && discovery.overview ? (
+        <OtherToolsSection
+          row={row}
+          host={host}
+          overview={discovery.overview}
+          reload={discovery.reload}
+        />
+      ) : null
+    }
     case "identity":
       return <IdentitySection row={row} />
     case "presence":
@@ -223,7 +241,13 @@ export function DeviceDetail({
   const t = useTranslations("devices")
   const ref = row?.ref ?? null
 
-  const plan = useMemo(() => (row ? planDeviceSections(row) : null), [row])
+  const discovery = useDiscoveryOverview(row ? discoveryHostOf(row) : undefined)
+  const { overview } = discovery
+  const otherTools = Boolean(overview && (overview.kinds.length > 0 || overview.sources.length > 0))
+  const plan = useMemo(
+    () => (row ? planDeviceSections(row, { otherTools }) : null),
+    [otherTools, row]
+  )
 
   /**
    * A Host this desktop installed is repaired where it was installed: the
@@ -322,7 +346,7 @@ export function DeviceDetail({
         <div className="flex flex-col divide-y" data-testid="device-detail-chapters">
           {plan.sections.map((section) => (
             <div key={`${row.ref}:${section.id}`} className={CHAPTER}>
-              <PlannedSection id={section.id} row={row} actions={actions} />
+              <PlannedSection id={section.id} row={row} actions={actions} discovery={discovery} />
             </div>
           ))}
           <div className={CHAPTER}>

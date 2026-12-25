@@ -22,6 +22,7 @@ export const PLUGIN_PERMISSION_BRIDGE_SCOPES: Readonly<Record<string, BridgeScop
   "filesystem:write": "workspace:write",
   "shell:execute": "shell:run",
   "process:spawn": "shell:run",
+  "endpoint:program": "shell:run",
   "tests:run": "shell:run",
   "python:execute": "shell:run",
   "notebook:execute": "shell:run",

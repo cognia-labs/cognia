@@ -2372,6 +2372,36 @@ describe("Plugin Validation", () => {
         expect(result.errors).toHaveLength(0)
       })
 
+      it("accepts where a program usually is, and that the plugin works without it", () => {
+        const check = (binary: Record<string, unknown>) =>
+          validatePluginManifest({
+            ...createValidManifest(),
+            requires: { binaries: [{ name: "tool", ...binary }] },
+          } as never)
+            .diagnostics?.map(({ code }) => code)
+            .filter((code) => code.startsWith("manifest.requires")) ?? []
+        expect(
+          check({
+            optional: true,
+            knownLocations: {
+              macos: ["/Applications/Tool.app/Contents/MacOS/tool", "~/bin/tool"],
+              windows: ["C:\\Tools\\tool.exe"],
+            },
+          })
+        ).toEqual([])
+        expect(check({ optional: "yes" })).toEqual(["manifest.requires.binaries.optional.invalid"])
+        for (const knownLocations of [
+          { macos: ["bin/tool"] },
+          { solaris: ["/bin/tool"] },
+          { linux: "/bin/tool" },
+          null,
+        ]) {
+          expect(check({ knownLocations })).toEqual([
+            "manifest.requires.binaries.knownLocations.invalid",
+          ])
+        }
+      })
+
       it("accepts a manifest with no requires block (additive)", () => {
         const manifest = createValidManifest()
         expect(validatePluginManifest(manifest).valid).toBe(true)

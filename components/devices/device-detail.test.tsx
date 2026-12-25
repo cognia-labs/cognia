@@ -60,6 +60,17 @@ jest.mock("./host-updates/host-updates-section", () => ({
 jest.mock("./remote-desktop/remote-desktop-section", () => ({
   RemoteDesktopSection: marker("remote-desktop"),
 }))
+jest.mock("./other-tools/other-tools-section", () => ({
+  OtherToolsSection: marker("other-tools"),
+}))
+let mockOverview: object | null = null
+const mockAskedHost = jest.fn()
+jest.mock("@/hooks/devices/use-discovery", () => ({
+  useDiscoveryOverview: (host: unknown) => {
+    mockAskedHost(host)
+    return { overview: host === undefined ? null : mockOverview, reload: jest.fn() }
+  },
+}))
 jest.mock("./host-install/host-install-section", () => ({
   HostInstallSection: marker("host-install"),
 }))
@@ -130,6 +141,26 @@ describe("DeviceDetail", () => {
     render(<DeviceDetail row={row()} actions={actions} />)
     expect(screen.getByTestId("device-hero")).toBeInTheDocument()
     expect(screen.getByRole("heading", { name: "Max's iPhone" })).toBeInTheDocument()
+  })
+
+  it("adds what other tools have there only when a plugin can show something", () => {
+    const local = row({
+      ref: "local",
+      kind: "local",
+      deviceId: undefined,
+      remoteDesktopHost: true,
+      runtime: { ...row().runtime, isRoutingTarget: true },
+    })
+    mockOverview = { platform: "macos", supported: true, kinds: [], sources: [] }
+    const { unmount } = render(<DeviceDetail row={local} actions={actions} />)
+    expect(mockAskedHost).toHaveBeenLastCalledWith(null)
+    expect(renderedCards()).not.toContain("other-tools")
+    unmount()
+    mockOverview = { ...mockOverview, kinds: [{ pluginId: "demo" }] }
+    render(<DeviceDetail row={local} actions={actions} />)
+    expect(renderedCards()).toContain("other-tools")
+    expect(screen.getByRole("button", { name: "Other tools" })).toBeInTheDocument()
+    mockOverview = null
   })
 
   /**

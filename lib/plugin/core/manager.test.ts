@@ -1003,6 +1003,28 @@ describe("PluginManager", () => {
         })
       })
 
+      it("tells the Host which endpoints a plugin may ask the user for", async () => {
+        mockInvoke.mockResolvedValue(undefined)
+        const manager = new PluginManager({ pluginDirectory: "/plugins" }) as unknown as {
+          syncEndpointsToHost: (pluginId: string, manifest: PluginManifest) => Promise<void>
+        }
+        await manager.syncEndpointsToHost("tool-plugin", createManifest("tool-plugin"))
+        expect(mockInvoke).not.toHaveBeenCalled()
+        const endpoints = [{ id: "mcp", kind: "mcp", label: "Service", scopes: ["read"] }]
+        await manager.syncEndpointsToHost("tool-plugin", {
+          ...createManifest("tool-plugin"),
+          endpoints,
+        } as unknown as PluginManifest)
+        expect(mockInvoke).toHaveBeenCalledWith("plugin_endpoint_host", {
+          request: { op: "declare", pluginId: "tool-plugin", endpoints, binaries: [] },
+        })
+        // A Host that refuses the declaration does not stop the plugin.
+        mockInvoke.mockRejectedValue(new Error("no such command"))
+        await expect(
+          manager.syncEndpointsToHost("tool-plugin", { endpoints } as unknown as PluginManifest)
+        ).resolves.toBeUndefined()
+      })
+
       it("pushes nothing for an undeclared plugin at load, and an empty list to withdraw", async () => {
         mockInvoke.mockResolvedValue(undefined)
         const manager = new PluginManager({ pluginDirectory: "/plugins" }) as unknown as Internals

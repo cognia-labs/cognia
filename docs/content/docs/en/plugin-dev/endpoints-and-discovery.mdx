@@ -1,0 +1,258 @@
+---
+title: Endpoints and discovery sources
+description: Call a program, an HTTP server or an MCP service that the user picked, and show on the device page what it knows.
+---
+
+# Endpoints and discovery sources
+
+`ctx.shell` and `ctx.network` reach what your manifest names. That does not fit
+a tool on the user's own machine: you do not know where it is installed or on
+which address it listens. An **endpoint** closes that gap. Your manifest says
+what you want to use and how far you go. The user picks the program or the
+address in a dialog of Cognia, and Cognia makes the calls.
+
+A **discovery source** is built on top. It reads one endpoint and returns what
+that tool knows: model services, worktrees, projects, hosts. Cognia shows it on
+the page of the device, under **Other tools**.
+
+<Callout type="warn">
+  Experimental. The contract can still change. Endpoints need a Cognia Host, on the desktop or
+  without a window. In a plain browser or on a phone `ctx.endpoints` rejects with `NOT_SUPPORTED`.
+  Discovery sources are not offered on Windows Hosts.
+</Callout>
+
+## Declare an endpoint
+
+```json
+{
+  "permissions": ["endpoint:program", "endpoint:http", "endpoint:mcp"],
+  "requires": {
+    "binaries": [
+      {
+        "name": "acme",
+        "optional": true,
+        "knownLocations": { "macos": ["/Applications/Acme.app/Contents/MacOS/acme"] }
+      }
+    ]
+  },
+  "endpoints": [
+    {
+      "id": "cli",
+      "kind": "program",
+      "label": "Acme",
+      "program": { "macos": "acme", "linux": "acme" }
+    },
+    {
+      "id": "server",
+      "kind": "http",
+      "label": "Acme server",
+      "requests": [
+        { "method": "GET", "path": "/api/items", "risk": "read" },
+        { "method": "POST", "path": "/api/items/*/start", "risk": "write" }
+      ],
+      "suggestedPorts": [4040]
+    },
+    {
+      "id": "service",
+      "kind": "mcp",
+      "label": "Acme service",
+      "tools": [{ "name": "list_items", "risk": "read" }],
+      "scopes": ["items:read"]
+    }
+  ]
+}
+```
+
+| Kind      | Permission         | You declare                                         | The user picks            |
+| --------- | ------------------ | --------------------------------------------------- | ------------------------- |
+| `program` | `endpoint:program` | Its name on each platform, from `requires.binaries` | Which file it is          |
+| `http`    | `endpoint:http`    | Every request. `*` in a path stands for any text    | The address               |
+| `mcp`     | `endpoint:mcp`     | Every tool, and the scopes for the sign-in          | The address, and signs in |
+
+- Mark a program `optional` when the plugin works without it. Cognia then does
+  not look for it when the plugin is installed.
+- Cognia offers a port from `suggestedPorts` when something listens on it. It
+  sends nothing to find out. Leave out a port that something else uses on most
+  machines.
+- `risk` is `read`, `write` or `destructive`.
+
+When an update of your plugin asks for more, the endpoint waits for the user to
+confirm again. When it asks for the same or less, nothing changes.
+
+## Call it
+
+```ts
+const [server] = await ctx.endpoints.list("server")
+const picked = server ?? (await ctx.endpoints.request("server"))
+if (picked) {
+  const { status, body } = await ctx.endpoints.fetch(picked.id, "/api/items")
+  if (status === 200) console.log(JSON.parse(body))
+}
+```
+
+`request` opens Cognia's dialog and gives `null` when the user closes it. A Host
+without a window rejects it with `NOT_SUPPORTED`. There the user adds the
+endpoint from a paired device.
+
+| Method                              | Result                                                                                   |
+| ----------------------------------- | ---------------------------------------------------------------------------------------- |
+| `run(id, args, options)`            | `{ exitCode, stdout, stderr }`. Without a shell and without input, in the home directory |
+| `fetch(id, path, init, options)`    | `{ status, body }` for every status. It follows no redirect to another address           |
+| `callTool(id, tool, args, options)` | `{ structured?, text? }`. A tool that reports an error rejects with `TOOL_FAILED`        |
+
+You get an id, never the path, the address or a token. A call may take 20
+seconds, and up to 120 with `timeoutMs`. A program may print 1 MB and a response
+may have 4 MiB. Past that a call rejects, so you never parse half an answer.
+
+A program gets a small environment: `PATH`, the home directory, the language and
+the proxy settings. It does not get other variables of Cognia.
+
+Look at `error.code` when a call rejects:
+
+| Code                    | Meaning                                                                |
+| ----------------------- | ---------------------------------------------------------------------- |
+| `TARGET_NOT_ALLOWED`    | The user removed the endpoint, or the manifest does not cover the call |
+| `CONFIRMATION_REQUIRED` | The user has to confirm first, or a risk above `read` has no action    |
+| `SIGN_IN_REQUIRED`      | The MCP service wants a sign-in                                        |
+| `DEPENDENCY_MISSING`    | The program is gone                                                    |
+| `UNAVAILABLE`           | Nothing answers                                                        |
+| `TIMEOUT`, `CANCELLED`  | It took too long, or your `signal` stopped it                          |
+| `OUTPUT_TRUNCATED`      | The output is larger than the limit                                    |
+| `TOOL_FAILED`           | The tool ran and reported an error. `message` is its text              |
+
+## Show what a tool knows
+
+```json
+{
+  "capabilities": ["discovery-source"],
+  "discoverySources": [
+    {
+      "id": "acme",
+      "label": "Acme",
+      "endpoint": "cli",
+      "minimumToolVersion": "2.1.0",
+      "reads": [
+        { "id": "projects", "label": "Projects", "records": ["project"] },
+        {
+          "id": "machines",
+          "label": "Machines",
+          "records": ["host"],
+          "contactsOtherMachines": true
+        }
+      ],
+      "entry": "src/index.ts",
+      "export": "createAcmeAdapter"
+    }
+  ]
+}
+```
+
+`export` names a function in `entry`. It gets the plugin's `ctx` and returns the
+adapter:
+
+```ts
+import {
+  discoveryFailure,
+  type PluginContext,
+  type PluginDiscoveryAdapter,
+} from "@cognia/plugin-sdk"
+
+export function createAcmeAdapter(ctx: PluginContext): PluginDiscoveryAdapter {
+  return {
+    async read({ endpointId, signal }) {
+      const { exitCode, stdout } = await ctx.endpoints.run(
+        endpointId,
+        ["projects", "list", "--json"],
+        { signal }
+      )
+      if (exitCode === 3) throw discoveryFailure("not-running")
+      const answer = JSON.parse(stdout)
+      return {
+        records: answer.projects.map((project: { id: string; name: string; path: string }) => ({
+          kind: "project" as const,
+          id: project.id,
+          name: project.name,
+          path: project.path,
+          place: "this-host" as const,
+        })),
+        complete: !answer.truncated,
+        toolVersion: answer.version,
+      }
+    },
+  }
+}
+```
+
+Cognia runs a read when the page opens. It keeps the answer for a minute and
+stops a read after 20 seconds. Set `contactsOtherMachines` when the tool
+connects to other machines for a read. Such a read runs only when the user asks
+for it.
+
+### Records
+
+| Kind          | Fields besides `id`, `name` and `detail` | What the user can do                             |
+| ------------- | ---------------------------------------- | ------------------------------------------------ |
+| `service`     | `models`, `engine`                       | Add it as a model source                         |
+| `worktree`    | `path`, `place`, `branch`                | Open it. A workspace with this worktree marks it |
+| `project`     | `path`, `place`                          | Open it                                          |
+| `host`        | `sshAlias`, `platform`                   | Pick an SSH profile                              |
+| `environment` | `platform`, `toolVersion`                | See it                                           |
+
+- `id` has to stay the same between reads. It is not shown.
+- `place` says on whose disk a path is. Take it from the tool, and use `unknown`
+  when the tool does not say. Cognia opens only paths of `this-host`, and it
+  corrects `this-host` when the endpoint is on another machine.
+- `complete: false` says that something is missing. Set it when the tool cut the
+  list or a row could not be read.
+- With `engine` one of `ollama`, `lmstudio`, `llamacpp`, `llamafile`, `vllm`,
+  `localai`, `jan`, `textgenwebui`, `koboldcpp` or `tabbyapi`, adding the service
+  takes one click. Without it, Cognia opens its form with the address filled in.
+- Do not say that a host is online because a tool has saved it.
+
+Cognia treats records as text of a stranger. It takes at most 500, drops rows
+without what their kind needs, and removes control characters.
+
+### Failures
+
+Throw `discoveryFailure(reason, message)` when you know why a read failed. The
+page has its own sentence for each reason. `message` goes only to the log of the
+plugin.
+
+`not-running` · `unsupported-version` · `unexpected-output` · `sign-in-required` ·
+`access-denied` · `unreachable`
+
+Let errors of `ctx.endpoints` pass through as they are. Every other error is
+shown as a fault of your plugin. Check the shape of an answer before you use it,
+and throw `unexpected-output` instead of returning an empty list.
+
+### Actions
+
+A source can offer actions on its records:
+
+```json
+{ "id": "archive", "label": "Archive", "records": ["project"], "risk": "write" }
+```
+
+```ts
+async runAction({ endpointId, record, actionRunId, signal }) {
+  await ctx.endpoints.run(endpointId, ["projects", "archive", record.id], { actionRunId, signal })
+  return { message: "Archived." }
+}
+```
+
+`write` and `destructive` ask the user every time. Pass `actionRunId` on:
+requests and tools above `read` are refused without it. For a program, Cognia
+cannot tell what an argument does, so the dialog says that the risk is your
+plugin's own word.
+
+## What a record does not do
+
+A found host is not a device, and a found project is not a workspace. Records
+are not stored in the database, are not synced, and are not given to the agent.
+What you find becomes useful when the user opens or adds it, and then the usual
+checks of Cognia apply.
+
+## Related
+
+- [ADR-0279](../adr/0279-plugins-reach-what-the-user-picked-and-show-what-other-tools-know)
+- [External service connections](./external-service-connections), for a service with an account

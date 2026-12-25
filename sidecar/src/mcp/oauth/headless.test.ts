@@ -3,7 +3,11 @@ import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.
 import { FakeOAuthTransport } from "../../../test-support/oauth-transport.ts"
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { prepareHeadlessFlow, completeHeadlessFlow } from "../../../mcp-oauth-helper.mjs"
+import {
+  prepareHeadlessFlow,
+  completeHeadlessFlow,
+  revokeHeadlessGrant,
+} from "../../../mcp-oauth-helper.mjs"
 
 test("prepareHeadlessFlow returns a resumable authorization URL and PKCE entry", async () => {
   const fakeSdk = {
@@ -174,4 +178,110 @@ test("completeHeadlessFlow rejects transports without an authorization-code exch
   )
 
   assert.match(out.result.message, /transport has no finishAuth/)
+})
+
+const signInSdk = (seen: { registration?: unknown }) => ({
+  Client: class {
+    async connect(transport: OAuthTransport & { provider: OAuthClientProvider }) {
+      seen.registration = await transport.provider.clientInformation()
+      await transport.provider.redirectToAuthorization(new URL("http://127.0.0.1:7001/authorize"))
+      const error = new Error("unauthorized")
+      error.name = "UnauthorizedError"
+      throw error
+    }
+    async close() {}
+  },
+  StreamableHTTPClientTransport: class extends FakeOAuthTransport {
+    provider: OAuthClientProvider
+    constructor(_url: URL, options?: TransportOptions) {
+      super()
+      this.provider = options!.authProvider!
+    }
+  },
+  SSEClientTransport: class extends FakeOAuthTransport {},
+})
+
+test("a sign-in that comes back somewhere else registers again", async () => {
+  const clientInformation = {
+    client_id: "first-device",
+    redirect_uris: ["http://127.0.0.1:50001/callback"],
+  }
+  const server = {
+    transport: "http",
+    config: { url: "http://127.0.0.1:7001/mcp", trustedOrigin: "http://127.0.0.1:7001" },
+  }
+  for (const [redirectUrl, kept] of [
+    ["http://127.0.0.1:50001/callback", true],
+    ["http://127.0.0.1:50002/callback", false],
+  ] as const) {
+    const seen: { registration?: unknown } = {}
+    const out = await prepareHeadlessFlow(
+      { server, entry: { clientInformation }, redirectUrl, state: "b".repeat(64) },
+      { sdk: signInSdk(seen) }
+    )
+    assert.equal(out.result.status, "pending")
+    assert.deepEqual(seen.registration, kept ? clientInformation : undefined)
+  }
+})
+
+test("a confirmed private origin does not open the network to the sign-in address", async () => {
+  const sdk = signInSdk({})
+  const out = await prepareHeadlessFlow(
+    {
+      server: {
+        transport: "http",
+        config: { url: "http://127.0.0.1:7001/mcp", trustedOrigin: "http://127.0.0.1:7001" },
+      },
+      entry: {},
+      redirectUrl: "http://127.0.0.1:50001/callback",
+      state: "c".repeat(64),
+    },
+    {
+      sdk: {
+        ...sdk,
+        Client: class {
+          async connect(transport: OAuthTransport & { provider: OAuthClientProvider }) {
+            await transport.provider.redirectToAuthorization(new URL("http://192.168.1.1/admin"))
+          }
+          async close() {}
+        },
+      },
+    }
+  )
+  assert.equal(out.result.status, "error")
+  assert.match(out.result.message, /require HTTPS|private or reserved/)
+})
+
+test("revokeHeadlessGrant sends the token to the address the server named", async () => {
+  const calls: Array<{ url: string; body: string }> = []
+  const input = {
+    server: {
+      transport: "http",
+      config: { url: "http://127.0.0.1:7001/mcp", trustedOrigin: "http://127.0.0.1:7001" },
+    },
+    entry: {
+      tokens: { access_token: "secret", token_type: "bearer" },
+      clientInformation: { client_id: "client" },
+      discoveryState: {
+        authorizationServerMetadata: { revocation_endpoint: "http://127.0.0.1:7001/oauth/revoke" },
+      },
+    },
+  }
+  const fetchImpl = (async (url: string, init: RequestInit) => {
+    calls.push({ url: String(url), body: String(init.body) })
+    return new Response(null, { status: 200 })
+  }) as unknown as typeof fetch
+  const done = await revokeHeadlessGrant(input, { fetchImpl })
+  assert.equal(done.result.ok, true)
+  assert.deepEqual(calls, [
+    { url: "http://127.0.0.1:7001/oauth/revoke", body: "token=secret&client_id=client" },
+  ])
+
+  const without = await revokeHeadlessGrant({ ...input, entry: { tokens: input.entry.tokens } })
+  assert.equal(without.result.ok, false)
+  const elsewhere = structuredClone(input)
+  elsewhere.entry.discoveryState.authorizationServerMetadata.revocation_endpoint =
+    "http://10.0.0.1/revoke"
+  assert.equal((await revokeHeadlessGrant(elsewhere, { fetchImpl })).result.ok, false)
+  assert.equal(calls.length, 1)
 })

@@ -129,7 +129,7 @@ pub struct PluginApiInvokeResponse {
 }
 
 impl PluginApiError {
-    fn new(code: &str, message: impl Into<String>) -> Self {
+    pub(crate) fn new(code: &str, message: impl Into<String>) -> Self {
         Self {
             code: code.to_string(),
             message: message.into(),
@@ -2457,6 +2457,9 @@ fn required_permission(domain: &str, op: &str) -> Option<&'static str> {
             Some("process:spawn")
         }
         ("shell", "execute" | "open" | "showInFolder") => Some("shell:execute"),
+        ("endpoint", "run") => Some(crate::endpoints::PROGRAM_PERMISSION),
+        ("endpoint", "fetch") => Some(crate::endpoints::HTTP_PERMISSION),
+        ("endpoint", "authorizeTool") => Some(crate::endpoints::MCP_PERMISSION),
         // process:* has no backend.
         _ => None,
     }
@@ -2579,6 +2582,7 @@ async fn dispatch(
         }
         "ui" => handle_ui(app, state, plugin_id, op, payload).await,
         "shell" => handle_shell(app, state, plugin_id, op, payload).await,
+        "endpoint" => crate::endpoints::handle(state, plugin_id, op, payload).await,
         _ => Err(PluginApiError::not_supported(api)),
     }
 }
@@ -2981,6 +2985,11 @@ fn capability_table() -> Vec<PluginApiCapability> {
         cap("shell:execute", true, true, &["shell:execute"]),
         cap("shell:open", true, true, &["shell:execute"]),
         cap("shell:showInFolder", true, true, &["shell:execute"]),
+        cap("endpoint:list", true, false, &[]),
+        cap("endpoint:cancel", true, false, &[]),
+        cap("endpoint:run", true, true, &["endpoint:program"]),
+        cap("endpoint:fetch", true, false, &["endpoint:http"]),
+        cap("endpoint:authorizeTool", true, false, &["endpoint:mcp"]),
         cap("ui:openExternalUrl", true, false, &[]),
     ]
 }
@@ -3042,7 +3051,7 @@ pub async fn plugin_set_network_allowlist(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::plugin_db::plugin_db_connection;
     use crate::{PermissionGrant, PluginRecord, PluginRuntimeSnapshot, PluginRuntimeState};
@@ -4426,7 +4435,7 @@ mod tests {
 
     /// The proxy policy fails closed until hydrated; production does that at
     /// startup, these loopback tests establish it once (same as Open VSX).
-    fn init_proxy() {
+    pub(crate) fn init_proxy() {
         static INIT: std::sync::Once = std::sync::Once::new();
         INIT.call_once(|| {
             cognia_net::proxy_config::apply_current(
@@ -4438,7 +4447,7 @@ mod tests {
 
     /// One-shot loopback HTTP server: answers each connection with `response`
     /// (connection closed) and records the raw request text it received.
-    async fn loopback_server(response: String) -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>) {
+    pub(crate) async fn loopback_server(response: String) -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>) {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -4479,13 +4488,13 @@ mod tests {
         (addr, seen)
     }
 
-    fn redirect_to(status: u16, location: &str) -> String {
+    pub(crate) fn redirect_to(status: u16, location: &str) -> String {
         format!(
             "HTTP/1.1 {status} Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         )
     }
 
-    fn ok_text(body: &str) -> String {
+    pub(crate) fn ok_text(body: &str) -> String {
         format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()

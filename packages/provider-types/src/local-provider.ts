@@ -3,8 +3,6 @@
  * Types for local inference frameworks like LM Studio, llama.cpp, vLLM, etc.
  */
 
-import type { ProviderName } from "./provider"
-
 /**
  * Local provider IDs - all frameworks that run models locally
  */
@@ -28,7 +26,7 @@ const LOCAL_PROVIDER_NAME_SET = new Set<string>(LOCAL_PROVIDER_NAMES)
 /**
  * Check if a provider is a local provider
  */
-export function isLocalProviderName(name: ProviderName): name is LocalProviderName {
+export function isLocalProviderName(name: string): name is LocalProviderName {
   return LOCAL_PROVIDER_NAME_SET.has(name)
 }
 

@@ -9,6 +9,7 @@ import {
   grantPermission,
   revokePermission,
   pluginHasApiPermission,
+  pluginHoldsPermission,
   expandManifestPermission,
   clearAllPluginApiPermissions,
 } from "./permission-api"
@@ -93,6 +94,17 @@ describe("Permission API", () => {
     expect(api.hasPermission("docs:provide")).toBe(true)
     revokePermission(testPluginId, "docs:provide")
     expect(api.hasPermission("docs:provide")).toBe(false)
+  })
+
+  it("answers the Host's own question in every runtime, from both stores", () => {
+    // `ctx.permissions` does not exist in a Python plugin, so the Host must not
+    // ask through it whether a declared panel may be shown.
+    initializePluginPermissions(testPluginId, ["sync:run"])
+    getPermissionGuard().registerPlugin(testPluginId, ["endpoint:program"])
+    expect(pluginHoldsPermission(testPluginId, "sync:run")).toBe(true)
+    expect(pluginHoldsPermission(testPluginId, "endpoint:program")).toBe(true)
+    expect(pluginHoldsPermission(testPluginId, "git:write")).toBe(false)
+    expect(pluginHoldsPermission("somebody-else", "sync:run")).toBe(false)
   })
 
   it("maps sync permission and honors revocation", () => {

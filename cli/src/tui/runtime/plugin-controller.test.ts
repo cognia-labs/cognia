@@ -627,6 +627,7 @@ describe("plugin binary requirements", () => {
         { name: "terminal-browser", minVersion: "0.19.0" },
         { name: "unknown-custom", minVersion: "1.2.3" },
         { name: "./unsafe --version" },
+        { name: "claude", optional: true },
       ]
       const descriptor = manifest({ requires: { binaries: requirements } })
       const probeBinary = jest.fn(async (name: string, minVersion?: string) => ({
@@ -662,6 +663,7 @@ describe("plugin binary requirements", () => {
       expect(first.overlay.body).toMatch(/terminal-browser.*[Aa]vailable/)
       expect(first.overlay.body).toMatch(/unknown-custom.*1\.2\.3.*[Uu]nverified/)
       expect(first.overlay.body).not.toContain("unsafe")
+      expect(first.overlay.body).not.toContain("claude")
       expect(probeBinary.mock.calls.map(([name]) => name)).toEqual([
         "gh",
         "agent-browser",

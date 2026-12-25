@@ -898,9 +898,10 @@
         "components/settings/common/settings-panel-nav.tsx",
         "components/settings/common/settings-section.tsx",
         "components/settings/common/unsaved-bar.tsx",
+        "components/settings/provider/custom-provider-dialog.tsx",
         "components/settings/provider/dynamic-parameter-form.tsx"
       ],
-      "note": "`api` is the section kit a module's settings section is built with (ADR-0250 §14)."
+      "note": "`api` is the section kit a module's settings section is built with (ADR-0250 §14), and the form that the device page adds a found model service with (ADR-0279)."
     },
     "settings-import": {
       "class": "module"

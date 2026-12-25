@@ -1340,6 +1340,12 @@
     "device_capabilities_report": {
       "to": "host.device.capabilities.report"
     },
+    "discovery_mutate": {
+      "to": "discovery.mutate"
+    },
+    "discovery_read": {
+      "to": "discovery.read"
+    },
     "download_cognia_cli": {
       "to": "cli.download"
     },
@@ -2243,6 +2249,18 @@
     "mcp_set_tool_rules": {
       "to": "mcp.tool_rules.set"
     },
+    "mcp_sign_in": {
+      "to": "mcp.sign_in.control"
+    },
+    "mcp_sign_in_listen": {
+      "to": "mcp.sign_in.callback.open"
+    },
+    "mcp_sign_in_unlisten": {
+      "to": "mcp.sign_in.callback.close"
+    },
+    "mcp_sign_in_wait": {
+      "to": "mcp.sign_in.callback.wait"
+    },
     "memory_append": {
       "to": "memory.append"
     },
@@ -2503,6 +2521,12 @@
     },
     "plugin_enable": {
       "to": "plugin.enable"
+    },
+    "plugin_endpoint_host": {
+      "to": "plugin.endpoint.control"
+    },
+    "plugin_endpoint_sign_in": {
+      "to": "plugin.endpoint.sign_in.control"
     },
     "plugin_fetch_remote_media": {
       "to": "plugin.remote_media.fetch"

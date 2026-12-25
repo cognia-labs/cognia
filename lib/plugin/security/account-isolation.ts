@@ -11,6 +11,9 @@ import { resetPermissionGuard } from "./permission-guard"
 import { blockPluginRuntimeAccount, clearPluginRuntimeAccount } from "./account-runtime-gate"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
 import { clearPermissionRequests } from "./permission-requests"
+import { declineEndpointRequests } from "@/lib/plugin/endpoints/request"
+import { forgetDiscoveryLeases } from "@/lib/plugin/discovery/client"
+import { resetDiscovery } from "@/lib/plugin/discovery/coordinator"
 
 interface PluginAccountTeardownDependencies {
   block: (localAccountId: string) => void
@@ -30,7 +33,10 @@ function defaultDependencies(): PluginAccountTeardownDependencies {
   return {
     block: blockPluginRuntimeAccount,
     rejectPendingConsent: () => getPluginConsentBroker().rejectAllPending(),
-    rejectPendingPermissions: clearPermissionRequests,
+    rejectPendingPermissions: () => {
+      clearPermissionRequests()
+      declineEndpointRequests()
+    },
     settleBoot: settlePluginManagerBoot,
     runtimePluginIds: () =>
       Object.values(usePluginStore.getState().plugins)
@@ -41,7 +47,11 @@ function defaultDependencies(): PluginAccountTeardownDependencies {
     clearPermissionGuard: resetPermissionGuard,
     clearApiPermissions: clearAllPluginApiPermissions,
     disposeManager: disposePluginManager,
-    clearAccount: clearPluginRuntimeAccount,
+    clearAccount: () => {
+      resetDiscovery()
+      forgetDiscoveryLeases()
+      clearPluginRuntimeAccount()
+    },
   }
 }
 

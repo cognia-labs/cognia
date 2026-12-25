@@ -14,6 +14,7 @@ import { Badge } from "@/components/ui/badge"
 import { usePluginDisplayName } from "@/hooks/plugins/use-plugin-display-name"
 import { listPlugins } from "@/lib/db/plugins"
 import { detectCli, satisfiesMinVersion } from "@/lib/cli-bridge/detect-cli"
+import { cn } from "@/lib/utils"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 type ManifestDeps = Pick<
@@ -144,6 +145,11 @@ export function PluginDependencyPanel({ manifest, className, onOpenDependency }:
                       {t("minVersion", { version: bin.minVersion })}
                     </Badge>
                   )}
+                  {bin.optional && (
+                    <Badge variant="outline" className="text-[10px]">
+                      {t("optional")}
+                    </Badge>
+                  )}
                 </div>
                 {!probe ? (
                   <span className="flex items-center gap-1 text-muted-foreground">
@@ -156,7 +162,12 @@ export function PluginDependencyPanel({ manifest, className, onOpenDependency }:
                     {probe.version ?? t("detected")}
                   </span>
                 ) : (
-                  <span className="flex items-center gap-1 text-destructive">
+                  <span
+                    className={cn(
+                      "flex items-center gap-1",
+                      bin.optional ? "text-muted-foreground" : "text-destructive"
+                    )}
+                  >
                     <XCircleIcon className="size-3" />
                     {probe.version ? probe.version : t("notFound")}
                   </span>

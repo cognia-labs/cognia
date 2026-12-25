@@ -43,7 +43,7 @@ import {
   registerDocsProvidersForPlugin,
   unregisterDocsProvidersForPlugin,
 } from "@/lib/plugin/bridge/docs-providers-bridge"
-import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
+import type { PluginContext, PluginManifest } from "@cognia/plugin-contract/types/plugin/plugin"
 import type { PluginTool } from "@cognia/plugin-contract/types/plugin/plugin"
 import type { PluginAssetResolver } from "@/lib/plugin/core/plugin-asset-resolver"
 import {
@@ -134,6 +134,10 @@ import {
   unregisterSessionImportersForPlugin,
 } from "@/lib/plugin/bridge/session-importers-bridge"
 import {
+  registerDiscoverySourcesForPlugin,
+  unregisterDiscoverySourcesForPlugin,
+} from "@/lib/plugin/bridge/discovery-sources-bridge"
+import {
   registerToolRoutesForPlugin,
   unregisterToolRoutesForPlugin,
 } from "@/lib/plugin/bridge/tool-routes-bridge"
@@ -170,6 +174,8 @@ export interface ModuleBridgeContext {
   resolveAsset: PluginAssetResolver
   /** The plugin's already-loaded main-module exports (connectors factories). */
   moduleExports: Record<string, unknown>
+  /** The plugin's own `ctx`, for factories that take it. */
+  pluginContext: PluginContext | undefined
   /** Live permission resolver; reflects revocation without re-enabling. */
   hasPermission: (permission: string) => boolean
   /** Host-owned tool registration used by semantic provider projections. */
@@ -601,6 +607,19 @@ export const MODULE_BRIDGE_CAPABILITIES = {
     unregister: (pluginId) => {
       unregisterSessionImportersForPlugin(pluginId)
     },
+  },
+  "discovery-source": {
+    // `manifest.discoverySources[]` (ADR-0279): what another tool on this Host
+    // already knows, for the device page and the worktree list.
+    key: "discovery-source",
+    manifestField: "discoverySources",
+    register: async (ctx) => {
+      await registerDiscoverySourcesForPlugin(ctx.manifest, ctx.installRoot, {
+        importer: ctx.importer,
+        context: ctx.pluginContext,
+      })
+    },
+    unregister: unregisterDiscoverySourcesForPlugin,
   },
   "tool-route": {
     // Canonical field-driven capability. Declarative `manifest.toolRoutes[]`

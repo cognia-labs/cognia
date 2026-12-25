@@ -39,6 +39,7 @@ pub mod context_menu;
 mod contract;
 pub mod dev_reload;
 pub mod devtools;
+pub mod endpoints;
 pub mod error;
 pub mod executions;
 pub mod fs_watcher;
@@ -163,6 +164,16 @@ pub struct PluginRuntimeState {
     /// Optional method/path rules. No map entry preserves legacy domain-only
     /// behavior; a present empty list denies every request.
     pub network_rules: Arc<RwLock<HashMap<String, Vec<NetworkAccessRule>>>>,
+    /// `manifest.endpoints`, mirrored at load. See `endpoints`.
+    pub(crate) endpoint_declarations: Arc<
+        RwLock<HashMap<String, std::collections::BTreeMap<String, endpoints::MirroredEndpoint>>>,
+    >,
+    /// Held while an endpoint file is read, changed and written back.
+    pub(crate) endpoint_writes: Arc<Mutex<()>>,
+    /// Actions that the user confirmed and that still run, by run id.
+    pub(crate) endpoint_actions: Arc<Mutex<HashMap<String, endpoints::ConfirmedAction>>>,
+    /// Endpoint calls that can be stopped.
+    pub(crate) endpoint_calls: Arc<Mutex<HashMap<String, endpoints::CallSlot>>>,
     pub plugin_install_dir: PathBuf,
     /// Host-owned metadata stored outside every individual plugin directory.
     /// Plugin filesystem grants are never allowed to overlap this tree.
@@ -255,6 +266,10 @@ impl PluginRuntimeState {
             active_account: Arc::new(RwLock::new(None)),
             network_allowlist: Arc::new(RwLock::new(HashMap::new())),
             network_rules: Arc::new(RwLock::new(HashMap::new())),
+            endpoint_declarations: Arc::new(RwLock::new(HashMap::new())),
+            endpoint_writes: Arc::new(Mutex::new(())),
+            endpoint_actions: Arc::new(Mutex::new(HashMap::new())),
+            endpoint_calls: Arc::new(Mutex::new(HashMap::new())),
             plugin_install_dir: install_dir,
             plugin_state_dir,
             fs_watchers: Arc::new(RwLock::new(HashMap::new())),
@@ -298,6 +313,7 @@ impl PluginRuntimeState {
             self.db_connections.write().clear();
             self.db_transactions.write().clear();
             self.managed_ide_connections.write().clear();
+            endpoints::release_actions(self);
             *active = Some(local_account_id);
         }
         Ok(())
@@ -308,6 +324,7 @@ impl PluginRuntimeState {
         self.permissions.write().clear();
         self.shell_processes.write().clear();
         self.db_transactions.write().clear();
+        endpoints::release_actions(self);
         *active = None;
     }
 
@@ -460,6 +477,7 @@ impl PluginRuntimeState {
             .write()
             .retain(|_, record| record.plugin_id != plugin_id);
         self.external_url_schemes.write().remove(plugin_id);
+        endpoints::release_plugin(self, plugin_id);
     }
 
     /// Close every host connection to `plugin_id`'s databases. Whoever replaces
@@ -647,6 +665,7 @@ pub async fn teardown_account_runtimes(
     }
 
     process_ops::kill_all_tracked_processes_for_state(plugins);
+    endpoints::release_all(plugins);
     plugins.fs_watchers.write().clear();
     plugins.shortcuts.write().clear();
     plugins.context_menus.write().clear();

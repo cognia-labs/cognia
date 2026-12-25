@@ -112,6 +112,8 @@ export const HOST_CHOSEN_PARAMS = {
     "path to the VS Code extension host script the plugin runtime launches",
   "plugin_load_vscode.node_binary":
     "path to the Node binary used to launch the extension host sidecar",
+  "plugin_endpoint_sign_in.helper_path":
+    "path to the sign-in helper that the host runs (crates/cognia-companion-rpc/src/mcp_oauth/endpoint.rs)",
 }
 
 /**

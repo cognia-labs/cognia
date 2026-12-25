@@ -79,6 +79,7 @@
     "routing-strategy": "路由策略",
     "scheduler": "调度器",
     "session-importer": "会话导入器",
+    "discovery-source": "其他工具",
     "shared-memory-adapter": "共享记忆适配器",
     "skills": "技能",
     "subagent": "子 Agent",

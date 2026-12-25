@@ -30,7 +30,7 @@ async fn on_blocking_pool<T: Send + 'static>(
         .await
         .map_err(|error| PluginError::Internal(format!("permission ledger task failed: {error}")))?
 }
-const ACCOUNT_STATE_DIR: &str = "accounts";
+pub(crate) const ACCOUNT_STATE_DIR: &str = "accounts";
 const LEDGER_FILE: &str = "permissions.json";
 
 fn open_ledger_dir(
@@ -92,16 +92,19 @@ fn open_ledger_dir(
     }
 }
 
-fn write_ledger(
+/// Replace one file of a plugin's account state. The rename makes the change
+/// whole or absent.
+pub(crate) fn write_account_file(
     state: &PluginRuntimeState,
     plugin_id: &str,
-    grants: &[PermissionGrant],
     local_account_id: &str,
+    file_name: &str,
+    bytes: &[u8],
 ) -> Result<()> {
     let dir = open_ledger_dir(state, plugin_id, true, local_account_id)?.ok_or_else(|| {
         PluginError::Internal("failed to create plugin permission ledger directory".into())
     })?;
-    let temporary = format!(".permissions-{}.tmp", uuid::Uuid::new_v4());
+    let temporary = format!(".{file_name}-{}.tmp", uuid::Uuid::new_v4());
     let mut options = OpenOptions::new();
     options
         .write(true)
@@ -109,15 +112,57 @@ fn write_ledger(
         .follow(FollowSymlinks::No);
     let mut file = dir.open_with(&temporary, &options)?;
     let result = (|| -> Result<()> {
-        file.write_all(&serde_json::to_vec_pretty(grants)?)?;
+        file.write_all(bytes)?;
         file.sync_all()?;
-        dir.rename(&temporary, &dir, LEDGER_FILE)?;
+        dir.rename(&temporary, &dir, file_name)?;
         Ok(())
     })();
     if result.is_err() {
         let _ = dir.remove_file(&temporary);
     }
     result
+}
+
+/// Read one file of a plugin's account state, or `None` when there is none.
+pub(crate) fn read_account_file(
+    state: &PluginRuntimeState,
+    plugin_id: &str,
+    local_account_id: &str,
+    file_name: &str,
+) -> Result<Option<Vec<u8>>> {
+    let Some(dir) = open_ledger_dir(state, plugin_id, false, local_account_id)? else {
+        return Ok(None);
+    };
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No);
+    let mut file = match dir.open_with(file_name, &options) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    if !file.metadata()?.is_file() {
+        return Err(PluginError::InvalidArgument(format!(
+            "plugin account state {file_name} must be a regular file"
+        )));
+    }
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut file, &mut bytes)?;
+    Ok(Some(bytes))
+}
+
+fn write_ledger(
+    state: &PluginRuntimeState,
+    plugin_id: &str,
+    grants: &[PermissionGrant],
+    local_account_id: &str,
+) -> Result<()> {
+    write_account_file(
+        state,
+        plugin_id,
+        local_account_id,
+        LEDGER_FILE,
+        &serde_json::to_vec_pretty(grants)?,
+    )
 }
 
 pub(crate) fn read_ledger(
@@ -132,23 +177,9 @@ fn read_ledger_for_account(
     plugin_id: &str,
     local_account_id: &str,
 ) -> Result<Vec<PermissionGrant>> {
-    let Some(dir) = open_ledger_dir(state, plugin_id, false, local_account_id)? else {
+    let Some(bytes) = read_account_file(state, plugin_id, local_account_id, LEDGER_FILE)? else {
         return Ok(Vec::new());
     };
-    let mut options = OpenOptions::new();
-    options.read(true).follow(FollowSymlinks::No);
-    let mut file = match dir.open_with(LEDGER_FILE, &options) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error.into()),
-    };
-    if !file.metadata()?.is_file() {
-        return Err(PluginError::InvalidArgument(
-            "plugin permission ledger must be a regular file".into(),
-        ));
-    }
-    let mut bytes = Vec::new();
-    std::io::Read::read_to_end(&mut file, &mut bytes)?;
     let grants: Vec<PermissionGrant> = serde_json::from_slice(&bytes)?;
     for grant in &grants {
         if grant.plugin_id != plugin_id {
@@ -254,7 +285,9 @@ pub fn revoke_permission_for_state(
     if permission == "database:write" {
         state.end_db_transactions(&plugin_id);
     }
-    all.insert(plugin_id, next);
+    all.insert(plugin_id.clone(), next);
+    drop(all);
+    crate::endpoints::forget_permission(state, &plugin_id, local_account_id, &permission)?;
     Ok(())
 }
 

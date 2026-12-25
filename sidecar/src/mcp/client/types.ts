@@ -19,6 +19,7 @@ export interface McpServerEntry {
   url?: string
   headers?: Record<string, string>
   allowPrivateNetwork?: boolean
+  trustedOrigin?: string
   timeout?: number
   alwaysLoad?: boolean
   [key: string]: unknown

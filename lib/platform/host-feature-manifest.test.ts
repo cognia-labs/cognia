@@ -296,6 +296,20 @@ describe("host feature manifest", () => {
     }
   })
 
+  it("advertises the discovery commands from desktop and headless hosts only (ADR-0279)", () => {
+    for (const platform of ["tauri", "headless"] as const) {
+      expect(buildLocalHostFeatureManifest({ platform }).features["discovery.sources"]).toEqual({
+        version: 1,
+        operations: ["discovery_read", "discovery_mutate", "mcp_sign_in"],
+      })
+    }
+    for (const platform of ["web", "mobile"] as const) {
+      expect(
+        buildLocalHostFeatureManifest({ platform }).features["discovery.sources"]
+      ).toBeUndefined()
+    }
+  })
+
   it("advertises the versioned Twin draft review operation on execution hosts", () => {
     const manifest = buildLocalHostFeatureManifest({ platform: "tauri" })
 
