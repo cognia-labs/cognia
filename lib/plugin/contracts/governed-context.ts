@@ -30,6 +30,26 @@ const HOST_SUPPORTED_PLATFORMS: Readonly<Record<string, readonly PluginApiPlatfo
   "remoteDesktop.registerProvider": ["web", "mobile"],
 }
 
+/**
+ * Registrations that only add something to a screen. A plugin that declares
+ * headless support usually makes them next to its tools and jobs, so refusing
+ * them there would stop the whole plugin. They do nothing instead. Each one
+ * returns a plain disposer.
+ */
+const SCREEN_REGISTRATIONS: ReadonlySet<string> = new Set([
+  "contextMenu.register",
+  "contextMenu.registerMany",
+  "contextPanels.register",
+  "glance.register",
+  "messagePart.registerPartRenderer",
+  "quickActions.register",
+  "quickActions.registerMany",
+  "shortcuts.register",
+  "shortcuts.registerMany",
+  "tray.register",
+  "tray.registerMany",
+])
+
 export class PluginApiPolicyError extends Error {
   constructor(
     readonly pluginId: string,
@@ -101,6 +121,8 @@ export interface GovernedPluginContextOptions {
   runtime?: PluginApiRuntime
   platform?: PluginApiPlatform
   hasPermission(permission: PluginPermission): boolean
+  /** The manifest says the plugin runs headless, fully or in part. */
+  declaresHeadless?: boolean
   /** Host proof for the private proposal queue, checked on every call. */
   canStageWorkflowProposal?(): boolean
 }
@@ -166,6 +188,14 @@ export function withGovernedPluginContext<T extends object>(
 
           if (!decision.allowed && (decision.mode === "active" || decision.reason === "unmapped")) {
             finish("denied", decision.reason.toUpperCase())
+            if (
+              decision.reason === "platform" &&
+              platform === "headless" &&
+              options.declaresHeadless &&
+              SCREEN_REGISTRATIONS.has(methodId)
+            ) {
+              return () => {}
+            }
             throw new PluginApiPolicyError(
               options.pluginId,
               methodId,

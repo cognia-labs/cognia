@@ -931,6 +931,9 @@ export function createFullPluginContext(
       // is still per-namespace `shadow`, so this changes what is recorded, not
       // what is allowed.
       runtime: pluginApiRuntimeForType(plugin.manifest.type),
+      declaresHeadless: ["supported", "degraded"].includes(
+        plugin.manifest.runtimeCompatibility?.headless?.availability ?? ""
+      ),
       canStageWorkflowProposal: () =>
         plugin.source === "builtin" && canStageRemoteWorkflowProposal(pluginId),
       hasPermission: (permission) => permissionsAPI.hasPermission(permission),

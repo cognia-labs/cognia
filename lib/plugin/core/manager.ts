@@ -124,7 +124,7 @@ import {
   isInherentlyTrustedFrontendSource,
   runsRendererCode,
   readPolicy,
-  writePolicy,
+  writeFrontendTrust,
 } from "@/lib/plugin/core/plugins-policy-storage"
 import { emitPluginConfigChange } from "@/lib/plugin/api/config-api"
 import { clearPluginSecrets } from "@/lib/plugin/api/secrets-api"
@@ -6272,6 +6272,7 @@ export class PluginManager {
           await clearWasmCapabilityGrant(pluginId)
         }
         // Uninstall is terminal: a later install asks afresh.
+        writeFrontendTrust(pluginId, false)
         await forgetPermissionDecisions(pluginId)
         getPluginConsentBroker().clearSessionGrantsForPlugin(pluginId)
         this.registeredSlashCommandsByPlugin.delete(pluginId)
@@ -6703,10 +6704,7 @@ export class PluginManager {
    * matter on the next load while the untrusted code keeps running.
    */
   async setFrontendTrust(pluginId: string, next: boolean): Promise<void> {
-    const policy = readPolicy()
-    const trusted = policy.trustedFrontendPlugins.filter((id) => id !== pluginId)
-    if (next) trusted.push(pluginId)
-    writePolicy({ ...policy, trustedFrontendPlugins: trusted })
+    writeFrontendTrust(pluginId, next)
     if (next) return
 
     const plugin = usePluginStore.getState().plugins[pluginId]

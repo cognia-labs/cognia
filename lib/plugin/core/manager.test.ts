@@ -200,7 +200,7 @@ jest.mock("@/lib/plugin/core/plugins-policy-storage", () => {
   return {
     ...actual,
     readPolicy: jest.fn(() => actual.DEFAULT_POLICY),
-    writePolicy: jest.fn(),
+    writeFrontendTrust: jest.fn(),
   }
 })
 
@@ -368,7 +368,11 @@ import {
 } from "@/lib/plugin/core/plugin-user-overrides"
 import { subscribeAnyPluginConfigChange } from "@/lib/plugin/api/config-api"
 import { contextPanelRegistry } from "@/lib/context-workbench/panel-registry"
-import { DEFAULT_POLICY, readPolicy, writePolicy } from "@/lib/plugin/core/plugins-policy-storage"
+import {
+  DEFAULT_POLICY,
+  readPolicy,
+  writeFrontendTrust,
+} from "@/lib/plugin/core/plugins-policy-storage"
 import {
   getPlugin,
   setPluginEnabled,
@@ -1874,6 +1878,8 @@ describe("PluginManager", () => {
 
       expect(mockClearWasmCapabilityGrant).toHaveBeenCalledWith("demo.wasm")
       expect(jest.mocked(forgetPermissionDecisions)).toHaveBeenCalledWith("demo.wasm")
+      // A package installed later under the same id is not trusted by this one.
+      expect(jest.mocked(writeFrontendTrust)).toHaveBeenCalledWith("demo.wasm", false)
     })
 
     it("installWasmPluginFromLocalFile rejects non-wasm bundles", async () => {
@@ -11620,7 +11626,7 @@ describe("PluginManager", () => {
 
   describe("frontend trust boundary (ADR 0013)", () => {
     const mockReadPolicy = readPolicy as jest.MockedFunction<typeof readPolicy>
-    const mockWritePolicy = writePolicy as jest.MockedFunction<typeof writePolicy>
+    const mockWriteTrust = jest.mocked(writeFrontendTrust)
 
     const createTrustPlugin = (
       id: string,
@@ -11673,7 +11679,7 @@ describe("PluginManager", () => {
     beforeEach(() => {
       mockReadPolicy.mockReset()
       mockReadPolicy.mockImplementation(() => DEFAULT_POLICY)
-      mockWritePolicy.mockReset()
+      mockWriteTrust.mockReset()
     })
 
     it("isFrontendTrusted reflects the persisted trust list", () => {
@@ -11683,19 +11689,15 @@ describe("PluginManager", () => {
       expect(manager.isFrontendTrusted("beta")).toBe(false)
     })
 
-    it("setFrontendTrust(true) adds the id once, even when already trusted", async () => {
+    it("setFrontendTrust saves a grant and a withdrawal for the named plugin", async () => {
       const manager = new PluginManager({ pluginDirectory: "/plugins" })
-      mockReadPolicy.mockReturnValue(withTrusted(["alpha"]))
-      await manager.setFrontendTrust("alpha", true)
-      expect(mockWritePolicy).toHaveBeenCalledWith(withTrusted(["alpha"]))
-    })
-
-    it("setFrontendTrust(false) removes the id and preserves other grants", async () => {
-      const manager = new PluginManager({ pluginDirectory: "/plugins" })
-      mockReadPolicy.mockReturnValue(withTrusted(["alpha", "beta"]))
       mockGetState.mockReturnValue({ plugins: {} })
+      await manager.setFrontendTrust("alpha", true)
       await manager.setFrontendTrust("alpha", false)
-      expect(mockWritePolicy).toHaveBeenCalledWith(withTrusted(["beta"]))
+      expect(mockWriteTrust.mock.calls).toEqual([
+        ["alpha", true],
+        ["alpha", false],
+      ])
     })
 
     it("revoking trust disables a currently enabled gated plugin", async () => {

@@ -170,6 +170,8 @@ if (ctx.capabilities.tauri) {
 }
 ```
 
+在没有屏幕的 Host（`cognia-server`、CLI）上，注册操作不需要这样的分支。清单把 `runtimeCompatibility.headless` 声明为 `supported` 或 `degraded` 时，在那里注册快捷操作、右键菜单、快捷键、托盘项、上下文面板、glance 模块或消息部件渲染器不起作用，只返回一个 disposer。需要在屏幕上执行的调用（例如 `ctx.window.create`）仍会抛出 `PluginApiPolicyError`。
+
 ## 每个插件的自定义设置 UI
 
 在 manifest 加 `configComponent`。host 会在插件设置 tab 里渲染你的组件，**替代**由 `configSchema` 自动生成的表单：

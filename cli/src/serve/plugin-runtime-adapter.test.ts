@@ -342,6 +342,14 @@ it("has nothing left to do when the Host's own uninstall finished first", async 
   await adapter.reconcile({ action: "uninstalled", pluginId: "demo" })
   expect(store.uninstallPlugin).not.toHaveBeenCalled()
 
+  // The same race one step later: unloaded here, removed by the other one.
+  const late = harness()
+  late.store.uninstallPlugin.mockImplementationOnce(async () => {
+    late.store.plugins = {}
+    throw new Error("Plugin not found: demo")
+  })
+  await late.adapter.reconcile({ action: "uninstalled", pluginId: "demo" })
+
   const stuck = harness()
   stuck.manager.unloadPlugin.mockRejectedValueOnce(new Error("teardown failed"))
   await expect(

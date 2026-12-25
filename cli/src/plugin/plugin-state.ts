@@ -7,6 +7,7 @@ import path from "node:path"
 import { randomUUID } from "node:crypto"
 import { createCliFileLock, withCliFileLockSync } from "./file-lock"
 import type { AuthProviderOwnershipStore } from "@/lib/plugin/auth/auth-provider-registry"
+import type { FrontendTrustStore } from "@/lib/plugin/core/plugins-policy-storage"
 import {
   PluginLifecycleRevisionError,
   type PluginLifecycleRecord,
@@ -56,6 +57,8 @@ export interface CliPluginStateDocument {
   lifecycle: Record<string, PluginLifecycleRecord>
   /** Serialized host-owned provider bindings, separate from plugin lifecycle. */
   authProviderOwners?: string
+  /** Plugins trusted to run un-sandboxed JavaScript in this host (ADR 0013). */
+  trustedFrontendPlugins?: string[]
 }
 
 function emptyDocument(): CliPluginStateDocument {
@@ -70,6 +73,7 @@ function loadPluginState(home: string, fs: PluginStateFs): CliPluginStateDocumen
   const parsed = JSON.parse(fs.readText(file)) as {
     lifecycle?: unknown
     authProviderOwners?: string
+    trustedFrontendPlugins?: unknown
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("Plugin state storage is invalid")
@@ -83,6 +87,13 @@ function loadPluginState(home: string, fs: PluginStateFs): CliPluginStateDocumen
     lifecycle,
     ...(Object.hasOwn(parsed, "authProviderOwners")
       ? { authProviderOwners: parsed.authProviderOwners }
+      : {}),
+    ...(Array.isArray(parsed.trustedFrontendPlugins)
+      ? {
+          trustedFrontendPlugins: parsed.trustedFrontendPlugins.filter(
+            (id): id is string => typeof id === "string"
+          ),
+        }
       : {}),
   }
 }
@@ -145,6 +156,27 @@ export function createCliAuthProviderOwnershipStore(
         if (next === current) return
         if (next === null) delete document.authProviderOwners
         else document.authProviderOwners = next
+        writePluginState(home, document, fs, assertHeld)
+      })
+    },
+  }
+}
+
+/** An unreadable file grants nothing. */
+export function createCliFrontendTrustStore(
+  home: string,
+  fs: PluginStateFs = defaultFs
+): FrontendTrustStore {
+  return {
+    read: () => readPluginState(home, fs).trustedFrontendPlugins ?? [],
+    set(pluginId, trusted) {
+      fs.withLock(home, (assertHeld) => {
+        const document = loadPluginState(home, fs)
+        const current = document.trustedFrontendPlugins ?? []
+        if (current.includes(pluginId) === trusted) return
+        document.trustedFrontendPlugins = trusted
+          ? [...current, pluginId]
+          : current.filter((id) => id !== pluginId)
         writePluginState(home, document, fs, assertHeld)
       })
     },

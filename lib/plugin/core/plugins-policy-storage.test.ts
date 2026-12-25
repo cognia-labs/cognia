@@ -5,6 +5,8 @@ import {
   isInherentlyTrustedFrontendSource,
   policyStorage,
   readPolicy,
+  setFrontendTrustStore,
+  writeFrontendTrust,
   writePolicy,
   type PluginsPolicy,
 } from "./plugins-policy-storage"
@@ -68,6 +70,50 @@ describe("plugins-policy-storage", () => {
       JSON.stringify({ trustedFrontendPlugins: "alpha" })
     )
     expect(readPolicy().trustedFrontendPlugins).toEqual([])
+  })
+
+  it("adds a trusted plugin once and withdraws only that one", () => {
+    writePolicy({ ...DEFAULT_POLICY, autoUpdate: true, trustedFrontendPlugins: ["beta"] })
+    writeFrontendTrust("alpha", true)
+    writeFrontendTrust("alpha", true)
+    expect(readPolicy().trustedFrontendPlugins).toEqual(["beta", "alpha"])
+    writeFrontendTrust("beta", false)
+    expect(readPolicy()).toEqual({
+      ...DEFAULT_POLICY,
+      autoUpdate: true,
+      trustedFrontendPlugins: ["alpha"],
+    })
+  })
+
+  describe("with a trust store of the host's own", () => {
+    afterEach(() => setFrontendTrustStore(null))
+
+    it("reads and writes grants there, and the rest of the policy as before", () => {
+      const saved = new Set(["kept"])
+      setFrontendTrustStore({
+        read: () => [...saved],
+        set: (id, trusted) => void (trusted ? saved.add(id) : saved.delete(id)),
+      })
+      writePolicy({ ...DEFAULT_POLICY, autoUpdate: true })
+
+      writeFrontendTrust("alpha", true)
+      // What a restart does: the process storage is gone, the store is not.
+      window.localStorage.clear()
+      expect(readPolicy().trustedFrontendPlugins).toEqual(["kept", "alpha"])
+
+      writeFrontendTrust("kept", false)
+      expect(readPolicy().trustedFrontendPlugins).toEqual(["alpha"])
+    })
+
+    it("reports a grant that could not be saved", () => {
+      setFrontendTrustStore({
+        read: () => [],
+        set: () => {
+          throw new Error("disk full")
+        },
+      })
+      expect(() => writeFrontendTrust("alpha", true)).toThrow("disk full")
+    })
   })
 
   it("swallows storage quota errors on write", () => {

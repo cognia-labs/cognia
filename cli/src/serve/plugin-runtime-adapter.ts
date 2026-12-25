@@ -139,16 +139,15 @@ export function createNodePluginRuntimeAdapter(
       if (!existing) return
       try {
         await manager.unloadPlugin(change.pluginId)
+        await store.uninstallPlugin(change.pluginId, {
+          skipFileRemoval: true,
+          viaManager: false,
+        })
       } catch (error) {
         // An uninstall this Host ran itself publishes the same event and may
-        // finish between the read above and here: nothing is left to do.
-        if (!(await getStore()).plugins[change.pluginId]) return
-        throw error
+        // finish at any point after the read above: nothing is left to do.
+        if ((await getStore()).plugins[change.pluginId]) throw error
       }
-      await store.uninstallPlugin(change.pluginId, {
-        skipFileRemoval: true,
-        viaManager: false,
-      })
       return
     }
 

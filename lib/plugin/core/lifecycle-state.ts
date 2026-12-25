@@ -112,6 +112,27 @@ export class InMemoryPluginLifecycleStateAdapter implements PluginLifecycleState
   }
 }
 
+/**
+ * Copies each saved record to `project`. The headless host keeps its records in
+ * a file, but a paired device reads the plugin rows, so without the copy it
+ * showed every running plugin as switched off. The record is saved by then: a
+ * copy that fails leaves the row as it was.
+ */
+export function withProjectedLifecycle(
+  adapter: PluginLifecycleStateAdapter,
+  project: (pluginId: string, record: PluginLifecycleRecord) => Promise<void>
+): PluginLifecycleStateAdapter {
+  return {
+    read: (pluginId) => adapter.read(pluginId),
+    ...(adapter.preload ? { preload: () => adapter.preload!() } : {}),
+    async write(pluginId, expectedRevision, patch) {
+      const record = await adapter.write(pluginId, expectedRevision, patch)
+      await project(pluginId, record).catch(() => undefined)
+      return record
+    },
+  }
+}
+
 interface PersistentLifecycleRow {
   enabled?: boolean
   status?: string

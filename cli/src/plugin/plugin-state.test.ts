@@ -10,6 +10,7 @@ import { fileLockPath, FileLockLostError, withCliFileLockSync } from "./file-loc
 import {
   pluginStatePath,
   createCliAuthProviderOwnershipStore,
+  createCliFrontendTrustStore,
   createCliPluginLifecycleStateAdapter,
   readPluginState,
   readDisabledPlugins,
@@ -91,6 +92,41 @@ describe("plugin enable/disable state", () => {
 
     expect(second.revision).toBeGreaterThan(first.revision)
     expect(readDisabledPlugins("/home", fs)).toEqual(new Set(["p1"]))
+  })
+})
+
+describe("durable frontend trust", () => {
+  it("keeps grants beside the lifecycle rows and withdraws only the named one", () => {
+    const fs = memFs()
+    setPluginDisabled("/home", "off", true, fs)
+    const trust = createCliFrontendTrustStore("/home", fs)
+    expect(trust.read()).toEqual([])
+
+    trust.set("alpha", true)
+    trust.set("alpha", true)
+    trust.set("beta", true)
+    setPluginDisabled("/home", "off", false, fs)
+    // A second process reads what this one saved.
+    expect(createCliFrontendTrustStore("/home", fs).read()).toEqual(["alpha", "beta"])
+
+    trust.set("alpha", false)
+    expect(trust.read()).toEqual(["beta"])
+    expect(readPluginState("/home", fs).lifecycle.off.intent).toBe("enabled")
+  })
+
+  it("grants nothing from an unreadable file and does not overwrite it", () => {
+    const fs = memFs({ [pluginStatePath("/home")]: "nope" })
+    const trust = createCliFrontendTrustStore("/home", fs)
+    expect(trust.read()).toEqual([])
+    expect(() => trust.set("alpha", true)).toThrow()
+    expect(fs.readText(pluginStatePath("/home"))).toBe("nope")
+  })
+
+  it("ignores entries that are not plugin ids", () => {
+    const fs = memFs({
+      [pluginStatePath("/home")]: JSON.stringify({ trustedFrontendPlugins: ["ok", 1, null] }),
+    })
+    expect(createCliFrontendTrustStore("/home", fs).read()).toEqual(["ok"])
   })
 })
 

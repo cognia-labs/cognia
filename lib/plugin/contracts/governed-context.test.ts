@@ -365,3 +365,53 @@ describe("remoteDesktop web and mobile compatibility (ADR-0234)", () => {
     expect(registerProvider).not.toHaveBeenCalled()
   })
 })
+
+describe("screen registrations on a headless Host", () => {
+  const registrar = (declaresHeadless: boolean, platform: "headless" | "web" = "headless") => {
+    const registerMany = jest.fn((_items: unknown[]) => () => {})
+    const openWindow = jest.fn()
+    const ctx = withGovernedPluginContext(
+      { quickActions: { registerMany }, window: { create: openWindow } },
+      { pluginId: "demo", platform, declaresHeadless, hasPermission: () => true }
+    )
+    return { ctx, registerMany, openWindow }
+  }
+
+  beforeEach(() => audit.mockClear())
+
+  it("does nothing for a plugin that declares headless support, and says so in the audit", () => {
+    const { ctx, registerMany } = registrar(true)
+
+    const dispose = ctx.quickActions.registerMany([{ id: "open" }])
+
+    expect(dispose()).toBeUndefined()
+    expect(registerMany).not.toHaveBeenCalled()
+    expect(audit).toHaveBeenCalledTimes(1)
+    expect(audit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        methodId: "quickActions.registerMany",
+        outcome: "denied",
+        errorCode: "PLATFORM",
+      })
+    )
+  })
+
+  it("still refuses a plugin that does not declare it", () => {
+    const { ctx } = registrar(false)
+    expect(() => ctx.quickActions.registerMany([])).toThrow(
+      'cannot call "quickActions.registerMany": platform'
+    )
+  })
+
+  it("still refuses a call that would have to do something on a screen", () => {
+    const { ctx, openWindow } = registrar(true)
+    expect(() => ctx.window.create()).toThrow('cannot call "window.create": platform')
+    expect(openWindow).not.toHaveBeenCalled()
+  })
+
+  it("registers normally where there is a screen", () => {
+    const { ctx, registerMany } = registrar(true, "web")
+    ctx.quickActions.registerMany([{ id: "open" }])
+    expect(registerMany).toHaveBeenCalledTimes(1)
+  })
+})

@@ -5,6 +5,9 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { HostAuthSecrets } from "@/lib/plugin/auth/connection-credentials"
+import type { PluginLifecycleStateAdapter } from "@/lib/plugin/core/lifecycle-state"
+import { writeFrontendTrust } from "@/lib/plugin/core/plugins-policy-storage"
+import { readPluginState } from "./plugin-state"
 import {
   __resetPluginRuntimeForTesting,
   applyDisabledPluginsToManager,
@@ -45,6 +48,68 @@ describe("installPluginRuntimeShims", () => {
         true
       )
     } finally {
+      if (previous === undefined) delete process.env.COGNIA_HOME
+      else process.env.COGNIA_HOME = previous
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it.each([
+    ["a server Host, whose paired devices read the rows", true, 1],
+    ["the terminal, which has no such devices", false, 0],
+  ])("copies a plugin's running state into its row for %s", async (_label, headless, copies) => {
+    jest.resetModules()
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-runtime-rows-"))
+    const previous = process.env.COGNIA_HOME
+    const globals = globalThis as Record<string, unknown>
+    process.env.COGNIA_HOME = home
+    if (headless) globals.__COGNIA_HEADLESS__ = true
+    const initializePluginManager = jest.fn(async (_config: Record<string, unknown>) => undefined)
+    const updatePlugin = jest.fn(async () => undefined)
+    jest.doMock("@/lib/plugin/core/manager", () => ({ initializePluginManager }))
+    jest.doMock("@/lib/db/plugins", () => ({ updatePlugin }))
+    try {
+      const fresh = await import("./plugin-runtime")
+      await fresh.ensurePluginRuntime({
+        installShims: () => {},
+        installIndexedDb: async () => {},
+        configureGuard: () => {},
+        applyDisabled: () => {},
+        registerDisk: () => {},
+        manifestCount: () => 0,
+      })
+      const adapter = initializePluginManager.mock.calls[0][0]
+        .lifecycleStateAdapter as PluginLifecycleStateAdapter
+      const saved = await adapter.write("demo", 0, { actual: "active" })
+      expect(readPluginState(home).lifecycle.demo).toEqual(saved)
+      expect(updatePlugin).toHaveBeenCalledTimes(copies)
+      if (copies) expect(updatePlugin).toHaveBeenCalledWith("demo", { lifecycle: saved })
+    } finally {
+      jest.dontMock("@/lib/plugin/core/manager")
+      jest.dontMock("@/lib/db/plugins")
+      delete globals.__COGNIA_HEADLESS__
+      if (previous === undefined) delete process.env.COGNIA_HOME
+      else process.env.COGNIA_HOME = previous
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it.each([
+    ["a server Host, which restarts on its own", true, ["demo"]],
+    ["the terminal, where it lasts for the session", false, []],
+  ])("keeps an approval to run code for %s", (_label, headless, kept) => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-runtime-trust-"))
+    const previous = process.env.COGNIA_HOME
+    const globals = globalThis as Record<string, unknown>
+    process.env.COGNIA_HOME = home
+    if (headless) globals.__COGNIA_HEADLESS__ = true
+    try {
+      installPluginRuntimeShims({})
+      writeFrontendTrust("demo", true)
+      expect(readPluginState(home).trustedFrontendPlugins ?? []).toEqual(kept)
+      __resetPluginRuntimeForTesting()
+    } finally {
+      delete globals.__COGNIA_HEADLESS__
       if (previous === undefined) delete process.env.COGNIA_HOME
       else process.env.COGNIA_HOME = previous
       fs.rmSync(home, { recursive: true, force: true })

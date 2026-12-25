@@ -74,7 +74,40 @@ export function policyStorage(): Storage | undefined {
   return Object.getOwnPropertyDescriptor(globalThis, "localStorage")?.value
 }
 
+/**
+ * Keeps the frontend trust grants of the headless host, whose localStorage ends
+ * with the process. The CLI has none: its grants last for one session.
+ */
+export interface FrontendTrustStore {
+  read(): string[]
+  /** Throws when the change could not be saved. */
+  set(pluginId: string, trusted: boolean): void
+}
+
+let frontendTrustStore: FrontendTrustStore | null = null
+
+export function setFrontendTrustStore(store: FrontendTrustStore | null): void {
+  frontendTrustStore = store
+}
+
 export function readPolicy(): PluginsPolicy {
+  const policy = readStoredPolicy()
+  if (!frontendTrustStore) return policy
+  return { ...policy, trustedFrontendPlugins: frontendTrustStore.read() }
+}
+
+/** Grant or withdraw one plugin's frontend trust. */
+export function writeFrontendTrust(pluginId: string, trusted: boolean): void {
+  if (frontendTrustStore) {
+    frontendTrustStore.set(pluginId, trusted)
+    return
+  }
+  const policy = readStoredPolicy()
+  const others = policy.trustedFrontendPlugins.filter((id) => id !== pluginId)
+  writePolicy({ ...policy, trustedFrontendPlugins: trusted ? [...others, pluginId] : others })
+}
+
+function readStoredPolicy(): PluginsPolicy {
   try {
     const raw = policyStorage()?.getItem(POLICY_STORAGE_KEY)
     if (!raw) return DEFAULT_POLICY

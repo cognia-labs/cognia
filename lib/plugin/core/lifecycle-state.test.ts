@@ -3,6 +3,7 @@ import {
   PluginLifecycleRevisionError,
   createPersistentPluginLifecycleStateAdapter,
   deriveLegacyPluginIntent,
+  withProjectedLifecycle,
 } from "./lifecycle-state"
 
 describe("plugin lifecycle state", () => {
@@ -52,6 +53,25 @@ describe("plugin lifecycle state", () => {
 
     expect(written.revision).toBe(1)
     expect(rows.get("example")?.lifecycle).toEqual(written)
+  })
+
+  it("copies every saved record, and only saved ones, to the projection", async () => {
+    const project = jest.fn(async () => undefined)
+    const adapter = withProjectedLifecycle(new InMemoryPluginLifecycleStateAdapter(), project)
+
+    const active = await adapter.write("demo", 0, { actual: "active" })
+    expect(project).toHaveBeenCalledWith("demo", active)
+    await expect(adapter.read("demo")).resolves.toEqual(active)
+
+    await expect(adapter.write("demo", 0, { actual: "error" })).rejects.toBeInstanceOf(
+      PluginLifecycleRevisionError
+    )
+    expect(project).toHaveBeenCalledTimes(1)
+
+    // The record is what counts: a copy that fails does not undo it.
+    project.mockRejectedValueOnce(new Error("database closed"))
+    const stopped = await adapter.write("demo", 1, { actual: "inactive" })
+    await expect(adapter.read("demo")).resolves.toEqual(stopped)
   })
 
   it("uses the host atomic compare-and-write seam when provided", async () => {

@@ -232,6 +232,8 @@ if (ctx.capabilities.tauri) {
 }
 ```
 
+A Host without a screen (`cognia-server`, the CLI) needs no such branch around registrations. When the manifest declares `runtimeCompatibility.headless` as `supported` or `degraded`, registering a quick action, context menu, shortcut, tray item, context panel, glance module or message-part renderer there does nothing and returns a disposer. Calls that act on a screen, such as `ctx.window.create`, still throw `PluginApiPolicyError`.
+
 ## Per-plugin custom settings UI
 
 Add `configComponent` to your manifest. The host renders your component

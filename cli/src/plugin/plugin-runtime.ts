@@ -33,6 +33,8 @@ import {
   releaseAuthProviderOwnership,
   setAuthProviderOwnershipStore,
 } from "@/lib/plugin/auth/auth-provider-registry"
+import { withProjectedLifecycle } from "@/lib/plugin/core/lifecycle-state"
+import { setFrontendTrustStore } from "@/lib/plugin/core/plugins-policy-storage"
 
 import { installFakeIndexedDb } from "../db/bootstrap"
 import { resolveHome } from "../config/load"
@@ -41,6 +43,7 @@ import { createCliAuthSecretStore } from "./auth-secret-store"
 import { createCliFileLock } from "./file-lock"
 import {
   createCliAuthProviderOwnershipStore,
+  createCliFrontendTrustStore,
   createCliPluginLifecycleStateAdapter,
   readDisabledPlugins,
 } from "./plugin-state"
@@ -121,6 +124,8 @@ export function installPluginRuntimeShims(
   installStorageShim(g, "sessionStorage")
   const home = resolveHome(process.env, os.homedir())
   setAuthProviderOwnershipStore(createCliAuthProviderOwnershipStore(home))
+  // A server restarts on its own, so its grants outlive the process.
+  if (isHeadlessHost()) setFrontendTrustStore(createCliFrontendTrustStore(home))
   setHostAuthBackend({
     storeFor: (namespace) => createCliAuthSecretStore(home, namespace),
     lock: createCliFileLock(home),
@@ -306,7 +311,15 @@ async function bootstrap(deps: PluginRuntimeDeps): Promise<PluginRuntimeResult> 
           nodeHostInvoker,
           nodeHostSubscriber,
           startupAdmission: deps.startupAdmission ?? configuredStartupAdmission,
-          lifecycleStateAdapter: createCliPluginLifecycleStateAdapter(home),
+          lifecycleStateAdapter: headless
+            ? withProjectedLifecycle(
+                createCliPluginLifecycleStateAdapter(home),
+                async (pluginId, lifecycle) => {
+                  const { updatePlugin } = await import("@/lib/db/plugins")
+                  await updatePlugin(pluginId, { lifecycle })
+                }
+              )
+            : createCliPluginLifecycleStateAdapter(home),
           hostVersion: APP_VERSION,
           lifecycleFeatures: {
             ledgerV2: true,
@@ -579,5 +592,6 @@ export function __resetPluginRuntimeForTesting(): void {
   stopObservingUninstalls?.()
   stopObservingUninstalls = null
   setAuthProviderOwnershipStore(null)
+  setFrontendTrustStore(null)
   setHostAuthBackend(null)
 }
