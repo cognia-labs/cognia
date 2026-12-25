@@ -5,12 +5,18 @@ import {
   serializeSkill,
   skillFilename,
 } from "./markdown-io"
-import { isTauri } from "@/lib/platform/detect"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import { isHeadlessHost, isTauri } from "@/lib/platform/detect"
 import { readTextFile } from "@tauri-apps/plugin-fs"
 import type { PluginSkillDef } from "@cognia/plugin-contract/types/plugin/plugin-skill"
 
 jest.mock("@/lib/platform/detect", () => ({
   isTauri: jest.fn(() => false),
+  isHeadlessHost: jest.fn(() => false),
+  isCliHost: jest.fn(() => false),
 }))
 jest.mock("@tauri-apps/plugin-fs", () => ({ readTextFile: jest.fn() }))
 
@@ -154,6 +160,7 @@ describe("resolveSkillMarkdown (M4)", () => {
 
   beforeEach(() => {
     mIsTauri.mockReturnValue(false)
+    jest.mocked(isHeadlessHost).mockReturnValue(false)
     jest.mocked(readTextFile).mockReset()
   })
 
@@ -248,6 +255,27 @@ describe("resolveSkillMarkdown (M4)", () => {
       })
     ).resolves.toBe("Run /plugins/local/scripts/check.ts")
     expect(readTextFile).toHaveBeenCalledWith("/plugins/local/SKILL.md")
+  })
+
+  it("reads a plugin's skill from a headless Host's own disk", async () => {
+    jest.mocked(isHeadlessHost).mockReturnValue(true)
+    const root = await mkdtemp(join(tmpdir(), "cognia-plugin-skill-"))
+    try {
+      await mkdir(join(root, "skills"))
+      await writeFile(join(root, "skills", "SKILL.md"), "Run ${CLAUDE_PLUGIN_ROOT}/check.sh")
+      await expect(
+        resolveSkillMarkdown({
+          id: "on-host",
+          name: "On host",
+          description: "Fixture",
+          runtimePluginRoot: root,
+          source: { kind: "local-bundle", path: join(root, "skills") },
+        })
+      ).resolves.toBe(`Run ${root}/check.sh`)
+      expect(readTextFile).not.toHaveBeenCalled()
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   it("treats local-bundle the same as local-folder for body purposes", async () => {

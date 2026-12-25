@@ -12,14 +12,15 @@
 //
 // The loader is deliberately decoupled from disk persistence: nothing
 // here writes to Dexie or the filesystem. That separation keeps the
-// loader reusable across web/mobile (in-memory inline) and Tauri
-// (disk-first) without conditionals.
+// loader reusable across web/mobile (in-memory inline) and hosts with a
+// disk without conditionals.
 
 import type { SkillDraft } from "@/lib/db/skills"
 import type { SkillResourceDraft } from "@/lib/db/skill-resources"
 import type { SkillValidationError } from "@cognia/agent-config-types"
 import { parseBundleManifest, type BundleFlavor } from "./parse"
 import type { CodexOpenaiMeta } from "./codex-yaml"
+import { hostBundleFs } from "./host-fs"
 import { readBundleArchive } from "./walk-zip"
 import { readBundleFolder, type BundleFs } from "./walk-folder"
 
@@ -47,12 +48,10 @@ export interface BundleResult {
   warnings: string[]
 }
 
-/**
- * Read a zip file from disk via the Tauri fs plugin. Imported lazily so
- * this module stays jsdom-safe.
- */
+/** Read a zip file from this host's disk. */
 async function readZipFromDisk(path: string): Promise<Uint8Array> {
-  const fs = await import("@tauri-apps/plugin-fs")
+  const fs = await hostBundleFs()
+  if (!fs) throw new Error(`This runtime cannot read the skill archive at ${path}.`)
   return await fs.readFile(path)
 }
 

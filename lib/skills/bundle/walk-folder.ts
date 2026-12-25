@@ -1,17 +1,18 @@
-// Tauri-side walker for a skill bundle laid out as a regular directory
+// Disk-side walker for a skill bundle laid out as a regular directory
 // (`SKILL.md` + sibling `scripts/` / `references/` / `assets/` /
 // `agents/openai.yaml`). The output shape matches `walk-zip.ts` so the
 // downstream loader can stitch either source into the same draft.
 //
 // The walker reaches the filesystem through a tiny adapter (`BundleFs`)
 // so tests can swap in an in-memory implementation without mocking
-// `@tauri-apps/plugin-fs`. The default adapter is created lazily so the
-// module stays import-safe in jsdom.
+// `@tauri-apps/plugin-fs`. The default adapter (`host-fs.ts`) is created lazily
+// so the module stays import-safe in jsdom.
 
 import type { SkillResourceDraft } from "@/lib/db/skill-resources"
 import type { BundleArchiveReadResult } from "./walk-zip"
 import { MAX_RESOURCES_PER_SKILL, MAX_RESOURCE_BYTES_WEB, validateResourcePath } from "./limits"
 import { inferResourceKind, isCanonicalBundleDir } from "./classify"
+import { hostBundleFs } from "./host-fs"
 
 export interface BundleFsEntry {
   name: string
@@ -106,36 +107,6 @@ export function encodeResource(
   return { encoding: "base64", content: btoa(binary) }
 }
 
-/**
- * Default filesystem adapter backed by `@tauri-apps/plugin-fs`. Imported
- * lazily so this module stays jsdom-safe.
- */
-async function defaultBundleFs(): Promise<BundleFs> {
-  const fs = await import("@tauri-apps/plugin-fs")
-  return {
-    async readDir(path: string) {
-      const entries = await fs.readDir(path)
-      return entries.map((e) => ({
-        name: e.name ?? "",
-        isDirectory: !!e.isDirectory,
-      }))
-    },
-    async readTextFile(path: string) {
-      return await fs.readTextFile(path)
-    },
-    async readFile(path: string) {
-      return await fs.readFile(path)
-    },
-    async exists(path: string) {
-      try {
-        return await fs.exists(path)
-      } catch {
-        return false
-      }
-    },
-  }
-}
-
 interface RecurseAcc {
   resources: Array<Omit<SkillResourceDraft, "skillId">>
   warnings: string[]
@@ -205,14 +176,15 @@ async function recurse(
  * so the loader can compose either source identically.
  *
  * @param rootDir absolute path to the bundle directory
- * @param fsOverride optional filesystem adapter — defaults to Tauri's
- *                   `@tauri-apps/plugin-fs` lazily imported on first use
+ * @param fsOverride optional filesystem adapter — defaults to this host's
+ *                   own (`host-fs.ts`)
  */
 export async function readBundleFolder(
   rootDir: string,
   fsOverride?: BundleFs
 ): Promise<BundleArchiveReadResult> {
-  const fs = fsOverride ?? (await defaultBundleFs())
+  const fs = fsOverride ?? (await hostBundleFs())
+  if (!fs) throw new Error(`This runtime cannot read the skill folder at ${rootDir}.`)
 
   const skillMdPath = joinPath(rootDir, "SKILL.md")
   if (!(await fs.exists(skillMdPath))) {

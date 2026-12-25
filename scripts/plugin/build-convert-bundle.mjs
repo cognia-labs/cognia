@@ -41,7 +41,7 @@ const BANNER = `// GENERATED FILE — do not edit.
 
 /**
  * Modules the converter never executes but that sit on an import path it
- * touches. `skills-io` dynamic-imports the Tauri filesystem plugin and the
+ * touches. `skills-io` dynamic-imports the host's filesystem and the
  * Dexie-backed bundle loader inside `resolveSkillMarkdown`, which the
  * converter does not call; bundling them would drag IndexedDB and the
  * Tauri runtime into a plain Node script.
@@ -83,6 +83,7 @@ const STUBS = {
     "mkdir",
   ]),
   "@/lib/skills/bundle/loader": unavailable("@/lib/skills/bundle/loader", ["loadBundle"]),
+  "@/lib/skills/bundle/host-fs": unavailable("@/lib/skills/bundle/host-fs", ["hostBundleFs"]),
 }
 
 /** Module specifiers that must never appear in the bundle. */

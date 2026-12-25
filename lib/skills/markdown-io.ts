@@ -19,7 +19,6 @@ import matter from "gray-matter"
 import type { Skill, SkillCategory, SkillValidationError } from "@cognia/agent-config-types"
 import type { SkillDraft } from "@/lib/db/skills"
 import type { PluginSkillDef } from "@cognia/plugin-contract/types/plugin/plugin-skill"
-import { isTauri } from "@/lib/platform/detect"
 import { replacePluginRootTokens } from "@/lib/plugin/utils/plugin-root-tokens"
 import { deriveSkillSlug, isValidSkillSlug } from "@/lib/skills/slug"
 
@@ -383,8 +382,9 @@ function parseJsonStringArray(value: string | undefined): string[] | undefined {
  * - `inline`: return the markdown verbatim.
  * - `anthropic-managed`: returns `undefined` (the skill content lives in
  *   Anthropic's container and is referenced by `containerSkillId` instead).
- * - `local-folder` / `local-bundle`: read `<path>/SKILL.md` off disk.
- *   Tauri only. In browser mode this returns `undefined` (the resolver
+ * - `local-folder` / `local-bundle`: read `<path>/SKILL.md` off disk, on the
+ *   desktop, a headless Host and in the CLI (`bundle/host-fs.ts`). In a
+ *   browser or on a phone this returns `undefined` (the resolver
  *   caller filters undefined bodies out of the rendered system prompt, so
  *   the user gets nothing appended rather than an inline `[skill … not
  *   available]` placeholder leaking into Claude's context). A
@@ -408,17 +408,18 @@ export async function resolveSkillMarkdown(def: PluginSkillDef): Promise<string 
       return undefined
     case "local-folder":
     case "local-bundle": {
-      if (!isTauri()) {
+      const { hostBundleFs } = await import("@/lib/skills/bundle/host-fs")
+      const fs = await hostBundleFs()
+      if (!fs) {
         console.warn(
-          `[skills-io] skill "${def.id}" has a ${source.kind} source; dropped in browser mode`
+          `[skills-io] skill "${def.id}" has a ${source.kind} source; dropped where the plugin's files are on another machine`
         )
         return undefined
       }
       try {
-        const { readTextFile } = await import("@tauri-apps/plugin-fs")
         const root = source.path.replace(/[/\\]+$/, "")
         const fullPath = `${root}/SKILL.md`
-        return bindRoot(await readTextFile(fullPath))
+        return bindRoot(await fs.readTextFile(fullPath))
       } catch (err) {
         console.warn(
           `[skills-io] skill "${def.id}" SKILL.md read failed; dropped from prompt: ${err instanceof Error ? err.message : String(err)}`
@@ -427,10 +428,6 @@ export async function resolveSkillMarkdown(def: PluginSkillDef): Promise<string 
       }
     }
     case "archive": {
-      if (!isTauri()) {
-        console.warn(`[skills-io] skill "${def.id}" has an archive source; dropped in browser mode`)
-        return undefined
-      }
       try {
         // Lazy-import to keep the bundle loader out of the chat-send hot
         // path when no plugin ships an archive skill.
