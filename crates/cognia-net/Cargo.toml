@@ -28,8 +28,8 @@ base64.workspace = true
 # probe, stream for http_download's bytes_stream()).
 reqwest = { workspace = true, features = ["http2", "json", "rustls-no-provider", "socks", "stream"] }
 # `macros` for the detect-stage tokio::join!; `fs` for http_download's
-# streamed writes.
-tokio = { workspace = true, features = ["net", "time", "io-util", "rt", "macros", "fs", "sync"] }
+# streamed writes; `process` for the socket listing tools of `listeners`.
+tokio = { workspace = true, features = ["net", "time", "io-util", "rt", "macros", "fs", "process", "sync"] }
 # http_download hashes each chunk as it lands rather than buffering the body.
 sha2.workspace = true
 hex.workspace = true

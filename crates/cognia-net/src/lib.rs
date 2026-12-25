@@ -21,6 +21,8 @@
 //!   network boundaries.
 //! - [`net_meter`] — interface byte counters and a connection-reusing HTTP
 //!   latency probe for the desktop status bar's network readout.
+//! - [`listeners`] — listening TCP sockets of this machine with the process that
+//!   owns them, for dev-server discovery and plugin endpoints.
 //! - [`egress`] — pure allowlist/destination checks and the never-exceptable
 //!   cloud metadata endpoints, shared by every egress filter.
 
@@ -30,6 +32,7 @@ pub mod http_client;
 pub mod http_download;
 pub mod inbound_policy;
 mod line_framer;
+pub mod listeners;
 pub mod ndjson_stream;
 pub mod net_meter;
 mod net_system;
