@@ -82524,6 +82524,8 @@
       },
       "title": "Execution environments",
       "unavailableTitle": "Environments aren't available here",
+      "unclaimed": "No workspace",
+      "unclaimedHint": "No workspace recorded this worktree, and none has it open.",
       "unpin": "Unpin environment"
     },
     "manage": {

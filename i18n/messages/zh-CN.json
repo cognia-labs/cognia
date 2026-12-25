@@ -82524,6 +82524,8 @@
       },
       "title": "执行环境",
       "unavailableTitle": "此处无法查看执行环境",
+      "unclaimed": "未归属",
+      "unclaimedHint": "没有工作区登记过这个工作树，也没有工作区打开它。",
       "unpin": "取消固定环境"
     },
     "manage": {

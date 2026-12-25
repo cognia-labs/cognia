@@ -61,6 +61,8 @@
     "locked": "Locked",
     "makePermanent": "Make environment permanent",
     "open": "Open environment",
+    "unclaimed": "No workspace",
+    "unclaimedHint": "No workspace recorded this worktree, and none has it open.",
     "otherWorkspaces": "{count, plural, one {# environment outside this workspace} other {# environments outside this workspace}}",
     "ownerTypes": {
       "imported": "Imported discovery",

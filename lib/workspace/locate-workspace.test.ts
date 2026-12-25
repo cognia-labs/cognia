@@ -1,4 +1,9 @@
-import { locateWorkspaceForPath, unclaimedPaths, workspaceIdForPath } from "./locate-workspace"
+import {
+  claimCheckouts,
+  locateWorkspaceForPath,
+  unclaimedPaths,
+  workspaceIdForPath,
+} from "./locate-workspace"
 
 function project(id: string, ...paths: string[]) {
   return {
@@ -112,5 +117,75 @@ describe("unclaimedPaths", () => {
 
   it("is empty when everything is already claimed", () => {
     expect(unclaimedPaths(["/src/app", "/src/app/packages/sdk"], [outer, inner])).toEqual([])
+  })
+})
+
+describe("claimCheckouts", () => {
+  const root = (path: string) => ({ id: `root:${path}`, path, isPrimary: true })
+  const claims = (
+    checkouts: { environmentId: string; path: string; projectId?: string | null }[],
+    projects: { id: string; roots: ReturnType<typeof root>[]; isArchived?: boolean }[],
+    rootDir: string | undefined = "/src/app"
+  ) =>
+    Object.fromEntries(claimCheckouts(checkouts, { projectId: "app", rootDir, projects }).entries())
+  const app = { id: "app", roots: [root("/src/app")] }
+
+  it("follows the recorded workspace first", () => {
+    expect(
+      claims(
+        [
+          { environmentId: "mine", path: "/managed/1", projectId: "app" },
+          { environmentId: "theirs", path: "/managed/2", projectId: "docs" },
+        ],
+        [app]
+      )
+    ).toEqual({ mine: "own", theirs: "other" })
+  })
+
+  it("leaves a worktree nobody recorded or opened unclaimed", () => {
+    // The Host answers `null` for a missing id over some transports.
+    expect(
+      claims(
+        [
+          { environmentId: "main", path: "/src/app" },
+          { environmentId: "beside", path: "/src/app-feature" },
+          { environmentId: "inside", path: "/src/app/.worktrees/fix", projectId: null },
+        ],
+        [app]
+      )
+    ).toEqual({ main: "own", beside: "unclaimed", inside: "unclaimed" })
+  })
+
+  it("gives a worktree that is open as another workspace to that workspace", () => {
+    const feature = { id: "feature", roots: [root("/src/app-feature/")] }
+    const row = [{ environmentId: "beside", path: "/src/app-feature" }]
+    expect(claims(row, [app, feature])).toEqual({ beside: "other" })
+    expect(claims(row, [app, { ...feature, isArchived: true }])).toEqual({ beside: "unclaimed" })
+  })
+
+  it("does not let a workspace on a parent folder claim every worktree below it", () => {
+    const everything = { id: "everything", roots: [root("/src")] }
+    expect(
+      claims([{ environmentId: "beside", path: "/src/app-feature" }], [everything, app])
+    ).toEqual({ beside: "unclaimed" })
+  })
+
+  it("prefers this workspace when two workspaces mount the same folder", () => {
+    const twin = { id: "twin", roots: [root("/src/app")] }
+    expect(claims([{ environmentId: "main", path: "/src/app" }], [twin, app])).toEqual({
+      main: "own",
+    })
+  })
+
+  it("owns the checkout its folder lives in, and only the deepest one", () => {
+    const rows = [
+      { environmentId: "main", path: "/src/app" },
+      { environmentId: "nested", path: "/src/app/.worktrees/fix" },
+    ]
+    expect(claims(rows, [], "/src/app/packages/web")).toEqual({ main: "own", nested: "unclaimed" })
+    expect(claims(rows, [], "/src/app/.worktrees/fix/web")).toEqual({
+      main: "unclaimed",
+      nested: "own",
+    })
   })
 })

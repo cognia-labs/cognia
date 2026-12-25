@@ -60,6 +60,11 @@ jest.mock("@/lib/git/commands", () => ({
 jest.mock("@/lib/workspace/open-folder", () => ({
   openPathAsWorkspace: (...args: unknown[]) => openMock(...args),
 }))
+let mockProjects: { id: string; roots: { id: string; path: string; isPrimary: boolean }[] }[] = []
+jest.mock("@/stores/project/project-store", () => ({
+  useProjectStore: (selector: (state: { projects: typeof mockProjects }) => unknown) =>
+    selector({ projects: mockProjects }),
+}))
 
 // The host's verdict per command. Every case but the gate's own runs with
 // everything allowed, which is what the real gate says on a desktop host.
@@ -164,6 +169,7 @@ const prunableManual: WorkspaceEnvironmentSummary = {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockProjects = []
   portLeaseListMock.mockReturnValue({ status: "ready", data: null, error: null })
   listMock.mockResolvedValue([managed, manual, prunableManual])
   pinMock.mockResolvedValue(undefined)
@@ -506,14 +512,65 @@ describe("WorkspaceEnvironmentList — workspace scoping", () => {
     expect(screen.queryByTestId("workspace-environment-theirs")).not.toBeInTheDocument()
     expect(screen.queryByTestId("workspace-environment-unclaimed")).not.toBeInTheDocument()
 
-    // A worktree no project claims is exactly what the user needs in order to
-    // reclaim it, so it stays one click away rather than hidden.
+    // Without a folder the Host answers for the whole machine, so an unowned
+    // worktree may belong to any repository. It stays one click away.
     fireEvent.click(screen.getByTestId("workspace-environments-scope-toggle"))
     expect(screen.getByTestId("workspace-environment-theirs")).toBeInTheDocument()
     expect(screen.getByTestId("workspace-environment-unclaimed")).toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("workspace-environments-scope-toggle"))
     expect(screen.queryByTestId("workspace-environment-theirs")).not.toBeInTheDocument()
+  })
+
+  /**
+   * With a folder the Host answers for that one repository, so a worktree
+   * without an owner is this repository's. Behind the toggle it read as
+   * somebody else's, which hid every worktree another tool had made.
+   */
+  it("lists this repository's unowned worktrees and says that nobody owns them", async () => {
+    listMock.mockResolvedValue([
+      { ...manual, environmentId: "main", path: "/repo", ownership: "main" },
+      { ...managed, environmentId: "mine", workspaceId: "mine", projectId: "project-a" },
+      { ...managed, environmentId: "theirs", workspaceId: "theirs", projectId: "project-b" },
+      { ...manual, environmentId: "unclaimed", path: "/work/feature-a" },
+    ])
+    mockProjects = [
+      { id: "project-a", roots: [{ id: "root-a", path: "/repo", isPrimary: true }] },
+      { id: "project-b", roots: [{ id: "root-b", path: "/other", isPrimary: true }] },
+    ]
+    render(<WorkspaceEnvironmentList projectId="project-a" rootDir="/repo" />)
+
+    const unclaimed = await screen.findByTestId("workspace-environment-unclaimed")
+    expect(within(unclaimed).getByText("unclaimed")).toHaveAttribute("title", "unclaimedHint")
+    for (const id of ["main", "mine"]) {
+      const row = screen.getByTestId(`workspace-environment-${id}`)
+      expect(within(row).queryByText("unclaimed")).not.toBeInTheDocument()
+    }
+
+    expect(screen.queryByTestId("workspace-environment-theirs")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("workspace-environments-scope-toggle"))
+    expect(screen.getByTestId("workspace-environment-theirs")).toBeInTheDocument()
+  })
+
+  it("offers no toggle when every row of the repository is listed already", async () => {
+    listMock.mockResolvedValue([{ ...manual, environmentId: "unclaimed" }])
+    render(<WorkspaceEnvironmentList projectId="project-a" rootDir="/repo" />)
+
+    expect(await screen.findByTestId("workspace-environment-unclaimed")).toBeInTheDocument()
+    expect(screen.queryByTestId("workspace-environments-scope-toggle")).not.toBeInTheDocument()
+  })
+
+  it("keeps a worktree that is open as another workspace behind the toggle", async () => {
+    listMock.mockResolvedValue([{ ...manual, environmentId: "opened", path: "/work/feature-a" }])
+    mockProjects = [
+      { id: "project-a", roots: [{ id: "root-a", path: "/repo", isPrimary: true }] },
+      { id: "project-b", roots: [{ id: "root-b", path: "/work/feature-a", isPrimary: true }] },
+    ]
+    render(<WorkspaceEnvironmentList projectId="project-a" rootDir="/repo" />)
+
+    fireEvent.click(await screen.findByTestId("workspace-environments-scope-toggle"))
+    const row = screen.getByTestId("workspace-environment-opened")
+    expect(within(row).queryByText("unclaimed")).not.toBeInTheDocument()
   })
 
   it("stays machine-wide with no workspace scope, and offers no toggle", async () => {

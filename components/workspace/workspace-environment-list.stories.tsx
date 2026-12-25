@@ -3,6 +3,7 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { WorkspaceEnvironmentList } from "./workspace-environment-list"
 import { setTransport } from "@/lib/tauri/transport-instance"
 import type { WorkspaceEnvironmentSummary } from "@/lib/task-workspace/types"
+import { useProjectStore } from "@/stores/project/project-store"
 
 const ROWS: WorkspaceEnvironmentSummary[] = [
   {
@@ -69,10 +70,10 @@ const ROWS: WorkspaceEnvironmentSummary[] = [
  * a module mock, so the story exercises the same `listWorkspaceEnvironments`
  * path production does.
  */
-function installStubTransport() {
+function installStubTransport(rows = ROWS) {
   setTransport({
     call: async (command: string) =>
-      command === "task_workspace_environment_list" ? (ROWS as never) : (undefined as never),
+      command === "task_workspace_environment_list" ? (rows as never) : (undefined as never),
     subscribe: () => () => {},
   } as never)
 }
@@ -179,4 +180,52 @@ export const EmptyInventory: Story = {
     },
   ],
   args: { presentation: "page", rootDir: "/Users/dev/repos/cognia", showCreate: true },
+}
+
+const SCOPED_ROWS: WorkspaceEnvironmentSummary[] = [
+  ...ROWS.map((row) => (row.workspaceId === "w2" ? { ...row, projectId: "cognia" } : row)),
+  {
+    ...ROWS[1]!,
+    environmentId: "docs",
+    workspaceId: "docs",
+    projectId: "docs",
+    path: "/Users/dev/.cognia/workspaces/docs-17",
+    branch: "agent/17/docs",
+    locked: false,
+  },
+]
+
+/**
+ * The Environments tab: one workspace's view of its repository.
+ *
+ * The main checkout belongs to the workspace, worktrees that nobody recorded
+ * are marked, and another workspace's row waits behind the toggle.
+ */
+export const ScopedToWorkspace: Story = {
+  decorators: [
+    (Story) => {
+      installStubTransport(SCOPED_ROWS)
+      useProjectStore.setState({
+        projects: [
+          {
+            id: "cognia",
+            name: "cognia",
+            roots: [{ id: "root", path: "/Users/dev/repos/cognia", isPrimary: true }],
+          },
+        ] as never,
+      })
+      return (
+        <div className="w-full max-w-[1000px] p-4">
+          <Story />
+        </div>
+      )
+    },
+  ],
+  args: {
+    presentation: "page",
+    sectionVariant: "sheet",
+    projectId: "cognia",
+    rootDir: "/Users/dev/repos/cognia",
+    showCreate: true,
+  },
 }

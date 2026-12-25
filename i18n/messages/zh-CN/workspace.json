@@ -61,6 +61,8 @@
     "locked": "已锁定",
     "makePermanent": "设为永久环境",
     "open": "打开环境",
+    "unclaimed": "未归属",
+    "unclaimedHint": "没有工作区登记过这个工作树，也没有工作区打开它。",
     "otherWorkspaces": "{count, plural, other {另有 # 个环境不属于本工作区}}",
     "ownerTypes": {
       "imported": "导入发现",

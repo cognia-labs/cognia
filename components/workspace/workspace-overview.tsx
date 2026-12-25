@@ -664,8 +664,8 @@ export function WorkspaceOverview({ tab = "overview", onTabChange }: WorkspaceOv
               <>
                 {/* Scoped to this Workspace. It used to list every environment on the
                   machine, which on a laptop with several checked-out projects read
-                  as "this workspace owns all of these". Rows it does not own stay
-                  one click away. */}
+                  as "this workspace owns all of these". Rows of other workspaces
+                  stay one click away. */}
                 <WorkspaceEnvironmentList
                   projectId={workspaceId ?? undefined}
                   // The tab listed every environment and could create none: the only

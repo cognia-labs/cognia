@@ -94,7 +94,9 @@ import { ConsoleSection, type ConsoleSectionVariant } from "@/components/surface
 import { Surface } from "@/components/surface/surface"
 import { formatBytes } from "@/lib/agent/utils"
 import { useSessionStore } from "@/stores/chat/session-store"
+import { useProjectStore } from "@/stores/project/project-store"
 import { cn } from "@/lib/utils"
+import { claimCheckouts } from "@/lib/workspace/locate-workspace"
 import { openPathAsWorkspace } from "@/lib/workspace/open-folder"
 import { useIsPairedWorkspaceClient } from "@/lib/workspace/project-writes"
 import { runWorkspaceUserAction } from "@/lib/task-workspace/user-action"
@@ -113,10 +115,11 @@ export interface WorkspaceEnvironmentListProps {
   sectionVariant?: ConsoleSectionVariant
   rootDir?: string
   /**
-   * Scope the inventory to one Workspace. Rows this project does not own are
-   * counted and reachable behind a toggle rather than hidden: a worktree on
-   * disk that no project claims is exactly what the user needs to see in order
-   * to reclaim it.
+   * Scope the inventory to one Workspace. Rows of other Workspaces are counted
+   * and reachable behind a toggle. With `rootDir`, worktrees that no Workspace
+   * claims are listed and marked: the Host then answers for that repository
+   * only. Without it they may belong to any repository and stay behind the
+   * toggle.
    */
   projectId?: string
   refreshKey?: number
@@ -290,17 +293,22 @@ export function WorkspaceEnvironmentList({
   const [showAllProjects, setShowAllProjects] = useState(false)
   const [query, setQuery] = useState("")
   const [bandFilter, setBandFilter] = useState<BandFilter>("all")
+  const projects = useProjectStore((state) => state.projects)
+  const claims = useMemo(
+    () => (rows && projectId ? claimCheckouts(rows, { projectId, rootDir, projects }) : null),
+    [rows, projectId, rootDir, projects]
+  )
   // Scoping happens here rather than in the query: the host answers with every
-  // environment it knows about, and the count of the ones this Workspace does
-  // not own is itself information — a worktree no project claims is what the
-  // user needs to see in order to reclaim it.
-  const scoped =
-    rows === null || !projectId || showAllProjects
-      ? rows
-      : rows.filter((row) => row.projectId === projectId)
+  // environment it knows about, and how many belong elsewhere is itself
+  // information.
+  const inScope = (row: WorkspaceEnvironmentSummary) => {
+    const claim = claims?.get(row.environmentId)
+    return claim === "own" || (claim === "unclaimed" && Boolean(rootDir))
+  }
+  const scoped = rows === null || !claims || showAllProjects ? rows : rows.filter(inScope)
   // Counted independently of the toggle, so the way back is always offered.
   const otherProjectCount =
-    rows === null || !projectId ? 0 : rows.filter((row) => row.projectId !== projectId).length
+    rows === null || !claims ? 0 : rows.filter((row) => !inScope(row)).length
 
   const trimmedQuery = query.trim().toLowerCase()
   /**
@@ -727,6 +735,11 @@ export function WorkspaceEnvironmentList({
           <div className="min-w-0 truncate pt-0.5 text-[11px] text-muted-foreground">{owner}</div>
         ) : null}
         <div className="flex flex-wrap gap-1 pt-1 empty:hidden">
+          {claims?.get(row.environmentId) === "unclaimed" ? (
+            <Badge variant="outline" title={t("unclaimedHint")}>
+              {t("unclaimed")}
+            </Badge>
+          ) : null}
           {row.locked ? (
             <Badge variant="outline" title={row.lockReason ?? undefined}>
               {t("locked")}

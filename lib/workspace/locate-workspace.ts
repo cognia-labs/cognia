@@ -98,3 +98,57 @@ export function unclaimedPaths<T extends Locatable>(
   }
   return out
 }
+
+/**
+ * Whose checkout a listed environment is, seen from one workspace.
+ * `unclaimed` means that no workspace recorded it and none has it open.
+ */
+export type CheckoutClaim = "own" | "unclaimed" | "other"
+
+interface Checkout {
+  environmentId: string
+  path: string
+  projectId?: string | null
+}
+
+/**
+ * Sort the rows of an environment inventory by {@link CheckoutClaim}.
+ *
+ * Git worktrees that Cognia did not make carry no project id, and neither does
+ * a repository's main checkout, so a missing id alone does not say that nobody
+ * uses the folder. Only an exact root counts for a workspace: one that is open
+ * on a parent folder does not own every worktree below it. Archived workspaces
+ * claim nothing.
+ */
+export function claimCheckouts<T extends Locatable & { isArchived?: boolean }>(
+  checkouts: readonly Checkout[],
+  scope: { projectId: string; rootDir?: string; projects: readonly T[] }
+): Map<string, CheckoutClaim> {
+  const { projectId, rootDir, projects } = scope
+  const live = projects.filter((project) => !project.isArchived)
+  // First, so that it wins a folder that two workspaces mount.
+  const ownFirst = [
+    ...live.filter((project) => project.id === projectId),
+    ...live.filter((project) => project.id !== projectId),
+  ]
+  // A workspace may be open on a folder inside its checkout.
+  const home = workspaceIdForPath(
+    rootDir,
+    checkouts.map(({ environmentId, path }) => ({
+      id: environmentId,
+      roots: [{ id: environmentId, path, isPrimary: true }],
+    }))
+  )
+  return new Map(
+    checkouts.map((checkout): [string, CheckoutClaim] => {
+      const { environmentId } = checkout
+      if (checkout.projectId) {
+        return [environmentId, checkout.projectId === projectId ? "own" : "other"]
+      }
+      if (environmentId === home) return [environmentId, "own"]
+      const located = locateWorkspaceForPath(checkout.path, ownFirst)
+      if (!located?.isRootItself) return [environmentId, "unclaimed"]
+      return [environmentId, located.project.id === projectId ? "own" : "other"]
+    })
+  )
+}
