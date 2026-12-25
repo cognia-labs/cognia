@@ -30,7 +30,11 @@ import {
   createFullPluginContext,
   isFullPluginContext,
 } from "./context"
-import type { Plugin, PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
+import type {
+  Plugin,
+  PluginManifest,
+  PluginPermission,
+} from "@cognia/plugin-contract/types/plugin/index"
 import type { PluginManager } from "./manager"
 import { generateCodeVerifier } from "@cognia/provider-core/providers/oauth"
 import { invoke } from "@tauri-apps/api/core"
@@ -2741,6 +2745,53 @@ describe("createPluginContext", () => {
       // Undeclared → no confirm-tier row → the guard's synchronous fast-path
       // gate rejects the call before it can reach the network.
       expect(() => context.network.get("https://api.example.com/data")).toThrow(PermissionError)
+    })
+
+    describe("ctx.endpoints", () => {
+      type Endpoints = ReturnType<typeof createPluginContext>["endpoints"]
+      const kinds: Array<
+        [string, PluginPermission, string, (endpoints: Endpoints) => Promise<unknown>]
+      > = [
+        ["run", "endpoint:program", "endpoint:run", (e) => e.run("one", ["list"])],
+        ["fetch", "endpoint:http", "endpoint:fetch", (e) => e.fetch("one", "/v1/models")],
+        ["callTool", "endpoint:mcp", "endpoint:authorizeTool", (e) => e.callTool("one", "t", {})],
+      ]
+      const every = kinds.map(([, permission]) => permission)
+
+      const endpointsWith = (permissions: PluginPermission[]) => {
+        resetPermissionGuard()
+        getPermissionGuard().registerPlugin("test-plugin", permissions)
+        mockIsTauri.mockReturnValue(true)
+        // The Host refuses each call, so that none goes on to a real service.
+        ;(invoke as jest.Mock).mockReset().mockRejectedValue(new Error("refused by the Host"))
+        return createPluginContext(createMockPlugin(), mockManager).endpoints
+      }
+      afterEach(() => {
+        ;(invoke as jest.Mock).mockReset().mockResolvedValue(null)
+      })
+
+      it.each(kinds)(
+        "%s needs %s, and no other endpoint permission will do",
+        (_m, own, _a, ask) => {
+          for (const held of [[], every.filter((permission) => permission !== own)]) {
+            const endpoints = endpointsWith(held)
+            expect(() => ask(endpoints)).toThrow(
+              expect.objectContaining({ name: "PermissionError", permission: own })
+            )
+            expect(invoke).not.toHaveBeenCalled()
+          }
+        }
+      )
+
+      it.each(kinds)(
+        "%s reaches the Host with %s alone, without a prompt",
+        async (_m, own, api, ask) => {
+          await expect(ask(endpointsWith([own]))).rejects.toThrow("refused by the Host")
+          expect((invoke as jest.Mock).mock.calls).toEqual([
+            ["plugin_api_invoke", { request: expect.objectContaining({ api }) }],
+          ])
+        }
+      )
     })
 
     it("db query fails closed without the database:read grant", () => {
