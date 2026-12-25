@@ -1,8 +1,8 @@
 /**
  * Node-side GitHub plugin installer for the CLI. The desktop installs via the
  * Rust `plugin_install_from_github` command; the standalone CLI has no Tauri,
- * so this fetches the plugin's directory tree over the public GitHub contents
- * API (reusing `github-source.ts`) and installs it as `~/.cognia/plugins/<id>/`.
+ * so this downloads the plugin's directory through `github-source.ts` and
+ * installs it as `~/.cognia/plugins/<id>/`.
  *
  * Frontend-only — non-frontend manifests are rejected (they need the Tauri host).
  *
@@ -20,15 +20,13 @@ import path from "node:path"
 
 import {
   parseGithubPluginRef,
+  fetchGithubPluginFiles,
   fetchGithubPluginPreview,
-  type GithubPluginRef,
 } from "@/lib/plugin/package/github-source"
 import { isValidPluginId } from "@/lib/plugin/core/validation"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
 import { createRuntimeHasher } from "../runtime/crypto-hasher"
-
-const GITHUB_API = "https://api.github.com"
 
 export interface InstallFs {
   mkdir: (p: string, opts?: { recursive?: boolean }) => Promise<unknown>
@@ -84,54 +82,6 @@ const defaultFs: InstallFs = {
       throw error
     }
   },
-}
-
-interface ContentNode {
-  type?: string
-  path?: string
-  content?: string
-}
-
-function refQuery(ref?: string): string {
-  return ref ? `?ref=${encodeURIComponent(ref)}` : ""
-}
-
-async function ghJson(ref: GithubPluginRef, repoPath: string): Promise<unknown> {
-  const url = `${GITHUB_API}/repos/${ref.owner}/${ref.repo}/contents/${repoPath}${refQuery(ref.ref)}`
-  const res = await fetch(url, { headers: { Accept: "application/vnd.github+json" } })
-  if (res.status === 404) return null
-  if (!res.ok) throw new Error(`GitHub API ${res.status} for ${repoPath || "/"}`)
-  return res.json()
-}
-
-/** Recursively collect files (relative to `base`) under a repo directory. */
-async function walk(
-  ref: GithubPluginRef,
-  dir: string,
-  base: string,
-  out: Array<{ rel: string; repoPath: string }>,
-  signal?: AbortSignal
-): Promise<void> {
-  signal?.throwIfAborted()
-  const listing = await ghJson(ref, dir)
-  if (!Array.isArray(listing)) return
-  for (const node of listing as ContentNode[]) {
-    if (!node.path) continue
-    if (node.type === "file") {
-      const rel = base ? node.path.slice(base.length).replace(/^\/+/, "") : node.path
-      out.push({ rel, repoPath: node.path })
-    } else if (node.type === "dir") {
-      await walk(ref, node.path, base, out, signal)
-    }
-  }
-}
-
-async function fetchFileContent(ref: GithubPluginRef, repoPath: string): Promise<Uint8Array> {
-  const json = (await ghJson(ref, repoPath)) as ContentNode | null
-  if (!json || json.type !== "file" || typeof json.content !== "string") {
-    throw new Error(`not a file: ${repoPath}`)
-  }
-  return Buffer.from(json.content.replace(/\s/g, ""), "base64")
 }
 
 /** A plugin-relative path, refused if it would leave the plugin directory. */
@@ -190,10 +140,7 @@ export async function stageFromGithubRef(
       `${repoRef} now provides plugin "${manifest.id}", not "${deps.expectedId}"; nothing was installed`
     )
   }
-  const baseDir = preview.ref.subdir ?? ""
-
-  const files: Array<{ rel: string; repoPath: string }> = []
-  await walk(preview.ref, baseDir, baseDir, files, signal)
+  const files = await fetchGithubPluginFiles(preview.ref, signal)
 
   await fs.mkdir(stagingRoot(deps.home), { recursive: true })
   const staging = await fs.mkdtemp(path.join(stagingRoot(deps.home), `${manifest.id}-`))
@@ -206,12 +153,9 @@ export async function stageFromGithubRef(
     await fs.writeFile(destPath, content)
   }
   try {
-    for (const file of files) {
+    for (const [rel, content] of files) {
       signal?.throwIfAborted()
-      await write(
-        containedRel(file.rel, "repository file"),
-        await fetchFileContent(preview.ref, file.repoPath)
-      )
+      await write(containedRel(rel, "repository file"), content)
     }
     for (const [rel, content] of Object.entries(preview.generatedFiles)) {
       await write(containedRel(rel, "generated conversion file"), content)

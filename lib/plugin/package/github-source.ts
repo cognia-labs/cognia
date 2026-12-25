@@ -13,6 +13,7 @@
 // WebView — and a user behind a corporate proxy reaches GitHub only through
 // it.
 
+import { decodeBase64 } from "@cognia/plugin-contract/lib/share/encoding"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import { runWithConcurrency } from "@/lib/plugin/core/concurrency"
@@ -237,14 +238,6 @@ export async function resolveGithubCommit(
   return { ...ref, ref: json.sha }
 }
 
-function decodeBase64Utf8(b64: string): string {
-  const clean = b64.replace(/\s/g, "")
-  const binary = atob(clean)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-  return new TextDecoder("utf-8").decode(bytes)
-}
-
 function encodeRepoPath(path: string): string {
   return path.split("/").map(encodeURIComponent).join("/")
 }
@@ -256,7 +249,7 @@ function assertTextSize(path: string, bytes: number): void {
 }
 
 /** One repo file over the contents API. Null when it is absent or not a file. */
-async function fetchGithubContents(ref: GithubPluginRef, path: string): Promise<string | null> {
+async function fetchGithubContents(ref: GithubPluginRef, path: string): Promise<Uint8Array | null> {
   const url = `${GITHUB_API}/repos/${ref.owner}/${ref.repo}/contents/${encodeRepoPath(path)}${refQuery(ref.ref)}`
   const res = await proxyFetch(url, { headers: { Accept: "application/vnd.github+json" } })
   if (res.status === 404) return null
@@ -266,27 +259,29 @@ async function fetchGithubContents(ref: GithubPluginRef, path: string): Promise<
   if (Array.isArray(json) || json.type !== "file" || typeof json.content !== "string") {
     return null
   }
+  // A file over 1 MB answers with empty content and the encoding "none".
   if (json.encoding !== "base64")
     throw new Error(`GitHub file content is incomplete or has unsupported encoding: ${path}`)
-  return decodeBase64Utf8(json.content)
+  return decodeBase64(json.content.replace(/\s/g, ""))
 }
 
-/** Reads a repo file as UTF-8 text, or null when the repository has none at that path. */
-type GithubFileReader = (path: string) => Promise<string | null>
+/** Reads a repo file, or null when the repository has none at that path. */
+type GithubReader<T> = (path: string) => Promise<T | null>
+type GithubFileReader = GithubReader<string>
 
 /**
  * A reader for one repository revision. Files come from the raw host; the
  * contents API answers for the rest of the reader's life once that host fails,
  * because some networks reach only one of the two.
  */
-function githubFileReader(ref: GithubPluginRef): GithubFileReader {
+function githubByteReader(ref: GithubPluginRef): GithubReader<Uint8Array> {
   let rawReachable = true
-  const readRaw = async (path: string): Promise<{ text: string | null } | null> => {
+  const readRaw = async (path: string): Promise<{ bytes: Uint8Array | null } | null> => {
     const url = `${GITHUB_RAW}/${ref.owner}/${ref.repo}/${encodeRepoPath(ref.ref ?? "HEAD")}/${encodeRepoPath(path)}`
     try {
       const res = await proxyFetch(url, { timeout: RAW_TIMEOUT_MS })
-      if (res.status === 404) return { text: null }
-      if (res.ok) return { text: await res.text() }
+      if (res.status === 404) return { bytes: null }
+      if (res.ok) return { bytes: new Uint8Array(await res.arrayBuffer()) }
     } catch {
       // Unreachable: the contents API reports what is wrong if it fails too.
     }
@@ -295,9 +290,18 @@ function githubFileReader(ref: GithubPluginRef): GithubFileReader {
   }
   return async (path) => {
     const raw = rawReachable ? await readRaw(path) : null
-    const text = raw ? raw.text : await fetchGithubContents(ref, path)
-    if (text !== null) assertTextSize(path, new TextEncoder().encode(text).byteLength)
-    return text
+    return raw ? raw.bytes : fetchGithubContents(ref, path)
+  }
+}
+
+/** {@link githubByteReader} for UTF-8 text files of a size a preview may hold. */
+function githubFileReader(ref: GithubPluginRef): GithubFileReader {
+  const read = githubByteReader(ref)
+  return async (path) => {
+    const bytes = await read(path)
+    if (bytes === null) return null
+    assertTextSize(path, bytes.byteLength)
+    return new TextDecoder("utf-8").decode(bytes)
   }
 }
 
@@ -416,10 +420,10 @@ interface FoundManifest {
   text: string
 }
 
-async function readListedFile(read: GithubFileReader, path: string): Promise<string> {
-  const text = await read(path)
-  if (text === null) throw new Error(`plugin source file could not be read completely: ${path}`)
-  return text
+async function readListedFile<T>(read: GithubReader<T>, path: string): Promise<T> {
+  const content = await read(path)
+  if (content === null) throw new Error(`plugin source file could not be read completely: ${path}`)
+  return content
 }
 
 async function findManifestMarker(
@@ -553,6 +557,29 @@ export async function fetchGithubPluginPreview(ref: GithubPluginRef): Promise<Gi
     license,
     ref: { ...pinnedRef, subdir: found.root || undefined },
   }
+}
+
+/**
+ * Every file of the plugin a preview resolved to, byte for byte, by path
+ * inside its directory. For a host without the Rust installer; `ref` is the
+ * preview's own, so what is installed is what was reviewed.
+ */
+export async function fetchGithubPluginFiles(
+  ref: GithubPluginRef,
+  signal?: AbortSignal
+): Promise<Map<string, Uint8Array>> {
+  if (!ref.ref) throw new Error("plugin files are read at a resolved commit only")
+  signal?.throwIfAborted()
+  const root = ref.subdir ?? ""
+  const listed = await listGithubSource(ref, ref.ref, root)
+  const read = githubByteReader(ref)
+  const paths = [...listed].filter(([, entry]) => entry.type === "blob").map(([path]) => path)
+  const files = new Map<string, Uint8Array>()
+  await runWithConcurrency(paths, FILE_READ_CONCURRENCY, async (path) => {
+    signal?.throwIfAborted()
+    files.set(root ? path.slice(root.length + 1) : path, await readListedFile(read, path))
+  })
+  return files
 }
 
 /**

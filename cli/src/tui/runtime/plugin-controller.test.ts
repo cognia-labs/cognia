@@ -293,6 +293,25 @@ describe("buildConsentSummary", () => {
     expect(body).toContain("unsupported in CLI")
     expect(body).toContain("_none_")
   })
+
+  it("says before the install that the host will refuse to enable the plugin, and why", () => {
+    const body = (browser: { availability: string; reason?: string }) =>
+      buildConsentSummary(
+        {
+          id: "p",
+          name: "P",
+          version: "1.0.0",
+          type: "frontend",
+          runtimeCompatibility: { browser },
+        } as unknown as PluginManifest,
+        { ref: "o/r", alreadyInstalled: false }
+      )
+    expect(body({ availability: "blocked", reason: "Needs the desktop vault." })).toContain(
+      "**Can't be enabled in the CLI:** Needs the desktop vault."
+    )
+    expect(body({ availability: "degraded", reason: "No tray." })).not.toContain("Can't be enabled")
+    expect(body({ availability: "supported" })).not.toContain("Can't be enabled")
+  })
 })
 
 describe("pluginReload", () => {

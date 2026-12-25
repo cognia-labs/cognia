@@ -47,6 +47,7 @@ import {
   DANGEROUS_PERMISSIONS,
   PERMISSION_DESCRIPTIONS,
 } from "@/lib/plugin/security/permission-guard"
+import { collectPluginRuntimeProfileDiagnostics } from "@/lib/plugin/core/runtime-compatibility"
 import { compareVersions } from "@/lib/plugin/package/dependency-resolver"
 import { formatGithubPluginRef, parseGithubPluginRef } from "@/lib/plugin/package/github-source"
 import type { CompanionRequirement, Overlay, TuiAction } from "../state/types"
@@ -573,6 +574,17 @@ export function buildPublisherLines(owner?: string, trusted?: boolean): string[]
 
 const INSTALL_CONFIRM_FOOTER = "Press **Enter** to install, **Esc** to cancel."
 
+/**
+ * Why this process's plugin host would refuse to enable `manifest`, by the
+ * host's own check for the profile `plugin-runtime.ts` starts it with. Shown
+ * before the download, because enabling is the last step of an install.
+ */
+function hostIncompatibility(manifest: PluginManifest): string | undefined {
+  return collectPluginRuntimeProfileDiagnostics(manifest, "browser").find(
+    (diagnostic) => diagnostic.severity === "error"
+  )?.message
+}
+
 /** Shared header, unsupported-type warning, optional description, publisher trust, and overwrite note. */
 function buildPluginIntroLines(
   manifest: PluginManifest,
@@ -598,6 +610,9 @@ function buildPluginIntroLines(
       `⚠️ Type \`${manifest.type}\` is **unsupported in CLI** (needs the desktop host).`,
       ""
     )
+  } else {
+    const reason = hostIncompatibility(manifest)
+    if (reason) lines.push(`⚠️ **Can't be enabled in the CLI:** ${reason}`, "")
   }
   if (opts.includeDescription && typeof manifest.description === "string" && manifest.description) {
     lines.push(`> ${manifest.description}`, "")

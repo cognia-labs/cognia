@@ -8,6 +8,7 @@ import {
   bundleFingerprint,
   type InstallFs,
 } from "./install"
+import { GITHUB_RAW, githubRepository, type GithubFiles } from "../test-support/github-repository"
 
 const MANIFEST = JSON.stringify({
   id: "demo.plugin",
@@ -17,40 +18,8 @@ const MANIFEST = JSON.stringify({
   main: "main.js",
 })
 
-/**
- * Fake GitHub contents API. `tree` maps a repo-relative path to either a file's
- * UTF-8 content (string) or a directory listing (array of `{type,path}`). The
- * root listing is keyed by "". Unknown paths 404.
- */
-type Node = string | Array<{ type: "file" | "dir"; path: string }>
-function installGlobalFetch(tree: Record<string, Node>): jest.Mock {
-  const impl = jest.fn(async (url: string) => {
-    if (String(url).includes("/commits/")) {
-      return {
-        status: 200,
-        ok: true,
-        json: async () => ({ sha: "0123456789abcdef0123456789abcdef01234567" }),
-      } as unknown as Response
-    }
-    const m = String(url).match(/contents\/(.*?)(\?|$)/)
-    const p = decodeURIComponent(m ? m[1] : "")
-    const node = tree[p]
-    if (node === undefined) {
-      return { status: 404, ok: false, json: async () => ({}) } as unknown as Response
-    }
-    if (typeof node === "string") {
-      return {
-        status: 200,
-        ok: true,
-        json: async () => ({
-          type: "file",
-          content: Buffer.from(node).toString("base64"),
-          encoding: "base64",
-        }),
-      } as unknown as Response
-    }
-    return { status: 200, ok: true, json: async () => node } as unknown as Response
-  })
+function installGlobalFetch(...repository: Parameters<typeof githubRepository>): jest.Mock {
+  const impl = jest.fn(githubRepository(...repository))
   ;(globalThis as { fetch: unknown }).fetch = impl
   return impl
 }
@@ -105,37 +74,29 @@ describe("installFromGithubRef", () => {
     ;(globalThis as { fetch: unknown }).fetch = realFetch
   })
 
-  it("walks the repo dir and writes the plugin tree under ~/.cognia/plugins/<id>", async () => {
-    installGlobalFetch({
+  it("writes the plugin tree under ~/.cognia/plugins/<id>, whatever its size, for three API requests", async () => {
+    const many = Object.fromEntries(
+      Array.from({ length: 90 }, (_, index) => [`lib/part-${index}.js`, `export default ${index}`])
+    )
+    const fetchMock = installGlobalFetch({
       "plugin.json": MANIFEST,
-      "": [
-        { type: "file", path: "plugin.json" },
-        { type: "file", path: "main.js" },
-        { type: "dir", path: "lib" },
-      ],
       "main.js": "export default { manifest: {}, activate: () => ({}) }",
-      lib: [{ type: "file", path: "lib/util.js" }],
-      "lib/util.js": "export const x = 1",
+      ...many,
     })
     const home = tempHome()
     const result = await installFromGithubRef("owner/repo", { home, fs: recordingFs() })
 
     expect(result.id).toBe("demo.plugin")
     expect(result.dir).toBe(path.join(home, ".cognia", "plugins", "demo.plugin"))
-    expect(treeOf(result.dir)).toEqual(["lib/util.js", "main.js", "plugin.json"])
+    expect(treeOf(result.dir)).toEqual([...Object.keys(many), "main.js", "plugin.json"].sort())
+    const apiRequests = fetchMock.mock.calls.filter(([url]) => String(url).includes("api.github"))
+    expect(apiRequests).toHaveLength(3)
     // The staging area is emptied once the tree is live.
     expect(nodeFs.readdirSync(path.join(home, ".cognia", "plugin-staging"))).toEqual([])
   })
 
   it("returns a stable SHA-256 fingerprint of the installed bundle", async () => {
-    installGlobalFetch({
-      "plugin.json": MANIFEST,
-      "": [
-        { type: "file", path: "plugin.json" },
-        { type: "file", path: "main.js" },
-      ],
-      "main.js": "export default {}",
-    })
+    installGlobalFetch({ "plugin.json": MANIFEST, "main.js": "export default {}" })
     const a = await installFromGithubRef("owner/repo", { home: tempHome() })
     const b = await installFromGithubRef("owner/repo", { home: tempHome() })
     expect(a.fingerprint).toMatch(/^[0-9a-f]{64}$/)
@@ -144,51 +105,7 @@ describe("installFromGithubRef", () => {
 
   it("preserves binary files without UTF-8 decoding", async () => {
     const binary = Buffer.from([0x00, 0xff, 0x80, 0x50, 0x4e, 0x47])
-    const impl = jest.fn(async (url: string) => {
-      if (url.includes("/commits/")) {
-        return {
-          status: 200,
-          ok: true,
-          json: async () => ({ sha: "0123456789abcdef0123456789abcdef01234567" }),
-        } as unknown as Response
-      }
-      const match = url.match(/contents\/(.*?)(\?|$)/)
-      const repoPath = decodeURIComponent(match ? match[1] : "")
-      if (repoPath === "plugin.json") {
-        return {
-          status: 200,
-          ok: true,
-          json: async () => ({
-            type: "file",
-            content: Buffer.from(MANIFEST).toString("base64"),
-            encoding: "base64",
-          }),
-        } as unknown as Response
-      }
-      if (repoPath === "") {
-        return {
-          status: 200,
-          ok: true,
-          json: async () => [
-            { type: "file", path: "plugin.json" },
-            { type: "file", path: "asset.bin" },
-          ],
-        } as unknown as Response
-      }
-      if (repoPath === "asset.bin") {
-        return {
-          status: 200,
-          ok: true,
-          json: async () => ({
-            type: "file",
-            content: binary.toString("base64"),
-            encoding: "base64",
-          }),
-        } as unknown as Response
-      }
-      return { status: 404, ok: false, json: async () => ({}) } as unknown as Response
-    })
-    ;(globalThis as { fetch: unknown }).fetch = impl
+    installGlobalFetch({ "plugin.json": MANIFEST, "asset.bin": binary })
     const result = await installFromGithubRef("owner/repo", { home: tempHome() })
 
     expect(nodeFs.readFileSync(path.join(result.dir, "asset.bin"))).toEqual(binary)
@@ -201,13 +118,6 @@ describe("installFromGithubRef", () => {
         version: "1.0.0",
         skills: "./skills",
       }),
-      "": [
-        { type: "dir", path: ".claude-plugin" },
-        { type: "dir", path: "skills" },
-      ],
-      ".claude-plugin": [{ type: "file", path: ".claude-plugin/plugin.json" }],
-      skills: [{ type: "dir", path: "skills/review" }],
-      "skills/review": [{ type: "file", path: "skills/review/SKILL.md" }],
       "skills/review/SKILL.md": "---\nname: Review\n---\nReview every changed line.",
     })
     const result = await installFromGithubRef("owner/repo", { home: tempHome() })
@@ -235,84 +145,24 @@ describe("installFromGithubRef", () => {
     expect(f1).not.toBe(f3)
   })
 
-  it("propagates a non-404 GitHub API error while fetching file content", async () => {
-    const impl = jest.fn(async (url: string) => {
-      if (String(url).includes("/commits/")) {
-        return {
-          status: 200,
-          ok: true,
-          json: async () => ({ sha: "0123456789abcdef0123456789abcdef01234567" }),
-        } as unknown as Response
-      }
-      const m = String(url).match(/contents\/(.*?)(\?|$)/)
-      const p = decodeURIComponent(m ? m[1] : "")
-      if (p === "plugin.json") {
-        return {
-          status: 200,
-          ok: true,
-          json: async () => ({
-            type: "file",
-            content: Buffer.from(MANIFEST).toString("base64"),
-            encoding: "base64",
-          }),
-        } as unknown as Response
-      }
-      if (p === "") {
-        return {
-          status: 200,
-          ok: true,
-          json: async () => [{ type: "file", path: "main.js" }],
-        } as unknown as Response
-      }
-      // main.js → server error
-      return { status: 500, ok: false, json: async () => ({}) } as unknown as Response
+  it.each([
+    ["the server fails", new Response(null, { status: 500 }), /GitHub API 500/],
+    [
+      "the file is too large for the contents API",
+      Response.json({ type: "file", encoding: "none", content: "" }),
+      /incomplete.*asset\.bin/,
+    ],
+    ["the file is gone", Response.json({ type: "dir" }), /read completely: asset\.bin/],
+  ])("writes nothing when the raw host is blocked and %s", async (_label, response, error) => {
+    installGlobalFetch({ "plugin.json": MANIFEST, "asset.bin": "x" }, (url) => {
+      if (!url.includes("asset.bin")) return undefined
+      return url.startsWith(GITHUB_RAW) ? new Response(null, { status: 503 }) : response
     })
-    ;(globalThis as { fetch: unknown }).fetch = impl
-    await expect(installFromGithubRef("owner/repo", { home: tempHome() })).rejects.toThrow(
-      /GitHub API 500/
-    )
-  })
-
-  it("rejects a listing entry that stops being a file", async () => {
-    const impl = jest.fn(async (url: string) => {
-      if (url.includes("/commits/")) {
-        return {
-          status: 200,
-          ok: true,
-          json: async () => ({ sha: "0123456789abcdef0123456789abcdef01234567" }),
-        } as unknown as Response
-      }
-      const match = url.match(/contents\/(.*?)(\?|$)/)
-      const repoPath = decodeURIComponent(match ? match[1] : "")
-      if (repoPath === "plugin.json") {
-        return {
-          status: 200,
-          ok: true,
-          json: async () => ({
-            type: "file",
-            content: Buffer.from(MANIFEST).toString("base64"),
-            encoding: "base64",
-          }),
-        } as unknown as Response
-      }
-      if (repoPath === "") {
-        return {
-          status: 200,
-          ok: true,
-          json: async () => [{ type: "file", path: "vanished.js" }],
-        } as unknown as Response
-      }
-      return {
-        status: 200,
-        ok: true,
-        json: async () => ({ type: "dir" }),
-      } as unknown as Response
-    })
-    ;(globalThis as { fetch: unknown }).fetch = impl
-
-    await expect(installFromGithubRef("owner/repo", { home: tempHome() })).rejects.toThrow(
-      /could not be read completely: vanished\.js/
-    )
+    const home = tempHome()
+    const fs = recordingFs()
+    await expect(installFromGithubRef("owner/repo", { home, fs })).rejects.toThrow(error)
+    expect(fs.writes.size).toBe(0)
+    expect(nodeFs.existsSync(path.join(home, ".cognia", "plugins"))).toBe(false)
   })
 
   it("rejects a non-frontend plugin as unsupported in CLI", async () => {
@@ -323,7 +173,6 @@ describe("installFromGithubRef", () => {
         version: "1.0.0",
         type: "python",
       }),
-      "": [{ type: "file", path: "plugin.json" }],
     })
     await expect(installFromGithubRef("owner/repo", { home: tempHome() })).rejects.toThrow(
       /unsupported in CLI/i
@@ -333,7 +182,6 @@ describe("installFromGithubRef", () => {
   it("resolves a monorepo subdir + pinned ref and rebases paths", async () => {
     installGlobalFetch({
       "plugins/demo/plugin.json": MANIFEST,
-      "plugins/demo": [{ type: "file", path: "plugins/demo/main.js" }],
       "plugins/demo/main.js": "export default {}",
     })
     const home = tempHome()
@@ -346,32 +194,22 @@ describe("installFromGithubRef", () => {
   })
 
   it.each([
-    { listing: [{ type: "dir", path: "ghost" }], error: /GitHub API 404.*directory ghost/ },
-    { listing: [{ type: "file" }], error: /unsupported or invalid entry/ },
-  ])(
-    "rejects incomplete repository snapshots before writing: $error",
-    async ({ listing, error }) => {
-      installGlobalFetch({
-        "plugin.json": MANIFEST,
-        "": listing as Node,
-      })
-      const fs = recordingFs()
-      await expect(installFromGithubRef("owner/repo", { home: tempHome(), fs })).rejects.toThrow(
-        error
-      )
-      expect(fs.writes.size).toBe(0)
-    }
-  )
+    [{ message: "Server Error" }, /listing is incomplete/],
+    [{ tree: [{ type: "blob" }] }, /unsupported or invalid entry/],
+    [{ tree: [{ type: "blob", mode: "120000", path: "link" }] }, /unsupported.*link/],
+  ])("rejects the repository listing %j before writing", async (listing, error) => {
+    installGlobalFetch({ "plugin.json": MANIFEST }, (url) =>
+      url.includes("/git/trees/") ? Response.json(listing) : undefined
+    )
+    const fs = recordingFs()
+    await expect(installFromGithubRef("owner/repo", { home: tempHome(), fs })).rejects.toThrow(
+      error
+    )
+    expect(fs.writes.size).toBe(0)
+  })
 
   it("writes through the real default fs when none is injected", async () => {
-    installGlobalFetch({
-      "plugin.json": MANIFEST,
-      "": [
-        { type: "file", path: "plugin.json" },
-        { type: "file", path: "main.js" },
-      ],
-      "main.js": "export default {}",
-    })
+    installGlobalFetch({ "plugin.json": MANIFEST, "main.js": "export default {}" })
     const home = nodeFs.mkdtempSync(path.join(os.tmpdir(), "cognia-install-"))
     try {
       const result = await installFromGithubRef("owner/repo", { home })
@@ -389,13 +227,9 @@ describe("staged replacement (PL13, PL15)", () => {
     ;(globalThis as { fetch: unknown }).fetch = realFetch
   })
 
-  function v2Tree(): Record<string, Node> {
+  function v2Tree(): GithubFiles {
     return {
       "plugin.json": JSON.stringify({ ...JSON.parse(MANIFEST), version: "2.0.0" }),
-      "": [
-        { type: "file", path: "plugin.json" },
-        { type: "file", path: "main.js" },
-      ],
       "main.js": "export const v = 2",
     }
   }

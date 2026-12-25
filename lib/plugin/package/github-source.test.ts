@@ -2,6 +2,7 @@ import {
   formatGithubPluginRef,
   parseGithubPluginRef,
   fetchGithubFile,
+  fetchGithubPluginFiles,
   fetchGithubPluginPreview,
   GITHUB_RATE_LIMIT_MESSAGE,
   makeGithubMarketplaceClient,
@@ -31,7 +32,10 @@ function json(body: unknown, init: { status?: number; headers?: Record<string, s
     status,
     headers: new Headers(init.headers),
     json: async () => body,
-    text: async () => (typeof body === "string" ? body : JSON.stringify(body)),
+    arrayBuffer: async () => {
+      const bytes = typeof body === "string" ? Buffer.from(body) : (body as Uint8Array)
+      return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+    },
   } as unknown as Response
 }
 
@@ -489,6 +493,49 @@ describe("fetchGithubFile", () => {
   it("rejects content larger than a text file may be", async () => {
     serve({ "large.md": "\u4e2d".repeat(400_000) })
     await expect(fetchGithubFile(repo, "large.md")).rejects.toThrow(/too large/)
+  })
+})
+
+describe("fetchGithubPluginFiles", () => {
+  const ref = { owner: "a", repo: "b", ref: COMMIT, subdir: "plugins/demo" }
+  const files = {
+    "README.md": "of the repository",
+    "plugins/demo/plugin.json": JSON.stringify(MANIFEST),
+    "plugins/demo/dist/index.js": "export default {}",
+    "plugins/demo/dist/empty.js": "",
+  }
+
+  it("downloads the plugin's own directory for one API request", async () => {
+    const fetchMock = serve(files)
+    const downloaded = await fetchGithubPluginFiles(ref)
+    expect([...downloaded.keys()].sort()).toEqual(["dist/empty.js", "dist/index.js", "plugin.json"])
+    expect(Buffer.from(downloaded.get("dist/index.js")!).toString()).toBe("export default {}")
+    expect(downloaded.get("dist/empty.js")!.byteLength).toBe(0)
+    expect(urls(fetchMock).filter((url) => url.startsWith(API))).toHaveLength(1)
+  })
+
+  it("keeps binary files as they are, larger than a preview may read as text", async () => {
+    const binary = new Uint8Array(1_200_000).fill(0xff)
+    serve(files, (url) => (url.endsWith("empty.js") ? json(binary) : undefined))
+    const downloaded = await fetchGithubPluginFiles(ref)
+    expect(Buffer.compare(downloaded.get("dist/empty.js")!, binary)).toBe(0)
+  })
+
+  it("fails instead of returning an empty file the contents API held back", async () => {
+    serve(files, (url) => {
+      if (url.startsWith(RAW)) return json("", { status: 503 })
+      return url.includes("index.js")
+        ? json({ type: "file", encoding: "none", content: "" })
+        : undefined
+    })
+    await expect(fetchGithubPluginFiles(ref)).rejects.toThrow(/incomplete.*dist\/index\.js/)
+  })
+
+  it("needs a resolved commit and stops once cancelled", async () => {
+    const fetchMock = serve(files)
+    await expect(fetchGithubPluginFiles({ ...ref, ref: undefined })).rejects.toThrow(/commit/)
+    await expect(fetchGithubPluginFiles(ref, AbortSignal.abort())).rejects.toThrow()
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 })
 

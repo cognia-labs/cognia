@@ -3,7 +3,7 @@
  *
  * Headless integration for the `/plugin update` path: drives the controller's
  * REAL default `applyUpdate` seam (staged download + `replaceDiskPlugin`)
- * against a mocked GitHub contents API, a real plugin directory and a real
+ * against a mocked GitHub repository, a real plugin directory and a real
  * `plugin-origins.json` on a tmpdir — the part unit tests stub out. Verifies
  * the tree is replaced whole, the fingerprint changes when content changes,
  * provenance is persisted, and the runtime returns to the state it was in.
@@ -26,6 +26,11 @@ import { runtimeResumeStateOf } from "@/lib/plugin/lifecycle/runtime-state"
 
 import { pluginInstall, pluginUpdate } from "../tui/runtime/plugin-controller"
 import { recordOrigin, getOrigin } from "./plugin-origins"
+import {
+  GITHUB_COMMIT,
+  githubRepository,
+  type GithubFiles,
+} from "../test-support/github-repository"
 import type { HostManager } from "./host"
 import type { TuiAction } from "../tui/state/types"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
@@ -66,36 +71,8 @@ function recordingHost(home: string, status: string) {
   return { host, events }
 }
 
-type Node = string | Array<{ type: "file" | "dir"; path: string }>
-
-/** Any valid 40-hex sha; the preview pins the install to the resolved commit. */
-const HEAD_SHA = "a".repeat(40)
-
-function installFetch(getTree: () => Record<string, Node>): void {
-  ;(globalThis as { fetch: unknown }).fetch = jest.fn(async (url: string) => {
-    // The preview resolves the requested ref to a commit before reading any
-    // contents, so provenance records an immutable sha rather than a branch.
-    if (/\/commits\//.test(String(url))) {
-      return { status: 200, ok: true, json: async () => ({ sha: HEAD_SHA }) } as unknown as Response
-    }
-    const m = String(url).match(/contents\/(.*?)(\?|$)/)
-    const p = decodeURIComponent(m ? m[1] : "")
-    const node = getTree()[p]
-    if (node === undefined)
-      return { status: 404, ok: false, json: async () => ({}) } as unknown as Response
-    if (typeof node === "string") {
-      return {
-        status: 200,
-        ok: true,
-        json: async () => ({
-          type: "file",
-          encoding: "base64",
-          content: Buffer.from(node).toString("base64"),
-        }),
-      } as unknown as Response
-    }
-    return { status: 200, ok: true, json: async () => node } as unknown as Response
-  })
+function installFetch(files: GithubFiles): void {
+  ;(globalThis as { fetch: unknown }).fetch = jest.fn(githubRepository(files))
 }
 
 const manifestText = (version: string) =>
@@ -122,14 +99,10 @@ describe("plugin update — real refetch + origins store", () => {
 
     // Upstream now serves v2.0.0 with new file content.
     const version = "2.0.0"
-    installFetch(() => ({
+    installFetch({
       "plugin.json": manifestText(version),
-      "": [
-        { type: "file", path: "plugin.json" },
-        { type: "file", path: "main.js" },
-      ],
       "main.js": `export default { v: "${version}" }`,
-    }))
+    })
 
     // v1 on disk carries a file v2 no longer ships.
     const dir = path.join(home, ".cognia", "plugins", "demo.plugin")
@@ -169,14 +142,10 @@ describe("plugin update — real refetch + origins store", () => {
     const main = path.join(dir, "main.js")
     nodeFs.writeFileSync(main, "module.exports = { read: () => 1 }")
     nodeFs.writeFileSync(path.join(dir, "plugin.json"), manifestText("1.0.0"))
-    installFetch(() => ({
+    installFetch({
       "plugin.json": manifestText("2.0.0"),
-      "": [
-        { type: "file", path: "plugin.json" },
-        { type: "file", path: "main.js" },
-      ],
       "main.js": "module.exports = { read: () => 2 }",
-    }))
+    })
     const { makeNodeFrontendImporter } = await import("./node-importer")
     const load = makeNodeFrontendImporter()
     let active = await load(main, "demo.plugin")
@@ -198,7 +167,7 @@ describe("plugin update — real refetch + origins store", () => {
     expect(actions[0]).toMatchObject({
       overlay: { body: expect.stringContaining("already installed") },
     })
-    await pluginInstall(`owner/repo --confirmed --pinned owner/repo@${HEAD_SHA}`, deps)
+    await pluginInstall(`owner/repo --confirmed --pinned owner/repo@${GITHUB_COMMIT}`, deps)
     expect(events).toEqual([
       "disable:demo.plugin",
       "unload:demo.plugin",
@@ -211,10 +180,9 @@ describe("plugin update — real refetch + origins store", () => {
 
   it("check-all reports an available update for a stale origin", async () => {
     recordOrigin(home, "demo.plugin", { repoRef: "owner/repo", version: "1.0.0", fingerprint: "x" })
-    installFetch(() => ({
+    installFetch({
       "plugin.json": manifestText("3.0.0"),
-      "": [{ type: "file", path: "plugin.json" }],
-    }))
+    })
     const actions: TuiAction[] = []
     await pluginUpdate("", { roots: [home], home, dispatch: (a) => actions.push(a) })
     expect((actions[0] as { message: string }).message).toMatch(
@@ -296,19 +264,15 @@ describe("lifecycle contract (ADR-0258)", () => {
       scenario.fault === "identity"
         ? JSON.stringify({ ...JSON.parse(manifestText(VERSIONS.to)), id: "other.plugin" })
         : manifestText(VERSIONS.to)
-    installFetch(() => ({
+    installFetch({
       "plugin.json": upstream,
-      "": [
-        { type: "file", path: "plugin.json" },
-        { type: "file", path: "main.js" },
-      ],
       "main.js": `export default { v: "${VERSIONS.to}" }`,
-    }))
+    })
     const controller = new AbortController()
     const serve = globalThis.fetch
     ;(globalThis as { fetch: unknown }).fetch = jest.fn(async (url: string) => {
       // Cancelled while the bundle is still downloading.
-      if (scenario.fault === "cancel" && /contents\/main\.js/.test(String(url))) controller.abort()
+      if (scenario.fault === "cancel" && String(url).endsWith("/main.js")) controller.abort()
       return serve(url)
     })
 
