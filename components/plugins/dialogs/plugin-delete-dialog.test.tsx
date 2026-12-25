@@ -12,6 +12,11 @@ jest.mock("next-intl", () => ({
   },
 }))
 
+const isMirrored = jest.fn(() => false)
+jest.mock("@/lib/plugin/core/mirrored-client", () => ({
+  isMirroredPluginClient: () => isMirrored(),
+}))
+
 import { PluginDeleteDialog } from "./plugin-delete-dialog"
 import en from "@/i18n/messages/en/plugins/delete.json"
 import zh from "@/i18n/messages/zh-CN/plugins/delete.json"
@@ -25,6 +30,17 @@ function deferred() {
 }
 
 describe("PluginDeleteDialog", () => {
+  it.each([
+    [false, "body:Alpha"],
+    [true, "bodyOnHost:Alpha"],
+  ])("says where the plugin is removed from (paired device: %s)", (mirrored, text) => {
+    isMirrored.mockReturnValueOnce(mirrored)
+    render(
+      <PluginDeleteDialog open pluginName="Alpha" onCancel={() => {}} onConfirm={() => {}} />
+    )
+    expect(screen.getByRole("alertdialog")).toHaveTextContent(text)
+  })
+
   it.each([true, false])(
     "renders provider-specific access copy for providesAuth=%s in both locales",
     (providesAuth) => {

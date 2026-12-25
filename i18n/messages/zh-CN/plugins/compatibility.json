@@ -1,5 +1,9 @@
 {
   "blockedLabel": "本端不可用",
+  "blockedOnHost": {
+    "headless": "该插件不能在服务器主机上运行，而本设备连接的正是这样的主机。",
+    "tauri": "该插件不能在所连接的主机上运行。"
+  },
   "blockedTooltip": "该插件未声明对 {host} 运行时的支持，Cognia 不会在本设备上启动它。请改在桌面端打开。",
   "degradedLabel": "本端受限",
   "degradedTooltip": "该插件在 {host} 运行时下的能力会被削减。",
@@ -9,7 +13,13 @@
     "mobile": "移动端",
     "tauri": "桌面端"
   },
-  "installBlocked": "插件安装在桌面端后台执行，需要 Cognia 桌面应用。",
+  "installBlocked": "来自此来源的插件由桌面端后台安装，需要 Cognia 桌面应用。",
   "installBlockedLabel": "为什么这里无法安装",
+  "packageBlocked": {
+    "hostOffline": "所连接的主机不在线，等它恢复后再试。",
+    "hostTooOld": "所连接的主机版本过旧，无法替其他设备执行此操作。请先更新那台主机上的 Cognia。",
+    "noHost": "安装需要写入插件文件，请使用 Cognia 桌面应用，或先连接一台主机。",
+    "notAllowed": "本设备可以使用所连接的主机，但无权管理它。要管理插件，请以所有者设备的身份重新配对。"
+  },
   "runtimeUnavailable": "该插件的运行时在本设备上不可用。"
 }

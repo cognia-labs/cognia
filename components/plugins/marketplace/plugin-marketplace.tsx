@@ -30,6 +30,7 @@ import type {
   PluginMarketplaceEntry,
 } from "@/hooks/plugins/use-plugin-marketplace"
 import { loadPluginMarketplaceClient } from "@/hooks/plugins/use-plugin-marketplace"
+import { usePluginPackageRoute } from "@/hooks/plugins/use-plugin-package-route"
 import { usePluginPreInstall } from "@/hooks/plugins/use-plugin-pre-install"
 import { GitBranchIcon, StarIcon } from "lucide-react"
 import {
@@ -49,7 +50,6 @@ import type {
   GithubMarketplaceEntry,
   MarketplacePreset,
 } from "@/lib/plugin/package/github-marketplace"
-import { canUseTauriInvoke } from "@/lib/native/utils"
 import { PluginMarketplaceCard } from "./plugin-marketplace-card"
 import { PluginMarketplacePresetCard } from "./plugin-marketplace-preset-card"
 import { PluginMarketplaceDetail } from "./plugin-marketplace-detail"
@@ -316,6 +316,7 @@ export function PluginMarketplace() {
   }, [listsExtensions, vscodeClient])
 
   const preInstall = usePluginPreInstall(client)
+  const githubInstall = usePluginPackageRoute("install")
   // A second instance rather than a shared one: the two consent chains are
   // driven by different clients, and only one can have a live target at a time
   // (a dialog is modal), so the dialogs below never both open.
@@ -349,9 +350,8 @@ export function PluginMarketplace() {
   /**
    * A preset install is N sequential `preInstall.install` calls — each member
    * still gets the full conflict/permission/config consent chain through the
-   * ONE dialog already mounted below, just back to back. GitHub installs are
-   * desktop-only (the disk write is a Rust command), same gate as the
-   * single-plugin GitHub dialog.
+   * ONE dialog already mounted below, just back to back. Every member is a
+   * GitHub install, so the gate is the single-plugin GitHub dialog's.
    */
   const runPreset = (preset: MarketplacePreset) => {
     if (presetRun) return
@@ -359,8 +359,8 @@ export function PluginMarketplace() {
       toast.message(t("installerLoading"))
       return
     }
-    if (!canUseTauriInvoke()) {
-      toast.error(t("presets.desktopOnly"))
+    if (githubInstall.blockedText) {
+      toast.error(githubInstall.blockedText)
       return
     }
     setPresetRun({ id: preset.id, completed: 0, total: preset.members.length })

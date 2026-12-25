@@ -1,4 +1,8 @@
-import type { HostFeatureLimits, PersonAgentsManifest } from "@/lib/platform/host-feature-manifest"
+import type {
+  HostFeatureLimits,
+  HostFeatureManifest,
+  PersonAgentsManifest,
+} from "@/lib/platform/host-feature-manifest"
 import { deviceGrantAnswer, deviceLacksCapability } from "@/lib/platform/host-feature-manifest"
 import { getCommandDescriptor } from "@/lib/tauri/command-descriptors"
 import type { RuntimeTarget } from "./runtime-target"
@@ -10,6 +14,8 @@ export interface HostRuntimeSnapshot {
   botAutomation?: true
   /** False when the client and host have no compatible manifest version. */
   compatible: boolean
+  /** The shell the host runs in. A plugin that runs on one may not on the other. */
+  platform?: HostFeatureManifest["platform"]
   /** Exact command operations advertised as implemented and healthy. */
   operations: readonly string[]
   /**

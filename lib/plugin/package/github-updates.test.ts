@@ -179,7 +179,7 @@ describe("stageGithubUpdate", () => {
       details: {
         readme: "# Tool",
         licenseText: undefined,
-        sourceUrl: `https://github.com/acme/store/tree/${NEXT_COMMIT}`,
+        sourceUrl: `https://github.com/acme/store/tree/${NEXT_COMMIT}/plugins/tool`,
       },
     })
     expect(discardStagedPluginUpdate).not.toHaveBeenCalled()

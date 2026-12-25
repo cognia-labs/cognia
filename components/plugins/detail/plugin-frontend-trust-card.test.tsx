@@ -20,12 +20,26 @@ jest.mock("@/lib/plugin/core/manager", () => ({
   }),
 }))
 
+const isMirrored = jest.fn(() => false)
+jest.mock("@/lib/plugin/core/mirrored-client", () => ({
+  isMirroredPluginClient: () => isMirrored(),
+}))
+
 import { PluginFrontendTrustCard } from "./plugin-frontend-trust-card"
 
 describe("PluginFrontendTrustCard", () => {
   beforeEach(() => {
     trustState.clear()
     setFrontendTrust.mockClear()
+    isMirrored.mockReturnValue(false)
+  })
+
+  it("offers no switch on a paired device, whose own list the Host never reads", () => {
+    isMirrored.mockReturnValue(true)
+    const { container } = render(
+      <PluginFrontendTrustCard pluginId="a" type="frontend" source="local" />
+    )
+    expect(container).toBeEmptyDOMElement()
   })
 
   it("renders for an untrusted-source frontend plugin with the blocked hint", () => {

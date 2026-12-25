@@ -25,10 +25,12 @@ import { ShieldAlert } from "lucide-react"
 import { Switch } from "@/components/ui/switch"
 import { Label } from "@/components/ui/label"
 import { getPluginManager } from "@/lib/plugin/core/manager"
-import { isInherentlyTrustedFrontendSource } from "@/lib/plugin/core/plugins-policy-storage"
+import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
+import {
+  isInherentlyTrustedFrontendSource,
+  runsRendererCode,
+} from "@/lib/plugin/core/plugins-policy-storage"
 import type { PluginSource, PluginType } from "@cognia/plugin-contract/types/plugin/index"
-
-const RENDERER_JS_TYPES: readonly PluginType[] = ["frontend", "hybrid"]
 
 const SWITCH_ID = "plugin-frontend-trust-switch"
 const TITLE_ID = "plugin-frontend-trust-title"
@@ -53,7 +55,11 @@ export function PluginFrontendTrustCard({
   // will actually render.
   const applicable =
     !isInherentlyTrustedFrontendSource(source) &&
-    (vscode ? !signedByOpenVsx : RENDERER_JS_TYPES.includes(type))
+    (vscode ? !signedByOpenVsx : runsRendererCode(type)) &&
+    // The Host it runs on keeps the grant: a paired device gives it when it
+    // installs the plugin there, and a switch over this device's own list
+    // would change nothing.
+    !isMirroredPluginClient()
   const key = (name: "title" | "description" | "blockedHint" | "switchAria") =>
     vscode ? (`vscode.${name}` as const) : name
   const [trusted, setTrusted] = useState(() =>

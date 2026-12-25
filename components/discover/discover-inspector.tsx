@@ -81,6 +81,7 @@ import { enqueue } from "@/lib/db/mobile-outbound-queue"
 import { listPlugins } from "@/lib/db/plugins"
 import { createAuthoredWorkflow } from "@/lib/workflow/remote/host-writes"
 import { getDb } from "@/lib/db/schema"
+import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
 import { setPluginEnabledForHost } from "@/lib/plugin/core/set-plugin-enabled-for-host"
 import { setSkillStatus } from "@/lib/db/skills"
 import { connectionsHref, mcpHref, settingsHref } from "@/lib/settings/deep-link"
@@ -512,7 +513,9 @@ function PluginInspector({ plugin }: { plugin: PluginRow }) {
           <AlertDialogHeader>
             <AlertDialogTitle>{tDelete("title")}</AlertDialogTitle>
             <AlertDialogDescription>
-              {tDelete("body", { name: plugin.name || plugin.id })}
+              {tDelete(isMirroredPluginClient() ? "bodyOnHost" : "body", {
+                name: plugin.name || plugin.id,
+              })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

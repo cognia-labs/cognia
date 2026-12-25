@@ -42,6 +42,7 @@ it("uses only healthy v2 operations and explicit device grants", () => {
 
   expect(runtimeHostSnapshotFromManifest(manifest)).toEqual({
     compatible: true,
+    platform: "headless",
     operations: manifest.operations
       .filter((operation) => operation.healthy)
       .map((operation) => operation.name),

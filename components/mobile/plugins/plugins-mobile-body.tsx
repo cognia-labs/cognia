@@ -46,6 +46,7 @@ import { PluginBatchActionsBar } from "@/components/plugins/plugin-batch-actions
 import { PluginConflictDialog } from "@/components/plugins/dialogs/plugin-conflict-dialog"
 import { PluginDeleteDialogHost } from "@/components/plugins/dialogs/plugin-delete-dialog-host"
 import { PluginDetailPane } from "@/components/plugins/detail/plugin-detail-pane"
+import { PluginHostApprovalDialog } from "@/components/plugins/dialogs/plugin-host-approval-dialog"
 import { PluginFilterSheet } from "@/components/plugins/dialogs/plugin-filter-sheet"
 import { PluginImportDialog } from "@/components/plugins/dialogs/plugin-import-dialog"
 import { PluginPermissionReview } from "@/components/plugins/plugin-permission-review"
@@ -147,6 +148,7 @@ function PluginsMobileBodyInner({ showHeader }: { showHeader: boolean }) {
     >
       <PluginPermissionReview />
       <PluginDeleteDialogHost />
+      <PluginHostApprovalDialog />
       <PluginImportDialog />
       <PluginConflictDialog />
       <PluginUpdateDialog

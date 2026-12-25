@@ -1,5 +1,9 @@
 {
   "blockedLabel": "Not available here",
+  "blockedOnHost": {
+    "headless": "This plugin doesn't run on a server Host, which is what this device is connected to.",
+    "tauri": "This plugin doesn't run on the connected Host."
+  },
   "blockedTooltip": "This plugin does not declare support for the {host} runtime, so Cognia will not start it on this device. Open it on the desktop app instead.",
   "degradedLabel": "Limited here",
   "degradedTooltip": "This plugin runs with reduced capability on the {host} runtime.",
@@ -9,7 +13,13 @@
     "mobile": "mobile",
     "tauri": "desktop"
   },
-  "installBlocked": "Installing plugins runs in the desktop backend, so it needs the Cognia desktop app.",
+  "installBlocked": "Plugins from this source are installed by the desktop backend, so this needs the Cognia desktop app.",
   "installBlockedLabel": "Why install isn't available here",
+  "packageBlocked": {
+    "hostOffline": "The connected Host is offline. Try again once it is back.",
+    "hostTooOld": "The connected Host is too old to do this for another device. Update Cognia on it first.",
+    "noHost": "Installing writes plugin files, so it needs the Cognia desktop app or a connected Host.",
+    "notAllowed": "This device may use the connected Host but not administer it. Pair it as an owner device to manage plugins."
+  },
   "runtimeUnavailable": "Its runtime is not available on this device."
 }

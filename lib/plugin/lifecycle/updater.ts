@@ -47,6 +47,8 @@ import { usePluginStore } from "@/stores/plugin-runtime"
 import { prerelease, valid } from "semver"
 import { getPluginMarketplace } from "../package/marketplace"
 import {
+  githubUpdateInfo,
+  judgeGithubReleases,
   lookupGithubReleases,
   stageGithubUpdate,
   type GithubInstallOrigin,
@@ -56,12 +58,6 @@ import { compareVersions } from "../package/dependency-resolver"
 import { loggers } from "../core/logger"
 import { getPluginBackupManager } from "./backup"
 import { getPluginManager } from "../core/manager"
-import {
-  describeWidenedManifestScopes,
-  listWidenedManifestScopes,
-  widenedManifestScopeKey,
-  type WidenedManifestScopeDetails,
-} from "../security/manifest-scope"
 import {
   addApprovedWasmPreopens,
   getGrantedPreopens,
@@ -102,7 +98,15 @@ import {
   type UpdateInfo,
 } from "./update-events"
 
+import {
+  PluginUpdateScopeReviewError,
+  reviewUpdateManifest,
+  type ApprovedUpdateScopeReview,
+  type UpdateScopeReview,
+} from "./update-preflight"
+
 export { PLUGIN_UPDATES_AVAILABLE_EVENT }
+export type { ApprovedUpdateScopeReview, UpdateScopeReview }
 export type { CogsetPin, PluginUpdatesAvailableDetail, UpdateInfo }
 
 /** Pins of the applied cogset, by plugin id. */
@@ -120,29 +124,6 @@ export async function resolveAppliedCogsetPins(): Promise<Map<string, CogsetPin>
     })
   }
   return pins
-}
-
-export interface UpdateScopeReview {
-  pluginId: string
-  targetVersion: string
-  widenedScopes: string[]
-  details: WidenedManifestScopeDetails
-  approvalKey: string
-}
-
-export interface ApprovedUpdateScopeReview {
-  approvalKey: string
-  /** Explicit WASM preopen paths approved for this update; defaults to the widened preopens. */
-  approvedWasmPreopens?: string[]
-}
-
-class PluginUpdateScopeReviewError extends Error {
-  readonly review: UpdateScopeReview
-  constructor(review: UpdateScopeReview) {
-    super(`PLUGIN_UPDATE_PERMISSION_REVIEW_REQUIRED: ${review.widenedScopes.join(", ")}`)
-    this.name = "PluginUpdateScopeReviewError"
-    this.review = review
-  }
 }
 
 interface PluginUpdateOptions {
@@ -667,31 +648,22 @@ export class PluginUpdater {
       }
     }
     for (const { id, version } of plugins) {
-      const { releases, failures } = answers.get(id)!
-      const newest = releases
-        .filter((release) => allowPrerelease || !prerelease(release.version))
-        .sort((a, b) => compareVersions(b.version, a.version))[0]
-      if (newest && this.isNewerVersion(version, newest.version)) {
-        const updateInfo: UpdateInfo = {
-          pluginId: id,
-          currentVersion: version,
-          latestVersion: newest.version,
-          breaking: this.isMajorUpdate(version, newest.version),
-          unsigned: true,
-        }
+      const verdict = judgeGithubReleases(version, answers.get(id)!, allowPrerelease)
+      if (verdict.kind === "update") {
+        const updateInfo = githubUpdateInfo(id, version, verdict.release.version)
         this.pendingUpdates.set(id, updateInfo)
         updates.push(updateInfo)
         checkedIds.add(id)
         continue
       }
-      if (failures.length > 0) {
-        loggers.manager.warn(`[Updater] Failed to check ${id} on GitHub: ${failures.join("; ")}`)
+      if (verdict.kind === "failed") {
+        loggers.manager.warn(`[Updater] Failed to check ${id} on GitHub: ${verdict.message}`)
         failedIds.add(id)
         continue
       }
       this.pendingUpdates.delete(id)
       checkedIds.add(id)
-      if (releases.length === 0) uncheckableIds.add(id)
+      if (verdict.kind === "unlisted") uncheckableIds.add(id)
     }
     return { updates, checkedIds, failedIds, uncheckableIds }
   }
@@ -903,7 +875,7 @@ export class PluginUpdater {
       ) {
         throw new Error(`Staged plugin does not match requested version ${targetVersion}`)
       }
-      const approvedReview = this.validateUpdatePreflight(
+      const approvedReview = reviewUpdateManifest(
         usePluginStore.getState().plugins[pluginId]?.manifest,
         stagedUpdate.manifest,
         options.approvedScopeReview
@@ -1333,64 +1305,6 @@ export class PluginUpdater {
       },
       pluginId
     )
-  }
-
-  private validateUpdatePreflight(
-    current: PluginManifest | undefined,
-    next: PluginManifest,
-    approvedScopeReview?: ApprovedUpdateScopeReview
-  ): UpdateScopeReview | null {
-    if (!current) throw new Error(`Installed plugin manifest is unavailable for ${next.id}`)
-    // A permission the user already granted is only as wide as the scope the
-    // manifest attaches to it, so a wider command, file, WASM preopen or
-    // network scope needs the same review as a new permission. Restoring the
-    // runtime afterwards syncs whatever this manifest declares, so nothing wider
-    // may get past here unless explicitly approved for this exact diff.
-    const widened = listWidenedManifestScopes(current, next)
-    let matchedReview: UpdateScopeReview | null = null
-    if (widened.length > 0) {
-      const details = describeWidenedManifestScopes(current, next)
-      const review: UpdateScopeReview = {
-        pluginId: next.id,
-        targetVersion: next.version,
-        widenedScopes: widened,
-        details,
-        approvalKey: widenedManifestScopeKey(next.version, details),
-      }
-      if (!approvedScopeReview || approvedScopeReview.approvalKey !== review.approvalKey) {
-        throw new PluginUpdateScopeReviewError(review)
-      }
-      matchedReview = review
-    }
-
-    const currentTables = new Map(
-      (current.dexie?.tables || []).map((table) => [table.name, table.schema])
-    )
-    const nextTables = new Map(
-      (next.dexie?.tables || []).map((table) => [table.name, table.schema])
-    )
-    const destructiveSchemaChange = [...currentTables].some(
-      ([name, schema]) => nextTables.get(name) !== schema
-    )
-    if (!destructiveSchemaChange) return matchedReview
-
-    const currentMajor = Number.parseInt(current.version.split(".")[0] || "", 10)
-    const nextMajor = Number.parseInt(next.version.split(".")[0] || "", 10)
-    if (
-      !Number.isInteger(currentMajor) ||
-      !Number.isInteger(nextMajor) ||
-      nextMajor <= currentMajor
-    ) {
-      throw new Error(
-        "PLUGIN_UPDATE_MIGRATION_REQUIRED: destructive Dexie schema changes require a new major version"
-      )
-    }
-    if (!next.dexie?.migrations?.some((migration) => migration.toVersion === nextMajor)) {
-      throw new Error(
-        `PLUGIN_UPDATE_MIGRATION_REQUIRED: no migration targets schema version ${nextMajor}`
-      )
-    }
-    return matchedReview
   }
 
   private async requiresRestart(): Promise<boolean> {

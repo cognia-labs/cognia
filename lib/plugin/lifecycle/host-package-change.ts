@@ -47,6 +47,8 @@ import { z } from "zod"
 import { isHeadlessHost } from "@/lib/platform/detect"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 
+import { runsRendererCode } from "../core/plugins-policy-storage"
+import type { recordGithubInstall } from "../origin/github-install-record"
 import { PluginInstallCancelledError, throwIfInstallCancelled } from "./install-cancellation"
 import {
   packageOwnerOf,
@@ -92,6 +94,11 @@ const requestSchemas = {
       repo: z.string().min(1),
       gitRef: z.string().nullish(),
       subdir: z.string().nullish(),
+      // The manifest and entry files made for a plugin of another ecosystem.
+      generatedFiles: z.record(z.string(), z.string()).nullish(),
+      // The person was told that this plugin runs unsandboxed JavaScript here
+      // and trusts it to (ADR 0013).
+      trustFrontend: z.boolean().nullish(),
       deferCommit: z.boolean().nullish(),
       execution: executionSchema,
     })
@@ -133,7 +140,10 @@ export class HostPackageChangeError extends Error {
 }
 
 /** The plugin manager, as far as these commands use it. `PluginManager` satisfies it. */
-export type HostPackageManager = Parameters<typeof packageOwnerOf>[0]
+export type HostPackageManager = Parameters<typeof packageOwnerOf>[0] & {
+  isFrontendTrusted(pluginId: string): boolean
+  setFrontendTrust(pluginId: string, next: boolean): Promise<void>
+}
 
 export interface HostPackageChangeDeps {
   manager: HostPackageManager
@@ -152,6 +162,8 @@ export interface HostPackageChangeDeps {
     removePackage: () => Promise<void>,
     purgeData: boolean
   ) => Promise<void>
+  /** Write down where a committed GitHub install came from, so it can be updated. */
+  recordGithubInstall?: typeof recordGithubInstall
   /**
    * Tell the headless Node backend's reconciler that the `plugin://runtime-changed`
    * event this change publishes is already applied. Returns a cancel for a
@@ -277,6 +289,10 @@ export async function hostPackageChangeDeps(): Promise<HostPackageChangeDeps> {
     import("@/lib/tauri"),
   ])
   const manager = getPluginManager()
+  const recordInstall: HostPackageChangeDeps["recordGithubInstall"] = async (...args) => {
+    const { recordGithubInstall } = await import("../origin/github-install-record")
+    await recordGithubInstall(...args)
+  }
   const uninstall: HostPackageChangeDeps["uninstall"] = async (
     pluginId,
     removePackage,
@@ -300,6 +316,7 @@ export async function hostPackageChangeDeps(): Promise<HostPackageChangeDeps> {
         }
       },
       uninstall,
+      recordGithubInstall: recordInstall,
     }
   }
   if (isHeadlessHost()) {
@@ -312,6 +329,7 @@ export async function hostPackageChangeDeps(): Promise<HostPackageChangeDeps> {
         await headlessRegistration(pluginId)
       },
       uninstall,
+      recordGithubInstall: recordInstall,
       expectRuntimeEvent,
     }
   }
@@ -362,7 +380,10 @@ async function replace<T>(
   deps: HostPackageChangeDeps,
   pluginId: string,
   commit: (landed: () => void) => Promise<T>,
-  signal: AbortSignal | undefined
+  signal: AbortSignal | undefined,
+  // A device installing a plugin on its Host means it to run, as the
+  // headless reconcile always did; a disabled intent still wins.
+  whenNew: RuntimeResumeState = "enabled"
 ): Promise<{ result: T; runtime: RuntimeResumeState }> {
   let cancelExpectation: (() => void) | undefined
   let committed = false
@@ -388,9 +409,7 @@ async function replace<T>(
         }
       },
       register: () => deps.register(pluginId),
-      // A device installing a plugin on its Host means it to run, as the
-      // headless reconcile always did; a disabled intent still wins.
-      whenNew: "enabled",
+      whenNew,
       reason: REASON,
     })
   } catch (error) {
@@ -411,15 +430,21 @@ async function replace<T>(
 interface StagedGithubInstall {
   manifest: PluginManifest
   transactionId?: string | null
+  readme?: string | null
+  licenseText?: string | null
+  repo: string
+  gitRef?: string | null
   [key: string]: unknown
 }
 
 async function installFromGithub(
   owner: PackageReplacementOwner,
   deps: HostPackageChangeDeps,
-  request: Omit<z.infer<(typeof requestSchemas)["plugin_install_from_github"]>, "execution">,
+  asked: Omit<z.infer<(typeof requestSchemas)["plugin_install_from_github"]>, "execution">,
   signal: AbortSignal | undefined
 ): Promise<unknown> {
+  // This Host's own policy, not something the native download knows.
+  const { trustFrontend, ...request } = asked
   throwIfInstallCancelled(signal)
   // Staging only: nothing on disk under a plugin changes. The caller learns
   // of the transaction from the answer, so a cancelled one is discarded here.
@@ -466,6 +491,9 @@ async function installFromGithub(
   // the staged files, and nobody else knows of them. From the commit on,
   // `rollBack` settles the transaction.
   let commitReached = false
+  let confirmed = false
+  const needsTrust =
+    runsRendererCode(staged.manifest.type) && !deps.manager.isFrontendTrusted(pluginId)
   try {
     const version = staged.manifest.version
     if (!version) {
@@ -495,9 +523,17 @@ async function installFromGithub(
           { cause: error }
         )
       }
+      confirmed = true
+      // Before the runtime starts: the manager refuses untrusted renderer code.
+      if (needsTrust && trustFrontend) await deps.manager.setFrontendTrust(pluginId, true)
     }
-    await replace(owner, deps, pluginId, commit, signal)
+    // Starting it untrusted could only fail, and a restart would not help.
+    const whenNew = needsTrust && !trustFrontend ? "stopped" : "enabled"
+    await replace(owner, deps, pluginId, commit, signal, whenNew)
+    await deps.recordGithubInstall?.(staged, { subdir: request.subdir })
   } catch (error) {
+    // A confirmed package that could not start is still what is installed.
+    if (confirmed) await deps.recordGithubInstall?.(staged, { subdir: request.subdir })
     if (commitReached) throw error
     try {
       await deps.native("plugin_discard_staged_update", transaction)
@@ -596,6 +632,8 @@ async function changePackage(
         await d.native(command, request)
       }
       await d.uninstall(request.pluginId, removePackage, request.purgeData === true)
+      // The trust was for the package that is gone.
+      await d.manager.setFrontendTrust(request.pluginId, false)
       return null
     }
   }

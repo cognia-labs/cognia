@@ -11,7 +11,7 @@
 // store (Dexie); only the four governance/signature/update flags live here.
 
 import type { PluginPointGovernanceMode } from "@/lib/plugin/contracts/plugin-points"
-import type { PluginSource } from "@cognia/plugin-contract/types/plugin/index"
+import type { PluginSource, PluginType } from "@cognia/plugin-contract/types/plugin/index"
 import { isCliHost, isHeadlessHost } from "@/lib/platform/detect"
 
 export const POLICY_STORAGE_KEY = "cognia.plugins.policy"
@@ -39,6 +39,11 @@ export interface PluginsPolicy {
  */
 export function isInherentlyTrustedFrontendSource(source: PluginSource): boolean {
   return source === "builtin" || source === "dev"
+}
+
+/** Whether a plugin of this type executes its JavaScript un-sandboxed in the host realm. */
+export function runsRendererCode(type: PluginType | undefined): boolean {
+  return type === "frontend" || type === "hybrid"
 }
 
 // ADR 0016 P0-3 (2026-05-17) — `signatureRequired` is default-on. Toggle

@@ -69239,11 +69239,11 @@
       "resource": "plugin",
       "target": "execution",
       "operation": "write",
-      "capability": "process.spawn",
+      "capability": "host.admin",
       "risk": "critical",
-      "approval": "signed-policy",
+      "approval": "interactive",
       "idempotency": "required",
-      "summary": "plugin_install_from_github (process.spawn)",
+      "summary": "plugin_install_from_github (host.admin)",
       "description": "Loopback service-token command. Target: execution; risk: critical.",
       "inputSchemaSource": "zod-contract",
       "inputSchema": {
@@ -69270,6 +69270,9 @@
               "type": "string"
             },
             "example": {}
+          },
+          "trustFrontend": {
+            "type": "boolean"
           },
           "deferCommit": {
             "type": "boolean"
@@ -74533,11 +74536,11 @@
       "resource": "plugin",
       "target": "execution",
       "operation": "write",
-      "capability": "process.spawn",
+      "capability": "host.admin",
       "risk": "critical",
-      "approval": "signed-policy",
+      "approval": "interactive",
       "idempotency": "required",
-      "summary": "plugin_uninstall (process.spawn)",
+      "summary": "plugin_uninstall (host.admin)",
       "description": "Loopback service-token command. Target: execution; risk: critical.",
       "inputSchemaSource": "contract",
       "inputSchema": {
@@ -123161,5 +123164,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "52901bf049cd31130fbbc9c2f3c763597747306f6f81f8ed8098b291aac506ed"
+  "catalogHash": "6b19cee6a68a8bbe755b39f6c3e95e350e17f236956cc61f3d1b2a43f07ad93d"
 }

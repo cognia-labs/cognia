@@ -23,6 +23,11 @@ const LOCAL_REPLACEMENT = "lib/plugin/local/install-from-directory.ts"
 const MANAGER = "lib/plugin/core/manager.ts"
 const VSCODE_INSTALL = "lib/plugin/vscode-shim/install-vscode-extension.ts"
 
+const GITHUB_RECORD = "lib/plugin/origin/github-install-record.ts"
+
+/** A call that writes the origin down, itself or through the shared GitHub record. */
+const RECORDS = /\b(?:recordInstallOrigin|recordOrigin|recordGithubInstall)\(/
+
 /**
  * Host install command → the modules allowed to invoke it, and the module that
  * records the origin for that call. A wrapper that stages for the manager
@@ -30,10 +35,12 @@ const VSCODE_INSTALL = "lib/plugin/vscode-shim/install-vscode-extension.ts"
  */
 const INSTALL_COMMANDS: Record<string, Record<string, string>> = {
   plugin_install_from_github: {
-    [MANAGER]: MANAGER,
-    // The Host's side of a paired device's install: that device's manager
-    // records the origin and forwards the record to this Host.
-    "lib/plugin/lifecycle/host-package-change.ts": MANAGER,
+    [MANAGER]: GITHUB_RECORD,
+    "lib/plugin/lifecycle/host-package-change.ts": GITHUB_RECORD,
+    // Asks the paired Host, which records in the module above.
+    "lib/plugin/lifecycle/paired-host-packages.ts": GITHUB_RECORD,
+    // Stages an update; the updater records its origin once it committed.
+    "lib/plugin/package/github-updates.ts": "lib/plugin/lifecycle/updater.ts",
   },
   plugin_stage_from_directory: { [MANAGER]: MANAGER },
   plugin_stage_version: {
@@ -151,7 +158,7 @@ describe("install origin coverage", () => {
     ])
     for (const path of recorders) {
       const file = files.find((candidate) => candidate.path === path)
-      expect({ path, records: file?.text.includes("recordInstallOrigin(") }).toEqual({
+      expect({ path, records: RECORDS.test(file?.text ?? "") }).toEqual({
         path,
         records: true,
       })
@@ -171,7 +178,7 @@ describe("install origin coverage", () => {
       expect({ method, found: start >= 0 }).toEqual({ method, found: true })
       const next = manager.indexOf("\n  async ", start + method.length)
       const body = manager.slice(start, next === -1 ? undefined : next)
-      expect({ method, records: body.includes("recordInstallOrigin(") }).toEqual({
+      expect({ method, records: RECORDS.test(body) }).toEqual({
         method,
         records: true,
       })

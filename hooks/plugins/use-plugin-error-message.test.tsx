@@ -4,7 +4,13 @@
 
 import { renderHook } from "@testing-library/react"
 
+const isMirrored = jest.fn(() => false)
+jest.mock("@/lib/plugin/core/mirrored-client", () => ({
+  isMirroredPluginClient: () => isMirrored(),
+}))
+
 import { classifyPluginError, usePluginErrorMessage } from "./use-plugin-error-message"
+import { PairedHostPackageError } from "@/lib/plugin/lifecycle/paired-host-packages"
 import { PluginDataSnapshotDeclinedError } from "@/lib/plugin/dexie/migration-runner"
 import { PluginDataRestoreUnconfirmedError } from "@/lib/plugin/dexie/data-rollback"
 import { PythonDependenciesNotReadyError } from "@/lib/plugin/python/dependencies-not-ready"
@@ -102,9 +108,24 @@ describe("classifyPluginError", () => {
     expect(classifyPluginError("Plugin not found: x").code).toBe("notFound")
   })
 
+  it.each([
+    ["noHost", "hostNoHost"],
+    ["hostOffline", "hostOffline"],
+    ["hostTooOld", "hostTooOld"],
+    ["notAllowed", "hostNotAllowed"],
+  ] as const)("says why the paired Host cannot be asked: %s", (reason, code) => {
+    expect(classifyPluginError(new PairedHostPackageError(reason)).code).toBe(code)
+  })
+
+  it("explains a Host that kept a package it could not start", () => {
+    expect(
+      classifyPluginError("plugin_restart_required: demo: the package was replaced but …").code
+    ).toBe("hostRestartRequired")
+  })
+
   it("honours an error that carries its own code", () => {
-    const error = Object.assign(new Error("whatever"), { pluginErrorCode: "uninstallMirrored" })
-    expect(classifyPluginError(error).code).toBe("uninstallMirrored")
+    const error = Object.assign(new Error("whatever"), { pluginErrorCode: "notFound" })
+    expect(classifyPluginError(error).code).toBe("notFound")
   })
 
   it("leaves an unknown message unclassified", () => {
@@ -117,6 +138,17 @@ describe("classifyPluginError", () => {
 })
 
 describe("usePluginErrorMessage", () => {
+  it("sends a paired device to a new install, not to a switch the Host never reads", () => {
+    const untrusted = new Error(
+      'Cannot load plugin "a": it runs un-sandboxed JavaScript in the renderer and comes from …'
+    )
+    const { result } = renderHook(() => usePluginErrorMessage())
+    expect(result.current(untrusted)).toMatch(/Permissions section/)
+    isMirrored.mockReturnValue(true)
+    expect(result.current(untrusted)).toMatch(/Install it again from this device/)
+    isMirrored.mockReturnValue(false)
+  })
+
   it("renders the localized sentence for a known failure", () => {
     const { result } = renderHook(() => usePluginErrorMessage())
     expect(result.current(new Error("Plugin not found: x"))).toBe("It's no longer installed.")

@@ -115,7 +115,12 @@ jest.mock("@/hooks/plugins/use-plugin-registry-sync", () => ({
 }))
 
 // A cascade uninstall of a row with no runtime record purges the plugin's
-// own Dexie tables first (a prior uninstall may have removed the package).
+// native data and own Dexie tables first (a prior uninstall may have removed
+// the package).
+jest.mock("@/lib/plugin/core/manager", () => ({
+  ...jest.requireActual("@/lib/plugin/core/manager"),
+  getPluginManager: () => ({ purgeUnregisteredPlugin: async () => undefined }),
+}))
 const mockRemovePluginTables = jest.fn(async (..._args: unknown[]) => undefined)
 jest.mock("@/lib/plugin/dexie/bridge", () => ({
   removePluginTables: (...args: unknown[]) => mockRemovePluginTables(...args),
@@ -152,6 +157,7 @@ jest.mock("@/lib/db/schema", () => {
   }
   return {
     getDb: () => db,
+    captureDatabaseScope: () => ({ assertActive: () => undefined }),
     // lib/storage/storage-manager.ts subscribes at import time.
     onActiveDatabaseChange: () => () => undefined,
     __deletePermissions: deletePermissions,

@@ -179,13 +179,13 @@ describe("PluginRowActionsMenu", () => {
       expect(item).toHaveTextContent("blockedTooltip")
     })
 
-    it("labels a mirrored client's toggle as running on the desktop", async () => {
+    it("labels a mirrored client's toggle as running on the Host", async () => {
       mockMirrored.mockReturnValue(true)
       mockProfile.mockReturnValue("mobile")
       await openMenu({ ...baseRow, enabled: false })
       const item = await screen.findByTestId("plugin-row-toggle-enabled")
       expect(item).not.toHaveAttribute("data-disabled")
-      expect(item).toHaveTextContent("runsOnDesktop")
+      expect(item).toHaveTextContent("runsOnHost")
     })
 
     it("disables Uninstall for a built-in with the reason inline", async () => {

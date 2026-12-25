@@ -18,6 +18,11 @@ export function githubEntrySource(
   return `github:${ref.owner.toLowerCase()}/${ref.repo.toLowerCase()}${ref.ref ? `@${ref.ref}` : ""}`
 }
 
+/** From a GitHub catalog, whose plugins a paired Host can install too. */
+export function isGithubEntry(entry: PluginMarketplaceEntry): boolean {
+  return (entry as { github?: GithubPluginRef }).github !== undefined
+}
+
 export function pluginEntrySource(entry: PluginMarketplaceEntry): PluginEntrySource {
   const github = (entry as { github?: GithubPluginRef }).github
   if (github) return githubEntrySource(github)

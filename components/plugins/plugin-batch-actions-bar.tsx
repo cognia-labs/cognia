@@ -159,8 +159,8 @@ export function PluginBatchActionsBar({ className }: PluginBatchActionsBarProps 
     if (updatable.length === 0) return
     setUpdating(true)
     try {
-      const mod = await import("@/lib/plugin/lifecycle/updater")
-      const updater = mod.getPluginUpdater()
+      const { loadPluginUpdaterClient } = await import("@/lib/plugin/lifecycle/updater-client")
+      const updater = await loadPluginUpdaterClient()
       const { updates, failedIds, missingIds } = await updater.checkForUpdatesDetailed(
         updatable.map((r) => r.id)
       )
@@ -227,8 +227,9 @@ export function PluginBatchActionsBar({ className }: PluginBatchActionsBarProps 
   }
 
   const handleUninstallAll = () => {
-    // Built-ins and mirrored rows cannot be uninstalled here; queueing them
-    // would walk the user through confirms that could only fail.
+    // Built-ins cannot be uninstalled, nor any row while a paired Host cannot
+    // be asked; queueing them would walk the user through confirms that could
+    // only fail.
     const removable = targets.filter((row) => pluginUninstallBlockReason(row) === null)
     const skipped = targets.length - removable.length
     if (skipped > 0) toast.message(t("uninstallSkipped", { count: skipped }))

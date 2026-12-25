@@ -92,8 +92,7 @@ description: "覆盖安装、更新和回滚插件是同一个操作：替换已
 | 设备请求 Host 做的包变更（`host-package-change.ts`） | 是：暂存的更新只按审核过的 `expectedVersion` 提交，替换之前在 Rust 中再查一次；manifest 安装只认它自己的 id；GitHub 安装先暂存 | 是：调用方用 `execution.id` 给变更编号，再用 `cancel: true` 重发同一命令；最后一次检查在原生提交之前，Host 暂存的内容会丢弃。卸载不支持取消 | 是 | 是 | 新包保留，运行时已停止，返回 `plugin_restart_required` | `host-package-change.test.ts` |
 | 桌面端本地文件：加载未打包插件和 cogpack 内嵌成员（`replaceLocalPluginPackages`） | 是：宿主拒绝清单指向其他插件或审核后已变更的目录或文件树，也拒绝其他插件的回执 | 是：`signal`，每写入一个包之前检查一次；已写入的保留，其余的保留旧包和原运行时 | 是 | 是：运行时恢复之前，发现必须登记新版本 | 写入被拒时恢复原运行时；文件变更后失败则保留新文件，运行时已停止，返回 `plugin_restart_required` | `plugin-tree.test.ts`、`install-from-directory.test.ts` |
 | 迁移到 Host 的 cogpack（`transfer-install.ts`） | 是：manifest 哈希和成员清单，外加 Host 自己的签名与策略检查 | — | 是，包括 Host 上已在运行的成员 | 是 | 无法启动的成员报告为未安装 | `transfer-install.test.ts` |
-| 配对客户端 | 用审核过的 id 和版本核对 Host 的回复（`plugin-transfer.ts`） | — | 由 Host 负责 | Host 回复之前为“已排队”，之后从 Host 读回插件行 | 由 Host 负责 | `plugin-transfer.test.ts`、`mirrored-toggle-receipt.test.ts` |
-| Capacitor 镜像 | 只读：不安装、不更新、不回滚、不卸载 | — | 不运行插件 | Host 回复之前为“已排队”，之后从 Host 读回插件行 | — | `set-plugin-enabled-for-host.test.ts`、`uninstall-plugin.test.ts` |
+| 配对客户端：手机或网页（`paired-host-packages.ts`、`paired-host-updater.ts`、`plugin-transfer.ts`） | Host 安装审核过的那个提交，并用审核过的 id 核对它的回复 | 是：`signal`，转成 Host 自己的取消请求 | 由 Host 负责 | 开关在 Host 回复之前为“已排队”；包变更之后从 Host 读回插件行 | 由 Host 负责；设备上不能回滚 | `paired-host-packages.test.ts`、`paired-host-updater.test.ts`、`plugin-transfer.test.ts`、`mirrored-toggle-receipt.test.ts`、`uninstall-plugin.test.ts` |
 
 ## 影响
 
@@ -104,5 +103,8 @@ description: "覆盖安装、更新和回滚插件是同一个操作：替换已
 - 新包保留而运行时无法恢复时，无论由谁执行，共用的替换流程都会在插件的生命周期记录中写入 `restartRequired`。插件页面会显示它，配对客户端随插件行收到它，`plugin_list` 报告状态 `restart_required`。插件重新运行、被关闭或所在 Host 重启之后，该状态清除。
 - 插件数据纳入契约（方案 P1）。数据迁移之前，插件的行会在同一事务中复制成一份快照。更新失败和崩溃恢复会用这份快照撤销该次更新所做的迁移。显式回滚要在用户确认之后才恢复快照。快照放不下时，用户在不留快照继续和取消升级之间选择；没有人可问的无头 Host 不留快照继续。无论哪种情况，插件页面都会标出哪个数据版本没有快照。
 - 无头 Host 和配对客户端最后对齐（方案 P5），“尚未运行用例的环境”清单随之删除。配对设备或远程 API 调用方请求 Host 做的包变更，不再先在 Rust 中执行。除 Host 自己的 service principal 之外，RPC arm 把所有调用方都交给 Host 的插件管理器，桌面端和无头 Host 都一样。插件管理器先停下运行时，再以 service principal 的身份回调原生命令，最后恢复运行时。因此桌面端 Host 会立即应用这类变更，而不是等到下次重新加载。
+- 手机或网页可以在所配对的 Host 上安装、更新和卸载插件，所以没有桌面的 Host 不需要有人守在旁边。`plugin_install_from_github` 和 `plugin_uninstall` 要求由管理这台 Host 的设备当场批准：所有者的设备直接获准，其他设备会显示一个代码，在 Host 一侧批准。接受这些请求的 Host 会声明 `plugins.packages`；旧版 Host 要求签名策略，而没有客户端能提供，设备会提示它版本过旧。
+- 未经沙箱隔离的 JavaScript 的信任边界（ADR 0013）属于 Host，设备够不到授予信任的开关。因此设备上的安装审核会说明代码将在 Host 上不受沙箱限制地运行，批准后随请求发送 `trustFrontend`。Host 在包确认之后、启动之前记录这项信任，并在设备卸载该插件时收回。没有这个字段时，这类插件装好后保持停止。
+- 从设备安装的插件使用默认设置。缺少的依赖、冲突和命令行工具由 Host 处理：审核会指出缺少哪个依赖，而不会代为安装。
 - 剩下的问题：Host 没有亲自做的变更，无头对齐仍然只能在包变更之后才停下插件，因为事件在提交之后才到达。设备请求的 GitHub 安装只绑定它给出的仓库和 ref。设备如果要绑定审核过的版本，应当用 `deferCommit` 暂存安装，再带上 `expectedVersion` 提交。
 - 本契约约束的是宿主的行为，不改动插件契约（`@cognia/plugin-contract`），因此不影响创作工具包的固定版本。

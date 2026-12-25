@@ -14,6 +14,11 @@ jest.mock("./use-plugin-runtime-profile", () => ({
 import { isMirroredPluginClient } from "@/lib/plugin/core/set-plugin-enabled-for-host"
 
 import {
+  __resetRuntimeSnapshotForTesting,
+  setRuntimeSnapshot,
+} from "@/lib/runtime/runtime-snapshot-store"
+
+import {
   evaluatePluginEnableGate,
   useEffectivePluginRuntimeProfile,
   usePluginEnableGate,
@@ -36,6 +41,7 @@ const everywhere = {
   },
 }
 
+afterEach(() => __resetRuntimeSnapshotForTesting())
 beforeEach(() => {
   jest.clearAllMocks()
   ;(isMirroredPluginClient as jest.Mock).mockReturnValue(false)
@@ -69,8 +75,24 @@ describe("usePluginEnableGate", () => {
   it("gives a localized reason when blocked on this host", () => {
     const { result } = renderHook(() => usePluginEnableGate({ manifest: desktopOnly }))
     expect(result.current.blocked).toBe(true)
-    expect(result.current.runsOnDesktop).toBe(false)
+    expect(result.current.runsOnHost).toBe(false)
     expect(result.current.reason).toContain("browser runtime")
+  })
+
+  it("judges a mirrored client against its server Host's profile", () => {
+    ;(isMirroredPluginClient as jest.Mock).mockReturnValue(true)
+    setRuntimeSnapshot({
+      target: { id: "h", kind: "companion", platform: "web" } as never,
+      vaultState: "unlocked",
+      connectionState: "online",
+      host: { compatible: true, operations: [], platform: "headless" },
+    })
+    const { result } = renderHook(() =>
+      usePluginEnableGate({ manifest: { ...desktopOnly, type: "frontend" } })
+    )
+    expect(result.current.profile).toBe("headless")
+    expect(result.current.blocked).toBe(true)
+    expect(result.current.reason).toContain("server Host")
   })
 
   it("judges a mirrored client against the desktop profile and says so", () => {
@@ -79,7 +101,7 @@ describe("usePluginEnableGate", () => {
     const { result } = renderHook(() => usePluginEnableGate({ manifest: desktopOnly }))
     expect(result.current.blocked).toBe(false)
     expect(result.current.reason).toBeNull()
-    expect(result.current.runsOnDesktop).toBe(true)
+    expect(result.current.runsOnHost).toBe(true)
     expect(result.current.profile).toBe("tauri")
   })
 })

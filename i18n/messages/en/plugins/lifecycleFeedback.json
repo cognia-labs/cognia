@@ -1,17 +1,20 @@
 {
   "disableFailed": "Couldn't disable {name}",
-  "disableQueued": "{name} will be disabled on your desktop",
+  "disableQueued": "{name} will be disabled on the connected Host",
   "disabled": "{name} disabled",
   "enableBlocked": "This plugin can't run on this device.",
   "enableFailed": "Couldn't enable {name}",
-  "enableQueued": "{name} will be enabled on your desktop",
+  "enableQueued": "{name} will be enabled on the connected Host",
   "enabled": "{name} enabled",
-  "queuedHint": "The change is sent to your desktop and applied the next time it syncs with this device.",
-  "runsOnDesktop": "Runs on your desktop",
-  "runsOnDesktopHint": "This device mirrors your desktop. Turning this plugin on or off is sent to the desktop, which is where it runs.",
+  "queuedHint": "The change is sent to the Host and applied the next time it syncs with this device.",
+  "runsOnHost": "Runs on the connected Host",
+  "runsOnHostHint": "This device mirrors the connected Host. Turning this plugin on or off is sent to that Host, which is where it runs.",
   "uninstallBlocked": {
     "builtin": "Built-in plugins ship with Cognia and can't be uninstalled. Disable it instead.",
-    "mirrored": "Uninstall this plugin in the desktop app. This device only mirrors it."
+    "hostOffline": "The connected Host is offline. Try again once it is back.",
+    "hostTooOld": "The connected Host is too old to uninstall for another device. Update Cognia on it first.",
+    "noHost": "Uninstalling removes plugin files, so it needs a connected Host.",
+    "notAllowed": "This device may use the connected Host but not administer it."
   },
   "uninstallFailed": "Couldn't uninstall {name}",
   "uninstalled": "{name} uninstalled",

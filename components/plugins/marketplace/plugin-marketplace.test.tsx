@@ -866,7 +866,7 @@ describe("PluginMarketplace", () => {
       await waitFor(() => expect(mockToast.warning).toHaveBeenCalledWith("presets.resultPartial"))
     })
 
-    it("gates preset installs on the desktop host", async () => {
+    it("says why a preset cannot be installed without a desktop app or Host", async () => {
       // Not a once-return: card renders consume the gate too, so the override
       // must still hold when the click reaches it.
       mockCanUseTauriInvoke.mockReturnValue(false)
@@ -874,7 +874,7 @@ describe("PluginMarketplace", () => {
       render(<PluginMarketplace />)
       act(() => usePluginsStore.getState().setDiscoverOrigin("workspace"))
       fireEvent.click(await screen.findByTestId("preset-install-acme/repo:bundle"))
-      expect(mockToast.error).toHaveBeenCalledWith("presets.desktopOnly")
+      expect(mockToast.error).toHaveBeenCalledWith("noHost")
       expect(runPresetInstallMock).not.toHaveBeenCalled()
       mockCanUseTauriInvoke.mockReturnValue(true)
     })

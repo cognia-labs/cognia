@@ -44,6 +44,7 @@ import { readmeRepositoryBase, resolveReadmeImage } from "@/lib/plugin/utils/rea
 import { PluginMediaGallery } from "../_shared/plugin-media-gallery"
 import { PluginReadme } from "../_shared/plugin-readme"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
+import { isGithubEntry } from "@/lib/plugin/package/entry-identity"
 import { DANGEROUS_PERMISSIONS } from "@/lib/plugin/security/permission-guard"
 import { usePermissionDescription } from "@/hooks/plugins/use-permission-description"
 import type { PluginPermission } from "@cognia/plugin-contract/types/plugin/index"
@@ -313,6 +314,7 @@ function InstallSection({
       <InstallButton
         installed={false}
         installing={installing}
+        viaHost={isGithubEntry(entry)}
         onInstall={() => onInstall(entry.id, selected)}
         installLabel={t("install")}
         installingLabel={t("installing")}

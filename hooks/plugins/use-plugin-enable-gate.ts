@@ -10,17 +10,18 @@
  * that could only fail, and the user learned why from a raw English toast.
  *
  * On a MIRRORED client (paired phone, web companion) the question is
- * different: the toggle is queued to the desktop host, which runs the plugin
- * on the `tauri` profile. Judging it against the phone's own `mobile` profile
- * flagged nearly every plugin "Not available here" while the toggle worked
- * fine, so the gate evaluates the desktop profile there and says where the
- * plugin actually runs.
+ * different: the toggle is queued to the Host, which runs the plugin on its
+ * own profile: `tauri` in the desktop app, `headless` on a server. Judging it
+ * against the phone's `mobile` profile flagged nearly every plugin "Not
+ * available here" while the toggle worked fine, so the gate evaluates the
+ * Host's profile there and says where the plugin actually runs.
  */
 
 import { useSyncExternalStore } from "react"
 import { useTranslations } from "next-intl"
 
 import { collectPluginRuntimeProfileDiagnostics } from "@/lib/plugin/core/runtime-compatibility"
+import { pairedHostRuntimeProfile } from "@/lib/plugin/lifecycle/paired-host-packages"
 import { isMirroredPluginClient } from "@/lib/plugin/core/set-plugin-enabled-for-host"
 import type {
   ExtensionCompatibilityDiagnostic,
@@ -28,23 +29,26 @@ import type {
   PluginRuntimeProfile,
 } from "@cognia/plugin-contract/types/plugin/index"
 
+import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
+
 import { usePluginRuntimeProfile } from "./use-plugin-runtime-profile"
 
 const NEVER_CHANGES = () => () => {}
 
-/** True on a client whose plugin rows mirror a desktop host's. */
+/** True on a client whose plugin rows mirror a Host's. */
 export function useMirroredPluginClient(): boolean {
   return useSyncExternalStore(NEVER_CHANGES, isMirroredPluginClient, () => false)
 }
 
 /**
- * The profile a plugin's toggle is actually judged against: the desktop's on a
- * mirrored client, this host's own everywhere else.
+ * The profile a plugin's toggle is actually judged against: the paired Host's
+ * on a mirrored client, this host's own everywhere else.
  */
 export function useEffectivePluginRuntimeProfile(): PluginRuntimeProfile {
   const own = usePluginRuntimeProfile()
   const mirrored = useMirroredPluginClient()
-  return mirrored ? "tauri" : own
+  const snapshot = useRuntimeSnapshot()
+  return mirrored ? pairedHostRuntimeProfile(snapshot) : own
 }
 
 export interface PluginEnableGateEvaluation {
@@ -92,8 +96,8 @@ export function evaluatePluginEnableGate(
 export interface PluginEnableGate extends PluginEnableGateEvaluation {
   /** Localized one-line reason when `blocked`, otherwise null. */
   reason: string | null
-  /** The toggle is queued to a desktop host that runs the plugin. */
-  runsOnDesktop: boolean
+  /** The toggle is queued to the paired Host, which runs the plugin. */
+  runsOnHost: boolean
   profile: PluginRuntimeProfile
 }
 
@@ -102,10 +106,12 @@ export function usePluginEnableGate(
 ): PluginEnableGate {
   const t = useTranslations("plugins.compatibility")
   const profile = useEffectivePluginRuntimeProfile()
-  const runsOnDesktop = useMirroredPluginClient()
+  const runsOnHost = useMirroredPluginClient()
   const evaluation = evaluatePluginEnableGate(row?.manifest, profile)
   const reason = evaluation.blocked
-    ? t("blockedTooltip", { host: t(`host.${profile}` as never) })
+    ? runsOnHost
+      ? t(`blockedOnHost.${profile === "headless" ? "headless" : "tauri"}`)
+      : t("blockedTooltip", { host: t(`host.${profile}` as never) })
     : null
-  return { ...evaluation, reason, runsOnDesktop, profile }
+  return { ...evaluation, reason, runsOnHost, profile }
 }

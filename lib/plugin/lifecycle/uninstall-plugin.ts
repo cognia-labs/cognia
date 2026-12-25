@@ -23,14 +23,12 @@
  * manager's uninstall path deletes it), so it is removed here afterwards,
  * with the origin and the tombstone paired clients learn the removal from.
  *
- * # Where uninstall is refused, and why it says so
+ * # On a paired client, and where uninstall is refused
  *
- * - A mirrored client (paired phone, web companion) owns no plugin runtime and
- *   the host exposes no queued uninstall command (the plugin writes in
- *   `MOBILE_OUTBOUND_COMMANDS` are `plugin_set_enabled`, `plugin_cogset_activate`
- *   and `plugin_install_origin_record`; none removes a plugin). Deleting the mirror row
- *   would be undone by the next `sync_pull`, so the action is labelled "remove
- *   it on your desktop" instead of pretending.
+ * - A mirrored client (paired phone, web companion) owns no plugin runtime, and
+ *   deleting its mirror row would be undone by the next `sync_pull`. It asks
+ *   the Host (`paired-host-packages.ts`), which runs this same path for it.
+ *   When that Host cannot be asked, the uninstall fails and says why.
  * - A built-in plugin ships inside the app bundle: removing its row and runtime
  *   is undone by the next launch's discovery. Disabling is the real action.
  */
@@ -44,15 +42,6 @@ import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
 import { deletePluginAuditLog } from "@/lib/plugin/security/audit-log-store"
 import { deletePluginTelemetryData } from "@/lib/plugin/telemetry/recorder"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
-
-/** Raised when a mirrored client asks for an uninstall it cannot perform. */
-export class PluginUninstallBlockedError extends Error {
-  readonly pluginErrorCode = "uninstallMirrored" as const
-  constructor(public readonly pluginId: string) {
-    super(`Plugin "${pluginId}" can only be uninstalled on the host that runs it`)
-    this.name = "PluginUninstallBlockedError"
-  }
-}
 
 export interface UninstallPluginOptions {
   /** Also drop the plugin's tables, `ctx.storage` values, permissions, analytics, telemetry and audit rows. */
@@ -78,8 +67,12 @@ export async function uninstallPluginForHost(
   pluginId: string,
   options: UninstallPluginOptions = {}
 ): Promise<void> {
-  if (isMirroredPluginClient()) throw new PluginUninstallBlockedError(pluginId)
   const cascade = options.cascade === true
+  if (isMirroredPluginClient()) {
+    const { uninstallPluginOnHost } = await import("./paired-host-packages")
+    await uninstallPluginOnHost(pluginId, cascade)
+    return
+  }
   // Removing the package can take a while. What is deleted after it belongs to
   // the database the user confirmed on, never to one activated meanwhile.
   const scope = captureDatabaseScope()

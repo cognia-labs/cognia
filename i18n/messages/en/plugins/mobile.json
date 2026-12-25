@@ -1,5 +1,5 @@
 {
-  "mirroredHint": "This device mirrors your paired desktop. Changes are queued and applied there when it next comes online.",
+  "mirroredHint": "This device mirrors the connected Host. Plugins are installed there, and turning one on or off is applied when that Host is next online.",
   "refresh": "Refresh catalog",
   "sectionsAria": "Plugin sections"
 }

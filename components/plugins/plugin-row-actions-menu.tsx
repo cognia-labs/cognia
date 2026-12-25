@@ -173,8 +173,8 @@ export function PluginRowActionsMenu({
               detail={
                 enableBlocked
                   ? gate.reason
-                  : gate.runsOnDesktop
-                    ? tLifecycle("runsOnDesktop")
+                  : gate.runsOnHost
+                    ? tLifecycle("runsOnHost")
                     : null
               }
             />

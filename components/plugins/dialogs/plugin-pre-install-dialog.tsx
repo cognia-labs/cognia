@@ -339,12 +339,13 @@ function PermissionStep({
   const hasAny = permission.declared.length > 0 || permission.optional.length > 0
   const domains = permission.networkAccess?.allowedDomains
   const anyHost = domains?.some((d) => d.trim() === "*")
+  const warning = permission.trustOnHost ? t("trustOnHost") : notice
 
   return (
     <>
       <StepBody>
         <p className="text-sm text-muted-foreground">{t("permissionsHint")}</p>
-        {notice && (
+        {warning && (
           <Card
             className="flex flex-row items-start gap-2 p-3"
             data-testid="pre-install-permission-notice"
@@ -353,7 +354,7 @@ function PermissionStep({
               className="mt-0.5 size-4 shrink-0 text-destructive"
               aria-hidden="true"
             />
-            <p className="min-w-0 break-words text-xs text-muted-foreground">{notice}</p>
+            <p className="min-w-0 break-words text-xs text-muted-foreground">{warning}</p>
           </Card>
         )}
         {!hasAny ? (
@@ -402,7 +403,7 @@ function PermissionStep({
           {t("cancel")}
         </Button>
         <Button onClick={onContinue} data-testid="pre-install-permission-continue">
-          {t("next")}
+          {permission.trustOnHost ? t("trustAndInstall") : t("next")}
         </Button>
       </StepFooter>
     </>

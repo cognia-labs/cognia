@@ -1,0 +1,7 @@
+{
+  "body": "Approve this device on the connected Host, or from another device that administers it, with this code. Then continue.",
+  "bodyNoCode": "Approve this device on the connected Host, or from another device that administers it. Then continue.",
+  "cancel": "Cancel",
+  "continue": "I approved it, continue",
+  "title": "The Host is waiting for approval"
+}

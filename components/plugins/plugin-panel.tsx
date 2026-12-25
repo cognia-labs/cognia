@@ -40,6 +40,7 @@ import type { PluginNavSection } from "@/stores/plugins"
 import { PluginBatchActionsBar } from "./plugin-batch-actions-bar"
 import { PluginFilterSheet } from "./dialogs/plugin-filter-sheet"
 import { PluginDeleteDialogHost } from "./dialogs/plugin-delete-dialog-host"
+import { PluginHostApprovalDialog } from "./dialogs/plugin-host-approval-dialog"
 import { PluginPermissionReview } from "./plugin-permission-review"
 import { PluginImportDialog } from "./dialogs/plugin-import-dialog"
 import { PluginConflictDialog } from "./dialogs/plugin-conflict-dialog"
@@ -85,6 +86,7 @@ export function PluginPanel() {
     <>
       <PluginPermissionReview />
       <PluginDeleteDialogHost />
+      <PluginHostApprovalDialog />
       <PluginImportDialog />
       <PluginConflictDialog />
       <PluginUpdateDialog

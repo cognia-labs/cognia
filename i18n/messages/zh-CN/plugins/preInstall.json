@@ -28,6 +28,7 @@
   "description": "在 {name} 写入插件库之前依次确认冲突、权限与必填配置。",
   "errors": {
     "dependenciesChanged": "确认期间必需依赖发生变更，请重试。",
+    "dependenciesOnHost": "它依赖的其他插件在所连接的主机上还没有。请先安装它们。",
     "dependenciesUnresolved": "安装后仍有必需依赖未满足。",
     "dependencyCycle": "必需插件存在循环依赖或依赖层级过深。",
     "dependencyUnavailable": "没有依赖版本能同时满足所有已安装插件的要求。",
@@ -50,5 +51,7 @@
   "stepConfig": "配置",
   "stepConflict": "冲突",
   "stepPermission": "权限",
-  "title": "安装 {name} 前确认"
+  "title": "安装 {name} 前确认",
+  "trustAndInstall": "信任并安装",
+  "trustOnHost": "此插件的代码会在所连接的主机上直接运行，不受沙箱限制，能访问 Cognia 在那里能访问的一切。从本设备安装，也就表示信任它在主机上运行。请只在了解作者时继续。"
 }

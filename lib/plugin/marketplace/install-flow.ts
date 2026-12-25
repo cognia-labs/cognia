@@ -24,6 +24,7 @@ import type { PluginManager } from "@/lib/plugin/core/manager"
 import { listPlugins, getPlugin, setPluginConfig } from "@/lib/db/plugins"
 import { externalizePluginConfigSecrets } from "@/lib/plugin/core/config-references"
 import { usePluginStore } from "@/stores/plugin-runtime"
+import { runsRendererCode } from "@/lib/plugin/core/plugins-policy-storage"
 import { pluginServiceRegistry } from "@/lib/plugin/core/service-registry"
 import { ConflictDetector, createPluginRegistration } from "@/lib/plugin/package/conflict-detector"
 import { compareVersions, satisfiesConstraint } from "@/lib/plugin/package/dependency-resolver"
@@ -107,6 +108,12 @@ export interface PreInstallPermissionPayload {
     allowedDomains?: string[]
     reasoning?: string
   }
+  /**
+   * The plugin runs unsandboxed JavaScript and is about to be installed on the
+   * Host this device is paired to. Approving also trusts it to run there: the
+   * Host keeps that grant, and nobody may be sitting at it to give it.
+   */
+  trustOnHost?: true
 }
 
 export interface PreInstallConfigPayload {
@@ -216,10 +223,23 @@ export interface RunMarketplaceInstallOpts {
       dispose: () => Promise<void>
     }>
     supportsTransactionalConfig?: boolean
+    /**
+     * The install runs on the Host this client is paired to. The review here
+     * then leaves out what only that Host can do: pausing or replacing the
+     * plugins that run there, installing missing dependencies, looking for the
+     * programs a plugin needs, and saving settings, which start at the
+     * plugin's defaults and are edited on it.
+     */
+    onPairedHost?: true
     installPlugin: (
       id: string,
       version?: string,
-      options?: { config?: Record<string, unknown>; signal?: AbortSignal }
+      options?: {
+        config?: Record<string, unknown>
+        signal?: AbortSignal
+        /** Only for `onPairedHost`: see `PreInstallPermissionPayload.trustOnHost`. */
+        trustFrontend?: true
+      }
     ) => Promise<unknown>
   }
 
@@ -235,6 +255,14 @@ export interface RunMarketplaceInstallOpts {
    * production callers should leave this undefined so the default fires.
    */
   rollback?: ((pluginId: string, reason: string) => Promise<void>) | null
+}
+
+/** Whether the review of this install also asks to trust the plugin on the paired Host. */
+export function asksTrustOnHost(
+  client: Pick<RunMarketplaceInstallOpts["client"], "onPairedHost">,
+  manifest: Pick<PluginManifest, "type">
+): boolean {
+  return client.onPairedHost === true && runsRendererCode(manifest.type)
 }
 
 /**
@@ -666,6 +694,7 @@ async function runReviewedInstall(
 
   // Step 1 — conflict review.
   const conflict = await detectConflicts(pluginId, manifest)
+  if (conflict && client.onPairedHost) conflict.conflictingPluginIds = []
   let replacement: PluginConflictResolution | undefined
   if (conflict) {
     const decision = await opts.requestConflictReview(conflict)
@@ -757,6 +786,9 @@ async function runReviewedInstall(
     )
     const decision = await opts.requestDependencyReview(depIssues)
     if (decision === "cancel") return { status: "cancelled", stage: "dependencies" }
+    if (decision === "resolve" && client.onPairedHost) {
+      return { status: "failed", stage: "dependencies", message: "dependenciesOnHost" }
+    }
     let replan = false
     if (decision === "resolve") {
       if (depIssues.actions.some((a) => !a.version)) {
@@ -821,12 +853,14 @@ async function runReviewedInstall(
   // Step 2 — permission review (only when there is something to review).
   const declared = manifest.permissions ?? []
   const optional = manifest.optionalPermissions ?? []
-  if (declared.length > 0 || optional.length > 0) {
+  const trustOnHost = asksTrustOnHost(client, manifest)
+  if (declared.length > 0 || optional.length > 0 || trustOnHost) {
     const decision = await opts.requestPermissionReview({
       pluginId,
       declared,
       optional,
       networkAccess: manifest.networkAccess,
+      ...(trustOnHost ? { trustOnHost } : {}),
     })
     if (decision === "cancel") {
       return { status: "cancelled", stage: "permission" }
@@ -836,10 +870,9 @@ async function runReviewedInstall(
   // Step 2.5 — binary requirements (only when the manifest declares any
   // and at least one is missing). The detector is injectable; the UI
   // dialog may re-probe internally before resolving.
-  const missingBinaries = await resolveMissingBinaries(
-    manifest,
-    opts.detectBinary ?? defaultDetectBinary
-  )
+  const missingBinaries = client.onPairedHost
+    ? []
+    : await resolveMissingBinaries(manifest, opts.detectBinary ?? defaultDetectBinary)
   if (missingBinaries.length > 0) {
     if (!opts.requestBinaryReview) {
       // No UI to resolve the requirement → block the install.
@@ -857,7 +890,7 @@ async function runReviewedInstall(
   // manager. Empty {} payloads are skipped to avoid overriding manifest
   // defaults the manager would otherwise apply.
   let configValue: Record<string, unknown> | undefined
-  if (hasConfigSchema(manifest)) {
+  if (hasConfigSchema(manifest) && !client.onPairedHost) {
     const schema = (manifest as { configSchema?: Record<string, unknown> }).configSchema!
     const i18n = (manifest as { i18n?: PluginManifest["i18n"] }).i18n
     const decision = await opts.requestConfig({
@@ -925,6 +958,7 @@ async function runReviewedInstall(
       ? { config: configValue }
       : {}),
     ...(opts.installSignal ? { signal: opts.installSignal } : {}),
+    ...(trustOnHost ? { trustFrontend: true as const } : {}),
   }
   try {
     const result = prepared

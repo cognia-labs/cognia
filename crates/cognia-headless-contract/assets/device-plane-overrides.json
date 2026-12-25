@@ -8048,6 +8048,91 @@
         "additionalProperties": false
       }
     },
+    "plugin_install_from_github": {
+      "inputSchemaSource": "zod-contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "repo": {
+            "type": "string",
+            "minLength": 1
+          },
+          "gitRef": {
+            "type": "string",
+            "minLength": 1
+          },
+          "subdir": {
+            "type": "string",
+            "minLength": 1
+          },
+          "generatedFiles": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "string"
+            },
+            "example": {}
+          },
+          "trustFrontend": {
+            "type": "boolean"
+          },
+          "deferCommit": {
+            "type": "boolean"
+          },
+          "execution": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "cancel": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "repo",
+          "adminLease"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "plugin_uninstall": {
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "pluginId",
+          "adminLease"
+        ],
+        "properties": {
+          "pluginId": {
+            "type": "string"
+          },
+          "purgeData": {
+            "type": "boolean"
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
     "project_environment_execute": {
       "inputSchemaSource": "contract",
       "inputSchema": {

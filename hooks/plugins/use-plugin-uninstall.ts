@@ -13,6 +13,11 @@ import { toast } from "sonner"
 
 import type { PluginRow } from "@/lib/db/plugin-types"
 import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
+import { PluginInstallCancelledError } from "@/lib/plugin/lifecycle/install-cancellation"
+import {
+  pluginPackageRoute,
+  type PluginPackageBlock,
+} from "@/lib/plugin/lifecycle/paired-host-packages"
 import {
   uninstallPluginForHost,
   type UninstallPluginOptions,
@@ -22,15 +27,19 @@ import { usePluginsStore } from "@/stores/plugins"
 import { pluginDetailHref } from "./plugin-links"
 import { usePluginErrorMessage } from "./use-plugin-error-message"
 
-export type PluginUninstallBlockReason = "mirrored" | "builtin"
+export type PluginUninstallBlockReason = "builtin" | PluginPackageBlock
 
-/** Why this host cannot uninstall `row`, or `null` when it can. */
+/**
+ * Why `row` cannot be uninstalled from here, or `null` when it can. A paired
+ * client asks its Host, so what stops it is that Host's connection or answer.
+ */
 export function pluginUninstallBlockReason(
   row: Pick<PluginRow, "source"> | null | undefined
 ): PluginUninstallBlockReason | null {
-  if (isMirroredPluginClient()) return "mirrored"
   if (row?.source === "builtin") return "builtin"
-  return null
+  if (!isMirroredPluginClient()) return null
+  const route = pluginPackageRoute("uninstall")
+  return route.kind === "blocked" ? route.reason : null
 }
 
 export interface PluginUninstallTarget {
@@ -56,6 +65,8 @@ export function usePluginUninstall(): (
       try {
         await uninstallPluginForHost(target.pluginId, options)
       } catch (error) {
+        // Called off while the Host waited for approval: nothing failed.
+        if (error instanceof PluginInstallCancelledError) return false
         toast.error(t("uninstallFailed", { name: target.name }), {
           description: describe(error),
           action: {

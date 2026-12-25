@@ -385,13 +385,13 @@ describe("PluginDetailHeader", () => {
       expect(setPluginEnabledForHostMock).toHaveBeenCalledWith("alpha", false)
     })
 
-    it("judges a mirrored phone against the desktop and labels where it runs", () => {
+    it("judges a mirrored phone against its Host and labels where it runs", () => {
       mockMirrored.mockReturnValue(true)
       mockProfile.mockReturnValue("mobile")
       render(<PluginDetailHeader plugin={browserBlocked} />)
       expect(screen.getByTestId("plugin-detail-enable-toggle")).not.toBeDisabled()
       expect(screen.queryByTestId("plugin-detail-enable-blocked")).toBeNull()
-      expect(screen.getByTestId("plugin-detail-runs-on-desktop")).toHaveTextContent("runsOnDesktop")
+      expect(screen.getByTestId("plugin-detail-runs-on-host")).toHaveTextContent("runsOnHost")
     })
   })
 
@@ -404,13 +404,13 @@ describe("PluginDetailHeader", () => {
       expect(item).toHaveTextContent("uninstallBlocked.builtin")
     })
 
-    it("disables Uninstall on a mirrored client with the reason inline", async () => {
+    it("disables Uninstall with the reason inline when no Host is connected", async () => {
       mockMirrored.mockReturnValue(true)
       render(<PluginDetailHeader plugin={makePlugin()} />)
       await openMenu()
       const item = await screen.findByTestId("plugin-row-uninstall")
       expect(item).toHaveAttribute("data-disabled")
-      expect(item).toHaveTextContent("uninstallBlocked.mirrored")
+      expect(item).toHaveTextContent("uninstallBlocked.noHost")
     })
   })
 

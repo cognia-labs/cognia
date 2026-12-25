@@ -234,6 +234,25 @@ describe("PluginPreInstallDialog", () => {
     )
   })
 
+  it("says that approving also trusts the plugin on the paired Host", () => {
+    const onContinue = jest.fn()
+    render(
+      <PluginPreInstallDialog
+        target={{
+          ...permissionTarget,
+          permission: { pluginId: "p", declared: [], optional: [], trustOnHost: true },
+        }}
+        onContinue={onContinue}
+        onCancel={() => {}}
+      />
+    )
+    expect(screen.getByTestId("pre-install-permission-notice")).toHaveTextContent(/trust/i)
+    const approve = screen.getByTestId("pre-install-permission-continue")
+    expect(approve).toHaveTextContent(/trust/i)
+    fireEvent.click(approve)
+    expect(onContinue).toHaveBeenCalled()
+  })
+
   it("renders no notice when none is supplied, leaving the cognia chain unchanged", () => {
     render(
       <PluginPreInstallDialog target={permissionTarget} onContinue={() => {}} onCancel={() => {}} />

@@ -22,6 +22,19 @@ jest.mock("@/hooks/plugins/use-plugin-pre-install", () => ({
   }),
 }))
 
+const mockRoute = jest.fn(() => ({ route: { kind: "local" }, blockedText: null as string | null }))
+jest.mock("@/hooks/plugins/use-plugin-package-route", () => ({
+  usePluginPackageRoute: () => mockRoute(),
+}))
+const mockGate = jest.fn(() => ({
+  blocked: false,
+  reason: null as string | null,
+  authorReason: null as string | null,
+}))
+jest.mock("@/hooks/plugins/use-plugin-enable-gate", () => ({
+  usePluginEnableGate: () => mockGate(),
+}))
+
 const fetchPreviewMock = jest.fn()
 const makeClientMock = jest.fn()
 jest.mock("@/lib/plugin/package/github-source", () => ({
@@ -54,7 +67,7 @@ const messages = {
       cancel: "Cancel",
       emptyError: "Enter a repository.",
       fetchError: "Fetch failed: {message}",
-      desktopOnly: "Desktop only.",
+      onHost: "It runs on the connected Host.",
       installSucceeded: "Installed {name}",
       installCancelled: "Install cancelled",
       installFailed: "Install failed: {message}",
@@ -126,6 +139,8 @@ describe("PluginInstallFromGithubDialog", () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    mockRoute.mockReturnValue({ route: { kind: "local" }, blockedText: null })
+    mockGate.mockReturnValue({ blocked: false, reason: null, authorReason: null })
     makeClientMock.mockReturnValue({ getPlugin: jest.fn(), installPlugin: jest.fn() })
   })
 
@@ -226,6 +241,52 @@ describe("PluginInstallFromGithubDialog", () => {
     )
     await waitFor(() => expect(toastSuccess).toHaveBeenCalled())
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  async function openPreview() {
+    fetchPreviewMock.mockResolvedValue(PREVIEW)
+    renderDialog()
+    fireEvent.change(screen.getByLabelText("GitHub repository"), { target: { value: "acme/demo" } })
+    fireEvent.click(screen.getByText("Fetch"))
+    await waitFor(() => expect(screen.getByTestId("plugin-github-preview")).toBeInTheDocument())
+  }
+
+  it("installs on the paired Host and says that is where it runs", async () => {
+    mockRoute.mockReturnValue({ route: { kind: "host" }, blockedText: null })
+    installMock.mockResolvedValue({ status: "installed", pluginId: "demo.plugin" })
+    await openPreview()
+    expect(screen.getByTestId("plugin-github-on-host")).toBeInTheDocument()
+    fireEvent.click(screen.getByText("Install"))
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalled())
+  })
+
+  it("does not install on a Host that cannot run the plugin, and gives the author's reason", async () => {
+    mockRoute.mockReturnValue({ route: { kind: "host" }, blockedText: null })
+    mockGate.mockReturnValue({
+      blocked: true,
+      reason: "It doesn't run on a server Host.",
+      authorReason: "Needs the desktop vault.",
+    })
+    await openPreview()
+    expect(screen.getByTestId("plugin-github-cannot-run")).toHaveTextContent(
+      "It doesn't run on a server Host. Needs the desktop vault."
+    )
+    // Not in the scrolled preview, where a long README would hide it.
+    expect(screen.getByTestId("plugin-github-preview")).not.toContainElement(
+      screen.getByTestId("plugin-github-cannot-run")
+    )
+    expect(screen.getByText("Install").closest("button")).toBeDisabled()
+  })
+
+  it("says why nothing can install it instead of starting the review", async () => {
+    mockRoute.mockReturnValue({
+      route: { kind: "blocked" },
+      blockedText: "The connected Host is offline.",
+    })
+    await openPreview()
+    fireEvent.click(screen.getByText("Install"))
+    expect(screen.getByRole("alert")).toHaveTextContent("The connected Host is offline.")
+    expect(installMock).not.toHaveBeenCalled()
   })
 
   it("toasts on install failure", async () => {

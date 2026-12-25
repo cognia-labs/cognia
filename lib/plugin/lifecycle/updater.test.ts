@@ -95,6 +95,7 @@ jest.mock("../package/marketplace", () => {
 const lookupGithubReleases = jest.fn()
 const stageGithubUpdate = jest.fn()
 jest.mock("../package/github-updates", () => ({
+  ...jest.requireActual("../package/github-updates"),
   lookupGithubReleases: (...args: unknown[]) => lookupGithubReleases(...args),
   stageGithubUpdate: (...args: unknown[]) => stageGithubUpdate(...args),
 }))

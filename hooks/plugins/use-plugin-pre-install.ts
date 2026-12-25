@@ -16,6 +16,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import {
+  asksTrustOnHost,
   runMarketplaceInstall,
   type RunMarketplaceInstallOpts,
   type RunMarketplaceInstallResult,
@@ -26,6 +27,8 @@ import type {
   PreInstallTarget,
   PreInstallStepId,
 } from "@/components/plugins/dialogs/plugin-pre-install-dialog"
+
+import { usePluginErrorMessage } from "./use-plugin-error-message"
 
 type MarketplaceClient = RunMarketplaceInstallOpts["client"]
 
@@ -65,6 +68,7 @@ export interface UsePluginPreInstall {
  */
 export function usePluginPreInstall(client: MarketplaceClient | null): UsePluginPreInstall {
   const t = useTranslations("plugins.preInstall")
+  const describeError = usePluginErrorMessage()
   const [target, setTarget] = useState<PreInstallTarget | null>(null)
   const [busy, setBusy] = useState(false)
   const pendingResolver = useRef<((value: unknown) => void) | null>(null)
@@ -167,7 +171,9 @@ export function usePluginPreInstall(client: MarketplaceClient | null): UsePlugin
         if (entry) {
           const m = entry.manifest
           const hasPerms =
-            (m.permissions ?? []).length > 0 || (m.optionalPermissions ?? []).length > 0
+            (m.permissions ?? []).length > 0 ||
+            (m.optionalPermissions ?? []).length > 0 ||
+            asksTrustOnHost(activeClient, m)
           const cfg = (m as { configSchema?: { type?: string; properties?: object } }).configSchema
           const hasConfig =
             !!cfg && cfg.type === "object" && Object.keys(cfg.properties ?? {}).length > 0
@@ -256,10 +262,13 @@ export function usePluginPreInstall(client: MarketplaceClient | null): UsePlugin
           outcome: result.status === "installed" ? "succeeded" : result.status,
           ...(result.status === "installed" ? {} : { stage: result.stage }),
         })
-        if (result.status === "failed" && REVIEW_ERROR_CODES.has(result.message)) {
-          return { ...result, message: t(`errors.${result.message}` as never) }
+        if (result.status !== "failed") return result
+        return {
+          ...result,
+          message: REVIEW_ERROR_CODES.has(result.message)
+            ? t(`errors.${result.message}` as never)
+            : describeError(result.message),
         }
-        return result
       } finally {
         setBusy(false)
         running.current = false
@@ -270,7 +279,7 @@ export function usePluginPreInstall(client: MarketplaceClient | null): UsePlugin
         setTarget(null)
       }
     },
-    [awaitStep, client, t]
+    [awaitStep, client, t, describeError]
   )
 
   return useMemo(
@@ -293,6 +302,7 @@ const REVIEW_ERROR_CODES = new Set([
   "dependencyUnavailable",
   "dependenciesUnresolved",
   "dependenciesChanged",
+  "dependenciesOnHost",
   "reviewIdentityMismatch",
   "restoreFailed",
   "stagingCleanupFailed",

@@ -14,7 +14,8 @@
  * the Rust backend. Nothing surfaced that: the button looked live everywhere,
  * and a web user learned the truth from a toast carrying an un-translated
  * English sentence. The gate belongs here rather than at four call sites,
- * which is how three of them ended up without one.
+ * which is how three of them ended up without one. A GitHub entry can also be
+ * installed by the Host a phone or web page is paired to (`viaHost`).
  *
  * Uninstall is NOT host-gated here: it is routed through the shared confirm
  * dialog (`setDeleteTarget`), whose `uninstallPluginForHost` decides what this
@@ -33,6 +34,7 @@ import { InfoIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
+import { usePluginPackageRoute } from "@/hooks/plugins/use-plugin-package-route"
 import { canUseTauriInvoke } from "@/lib/native/utils"
 import { cn } from "@/lib/utils"
 
@@ -61,6 +63,8 @@ interface Props {
    * genuinely does not go through the Rust backend.
    */
   skipHostGate?: boolean
+  /** A GitHub entry, which the paired Host can install for this client. */
+  viaHost?: boolean
   dataTestId?: string
 }
 
@@ -78,6 +82,7 @@ export function InstallButton({
   className,
   disabled,
   skipHostGate = false,
+  viaHost = false,
   dataTestId,
 }: Props) {
   const t = useTranslations("plugins.shared")
@@ -91,7 +96,11 @@ export function InstallButton({
       ? (installingLabel ?? t("installing"))
       : (installLabel ?? t("install"))
 
-  const hostBlocked = !isUninstall && !skipHostGate && !canUseTauriInvoke()
+  const hostInstall = usePluginPackageRoute("install")
+  const hostBlocked =
+    !isUninstall &&
+    !skipHostGate &&
+    (viaHost ? hostInstall.route.kind === "blocked" : !canUseTauriInvoke())
   const isDisabled = Boolean(disabled) || installing || hostBlocked
   const button = (
     <Button
@@ -116,7 +125,7 @@ export function InstallButton({
       {button}
       <PluginHint
         label={tCompat("installBlockedLabel")}
-        content={<p>{tCompat("installBlocked")}</p>}
+        content={<p>{(viaHost && hostInstall.blockedText) || tCompat("installBlocked")}</p>}
         className="size-7 justify-center pointer-coarse:size-9"
       >
         <InfoIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />

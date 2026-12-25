@@ -85,17 +85,13 @@ async function readCatalogMetrics(
 }
 
 interface CanonicalPluginUpdater {
-  getPluginUpdater: () => {
-    checkForUpdates: (
-      pluginIds?: string[]
-    ) => Promise<{ pluginId: string; latestVersion: string }[]>
-    checkForUpdatesDetailed?: (pluginIds?: string[]) => Promise<{
-      updates: { pluginId: string; latestVersion: string }[]
-      checkedIds: ReadonlySet<string>
-      failedIds: ReadonlySet<string>
-      uncheckableIds?: ReadonlySet<string>
-    }>
-  }
+  checkForUpdates: (pluginIds?: string[]) => Promise<{ pluginId: string; latestVersion: string }[]>
+  checkForUpdatesDetailed?: (pluginIds?: string[]) => Promise<{
+    updates: { pluginId: string; latestVersion: string }[]
+    checkedIds: ReadonlySet<string>
+    failedIds: ReadonlySet<string>
+    uncheckableIds?: ReadonlySet<string>
+  }>
 }
 
 /** Metrics belong to registry plugins only, never to another origin with the same id. */
@@ -122,9 +118,8 @@ export function usePluginRegistrySync(
       // obey ADR-0209 install origin routing (excluding local/git/builtin rows),
       // Open VSX routing for VS Code extensions, prerelease policy, and strict
       // semver comparison (`compareVersions(latest, current) > 0`).
-      const updaterMod =
-        (await import("@/lib/plugin/lifecycle/updater")) as unknown as CanonicalPluginUpdater
-      const updater = updaterMod.getPluginUpdater()
+      const { loadPluginUpdaterClient } = await import("@/lib/plugin/lifecycle/updater-client")
+      const updater = (await loadPluginUpdaterClient()) as CanonicalPluginUpdater
       const ids = rows.map((r) => r.id)
       let updates: { pluginId: string; latestVersion: string }[] = []
       let checkedIds: ReadonlySet<string> | null = null

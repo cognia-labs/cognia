@@ -149863,7 +149863,7 @@ paths:
       operationId: internalRpcPluginInstallFromGithub
       tags:
         - headless-rpc
-      summary: plugin_install_from_github (process.spawn)
+      summary: plugin_install_from_github (host.admin)
       description: "Loopback service-token command. Target: execution; risk: critical."
       x-cognia-request-schema-source: zod-contract
       parameters:
@@ -149891,6 +149891,8 @@ paths:
                   additionalProperties:
                     type: string
                   example: {}
+                trustFrontend:
+                  type: boolean
                 deferCommit:
                   type: boolean
                 execution:
@@ -159927,7 +159929,7 @@ paths:
       operationId: internalRpcPluginUninstall
       tags:
         - headless-rpc
-      summary: plugin_uninstall (process.spawn)
+      summary: plugin_uninstall (host.admin)
       description: "Loopback service-token command. Target: execution; risk: critical."
       x-cognia-request-schema-source: contract
       parameters:

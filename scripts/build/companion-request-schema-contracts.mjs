@@ -1110,6 +1110,7 @@ const schemas = {
     gitRef: z.string().min(1).optional(),
     subdir: z.string().min(1).optional(),
     generatedFiles: z.record(z.string(), z.string()).optional(),
+    trustFrontend: z.boolean().optional(),
     deferCommit: z.boolean().optional(),
     execution: z
       .object({ id: z.string().min(1).max(200), cancel: z.boolean().optional() })

@@ -1,5 +1,6 @@
 {
   "body": "\"{name}\" will be stopped and removed from this device, including its files, tools and scheduled jobs. Its own integration accounts, saved credentials and browser profiles are removed. Security and action audit records are kept.",
+  "bodyOnHost": "\"{name}\" will be stopped and removed from the connected Host, for everyone who uses it, including its files, tools and scheduled jobs. Its own integration accounts, saved credentials and browser profiles are removed. Security and action audit records are kept.",
   "cancel": "Cancel",
   "cascadeHint": "Also delete the plugin's stored data, derived caches, permission grants and analytics counters. Without this, its stored data is kept for reinstalling. Access grants and plugin-owned credentials are removed either way. Copies you chose to keep remain yours.",
   "cascadeLabel": "Also wipe stored data",

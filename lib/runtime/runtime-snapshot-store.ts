@@ -93,6 +93,7 @@ export function runtimeHostSnapshotFromManifest(
 
   return {
     compatible: true,
+    platform: manifest.platform,
     ...(supportsHostFeatureOperation(manifest, "bots.automation", "bot_installation_mutate")
       ? { botAutomation: true as const }
       : {}),
@@ -140,7 +141,8 @@ function runtimeSnapshotsEqual(left: RuntimeSnapshot, right: RuntimeSnapshot): b
     left.target?.kind !== right.target?.kind ||
     left.vaultState !== right.vaultState ||
     left.connectionState !== right.connectionState ||
-    left.host?.compatible !== right.host?.compatible
+    left.host?.compatible !== right.host?.compatible ||
+    left.host?.platform !== right.host?.platform
   ) {
     return false
   }

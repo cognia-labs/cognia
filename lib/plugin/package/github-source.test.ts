@@ -21,6 +21,15 @@ jest.mock("@/lib/plugin/core/manager", () => ({
   getPluginManager: () => ({ installPluginFromGithub }),
 }))
 
+const mockMirrored = jest.fn(() => false)
+jest.mock("@/lib/plugin/core/mirrored-client", () => ({
+  isMirroredPluginClient: () => mockMirrored(),
+}))
+const installOnHost = jest.fn()
+jest.mock("@/lib/plugin/lifecycle/paired-host-packages", () => ({
+  installGithubPluginOnHost: (...args: unknown[]) => installOnHost(...args),
+}))
+
 const MANIFEST = { id: "demo.plugin", name: "Demo", version: "1.0.0", type: "frontend" }
 
 const COMMIT = "0123456789abcdef0123456789abcdef01234567"
@@ -561,6 +570,20 @@ describe("makeGithubMarketplaceClient", () => {
     const client = makeGithubMarketplaceClient(preview.ref, preview)
     const entry = await client.getPlugin("demo.plugin")
     expect(entry?.manifest.id).toBe("demo.plugin")
+  })
+
+  it("hands the install to the paired Host from a phone or web page", async () => {
+    mockMirrored.mockReturnValue(true)
+    installOnHost.mockResolvedValue({ pluginId: "demo.plugin", version: "1.0.0" })
+    const client = makeGithubMarketplaceClient(preview.ref, preview)
+    mockMirrored.mockReturnValue(false)
+    expect(client.onPairedHost).toBe(true)
+    const { signal } = new AbortController()
+    await expect(
+      client.installPlugin("demo.plugin", undefined, { signal, trustFrontend: true })
+    ).resolves.toEqual({ pluginId: "demo.plugin", version: "1.0.0" })
+    expect(installOnHost).toHaveBeenCalledWith(preview, { signal, trustFrontend: true })
+    expect(installPluginFromGithub).not.toHaveBeenCalled()
   })
 
   it("installPlugin delegates to the manager with repo/ref/subdir", async () => {

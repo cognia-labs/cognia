@@ -10,12 +10,17 @@ jest.mock("@/lib/plugin/lifecycle/uninstall-plugin", () => ({
 jest.mock("@/lib/plugin/core/mirrored-client", () => ({
   isMirroredPluginClient: jest.fn(() => false),
 }))
+jest.mock("@/lib/plugin/lifecycle/paired-host-packages", () => ({
+  pluginPackageRoute: jest.fn(() => ({ kind: "host" })),
+}))
 jest.mock("sonner", () => ({
   toast: { success: jest.fn(), error: jest.fn() },
 }))
 
 import { toast } from "sonner"
 import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
+import { PluginInstallCancelledError } from "@/lib/plugin/lifecycle/install-cancellation"
+import { pluginPackageRoute } from "@/lib/plugin/lifecycle/paired-host-packages"
 import { uninstallPluginForHost } from "@/lib/plugin/lifecycle/uninstall-plugin"
 import { usePluginsStore } from "@/stores/plugins"
 
@@ -28,11 +33,22 @@ beforeEach(() => {
 })
 
 describe("pluginUninstallBlockReason", () => {
-  it("blocks built-ins and mirrored clients, allows the rest", () => {
+  it("blocks built-ins everywhere and asks nothing else of this host", () => {
     expect(pluginUninstallBlockReason({ source: "marketplace" })).toBeNull()
     expect(pluginUninstallBlockReason({ source: "builtin" })).toBe("builtin")
+    expect(pluginPackageRoute).not.toHaveBeenCalled()
+  })
+
+  it("lets a paired client uninstall through its Host, and says why it cannot be asked", () => {
     ;(isMirroredPluginClient as jest.Mock).mockReturnValue(true)
-    expect(pluginUninstallBlockReason({ source: "marketplace" })).toBe("mirrored")
+    expect(pluginUninstallBlockReason({ source: "marketplace" })).toBeNull()
+    expect(pluginUninstallBlockReason({ source: "builtin" })).toBe("builtin")
+    ;(pluginPackageRoute as jest.Mock).mockReturnValueOnce({
+      kind: "blocked",
+      reason: "hostOffline",
+    })
+    expect(pluginUninstallBlockReason({ source: "marketplace" })).toBe("hostOffline")
+    expect(pluginPackageRoute).toHaveBeenCalledWith("uninstall")
   })
 })
 
@@ -49,6 +65,18 @@ describe("usePluginUninstall", () => {
     expect(usePluginsStore.getState().detailPluginId).toBeNull()
     expect([...usePluginsStore.getState().selection]).toEqual(["p2"])
     expect(toast.success).toHaveBeenCalledWith("Web Tools uninstalled")
+  })
+
+  it("says nothing when the approval was called off", async () => {
+    ;(uninstallPluginForHost as jest.Mock).mockRejectedValueOnce(new PluginInstallCancelledError())
+    const { result } = renderHook(() => usePluginUninstall())
+    let ok = true
+    await act(async () => {
+      ok = await result.current({ pluginId: "p1", name: "Web Tools" })
+    })
+    expect(ok).toBe(false)
+    expect(toast.error).not.toHaveBeenCalled()
+    expect(toast.success).not.toHaveBeenCalled()
   })
 
   it("toasts a localized reason with a View details action on failure", async () => {

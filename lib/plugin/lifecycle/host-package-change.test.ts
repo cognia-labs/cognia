@@ -106,6 +106,10 @@ function host(
     releasePluginRuntimeGraph: jest.fn(() => true),
     withPluginPackageMutation: <T>(_id: string, operation: () => Promise<T>): Promise<T> =>
       operation(),
+    isFrontendTrusted: jest.fn((_pluginId: string) => false),
+    setFrontendTrust: jest.fn(async (pluginId: string, next: boolean) => {
+      world.events.push(`trust:${pluginId}:${next}`)
+    }),
   }
   const register = jest.fn(async () => {
     world.events.push("register")
@@ -537,19 +541,147 @@ describe("plugin_install_from_github", () => {
   })
 })
 
+describe("recording where a device's install came from", () => {
+  const request = {
+    repo: "owner/demo",
+    subdir: "plugins/demo",
+    generatedFiles: { "plugin.json": "{}" },
+  }
+
+  it("writes files made for a converted plugin and records the source once confirmed", async () => {
+    const { deps, world, native } = host()
+    const record = jest.fn(async () => {
+      world.events.push("record")
+    })
+    await applyHostPackageChange("plugin_install_from_github", request, {
+      ...deps,
+      recordGithubInstall: record,
+    })
+    expect(native).toHaveBeenNthCalledWith(1, "plugin_install_from_github", {
+      ...request,
+      deferCommit: true,
+    })
+    expect(record).toHaveBeenCalledTimes(1)
+    expect(record).toHaveBeenCalledWith(
+      expect.objectContaining({ repo: "owner/demo", manifest: { id: "demo", version: "2.0.0" } }),
+      { subdir: "plugins/demo" }
+    )
+    expect(world.events.indexOf("record")).toBeGreaterThan(
+      world.events.indexOf("native:plugin_finalize_staged_update")
+    )
+  })
+
+  it("records a kept package that could not start, and none that was not installed", async () => {
+    const kept = host({ status: "enabled" })
+    kept.register.mockRejectedValue(new Error("discovery refused it"))
+    const record = jest.fn(async () => {})
+    await expect(
+      applyHostPackageChange("plugin_install_from_github", request, {
+        ...kept.deps,
+        recordGithubInstall: record,
+      })
+    ).rejects.toThrow("plugin_restart_required")
+    expect(record).toHaveBeenCalledTimes(1)
+
+    const refused = host({ status: "enabled" })
+    refused.manager.disablePlugin.mockRejectedValue(new Error("busy"))
+    await expect(
+      applyHostPackageChange("plugin_install_from_github", request, {
+        ...refused.deps,
+        recordGithubInstall: record,
+      })
+    ).rejects.toThrow()
+    expect(record).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("a plugin that runs unsandboxed JavaScript (ADR 0013)", () => {
+  /** A Host about to install `type`, whose manager refuses to start it untrusted. */
+  function untrusted(type: string, options: { trusted?: boolean } = {}) {
+    const h = host()
+    let trusted = options.trusted ?? false
+    h.manager.isFrontendTrusted.mockImplementation(() => trusted)
+    h.manager.setFrontendTrust.mockImplementation(async (id: string, next: boolean) => {
+      trusted = next
+      h.world.events.push(`trust:${id}:${next}`)
+    })
+    const enable = h.manager.enablePlugin.getMockImplementation()!
+    h.manager.enablePlugin.mockImplementation(async () => {
+      if (type !== "wasm" && !trusted) throw new Error("runs un-sandboxed JavaScript")
+      await enable()
+    })
+    const native = h.native.getMockImplementation()!
+    h.native.mockImplementation(async (command, args) => {
+      const answer = await native(command, args)
+      return command === "plugin_install_from_github"
+        ? { ...(answer as object), manifest: { id: "demo", version: h.world.staged, type } }
+        : answer
+    })
+    const install = (over: object = {}) =>
+      applyHostPackageChange("plugin_install_from_github", { repo: "acme/demo", ...over }, h.deps)
+    return { ...h, install }
+  }
+
+  it.each(["frontend", "hybrid"])(
+    "trusts a %s plugin the person approved, before starting it",
+    async (type) => {
+      const { install, world, native } = untrusted(type)
+      await install({ trustFrontend: true })
+      expect(world.status).toBe("enabled")
+      expect(world.events.indexOf("trust:demo:true")).toBeGreaterThan(
+        world.events.indexOf("native:plugin_finalize_staged_update")
+      )
+      expect(world.events.indexOf("trust:demo:true")).toBeLessThan(world.events.indexOf("enable"))
+      // The Host's own policy: the native download does not know the field.
+      expect(native.mock.calls[0]).toEqual([
+        "plugin_install_from_github",
+        { repo: "acme/demo", deferCommit: true },
+      ])
+    }
+  )
+
+  it("installs it stopped when nobody said to trust it, instead of asking for a restart", async () => {
+    const { install, world, manager } = untrusted("frontend")
+    await expect(install()).resolves.toMatchObject({ manifest: { id: "demo" } })
+    expect(world).toMatchObject({ status: "installed", recorded: "2.0.0" })
+    expect(manager.setFrontendTrust).not.toHaveBeenCalled()
+    expect(manager.enablePlugin).not.toHaveBeenCalled()
+  })
+
+  it("starts one the Host already trusts, and one that runs in a sandbox, without a grant", async () => {
+    for (const h of [untrusted("frontend", { trusted: true }), untrusted("wasm")]) {
+      await h.install()
+      expect(h.world.status).toBe("enabled")
+      expect(h.manager.setFrontendTrust).not.toHaveBeenCalled()
+    }
+  })
+
+  it("grants nothing when the install does not land", async () => {
+    const { install, manager, native } = untrusted("frontend")
+    const run = native.getMockImplementation()!
+    native.mockImplementation(async (command, args) => {
+      if (command === "plugin_commit_staged_update") throw new Error("disk full")
+      return run(command, args)
+    })
+    await expect(install({ trustFrontend: true })).rejects.toThrow("disk full")
+    expect(manager.setFrontendTrust).not.toHaveBeenCalled()
+  })
+})
+
 describe("plugin_uninstall", () => {
   it("runs the uninstall every surface runs, so the row and its tombstone go too", async () => {
     const { deps, world, native, uninstall } = host({ status: "enabled" })
     await applyHostPackageChange("plugin_uninstall", { pluginId: "demo" }, deps)
     expect(uninstall).toHaveBeenCalledWith("demo", expect.any(Function), false)
-    expect(world.events).toEqual(["uninstall"])
+    // The trust given to that package goes with it.
+    expect(world.events).toEqual(["uninstall", "trust:demo:false"])
     expect(native).not.toHaveBeenCalled()
   })
 
   it("hands it the native removal for a package the manager never registered", async () => {
     const { deps, world, native } = host()
     await applyHostPackageChange("plugin_uninstall", { pluginId: "demo" }, deps)
-    expect(world.events).toEqual(["uninstall", "native:plugin_uninstall"])
+    expect(world.events).toEqual(["uninstall", "native:plugin_uninstall", "trust:demo:false"])
     expect(native).toHaveBeenCalledWith("plugin_uninstall", { pluginId: "demo" })
   })
 

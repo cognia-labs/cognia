@@ -40656,6 +40656,10 @@
     },
     "compatibility": {
       "blockedLabel": "本端不可用",
+      "blockedOnHost": {
+        "headless": "该插件不能在服务器主机上运行，而本设备连接的正是这样的主机。",
+        "tauri": "该插件不能在所连接的主机上运行。"
+      },
       "blockedTooltip": "该插件未声明对 {host} 运行时的支持，Cognia 不会在本设备上启动它。请改在桌面端打开。",
       "degradedLabel": "本端受限",
       "degradedTooltip": "该插件在 {host} 运行时下的能力会被削减。",
@@ -40665,8 +40669,14 @@
         "mobile": "移动端",
         "tauri": "桌面端"
       },
-      "installBlocked": "插件安装在桌面端后台执行，需要 Cognia 桌面应用。",
+      "installBlocked": "来自此来源的插件由桌面端后台安装，需要 Cognia 桌面应用。",
       "installBlockedLabel": "为什么这里无法安装",
+      "packageBlocked": {
+        "hostOffline": "所连接的主机不在线，等它恢复后再试。",
+        "hostTooOld": "所连接的主机版本过旧，无法替其他设备执行此操作。请先更新那台主机上的 Cognia。",
+        "noHost": "安装需要写入插件文件，请使用 Cognia 桌面应用，或先连接一台主机。",
+        "notAllowed": "本设备可以使用所连接的主机，但无权管理它。要管理插件，请以所有者设备的身份重新配对。"
+      },
       "runtimeUnavailable": "该插件的运行时在本设备上不可用。"
     },
     "configForm": {
@@ -40965,6 +40975,7 @@
     },
     "delete": {
       "body": "“{name}”将停止运行并从此设备移除，包括其文件、工具和计划任务。其自身的集成账户、已保存凭据和浏览器配置也会移除。安全与操作审计记录将保留。",
+      "bodyOnHost": "“{name}”将在所连接的主机上停止运行并移除，对使用那台主机的所有人生效，包括其文件、工具和计划任务。其自身的集成账户、已保存凭据和浏览器配置也会移除。安全与操作审计记录将保留。",
       "cancel": "取消",
       "cascadeHint": "同时删除插件的存储数据、派生缓存、权限授权和分析计数。不勾选则保留存储数据以供重装使用。无论是否勾选，访问授权及插件自身的凭据都会移除。你选择保留的副本仍会保留。",
       "cascadeLabel": "同时清除存储数据",
@@ -41858,6 +41869,12 @@
         "dependencyMissing": "它依赖尚未启用的插件：{dependencies}。",
         "dirtyRuntime": "它上次运行没有正常退出。请先在插件详情中重试清理。",
         "frontendTrust": "它会在应用中运行未经沙箱隔离的代码。请在插件的“权限”部分信任它后再加载。",
+        "hostFrontendTrust": "它会运行未经沙箱隔离的代码，而运行它的主机还没有得到信任它的许可。请从本设备重新安装一次来信任它。",
+        "hostNoHost": "此操作需要 Cognia 桌面应用，或先连接一台主机。",
+        "hostNotAllowed": "本设备可以使用所连接的主机，但无权管理它。",
+        "hostOffline": "所连接的主机不在线，等它恢复后再试。",
+        "hostRestartRequired": "主机已装入新的插件包，但没能启动它。请关闭后重新开启插件，或重启那台主机上的 Cognia。",
+        "hostTooOld": "所连接的主机版本过旧，无法替其他设备执行此操作。请先更新那台主机上的 Cognia。",
         "incompatible": "它无法在当前设备上运行。",
         "intentDisabled": "它已被关闭，请先启用。",
         "invalidManifest": "它的清单文件无效。",
@@ -41866,7 +41883,6 @@
         "pythonDependenciesNotReady": "它的 Python 依赖{state, select, preparing {仍在准备中} failed {未就绪：上次准备失败} stale {已过期} needsUv {需要 uv 才能按 uv.lock 安装，但尚未安装 uv} other {尚未安装}}。请先准备依赖，再重新启用。",
         "pythonDisabled": "当前设备已关闭 Python 运行时。",
         "signature": "无法验证它的签名。",
-        "uninstallMirrored": "请在桌面应用中卸载它。本设备只是它的镜像。",
         "vscodeTrust": "没有 Open VSX 签名为此 VS Code 扩展作证。请在插件的“权限”部分信任它后再启动。"
       },
       "config": "{pluginName} 设置应用失败",
@@ -41946,7 +41962,6 @@
     "githubDialog": {
       "cancel": "取消",
       "description": "粘贴一个公开仓库——owner/repo、owner/repo@ref、/子目录，或完整的 github.com 链接。仓库需包含符合规范的 plugin.json 并自带构建产物（不会在本机执行构建）。",
-      "desktopOnly": "从 GitHub 安装需要 Cognia 桌面应用。",
       "emptyError": "请输入仓库。",
       "fetch": "获取",
       "fetchError": "无法加载插件：{message}",
@@ -41955,6 +41970,7 @@
       "installFailed": "安装失败：{message}",
       "installSucceeded": "已从 GitHub 安装 {name}。",
       "label": "GitHub 仓库",
+      "onHost": "它会安装到所连接的主机上并在那里运行，设置使用插件的默认值。",
       "placeholder": "owner/repo  ·  owner/repo@v1.0.0  ·  https://github.com/owner/repo",
       "readme": "README",
       "title": "从 GitHub 安装"
@@ -42005,6 +42021,13 @@
       "selectionDone": "完成",
       "selectionStart": "选择"
     },
+    "hostApproval": {
+      "body": "请在所连接的主机上，或在管理它的其他设备上，用此代码批准本设备，然后继续。",
+      "bodyNoCode": "请在所连接的主机上，或在管理它的其他设备上批准本设备，然后继续。",
+      "cancel": "取消",
+      "continue": "我已批准，继续",
+      "title": "主机正在等待批准"
+    },
     "import": {
       "cancel": "取消",
       "capabilitiesLabel": "能力：",
@@ -42023,18 +42046,21 @@
     },
     "lifecycleFeedback": {
       "disableFailed": "无法停用 {name}",
-      "disableQueued": "{name} 将在你的桌面端停用",
+      "disableQueued": "{name} 将在所连接的主机上停用",
       "disabled": "已停用 {name}",
       "enableBlocked": "此插件无法在当前设备上运行。",
       "enableFailed": "无法启用 {name}",
-      "enableQueued": "{name} 将在你的桌面端启用",
+      "enableQueued": "{name} 将在所连接的主机上启用",
       "enabled": "已启用 {name}",
-      "queuedHint": "更改已发送到桌面端，将在下次与本设备同步时生效。",
-      "runsOnDesktop": "在桌面端运行",
-      "runsOnDesktopHint": "本设备是桌面端的镜像。开启或关闭此插件的操作会发送到桌面端，插件在那里运行。",
+      "queuedHint": "更改已发送到主机，将在它下次与本设备同步时生效。",
+      "runsOnHost": "在所连接的主机上运行",
+      "runsOnHostHint": "本设备是所连接主机的镜像。开启或关闭此插件的操作会发送到那台主机，插件在那里运行。",
       "uninstallBlocked": {
         "builtin": "内置插件随 Cognia 一起提供，无法卸载。你可以将其停用。",
-        "mirrored": "请在桌面应用中卸载此插件。本设备只是它的镜像。"
+        "hostOffline": "所连接的主机不在线，等它恢复后再试。",
+        "hostTooOld": "所连接的主机版本过旧，无法替其他设备卸载。请先更新那台主机上的 Cognia。",
+        "noHost": "卸载需要删除插件文件，请先连接一台主机。",
+        "notAllowed": "本设备可以使用所连接的主机，但无权管理它。"
       },
       "uninstallFailed": "无法卸载 {name}",
       "uninstalled": "已卸载 {name}",
@@ -42110,7 +42136,6 @@
       },
       "presets": {
         "badge": "套装",
-        "desktopOnly": "套装安装仅在桌面端可用。",
         "install": "安装套装",
         "installing": "正在安装 {current}/{total}…",
         "memberCount": "{count} 个插件",
@@ -42248,7 +42273,7 @@
       }
     },
     "mobile": {
-      "mirroredHint": "本设备镜像已配对的桌面端。改动会先入队，等桌面端上线后在那里生效。",
+      "mirroredHint": "本设备镜像所连接的主机。插件安装在那台主机上，开启或关闭会在它上线后生效。",
       "refresh": "刷新目录",
       "sectionsAria": "插件分区"
     },
@@ -42611,6 +42636,7 @@
       "description": "在 {name} 写入插件库之前依次确认冲突、权限与必填配置。",
       "errors": {
         "dependenciesChanged": "确认期间必需依赖发生变更，请重试。",
+        "dependenciesOnHost": "它依赖的其他插件在所连接的主机上还没有。请先安装它们。",
         "dependenciesUnresolved": "安装后仍有必需依赖未满足。",
         "dependencyCycle": "必需插件存在循环依赖或依赖层级过深。",
         "dependencyUnavailable": "没有依赖版本能同时满足所有已安装插件的要求。",
@@ -42633,7 +42659,9 @@
       "stepConfig": "配置",
       "stepConflict": "冲突",
       "stepPermission": "权限",
-      "title": "安装 {name} 前确认"
+      "title": "安装 {name} 前确认",
+      "trustAndInstall": "信任并安装",
+      "trustOnHost": "此插件的代码会在所连接的主机上直接运行，不受沙箱限制，能访问 Cognia 在那里能访问的一切。从本设备安装，也就表示信任它在主机上运行。请只在了解作者时继续。"
     },
     "pythonEnvironment": {
       "badge": {

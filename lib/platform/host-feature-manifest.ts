@@ -159,6 +159,10 @@ export const HOST_FEATURE_IDS = [
   // absence is what the device page reads as "update the host first".
   "always-on.secrets",
   "discovery.sources",
+  // Installing and removing a plugin for a paired device (ADR-0258 §4). Its
+  // presence says the device can ask with an admin lease; an older Host
+  // demanded a signed policy no client can present.
+  "plugins.packages",
   // A copy of the workspace an item moving here is bound to (ADR-0224 A11),
   // so this host can clone its repository. Its absence leaves such an item
   // blocked on the missing workspace, as before.
@@ -468,6 +472,16 @@ export const ALWAYS_ON_PLUGIN_TRANSFER_HOST_OPERATIONS = Object.freeze([
   "plugin_cogpack_upload_write",
   "plugin_cogpack_upload_abort",
   "plugin_cogpack_transfer_install",
+] as const)
+
+/**
+ * What a paired device may ask of this host's plugin packages. An update is
+ * an install of the newer commit; a rollback has no remote form, because
+ * nothing lists the backups a device could choose from.
+ */
+export const PLUGIN_PACKAGE_HOST_OPERATIONS = Object.freeze([
+  "plugin_install_from_github",
+  "plugin_uninstall",
 ] as const)
 
 /**
@@ -972,6 +986,11 @@ export function buildLocalHostFeatureManifest({
     features["discovery.sources"] = {
       version: 1,
       operations: ["discovery_read", "discovery_mutate", "mcp_sign_in"],
+    }
+    // Both hosts apply a device's request through `host-package-change.ts`.
+    features["plugins.packages"] = {
+      version: 1,
+      operations: [...PLUGIN_PACKAGE_HOST_OPERATIONS],
     }
     // Runtime environments. Advertised by every host that carries the arms;
     // whether the pool is ON is `environment_driver_status`, and the arms say so

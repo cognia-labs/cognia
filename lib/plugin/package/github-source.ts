@@ -5,8 +5,10 @@
 // with no special-casing.
 //
 // The actual disk install is done by the Rust `plugin_install_from_github`
-// command (via `getPluginManager().installPluginFromGithub`); this module
-// only handles parsing + the read-only preview the UI shows before install.
+// command: here via `getPluginManager().installPluginFromGithub`, or on the
+// Host a phone or web page is paired to (`paired-host-packages.ts`). This
+// module only handles parsing + the read-only preview the UI shows before
+// install.
 //
 // Every call uses `proxyFetch`: `api.github.com` is not on the packaged
 // shell's `connect-src` allowlist, so a renderer `fetch` never leaves the
@@ -17,6 +19,7 @@ import { decodeBase64 } from "@cognia/plugin-contract/lib/share/encoding"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import { runWithConcurrency } from "@/lib/plugin/core/concurrency"
+import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
 import {
   convertPluginBundle,
   type PluginConversionReport,
@@ -587,15 +590,17 @@ export async function fetchGithubPluginFiles(
  * (`{ getPlugin, installPlugin }`). `getPlugin` returns the already-fetched
  * preview manifest (the chain only needs it for permission / config / binary
  * gating); `installPlugin` delegates to the manager's GitHub install path,
- * which does the authoritative download + validation + disk write.
+ * which does the authoritative download + validation + disk write, or on a
+ * paired client to the Host, which does the same there.
  */
 export interface GithubMarketplaceClient {
   getPlugin: (id: string) => Promise<{ manifest: PluginManifest; name?: string } | null>
   supportsTransactionalConfig: true
+  onPairedHost?: true
   installPlugin: (
     id: string,
     version?: string,
-    options?: { config?: Record<string, unknown> }
+    options?: { config?: Record<string, unknown>; signal?: AbortSignal; trustFrontend?: true }
   ) => Promise<unknown>
 }
 
@@ -603,8 +608,24 @@ export function makeGithubMarketplaceClient(
   _ref: GithubPluginRef,
   preview: GithubPluginPreview
 ): GithubMarketplaceClient {
+  const getPlugin = async () => ({ manifest: preview.manifest, name: preview.manifest.name })
+  if (isMirroredPluginClient()) {
+    return {
+      getPlugin,
+      supportsTransactionalConfig: true,
+      onPairedHost: true,
+      installPlugin: async (_id, _version, options) => {
+        const { installGithubPluginOnHost } =
+          await import("@/lib/plugin/lifecycle/paired-host-packages")
+        return installGithubPluginOnHost(preview, {
+          signal: options?.signal,
+          trustFrontend: options?.trustFrontend,
+        })
+      },
+    }
+  }
   return {
-    getPlugin: async () => ({ manifest: preview.manifest, name: preview.manifest.name }),
+    getPlugin,
     supportsTransactionalConfig: true,
     installPlugin: async (_id, _version, options) => {
       const { getPluginManager } = await import("@/lib/plugin/core/manager")

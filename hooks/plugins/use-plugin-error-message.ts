@@ -18,6 +18,7 @@
 import { useCallback } from "react"
 import { useTranslations } from "next-intl"
 
+import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
 import { PYTHON_DEPENDENCIES_NOT_READY_PATTERN } from "@/lib/plugin/python/dependencies-not-ready"
 
 export type PluginErrorCode =
@@ -34,7 +35,11 @@ export type PluginErrorCode =
   | "incompatible"
   | "signature"
   | "invalidManifest"
-  | "uninstallMirrored"
+  | "hostNoHost"
+  | "hostOffline"
+  | "hostTooOld"
+  | "hostNotAllowed"
+  | "hostRestartRequired"
   | "dataVersionAhead"
   | "dataSnapshotDeclined"
   | "dataRestoreUnconfirmed"
@@ -97,6 +102,13 @@ const PATTERNS: ReadonlyArray<{
   },
   { code: "signature", test: /^Signature verification failed/ },
   { code: "invalidManifest", test: /^Invalid plugin manifest/ },
+  // `PairedHostPackageError` (lib/plugin/lifecycle/paired-host-packages.ts).
+  { code: "hostNoHost", test: /^The plugin cannot be changed from this device: noHost$/ },
+  { code: "hostOffline", test: /^The plugin cannot be changed from this device: hostOffline$/ },
+  { code: "hostTooOld", test: /^The plugin cannot be changed from this device: hostTooOld$/ },
+  { code: "hostNotAllowed", test: /^The plugin cannot be changed from this device: notAllowed$/ },
+  // A paired Host's answer (lib/plugin/lifecycle/host-package-change.ts).
+  { code: "hostRestartRequired", test: /^plugin_restart_required: / },
   {
     // `PluginDataVersionError` (lib/plugin/dexie/migration-runner.ts).
     code: "dataVersionAhead",
@@ -161,6 +173,9 @@ export function usePluginErrorMessage(): (error: unknown) => string {
     (error: unknown) => {
       const classified = classifyPluginError(error)
       if (classified.code === null) return classified.message
+      // The Permissions section trusts a plugin on this device's own Host only.
+      if (classified.code === "frontendTrust" && isMirroredPluginClient())
+        return t("hostFrontendTrust")
       return t(classified.code, classified.values)
     },
     [t]

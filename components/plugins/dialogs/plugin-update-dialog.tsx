@@ -39,8 +39,8 @@ let cachedClient: UpdaterClient | null = null
 
 async function loadUpdaterClient(): Promise<UpdaterClient> {
   if (cachedClient) return cachedClient
-  const { getPluginUpdater } = await import("@/lib/plugin/lifecycle/updater")
-  cachedClient = getPluginUpdater()
+  const { loadPluginUpdaterClient } = await import("@/lib/plugin/lifecycle/updater-client")
+  cachedClient = await loadPluginUpdaterClient()
   return cachedClient
 }
 

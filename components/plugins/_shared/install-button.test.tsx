@@ -4,6 +4,12 @@ jest.mock("@/lib/native/utils", () => ({
   canUseTauriInvoke: () => mockCanUseTauriInvoke(),
 }))
 
+const mockRoute = jest.fn<PluginPackageRoute, []>(() => ({ kind: "local" }))
+jest.mock("@/lib/plugin/lifecycle/paired-host-packages", () => ({
+  pluginPackageRoute: () => mockRoute(),
+}))
+
+import type { PluginPackageRoute } from "@/lib/plugin/lifecycle/paired-host-packages"
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
@@ -112,8 +118,29 @@ describe("desktop host gate", () => {
     await userEvent.click(hint)
     expect(
       await screen.findByText(
-        "Installing plugins runs in the desktop backend, so it needs the Cognia desktop app."
+        "Plugins from this source are installed by the desktop backend, so this needs the Cognia desktop app."
       )
+    ).toBeInTheDocument()
+  })
+
+  it("lets the paired Host install a GitHub entry, and says why when it cannot", async () => {
+    const onInstall = jest.fn()
+    mockRoute.mockReturnValue({ kind: "host" })
+    const view = renderWithIntl(
+      <InstallButton installed={false} installing={false} onInstall={onInstall} viaHost />
+    )
+    await userEvent.click(screen.getByRole("button", { name: "Install" }))
+    expect(onInstall).toHaveBeenCalledTimes(1)
+    view.unmount()
+
+    mockRoute.mockReturnValue({ kind: "blocked", reason: "hostOffline" })
+    renderWithIntl(
+      <InstallButton installed={false} installing={false} onInstall={onInstall} viaHost />
+    )
+    expect(screen.getByText("Install").closest("button")).toBeDisabled()
+    await userEvent.click(screen.getByRole("button", { name: "Why install isn't available here" }))
+    expect(
+      await screen.findByText("The connected Host is offline. Try again once it is back.")
     ).toBeInTheDocument()
   })
 

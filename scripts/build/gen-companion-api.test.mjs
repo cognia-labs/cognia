@@ -446,10 +446,16 @@ test("GitHub plugin installs preserve explicit deferred activation on both API p
   for (const [spec, prefix] of [[inspected.desiredPublicSpec, "/api"], [inspected.desiredHeadlessSpec, "/internal"]]) {
     const schema = spec.paths[`${prefix}/_rpc/plugin_install_from_github`].post.requestBody.content["application/json"].schema
     const validate = new Ajv2020({ strict: false }).compile(schema)
-    assert.ok(validate({ repo: "example/plugin", deferCommit: true }))
-    assert.ok(validate({ repo: "example/plugin", deferCommit: false }))
-    assert.ok(validate({ repo: "example/plugin" }))
-    assert.equal(validate({ repo: "example/plugin", deferCommit: "true" }), false)
+    // A device proves its approval with an admin lease; the service token needs none.
+    const base = { repo: "example/plugin", ...(prefix === "/api" ? { adminLease: "lease" } : {}) }
+    assert.ok(validate({ ...base, deferCommit: true }))
+    assert.ok(validate({ ...base, deferCommit: false }))
+    assert.ok(validate({ ...base, generatedFiles: { "plugin.json": "{}" } }))
+    assert.ok(validate({ ...base, trustFrontend: true }))
+    assert.equal(validate({ ...base, trustFrontend: "true" }), false)
+    assert.ok(validate(base))
+    assert.equal(validate({ ...base, deferCommit: "true" }), false)
+    assert.equal(validate({ repo: "example/plugin" }), prefix !== "/api")
   }
 })
 

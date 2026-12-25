@@ -93,7 +93,7 @@ export const CONTRACT_GAPS: Readonly<
  */
 export const MIRROR_CLAUSES: Readonly<Record<string, string>> = Object.freeze({
   "replaces-nothing":
-    "installs, updates, rollbacks and uninstalls are refused on the mirror; the Host changes its own packages",
+    "the mirror writes no package itself: it asks its Host for an install, update or uninstall, and a rollback is refused",
   "runs-nothing": "a toggle never drives a local plugin manager on the mirror",
   "queued-is-not-applied":
     "a toggle the mirror sent is reported as queued until the Host answers, never as applied",

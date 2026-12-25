@@ -114738,8 +114738,8 @@ paths:
       operationId: publicRpcPluginInstallFromGithub
       tags:
         - rpc-dispatch
-      summary: plugin_install_from_github (process.spawn)
-      description: "Device-reachable write command. Risk: critical; approval: signed-policy."
+      summary: plugin_install_from_github (host.admin)
+      description: "Device-reachable write command. Risk: critical; approval: interactive."
       x-cognia-request-schema-source: zod-contract
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -114767,6 +114767,8 @@ paths:
                   additionalProperties:
                     type: string
                   example: {}
+                trustFrontend:
+                  type: boolean
                 deferCommit:
                   type: boolean
                 execution:
@@ -114781,8 +114783,12 @@ paths:
                   required:
                     - id
                   additionalProperties: false
+                adminLease:
+                  type: string
+                  minLength: 1
               required:
                 - repo
+                - adminLease
               additionalProperties: false
       responses:
         "200":
@@ -118496,8 +118502,8 @@ paths:
       operationId: publicRpcPluginUninstall
       tags:
         - rpc-dispatch
-      summary: plugin_uninstall (process.spawn)
-      description: "Device-reachable write command. Risk: critical; approval: signed-policy."
+      summary: plugin_uninstall (host.admin)
+      description: "Device-reachable write command. Risk: critical; approval: interactive."
       x-cognia-request-schema-source: contract
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -118510,11 +118516,15 @@ paths:
               type: object
               required:
                 - pluginId
+                - adminLease
               properties:
                 pluginId:
                   type: string
                 purgeData:
                   type: boolean
+                adminLease:
+                  type: string
+                  minLength: 1
               additionalProperties: false
       responses:
         "200":

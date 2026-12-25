@@ -8,8 +8,9 @@
 //
 // Two install lanes are exposed via grouped dropdown items:
 //   • Manifest (web + desktop) — JSON manifest file / URL, staged for review
-//   • Git / local / WASM (desktop only) — these read a disk path or a git
-//     checkout and run in the Rust backend
+//   • Git (desktop, or a client paired to a Host that installs it there)
+//   • Local / WASM (desktop only) — these read a disk path or a git checkout
+//     and run in the Rust backend
 //
 // Layout: one primary action (Install, a menu of every install lane, plus
 // "Convert plugin…" since converting is how a plugin from another ecosystem
@@ -69,6 +70,7 @@ import {
 import { canUseTauriInvoke } from "@/lib/native/utils"
 import { cn } from "@/lib/utils"
 import { usePluginsStore } from "@/stores/plugins"
+import { usePluginPackageRoute } from "@/hooks/plugins/use-plugin-package-route"
 import { usePlugins } from "@/hooks/plugins/use-plugins"
 import { PluginInstallFromUrlDialog } from "./dialogs/plugin-install-from-url-dialog"
 import { PluginInstallFromGithubDialog } from "./dialogs/plugin-install-from-github-dialog"
@@ -79,6 +81,7 @@ import { useLoadUnpackedFlow } from "./dialogs/load-unpacked-button"
 import { PluginConversionDialog } from "./dialogs/plugin-conversion-dialog"
 import { CogsetSwitcher } from "./cogsets/cogset-switcher"
 import { useCogpackImport } from "./cogpacks/use-cogpack-import"
+import { MenuItemLabel } from "./plugin-row-actions-menu"
 import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
 
 const PluginVsixInstallDialog = dynamic(
@@ -134,6 +137,7 @@ export function PluginPanelToolbar({
   const wasmLocal = useInstallWasmFromLocal()
   const loadUnpacked = useLoadUnpackedFlow()
   const wasmAvailable = canUseTauriInvoke()
+  const github = usePluginPackageRoute("install")
   const updateCount = usePlugins().totals.updateAvailable
 
   const handleInstallFromFile = async () => {
@@ -232,18 +236,21 @@ export function PluginPanelToolbar({
         <DropdownMenuSeparator />
         <DropdownMenuLabel className="flex items-center justify-between gap-2">
           {t("groupGit")}
-          {!wasmAvailable && <DesktopOnlyChip label={t("desktopOnlyHint")} />}
         </DropdownMenuLabel>
         <DropdownMenuItem
           onClick={() => setGithubDialogOpen(true)}
-          disabled={!wasmAvailable}
+          disabled={github.route.kind === "blocked"}
+          className="items-start"
           data-testid="plugin-install-from-github"
         >
-          <GitBranchIcon className="size-3.5 mr-2" />
-          {t("fromGithub")}
+          <GitBranchIcon className="mt-0.5 mr-2 size-3.5 shrink-0" />
+          <MenuItemLabel label={t("fromGithub")} detail={github.blockedText} />
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuLabel>{t("groupLocal")}</DropdownMenuLabel>
+        <DropdownMenuLabel className="flex items-center justify-between gap-2">
+          {t("groupLocal")}
+          {!wasmAvailable && <DesktopOnlyChip label={t("desktopOnlyHint")} />}
+        </DropdownMenuLabel>
         <DropdownMenuItem
           onClick={() => void loadUnpacked.trigger()}
           disabled={!wasmAvailable || loadUnpacked.busy}

@@ -18438,6 +18438,19 @@
           "type": "string",
           "nullable": true
         },
+        "generatedFiles": {
+          "type": "object",
+          "description": "Files the client made for a plugin of another ecosystem (its `plugin.json` and entry), written over the downloaded source.",
+          "nullable": true,
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "trustFrontend": {
+          "type": "boolean",
+          "description": "The person was told that the plugin runs unsandboxed JavaScript on this Host and trusts it to. Without it, such a plugin is installed and stays stopped.",
+          "nullable": true
+        },
         "deferCommit": {
           "type": "boolean",
           "nullable": true

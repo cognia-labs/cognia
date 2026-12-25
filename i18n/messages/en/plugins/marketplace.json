@@ -51,7 +51,6 @@
   },
   "presets": {
     "badge": "Bundle",
-    "desktopOnly": "Bundle installs run in the desktop app only.",
     "install": "Install bundle",
     "installing": "Installing {current}/{total}…",
     "memberCount": "{count} plugins",

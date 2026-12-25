@@ -13,9 +13,11 @@ import type { ReproducibleInstallOrigin } from "@cognia/plugin-contract/types/pl
 import { isTauri } from "@/lib/native/utils"
 import { listMarketplaceSources } from "@/lib/db/plugin-marketplace-sources"
 import type { PluginMarketplaceSourceRow } from "@/lib/db/plugin-types"
-import { valid } from "semver"
+import { prerelease, valid } from "semver"
 import { validatePluginManifest } from "../core/validation"
+import type { UpdateInfo } from "../lifecycle/update-events"
 import { githubInstallOrigin } from "../origin/install-origin"
+import { compareVersions } from "./dependency-resolver"
 import type { GithubMarketplaceEntry } from "./github-marketplace"
 import {
   fetchGithubPluginPreview,
@@ -105,6 +107,54 @@ export async function lookupGithubReleases(
   return answers
 }
 
+export type GithubReleaseVerdict =
+  | { kind: "update"; release: GithubRelease }
+  | { kind: "current" }
+  /** No catalog lists the plugin with a version, so there is nothing to compare. */
+  | { kind: "unlisted" }
+  | { kind: "failed"; message: string }
+
+/** What the catalogs' answer means for a plugin installed at `version`. */
+export function judgeGithubReleases(
+  version: string,
+  { releases, failures }: GithubReleaseAnswer,
+  allowPrerelease: boolean
+): GithubReleaseVerdict {
+  const newest = releases
+    .filter((release) => allowPrerelease || !prerelease(release.version))
+    .sort((a, b) => compareVersions(b.version, a.version))[0]
+  if (newest && compareVersions(newest.version, version) > 0) {
+    return { kind: "update", release: newest }
+  }
+  if (failures.length > 0) return { kind: "failed", message: failures.join("; ") }
+  return { kind: releases.length === 0 ? "unlisted" : "current" }
+}
+
+/** How an update found in a GitHub catalog is offered. GitHub signs nothing. */
+export function githubUpdateInfo(pluginId: string, from: string, to: string): UpdateInfo {
+  const major = (version: string) => Number.parseInt(version, 10) || 0
+  return {
+    pluginId,
+    currentVersion: from,
+    latestVersion: to,
+    breaking: major(to) > major(from),
+    unsigned: true,
+  }
+}
+
+/** Refuse a repository that holds something other than what its catalog lists. */
+export function assertListedRelease(
+  pluginId: string,
+  release: GithubRelease,
+  manifest: PluginManifest
+): void {
+  if (manifest.id !== pluginId || manifest.version !== release.version) {
+    throw new Error(
+      `The marketplace lists ${pluginId}@${release.version}, but its repository holds ${manifest.id}@${manifest.version}`
+    )
+  }
+}
+
 /**
  * Download `release` at one commit and stage it beside the installed package.
  * Nothing under the plugin changes until the transaction is committed.
@@ -115,13 +165,8 @@ export async function stageGithubUpdate(
 ): Promise<StagedGithubUpdate> {
   if (!isTauri()) throw new Error("Plugin update staging requires the Cognia desktop app")
   const preview = await fetchGithubPluginPreview(release.ref)
-  const assertListed = (manifest: PluginManifest) => {
-    if (manifest.id !== pluginId || manifest.version !== release.version) {
-      throw new Error(
-        `The marketplace lists ${pluginId}@${release.version}, but its repository holds ${manifest.id}@${manifest.version}`
-      )
-    }
-  }
+  const assertListed = (manifest: PluginManifest) =>
+    assertListedRelease(pluginId, release, manifest)
   assertListed(preview.manifest)
 
   const { invoke } = await import("@tauri-apps/api/core")
@@ -167,7 +212,12 @@ export async function stageGithubUpdate(
       details: {
         readme: result.readme ?? undefined,
         licenseText: result.licenseText ?? undefined,
-        sourceUrl: githubRepoUrl({ owner: origin.owner, repo: origin.repo, ref: origin.commit }),
+        sourceUrl: githubRepoUrl({
+          owner: origin.owner,
+          repo: origin.repo,
+          ref: origin.commit,
+          subdir: origin.subdir,
+        }),
       },
     }
   } catch (error) {

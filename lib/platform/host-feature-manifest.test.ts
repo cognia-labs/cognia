@@ -310,6 +310,25 @@ describe("host feature manifest", () => {
     }
   })
 
+  it("lets a paired device install and remove plugins on desktop and headless Hosts only", () => {
+    for (const platform of ["tauri", "headless"] as const) {
+      const manifest = buildLocalHostFeatureManifest({ platform })
+      expect(manifest.features["plugins.packages"]).toEqual({
+        version: 1,
+        operations: ["plugin_install_from_github", "plugin_uninstall"],
+      })
+      // Both need the lease this one mints.
+      expect(manifest.operations.map((operation) => operation.name)).toContain(
+        "host_admin_lease_issue"
+      )
+    }
+    for (const platform of ["web", "mobile"] as const) {
+      expect(
+        buildLocalHostFeatureManifest({ platform }).features["plugins.packages"]
+      ).toBeUndefined()
+    }
+  })
+
   it("advertises the versioned Twin draft review operation on execution hosts", () => {
     const manifest = buildLocalHostFeatureManifest({ platform: "tauri" })
 

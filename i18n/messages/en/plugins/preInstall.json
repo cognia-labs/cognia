@@ -28,6 +28,7 @@
   "description": "Review conflicts, permissions, and required configuration before {name} is written to your library.",
   "errors": {
     "dependenciesChanged": "Required dependencies changed during review. Please retry.",
+    "dependenciesOnHost": "It needs other plugins that the connected Host doesn't have. Install those first.",
     "dependenciesUnresolved": "Required dependencies remain unresolved after installation.",
     "dependencyCycle": "The required plugins contain a dependency cycle or exceed the supported depth.",
     "dependencyUnavailable": "No dependency version satisfies all installed consumers.",
@@ -50,5 +51,7 @@
   "stepConfig": "Configuration",
   "stepConflict": "Conflicts",
   "stepPermission": "Permissions",
-  "title": "Review before installing {name}"
+  "title": "Review before installing {name}",
+  "trustAndInstall": "Trust and install",
+  "trustOnHost": "This plugin's code runs on the connected Host without a sandbox and can reach everything Cognia can there. Installing it from this device also trusts it to run. Only continue if you know its author."
 }

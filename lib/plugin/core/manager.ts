@@ -122,6 +122,7 @@ import {
 } from "@/lib/plugin/core/plugin-user-overrides"
 import {
   isInherentlyTrustedFrontendSource,
+  runsRendererCode,
   readPolicy,
   writePolicy,
 } from "@/lib/plugin/core/plugins-policy-storage"
@@ -164,11 +165,7 @@ const MANUAL_ENABLE_ONLY_BUILTINS = new Set([
 import { getMessageBus, SystemEvents } from "@/lib/plugin/messaging/message-bus"
 import { getPluginIPC } from "@/lib/plugin/messaging/ipc"
 import { validatePluginManifest } from "@/lib/plugin/core/validation"
-import {
-  githubInstallOrigin,
-  isFullCommitSha,
-  recordInstallOrigin,
-} from "@/lib/plugin/origin/install-origin"
+import { isFullCommitSha, recordInstallOrigin } from "@/lib/plugin/origin/install-origin"
 import type { CogpackProvenance } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 import { emitPluginIntentChange } from "./plugin-intent-events"
 import { collectPluginRuntimeProfileDiagnostics } from "@/lib/plugin/core/runtime-compatibility"
@@ -4278,28 +4275,8 @@ export class PluginManager {
       provenance?.signal
     )
     // Descriptive source metadata is not part of package activation.
-    try {
-      await updatePlugin(result.manifest.id, {
-        readme: result.readme ?? undefined,
-        licenseText: result.licenseText ?? undefined,
-        sourceUrl: `https://github.com/${result.repo}${result.gitRef ? `/tree/${result.gitRef}` : ""}`,
-      })
-    } catch (error) {
-      loggers.manager.warn(
-        `[plugin:${result.manifest.id}] failed to persist GitHub source metadata`,
-        {
-          error: error instanceof Error ? error.message : String(error),
-        }
-      )
-    }
-    const origin = githubInstallOrigin({ repo: result.repo, gitRef: result.gitRef, subdir })
-    await recordInstallOrigin({
-      pluginId: result.manifest.id,
-      version: result.manifest.version,
-      // The host echoes the ref it downloaded; it is the commit resolved above.
-      origin: origin ?? { kind: "local", via: "directory" },
-      viaCogpack: provenance?.viaCogpack,
-    })
+    const { recordGithubInstall } = await import("@/lib/plugin/origin/github-install-record")
+    await recordGithubInstall(result, { subdir, viaCogpack: provenance?.viaCogpack })
     return plugin
   }
 
@@ -6753,7 +6730,7 @@ export class PluginManager {
       // The manifest's hint; enabling checks the host's receipt.
       return plugin.manifest.vscodeExtension?.signedBy !== "openvsx"
     }
-    return plugin.manifest.type === "frontend" || plugin.manifest.type === "hybrid"
+    return runsRendererCode(plugin.manifest.type)
   }
 
   /**

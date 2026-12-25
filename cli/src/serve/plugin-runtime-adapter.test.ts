@@ -333,6 +333,22 @@ it("unloads and removes only the brain projection after native uninstall", async
   })
 })
 
+it("has nothing left to do when the Host's own uninstall finished first", async () => {
+  const { adapter, manager, store } = harness()
+  manager.unloadPlugin.mockImplementationOnce(async () => {
+    store.plugins = {}
+    throw new Error("Plugin not found: demo")
+  })
+  await adapter.reconcile({ action: "uninstalled", pluginId: "demo" })
+  expect(store.uninstallPlugin).not.toHaveBeenCalled()
+
+  const stuck = harness()
+  stuck.manager.unloadPlugin.mockRejectedValueOnce(new Error("teardown failed"))
+  await expect(
+    stuck.adapter.reconcile({ action: "uninstalled", pluginId: "demo" })
+  ).rejects.toThrow("teardown failed")
+})
+
 it("unloads every active plugin in reverse registration order on shutdown", async () => {
   const { adapter, manager, store, dispose } = harness()
   store.plugins = {

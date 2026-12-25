@@ -39,6 +39,7 @@ import {
   DecisionDialogFooter,
   DecisionDialogHeader,
 } from "@/components/shared/decision-dialog-shell"
+import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
 
 interface Props {
   open: boolean
@@ -95,7 +96,7 @@ export function PluginDeleteDialog({
             {t("title")}
           </AlertDialogTitle>
           <AlertDialogDescription className="text-[12.5px] leading-relaxed">
-            {t("body", { name: pluginName })}{" "}
+            {t(isMirroredPluginClient() ? "bodyOnHost" : "body", { name: pluginName })}{" "}
             {t(providesAuth ? "providerAccess" : "consumerAccess")}
           </AlertDialogDescription>
         </DecisionDialogHeader>

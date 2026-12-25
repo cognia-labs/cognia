@@ -7,8 +7,9 @@
 // through the SAME pre-install chain the marketplace uses (conflict →
 // permission → binaries → config) via a GitHub-source `MarketplaceClient`.
 //
-// Desktop-only — the disk install runs in Rust (`plugin_install_from_github`).
-// The launching toolbar item is gated on `canUseTauriInvoke()`.
+// The disk install runs in Rust (`plugin_install_from_github`): in this desktop
+// app, or on the Host a phone or web page is paired to, which is asked to do
+// it. `usePluginPackageRoute` says which, or why neither.
 
 import { useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
@@ -28,10 +29,11 @@ import { Label } from "@/components/ui/label"
 import { Card } from "@/components/ui/card"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Spinner } from "@/components/ui/spinner"
-import { canUseTauriInvoke } from "@/lib/native/utils"
 import { MarkdownRenderer } from "@/components/chat/markdown-renderer"
 import { PluginLicense } from "../_shared/plugin-license"
 import { PluginDependencyPanel } from "../_shared/plugin-dependency-panel"
+import { usePluginEnableGate } from "@/hooks/plugins/use-plugin-enable-gate"
+import { usePluginPackageRoute } from "@/hooks/plugins/use-plugin-package-route"
 import { usePluginPreInstall } from "@/hooks/plugins/use-plugin-pre-install"
 import { PluginConversionReport } from "../_shared/plugin-conversion-report"
 import { PluginPreInstallDialog } from "./plugin-pre-install-dialog"
@@ -64,6 +66,11 @@ export function PluginInstallFromGithubDialog({ open, onOpenChange, initialRef }
   const autoFetchedRef = useRef<string | null>(null)
 
   const preInstall = usePluginPreInstall(client)
+  const { route, blockedText } = usePluginPackageRoute("install")
+  const gate = usePluginEnableGate(preview)
+  // Installing there what that Host cannot run would only leave a dead row. The
+  // desktop app installs it regardless and shows it as unavailable.
+  const cannotRun = route.kind === "host" && gate.blocked
 
   const reset = () => {
     setUrl("")
@@ -110,8 +117,8 @@ export function PluginInstallFromGithubDialog({ open, onOpenChange, initialRef }
 
   const handleInstall = () => {
     if (!preview || !client) return
-    if (!canUseTauriInvoke()) {
-      setError(t("desktopOnly"))
+    if (blockedText) {
+      setError(blockedText)
       return
     }
     const { manifest } = preview
@@ -173,7 +180,9 @@ export function PluginInstallFromGithubDialog({ open, onOpenChange, initialRef }
         </div>
 
         {preview && (
-          <ScrollArea className="flex-1 min-h-0 -mx-1 px-1">
+          // Radix lays the content out as a table, which grows with a long line
+          // and pushed the preview past a narrow dialog's edge.
+          <ScrollArea className="flex-1 min-h-0 -mx-1 px-1 [&_[data-slot=scroll-area-viewport]>div]:!block">
             <div className="space-y-3" data-testid="plugin-github-preview">
               <Card className="p-3 space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
@@ -222,6 +231,29 @@ export function PluginInstallFromGithubDialog({ open, onOpenChange, initialRef }
           </ScrollArea>
         )}
 
+        {/* Outside the scroll area: it explains a disabled Install, so it has to
+            be readable without scrolling to it. */}
+        {!preview ? null : cannotRun ? (
+          <p
+            role="alert"
+            className="flex shrink-0 items-start gap-1.5 text-sm text-destructive"
+            data-testid="plugin-github-cannot-run"
+          >
+            <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />
+            <span className="min-w-0 break-words">
+              {gate.reason}
+              {gate.authorReason ? ` ${gate.authorReason}` : ""}
+            </span>
+          </p>
+        ) : route.kind === "host" ? (
+          <p
+            className="shrink-0 text-xs text-muted-foreground"
+            data-testid="plugin-github-on-host"
+          >
+            {t("onHost")}
+          </p>
+        ) : null}
+
         <DialogFooter className="shrink-0">
           <Button
             variant="outline"
@@ -235,7 +267,7 @@ export function PluginInstallFromGithubDialog({ open, onOpenChange, initialRef }
           >
             {t("cancel")}
           </Button>
-          <Button onClick={handleInstall} disabled={!preview || preInstall.busy}>
+          <Button onClick={handleInstall} disabled={!preview || preInstall.busy || cannotRun}>
             {preInstall.busy ? (
               <Spinner className="size-3.5" />
             ) : (

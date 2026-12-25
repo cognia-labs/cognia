@@ -12,6 +12,10 @@ jest.mock("@/lib/plugin/core/manager", () => ({
 jest.mock("@/lib/plugin/core/mirrored-client", () => ({
   isMirroredPluginClient: jest.fn(() => false),
 }))
+const mockUninstallOnHost = jest.fn(async (_id: string, _purge: boolean) => {})
+jest.mock("./paired-host-packages", () => ({
+  uninstallPluginOnHost: (id: string, purge: boolean) => mockUninstallOnHost(id, purge),
+}))
 jest.mock("@/lib/plugin/bridge/scheduled-task-bridge", () => ({
   unregisterScheduledTasksForPlugin: jest.fn(async () => {}),
 }))
@@ -46,7 +50,7 @@ import { deletePluginAuditLog } from "@/lib/plugin/security/audit-log-store"
 import { deletePluginTelemetryData } from "@/lib/plugin/telemetry/recorder"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
 
-import { PluginUninstallBlockedError, uninstallPluginForHost } from "./uninstall-plugin"
+import { uninstallPluginForHost } from "./uninstall-plugin"
 
 const uninstallPlugin = jest.fn(async (_id: string, _opts?: { purgeData?: boolean }) => {})
 const purgeUnregisteredPlugin = jest.fn(async (_id: string) => {})
@@ -178,9 +182,16 @@ describe("uninstallPluginForHost", () => {
     expect(deletePlugin).not.toHaveBeenCalled()
   })
 
-  it("refuses on a mirrored client (ADR-0258 mirror clause replaces-nothing)", async () => {
+  it("asks the Host from a mirrored client (ADR-0258 mirror clause replaces-nothing)", async () => {
     ;(isMirroredPluginClient as jest.Mock).mockReturnValue(true)
-    await expect(uninstallPluginForHost("p1")).rejects.toBeInstanceOf(PluginUninstallBlockedError)
+    await uninstallPluginForHost("p1")
+    await uninstallPluginForHost("p2", { cascade: true })
+    expect(mockUninstallOnHost.mock.calls).toEqual([
+      ["p1", false],
+      ["p2", true],
+    ])
+    mockUninstallOnHost.mockRejectedValueOnce(new Error("the Host refused"))
+    await expect(uninstallPluginForHost("p1")).rejects.toThrow("the Host refused")
     expect(uninstallPlugin).not.toHaveBeenCalled()
     expect(deletePlugin).not.toHaveBeenCalled()
     expect(

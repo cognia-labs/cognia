@@ -106,6 +106,104 @@ describe("runMarketplaceInstall receipt identity (PL02)", () => {
   })
 })
 
+describe("runMarketplaceInstall for a paired Host", () => {
+  const onHost = (manifest: PluginManifest) => ({
+    getPlugin: jest.fn().mockResolvedValue({ manifest }),
+    installPlugin: jest.fn().mockResolvedValue({ pluginId: manifest.id }),
+    supportsTransactionalConfig: true,
+    onPairedHost: true as const,
+  })
+
+  beforeEach(() => {
+    listPlugins.mockResolvedValue([])
+    setPluginConfig.mockClear()
+  })
+
+  it("reviews permissions here and leaves settings and programs to the Host", async () => {
+    const detectBinary = jest.fn()
+    const client = onHost(
+      makeManifest({
+        permissions: ["shell:execute"],
+        requires: { binaries: [{ name: "git" }] },
+        configSchema: { type: "object", properties: { token: { type: "string" } } },
+      } as never)
+    )
+    const opts = makeOpts({ client, detectBinary })
+    await expect(runMarketplaceInstall(opts)).resolves.toMatchObject({ status: "installed" })
+    expect(opts.requestPermissionReview).toHaveBeenCalled()
+    expect(opts.requestConfig).not.toHaveBeenCalled()
+    expect(detectBinary).not.toHaveBeenCalled()
+    expect(setPluginConfig).not.toHaveBeenCalled()
+  })
+
+  it.each(["frontend", "hybrid"])(
+    "asks to trust a %s plugin on the Host, and installs it with that answer",
+    async (type) => {
+      const client = onHost(makeManifest({ type, permissions: [] } as never))
+      const opts = makeOpts({ client })
+      await expect(runMarketplaceInstall(opts)).resolves.toMatchObject({ status: "installed" })
+      expect(opts.requestPermissionReview).toHaveBeenCalledWith(
+        expect.objectContaining({ trustOnHost: true })
+      )
+      expect(client.installPlugin.mock.calls[0]?.[2]).toMatchObject({ trustFrontend: true })
+    }
+  )
+
+  it("installs nothing when the person does not trust it", async () => {
+    const client = onHost(makeManifest({ type: "frontend", permissions: [] } as never))
+    const requestPermissionReview = jest.fn().mockResolvedValue("cancel")
+    await expect(
+      runMarketplaceInstall(makeOpts({ client, requestPermissionReview }))
+    ).resolves.toEqual({ status: "cancelled", stage: "permission" })
+    expect(client.installPlugin).not.toHaveBeenCalled()
+  })
+
+  it("claims no trust for a plugin that runs in a sandbox, or for an install on this device", async () => {
+    const wasm = onHost(makeManifest({ type: "wasm", permissions: ["shell:execute"] } as never))
+    const sandboxed = makeOpts({ client: wasm })
+    await runMarketplaceInstall(sandboxed)
+    const { onPairedHost: _here, ...local } = onHost(
+      makeManifest({ type: "frontend", permissions: ["shell:execute"] } as never)
+    )
+    const here = makeOpts({ client: local })
+    await runMarketplaceInstall(here)
+    for (const [opts, client] of [
+      [sandboxed, wasm],
+      [here, local],
+    ] as const) {
+      expect(jest.mocked(opts.requestPermissionReview).mock.calls[0]?.[0]).not.toHaveProperty(
+        "trustOnHost"
+      )
+      expect(client.installPlugin.mock.calls[0]?.[2] ?? {}).not.toHaveProperty("trustFrontend")
+    }
+  })
+
+  it("does not offer to pause plugins that run on the Host", async () => {
+    listPlugins.mockResolvedValue([
+      { id: "demo-plugin", version: "0.9.0", enabled: true, manifest: makeManifest() },
+    ])
+    const opts = makeOpts({ client: onHost(makeManifest()) })
+    await runMarketplaceInstall(opts)
+    expect(opts.requestConflictReview).toHaveBeenCalledWith(
+      expect.objectContaining({ conflictingPluginIds: [] })
+    )
+  })
+
+  it("says so instead of installing missing dependencies on this device", async () => {
+    const client = onHost(makeManifest({ dependencies: { base: "^1.0.0" } } as never))
+    const opts = makeOpts({
+      client,
+      requestDependencyReview: jest.fn().mockResolvedValue("resolve"),
+    })
+    await expect(runMarketplaceInstall(opts)).resolves.toEqual({
+      status: "failed",
+      stage: "dependencies",
+      message: "dependenciesOnHost",
+    })
+    expect(client.installPlugin).not.toHaveBeenCalled()
+  })
+})
+
 describe("runMarketplaceInstall", () => {
   const lifecycleManager = (ids: string[], intent: "auto" | "enabled" = "enabled") => {
     const coordinator = new PluginLifecycleCoordinator()

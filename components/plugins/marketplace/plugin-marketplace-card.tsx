@@ -40,6 +40,7 @@ import { PluginSourceBadge } from "../plugin-source-badge"
 import { PluginAvatar } from "../plugin-avatar"
 import type { PluginMarketplaceEntry } from "@/hooks/plugins/use-plugin-marketplace"
 import { usePluginMarketplaceStore } from "@/stores/plugin-runtime/plugin-marketplace-store"
+import { isGithubEntry } from "@/lib/plugin/package/entry-identity"
 import { DANGEROUS_PERMISSIONS } from "@/lib/plugin/security/permission-guard"
 import { cn } from "@/lib/utils"
 import { CapabilityChips } from "../_shared/capability-chips"
@@ -342,6 +343,7 @@ export function PluginMarketplaceCard({
               <InstallButton
                 installed={false}
                 installing={installing}
+                viaHost={isGithubEntry(entry)}
                 onInstall={() => onInstall(entry.id, entry.version)}
               />
             </>

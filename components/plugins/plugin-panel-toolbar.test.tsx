@@ -73,6 +73,11 @@ jest.mock("./dialogs/plugin-vsix-install-dialog", () => ({
     open ? <div data-testid="vsix-dialog" /> : null,
 }))
 
+const mockGithubRoute = jest.fn()
+jest.mock("@/hooks/plugins/use-plugin-package-route", () => ({
+  usePluginPackageRoute: () => mockGithubRoute(),
+}))
+
 let renderRealWasmGitDialog = false
 const mockInstallWasmGit = jest.fn()
 const mockRequestWasmGrant = jest.fn()
@@ -197,6 +202,12 @@ describe("PluginPanelToolbar", () => {
     wasmTriggerMock.mockClear()
     canUseTauriInvokeMock.mockReset()
     canUseTauriInvokeMock.mockReturnValue(true)
+    mockGithubRoute.mockReset()
+    mockGithubRoute.mockImplementation(() =>
+      canUseTauriInvokeMock()
+        ? { route: { kind: "local" }, blockedText: null }
+        : { route: { kind: "blocked", reason: "noHost" }, blockedText: "noHost" }
+    )
   })
 
   it("B16 reconciles the toolbar's Git install through the manager without an onInstalled callback", async () => {
@@ -441,6 +452,32 @@ describe("PluginPanelToolbar", () => {
       expect(screen.getByTestId("plugin-install-from-github")).toHaveAttribute(
         "aria-disabled",
         "true"
+      )
+    })
+
+    it("offers GitHub, and nothing else that needs the disk, through a paired Host", () => {
+      canUseTauriInvokeMock.mockReturnValue(false)
+      mockGithubRoute.mockReturnValue({ route: { kind: "host" }, blockedText: null })
+      render(<PluginPanelToolbar />)
+      expect(screen.getByTestId("plugin-install-from-github")).not.toHaveAttribute(
+        "aria-disabled",
+        "true"
+      )
+      expect(screen.getByTestId("plugin-install-load-unpacked")).toHaveAttribute(
+        "aria-disabled",
+        "true"
+      )
+    })
+
+    it("says under the item why GitHub is not available", () => {
+      canUseTauriInvokeMock.mockReturnValue(false)
+      mockGithubRoute.mockReturnValue({
+        route: { kind: "blocked", reason: "hostOffline" },
+        blockedText: "The connected Host is offline.",
+      })
+      render(<PluginPanelToolbar />)
+      expect(screen.getByTestId("plugin-install-from-github")).toHaveTextContent(
+        "The connected Host is offline."
       )
     })
 

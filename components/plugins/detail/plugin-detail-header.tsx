@@ -211,15 +211,15 @@ export function PluginDetailHeader({ plugin, onClose, reserveCloseCorner }: Prop
         {/* Localized, and a dev build reads differently from a released one. */}
         <PluginSourceBadge source={plugin.source} observedSources={observedSources} />
         <PluginCompatibilityBadge manifest={plugin.manifest} />
-        {gate.runsOnDesktop ? (
+        {gate.runsOnHost ? (
           <PluginHint
-            label={tLifecycle("runsOnDesktop")}
-            content={<p>{tLifecycle("runsOnDesktopHint")}</p>}
-            testId="plugin-detail-runs-on-desktop"
+            label={tLifecycle("runsOnHost")}
+            content={<p>{tLifecycle("runsOnHostHint")}</p>}
+            testId="plugin-detail-runs-on-host"
           >
             <Badge variant="outline" className="gap-1 text-xs">
               <MonitorIcon className="size-3" aria-hidden />
-              {tLifecycle("runsOnDesktop")}
+              {tLifecycle("runsOnHost")}
             </Badge>
           </PluginHint>
         ) : null}

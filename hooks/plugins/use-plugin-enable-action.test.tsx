@@ -59,8 +59,8 @@ describe("usePluginEnableAction", () => {
     setEnabled.mockResolvedValue({ ok: true, queued: true })
     await run(true)
     expect(toast.message).toHaveBeenCalledWith(
-      "Web Tools will be enabled on your desktop",
-      expect.objectContaining({ description: expect.stringContaining("desktop") })
+      "Web Tools will be enabled on the connected Host",
+      expect.objectContaining({ description: expect.stringContaining("Host") })
     )
     expect(toast.success).not.toHaveBeenCalled()
   })
