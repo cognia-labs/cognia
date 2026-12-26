@@ -397,6 +397,37 @@ describe("useShellNavModel", () => {
     expect(saveMock).not.toHaveBeenCalled()
   })
 
+  it("applies each of two quick mode moves to the order the first one stored", async () => {
+    containers.push(vault, notes)
+    saveMock.mockImplementation(async (patch) => {
+      await Promise.resolve()
+      const current = useSettingsStore.getState().settings
+      useSettingsStore.setState({ settings: { ...current, ...patch } as never })
+    })
+    const { result } = renderHook(() => useShellNavModel())
+    const last = result.current.visibleModeIds.at(-1)!
+    const before = result.current.visibleModeIds.slice(0, -1)
+    await act(async () => {
+      result.current.moveMode(last, -1)
+      result.current.moveMode(last, -1)
+    })
+    expect(lastSavedLayout().modes?.order).toEqual([last, ...before])
+
+    // A drag drawn before another mode was hidden does not put that one back.
+    await act(async () => {
+      void result.current.layout.hideMode("canvas")
+      result.current.reorderVisibleModes([
+        "canvas",
+        ...before.filter((id) => id !== "canvas"),
+        last,
+      ])
+    })
+    expect(lastSavedLayout().modes?.hidden).toEqual(["canvas"])
+    expect(new Set(lastSavedLayout().modes?.order)).toEqual(new Set([last, ...before]))
+    expect(lastSavedLayout().modes?.order).toHaveLength(3)
+    saveMock.mockImplementation(async () => {})
+  })
+
   it("a pinned feature's menu moves it, sends it to More, hides it", async () => {
     const { result } = renderHook(() => useShellNavModel())
     const pinned = result.current.layout.resolved.pinned

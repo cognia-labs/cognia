@@ -20,6 +20,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Separator } from "@/components/ui/separator"
 import { HOVER_REVEAL_CONTROL_CLASS } from "@/lib/ui/hover-reveal"
+import { isImeComposing } from "@/lib/ui/ime"
 import { cn } from "@/lib/utils"
 import { CountPill } from "@/components/shared/count-pill"
 import { navBadgeCount, type NavBadgeCounts } from "@/lib/shell/nav-badges"
@@ -84,6 +85,8 @@ export function MoreMenuContent({
     Array.from(listRef.current?.querySelectorAll<HTMLElement>(`[${MORE_ITEM_ATTR}]`) ?? [])
 
   const onFilterKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    // The Enter that picks an input-method candidate is still typing.
+    if (isImeComposing(event)) return
     if (event.key === "Enter" && firstMatch) {
       event.preventDefault()
       onOpen(firstMatch.route)

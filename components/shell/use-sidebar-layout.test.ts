@@ -74,7 +74,7 @@ describe("useSidebarLayout", () => {
   })
 
   it("restores a host-only surface only when the active Companion advertises and grants it", () => {
-    const operation = "browser_session_ensure"
+    const operation = "git_status"
     const capability = getCommandDescriptor(operation)?.capability
     expect(capability).toBeDefined()
     setRuntimeSnapshot({
@@ -95,7 +95,7 @@ describe("useSidebarLayout", () => {
 
     const { result } = renderHook(() => useSidebarLayout())
 
-    expect(result.current.catalog.map((item) => item.id)).toContain("browser")
+    expect(result.current.catalog.map((item) => item.id)).toContain("source-control")
   })
 
   it("pins an item to the end and unhides it", async () => {
@@ -198,11 +198,11 @@ describe("useSidebarLayout", () => {
   })
 
   it("keeps stored pins the runtime-filtered catalog cannot show during a reorder", async () => {
-    // `browser` is host-backed: a standalone web target has no paired desktop,
+    // Source control is host-backed: a standalone web target has no paired desktop,
     // so the catalog omits it — but the pin must survive a drag of the others.
     useSettingsStore.setState({
       settings: {
-        sidebarLayout: { pinned: ["workflows", "browser", "inbox"], hidden: [] },
+        sidebarLayout: { pinned: ["workflows", "source-control", "inbox"], hidden: [] },
       } as never,
     })
     const { result } = renderHook(() => useSidebarLayout())
@@ -210,7 +210,7 @@ describe("useSidebarLayout", () => {
     await act(async () => {
       await result.current.reorderPinned(["inbox", "workflows"])
     })
-    expect(lastSaved().pinned).toEqual(["inbox", "workflows", "browser"])
+    expect(lastSaved().pinned).toEqual(["inbox", "workflows", "source-control"])
   })
 
   it("drops retired ids and duplicates from a reorder", async () => {
@@ -252,6 +252,47 @@ describe("useSidebarLayout", () => {
       await result.current.movePinned("inbox", 1)
     })
     expect(saveMock).not.toHaveBeenCalled()
+  })
+
+  describe("while an earlier save is still running", () => {
+    const stored = () => useSettingsStore.getState().settings?.sidebarLayout?.pinned
+
+    beforeEach(() => {
+      useSettingsStore.setState({
+        settings: {
+          sidebarLayout: { pinned: ["workflows", "inbox", "twin"], hidden: [] },
+        } as never,
+      })
+      saveMock.mockImplementation(async (patch?: SavePatch) => {
+        await Promise.resolve()
+        const current = useSettingsStore.getState().settings
+        useSettingsStore.setState({ settings: { ...current, ...patch } as never })
+      })
+    })
+
+    it("moves a pin twice for two quick presses", async () => {
+      const { result } = renderHook(() => useSidebarLayout())
+      await act(async () => {
+        await Promise.all([
+          result.current.movePinned("twin", -1),
+          result.current.movePinned("twin", -1),
+        ])
+      })
+      expect(stored()).toEqual(["twin", "workflows", "inbox"])
+    })
+
+    it("keeps a pin added just before a reorder, and does not bring back one removed", async () => {
+      const { result } = renderHook(() => useSidebarLayout())
+      await act(async () => {
+        await Promise.all([
+          result.current.pin("discover"),
+          result.current.unpin("inbox"),
+          // Dragged on the rail as it was drawn before either landed.
+          result.current.reorderPinned(["twin", "inbox", "workflows"]),
+        ])
+      })
+      expect(stored()).toEqual(["twin", "workflows", "discover"])
+    })
   })
 
   it("exposes the mutations as plain functions for callers outside React", async () => {
@@ -319,9 +360,17 @@ describe("useSidebarLayout", () => {
     it("reorders modes, keeping stored ids the caller cannot see after them", async () => {
       const { result } = renderHook(() => useSidebarLayout())
       await act(async () => {
-        await result.current.reorderModes(["canvas", "canvas"])
+        await result.current.reorderModes(() => ["canvas", "canvas"])
       })
       expect(lastSaved().modes).toEqual({ order: ["canvas", "p:a"], hidden: ["canvas"] })
+    })
+
+    it("writes nothing when a mode move has nowhere to go", async () => {
+      const { result } = renderHook(() => useSidebarLayout())
+      await act(async () => {
+        await result.current.reorderModes(() => null)
+      })
+      expect(saveMock).not.toHaveBeenCalled()
     })
 
     it("resets the modes on their own, and the features without touching them", async () => {

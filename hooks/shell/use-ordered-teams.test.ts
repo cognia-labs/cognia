@@ -86,6 +86,19 @@ describe("useOrderedTeams", () => {
     expect(saveMock).not.toHaveBeenCalled()
   })
 
+  it("moves a team twice for two quick presses", async () => {
+    saveMock.mockImplementation(async (patch) => {
+      await Promise.resolve()
+      useSettingsStore.setState({ settings: patch as never })
+    })
+    const { result } = renderHook(() => useOrderedTeams())
+    await act(async () => {
+      result.current.moveTeam("c", -1)
+      result.current.moveTeam("c", -1)
+    })
+    expect(lastOrder()).toEqual(["c", "a", "b"])
+  })
+
   it("derives a queued write from the settings the previous write left behind", async () => {
     let resolveFirst: (() => void) | undefined
     saveMock.mockImplementationOnce(async (patch) => {

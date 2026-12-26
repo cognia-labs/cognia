@@ -267,14 +267,19 @@ export function navItemForPath<T extends { route: string }>(
  * visible ones fill the remaining slots in their new sequence — so hiding a
  * mode, dragging its neighbours around and showing it again puts it back
  * where it was, not at the end.
+ *
+ * `visibleOrder` may be older than `order`: what it names that is no longer
+ * visible is skipped, and a visible mode it misses follows the ones it names.
  */
 export function mergeVisibleModeOrder(
   order: readonly string[],
   hidden: ReadonlySet<string>,
   visibleOrder: readonly string[]
 ): string[] {
-  const queue = [...visibleOrder]
-  return order.map((id) => (hidden.has(id) ? id : (queue.shift() ?? id)))
+  const visible = order.filter((id) => !hidden.has(id))
+  const named = [...new Set(visibleOrder)].filter((id) => visible.includes(id))
+  const queue = [...named, ...visible.filter((id) => !named.includes(id))]
+  return order.map((id) => (hidden.has(id) ? id : queue.shift()!))
 }
 
 /**

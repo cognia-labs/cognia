@@ -346,6 +346,18 @@ describe("workspace modes", () => {
     ])
   })
 
+  it("rearranges only what is visible now when the given order is out of date", () => {
+    // `p:a` was hidden and `p:c` was added after the drag's order was read.
+    expect(
+      mergeVisibleModeOrder(["canvas", "p:a", "p:b", "p:c"], new Set(["p:a"]), [
+        "p:a",
+        "p:b",
+        "p:b",
+        "canvas",
+      ])
+    ).toEqual(["p:b", "p:a", "canvas", "p:c"])
+  })
+
   it("moves a visible mode past its visible neighbour, or refuses at an end", () => {
     const order = ["canvas", "p:a", "p:b"]
     const hidden = new Set(["p:a"])

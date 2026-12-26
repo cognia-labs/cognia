@@ -54,15 +54,16 @@ type ConversationSidebar = NonNullable<
 /**
  * Queue one write to `conversationSidebar`. `patch` receives the stored object
  * as it is when the write reaches the front of the queue and returns the
- * fields to change; everything else is carried over.
+ * fields to change (`null` writes nothing); everything else is carried over.
  */
 export function enqueueTeamPrefsWrite(
-  patch: (current: ConversationSidebar | undefined) => Partial<ConversationSidebar>
+  patch: (current: ConversationSidebar | undefined) => Partial<ConversationSidebar> | null
 ): Promise<void> {
   const run = async () => {
     const state = useSettingsStore.getState()
     const current = state.settings?.conversationSidebar
-    await state.save({ conversationSidebar: { ...current, ...patch(current) } })
+    const changed = patch(current)
+    if (changed) await state.save({ conversationSidebar: { ...current, ...changed } })
   }
   const task = teamPrefsWriteQueue ? teamPrefsWriteQueue.then(run, run) : run()
   // A rejected write must not wedge the queue for every later drag, but the
@@ -73,10 +74,6 @@ export function enqueueTeamPrefsWrite(
     if (teamPrefsWriteQueue === recovered) teamPrefsWriteQueue = null
   })
   return task
-}
-
-function enqueueTeamOrderWrite(ids: string[]): Promise<void> {
-  return enqueueTeamPrefsWrite(() => ({ teamOrder: ids }))
 }
 
 /** Exposed for tests — the module-level queue outlives a single render tree. */
@@ -91,15 +88,19 @@ export function useOrderedTeams(): UseOrderedTeams {
   const teamIds = useMemo(() => teamOrderFrom(teams ?? []), [teams])
 
   const reorderTeams = useCallback((ids: string[]) => {
-    void enqueueTeamOrderWrite(ids)
+    void enqueueTeamPrefsWrite(() => ({ teamOrder: ids }))
   }, [])
 
   const moveTeam = useCallback(
-    (teamId: string, delta: number) => {
-      const next = moveTeamInOrder(teamIds, teamId, delta)
-      if (next) void enqueueTeamOrderWrite(next)
-    },
-    [teamIds]
+    (teamId: string, delta: number) =>
+      void enqueueTeamPrefsWrite((current) => {
+        // From the stored order, not the rendered one: the second of two quick
+        // moves would otherwise start from where the first one started.
+        const ids = teamOrderFrom(orderTeams(rows ?? [], current?.teamOrder))
+        const teamOrder = moveTeamInOrder(ids, teamId, delta)
+        return teamOrder && { teamOrder }
+      }),
+    [rows]
   )
 
   return { teams, teamIds, reorderTeams, moveTeam }

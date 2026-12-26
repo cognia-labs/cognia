@@ -64,10 +64,10 @@ export interface UseSidebarLayout {
   /** Unhide `id` → it surfaces in "More". */
   show: (id: string) => Promise<void>
   /**
-   * Replace the visible pinned order with `ids` (filtered to the current
-   * catalog). Stored pins the current catalog cannot show — a host-backed page
-   * while the paired desktop is offline — are kept after the reordered ones
-   * rather than dropped.
+   * Put the pinned features in the order `ids` names. It only reorders: an id
+   * that is no longer pinned stays unpinned, and a stored pin `ids` does not
+   * name — one added since the drag began, or a host-backed page the current
+   * catalog cannot show — is kept after the reordered ones.
    */
   reorderPinned: (ids: string[]) => Promise<void>
   /**
@@ -82,11 +82,12 @@ export interface UseSidebarLayout {
   /** Put a hidden workspace mode back in its old slot. */
   showMode: (id: string) => Promise<void>
   /**
-   * Persist the full mode order as rendered (`ids` = every mode the caller can
-   * see, hidden ones included, in order). Stored ids the caller cannot see —
+   * Persist a new mode order. `derive` gets the stored mode block as it is when
+   * the write runs and returns every mode the caller can see, hidden ones
+   * included, in order (`null` writes nothing). Stored ids it does not name —
    * a plugin that is disabled right now — keep their place after them.
    */
-  reorderModes: (ids: string[]) => Promise<void>
+  reorderModes: (derive: SidebarModeOrderMutation) => Promise<void>
   /** Only the mode block back to its default: declared order, all shown. */
   resetModes: () => Promise<void>
   /**
@@ -96,7 +97,12 @@ export interface UseSidebarLayout {
   reset: () => Promise<void>
 }
 
+/** Returns the layout to store, or `current` itself when there is nothing to write. */
 type SidebarLayoutMutation = (current: SidebarLayout) => SidebarLayout
+
+export type SidebarModeOrderMutation = (
+  current: SidebarModesLayout | undefined
+) => readonly string[] | null
 
 /**
  * Every id the catalog can ever contain, independent of platform and runtime
@@ -124,7 +130,8 @@ function enqueueSidebarLayoutMutation(mutate: SidebarLayoutMutation): Promise<vo
       // spread `current` — so pinning an icon never resets the mode order.
       ...(stored?.modes ? { modes: stored.modes } : {}),
     }
-    await state.save({ sidebarLayout: mutate(current) })
+    const next = mutate(current)
+    if (next !== current) await state.save({ sidebarLayout: next })
   }
   // Start the first mutation synchronously so event handlers preserve their
   // existing observable behavior; only followers wait for the active save.
@@ -201,18 +208,34 @@ export function resetSidebarModes(): Promise<void> {
 }
 
 /**
- * Persist `ids` as the mode order. Ids the stored order names but `ids` does
- * not — a plugin container whose plugin is disabled right now — stay behind
- * the reordered ones instead of losing their place for good.
+ * Persist the mode order `derive` returns for the stored block. Ids the stored
+ * order names but the new one does not — a plugin container whose plugin is
+ * disabled right now — stay behind the reordered ones instead of losing their
+ * place for good.
  */
-export function reorderSidebarModes(ids: string[]): Promise<void> {
+export function reorderSidebarModes(derive: SidebarModeOrderMutation): Promise<void> {
   return enqueueSidebarLayoutMutation((current) => {
+    const ids = derive(current.modes)
+    if (!ids) return current
     const modes = current.modes ?? EMPTY_MODES
     const reordered = [...new Set(ids)]
     const seen = new Set(reordered)
     const untouched = modes.order.filter((id) => !seen.has(id))
     return { ...current, modes: { ...modes, order: [...reordered, ...untouched] } }
   })
+}
+
+/**
+ * `current` with its pins in the order `ids` names. `ids` was read off a
+ * rendered rail, so it is a statement about order only: which features are
+ * pinned stays whatever `current` says. Pins it does not name go after the
+ * reordered ones — except a retired destination, which nothing can show again.
+ */
+function withPinnedOrder(current: SidebarLayout, ids: readonly string[]): SidebarLayout {
+  const reordered = [...new Set(ids)].filter((id) => current.pinned.includes(id))
+  const placed = new Set(reordered)
+  const rest = current.pinned.filter((id) => !placed.has(id) && KNOWN_SIDEBAR_NAV_IDS.has(id))
+  return { ...current, pinned: [...reordered, ...rest] }
 }
 
 export function useSidebarLayout(): UseSidebarLayout {
@@ -270,30 +293,28 @@ export function useSidebarLayout(): UseSidebarLayout {
 
   const reorderPinned = useCallback(
     (ids: string[]) =>
-      enqueueSidebarLayoutMutation((current) => {
+      enqueueSidebarLayoutMutation((current) =>
         // The catalog is runtime-filtered (`getSidebarCatalog` consults the
         // paired host's snapshot), so "not in the catalog right now" is not
-        // "gone". Only ids the drag could see are reordered; the rest keep
-        // their pinned status, the way the workbench rail's `reorder` does.
-        const reordered = [...new Set(ids.filter((id) => validIds.has(id)))]
-        const untouched = current.pinned.filter(
-          (id) => !validIds.has(id) && KNOWN_SIDEBAR_NAV_IDS.has(id)
+        // "gone": only ids the drag could see are reordered.
+        withPinnedOrder(
+          current,
+          ids.filter((id) => validIds.has(id))
         )
-        return { ...current, pinned: [...reordered, ...untouched] }
-      }),
+      ),
     [validIds]
   )
 
   const movePinned = useCallback(
-    (id: string, delta: number) => {
-      const next = moveTeamInOrder(
-        resolved.pinned.map((item) => item.id),
-        id,
-        delta
-      )
-      return next ? reorderPinned(next) : Promise.resolve()
-    },
-    [resolved.pinned, reorderPinned]
+    (id: string, delta: number) =>
+      enqueueSidebarLayoutMutation((current) => {
+        // One slot from where the pin is stored now, not from where it was
+        // last drawn: a second press can land before the first one is saved.
+        const visible = current.pinned.filter((pinnedId) => validIds.has(pinnedId))
+        const next = moveTeamInOrder(visible, id, delta)
+        return next ? withPinnedOrder(current, next) : current
+      }),
+    [validIds]
   )
 
   // The feature list's "Restore defaults". The mode block has its own

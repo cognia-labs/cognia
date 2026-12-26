@@ -104,6 +104,18 @@ describe("MoreMenuContent", () => {
     expect(screen.getByTestId("more-item-devices")).toBeInTheDocument()
   })
 
+  it("leaves the Enter that confirms an input-method candidate to the input method", () => {
+    const props = renderMenu()
+    const filter = screen.getByTestId("more-filter")
+    fireEvent.change(filter, { target: { value: "plug" } })
+    fireEvent.keyDown(filter, { key: "Enter", isComposing: true })
+    // WebKit reports the confirming key after `compositionend`, as keyCode 229.
+    fireEvent.keyDown(filter, { key: "Enter", keyCode: 229 })
+    expect(props.onOpen).not.toHaveBeenCalled()
+    fireEvent.keyDown(filter, { key: "Enter" })
+    expect(props.onOpen).toHaveBeenCalledWith("/plugins")
+  })
+
   it("shows an empty state when nothing matches and clears it via the clear button", async () => {
     const user = userEvent.setup()
     renderMenu()

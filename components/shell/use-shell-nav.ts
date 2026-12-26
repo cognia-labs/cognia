@@ -57,7 +57,11 @@ import {
   CANVAS_MODE_ID,
   type SidebarModesLayout,
 } from "@cognia/plugin-contract/types/shell/sidebar"
-import { useSidebarLayout, type UseSidebarLayout } from "./use-sidebar-layout"
+import {
+  useSidebarLayout,
+  type SidebarModeOrderMutation,
+  type UseSidebarLayout,
+} from "./use-sidebar-layout"
 import type { SelectedGuild } from "@/stores/ui"
 
 const log = loggers.ui
@@ -284,25 +288,35 @@ export interface ShellModeOrdering {
 /**
  * Reordering the workspace modes. Both writes carry the whole stored order,
  * hidden modes included, so a hidden mode keeps its slot instead of being
- * pushed to the end when it comes back.
+ * pushed to the end when it comes back. Both start from the mode block as it is
+ * stored when the write runs: the rendered one is a save behind whenever two
+ * moves follow each other quickly.
  */
 export function useShellModeOrdering(
   modes: ResolvedOrderedCatalog<ShellMode>,
-  reorderModes: (ids: string[]) => Promise<void>
+  reorderModes: (derive: SidebarModeOrderMutation) => Promise<void>
 ): ShellModeOrdering {
-  const orderIds = useMemo(() => modes.order.map((mode) => mode.id), [modes.order])
-  const hiddenIds = useMemo(() => new Set(modes.hidden.map((mode) => mode.id)), [modes.hidden])
+  const entries = modes.order
+  const reorder = useCallback(
+    (derive: (order: string[], hidden: ReadonlySet<string>) => string[] | null) =>
+      void reorderModes((stored) => {
+        const { order, hidden } = resolveSidebarModes(entries, stored)
+        return derive(
+          order.map((mode) => mode.id),
+          new Set(hidden.map((mode) => mode.id))
+        )
+      }),
+    [entries, reorderModes]
+  )
   const reorderVisibleModes = useCallback(
     (visibleOrder: string[]) =>
-      void reorderModes(mergeVisibleModeOrder(orderIds, hiddenIds, visibleOrder)),
-    [orderIds, hiddenIds, reorderModes]
+      reorder((order, hidden) => mergeVisibleModeOrder(order, hidden, visibleOrder)),
+    [reorder]
   )
   const moveMode = useCallback(
-    (id: string, delta: number) => {
-      const next = moveVisibleMode(orderIds, hiddenIds, id, delta)
-      if (next) void reorderModes(next)
-    },
-    [orderIds, hiddenIds, reorderModes]
+    (id: string, delta: number) =>
+      reorder((order, hidden) => moveVisibleMode(order, hidden, id, delta)),
+    [reorder]
   )
   return { reorderVisibleModes, moveMode }
 }
