@@ -86,7 +86,14 @@ import {
 import { formatBytes } from "../util/disk"
 
 import { dispatchDerived } from "./api-dispatch"
-import { boolFlag, parseArgv, stringFlag, type ParsedArgs } from "./args"
+import {
+  boolFlag,
+  parseCommandArgv,
+  stringFlag,
+  type CommandArgs,
+  type FlagKind,
+  type ParsedArgs,
+} from "./args"
 import { emitFailure, type CliFailure, type FailureCause } from "./errors"
 import { realOutput, withJsonFailure, type OutputSink } from "./output"
 
@@ -102,25 +109,81 @@ export const FILES_EXIT = {
   notFound: 7,
 } as const
 
-/**
- * This command's boolean flags. They are not global (`--force` takes a value
- * nowhere else, but a derived command's field might), so the command parses
- * its argv a second time with them, as the API plane does with its fields.
- */
-export const FILES_BOOLEAN_FLAGS = ["force", "if-absent", "recursive"] as const
+/** Flags every verb takes: how to answer, and who is asking which server. */
+export const COMMON_FLAGS: Record<string, FlagKind> = {
+  json: "switch",
+  help: "switch",
+  server: "value",
+  org: "value",
+  "token-file": "value",
+  account: "value",
+}
 
-const VERBS = new Set([
-  "ls",
-  "stat",
-  "versions",
-  "upload",
-  "download",
-  "cat",
-  "mv",
-  "rm",
-  "restore",
-  "token",
-])
+/**
+ * What each verb's line may hold. A verb acts only on a line that fits: the
+ * second target of `rm`, or a `restore --id` with its value forgotten, would
+ * otherwise be dropped and something else done instead.
+ */
+export const VERBS: Record<string, { flags?: Record<string, FlagKind>; targets: number }> = {
+  ls: { flags: { recursive: "switch", view: "value" }, targets: 1 },
+  stat: { targets: 1 },
+  versions: { targets: 1 },
+  upload: {
+    flags: { force: "switch", "if-absent": "switch", type: "value" },
+    targets: Number.POSITIVE_INFINITY,
+  },
+  download: {
+    flags: { output: "value", "version-id": "value", force: "switch" },
+    targets: 1,
+  },
+  cat: { flags: { "version-id": "value" }, targets: 1 },
+  mv: { targets: 2 },
+  rm: { flags: { recursive: "switch" }, targets: 1 },
+  restore: { flags: { to: "value", id: "value" }, targets: 1 },
+  "token issue": {
+    flags: { name: "value", scope: "value", expires: "value", output: "value", force: "switch" },
+    targets: 1,
+  },
+  "token list": { targets: 1 },
+  "token revoke": { targets: 2 },
+}
+
+const ALL_FLAGS = new Map<string, FlagKind>(
+  [COMMON_FLAGS, ...Object.values(VERBS).map((verb) => verb.flags ?? {})].flatMap(Object.entries)
+)
+
+/** The line as every verb's flags together read it, which is enough to name the verb. */
+function parseFilesArgv(argv: readonly string[], maxWords = Number.POSITIVE_INFINITY): CommandArgs {
+  return parseCommandArgv(argv, { flags: ALL_FLAGS, maxWords })
+}
+
+/** What the verb's line holds that the verb would not act on, one sentence each. */
+function lineProblems(t: MessageResolver, argv: readonly string[], verb: string): string[] {
+  const shape = VERBS[verb]!
+  // `files <verb> <targets>`, the verb being one word or two.
+  const args = parseFilesArgv(argv, 1 + verb.split(" ").length + shape.targets)
+  const takes = { ...COMMON_FLAGS, ...shape.flags }
+  const strange = Object.keys(args.flags).filter((name) => !Object.hasOwn(takes, name))
+  // `--id "$ID"` with nothing in the variable: no option here means anything
+  // when empty, and reading it as absent would restore some other copy.
+  const empty = Object.keys(args.flags).filter((name) => args.flags[name] === "")
+  return [
+    ...empty.map((flag) => t("usage.missingValue", { flag })),
+    ...args.problems.map((problem) => {
+      switch (problem.kind) {
+        case "missing-value":
+          return t("usage.missingValue", { flag: problem.flag })
+        case "takes-no-value":
+          return t("usage.takesNoValue", { flag: problem.flag, value: problem.value })
+        case "surplus":
+          return t("usage.surplus", { words: problem.words.join(" ") })
+      }
+    }),
+    ...(strange.length > 0
+      ? [t("usage.unknownFlags", { verb, flags: strange.map((name) => `--${name}`).join(", ") })]
+      : []),
+  ]
+}
 
 const VIEWS: readonly TeamFileView[] = ["all", "mine", "others", "agent"]
 
@@ -129,8 +192,8 @@ const MAX_TOKEN_LIFETIME_MS = 366 * 24 * 60 * 60 * 1000
 
 export interface FilesCommandDeps {
   out?: OutputSink
-  /** The full argv, for the second parse with this command's boolean flags. */
-  argv?: string[]
+  /** The full argv, parsed again by the contract of the verb it names. */
+  argv: string[]
   env?: Record<string, string | undefined>
   home?: string
   cwd?: string
@@ -186,10 +249,7 @@ interface Ctx {
 
 // ── Entry ───────────────────────────────────────────────────────────────────
 
-export async function filesCommand(
-  parsed: ParsedArgs,
-  deps: FilesCommandDeps = {}
-): Promise<number> {
+export async function filesCommand(parsed: ParsedArgs, deps: FilesCommandDeps): Promise<number> {
   const env = deps.env ?? process.env
   const home = deps.home ?? resolveHome(env, os.homedir())
   const t = teamFilesMessages(deps.locale ?? resolveCliLocale(env, home))
@@ -198,7 +258,7 @@ export async function filesCommand(
   // The Host's library commands keep the first parse: their flags are theirs.
   if (parsed.subcommand === "host") return hostSub(parsed, baseOut, t, deps)
 
-  const args = deps.argv ? parseArgv(deps.argv, { booleanFlags: FILES_BOOLEAN_FLAGS }) : parsed
+  const args = parseFilesArgv(deps.argv)
   const json = boolFlag(args, "json")
   const out: OutputSink = json ? withJsonFailure(baseOut) : baseOut
   const verb = args.subcommand
@@ -210,10 +270,25 @@ export async function filesCommand(
     out.error(t("help"))
     return FILES_EXIT.usage
   }
-  if (!VERBS.has(verb)) {
+  if (verb !== "token" && !Object.hasOwn(VERBS, verb)) {
     return emitFailure(
       out,
       { error: t("usage.unknownVerb", { verb }), cause: "invalid-request", fix: [t("fix.help")] },
+      FILES_EXIT.usage
+    )
+  }
+  const line = verb === "token" ? `token ${args.positionals[0] ?? ""}` : verb
+  const problems = Object.hasOwn(VERBS, line)
+    ? lineProblems(t, deps.argv, line)
+    : [t("usage.token")]
+  if (problems.length > 0) {
+    return emitFailure(
+      out,
+      {
+        error: problems.join("; "),
+        cause: "invalid-request",
+        fix: [t(`usage.${verb}`), t("fix.help")],
+      },
       FILES_EXIT.usage
     )
   }
@@ -1233,9 +1308,6 @@ export function parseTokenExpiry(raw: string, now: number): number | null {
 async function tokenSub(ctx: Ctx): Promise<number> {
   const { t, out, args, conn } = ctx
   const action = args.positionals[0]
-  if (!action || !["issue", "list", "revoke"].includes(action)) {
-    throw new FilesUsageError(t("usage.token"))
-  }
   if (conn.mode === "token") {
     return emitFailure(
       out,
@@ -1379,9 +1451,6 @@ async function hostSub(
   return (deps.dispatchHost ?? dispatchDerived)(
     rewritten,
     { command: entry.name },
-    {
-      out,
-      ...(deps.argv ? { argv: deps.argv } : {}),
-    }
+    { out, argv: deps.argv, commandWords: 3 }
   )
 }

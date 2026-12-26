@@ -169,10 +169,20 @@ describe("lookup", () => {
 
     const critical = listCommands({ risk: "critical" })
     expect(critical.every((entry) => entry.risk === "critical")).toBe(true)
+  })
 
-    expect(
-      listCommands({ search: "SCHEDULER" }).every((entry) => /scheduler/i.test(entry.name))
-    ).toBe(true)
+  it("searches names and descriptions, whatever the case", () => {
+    const [base] = API_COMMANDS
+    const rows = [
+      { ...base, name: "alpha_list", group: "alpha", description: "Every nightly job." },
+      { ...base, name: "nightly_run", group: "beta", description: undefined },
+      { ...base, name: "gamma_get", group: "alpha", description: "One record." },
+    ]
+    const found = (filter: Parameters<typeof filterCommands>[1]) =>
+      filterCommands(rows, filter).map((row) => row.name)
+    expect(found({ search: "NIGHTLY" })).toEqual(["alpha_list", "nightly_run"])
+    expect(found({ search: "nightly", group: "beta" })).toEqual(["nightly_run"])
+    expect(found({ search: "weekly" })).toEqual([])
   })
 
   it("counts groups and sorts them by name", () => {

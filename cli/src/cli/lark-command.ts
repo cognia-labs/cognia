@@ -191,7 +191,7 @@ export async function larkCommand(args: ParsedArgs, deps: LarkCommandDeps = {}):
 
   if (args.help || !args.subcommand) {
     out.write(LARK_HELP)
-    return args.subcommand ? 0 : 2
+    return args.help ? 0 : 2
   }
 
   // Local, offline, and brain-independent: the manifest is derived purely from

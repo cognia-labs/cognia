@@ -1,7 +1,17 @@
 /**
  * @jest-environment node
  */
-import { parseArgv, stringFlag, boolFlag, numberFlag } from "./args"
+import {
+  boolFlag,
+  describeArgProblem,
+  limitFlag,
+  numberFlag,
+  parseArgv,
+  parseCommandArgv,
+  stringFlag,
+  type ArgvContract,
+  type FlagKind,
+} from "./args"
 
 describe("parseArgv", () => {
   it("keeps --require-trusted-workspace boolean before the prompt", () => {
@@ -165,28 +175,80 @@ describe("parseArgv", () => {
   })
 })
 
-describe("per-command boolean flags", () => {
-  it("treats an injected name as boolean without consuming the next token", () => {
-    const args = parseArgv(["api", "call", "plugin_list", "--muted", "--id", "abc"], {
-      booleanFlags: ["muted"],
+describe("parseCommandArgv", () => {
+  const contract: ArgvContract = {
+    flags: new Map<string, FlagKind>([
+      ["json", "switch"],
+      ["muted", "boolean"],
+      ["offset", "number"],
+      ["id", "value"],
+      ["handoff", "value"],
+    ]),
+    maxWords: 3,
+  }
+  const parse = (...tail: string[]) =>
+    parseCommandArgv(["api", "call", "plugin_list", ...tail], contract)
+
+  it("reads a line that fits as parseArgv does", () => {
+    const parsed = parse("--json", "--muted", "--id", "abc")
+    expect(parsed).toMatchObject({
+      command: "api",
+      subcommand: "call",
+      positionals: ["plugin_list"],
+      flags: { json: true, muted: true, id: "abc" },
+      unknown: [],
+      problems: [],
     })
-    expect(args.flags.muted).toBe(true)
-    expect(args.flags.id).toBe("abc")
   })
 
-  it("leaves the global set unchanged for the next parse", () => {
-    parseArgv(["api", "call", "x", "--muted", "value"], { booleanFlags: ["muted"] })
-    const plain = parseArgv(["api", "call", "x", "--muted", "value"])
-    expect(plain.flags.muted).toBe("value")
+  it.each([
+    ["--muted", "0"],
+    ["--muted", "no"],
+    ["--muted", "false"],
+    ["--muted", "null"],
+  ])("keeps the value after a request boolean: %s %s", (flag, value) => {
+    expect(parse(flag, value)).toMatchObject({ flags: { muted: value }, problems: [] })
+    expect(parse(`${flag}=${value}`)).toMatchObject({ flags: { muted: value }, problems: [] })
   })
 
-  it("keeps the global booleans alongside the injected ones", () => {
-    const args = parseArgv(["api", "call", "x", "--json", "--muted", "--id", "abc"], {
-      booleanFlags: ["muted"],
+  it("lets a field own a name another command uses as a switch", () => {
+    expect(parse("--handoff", '{"a":1}')).toMatchObject({
+      flags: { handoff: '{"a":1}' },
+      problems: [],
     })
-    expect(args.flags.json).toBe(true)
-    expect(args.flags.muted).toBe(true)
-    expect(args.flags.id).toBe("abc")
+  })
+
+  it("reads a leading minus as a sign only where a number is meant", () => {
+    expect(parse("--offset", "-5")).toMatchObject({ flags: { offset: "-5" }, problems: [] })
+    expect(parse("--id", "-5").problems).toEqual([{ kind: "missing-value", flag: "id" }])
+  })
+
+  it.each([[["--id"]], [["--id", "--json"]], [["--offset", "--json"]]])(
+    "reports a missing value instead of dropping the flag: %p",
+    (tail) => {
+      const parsed = parse(...tail)
+      expect(parsed.problems).toHaveLength(1)
+      expect(describeArgProblem(parsed.problems[0]!)).toContain("needs a value")
+    }
+  )
+
+  it("reports every word past the contract, after `--` too", () => {
+    expect(parse("surplus", "extra").problems).toEqual([
+      { kind: "surplus", words: ["surplus", "extra"] },
+    ])
+    expect(parse("--", "x").problems).toEqual([{ kind: "surplus", words: ["x"] }])
+  })
+
+  it("takes =true and =false on a switch and refuses anything else", () => {
+    expect(parse("--json=false").flags.json).toBe(false)
+    expect(parse("--json=true").flags.json).toBe(true)
+    expect(describeArgProblem(parse("--json=yes").problems[0]!)).toBe(
+      '--json takes no value, got "yes"'
+    )
+  })
+
+  it("names the flags it was not told about, with their values", () => {
+    expect(parse("--save", "lost")).toMatchObject({ unknown: ["save"], flags: { save: "lost" } })
   })
 })
 
@@ -231,14 +293,5 @@ describe("api plane flags", () => {
     const args = parseArgv(["api", "call", "x", "--wait", "--id", "abc"])
     expect(args.flags.wait).toBe(true)
     expect(args.flags.id).toBe("abc")
-  })
-})
-
-describe("API boolean values", () => {
-  it.each(["false", "null"])("preserves an explicit %s", (value) => {
-    const parsed = parseArgv(["api", "call", "adapter_update_policy", `--muted=${value}`], {
-      booleanFlags: ["muted"],
-    })
-    expect(parsed.flags.muted).toBe(value)
   })
 })

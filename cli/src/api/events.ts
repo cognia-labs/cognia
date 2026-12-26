@@ -1,5 +1,6 @@
 /** Non-TUI event lifecycle: authenticated WSS, bounded reconnect, explicit gaps. */
 import { CompanionWorkerTransport } from "../worker/companion-worker-transport"
+import type { FlowControlledWebSocket } from "../worker/companion-worker-transport"
 import type { WorkerWebSocket } from "../worker/worker-connect"
 import type { CommandOutcome, RequestOptions } from "./transport"
 
@@ -19,8 +20,73 @@ export interface WatchOptions extends RequestOptions {
   since?: number
   maxEvents?: number
   reconnects?: number
+  /**
+   * The position a later watch can resume from without missing anything: every
+   * event up to it was taken by `onEvent`. Also reported once the stream is
+   * ready, so a quiet watch still leaves a place to come back to.
+   */
   onCursor?: (seq: number) => void
-  onEvent: (event: HostEvent) => void
+  /** The next event is handed over only after this settles. */
+  onEvent: (event: HostEvent) => void | Promise<void>
+}
+
+type DeliveryStep = () => void | Promise<void>
+
+/** A callback typed `void` may still return anything (`list.push(event)`). */
+export function isPending(value: unknown): value is Promise<void> {
+  return typeof (value as { then?: unknown } | null | undefined)?.then === "function"
+}
+
+/**
+ * Runs steps in the order they were pushed, holding the rest back while one
+ * is still being taken by a slow reader. `held` / `free` let the owner stop
+ * and restart whatever feeds it; a feed that cannot be stopped sets `limit`.
+ */
+export function deliveryQueue(options: {
+  fail: (error: Error) => void
+  held?: () => void
+  free?: () => void
+  limit?: number
+}): { push: (step: DeliveryStep) => void; stop: () => void } {
+  const steps: DeliveryStep[] = []
+  let busy = false
+  let stopped = false
+  const fail = (error: unknown) => {
+    if (stopped) return
+    stopped = true
+    options.fail(error instanceof Error ? error : new Error(String(error)))
+  }
+  const run = () => {
+    while (!busy && !stopped && steps.length > 0) {
+      try {
+        const pending = steps.shift()!()
+        if (!isPending(pending)) continue
+        busy = true
+        options.held?.()
+        pending.then(() => {
+          busy = false
+          if (stopped) return
+          options.free?.()
+          run()
+        }, fail)
+      } catch (error) {
+        fail(error)
+      }
+    }
+  }
+  return {
+    push(step) {
+      if (stopped) return
+      if (options.limit !== undefined && steps.length >= options.limit)
+        return fail(new Error("events arrived faster than they were read; resume from the cursor"))
+      steps.push(step)
+      run()
+    },
+    stop() {
+      stopped = true
+      steps.length = 0
+    },
+  }
 }
 
 export interface DirectEventsOptions {
@@ -28,7 +94,10 @@ export interface DirectEventsOptions {
   fingerprint?: string
   serviceToken?: string
   ticket?: () => Promise<CommandOutcome>
-  socket?: (url: string, fingerprint?: string) => WorkerWebSocket
+  socket?: (
+    url: string,
+    fingerprint?: string
+  ) => WorkerWebSocket & Partial<Pick<FlowControlledWebSocket, "pause" | "resume">>
 }
 
 export async function directEvents(
@@ -66,16 +135,21 @@ export async function directEvents(
         settled = true
         clearTimeout(timer)
         options.signal?.removeEventListener("abort", abort)
+        delivery.stop()
         socket.close()
         resolve(outcome)
       }
+      const delivery = deliveryQueue({
+        held: () => socket.pause?.(),
+        free: () => socket.resume?.(),
+        fail: (error) => finish({ ok: false, cause: "failed", message: error.message }),
+      })
       const abort = () => finish({ ok: false, cause: "timeout", message: "event watch stopped" })
       const timer = setTimeout(
         () => finish({ ok: false, cause: "timeout", message: "event watch total timeout elapsed" }),
         Math.max(1, deadline - Date.now())
       )
-      const frame = (value: unknown): void => {
-        if (settled) return
+      const frame = (value: unknown): void | Promise<void> => {
         if (!value || typeof value !== "object") throw new Error("invalid event frame")
         const event = value as Record<string, unknown>
         if (event.type === "ping") {
@@ -103,11 +177,6 @@ export async function directEvents(
             })
           return
         }
-        if (event.type === "event_batch") {
-          if (!Array.isArray(event.frames)) throw new Error("invalid event batch")
-          event.frames.forEach(frame)
-          return
-        }
         if (event.type === "stream_ready") {
           if (Number.isSafeInteger(event.cursor) && (event.cursor as number) >= 0) {
             cursor = Math.max(cursor ?? 0, event.cursor as number)
@@ -126,21 +195,32 @@ export async function directEvents(
           !options.channels.some((channel) => channelMatches(channel, event.type as string))
         )
           return
-        options.onEvent({ type: event.type, seq: event.seq as number, payload: event.payload })
-        cursor = event.seq as number
-        options.onCursor?.(cursor)
-        count++
-        if (options.maxEvents !== undefined && count >= options.maxEvents)
-          finish({ ok: true, result: { cursor, count } })
+        const taken = () => {
+          cursor = event.seq as number
+          options.onCursor?.(cursor)
+          count++
+          if (options.maxEvents !== undefined && count >= options.maxEvents)
+            finish({ ok: true, result: { cursor, count } })
+        }
+        const pending = options.onEvent({
+          type: event.type,
+          seq: event.seq as number,
+          payload: event.payload,
+        })
+        return isPending(pending) ? pending.then(taken) : taken()
+      }
+      const receive = (value: unknown): void => {
+        const batch = value as { type?: unknown; frames?: unknown } | null
+        if (batch?.type !== "event_batch") return delivery.push(() => frame(value))
+        if (!Array.isArray(batch.frames)) throw new Error("invalid event batch")
+        batch.frames.forEach(receive)
       }
       socket.addEventListener("message", (event) => {
         try {
-          frame(JSON.parse(String(event.data)))
+          receive(JSON.parse(String(event.data)))
         } catch (error) {
-          finish({
-            ok: false,
-            cause: "failed",
-            message: error instanceof Error ? error.message : "invalid event frame",
+          delivery.push(() => {
+            throw error instanceof Error ? error : new Error("invalid event frame")
           })
         }
       })
@@ -149,12 +229,12 @@ export async function directEvents(
           JSON.stringify({ type: "subscribe", mode: "replace", channels: options.channels })
         )
       )
-      socket.addEventListener("close", () =>
-        finish({ ok: false, cause: "network", message: "event socket disconnected" })
-      )
-      socket.addEventListener("error", () =>
-        finish({ ok: false, cause: "network", message: "event socket failed" })
-      )
+      // Queued like the events before it: those still waiting for the reader
+      // are delivered first, and the reconnect resumes after them.
+      const lost = (message: string) => () =>
+        delivery.push(() => finish({ ok: false, cause: "network", message }))
+      socket.addEventListener("close", lost("event socket disconnected"))
+      socket.addEventListener("error", lost("event socket failed"))
       options.signal?.addEventListener("abort", abort, { once: true })
       if (options.signal?.aborted) abort()
     })

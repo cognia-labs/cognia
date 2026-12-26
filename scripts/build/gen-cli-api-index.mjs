@@ -34,23 +34,61 @@ const DEVICE_PREFIX = "/api/_rpc/"
 /** Flags the global parser owns. A field with one of these names keeps its
  *  schema name but is only reachable through `--data`, never as a bare flag,
  *  so `api call x --format y` can never be ambiguous. */
-const RESERVED_FLAGS = new Set(JSON.parse(fs.readFileSync(path.join(root, "cli/src/cli/api-flags.json"), "utf8")))
+const RESERVED_FLAGS = new Set(
+  Object.entries(JSON.parse(fs.readFileSync(path.join(root, "cli/src/cli/api-flags.json"), "utf8")))
+    .filter(([, flag]) => !flag.fieldMayUse)
+    .map(([name]) => name)
+)
 
+/** The value an RFC 6901 pointer (`#/a/b~1c`) names in `document`. */
+function resolvePointer(document, pointer) {
+  if (!pointer.startsWith("#/")) throw new Error(`unsupported schema reference: ${pointer}`)
+  let value = document
+  for (const segment of pointer.slice(2).split("/")) {
+    const key = decodeURIComponent(segment).replaceAll("~1", "/").replaceAll("~0", "~")
+    value = value !== null && typeof value === "object" && Object.hasOwn(value, key) ? value[key] : undefined
+  }
+  if (value === undefined) throw new Error(`unresolved schema reference: ${pointer}`)
+  return value
+}
+
+/**
+ * Lift one schema out of its specification so it compiles on its own.
+ *
+ * Every reference in a specification is a pointer from the document's root: to
+ * a shared component, or, for a schema that carries its own recursive `$defs`,
+ * back into the request body it sits in. Outside the document neither resolves,
+ * so each target is copied under the result's `$defs` and the reference is
+ * pointed there. A reference with no target fails the generation instead of
+ * becoming a schema that accepts anything.
+ */
 export function standaloneSchema(schema, spec) {
   if (!schema || typeof schema !== "object") return {}
   const definitions = {}
+  const names = new Map()
+  const define = pointer => {
+    const known = names.get(pointer)
+    if (known) return known
+    const base = pointer.split("/").at(-1)
+    let name = base
+    for (let copy = 2; name in definitions; copy++) name = `${base}_${copy}`
+    names.set(pointer, name)
+    definitions[name] = {}
+    definitions[name] = rewrite(resolvePointer(spec, pointer))
+    return name
+  }
   const rewrite = value => {
     if (Array.isArray(value)) return value.map(rewrite)
     if (!value || typeof value !== "object") return value
-    if (typeof value.$ref === "string" && value.$ref.startsWith("#/components/schemas/")) {
-      const name = value.$ref.slice("#/components/schemas/".length)
-      if (!(name in definitions)) {
-        definitions[name] = {}
-        definitions[name] = rewrite(spec.components?.schemas?.[name] ?? {})
-      }
-      return { ...value, $ref: `#/$defs/${name}` }
-    }
-    return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, rewrite(child)]))
+    return Object.fromEntries(
+      Object.entries(value)
+        // Whatever refers to these is pointed at its own copy above.
+        .filter(([key, child]) => !(key === "$defs" && child && typeof child === "object"))
+        .map(([key, child]) => [
+          key,
+          key === "$ref" && typeof child === "string" ? `#/$defs/${define(child)}` : rewrite(child),
+        ])
+    )
   }
   const result = rewrite(schema)
   return Object.keys(definitions).length ? { ...result, $defs: definitions } : result

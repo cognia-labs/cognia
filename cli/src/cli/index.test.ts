@@ -1,7 +1,8 @@
 /**
  * @jest-environment node
  */
-import { main, VERSION } from "./index"
+import { commandHelp, main, VERSION } from "./index"
+import { COMMANDS, KNOWN_COMMANDS } from "./known-commands"
 import type { ParsedArgs } from "./args"
 import type { FilesCommandDeps } from "./files-command"
 import type { OutputSink } from "./output"
@@ -11,7 +12,7 @@ function sink() {
   const stderr: string[] = []
   const out: OutputSink = {
     write: (t) => stdout.push(t),
-    error: (t) => stderr.push(t),
+    error: (t) => stderr.push(t.endsWith("\n") ? t : `${t}\n`),
     json: () => undefined,
   }
   return { out, stdout: () => stdout.join(""), stderr: () => stderr.join("") }
@@ -235,7 +236,7 @@ describe("the API plane and derived commands", () => {
   it("dispatches files to the team files command with the full argv, help included", async () => {
     const s = sink()
     const seen: { subcommand?: string; argv?: string[]; help: boolean }[] = []
-    const files = async (args: ParsedArgs, deps: FilesCommandDeps = {}) => {
+    const files = async (args: ParsedArgs, deps: FilesCommandDeps) => {
       seen.push({ subcommand: args.subcommand, argv: deps.argv, help: args.help })
       return 3
     }
@@ -298,10 +299,102 @@ describe("the API plane and derived commands", () => {
     expect(described.command).toBe("adapter_update_policy")
   })
 
-  it("still prints the global help for an older command that does not own one", async () => {
+  it.each([...KNOWN_COMMANDS])("answers %s --help with that command's own usage", async (name) => {
     const s = sink()
-    expect(await main(["run", "--help"], { out: s.out })).toBe(0)
-    expect(s.stdout()).toMatch(/standalone Cognia coding agent/)
+    expect(await main([name, "--help"], { out: s.out })).toBe(0)
+    expect(s.stderr()).toBe("")
+    expect(s.stdout()).toMatch(new RegExp(`cognia-agent ${name}\\b`))
+    expect(s.stdout()).not.toMatch(/standalone Cognia coding agent/)
+  })
+
+  it("keeps -h beside a missing subcommand a success, and a bare command a usage error", async () => {
+    for (const name of ["api", "host", "lark", "durability", "sdk"]) {
+      const s = sink()
+      expect(await main([name], { out: s.out })).toBe(2)
+    }
+  })
+
+  it("shows the worker's review actions and the flags of run", async () => {
+    const worker = commandHelp("worker")
+    for (const action of ["tasks", "runs", "diff", "undo", "settle", "daemon", "service"])
+      expect(worker).toMatch(new RegExp(`\\b${action}\\b`))
+    expect(commandHelp("run")).toContain("--max-turns n")
+    expect(commandHelp("run")).toContain('cognia-agent -p "<prompt>"')
+    expect(commandHelp("auth")).not.toContain("--max-turns")
+  })
+
+  describe("--json on a hand-written command", () => {
+    const failure = (s: ReturnType<typeof sink>) =>
+      JSON.parse(s.stderr().trim()) as Record<string, unknown>
+
+    it.each(Object.keys(COMMANDS).filter((name) => COMMANDS[name]!.json === "none"))(
+      "is refused by %s, which has no JSON to answer with",
+      async (name) => {
+        const s = sink()
+        const never = jest.fn()
+        expect(
+          await main([name, "--json"], {
+            out: s.out,
+            handoff: never,
+            resume: never,
+            chat: never,
+            serve: never,
+            accountSync: never,
+            x: never,
+            rpc: never,
+            attach: never,
+            detach: never,
+            syncStatus: never,
+            backend: never,
+          })
+        ).toBe(2)
+        expect(never).not.toHaveBeenCalled()
+        expect(failure(s)).toMatchObject({ ok: false, cause: "invalid-request", exitCode: 2 })
+      }
+    )
+
+    it("turns a command's text failure into one JSON failure with the same exit code", async () => {
+      const s = sink()
+      const config = jest.fn(async (_args, deps) => {
+        deps?.out?.error('config get: unknown key "foo"')
+        return 2
+      })
+      expect(await main(["config", "get", "foo", "--json"], { out: s.out, config })).toBe(2)
+      expect(failure(s)).toMatchObject({ error: 'config get: unknown key "foo"', exitCode: 2 })
+      expect(s.stdout()).toBe("")
+    })
+
+    it("does the same for a command that throws", async () => {
+      const s = sink()
+      const provider = jest.fn().mockRejectedValue(new Error("no such file"))
+      expect(await main(["provider", "models", "--json"], { out: s.out, provider })).toBe(1)
+      expect(failure(s)).toMatchObject({ error: "no such file", cause: "failed", exitCode: 1 })
+    })
+
+    it("keeps a sign-in link visible while the command runs", async () => {
+      const s = sink()
+      const seen: string[] = []
+      const logto = jest.fn(async (_args, deps) => {
+        deps?.out?.error("Open https://id.example/device")
+        seen.push(s.stderr())
+        deps?.out?.error("sign-in timed out")
+        return 1
+      })
+      expect(await main(["logto", "login", "--json"], { out: s.out, logto })).toBe(1)
+      expect(seen[0]).toContain("https://id.example/device")
+      const last = s.stderr().trim().split("\n").at(-1)!
+      expect(JSON.parse(last)).toMatchObject({ ok: false, error: "sign-in timed out" })
+    })
+
+    it("adds nothing to a command that already answered in JSON", async () => {
+      const s = sink()
+      const update = jest.fn(async (_args, deps) => {
+        deps?.out?.json({ ok: false, error: "registry_unreachable" })
+        return 1
+      })
+      expect(await main(["update", "check", "--json"], { out: s.out, update })).toBe(1)
+      expect(s.stderr()).toBe("")
+    })
   })
 
   it("still prints the global help for a bare --help", async () => {

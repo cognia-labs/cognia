@@ -27,7 +27,11 @@
     "token": "Usage: cognia-agent files token issue|list|revoke team:WORKSPACE ...",
     "tokenName": "files token issue needs --name NAME",
     "tokenScope": "--scope must be read or read-write, not \"{value}\"",
-    "tokenExpires": "--expires must be a duration (30d, 12h, 2w, 1y) or a date, in the future and at most a year away, not \"{value}\""
+    "tokenExpires": "--expires must be a duration (30d, 12h, 2w, 1y) or a date, in the future and at most a year away, not \"{value}\"",
+    "missingValue": "--{flag} needs a value",
+    "takesNoValue": "--{flag} takes no value, got \"{value}\"",
+    "surplus": "Unexpected argument: {words}",
+    "unknownFlags": "files {verb} has no {flags}"
   },
   "connect": {
     "noServer": "no collaboration server is configured for team files",

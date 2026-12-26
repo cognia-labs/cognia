@@ -88,6 +88,12 @@ const tauriLog = loggers.native.child("tauri")
  */
 export type RtcCarrier = "datachannel" | "relay"
 
+/**
+ * How far the open lane's event stream has come: nothing carries it, the Host is
+ * still replaying what was missed, or events arrive as they happen.
+ */
+export type RtcEventStreamState = "connecting" | "replaying" | "ready"
+
 export type RtcState =
   | "idle"
   | "signaling-connecting"
@@ -304,7 +310,12 @@ export interface TransportRtcOptions {
   atomicEventWatch?: boolean
   initialEventCursor?: number
   eventObserver?: (event: RtcEvent) => void
-  subscriptionObserver?: (reply: { channels?: unknown; rejected?: unknown }) => void
+  /** `cursor` is set on the answer to an atomic watch: where its replay starts. */
+  subscriptionObserver?: (reply: {
+    channels?: unknown
+    rejected?: unknown
+    cursor?: unknown
+  }) => void
   resyncObserver?: (notice: { domains?: string[]; cursor?: number }) => void
   /** Public signaling endpoint URL (e.g. `wss://signaling.cognia.cn/signaling`). */
   signalingUrl: string
@@ -628,6 +639,10 @@ export class TransportRtc {
     candidate: RTCIceCandidateInit
     receivedAt: number
   }> = []
+  /** The Host has replayed what the open lane missed. Survives a change of carrier. */
+  private eventsCaughtUp = false
+  private announcedEventStream: RtcEventStreamState = "connecting"
+  private eventStreamListeners: Set<(s: RtcEventStreamState) => void> = new Set()
   private stateListeners: Set<(s: RtcState) => void> = new Set()
   /** Index into [`RECONNECT_BACKOFF_MS`] for the next scheduled retry. */
   private reconnectAttempt = 0
@@ -756,6 +771,7 @@ export class TransportRtc {
       if (this.getCarrier() === "relay") this.beginEventObservation()
       this.notifyStateListeners()
     }, retryAfter)
+    this.announceEventStream()
     this.notifyStateListeners()
   }
 
@@ -813,6 +829,33 @@ export class TransportRtc {
     this.stateListeners.add(handler)
     return () => {
       this.stateListeners.delete(handler)
+    }
+  }
+
+  /** Whether events arrive over this lane, in the words of `CompanionPlaneHealth.events`. */
+  getEventStreamState(): RtcEventStreamState {
+    if (!this.getCarrier()) return "connecting"
+    return this.eventsCaughtUp && !this.resyncInFlight ? "ready" : "replaying"
+  }
+
+  onEventStreamChange(handler: (state: RtcEventStreamState) => void): () => void {
+    this.eventStreamListeners.add(handler)
+    return () => {
+      this.eventStreamListeners.delete(handler)
+    }
+  }
+
+  private announceEventStream(): void {
+    const next = this.getEventStreamState()
+    if (next === "connecting") this.eventsCaughtUp = false
+    if (next === this.announcedEventStream) return
+    this.announcedEventStream = next
+    for (const listener of this.eventStreamListeners) {
+      try {
+        listener(next)
+      } catch (err) {
+        tauriLog.warn("TransportRtc: event stream listener threw", { error: err })
+      }
     }
   }
 
@@ -1744,7 +1787,10 @@ export class TransportRtc {
       this.resendSubscriptions()
       const barrier = this.eventBarrierSupported ? this.awaitEventBarrier() : undefined
       this.sendRawFrame(JSON.stringify({ kind: "event-resume", since: this.eventCursor, barrier }))
+      // An older Host names no barrier: asking is all there is to wait for.
+      if (!barrier) this.eventsCaughtUp = true
     }
+    this.announceEventStream()
   }
 
   /** Name the next `event-resume`, and ask again if the Host never answers it. */
@@ -1781,6 +1827,8 @@ export class TransportRtc {
     this.eventCursor = frame.cursor as number
     this.watchHasCursor = true
     this.watchReady = true
+    this.eventsCaughtUp = true
+    this.announceEventStream()
     this.acceptSubscribed(frame)
   }
 
@@ -2798,6 +2846,8 @@ export class TransportRtc {
     if ("kind" in frame && (frame as { kind: string }).kind === "event-resumed") {
       if ((frame as { barrier?: unknown }).barrier === this.awaitedEventBarrier) {
         this.clearEventBarrier()
+        this.eventsCaughtUp = true
+        this.announceEventStream()
       }
       return
     }
@@ -2951,7 +3001,9 @@ export class TransportRtc {
       })
       .finally(() => {
         this.resyncInFlight = null
+        this.announceEventStream()
       })
+    this.announceEventStream()
   }
 
   /** One plain event: queued while an authoritative resync is in flight, else delivered. */
@@ -3094,6 +3146,7 @@ export class TransportRtc {
   private setState(next: RtcState): void {
     if (this.state === next) return
     this.state = next
+    this.announceEventStream()
     for (const l of this.stateListeners) {
       try {
         l(next)

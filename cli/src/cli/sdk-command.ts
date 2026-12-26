@@ -99,9 +99,9 @@ export async function sdkCommand(args: ParsedArgs, provided?: SdkCommandDeps): P
       : await defaultDeps(out, args)
   const verb = args.subcommand ?? args.positionals[0]
   const json = boolFlag(args, "json")
-  if (!verb || verb === "help") {
+  if (!verb || verb === "help" || args.help) {
     out.write(SDK_HELP)
-    return verb ? 0 : 2
+    return verb || args.help ? 0 : 2
   }
   if (verb === "capabilities") {
     emit(out, deps.buildSnapshot(), json)

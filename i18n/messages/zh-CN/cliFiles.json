@@ -27,7 +27,11 @@
     "token": "用法：cognia-agent files token issue|list|revoke team:〈工作区〉 ...",
     "tokenName": "files token issue 需要 --name 〈名称〉",
     "tokenScope": "--scope 只能是 read 或 read-write，不能是 \"{value}\"",
-    "tokenExpires": "--expires 需要是时长（30d、12h、2w、1y）或日期，且在未来一年以内，不能是 \"{value}\""
+    "tokenExpires": "--expires 需要是时长（30d、12h、2w、1y）或日期，且在未来一年以内，不能是 \"{value}\"",
+    "missingValue": "--{flag} 缺少取值",
+    "takesNoValue": "--{flag} 不接受取值，收到了“{value}”",
+    "surplus": "多余的参数：{words}",
+    "unknownFlags": "files {verb} 没有 {flags}"
   },
   "connect": {
     "noServer": "没有为团队文件配置协作服务",

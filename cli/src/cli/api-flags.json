@@ -1,39 +1,168 @@
-[
-  "help",
-  "version",
-  "format",
-  "output",
-  "o",
-  "endpoint",
-  "profile",
-  "host",
-  "tenant",
-  "timeout",
-  "total-timeout",
-  "debug",
-  "json",
-  "data",
-  "wait",
-  "template",
-  "yes",
-  "idempotency-key",
-  "wire",
-  "live",
-  "all",
-  "paginate",
-  "max-pages",
-  "strict-output",
-  "response",
-  "save",
-  "body-file",
-  "content-type",
-  "header",
-  "since",
-  "max-events",
-  "cursor-file",
-  "channels",
-  "reconnects",
-  "multipart",
-  "max-bytes",
-  "output-schema"
-]
+{
+  "help": {
+    "kind": "switch"
+  },
+  "version": {
+    "kind": "switch"
+  },
+  "format": {
+    "kind": "value"
+  },
+  "output": {
+    "kind": "value",
+    "on": ["call", "list", "groups", "describe", "schema", "request"]
+  },
+  "o": {
+    "kind": "value",
+    "on": ["call", "list", "groups", "describe", "schema", "request"]
+  },
+  "endpoint": {
+    "kind": "value"
+  },
+  "profile": {
+    "kind": "value"
+  },
+  "host": {
+    "kind": "value"
+  },
+  "tenant": {
+    "kind": "value"
+  },
+  "timeout": {
+    "kind": "value"
+  },
+  "total-timeout": {
+    "kind": "value"
+  },
+  "debug": {
+    "kind": "switch"
+  },
+  "json": {
+    "kind": "switch"
+  },
+  "data": {
+    "kind": "value",
+    "on": ["call", "request"]
+  },
+  "wait": {
+    "kind": "switch",
+    "on": ["call"]
+  },
+  "template": {
+    "kind": "switch",
+    "on": ["schema"]
+  },
+  "yes": {
+    "kind": "switch",
+    "on": []
+  },
+  "idempotency-key": {
+    "kind": "value",
+    "on": ["call", "request"]
+  },
+  "wire": {
+    "kind": "value",
+    "on": ["list", "groups", "describe", "schema"]
+  },
+  "live": {
+    "kind": "switch",
+    "on": ["call", "list", "groups", "describe", "schema"]
+  },
+  "all": {
+    "kind": "switch",
+    "on": ["call"]
+  },
+  "paginate": {
+    "kind": "switch",
+    "on": ["call"]
+  },
+  "max-pages": {
+    "kind": "number",
+    "on": ["call"]
+  },
+  "strict-output": {
+    "kind": "switch",
+    "on": ["call"]
+  },
+  "response": {
+    "kind": "value",
+    "on": ["request"]
+  },
+  "save": {
+    "kind": "value",
+    "on": ["request"]
+  },
+  "body-file": {
+    "kind": "value",
+    "on": ["request"]
+  },
+  "content-type": {
+    "kind": "value",
+    "on": ["request"]
+  },
+  "header": {
+    "kind": "value",
+    "on": ["request"]
+  },
+  "since": {
+    "kind": "number",
+    "on": ["events"]
+  },
+  "max-events": {
+    "kind": "number",
+    "on": ["events"]
+  },
+  "cursor-file": {
+    "kind": "value",
+    "on": ["events"]
+  },
+  "channels": {
+    "kind": "value",
+    "on": ["events"]
+  },
+  "reconnects": {
+    "kind": "number",
+    "on": ["events"]
+  },
+  "multipart": {
+    "kind": "value",
+    "on": ["request"]
+  },
+  "max-bytes": {
+    "kind": "number",
+    "on": ["request"]
+  },
+  "output-schema": {
+    "kind": "switch",
+    "on": ["schema"]
+  },
+  "group": {
+    "kind": "value",
+    "on": ["list"],
+    "fieldMayUse": true
+  },
+  "capability": {
+    "kind": "value",
+    "on": ["list"],
+    "fieldMayUse": true
+  },
+  "risk": {
+    "kind": "value",
+    "on": ["list"],
+    "fieldMayUse": true
+  },
+  "approval": {
+    "kind": "value",
+    "on": ["list"],
+    "fieldMayUse": true
+  },
+  "search": {
+    "kind": "value",
+    "on": ["list"],
+    "fieldMayUse": true
+  },
+  "jsonl": {
+    "kind": "switch",
+    "on": ["call"]
+  }
+}

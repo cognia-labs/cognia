@@ -19,7 +19,7 @@ import {
   setProviderModel as defaultSetProviderModel,
 } from "../config/mutate"
 import type { CliConfigFile } from "../config/schema"
-import { type ParsedArgs } from "./args"
+import { boolFlag, type ParsedArgs } from "./args"
 import { realOutput, type OutputSink } from "./output"
 
 export interface ConfigDeps {
@@ -120,8 +120,19 @@ export async function configCommand(args: ParsedArgs, deps: ConfigDeps = {}): Pr
   const setBackendExtensionPolicy =
     deps.setBackendExtensionPolicy ?? defaultSetBackendExtensionPolicy
 
+  const json = boolFlag(args, "json")
+  const wrote = (key: string, file: string): number => {
+    if (json) out.json({ set: key, file })
+    else out.write(`Set ${key} in ${file}\n`)
+    return 0
+  }
+
   switch (args.subcommand) {
     case "path": {
+      if (json) {
+        out.json({ config: userConfigPath(home), credentials: credentialsPath(home) })
+        return 0
+      }
       out.write(`config:      ${userConfigPath(home)}\n`)
       out.write(`credentials: ${credentialsPath(home)}\n`)
       return 0
@@ -185,7 +196,11 @@ export async function configCommand(args: ParsedArgs, deps: ConfigDeps = {}): Pr
           out.error(`config get: unknown key "${key}"`)
           return 2
         }
-        out.write(typeof value === "string" ? value + "\n" : JSON.stringify(value, null, 2) + "\n")
+        if (json) out.json(value)
+        else
+          out.write(
+            typeof value === "string" ? value + "\n" : JSON.stringify(value, null, 2) + "\n"
+          )
       } else {
         out.json(redacted)
       }
@@ -206,32 +221,26 @@ export async function configCommand(args: ParsedArgs, deps: ConfigDeps = {}): Pr
       try {
         if (providerBaseURLMatch) {
           const path = setProviderBaseURL(home, providerBaseURLMatch[1], value)
-          out.write(`Set ${key} in ${path}\n`)
-          return 0
+          return wrote(key, path)
         }
         if (providerModelMatch) {
           const path = setProviderModel(home, providerModelMatch[1], value)
-          out.write(`Set ${key} in ${path}\n`)
-          return 0
+          return wrote(key, path)
         }
         if (providerAccountMatch) {
           const path = setProviderAccount(home, providerAccountMatch[1], value)
-          out.write(`Set ${key} in ${path}\n`)
-          return 0
+          return wrote(key, path)
         }
         if (backendModelMatch) {
           const path = setAgentBackendModel(home, backendModelMatch[1], value)
-          out.write(`Set ${key} in ${path}\n`)
-          return 0
+          return wrote(key, path)
         }
         if (backendPolicyMatch) {
           const path = setBackendExtensionPolicy(home, backendPolicyMatch[1], value)
-          out.write(`Set ${key} in ${path}\n`)
-          return 0
+          return wrote(key, path)
         }
         const path = setConfigValue(home, key, value)
-        out.write(`Set ${key} in ${path}\n`)
-        return 0
+        return wrote(key, path)
       } catch (err) {
         out.error(`config set failed: ${(err as Error).message}`)
         return 2

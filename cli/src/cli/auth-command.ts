@@ -93,6 +93,10 @@ export async function authCommand(args: ParsedArgs, deps: AuthDeps = {}): Promis
     out.error(`auth: ${missing.map((name) => `--${name}`).join(", ")} needs a value`)
     return 2
   }
+  if (boolFlag(args, "json") && args.subcommand && args.subcommand !== "status") {
+    out.error(`auth ${args.subcommand} does not answer in JSON: --json is for auth status`)
+    return 2
+  }
   const provider = stringFlag(args, "provider") ?? DEFAULT_PROVIDER
   const name = stringFlag(args, "name")
   // `status --provider-account` shows what a run with that flag would use.
@@ -180,6 +184,27 @@ export async function authCommand(args: ParsedArgs, deps: AuthDeps = {}): Promis
       }
       const stored = Object.keys(accounts).sort()
       const providers = [...new Set([...stored, ...Object.keys(sources)])].sort()
+      if (boolFlag(args, "json")) {
+        // Where a secret comes from, never the secret.
+        const origin = (source: ProviderCredentialSource) => ({
+          kind: source.kind,
+          layer: source.layer,
+          origin: source.origin,
+          ...(source.account ? { account: source.account.name } : {}),
+        })
+        out.json({
+          providers: Object.fromEntries(
+            providers.map((id) => [
+              id,
+              {
+                accounts: (accounts[id] ?? []).map(({ name, kinds }) => ({ name, kinds })),
+                used: effective(sources[id] ?? []).map(origin),
+              },
+            ])
+          ),
+        })
+        return 0
+      }
       if (providers.length === 0) {
         out.write("No credentials. Run: cognia-agent auth login --provider <id> --api-key <key>\n")
         return 0

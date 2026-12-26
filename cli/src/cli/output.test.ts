@@ -1,4 +1,6 @@
-import { emitJson, realOutput, withJsonFailure, type OutputSink } from "./output"
+import { EventEmitter } from "node:events"
+
+import { emitJson, realOutput, withJsonFailure, writableDrain, type OutputSink } from "./output"
 
 function createCaptureSink(): {
   sink: OutputSink
@@ -72,6 +74,24 @@ describe("cli/src/cli/output", () => {
     } finally {
       stdoutSpy.mockRestore()
       stderrSpy.mockRestore()
+    }
+  })
+
+  it("waits for a full stream to drain, and never for one that is closed", async () => {
+    const stream = (state: { writableNeedDrain: boolean; destroyed: boolean }) =>
+      Object.assign(new EventEmitter(), state) as unknown as NodeJS.WriteStream
+    expect(writableDrain(stream({ writableNeedDrain: false, destroyed: false }))).toBeUndefined()
+    expect(writableDrain(stream({ writableNeedDrain: true, destroyed: true }))).toBeUndefined()
+
+    for (const event of ["drain", "close"]) {
+      const full = stream({ writableNeedDrain: true, destroyed: false })
+      let released = false
+      const waiting = writableDrain(full)!.then(() => (released = true))
+      await Promise.resolve()
+      expect(released).toBe(false)
+      full.emit(event)
+      await waiting
+      expect(full.listenerCount("drain") + full.listenerCount("close")).toBe(0)
     }
   })
 })

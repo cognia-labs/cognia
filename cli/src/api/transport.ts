@@ -55,8 +55,8 @@ export interface CommandFailure {
   retryAfterMs?: number
   operationId?: string
   /**
-   * The request provably never reached the host: the connection was not made
-   * (`../util/connect-phase.ts`). Only then may any command be sent again
+   * The request provably never reached the host: it was refused here before
+   * dispatch, or the connection was not made (`../util/connect-phase.ts`). Only then may any command be sent again
    * another way without asking whether it already ran.
    */
   unsent?: boolean
@@ -79,10 +79,13 @@ export interface RequestOptions {
   /** Idempotency key for commands the manifest marks `required`. */
   idempotencyKey?: string
   signal?: AbortSignal
-  responseMode?: "json" | "text" | "bytes" | "stream"
+  /** `stream` hands the body to `onChunk` as it arrives; the others buffer it. */
+  responseMode?: "json" | "text" | "stream"
   rawBody?: BodyInit
   headers?: Record<string, string>
-  onChunk?: (chunk: Uint8Array) => void
+  /** The next chunk is read only after this settles, so a slow reader slows the host. */
+  onChunk?: (chunk: Uint8Array) => void | Promise<void>
+  /** Bound on a `text` or `stream` body. */
   maxBytes?: number
   /**
    * The host deduplicates this request, so repeating it after it may have
@@ -141,49 +144,59 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 const MAX_JSON_RESPONSE_BYTES = 16 * 1024 * 1024
+const DEFAULT_MAX_BODY_BYTES = 64 * 1024 * 1024
 
-async function readBody(response: Response): Promise<unknown> {
+/** A body past the caller's own bound: nothing is wrong with the connection. */
+class BodyLimitError extends Error {
+  constructor(maxBytes: number) {
+    super(`the response is larger than --max-bytes (${maxBytes})`)
+  }
+}
+
+/**
+ * Read a body to its end, one chunk at a time. A body the connection cut short
+ * throws: it is a request whose answer was lost, never an empty answer.
+ * `onChunk` returning false stops the read.
+ */
+async function drainBody(
+  response: Response,
+  signal: AbortSignal,
+  onChunk: (chunk: Uint8Array) => boolean | void | Promise<boolean | void>
+): Promise<void> {
+  if (!response.body) return
+  const reader = response.body.getReader()
+  try {
+    for (;;) {
+      const { done, value } = await untilAborted(reader.read(), signal)
+      signal.throwIfAborted()
+      if (done) return
+      if ((await untilAborted(Promise.resolve(onChunk(value)), signal)) === false) return
+    }
+  } finally {
+    void reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
+}
+
+async function readJsonBody(response: Response, signal: AbortSignal): Promise<unknown> {
+  const tooLarge = `response exceeds ${MAX_JSON_RESPONSE_BYTES} byte limit`
   const declared = Number(response.headers?.get?.("content-length") ?? "NaN")
   if (Number.isFinite(declared) && declared > MAX_JSON_RESPONSE_BYTES) {
     await response.body?.cancel().catch(() => undefined)
-    return { __nonJsonBody: `response exceeds ${MAX_JSON_RESPONSE_BYTES} byte limit` }
+    return { __nonJsonBody: tooLarge }
   }
-  let text = ""
-  if (response.body) {
-    const reader = response.body.getReader()
-    const chunks: Uint8Array[] = []
-    let total = 0
-    try {
-      for (;;) {
-        const { done, value } = await reader.read()
-        if (done) break
-        if (!value) continue
-        total += value.byteLength
-        if (total > MAX_JSON_RESPONSE_BYTES) {
-          await reader.cancel().catch(() => undefined)
-          const preview = Buffer.concat(chunks).toString("utf8", 0, 500)
-          return {
-            __nonJsonBody: preview || `response exceeds ${MAX_JSON_RESPONSE_BYTES} byte limit`,
-          }
-        }
-        chunks.push(value)
-      }
-      text = chunks.length > 0 ? Buffer.concat(chunks).toString("utf8") : ""
-    } catch {
-      text = ""
-    } finally {
-      reader.releaseLock()
-    }
-  } else {
-    text = await response.text().catch(() => "")
-    if (Buffer.byteLength(text, "utf8") > MAX_JSON_RESPONSE_BYTES) {
-      return { __nonJsonBody: text.slice(0, 500) }
-    }
-  }
+  const chunks: Uint8Array[] = []
+  let total = 0
+  await drainBody(response, signal, (chunk) => {
+    total += chunk.byteLength
+    if (total > MAX_JSON_RESPONSE_BYTES) return false
+    chunks.push(chunk)
+  })
+  const text = Buffer.concat(chunks).toString("utf8")
+  if (total > MAX_JSON_RESPONSE_BYTES) return { __nonJsonBody: text.slice(0, 500) || tooLarge }
   if (text.length === 0) return {}
   try {
-    const parsed = JSON.parse(text) as unknown
-    return parsed
+    return JSON.parse(text) as unknown
   } catch {
     // A gateway error page in place of the real response. Keep the body so the
     // Details block can show what actually came back.
@@ -252,11 +265,14 @@ function isAbortError(error: unknown): boolean {
   )
 }
 
-function networkFailure(error: unknown, aborted = false): CommandFailure {
+/** `answered`: the host had begun to answer, so the request certainly arrived. */
+function networkFailure(error: unknown, aborted = false, answered = false): CommandFailure {
   const message = error instanceof Error ? error.message : String(error)
   if (aborted || isAbortError(error)) {
     return { ok: false, cause: "timeout", message: "the request exceeded its timeout budget" }
   }
+  if (answered)
+    return { ok: false, cause: "network", message: `the host's answer was cut short: ${message}` }
   return { ok: false, cause: "network", message, ...(neverSent(error) ? { unsent: true } : {}) }
 }
 
@@ -288,6 +304,7 @@ async function httpCall(input: HttpCallInput): Promise<CommandOutcome> {
   const onAbort = () => controller.abort()
   if (forwarded?.aborted) controller.abort()
   forwarded?.addEventListener("abort", onAbort)
+  let answered = false
   try {
     controller.signal.throwIfAborted()
     const headers = new Headers(input.headers)
@@ -307,13 +324,16 @@ async function httpCall(input: HttpCallInput): Promise<CommandOutcome> {
       redirect: "error",
       signal: controller.signal,
     })
+    answered = true
     controller.signal.throwIfAborted()
     if (!response.ok) {
-      const failed = failureFromResponse(
-        response.status,
-        await untilAborted(readBody(response), controller.signal)
-      )
-      controller.signal.throwIfAborted()
+      // The status alone already says the host refused; a refusal whose text
+      // was cut short is still that refusal.
+      const problem = await readJsonBody(response, controller.signal).catch((error) => {
+        controller.signal.throwIfAborted()
+        return { __nonJsonBody: `unreadable: ${error instanceof Error ? error.message : error}` }
+      })
+      const failed = failureFromResponse(response.status, problem)
       return {
         ...failed,
         ...(response.headers?.get?.("retry-after")
@@ -322,37 +342,22 @@ async function httpCall(input: HttpCallInput): Promise<CommandOutcome> {
       }
     }
     const mode = input.options?.responseMode ?? "json"
-    if (mode === "bytes" || mode === "stream") {
+    if (mode !== "json") {
+      const maxBytes = input.options?.maxBytes ?? DEFAULT_MAX_BODY_BYTES
       const chunks: Uint8Array[] = []
-      const reader = response.body?.getReader()
-      if (!reader)
-        return { ok: false, cause: "failed", message: "response has no readable byte stream" }
       let bytes = 0
-      try {
-        while (true) {
-          if (controller.signal.aborted) throw new DOMException("request stopped", "AbortError")
-          const chunk = await untilAborted(reader.read(), controller.signal)
-          if (controller.signal.aborted) throw new DOMException("request stopped", "AbortError")
-          if (chunk.done) break
-          bytes += chunk.value.byteLength
-          if (bytes > (input.options?.maxBytes ?? 64 * 1024 * 1024))
-            throw new Error("response exceeds --max-bytes")
-          if (mode === "stream") input.options?.onChunk?.(chunk.value)
-          else chunks.push(chunk.value)
-        }
-      } finally {
-        void reader.cancel().catch(() => {})
-        reader.releaseLock()
+      await drainBody(response, controller.signal, (chunk) => {
+        bytes += chunk.byteLength
+        if (bytes > maxBytes) throw new BodyLimitError(maxBytes)
+        if (mode === "stream") return input.options?.onChunk?.(chunk)
+        chunks.push(chunk)
+      })
+      return {
+        ok: true,
+        result: mode === "stream" ? { bytes } : new TextDecoder().decode(Buffer.concat(chunks)),
       }
-      return { ok: true, result: mode === "bytes" ? Buffer.concat(chunks) : { bytes } }
     }
-    if (mode === "text") {
-      const result = await untilAborted(response.text(), controller.signal)
-      controller.signal.throwIfAborted()
-      return { ok: true, result }
-    }
-    const body = await untilAborted(readBody(response), controller.signal)
-    if (controller.signal.aborted) throw new DOMException("request stopped", "AbortError")
+    const body = await readJsonBody(response, controller.signal)
     if (body && typeof body === "object" && "__nonJsonBody" in body)
       return {
         ok: false,
@@ -361,7 +366,9 @@ async function httpCall(input: HttpCallInput): Promise<CommandOutcome> {
       }
     return successFromResponse(response.status, body)
   } catch (error) {
-    return networkFailure(error, controller.signal.aborted)
+    if (error instanceof BodyLimitError)
+      return { ok: false, cause: "failed", code: "response_too_large", message: error.message }
+    return networkFailure(error, controller.signal.aborted, answered)
   } finally {
     if (timer) clearTimeout(timer)
     forwarded?.removeEventListener("abort", onAbort)
@@ -752,9 +759,8 @@ export function withRelayFallback(direct: HostTransport, relay: RelayCommandLane
           options.onCursor?.(seq)
         },
         onEvent: (event: import("./events").HostEvent) => {
-          options.onEvent(event)
-          since = event.seq
           emitted++
+          return options.onEvent(event)
         },
       }
       const attempt = routeAttempts(watched)

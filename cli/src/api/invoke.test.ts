@@ -4,7 +4,6 @@ import {
   INTERRUPTED,
   LEASE_ISSUING_COMMAND,
   invokeCommand,
-  paginationPlan,
   pollOperation,
   preflight,
 } from "./invoke"
@@ -274,6 +273,96 @@ describe("invokeCommand", () => {
     expect(result.outcome).toMatchObject({ ok: false })
     expect(host.calls).toHaveLength(1)
   })
+
+  it.each([
+    [
+      "the Host stops answering",
+      [
+        {
+          ok: false,
+          cause: "failed",
+          message: "the host answered HTTP 503",
+          status: 503,
+          retryable: true,
+          retryAfter: "1",
+          problem: { status: 503, retryable: true },
+        },
+      ],
+    ],
+    ["the connection drops", [{ ok: false, cause: "network", message: "ECONNRESET" }]],
+    ["the answer is not an operation", [{ ok: true, result: {} }]],
+    [
+      "the operation fails",
+      [{ ok: true, result: { id: "op_9", done: true, status: "failed", error: "boom" } }],
+    ],
+    ["it was cancelled", [{ ok: true, result: { id: "op_9", done: true, status: "cancelled" } }]],
+  ] as Array<[string, CommandOutcome[]]>)(
+    "keeps the id of accepted work when %s, and never sends it again",
+    async (_case, polls) => {
+      const host = transport("internal", [
+        { ok: true, accepted: true, result: {}, operationId: "op_9" },
+        ...polls,
+      ])
+      const result = await invokeCommand({
+        entry: entry(),
+        body: {},
+        transport: host,
+        timeoutMs: 1000,
+        wait: true,
+        sleep: async () => undefined,
+      })
+      expect(result).toMatchObject({
+        operationId: "op_9",
+        outcome: { ok: false, operationId: "op_9" },
+      })
+      expect(host.calls.filter((call) => call.kind === "execute")).toHaveLength(1)
+    }
+  )
+
+  it("does not pass on a failed poll's advice to try again as advice about the command", async () => {
+    const host = transport("internal", [
+      { ok: true, accepted: true, result: {}, operationId: "op_9" },
+      {
+        ok: false,
+        cause: "failed",
+        message: "the host answered HTTP 503",
+        retryable: true,
+        retryAfterMs: 1000,
+        problem: { retryable: true },
+      },
+    ])
+    const { outcome } = await invokeCommand({
+      entry: entry(),
+      body: {},
+      transport: host,
+      timeoutMs: 1000,
+      wait: true,
+      sleep: async () => undefined,
+    })
+    expect(outcome).toEqual({
+      ok: false,
+      cause: "failed",
+      operationId: "op_9",
+      message:
+        "operation op_9 was accepted, but its state could not be read: the host answered HTTP 503",
+    })
+  })
+
+  it("marks what it refused itself, and only that, as never sent", async () => {
+    const host = transport("internal", [
+      { ok: false, cause: "invalid-request", status: 422, message: "no" },
+    ])
+    const call = (overrides: Partial<Parameters<typeof invokeCommand>[0]>) =>
+      invokeCommand({ entry: entry(), body: {}, transport: host, timeoutMs: 1000, ...overrides })
+    for (const refused of [{ idempotencyKey: "nope" }, { maxPages: 0 }, { all: true }]) {
+      const { outcome } = await call(refused)
+      expect(outcome).toMatchObject({ ok: false, cause: "invalid-request", unsent: true })
+    }
+    expect(host.calls).toHaveLength(0)
+    const { outcome } = await call({})
+    expect(outcome).toMatchObject({ ok: false, cause: "invalid-request", status: 422 })
+    expect(outcome).not.toHaveProperty("unsent")
+  })
 })
 
 describe("pollOperation", () => {
@@ -330,7 +419,27 @@ describe("pollOperation", () => {
       },
       now: () => clock,
     })
-    expect(outcome).toMatchObject({ ok: false, cause: "timeout" })
+    expect(outcome).toMatchObject({ ok: false, cause: "timeout", operationId: "op_5" })
+  })
+
+  it("says the work goes on when a person interrupts the wait", async () => {
+    const controller = new AbortController()
+    const host = transport("internal", () => {
+      controller.abort(INTERRUPTED)
+      return { ok: true, result: { id: "op_6", done: false, status: "running" } }
+    })
+    const outcome = await pollOperation({
+      transport: host,
+      operationId: "op_6",
+      timeoutMs: 5000,
+      sleep: async () => undefined,
+      signal: controller.signal,
+    })
+    expect(outcome).toMatchObject({
+      ok: false,
+      operationId: "op_6",
+      message: "interrupted: operation op_6 is still running on the host",
+    })
   })
 })
 
@@ -390,18 +499,153 @@ describe("--all pagination", () => {
     },
   })
 
-  it("derives the convention from the contract, like the Rust wrapper", () => {
-    expect(paginationPlan(paged)).toEqual({
-      request: "pageToken",
-      continuation: "nextPageToken",
-      list: "items",
+  const all = (
+    answers: CommandOutcome[],
+    overrides: Partial<Parameters<typeof invokeCommand>[0]> = {}
+  ) => {
+    const host = transport("internal", answers)
+    return {
+      host,
+      result: invokeCommand({
+        entry: paged,
+        body: {},
+        transport: host,
+        timeoutMs: 1000,
+        all: true,
+        ...overrides,
+      }),
+    }
+  }
+  const page = (result: Record<string, unknown>): CommandOutcome => ({ ok: true, result })
+
+  it("describes the whole list, not its first page", async () => {
+    const { result } = all([
+      page({ items: [1], total: 2, truncated: true, approximateBytes: 10, nextPageToken: "b" }),
+      page({ items: [2], total: 3, truncated: false, approximateBytes: 7 }),
+    ])
+    expect((await result).outcome).toEqual({
+      ok: true,
+      result: { items: [1, 2], total: 3, truncated: false, approximateBytes: 17 },
     })
-    expect(paginationPlan(timeline)).toEqual({
-      request: "cursor",
-      continuation: "nextCursor",
-      list: "items",
+  })
+
+  it("answers a refusal of the first page as the command's own answer", async () => {
+    const refusal = { ok: false, reason: "disabled" }
+    expect((await all([page(refusal)]).result).outcome).toEqual({ ok: true, result: refusal })
+    // A page reader sees items only, so an empty stream must not hide it.
+    const onPage = jest.fn()
+    expect((await all([page(refusal)], { onPage }).result).outcome).toMatchObject({
+      ok: false,
+      cause: "refused",
+      code: "disabled",
     })
-    expect(paginationPlan(entry())).toBeNull()
+    expect(onPage).not.toHaveBeenCalled()
+  })
+
+  it("fails when a later page is refused, instead of returning part of the list", async () => {
+    const { result } = all([
+      page({ items: [1], nextPageToken: "b" }),
+      page({ ok: false, code: "host_unavailable" }),
+    ])
+    expect((await result).outcome).toMatchObject({
+      ok: false,
+      cause: "refused",
+      code: "host_unavailable",
+      message: "the host refused page 2: host_unavailable",
+    })
+  })
+
+  it("does not stitch pages of two states of a list together", async () => {
+    const { result } = all([
+      page({ items: [1], revision: "r1", nextPageToken: "b" }),
+      page({ items: [2], revision: "r2" }),
+    ])
+    expect((await result).outcome).toMatchObject({ ok: false, code: "pagination_changed" })
+  })
+
+  it("follows a live timeline whose revision moves on, because its cursor names a row", async () => {
+    const { result } = all(
+      [
+        page({ items: [1], revision: 3, nextCursor: "c2", hasMore: true }),
+        page({ items: [2], revision: 4, hasMore: false }),
+      ],
+      { entry: timeline }
+    )
+    expect((await result).outcome).toEqual({
+      ok: true,
+      result: { items: [1, 2], revision: 4, hasMore: false },
+    })
+  })
+
+  it("stops at --max-pages without passing a partial list off as the whole", async () => {
+    const { host, result } = all(
+      [page({ items: [1], nextPageToken: "b" }), page({ items: [2], nextPageToken: "c" })],
+      { maxPages: 2 }
+    )
+    expect((await result).outcome).toMatchObject({ ok: false, code: "pagination_limit" })
+    expect(host.calls).toHaveLength(2)
+  })
+
+  it("hands each page over as it arrives, waits for the reader, and keeps no items", async () => {
+    const events: string[] = []
+    const answers = [
+      page({ items: [1, 2], total: 3, nextPageToken: "b" }),
+      page({ items: [3], total: 3 }),
+    ]
+    const host = transport("internal", () => {
+      events.push("request")
+      return answers.shift()!
+    })
+    const { outcome } = await invokeCommand({
+      entry: paged,
+      body: {},
+      transport: host,
+      timeoutMs: 1000,
+      all: true,
+      onPage: async ({ items }) => {
+        await Promise.resolve()
+        events.push(`read ${items.join(",")}`)
+      },
+    })
+    expect(events).toEqual(["request", "read 1,2", "request", "read 3"])
+    expect(outcome).toEqual({ ok: true, result: { total: 3 } })
+  })
+
+  describe("budgets", () => {
+    /** Three pages, 400 ms each, on a clock the test owns. */
+    const slow = (overrides: Partial<Parameters<typeof invokeCommand>[0]>) => {
+      let clock = 0
+      let served = 0
+      const host = transport("internal", () => {
+        clock += 400
+        served++
+        return page({ items: [served], ...(served < 3 ? { nextPageToken: `p${served}` } : {}) })
+      })
+      return {
+        host,
+        result: invokeCommand({
+          entry: paged,
+          body: {},
+          transport: host,
+          timeoutMs: 500,
+          all: true,
+          now: () => clock,
+          ...overrides,
+        }),
+      }
+    }
+
+    it("gives every page the whole per-request timeout when no total was named", async () => {
+      const { host, result } = slow({})
+      expect((await result).outcome).toEqual({ ok: true, result: { items: [1, 2, 3] } })
+      expect(host.calls.map((call) => call.options?.timeoutMs)).toEqual([500, 500, 500])
+    })
+
+    it("spends one total across the pages when there is one", async () => {
+      const { host, result } = slow({ totalTimeoutMs: 700 })
+      expect((await result).outcome).toMatchObject({ ok: false, cause: "timeout" })
+      expect(host.calls.map((call) => call.options?.timeoutMs)).toEqual([500, 300])
+    })
   })
 
   it("follows nextCursor to the last page instead of stopping after the first", async () => {

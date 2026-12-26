@@ -41,6 +41,24 @@ describe("configCommand", () => {
     expect(s.stdout()).toMatch(/credentials:/)
   })
 
+  it("answers path, get and set as one JSON value under --json", async () => {
+    const s = sink()
+    const deps = {
+      out: s.out,
+      home: "/h",
+      loadConfig: () => cfg({ model: "m-1" }),
+      setConfigValue: jest.fn().mockReturnValue("/h/config.json"),
+    }
+    for (const line of [["path"], ["get", "model"], ["set", "model", "m-2"]])
+      expect(await configCommand(parseArgv(["config", ...line, "--json"]), deps)).toBe(0)
+    expect(s.stdout()).toBe("")
+    expect(s.jsonl).toEqual([
+      { config: "/h/config.json", credentials: "/h/credentials.json" },
+      "m-1",
+      { set: "model", file: "/h/config.json" },
+    ])
+  })
+
   it("get prints the redacted resolved config as JSON", async () => {
     const s = sink()
     const code = await configCommand(parseArgv(["config", "get"]), {

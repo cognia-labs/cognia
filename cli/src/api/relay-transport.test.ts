@@ -314,6 +314,46 @@ describe("relay cancellation and observation", () => {
   })
 })
 
+it("reports where the watch starts and every event the reader took as its cursor", async () => {
+  let settings!: TransportRtcOptions
+  const rtc = {
+    subscribe: jest.fn(),
+    close: jest.fn(),
+    onStateChange: () => () => {},
+    connect: async () => {
+      settings.subscriptionObserver?.({ channels: ["a"], rejected: [], cursor: 40 })
+      settings.eventObserver?.({ kind: "event", event: "a", seq: 41, payload: 1 })
+      settings.eventObserver?.({ kind: "event", event: "a", seq: 42, payload: 1 })
+    },
+  } as unknown as TransportRtc
+  const channel = relayCommandChannel({
+    route,
+    deviceId: "d",
+    transportFactory: (options) => {
+      settings = options
+      return rtc
+    },
+  })
+  const cursors: number[] = []
+  const releases: Array<() => void> = []
+  const pending = channel.watch!({
+    channels: ["a"],
+    maxEvents: 2,
+    timeoutMs: 1000,
+    onCursor: (seq) => cursors.push(seq),
+    onEvent: () => new Promise<void>((resolve) => releases.push(resolve)),
+  })
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 5))
+  await settle()
+  expect(cursors).toEqual([40])
+  releases.shift()!()
+  await settle()
+  expect(cursors).toEqual([40, 41])
+  releases.shift()!()
+  await expect(pending).resolves.toMatchObject({ ok: true, result: { cursor: 42, count: 2 } })
+  channel.close()
+})
+
 it("clears the acknowledgment deadline for a canonical family subscription", async () => {
   jest.useFakeTimers()
   let settings!: TransportRtcOptions

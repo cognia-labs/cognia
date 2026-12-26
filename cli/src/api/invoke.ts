@@ -17,11 +17,13 @@
 import { randomUUID } from "node:crypto"
 
 import type { CliFailure } from "../cli/errors"
+import { paginationPlan, type PaginationPlan } from "./paging"
 import type { ApiCommandEntry } from "./types"
 import { UUID_RE } from "./validate"
 import {
   operationPath,
   failureFromResponse,
+  type CommandFailure,
   type CommandOutcome,
   type HostTransport,
   type RequestOptions,
@@ -111,11 +113,22 @@ export interface InvokeInput {
   entry: ApiCommandEntry
   body: Record<string, unknown>
   transport: HostTransport
+  /** Budget of each request, and of a `wait` that names no total. */
   timeoutMs: number
   /** Poll an accepted command until its receipt settles. */
   wait?: boolean
   all?: boolean
   maxPages?: number
+  /**
+   * Called with each page of `all` as it arrives. The items are then not
+   * collected, so a long list needs no more memory than one page, and the
+   * result carries the metadata only. Awaited, so a slow reader slows the walk.
+   */
+  onPage?: (page: ResultPage) => void | Promise<void>
+  /**
+   * Budget of the whole call: every page, and every poll of `wait`. Without
+   * one, `all` is bounded by `maxPages` requests of `timeoutMs` each.
+   */
   totalTimeoutMs?: number
   signal?: AbortSignal
   /** Overrides the minted key. Only useful when retrying a specific call. */
@@ -128,43 +141,10 @@ export interface InvokeInput {
 
 export const WAIT_POLL_INTERVAL_MS = 500
 
-/** How `--all` follows one command's pages. */
-export interface PaginationPlan {
-  /** The request field the continuation goes back in. */
-  request: "pageToken" | "cursor"
-  /** The result field carrying the next continuation. */
-  continuation: "nextPageToken" | "nextCursor"
-  /** The array each page adds to. */
-  list: string
-}
-
-function schemaProperties(schema: Record<string, unknown> | undefined): Record<string, unknown> {
-  const properties = schema?.properties
-  return properties && typeof properties === "object" ? (properties as Record<string, unknown>) : {}
-}
-
-/**
- * The page convention a command's own schemas declare, or null when it has
- * none `--all` can follow: `pageToken` → `nextPageToken` (the Page shape) or
- * `cursor` → `nextCursor` (with `hasMore`), the two the Rust wrapper follows
- * too. Decided from the contract before anything is sent, so a command that
- * cannot be paged is refused instead of run once and then refused.
- */
-export function paginationPlan(entry: ApiCommandEntry): PaginationPlan | null {
-  const input = schemaProperties(entry.inputSchema)
-  const output = schemaProperties(entry.outputSchema)
-  const convention =
-    "pageToken" in input && "nextPageToken" in output
-      ? ({ request: "pageToken", continuation: "nextPageToken" } as const)
-      : "cursor" in input && "nextCursor" in output
-        ? ({ request: "cursor", continuation: "nextCursor" } as const)
-        : null
-  if (!convention) return null
-  const arrays = Object.entries(output)
-    .filter(([, schema]) => (schema as { type?: unknown } | undefined)?.type === "array")
-    .map(([name]) => name)
-  const list = arrays.includes("items") ? "items" : arrays.length === 1 ? arrays[0] : undefined
-  return list ? { ...convention, list } : null
+/** One page of an `all` walk, as the Host answered it. */
+export interface ResultPage {
+  items: unknown[]
+  result: Record<string, unknown>
 }
 
 export interface InvokeResult {
@@ -184,6 +164,11 @@ export const INTERRUPTED = new DOMException("command interrupted", "AbortError")
 
 /** How long an interrupted call waits for the Host to say what became of it. */
 export const CANCEL_GRACE_MS = 15_000
+
+function schemaProperties(schema: Record<string, unknown> | undefined): Record<string, unknown> {
+  const properties = schema?.properties
+  return properties && typeof properties === "object" ? (properties as Record<string, unknown>) : {}
+}
 
 /** Whether the command takes an `execution` a second call can cancel it by. */
 function cancelsByExecution({ entry, body }: InvokeInput): boolean {
@@ -246,11 +231,33 @@ async function executeCancellable(
   }
 }
 
+/** A usage mistake found here: `unsent` tells it from a Host's own refusal of the request. */
+function refuseUnsent(message: string, code?: string): InvokeResult {
+  return {
+    outcome: {
+      ok: false,
+      cause: "invalid-request",
+      unsent: true,
+      message,
+      ...(code ? { code } : {}),
+    },
+  }
+}
+
 export async function invokeCommand(input: InvokeInput): Promise<InvokeResult> {
   if (input.signal?.aborted)
-    return { outcome: { ok: false, cause: "timeout", message: "command stopped before dispatch" } }
+    return {
+      outcome: {
+        ok: false,
+        cause: "timeout",
+        unsent: true,
+        message: "command stopped before dispatch",
+      },
+    }
   const now = input.now ?? Date.now
-  const deadline = now() + (input.totalTimeoutMs ?? input.timeoutMs)
+  const started = now()
+  const totalDeadline =
+    input.totalTimeoutMs === undefined ? Infinity : started + input.totalTimeoutMs
   const options: RequestOptions = {
     timeoutMs: input.timeoutMs,
     signal: input.signal,
@@ -265,45 +272,24 @@ export async function invokeCommand(input: InvokeInput): Promise<InvokeResult> {
         : {}),
   }
   if (options.idempotencyKey && !UUID_RE.test(options.idempotencyKey))
-    return {
-      outcome: {
-        ok: false,
-        cause: "invalid-request",
-        message:
-          "--idempotency-key must be a UUID (use --body-idempotency-key for business intents)",
-      },
-    }
+    return refuseUnsent(
+      "--idempotency-key must be a UUID (use --body-idempotency-key for business intents)"
+    )
   const maxPages = input.maxPages ?? 1000
   if (!Number.isSafeInteger(maxPages) || maxPages < 1 || maxPages > 10000)
-    return {
-      outcome: {
-        ok: false,
-        cause: "invalid-request",
-        message: "--max-pages must be between 1 and 10000",
-      },
-    }
+    return refuseUnsent("--max-pages must be between 1 and 10000")
   const plan = input.all ? paginationPlan(input.entry) : null
   if (input.all && !plan)
-    return {
-      outcome: {
-        ok: false,
-        cause: "invalid-request",
-        code: "pagination_unsupported",
-        message:
-          `${input.entry.name} declares no page token --all can follow ` +
-          "(pageToken→nextPageToken or cursor→nextCursor); drop --all or page through it by hand",
-      },
-    }
+    return refuseUnsent(
+      `${input.entry.name} declares no page token --all can follow ` +
+        "(pageToken→nextPageToken or cursor→nextCursor); drop --all or page through it by hand",
+      "pagination_unsupported"
+    )
+  const budget = () => Math.max(1, Math.min(input.timeoutMs, totalDeadline - now()))
   const execute = (body: Record<string, unknown>) =>
-    input.transport.execute(input.entry.name, body, {
-      ...options,
-      timeoutMs: Math.max(1, Math.min(input.timeoutMs, deadline - now())),
-    })
+    input.transport.execute(input.entry.name, body, { ...options, timeoutMs: budget() })
   let outcome = cancelsByExecution(input)
-    ? await executeCancellable(input, {
-        ...options,
-        timeoutMs: Math.max(1, Math.min(input.timeoutMs, deadline - now())),
-      })
+    ? await executeCancellable(input, { ...options, timeoutMs: budget() })
     : await execute(input.body)
   let operationId: string | undefined
   let waited: boolean | undefined
@@ -322,7 +308,7 @@ export async function invokeCommand(input: InvokeInput): Promise<InvokeResult> {
         transport: input.transport,
         operationId,
         timeoutMs: input.timeoutMs,
-        deadline,
+        deadline: input.totalTimeoutMs === undefined ? started + input.timeoutMs : totalDeadline,
         sleep: input.sleep,
         now: input.now,
         signal: input.signal,
@@ -330,92 +316,123 @@ export async function invokeCommand(input: InvokeInput): Promise<InvokeResult> {
       waited = true
     }
   }
-  if (plan && outcome.ok && !outcome.accepted) {
-    const { request, continuation, list } = plan
-    const pageOf = (
-      result: unknown
-    ): (Record<string, unknown> & Record<string, unknown[]>) | null =>
-      result &&
-      typeof result === "object" &&
-      Array.isArray((result as Record<string, unknown>)[list])
-        ? (result as Record<string, unknown> & Record<string, unknown[]>)
-        : null
-    const first = pageOf(outcome.result)
-    if (!first)
-      return {
-        outcome: {
-          ok: false,
-          cause: "failed",
-          message: `--all expected a page with ${list} and ${continuation}`,
-        },
-      }
-    const items = [...first[list]!]
-    const seen = new Set<string>(
-      typeof input.body[request] === "string" ? [input.body[request] as string] : []
-    )
-    let page: Record<string, unknown> = first
-    let count = 1
-    for (;;) {
-      const token = page[continuation]
-      if (typeof token !== "string" || token.length === 0) {
-        // A page that says more follow but names no way to get them would
-        // otherwise end the walk early and look complete.
-        if (page.hasMore === true)
-          return {
-            outcome: {
-              ok: false,
-              cause: "failed",
-              code: "pagination_truncated",
-              message: `host reported more pages but returned no ${continuation}`,
-            },
-          }
-        break
-      }
-      if (input.signal?.aborted || now() >= deadline)
-        return {
-          outcome: { ok: false, cause: "timeout", message: "pagination exceeded its total budget" },
-        }
-      if (seen.has(token))
-        return {
-          outcome: {
-            ok: false,
-            cause: "failed",
-            code: "pagination_stalled",
-            message: "host repeated a page token",
-          },
-        }
-      if (count >= maxPages)
-        return {
-          outcome: {
-            ok: false,
-            cause: "failed",
-            code: "pagination_limit",
-            message: "--max-pages reached before the final page",
-          },
-        }
-      seen.add(token)
-      const next = await execute({ ...input.body, [request]: token })
-      if (!next.ok) return { outcome: next }
-      const nextPage = next.accepted ? null : pageOf(next.result)
-      if (!nextPage)
-        return {
-          outcome: {
-            ok: false,
-            cause: "failed",
-            message: "host returned an invalid pagination page",
-          },
-        }
-      items.push(...nextPage[list]!)
-      page = nextPage
-      count++
-    }
-    const { [continuation]: _continuation, ...metadata } = first
-    outcome = {
-      ...outcome,
-      result: { ...metadata, ...("hasMore" in first ? { hasMore: false } : {}), [list]: items },
-    }
-  }
+  if (plan && outcome.ok && !outcome.accepted)
+    outcome = await followPages({
+      plan,
+      first: outcome.result,
+      next: (token) => execute({ ...input.body, [plan.request]: token }),
+      startedAt: input.body[plan.request],
+      maxPages,
+      outOfTime: () => input.signal?.aborted === true || now() >= totalDeadline,
+      onPage: input.onPage,
+    })
   return { outcome, ...(operationId ? { operationId } : {}), ...(waited ? { waited } : {}) }
+}
+
+interface PageWalk {
+  plan: PaginationPlan
+  first: unknown
+  next: (token: string) => Promise<CommandOutcome>
+  /** The continuation the caller's own body started from. */
+  startedAt: unknown
+  maxPages: number
+  outOfTime: () => boolean
+  onPage?: InvokeInput["onPage"]
+}
+
+/** Sizes the Host measures per page, so the whole list's is their sum. */
+const PER_PAGE_SIZES = ["approximateBytes"]
+
+function pageOf(result: unknown, list: string): ResultPage | null {
+  if (!result || typeof result !== "object") return null
+  const items = (result as Record<string, unknown>)[list]
+  return Array.isArray(items) ? { items, result: result as Record<string, unknown> } : null
+}
+
+/** A result shape the contract gives a refusal: `{ ok: false, code | reason }`. */
+function domainRefusal(result: unknown): { code: string } | null {
+  if (!result || typeof result !== "object" || (result as { ok?: unknown }).ok !== false)
+    return null
+  const { code, reason } = result as { code?: unknown; reason?: unknown }
+  return { code: [code, reason].find((value) => typeof value === "string") ?? "refused" }
+}
+
+/**
+ * Follow a list to its last page.
+ *
+ * What stands beside the items is the last page's: `total`, `hasMore` and
+ * `truncated` describe where the walk ended, not where it began.
+ */
+async function followPages(walk: PageWalk): Promise<CommandOutcome> {
+  const { plan } = walk
+  const failed = (message: string, code?: string): CommandFailure => ({
+    ok: false,
+    cause: "failed",
+    message,
+    ...(code ? { code } : {}),
+  })
+  const refused = (number: number, code: string, answer: unknown): CommandFailure => ({
+    ok: false,
+    cause: "refused",
+    code,
+    message: `the host refused page ${number}: ${code}`,
+    problem: answer as Record<string, unknown>,
+  })
+  let page = pageOf(walk.first, plan.list)
+  const declined = page ? null : domainRefusal(walk.first)
+  // A refusal is the command's own answer, the same one it gives without --all.
+  // A page reader is handed items only, so there it has to be the failure.
+  if (declined)
+    return walk.onPage ? refused(1, declined.code, walk.first) : { ok: true, result: walk.first }
+  if (!page) return failed(`--all expected a page with ${plan.list} and ${plan.continuation}`)
+  const items: unknown[] = []
+  const sizes: Record<string, number> = {}
+  const seen = new Set<unknown>([walk.startedAt])
+  for (let count = 1; ; count++) {
+    if (walk.onPage) await walk.onPage(page)
+    else for (const item of page.items) items.push(item)
+    for (const name of PER_PAGE_SIZES) {
+      const size = page.result[name]
+      if (typeof size === "number") sizes[name] = (sizes[name] ?? 0) + size
+    }
+    const token = page.result[plan.continuation]
+    if (typeof token !== "string" || token.length === 0) {
+      // A page that says more follow but names no way to get them would
+      // otherwise end the walk early and look complete.
+      if (page.result.hasMore === true)
+        return failed(
+          `host reported more pages but returned no ${plan.continuation}`,
+          "pagination_truncated"
+        )
+      const { [plan.continuation]: _end, [plan.list]: _items, ...metadata } = page.result
+      return {
+        ok: true,
+        result: { ...metadata, ...sizes, ...(walk.onPage ? {} : { [plan.list]: items }) },
+      }
+    }
+    if (walk.outOfTime())
+      return { ok: false, cause: "timeout", message: "pagination exceeded its total budget" }
+    if (seen.has(token)) return failed("host repeated a page token", "pagination_stalled")
+    if (count >= walk.maxPages)
+      return failed("--max-pages reached before the final page", "pagination_limit")
+    seen.add(token)
+    const answer = await walk.next(token)
+    if (!answer.ok) return answer
+    const following: ResultPage | null = answer.accepted ? null : pageOf(answer.result, plan.list)
+    const refusal = domainRefusal(answer.result)
+    if (!following && refusal) return refused(count + 1, refusal.code, answer.result)
+    if (!following) return failed("host returned an invalid pagination page")
+    // A page token points into one state of the list. Rows from two states
+    // would repeat some and miss others, so the walk is not stitched together.
+    const [before, after] = [page.result.revision, following.result.revision]
+    const changed = before !== undefined && after !== undefined && before !== after
+    if (plan.request === "pageToken" && changed)
+      return failed(
+        "the list changed while its pages were being read; run the command again",
+        "pagination_changed"
+      )
+    page = following
+  }
 }
 
 interface PollInput {
@@ -429,16 +446,38 @@ interface PollInput {
 }
 
 /**
+ * The answer to a poll that says nothing about the operation. The work was
+ * accepted and may be running, so this carries its id, and drops the poll's
+ * own problem and retry advice: sending the command again would run it twice.
+ */
+function unreadOperation(operationId: string, poll: CommandFailure): CommandFailure {
+  const {
+    retryable: _retryable,
+    retryAfter: _after,
+    retryAfterMs: _afterMs,
+    problem: _,
+    ...rest
+  } = poll
+  return {
+    ...rest,
+    operationId,
+    message: `operation ${operationId} was accepted, but its state could not be read: ${poll.message}`,
+  }
+}
+
+/**
  * Poll an accepted command's receipt until it settles or the budget runs out.
  *
  * The budget is the same `--timeout` the call itself used, so `--wait` never
- * hangs longer than the operator asked a single command to take.
+ * hangs longer than the operator asked a single command to take. Every answer
+ * but a success names the operation, so the caller can go on following it.
  */
 export async function pollOperation(input: PollInput): Promise<CommandOutcome> {
   const sleep = input.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)))
   const now = input.now ?? Date.now
   const deadline = input.deadline ?? now() + input.timeoutMs
-  const routePath = operationPath(input.transport.wire, input.operationId)
+  const { operationId } = input
+  const routePath = operationPath(input.transport.wire, operationId)
 
   while (now() < deadline) {
     if (input.signal?.aborted) break
@@ -448,7 +487,7 @@ export async function pollOperation(input: PollInput): Promise<CommandOutcome> {
       timeoutMs: Math.max(1, Math.min(input.timeoutMs, deadline - now())),
       signal: input.signal,
     })
-    if (!outcome.ok) return outcome
+    if (!outcome.ok) return unreadOperation(operationId, outcome)
     // The route answers the Operation document (ADR-0175): branch on
     // `done`, then on `error`.
     if (
@@ -456,7 +495,12 @@ export async function pollOperation(input: PollInput): Promise<CommandOutcome> {
       typeof outcome.result !== "object" ||
       typeof (outcome.result as { done?: unknown }).done !== "boolean"
     )
-      return { ok: false, cause: "failed", message: "host returned an invalid operation" }
+      return {
+        ok: false,
+        cause: "failed",
+        operationId,
+        message: "host returned an invalid operation",
+      }
     const operation = outcome.result as Record<string, unknown> & { done: boolean }
     const status = typeof operation.status === "string" ? operation.status : undefined
     if (!operation.done) continue
@@ -475,7 +519,8 @@ export async function pollOperation(input: PollInput): Promise<CommandOutcome> {
             : 500,
           error
         ),
-        message: detail ?? `operation ${input.operationId} failed`,
+        operationId,
+        message: detail ?? `operation ${operationId} failed`,
       }
     }
     if (status === "cancelled")
@@ -483,11 +528,16 @@ export async function pollOperation(input: PollInput): Promise<CommandOutcome> {
         ok: false,
         cause: "failed",
         code: "operation_cancelled",
-        operationId: input.operationId,
-        message: `operation ${input.operationId} was cancelled`,
+        operationId,
+        message: `operation ${operationId} was cancelled`,
       }
     if (status === "failed" || status === "error") {
-      return { ok: false, cause: "failed", message: `operation ${input.operationId} failed` }
+      return {
+        ok: false,
+        cause: "failed",
+        operationId,
+        message: `operation ${operationId} failed`,
+      }
     }
     return { ok: true, result: Object.hasOwn(operation, "result") ? operation.result : operation }
   }
@@ -495,6 +545,10 @@ export async function pollOperation(input: PollInput): Promise<CommandOutcome> {
   return {
     ok: false,
     cause: "timeout",
-    message: `operation ${input.operationId} was still running when --timeout elapsed`,
+    operationId,
+    message:
+      input.signal?.reason === INTERRUPTED
+        ? `interrupted: operation ${operationId} is still running on the host`
+        : `operation ${operationId} was still running when the time to wait for it ran out`,
   }
 }

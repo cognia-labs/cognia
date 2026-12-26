@@ -160,6 +160,31 @@ describe("filesCommand", () => {
       expect(notLocation.err()).toContain("is not a team-files location")
     })
 
+    it("refuses a line it would only half carry out, before it connects", async () => {
+      server.seed(DESIGN, "a.txt", bytes("a"))
+      server.seed(DESIGN, "b.txt", bytes("b"))
+      const connect = jest.fn(async (): Promise<TeamFilesConnectionResult> => ({
+        ok: true,
+        connection: personConnection(),
+      }))
+      const refused = [
+        ["rm", "team:Design/a.txt", "team:Design/b.txt"],
+        ["restore", "team:Design/a.txt", "--id"],
+        ["restore", "team:Design/a.txt", "--to"],
+        ["restore", "team:Design/a.txt", "--id", ""],
+        ["rm", "team:Design/a.txt", "--recursively"],
+        ["stat", "team:Design/a.txt", "--recursive"],
+      ]
+      for (const line of refused) {
+        const result = await run(line, { connect })
+        expect([line, result.code]).toEqual([line, FILES_EXIT.usage])
+        expect(result.err()).not.toBe("")
+      }
+      expect(connect).not.toHaveBeenCalled()
+      expect(server.live(DESIGN, "a.txt")).not.toBeNull()
+      expect(server.live(DESIGN, "b.txt")).not.toBeNull()
+    })
+
     it("explains a missing server and a missing sign-in with their own exit codes", async () => {
       const noServer = await run(["ls"], {
         connect: async () => ({ ok: false, problem: { kind: "no-server" } }),
@@ -507,6 +532,7 @@ describe("filesCommand", () => {
       expect(
         await filesCommand(parseArgv(["files", "host", "--help"]), {
           out: list.sink,
+          argv: ["files", "host", "--help"],
           env: {},
           home,
           locale: "en",
@@ -517,6 +543,7 @@ describe("filesCommand", () => {
       expect(
         await filesCommand(parseArgv(["files", "host", "nope"]), {
           out: unknown.sink,
+          argv: ["files", "host", "nope"],
           env: {},
           home,
           locale: "en",

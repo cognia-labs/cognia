@@ -16,7 +16,8 @@
 
 import { apiCommand, type ApiCommandDeps } from "./api-command"
 import type { ParsedArgs } from "./args"
-import { commandGroups, findByGroupAction } from "../api/catalog"
+import { commandGroups, findByGroupAction, findCommand } from "../api/catalog"
+import { apiFlagKinds } from "./format"
 import { KNOWN_COMMANDS } from "./known-commands"
 
 /** Names the hand-written commands own, plus the two bare verbs `main` handles. */
@@ -63,8 +64,17 @@ export function matchDerived(args: ParsedArgs): DerivedMatch | undefined {
   return { command: entry.name }
 }
 
-export interface DerivedDeps extends ApiCommandDeps {
-  argv?: string[]
+/** The line `api describe` reads for `<group> <action> --help`: only the flags it takes. */
+function describeArgv(command: string, args: ParsedArgs): string[] {
+  const read = apiFlagKinds("describe")
+  return [
+    "api",
+    "describe",
+    command,
+    ...Object.entries(args.flags)
+      .filter(([name]) => name !== "help" && read.has(name))
+      .map(([name, value]) => (value === true ? `--${name}` : `--${name}=${value}`)),
+  ]
 }
 
 /**
@@ -77,7 +87,7 @@ export interface DerivedDeps extends ApiCommandDeps {
 export async function dispatchDerived(
   args: ParsedArgs,
   match: DerivedMatch,
-  deps: DerivedDeps = {}
+  deps: ApiCommandDeps
 ): Promise<number> {
   const trailing = args.subcommand ? args.positionals : args.positionals.slice(1)
   const wantsHelp = args.help
@@ -95,5 +105,11 @@ export async function dispatchDerived(
     help: false,
     version: false,
   }
-  return apiCommand(rewritten, deps)
+  return apiCommand(
+    rewritten,
+    wantsHelp
+      ? { ...deps, argv: describeArgv(match.command, args), commandWords: undefined }
+      : // `<group> <action>`, or the bare group of a one-word command.
+        { commandWords: findCommand(match.command)?.action === "" ? 1 : 2, ...deps }
+  )
 }

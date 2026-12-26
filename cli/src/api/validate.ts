@@ -13,6 +13,7 @@ import Ajv, { type ValidateFunction } from "ajv"
 import fs from "node:fs"
 
 import { GLOBAL_FLAG_NAMES } from "../cli/format"
+import { resolveLocal } from "./paging"
 import type { ApiCommandEntry, ApiCommandFlag } from "./types"
 
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -298,42 +299,142 @@ export function buildRequestBody(input: BuildBodyInput): BodyResult {
 
   for (const group of entry.requireOneOf ?? []) {
     if (group.some((name) => body[name] !== undefined)) continue
+    // Both spellings make the same flag, and only one of the two owns it.
+    const flag = entry.flags.find((candidate) => candidate.flag && group.includes(candidate.name))
     return {
       ok: false,
       error: `${entry.name} needs one of ${group.join(" or ")}`,
       details: ["these are alternative spellings of the same field"],
-      fix: [`pass --${group[0].replace(/_/g, "-")} <value>`],
+      fix: [
+        flag
+          ? `pass --${flag.flag} <${flag.type}>`
+          : `include "${canonicalAlias(group)}" in --data`,
+      ],
     }
   }
 
   return validateContract(entry, body) ?? { ok: true, body }
 }
 
-/** A fillable request body for `api schema --template`. */
+type Schema = Record<string, unknown>
+
+function asSchema(value: unknown): Schema {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Schema)
+    : {}
+}
+
+/** The spelling of an alias pair a template uses: the contract's camelCase one. */
+function canonicalAlias(group: readonly string[]): string {
+  return group.find((name) => !name.includes("_")) ?? group[0]!
+}
+
+/** The one-of-these alias groups a schema states (`allOf: [{ anyOf: [{ required: [a] }, …] }]`). */
+function aliasGroups(schema: Schema): string[][] {
+  if (!Array.isArray(schema.allOf)) return []
+  return schema.allOf
+    .map((branch) => asSchema(branch).anyOf)
+    .filter(Array.isArray)
+    .map((options) =>
+      options.flatMap((option) => {
+        const { required } = asSchema(option)
+        return Array.isArray(required) && required.length === 1 ? [String(required[0])] : []
+      })
+    )
+    .filter((names) => names.length > 1)
+}
+
+/** An empty value of the right type for one required field, within its bounds. */
+function placeholder(raw: unknown, root: Schema, depth: number): unknown {
+  const schema = resolveLocal(raw, root)
+  if ("const" in schema) return schema.const
+  if ("default" in schema) return schema.default
+  if (Array.isArray(schema.enum)) return schema.enum.find((value) => value !== null) ?? null
+  const type = Array.isArray(schema.type)
+    ? schema.type.find((name) => name !== "null")
+    : schema.type
+  if (type === "string") return ""
+  if (type === "boolean") return false
+  if (type === "array") return []
+  if (type === "integer" || type === "number") {
+    const low = Number(schema.minimum ?? Number(schema.exclusiveMinimum ?? -Infinity) + 1)
+    const high = Number(schema.maximum ?? Number(schema.exclusiveMaximum ?? Infinity) - 1)
+    return Math.min(high, Math.max(low, 0))
+  }
+  const alternatives = schema.oneOf ?? schema.anyOf
+  if (type === undefined && Array.isArray(alternatives)) {
+    const first = alternatives.find((option) => resolveLocal(option, root).type !== "null")
+    return placeholder(first, root, depth)
+  }
+  // A recursive shape stops at an empty container instead of nesting forever.
+  return depth > 6 ? {} : requiredBody(schema, root, depth + 1)
+}
+
+/** The fields a body must carry, taking the first shape of one that has alternatives. */
+function requiredBody(raw: unknown, root: Schema, depth = 0): Record<string, unknown> {
+  const schema = resolveLocal(raw, root)
+  const alternatives = schema.oneOf ?? schema.anyOf
+  const branch = Array.isArray(alternatives) ? resolveLocal(alternatives[0], root) : {}
+  const properties = { ...asSchema(schema.properties), ...asSchema(branch.properties) }
+  const names = new Set(
+    [schema.required, branch.required].flatMap((names) => (Array.isArray(names) ? names : []))
+  )
+  // Only one spelling of an alias pair belongs in a template. Sending both is
+  // not wrong, but it invites editing one and forgetting the other.
+  for (const group of [...aliasGroups(schema), ...aliasGroups(branch)])
+    if (!group.some((name) => names.has(name))) names.add(canonicalAlias(group))
+  const body: Record<string, unknown> = {}
+  for (const name of [...Object.keys(properties), ...names])
+    if (names.has(name) && !(name in body)) body[name] = placeholder(properties[name], root, depth)
+  return body
+}
+
+/**
+ * A fillable request body for `api schema --template`: every field the call
+ * needs, each with an empty value of its type. A field that may be left out is
+ * left out ({@link optionalFields} names them), because a made-up value for it
+ * would be sent as if the caller had chosen it.
+ */
 export function requestTemplate(entry: ApiCommandEntry): Record<string, unknown> {
-  if (entry.bodyKind === "composed") return {}
-  const template: Record<string, unknown> = {}
-  const seen = new Set<string>()
-  for (const flag of entry.flags) {
-    // Only one spelling of an alias pair belongs in a template. Sending both
-    // is not wrong, but it invites editing one and forgetting the other.
-    const group = entry.requireOneOf?.find((names) => names.includes(flag.name))
-    if (group) {
-      if (seen.has(group[0])) continue
-      seen.add(group[0])
-      if (flag.name !== group[0]) continue
-    }
-    if (flag.enum) {
-      template[flag.name] = flag.enum[0]
-    } else if (flag.type === "boolean") {
-      template[flag.name] = false
-    } else if (flag.type === "integer" || flag.type === "number") {
-      template[flag.name] = 0
-    } else if (flag.type === "json") {
-      template[flag.name] = {}
-    } else {
-      template[flag.name] = ""
+  const schema = entry.inputSchema ?? {}
+  return requiredBody(schema, schema)
+}
+
+/** The fields {@link requestTemplate} leaves for the caller to add, one spelling each. */
+export function optionalFields(entry: ApiCommandEntry): string[] {
+  const template = requestTemplate(entry)
+  const groups = entry.requireOneOf ?? []
+  return entry.flags
+    .map((flag) => flag.name)
+    .filter((name) => !(name in template) && !groups.some((group) => group.includes(name)))
+}
+
+export interface OutputCoverage {
+  /**
+   * What `--strict-output` can check: `fields` when the whole result is typed,
+   * `partial` when some of it is left open, `open` when all of it is.
+   */
+  level: "fields" | "partial" | "open"
+  /** Why the open parts are open, in the contract's own words. */
+  reasons: string[]
+}
+
+/** How much of a command's result its contract describes. */
+export function outputCoverage(entry: ApiCommandEntry): OutputCoverage {
+  const schema = entry.outputSchema ?? {}
+  const reasons = new Set<string>()
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) return value.forEach(visit)
+    if (value === null || typeof value !== "object") return
+    for (const [key, child] of Object.entries(value)) {
+      if (key === "x-cognia-opaque-reason" && typeof child === "string") reasons.add(child)
+      else visit(child)
     }
   }
-  return template
+  visit(schema)
+  const open = Object.keys(schema).length === 0 || "x-cognia-opaque-reason" in schema
+  return {
+    level: open ? "open" : reasons.size > 0 ? "partial" : "fields",
+    reasons: [...reasons],
+  }
 }

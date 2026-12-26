@@ -17,14 +17,30 @@ import { StringDecoder } from "node:string_decoder"
 import os from "node:os"
 
 import {
-  flagsMissingValues,
-  HOST_SELECTION_FLAGS,
-  parseArgv,
+  describeArgProblem,
+  parseCommandArgv,
   stringFlag,
+  type CommandArgs,
+  type FlagKind,
   type ParsedArgs,
 } from "./args"
-import { EXIT_OK, EXIT_USAGE, emitFailure, usageFailure, type CliFailure } from "./errors"
-import { emitResult, parseDuration, resolveOutputOptions, type OutputOptions } from "./format"
+import {
+  EXIT_FAILURE,
+  EXIT_OK,
+  EXIT_USAGE,
+  emitFailure,
+  usageFailure,
+  type CliFailure,
+} from "./errors"
+import {
+  apiFlagKinds,
+  apiFlagSubcommands,
+  emitResult,
+  parseDuration,
+  resolveOutputOptions,
+  type ApiSubcommand,
+  type OutputOptions,
+} from "./format"
 import { realOutput, withJsonFailure, type OutputSink } from "./output"
 import { writeAtomicFileAsync } from "../util/fs"
 import { connectHost, type ConnectDeps } from "../api/connect"
@@ -37,10 +53,23 @@ import {
   suggestCommands,
   type ApiCommandEntry,
 } from "../api/catalog"
-import { INTERRUPTED, invokeCommand, preflight } from "../api/invoke"
-import { buildRequestBody, parseDataFlag, requestTemplate, validateContract } from "../api/validate"
-import { commandForWire } from "../api/types"
-import { DEVICE_CATALOG_PATH, type HostTransport } from "../api/transport"
+import { INTERRUPTED, invokeCommand, preflight, type ResultPage } from "../api/invoke"
+import { paginationPlan } from "../api/paging"
+import {
+  buildRequestBody,
+  optionalFields,
+  outputCoverage,
+  parseDataFlag,
+  requestTemplate,
+  validateContract,
+} from "../api/validate"
+import { commandForWire, type ApiWire } from "../api/types"
+import {
+  DEVICE_CATALOG_PATH,
+  operationPath,
+  type CommandOutcome,
+  type HostTransport,
+} from "../api/transport"
 import { resolveHost, type HostResolution } from "../host/resolve"
 import { resolveHome } from "../config/load"
 
@@ -58,8 +87,11 @@ Usage:
                          [--body-file path | --multipart JSON]
                          [--header JSON] [--content-type type]
                          [--response json|text|bytes|stream] [--save path]
+                         [--max-bytes n]
   cognia-agent api events --channels <channel,...> [--since seq]
                          [--cursor-file path] [--max-events n] [--reconnects n]
+                         one cursor file holds one Host's position in one
+                         --channels set; it is written once the watch is ready
 
 Host selection:
   --host <name> / --profile <name>  a saved host (or COGNIA_PROFILE)
@@ -69,18 +101,28 @@ Host selection:
 Output:
   --format raw|json|pretty  compact JSON | indented JSON | rendered (default pretty)
   -o, --output <dir>        write the result into <dir> instead of stdout (implies raw)
-  --timeout <30s|1m|500ms>  per-request budget (default 30s)
-  --total-timeout <duration> total budget including auth, discovery and all reads
-  --all / --paginate        aggregate page-token results (bounded by --max-pages)
-  --max-pages <n>            pagination bound, 1..10000 (default 1000)
+  --timeout <30s|1m|500ms>  budget of each request, of an event watch, and of
+                            --wait unless --total-timeout is given (default 30s)
+  --total-timeout <duration> budget of the whole command: auth, discovery, every
+                            page and every poll (default: none)
+  --all / --paginate        follow a paged result to its last page
+  --max-pages <n>            bound on --all, 1..10000 (default 1000)
+  --jsonl                   with --all, write each item as one JSON line as its
+                            page arrives instead of collecting the whole list
   --strict-output           validate the selected wire's domain response
   --live                    discover admitted commands and schemas from the Host
   --wire internal|http       select an offline schema/discovery projection
   --output-schema           export the domain response schema
   --body-idempotency-key k   business intent key, separate from --idempotency-key UUID
-  --max-bytes <n>            bound byte/stream responses (default 64 MiB)
+  --max-bytes <n>            bound a text, bytes or stream response (default 64 MiB)
+  --save <path>              api request: keep the response itself. bytes and stream
+                            go to disk as they arrive; json and text are held whole.
+                            An existing file is replaced only by a complete answer
   --debug                   log command and request field names only
   --json                    alias for --format raw
+
+Exit codes:
+  0 done | 1 failed | 2 the line was not understood, and nothing was sent
 
 Wires:
   internal  POST /internal/_rpc/{name}, loopback service token, every command
@@ -90,8 +132,10 @@ Wires:
 
 export interface ApiCommandDeps {
   out?: OutputSink
-  /** The process argv slice, so a command's own boolean fields can be parsed. */
-  argv?: string[]
+  /** The process argv slice, parsed again by the contract of the command it names. */
+  argv: string[]
+  /** How many words of `argv` name the command (`api call <command>` is 3). */
+  commandWords?: number
   env?: Record<string, string | undefined>
   cwd?: string
   home?: string
@@ -114,6 +158,12 @@ function projectRow(entry: ApiCommandEntry): Record<string, unknown> {
   }
 }
 
+/** How much of the result its schema pins down, for `describe` and `--strict-output`. */
+function coverageText(entry: ApiCommandEntry): string {
+  const { level, reasons } = outputCoverage(entry)
+  return reasons.length > 0 ? `${level}: ${reasons.join("; ")}` : level
+}
+
 function describeEntry(entry: ApiCommandEntry): Record<string, unknown> {
   return {
     command: entry.name,
@@ -126,6 +176,8 @@ function describeEntry(entry: ApiCommandEntry): Record<string, unknown> {
     idempotency: entry.idempotency,
     wires: entry.wires.join(", "),
     body: entry.bodyKind,
+    pages: paginationPlan(entry) ? "yes (--all follows every page)" : "no",
+    result: coverageText(entry),
     ...(entry.requireOneOf
       ? { requireOneOf: entry.requireOneOf.map((group) => group.join(" or ")) }
       : {}),
@@ -213,6 +265,94 @@ function failureFix(entry: ApiCommandEntry, code?: string): string[] {
   }
 }
 
+/** How a request field's flag reads its value. */
+function fieldKinds(entries: readonly Pick<ApiCommandEntry, "flags">[]): Array<[string, FlagKind]> {
+  return entries
+    .flatMap((entry) => entry.flags)
+    .filter((flag) => flag.flag.length > 0)
+    .map((flag) => [
+      flag.flag,
+      flag.type === "boolean"
+        ? "boolean"
+        : flag.type === "integer" || flag.type === "number"
+          ? "number"
+          : "value",
+    ])
+}
+
+/** What to use instead of a flag another subcommand reads. */
+function misplacedFix(name: string, subcommand: ApiSubcommand): string {
+  if (name === "save" && subcommand === "call")
+    return "use -o <dir> to write a command's result to a file; --save is for api request"
+  const readers = apiFlagSubcommands(name) ?? []
+  return readers.length > 0
+    ? `--${name} is read by: ${readers.map((reader) => `api ${reader}`).join(", ")}`
+    : `drop --${name}: no api command reads it`
+}
+
+/**
+ * Refuse a line that says something the subcommand would not act on: a flag
+ * without its value, a word too many, a flag that belongs to another
+ * subcommand. Nothing is sent for a line that is not understood whole.
+ */
+function refuseArgs(
+  out: OutputSink,
+  args: CommandArgs,
+  subcommand: ApiSubcommand
+): number | undefined {
+  const misplaced = args.unknown.filter((name) => apiFlagSubcommands(name) !== undefined)
+  // A call's other unknown flags are checked against its request fields.
+  const strange =
+    subcommand === "call" ? [] : args.unknown.filter((name) => !misplaced.includes(name))
+  const problems = [
+    ...args.problems.map(describeArgProblem),
+    ...misplaced.map((name) => `--${name} does not apply to api ${subcommand}`),
+    ...strange.map((name) => `api ${subcommand} has no --${name}`),
+  ]
+  if (problems.length === 0) return undefined
+  return usageFailure(out, problems.join("; "), [
+    ...misplaced.map((name) => misplacedFix(name, subcommand)),
+    "cognia-agent api --help",
+  ])
+}
+
+const WIRES: readonly ApiWire[] = ["internal", "http"]
+export const ENUM_FLAGS: Record<string, readonly string[]> = {
+  wire: WIRES,
+  risk: ["low", "high", "critical"],
+  approval: ["none", "interactive", "signed-policy"],
+}
+
+function refuseEnums(out: OutputSink, args: ParsedArgs): number | undefined {
+  for (const [name, allowed] of Object.entries(ENUM_FLAGS)) {
+    const value = stringFlag(args, name)
+    if (value !== undefined && !allowed.includes(value))
+      return usageFailure(out, `unknown --${name} "${value}"`, [
+        `use one of: ${allowed.join(", ")}`,
+      ])
+  }
+  return undefined
+}
+
+/** The named command as `--wire` projects it, or the refusal's exit code. */
+function namedEntry(
+  out: OutputSink,
+  args: ParsedArgs,
+  live: ApiCommandEntry[] | undefined,
+  example: string
+): ApiCommandEntry | number {
+  const name = args.positionals[0]
+  if (!name) return usageFailure(out, `api ${args.subcommand} needs a <command>`, [example])
+  const found = live ? live.find((entry) => entry.name === name) : findCommand(name)
+  if (!found) return emitFailure(out, unknownCommandFailure(name), EXIT_USAGE)
+  const wire = stringFlag(args, "wire") as ApiWire | undefined
+  if (wire && !found.wires.includes(wire))
+    return usageFailure(out, `the ${wire} wire does not carry ${name}`, [
+      `use --wire ${found.wires.join(" or --wire ")}`,
+    ])
+  return commandForWire(found, wire ?? found.wires[0] ?? "internal")
+}
+
 async function liveEntries(
   transport: HostTransport,
   options: OutputOptions,
@@ -260,6 +400,31 @@ async function runCall(
   const catalogEntry = findCommand(name)
   if (!catalogEntry && args.flags.live !== true)
     return emitFailure(out, unknownCommandFailure(name), EXIT_USAGE)
+  const parse = (entries: readonly Pick<ApiCommandEntry, "flags">[]): CommandArgs =>
+    parseCommandArgv(deps.argv, {
+      flags: new Map([...fieldKinds(entries), ...apiFlagKinds("call")]),
+      maxWords: deps.commandWords ?? 3,
+    })
+  // Before a connection is opened, by every shape this CLI knows the command
+  // in; again below by the one shape the chosen wire carries.
+  const asked = parse(
+    catalogEntry ? [catalogEntry, ...Object.values(catalogEntry.planes ?? {})] : []
+  )
+  const refused = refuseArgs(out, asked, "call")
+  if (refused !== undefined) return refused
+  const all = asked.flags.all === true || asked.flags.paginate === true
+  const maxPages = stringFlag(asked, "max-pages")
+  const jsonl = asked.flags.jsonl === true
+  if ((maxPages !== undefined || jsonl) && !all)
+    return usageFailure(
+      out,
+      `--${jsonl ? "jsonl" : "max-pages"} shapes --all, which was not given`,
+      ["add --all"]
+    )
+  if (jsonl && (options.outputDir || asked.flags["strict-output"] === true))
+    return usageFailure(out, "--jsonl writes items to stdout as they arrive", [
+      "drop --output and --strict-output, or drop --jsonl to collect the whole result first",
+    ])
   const opened = await openTransport(args, deps)
   if ("failure" in opened) return emitFailure(out, opened.failure)
   try {
@@ -273,16 +438,9 @@ async function runCall(
           : undefined
     if (!entry) return emitFailure(out, unknownCommandFailure(name), EXIT_USAGE)
 
-    // Second parse: this command's own boolean fields become boolean flags, so
-    // `--muted --id x` cannot read "--id" as the value of "--muted". They are
-    // never added to the global set, which would change how other commands parse.
-    const booleanFields = entry.flags
-      .filter((flag) => flag.type === "boolean" && flag.flag.length > 0)
-      .map((flag) => flag.flag)
-    const reparsed =
-      booleanFields.length > 0 && deps.argv
-        ? parseArgv(deps.argv, { booleanFlags: booleanFields })
-        : args
+    const reparsed = parse([entry])
+    const unfit = refuseArgs(out, reparsed, "call")
+    if (unfit !== undefined) return unfit
 
     const data = readData(reparsed)
     if ("failure" in data) return emitFailure(out, data.failure, EXIT_USAGE)
@@ -334,12 +492,20 @@ async function runCall(
         transport: transport,
         timeoutMs: options.timeoutMs,
         wait: reparsed.flags.wait === true,
-        all: reparsed.flags.all === true || reparsed.flags.paginate === true,
-        ...(stringFlag(reparsed, "max-pages")
-          ? { maxPages: Number(stringFlag(reparsed, "max-pages")) }
-          : {}),
+        all,
+        ...(maxPages !== undefined ? { maxPages: Number(maxPages) } : {}),
         ...(stringFlag(reparsed, "total-timeout")
           ? { totalTimeoutMs: parseDuration(stringFlag(reparsed, "total-timeout")!) }
+          : {}),
+        ...(jsonl
+          ? {
+              onPage: async (page: ResultPage) => {
+                for (const item of page.items) {
+                  out.write(`${JSON.stringify(item)}\n`)
+                  await out.drain?.()
+                }
+              },
+            }
           : {}),
         signal: deps.signal,
         ...(stringFlag(reparsed, "idempotency-key")
@@ -349,25 +515,40 @@ async function runCall(
       })
 
       if (!result.outcome.ok) {
-        return emitFailure(out, {
-          error: `${entry.name} failed`,
-          details: [result.outcome.message, ...(result.outcome.details ?? [])],
-          cause: result.outcome.cause,
-          problem: result.outcome.problem,
-          fix: failureFix(entry, result.outcome.code),
-          inspect: [`cognia-agent api describe ${entry.name}`],
-          diagnostics: {
-            ...(result.outcome.status ? { status: result.outcome.status } : {}),
-            ...(result.outcome.code ? { code: result.outcome.code } : {}),
-            ...(result.outcome.requestId ? { requestId: result.outcome.requestId } : {}),
-            wire: transport.wire,
-            retryable:
-              result.outcome.retryable === undefined ? undefined : String(result.outcome.retryable),
-            retryAfter: result.outcome.retryAfter,
-            retryAfterMs: result.outcome.retryAfterMs,
-            operationId: result.outcome.operationId,
+        const failure = result.outcome
+        // Refused here, before anything was sent: a mistake in the line, not
+        // something to look for on the host.
+        const usage = failure.unsent === true && failure.cause === "invalid-request"
+        const operationId = failure.operationId ?? result.operationId
+        return emitFailure(
+          out,
+          {
+            error: `${entry.name} failed`,
+            details: [failure.message, ...(failure.details ?? [])],
+            cause: failure.cause,
+            problem: failure.problem,
+            fix: usage
+              ? ["cognia-agent api --help"]
+              : operationId
+                ? [
+                    `the host accepted this call as operation ${operationId}, so do not send it again`,
+                    `cognia-agent api request GET ${operationPath(transport.wire, operationId)}`,
+                  ]
+                : failureFix(entry, failure.code),
+            inspect: [`cognia-agent api describe ${entry.name}`],
+            diagnostics: {
+              ...(failure.status ? { status: failure.status } : {}),
+              ...(failure.code ? { code: failure.code } : {}),
+              ...(failure.requestId ? { requestId: failure.requestId } : {}),
+              wire: transport.wire,
+              retryable: failure.retryable === undefined ? undefined : String(failure.retryable),
+              retryAfter: failure.retryAfter,
+              retryAfterMs: failure.retryAfterMs,
+              operationId,
+            },
           },
-        })
+          usage ? EXIT_USAGE : EXIT_FAILURE
+        )
       }
 
       if (result.outcome.accepted && !result.waited) {
@@ -390,8 +571,14 @@ async function runCall(
             cause: "failed",
             fix: invalid.fix,
           })
+        // A pass says nothing about the parts the contract leaves open.
+        if (!pending && outputCoverage(entry).level !== "fields")
+          out.error(
+            `[strict-output] not fully checked, the result schema is ${coverageText(entry)}`
+          )
       }
-      emitResult(out, result.outcome.result, options, entry.name)
+      // Under --jsonl the items are already out; stdout holds nothing else.
+      if (!jsonl) emitResult(out, result.outcome.result, options, entry.name)
       return EXIT_OK
     }
     return await runOpenedCommand(opened.transport)
@@ -421,6 +608,113 @@ function operationShapeRefusal(
   }
 }
 
+interface RawRequest {
+  mode: "json" | "text" | "bytes" | "stream"
+  headers: Record<string, string>
+  data?: unknown
+  rawBody?: Blob
+  maxBytes?: number
+  save?: string
+}
+
+/** One multipart form, its files read from disk only as they are sent. */
+async function multipartBody(json: string): Promise<{ body: Blob; contentType: string }> {
+  const fields: unknown = JSON.parse(json)
+  if (!fields || typeof fields !== "object" || Array.isArray(fields))
+    throw new Error("--multipart must be a JSON field map (file values begin with @)")
+  const boundary = `cognia-${randomUUID()}`
+  const quoted = (value: string) =>
+    value.replace(/\r/g, "%0D").replace(/\n/g, "%0A").replace(/"/g, "%22")
+  const parts: Array<string | Blob> = []
+  for (const [name, value] of Object.entries(fields)) {
+    if (typeof value !== "string") throw new Error("multipart field values must be strings")
+    const head = `--${boundary}\r\nContent-Disposition: form-data; name="${quoted(name)}"`
+    if (value.startsWith("@")) {
+      const file = value.slice(1)
+      parts.push(
+        `${head}; filename="${quoted(path.basename(file))}"\r\n` +
+          "Content-Type: application/octet-stream\r\n\r\n",
+        await fs.openAsBlob(file)
+      )
+    } else parts.push(`${head}\r\n\r\n${value}`)
+    parts.push("\r\n")
+  }
+  parts.push(`--${boundary}--\r\n`)
+  return { body: new Blob(parts), contentType: `multipart/form-data; boundary=${boundary}` }
+}
+
+function requestHeaders(json: string | undefined): Record<string, string> {
+  if (!json) return {}
+  const parsed: unknown = JSON.parse(json)
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    Array.isArray(parsed) ||
+    Object.values(parsed).some((value) => typeof value !== "string")
+  )
+    throw new Error("--header must be a JSON object of strings")
+  const headers = Object.fromEntries(new Headers(parsed as Record<string, string>))
+  if (
+    Object.keys(headers).some((key) =>
+      /^(authorization|dpop|host|cookie|content-length|connection|transfer-encoding|proxy-authorization)$/i.test(
+        key
+      )
+    )
+  )
+    throw new Error("--header cannot override authentication or routing headers")
+  return headers
+}
+
+/** Read the request the flags describe, or throw what is wrong with it. */
+async function readRawRequest(args: ParsedArgs, options: OutputOptions): Promise<RawRequest> {
+  const mode = stringFlag(args, "response") ?? "json"
+  if (mode !== "json" && mode !== "text" && mode !== "bytes" && mode !== "stream")
+    throw new Error("invalid --response: use json|text|bytes|stream")
+  const save = stringFlag(args, "save")
+  if (mode === "bytes" && !save)
+    throw new Error("--response bytes needs --save <path>, which keeps the bytes as they are")
+  if (options.outputDir && (save || mode !== "json"))
+    throw new Error(
+      "-o writes a rendered JSON result into a directory; use --save <path> alone to keep the response itself"
+    )
+  const [body, bodyFile, multipart] = ["data", "body-file", "multipart"].map((name) =>
+    stringFlag(args, name)
+  )
+  if ([body, bodyFile, multipart].filter((value) => value !== undefined).length > 1)
+    throw new Error("choose one of --data, --body-file, --multipart")
+  const maxBytes = stringFlag(args, "max-bytes")
+  if (maxBytes !== undefined && (!Number.isSafeInteger(Number(maxBytes)) || Number(maxBytes) <= 0))
+    throw new Error("--max-bytes must be a positive integer")
+  if (maxBytes !== undefined && mode === "json")
+    throw new Error(
+      "--max-bytes bounds --response text, bytes or stream; JSON is read up to 16 MiB"
+    )
+
+  const data = readData(args)
+  if ("failure" in data)
+    throw new Error([data.failure.error, ...(data.failure.details ?? [])].join(": "))
+  const headers = requestHeaders(stringFlag(args, "header"))
+  const contentType = stringFlag(args, "content-type")
+  if (contentType) headers["content-type"] = contentType
+  let rawBody: Blob | undefined
+  if (bodyFile !== undefined) {
+    rawBody = await fs.openAsBlob(bodyFile)
+    headers["content-type"] ??= "application/octet-stream"
+  } else if (multipart !== undefined) {
+    const form = await multipartBody(multipart)
+    rawBody = form.body
+    headers["content-type"] = form.contentType
+  }
+  return {
+    mode,
+    headers,
+    ...(data.value !== undefined ? { data: data.value } : {}),
+    ...(rawBody ? { rawBody } : {}),
+    ...(maxBytes !== undefined ? { maxBytes: Number(maxBytes) } : {}),
+    ...(save ? { save } : {}),
+  }
+}
+
 async function runRequest(
   args: ParsedArgs,
   options: OutputOptions,
@@ -438,8 +732,16 @@ async function runRequest(
       "cognia-agent api request GET /api/devices",
     ])
   }
-  const data = readData(args)
-  if ("failure" in data) return emitFailure(out, data.failure, EXIT_USAGE)
+  // Everything the line itself can get wrong is settled before a connection
+  // is opened or the target file is touched.
+  let request: RawRequest
+  try {
+    request = await readRawRequest(args, options)
+  } catch (error) {
+    return usageFailure(out, error instanceof Error ? error.message : String(error), [
+      "cognia-agent api --help",
+    ])
+  }
 
   const opened = await openTransport(args, deps)
   if ("failure" in opened) return emitFailure(out, opened.failure)
@@ -447,110 +749,39 @@ async function runRequest(
   const displayPath = new URL(routePath, "https://display.invalid").pathname
   if (options.debug) out.error(`[debug] ${opened.transport.wire} ${method} request`)
 
-  const mode = stringFlag(args, "response") ?? "json"
-  if (!["json", "text", "bytes", "stream"].includes(mode)) {
-    opened.transport.close?.()
-    return usageFailure(out, "invalid --response", ["use json|text|bytes|stream"])
-  }
-  const save = stringFlag(args, "save")
-  if (mode === "bytes" && !save) {
-    opened.transport.close?.()
-    return usageFailure(out, "--response bytes needs --save <path>", [
-      "use --save to preserve binary bytes",
-    ])
-  }
-  const bodyFile = stringFlag(args, "body-file")
-  const multipart = stringFlag(args, "multipart")
-  const contentType = stringFlag(args, "content-type")
-  if (
-    [stringFlag(args, "data"), bodyFile, multipart].filter((value) => value !== undefined).length >
-    1
-  ) {
-    opened.transport.close?.()
-    return usageFailure(out, "choose one of --data, --body-file, --multipart", [
-      "send one request body",
-    ])
-  }
-  const headerValue = stringFlag(args, "header")
-  let headers: Record<string, string> = {}
-  let rawBody: BodyInit | undefined
+  const { mode, save } = request
+  // Bytes are streamed too: only JSON and text are held whole.
+  const streamed = mode === "bytes" || mode === "stream"
   let temporary: string | undefined
   let fd: number | undefined
   const decoder = new StringDecoder("utf8")
-  let outcome: Awaited<ReturnType<HostTransport["request"]>>
+  let outcome: CommandOutcome
   try {
-    if (headerValue) {
-      const parsed: unknown = JSON.parse(headerValue)
-      if (
-        !parsed ||
-        typeof parsed !== "object" ||
-        Array.isArray(parsed) ||
-        Object.values(parsed).some((value) => typeof value !== "string")
-      )
-        throw new Error("--header must be a JSON object of strings")
-      headers = Object.fromEntries(new Headers(parsed as Record<string, string>))
-      if (
-        Object.keys(headers).some((key) =>
-          /^(authorization|dpop|host|cookie|content-length|connection|transfer-encoding|proxy-authorization)$/i.test(
-            key
-          )
-        )
-      )
-        throw new Error("--header cannot override authentication or routing headers")
-    }
-    if (contentType) headers["content-type"] = contentType
-    if (bodyFile) {
-      rawBody = fs.readFileSync(bodyFile) as unknown as BodyInit
-      headers["content-type"] ??= "application/octet-stream"
-    }
-    if (multipart) {
-      const fields: unknown = JSON.parse(multipart)
-      if (!fields || typeof fields !== "object" || Array.isArray(fields))
-        throw new Error("--multipart must be a JSON field map (file values begin with @)")
-      const form = new FormData()
-      for (const [name, value] of Object.entries(fields)) {
-        if (typeof value !== "string") throw new Error("multipart field values must be strings")
-        if (value.startsWith("@"))
-          form.append(
-            name,
-            new Blob([fs.readFileSync(value.slice(1))]),
-            path.basename(value.slice(1))
-          )
-        else form.append(name, value)
-      }
-      const encoded = new Request("https://encoding.invalid", { method: "POST", body: form })
-      rawBody = Buffer.from(await encoded.arrayBuffer()) as unknown as BodyInit
-      headers["content-type"] = encoded.headers.get("content-type")!
-    }
     if (save) {
       temporary = `${path.resolve(save)}.${randomUUID()}.tmp`
       fd = fs.openSync(temporary, "wx", 0o600)
     }
-    const maxBytes = stringFlag(args, "max-bytes")
-      ? Number(stringFlag(args, "max-bytes"))
-      : undefined
-    if (maxBytes !== undefined && (!Number.isSafeInteger(maxBytes) || maxBytes <= 0))
-      throw new Error("--max-bytes must be a positive integer")
-    outcome = await opened.transport.request(method, routePath, data.value, {
+    outcome = await opened.transport.request(method, routePath, request.data, {
       timeoutMs: options.timeoutMs,
       signal: deps.signal,
-      responseMode: mode as "json" | "text" | "bytes" | "stream",
-      headers,
-      rawBody,
-      maxBytes,
+      responseMode: streamed ? "stream" : (mode as "json" | "text"),
+      headers: request.headers,
+      ...(request.rawBody ? { rawBody: request.rawBody } : {}),
+      ...(request.maxBytes !== undefined ? { maxBytes: request.maxBytes } : {}),
       ...(stringFlag(args, "idempotency-key")
         ? { idempotencyKey: stringFlag(args, "idempotency-key") }
         : {}),
       onChunk: (chunk) => {
-        if (fd !== undefined) fs.writeSync(fd, chunk)
-        else out.write(decoder.write(Buffer.from(chunk)))
+        if (fd !== undefined) return fs.writeFileSync(fd, chunk)
+        out.write(decoder.write(Buffer.from(chunk)))
+        return out.drain?.()
       },
     })
-    if (outcome.ok && fd !== undefined && mode !== "stream") {
-      if (mode === "bytes") fs.writeSync(fd, outcome.result as Uint8Array)
-      else
-        fs.writeSync(fd, mode === "text" ? String(outcome.result) : JSON.stringify(outcome.result))
-    }
+    if (outcome.ok && fd !== undefined && !streamed)
+      fs.writeFileSync(
+        fd,
+        mode === "text" ? String(outcome.result) : JSON.stringify(outcome.result)
+      )
     if (mode === "stream" && !save) out.write(decoder.end())
     if (fd !== undefined) {
       fs.closeSync(fd)
@@ -563,7 +794,7 @@ async function runRequest(
   } catch (error) {
     outcome = {
       ok: false,
-      cause: "invalid-request",
+      cause: "failed",
       message: error instanceof Error ? error.message : String(error),
     }
   } finally {
@@ -597,49 +828,78 @@ async function runRequest(
   return EXIT_OK
 }
 
+/** Where an event watch left off, and of which stream that is a position. */
+interface EventCheckpoint {
+  host: string
+  channels: string[]
+  seq: number
+}
+
+/** Read a cursor file, or throw when it is not a position in this stream. */
+function readCheckpoint(file: string, stream: Omit<EventCheckpoint, "seq">): number | undefined {
+  if (!fs.existsSync(file)) return undefined
+  const saved = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<EventCheckpoint> | null
+  if (saved?.host !== stream.host) throw new Error("cursor file belongs to a different Host")
+  // Another subscription's position says nothing about this one's: it may be
+  // ahead of events this one has not delivered.
+  if (JSON.stringify(saved.channels) !== JSON.stringify(stream.channels))
+    throw new Error("cursor file belongs to a different --channels set; give each its own file")
+  if (!Number.isSafeInteger(saved.seq) || saved.seq! < 0)
+    throw new Error("cursor file holds no position")
+  return saved.seq
+}
+
+function countFlag(args: ParsedArgs, name: string, min: number, max?: number): number | undefined {
+  const raw = stringFlag(args, name)
+  if (raw === undefined) return undefined
+  const value = Number(raw)
+  if (!Number.isSafeInteger(value) || value < min || (max !== undefined && value > max))
+    throw new Error(
+      `--${name} takes a whole number from ${min}${max === undefined ? "" : ` to ${max}`}, got "${raw}"`
+    )
+  return value
+}
+
 async function runEvents(
   args: ParsedArgs,
   options: OutputOptions,
   deps: ApiCommandDeps,
   out: OutputSink
 ): Promise<number> {
-  const channels = (stringFlag(args, "channels") ?? "").split(",").filter(Boolean)
+  const refuse = (error: unknown) =>
+    usageFailure(out, error instanceof Error ? error.message : String(error), [
+      "check the event flags and cursor file",
+    ])
+  const channels = [...new Set((stringFlag(args, "channels") ?? "").split(",").filter(Boolean))]
   if (!channels.length || channels.length > 32)
     return usageFailure(out, "events needs --channels <channel,...> (at most 32)", [
       "choose channels from the Host's event catalog",
     ])
+  let since: number | undefined
+  let maxEvents: number | undefined
+  let reconnects: number
+  try {
+    since = countFlag(args, "since", 0)
+    maxEvents = countFlag(args, "max-events", 1)
+    reconnects = countFlag(args, "reconnects", 0, 10) ?? 3
+  } catch (error) {
+    return refuse(error)
+  }
   const opened = await openTransport(args, deps)
   if ("failure" in opened) return emitFailure(out, opened.failure)
   try {
     if (!opened.transport.watch)
       return emitFailure(out, { error: "this transport cannot watch events", cause: "refused" })
     const checkpoint = stringFlag(args, "cursor-file")
-    let since =
-      stringFlag(args, "since") !== undefined ? Number(stringFlag(args, "since")) : undefined
-    if (checkpoint && fs.existsSync(checkpoint)) {
-      const saved: unknown = JSON.parse(fs.readFileSync(checkpoint, "utf8"))
-      if (
-        !saved ||
-        typeof saved !== "object" ||
-        (saved as { host?: unknown }).host !== opened.transport.label
-      )
-        throw new Error("cursor file belongs to a different Host")
-      if (since === undefined) since = (saved as { seq: number }).seq
+    const stream = { host: opened.transport.label, channels: [...channels].sort() }
+    if (checkpoint) {
+      try {
+        const saved = readCheckpoint(checkpoint, stream)
+        since ??= saved
+      } catch (error) {
+        return refuse(error)
+      }
     }
-    const maxEvents =
-      stringFlag(args, "max-events") !== undefined
-        ? Number(stringFlag(args, "max-events"))
-        : undefined
-    const reconnects =
-      stringFlag(args, "reconnects") !== undefined ? Number(stringFlag(args, "reconnects")) : 3
-    if (
-      (since !== undefined && (!Number.isSafeInteger(since) || since < 0)) ||
-      (maxEvents !== undefined && (!Number.isSafeInteger(maxEvents) || maxEvents < 1)) ||
-      !Number.isSafeInteger(reconnects) ||
-      reconnects < 0 ||
-      reconnects > 10
-    )
-      throw new Error("invalid --since, --max-events or --reconnects")
     // Coalesce cursor checkpoints asynchronously so high-rate event streams
     // never stall the event loop on per-event sync rename+fsync.
     let latestCursorSeq: number | null = null
@@ -655,7 +915,7 @@ async function runEvents(
             latestCursorSeq = null
             await writeAtomicFileAsync(
               checkpoint,
-              JSON.stringify({ host: opened.transport.label, seq }),
+              JSON.stringify({ ...stream, seq } satisfies EventCheckpoint),
               0o600
             )
           }
@@ -677,10 +937,12 @@ async function runEvents(
         signal: deps.signal,
         onEvent: (event) => {
           out.write(`${JSON.stringify(event)}\n`)
-          if (checkpoint) {
-            latestCursorSeq = event.seq
-            void flushCursor().catch(() => undefined)
-          }
+          return out.drain?.()
+        },
+        onCursor: (seq) => {
+          if (!checkpoint) return
+          latestCursorSeq = seq
+          void flushCursor().catch(() => undefined)
         },
       })
     } catch (error) {
@@ -699,33 +961,51 @@ async function runEvents(
     return outcome.ok
       ? EXIT_OK
       : emitFailure(out, { error: outcome.message, cause: outcome.cause, problem: outcome.problem })
-  } catch (error) {
-    return usageFailure(out, error instanceof Error ? error.message : String(error), [
-      "check the event flags and cursor file",
-    ])
   } finally {
     opened.transport.close?.()
   }
+}
+
+/** How many words each subcommand's line holds, `api <subcommand>` included. */
+const SUBCOMMAND_WORDS: Record<Exclude<ApiSubcommand, "call">, number> = {
+  list: 2,
+  groups: 2,
+  describe: 3,
+  schema: 3,
+  request: 4,
+  events: 2,
 }
 
 async function apiCommandImpl(
   args: ParsedArgs,
   options: OutputOptions,
   out: OutputSink,
-  deps: ApiCommandDeps = {}
+  deps: ApiCommandDeps
 ): Promise<number> {
-  deps = { ...deps, out }
-
   if (args.help || !args.subcommand) {
     out.write(API_HELP)
-    return args.subcommand ? EXIT_OK : EXIT_USAGE
+    return args.help ? EXIT_OK : EXIT_USAGE
   }
+  if (args.subcommand === "call") return runCall(args, options, deps, out)
+  if (!Object.hasOwn(SUBCOMMAND_WORDS, args.subcommand)) {
+    return usageFailure(
+      out,
+      `unknown api subcommand "${args.subcommand}"`,
+      ["cognia-agent api --help"],
+      ["cognia-agent api list"]
+    )
+  }
+  const subcommand = args.subcommand as keyof typeof SUBCOMMAND_WORDS
+  const line = parseCommandArgv(deps.argv, {
+    flags: apiFlagKinds(subcommand),
+    // `<command> --help` reaches `describe` with a line of its own shape.
+    maxWords: deps.commandWords ?? SUBCOMMAND_WORDS[subcommand],
+  })
+  const refused = refuseArgs(out, line, subcommand) ?? refuseEnums(out, line)
+  if (refused !== undefined) return refused
 
   let currentEntries: ApiCommandEntry[] | undefined
-  if (
-    args.flags.live === true &&
-    ["list", "groups", "describe", "schema"].includes(args.subcommand ?? "")
-  ) {
+  if (args.flags.live === true && ["list", "groups", "describe", "schema"].includes(subcommand)) {
     const opened = await openTransport(args, deps)
     if ("failure" in opened) return emitFailure(out, opened.failure)
     try {
@@ -734,7 +1014,7 @@ async function apiCommandImpl(
       opened.transport.close?.()
     }
   }
-  switch (args.subcommand) {
+  switch (subcommand) {
     case "list": {
       const rows = filterCommands(currentEntries ?? listCommands(), {
         group: stringFlag(args, "group"),
@@ -762,36 +1042,19 @@ async function apiCommandImpl(
       return EXIT_OK
     }
     case "describe": {
-      const name = args.positionals[0]
-      if (!name) {
-        return usageFailure(out, "api describe needs a <command>", [
-          "cognia-agent api describe plugin_list",
-        ])
-      }
-      const found = currentEntries
-        ? currentEntries.find((entry) => entry.name === name)
-        : findCommand(name)
-      const entry = found
-        ? commandForWire(found, stringFlag(args, "wire") === "http" ? "http" : "internal")
-        : undefined
-      if (!entry) return emitFailure(out, unknownCommandFailure(name), EXIT_USAGE)
+      const entry = namedEntry(out, args, currentEntries, "cognia-agent api describe plugin_list")
+      if (typeof entry === "number") return entry
       emitResult(out, describeEntry(entry), options, `${entry.name}-describe`)
       return EXIT_OK
     }
     case "schema": {
-      const name = args.positionals[0]
-      if (!name) {
-        return usageFailure(out, "api schema needs a <command>", [
-          "cognia-agent api schema adapter_update_policy --template",
-        ])
-      }
-      const found = currentEntries
-        ? currentEntries.find((entry) => entry.name === name)
-        : findCommand(name)
-      const entry = found
-        ? commandForWire(found, stringFlag(args, "wire") === "http" ? "http" : "internal")
-        : undefined
-      if (!entry) return emitFailure(out, unknownCommandFailure(name), EXIT_USAGE)
+      const entry = namedEntry(
+        out,
+        args,
+        currentEntries,
+        "cognia-agent api schema adapter_update_policy --template"
+      )
+      if (typeof entry === "number") return entry
       if (args.flags.template === true) {
         // A template is meant to be piped into an editor and back through
         // --data, so it is always JSON regardless of --format.
@@ -801,6 +1064,8 @@ async function apiCommandImpl(
           { ...options, format: "json" },
           `${entry.name}-body`
         )
+        const optional = optionalFields(entry)
+        if (optional.length > 0) out.error(`optional fields: ${optional.join(", ")}`)
         return EXIT_OK
       }
       emitResult(
@@ -813,41 +1078,28 @@ async function apiCommandImpl(
     }
     case "events":
       return runEvents(args, options, deps, out)
-    case "call":
-      return runCall(args, options, deps, out)
     case "request":
       return runRequest(args, options, deps, out)
-    default:
-      return usageFailure(
-        out,
-        `unknown api subcommand "${args.subcommand}"`,
-        ["cognia-agent api --help"],
-        ["cognia-agent api list"]
-      )
   }
 }
 
-/** One cancellation/deadline scope includes auth, streaming and all page/operation reads. */
-export async function apiCommand(args: ParsedArgs, deps: ApiCommandDeps = {}): Promise<number> {
+/**
+ * One cancellation scope for the whole command. `--timeout` bounds each
+ * request on its own; only `--total-timeout` bounds them together.
+ */
+export async function apiCommand(args: ParsedArgs, deps: ApiCommandDeps): Promise<number> {
   const base = deps.out ?? realOutput
   const machine =
     args.flags.json === true || ["raw", "json"].includes(stringFlag(args, "format") ?? "")
   const out: OutputSink = machine ? withJsonFailure(base) : base
   const output = resolveOutputOptions(args, deps.env ?? process.env)
   if ("error" in output) return usageFailure(out, output.error, [output.fix])
-  const missing = flagsMissingValues(args, HOST_SELECTION_FLAGS)
-  if (missing.length > 0)
-    return usageFailure(out, `${missing.map((name) => `--${name}`).join(", ")} needs a value`, [
-      "cognia-agent host list",
-      "cognia-agent api call <command> --host <name>",
-    ])
   const total = stringFlag(args, "total-timeout")
-  const budget = total ? parseDuration(total) : output.timeoutMs
-  if (budget === undefined)
+  const budget = total === undefined ? undefined : parseDuration(total)
+  if (total !== undefined && budget === undefined)
     return usageFailure(out, "invalid --total-timeout", ["use a duration such as 30s"])
   const controller = new AbortController()
-  const stop = () => controller.abort()
-  const timer = setTimeout(stop, budget)
+  const timer = budget === undefined ? undefined : setTimeout(() => controller.abort(), budget)
   const signal = deps.signal ? AbortSignal.any([controller.signal, deps.signal]) : controller.signal
   const interrupt = () => controller.abort(INTERRUPTED)
   process.once("SIGINT", interrupt)

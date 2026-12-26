@@ -1,5 +1,5 @@
 import { createHash, generateKeyPairSync, X509Certificate } from "node:crypto"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { mkdtempSync, openAsBlob, readFileSync, rmSync } from "node:fs"
 import https from "node:https"
 import os from "node:os"
 import path from "node:path"
@@ -109,6 +109,7 @@ describe("CompanionWorkerTransport pinning", () => {
               ok: true,
               method: request.method,
               body: Buffer.concat(chunks).toString("utf8"),
+              ...(request.url === "/upload" ? { length: request.headers["content-length"] } : {}),
             })
           )
         })
@@ -135,6 +136,17 @@ describe("CompanionWorkerTransport pinning", () => {
         serverFingerprint: `sha256-${pin}`,
       })
       await expect(posted.json()).resolves.toEqual({ ok: true, method: "POST", body: "payload" })
+      const uploaded = await transport.fetchPinned(`https://localhost:${address.port}/upload`, {
+        method: "POST",
+        body: new Blob(["--b\r\n", await openAsBlob(certPath), "\r\n--b--"]),
+        serverFingerprint: pin,
+      })
+      await expect(uploaded.json()).resolves.toEqual({
+        ok: true,
+        method: "POST",
+        body: `--b\r\n${certificate.toString("utf8")}\r\n--b--`,
+        length: String(certificate.byteLength + 12),
+      })
       const controller = new AbortController()
       const streaming = await transport.fetch(`https://localhost:${address.port}/stream`, {
         method: "GET",

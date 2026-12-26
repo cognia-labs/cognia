@@ -6,9 +6,10 @@ import {
   shadowedGroups,
 } from "./api-dispatch"
 import { parseArgv } from "./args"
-import { EXIT_OK } from "./errors"
+import { EXIT_OK, EXIT_USAGE } from "./errors"
 import { KNOWN_COMMANDS } from "./known-commands"
 import type { OutputSink } from "./output"
+import { findCommand } from "../api/catalog"
 import type { CommandOutcome, HostTransport } from "../api/transport"
 
 function sink(): OutputSink & { stdout: string; stderr: string[] } {
@@ -145,6 +146,36 @@ describe("dispatchDerived", () => {
     const described = JSON.parse(out.stdout) as Record<string, unknown>
     expect(described.command).toBe("adapter_update_policy")
     expect(out.stdout).not.toContain("call any command a Cognia Host exposes")
+  })
+
+  it("lets a request field use a name that is a switch elsewhere, and refuses a word too many", async () => {
+    const command = "managed_desktop_qualify_start"
+    const entry = findCommand(command)!
+    const field = entry.flags.find((flag) => flag.flag === "handoff")!
+    expect(field.type).toBe("json")
+    const host = transport([])
+    const out = sink()
+    const run = (argv: string[]) =>
+      dispatchDerived(
+        parseArgv(argv),
+        { command },
+        {
+          out,
+          argv,
+          env: {},
+          home: "/h",
+          cwd: "/repo",
+          resolve: () => ({ skipped: [] }),
+          connect: async () => ({ ok: true, transport: host }),
+        }
+      )
+    const words = [entry.group, entry.action]
+    await run([...words, "--handoff", "not json"])
+    expect(out.stderr.join("\n")).toContain("--handoff takes JSON")
+    out.stderr.length = 0
+    expect(await run([...words, "--handoff", "{}", "surplus"])).toBe(EXIT_USAGE)
+    expect(out.stderr.join("\n")).toContain('unexpected argument: "surplus"')
+    expect(host.names).toEqual([])
   })
 
   it("passes trailing positionals through to the call", async () => {

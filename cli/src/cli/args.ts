@@ -147,71 +147,16 @@ function normalizeFlagName(token: string): { name: string; inlineValue?: string 
   return { name: body }
 }
 
-export interface ParseOptions {
-  /**
-   * Boolean flags that exist only for the command being parsed.
-   *
-   * The derived API commands each carry their own booleans, taken from the
-   * generated request schemas. Appending those to {@link BOOLEAN_FLAGS} would
-   * make one command's field change how every other command parses, so they
-   * are passed in for a second parse once the command is known.
-   */
-  booleanFlags?: Iterable<string>
-}
-
-export function parseArgv(argv: string[], options: ParseOptions = {}): ParsedArgs {
-  const flags: Record<string, string | boolean> = {}
-  const positionals: string[] = []
-  const rest: string[] = []
-  const booleanFlags = options.booleanFlags
-    ? new Set([...BOOLEAN_FLAGS, ...options.booleanFlags])
-    : BOOLEAN_FLAGS
-
-  for (let i = 0; i < argv.length; i++) {
-    const token = argv[i]
-    // `--` stops flag parsing; everything after goes to `rest` verbatim.
-    if (token === "--") {
-      rest.push(...argv.slice(i + 1))
-      break
-    }
-    if (token.startsWith("-") && token !== "-") {
-      const isShort = !token.startsWith("--")
-      const { name: rawName, inlineValue } = normalizeFlagName(token)
-      const name = isShort ? (SHORT_ALIAS[rawName] ?? rawName) : rawName
-      if (booleanFlags.has(name)) {
-        flags[name] = inlineValue ?? true
-        if (
-          inlineValue === undefined &&
-          options.booleanFlags &&
-          ["true", "false", "null"].includes(argv[i + 1])
-        ) {
-          flags[name] = argv[++i]
-        }
-        continue
-      }
-      if (inlineValue !== undefined) {
-        flags[name] = inlineValue
-        continue
-      }
-      const next = argv[i + 1]
-      if (next !== undefined && !(next.startsWith("-") && next !== "-")) {
-        flags[name] = next
-        i++
-      } else {
-        // Value flag with no value → treat as boolean true (e.g. trailing).
-        flags[name] = true
-      }
-      continue
-    }
-    positionals.push(token)
-  }
-
+function toParsedArgs(
+  positionals: string[],
+  flags: Record<string, string | boolean>,
+  rest: string[]
+): ParsedArgs {
   const command = positionals.shift()
   let subcommand: string | undefined
   if (command && GROUPED_COMMANDS.has(command)) {
     subcommand = positionals.shift()
   }
-
   return {
     command,
     subcommand,
@@ -221,6 +166,159 @@ export function parseArgv(argv: string[], options: ParseOptions = {}): ParsedArg
     help: flags.help === true,
     version: flags.version === true,
   }
+}
+
+function flagOf(token: string): { name: string; inlineValue?: string } {
+  const { name, inlineValue } = normalizeFlagName(token)
+  return {
+    name: token.startsWith("--") ? name : (SHORT_ALIAS[name] ?? name),
+    ...(inlineValue === undefined ? {} : { inlineValue }),
+  }
+}
+
+/** Whether a token opens a flag; a lone `-` is a value (standard input). */
+function opensFlag(token: string): boolean {
+  return token.startsWith("-") && token !== "-"
+}
+
+/**
+ * The parse that picks the command. It knows no command's own flags, so it
+ * guesses how each unknown one reads its value and refuses nothing. A command
+ * that must not act on a mistyped line parses again with
+ * {@link parseCommandArgv}.
+ */
+export function parseArgv(argv: string[]): ParsedArgs {
+  const flags: Record<string, string | boolean> = {}
+  const positionals: string[] = []
+  const rest: string[] = []
+
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i]
+    // `--` stops flag parsing; everything after goes to `rest` verbatim.
+    if (token === "--") {
+      rest.push(...argv.slice(i + 1))
+      break
+    }
+    if (!opensFlag(token)) {
+      positionals.push(token)
+      continue
+    }
+    const { name, inlineValue } = flagOf(token)
+    if (BOOLEAN_FLAGS.has(name)) {
+      flags[name] = inlineValue ?? true
+      continue
+    }
+    if (inlineValue !== undefined) {
+      flags[name] = inlineValue
+      continue
+    }
+    const next = argv[i + 1]
+    if (next !== undefined && !opensFlag(next)) {
+      flags[name] = next
+      i++
+    } else {
+      // Value flag with no value → treat as boolean true (e.g. trailing).
+      flags[name] = true
+    }
+  }
+
+  return toParsedArgs(positionals, flags, rest)
+}
+
+/** How one flag of a command reads what follows it. */
+export type FlagKind =
+  /** Present or absent. Never reads the next token. */
+  | "switch"
+  /** A true/false (or null) field of a request. Bare means true. */
+  | "boolean"
+  /** A number, so a leading minus is its sign and not the next flag. */
+  | "number"
+  /** Needs a value. */
+  | "value"
+
+/** The command line one command takes. */
+export interface ArgvContract {
+  flags: ReadonlyMap<string, FlagKind>
+  /** How many words the line may hold, the command's own name included. */
+  maxWords: number
+}
+
+export interface CommandArgs extends ParsedArgs {
+  /** Flags the contract does not name. Their values are guessed as in {@link parseArgv}. */
+  unknown: string[]
+  /** What makes the line unusable. */
+  problems: ArgProblem[]
+}
+
+export type ArgProblem =
+  | { kind: "missing-value"; flag: string }
+  | { kind: "takes-no-value"; flag: string; value: string }
+  | { kind: "surplus"; words: string[] }
+
+/** One sentence for a problem, for the commands that speak English only. */
+export function describeArgProblem(problem: ArgProblem): string {
+  switch (problem.kind) {
+    case "missing-value":
+      return `--${problem.flag} needs a value (write --${problem.flag}=<value> for one that starts with "-")`
+    case "takes-no-value":
+      return `--${problem.flag} takes no value, got "${problem.value}"`
+    case "surplus":
+      return `unexpected argument: ${problem.words.map((word) => `"${word}"`).join(", ")}`
+  }
+}
+
+const NUMERIC_VALUE = /^-(\d|\.\d)/
+
+/**
+ * Parse a line by the contract of the command it names, and report what the
+ * contract does not allow. A command acts only on a line with no `problems`:
+ * dropping a surplus word or reading a flag without its value as absent turns
+ * the call into a different one (`--muted 0` into `--muted`, `restore --id`
+ * into "restore the newest").
+ */
+export function parseCommandArgv(argv: readonly string[], contract: ArgvContract): CommandArgs {
+  const flags: Record<string, string | boolean> = {}
+  const positionals: string[] = []
+  const rest: string[] = []
+  const unknown: string[] = []
+  const problems: ArgProblem[] = []
+
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i]
+    if (token === "--") {
+      rest.push(...argv.slice(i + 1))
+      break
+    }
+    if (!opensFlag(token)) {
+      positionals.push(token)
+      continue
+    }
+    const { name, inlineValue } = flagOf(token)
+    const kind = contract.flags.get(name)
+    if (!kind) unknown.push(name)
+    const next = argv[i + 1]
+    const nextIsValue =
+      next !== undefined && (!opensFlag(next) || (kind === "number" && NUMERIC_VALUE.test(next)))
+
+    if (kind === "switch") {
+      if (inlineValue === undefined || inlineValue === "true") flags[name] = true
+      else if (inlineValue === "false") flags[name] = false
+      else problems.push({ kind: "takes-no-value", flag: name, value: inlineValue })
+    } else if (inlineValue !== undefined) {
+      flags[name] = inlineValue
+    } else if (nextIsValue) {
+      flags[name] = next
+      i++
+    } else if (kind === "value" || kind === "number") {
+      problems.push({ kind: "missing-value", flag: name })
+    } else {
+      flags[name] = true
+    }
+  }
+
+  const surplus = [...positionals.slice(contract.maxWords), ...rest]
+  if (surplus.length > 0) problems.push({ kind: "surplus", words: surplus })
+  return { ...toParsedArgs(positionals, flags, rest), unknown, problems }
 }
 
 /** Read a string flag (value flags only); returns undefined when absent/boolean. */
@@ -253,4 +351,30 @@ export function numberFlag(args: ParsedArgs, name: string): number | undefined {
   if (typeof v !== "string") return undefined
   const n = Number(v)
   return Number.isFinite(n) ? n : undefined
+}
+
+/**
+ * Read a limit the user typed, or undefined when the flag is absent.
+ *
+ * A limit that is there but cannot be read is refused rather than ignored:
+ * the default would run the command without the bound that was asked for. The
+ * caller reports the error as a usage error, before anything starts.
+ */
+export function limitFlag(
+  args: ParsedArgs,
+  name: string,
+  options: { integer?: boolean; allowZero?: boolean } = {}
+): number | undefined {
+  const raw = args.flags[name]
+  if (raw === undefined) return undefined
+  const value = typeof raw === "string" && raw.trim() !== "" ? Number(raw) : Number.NaN
+  const readable = options.integer ? Number.isSafeInteger(value) : Number.isFinite(value)
+  if (readable && (value > 0 || (options.allowZero === true && value === 0))) return value
+  const kind = options.integer ? "a whole number" : "a number"
+  const range = options.allowZero ? "of 0 or more" : "greater than 0"
+  throw new Error(
+    typeof raw === "string"
+      ? `--${name} needs ${kind} ${range}, got "${raw}"`
+      : `--${name} needs a value`
+  )
 }

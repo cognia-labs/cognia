@@ -4,7 +4,7 @@
  * lives in `entry.ts`.
  */
 
-import { boolFlag, parseArgv } from "./args"
+import { boolFlag, parseArgv, type ParsedArgs } from "./args"
 import type { runCommand as defaultRun } from "./run-command"
 import type { authCommand as defaultAuth } from "./auth-command"
 import type { configCommand as defaultConfig } from "./config-command"
@@ -36,8 +36,10 @@ import type {
 import type { apiCommand as defaultApi } from "./api-command"
 import type { hostCommand as defaultHost } from "./host-command"
 import type { filesCommand as defaultFiles } from "./files-command"
-import { KNOWN_COMMANDS } from "./known-commands"
-import { realOutput, type OutputSink } from "./output"
+import { fatalExitCode } from "./entry-runtime"
+import { usageFailure } from "./errors"
+import { COMMANDS, KNOWN_COMMANDS } from "./known-commands"
+import { jsonAnswer, realOutput, withJsonFailure, type OutputSink } from "./output"
 import { VERSION } from "../version"
 
 export { VERSION }
@@ -69,6 +71,9 @@ Usage:
   cognia-agent backend install <backend>               install a Cognia-managed agent runtime
   cognia-agent backend doctor <backend> [--profile p]  check an installed runtime
   cognia-agent backend remove <backend>                remove an installed runtime
+  cognia-agent backend <inspect|rollback> <backend>    show both kept copies, or go back
+  cognia-agent backend recover <backend> --use previous|live
+                     settle an update that stopped halfway
   cognia-agent x <claude|codex> [--model m] [--bypass]  launch an external coding agent
                     [--resume id] [-- <passthrough args>]   through cognia's gateway
   cognia-agent workflow-chat --trust-frontend <id>       private workflow session (JSONL)
@@ -103,18 +108,18 @@ Usage:
                      [--merge|--replace] [--account id]
                      enroll this host in account sync (preview; COGNIA_ACCOUNT_SYNC=1);
                      sign in first with \`cognia-agent logto login\`
-  cognia-agent config <get|set|path>
+  cognia-agent config <get|set|path> [key] [value]
+                     config set agentBackends.<backend>.piExtensionPolicy
+                       isolated|global|trusted-project
+                       Pi only: how much of your own Pi stack a Cognia session
+                       loads. Default isolated (Pi starts without extensions),
+                       which also hides every model an extension of yours adds.
   cognia-agent prompts <list|show|set|reset|export|import> [id|file]
                      [--scope account|workspace|agent|session] [--target id]
                      [--file f] [--output f] [--map scope:from=to[,…]] [--yes]
                      [--group g] [--modified] [--json]
                      the Prompt Center's prompt overrides in this CLI's store;
                      --scope workspace defaults to the workspace mounting the cwd
-                     config set agentBackends.<backend>.piExtensionPolicy
-                       isolated|global|trusted-project
-                       Pi only: how much of your own Pi stack a Cognia session
-                       loads. Default isolated (--no-extensions), which also
-                       hides every model an extension of yours contributes.
   cognia-agent eval <preflight|run|status|report|export> ...
   cognia-agent lark <list|approve|reject|disable|enable|unlink|tenant|sweep>
                      [--adapter id] [--user id] [--server-url u] [--json]
@@ -143,6 +148,7 @@ Usage:
                      verified transfers; --json and stable exit codes.
                      \`files host <action>\` is the Host's local Files library
                      (formerly \`files library-*\`). See cognia-agent files --help
+  cognia-agent completions <bash|zsh>       print a completion script for your shell
   cognia-agent rpc [--model m] [--provider p] [--backend id]
   Bidirectional JSON-RPC 2.0 host on stdin/stdout (for @cognia/agent)
   cognia-agent worker <enroll|bind|list|remove|connect|daemon|service>
@@ -152,6 +158,10 @@ Usage:
   cognia-agent worker daemon <start|stop|restart|pause|resume|status|diagnose|logs|gc>
                      [--profile name] [--foreground] [--timeout seconds] [-n lines]
                      background worker lifecycle; each profile is its own device
+  cognia-agent worker <tasks [--session-id id] | runs --task-id id |
+                      diff --run-id id [--path file] | undo --run-id id |
+                      settle --run-id id --executor-stopped> [--json]
+                     review, revert or close the runs this worker kept
   cognia-agent worker service <install|uninstall> [--profile name]
                      start the worker daemon at login (launchd / systemd / schtasks)
   cognia-agent security report --input <file> [--target t]
@@ -182,7 +192,9 @@ Flags:
       --require-trusted-workspace  fail before running in a restricted folder
       --backend id      chat: host builtin (default) or an external-agent preset
       --output-format   text (default) | json (one result object) | stream-json (JSONL)
-      --json            alias for --output-format stream-json
+      --json            alias for --output-format stream-json. On another
+                        command: one JSON answer on stdout, a failure as one JSON
+                        object on stderr; a command without one refuses the flag
       --max-turns n     cap the agentic loop for this run
       --plugin-tools    expose in-tree first-party plugin tools to the agent
       --verbose         run/chat: show info + debug library logs on stderr
@@ -195,6 +207,23 @@ Flags:
   -h, --help            show this help
   -v, --version         print the version
 `
+
+/** Where the usage lines end and the flags of a turn begin. */
+const TURN_FLAGS_START = "\nHeadless prompt is read"
+
+/** What `<command> --help` prints: the command's own lines of {@link HELP}. */
+export function commandHelp(command: string): string {
+  const flagsAt = HELP.indexOf(TURN_FLAGS_START)
+  const names = command === "run" ? ["run", "-p"] : [command]
+  const usage = HELP.slice(0, flagsAt)
+    .split(/\n(?= {2}cognia-agent )/)
+    .slice(1)
+    .filter((block) => names.includes(block.trimStart().split(/\s+/)[1]!))
+  return (
+    `Usage:\n${usage.join("\n").trimEnd()}\n` +
+    (command === "run" ? HELP.slice(flagsAt) : "\nAll commands: cognia-agent --help\n")
+  )
+}
 
 export interface MainDeps {
   run?: typeof defaultRun
@@ -238,6 +267,7 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
     return 0
   }
   if (args.help) {
+    const traits = args.command === undefined ? undefined : COMMANDS[args.command]
     if (args.command === "workflow-chat") {
       out.write((await import("./workflow-chat-command")).WORKFLOW_HELP)
       return 0
@@ -246,23 +276,12 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
       out.write(CHAT_CLI_HELP)
       return 0
     }
-    if (args.command === "api") {
-      const fn = deps.api ?? (await import("./api-command")).apiCommand
-      return fn(args, { out, argv })
+    if (traits?.ownHelp) return dispatch(args, argv, deps, out)
+    if (args.command && traits) {
+      out.write(commandHelp(args.command))
+      return 0
     }
-    if (args.command === "host") {
-      const fn = deps.host ?? (await import("./host-command")).hostCommand
-      return fn(args, { out })
-    }
-    if (args.command === "files") {
-      const fn = deps.files ?? (await import("./files-command")).filesCommand
-      return fn(args, { out, argv })
-    }
-    if (args.command === "provider") {
-      const fn = deps.provider ?? (await import("./provider-command")).providerCommand
-      return fn(args, { out })
-    }
-    if (args.command && !KNOWN_COMMANDS.has(args.command)) {
+    if (args.command) {
       const { matchDerived, dispatchDerived } = await import("./api-dispatch")
       const derivedHelp = matchDerived(args)
       if (derivedHelp) return dispatchDerived(args, derivedHelp, { out, argv })
@@ -288,8 +307,45 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
     return 2
   }
 
+  const json = args.flags.json === true ? COMMANDS[args.command]?.json : undefined
+  if (json === "none") {
+    return usageFailure(withJsonFailure(out), `${args.command} does not answer in JSON`, [
+      "drop --json",
+      `cognia-agent ${args.command} --help`,
+    ])
+  }
+  if (json === "answer" || json === "progress") {
+    const answer = jsonAnswer(out, json === "progress")
+    let code: number
+    try {
+      code = await dispatch(args, argv, deps, answer.out)
+    } catch (error) {
+      answer.out.error(error instanceof Error ? error.message : String(error))
+      code = fatalExitCode(error)
+    }
+    answer.finish(code)
+    return code
+  }
+  return dispatch(args, argv, deps, out)
+}
+
+/** What `cognia-agent <command> --help` prints. */
+async function helpOf(command: string): Promise<string> {
+  let text = ""
+  const write = (chunk: string) => (text += chunk)
+  await main([command, "--help"], { out: { write, error: write, json: () => undefined } })
+  return text
+}
+
+/** Run the command a parsed line names, writing through `out`. */
+async function dispatch(
+  args: ParsedArgs,
+  argv: string[],
+  deps: MainDeps,
+  out: OutputSink
+): Promise<number> {
   // Lazy dynamic imports keep `--version`, `--help`, and interactive `chat`
-  // from parsing all 27 subcommand trees at startup.
+  // from parsing every subcommand tree at startup.
   switch (args.command) {
     case "help":
       out.write(HELP)
@@ -370,6 +426,10 @@ export async function main(argv: string[], deps: MainDeps = {}): Promise<number>
       return (deps.host ?? (await import("./host-command")).hostCommand)(args, { out })
     case "files":
       return (deps.files ?? (await import("./files-command")).filesCommand)(args, { out, argv })
+    case "completions": {
+      const { completionsCommand } = await import("./completions-command")
+      return completionsCommand(args, { out, helpOf })
+    }
     default: {
       const { matchDerived, dispatchDerived } = await import("./api-dispatch")
       const derived = matchDerived(args)

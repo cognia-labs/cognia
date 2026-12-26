@@ -14,11 +14,11 @@
  * keeps working.
  */
 
-import apiFlagNames from "./api-flags.json"
+import apiFlags from "./api-flags.json"
 import fs from "node:fs"
 import path from "node:path"
 
-import type { ParsedArgs } from "./args"
+import type { FlagKind, ParsedArgs } from "./args"
 import { boolFlag, stringFlag } from "./args"
 import type { OutputSink } from "./output"
 
@@ -26,6 +26,35 @@ export const OUTPUT_FORMATS = ["raw", "json", "pretty"] as const
 export type OutputFormat = (typeof OUTPUT_FORMATS)[number]
 
 export const DEFAULT_TIMEOUT_MS = 30_000
+
+export type ApiSubcommand =
+  "call" | "list" | "groups" | "describe" | "schema" | "request" | "events"
+
+interface ApiFlag {
+  kind: FlagKind
+  /** The `api` subcommands that read it; absent means all of them. */
+  on?: string[]
+  /** A command's own request field may take the name: no call reads this flag. */
+  fieldMayUse?: boolean
+}
+
+const API_FLAGS = Object.entries(apiFlags as Record<string, ApiFlag>)
+
+/** The flags one `api` subcommand reads. Any other of them would be ignored, so it is refused. */
+export function apiFlagKinds(subcommand: ApiSubcommand): Map<string, FlagKind> {
+  return new Map(
+    API_FLAGS.filter(([, flag]) => !flag.on || flag.on.includes(subcommand)).map(([name, flag]) => [
+      name,
+      flag.kind,
+    ])
+  )
+}
+
+/** Which `api` subcommands read a flag, or undefined when it is not one of the CLI's. */
+export function apiFlagSubcommands(name: string): string[] | undefined {
+  const flag = (apiFlags as Record<string, ApiFlag>)[name]
+  return flag && (flag.on ?? ["every api command"])
+}
 
 /**
  * Flags the CLI itself owns on every new command.
@@ -36,7 +65,9 @@ export const DEFAULT_TIMEOUT_MS = 30_000
  * unrecognised is refused locally rather than sent to a host that answers
  * `additionalProperties: false` with a 422.
  */
-export const GLOBAL_FLAG_NAMES: ReadonlySet<string> = new Set(apiFlagNames)
+export const GLOBAL_FLAG_NAMES: ReadonlySet<string> = new Set(
+  API_FLAGS.filter(([, flag]) => !flag.fieldMayUse).map(([name]) => name)
+)
 
 export interface OutputOptions {
   format: OutputFormat
@@ -185,8 +216,9 @@ function renderObject(value: Record<string, unknown>, indent = ""): string {
 }
 
 export function renderValue(value: unknown, format: OutputFormat): string {
-  if (format === "raw") return `${JSON.stringify(value)}\n`
-  if (format === "json") return `${JSON.stringify(value, null, 2)}\n`
+  // `JSON.stringify(undefined)` is not JSON: an absent value prints as null.
+  if (format === "raw") return `${JSON.stringify(value ?? null)}\n`
+  if (format === "json") return `${JSON.stringify(value ?? null, null, 2)}\n`
   if (value === undefined) return ""
   if (isScalar(value)) return `${scalarText(value)}\n`
   if (Array.isArray(value)) {

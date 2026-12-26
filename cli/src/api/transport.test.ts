@@ -28,11 +28,7 @@ function stubFetch(
     calls.push({ url, init })
     const answer = responder({ url, init })
     const text = answer.text ?? (answer.body === undefined ? "" : JSON.stringify(answer.body))
-    return {
-      ok: answer.status >= 200 && answer.status < 300,
-      status: answer.status,
-      text: async () => text,
-    } as unknown as Response
+    return new Response(text || null, { status: answer.status })
   }) as TransportFetch & { calls: Call[] }
   impl.calls = calls
   return impl
@@ -883,6 +879,117 @@ describe("REST response modes and metadata", () => {
       problem: { details: { replacement: "next" } },
     })
   })
+  describe("a body the connection cuts short", () => {
+    const cut = (status: number, code = "UND_ERR_SOCKET") =>
+      jest.fn(
+        async () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode('{"items":['))
+                setTimeout(
+                  () =>
+                    controller.error(
+                      new TypeError("terminated", {
+                        cause: Object.assign(new Error("other side closed"), { code }),
+                      })
+                    ),
+                  0
+                )
+              },
+            }),
+            { status }
+          )
+      )
+
+    it.each(["json", "text", "stream"] as const)(
+      "is a lost answer in %s mode, never an empty one",
+      async (responseMode) => {
+        const host = internalTransport({
+          endpoint: ENDPOINT,
+          serviceToken: "s",
+          fetchImpl: cut(200),
+        })
+        const outcome = await host.request("GET", "/cut", undefined, { responseMode })
+        expect(outcome).toMatchObject({ ok: false, cause: "network" })
+        expect(outcome).toHaveProperty("message", expect.stringContaining("cut short"))
+      }
+    )
+
+    it("still reads as the refusal its status names", async () => {
+      const host = internalTransport({ endpoint: ENDPOINT, serviceToken: "s", fetchImpl: cut(403) })
+      expect(await host.execute("demo")).toMatchObject({ ok: false, cause: "auth", status: 403 })
+    })
+
+    it("is never repeated through the relay, whatever code the socket died with", async () => {
+      // ETIMEDOUT is a connect-phase code, but not after the host has answered.
+      const execute = jest.fn(async () => ({ ok: true as const, result: "ran twice" }))
+      const host = withRelayFallback(
+        internalTransport({
+          endpoint: ENDPOINT,
+          serviceToken: "s",
+          fetchImpl: cut(200, "ETIMEDOUT"),
+        }),
+        { execute, close: () => {} }
+      )
+      expect(await host.execute("demo", {}, { replaySafe: false })).toMatchObject({ ok: false })
+      expect(execute).not.toHaveBeenCalled()
+    })
+  })
+
+  it("reads an empty complete body as an empty answer", async () => {
+    const host = internalTransport({
+      endpoint: ENDPOINT,
+      serviceToken: "s",
+      fetchImpl: stubFetch(() => ({ status: 204 })),
+    })
+    expect(await host.request("DELETE", "/devices/a")).toEqual({ ok: true, result: {} })
+  })
+
+  it("asks for the next chunk only after the last one was taken", async () => {
+    let pulled = 0
+    const host = internalTransport({
+      endpoint: ENDPOINT,
+      serviceToken: "s",
+      fetchImpl: async () =>
+        new Response(
+          new ReadableStream<Uint8Array>(
+            {
+              pull(controller) {
+                pulled++
+                if (pulled > 5) controller.close()
+                else controller.enqueue(new Uint8Array([pulled]))
+              },
+            },
+            { highWaterMark: 0 }
+          )
+        ),
+    })
+    let release: () => void = () => {}
+    const pending = host.request("GET", "/export", undefined, {
+      responseMode: "stream",
+      onChunk: () => new Promise<void>((resolve) => (release = resolve)),
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(pulled).toBe(1)
+    for (let i = 0; i < 5; i++) {
+      release()
+      await new Promise((resolve) => setTimeout(resolve, 1))
+    }
+    await expect(pending).resolves.toEqual({ ok: true, result: { bytes: 5 } })
+  })
+
+  it("bounds a text body too", async () => {
+    const host = internalTransport({
+      endpoint: ENDPOINT,
+      serviceToken: "s",
+      fetchImpl: stubFetch(() => ({ status: 200, text: "0123456789" })),
+    })
+    expect(
+      await host.request("GET", "/export", undefined, { responseMode: "text", maxBytes: 4 })
+    ).toMatchObject({ ok: false, cause: "failed", code: "response_too_large" })
+  })
+
   it("keeps text bytes intact instead of truncating JSON failures", async () => {
     const text = "line\n".repeat(200)
     const host = internalTransport({

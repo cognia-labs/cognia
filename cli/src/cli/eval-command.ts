@@ -53,22 +53,22 @@ export interface EvalCommandDeps {
 }
 
 const HELP = `Usage:
-  cognia eval preflight <project>
-  cognia eval run <project> --checkpoint <path>
-  cognia eval status <checkpoint>
-  cognia eval report <checkpoint>
-  cognia eval export <checkpoint> --password <password> [--output <prefix>] [--plaintext]
-  cognia eval import <bundle> --password <password> --output <path>
-  cognia eval replay <fixture> [--runtime] [--allow-recorded] [--password <password>] [--platform <headless|tauri>]
-  cognia eval record <fixture> --live --password <password> --output <path>
-  cognia eval refresh <fixture> [--password <password>] [--output <path>]
-  cognia eval routing --fake [--seed <n>] [--sessions <n>] [--output <path>]
-  cognia eval routing --live --samples <file> [--settings <file>] [--seed <n>] [--output <path>]
+  cognia-agent eval preflight <project>
+  cognia-agent eval run <project> --checkpoint <path>
+  cognia-agent eval status <checkpoint>
+  cognia-agent eval report <checkpoint>
+  cognia-agent eval export <checkpoint> --password <password> [--output <prefix>] [--plaintext]
+  cognia-agent eval import <bundle> --password <password> --output <path>
+  cognia-agent eval replay <fixture> [--runtime] [--allow-recorded] [--password <password>] [--platform <headless|tauri>]
+  cognia-agent eval record <fixture> --live --password <password> --output <path>
+  cognia-agent eval refresh <fixture> [--password <password>] [--output <path>]
+  cognia-agent eval routing --fake [--seed <n>] [--sessions <n>] [--output <path>]
+  cognia-agent eval routing --live --samples <file> [--settings <file>] [--seed <n>] [--output <path>]
 `
 
 const ROUTING_HELP = `Usage:
-  cognia eval routing --fake [options]
-  cognia eval routing --live --samples <file> [options]
+  cognia-agent eval routing --fake [options]
+  cognia-agent eval routing --live --samples <file> [options]
 
 Trains, calibrates and gates the learned router (ADR-0188 B6) and prints the
 report as JSON.
@@ -352,6 +352,10 @@ export async function evalCommand(
 ): Promise<number> {
   const out = options.out ?? realOutput
   const deps = { ...defaultDeps, ...overrides }
+  if (args.help && args.subcommand !== "routing") {
+    out.write(HELP)
+    return 0
+  }
   const target = args.positionals[0]
   // `routing` takes its inputs from flags, so it is the one subcommand with no
   // required positional.

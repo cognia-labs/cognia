@@ -39,7 +39,17 @@ cognia-agent -p "…" --provider openai --provider-account work            # pic
 cognia-agent config path
 cognia-agent config get [key]
 cognia-agent config set model claude-opus-4-8
+
+# Tab completion: commands, Host commands, their fields and allowed values
+cognia-agent completions zsh  > "${fpath[1]}/_cognia-agent"
+cognia-agent completions bash > ~/.local/share/bash-completion/completions/cognia-agent
 ```
+
+`cognia-agent <command> --help` prints that command's own usage. On every
+command except `run`, `--json` means one JSON answer on stdout, and a failure is
+one JSON object on stderr; a command that has no JSON answer refuses the flag
+instead of ignoring it. The completion script holds the commands of the version
+that wrote it, so write it again after an upgrade.
 
 One provider can keep several named accounts, for example a personal and a
 work key. A run uses the account named by `--provider-account`, then
@@ -143,7 +153,7 @@ cognia-agent host use local
 cognia-agent api groups --wire http
 cognia-agent api list --group plugin --search install
 cognia-agent api describe scheduled_task_create
-cognia-agent api schema adapter_update_policy --template > body.json
+cognia-agent api schema adapter_update_policy --template > body.json   # required fields only
 
 # Call. Flags come from the request schema.
 cognia-agent api call adapter_update_policy --id bot_1 --default-mode auto
@@ -165,8 +175,8 @@ The Host admits exactly two authority modes, and the CLI speaks both.
 | `internal` | `POST /internal/_rpc/{name}` | loopback service token | every Headless command                                     | bypassed by design | bypassed by design           |
 | `http`     | `POST /api/_rpc/{name}`      | DPoP device session    | the `execution` / `host-admin` subset paired devices reach | per-device grant   | admin lease or signed policy |
 
-`pnpm cli:api:check` prints how many commands the generated index carries on
-each wire (991 and 809 at contract version 4). A paired host's own catalog
+`cognia-agent api groups --wire internal|http` counts the commands each wire
+carries. A paired host's own catalog
 (`api list --live`) is the authority for what it admits: it narrows that list
 by the device's grants and its deployment mode, and the payload, approval and
 partition checks at dispatch can still refuse a listed command.
@@ -185,7 +195,9 @@ commands.
 ```
 --format raw|json|pretty   compact JSON | indented JSON | rendered
 -o, --output <dir>         write into <dir> instead of stdout (implies raw)
---timeout 30s|1m|500ms     per-request budget
+--timeout 30s|1m|500ms     budget of each request, and of --wait
+--total-timeout 5m         budget of the whole command, every page and poll included
+--all [--jsonl]            follow a paged list; --jsonl writes each item as it arrives
 --debug                    log the request envelope to stderr
 --json                     alias for --format raw
 ```
@@ -207,7 +219,11 @@ Because the index carries the whole request shape, a bad call fails locally.
 Unknown fields, missing required fields and out-of-range enums are refused
 before anything is sent, rather than arriving as the 422 that
 `additionalProperties: false` guarantees. Exit codes are 0 for success, 2 for a
-usage mistake, and 1 for everything the host or the network refused.
+line that was not understood, with nothing sent, and 1 for everything the host
+or the network refused.
+
+A command the Host accepted keeps running when `--wait` gives up. The failure
+then names its `operationId` and how to read it; do not send the command again.
 
 ### Regenerating the index
 
@@ -590,13 +606,19 @@ budget. No automatic summary or answer to an unattended question is added.
 `api call` chooses the request schema for the configured Host wire. For offline
 inspection use `api schema git_status --wire http --json` (device workspace
 coordinates) or `--wire internal` (service paths). `api schema` exports complete
-JSON Schema; add `--output-schema` for the domain response contract.
+JSON Schema; add `--output-schema` for the domain response contract. `api
+describe` says whether a command pages and how much of its result the contract
+types; `--strict-output` can only check the typed part, and says so.
+
+A yes-or-no field may stand alone (`--muted`) or take its value either way
+(`--muted false`, `--muted=false`). Any other field needs a value.
 
 ```bash
 cognia-agent api call adapter_update_policy --id bot_1 --muted=false --a2ui-enabled=null
 cognia-agent api call execution_run_create --mode cascade --text "test" \
   --body-idempotency-key intent_1 --idempotency-key 11111111-1111-4111-8111-111111111111
 cognia-agent api call session_list --all --max-pages 100 --json
+cognia-agent api call session_list --all --jsonl > sessions.jsonl
 cognia-agent api list --live --risk low --json
 cognia-agent api call session_list --live --total-timeout 30s --json
 cognia-agent api request GET /export --response bytes --save export.bin
@@ -606,15 +628,16 @@ cognia-agent api events --channels 'claude://message' --cursor-file events.curso
   --max-events 100 --timeout 5m
 ```
 
-Use channel identifiers allowed by the Host event catalog and the paired device grants. Event output is JSONL. Cursor files are scoped to the selected Host;
-a retention gap is an explicit failure that requires refreshing authoritative
+Use channel identifiers allowed by the Host event catalog and the paired device grants. Event output is JSONL. A cursor file holds one Host's position in one
+`--channels` set and is refused for any other; a retention gap is an explicit failure that requires refreshing authoritative
 state. Without `--since`, watch starts at the live boundary. Current Hosts support
 atomic relay subscription/replay, device-owned operation observation and reading
 the live catalog (`api list --live`, `api call --live`) through the relay room;
 older Hosts that lack these controls cannot provide those relay features, and
 say so instead of failing as unreachable.
-Raw file/HTTP routes need a direct address. Saved responses are renamed into
-place only on success. `--json` and `--format raw|json` also produce structured
+Raw file/HTTP routes need a direct address. `--save` keeps the answer itself:
+bytes and streams go to disk as they arrive, and an existing file is replaced
+only by a complete answer. `--json` and `--format raw|json` also produce structured
 failures on stderr. Debug logs contain field names, not credential values.
 
 The isolated Host smoke uses the current server and JavaScript CLI builds to

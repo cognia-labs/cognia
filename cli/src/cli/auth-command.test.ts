@@ -126,6 +126,61 @@ describe("authCommand", () => {
     expect(s.stdout()).toContain("openai: default (api key), work (api key)")
   })
 
+  it("status --json names every account and what a run uses, never a secret", async () => {
+    const json = jest.fn()
+    const s = sink()
+    const code = await authCommand(parseArgv(["auth", "status", "--json"]), {
+      out: { ...s.out, json },
+      home: "/h",
+      listStoredAccounts: () => ({ openai: [{ name: "work", kinds: ["apiKey"] }] }),
+      describeCredentials: () => ({
+        openai: [
+          {
+            layer: "credentials",
+            kind: "apiKey",
+            origin: "/h/credentials.json",
+            account: { name: "work", source: "only", origin: "/h/credentials.json" },
+          },
+        ],
+      }),
+    })
+    expect(code).toBe(0)
+    expect(s.stdout()).toBe("")
+    expect(json.mock.calls).toEqual([
+      [
+        {
+          providers: {
+            openai: {
+              accounts: [{ name: "work", kinds: ["apiKey"] }],
+              used: [
+                {
+                  kind: "apiKey",
+                  layer: "credentials",
+                  origin: "/h/credentials.json",
+                  account: "work",
+                },
+              ],
+            },
+          },
+        },
+      ],
+    ])
+  })
+
+  it("refuses --json where there is no JSON answer, before storing anything", async () => {
+    const s = sink()
+    const setCredential = jest.fn()
+    expect(
+      await authCommand(parseArgv(["auth", "login", "--api-key", "sk", "--json"]), {
+        out: s.out,
+        home: "/h",
+        setCredential,
+      })
+    ).toBe(2)
+    expect(setCredential).not.toHaveBeenCalled()
+    expect(s.stderr()).toContain("auth status")
+  })
+
   it("status reports when empty", async () => {
     const s = sink()
     await authCommand(parseArgv(["auth", "status"]), {

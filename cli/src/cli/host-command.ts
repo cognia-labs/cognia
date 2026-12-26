@@ -17,7 +17,7 @@ import path from "node:path"
 import { flagsMissingValues, HOST_SELECTION_FLAGS, stringFlag, type ParsedArgs } from "./args"
 import { EXIT_OK, EXIT_USAGE, emitFailure, usageFailure } from "./errors"
 import { emitResult, resolveOutputOptions } from "./format"
-import { realOutput, type OutputSink } from "./output"
+import { realOutput, withJsonFailure, type OutputSink } from "./output"
 import { resolveHome } from "../config/load"
 import { accountSignInDir, resolveLocalAccount } from "../config/local-account"
 import {
@@ -281,15 +281,18 @@ function targetPath(args: ParsedArgs, home: string, cwd: string): string {
 }
 
 export async function hostCommand(args: ParsedArgs, deps: HostCommandDeps = {}): Promise<number> {
-  const out = deps.out ?? realOutput
+  const base = deps.out ?? realOutput
   const env = deps.env ?? process.env
   const home = deps.home ?? resolveHome(env, os.homedir())
   const cwd = deps.cwd ?? process.cwd()
 
   if (args.help || !args.subcommand) {
-    out.write(HOST_HELP)
-    return args.subcommand ? EXIT_OK : EXIT_USAGE
+    base.write(HOST_HELP)
+    return args.help ? EXIT_OK : EXIT_USAGE
   }
+  const machine =
+    args.flags.json === true || ["raw", "json"].includes(stringFlag(args, "format") ?? "")
+  const out = machine ? withJsonFailure(base) : base
 
   const options = resolveOutputOptions(args, env)
   if ("error" in options) return usageFailure(out, options.error, [options.fix])

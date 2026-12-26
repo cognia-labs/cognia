@@ -5,7 +5,8 @@
 import { createHash, timingSafeEqual } from "node:crypto"
 import http from "node:http"
 import https from "node:https"
-import { Readable, type Duplex } from "node:stream"
+import { pipeline, Readable, type Duplex } from "node:stream"
+import type { ReadableStream as WebReadableStream } from "node:stream/web"
 import tls from "node:tls"
 
 import WebSocket from "ws"
@@ -238,12 +239,24 @@ async function pinnedRequest(
     })
     if (init.body == null) request.end()
     else if (typeof init.body === "string" || Buffer.isBuffer(init.body)) request.end(init.body)
-    else {
+    else if (init.body instanceof Blob) {
+      // A file-backed Blob: sent as it is read, never held whole.
+      request.setHeader("content-length", init.body.size)
+      pipeline(Readable.fromWeb(init.body.stream() as WebReadableStream), request, (error) => {
+        if (error) request.destroy(error)
+      })
+    } else {
       const error = new CompanionWorkerTransportError("transport_error", "unsupported request body")
       request.destroy(error)
       reject(error)
     }
   })
+}
+
+/** A socket whose reads a slow consumer can stop, which slows the sender down. */
+export interface FlowControlledWebSocket extends WorkerWebSocket {
+  pause(): void
+  resume(): void
 }
 
 /** Node-only transport for Companion enrollment/tickets and worker WSS. */
@@ -273,7 +286,7 @@ export class CompanionWorkerTransport {
     return pinnedRequest(new URL(url), init, init.serverFingerprint, connectTimeoutMs)
   }
 
-  openWebSocket(url: string, serverFingerprint?: string): WorkerWebSocket {
+  openWebSocket(url: string, serverFingerprint?: string): FlowControlledWebSocket {
     const parsed = new URL(url)
     if (serverFingerprint && parsed.protocol !== "wss:") {
       throw new CompanionWorkerTransportError(
@@ -291,7 +304,7 @@ export class CompanionWorkerTransport {
   }
 }
 
-class WsWorkerSocket implements WorkerWebSocket {
+class WsWorkerSocket implements FlowControlledWebSocket {
   constructor(private readonly socket: WebSocket) {}
 
   get bufferedAmount(): number {
@@ -303,7 +316,17 @@ class WsWorkerSocket implements WorkerWebSocket {
   }
 
   close(code?: number, reason?: string): void {
+    // A paused socket never reads the peer's close frame.
+    this.socket.resume()
     this.socket.close(code, reason)
+  }
+
+  pause(): void {
+    this.socket.pause()
+  }
+
+  resume(): void {
+    this.socket.resume()
   }
 
   addEventListener(...[type, listener]: Parameters<WorkerWebSocket["addEventListener"]>): void {

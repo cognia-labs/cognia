@@ -15,7 +15,13 @@
  * subscriptions; direct HTTP/file routes still require the host's direct URL.
  */
 
-import { channelMatches, type HostEvent, type WatchOptions } from "./events"
+import {
+  channelMatches,
+  deliveryQueue,
+  isPending,
+  type HostEvent,
+  type WatchOptions,
+} from "./events"
 import { importSigningPrivateKey, type RoomDescriptor } from "@/lib/signaling/crypto"
 import { DEFAULT_SIGNALING_URL } from "@/lib/signaling/types"
 import { TransportRtc, type TransportRtcOptions } from "@/lib/tauri/transport-rtc"
@@ -37,6 +43,9 @@ export interface RelayRouteRecord {
  * so this is one signaling round trip plus the room's key exchange.
  */
 export const RELAY_HANDSHAKE_TIMEOUT_MS = 15_000
+
+/** How many events may wait for a slow reader before the watch ends. */
+const MAX_WAITING_EVENTS = 10_000
 
 export interface RelayCommandChannel {
   watch?: (options: WatchOptions) => Promise<CommandOutcome>
@@ -104,7 +113,7 @@ export function relayCommandChannel(options: RelayCommandChannelOptions): RelayC
   let watching: WatchOptions | undefined
   let received: (event: HostEvent) => void = () => {}
   let observeFailure: (outcome: CommandOutcome) => void = () => {}
-  let subscribed: (channels: unknown) => void = () => {}
+  let subscribed: (channels: unknown, cursor: unknown) => void = () => {}
 
   const closeRoute = () => {
     closed = true
@@ -142,7 +151,7 @@ export function relayCommandChannel(options: RelayCommandChannelOptions): RelayC
         subscriptionObserver: (reply) => {
           if (Array.isArray(reply.rejected) && reply.rejected.length)
             observeFailure({ ok: false, cause: "refused", message: "host refused event channels" })
-          else subscribed(reply.channels)
+          else subscribed(reply.channels, reply.cursor)
         },
         resyncObserver: (notice) =>
           observeFailure({
@@ -279,11 +288,24 @@ export function relayCommandChannel(options: RelayCommandChannelOptions): RelayC
           clearTimeout(ackTimer)
           options.signal?.removeEventListener("abort", abort)
           detach?.()
+          delivery.stop()
           closeRoute()
           resolve(outcome)
         }
-        observeFailure = finish
-        subscribed = (channels) => {
+        // The relay room is shared, so its reads cannot be stopped for one
+        // slow reader: the backlog is bounded instead, and the watch ends with
+        // a cursor that loses nothing.
+        const delivery = deliveryQueue({
+          limit: MAX_WAITING_EVENTS,
+          fail: (error) => finish({ ok: false, cause: "failed", message: error.message }),
+        })
+        observeFailure = (outcome) => delivery.push(() => finish(outcome))
+        subscribed = (channels, ready) => {
+          if (Number.isSafeInteger(ready) && (ready as number) >= 0)
+            delivery.push(() => {
+              cursor = Math.max(cursor, ready as number)
+              options.onCursor?.(cursor)
+            })
           if (Array.isArray(channels))
             for (const channel of channels) if (typeof channel === "string") accepted.add(channel)
           if (
@@ -294,26 +316,20 @@ export function relayCommandChannel(options: RelayCommandChannelOptions): RelayC
             clearTimeout(ackTimer)
         }
         received = (event) => {
-          if (
-            done ||
-            !options.channels.some((channel) => channelMatches(channel, event.type)) ||
-            event.seq <= cursor
-          )
+          if (done || !options.channels.some((channel) => channelMatches(channel, event.type)))
             return
-          try {
-            options.onEvent(event)
-            cursor = event.seq
-            count++
-          } catch (error) {
-            finish({
-              ok: false,
-              cause: "failed",
-              message: error instanceof Error ? error.message : String(error),
-            })
-            return
-          }
-          if (options.maxEvents !== undefined && count >= options.maxEvents)
-            finish({ ok: true, result: { cursor, count } })
+          delivery.push(() => {
+            if (event.seq <= cursor) return
+            const taken = () => {
+              cursor = event.seq
+              options.onCursor?.(cursor)
+              count++
+              if (options.maxEvents !== undefined && count >= options.maxEvents)
+                finish({ ok: true, result: { cursor, count } })
+            }
+            const pending = options.onEvent(event)
+            return isPending(pending) ? pending.then(taken) : taken()
+          })
         }
         const abort = () => finish({ ok: false, cause: "timeout", message: "event watch stopped" })
         const timer = setTimeout(abort, options.timeoutMs ?? 30000)
@@ -335,7 +351,11 @@ export function relayCommandChannel(options: RelayCommandChannelOptions): RelayC
           .then((rtc) => {
             detach = rtc.onStateChange((state) => {
               if (state === "failed")
-                finish({ ok: false, cause: "network", message: "relay event connection failed" })
+                observeFailure({
+                  ok: false,
+                  cause: "network",
+                  message: "relay event connection failed",
+                })
             })
             if (done) rtc.close()
           })

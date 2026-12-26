@@ -1,5 +1,12 @@
-import { findCommand } from "./catalog"
-import { buildRequestBody, parseDataFlag, requestTemplate, validateContract } from "./validate"
+import { API_COMMANDS, findCommand } from "./catalog"
+import {
+  buildRequestBody,
+  optionalFields,
+  outputCoverage,
+  parseDataFlag,
+  requestTemplate,
+  validateContract,
+} from "./validate"
 import { commandForWire, type ApiCommandEntry } from "./types"
 
 function entry(overrides: Partial<ApiCommandEntry> = {}): ApiCommandEntry {
@@ -282,39 +289,176 @@ describe("buildRequestBody against real commands", () => {
 })
 
 describe("requestTemplate", () => {
-  it("fills each field with a placeholder of the right type", () => {
-    expect(requestTemplate(entry())).toEqual({
+  const template = (inputSchema: Record<string, unknown>) => requestTemplate(entry({ inputSchema }))
+
+  it("fills each field the call needs with an empty value of its type", () => {
+    expect(
+      template({
+        type: "object",
+        required: [
+          "id",
+          "count",
+          "ttl",
+          "tags",
+          "muted",
+          "mode",
+          "kind",
+          "retries",
+          "target",
+          "any",
+        ],
+        properties: {
+          id: { type: "string", minLength: 1 },
+          count: { type: "integer" },
+          ttl: { type: "integer", minimum: 1 },
+          tags: { type: "array", items: { type: "string" } },
+          muted: { type: ["boolean", "null"] },
+          mode: { type: "string", enum: ["auto", "off"] },
+          kind: { const: "job" },
+          retries: { type: "integer", default: 3 },
+          target: {
+            $ref: "#/$defs/Target",
+          },
+          any: {},
+        },
+        $defs: {
+          Target: {
+            type: "object",
+            required: ["paths", "parent"],
+            properties: {
+              paths: { type: "array" },
+              parent: { anyOf: [{ type: "null" }, { type: "string" }] },
+              note: { type: "string" },
+            },
+          },
+        },
+      })
+    ).toEqual({
       id: "",
       count: 0,
-      ratio: 0,
+      ttl: 1,
+      tags: [],
       muted: false,
-      options: {},
       mode: "auto",
-      clearable: "",
+      kind: "job",
+      retries: 3,
+      target: { paths: [], parent: "" },
+      any: {},
     })
   })
 
-  it("includes only one spelling from an alias group", () => {
-    const command = entry({
-      flags: [
-        { name: "session_id", flag: "session-id", type: "string" },
-        { name: "sessionId", flag: "", type: "string" },
-      ],
-      requireOneOf: [["session_id", "sessionId"]],
-    })
-    expect(Object.keys(requestTemplate(command))).toEqual(["session_id"])
+  it("leaves out what the call can do without, and names it instead", () => {
+    const command = commandForWire(findCommand("adapter_update_policy")!, "internal")
+    // `activationTtlMs: 0` is refused and `muted: false` would unmute: an
+    // optional field is only sent when the caller chose a value for it.
+    expect(requestTemplate(command)).toEqual({ id: "" })
+    const optional = optionalFields(command)
+    expect(optional).toEqual(expect.arrayContaining(["defaultMode", "muted", "activationTtlMs"]))
+    expect(optional).not.toContain("id")
   })
 
-  it("returns an empty object for a composed body it cannot describe", () => {
-    expect(requestTemplate(entry({ bodyKind: "composed", flags: [] }))).toEqual({})
+  it.each([[["session_id", "sessionId"]], [["sessionId", "session_id"]]])(
+    "includes one spelling of an alias pair, whatever the order (%j)",
+    (names) => {
+      const inputSchema = {
+        type: "object",
+        properties: Object.fromEntries(names.map((name) => [name, { type: "string" }])),
+        allOf: [{ anyOf: names.map((name) => ({ required: [name] })) }],
+      }
+      const command = entry({
+        inputSchema,
+        flags: names.map((name) => ({ name, flag: "", type: "string" })),
+        requireOneOf: [names],
+      })
+      expect(requestTemplate(command)).toEqual({ sessionId: "" })
+      expect(optionalFields(command)).toEqual([])
+    }
+  )
+
+  it("fills the first shape of a body that has alternatives", () => {
+    expect(
+      template({
+        oneOf: [
+          {
+            type: "object",
+            required: ["op", "id"],
+            properties: { op: { const: "start" }, id: { type: "string" } },
+          },
+          { type: "object", required: ["op"], properties: { op: { const: "stop" } } },
+        ],
+      })
+    ).toEqual({ op: "start", id: "" })
   })
 
-  it("produces a template that its own validator accepts", () => {
-    const command = findCommand("adapter_update_policy")!
-    const template = requestTemplate(command)
-    expect(buildRequestBody({ entry: command, flags: {}, data: template })).toMatchObject({
-      ok: true,
+  it("stops at an empty object inside a shape that contains itself", () => {
+    const node = {
+      type: "object",
+      required: ["child"],
+      properties: { child: { $ref: "#/$defs/Node" } },
+    }
+    expect(() => template({ $ref: "#/$defs/Node", $defs: { Node: node } })).not.toThrow()
+  })
+})
+
+describe("outputCoverage", () => {
+  const coverage = (outputSchema?: Record<string, unknown>) =>
+    outputCoverage(entry({ outputSchema }))
+
+  it("says how much of a result --strict-output can check, and why not the rest", () => {
+    expect(coverage({ type: "object", properties: { ok: { type: "boolean" } } })).toEqual({
+      level: "fields",
+      reasons: [],
     })
+    expect(
+      coverage({
+        type: "object",
+        properties: { row: { type: "object", "x-cognia-opaque-reason": "owned elsewhere" } },
+      })
+    ).toEqual({ level: "partial", reasons: ["owned elsewhere"] })
+    expect(coverage({ type: ["object"], "x-cognia-opaque-reason": "plugin result" })).toEqual({
+      level: "open",
+      reasons: ["plugin result"],
+    })
+    expect(coverage()).toEqual({ level: "open", reasons: [] })
+  })
+})
+
+describe("the generated contract", () => {
+  const projections = API_COMMANDS.flatMap((command) =>
+    command.wires.map(
+      (wire) => [`${command.name} (${wire})`, commandForWire(command, wire)] as const
+    )
+  )
+
+  it("compiles every input and output schema on its own", () => {
+    const broken = projections.flatMap(([label, command]) =>
+      (["input", "output"] as const).flatMap((direction) => {
+        try {
+          validateContract(command, null, direction)
+          return []
+        } catch (error) {
+          return [`${label} ${direction}: ${(error as Error).message}`]
+        }
+      })
+    )
+    expect(broken).toEqual([])
+  })
+
+  it("makes a template of the right types for every command, with one key per alias group", () => {
+    const wrong = projections.flatMap(([label, command]) => {
+      const template = requestTemplate(command)
+      const refusal = validateContract(command, template)
+      const types = (refusal?.details ?? []).filter((line) => /must be (array|object)$/.test(line))
+      const groups = (command.requireOneOf ?? []).filter(
+        (group) => group.filter((name) => name in template).length !== 1
+      )
+      // A command that needs nothing gets a template that says so.
+      const needless = !validateContract(command, {}) && Boolean(refusal)
+      return types.length > 0 || groups.length > 0 || needless
+        ? [`${label}: ${JSON.stringify({ template, types, groups, needless })}`]
+        : []
+    })
+    expect(wrong).toEqual([])
   })
 })
 

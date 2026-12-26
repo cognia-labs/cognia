@@ -1,4 +1,4 @@
-import { directEvents, channelMatches } from "./events"
+import { directEvents, channelMatches, deliveryQueue } from "./events"
 import type { WorkerWebSocket } from "../worker/worker-connect"
 
 function socket() {
@@ -44,7 +44,7 @@ describe("authenticated non-TUI events", () => {
         channels: ["a"],
         since: 1,
         maxEvents: 2,
-        onEvent: (event) => frames.push(event),
+        onEvent: (event) => void frames.push(event),
         timeoutMs: 1000,
       }
     )
@@ -126,6 +126,112 @@ it("reconnects from the stream-ready boundary even if no prior event matched", a
   expect(first.send).toHaveBeenCalledWith(
     JSON.stringify({ type: "subscribe", mode: "replace", channels: ["a"] })
   )
+})
+
+describe("a reader slower than the stream", () => {
+  function slowReader() {
+    const releases: Array<() => void> = []
+    const seen: number[] = []
+    return {
+      seen,
+      onEvent: (event: { seq: number }) => {
+        seen.push(event.seq)
+        return new Promise<void>((resolve) => releases.push(resolve))
+      },
+      async take() {
+        releases.shift()!()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      },
+    }
+  }
+
+  it("stops reading the socket, and moves the cursor only past taken events", async () => {
+    const ws = Object.assign(socket(), { pause: jest.fn(), resume: jest.fn() })
+    const reader = slowReader()
+    const cursors: number[] = []
+    const result = directEvents(
+      { endpoint: "https://host.test", serviceToken: "s", socket: () => ws },
+      {
+        channels: ["a"],
+        maxEvents: 2,
+        onEvent: reader.onEvent,
+        onCursor: (seq) => cursors.push(seq),
+        timeoutMs: 1000,
+      }
+    )
+    ws.frame({ type: "event_batch", frames: [1, 2].map((seq) => ({ type: "a", seq, payload: 0 })) })
+    expect(reader.seen).toEqual([1])
+    expect(ws.pause).toHaveBeenCalledTimes(1)
+    expect(cursors).toEqual([])
+    await reader.take()
+    expect(ws.resume).toHaveBeenCalledTimes(1)
+    expect(cursors).toEqual([1])
+    expect(reader.seen).toEqual([1, 2])
+    await reader.take()
+    await expect(result).resolves.toEqual({ ok: true, result: { cursor: 2, count: 2 } })
+  })
+
+  it("delivers what already arrived before it reconnects, and resumes after it", async () => {
+    const sockets = [socket(), socket()]
+    const urls: string[] = []
+    const reader = slowReader()
+    const result = directEvents(
+      {
+        endpoint: "https://host.test",
+        serviceToken: "s",
+        socket: (url) => {
+          urls.push(url)
+          return sockets[urls.length - 1]!
+        },
+      },
+      { channels: ["a"], maxEvents: 3, reconnects: 1, onEvent: reader.onEvent, timeoutMs: 3000 }
+    )
+    sockets[0]!.frame({ type: "a", seq: 5, payload: 0 })
+    sockets[0]!.frame({ type: "a", seq: 6, payload: 0 })
+    sockets[0]!.emit("close")
+    await reader.take()
+    await reader.take()
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(new URL(urls[1]!).searchParams.get("since")).toBe("6")
+    sockets[1]!.frame({ type: "a", seq: 7, payload: 0 })
+    await reader.take()
+    await expect(result).resolves.toMatchObject({ ok: true, result: { cursor: 7, count: 3 } })
+  })
+
+  it("does not claim an event the reader never took when the watch is stopped", async () => {
+    const controller = new AbortController()
+    const ws = socket()
+    const reader = slowReader()
+    const cursors: number[] = []
+    const result = directEvents(
+      { endpoint: "https://host.test", serviceToken: "s", socket: () => ws },
+      {
+        channels: ["a"],
+        onEvent: reader.onEvent,
+        onCursor: (seq) => cursors.push(seq),
+        signal: controller.signal,
+        timeoutMs: 1000,
+      }
+    )
+    ws.frame({ type: "stream_ready", cursor: 3 })
+    ws.frame({ type: "a", seq: 4, payload: 0 })
+    controller.abort()
+    await expect(result).resolves.toMatchObject({ ok: false, cause: "timeout" })
+    expect(cursors).toEqual([3])
+  })
+
+  it("ends a feed that cannot be slowed once too much waits", async () => {
+    const fail = jest.fn()
+    const queue = deliveryQueue({ fail, limit: 2 })
+    queue.push(() => new Promise(() => {}))
+    queue.push(() => {})
+    queue.push(() => {})
+    expect(fail).not.toHaveBeenCalled()
+    queue.push(() => {})
+    expect(fail).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining("resume from the cursor") })
+    )
+  })
 })
 
 it("matches the Host catalog wildcard family without broadening exact subscriptions", () => {

@@ -1,12 +1,22 @@
 import fs from "node:fs"
 import os from "node:os"
+import http from "node:http"
 import path from "node:path"
 import { apiCommand, API_HELP, type ApiCommandDeps } from "./api-command"
 import { parseArgv } from "./args"
 import { API_COMMANDS, API_CONTRACT_VERSION } from "../api/generated/command-index"
 import { EXIT_OK, EXIT_FAILURE, EXIT_USAGE } from "./errors"
 import type { OutputSink } from "./output"
-import type { CommandOutcome, HostTransport, RequestOptions } from "../api/transport"
+import { filterCommands } from "../api/catalog"
+import { paginationPlan, type PaginationPlan } from "../api/paging"
+import { commandForWire } from "../api/types"
+import { requestTemplate } from "../api/validate"
+import {
+  internalTransport,
+  type CommandOutcome,
+  type HostTransport,
+  type RequestOptions,
+} from "../api/transport"
 
 interface Recorded {
   kind: "execute" | "request"
@@ -55,8 +65,8 @@ function transport(
 
 function deps(
   host: (HostTransport & { calls: Recorded[] }) | null,
-  extra: Partial<Omit<ApiCommandDeps, "out">> = {}
-): ApiCommandDeps & { out: ReturnType<typeof sink> } {
+  extra: Partial<Omit<ApiCommandDeps, "out" | "argv">> = {}
+): Omit<ApiCommandDeps, "argv"> & { out: ReturnType<typeof sink> } {
   const out = sink()
   return {
     out,
@@ -79,8 +89,23 @@ function deps(
   }
 }
 
-function run(argv: string[], commandDeps: ApiCommandDeps): Promise<number> {
+function run(argv: string[], commandDeps: Omit<ApiCommandDeps, "argv">): Promise<number> {
   return apiCommand(parseArgv(argv), { ...commandDeps, argv })
+}
+
+/** The smallest body the command's own schema accepts, as `--data` text. */
+function requiredBody(command: string): string {
+  const entry = API_COMMANDS.find((candidate) => candidate.name === command)!
+  return JSON.stringify(requestTemplate(entry))
+}
+
+/** A command `--all` can follow, and how. */
+function pagedCommand(): { command: string; plan: PaginationPlan } {
+  for (const entry of API_COMMANDS) {
+    const plan = paginationPlan(commandForWire(entry, "internal"))
+    if (plan) return { command: entry.name, plan }
+  }
+  throw new Error("no command pages")
 }
 
 describe("help and usage", () => {
@@ -130,7 +155,10 @@ describe("api list and groups", () => {
     const rows = JSON.parse(d.out.stdout) as Array<{ command: string }>
     expect(rows.length).toBeGreaterThan(0)
     expect(rows.every((row) => row.command.startsWith("plugin_"))).toBe(true)
-    expect(rows.every((row) => row.command.includes("install"))).toBe(true)
+    // Search reads the description too (`catalog.test.ts` pins that rule).
+    expect(rows.map((row) => row.command)).toEqual(
+      filterCommands(API_COMMANDS, { group: "plugin", search: "install" }).map((row) => row.name)
+    )
   })
 
   it("renders a table for the default pretty format", async () => {
@@ -147,6 +175,111 @@ describe("api list and groups", () => {
     expect(groups.reduce((total, group) => total + group.count, 0)).toBe(
       API_COMMANDS.filter((entry) => entry.wires.includes("http")).length
     )
+  })
+})
+
+describe("a line the api plane does not take", () => {
+  it.each([
+    [["session_list", "--data"], "--data needs a value"],
+    [["session_list", "--timeout"], "--timeout needs a value"],
+    [["session_list", "--data", "--json"], "--data needs a value"],
+    [["session_list", "--all", "--max-pages"], "--max-pages needs a value"],
+    [["session_list", "surplus", "extra"], 'unexpected argument: "surplus", "extra"'],
+    [["session_list", "--save", "lost"], "--save does not apply to api call"],
+    [["session_list", "--response", "text"], "--response does not apply to api call"],
+    [["session_list", "--yes"], "--yes does not apply to api call"],
+    [["session_list", "--max-pages", "3"], "shapes --all, which was not given"],
+    [["session_list", "--jsonl"], "shapes --all, which was not given"],
+    [["adapter_update_policy", "--id", "f", "--muted", "0"], "--muted takes true or false"],
+    [["adapter_update_policy", "--id", "f", "--muted", "no"], "--muted takes true or false"],
+    [["adapter_update_policy", "--id", "f", "--muted=0"], "--muted takes true or false"],
+  ])("sends nothing and exits 2: api call %p", async (tail, message) => {
+    const host = transport("internal", [])
+    const d = deps(host)
+    expect(await run(["api", "call", ...tail], d)).toBe(EXIT_USAGE)
+    expect(host.calls).toEqual([])
+    expect(d.out.stderr.join("\n")).toContain(message)
+  })
+
+  it.each([
+    ["--muted", true],
+    ["--muted true", true],
+    ["--muted false", false],
+    ["--muted=false", false],
+  ])("sends the value that was written: %s", async (text, value) => {
+    const host = transport("internal", [])
+    const line = ["api", "call", "adapter_update_policy", "--id", "f", ...text.split(" ")]
+    expect(await run(line, deps(host))).toBe(EXIT_OK)
+    expect(host.calls[0]?.body).toEqual({ id: "f", muted: value })
+  })
+
+  it.each([
+    [["describe", "plugin_list", "--output"], "--output needs a value"],
+    [["list", "extra"], 'unexpected argument: "extra"'],
+    [["list", "--sort", "name"], "api list has no --sort"],
+    [["list", "--wire", "bad"], 'unknown --wire "bad"'],
+    [["list", "--risk", "none"], 'unknown --risk "none"'],
+    [["events", "--channels", "a", "-o", "dir"], "--output does not apply to api events"],
+    [["events", "--channels", "a", "--max-events", "0"], "--max-events takes a whole number"],
+    [["request", "GET", "/ok", "extra"], 'unexpected argument: "extra"'],
+    [["request", "GET", "/ok", "--response", "text", "-o", "dir"], "use --save <path>"],
+    [["request", "GET", "/ok", "--save", "f", "-o", "dir"], "use --save <path>"],
+    [["request", "GET", "/ok", "--max-bytes", "5"], "--max-bytes bounds"],
+    [["request", "GET", "/ok", "--response", "text", "--max-bytes", "0"], "positive integer"],
+    [["request", "POST", "/ok", "--header", "{"], "JSON"],
+    [["request", "POST", "/ok", "--body-file", "/no/such/file"], "no such file"],
+  ])("sends nothing and exits 2: api %p", async (tail, message) => {
+    const host = transport("internal", [])
+    const d = deps(host)
+    expect(await run(["api", ...tail], d)).toBe(EXIT_USAGE)
+    expect(host.calls).toEqual([])
+    expect(d.out.stderr.join("\n").toLowerCase()).toContain(message.toLowerCase())
+  })
+
+  it("maps a call it refused itself to a usage error, without sending the caller to the host", async () => {
+    for (const tail of [
+      ["session_list", "--all", "--max-pages", "0"],
+      ["session_list", "--idempotency-key", "not-a-uuid"],
+    ]) {
+      const host = transport("internal", [])
+      const d = deps(host)
+      expect(await run(["api", "call", ...tail, "--json"], d)).toBe(EXIT_USAGE)
+      expect(host.calls).toEqual([])
+      const failure = JSON.parse(d.out.stderr[0]!) as { exitCode: number; fix: string[] }
+      expect(failure.exitCode).toBe(EXIT_USAGE)
+      expect(failure.fix.join(" ")).not.toContain("host show")
+    }
+    // The host's own 400 stays a failed call.
+    const d = deps(
+      transport("internal", [{ ok: false, cause: "invalid-request", status: 400, message: "no" }])
+    )
+    expect(await run(["api", "call", "session_list"], d)).toBe(EXIT_FAILURE)
+  })
+})
+
+describe("--wire", () => {
+  const internalOnly = API_COMMANDS.find((entry) => !entry.wires.includes("http"))!
+
+  it.each(["describe", "schema"])(
+    "refuses a wire that does not carry the command: %s",
+    async (sub) => {
+      const d = deps(null)
+      expect(await run(["api", sub, internalOnly.name, "--wire", "http", "--json"], d)).toBe(
+        EXIT_USAGE
+      )
+      expect(d.out.stdout).toBe("")
+      expect(d.out.stderr.join("\n")).toContain("--wire internal")
+    }
+  )
+
+  it("prints parseable JSON for every command on every wire it has", async () => {
+    for (const entry of API_COMMANDS) {
+      for (const wire of entry.wires) {
+        const d = deps(null)
+        expect(await run(["api", "schema", entry.name, "--wire", wire, "--json"], d)).toBe(EXIT_OK)
+        expect(typeof JSON.parse(d.out.stdout)).toBe("object")
+      }
+    }
   })
 })
 
@@ -179,7 +312,21 @@ describe("api describe and schema", () => {
     await run(["api", "schema", "adapter_update_policy", "--template", "--format", "pretty"], d)
     const template = JSON.parse(d.out.stdout) as Record<string, unknown>
     expect(template.id).toBe("")
-    expect(template.defaultMode).toBe("auto")
+    expect(template).not.toHaveProperty("defaultMode")
+    // What the template leaves out is named beside it, not inside the JSON.
+    expect(d.out.stderr.join("")).toMatch(/^optional fields: .*\bdefaultMode\b/)
+  })
+
+  it("describes whether a command pages and how much of its result is typed", async () => {
+    const describe = async (name: string) => {
+      const d = deps(null)
+      await run(["api", "describe", name, "--format", "raw"], d)
+      return JSON.parse(d.out.stdout) as { pages: string; result: string }
+    }
+    expect((await describe("memory_list")).pages).toContain("--all")
+    expect((await describe("agent_interrupt")).pages).toBe("no")
+    expect((await describe("agent_interrupt")).result).toBe("fields")
+    expect((await describe("backup_export")).result).toMatch(/^open: \S/)
   })
 
   it("prints the complete input schema without --template", async () => {
@@ -362,6 +509,17 @@ describe("api call", () => {
         bogus
       )
     ).not.toBe(EXIT_OK)
+  })
+
+  it("--strict-output says which results the contract leaves open", async () => {
+    const strict = async (name: string, result: unknown) => {
+      const d = deps(transport("internal", [{ ok: true, result }]))
+      const code = await run(["api", "call", name, "--strict-output", "--json"], d)
+      return { code, note: d.out.stderr.join("") }
+    }
+    const open = await strict("backup_export", { anything: true })
+    expect(open.code).toBe(EXIT_OK)
+    expect(open.note).toContain("[strict-output] not fully checked, the result schema is open: ")
   })
 
   it("follows an accepted call under --wait", async () => {
@@ -578,6 +736,52 @@ describe("complete API workflows", () => {
     expect(host.calls).toHaveLength(0)
     expect(JSON.parse(d.out.stderr[0])).toMatchObject({ ok: false, cause: "invalid-request" })
   })
+  it("bounds each page on its own unless a total is given", async () => {
+    const { command, plan } = pagedCommand()
+    const paged = () => {
+      const host = transport("internal", [])
+      const tokens = ["p2", "p3", ""]
+      host.execute = async (name, body, options) => {
+        host.calls.push({ kind: "execute", name, body, options })
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        return {
+          ok: true,
+          result: { [plan.list]: [host.calls.length], [plan.continuation]: tokens.shift() },
+        }
+      }
+      return host
+    }
+    const line = ["api", "call", command, "--data", requiredBody(command), "--all", "--json"]
+    const d = deps(paged())
+    expect(await run([...line, "--timeout", "45ms"], d)).toBe(EXIT_OK)
+    expect(JSON.parse(d.out.stdout)[plan.list]).toEqual([1, 2, 3])
+    const bounded = deps(paged())
+    expect(await run([...line, "--total-timeout", "30ms"], bounded)).toBe(EXIT_FAILURE)
+    expect(JSON.parse(bounded.out.stderr[0]!).cause).toBe("timeout")
+  })
+  it("writes items as their page arrives under --jsonl, and nothing else", async () => {
+    const { command, plan } = pagedCommand()
+    const host = transport("internal", [
+      { ok: true, result: { [plan.list]: [{ a: 1 }, { a: 2 }], [plan.continuation]: "n" } },
+      { ok: false, cause: "network", message: "lost" },
+    ])
+    const d = deps(host)
+    const line = ["api", "call", command, "--data", requiredBody(command), "--all", "--jsonl"]
+    expect(await run(line, d)).toBe(EXIT_FAILURE)
+    expect(d.out.stdout).toBe('{"a":1}\n{"a":2}\n')
+  })
+  it("names the operation the host accepted when following it fails", async () => {
+    const host = transport("internal", [
+      { ok: true, accepted: true, operationId: "op-42", result: { id: "op-42", done: false } },
+      { ok: false, cause: "failed", status: 503, message: "unavailable" },
+    ])
+    const d = deps(host, { sleep: async () => {} })
+    expect(await run(["api", "call", "session_list", "--wait", "--json"], d)).toBe(EXIT_FAILURE)
+    const failure = JSON.parse(d.out.stderr[0]!)
+    expect(failure.diagnostics.operationId).toBe("op-42")
+    expect(failure.fix.join("\n")).toContain("api request GET /internal/operations/op-42")
+    expect(host.calls.filter((call) => call.kind === "execute")).toHaveLength(1)
+  })
   it("aggregates bounded page-token pages", async () => {
     const host = transport("internal", [
       { ok: true, result: { items: [{ id: "a" }], nextPageToken: "b" } },
@@ -673,7 +877,16 @@ describe("file, stream and script boundaries", () => {
   afterEach(() => fs.rmSync(directory, { recursive: true, force: true }))
   it("writes byte responses atomically and preserves an existing file on failure", async () => {
     const target = path.join(directory, "file.bin")
-    const first = deps(transport("internal", [{ ok: true, result: Buffer.from([0, 255, 10]) }]))
+    const streaming = (chunks: number[][], end: CommandOutcome) => {
+      const host = transport("internal", [])
+      host.request = async (_method, _route, _body, options) => {
+        expect(options?.responseMode).toBe("stream")
+        for (const chunk of chunks) await options?.onChunk?.(Uint8Array.from(chunk))
+        return end
+      }
+      return deps(host)
+    }
+    const first = streaming([[0, 255], [10]], { ok: true, result: { bytes: 3 } })
     expect(
       await run(
         ["api", "request", "GET", "/download", "--response", "bytes", "--save", target],
@@ -681,7 +894,7 @@ describe("file, stream and script boundaries", () => {
       )
     ).toBe(0)
     expect(fs.readFileSync(target)).toEqual(Buffer.from([0, 255, 10]))
-    const second = deps(transport("internal", [{ ok: false, cause: "network", message: "lost" }]))
+    const second = streaming([[1, 2, 3]], { ok: false, cause: "network", message: "lost" })
     expect(
       await run(
         ["api", "request", "GET", "/download", "--response", "bytes", "--save", target],
@@ -690,6 +903,32 @@ describe("file, stream and script boundaries", () => {
     ).not.toBe(0)
     expect(fs.readFileSync(target)).toEqual(Buffer.from([0, 255, 10]))
     expect(fs.readdirSync(directory)).toEqual(["file.bin"])
+  })
+  it("keeps the saved file when a JSON answer is cut short", async () => {
+    const server = http.createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "application/json", "content-length": "4096" })
+      response.write('{"items":[1,')
+      setTimeout(() => response.destroy(), 5)
+    })
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    const { port } = server.address() as import("node:net").AddressInfo
+    const target = path.join(directory, "prior.json")
+    fs.writeFileSync(target, '{"kept":true}')
+    const host = internalTransport({ endpoint: `http://127.0.0.1:${port}`, serviceToken: "s" })
+    try {
+      const d = deps(null, { connect: async () => ({ ok: true, transport: host }) })
+      expect(await run(["api", "request", "GET", "/cut", "--save", target, "--json"], d)).toBe(
+        EXIT_FAILURE
+      )
+      expect(JSON.parse(d.out.stderr[0]!)).toMatchObject({ ok: false, cause: "network" })
+      expect(await run(["api", "call", "plugin_list", "--json"], d)).toBe(EXIT_FAILURE)
+      expect(d.out.stdout).toBe("")
+      expect(fs.readFileSync(target, "utf8")).toBe('{"kept":true}')
+      expect(fs.readdirSync(directory)).toEqual(["prior.json"])
+    } finally {
+      server.closeAllConnections()
+      await new Promise((resolve) => server.close(resolve))
+    }
   })
   it("sends raw file bytes and encodes multipart uploads with a boundary", async () => {
     const file = path.join(directory, "source.bin")
@@ -714,7 +953,9 @@ describe("file, stream and script boundaries", () => {
         d
       )
     ).toBe(0)
-    expect(host.calls[0].options?.rawBody).toEqual(Buffer.from([0, 255, 10]))
+    const sent = async (index: number) =>
+      Buffer.from(await (host.calls[index].options!.rawBody as Blob).arrayBuffer())
+    expect(await sent(0)).toEqual(Buffer.from([0, 255, 10]))
     expect(
       await run(
         [
@@ -723,17 +964,21 @@ describe("file, stream and script boundaries", () => {
           "POST",
           "/upload",
           "--multipart",
-          JSON.stringify({ file: `@${file}`, label: "sample" }),
+          JSON.stringify({ file: `@${file}`, 'la"bel': "sample" }),
         ],
         d
       )
     ).toBe(0)
-    expect(host.calls[1].options?.headers?.["content-type"]).toContain(
-      "multipart/form-data; boundary="
-    )
-    expect(
-      Buffer.from(host.calls[1].options!.rawBody as Uint8Array).includes(Buffer.from([0, 255, 10]))
-    ).toBe(true)
+    const type = host.calls[1].options!.headers!["content-type"]!
+    expect(type).toContain("multipart/form-data; boundary=")
+    // Read back by the platform's own form parser.
+    const form = await new Response(new Uint8Array(await sent(1)), {
+      headers: { "content-type": type },
+    }).formData()
+    expect(form.get('la"bel')).toBe("sample")
+    const upload = form.get("file") as File
+    expect(upload.name).toBe("source.bin")
+    expect(Buffer.from(await upload.arrayBuffer())).toEqual(Buffer.from([0, 255, 10]))
   })
   it("keeps raw HTTP Problem metadata in JSON failures", async () => {
     const d = deps(
@@ -825,7 +1070,8 @@ describe("file, stream and script boundaries", () => {
     const file = path.join(directory, "cursor.json")
     const host = transport("internal", [])
     const watch = jest.fn(async (options: import("../api/events").WatchOptions) => {
-      options.onEvent({ type: "a", seq: 7, payload: "event" })
+      await options.onEvent({ type: "a", seq: 7, payload: "event" })
+      options.onCursor?.(7)
       return { ok: true as const, result: { count: 1 } }
     })
     const d = deps({ ...host, watch })
@@ -835,6 +1081,38 @@ describe("file, stream and script boundaries", () => {
     expect(JSON.parse(fs.readFileSync(file, "utf8"))).toMatchObject({ seq: 7, host: host.label })
     const other = deps({ ...host, label: "other Host", watch })
     expect(await run(["api", "events", "--channels", "a", "--cursor-file", file], other)).toBe(2)
+    expect(watch).toHaveBeenCalledTimes(1)
+  })
+  it("leaves a place to resume from after a watch that saw no event", async () => {
+    const file = path.join(directory, "cursor.json")
+    const since: Array<number | undefined> = []
+    const watch = jest.fn(async (options: import("../api/events").WatchOptions) => {
+      since.push(options.since)
+      options.onCursor?.(41)
+      return { ok: false as const, cause: "timeout" as const, message: "stopped" }
+    })
+    const d = deps({ ...transport("internal", []), watch })
+    const line = ["api", "events", "--channels", "b,a", "--cursor-file", file]
+    expect(await run(line, d)).toBe(EXIT_FAILURE)
+    expect(JSON.parse(fs.readFileSync(file, "utf8"))).toMatchObject({
+      seq: 41,
+      channels: ["a", "b"],
+    })
+    await run(["api", "events", "--channels", "a,b", "--cursor-file", file], d)
+    expect(since).toEqual([undefined, 41])
+  })
+  it("does not lend one subscription's position to another", async () => {
+    const file = path.join(directory, "cursor.json")
+    const watch = jest.fn(async (options: import("../api/events").WatchOptions) => {
+      options.onCursor?.(90)
+      return { ok: true as const, result: {} }
+    })
+    const d = deps({ ...transport("internal", []), watch })
+    await run(["api", "events", "--channels", "fast", "--cursor-file", file], d)
+    expect(await run(["api", "events", "--channels", "slow", "--cursor-file", file], d)).toBe(
+      EXIT_USAGE
+    )
+    expect(d.out.stderr.join("\n")).toContain("different --channels set")
     expect(watch).toHaveBeenCalledTimes(1)
   })
 })

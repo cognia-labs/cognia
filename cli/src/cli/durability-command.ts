@@ -45,9 +45,9 @@ export async function durabilityCommand(args: ParsedArgs, deps: DurabilityDeps):
   const json = boolFlag(args, "json")
   const verb = args.positionals[0] ?? args.subcommand
 
-  if (!verb || verb === "help") {
+  if (!verb || verb === "help" || args.help) {
     out.write(DURABILITY_HELP)
-    return verb ? 0 : 2
+    return verb || args.help ? 0 : 2
   }
 
   const explicitRoot = stringFlag(args, "root")

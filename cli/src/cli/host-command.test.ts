@@ -67,6 +67,16 @@ describe("help and paths", () => {
     expect(d.out.stdout).toBe(HOST_HELP)
   })
 
+  it("fails as one JSON object on stderr when JSON was asked for", async () => {
+    for (const flags of [["--json"], ["--format", "raw"]]) {
+      const d = deps()
+      const code = await run(["host", "show", "--host", "nosuch", ...flags], d)
+      expect(code).not.toBe(EXIT_OK)
+      expect(d.out.stdout).toBe("")
+      expect(JSON.parse(d.out.stderr.join(""))).toMatchObject({ ok: false, exitCode: code })
+    }
+  })
+
   it("names both files and which one a write would land in", async () => {
     const d = deps()
     await run(["host", "path", "--format", "raw"], d)
