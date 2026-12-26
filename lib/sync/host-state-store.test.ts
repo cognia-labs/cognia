@@ -48,6 +48,7 @@ import {
   HOST_STATE_ENDED_TURN_MEMORY,
   markHostStateBroadcast,
   markHostStateDispatch,
+  HOST_STATE_LEASE_TTL_MS,
   markHostStateSummary,
   nextEndedTurns,
   ownedSessionSeed,
@@ -583,6 +584,20 @@ describe("HostState durable store", () => {
         },
         now: 51_001,
       })
+    ).rejects.toThrow("stale_host_generation")
+  })
+
+  it("renews a lease that lapsed while the computer slept, unless another owner took over", async () => {
+    await acquireHostStateLease({ hostId: scope.hostId, ownerId: "brain-a", now: 0 })
+    const woken = 3_600_000
+    await expect(
+      renewHostStateLease({ ownerId: "brain-a", hostGeneration: 1, now: woken })
+    ).resolves.toMatchObject({ hostGeneration: 1, leaseExpiresAt: woken + HOST_STATE_LEASE_TTL_MS })
+
+    const taken = woken + HOST_STATE_LEASE_TTL_MS
+    await acquireHostStateLease({ hostId: scope.hostId, ownerId: "brain-b", now: taken })
+    await expect(
+      renewHostStateLease({ ownerId: "brain-a", hostGeneration: 1, now: taken })
     ).rejects.toThrow("stale_host_generation")
   })
 

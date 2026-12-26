@@ -12,8 +12,8 @@
  *
  * Every piece here already existed and is reused unchanged —
  * `resolveProjectsRoot` → `proposeWorkspacePath` → `createWorkspaceFromScratch`
- * → `openPathAsWorkspace`. What was missing was a caller that runs them without
- * a human clicking.
+ * → `registerApprovedWorkspaceOnHost`. What was missing was a caller that runs
+ * them without a human clicking.
  *
  * A NEW workspace, never a root grafted onto Default: workspace trust resolves
  * through `session.projectId`, and every pre-existing session is attributed to
@@ -25,11 +25,14 @@
  */
 
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
-import { createApprovedWorkspaceDir, initApprovedGitRepository } from "./host-approved-fs"
+import {
+  createApprovedWorkspaceDir,
+  initApprovedGitRepository,
+  registerApprovedWorkspaceOnHost,
+} from "./host-approved-fs"
 import { trustWorkspaceRoot } from "./trust-actions"
 import { useProjectStore } from "@/stores/project/project-store"
 import { createWorkspaceFromScratch, type CreateWorkspaceDeps } from "./create-workspace"
-import { openPathAsWorkspace } from "./open-folder"
 import { resolveProjectsRoot } from "./projects-root"
 import { primaryRootOf } from "./roots"
 
@@ -148,7 +151,9 @@ export function defaultEnsureDefaultWorkspaceDeps(
     // `interactive_approval_required`.
     createDir: createApprovedWorkspaceDir,
     initGit: initApprovedGitRepository,
-    openAsWorkspace: openPathAsWorkspace,
+    // A paired client may not create a `projects` row of its own, so the Host
+    // registers the folder and the client mirrors that row.
+    openAsWorkspace: registerApprovedWorkspaceOnHost,
     trust: async (path) => {
       await trustWorkspaceRoot(path)
     },

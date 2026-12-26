@@ -4,11 +4,15 @@ import {
   applyProjectMutate,
   canTransferProject,
   handoffProject,
+  loadProjectMutateStore,
   parseProjectMutate,
   transferredProject,
   type ProjectMutateStore,
   type TransferredProject,
 } from "./project-transfer"
+import { getDb } from "@/lib/db/schema"
+import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { useProjectStore } from "@/stores/project/project-store"
 
 const repository = { remoteUrl: "https://github.com/acme/app.git", capturedAt: 7 }
 
@@ -161,5 +165,34 @@ describe("applyProjectMutate", () => {
       )
     ).resolves.toEqual({ id: "host-canonical-id", created: false })
     expect(created).toHaveLength(0)
+  })
+})
+
+describe("loadProjectMutateStore", () => {
+  const fixture = createDbTestFixture()
+  const initial = useProjectStore.getState()
+  beforeAll(fixture.initialize)
+  afterAll(fixture.dispose)
+  beforeEach(async () => {
+    await fixture.restore()
+    // A headless Host: no UI has hydrated the store.
+    useProjectStore.setState({ ...initial, projects: [], loaded: false }, true)
+  })
+
+  it("has written the workspace by the time it answers that it was created", async () => {
+    await expect(applyProjectMutate(args())).resolves.toEqual({ id: "project-app", created: true })
+    expect(await getDb().projects.get("project-app")).toMatchObject({ name: "App", repository })
+
+    await expect(applyProjectMutate(args({}, { name: "Renamed" }))).resolves.toEqual({
+      id: "project-app",
+      created: false,
+    })
+    expect(await getDb().projects.get("project-app")).toMatchObject({ name: "Renamed" })
+  })
+
+  it("finds a workspace an earlier run of the Host stored", async () => {
+    await getDb().projects.put(project({ id: "stored" }))
+    const store = await loadProjectMutateStore()
+    expect(store.findByPrimaryRoot?.("/Users/me/app/")?.id).toBe("stored")
   })
 })

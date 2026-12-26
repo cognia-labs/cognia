@@ -535,6 +535,13 @@ function sessionProjectionMetadata(session: ChatSession) {
   }
 }
 
+/**
+ * Extend the lease of the owner that still holds this generation, also after it
+ * lapsed: a computer that slept longer than the TTL wakes with an expired lease,
+ * and refusing it there left the Host refusing every action until a restart.
+ * Taking a lapsed lease over always starts a new generation, so an unchanged
+ * owner and generation prove that nobody did.
+ */
 export async function renewHostStateLease(input: {
   ownerId: string
   hostGeneration: number
@@ -550,7 +557,6 @@ export async function renewHostStateLease(input: {
     if (current.hostGeneration !== input.hostGeneration || current.leaseOwnerId !== input.ownerId) {
       throw new HostStateStoreError("stale_host_generation")
     }
-    if (current.leaseExpiresAt <= now) throw new HostStateStoreError("host_state_lease_expired")
     const renewed = { ...current, leaseExpiresAt: now + ttlMs, updatedAt: now }
     await db.hostStateMeta.put(renewed)
     return renewed

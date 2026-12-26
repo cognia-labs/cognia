@@ -571,11 +571,15 @@ export async function updateSession(
   })
 }
 
-/** Rebinding explicitly discards Host-owned runtime and working-copy handles. */
+/**
+ * Rebinding explicitly discards Host-owned runtime and working-copy handles.
+ * `keepWorkspace` is for a first binding to the Host that already owns those
+ * handles: the row's execution context, folder and resume ids stay as they are.
+ */
 export async function updateSessionHostBinding(
   id: string,
   hostBinding: NonNullable<ChatSession["hostBinding"]>,
-  options: { onlyIfUnbound?: boolean } = {}
+  options: { onlyIfUnbound?: boolean; keepWorkspace?: boolean } = {}
 ): Promise<void> {
   const db = getDb()
   await db.transaction("rw", db.sessions, async () => {
@@ -583,6 +587,10 @@ export async function updateSessionHostBinding(
     if (!previous) throw new Error("Session no longer exists")
     if (getDb() !== db) throw new Error("Session database changed")
     if (options.onlyIfUnbound && previous.hostBinding) return
+    if (options.keepWorkspace && !previous.hostBinding) {
+      await updateSession(id, { hostBinding })
+      return
+    }
     const changed = previous.hostBinding
       ? !sameTaskWorkspaceOrigin(previous.hostBinding.origin, hostBinding.origin) ||
         previous.hostBinding.workspaceRoot !== hostBinding.workspaceRoot

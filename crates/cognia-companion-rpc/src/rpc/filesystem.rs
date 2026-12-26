@@ -869,27 +869,7 @@ pub(super) async fn dispatch(
                     ),
                 );
             tokio::task::spawn_blocking(move || {
-                cognia_task_workspace_host::host_surface::begin_hosted_turn(
-                    input.session_id.clone(),
-                    cognia_task_workspace_host::host_surface::TaskWorkspaceTurnEnvelope {
-                        task_id: input.task_id,
-                        run_id: input.run_id,
-                        parent_run_id: input.parent_run_id,
-                        workspace_root: input.workspace_root,
-                        base: input.base,
-                        agent_id: input.agent_id,
-                        agent_kind: input.agent_kind,
-                        workspace_key: input.workspace_key,
-                        execution_run_id: input.execution_run_id,
-                        trace_id: input.trace_id,
-                        turn_id: input.turn_id,
-                        attempt_id: input.attempt_id,
-                        provider_attempt_id: input.provider_attempt_id,
-                        surface: input.surface,
-                        tracking_policy: input.tracking_policy,
-                    },
-                    sink,
-                )
+                cognia_task_workspace_host::host_surface::begin_hosted_run(input, sink)
             })
             .await
             .map_err(|error| RpcError::internal(error.to_string()))?

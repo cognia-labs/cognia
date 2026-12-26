@@ -461,7 +461,6 @@ pub fn begin_hosted_turn(
     envelope: TaskWorkspaceTurnEnvelope,
     sink: Arc<dyn TaskWorkspaceEventSink>,
 ) -> Result<TaskRun, String> {
-    let service = service()?;
     let input = BeginTaskRun {
         observe_in_place: false,
         task_id: envelope.task_id,
@@ -481,6 +480,17 @@ pub fn begin_hosted_turn(
         surface: envelope.surface,
         tracking_policy: envelope.tracking_policy,
     };
+    begin_hosted_run(input, sink)
+}
+
+/// Start the run a paired client asked for. The request reaches the service
+/// whole: a field left out here answers a different request, as when a dropped
+/// `observe_in_place` turned every Local turn of a device into a working copy.
+pub fn begin_hosted_run(
+    input: BeginTaskRun,
+    sink: Arc<dyn TaskWorkspaceEventSink>,
+) -> Result<TaskRun, String> {
+    let service = service()?;
     begin_and_watch(&service, input, move |service, run| {
         service.watch_run(&run.run_id, sink)
     })
@@ -3498,6 +3508,29 @@ mod tests {
         assert_eq!(first, second);
         assert_eq!(second.state, RunState::Running);
         task_workspace_stop_watch(second.run_id).unwrap();
+    }
+
+    #[test]
+    fn hosted_run_keeps_a_local_turn_in_the_chosen_folder() {
+        let _guard = test_guard();
+        let data = TempDir::new().unwrap();
+        let workspace = TempDir::new().unwrap();
+        install(data.path().to_path_buf()).unwrap();
+
+        let mut input = begin_input(&workspace, "run-observed");
+        input.observe_in_place = true;
+        input.base = cognia_task_workspace::WorkspaceBaseSpec::WorkingState;
+        let run = begin_hosted_run(input, Arc::new(NoopSink)).unwrap();
+
+        assert_eq!(
+            run.isolation_kind,
+            cognia_task_workspace::IsolationKind::Observed
+        );
+        assert_eq!(
+            PathBuf::from(&run.execution_root),
+            workspace.path().canonicalize().unwrap()
+        );
+        task_workspace_stop_watch(run.run_id).unwrap();
     }
 
     #[test]

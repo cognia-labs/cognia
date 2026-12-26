@@ -583,6 +583,29 @@ describe("createSession — without default preset", () => {
     expect(saved?.executionContext).toBeUndefined()
     expect(saved?.projectId).toBe(session.projectId)
   })
+
+  it("keeps the workspace only on a first binding that asks for it", async () => {
+    const executionContext = {
+      location: "local" as const,
+      projectId: "p",
+      projectRoot: "/a/repo",
+      taskWorkspace: { taskId: "t", workspaceKey: "w" },
+    }
+    const session = await createSession({ title: "First", executionContext })
+    const binding = (hostId: string, workspaceRoot: string) => ({
+      origin: { kind: "remote" as const, hostId },
+      workspaceRoot,
+    })
+    await updateSessionHostBinding(session.id, binding("a", "/a/repo"), { keepWorkspace: true })
+    const first = await getSession(session.id)
+    expect(first).toMatchObject({ executionContext, hostBinding: binding("a", "/a/repo") })
+    expect(first?.workingDir).toBeUndefined()
+
+    await updateSessionHostBinding(session.id, binding("b", "/b/repo"), { keepWorkspace: true })
+    const rebound = await getSession(session.id)
+    expect(rebound?.executionContext).toBeUndefined()
+    expect(rebound?.workingDir).toBe("/b/repo")
+  })
 })
 
 describe("createSession — default thinking level", () => {

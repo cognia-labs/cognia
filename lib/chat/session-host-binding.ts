@@ -24,6 +24,8 @@ import { isTauri, isHeadlessHost } from "@/lib/platform/detect"
 import { isStandaloneChatMode } from "@/lib/runtime/standalone-mode"
 import { resolveSessionWorkspaceRoot } from "@/lib/task-workspace/session-execution-context"
 import { resolveEffectiveCwdForSession } from "@/lib/chat/session-effective-cwd"
+import { isDescendant } from "@/lib/agents/instructions/paths"
+import { PAIRED_HOST_REF_PREFIX } from "@/lib/remote-host/target-transport"
 
 export type SessionHostBinding = NonNullable<ChatSession["hostBinding"]>
 export type SessionHostDecision = "bind" | "ok" | "switch-required" | "host-unavailable"
@@ -204,6 +206,34 @@ export function registerSessionHostPromptHandler(handler: SessionHostPromptHandl
   }
 }
 
+/**
+ * The workspace an unbound session already has on the paired Host this client is
+ * a window of, or `null` when it names none that Host opens to this device.
+ *
+ * Such a client keeps one database per Host, so the row's execution context was
+ * made on, or synced from, that very Host. A Host reached through the registry
+ * (`activeHostId`) shares the desktop's own database, where a context names
+ * folders of this machine, so nothing is taken from it.
+ */
+async function pairedHostWorkspace(
+  session: ChatSession,
+  origin: TaskWorkspaceOrigin,
+  roots: readonly string[]
+): Promise<{ root?: string } | null> {
+  if (origin.kind !== "remote" || !origin.hostId.startsWith(PAIRED_HOST_REF_PREFIX)) return null
+  const context = session.executionContext
+  // The folder is on a third machine the Host reaches; no root of the Host names it.
+  if (context?.workspaceBinding?.kind === "ssh") return {}
+  // The source folder, never the working copy: the copy is resolved from the
+  // context at each send, and the Host lists only source folders.
+  const root = context
+    ? context.workspaceBinding?.kind === "managed"
+      ? context.managedWorkspace?.localRoot
+      : context.projectRoot
+    : await resolveEffectiveCwdForSession(session)
+  return root && roots.some((candidate) => isDescendant(candidate, root)) ? { root } : null
+}
+
 /** Await a user choice before admission; re-read all authority after every await. */
 export async function guardSessionHostSend(
   sessionId: string,
@@ -229,18 +259,21 @@ export async function guardSessionHostSend(
         : session.workingDir
       if (active.kind === "local")
         root ??= (await resolveEffectiveCwdForSession(session)) ?? undefined
+      let keepWorkspace = false
       if (active.kind === "remote") {
         const roots = sessionHostLiveState(active).online
           ? await sessionHostWorkspaceRoots(active).catch(() => [])
           : []
-        root = roots.includes(root ?? "") ? root : roots[0]
+        const own = await pairedHostWorkspace(session, active, roots)
+        keepWorkspace = own !== null
+        root = own ? own.root : roots.includes(root ?? "") ? root : roots[0]
       }
       if (getDb() !== db || !sameTaskWorkspaceOrigin(active, captureTaskWorkspaceOrigin()))
         return false
       await updateSessionHostBinding(
         sessionId,
         { origin: active, ...(root ? { workspaceRoot: root } : {}) },
-        { onlyIfUnbound: true }
+        { onlyIfUnbound: true, keepWorkspace }
       )
       continue
     }

@@ -1,5 +1,6 @@
 import {
   assessSessionHostBinding,
+  guardSessionHostSend,
   sessionHostLiveState,
   sessionHostWorkspaceRoots,
   switchSessionHostTarget,
@@ -14,6 +15,9 @@ import {
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
 import { isStandaloneChatMode } from "@/lib/runtime/standalone-mode"
 import type { ExecutionHostSwitch } from "@/hooks/devices/use-execution-host-switch"
+import { getDb } from "@/lib/db/schema"
+import { createDbTestFixture } from "@/lib/db/test-fixture"
+import type { ChatSession } from "@cognia/agent-config-types"
 
 jest.mock("@/lib/platform/detect", () => ({
   ...jest.requireActual("@/lib/platform/detect"),
@@ -200,5 +204,127 @@ describe("guarded switch completion", () => {
     const switched = switchSessionHostTarget(a, request)
     await jest.advanceTimersByTimeAsync(30_000)
     expect(await switched).toBe(false)
+  })
+})
+
+describe("the first binding on a paired client", () => {
+  const paired = { kind: "remote" as const, hostId: "companion:paired" }
+  const fixture = createDbTestFixture({ seeded: false })
+  beforeAll(fixture.initialize)
+  afterAll(fixture.dispose)
+  beforeEach(async () => {
+    await fixture.restore()
+    jest.mocked(captureTaskWorkspaceOrigin).mockReturnValue(paired)
+    jest.mocked(callTaskWorkspaceOrigin).mockResolvedValue({
+      roots: [{ path: "/host/workspaces", source: "headless-workspaces-dir" }],
+    })
+    setRuntimeSnapshot({
+      target: { kind: "companion", id: "paired", platform: "web", hostKind: "cloud" },
+      connectionState: "online",
+      vaultState: "unlocked",
+      host: { compatible: true, operations: ["agent_send"] },
+    })
+  })
+  afterEach(() => {
+    __resetRuntimeSnapshotForTesting()
+    jest.mocked(captureTaskWorkspaceOrigin).mockReturnValue(local)
+    jest.mocked(callTaskWorkspaceOrigin).mockReset()
+    useRemoteHostStore.setState({ hosts: [] })
+  })
+
+  const taskWorkspace = { taskId: "t", workspaceKey: "w" }
+  const inProject = {
+    location: "local" as const,
+    projectId: "project-app",
+    projectRoot: "/host/workspaces/app",
+    taskWorkspace,
+  }
+  async function bindFirst(
+    fields: Partial<ChatSession>,
+    origin: typeof paired | typeof a = paired
+  ): Promise<ChatSession> {
+    await getDb().sessions.put({ id: "s", title: "S", createdAt: 1, updatedAt: 1, ...fields })
+    expect(await guardSessionHostSend("s", async () => false)).toEqual(origin)
+    return (await getDb().sessions.get("s"))!
+  }
+
+  it("keeps the workspace and the engine conversation the session has on that Host", async () => {
+    const engineSession = { engine: "claude-agent-sdk" as const, nativeId: "host-sdk" }
+    const saved = await bindFirst({ executionContext: inProject, engineSession })
+    expect(saved).toMatchObject({
+      executionContext: inProject,
+      engineSession,
+      hostBinding: { origin: paired, workspaceRoot: "/host/workspaces/app" },
+    })
+    expect(saved.workingDir).toBeUndefined()
+  })
+
+  it("names the source folder of a session that runs in a working copy", async () => {
+    const executionContext = {
+      ...inProject,
+      location: "managedWorktree" as const,
+      execution: {
+        mode: "managed" as const,
+        base: { kind: "workingState" as const },
+        bundleId: "bundle",
+        roots: [
+          {
+            logicalRootId: "r",
+            role: "primary" as const,
+            aliasPath: "/host/data/executions/bundle",
+            workspaceId: "ws",
+          },
+        ],
+      },
+    }
+    const saved = await bindFirst({ executionContext })
+    expect(saved.executionContext).toEqual(executionContext)
+    expect(saved.hostBinding?.workspaceRoot).toBe("/host/workspaces/app")
+  })
+
+  it("keeps the folder made for a session without a project folder", async () => {
+    const localRoot = "/host/workspaces/managed-workspaces/s"
+    const executionContext = {
+      ...inProject,
+      location: "managedWorktree" as const,
+      projectRoot: localRoot,
+      workspaceBinding: { kind: "managed" as const, workspaceId: "managed-s" },
+      managedWorkspace: { availability: "available" as const, localRoot },
+    }
+    const saved = await bindFirst({ executionContext })
+    expect(saved.executionContext).toEqual(executionContext)
+    expect(saved.hostBinding?.workspaceRoot).toBe(localRoot)
+  })
+
+  it("keeps an SSH workspace, whose folder no root of the Host names", async () => {
+    const executionContext = {
+      ...inProject,
+      projectRoot: "/srv/on-the-other-machine",
+      workspaceBinding: { kind: "ssh" as const } as never,
+    }
+    const saved = await bindFirst({ executionContext })
+    expect(saved.executionContext).toEqual(executionContext)
+    expect(saved.hostBinding).toEqual({ origin: paired })
+  })
+
+  it("takes a folder the Host opens to this device when the session names none of them", async () => {
+    const saved = await bindFirst({
+      executionContext: { ...inProject, projectRoot: "/elsewhere/app" },
+    })
+    expect(saved.executionContext).toBeUndefined()
+    expect(saved).toMatchObject({
+      workingDir: "/host/workspaces",
+      hostBinding: { origin: paired, workspaceRoot: "/host/workspaces" },
+    })
+  })
+
+  it("carries no folder of this machine onto a Host from the registry", async () => {
+    jest.mocked(captureTaskWorkspaceOrigin).mockReturnValue(a)
+    useRemoteHostStore.setState({
+      hosts: [{ id: "a", connectionState: "ready", capabilities: ["sidecar"] } as never],
+    })
+    const saved = await bindFirst({ executionContext: inProject }, a)
+    expect(saved.executionContext).toBeUndefined()
+    expect(saved.hostBinding).toEqual({ origin: a, workspaceRoot: "/host/workspaces" })
   })
 })

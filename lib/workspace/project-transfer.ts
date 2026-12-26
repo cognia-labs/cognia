@@ -169,8 +169,9 @@ export interface ProjectMutateStore {
   find(id: string): Project | undefined
   /** Optional root-path lookup so repeated remote workspace creation stays idempotent (C05). */
   findByPrimaryRoot?(path: string): Project | undefined
-  create(project: TransferredProject): void
-  update(project: TransferredProject): void
+  /** Awaited, so a real store resolves once the row is written: the answer says it exists. */
+  create(project: TransferredProject): unknown
+  update(project: TransferredProject): unknown
 }
 
 /**
@@ -184,7 +185,7 @@ export async function applyProjectMutate(
   const { project } = parseProjectMutate(raw)
   const target = store ?? (await loadProjectMutateStore())
   if (target.find(project.id)) {
-    target.update(project)
+    await target.update(project)
     return { id: project.id, created: false }
   }
   const primaryPath = (project.roots.find((root) => root.isPrimary) ?? project.roots[0])?.path
@@ -195,7 +196,7 @@ export async function applyProjectMutate(
       return { id: existingByRoot.id, created: false }
     }
   }
-  target.create(project)
+  await target.create(project)
   return { id: project.id, created: true }
 }
 
@@ -208,9 +209,14 @@ function rootsOf(project: TransferredProject): WorkspaceRoot[] {
   }))
 }
 
-/** The project store, loaded on first use: a pure caller does not need it. */
+/**
+ * The project store, loaded on first use: a pure caller does not need it. A
+ * headless Host has no UI that hydrates it, and an unhydrated store neither
+ * knows the workspaces it should find nor writes the ones it creates.
+ */
 export async function loadProjectMutateStore(): Promise<ProjectMutateStore> {
   const { useProjectStore } = await import("@/stores/project/project-store")
+  await useProjectStore.getState().load()
   return {
     find: (id) => useProjectStore.getState().projects.find((project) => project.id === id),
     findByPrimaryRoot: (path) => {
@@ -221,23 +227,21 @@ export async function loadProjectMutateStore(): Promise<ProjectMutateStore> {
         return rootPath ? stripTrailingSep(rootPath.trim()) === normalized : false
       })
     },
-    create: (project) => {
-      useProjectStore.getState().createProject({
+    create: (project) =>
+      useProjectStore.getState().createProjectDurably({
         id: project.id,
         name: project.name,
         description: project.description,
         roots: rootsOf(project),
         ...(project.repository ? { repository: project.repository } : {}),
-      })
-    },
-    update: (project) => {
-      useProjectStore.getState().updateProject(project.id, {
+      }),
+    update: (project) =>
+      useProjectStore.getState().updateProjectDurably(project.id, {
         name: project.name,
         description: project.description,
         roots: rootsOf(project),
         // A copy without a repository says nothing about one: keep the host's.
         ...(project.repository ? { repository: project.repository } : {}),
-      })
-    },
+      }),
   }
 }

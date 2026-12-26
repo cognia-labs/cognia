@@ -1,10 +1,16 @@
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import {
   DEFAULT_WORKSPACE_FOLDER_NAME,
+  defaultEnsureDefaultWorkspaceDeps,
   ensureDefaultWorkspace,
   isAutoProvisionEnabled,
   type EnsureDefaultWorkspaceDeps,
 } from "./ensure-default-workspace"
+import {
+  createApprovedWorkspaceDir,
+  initApprovedGitRepository,
+  registerApprovedWorkspaceOnHost,
+} from "./host-approved-fs"
 
 function project(overrides: Partial<Project> = {}): Project {
   return {
@@ -184,5 +190,16 @@ describe("automatic provisioning kill switch", () => {
       isEnabled: () => false,
     } as never)
     expect(outcome).toEqual({ kind: "existing", project: target })
+  })
+})
+
+it("registers the folder on the machine that owns it, as New workspace does", () => {
+  // A paired client may not add a workspace row itself. With the local-only
+  // open the folder was made on the Host and then dropped, so every
+  // conversation of a phone or browser started without a workspace.
+  expect(defaultEnsureDefaultWorkspaceDeps(null)).toMatchObject({
+    createDir: createApprovedWorkspaceDir,
+    initGit: initApprovedGitRepository,
+    openAsWorkspace: registerApprovedWorkspaceOnHost,
   })
 })
