@@ -5923,17 +5923,18 @@
       "oneOf": [
         {
           "type": "object",
-          "x-cognia-wire-source": "lib/companion/desktop-write-source.ts memoryListRpc",
-          "required": ["ok", "memories"],
+          "x-cognia-wire-source": "lib/companion/desktop-write-source.ts memoryListRpc, whose rows the Host wraps into the page envelope (bridged_page_result)",
+          "required": ["items"],
           "properties": {
-            "ok": {
-              "const": true
-            },
-            "memories": {
+            "items": {
               "type": "array",
               "items": {
                 "$ref": "#/$defs/MemoryWireRow"
               }
+            },
+            "nextPageToken": {
+              "type": "string",
+              "description": "Opaque. Hand back unchanged as `pageToken` to read the next page."
             }
           },
           "additionalProperties": false
@@ -9816,16 +9817,20 @@
     },
     "WorkflowRunList": {
       "type": "object",
-      "x-cognia-wire-source": "lib/companion/desktop-write-source.ts workflowRunList",
-      "required": ["runs"],
+      "x-cognia-wire-source": "lib/companion/desktop-write-source.ts workflowRunList, whose rows the Host wraps into the page envelope (bridged_page_result)",
+      "required": ["items"],
       "properties": {
-        "runs": {
+        "items": {
           "type": "array",
           "items": {
             "type": "object",
             "additionalProperties": true,
             "x-cognia-opaque-reason": "The row is owned by that domain and versioned with it; this plane owns the envelope around it, which is typed above."
           }
+        },
+        "nextPageToken": {
+          "type": "string",
+          "description": "Opaque. Hand back unchanged as `pageToken` to read the next page."
         }
       },
       "additionalProperties": false

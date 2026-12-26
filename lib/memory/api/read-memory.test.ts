@@ -1,8 +1,12 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+
 import {
   authorizeMemoryRead,
   countMemoriesExternal,
   getMemoryExternal,
   listMemoriesExternal,
+  MEMORY_LIST_MAX,
   narrowReaderToCaller,
 } from "./read-memory"
 import { localUserCaller } from "./caller"
@@ -199,6 +203,30 @@ describe("listMemoriesExternal", () => {
     mockListMemories.mockResolvedValue(Array.from({ length: 250 }, (_, i) => row({ id: `m-${i}` })))
     const result = await listMemoriesExternal({ limit: 10_000 }, localUserCaller())
     if (result.ok) expect(result.memories).toHaveLength(200)
+  })
+
+  it("pages through the rows the caller may see, counting only those", async () => {
+    mockResolvePolicy.mockResolvedValue({ canRecall: true, readableScopes: ["global"] })
+    mockListMemories.mockResolvedValue(
+      Array.from({ length: 6 }, (_, i) =>
+        row({ id: `m-${i}`, scope: i % 2 === 0 ? "global" : "workspace" })
+      )
+    )
+    const ids = async (offset: number) => {
+      const page = await listMemoriesExternal({ limit: 2, offset }, localUserCaller())
+      return page.ok ? page.memories.map((memory) => memory.id) : page
+    }
+    expect(await ids(0)).toEqual(["m-0", "m-2"])
+    expect(await ids(2)).toEqual(["m-4"])
+    expect(await ids(3)).toEqual([])
+  })
+
+  it("allows as many rows as the Host's page size for memory_list", () => {
+    const host = readFileSync(
+      join(process.cwd(), "crates/cognia-companion-rpc/src/rpc/data_sync.rs"),
+      "utf8"
+    )
+    expect(host).toContain(`("memory_list", "memories", ${MEMORY_LIST_MAX}),`)
   })
 })
 

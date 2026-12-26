@@ -132,8 +132,19 @@ export interface ListMemoriesExternalInput {
   branch?: string
   pathPattern?: string
   status?: MemoryStatus
+  /** Rows to answer, 1 to {@link MEMORY_LIST_MAX}. Default 50. */
   limit?: number
+  /** Rows to skip from the newest-updated-first order. Default 0. */
+  offset?: number
 }
+
+/**
+ * The most rows one listing answers. The Host pages the companion
+ * `memory_list` by it (`BRIDGED_PAGED_ARMS` in
+ * crates/cognia-companion-rpc/src/rpc/data_sync.rs): change both together, or
+ * a full page reads as the last one there.
+ */
+export const MEMORY_LIST_MAX = 200
 
 export type ListMemoriesExternalResult =
   { ok: true; memories: Memory[] } | { ok: false; reason: MemoryReadDenyReason }
@@ -162,7 +173,8 @@ export async function listMemoriesExternal(
     pathPattern: input.pathPattern,
     status: input.status ?? "active",
   })
-  const limit = Math.min(200, Math.max(1, input.limit ?? 50))
+  const limit = Math.min(MEMORY_LIST_MAX, Math.max(1, input.limit ?? 50))
+  const offset = Math.max(0, Math.trunc(input.offset ?? 0))
   let authorizedRows = rows.filter((row) => authorized.read.isAuthorized(row))
   if (authorized.caller.pairedReader !== undefined && authorizedRows.length > 0) {
     const { filterPairedMemories } = await import("@/lib/memory/runtime/build-deps")
@@ -170,7 +182,7 @@ export async function listMemoriesExternal(
   }
   return {
     ok: true,
-    memories: authorizedRows.slice(0, limit),
+    memories: authorizedRows.slice(offset, offset + limit),
   }
 }
 

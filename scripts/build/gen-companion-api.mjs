@@ -8,6 +8,7 @@ import { Command, CommanderError } from "commander"
 import { parseDocument, stringify } from "yaml"
 import { z } from "zod"
 
+import { paginationPlan } from "../../cli/src/api/paging.ts"
 import { buildCompanionRequestSchemaContracts } from "./companion-request-schema-contracts.mjs"
 import {
   KNOWN_COMMANDS_RUST_PATH,
@@ -813,6 +814,32 @@ export function buildHostCommandCatalog(manifest, remoteNames, headlessSpec) {
     ...payload,
     catalogHash: createHash("sha256").update(JSON.stringify(payload)).digest("hex"),
   }
+}
+
+/**
+ * Whether each command's declared `pagination` is what its schemas do. Clients
+ * read the declaration from `/api/catalog`, so a `page-token` nobody can follow
+ * tells them to ask for pages that never come, and an undeclared token hides
+ * the rest of a list. Judged by the same rule `cognia-agent api call --all`
+ * follows pages with.
+ */
+export function pagingDeclarationErrors(manifest, catalog) {
+  const plans = new Map(
+    catalog.commands.map((command) => [command.name, paginationPlan(command)]),
+  )
+  return manifest.commands.flatMap(({ name, pagination }) => {
+    const pagesByToken = plans.get(name)?.request === "pageToken"
+    if (pagination === "page-token" && !pagesByToken) {
+      return [
+        `${name} declares page-token pagination, but its schemas do not take pageToken and ` +
+          `answer one list with nextPageToken. Declare "none", or give it both.`,
+      ]
+    }
+    if (pagination !== "page-token" && pagesByToken) {
+      return [`${name} pages by pageToken but declares "${pagination}" pagination`]
+    }
+    return []
+  })
 }
 
 function renderHostCommandCatalog(catalog) {
@@ -3841,6 +3868,7 @@ export function inspectCommittedContract() {
   errors.push(...runtime.errors)
   errors.push(...commandCoverageErrors)
   errors.push(...headlessDispositionResult.errors)
+  errors.push(...pagingDeclarationErrors(manifest, desiredHostCommandCatalog))
   const versionedReference = JSON.stringify(desiredPublicSpec).match(/\/(?:api|ws)\/v\d+\//)
   if (versionedReference) {
     errors.push(`versioned public path reference is forbidden: ${versionedReference[0]}`)

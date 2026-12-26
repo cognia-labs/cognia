@@ -136905,14 +136905,12 @@ paths:
               schema:
                 oneOf:
                   - type: object
-                    x-cognia-wire-source: lib/companion/desktop-write-source.ts memoryListRpc
+                    x-cognia-wire-source: lib/companion/desktop-write-source.ts memoryListRpc, whose rows the Host wraps into the page
+                      envelope (bridged_page_result)
                     required:
-                      - ok
-                      - memories
+                      - items
                     properties:
-                      ok:
-                        const: true
-                      memories:
+                      items:
                         type: array
                         items:
                           type: object
@@ -136964,6 +136962,9 @@ paths:
                             updatedAt:
                               type: number
                           additionalProperties: false
+                      nextPageToken:
+                        type: string
+                        description: Opaque. Hand back unchanged as `pageToken` to read the next page.
                     additionalProperties: false
                   - type: object
                     x-cognia-wire-source: packages/memory/src/api/search-memory.ts SearchMemoriesExternalResult, the ok:false arm. Memory
@@ -239026,17 +239027,21 @@ paths:
             application/json:
               schema:
                 type: object
-                x-cognia-wire-source: lib/companion/desktop-write-source.ts workflowRunList
+                x-cognia-wire-source: lib/companion/desktop-write-source.ts workflowRunList, whose rows the Host wraps into the page
+                  envelope (bridged_page_result)
                 required:
-                  - runs
+                  - items
                 properties:
-                  runs:
+                  items:
                     type: array
                     items:
                       type: object
                       additionalProperties: true
                       x-cognia-opaque-reason: The row is owned by that domain and versioned with it; this plane owns the envelope around it,
                         which is typed above.
+                  nextPageToken:
+                    type: string
+                    description: Opaque. Hand back unchanged as `pageToken` to read the next page.
                 additionalProperties: false
                 x-cognia-schema-owner: workflow
         "202":

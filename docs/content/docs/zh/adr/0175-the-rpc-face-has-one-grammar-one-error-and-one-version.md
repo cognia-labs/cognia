@@ -86,7 +86,7 @@ wire 名是 `<resource>[.<sub>...].<verb>`。每段是小写 snake_case。动词
 
 `list` 动词收 `pageSize` 与 `pageToken`，返回 `{items, nextPageToken}`（AIP-158）。`offset` 与 `length` 保留给 `read`、`write` 动词上的字节 I/O，其他地方一律拒绝。`limit`、`cursor`、`before`、`page` 不再是这个面上的参数名。
 
-分页令牌对调用方不透明。底层是 base64url 编码的 `o:<offset>`（按偏移分页的存储）或 `c:<cursor>`（按序号分页的存储），所以客户端永远不可能把一个平面的游标递给另一个平面。`pageSize` 可选且有上限（默认 50，最多 1000）。今天整体答案有界的 `list` 暂不接分页参数，仍整集返回；门禁对这些只报告，直到它们的 arm 迁移；若命令声明按令牌分页却仍包含 `limit`、`offset`、`cursor` 或 `before`，门禁直接判失败。
+分页令牌对调用方不透明。底层是 base64url 编码的 `o:<offset>`（按偏移分页的存储）或 `c:<cursor>`（按序号分页的存储），所以客户端永远不可能把一个平面的游标递给另一个平面。`pageSize` 可选且有上限（默认 50，最多 1000）。今天整体答案有界的 `list` 暂不接分页参数，仍整集返回，并声明 `pagination: "none"`，因为 `/api/catalog` 会公布这个声明，客户端据此行事；门禁对这些只报告，直到它们的 arm 迁移；若声明了 `page-token` 而命令的 schema 并不支持，门禁直接判失败；若命令声明按令牌分页却仍包含 `limit`、`offset`、`cursor` 或 `before`，门禁直接判失败。
 
 `longRunning` 的命令以 `202 Accepted` 返回 `Operation {id, done, error?, result?, metadata}`，`GET /api/operations/{id}` 与 `GET /internal/operations/{id}` 返回同一形状。run、job、batch、delivery 各家族的动词统一为 `start`、`cancel`、`get`、`list`。
 

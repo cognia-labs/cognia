@@ -19,11 +19,12 @@
  * Rules, each with a stable prefix in its message:
  *   R1 name == resource + "." + verb            (report until the B5 rename cut)
  *   R2 resource in tree, verb in vocabulary, refused verbs name a replacement
- *   R3 list verbs paginate by token; byte-range only on read/write heads
+ *   R3 a list pages by token or answers its whole set (reported until its arm
+ *      pages); byte-range only on read/write heads
  *   R4 request schema: object root, additionalProperties:false, camelCase
  *      properties, no limit/offset/cursor/before outside byte-range
- *      (a legacy paging name on a page-token command fails since B3, the
- *      rest report until the B5 casing cut)
+ *      (a page-token command that names a legacy parameter or does not take
+ *      pageSize and pageToken fails, the rest report until the B5 casing cut)
  *   R5 longRunning commands return the Operation shape (report until B4
  *      registers the Operation output, no command declares longRunning yet)
  *   R6 arm is unique and has a dispatch arm in exactly one rpc source
@@ -230,8 +231,8 @@ export function auditContract({
     // R3
     const head = typeof c.verb === "string" ? c.verb.split("_")[0] : ""
     const isList = c.verb === "list" || (typeof c.verb === "string" && c.verb.startsWith("list_"))
-    if (isList && c.pagination !== "page-token")
-      failures.push(`R3 ${label}: list verbs paginate by token`)
+    if (isList && c.pagination === "none")
+      reports.push(`R3 ${label}: answers its whole set; page it by token`)
     if (c.pagination === "byte-range" && !["read", "write", "upload", "download"].includes(head)) {
       failures.push(`R3 ${label}: byte-range pagination belongs to read/write verbs`)
     }
@@ -259,7 +260,7 @@ export function auditContract({
       if (c.pagination === "page-token") {
         const props = schema.properties ?? {}
         if (!props.pageSize || !props.pageToken)
-          sink.push(`R4 ${label}: page-token commands take pageSize and pageToken`)
+          failures.push(`R4 ${label}: page-token commands take pageSize and pageToken`)
       }
     }
 

@@ -192,8 +192,8 @@ test("R2 refuses a vocabulary verb without a definition", () => {
   assert.ok(failures.some((f) => f.includes('verb "empty" has no definition')))
 })
 
-test("R3 holds list verbs to page-token pagination and byte-range to read/write", () => {
-  const { failures } = auditContract({
+test("R3 reports a list that does not page and holds byte-range to read/write", () => {
+  const { failures, reports } = auditContract({
     commands: [
       command({
         name: "session.message.list",
@@ -208,10 +208,13 @@ test("R3 holds list verbs to page-token pagination and byte-range to read/write"
     renames: {},
     dispatchSources: dispatch,
   })
-  assert.ok(
-    failures.some((f) => f.startsWith("R3 session.message.list: list verbs paginate by token"))
+  // Declaring a token the arm does not take would promise callers pages that
+  // never come, so a list that answers its whole set says so and is reported.
+  assert.ok(reports.some((r) => r.startsWith("R3 session.message.list: answers its whole set")))
+  assert.deepEqual(
+    failures.filter((f) => f.startsWith("R3")),
+    ["R3 session.message.send: byte-range pagination belongs to read/write verbs"]
   )
-  assert.ok(failures.some((f) => f.includes("byte-range pagination belongs to read/write")))
 })
 
 test("R4 fails a legacy paging parameter on a page-token command and reports the rest", () => {
@@ -236,12 +239,12 @@ test("R4 fails a legacy paging parameter on a page-token command and reports the
     },
     dispatchSources: dispatch,
   })
-  // Two paging vocabularies on one command is the B3 regression this rule
-  // exists to catch, so it is the one R4 finding that fails.
-  assert.equal(failures.length, 1)
+  // Two paging vocabularies on one command, or a token it does not take, is
+  // the B3 regression this rule exists to catch.
+  assert.equal(failures.length, 2)
   assert.ok(failures[0].includes('"limit" is not a paging parameter'))
+  assert.ok(failures[1].includes("take pageSize and pageToken"))
   assert.ok(reports.some((r) => r.includes('"session_id" is not camelCase')))
-  assert.ok(reports.some((r) => r.includes("take pageSize and pageToken")))
 })
 
 test("R4 only reports a legacy paging parameter on a command that does not page yet", () => {

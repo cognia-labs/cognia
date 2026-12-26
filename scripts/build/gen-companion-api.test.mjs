@@ -406,12 +406,48 @@ import {
   extractCommandArgumentSchemas,
   extractRuntimeRoutes,
   inspectCommittedContract,
+  pagingDeclarationErrors,
   scopeEmbeddedSchemaReferences,
   reconcileRpcPaths,
   validateCommandCoverage,
   validateRouteContract,
   removeUnusedPublicComponents,
 } from "./gen-companion-api.mjs"
+
+test("a pagination declaration has to be one a caller can follow", () => {
+  const takes = (...names) => ({
+    type: "object",
+    properties: Object.fromEntries(names.map((name) => [name, { type: "string" }])),
+  })
+  const page = {
+    type: "object",
+    properties: { items: { type: "array" }, nextPageToken: { type: "string" } },
+  }
+  const refusal = { type: "object", properties: { ok: { const: false } } }
+  const errors = (pagination, inputSchema, outputSchema) =>
+    pagingDeclarationErrors(
+      { commands: [{ name: "demo_list", pagination }] },
+      { commands: [{ name: "demo_list", inputSchema, outputSchema }] }
+    )
+  assert.deepEqual(errors("page-token", takes("pageToken"), page), [])
+  assert.deepEqual(errors("page-token", takes("pageToken"), { oneOf: [page, refusal] }), [])
+  assert.deepEqual(errors("none", takes(), { type: "array" }), [])
+  // A list that answers everything, one whose result was never updated, and a
+  // command with no published schema at all.
+  assert.match(errors("page-token", takes(), { type: "array" })[0], /declares page-token/)
+  assert.match(
+    errors("page-token", takes("pageToken"), takes("runs"))[0],
+    /demo_list declares page-token/
+  )
+  assert.match(
+    pagingDeclarationErrors(
+      { commands: [{ name: "island_list", pagination: "page-token" }] },
+      { commands: [] }
+    )[0],
+    /island_list declares page-token/
+  )
+  assert.match(errors("none", takes("pageToken"), page)[0], /pages by pageToken but declares "none"/)
+})
 
 test("public components retain reachable schemas and compatibility aliases only", () => {
   const spec = {

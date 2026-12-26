@@ -3249,6 +3249,29 @@ describe("dispatchCommand: memory_* (ADR-0069)", () => {
     const result = (await dispatchCommand("memory_list", { limit: 999 })) as { ok: boolean }
     expect(result.ok).toBe(true)
   })
+
+  it("memory_list answers the page the Host asks for", async () => {
+    const { createMemory } = await import("@/lib/db/memories")
+    await getDb().memories.clear()
+    for (let i = 0; i < 3; i++)
+      await createMemory({
+        text: `fact ${i}`,
+        type: "semantic",
+        scope: "global",
+        importance: 5,
+        createdAt: 1_000 + i,
+      } as Parameters<typeof createMemory>[0])
+    const page = async (offset: number) => {
+      const result = (await dispatchCommand("memory_list", {
+        limit: 2,
+        offset,
+        pairedReader: "owner",
+      })) as { memories: Array<{ text: string }> }
+      return result.memories.map((memory) => memory.text)
+    }
+    expect(await page(0)).toEqual(["fact 2", "fact 1"])
+    expect(await page(2)).toEqual(["fact 0"])
+  })
 })
 
 describe("dispatchCommand: retrieval profile DEK pairing", () => {

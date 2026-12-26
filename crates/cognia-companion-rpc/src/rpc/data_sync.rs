@@ -1580,24 +1580,29 @@ fn wire_offset(offset: u64) -> Result<u32, (StatusCode, Json<RpcError>)> {
     u32::try_from(offset).map_err(|_| RpcError::malformed("pageToken is out of range".to_string()))
 }
 
-/// The bridged list arms that page, and the legacy member each answers its
-/// rows under. `browser_context_list` takes an offset (ADR-0228: the side
-/// panel's "load more" and search page through a device's ledger), so it
-/// issues a token whenever a page comes back full. `files_library_list` and
-/// `files_library_folder_list` are deliberately absent: their TS arms read
-/// `pageSize`/`pageToken` and issue their own tokens, so translating them here
-/// would page them twice.
-const BRIDGED_PAGED_ARMS: &[(&str, &str, bool)] = &[
-    ("workflow_run_list", "runs", true),
-    ("memory_list", "memories", false),
-    ("browser_context_list", "items", true),
+/// The bridged list arms that page: the member each answers its rows under, and
+/// the most rows it answers at once. All three take an offset, so a page that
+/// comes back full issues a token. The cap is the TS arm's own: asking for more
+/// than it gives would make every page look short, and the list would end at
+/// the first one. `files_library_list` and `files_library_folder_list` are
+/// deliberately absent: their TS arms read `pageSize`/`pageToken` and issue
+/// their own tokens, so translating them here would page them twice.
+const BRIDGED_PAGED_ARMS: &[(&str, &str, u32)] = &[
+    (
+        "workflow_run_list",
+        "runs",
+        cognia_companion::paging::MAX_PAGE_SIZE,
+    ),
+    // `MEMORY_LIST_MAX` in lib/memory/api/read-memory.ts.
+    ("memory_list", "memories", 200),
+    // `listBrowserContextSubmissions` in lib/browser-companion/service.ts.
+    ("browser_context_list", "items", 50),
 ];
 
 struct BridgedPaging {
     rows_key: &'static str,
     offset: u64,
     page_size: u32,
-    offset_paged: bool,
 }
 
 /// Translate pageSize/pageToken into the limit/offset the TS arm reads.
@@ -1605,7 +1610,7 @@ fn bridged_page_args(
     name: &str,
     args: Value,
 ) -> Result<(Value, Option<BridgedPaging>), (StatusCode, Json<RpcError>)> {
-    let Some((_, rows_key, offset_paged)) = BRIDGED_PAGED_ARMS
+    let Some((_, rows_key, most)) = BRIDGED_PAGED_ARMS
         .iter()
         .find(|(arm, _, _)| *arm == name)
         .copied()
@@ -1614,7 +1619,9 @@ fn bridged_page_args(
     };
     let page = page_request(&args)?;
     let offset = page.offset().map_err(paging_error)?;
-    let page_size = page.page_size_or(cognia_companion::paging::DEFAULT_PAGE_SIZE);
+    let page_size = page
+        .page_size_or(cognia_companion::paging::DEFAULT_PAGE_SIZE)
+        .min(most);
     let mut object = match args {
         Value::Object(map) => map,
         _ => serde_json::Map::new(),
@@ -1622,16 +1629,13 @@ fn bridged_page_args(
     object.remove("pageSize");
     object.remove("pageToken");
     object.insert("limit".to_string(), Value::from(page_size));
-    if offset_paged {
-        object.insert("offset".to_string(), Value::from(wire_offset(offset)?));
-    }
+    object.insert("offset".to_string(), Value::from(wire_offset(offset)?));
     Ok((
         Value::Object(object),
         Some(BridgedPaging {
             rows_key,
             offset,
             page_size,
-            offset_paged,
         }),
     ))
 }
@@ -1662,7 +1666,7 @@ fn bridged_page_result(name: &str, paging: Option<BridgedPaging>, result: Value)
         _ => Vec::new(),
     };
     object.remove("ok");
-    let more = paging.offset_paged && items.len() as u32 >= paging.page_size;
+    let more = items.len() as u32 >= paging.page_size;
     let page = cognia_companion::paging::Page::from_offset(items, paging.offset, more);
     page.into_value_with(object)
 }
@@ -1962,19 +1966,26 @@ mod tests {
             Some(Ok(cognia_companion::paging::PageToken::Offset(30)))
         );
 
-        // memory_list has no offset underneath: one page, extras kept, and a
-        // refusal passes through.
-        let (args, paging) =
-            bridged_page_args("memory_list", serde_json::json!({ "pageSize": 5 })).unwrap();
+        // memory_list pages by offset too, and a refusal passes through.
+        let (args, paging) = bridged_page_args(
+            "memory_list",
+            serde_json::json!({ "pageSize": 5, "pageToken": token }),
+        )
+        .unwrap();
         assert_eq!(args["limit"], 5);
-        assert!(args.get("offset").is_none());
+        assert_eq!(args["offset"], 20);
         let page = bridged_page_result(
             "memory_list",
             paging,
             serde_json::json!({ "ok": true, "memories": [1, 2, 3, 4, 5] }),
         );
         assert_eq!(page["items"].as_array().unwrap().len(), 5);
-        assert!(page.get("nextPageToken").is_none());
+        assert_eq!(
+            page["nextPageToken"]
+                .as_str()
+                .map(cognia_companion::paging::PageToken::decode),
+            Some(Ok(cognia_companion::paging::PageToken::Offset(25)))
+        );
         assert!(page.get("ok").is_none());
         let (_, paging) = bridged_page_args("memory_list", serde_json::json!({})).unwrap();
         let refusal = bridged_page_result(
@@ -2036,6 +2047,65 @@ mod tests {
             bridged_page_args("workflow_create", serde_json::json!({ "a": 1 })).unwrap();
         assert!(paging.is_none());
         assert_eq!(args["a"], 1);
+    }
+
+    /// A page size over what the TS arm gives used to make a full page look
+    /// short, so the list ended there with rows still unread.
+    #[test]
+    fn a_page_size_over_the_arms_own_cap_still_reaches_the_next_page() {
+        for (name, rows_key, most) in BRIDGED_PAGED_ARMS {
+            let (args, paging) = bridged_page_args(
+                name,
+                serde_json::json!({ "pageSize": cognia_companion::paging::MAX_PAGE_SIZE }),
+            )
+            .unwrap();
+            assert_eq!(args["limit"], *most, "{name}");
+            let rows: Vec<Value> = (0..*most).map(Value::from).collect();
+            let page = bridged_page_result(
+                name,
+                paging,
+                serde_json::json!({ "ok": true, *rows_key: rows }),
+            );
+            assert!(page["nextPageToken"].is_string(), "{name}");
+        }
+    }
+
+    /// The Host refuses an answer its published schema does not allow, so a
+    /// schema that names the TS arm's own members (`runs`, `memories`) turns
+    /// every call into a 500 `contract_output_violation`.
+    #[test]
+    fn bridged_pages_are_what_the_contract_publishes() {
+        let contract =
+            cognia_companion::command_manifest::headless_contract().expect("embedded contract");
+        for name in ["workflow_run_list", "memory_list"] {
+            let (_, paging) =
+                bridged_page_args(name, serde_json::json!({ "pageSize": 1 })).unwrap();
+            let rows_key = paging.as_ref().unwrap().rows_key;
+            let row = if name == "memory_list" {
+                serde_json::json!({
+                    "id": "m1", "text": "likes tea", "type": "semantic", "scope": "global",
+                    "importance": 0.5, "tags": [], "pinned": false, "provenance": {},
+                    "createdAt": 1, "updatedAt": 2,
+                })
+            } else {
+                serde_json::json!({ "id": "run-1" })
+            };
+            let page = bridged_page_result(
+                name,
+                paging,
+                serde_json::json!({ "ok": true, rows_key: [row] }),
+            );
+            assert!(page["nextPageToken"].is_string());
+            contract
+                .validate_output(name, &page)
+                .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        }
+        contract
+            .validate_output(
+                "memory_list",
+                &serde_json::json!({ "ok": false, "reason": "disabled" }),
+            )
+            .expect("a refusal is a published answer");
     }
 
     #[test]

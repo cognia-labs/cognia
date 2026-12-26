@@ -1935,14 +1935,10 @@ async function memoryListRpc(
       agentId: payload.agentId as string | undefined,
       branch: payload.branch as string | undefined,
       pathPattern: payload.pathPattern as string | undefined,
-      // The published schema names this `pageSize`; `limit` stays accepted for
-      // clients built against the older wire shape.
-      limit:
-        typeof payload.limit === "number"
-          ? payload.limit
-          : typeof payload.pageSize === "number"
-            ? payload.pageSize
-            : undefined,
+      // The Host turns the wire's `pageSize` / `pageToken` into these
+      // (`bridged_page_args`) and wraps the rows back into a page.
+      limit: typeof payload.limit === "number" ? payload.limit : undefined,
+      offset: typeof payload.offset === "number" ? payload.offset : undefined,
     },
     companionCaller(
       payload.callerDeviceId as string | undefined,
