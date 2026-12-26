@@ -23,6 +23,7 @@ import {
 } from "@/lib/ai/agent/execution/sidecar-client"
 import { subscribePluginToolDispatchBridge } from "@/lib/claude/plugin-tool-dispatch-bridge"
 import { canProxyRemoteToolCall } from "@/lib/ai/agent/execution/controller-tool-proxy"
+import { ownsProxiedToolCall } from "@/lib/ai/agent/execution/tool-call-owner"
 import { dispatchProtocolAdapterExec } from "@/lib/plugin/bridge/protocol-adapter-ipc"
 import { loggers } from "@cognia/logging"
 
@@ -101,7 +102,8 @@ export function PluginToolDispatchProvider({ children }: { children: React.React
     let unlisten: (() => void) | null = null
     const executions = new Map<string, ReturnType<typeof dispatchProtocolAdapterExec>>()
 
-    void subscribeProtocolAdapterExec((req) => {
+    void subscribeProtocolAdapterExec((req, source) => {
+      if (!ownsProxiedToolCall(req, source)) return
       if (req.remoteExecutionContext && !canProxyRemoteToolCall("protocol_adapter_exec")) {
         void sendProtocolAdapterMessage(
           {

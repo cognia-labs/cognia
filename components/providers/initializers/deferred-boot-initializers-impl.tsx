@@ -14,6 +14,7 @@ import { RemoteNotificationInitializer } from "./remote-notification-initializer
 import { HostUpdateChannelInitializer } from "./host-update-channel-initializer"
 import { ProjectRepositoryInitializer } from "./project-repository-initializer"
 import { RemoteHostLivenessInitializer } from "./remote-host-liveness-initializer"
+import { PairedPluginCatalogInitializer } from "./paired-plugin-catalog-initializer"
 import { RemoteHostKeysInitializer } from "./remote-host-keys-initializer"
 import { ConnectorHostWritesInitializer } from "./connector-host-writes-initializer"
 import { UpdateCenterInitializer } from "./update-center-initializer"
@@ -97,6 +98,12 @@ export function DeferredBootInitializersImpl() {
         (ADR-0224). Every shell; reads nothing while no such Host is driven.
       */}
       <RemoteHostKeysInitializer />
+      {/*
+        Reads the tools and skills of the paired Host's plugins, so chats on a
+        phone or a web page can use them (ADR-0258 §5). Reads nothing on a
+        desktop or while no Host offers them.
+      */}
+      <PairedPluginCatalogInitializer />
       {/*
         Sends a phone's or paired browser's connection writes to the Host it
         drives, where the connector runtime is (ADR-0224). Order-independent.

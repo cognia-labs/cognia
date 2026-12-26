@@ -3,6 +3,7 @@ import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
   closeSession: jest.fn(async () => {}),
+  fenceTurnEgress: jest.fn(async (_context: unknown, options: unknown) => options),
   mcpRuntimeConfigurationMatches: jest.fn(() => true),
   sessionControl: jest.fn(async () => null),
 }))
@@ -14,6 +15,11 @@ import {
   clearActiveRuntimeTargetContext,
   setActiveRuntimeTargetContext,
 } from "@/lib/runtime/runtime-target-context"
+
+import { fenceTurnEgress } from "@/lib/ai/agent/execution/sidecar-client"
+import { sandboxSessionRuntime } from "@/lib/sandbox/session-runtime"
+import { taskWorkspaceHostTransport } from "@/lib/task-workspace/origin"
+import { usePluginStore } from "@/stores/plugin-runtime"
 
 import { settleChatTurnForSession } from "./chat-adapter"
 import {
@@ -336,6 +342,167 @@ describe("admitPairedChatTurn", () => {
     })
     await expect(getDb().workSubmissions.count()).resolves.toBe(0)
   }, 30_000)
+
+  describe("the Host's plugin tools (ADR-0258 §5)", () => {
+    const own = { name: "ask_user", description: "", jsonSchema: {}, pluginId: "cognia-ask-user" }
+    const named = {
+      name: "meetings_list",
+      description: "from the device",
+      jsonSchema: {},
+      pluginId: "cognia-meetings",
+      runsOnHost: true,
+    }
+    const turn = (overrides: Record<string, unknown> = {}) =>
+      request({ options: { pluginTools: [own, named] }, ...overrides })
+
+    beforeEach(() => {
+      usePluginStore.setState({
+        plugins: {
+          "cognia-meetings": {
+            manifest: { id: "cognia-meetings", name: "Meetings", version: "1.0.0" },
+            status: "enabled",
+            tools: [
+              {
+                name: "meetings_list",
+                pluginId: "cognia-meetings",
+                definition: { description: "from the Host", parametersSchema: {} },
+              },
+            ],
+          },
+        } as never,
+      })
+    })
+    afterEach(async () => {
+      usePluginStore.setState({ plugins: {} })
+      await sandboxSessionRuntime.releaseSession("session-1")
+    })
+
+    it("runs an owner's turn with the Host's own entries, tracked or not", async () => {
+      const hostEntry = { ...named, description: "from the Host" }
+      const admitted = await admitPairedChatTurn(turn(), deps())
+      expect(admitted).toMatchObject({
+        admitted: true,
+        options: { pluginTools: [own, hostEntry] },
+      })
+      clearActiveRuntimeTargetContext()
+      await expect(admitPairedChatTurn(turn(), deps())).resolves.toMatchObject({
+        untracked: true,
+        options: { pluginTools: [own, hostEntry] },
+      })
+    }, 30_000)
+
+    it("gives a member's turn none of them", async () => {
+      await expect(
+        admitPairedChatTurn(turn({ pairedReader: "member" }), deps())
+      ).resolves.toMatchObject({ admitted: true, options: { pluginTools: [own] } })
+      expect(sandboxSessionRuntime.toolPlacementForSession("session-1")).toBeUndefined()
+    }, 30_000)
+
+    it("gives them a place to run here, and drops the one of the device", async () => {
+      const options = { pluginTools: [own, named], sandboxRuntimeRef: "sandbox-runtime:device" }
+      const tracked = await admitPairedChatTurn(turn({ options }), deps())
+      if (!tracked.admitted) throw new Error("expected admission")
+      expect(tracked.options.sandboxRuntimeRef).toBeUndefined()
+      // The plugin seam refuses a conversation it has no placement for.
+      const placed = sandboxSessionRuntime.toolPlacementForSession("session-1")
+      expect(placed).toEqual(expect.any(String))
+      expect(placed).not.toBe("sandbox-runtime:device")
+
+      await sandboxSessionRuntime.releaseSession("session-1")
+      clearActiveRuntimeTargetContext()
+      const untracked = await admitPairedChatTurn(turn({ options }), deps())
+      expect(untracked).toMatchObject({ untracked: true })
+      expect((untracked as { options?: object }).options).not.toHaveProperty("sandboxRuntimeRef")
+      expect(sandboxSessionRuntime.toolPlacementForSession("session-1")).toEqual(expect.any(String))
+    }, 30_000)
+  })
+
+  describe("the device's own turn id", () => {
+    const admittedTurn = async (options: Record<string, unknown>) => {
+      const result = await admitPairedChatTurn(request({ options }), deps())
+      if (!result.admitted) throw new Error("expected admission")
+      return { turnId: result.options.turnId, clientTurnId: result.options.clientTurnId }
+    }
+
+    it("runs under the Host's id and keeps the device's beside it", async () => {
+      await expect(admittedTurn({ turnId: "user-1" })).resolves.toEqual({
+        turnId: "paired:request-1",
+        clientTurnId: "user-1",
+      })
+    }, 30_000)
+
+    it.each([
+      ["there is none", {}],
+      ["only the echo field is set", { clientTurnId: "forged" }],
+      ["it is not a string", { turnId: 7, clientTurnId: "forged" }],
+      ["it is too long to repeat on every frame", { turnId: "x".repeat(257) }],
+      ["it already is the Host's", { turnId: "paired:request-1" }],
+    ])(
+      "repeats nothing when %s",
+      async (_name, options) => {
+        await expect(admittedTurn(options)).resolves.toEqual({
+          turnId: "paired:request-1",
+          clientTurnId: undefined,
+        })
+      },
+      30_000
+    )
+  })
+
+  describe("personal content", () => {
+    const open = (overrides: Record<string, unknown> = {}) =>
+      request({ options: { personalEgressFenced: false }, ...overrides })
+    const fence = jest.mocked(fenceTurnEgress)
+    beforeEach(() => fence.mockClear())
+
+    it("opens an owner's turn only when this Host's own run records agree", async () => {
+      await expect(admitPairedChatTurn(open(), deps())).resolves.toMatchObject({
+        admitted: true,
+        options: { personalEgressFenced: false },
+      })
+      expect(fence).toHaveBeenCalledWith(
+        { sessionId: "session-1", executionRunId: "paired:request-1" },
+        expect.objectContaining({ personalEgressFenced: false }),
+        taskWorkspaceHostTransport()
+      )
+    }, 30_000)
+
+    it("keeps this Host's fence over the device's answer", async () => {
+      fence.mockImplementationOnce(async (_context, options) => ({
+        ...options,
+        personalEgressFenced: true,
+      }))
+      await expect(admitPairedChatTurn(open(), deps())).resolves.toMatchObject({
+        admitted: true,
+        options: { personalEgressFenced: true },
+      })
+    }, 30_000)
+
+    it.each([
+      ["the device fenced it", { options: { personalEgressFenced: true } }],
+      ["the device did not answer", { options: {} }],
+      ["a member sent it", { pairedReader: "member" }],
+    ])(
+      "fences a turn when %s",
+      async (_name, overrides) => {
+        await expect(admitPairedChatTurn(open(overrides), deps())).resolves.toMatchObject({
+          admitted: true,
+          options: { personalEgressFenced: true },
+        })
+        expect(fence).not.toHaveBeenCalled()
+      },
+      30_000
+    )
+
+    it("fences an untracked turn, which no run record can clear", async () => {
+      clearActiveRuntimeTargetContext()
+      await expect(admitPairedChatTurn(open(), deps())).resolves.toEqual({
+        admitted: false,
+        untracked: true,
+        options: { personalEgressFenced: true },
+      })
+    })
+  })
 
   describe("team file inputs (ADR-0262 S6)", () => {
     const teamInput = {

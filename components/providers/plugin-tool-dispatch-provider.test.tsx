@@ -1,5 +1,9 @@
 import { render, waitFor } from "@testing-library/react"
 
+jest.mock("@/lib/platform/detect", () => {
+  const actual = jest.requireActual("@/lib/platform/detect")
+  return { ...actual, detectPlatform: jest.fn(actual.detectPlatform) }
+})
 jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
   subscribePluginToolExec: jest.fn(),
   sendPluginToolResponse: jest.fn(),
@@ -45,6 +49,7 @@ import {
 import { handlePluginToolExec } from "@/lib/plugin/bridge/agent-tool-dispatch"
 import { handlePluginHookExec } from "@/lib/plugin/messaging/agent-hook-ipc"
 import { dispatchProtocolAdapterExec } from "@/lib/plugin/bridge/protocol-adapter-ipc"
+import { detectPlatform } from "@/lib/platform/detect"
 import type { PluginToolExecEvent } from "@cognia/agent-config-types"
 
 const mockSubscribe = subscribePluginToolExec as jest.Mock
@@ -80,8 +85,7 @@ describe("PluginToolDispatchProvider", () => {
     mockSend.mockResolvedValue(undefined)
 
     render(<PluginToolDispatchProvider>child</PluginToolDispatchProvider>)
-    await Promise.resolve()
-    expect(captured).toBeTruthy()
+    await waitFor(() => expect(captured).toBeTruthy())
 
     captured!({ type: "plugin_tool_exec", sessionId: "s1", toolUseId: "t1", name: "x", args: {} })
     await Promise.resolve()
@@ -125,7 +129,7 @@ describe("PluginToolDispatchProvider", () => {
     mockHandle.mockResolvedValue(response)
 
     render(<PluginToolDispatchProvider>child</PluginToolDispatchProvider>)
-    await Promise.resolve()
+    await waitFor(() => expect(captured).toBeTruthy())
     captured!({
       type: "plugin_tool_exec",
       sessionId: "s1",
@@ -165,7 +169,7 @@ describe("PluginToolDispatchProvider", () => {
     }
 
     render(<PluginToolDispatchProvider>child</PluginToolDispatchProvider>)
-    await Promise.resolve()
+    await waitFor(() => expect(captured).toBeTruthy())
     captured!({
       type: "plugin_tool_exec",
       sessionId: "s1",
@@ -227,7 +231,7 @@ describe("PluginToolDispatchProvider", () => {
     mockSend.mockResolvedValue(undefined)
 
     render(<PluginToolDispatchProvider>child</PluginToolDispatchProvider>)
-    await Promise.resolve()
+    await waitFor(() => expect(captured).toBeTruthy())
     captured!({
       type: "plugin_tool_exec",
       sessionId: "s1",
@@ -339,6 +343,28 @@ describe("PluginToolDispatchProvider", () => {
     })
 
     expect(cancel).toHaveBeenCalledWith("interrupted")
+  })
+
+  it("leaves the protocol adapter of a paired device's turn to the device on a desktop Host", async () => {
+    const detect = jest.mocked(detectPlatform)
+    const real = detect.getMockImplementation()!
+    detect.mockReturnValue("tauri")
+    let execHandler: ((req: object) => void) | null = null
+    mockSubscribeProtocolExec.mockImplementation(async (handler) => {
+      execHandler = handler
+      return () => {}
+    })
+    render(<PluginToolDispatchProvider>child</PluginToolDispatchProvider>)
+    await waitFor(() => expect(execHandler).toBeTruthy())
+    execHandler!({
+      type: "protocol_adapter_exec",
+      sessionId: "s1",
+      execId: "ex1",
+      remoteExecutionContext: { originDeviceId: "phone-a" },
+    })
+    expect(mockDispatchProtocolAdapterExec).not.toHaveBeenCalled()
+    expect(mockSendProtocolAdapterMessage).not.toHaveBeenCalled()
+    detect.mockReset().mockImplementation(real)
   })
 
   it("fails a remote protocol adapter closed when the proxy feature is not advertised", async () => {

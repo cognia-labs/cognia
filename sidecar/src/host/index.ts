@@ -113,6 +113,9 @@ export {
  */
 export const TELEMETRY_ADMISSION_WAIT_MS = 3_000
 
+/** Paired turns whose device ids are kept; far more than run at one time. */
+const MAX_CLIENT_TURN_IDS = 512
+
 export async function loadConfiguredEngines(
   env: Record<string, string | undefined> = process.env
 ): Promise<void> {
@@ -172,7 +175,28 @@ export function createAgentHost({
     })
   }
 
-  function emit(payload: unknown) {
+  // A paired device's turn runs under the Host's id. Its frames also carry the
+  // device's own id, whichever path below emits them (loop, refusal, approval).
+  const clientTurnIds = new Map<string, string>()
+  function rememberClientTurnId(options: HostMessage["options"]) {
+    const { turnId, clientTurnId } = options ?? {}
+    if (!turnId || !clientTurnId) return
+    clientTurnIds.delete(turnId)
+    clientTurnIds.set(turnId, clientTurnId)
+    if (clientTurnIds.size > MAX_CLIENT_TURN_IDS) {
+      clientTurnIds.delete(clientTurnIds.keys().next().value!)
+    }
+  }
+  function withClientTurnId(payload: unknown): unknown {
+    if (clientTurnIds.size === 0 || !payload || typeof payload !== "object") return payload
+    const frame = payload as { turnId?: unknown; envelope?: { turnId?: unknown } }
+    const turnId = frame.turnId ?? frame.envelope?.turnId
+    const clientTurnId = typeof turnId === "string" ? clientTurnIds.get(turnId) : undefined
+    return clientTurnId ? { ...payload, clientTurnId } : payload
+  }
+
+  function emit(frame: unknown) {
+    const payload = withClientTurnId(frame)
     if (emitObservers.size > 0) {
       for (const observe of emitObservers) {
         try {
@@ -321,6 +345,7 @@ export function createAgentHost({
   // reached a live executor. The Rust supervisor releases that turn's
   // admission (wake hold, token, live id) only if no executor ever bound it.
   function handleSend(msg: HostMessage) {
+    rememberClientTurnId(msg.options)
     if (!msg.sessionId) return handlePreparedSend(msg)
     const sessionId = msg.sessionId
     preparing.add(msg)

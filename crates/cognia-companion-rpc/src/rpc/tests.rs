@@ -6172,6 +6172,21 @@ fn pet_remote_page_commands_are_bridged() {
     }
 }
 
+/// The plugin tools and skills a device's chat may use (ADR-0258 §5): a read any
+/// device that may chat can make, answered by the runtime that runs the plugins.
+#[test]
+fn plugin_agent_catalog_is_a_bridged_read_for_devices_that_may_chat() {
+    use cognia_companion::command_manifest::{descriptor, CommandOperation, CommandTarget};
+    let command = "plugin_agent_catalog_get";
+    assert!(KNOWN_COMMANDS.contains(&command));
+    assert!(data_sync::COMMANDS.contains(&command));
+    assert!(!is_control_command(command));
+    let read = descriptor(command).unwrap();
+    assert_eq!(read.target, CommandTarget::Execution);
+    assert_eq!(read.operation, CommandOperation::Read);
+    assert_eq!(read.capability, descriptor("agent_send").unwrap().capability);
+}
+
 /// A paired device's Files page (ADR-0223 §9). Every arm rides the generic
 /// desktop-writes bridge to the renderer that owns the library, binds the
 /// verified caller (the keyed writes and the upload staging are scoped to it),

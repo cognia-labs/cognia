@@ -71,6 +71,8 @@ LSP 工具是**绑定解析器且每会话**的——仅当 `enabled.lsp && lspR
 
 `buildPluginToolsServer`（`plugin-tools.mjs`）构建第二个进程内服务器（`cognia-plugin-tools`），包装 renderer 转发的插件工具：每个工具被调用时向 renderer 发出 `plugin_tool_exec` 并等待 `plugin_tool_response`。这就是工作流子代理的 `mcp__cognia-plugin-tools__wf_*` 名所解析到的服务器。清单在 build-options 构建（`buildPluginToolsManifest`，`:1009`），它还折入内置技能清单，并在 computer-use 未授权时丢弃 `cognia-computer-use`。
 
+配对设备发起的一轮对话里，安装在 Host 上的插件的工具带有 `runsOnHost`。它的 `plugin_tool_exec` 交给 Host 自己的运行时，其余的交给发起这一轮的设备（`ownsProxiedToolCall`，[ADR-0258 §5](../../adr/0258-every-environment-replaces-a-plugin-package-under-one-contract)）。
+
 ## 内置 MCP 解析
 
 `lib/claude/builtin-mcp/` **不**在聊天发送路径上——它是**外部 Agent 配置投影**（写 `~/.claude.json` 等）的占位符解析器。`resolveBuiltinMcpConfig(server, ctx)`（`resolve.ts:93`）是纯的：替换 `command`/`args`/`env` 中的 `${COGNIA_SIDECAR_DIR}`，并为 a2ui-bridge 行注入 `env.COGNIA_BRIDGE_SOCKET = ctx.socketPath` 使被拉起的 `a2ui-mcp.mjs` 连回 renderer。`getBuiltinMcpRuntimeContext()`（`runtime-context.ts:38`）从 Rust（`a2ui_bridge_runtime_paths`）取路径，进程生命周期缓存。它被 `sync.ts:88` 消费。（真正聊天路径的 MCP 服务器来自 `listEnabledMcpServers` + `buildMcpServerMap`，`build-options.ts:929`。）

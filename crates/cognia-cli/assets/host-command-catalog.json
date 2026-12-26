@@ -68075,6 +68075,164 @@
       "outputTyped": true
     },
     {
+      "name": "plugin_agent_catalog_get",
+      "category": "extensions",
+      "resource": "plugin",
+      "target": "execution",
+      "operation": "read",
+      "capability": "agent.run",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "summary": "plugin_agent_catalog_get (agent.run)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "zod-contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "knownRevision": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "x-cognia-wire-source": "lib/plugin/agent-catalog/protocol.ts HostAgentCatalogAnswer: the tools and skills of the plugins running on the Host, or that the caller's revision is current.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "revision": {
+                "type": "string"
+              },
+              "unchanged": {
+                "const": true
+              }
+            },
+            "required": [
+              "revision",
+              "unchanged"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "revision": {
+                "type": "string"
+              },
+              "tools": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "pluginId": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "description": {
+                      "type": "string"
+                    },
+                    "jsonSchema": {
+                      "type": "object",
+                      "description": "JSON Schema of the tool's arguments, as its plugin declares it.",
+                      "additionalProperties": true
+                    },
+                    "access": {
+                      "enum": [
+                        "read",
+                        "write"
+                      ]
+                    },
+                    "pathParams": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "timeoutMs": {
+                      "type": "number"
+                    },
+                    "requiresApproval": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "pluginId",
+                    "name",
+                    "description",
+                    "jsonSchema"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "skills": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "pluginId": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "description": {
+                      "type": "string"
+                    },
+                    "markdown": {
+                      "type": "string"
+                    },
+                    "invocationPolicy": {
+                      "enum": [
+                        "implicit",
+                        "explicit"
+                      ]
+                    },
+                    "scope": {
+                      "enum": [
+                        "character",
+                        "team",
+                        "global"
+                      ]
+                    },
+                    "allowedTools": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "pluginId",
+                    "id",
+                    "name",
+                    "description",
+                    "markdown"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "revision",
+              "tools",
+              "skills"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "outputTyped": true
+    },
+    {
       "name": "plugin_api_batch_invoke",
       "category": "extensions",
       "resource": "plugin",
@@ -123164,5 +123322,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "6b19cee6a68a8bbe755b39f6c3e95e350e17f236956cc61f3d1b2a43f07ad93d"
+  "catalogHash": "6f382c8b08e4914a170f995c4fe77847a0736f14b5908352c121e05c66c5a62f"
 }

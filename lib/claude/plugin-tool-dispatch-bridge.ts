@@ -9,6 +9,7 @@ import type {
   PluginToolExecResponse,
 } from "@/lib/plugin/bridge/agent-tool-types"
 import type { RemoteExecutionContext } from "@/lib/ai/agent/execution/remote-execution"
+import { ownsProxiedToolCall } from "@/lib/ai/agent/execution/tool-call-owner"
 
 export interface PluginToolDispatchBridgeDeps {
   sessionId?: string
@@ -187,8 +188,10 @@ export async function subscribePluginToolDispatchBridge(
   if (!state.ready) {
     state.ready = Promise.resolve().then(async () => {
       let listening = true
-      const unsubscribe = await subscribe((request) => {
+      const unsubscribe = await subscribe((request, source) => {
         if (!listening) return
+        // Other processes hear this frame as well; one of them runs the call.
+        if (!ownsProxiedToolCall(request, source)) return
         const owners = [...state.owners]
         const selected =
           owners.find((candidate) => candidate.sessionId === request.sessionId) ??

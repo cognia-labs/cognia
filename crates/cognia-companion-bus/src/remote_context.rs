@@ -188,6 +188,37 @@ impl RemoteExecutionRegistry {
         Ok(())
     }
 
+    /// Records a tool call of a device's turn that the Host answers itself. It
+    /// is kept under its own key, so the device cannot answer it.
+    pub fn register_host_run(
+        &self,
+        context: &RemoteExecutionContext,
+        tool_use_id: &str,
+    ) -> Result<(), &'static str> {
+        if tool_use_id.is_empty() {
+            return Err("REMOTE_RESPONSE_STALE");
+        }
+        self.register_pending(context, &host_run_response_id(tool_use_id))
+    }
+
+    /// Settles a call recorded by [`Self::register_host_run`]. Only the Host's
+    /// own runtime may ask for this; the caller checks that.
+    pub fn consume_host_run(
+        &self,
+        context: &RemoteExecutionContext,
+        session_id: &str,
+        tool_use_id: &str,
+        now_ms: u64,
+    ) -> Result<(), &'static str> {
+        self.validate_and_consume(
+            context,
+            &context.origin_device_id,
+            session_id,
+            &host_run_response_id(tool_use_id),
+            now_ms,
+        )
+    }
+
     pub fn validate(
         &self,
         context: &RemoteExecutionContext,
@@ -346,6 +377,10 @@ fn session_response_context<'a>(
         return Err("REMOTE_PROXY_DISCONNECTED");
     }
     Ok(context)
+}
+
+fn host_run_response_id(tool_use_id: &str) -> String {
+    format!("host-run:{tool_use_id}")
 }
 
 fn validate_locked(

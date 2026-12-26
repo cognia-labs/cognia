@@ -1210,7 +1210,7 @@ export async function handleEvent(
         !getSubagentApprovalRoute(evt.sessionId) &&
           !isSessionOpen(evt.sessionId) &&
           !isSessionAttached(evt.sessionId),
-        toolCallExecutionRunId(evt.sessionId, frame.turnId, frame.attemptId) ?? ""
+        toolCallEgressRunId(evt.sessionId, frame.turnId, frame.attemptId) ?? ""
       )
       if (outbound?.answered) return
       const personOnly = outbound?.personOnly === true

@@ -27,6 +27,19 @@
  * Brain-originated sends (the HostState dispatcher) are already admitted by
  * `host-adapter.ts` and never reach here: the server skips the service scope.
  *
+ * ## The Host's plugin tools
+ *
+ * A device may name tools of the plugins installed here (ADR-0258 §5). The
+ * entries the turn gets are this Host's own (`lib/plugin/agent-catalog`), on a
+ * tracked and on an untracked turn alike.
+ *
+ * ## Personal content
+ *
+ * Whether a turn may reach the network is decided from run records
+ * (`lib/execution/personal-egress.ts`). A device answers from its own, which a
+ * Host never takes as proof, so an owner's turn is open only when both agree.
+ * Anything else, a member's turn included, stays fenced.
+ *
  * ## Team file inputs
  *
  * A turn may carry team file versions the person picked (`teamFileInputs`,
@@ -48,6 +61,7 @@ import {
 } from "@/lib/chat/team-file-inputs"
 import { claimWorkSubmission } from "@/lib/db/work-submissions"
 import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
+import type { PairedTurnSession } from "@/lib/sandbox/paired-turn-placement"
 import type { TeamFileRunInput } from "@/types/team-files"
 
 import { chatSubmissionId } from "./chat-adapter"
@@ -71,10 +85,16 @@ export function isPairedTurnCommand(command: string): command is PairedTurnComma
 /** Lease owner for the admitted row; distinct so a takeover names its origin. */
 export const PAIRED_TURN_LEASE_OWNER = "paired-turn"
 
+/** Longest device turn id worth repeating on every frame of the turn. */
+const MAX_DEVICE_TURN_ID_LENGTH = 256
+
 export type PairedTurnAdmission =
   | { admitted: true; submissionId: string; options: SendOptions }
-  /** No runtime target on this Host: work submissions are off, as for local chat. */
-  | { admitted: false; untracked: true }
+  /**
+   * No runtime target on this Host: work submissions are off, as for local
+   * chat. `options` replaces the device's own when the Host changed them.
+   */
+  | { admitted: false; untracked: true; options?: SendOptions }
   /** The Host will not run this turn; the server answers the client with `code`. */
   | { admitted: false; refusal: { code: string; message: string } }
 
@@ -116,6 +136,53 @@ function refusal(code: string, message: string): PairedTurnAdmission {
 function stringField(payload: Record<string, unknown>, key: string): string | undefined {
   const value = payload[key]
   return typeof value === "string" && value.length > 0 ? value : undefined
+}
+
+/** The turn's options with the Host's own entries for the plugin tools it named. */
+async function withHostPluginTools(options: SendOptions, reader: unknown): Promise<SendOptions> {
+  if (!options.pluginTools?.some((tool) => tool.runsOnHost)) return options
+  const { admitHostTools } = await import("@/lib/plugin/agent-catalog/admit-host-tools")
+  return admitHostTools(options, reader)
+}
+
+/**
+ * Place the tools of this Host's plugins that the turn may call. The placement
+ * the device named is one of its own process; no call here may follow it.
+ */
+async function withHostToolPlacement(
+  sessionId: string,
+  options: SendOptions,
+  getSession: (id: string) => Promise<unknown>,
+  runId?: string
+): Promise<SendOptions> {
+  if (options.pluginTools?.some((tool) => tool.runsOnHost)) {
+    const { placePairedTurnTools } = await import("@/lib/sandbox/paired-turn-placement")
+    const session = (await getSession(sessionId)) as PairedTurnSession | undefined
+    await placePairedTurnTools({ ...session, id: sessionId }, options, runId)
+  }
+  if (options.sandboxRuntimeRef === undefined) return options
+  const { sandboxRuntimeRef: _device, ...rest } = options
+  return rest
+}
+
+/** The device's answer can only tighten this Host's own (see "Personal content"). */
+async function withHostEgressDecision(
+  sessionId: string,
+  runId: string,
+  options: SendOptions,
+  payload: Record<string, unknown>
+): Promise<SendOptions> {
+  if (payload.pairedReader !== "owner" || options.personalEgressFenced !== false)
+    return { ...options, personalEgressFenced: true }
+  const [{ fenceTurnEgress }, { taskWorkspaceHostTransport }] = await Promise.all([
+    import("@/lib/ai/agent/execution/sidecar-client"),
+    import("@/lib/task-workspace/origin"),
+  ])
+  return fenceTurnEgress(
+    { sessionId, executionRunId: runId },
+    options,
+    taskWorkspaceHostTransport()
+  )
 }
 
 function isSendContent(value: unknown): value is SendContent {
@@ -215,10 +282,21 @@ export async function admitPairedChatTurn(
       "This Host does not track runs, so it cannot hold team files for one."
     )
   }
-  if (!active)
-    return payload.pairedReader === "owner"
-      ? { admitted: false, untracked: true }
-      : refusal("personal_visibility_changed", "A member turn requires Host admission.")
+  if (!active) {
+    if (payload.pairedReader !== "owner")
+      return refusal("personal_visibility_changed", "A member turn requires Host admission.")
+    const requested = (payload.options ?? {}) as SendOptions
+    const hosted = await withHostPluginTools(requested, payload.pairedReader)
+    // Without a run record nothing here can confirm the device's answer.
+    const fenced =
+      hosted.personalEgressFenced === false ? { ...hosted, personalEgressFenced: true } : hosted
+    const options = await withHostToolPlacement(
+      sessionId,
+      fenced,
+      deps.getSession ?? (async (id) => (await import("@/lib/db/sessions")).getSession(id))
+    )
+    return { admitted: false, untracked: true, ...(options === requested ? {} : { options }) }
+  }
   // The server binds the caller's account from its own session, overwriting
   // anything the client sent; a mismatch is a pairing for another account.
   if (stringField(payload, "callerAccountId") !== active.accountId) {
@@ -319,7 +397,9 @@ export async function admitPairedChatTurn(
       }))
   )(submissionId)
   try {
-    const options = { ...((payload.options ?? {}) as SendOptions) }
+    const options = {
+      ...(await withHostPluginTools((payload.options ?? {}) as SendOptions, payload.pairedReader)),
+    }
     // Client history and visibility assertions are never Host authority.
     for (const key of [
       "personalVisibilityDigest",
@@ -342,6 +422,18 @@ export async function admitPairedChatTurn(
       if (options.resumeSessionId !== sidecarNativeId(session.engineSession) && !externalRoute)
         options.resumeSessionId = undefined
       options.forkFromSessionId = undefined
+    }
+    // Everything on this Host goes by the run id. The device only knows the id
+    // it sent, so that one travels back on the turn's frames beside it.
+    const deviceTurnId: unknown = options.turnId
+    delete options.clientTurnId
+    if (
+      typeof deviceTurnId === "string" &&
+      deviceTurnId.length > 0 &&
+      deviceTurnId.length <= MAX_DEVICE_TURN_ID_LENGTH &&
+      deviceTurnId !== runId
+    ) {
+      options.clientTurnId = deviceTurnId
     }
     options.turnId = runId
     const { bindToolCallRun } = await import("@/lib/execution/acting-authority")
@@ -411,8 +503,14 @@ export async function admitPairedChatTurn(
         )
       }
     }
+    const dispatched = await withHostToolPlacement(
+      sessionId,
+      await withHostEgressDecision(sessionId, runId, prepared, payload),
+      deps.getSession ?? defaultGetSession,
+      runId
+    )
     await markWorkSubmissionStarted(submissionId, now)
-    return { admitted: true, submissionId, options: prepared }
+    return { admitted: true, submissionId, options: dispatched }
   } catch (error) {
     await settleWorkSubmission(
       { submissionId, outcome: "failed", errorCode: "personal_visibility_changed" },

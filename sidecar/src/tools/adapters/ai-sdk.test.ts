@@ -563,6 +563,7 @@ test("buildAiSdkTools wires plugin tools that round-trip through the renderer", 
           description: "does a thing",
           jsonSchema: { type: "object", properties: { q: { type: "string" } } },
           pluginId: "p1",
+          runsOnHost: true,
         },
       ],
     },
@@ -593,6 +594,7 @@ test("buildAiSdkTools wires plugin tools that round-trip through the renderer", 
   assert.equal(event.sandboxRuntimeRef, "sandbox-runtime:ai-sdk")
   assert.equal(event.turnId, "turn-1")
   assert.equal(event.attemptId, "attempt-2")
+  assert.equal(event.runsOnHost, true, "the Host answers a tool of its own plugin")
   assert.equal(pendingPluginToolCalls.size, 1)
 
   // Resolve the round-trip the way claude-host's plugin_tool_response would.

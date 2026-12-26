@@ -1662,6 +1662,12 @@ describe("dispatchCommand: twin_ingest_source", () => {
   })
 })
 
+it("answers a paired member with no plugin tools or skills", async () => {
+  await expect(
+    dispatchCommand("plugin_agent_catalog_get", { pairedReader: "member" })
+  ).resolves.toMatchObject({ tools: [], skills: [] })
+})
+
 describe("dispatchCommand: plugin_set_enabled", () => {
   it("persists enabled intent through the live PluginManager", async () => {
     await dispatchCommand("plugin_set_enabled", { id: "p1", enabled: true })

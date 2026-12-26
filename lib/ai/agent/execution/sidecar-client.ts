@@ -613,6 +613,73 @@ async function sendPromptToTransport(
   }
 }
 
+/**
+ * Decide from this process's own run records whether a turn carries personal
+ * content, and keep an unfenced turn fenceable until it ends: content that
+ * becomes personal mid-turn is withheld until the live session acknowledges.
+ *
+ * `transportIdentity` is the Host whose sidecar runs the turn. Also called by
+ * the Host that admits a paired device's turn, which no `sendPrompt` of its own
+ * dispatches (`lib/work-submission/paired-turn-adapter.ts`).
+ */
+export async function fenceTurnEgress<T extends SendOptions | undefined>(
+  context: { sessionId: string; executionRunId: string },
+  options: T,
+  transportIdentity: Transport
+): Promise<T | SendOptions> {
+  const { sessionId } = context
+  const { personalEgressFenced, bindPersonalEgressSession } =
+    await import("@/lib/execution/personal-egress")
+  if (await personalEgressFenced(context)) return { ...options, personalEgressFenced: true }
+  if (!context.executionRunId || options?.personalEgressFenced === true) return options
+  // Own a lifecycle subscription even for callers without a chat capture.
+  // The control/ACK listener itself stays lazy until a fence is requested.
+  let unlistenPersonal: UnlistenFn = () => {}
+  for (const previous of personalEgressSessions)
+    if (previous.sessionId === sessionId && previous.transportIdentity === transportIdentity) {
+      previous.release()
+      personalEgressSessions.delete(previous)
+    }
+  const binding = {
+    sessionId,
+    turnId: options?.turnId,
+    transportIdentity,
+    release: bindPersonalEgressSession(context, async (admission) => {
+      await fencePersonalSession(
+        transportIdentity,
+        sessionId,
+        personalOperationToolIds(
+          admission,
+          sessionId,
+          personalOperationScope(pluginToolSessionContexts.get(transportIdentity)?.get(sessionId))
+        )
+      )
+      binding.release()
+      personalEgressSessions.delete(binding)
+    }),
+  }
+  const releaseRun = binding.release
+  binding.release = () => {
+    releaseRun()
+    unlistenPersonal()
+  }
+  personalEgressSessions.add(binding)
+  unlistenPersonal = await transportIdentity.subscribe<ClaudeEvent>(SIDECAR_EVENT, (event) => {
+    if (
+      event.type !== "session_ended" ||
+      event.sessionId !== sessionId ||
+      event.turnId !== binding.turnId
+    )
+      return
+    binding.release()
+    personalEgressSessions.delete(binding)
+  })
+  // The listener setup yielded; context may have become personal meanwhile.
+  return (await personalEgressFenced(context))
+    ? { ...options, personalEgressFenced: true }
+    : options
+}
+
 async function dispatchPrompt(
   sessionId: string,
   prompt: SendContent,
@@ -623,9 +690,6 @@ async function dispatchPrompt(
   own: ExecutionRoute | null
 ): Promise<void> {
   if (!pinned.isCurrent()) throw new ExecutionRouteChangedError(pinned.key)
-  const dispatchTransport = pinned.identity
-  const { personalEgressFenced, bindPersonalEgressSession } =
-    await import("@/lib/execution/personal-egress")
   const { toolCallExecutionRunId } = await import("@/lib/execution/acting-authority")
   const context = {
     sessionId,
@@ -633,55 +697,7 @@ async function dispatchPrompt(
       toolCallExecutionRunId(sessionId, options?.turnId, options?.execution?.identity?.attemptId) ??
       "",
   }
-  const fenced = await personalEgressFenced(context)
-  if (fenced) options = { ...options, personalEgressFenced: true }
-  if (!fenced && context.executionRunId && options?.personalEgressFenced !== true) {
-    // Own a lifecycle subscription even for callers without a chat capture.
-    // The control/ACK listener itself stays lazy until a fence is requested.
-    const transportIdentity = dispatchTransport
-    let unlistenPersonal: UnlistenFn = () => {}
-    for (const previous of personalEgressSessions)
-      if (previous.sessionId === sessionId && previous.transportIdentity === transportIdentity) {
-        previous.release()
-        personalEgressSessions.delete(previous)
-      }
-    const binding = {
-      sessionId,
-      turnId: options?.turnId,
-      transportIdentity,
-      release: bindPersonalEgressSession(context, async (admission) => {
-        await fencePersonalSession(
-          transportIdentity,
-          sessionId,
-          personalOperationToolIds(
-            admission,
-            sessionId,
-            personalOperationScope(pluginToolSessionContexts.get(transportIdentity)?.get(sessionId))
-          )
-        )
-        binding.release()
-        personalEgressSessions.delete(binding)
-      }),
-    }
-    const releaseRun = binding.release
-    binding.release = () => {
-      releaseRun()
-      unlistenPersonal()
-    }
-    personalEgressSessions.add(binding)
-    unlistenPersonal = await transportIdentity.subscribe<ClaudeEvent>(SIDECAR_EVENT, (event) => {
-      if (
-        event.type !== "session_ended" ||
-        event.sessionId !== sessionId ||
-        event.turnId !== binding.turnId
-      )
-        return
-      binding.release()
-      personalEgressSessions.delete(binding)
-    })
-    // The listener setup yielded; context may have become personal meanwhile.
-    if (await personalEgressFenced(context)) options = { ...options, personalEgressFenced: true }
-  }
+  options = await fenceTurnEgress(context, options, pinned.identity)
   const messageId = route.pairedHost ? delivery?.messageId : undefined
   // Router + Fusion's routing inputs are renderer-only (a reseal reads them
   // from the cached or frozen options); the host never needs the prompt twice.
@@ -1638,7 +1654,8 @@ export async function closeSession(
 }
 
 export async function onClaudeMessage(
-  handler: (evt: ClaudeEvent) => void,
+  /** `from` is the route a session is pinned to, or `null` for the shared transport. */
+  handler: (evt: ClaudeEvent, from?: ExecutionRoute | null) => void,
   route?: ExecutionRoute
 ): Promise<UnlistenFn> {
   const onEvent = (event: ClaudeEvent, from: ExecutionRoute | null) => {
@@ -1691,7 +1708,7 @@ export async function onClaudeMessage(
         )
         .catch(() => undefined)
     }
-    handler(event)
+    handler(event, from)
   }
   // A pinned route hears only its own Host, also after the selection changes.
   if (route) return route.transport.subscribe<ClaudeEvent>(SIDECAR_EVENT, (e) => onEvent(e, route))
@@ -1710,11 +1727,24 @@ function sessionOfEvent(event: unknown): string | undefined {
  * `onClaudeMessage` subscription + the `ClaudeEvent` type guard. No-op in web.
  */
 export async function subscribePluginToolExec(
-  handler: (req: PluginToolExecEvent & { remoteExecutionContext?: RemoteExecutionContext }) => void
+  handler: (
+    req: PluginToolExecEvent & { remoteExecutionContext?: RemoteExecutionContext },
+    source?: ToolCallSource
+  ) => void
 ): Promise<UnlistenFn> {
-  return onClaudeMessage((evt) => {
-    if (isPluginToolExecEvent(evt)) handler(evt)
+  return onClaudeMessage((evt, from) => {
+    if (isPluginToolExecEvent(evt)) handler(evt, toolCallSource(from))
   })
+}
+
+/** Where a proxied call's frame came from; `ownsProxiedToolCall` needs it. */
+export interface ToolCallSource {
+  /** Another Host this process is driving, not its own sidecar. */
+  fromRemoteHost: boolean
+}
+
+function toolCallSource(from?: ExecutionRoute | null): ToolCallSource {
+  return { fromRemoteHost: from ? from.remote : getActiveRemoteTransport() !== null }
 }
 
 /**
@@ -1785,11 +1815,11 @@ export async function sendPluginHookResponse(resp: {
  * subscription. No-op in web.
  */
 export async function subscribeProtocolAdapterExec(
-  handler: (req: ProtocolAdapterExecEvent) => void
+  handler: (req: ProtocolAdapterExecEvent, source: ToolCallSource) => void
 ): Promise<UnlistenFn> {
-  return onClaudeMessage((evt) => {
+  return onClaudeMessage((evt, from) => {
     if ((evt as { type?: string }).type === "protocol_adapter_exec") {
-      handler(evt as unknown as ProtocolAdapterExecEvent)
+      handler(evt as unknown as ProtocolAdapterExecEvent, toolCallSource(from))
     }
   })
 }

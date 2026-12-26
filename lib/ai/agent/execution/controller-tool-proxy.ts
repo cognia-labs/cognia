@@ -8,7 +8,8 @@
  * `EventBus::publish` stamps `target_device_id` from the context's
  * `originDeviceId` and `EventFrame::visible_to` drops it for everyone else. So
  * by the time a client is holding one of these, the host has already decided
- * who should answer.
+ * who should answer. The one exception, a Host plugin's tool (`runsOnHost`),
+ * goes to the Host's own runtime: see `ownsProxiedToolCall`.
  *
  * That leaves one genuine question, and it is not "am I allowed". It is the
  * ADR-0082 compatibility question: when THIS renderer is driving some OTHER

@@ -57,6 +57,11 @@ export interface PluginToolManifestEntry {
    * (see `buildPerCallApprovalSet` in ../../policy/permission/ladder.ts).
    */
   requiresApproval?: unknown
+  /**
+   * Set by the Host on a paired device's turn: a plugin on the Host owns the
+   * tool, so the Host answers the call and not the device. Echoed on the frame.
+   */
+  runsOnHost?: unknown
 }
 
 const NON_OPAQUE_HOST_TOOLS: Readonly<Record<string, readonly string[]>> = {
@@ -157,6 +162,7 @@ export async function relayPluginCall(
     toolUseId: string
     planCallId?: string
     timeoutMs?: number | undefined
+    runsOnHost?: boolean
   },
   signal?: AbortSignal
 ): Promise<PluginToolResponse> {
@@ -198,6 +204,7 @@ export async function relayPluginCall(
       args,
       ...(relay.sandboxRuntimeRef ? { sandboxRuntimeRef: relay.sandboxRuntimeRef } : {}),
       ...(Number.isFinite(timeoutMs) && timeoutMs > 0 ? { timeoutMs } : {}),
+      ...(call.runsOnHost ? { runsOnHost: true } : {}),
     })
     return await wait
   } finally {
@@ -355,7 +362,7 @@ export function buildPluginToolDefinitions({
                 remoteExecutionContext,
                 sandboxRuntimeRef,
               },
-              { name: t.name, args, toolUseId, timeoutMs },
+              { name: t.name, args, toolUseId, timeoutMs, runsOnHost: t.runsOnHost === true },
               extra?.signal
             )
           } else {
@@ -378,6 +385,7 @@ export function buildPluginToolDefinitions({
               ...(attemptId ? { attemptId } : {}),
               ...(sandboxRuntimeRef ? { sandboxRuntimeRef } : {}),
               ...(remoteExecutionContext ? { remoteExecutionContext } : {}),
+              ...(t.runsOnHost === true ? { runsOnHost: true } : {}),
             })
             response = await pending
           }

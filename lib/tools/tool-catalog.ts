@@ -29,6 +29,10 @@ import {
 } from "@/lib/settings/builtin-tools"
 import { listMcpServers } from "@/lib/db/mcp-servers"
 import { usePluginStore } from "@/stores/plugin-runtime"
+import {
+  pairedHostTools,
+  preparePairedAgentCatalog,
+} from "@/lib/plugin/agent-catalog/paired-catalog"
 import { listNativeAnthropicToolEntries } from "@/lib/plugin/registries/native-anthropic-tool-registry"
 import { SDK_CORE_TOOL_NAMES } from "./sdk-core-tools"
 import type { AnthropicNativeToolType } from "@cognia/plugin-contract/types/plugin/plugin-native-tool"
@@ -159,6 +163,25 @@ export function buildPluginCatalogEntries(
   return entries
 }
 
+/** Pure: build catalog entries for the paired Host's plugin tools. */
+export function buildPairedHostCatalogEntries(
+  tools: ReturnType<typeof pairedHostTools>,
+  taken: ReadonlySet<string>
+): ToolCatalogEntry[] {
+  return tools
+    .filter((tool) => !taken.has(tool.name))
+    .map((tool) => ({
+      id: namespacedPluginTool(tool.name),
+      name: tool.name,
+      source: "plugin" as const,
+      description: tool.description,
+      ownerId: tool.pluginId,
+      ownerName: tool.pluginId,
+      ...(tool.requiresApproval ? { requiresApproval: true } : {}),
+      enabled: true,
+    }))
+}
+
 /** Pure: build catalog entries from the native-anthropic overlay registry. */
 export function buildNativeCatalogEntries(
   registryEntries: ReturnType<typeof listNativeAnthropicToolEntries>
@@ -214,7 +237,11 @@ export async function getToolCatalog(): Promise<ToolCatalogEntry[]> {
     // Dexie not available (SSR/web edge) — skip MCP servers.
   }
   try {
-    out.push(...buildPluginCatalogEntries(usePluginStore.getState().plugins))
+    const local = buildPluginCatalogEntries(usePluginStore.getState().plugins)
+    out.push(...local)
+    await preparePairedAgentCatalog()
+    const taken = new Set(local.filter((entry) => entry.enabled).map((entry) => entry.name))
+    out.push(...buildPairedHostCatalogEntries(pairedHostTools(), taken))
   } catch {
     // Plugin store not initialised — skip plugin tools.
   }

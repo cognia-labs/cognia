@@ -797,6 +797,9 @@ function networkFailure(err: unknown): CompanionError {
 
 type Handler<T = unknown> = (payload: T) => void
 
+/** The channels that carry a turn's frames: the engine's own and the canonical ones. */
+const TURN_CHANNELS: ReadonlySet<string> = new Set(["claude://message", "agent://message"])
+
 /** Backoff delays for WS reconnect (ms). Capped at 30 000 ms. */
 const WS_BACKOFF_MS = [1000, 2000, 4000, 8000, 16000, 30000] as const
 
@@ -1662,7 +1665,8 @@ export class CompanionTransport implements Transport {
 
   // ── Transport.subscribe ────────────────────────────────────────────────────
 
-  subscribe<T = unknown>(event: string, handler: (payload: T) => void): () => void {
+  subscribe<T = unknown>(event: string, listener: (payload: T) => void): () => void {
+    const handler = this.ownTurnHandler(event, listener as Handler)
     // Cancel any pending close grace timer — a new subscriber is arriving.
     if (this.wsCloseGraceTimer !== null) {
       clearTimeout(this.wsCloseGraceTimer)
@@ -1673,7 +1677,7 @@ export class CompanionTransport implements Transport {
     if (isNewChannel) {
       this.channelHandlers.set(event, new Set())
     }
-    this.channelHandlers.get(event)!.add(handler as Handler)
+    this.channelHandlers.get(event)!.add(handler)
     // Channels that are not `default_on` in the host catalog (e.g.
     // `workflow:trigger`, `scheduler:task-due`) are only delivered after the
     // client asks for them; widen the live subscription when the socket is
@@ -1686,7 +1690,7 @@ export class CompanionTransport implements Transport {
     // WebRTC tier wins for ordering when both deliver the same
     // `(event, seq)` because the dispatcher only forwards once per
     // `EventBus` frame.
-    this.mirrorHandlerOnRtc(event, handler as Handler)
+    this.mirrorHandlerOnRtc(event, handler)
 
     // Open WS if not already open.
     if (this.ws === null && !this.wsDestroyed) {
@@ -1699,12 +1703,12 @@ export class CompanionTransport implements Transport {
       unsubscribed = true
 
       const mirrored = this.rtcMirrored.get(event)
-      mirrored?.get(handler as Handler)?.()
-      mirrored?.delete(handler as Handler)
+      mirrored?.get(handler)?.()
+      mirrored?.delete(handler)
 
       const set = this.channelHandlers.get(event)
       if (set) {
-        set.delete(handler as Handler)
+        set.delete(handler)
         if (set.size === 0) {
           this.channelHandlers.delete(event)
           // The acknowledgement went with it. A later re-subscribe has to be
@@ -1721,6 +1725,25 @@ export class CompanionTransport implements Transport {
       if (this.channelHandlers.size === 0) {
         this.scheduleWsClose()
       }
+    }
+  }
+
+  /**
+   * On a device, hand a turn's frames over under the id the device sent it with.
+   * The Host runs the turn under an id of its own and repeats the device's as
+   * `clientTurnId`. The Host's renderer, on the service plane, keeps its own.
+   */
+  private ownTurnHandler(event: string, handler: Handler): Handler {
+    if (!TURN_CHANNELS.has(event) || this.rpcPath.startsWith("/internal")) return handler
+    return (payload) => {
+      const frame = payload as { clientTurnId?: unknown; envelope?: object } | null | undefined
+      const turnId = frame?.clientTurnId
+      if (typeof turnId !== "string" || !turnId) return handler(payload)
+      handler(
+        frame?.envelope
+          ? { ...frame, envelope: { ...frame.envelope, turnId } }
+          : { ...frame, turnId }
+      )
     }
   }
 

@@ -12,8 +12,13 @@ import {
   sendPluginToolResponse,
   subscribePluginToolExec,
 } from "@/lib/ai/agent/execution/sidecar-client"
+import { detectPlatform } from "@/lib/platform/detect"
 import { runAskUser, useAskUserStore } from "@/stores/agent/ask-user-store"
 
+jest.mock("@/lib/platform/detect", () => {
+  const actual = jest.requireActual("@/lib/platform/detect")
+  return { ...actual, detectPlatform: jest.fn(actual.detectPlatform) }
+})
 jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
   subscribePluginToolExec: jest.fn(),
   sendPluginToolResponse: jest.fn(),
@@ -68,6 +73,28 @@ it("subscribes, replies and unsubscribes through the default IPC transport", asy
     stop()
   }
   expect(h.unsubscribe).toHaveBeenCalledTimes(1)
+})
+
+it("runs a paired device's own tools on the device and a Host plugin's on the Host", async () => {
+  const hostCall = { ...request, toolUseId: "host-call", runsOnHost: true }
+  const run = async (platform: "headless" | "web") => {
+    const detect = jest.mocked(detectPlatform)
+    const real = detect.getMockImplementation()!
+    detect.mockReturnValue(platform)
+    const h = harness()
+    const stop = await subscribePluginToolDispatchBridge(h)
+    try {
+      h.emit()
+      h.emit(hostCall)
+      await flush()
+      return h.handle.mock.calls.map(([call]) => call.toolUseId)
+    } finally {
+      stop()
+      detect.mockReset().mockImplementation(real)
+    }
+  }
+  await expect(run("headless")).resolves.toEqual(["host-call"])
+  await expect(run("web")).resolves.toEqual(["call-a"])
 })
 
 it("provides a per-call signal, clears a stopped question, drops its answer and opens the next question", async () => {

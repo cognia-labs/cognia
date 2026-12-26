@@ -146092,6 +146092,260 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
       x-cognia-response-schema-source: contract
+  /internal/_rpc/plugin_agent_catalog_get:
+    post:
+      operationId: internalRpcPluginAgentCatalogGet
+      tags:
+        - headless-rpc
+      summary: plugin_agent_catalog_get (agent.run)
+      description: "Loopback service-token command. Target: execution; risk: low."
+      x-cognia-request-schema-source: zod-contract
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                knownRevision:
+                  type: string
+                  maxLength: 128
+              additionalProperties: false
+      responses:
+        "200":
+          description: Command completed.
+          content:
+            application/json:
+              schema:
+                x-cognia-wire-source: "lib/plugin/agent-catalog/protocol.ts HostAgentCatalogAnswer: the tools and skills of the plugins
+                  running on the Host, or that the caller's revision is current."
+                oneOf:
+                  - type: object
+                    properties:
+                      revision:
+                        type: string
+                      unchanged:
+                        const: true
+                    required:
+                      - revision
+                      - unchanged
+                    additionalProperties: false
+                  - type: object
+                    properties:
+                      revision:
+                        type: string
+                      tools:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            pluginId:
+                              type: string
+                            name:
+                              type: string
+                            description:
+                              type: string
+                            jsonSchema:
+                              type: object
+                              description: JSON Schema of the tool's arguments, as its plugin declares it.
+                              additionalProperties: true
+                            access:
+                              enum:
+                                - read
+                                - write
+                            pathParams:
+                              type: array
+                              items:
+                                type: string
+                            timeoutMs:
+                              type: number
+                            requiresApproval:
+                              const: true
+                          required:
+                            - pluginId
+                            - name
+                            - description
+                            - jsonSchema
+                          additionalProperties: false
+                      skills:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            pluginId:
+                              type: string
+                            id:
+                              type: string
+                            name:
+                              type: string
+                            description:
+                              type: string
+                            markdown:
+                              type: string
+                            invocationPolicy:
+                              enum:
+                                - implicit
+                                - explicit
+                            scope:
+                              enum:
+                                - character
+                                - team
+                                - global
+                            allowedTools:
+                              type: array
+                              items:
+                                type: string
+                          required:
+                            - pluginId
+                            - id
+                            - name
+                            - description
+                            - markdown
+                          additionalProperties: false
+                    required:
+                      - revision
+                      - tools
+                      - skills
+                    additionalProperties: false
+        "202":
+          description: Command is still running under the durable operation ledger. The body is the Operation document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          description: The request or command arguments are invalid.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "401":
+          description: Authentication failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Capability, transport, or policy authorization failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          description: The command is not registered.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: The idempotency key conflicts with an existing operation.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "410":
+          description: The command was renamed. details.replacement names the command to call instead.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415":
+          description: The request body is not JSON.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          description: The JSON request body does not match the endpoint shape.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "428":
+          description: A valid signed policy is required.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: The principal exceeded its command rate limit.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          description: The canonical dispatch failed.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: The durable security store is unavailable.
+          headers:
+            x-request-id:
+              description: Mirrors requestId in the problem document.
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+      x-cognia-response-schema-source: contract
   /internal/_rpc/plugin_api_batch_invoke:
     post:
       operationId: internalRpcPluginApiBatchInvoke
@@ -243200,6 +243454,7 @@ components:
           - pet_dnd_set
           - pet_get
           - plugin_activate_vscode
+          - plugin_agent_catalog_get
           - plugin_api_batch_invoke
           - plugin_api_invoke
           - plugin_backup_create
@@ -243864,10 +244119,10 @@ x-cognia-generated:
     - protocol/companion-response-schemas.json
     - protocol/headless-command-dispositions.json
     - scripts/build/companion-request-schema-contracts.mjs
-  internalCommandCount: 1051
-  generatedRequestSchemaCount: 1051
+  internalCommandCount: 1052
+  generatedRequestSchemaCount: 1052
   runtimeInferredRequestSchemaCount: 0
-  contractRequestSchemaCount: 1051
+  contractRequestSchemaCount: 1052
   genericRequestSchemaCount: 0
-  generatedResponseSchemaCount: 1051
+  generatedResponseSchemaCount: 1052
   loopbackOnly: true

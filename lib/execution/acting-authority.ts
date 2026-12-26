@@ -116,6 +116,7 @@ export interface JobExecutionContext {
 
 const activeToolRuns = new Map<string, string>()
 const toolCallRuns = new Map<string, string>()
+const toolCallEgressRuns = new Map<string, string>()
 const builtinToolRuns = new Set<string>()
 const toolRunKey = (sessionId: string, runId: string) =>
   JSON.stringify([getDb().name, sessionId, runId])
@@ -155,6 +156,25 @@ export function toolCallExecutionRunId(
   return toolCallRuns.get(toolCallKey(sessionId, turnId, attemptId)) ?? ""
 }
 
+/**
+ * Name the run whose content a turn's calls carry, for a turn that lends its
+ * tools no authority of its own (a paired device's: the Host runs those). Only
+ * {@link toolCallEgressRunId} reads it; {@link toolCallExecutionRunId} never does.
+ */
+export function bindToolCallEgressRun(
+  sessionId: string,
+  turnId: string | undefined,
+  runId: string,
+  attemptId?: string
+): void {
+  if (!turnId || !runId) return
+  const key = toolCallKey(sessionId, turnId, attemptId)
+  const existing = toolCallEgressRuns.get(key)
+  toolCallEgressRuns.set(key, existing !== undefined && existing !== runId ? "" : runId)
+  if (toolCallEgressRuns.size > 4096)
+    toolCallEgressRuns.delete(toolCallEgressRuns.keys().next().value!)
+}
+
 /** A correlated lookup failure is distinct from a content-free background call. */
 export function toolCallEgressRunId(
   sessionId: string,
@@ -162,7 +182,11 @@ export function toolCallEgressRunId(
   attemptId?: string
 ): string | undefined {
   const runId = toolCallExecutionRunId(sessionId, turnId, attemptId)
-  return runId === "" ? "unresolved-tool-producer" : runId
+  if (runId !== "") return runId
+  return (
+    (turnId && toolCallEgressRuns.get(toolCallKey(sessionId, turnId, attemptId))) ||
+    "unresolved-tool-producer"
+  )
 }
 
 /** Minimal entry record for host skill/member paths without a chat journal. */

@@ -56,6 +56,8 @@ export interface SendOptions {
   approvalTtlMs?: number
   verificationBudget?: VerificationBudgetStamp
   turnId?: string
+  /** A paired device's own id for this turn, stamped on its frames beside `turnId`. */
+  clientTurnId?: string
   cwd?: string
   provider?: string
   model?: string

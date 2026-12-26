@@ -918,6 +918,9 @@ const schemas = {
   }),
   provider_diagnostics_cancel: z.object({ jobId: z.string().min(1) }),
 
+  // `lib/plugin/agent-catalog/protocol.ts`. The Host stamps the reader itself.
+  plugin_agent_catalog_get: z.object({ knownRevision: z.string().max(128).optional() }),
+
   // "Other tools" (ADR-0279), `lib/plugin/discovery/protocol.ts`. A client names
   // what it saw. It cannot send a path or an address to run or to store: only
   // `add_prepare` takes one, and what it answers is a one-time token.

@@ -333,6 +333,13 @@ export type SendOptions = {
    * apart) and report as a spurious "ended with no assistant text".
    */
   turnId?: string
+  /**
+   * The id a paired device gave this turn, kept when the Host replaced `turnId`
+   * with its own run id. The sidecar puts it on the turn's frames beside
+   * `turnId`; the device's transport reads it back as `turnId`, so the device
+   * recognises the answer to its own send. Never an authority for the Host.
+   */
+  clientTurnId?: string
   /** Host-only audit projection of resident built-in Skill security policies. */
   residentSkillPolicies?: Array<{ id: string; owner: string }>
   /**
@@ -787,6 +794,12 @@ export type SendOptions = {
      * carry a {@link SendOptions.permissionProfile}.
      */
     permissionClasses?: PermissionClass[]
+    /**
+     * A paired device's turn only: the tool belongs to a plugin installed on
+     * the Host, which runs it instead of the device. The device asks for the
+     * tool; the Host replaces the entry with its own when it admits the turn.
+     */
+    runsOnHost?: true
   }>
 
   /**
@@ -1504,6 +1517,8 @@ export interface PluginToolExecEvent {
   runId?: string
   attemptId?: string
   sandboxRuntimeRef?: string
+  /** The Host runs this call, not the device whose turn it is. */
+  runsOnHost?: boolean
 }
 
 export function isPluginToolExecEvent(evt: ClaudeEvent): evt is PluginToolExecEvent {

@@ -2312,6 +2312,70 @@ describe("subscribe() — WebSocket frame dispatch", () => {
     expect(handler).toHaveBeenCalledWith({ text: "hi" })
   })
 
+  describe("the id a device gave its own turn", () => {
+    const frame = (seq: number, type: string, payload: unknown) =>
+      JSON.stringify({ type, seq, payload, ts_ms: 0 })
+    const hosted = { type: "event", turnId: "paired:r1", clientTurnId: "user-1" }
+
+    it("is what a turn's frames arrive under, live or batched", () => {
+      transport = new CompanionTransport()
+      const handler = jest.fn()
+      const leave = transport.subscribe("claude://message", handler)
+      const ws = MockWebSocket.lastInstance!
+      ws.triggerOpen()
+      ws.triggerMessage(frame(1, "claude://message", hosted))
+      ws.triggerMessage(frame(2, "claude://message", { type: "event", turnId: "paired:r2" }))
+      ws.triggerMessage(frame(3, "claude://message", null))
+      expect(handler.mock.calls.map(([payload]) => payload)).toEqual([
+        { ...hosted, turnId: "user-1" },
+        { type: "event", turnId: "paired:r2" },
+        null,
+      ])
+
+      leave()
+      ws.triggerMessage(frame(4, "claude://message", hosted))
+      expect(handler).toHaveBeenCalledTimes(3)
+    })
+
+    it("names a canonical envelope the same way, and leaves other channels alone", () => {
+      transport = new CompanionTransport()
+      const canonical = jest.fn()
+      const other = jest.fn()
+      transport.subscribe("agent://message", canonical)
+      transport.subscribe("chat:changed", other)
+      const ws = MockWebSocket.lastInstance!
+      ws.triggerOpen()
+      const envelope = { sessionId: "s1", turnId: "paired:r1", sequence: 0 }
+      const payload = { type: "agent_event", envelope, clientTurnId: "user-1" }
+      ws.triggerMessage(frame(1, "agent://message", payload))
+      ws.triggerMessage(frame(1, "chat:changed", hosted))
+      expect(canonical).toHaveBeenCalledWith({
+        ...payload,
+        envelope: { ...envelope, turnId: "user-1" },
+      })
+      expect(other).toHaveBeenCalledWith(hosted)
+    })
+
+    it("never replaces the Host's id on the Host's own service plane", () => {
+      transport = new CompanionTransport({
+        configProvider: () => ({
+          baseUrl: "https://127.0.0.1:7999",
+          serviceToken: "service-token",
+          deviceId: "brain-1",
+          serverVersion: "headless",
+        }),
+        rpcPath: "/internal/_rpc",
+        eventsPath: "/internal/events",
+      })
+      const handler = jest.fn()
+      transport.subscribe("claude://message", handler)
+      const ws = MockWebSocket.lastInstance!
+      ws.triggerOpen()
+      ws.triggerMessage(frame(1, "claude://message", hosted))
+      expect(handler).toHaveBeenCalledWith(hosted)
+    })
+  })
+
   // ADR-0127 §2: the server may pack consecutive frames into one
   // `event_batch` envelope; each inner frame runs through the same per-channel
   // seq cursor and handler dispatch as a lone frame.
@@ -4591,6 +4655,23 @@ describe("WAN tier activation lifecycle", () => {
 
     transport.disableWebRtcTier()
     expect(Object.fromEntries(live)).toEqual({ "task:changed": 0, "workflow:trigger": 0 })
+  })
+
+  it("reads a turn's frames back under the device's own id over the WAN lane too", async () => {
+    let deliver: ((payload: unknown) => void) | undefined
+    const detach = jest.fn()
+    subscribe.mockImplementation((_event: string, handler: (payload: unknown) => void) => {
+      deliver = handler
+      return detach
+    })
+    transport = new CompanionTransport()
+    const handler = jest.fn()
+    const leave = transport.subscribe("claude://message", handler)
+    await transport.enableWanTier(options)
+    deliver!({ type: "permission_request", turnId: "paired:r1", clientTurnId: "user-1" })
+    expect(handler).toHaveBeenCalledWith(expect.objectContaining({ turnId: "user-1" }))
+    leave()
+    expect(detach).toHaveBeenCalledTimes(1)
   })
 
   it("contains failed upgrades and can rebuild on an explicit retry", async () => {

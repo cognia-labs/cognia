@@ -1073,6 +1073,26 @@ it("R2: correlated unknown content never becomes a background egress context", a
   expect(toolCallEgressRunId("background")).toBeUndefined()
 })
 
+it("a turn that runs elsewhere names its content without lending its tools authority", async () => {
+  const { bindToolCallEgressRun, toolCallEgressRunId, toolCallExecutionRunId } =
+    await import("./acting-authority")
+  bindToolCallEgressRun("paired-egress", "turn", "own-run", "a1")
+  // The send binds no authority for a turn a paired Host runs.
+  bindToolCallRun("paired-egress", "turn", undefined, "a1")
+  expect(toolCallEgressRunId("paired-egress", "turn", "a1")).toBe("own-run")
+  expect(toolCallExecutionRunId("paired-egress", "turn", "a1")).toBe("")
+  expect(toolCallEgressRunId("paired-egress", "turn", "a2")).toBe("unresolved-tool-producer")
+
+  // Two runs behind one attempt say nothing certain about its content.
+  bindToolCallEgressRun("paired-egress", "turn", "other-run", "a1")
+  expect(toolCallEgressRunId("paired-egress", "turn", "a1")).toBe("unresolved-tool-producer")
+
+  // A turn that runs here is named by the run its tools act under.
+  bindToolCallRun("paired-egress", "local", "acting-run", "a1")
+  bindToolCallEgressRun("paired-egress", "local", "own-run", "a1")
+  expect(toolCallEgressRunId("paired-egress", "local", "a1")).toBe("acting-run")
+})
+
 it("admits an authority-capped child job atomically inside an owning queue transaction", async () => {
   const parent = await startToolExecutionRun("atomic-parent", {
     localAuthorization: LOCAL_PERSON_RUN,

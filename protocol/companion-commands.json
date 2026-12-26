@@ -18805,6 +18805,23 @@
       "outputSchema": "#/components/schemas/RpcResult"
     },
     {
+      "name": "plugin_agent_catalog_get",
+      "resource": "plugin.agent_catalog",
+      "verb": "get",
+      "arm": "plugin_agent_catalog_get",
+      "target": "execution",
+      "operation": "read",
+      "capability": "agent.run",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "transports": ["http", "websocket", "webrtc"],
+      "pagination": "none",
+      "longRunning": false,
+      "inputSchema": "#/components/schemas/RpcArgs",
+      "outputSchema": "#/components/schemas/RpcResult"
+    },
+    {
       "name": "plugin_api_batch_invoke",
       "resource": "plugin.api",
       "verb": "invoke_batch",

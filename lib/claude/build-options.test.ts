@@ -1,4 +1,8 @@
 // Authority storage is exercised with real IndexedDB in run-authority.test.ts.
+jest.mock("@/lib/plugin/agent-catalog/paired-catalog", () => ({
+  preparePairedAgentCatalog: jest.fn(async () => undefined),
+  withPairedHostTools: jest.fn((manifest: unknown[]) => manifest),
+}))
 jest.mock("@/lib/execution/run-authority", () => ({
   ...jest.requireActual("@/lib/execution/run-authority"),
   resolveRunAuthority: jest.fn(async () => ({})),
@@ -438,6 +442,7 @@ import {
 import { listResourcesForSkill } from "@/lib/db/skill-resources"
 import { getTeam } from "@/lib/db/teams"
 import { BUILT_IN_SKILL_CATALOG, builtinSkillId } from "@/lib/skills/built-in-catalog"
+import { withPairedHostTools } from "@/lib/plugin/agent-catalog/paired-catalog"
 import { buildPluginToolsManifest } from "@/lib/plugin/bridge/sidecar-tools-bridge"
 import { loggers } from "@cognia/logging"
 import { getBuiltInProviderDefaultModel } from "@cognia/provider-types/built-in-provider-catalog"
@@ -847,6 +852,35 @@ describe("resolveSendOptions — workflow skills guarantee the typed runner tool
     } as never)
 
     expect(toolNames(opts)).not.toContain("wf_run_workflow_typed")
+  })
+})
+
+describe("resolveSendOptions — plugins of the paired Host (ADR-0258 §5)", () => {
+  const hosted = {
+    name: "meetings_list",
+    description: "List",
+    jsonSchema: {},
+    pluginId: "cognia-meetings",
+    runsOnHost: true as const,
+  }
+  beforeEach(() => {
+    jest.mocked(withPairedHostTools).mockImplementation((manifest) => [...manifest, hosted])
+  })
+  afterEach(() => {
+    jest.mocked(withPairedHostTools).mockImplementation((manifest) => [...manifest])
+  })
+
+  it("adds the Host's tools to a device's turn", async () => {
+    ;(buildPluginToolsManifest as jest.Mock).mockReturnValueOnce([])
+    const opts = await resolveSendOptions({ character: makeChar({ id: "c1" }) } as never)
+    expect(opts.pluginTools).toContainEqual(hosted)
+  })
+
+  it("leaves them out for an agent that takes no plugin tools", async () => {
+    const off = await resolveSendOptions({
+      character: makeChar({ id: "c1", disablePluginTools: true }),
+    } as never)
+    expect(off.pluginTools ?? []).not.toContainEqual(hosted)
   })
 })
 
@@ -6932,6 +6966,42 @@ describe("resolveSendOptions — Computer Use plugin-tool gating", () => {
     const names = (opts.pluginTools ?? []).map((t) => t.name).filter(notWeb)
     expect(names).toContain("computer_use")
   })
+
+  it.each([
+    ["web", "cloud-companion"],
+    ["mobile", "mobile-companion"],
+  ] as const)(
+    "asks a %s client's own run journal again once the turn's run row exists",
+    async (host, profile) => {
+      const platform = jest.mocked(detectPlatform).mockReturnValue(host)
+      mockHostProfile.value = profile
+      const register = jest.fn()
+      try {
+        // Before the row exists nothing is verified, so the preflight is fenced.
+        mockEgressTaint.mockResolvedValue({ verified: false, marks: [] })
+        const preflight = await resolveSendOptions({
+          session: makeSession({ id: "device-chat" }),
+          character: makeChar({}),
+          turnId: "turn",
+          executionIdentity: { sessionId: "device-chat", turnId: "turn", runId: "device-run" },
+          interactiveChat: true,
+          deferredExecutionRun: {},
+          onLocalRunAdmission: register,
+        })
+        expect(preflight.personalEgressFenced).toBe(true)
+        expect(register).toHaveBeenCalledTimes(1)
+        const admit = register.mock.calls[0][0]
+        mockEgressTaint.mockResolvedValue({ verified: true, marks: [] })
+        expect((await admit(Object.freeze(preflight))).personalEgressFenced).toBe(false)
+        mockEgressTaint.mockResolvedValue({ verified: true, marks: [{}] })
+        expect((await admit(Object.freeze(preflight))).personalEgressFenced).toBe(true)
+      } finally {
+        platform.mockImplementation(jest.requireActual("@/lib/platform/detect").detectPlatform)
+        mockHostProfile.value = "desktop"
+        mockEgressTaint.mockResolvedValue({ verified: true, marks: [] })
+      }
+    }
+  )
 
   it("isolates a selected window to direct local chat and withholds foreground tools even if the probe fails", async () => {
     const platform = jest.mocked(detectPlatform).mockReturnValue("tauri")

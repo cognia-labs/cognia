@@ -66,6 +66,10 @@ jest.mock("@/lib/db/session-usage", () => ({
   recordExternalAgentUsage: (...args: unknown[]) => recordExternalAgentUsageMock(...args),
 }))
 
+jest.mock("@/lib/task-workspace/user-action", () => {
+  const actual = jest.requireActual("@/lib/task-workspace/user-action")
+  return { ...actual, runWorkspaceUserAction: jest.fn(actual.runWorkspaceUserAction) }
+})
 jest.mock("@/lib/task-workspace/client", () => {
   const actual = jest.requireActual("@/lib/task-workspace/client")
   return {
@@ -2179,6 +2183,29 @@ describe("useAgentChat — actions", () => {
     consoleError.mockRestore()
   })
 
+  it("knows whose content a paired turn's calls carry, and lends them no authority", async () => {
+    turnsRunOnPairedHostMock.mockReturnValue(true)
+    enqueueHostStateIntentMock.mockResolvedValue({ id: "action-1", status: "pending" })
+    const { result } = renderHook(() => useAgentChat())
+    await flush()
+
+    await act(async () => {
+      await result.current.send("check this link")
+    })
+
+    const { toolCallEgressRunId, toolCallExecutionRunId } =
+      await import("@/lib/execution/acting-authority")
+    const { turnId, execution } = sendPromptMock.mock.calls.at(-1)![2] as {
+      turnId: string
+      execution?: { identity?: { attemptId?: string } }
+    }
+    const call = ["sess-1", turnId, execution?.identity?.attemptId] as const
+    // Without this, the device refused every networked call it was asked about
+    // as private content, before its approval card could appear.
+    expect(toolCallEgressRunId(...call)).toMatch(/^run:sess-1:/)
+    expect(toolCallExecutionRunId(...call)).toBe("")
+  })
+
   it("sends browser-selected provider credentials directly to the paired host", async () => {
     turnsRunOnPairedHostMock.mockReturnValue(true)
     enqueueHostStateIntentMock.mockResolvedValue({ id: "action-1", status: "pending" })
@@ -2976,6 +3003,7 @@ describe("useAgentChat — actions", () => {
 
   it("carries the Workspace Trust proof onto a legacy working-copy alias", async () => {
     const workspace = await import("@/lib/task-workspace/client")
+    const userAction = await import("@/lib/task-workspace/user-action")
     ;(workspace.acquireWorkspaceBundle as jest.Mock).mockResolvedValueOnce({
       bundleId: "legacy-bundle",
       leases: [],
@@ -3004,6 +3032,11 @@ describe("useAgentChat — actions", () => {
       expect.objectContaining({ bundleId: "legacy-bundle" }),
       "primary",
       expect.objectContaining({ workspaceRoot: "/repo" })
+    )
+    // A paired Host refuses the acquisition without the approval this takes.
+    expect(userAction.runWorkspaceUserAction).toHaveBeenCalledWith(
+      "task_workspace_bundle_acquire",
+      expect.any(Function)
     )
     expect(sendPromptMock).toHaveBeenCalledWith(
       "sess-1",

@@ -101,6 +101,18 @@ pub struct EventFrame {
 /// The sidecar's output channel: every turn's frames, whoever started it.
 const SIDECAR_EVENT_CHANNEL: &str = "claude://message";
 
+/// The device id of the Host's own runtime (`SERVICE_DEVICE_ID` in
+/// `cognia-companion-security`, which this crate does not depend on).
+pub const HOST_RUNTIME_DEVICE_ID: &str = "brain-local";
+
+/// A tool call of a paired device's turn that the Host answers itself, because
+/// a plugin installed on the Host owns the tool. The mark is the Host's own: it
+/// is on the tool entry the Host admitted, never on what the device sent.
+fn runs_on_host(payload: &Value) -> bool {
+    payload.get("type").and_then(Value::as_str) == Some("plugin_tool_exec")
+        && payload.get("runsOnHost").and_then(Value::as_bool) == Some(true)
+}
+
 impl EventFrame {
     pub fn visible_to(&self, device_id: &str) -> bool {
         if self.event_type == super::event_channels::DEVICE_LSP_EVENT {
@@ -298,6 +310,8 @@ impl EventBus {
 
         let target_device_id = if partition_account_id.is_some() {
             destination
+        } else if runs_on_host(&payload) {
+            Some(HOST_RUNTIME_DEVICE_ID.to_owned())
         } else {
             destination.or_else(|| payload
                 .get("remoteExecutionContext")
@@ -734,7 +748,12 @@ fn register_remote_pending_request(payload: &Value) {
     }
     .and_then(Value::as_str);
     if let Some(response_id) = response_id {
-        let _ = super::remote_context::global().register_pending(&context, response_id);
+        let registry = super::remote_context::global();
+        let _ = if runs_on_host(payload) {
+            registry.register_host_run(&context, response_id)
+        } else {
+            registry.register_pending(&context, response_id)
+        };
     }
 }
 
@@ -1403,6 +1422,53 @@ mod tests {
                 now_ms() as u64,
             )
             .is_ok());
+    }
+
+    #[test]
+    fn a_host_plugin_call_of_a_device_turn_reaches_and_is_answered_by_the_host() {
+        use crate::event_channels::ConnectionScope;
+        let registry = crate::remote_context::global();
+        let session = "event-bus-host-run-session";
+        let context = registry.register("host-a", "device-a", session, now_ms() as u64);
+        let bus = EventBus::new();
+        let call = |tool_use_id: &str, runs_on_host: bool| {
+            let mut payload = json!({
+                "type": "plugin_tool_exec",
+                "sessionId": session,
+                "toolUseId": tool_use_id,
+                "remoteExecutionContext": context.clone(),
+            });
+            if runs_on_host {
+                payload["runsOnHost"] = json!(true);
+            }
+            bus.publish("claude://message".into(), payload)
+        };
+
+        let host_call = call("call-host", true);
+        assert!(!host_call.visible_to_connection("device-a", ConnectionScope::Device));
+        assert!(host_call.visible_to_connection(HOST_RUNTIME_DEVICE_ID, ConnectionScope::Service));
+        let device_call = call("call-device", false);
+        assert!(device_call.visible_to_connection("device-a", ConnectionScope::Device));
+
+        let now = now_ms() as u64;
+        // The device may not answer for the Host, nor the Host for the device.
+        assert_eq!(
+            registry.validate_and_consume(&context, "device-a", session, "call-host", now),
+            Err("REMOTE_RESPONSE_STALE")
+        );
+        assert_eq!(
+            registry.consume_host_run(&context, session, "call-device", now),
+            Err("REMOTE_RESPONSE_STALE")
+        );
+        assert_eq!(registry.consume_host_run(&context, session, "call-host", now), Ok(()));
+        assert_eq!(
+            registry.consume_host_run(&context, session, "call-host", now),
+            Err("REMOTE_RESPONSE_STALE")
+        );
+        assert_eq!(
+            registry.validate_and_consume(&context, "device-a", session, "call-device", now),
+            Ok(())
+        );
     }
 
     #[test]

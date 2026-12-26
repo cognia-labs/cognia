@@ -555,7 +555,14 @@ it("binds hosted plugins to the actual container agent and excludes Host builtin
   } as never)
   const { host, call } = setup()
   try {
-    await host.start({ agentId: "container-agent", sendOptions })
+    const own = { name: "ask_user", description: "", jsonSchema: {}, pluginId: "cognia-ask-user" }
+    await host.start({
+      agentId: "container-agent",
+      sendOptions: {
+        ...sendOptions,
+        pluginTools: [own, { ...own, name: "meetings_list", runsOnHost: true }],
+      },
+    })
     expect(call).toHaveBeenCalledWith(
       "tool-host-start",
       expect.objectContaining({ sandboxAgentId: "container-agent" })
@@ -563,6 +570,8 @@ it("binds hosted plugins to the actual container agent and excludes Host builtin
     const payload = call.mock.calls[0]![1] as { sendOptions?: Record<string, unknown> }
     expect(payload.sendOptions).not.toHaveProperty("builtinTools")
     expect(payload.sendOptions).not.toHaveProperty("cwd")
+    // Only the paired Host can run the tools of its own plugins.
+    expect(payload.sendOptions?.pluginTools).toEqual([own])
     await host.close()
   } finally {
     __resetSpawnPlacementsForTests()

@@ -75,6 +75,8 @@ The free-form core `bash` tool (`builtin-tools/core/bash.mjs`) drives the host's
 
 `buildPluginToolsServer` (`plugin-tools.mjs`) builds a second in-process server (`cognia-plugin-tools`) that wraps renderer-relayed plugin tools: each tool, when called, emits a `plugin_tool_exec` back to the renderer and awaits the `plugin_tool_response`. This is the server the workflow subagents' `mcp__cognia-plugin-tools__wf_*` names resolve against. The manifest is built in build-options (`buildPluginToolsManifest`, `:1009`), which also folds in the built-in-skills manifest and drops `cognia-computer-use` when computer-use is not authorized.
 
+In a turn sent from a paired device, a tool of a plugin installed on the Host carries `runsOnHost`. Its `plugin_tool_exec` goes to the Host's own runtime, every other one to the device that sent the turn (`ownsProxiedToolCall`, [ADR-0258 §5](../../adr/0258-every-environment-replaces-a-plugin-package-under-one-contract)).
+
 ## Built-in MCP resolution
 
 `lib/claude/builtin-mcp/` is **not** part of the chat send path — it is the placeholder resolver for the **external-agent config projection** (writing `~/.claude.json` etc.). `resolveBuiltinMcpConfig(server, ctx)` (`resolve.ts:93`) is pure: it substitutes `${COGNIA_SIDECAR_DIR}` in `command`/`args`/`env`, and for the a2ui-bridge row injects `env.COGNIA_BRIDGE_SOCKET = ctx.socketPath` so the spawned `a2ui-mcp.mjs` connects back to the renderer. `getBuiltinMcpRuntimeContext()` (`runtime-context.ts:38`) fetches the paths from Rust (`a2ui_bridge_runtime_paths`), process-lifetime cached. It is consumed by `sync.ts:88`. (The actual chat-path MCP servers come from `listEnabledMcpServers` + `buildMcpServerMap`, `build-options.ts:929`.)

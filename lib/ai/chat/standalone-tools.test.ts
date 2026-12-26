@@ -61,6 +61,11 @@ beforeEach(() => {
 
 describe("standalone authority and dispatch boundaries", () => {
   const approval = { signal: new AbortController().signal, emit: jest.fn() }
+  it("leaves out the tools only the paired Host can run", () => {
+    const options = { pluginTools: [entry("meetings_list", { runsOnHost: true }), entry("read")] }
+    expect(Object.keys(buildStandaloneTools(options, "s1")!.tools)).toEqual(["read"])
+  })
+
   it.each(["Read", "read", "mcp__cognia-plugin-tools__read", "mcp__cognia-tools__read"])(
     "honors allow and deny aliases for %s",
     (alias) => {

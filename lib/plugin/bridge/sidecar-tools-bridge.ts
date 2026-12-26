@@ -72,6 +72,11 @@ export interface PluginToolManifestEntry {
    * Absent when false, keeping the historical key set.
    */
   requiresApproval?: true
+  /**
+   * The tool belongs to a plugin on the paired Host, which runs it. Never set
+   * by the builders here (`lib/plugin/agent-catalog/paired-catalog.ts`).
+   */
+  runsOnHost?: true
 }
 
 export interface BuildPluginToolsManifestOptions {

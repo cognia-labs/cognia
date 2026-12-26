@@ -461,6 +461,8 @@ export function buildStandaloneTools(
 
   for (const rawEntry of entries) {
     const entry: ManifestEntry = rawEntry
+    // This engine runs on the device; only the Host can run its plugins' tools.
+    if (entry.runsOnHost) continue
     if (seen.has(entry.name)) continue
     seen.add(entry.name)
     if (!passesToolPolicy(sendOptions, entry.name)) continue

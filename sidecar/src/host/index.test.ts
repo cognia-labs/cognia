@@ -17,6 +17,7 @@ interface FixtureFrame {
   sendRefused?: boolean
   interrupted?: boolean
   turnId?: string
+  clientTurnId?: string
   transcriptInvalidationId?: string
   capability?: string
   rpcId?: string
@@ -240,10 +241,13 @@ test(
         assert.equal(ended.error, undefined)
         assert.equal(requests.length, 0)
       }
-      assert.equal(
-        (await refusedSend({ expectedRuntimeSessionId: "missing" })).errorCode,
-        "RUNTIME_SESSION_NOT_RETAINED"
-      )
+      const refused = await refusedSend({
+        expectedRuntimeSessionId: "missing",
+        clientTurnId: "device-turn",
+      })
+      assert.equal(refused.errorCode, "RUNTIME_SESSION_NOT_RETAINED")
+      // A refusal never reaches a loop; the device still learns it was its send.
+      assert.equal(refused.clientTurnId, "device-turn")
       assert.match(
         String(
           (
@@ -652,7 +656,9 @@ test(
           "\n"
       )
       await waitForEnd(1)
+      // A paired device's turn: the Host's id, and the device's beside it.
       const second = turn(2)
+      Object.assign(second.options, { clientTurnId: "device-turn" })
       child.stdin.write(
         JSON.stringify({
           type: "send",
@@ -692,6 +698,15 @@ test(
         ended.map((frame) => frame.attemptId),
         ["attempt-1", "attempt-2"]
       )
+      const clientIds = (turnId: string) => [
+        ...new Set(
+          frames
+            .filter((frame) => (frame.turnId ?? frame.envelope?.turnId) === turnId)
+            .map((frame) => frame.clientTurnId)
+        ),
+      ]
+      assert.deepEqual(clientIds("turn-1"), [undefined])
+      assert.deepEqual(clientIds("turn-2"), ["device-turn"])
     } finally {
       if (child.exitCode === null) child.kill()
       model.closeAllConnections()

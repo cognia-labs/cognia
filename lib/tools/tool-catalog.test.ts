@@ -2,6 +2,7 @@ import {
   buildBuiltinCatalogEntries,
   buildMcpCatalogEntries,
   buildNativeCatalogEntries,
+  buildPairedHostCatalogEntries,
   buildPluginCatalogEntries,
   buildSdkNativeCatalogEntries,
   getToolCatalog,
@@ -74,6 +75,37 @@ describe("buildMcpCatalogEntries", () => {
     expect(out[0].description).toContain("stdio")
     expect(out[1].enabled).toBe(false)
     expect(out[1].description).toContain("plugin-provided")
+  })
+})
+
+describe("buildPairedHostCatalogEntries", () => {
+  const tool = (name: string, extra = {}) => ({
+    pluginId: "meetings",
+    name,
+    description: "List",
+    jsonSchema: {},
+    runsOnHost: true as const,
+    ...extra,
+  })
+
+  it("lists the paired Host's plugin tools this device does not run itself", () => {
+    expect(
+      buildPairedHostCatalogEntries(
+        [tool("meetings_list", { requiresApproval: true }), tool("own")],
+        new Set(["own"])
+      )
+    ).toEqual([
+      {
+        id: namespacedPluginTool("meetings_list"),
+        name: "meetings_list",
+        source: "plugin",
+        description: "List",
+        ownerId: "meetings",
+        ownerName: "meetings",
+        requiresApproval: true,
+        enabled: true,
+      },
+    ])
   })
 })
 

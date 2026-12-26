@@ -163,6 +163,10 @@ export const HOST_FEATURE_IDS = [
   // presence says the device can ask with an admin lease; an older Host
   // demanded a signed policy no client can present.
   "plugins.packages",
+  // The Host's plugin tools and skills in a chat started on a paired device
+  // (ADR-0258 §5). Its presence also says the Host runs such a tool itself when
+  // a turn names it; an older Host would hand the call back to the device.
+  "plugins.agent",
   // A copy of the workspace an item moving here is bound to (ADR-0224 A11),
   // so this host can clone its repository. Its absence leaves such an item
   // blocked on the missing workspace, as before.
@@ -991,6 +995,10 @@ export function buildLocalHostFeatureManifest({
     features["plugins.packages"] = {
       version: 1,
       operations: [...PLUGIN_PACKAGE_HOST_OPERATIONS],
+    }
+    features["plugins.agent"] = {
+      version: 1,
+      operations: ["plugin_agent_catalog_get"],
     }
     // Runtime environments. Advertised by every host that carries the arms;
     // whether the pool is ON is `environment_driver_status`, and the arms say so

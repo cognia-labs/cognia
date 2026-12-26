@@ -512,6 +512,9 @@ const KNOWN_COMMANDS: &[&str] = &[
     // answered through desktop_writes_bridge (`lib/ai/local-engine/host-rpc.ts`).
     "provider_local_engine_read",
     "provider_local_engine_mutate",
+    // The plugin tools and skills a paired device's chat may use (ADR-0258 §5),
+    // answered by `lib/plugin/agent-catalog/host-catalog.ts`.
+    "plugin_agent_catalog_get",
     // "Other tools" (ADR-0279), answered by `lib/plugin/discovery/host-rpc.ts`.
     "discovery_read",
     "discovery_mutate",

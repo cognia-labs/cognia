@@ -523,6 +523,9 @@ export function createRendererToolHost(
         })
         options.signal?.addEventListener("abort", abort, { once: true })
         try {
+          // A tool host answers to this process. The paired Host refuses one that
+          // names a tool only the Host itself can run.
+          const ownTools = options.sendOptions.pluginTools?.filter((tool) => !tool.runsOnHost)
           // Do not abort the start request itself: wait for its descriptor, then revoke it.
           const response = await deps.call("tool-host-start", {
             ...identity,
@@ -536,7 +539,7 @@ export function createRendererToolHost(
               remote || sandbox
                 ? {
                     turnId: options.sendOptions.turnId,
-                    pluginTools: options.sendOptions.pluginTools,
+                    pluginTools: ownTools,
                     permissionMode: options.sendOptions.permissionMode,
                     permissionRuleset: options.sendOptions.permissionRuleset,
                     allowedTools: options.sendOptions.allowedTools,
@@ -560,7 +563,9 @@ export function createRendererToolHost(
                       ? { toolPermissionRules: options.sendOptions.toolPermissionRules }
                       : {}),
                   }
-                : options.sendOptions,
+                : ownTools
+                  ? { ...options.sendOptions, pluginTools: ownTools }
+                  : options.sendOptions,
           })
           opened = true
           const {

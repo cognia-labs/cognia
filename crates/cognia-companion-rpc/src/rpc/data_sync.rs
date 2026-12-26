@@ -81,6 +81,7 @@ pub(super) const COMMANDS: &[&str] = &[
     "provider_diagnostics_cancel",
     "provider_local_engine_read",
     "provider_local_engine_mutate",
+    "plugin_agent_catalog_get",
     "discovery_read",
     "discovery_mutate",
     "mcp_sign_in",
@@ -931,6 +932,10 @@ pub(super) async fn dispatch(
         // other reads; the change is gated by CONTROL_COMMANDS.
         | "provider_local_engine_read"
         | "provider_local_engine_mutate"
+        // The plugin tools and skills a paired device's chat may use (ADR-0258
+        // §5, `lib/plugin/agent-catalog/host-catalog.ts`). Server stamps
+        // `pairedReader`: only the owner's devices get any.
+        | "plugin_agent_catalog_get"
         // "Other tools" (ADR-0279, `lib/plugin/discovery/host-rpc.ts`). Reading
         // starts programs, so it needs the same grant as the changes.
         | "discovery_read"
@@ -1300,6 +1305,7 @@ pub(super) async fn dispatch(
                     | "backup_import"
                     | "session_history_search"
                     | "session_message_find"
+                    | "plugin_agent_catalog_get"
             ) {
                 paired_reader.stamp(args)
             } else {

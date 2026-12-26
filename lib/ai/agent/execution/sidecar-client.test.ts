@@ -481,6 +481,52 @@ describe("connector approval review settlement", () => {
     }
   })
 
+  it("fences a live turn this process only admitted, on the transport it was given", async () => {
+    const { fenceTurnEgress } = await import("./sidecar-client")
+    const { fencePersonalEgressSessions } = await import("@/lib/execution/personal-egress")
+    type Event = import("@cognia/agent-config-types").ClaudeEvent
+    const listeners = new Set<(event: Event) => void>()
+    const call = jest.fn(async (_command: string, args?: { requestId?: string }) => {
+      for (const listener of listeners)
+        listener({
+          type: "control_response",
+          sessionId: "device-session",
+          requestId: args?.requestId,
+          method: "updateSettings",
+          ok: true,
+          result: { personalEgressFenced: true },
+        } as Event)
+    })
+    const host = {
+      call,
+      subscribe: async (_channel: string, handler: (event: Event) => void) => {
+        listeners.add(handler)
+        return () => listeners.delete(handler)
+      },
+    } as unknown as Parameters<typeof fenceTurnEgress>[2]
+    const context = { sessionId: "device-session", executionRunId: "paired:run" }
+    const options = { turnId: "device-turn", personalEgressFenced: false }
+
+    await expect(fenceTurnEgress(context, options, host)).resolves.toBe(options)
+    expect(call).not.toHaveBeenCalled()
+    mockEgressTaint.mockResolvedValue({ verified: true, marks: [{}] })
+    try {
+      await fencePersonalEgressSessions({ executionRunId: "paired:run" })
+      expect(call).toHaveBeenCalledWith(
+        "claude_session_control",
+        expect.objectContaining({
+          sessionId: "device-session",
+          params: { personalEgressFence: true },
+        })
+      )
+      await expect(fenceTurnEgress(context, options, host)).resolves.toMatchObject({
+        personalEgressFenced: true,
+      })
+    } finally {
+      mockEgressTaint.mockResolvedValue({ verified: true, marks: [] })
+    }
+  })
+
   it("starts marked Host runs fenced even when the wire claims a clear identity", async () => {
     const { bindToolCallRun } = await import("@/lib/execution/acting-authority")
     bindToolCallRun("session-approval", "marked-host-turn", "run-approval", "marked-attempt")
@@ -906,8 +952,30 @@ describe("subscribePluginToolExec", () => {
     captured!({ type: "ready" })
     expect(handler).toHaveBeenCalledTimes(1)
     expect(handler).toHaveBeenCalledWith(
-      expect.objectContaining({ type: "plugin_tool_exec", toolUseId: "t" })
+      expect.objectContaining({ type: "plugin_tool_exec", toolUseId: "t" }),
+      { fromRemoteHost: false }
     )
+  })
+
+  it("says when the call came from another Host this app is driving", async () => {
+    let captured: ((evt: unknown) => void) | null = null
+    jest
+      .spyOn(transport, "subscribe")
+      .mockImplementation((_ch: string, h: (evt: unknown) => void) => {
+        captured = h
+        return () => {}
+      })
+    const handler = jest.fn()
+    await subscribePluginToolExec(handler)
+    setActiveRemoteTransport({ call: jest.fn(), subscribe: jest.fn() } as unknown as Parameters<
+      typeof setActiveRemoteTransport
+    >[0])
+    try {
+      captured!({ type: "plugin_tool_exec", sessionId: "s", toolUseId: "t", name: "n", args: {} })
+      expect(handler).toHaveBeenCalledWith(expect.anything(), { fromRemoteHost: true })
+    } finally {
+      setActiveRemoteTransport(null)
+    }
   })
 })
 
@@ -1826,7 +1894,7 @@ describe("onClaudeMessage", () => {
       event.remoteExecutionContext,
       "turn-old"
     )
-    expect(handler).toHaveBeenLastCalledWith(event)
+    expect(handler.mock.lastCall?.[0]).toEqual(event)
 
     const remote = { call: jest.fn(), subscribe: jest.fn() } as unknown as Parameters<
       typeof setActiveRemoteTransport
@@ -1855,7 +1923,7 @@ describe("onClaudeMessage", () => {
     expect(subscribeSpy).toHaveBeenCalledWith("claude://message", expect.any(Function))
     expect(captured).toBeDefined()
     captured?.({ type: "ready" })
-    expect(handler).toHaveBeenCalledWith({ type: "ready" })
+    expect(handler.mock.calls[0]?.[0]).toEqual({ type: "ready" })
     unlisten()
     expect(unlistenSpy).toHaveBeenCalledTimes(1)
   })

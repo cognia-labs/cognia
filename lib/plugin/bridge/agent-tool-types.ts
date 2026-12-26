@@ -29,6 +29,8 @@ export interface PluginToolExecRequest {
    */
   timeoutMs?: number
   remoteExecutionContext?: RemoteExecutionContext
+  /** The tool belongs to a plugin on the Host, which runs it for a paired device's turn. */
+  runsOnHost?: boolean
 }
 
 /**

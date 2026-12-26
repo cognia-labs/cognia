@@ -931,6 +931,7 @@
     },
     "plugin": {
       "children": {
+        "agent_catalog": {},
         "api": {},
         "backup": {},
         "cache": {},

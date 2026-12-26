@@ -269,7 +269,9 @@ import {
   resolveSessionWorkspaceRoot,
   transitionManagedWorktree,
 } from "@/lib/task-workspace/session-execution-context"
+import { runWorkspaceUserAction } from "@/lib/task-workspace/user-action"
 import { isTauri } from "@/lib/tauri"
+import { isRemoteHostActive } from "@/lib/tauri/transport-routing"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
 import {
   budgetRejectionCode,
@@ -1924,7 +1926,9 @@ export async function runChatSend(
         !hostStateForeseen &&
         !turnRoute &&
         !continuationSource &&
-        !turnsRunOnPairedHost() &&
+        // A paired phone or page settles its own half here; its Host decides
+        // again from its own records before the turn starts.
+        !isRemoteHostActive() &&
         !isMemberOnPartition() &&
         !callOptions?.skipUserAppend &&
         !callOptions?.sharedRequest &&
@@ -4129,22 +4133,26 @@ export async function runChatSend(
           const provisioning = await provisioningForWorkspaceRoot(workspaceRoot).catch(
             () => undefined
           )
-          return acquireWorkspaceBundle(
-            {
-              ownerType: "session",
-              ownerRef: sessionId,
-              environmentKind: "managed",
-              base: { kind: "workingState" },
-              roots: [
-                {
-                  logicalRootId: "primary",
-                  role: "primary",
-                  sourceRoot: workspaceRoot,
-                },
-              ],
-              ...(provisioning ? { provisioning } : {}),
-            },
-            { signal: checkoutAbort.signal }
+          // Its own approval, as in `ensureSessionExecutionBundle`: a paired
+          // device's Host refuses this command without one.
+          return runWorkspaceUserAction("task_workspace_bundle_acquire", () =>
+            acquireWorkspaceBundle(
+              {
+                ownerType: "session",
+                ownerRef: sessionId,
+                environmentKind: "managed",
+                base: { kind: "workingState" },
+                roots: [
+                  {
+                    logicalRootId: "primary",
+                    role: "primary",
+                    sourceRoot: workspaceRoot,
+                  },
+                ],
+                ...(provisioning ? { provisioning } : {}),
+              },
+              { signal: checkoutAbort.signal }
+            )
           )
         })().catch(() => null)
       : null
@@ -4904,8 +4912,17 @@ export async function runChatSend(
         // here, so its copy of the transcript keeps the same row.
         const paired = turnsRunOnPairedHost()
         const pairedMessage = turnMessage && paired ? { messageId: turnMessage } : {}
-        if (!paired)
+        if (paired) {
+          const { bindToolCallEgressRun } = await import("@/lib/execution/acting-authority")
+          bindToolCallEgressRun(
+            sessionId,
+            sendOptions.turnId,
+            executionRunId,
+            sendOptions.execution?.identity?.attemptId
+          )
+        } else {
           await bindDirectToolTurn(sessionId, executionRunId, sendOptions, callOptions, !!opts)
+        }
         // Only a turn a person started here is keyboard input to the SDK;
         // automated and background-delivered turns stay unattributed.
         const personOrigin = localAuthorization ? { messageOrigin: HUMAN_MESSAGE_ORIGIN } : {}

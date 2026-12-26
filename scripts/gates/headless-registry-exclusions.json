@@ -129,6 +129,10 @@
       ],
       "reason": "This subscription paints navigator.setAppBadge for the installed browser window and starts only while its display-mode media query is standalone. A headless process has no PWA icon or window media query to update. These belong to the same navigator.setAppBadge paint as the excluded subscribeUnreadSessions. They read the window's unread snapshot (lib/chat/unread-sessions.ts), count it like the mobile badges and paint the installed PWA icon (lib/pwa/app-badge.ts), and the effect only starts under detectPlatform()==='web' with display-mode: standalone. A headless process has no PWA icon or window media query."
     },
+    "components/providers/initializers/paired-plugin-catalog-initializer.tsx": {
+      "symbols": ["followPairedAgentCatalog"],
+      "reason": "The CLIENT half of ADR-0258 section 5 (lib/plugin/agent-catalog/paired-catalog.ts). It keeps the plugin tools and skills of the /pair Host this device mirrors, so a chat started here can offer them. The brain is that Host. Its half, plugin_agent_catalog_get, answers from its own plugin manager through lib/companion/desktop-write-source.ts."
+    },
     "components/providers/initializers/remote-host-keys-initializer.tsx": {
       "symbols": ["followRemoteHostKeys"],
       "reason": "The CLIENT half of ADR-0224 A6 (lib/host-secrets/remote-host-keys-follower.ts). It follows which providers the /pair Host this app drives holds a sealed key for, so the model picker can list them. The brain is that Host. Its half, loading the sealed keys into the provider-settings overlay, is registered as host-provider-keys in lib/headless/runtimes/host-provider-keys.ts."

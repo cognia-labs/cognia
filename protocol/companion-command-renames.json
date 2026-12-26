@@ -2444,6 +2444,9 @@
     "plugin_activate_vscode": {
       "to": "plugin.vscode.activate"
     },
+    "plugin_agent_catalog_get": {
+      "to": "plugin.agent_catalog.get"
+    },
     "plugin_api_batch_invoke": {
       "to": "plugin.api.invoke_batch"
     },

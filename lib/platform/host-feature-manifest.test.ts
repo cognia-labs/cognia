@@ -329,6 +329,18 @@ describe("host feature manifest", () => {
     }
   })
 
+  it("offers its plugin tools and skills to paired chats on desktop and headless Hosts only", () => {
+    for (const platform of ["tauri", "headless"] as const) {
+      expect(buildLocalHostFeatureManifest({ platform }).features["plugins.agent"]).toEqual({
+        version: 1,
+        operations: ["plugin_agent_catalog_get"],
+      })
+    }
+    for (const platform of ["web", "mobile"] as const) {
+      expect(buildLocalHostFeatureManifest({ platform }).features["plugins.agent"]).toBeUndefined()
+    }
+  })
+
   it("advertises the versioned Twin draft review operation on execution hosts", () => {
     const manifest = buildLocalHostFeatureManifest({ platform: "tauri" })
 

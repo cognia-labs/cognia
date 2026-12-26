@@ -17547,6 +17547,110 @@
         }
       ]
     },
+    "PluginAgentCatalog": {
+      "x-cognia-wire-source": "lib/plugin/agent-catalog/protocol.ts HostAgentCatalogAnswer: the tools and skills of the plugins running on the Host, or that the caller's revision is current.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "revision": {
+              "type": "string"
+            },
+            "unchanged": {
+              "const": true
+            }
+          },
+          "required": ["revision", "unchanged"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "revision": {
+              "type": "string"
+            },
+            "tools": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "pluginId": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "jsonSchema": {
+                    "type": "object",
+                    "description": "JSON Schema of the tool's arguments, as its plugin declares it.",
+                    "additionalProperties": true
+                  },
+                  "access": {
+                    "enum": ["read", "write"]
+                  },
+                  "pathParams": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "timeoutMs": {
+                    "type": "number"
+                  },
+                  "requiresApproval": {
+                    "const": true
+                  }
+                },
+                "required": ["pluginId", "name", "description", "jsonSchema"],
+                "additionalProperties": false
+              }
+            },
+            "skills": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "pluginId": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "markdown": {
+                    "type": "string"
+                  },
+                  "invocationPolicy": {
+                    "enum": ["implicit", "explicit"]
+                  },
+                  "scope": {
+                    "enum": ["character", "team", "global"]
+                  },
+                  "allowedTools": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": ["pluginId", "id", "name", "description", "markdown"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": ["revision", "tools", "skills"],
+          "additionalProperties": false
+        }
+      ]
+    },
     "DiscoveryWireError": {
       "type": "object",
       "x-cognia-wire-source": "lib/plugin/discovery/protocol.ts DiscoveryErrorCode.",
@@ -22658,6 +22762,9 @@
     },
     "provider_local_engine_read": {
       "$ref": "#/$defs/LocalEngineReadResult"
+    },
+    "plugin_agent_catalog_get": {
+      "$ref": "#/$defs/PluginAgentCatalog"
     },
     "discovery_read": {
       "$ref": "#/$defs/DiscoveryReadResult"

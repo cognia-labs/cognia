@@ -599,6 +599,11 @@ export async function dispatchCommand(
       const { handleLocalEngineMutate } = await import("@/lib/ai/local-engine/host-rpc")
       return handleLocalEngineMutate(payload)
     }
+    // The plugin tools and skills a paired device's chat may use (ADR-0258 §5).
+    case "plugin_agent_catalog_get": {
+      const { readHostAgentCatalog } = await import("@/lib/plugin/agent-catalog/host-catalog")
+      return readHostAgentCatalog(payload)
+    }
     // "Other tools" of this machine (ADR-0279, `lib/plugin/discovery/host-rpc.ts`).
     case "discovery_read": {
       const { handleDiscoveryRead } = await import("@/lib/plugin/discovery/host-rpc")

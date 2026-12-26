@@ -535,7 +535,13 @@ function pluginToolToAiSdkTool(
           sandboxRuntimeRef,
           identity: context.turnIdentity ?? (() => ({})),
         },
-        { toolUseId, name: manifest.name, args: dispatched, timeoutMs },
+        {
+          toolUseId,
+          name: manifest.name,
+          args: dispatched,
+          timeoutMs,
+          runsOnHost: manifest.runsOnHost === true,
+        },
         options?.abortSignal
       )
       const payload = response ? response.result : null

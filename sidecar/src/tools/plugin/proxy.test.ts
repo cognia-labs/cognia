@@ -195,6 +195,26 @@ test("plugin definitions are engine-neutral and round-trip through the renderer"
   assert.deepEqual(result.content, [{ type: "text", text: '{"said":"hi"}' }])
 })
 
+test("a call of a tool the Host runs says so on its frame, and no other call does", async () => {
+  const pending: PendingPluginToolCalls = new Map()
+  const frames: Record<string, unknown>[] = []
+  const definitions = buildPluginToolDefinitions({
+    tools: [
+      { name: "hosted", description: "", pluginId: "p", runsOnHost: true },
+      { name: "own", description: "", pluginId: "p" },
+    ],
+    emit: (frame) => {
+      frames.push(frame)
+      answer(pending, frame.toolUseId as string, { result: "ok" })
+    },
+    sessionId: "sess",
+    pendingPluginToolCalls: pending,
+  })!
+  for (const definition of definitions) await definition.handler({})
+  assert.equal(frames[0]!.runsOnHost, true)
+  assert.equal("runsOnHost" in frames[1]!, false)
+})
+
 test("a call carries the entry's own deadline, and none when the entry declares 0", async () => {
   const pending: PendingPluginToolCalls = new Map()
   const frames: Record<string, unknown>[] = []

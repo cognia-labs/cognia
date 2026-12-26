@@ -1061,6 +1061,15 @@ pub fn build_remote_tool_host_payload(
         }) {
             return Err("remote tool host supports plugin tools only; Host builtins and credentials are not accepted".into());
         }
+        // A tool host answers to the device. The Host admits its own plugins'
+        // tools for a chat turn only, so an entry that claims one is refused.
+        if options
+            .get("pluginTools")
+            .and_then(Value::as_array)
+            .is_some_and(|tools| tools.iter().any(|tool| tool.get("runsOnHost").is_some()))
+        {
+            return Err("remote tool host does not run the Host's plugin tools".into());
+        }
         options.insert("builtinTools".into(), json!({}));
         options.insert("planTools".into(), json!(false));
     }
@@ -1365,6 +1374,12 @@ mod tests {
                 super::build_remote_tool_host_payload(bad, "device-a", context.clone()).is_err()
             );
         }
+        let mut hosted = request.clone();
+        hosted["toolHost"]["sendOptions"] =
+            json!({ "pluginTools": [{ "name": "note", "runsOnHost": true }] });
+        assert!(
+            super::build_remote_tool_host_payload(hosted, "device-a", context.clone()).is_err()
+        );
         let mut plugin = request.clone();
         plugin["toolHost"]["sendOptions"] = json!({ "pluginTools": [] });
         let payload = super::build_remote_tool_host_payload(plugin, "device-a", context).unwrap();

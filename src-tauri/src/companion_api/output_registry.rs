@@ -321,6 +321,7 @@ mod tests {
         ("provider_diagnostics_start", OutputShape::Opaque(RootType::Object)),
         ("provider_diagnostics_cancel", OutputShape::Opaque(RootType::Any)),
         ("discovery_mutate", OutputShape::Declared(RootType::Object)),
+        ("plugin_agent_catalog_get", OutputShape::Declared(RootType::Object)),
         ("discovery_read", OutputShape::Declared(RootType::Object)),
         ("mcp_sign_in", OutputShape::Declared(RootType::Object)),
         ("provider_local_engine_read", OutputShape::Declared(RootType::Object)),

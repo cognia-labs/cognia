@@ -322,14 +322,7 @@ pub(super) async fn dispatch(
             let tool_use_id: String = required_aliased(&args, "tool_use_id", "toolUseId")?;
             let context: cognia_companion::remote_execution::RemoteExecutionContext =
                 required_aliased(&args, "remote_execution_context", "remoteExecutionContext")?;
-            cognia_companion::remote_execution::global()
-                .validate_and_consume(
-                    &context,
-                    device_id,
-                    &session_id,
-                    &tool_use_id,
-                    unix_time_ms(),
-                )
+            consume_tool_answer(&context, device_id, scope, &session_id, &tool_use_id)
                 .map_err(remote_context_error)?;
             let result: Option<Value> = optional(&args, "result")?;
             let error: Option<String> = optional(&args, "error")?;
@@ -673,6 +666,23 @@ fn authorize_approval(
     ))
 }
 
+/// Accept one answer to a tool call. The device whose turn it is answers for
+/// its own tools; the Host's runtime answers a device's turn only for the calls
+/// it runs itself, those of a plugin installed on the Host.
+fn consume_tool_answer(
+    context: &cognia_companion::remote_execution::RemoteExecutionContext,
+    device_id: &str,
+    scope: Option<&str>,
+    session_id: &str,
+    tool_use_id: &str,
+) -> Result<(), &'static str> {
+    let registry = cognia_companion::remote_execution::global();
+    if cognia_companion::jwt::is_service_scope(scope) && context.origin_device_id != device_id {
+        return registry.consume_host_run(context, session_id, tool_use_id, unix_time_ms());
+    }
+    registry.validate_and_consume(context, device_id, session_id, tool_use_id, unix_time_ms())
+}
+
 /// Who sent a turn, as the authenticated request established it.
 #[derive(Clone, Copy)]
 struct SendCaller<'a> {
@@ -725,12 +735,17 @@ async fn admit_paired_turn(
         })?;
     let prepared = result.get("options").cloned();
     let admission = cognia_companion::paired_turn::interpret_admission(result)?;
-    if admission.is_some() {
+    if admission.is_some() && prepared.is_none() {
+        return Err(RpcError::internal(
+            "paired admission omitted Host options".into(),
+        ));
+    }
+    // An untracked turn has options of the Host's too: its plugin tools are
+    // the Host's own entries either way.
+    if let Some(prepared) = prepared {
         *options = Some(
-            serde_json::from_value(prepared.ok_or_else(|| {
-                RpcError::internal("paired admission omitted Host options".into())
-            })?)
-            .map_err(|error| RpcError::internal(error.to_string()))?,
+            serde_json::from_value(prepared)
+                .map_err(|error| RpcError::internal(error.to_string()))?,
         );
     }
     Ok(admission)
@@ -1055,6 +1070,32 @@ mod tests {
         assert!(!COMMANDS.is_empty());
         let unique: std::collections::HashSet<_> = COMMANDS.iter().copied().collect();
         assert_eq!(unique.len(), COMMANDS.len());
+    }
+
+    #[test]
+    fn the_host_answers_a_device_turn_only_for_the_calls_it_runs() {
+        let session = format!("session-{}", uuid::Uuid::new_v4());
+        let registry = cognia_companion::remote_execution::global();
+        let context = registry.register("host", "phone-a", &session, unix_time_ms());
+        registry.register_host_run(&context, "host-call").unwrap();
+        registry.register_pending(&context, "phone-call").unwrap();
+        let answer = |device: &str, scope: Option<&str>, call: &str| {
+            consume_tool_answer(&context, device, scope, &session, call)
+        };
+
+        assert!(answer("brain-local", Some("service"), "phone-call").is_err());
+        assert!(answer("phone-a", None, "host-call").is_err());
+        assert!(answer("phone-b", None, "host-call").is_err());
+        assert_eq!(answer("brain-local", Some("service"), "host-call"), Ok(()));
+        assert_eq!(answer("phone-a", None, "phone-call"), Ok(()));
+
+        // The Host's own turn is answered as any device answers its own.
+        let own = registry.register("host", "brain-local", &session, unix_time_ms());
+        registry.register_pending(&own, "own-call").unwrap();
+        assert_eq!(
+            consume_tool_answer(&own, "brain-local", Some("service"), &session, "own-call"),
+            Ok(())
+        );
     }
 
     /// Host-originated turns carry no context: the brain answering on the

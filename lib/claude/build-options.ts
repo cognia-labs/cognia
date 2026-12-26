@@ -135,6 +135,7 @@ import {
 } from "@/lib/skills/built-in-catalog"
 import { builtInDescriptorSkill, resolveSkillDelivery } from "@/lib/skills/delivery"
 import { resolveResidentSkillHostPolicies } from "@/lib/skills/host-policy"
+import type { PluginToolManifestEntry } from "@/lib/plugin/bridge/sidecar-tools-bridge"
 import { recordPluginSkillUsage } from "@/lib/db/plugin-skill-usage"
 import { overlayResourcesById, type HarnessRuntimeOverlay } from "@/lib/harness/overlay"
 import {
@@ -2848,6 +2849,11 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     }
   }
 
+  // A paired device's turn may use the skills and tools of the Host's plugins.
+  // Read before both resolve below; a no-op everywhere else.
+  const pairedAgentCatalog = await import("@/lib/plugin/agent-catalog/paired-catalog")
+  await pairedAgentCatalog.preparePairedAgentCatalog()
+
   // --- Plugin-contributed skills (M4, unified under F12) ------------------
   // Resolve registry-sourced plugin skills BEFORE rendering so body-bearing
   // plugin skills obey `session.disabledSkillIds`, `skillRenderMode`
@@ -4041,9 +4047,11 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
         turnRuntime,
         claudeCodeMode !== undefined
       )
-      let manifest = buildPluginToolsManifest({
-        ...(dispatchAgentGate ? { dispatchAgent: dispatchAgentGate } : {}),
-      })
+      let manifest: PluginToolManifestEntry[] = pairedAgentCatalog.withPairedHostTools(
+        buildPluginToolsManifest({
+          ...(dispatchAgentGate ? { dispatchAgent: dispatchAgentGate } : {}),
+        })
+      )
       if (scratchWorkspace) {
         // Installed plugins may omit filesystem metadata. Only the sandbox
         // plugin's calls are known to execute inside this session's container.
@@ -6880,7 +6888,8 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     ctx.onLocalRunAdmission &&
     ctx.deferredExecutionRun &&
     ctx.interactiveChat &&
-    toolHost === "desktop" &&
+    // A phone or a web page keeps its own run journal, as the desktop does.
+    (toolHost === "desktop" || toolHost === "web" || toolHost === "mobile") &&
     historySessionId &&
     historyRunId &&
     ctx.executionIdentity?.sessionId === historySessionId &&
