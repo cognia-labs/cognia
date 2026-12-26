@@ -544,6 +544,119 @@ describe("serveCommand", () => {
     }
   }, 30_000)
 
+  describe("a person brain that never gets, or loses, its server", () => {
+    const accountId = "pb_693259bd42dbe0fbdd073e21"
+    let home: string
+    let fetchMock: jest.SpyInstance
+    beforeEach(() => {
+      __resetCliDbForTesting()
+      home = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-serve-bridge-"))
+      fetchMock = jest
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async () => new Response("{}", { status: 403 }))
+    })
+    afterEach(async () => {
+      fetchMock.mockRestore()
+      const { __resetDbForTesting } = await import("@/lib/db/schema")
+      __resetDbForTesting()
+      __resetCliDbForTesting()
+      fs.rmSync(home, { recursive: true, force: true })
+    })
+    const personEnv = (extra: Record<string, string> = {}) =>
+      env({
+        COGNIA_SERVER_URL: "http://127.0.0.1:7999",
+        COGNIA_SERVICE_TOKEN: "bridge-end-token",
+        COGNIA_BRAIN_PROFILE: "person",
+        COGNIA_LOCAL_ACCOUNT_ID: accountId,
+        ...extra,
+      })
+    /** A server that answers the hello by dropping the connection or refusing the brain. */
+    class EndingSocket extends FakeServerSocket {
+      constructor(
+        url: string,
+        private readonly how: "drop" | "refuse"
+      ) {
+        super(url)
+      }
+      override send(): void {
+        setTimeout(() => {
+          if (this.how === "drop") this.close()
+          else
+            this.serverSend({
+              v: BRIDGE_PROTOCOL_VERSION,
+              type: "hello_refused",
+              reason: "contract_mismatch",
+              serverVersion: "9.9.9",
+            })
+        }, 0)
+      }
+    }
+    const processWith = (signals: EventEmitter) =>
+      Object.assign(signals, { memoryUsage: process.memoryUsage }) as unknown as NodeJS.Process
+    const expectReleased = (signals: EventEmitter) => {
+      expect(hasLiveWriter(durabilityRoot(home, accountId), "sqlite")).toBe(false)
+      expect(signals.listenerCount("SIGTERM")).toBe(0)
+    }
+
+    it.each(["parent pipe", "SIGTERM"])(
+      "stops on %s while the first connection is still being retried",
+      async (source) => {
+        const signals = new EventEmitter()
+        const parentInput = new PassThrough()
+        const onStarted = jest.fn()
+        await expect(
+          serveCommand(parseArgv(["serve", "--home", home]), {
+            out: sink(),
+            env: personEnv(source === "parent pipe" ? { COGNIA_BRAIN_PARENT_PIPE: "1" } : {}),
+            wsFactory: (url) => {
+              if (source === "parent pipe") parentInput.end()
+              else signals.emit("SIGTERM")
+              return new EndingSocket(url, "drop")
+            },
+            parentInput,
+            proc: processWith(signals),
+            onStarted,
+          })
+        ).resolves.toBe(0)
+        expect(onStarted).not.toHaveBeenCalled()
+        expectReleased(signals)
+      },
+      30_000
+    )
+
+    it("exits 78 when a reconnect is refused, after stopping what it runs", async () => {
+      const out = sink()
+      const signals = new EventEmitter()
+      let sockets = 0
+      await expect(
+        serveCommand(parseArgv(["serve", "--home", home]), {
+          out,
+          env: personEnv(),
+          wsFactory: (url) =>
+            ++sockets === 1 ? new FakeServerSocket(url) : new EndingSocket(url, "refuse"),
+          proc: processWith(signals),
+          onStarted: () => FakeServerSocket.last!.close(),
+        })
+      ).rejects.toMatchObject({ name: "BridgeRefusedError", exitCode: 78 })
+      expect(sockets).toBe(2)
+      expect(out.logs.join("")).toContain("serve: stopped")
+      expectReleased(signals)
+    }, 30_000)
+
+    it("closes its store when the first connection is refused", async () => {
+      const signals = new EventEmitter()
+      await expect(
+        serveCommand(parseArgv(["serve", "--home", home]), {
+          out: sink(),
+          env: personEnv(),
+          wsFactory: (url) => new EndingSocket(url, "refuse"),
+          proc: processWith(signals),
+        })
+      ).rejects.toMatchObject({ exitCode: 78 })
+      expectReleased(signals)
+    }, 30_000)
+  })
+
   it("boots, answers a sync-pull from Dexie, and persists through shutdown", async () => {
     const detach = jest.spyOn(WorkerRpcPool.prototype, "detach")
     mockBootOrder.length = 0

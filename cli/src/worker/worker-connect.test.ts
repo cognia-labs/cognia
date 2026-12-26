@@ -339,6 +339,10 @@ describe("worker connect contract", () => {
         })
       )
     ).toBe(true)
+    // A helper that stopped answering is replaced; a worker must not die with it.
+    expect(
+      isRetryableWorkerConnectionError(new WorkerWorkspaceError("helper_timeout", "timed out"))
+    ).toBe(true)
     expect(isRetryableWorkerConnectionError(new Error("worker manifest is malformed"))).toBe(false)
     expect(isRetryableWorkerConnectionError("socket disconnected")).toBe(true)
     expect(

@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url"
 
 import type { AcpMcpServerConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 
-import { isPackaged } from "../../runtime/bootstrap"
+import { isPackaged } from "../../runtime/packaged"
 import {
   COGNIA_PLUGIN_TOOLS_SERVER,
   COGNIA_TOOLS_SERVER,

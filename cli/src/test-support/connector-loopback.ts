@@ -311,8 +311,22 @@ export class ConnectorLoopback {
       if (url.origin !== new URL(this.wsUrl).origin || url.pathname !== "/ws")
         throw new Error("Fixture refused external WebSocket")
       if (this.native) return await this.native.call<T>(name, args)
+      // As in `connectors_ws_open`: a caller that listens before it opens names
+      // the handle itself.
+      const handle = typeof args?.handleId === "string" ? args.handleId : randomUUID()
       const socket = new WebSocket(url)
       this.openingSockets.add(socket)
+      // On the open event itself: the peer's first frame may already be there.
+      socket.once("open", () => {
+        socket.on("message", (data) =>
+          this.emit(`connectors://ws/${handle}/message`, data.toString())
+        )
+        socket.on("close", () => {
+          this.clients.delete(handle)
+          this.emit(`connectors://ws/${handle}/close`, undefined)
+        })
+        socket.on("error", (error) => this.errors.push(error))
+      })
       try {
         await once(socket, "open")
       } finally {
@@ -322,16 +336,7 @@ export class ConnectorLoopback {
         socket.terminate()
         throw new Error("Loopback fixture is closed")
       }
-      const handle = randomUUID()
-      this.clients.set(handle, socket)
-      socket.on("message", (data) =>
-        this.emit(`connectors://ws/${handle}/message`, data.toString())
-      )
-      socket.on("close", () => {
-        this.clients.delete(handle)
-        this.emit(`connectors://ws/${handle}/close`, undefined)
-      })
-      socket.on("error", (error) => this.errors.push(error))
+      if (socket.readyState === WebSocket.OPEN) this.clients.set(handle, socket)
       return handle as T
     }
     if (name === "connectors_ws_send") {

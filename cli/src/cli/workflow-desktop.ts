@@ -81,8 +81,9 @@ export async function openDesktopPipe(home: string, plugin: string, out: OutputS
       return undefined
     }
   )
-  let end!: () => void
-  const done = new Promise<void>((resolve) => {
+  let end!: (code: number) => void
+  /** The exit code once the desktop has gone: 0 when it closed the pipe, 1 when it broke the protocol. */
+  const done = new Promise<number>((resolve) => {
     end = resolve
   })
   return {
@@ -92,7 +93,7 @@ export async function openDesktopPipe(home: string, plugin: string, out: OutputS
     done,
     close() {
       input.close()
-      end()
+      end(0)
     },
     async connect(host: WorkflowTarget): Promise<WorkflowPort> {
       if (
@@ -110,20 +111,28 @@ export async function openDesktopPipe(home: string, plugin: string, out: OutputS
           async function pump() {
             while (!closed) {
               const line = await lines.next()
-              if (line.done || closed || line.value.length > 400000) return
+              if (line.done || closed) return
+              if (line.value.length > 400000) throw new Error("Oversize desktop frame")
               receive(mapDesktopFrame(JSON.parse(line.value), shell, host))
             }
           }
           void pump()
-            .catch(() => out.error("Rejected invalid desktop frame"))
-            .finally(() => {
+            .then(
+              () => 0,
+              () => {
+                out.error("Rejected invalid desktop frame")
+                return 1
+              }
+            )
+            .then((code) => {
+              // First: `disconnected` may detach, which ends the pipe as closed.
+              end(code)
               if (!closed) disconnected()
-              end()
             })
           return () => {
             closed = true
             input.close()
-            end()
+            end(0)
           }
         },
       }

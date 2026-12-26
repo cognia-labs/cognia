@@ -555,6 +555,56 @@ describe("BridgeClient", () => {
     expect(h.client.getState()).toBe("closed")
   })
 
+  it("ends for good when a reconnect is refused, and reports why", async () => {
+    const h = makeClient()
+    await handshake(h)
+    h.sockets[0].fire("close", {})
+    h.scheduled[h.scheduled.length - 1].fn()
+    h.sockets[1].fire("open", {})
+    h.sockets[1].serverSend({
+      v: BRIDGE_PROTOCOL_VERSION,
+      type: "hello_refused",
+      reason: "contract_mismatch",
+      serverVersion: "9.9.9",
+    })
+    await expect(h.client.ended).resolves.toMatchObject({
+      name: "BridgeRefusedError",
+      exitCode: BRAIN_REFUSED_EXIT_CODE,
+    })
+    expect(h.client.getState()).toBe("closed")
+    expect(h.sockets).toHaveLength(2)
+  })
+
+  it("does not end over a dropped connection it can still replace", async () => {
+    const h = makeClient()
+    await handshake(h)
+    const ended = jest.fn()
+    void h.client.ended.then(ended)
+    h.sockets[0].fire("close", {})
+    h.scheduled[h.scheduled.length - 1].fn()
+    h.sockets[1].fire("open", {})
+    h.sockets[1].serverSend(helloAck())
+    await Promise.resolve()
+    expect(h.client.getState()).toBe("connected")
+    expect(ended).not.toHaveBeenCalled()
+    h.client.close()
+    await expect(h.client.ended).resolves.toBeNull()
+  })
+
+  it("close() settles a first connection that is still being retried", async () => {
+    const h = makeClient()
+    const connected = h.client.connect()
+    h.sockets[0].fire("close", {})
+    expect(h.client.getState()).toBe("reconnecting")
+    expect(h.scheduled).toHaveLength(1)
+    h.client.close()
+    await expect(connected).rejects.toThrow("closed before it connected")
+    await expect(h.client.ended).resolves.toBeNull()
+    // The retry timer went with it.
+    expect(h.scheduled).toHaveLength(0)
+    expect(h.sockets).toHaveLength(1)
+  })
+
   it("close() stops reconnection for good", async () => {
     const h = makeClient()
     await handshake(h)

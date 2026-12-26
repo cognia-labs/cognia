@@ -180,17 +180,31 @@ export class BridgeClient implements RuntimeBridge {
   private cancelTimer: (() => void) | null = null
   private connectResolve: (() => void) | null = null
   private connectReject: ((err: Error) => void) | null = null
+  private settleEnded!: (reason: Error | null) => void
+
+  /**
+   * Resolves when the client has stopped for good, at the first connection or
+   * at any later one: with the reason when the server ended it, with null after
+   * {@link close}. The owner must exit on a reason, since nothing reconnects.
+   */
+  readonly ended: Promise<Error | null>
 
   constructor(opts: BridgeClientOptions) {
     this.opts = opts
     this.token = opts.token
+    this.ended = new Promise((resolve) => {
+      this.settleEnded = resolve
+    })
   }
 
   getState(): BridgeClientState {
     return this.state
   }
 
-  /** Resolves once the first hello/hello_ack handshake completes. */
+  /**
+   * Resolves once the first hello/hello_ack handshake completes; rejects when
+   * the client stops for good before that.
+   */
   connect(): Promise<void> {
     if (this.state === "closed") {
       return Promise.reject(new Error("bridge client is closed"))
@@ -206,15 +220,7 @@ export class BridgeClient implements RuntimeBridge {
 
   /** Stop reconnecting and close the socket. */
   close(): void {
-    this.setState("closed")
-    this.cancelTimer?.()
-    this.cancelTimer = null
-    try {
-      this.socket?.close()
-    } catch {
-      // already gone
-    }
-    this.socket = null
+    this.end(null)
   }
 
   // ── RuntimeBridge ───────────────────────────────────────────────────────────
@@ -404,10 +410,7 @@ export class BridgeClient implements RuntimeBridge {
         case "hello_ack": {
           if (frame.accountId !== this.opts.accountId) {
             this.log("error", "bridge account mismatch")
-            this.close()
-            this.connectReject?.(new Error("bridge account mismatch"))
-            this.connectReject = null
-            this.connectResolve = null
+            this.end(new Error("bridge account mismatch"))
             return
           }
           if (frame.protocol !== BRIDGE_PROTOCOL_VERSION) {
@@ -506,21 +509,32 @@ export class BridgeClient implements RuntimeBridge {
   private refuse(error: BridgeRefusedError): void {
     if (this.state === "closed") return
     this.log("error", `bridge refused: ${error.message}`)
-    this.close()
-    this.connectReject?.(error)
+    this.end(error)
+  }
+
+  /** The one way to stop for good: settles a pending first connection and {@link ended}. */
+  private end(reason: Error | null): void {
+    if (this.state === "closed") return
+    this.setState("closed")
+    this.cancelTimer?.()
+    this.cancelTimer = null
+    try {
+      this.socket?.close()
+    } catch {
+      // already gone
+    }
+    this.socket = null
+    this.connectReject?.(reason ?? new Error("bridge client closed before it connected"))
     this.connectReject = null
     this.connectResolve = null
+    this.settleEnded(reason)
   }
 
   private onDisconnect(cause: Error): void {
     if (this.state === "closed") return
     this.socket = null
-    const shouldReconnect = this.opts.reconnect !== false
-    if (!shouldReconnect) {
-      this.setState("closed")
-      this.connectReject?.(cause)
-      this.connectReject = null
-      this.connectResolve = null
+    if (this.opts.reconnect === false) {
+      this.end(cause)
       return
     }
     this.setState("reconnecting")

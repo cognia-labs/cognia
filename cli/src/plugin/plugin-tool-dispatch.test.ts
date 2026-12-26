@@ -47,7 +47,7 @@ describe("subscribePluginToolDispatch", () => {
           writable: [],
           targetFiles: [],
           readable: ["/"],
-          cwd: "/cwd",
+          cwd: "/workspace",
           maxCpuSeconds: 0,
           maxMemoryMb: 0,
           network: "off",
@@ -63,7 +63,7 @@ describe("subscribePluginToolDispatch", () => {
       expect(send).toHaveBeenCalledWith(
         expect.objectContaining({
           result: expect.objectContaining({
-            readable: ["/workspace/docs", "/scratch", "/workspace", "/cwd"],
+            readable: ["/workspace/docs", "/scratch", "/workspace"],
           }),
         }),
         undefined

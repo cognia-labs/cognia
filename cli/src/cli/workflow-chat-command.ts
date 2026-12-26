@@ -386,8 +386,7 @@ async function host(args: z.infer<typeof argsSchema>, desktopOut?: OutputSink) {
       })
       if (binding.detachWorkflowChannel) cleanup.push(binding.detachWorkflowChannel)
       if (!binding.ok) throw new Error(binding.error)
-      await desktop.done
-      return 0
+      return await desktop.done
     }
     // The only peer is our own Node entry. Neither profile data nor a command
     // argument may choose a renderer executable, IPC address or loader.

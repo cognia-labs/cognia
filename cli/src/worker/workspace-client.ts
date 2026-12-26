@@ -32,6 +32,7 @@ export interface WorkerWorkspaceBinding {
 interface WorkerWorkspaceClientOptions {
   dataDir: string
   helperPath?: string
+  /** How long the helper may take over one request, or over one command it is started for. */
   requestTimeoutMs?: number
   spawn?: (
     command: string,
@@ -281,19 +282,34 @@ export function createWorkerWorkspaceClient(
   const helperPath = () =>
     (resolved ??= resolveWorkerWorkspaceHelper(process.env, import.meta.url, process.execPath))
 
-  function call<T>(command: string, args: string[], input = ""): Promise<T> {
+  function call<T>(
+    command: string,
+    args: string[],
+    input = "",
+    timeoutMs = options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS
+  ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const child = spawn(helperPath(), [command, "--data-dir", options.dataDir, ...args], {
         stdio: ["pipe", "pipe", "pipe"],
       })
+      const timer = setTimeout(() => {
+        reject(helperTimedOut())
+        child.kill()
+      }, timeoutMs)
       let stdout = ""
       let stderr = ""
       child.stdout.setEncoding("utf8")
       child.stderr.setEncoding("utf8")
       child.stdout.on("data", (chunk: string) => (stdout += chunk))
       child.stderr.on("data", (chunk: string) => (stderr += chunk))
-      child.once("error", reject)
+      // A helper that exits before it reads its input is reported by its exit.
+      child.stdin.on("error", () => {})
+      child.once("error", (error) => {
+        clearTimeout(timer)
+        reject(error)
+      })
       child.once("close", (code) => {
+        clearTimeout(timer)
         if (code !== 0) {
           reject(new Error(stderr.trim() || `Task Workspace helper exited with code ${code}`))
           return
@@ -325,13 +341,19 @@ export function createWorkerWorkspaceClient(
       return call("resolve", ["--repository-ref", repositoryRef])
     },
     maintain() {
-      return call("maintain", [])
+      return call("maintain", [], "", MAINTENANCE_TIMEOUT_MS)
     },
     begin(repositoryRef, request) {
       return call("begin", ["--repository-ref", repositoryRef], JSON.stringify(request))
     },
   }
 }
+
+const REQUEST_TIMEOUT_MS = 60_000
+/** Maintenance deletes every workspace that has expired, however large each one is. */
+const MAINTENANCE_TIMEOUT_MS = 30 * 60_000
+const helperTimedOut = () =>
+  new WorkerWorkspaceError("helper_timeout", "Task Workspace helper request timed out")
 
 const REQUEST_LIMIT = 256 * 1024
 const RESPONSE_LIMIT = 16 * 1024 * 1024
@@ -354,7 +376,9 @@ function createCaptureSession(
       timer: ReturnType<typeof setTimeout>
     }
   >()
-  let buffer = ""
+  /** The pieces of a line that is still arriving, and their size in bytes. */
+  let partial: string[] = []
+  let partialBytes = 0
   let sequence = 0
   let failure: Error | undefined
   let closing = false
@@ -393,53 +417,65 @@ function createCaptureSession(
     }
     didExit()
   })
-  child.stdout.on("data", (chunk: string) => {
-    if (failure) return
-    buffer += chunk
-    for (;;) {
-      const newline = buffer.indexOf("\n")
-      if (newline < 0) break
-      const line = buffer.slice(0, newline)
-      buffer = buffer.slice(newline + 1)
-      try {
-        if (Buffer.byteLength(line) > RESPONSE_LIMIT) throw new Error("response limit exceeded")
-        const response: unknown = JSON.parse(line)
-        if (
-          !response ||
-          typeof response !== "object" ||
-          !("id" in response) ||
-          typeof response.id !== "string"
-        )
-          throw new Error("response id is missing")
-        const item = pending.get(response.id)
-        if (!item) throw new Error("response id is unknown")
-        pending.delete(response.id)
-        clearTimeout(item.timer)
-        if ("error" in response) {
-          const error = response.error as { code?: unknown; message?: unknown } | null
-          if (!error || typeof error.code !== "string" || typeof error.message !== "string") {
-            item.reject(
-              new WorkerWorkspaceError("invalid_response", "invalid Task Workspace helper response")
-            )
-            throw new Error("response error is invalid")
-          }
-          item.reject(new WorkerWorkspaceError(error.code, error.message))
-        } else if ("result" in response) item.resolve(response.result)
-        else {
+  const receive = (line: string) => {
+    try {
+      const response: unknown = JSON.parse(line)
+      if (
+        !response ||
+        typeof response !== "object" ||
+        !("id" in response) ||
+        typeof response.id !== "string"
+      )
+        throw new Error("response id is missing")
+      const item = pending.get(response.id)
+      if (!item) throw new Error("response id is unknown")
+      pending.delete(response.id)
+      clearTimeout(item.timer)
+      if ("error" in response) {
+        const error = response.error as { code?: unknown; message?: unknown } | null
+        if (!error || typeof error.code !== "string" || typeof error.message !== "string") {
           item.reject(
             new WorkerWorkspaceError("invalid_response", "invalid Task Workspace helper response")
           )
-          throw new Error("response result is missing")
+          throw new Error("response error is invalid")
         }
-      } catch {
-        fail(new WorkerWorkspaceError("invalid_response", "invalid Task Workspace helper response"))
+        item.reject(new WorkerWorkspaceError(error.code, error.message))
+      } else if ("result" in response) item.resolve(response.result)
+      else {
+        item.reject(
+          new WorkerWorkspaceError("invalid_response", "invalid Task Workspace helper response")
+        )
+        throw new Error("response result is missing")
+      }
+    } catch {
+      fail(new WorkerWorkspaceError("invalid_response", "invalid Task Workspace helper response"))
+    }
+  }
+  // Each chunk is searched and measured once: a diff arrives in thousands of
+  // them, and looking through what came before would cost its size squared.
+  child.stdout.on("data", (chunk: string) => {
+    let start = 0
+    while (!failure) {
+      const newline = chunk.indexOf("\n", start)
+      const piece = chunk.slice(start, newline < 0 ? undefined : newline)
+      partialBytes += Buffer.byteLength(piece)
+      if (partialBytes > RESPONSE_LIMIT) {
+        partial = []
+        fail(
+          new WorkerWorkspaceError(
+            "response_limit",
+            "Task Workspace helper response limit exceeded"
+          )
+        )
         return
       }
-    }
-    if (Buffer.byteLength(buffer) > RESPONSE_LIMIT) {
-      fail(
-        new WorkerWorkspaceError("response_limit", "Task Workspace helper response limit exceeded")
-      )
+      partial.push(piece)
+      if (newline < 0) return
+      const line = partial.join("")
+      partial = []
+      partialBytes = 0
+      start = newline + 1
+      receive(line)
     }
   })
 
@@ -460,9 +496,9 @@ function createCaptureSession(
       )
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
-        fail(new WorkerWorkspaceError("helper_timeout", "Task Workspace helper request timed out"))
+        fail(helperTimedOut())
         child.kill()
-      }, options.requestTimeoutMs ?? 60_000)
+      }, options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS)
       timer.unref?.()
       pending.set(id, { resolve: (value) => resolve(value as T), reject, timer })
       child.stdin.write(line, (error) => {

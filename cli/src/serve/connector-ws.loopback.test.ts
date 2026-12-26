@@ -233,7 +233,12 @@ async function withDing(
     await adapter.start(
       wire.context(adapter.id, (event) => emit(event, adapter), controller.signal)
     )
-    await waitFor(() => wire.listeners.size === 2, "DingTalk socket subscriptions")
+    // The adapter listens before it opens, so its listeners alone prove nothing.
+    await waitFor(
+      () => wire.connections.length === 1 && wire.activeSocketCount === 1,
+      "DingTalk socket"
+    )
+    expect(wire.listeners.size).toBe(2)
     await run(wire, adapter, controller)
     expect(wire.errors).toEqual([])
   } finally {
@@ -283,12 +288,12 @@ describe("DingTalk production adapter over actual loopback HTTP and WS", () => {
   })
 
   it("does not success-ACK while durable acceptance is held and NACKs a rejected delivery", async () => {
-    const entered = deferred<void>(),
-      release = deferred<void>()
+    let entered = false
+    const release = deferred<void>()
     await withDing(
       async (wire) => {
         wire.connections[0].socket.send(JSON.stringify(dingCallback("held")))
-        await entered.promise
+        await waitFor(() => entered, "held callback")
         await wire.flush(wire.connections[0].socket)
         expect(wire.frames.some((frame) => ackId(frame.body) === "held")).toBe(false)
         release.reject(new Error("acceptance failed"))
@@ -313,7 +318,7 @@ describe("DingTalk production adapter over actual loopback HTTP and WS", () => {
         )
       },
       async () => {
-        entered.resolve()
+        entered = true
         await release.promise
       }
     )
@@ -327,7 +332,7 @@ describe("DingTalk production adapter over actual loopback HTTP and WS", () => {
           JSON.stringify({ type: "SYSTEM", headers: { topic: "disconnect" } })
         )
         await waitFor(
-          () => wire.connections.length === 2 && wire.listeners.size === 2,
+          () => wire.connections.length === 2 && wire.activeSocketCount === 1,
           "reconnected DingTalk socket"
         )
         expect(wire.connections[1].url).toBe("/ws?ticket=ticket-2")

@@ -550,8 +550,44 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
   // Listening before the handshake: the server tells a brain whose work was
   // released before its hello right after that hello.
   const stopBootGate = startup ? await installBrainBootGate(startup.decision, bridge) : () => {}
-  await bridge.connect()
-  const uninstallWorkerRuntime = await operatorServices.installWorkerRuntime()
+  // Bound before the first connection as well: `connect` retries for as long as
+  // the server is away, and the supervisor may give up on this process first.
+  const parent: NodeJS.ReadableStream | undefined =
+    !deps.shutdown && env.COGNIA_BRAIN_PARENT_PIPE === "1"
+      ? (deps.parentInput ?? process.stdin)
+      : undefined
+  parent?.once("end", shutdown.resolve)
+  parent?.resume()
+  let uninstallWorkerRuntime = () => {}
+  /** Closes what is open once no runtime runs (any more). */
+  const closePlanes = async (): Promise<void> => {
+    parent?.off("end", shutdown.resolve)
+    parent?.pause()
+    // A stopping person brain forgets its partition key base (ADR-0253 §6).
+    if (personBrain) clearPartitionArtifactKeyBase()
+    collabReader?.stop()
+    uninstallWorkerRuntime()
+    workerPool?.close()
+    bridge.close()
+    transport.destroy()
+    await durability.dispose()
+  }
+  let stoppedEarly: boolean
+  try {
+    stoppedEarly = await Promise.race([
+      bridge.connect().then(() => false),
+      shutdown.promise.then(() => true),
+    ])
+  } catch (refusal) {
+    await closePlanes()
+    throw refusal
+  }
+  if (stoppedEarly) {
+    out.write("serve: stopping before the server answered\n")
+    await closePlanes()
+    return 0
+  }
+  uninstallWorkerRuntime = await operatorServices.installWorkerRuntime()
   out.write(`serve: bridge connected (${bridgeUrl})\n`)
 
   // ── 6. Runtimes ────────────────────────────────────────────────────────────
@@ -640,16 +676,13 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
 
   await deps.onStarted?.()
 
-  // ── 7. Block until shutdown ────────────────────────────────────────────────
-  const parent: NodeJS.ReadableStream | undefined =
-    !deps.shutdown && env.COGNIA_BRAIN_PARENT_PIPE === "1"
-      ? (deps.parentInput ?? process.stdin)
-      : undefined
-  parent?.once("end", shutdown.resolve)
-  parent?.resume()
-  await (deps.shutdown ? Promise.race([deps.shutdown, shutdown.promise]) : shutdown.promise)
-  parent?.off("end", shutdown.resolve)
-  parent?.pause()
+  // ── 7. Block until shutdown, or until the server ends the bridge for good ──
+  const refusal = await Promise.race([
+    (deps.shutdown ? Promise.race([deps.shutdown, shutdown.promise]) : shutdown.promise).then(
+      () => null
+    ),
+    bridge.ended,
+  ])
 
   out.write("serve: shutting down…\n")
   liveRemoteExternalRunCount = () => 0
@@ -657,14 +690,10 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
   stopBootGate()
   uninstallRuntimeControl()
   await runtimes.stop(runtimeStopBudget(env))
-  // A stopping person brain forgets its partition key base (ADR-0253 §6).
-  if (personBrain) clearPartitionArtifactKeyBase()
-  collabReader?.stop()
-  uninstallWorkerRuntime()
-  workerPool?.close()
-  bridge.close()
-  transport.destroy()
-  await durability.dispose()
+  await closePlanes()
   out.write("serve: stopped\n")
+  // Carries the exit code that keeps the supervisor from respawning this brain
+  // into the same refusal, as a refused first connection does.
+  if (refusal) throw refusal
   return 0
 }

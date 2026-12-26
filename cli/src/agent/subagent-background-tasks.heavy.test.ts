@@ -6,6 +6,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { DatabaseSync } from "node:sqlite"
 
 jest.setTimeout(30_000)
 
@@ -70,15 +71,15 @@ describe("CLI background journal disk persistence", () => {
       status: "interrupted",
     })
     await handle.flush()
-    const tables = path.join(home, "db.json.tables")
-    const journal = fs.readdirSync(tables).find((name) => name.endsWith("--backgroundTasks.json"))!
-    expect(JSON.parse(fs.readFileSync(path.join(tables, journal), "utf8"))).toContainEqual(
-      expect.objectContaining({ runId: "stale", status: "interrupted" })
-    )
 
     await resetDb()
     const restarted = await ensureCliDb({ home })
     activeDb = restarted
+    // Read before anything reconciles again: this is what the first run stored.
+    await expect(getDb().backgroundTasks.get("stale")).resolves.toMatchObject({
+      runId: "stale",
+      status: "interrupted",
+    })
     await expect(collectCliBackgroundResult("stale", { home, owner: "ses_1" })).resolves.toBe(
       "Background task interrupted because its host process stopped."
     )
@@ -86,22 +87,37 @@ describe("CLI background journal disk persistence", () => {
     await restarted.dispose()
   })
 
-  it("does not rewrite unrelated tables when reconciling an empty background journal on resume", async () => {
+  it("writes nothing when it reconciles an empty background journal on resume", async () => {
     const home = makeHome()
     const handle = await ensureCliDb({ home })
     activeDb = handle
     await handle.flush()
-    const tables = path.join(home, "db.json.tables")
-    const file = path.join(
-      tables,
-      fs.readdirSync(tables).find((name) => name.endsWith("--memories.json"))!
-    )
-    fs.utimesSync(file, new Date(1000), new Date(1000))
+    // SQLite moves `data_version` for every commit another connection makes.
+    const watcher = new DatabaseSync(path.join(home, "sqlite-db", "sqlite", "store.sqlite"), {
+      readOnly: true,
+    })
+    const commits = () => watcher.prepare("PRAGMA data_version").get()!.data_version
+    try {
+      const before = commits()
+      await expect(countInterruptedCliBackgroundRuns({ home })).resolves.toBe(0)
+      await handle.flush()
+      expect(commits()).toBe(before)
 
-    await expect(countInterruptedCliBackgroundRuns({ home })).resolves.toBe(0)
-    await handle.flush()
-
-    expect(fs.statSync(file).mtimeMs).toBe(1000)
-    expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual([])
+      // The watcher does see this store's writes.
+      await getDb().backgroundTasks.put({
+        runId: "stale",
+        kind: "subagent",
+        subagentId: "reviewer",
+        prompt: "check this",
+        sessionId: "ses_1",
+        host: "cli",
+        status: "running",
+        startedAt: 1000,
+      })
+      await handle.flush()
+      expect(commits()).not.toBe(before)
+    } finally {
+      watcher.close()
+    }
   })
 })

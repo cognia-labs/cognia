@@ -109,8 +109,11 @@ describe("refreshes the feed asks for", () => {
   beforeAll(dbFixture.initialize)
   const stored = new Map<string, string>()
   const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage")
+  const previousAccount = process.env.COGNIA_LOCAL_ACCOUNT_ID
   beforeEach(async () => {
     await dbFixture.restore()
+    // `serve` opens the account it reads for; rows for any other are refused.
+    process.env.COGNIA_LOCAL_ACCOUNT_ID = "acct-1"
     // The Brain installs one; the connection is read back from it.
     Object.defineProperty(globalThis, "localStorage", {
       configurable: true,
@@ -124,6 +127,8 @@ describe("refreshes the feed asks for", () => {
   afterEach(() => {
     if (previous) Object.defineProperty(globalThis, "localStorage", previous)
     else Reflect.deleteProperty(globalThis, "localStorage")
+    if (previousAccount === undefined) delete process.env.COGNIA_LOCAL_ACCOUNT_ID
+    else process.env.COGNIA_LOCAL_ACCOUNT_ID = previousAccount
   })
   afterAll(dbFixture.dispose)
 
@@ -167,6 +172,15 @@ describe("refreshes the feed asks for", () => {
     await reader.runtime!.refresh("acct-1", ["issues"])
     await reader.runtime!.refresh("acct-1", ["issues"], undefined, { full: true })
     expect(issueReads).toEqual(["?updatedSince=0&limit=200", "?limit=200"])
+
+    // Another account's database is open now: its rows are not this one's to write.
+    issueReads.length = 0
+    process.env.COGNIA_LOCAL_ACCOUNT_ID = "acct-2"
+    await expect(reader.runtime!.refresh("acct-1", ["issues"])).resolves.toMatchObject({
+      status: "skipped",
+      reason: "profile-changed",
+    })
+    expect(issueReads).toEqual([])
   })
 })
 

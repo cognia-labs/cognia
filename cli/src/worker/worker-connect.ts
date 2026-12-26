@@ -454,6 +454,8 @@ export function isRetryableWorkerConnectionError(error: unknown): boolean {
   if (refusal) return refusal.retryable
   const chain = errorChain(error)
   if (chain.some((item) => (item as { name?: unknown }).name === "TimeoutError")) return true
+  // The workspace helper is started again for the next connection.
+  if (chain.some((item) => (item as { code?: unknown }).code === "helper_timeout")) return true
   const message = chain
     .flatMap((item) => [
       item instanceof Error ? item.message : String(item),

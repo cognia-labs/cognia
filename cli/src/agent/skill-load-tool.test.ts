@@ -152,7 +152,7 @@ describe("renderLoadedSkill", () => {
   })
 })
 
-it("loads an offered pet skill after restoring a CLI snapshot that predates it", async () => {
+it("loads an offered pet skill from a CLI store that predates it", async () => {
   const { ensureCliDb, disposeOpenCliDb } = await import("../db/bootstrap")
   const { getDb } = await import("@/lib/db/schema")
   const id = "skill_builtin_hatch_pet"
@@ -160,15 +160,9 @@ it("loads an offered pet skill after restoring a CLI snapshot that predates it",
   const load = () => handleCliLoadSkill(req({ skill_id: "builtin:hatch-pet" }))
   try {
     const initial = await ensureCliDb({ home })
+    expect(await getDb().skills.get(id)).toBeDefined()
+    await getDb().skills.delete(id)
     await initial.dispose()
-    const file = path.join(
-      home,
-      "db.json.tables",
-      `${encodeURIComponent(getDb().name)}--skills.json`
-    )
-    const rows = JSON.parse(fs.readFileSync(file, "utf8")) as Skill[]
-    expect(rows.some((row) => row.id === id)).toBe(true)
-    fs.writeFileSync(file, JSON.stringify(rows.filter((row) => row.id !== id)))
 
     await ensureCliDb({ home })
     expect(await getDb().skills.get(id)).toBeUndefined()

@@ -54,6 +54,28 @@ it("exchanges actual WS frames and unregisters the native-boundary event listene
   }
 })
 
+it("delivers to a listener that was there before the socket, under the handle it named", async () => {
+  const wire = await new ConnectorLoopback().open()
+  wire.onConnection = (socket) => socket.send(JSON.stringify({ first: true }))
+  try {
+    let first: string | undefined
+    let closed = false
+    await connectorListen<string>("connectors://ws/mine/message", (event) => {
+      first = event.payload
+    })
+    await connectorListen<void>("connectors://ws/mine/close", () => {
+      closed = true
+    })
+    await expect(connectorsWsOpen(wire.wsUrl, undefined, "mine")).resolves.toBe("mine")
+    await waitFor(() => first !== undefined, "the frame sent on connect")
+    expect(JSON.parse(first!)).toEqual({ first: true })
+    await connectorsWsClose("mine")
+    expect(closed).toBe(true)
+  } finally {
+    await wire.close()
+  }
+})
+
 it("cannot escape the owned server through a scheme-relative request path", async () => {
   let escaped = 0
   const other = createServer((_req, res) => {

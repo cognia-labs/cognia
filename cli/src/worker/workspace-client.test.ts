@@ -159,6 +159,112 @@ describe("createWorkerWorkspaceClient", () => {
     await capture.close()
   })
 
+  it("reads several answers and the start of another from one chunk", async () => {
+    const { client, stdout, requests } = server()
+    const capture = client.openCapture()
+    const reads = [capture.listTasks(), capture.listTasks(), capture.readDiff("run", "a.txt")]
+    const lines = requests.map(({ id }, index) => JSON.stringify({ id, result: `r${index}` }))
+    stdout.write(`${lines[0]}\n${lines[1]}\n${lines[2].slice(0, 9)}`)
+    stdout.write(`${lines[2].slice(9)}\n`)
+    await expect(Promise.all(reads)).resolves.toEqual(["r0", "r1", "r2"])
+    await capture.close()
+  })
+
+  it("searches each piece of a long answer once, however finely it arrives", async () => {
+    const { client, child, requests } = server()
+    const capture = client.openCapture()
+    const reading = capture.readDiff("run", "big.txt")
+    const diff = "x".repeat(512 * 1024)
+    const line = JSON.stringify({ id: requests[0].id, result: diff }) + "\n"
+    const searched: number[] = []
+    const indexOf = String.prototype.indexOf
+    const spy = jest.spyOn(String.prototype, "indexOf").mockImplementation(function (
+      this: string,
+      search: string,
+      from?: number
+    ) {
+      if (search === "\n") searched.push(this.length - (from ?? 0))
+      return indexOf.call(this, search, from)
+    })
+    try {
+      // Straight to the reader: a PassThrough may join the pieces first.
+      for (let at = 0; at < line.length; at += 4096)
+        child.stdout.emit("data", line.slice(at, at + 4096))
+    } finally {
+      spy.mockRestore()
+    }
+    await expect(reading).resolves.toBe(diff)
+    expect(searched.reduce((sum, length) => sum + length, 0)).toBeLessThanOrEqual(line.length)
+    await capture.close()
+  })
+
+  describe("a command the helper is started for", () => {
+    function start(requestTimeoutMs?: number) {
+      const child = Object.assign(new PassThrough(), {
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        stdin: new PassThrough(),
+        kill: jest.fn(),
+      })
+      const client = createWorkerWorkspaceClient({
+        dataDir: "/worker-data",
+        helperPath: "helper",
+        spawn: () => child as never,
+        requestTimeoutMs,
+      })
+      return { client, child }
+    }
+
+    it.each(["", '{"bindingRef":'])(
+      "stops a helper that never finishes, having written %j",
+      async (written) => {
+        const { client, child } = start(5)
+        const listing = client.list()
+        child.stdout.write(written)
+        await expect(listing).rejects.toMatchObject({ code: "helper_timeout" })
+        expect(child.kill).toHaveBeenCalledTimes(1)
+        // Its exit comes after the answer and changes nothing.
+        child.emit("close", null)
+      }
+    )
+
+    it("leaves no deadline behind an answer or a failed start", async () => {
+      jest.useFakeTimers()
+      try {
+        const answered = start()
+        const listing = answered.client.list()
+        answered.child.stdout.write("[]")
+        await Promise.resolve()
+        answered.child.emit("close", 0)
+        await expect(listing).resolves.toEqual([])
+        const missing = start()
+        const failed = missing.client.list()
+        missing.child.emit("error", new Error("spawn helper ENOENT"))
+        await expect(failed).rejects.toThrow("ENOENT")
+        expect(jest.getTimerCount()).toBe(0)
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+
+    it("gives maintenance longer than a request, but not forever", async () => {
+      jest.useFakeTimers()
+      try {
+        const { client, child } = start(5)
+        const settled = jest.fn()
+        const maintaining = client.maintain().finally(settled)
+        maintaining.catch(() => undefined)
+        await jest.advanceTimersByTimeAsync(10 * 60_000)
+        expect(settled).not.toHaveBeenCalled()
+        await jest.advanceTimersByTimeAsync(20 * 60_000)
+        await expect(maintaining).rejects.toMatchObject({ code: "helper_timeout" })
+        expect(child.kill).toHaveBeenCalledTimes(1)
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+  })
+
   it("caps in-flight request ownership at 64", async () => {
     const { client, stdout, requests } = server()
     const capture = client.openCapture()
