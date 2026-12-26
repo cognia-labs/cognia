@@ -6,16 +6,16 @@
  *    auto-compaction threshold, session spend, and one-click Compact action.
  *  - `SummarySubagentsSection`: session-wide live + completed subagent summary,
  *    linking into the Run Context panel.
- *  - `SummaryEnvironmentSection`: OS sandbox badge + collapsible loaded Skills
+ *  - `SummaryEnvironmentSection`: where the commands run + collapsible loaded Skills
  *    and MCP tool inventory.
  *
  * Strictly reuses existing Cognia primitives (`useSessionContextWindow`,
  * `ContextDetailPanel`, `CompactNowButton`, `isSubagentPart`,
- * `resolveEffectiveSkills`, `getSandboxRuntimeAvailability`) with zero
+ * `resolveEffectiveSkills`, `useChatSandboxState`) with zero
  * reimplemented token math or parallel data fetching.
  */
 
-import { useMemo, useState, useSyncExternalStore } from "react"
+import { useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { ChevronRightIcon, SparklesIcon, TerminalIcon } from "lucide-react"
 import type { ChatSession } from "@cognia/agent-config-types"
@@ -32,10 +32,8 @@ import {
 import { isSubagentPart } from "@/lib/chat/parts-extensions"
 import { useOptionalCharacter, useOptionalSkillsByIds } from "@/lib/data-hooks/context"
 import { resolveEffectiveSkills, type EffectiveSkillRef } from "@/lib/db/skills"
-import {
-  getSandboxRuntimeAvailability,
-  subscribeSandboxRuntimeAvailability,
-} from "@/lib/sandbox/runtime-availability"
+import { useChatSandboxState } from "@/hooks/sandbox/use-chat-sandbox-state"
+import type { ChatSandboxState } from "@/lib/sandbox/chat-sandbox-state"
 import { sumSessionUsage } from "@/lib/usage/context-usage"
 import { estimateCostFromTotals } from "@/lib/usage/session-analytics"
 import { cn } from "@/lib/utils"
@@ -85,8 +83,13 @@ export interface SummaryInspectionModel {
   activeSkillRefs: EffectiveSkillRef[]
   mcpServers: SummaryMcpServerSummary[]
   mcpCount: number
-  sandboxAvailable: boolean
+  sandbox: ChatSandboxState
   hasEnvironmentContent: boolean
+}
+
+/** The states in which the chat's commands run in a sandbox of its own. */
+function isIsolated(sandbox: ChatSandboxState): boolean {
+  return sandbox === "os" || sandbox === "container" || sandbox === "microvm"
 }
 
 export function useSummaryInspectionModel(
@@ -141,13 +144,7 @@ export function useSummaryInspectionModel(
     [character?.skillIds, ephemeralSkillIds, session.disabledSkillIds]
   )
 
-  const sandbox = useSyncExternalStore(
-    subscribeSandboxRuntimeAvailability,
-    getSandboxRuntimeAvailability,
-    getSandboxRuntimeAvailability
-  )
-  const sandboxAvailable =
-    sandbox.os.available || sandbox.microvm.available || sandbox.container.available
+  const { state: sandbox } = useChatSandboxState(session, character)
 
   const { mcpServers, mcpCount } = useMemo(() => {
     const mcpGroup = breakdown.groups.find((group) => group.id === "mcp")
@@ -164,7 +161,7 @@ export function useSummaryInspectionModel(
     }
   }, [breakdown.groups])
 
-  const hasEnvironmentContent = activeSkillRefs.length > 0 || mcpCount > 0 || sandboxAvailable
+  const hasEnvironmentContent = activeSkillRefs.length > 0 || mcpCount > 0 || isIsolated(sandbox)
 
   return {
     breakdown,
@@ -183,7 +180,7 @@ export function useSummaryInspectionModel(
     activeSkillRefs,
     mcpServers,
     mcpCount,
-    sandboxAvailable,
+    sandbox,
     hasEnvironmentContent,
   }
 }
@@ -340,10 +337,10 @@ export function SummaryEnvironmentSection({
         <span
           className={cn(
             "font-mono text-[10.5px]",
-            model.sandboxAvailable ? "text-success" : "text-muted-foreground"
+            isIsolated(model.sandbox) ? "text-success" : "text-muted-foreground"
           )}
         >
-          {model.sandboxAvailable ? t("envSandboxOn") : t("envSandboxOff")}
+          {t(`envSandbox.${model.sandbox}`)}
         </span>
       </div>
 

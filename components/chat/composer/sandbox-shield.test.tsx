@@ -4,8 +4,12 @@ import { fireEvent, render, screen } from "@testing-library/react"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { NextIntlClientProvider } from "next-intl"
 
-import { resolveShieldState, SandboxShield } from "./sandbox-shield"
+import { SandboxShield } from "./sandbox-shield"
 import type { ChatSession } from "@cognia/agent-config-types"
+import {
+  __resetRuntimeSnapshotForTesting,
+  setRuntimeSnapshot,
+} from "@/lib/runtime/runtime-snapshot-store"
 
 jest.mock("@/lib/db/characters", () => ({ resolveCharacterById: jest.fn() }))
 import { resolveCharacterById } from "@/lib/db/characters"
@@ -135,104 +139,6 @@ beforeEach(() => {
 const renderUI = (ui: Parameters<typeof render>[0]) =>
   render(<TooltipProvider>{ui}</TooltipProvider>)
 
-describe("resolveShieldState", () => {
-  it("returns 'off' when no level enables sandbox", () => {
-    expect(resolveShieldState({ session: null, defaultEnabled: false })).toBe("off")
-  })
-
-  it("session.sandboxEnabled true overrides everything", () => {
-    expect(
-      resolveShieldState({
-        session: { ...session, sandboxEnabled: true },
-        characterSandboxEnabled: false,
-        defaultEnabled: false,
-      })
-    ).toBe("os")
-  })
-
-  it("character.sandboxEnabled wins over app default", () => {
-    expect(
-      resolveShieldState({
-        session,
-        characterSandboxEnabled: true,
-        defaultEnabled: false,
-      })
-    ).toBe("os")
-  })
-
-  it("character.sandboxTier overrides app default tier", () => {
-    expect(
-      resolveShieldState({
-        session,
-        characterSandboxEnabled: true,
-        characterSandboxTier: "microvm",
-        defaultTier: "os",
-      })
-    ).toBe("microvm")
-  })
-
-  it("app default tier kicks in when enabled but no character tier", () => {
-    expect(
-      resolveShieldState({
-        session,
-        defaultEnabled: true,
-        defaultTier: "microvm",
-      })
-    ).toBe("microvm")
-  })
-
-  it("defaults tier to 'os' when neither layer specifies it", () => {
-    expect(
-      resolveShieldState({
-        session,
-        defaultEnabled: true,
-      })
-    ).toBe("os")
-  })
-
-  it("session.sandboxTier beats the character tier", () => {
-    expect(
-      resolveShieldState({
-        session: { ...session, sandboxEnabled: true, sandboxTier: "cua-desktop" },
-        characterSandboxTier: "microvm",
-        defaultTier: "os",
-      })
-    ).toBe("cua-desktop")
-  })
-
-  it("surfaces the cua-desktop tier from the character layer", () => {
-    expect(
-      resolveShieldState({
-        session,
-        characterSandboxEnabled: true,
-        characterSandboxTier: "cua-desktop",
-      })
-    ).toBe("cua-desktop")
-  })
-
-  it("reports the external-agent sandbox instead of the ADR-0028 chain on an external runtime", () => {
-    expect(
-      resolveShieldState({
-        session: { ...session, sandboxEnabled: true, sandboxTier: "microvm" },
-        defaultEnabled: false,
-        externalRuntime: true,
-      })
-    ).toBe("external")
-    expect(resolveShieldState({ session, defaultEnabled: false, externalRuntime: true })).toBe(
-      "external"
-    )
-  })
-
-  it("still reports 'off' when the sandbox is disabled, whatever the tier", () => {
-    expect(
-      resolveShieldState({
-        session: { ...session, sandboxEnabled: false, sandboxTier: "cua-desktop" },
-        characterSandboxTier: "cua-desktop",
-      })
-    ).toBe("off")
-  })
-})
-
 describe("a lightweight SSH workspace (ADR-0082 D1.2)", () => {
   const sshSession = {
     ...session,
@@ -245,12 +151,6 @@ describe("a lightweight SSH workspace (ADR-0082 D1.2)", () => {
       workspaceBinding: { kind: "ssh", profileId: "ssh-1", remoteRoot: "/srv/app" },
     },
   } as ChatSession
-
-  it("resolves to ssh whatever the sandbox chain says", () => {
-    expect(
-      resolveShieldState({ session: sshSession, defaultEnabled: true, externalRuntime: true })
-    ).toBe("ssh")
-  })
 
   it("says there is no sandbox there and offers the Host installer for that machine", () => {
     mockUseSettings.mockReturnValue({ sandboxDefaultEnabled: true })
@@ -292,8 +192,7 @@ describe("SandboxShield component", () => {
     mockUseLiveQuery.mockReturnValue({ sandboxEnabled: true, sandboxTier: "os" })
     useNewChatDraftStore.getState().setNewChatDraft({ characterId: "c_ada" })
     withIntl(<SandboxShield session={null} />)
-    expect(mockUseLiveQuery).toHaveBeenLastCalledWith(expect.any(Function), ["c_ada"])
-    await mockUseLiveQuery.mock.calls.at(-1)[0]()
+    await mockUseLiveQuery.mock.calls.find(([, deps]) => deps[0] === "c_ada")![0]()
     expect(resolveCharacterById).toHaveBeenCalledWith("c_ada")
     expect(screen.getByTestId("sandbox-shield")).toHaveAttribute("data-state", "os")
   })
@@ -330,6 +229,36 @@ describe("SandboxShield component", () => {
     expect(shield).toHaveAttribute("data-available", "false")
     expect(shield).toHaveAttribute("aria-label", expect.stringMatching(/unavailable.*microVM/i))
     mockAvailability.microvm.available = true
+  })
+
+  describe("a chat on an always-on host (ADR-0224)", () => {
+    beforeEach(() => {
+      mockUseSettings.mockReturnValue({})
+      setRuntimeSnapshot({
+        target: { id: "c1", kind: "companion", platform: "web" },
+        host: { compatible: true, platform: "headless", operations: [] },
+      } as never)
+    })
+    afterEach(() => __resetRuntimeSnapshotForTesting())
+
+    it("shows the container the host uses, and offers no setting it does not follow", () => {
+      withIntl(<SandboxShield session={{ ...session, sandboxTier: "os" }} />)
+      const shield = screen.getByTestId("sandbox-shield")
+      expect(shield).toHaveAttribute("data-state", "container")
+      // This device cannot run the tier. The host does.
+      expect(shield).toHaveAttribute("data-available", "true")
+      expect(shield).toHaveAttribute("data-pinned", "false")
+      expect(screen.getByText(/The always-on host decides this/)).toBeInTheDocument()
+      expect(screen.queryByTestId("sandbox-shield-unpin")).not.toBeInTheDocument()
+    })
+
+    it("does not claim a container for a setting made on another device", () => {
+      mockUseLiveQuery.mockReturnValue("unknown")
+      withIntl(<SandboxShield session={session} />)
+      const shield = screen.getByTestId("sandbox-shield")
+      expect(shield).toHaveAttribute("data-state", "host")
+      expect(shield).toHaveAttribute("aria-label", "Set on the always-on host")
+    })
   })
 
   it("renders the 'container' tier as inert on a device that cannot run it", () => {

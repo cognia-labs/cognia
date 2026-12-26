@@ -96,7 +96,7 @@ jest.mock("./session-summary-context-sections", () => ({
     activeSkillRefs: [],
     mcpServers: [],
     mcpCount: 0,
-    sandboxAvailable: false,
+    sandbox: "off",
     hasEnvironmentContent: false,
   }),
   SummaryContextSection: () => <div data-testid="summary-row-context" />,

@@ -570,8 +570,16 @@
     "subagentsRunning": "{count, plural, one {# running} other {# running}}",
     "subagentsCompleted": "{count, plural, one {# completed} other {# completed}}",
     "subagentsNone": "None active",
-    "envSandboxOn": "OS Sandbox",
-    "envSandboxOff": "Unsandboxed",
+    "envSandbox": {
+      "os": "OS Sandbox",
+      "container": "Container",
+      "microvm": "microVM",
+      "cua-desktop": "Bound desktop",
+      "off": "Unsandboxed",
+      "external": "External agent",
+      "ssh": "SSH workspace",
+      "host": "Set on the Host"
+    },
     "envSummary": "{skills, plural, one {# skill} other {# skills}} · {mcp} MCP",
     "envSkillBadge": "skill",
     "envMcpTools": "{count, plural, one {# tool} other {# tools}}",

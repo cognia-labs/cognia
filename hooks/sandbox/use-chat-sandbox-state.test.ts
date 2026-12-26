@@ -1,0 +1,109 @@
+/** @jest-environment jsdom */
+import "fake-indexeddb/auto"
+
+import { act, renderHook, waitFor } from "@testing-library/react"
+import type { ChatSession } from "@cognia/agent-config-types"
+
+import { putProjectEnvironment } from "@/lib/db/project-environments"
+import { __enableDbRuntimeForTesting, __resetDbForTesting, getDb } from "@/lib/db/schema"
+import {
+  __resetRuntimeSnapshotForTesting,
+  setRuntimeSnapshot,
+} from "@/lib/runtime/runtime-snapshot-store"
+import { useProjectStore } from "@/stores/project/project-store"
+import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
+
+import { useChatSandboxState } from "./use-chat-sandbox-state"
+
+const session: ChatSession = {
+  id: "s1",
+  title: "x",
+  projectId: "p1",
+  createdAt: 0,
+  updatedAt: 0,
+}
+
+const pairWith = (platform: string) =>
+  setRuntimeSnapshot({
+    target: { id: "c1", kind: "companion", platform: "web" },
+    host: { compatible: true, platform, operations: [] },
+  } as never)
+const drive = (platform: string) =>
+  useRemoteHostStore.setState({
+    activeHostId: "h1",
+    hosts: [{ id: "h1", featureManifest: { platform } }] as never,
+  })
+const environment = (hostProcess: boolean) =>
+  putProjectEnvironment({
+    id: "env-1",
+    projectId: "p1",
+    name: "Tools",
+    isEnabled: true,
+    setupScript: { default: "" },
+    actions: [],
+    variables: {},
+    keyringReferences: [],
+    ...(hostProcess
+      ? { runtime: { source: { kind: "auto" as const }, hostProcess, updatedAt: 1 } }
+      : {}),
+    createdAt: 1,
+    updatedAt: 1,
+  })
+const show = (chat: ChatSession | null = session) =>
+  renderHook(() => useChatSandboxState(chat, null)).result
+
+let disableDbRuntime: () => void
+beforeEach(() => {
+  disableDbRuntime = __enableDbRuntimeForTesting()
+  __resetDbForTesting()
+  useProjectStore.setState({
+    projects: [{ id: "p1", defaultEnvironmentId: "env-1" }] as never,
+    activeProjectId: "p1",
+  })
+})
+afterEach(async () => {
+  __resetRuntimeSnapshotForTesting()
+  useRemoteHostStore.setState({ activeHostId: null, hosts: [] })
+  useProjectStore.setState({ projects: [], activeProjectId: null })
+  await getDb().delete()
+  __resetDbForTesting()
+  disableDbRuntime()
+})
+
+it("follows the settings on this machine and on a paired desktop", () => {
+  expect(show().current).toEqual({ state: "off", decidedByHost: false })
+  act(() => pairWith("tauri"))
+  expect(show().current).toEqual({ state: "off", decidedByHost: false })
+})
+
+it("shows the container of a paired always-on Host, and its opt-out when that changes", async () => {
+  await environment(false)
+  act(() => pairWith("headless"))
+  const result = show()
+  expect(result.current).toEqual({ state: "container", decidedByHost: true })
+  await act(() => environment(true))
+  await waitFor(() => expect(result.current).toEqual({ state: "off", decidedByHost: false }))
+})
+
+it("answers for the next chat of the active project on the welcome", async () => {
+  await environment(true)
+  act(() => pairWith("headless"))
+  const result = show(null)
+  await waitFor(() => expect(result.current.state).toBe("off"))
+})
+
+it("says when the Host follows a setting this device does not have", async () => {
+  act(() => pairWith("headless"))
+  const result = show()
+  await waitFor(() => expect(result.current).toEqual({ state: "host", decidedByHost: true }))
+})
+
+it("covers a desktop that drives an always-on Host, but not its chats bound elsewhere", async () => {
+  await environment(false)
+  act(() => drive("headless"))
+  expect(show().current.state).toBe("container")
+  const bound = (origin: object) =>
+    ({ ...session, hostBinding: { origin, workspaceRoot: "/w" } }) as unknown as ChatSession
+  expect(show(bound({ kind: "local" })).current.state).toBe("off")
+  expect(show(bound({ kind: "remote", hostId: "h1" })).current.state).toBe("container")
+})

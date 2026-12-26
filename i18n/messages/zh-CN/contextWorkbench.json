@@ -570,8 +570,16 @@
     "subagentsRunning": "{count} 个运行中",
     "subagentsCompleted": "{count} 个已完成",
     "subagentsNone": "暂无活跃子代理",
-    "envSandboxOn": "OS 沙箱",
-    "envSandboxOff": "未启用沙箱",
+    "envSandbox": {
+      "os": "OS 沙箱",
+      "container": "容器",
+      "microvm": "microVM",
+      "cua-desktop": "绑定桌面",
+      "off": "未启用沙箱",
+      "external": "外部 Agent",
+      "ssh": "SSH 工作区",
+      "host": "由主机决定"
+    },
     "envSummary": "{skills} 技能 · {mcp} MCP",
     "envSkillBadge": "技能",
     "envMcpTools": "{count} 工具",

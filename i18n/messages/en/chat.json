@@ -1027,11 +1027,13 @@
     },
     "sandboxShield": {
       "externalDetail": "The built-in sandbox setting does not apply here: the external agent brings its own tools, and Cognia never starts it outside the agent sandbox.",
+      "hostDetail": "The always-on host decides this, so the sandbox settings here do not change it. To run a project's work as host processes instead, change its runtime environment.",
       "inheritedDetail": "This conversation follows the character or app default. It will be pinned to the tier it runs on the first time it uses the sandbox.",
       "label": {
         "container": "Sandbox active — runtime environment",
         "cua-desktop": "Sandbox tier unavailable — bound desktop",
         "external": "Agent sandbox — external engine",
+        "host": "Set on the always-on host",
         "microvm": "Sandbox active — microVM tier",
         "off": "Sandbox off",
         "os": "Sandbox active — OS tier",
@@ -1042,6 +1044,7 @@
         "container": "Bash / Edit / Write run in the project's runtime environment, a container on the always-on host's sandbox pool.",
         "cua-desktop": "This tier is withdrawn: a bound desktop currently proves remote GUI isolation only, so shell and file work is not sandboxed. Pick the OS or microVM tier.",
         "external": "This conversation runs on an external agent. Its process always runs inside Cognia's mandatory agent sandbox, which can write to the workspace and reach the network.",
+        "host": "The commands run in the project's container or as host processes. Which one was set on another device, so this device can't tell.",
         "microvm": "Bash / Edit / Write run inside an ephemeral Firecracker microVM via cognia-e2b-sandbox.",
         "off": "Sandbox disabled — SDK builtin Bash / Edit / Write are unrestricted for this conversation.",
         "os": "Bash / Edit / Write run inside the per-platform OS sandbox.",

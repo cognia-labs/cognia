@@ -19,10 +19,18 @@
 //                                     does not apply; the agent process runs
 //                                     inside the mandatory launcher sandbox
 //                                     (ADR-0077 / ADR-0119)
+//   - query   ShieldQuestionMark / muted — an always-on host follows a setting
+//                                     made on another device (ADR-0224)
 
-import { Container, MonitorCheck, Shield, ShieldCheck, ShieldOff } from "lucide-react"
+import {
+  Container,
+  MonitorCheck,
+  Shield,
+  ShieldCheck,
+  ShieldOff,
+  ShieldQuestionMark,
+} from "lucide-react"
 import { useTranslations } from "next-intl"
-import { useMemo } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 
 import { Button } from "@/components/ui/button"
@@ -31,65 +39,25 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { cn } from "@/lib/utils"
 import { resolveCharacterById } from "@/lib/db/characters"
 import { updateSession } from "@/lib/db/sessions"
-import { useSettingsStore } from "@/stores/settings"
 import type { ChatSession } from "@cognia/agent-config-types"
-import type { SandboxShellTier } from "@cognia/plugin-contract/types/sandbox/index"
+import { useChatSandboxState } from "@/hooks/sandbox/use-chat-sandbox-state"
 import { useSandboxRuntimeAvailability } from "@/hooks/sandbox/use-sandbox-runtime-availability"
-import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
+import type { ChatSandboxState } from "@/lib/sandbox/chat-sandbox-state"
 import { useComposerCharacterId } from "@/stores/chat/new-chat-draft-store"
 import { SessionComputerUseTargetPicker } from "./computer-use-target-picker"
 import { SshWorkspaceHostGuidance } from "@/components/terminal/ssh-workspace/ssh-workspace-host-guidance"
 import { sshWorkspaceBindingOf } from "@/lib/terminal/ssh-workspace-binding"
 
-export type ShieldState =
-  "os" | "container" | "microvm" | "cua-desktop" | "off" | "external" | "ssh"
-
 export interface SandboxShieldProps {
   session: ChatSession | null
   /** Test-only override of the resolved state. Production code leaves this undefined. */
-  forceState?: ShieldState
+  forceState?: ChatSandboxState
   className?: string
-}
-
-/** Pure precedence resolver — exposed for unit-testing without rendering. */
-export function resolveShieldState(args: {
-  session: ChatSession | null | undefined
-  characterSandboxEnabled?: boolean
-  characterSandboxTier?: SandboxShellTier
-  defaultEnabled?: boolean
-  defaultTier?: "os" | "microvm"
-  /**
-   * The session's turns run on an external agent (Pi, Codex, an ACP agent) or
-   * a host-owned configuration rather than the built-in SDK runtime.
-   *
-   * Checked first because the precedence chain below does not govern that
-   * lane at all: the external branch of the send path reads none of the
-   * sandbox options it resolves, and the agent process is always wrapped by
-   * `cognia-external-agent-launcher` with no unsandboxed fallback. Reporting
-   * "Sandbox off — SDK builtin Bash / Edit / Write are unrestricted" there
-   * described a switch that does nothing and tools that do not exist.
-   */
-  externalRuntime?: boolean
-}): ShieldState {
-  // A lightweight SSH workspace (ADR-0082 D1.2) works on another machine
-  // through `ssh_workspace_*`, with the local and sandbox shells taken away
-  // for the run: no switch here isolates anything there.
-  if (sshWorkspaceBindingOf(args.session)) return "ssh"
-  if (args.externalRuntime) return "external"
-  const enabled =
-    args.session?.sandboxEnabled ?? args.characterSandboxEnabled ?? args.defaultEnabled ?? false
-  if (!enabled) return "off"
-  // Same ladder `lib/sandbox/binding.ts` uses, so the badge and the actual
-  // routing decision can never disagree.
-  return args.session?.sandboxTier ?? args.characterSandboxTier ?? args.defaultTier ?? "os"
 }
 
 export function SandboxShield({ session, forceState, className }: SandboxShieldProps) {
   const t = useTranslations("chat.composer.sandboxShield")
-  const settings = useSettingsStore((s) => s.settings)
   const availability = useSandboxRuntimeAvailability()
-  const runtimeRef = useRuntimeRefForSession(session?.id)
-  const externalRuntime = runtimeRef.kind !== "builtin"
   // The conversation's character, or the welcome draft's (ADR-0270 §7).
   const characterId = useComposerCharacterId(session)
   const character = useLiveQuery(
@@ -97,25 +65,9 @@ export function SandboxShield({ session, forceState, className }: SandboxShieldP
     [characterId]
   )
 
-  const state = useMemo<ShieldState>(() => {
-    if (forceState) return forceState
-    return resolveShieldState({
-      session,
-      characterSandboxEnabled: character?.sandboxEnabled,
-      characterSandboxTier: character?.sandboxTier,
-      defaultEnabled: settings?.sandboxDefaultEnabled,
-      defaultTier: settings?.sandboxTier,
-      externalRuntime,
-    })
-  }, [
-    forceState,
-    externalRuntime,
-    session,
-    character?.sandboxEnabled,
-    character?.sandboxTier,
-    settings?.sandboxDefaultEnabled,
-    settings?.sandboxTier,
-  ])
+  const resolved = useChatSandboxState(session, character)
+  const state = forceState ?? resolved.state
+  const { decidedByHost } = resolved
 
   const runtimeAvailable =
     state === "os"
@@ -123,8 +75,8 @@ export function SandboxShield({ session, forceState, className }: SandboxShieldP
       : state === "microvm"
         ? availability.microvm.available
         : state === "container"
-          ? availability.container.available
-          : state === "off" || state === "external" || state === "ssh"
+          ? decidedByHost || availability.container.available
+          : state === "off" || state === "external" || state === "ssh" || state === "host"
             ? true
             : false
   const ariaLabel = runtimeAvailable ? t(`label.${state}`) : t(`unavailableLabel.${state}`)
@@ -145,6 +97,11 @@ export function SandboxShield({ session, forceState, className }: SandboxShieldP
       // Its own glyph: this is protection the ADR-0028 switch neither grants
       // nor removes, so it must read neither as "off" nor as an OS/microVM tier.
       <ShieldCheck className={cn("size-3.5 text-muted-foreground", className)} aria-hidden="true" />
+    ) : state === "host" ? (
+      <ShieldQuestionMark
+        className={cn("size-3.5 text-muted-foreground", className)}
+        aria-hidden="true"
+      />
     ) : state === "off" ? (
       <ShieldOff className={cn("size-3.5 text-muted-foreground", className)} aria-hidden="true" />
     ) : state === "container" ? (
@@ -190,8 +147,9 @@ export function SandboxShield({ session, forceState, className }: SandboxShieldP
   // sandboxed send so a default changed elsewhere cannot re-tier a conversation
   // mid-flight. A pin with no way out would be worse than the drift it fixes,
   // so releasing it lives right here, on the badge that reports it.
-  const pinned =
-    state !== "off" && state !== "external" && state !== "ssh" && !!session?.sandboxTier
+  const followsSettings =
+    state !== "off" && state !== "external" && state !== "ssh" && !decidedByHost
+  const pinned = followsSettings && !!session?.sandboxTier
   const sshBinding = sshWorkspaceBindingOf(session)
   const sessionId = session?.id
 
@@ -216,7 +174,7 @@ export function SandboxShield({ session, forceState, className }: SandboxShieldP
         <TooltipContent side="top">{tooltip}</TooltipContent>
       </Tooltip>
       <PopoverContent align="start" sideOffset={4} className="w-72 space-y-2 p-3">
-        {session && !externalRuntime && !sshBinding && (
+        {session && state !== "external" && !sshBinding && (
           <SessionComputerUseTargetPicker session={session} />
         )}
         <p className="text-sm font-medium">{ariaLabel}</p>
@@ -227,7 +185,10 @@ export function SandboxShield({ session, forceState, className }: SandboxShieldP
         {sshBinding ? (
           <SshWorkspaceHostGuidance binding={sshBinding} capability="sandboxIsolation" />
         ) : null}
-        {state !== "off" && state !== "external" && state !== "ssh" && (
+        {decidedByHost && (
+          <p className="border-t pt-2 text-xs text-muted-foreground">{t("hostDetail")}</p>
+        )}
+        {followsSettings && (
           <div className="space-y-2 border-t pt-2">
             <p className="text-xs text-muted-foreground">
               {pinned ? t("pinnedDetail") : t("inheritedDetail")}

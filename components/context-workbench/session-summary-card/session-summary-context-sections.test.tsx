@@ -11,6 +11,8 @@ import {
   type SummaryInspectionModel,
 } from "./session-summary-context-sections"
 import type { ContextBreakdown } from "@/lib/usage/context-breakdown"
+import en from "@/i18n/messages/en/contextWorkbench.json"
+import zh from "@/i18n/messages/zh-CN/contextWorkbench.json"
 
 jest.mock("next-intl", () => ({
   useTranslations: (ns: string) => (key: string, values?: Record<string, unknown>) =>
@@ -67,21 +69,9 @@ jest.mock("@/hooks/chat/use-session-context-window", () => ({
   useSessionContextWindow: (input: unknown) => mockUseSessionContextWindow(input),
 }))
 
-const MOCK_SANDBOX_AVAILABILITY = {
-  os: {
-    available: true,
-    backend: "seatbelt",
-    reason: "available",
-    detail: "",
-    networkAllowlist: { supported: false },
-  },
-  microvm: { available: false, reason: "adapter-missing", requiresWorkspace: true },
-  container: { available: false, reason: "adapter-missing", requiresWorkspace: true },
-}
-
-jest.mock("@/lib/sandbox/runtime-availability", () => ({
-  subscribeSandboxRuntimeAvailability: () => () => {},
-  getSandboxRuntimeAvailability: () => MOCK_SANDBOX_AVAILABILITY,
+const mockSandboxState = jest.fn(() => "os")
+jest.mock("@/hooks/sandbox/use-chat-sandbox-state", () => ({
+  useChatSandboxState: () => ({ state: mockSandboxState(), decidedByHost: false }),
 }))
 
 const sampleBreakdown: ContextBreakdown = {
@@ -141,7 +131,7 @@ const sampleModel: SummaryInspectionModel = {
   ],
   mcpServers: [{ name: "filesystem", count: 2 }],
   mcpCount: 1,
-  sandboxAvailable: true,
+  sandbox: "os",
   hasEnvironmentContent: true,
 }
 
@@ -220,6 +210,35 @@ describe("useSummaryInspectionModel", () => {
   })
 })
 
+describe("where the chat's commands run", () => {
+  it.each(["os", "container", "microvm", "cua-desktop", "off", "external", "ssh", "host"] as const)(
+    "names '%s' in both languages",
+    (sandbox) => {
+      render(
+        <SummaryEnvironmentSection
+          model={{ ...sampleModel, sandbox }}
+          onManageSources={jest.fn()}
+        />
+      )
+      const label = screen.getByText(`summaryCard.envSandbox.${sandbox}`)
+      const isolated = ["os", "container", "microvm"].includes(sandbox)
+      expect(label).toHaveClass(isolated ? "text-success" : "text-muted-foreground")
+      for (const locale of [en, zh]) {
+        expect(locale.summaryCard.envSandbox[sandbox]).toBeTruthy()
+      }
+    }
+  )
+
+  // The label once said what this device is able to isolate, so a chat with
+  // its sandbox off read "OS Sandbox" on every Mac.
+  it("comes from the chat, not from what this device can isolate", () => {
+    mockSandboxState.mockReturnValue("off")
+    const { result } = renderHook(() => useSummaryInspectionModel(session, [], "idle"))
+    expect(result.current.sandbox).toBe("off")
+    mockSandboxState.mockReturnValue("os")
+  })
+})
+
 describe("SummaryContextSection", () => {
   it("expands ContextDetailPanel by default in dock mode and renders CompactNowButton", () => {
     render(<SummaryContextSection sessionId="s1" model={sampleModel} mode="dock" />)
@@ -267,7 +286,7 @@ describe("SummaryEnvironmentSection", () => {
     const onManage = jest.fn()
     render(<SummaryEnvironmentSection model={sampleModel} onManageSources={onManage} />)
     const section = screen.getByTestId("summary-row-environment")
-    expect(section).toHaveTextContent("summaryCard.envSandboxOn")
+    expect(section).toHaveTextContent("summaryCard.envSandbox.os")
     expect(section).toHaveTextContent('summaryCard.envSummary{"skills":2,"mcp":1}')
 
     fireEvent.click(screen.getByTestId("summary-env-toggle"))
