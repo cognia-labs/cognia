@@ -28,6 +28,12 @@
   "outputTitle": "Command output",
   "outputTruncated": "Output truncated by host limit",
   "outcome": {
+    "containerOnly": {
+      "bundleUnavailable": "This host has no agent bundle to run in a container with. Its owner can install one, or turn on “Run as host processes on an always-on host” in a project's runtime environment for work in that project.",
+      "catalogUnreadable": "This host could not read its image catalog, so it does not know which container to run.",
+      "poolDisabled": "Runtime environments are switched off on this host. Its owner can switch them on, or turn on “Run as host processes on an always-on host” in a project's runtime environment for work in that project.",
+      "providerUnavailable": "No sandbox provider on this host can run this project right now."
+    },
     "fallback": {
       "bundleUnavailable": "No agent bundle is available, so this run is using the standard execution path.",
       "catalogUnreadable": "The image catalog could not be read, so this run is using the standard execution path.",

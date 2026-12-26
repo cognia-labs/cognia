@@ -7,6 +7,9 @@ jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
   mcpRuntimeConfigurationMatches: jest.fn(() => true),
   sessionControl: jest.fn(async () => null),
 }))
+jest.mock("@/lib/sandbox/host-task-placement", () => ({
+  resolveHostTaskPlacement: jest.fn(async () => ({ kind: "not-a-host" })),
+}))
 import { webcrypto } from "node:crypto"
 
 import { getDb } from "@/lib/db/schema"
@@ -17,9 +20,16 @@ import {
 } from "@/lib/runtime/runtime-target-context"
 
 import { fenceTurnEgress } from "@/lib/ai/agent/execution/sidecar-client"
-import { sandboxSessionRuntime } from "@/lib/sandbox/session-runtime"
+import { resolveHostTaskPlacement } from "@/lib/sandbox/host-task-placement"
+import { __setContainerExecForTesting } from "@/lib/sandbox/container-exec-adapter"
+import {
+  __resetSandboxSessionRuntimeForTesting,
+  sandboxSessionRuntime,
+} from "@/lib/sandbox/session-runtime"
 import { taskWorkspaceHostTransport } from "@/lib/task-workspace/origin"
 import { usePluginStore } from "@/stores/plugin-runtime"
+import type { SendOptions } from "@cognia/agent-config-types"
+import type { MicrovmExecAdapter } from "@cognia/plugin-sdk/api/sandbox"
 
 import { settleChatTurnForSession } from "./chat-adapter"
 import {
@@ -414,6 +424,119 @@ describe("admitPairedChatTurn", () => {
       expect(untracked).toMatchObject({ untracked: true })
       expect((untracked as { options?: object }).options).not.toHaveProperty("sandboxRuntimeRef")
       expect(sandboxSessionRuntime.toolPlacementForSession("session-1")).toEqual(expect.any(String))
+    }, 30_000)
+  })
+
+  // ADR-0224: an always-on Host runs commands and file changes in a container.
+  describe("on an always-on Host", () => {
+    const SANDBOX = ["sandbox_bash", "sandbox_edit", "sandbox_write", "sandbox_text_editor"]
+    const FENCED_BASH = "mcp__cognia-plugin-tools__sandbox_bash"
+    const optionsOf = async (overrides: Record<string, unknown> = {}) => {
+      const admitted = (await admitPairedChatTurn(request(overrides), deps())) as {
+        options?: SendOptions
+      }
+      if (!admitted.options) throw new Error("expected options")
+      return admitted.options
+    }
+
+    beforeEach(() => {
+      jest.mocked(resolveHostTaskPlacement).mockResolvedValue({ kind: "container" })
+      usePluginStore.setState({
+        plugins: {
+          "cognia-sandboxed-tools": {
+            manifest: { id: "cognia-sandboxed-tools", name: "Sandboxed Tools", version: "0.1.0" },
+            status: "enabled",
+            tools: SANDBOX.map((name) => ({
+              name,
+              pluginId: "cognia-sandboxed-tools",
+              definition: { description: name, parametersSchema: {} },
+            })),
+          },
+        } as never,
+      })
+    })
+    afterEach(async () => {
+      jest.restoreAllMocks()
+      __setContainerExecForTesting(undefined)
+      jest.mocked(resolveHostTaskPlacement).mockResolvedValue({ kind: "not-a-host" })
+      usePluginStore.setState({ plugins: {} })
+      await sandboxSessionRuntime.releaseSession("session-1")
+    })
+
+    it.each(["owner", "member"])(
+      "runs the work of the %s's turn in a container, whatever the device asked",
+      async (pairedReader) => {
+        const container: MicrovmExecAdapter = {
+          preflight: jest.fn(async () => {}),
+          execute: jest.fn(async () => ({
+            exit_code: 0,
+            stdout: "from the container",
+            stderr: "",
+            duration: 1,
+            timed_out: false,
+          })),
+          release: jest.fn(async () => {}),
+        }
+        __setContainerExecForTesting(container)
+        __resetSandboxSessionRuntimeForTesting()
+        const options = await optionsOf({
+          pairedReader,
+          options: { cwd: "/srv/w", permissionMode: "bypassPermissions" },
+        })
+        expect(options.disallowedTools).toEqual(
+          expect.arrayContaining(["Bash", "Edit", "Write", "bash", "start_process"])
+        )
+        expect(options.pluginTools?.map((tool) => [tool.name, tool.runsOnHost])).toEqual(
+          SANDBOX.map((name) => [name, true])
+        )
+        expect(options.appendSystemPrompt).toContain("sandbox_bash")
+        // A sandboxed command of this conversation reaches the container, in
+        // the folder the turn works in.
+        const placed = sandboxSessionRuntime.toolPlacementForSession("session-1")!
+        expect(container.preflight).toHaveBeenCalledWith(placed, "/srv/w", "session-1")
+        const command = { argv: ["ls"], cwd: "/srv/w", env: {}, stdin: null, timeout: 5 }
+        await expect(
+          sandboxSessionRuntime.executeSandbox(placed, {
+            command,
+            request: { cwd: "/srv/w", network: "off", networkHosts: [], writable: [] },
+          } as never)
+        ).resolves.toMatchObject({ stdout: "from the container" })
+        expect(container.execute).toHaveBeenCalledWith(
+          placed,
+          expect.objectContaining({ command: expect.objectContaining({ argv: ["ls"] }) })
+        )
+      },
+      30_000
+    )
+
+    it("applies to a turn this Host does not track", async () => {
+      clearActiveRuntimeTargetContext()
+      const options = await optionsOf()
+      expect(options.disallowedTools).toContain("Bash")
+      expect(options.pluginTools).toHaveLength(SANDBOX.length)
+    }, 30_000)
+
+    it("leaves a project that opted out to the device's options", async () => {
+      jest
+        .mocked(resolveHostTaskPlacement)
+        .mockResolvedValue({ kind: "host-process", projectId: "project-1" })
+      await getDb().sessions.update("session-1", { projectId: "project-1" })
+      const options = await optionsOf({ options: { cwd: "/srv/w" } })
+      expect(resolveHostTaskPlacement).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "session-1", projectId: "project-1" })
+      )
+      expect(options.disallowedTools).toBeUndefined()
+      expect(options.pluginTools).toBeUndefined()
+    }, 30_000)
+
+    it("alone says whether a fenced turn may run commands", async () => {
+      jest.spyOn(sandboxSessionRuntime, "bindSession").mockResolvedValue("sandbox-runtime:1")
+      const offline = jest.spyOn(sandboxSessionRuntime, "enforcesNetworkOff").mockReturnValue(true)
+      expect((await optionsOf()).personalEgressReadTools).toEqual([FENCED_BASH])
+      offline.mockReturnValue(false)
+      const claimed = { personalEgressReadTools: ["mcp__cognia-tools__read", FENCED_BASH] }
+      const options = await optionsOf({ runId: "paired:request-2", options: claimed })
+      expect(options.personalEgressReadTools).toEqual(["mcp__cognia-tools__read"])
     }, 30_000)
   })
 

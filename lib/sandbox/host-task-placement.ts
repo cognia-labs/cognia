@@ -2,12 +2,14 @@
  * Where an always-on Host runs a dispatched turn's work (ADR-0224).
  *
  * On a headless Host, nothing a task runs may run on the Host by default.
- * Every built-in turn (a phone chat, a scheduled task, a Bot, a goal, a
+ * Every built-in turn the Host builds (a scheduled task, a Bot, a goal, a
  * teammate, a plugin's agent turn) goes through `resolveSendOptions`, which
- * asks here. On such a Host the answer is `container`: sandboxed tools are on
- * and run in the session's runtime environment, whatever the session,
- * character or app default chose. The Host decides, because nobody at a
- * desktop is choosing.
+ * asks here. A chat sent from a phone or a web page arrives with options that
+ * device resolved, so its admission asks here too
+ * (`lib/work-submission/paired-turn-adapter.ts`). On such a Host the answer is
+ * `container`: sandboxed tools are on and run in the session's runtime
+ * environment, whatever the session, character or app default chose. The Host
+ * decides, because nobody at a desktop is choosing.
  *
  * A project can opt out with `ProjectRuntimeSelection.hostProcess`. Its turns
  * then follow the ordinary ladder, as on any other host. A selection that

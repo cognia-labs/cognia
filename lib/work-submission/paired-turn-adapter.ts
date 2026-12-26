@@ -33,6 +33,13 @@
  * entries the turn gets are this Host's own (`lib/plugin/agent-catalog`), on a
  * tracked and on an untracked turn alike.
  *
+ * ## Where the turn's work runs
+ *
+ * An always-on Host runs commands and file changes in a container unless the
+ * project opted out (ADR-0224). The device resolved its options without knowing
+ * that, so the rule is applied here (`lib/sandbox/container-turn.ts`), whoever
+ * sent the turn and whatever the options say.
+ *
  * ## Personal content
  *
  * Whether a turn may reach the network is decided from run records
@@ -111,6 +118,10 @@ export interface PairedTurnAdapterDeps extends WorkSubmissionServiceDeps {
         | "projectThread"
         | "projectId"
         | "accountId"
+        | "executionContext"
+        | "characterId"
+        | "sandboxEnabled"
+        | "sandboxTier"
       >
     | undefined
   >
@@ -138,11 +149,26 @@ function stringField(payload: Record<string, unknown>, key: string): string | un
   return typeof value === "string" && value.length > 0 ? value : undefined
 }
 
-/** The turn's options with the Host's own entries for the plugin tools it named. */
-async function withHostPluginTools(options: SendOptions, reader: unknown): Promise<SendOptions> {
-  if (!options.pluginTools?.some((tool) => tool.runsOnHost)) return options
+/** Whether this Host runs the turn's commands and file changes in a container. */
+async function runsInContainer(session: PairedTurnSession): Promise<boolean> {
+  const { resolveHostTaskPlacement } = await import("@/lib/sandbox/host-task-placement")
+  return (await resolveHostTaskPlacement(session)).kind === "container"
+}
+
+/**
+ * The turn's options with the tools this Host gives it: its own entries for the
+ * plugin tools the device named, and the container rule where it applies.
+ */
+async function withHostTools(
+  options: SendOptions,
+  reader: unknown,
+  container: boolean
+): Promise<SendOptions> {
+  if (!container && !options.pluginTools?.length) return options
   const { admitHostTools } = await import("@/lib/plugin/agent-catalog/admit-host-tools")
-  return admitHostTools(options, reader)
+  if (!container) return admitHostTools(options, reader)
+  const { containerReplacements, withContainerRule } = await import("@/lib/sandbox/container-turn")
+  return withContainerRule(admitHostTools(options, reader, containerReplacements(options)))
 }
 
 /**
@@ -150,19 +176,30 @@ async function withHostPluginTools(options: SendOptions, reader: unknown): Promi
  * the device named is one of its own process; no call here may follow it.
  */
 async function withHostToolPlacement(
-  sessionId: string,
+  session: PairedTurnSession,
   options: SendOptions,
-  getSession: (id: string) => Promise<unknown>,
-  runId?: string
+  container: boolean,
+  executionRunId?: string
 ): Promise<SendOptions> {
-  if (options.pluginTools?.some((tool) => tool.runsOnHost)) {
-    const { placePairedTurnTools } = await import("@/lib/sandbox/paired-turn-placement")
-    const session = (await getSession(sessionId)) as PairedTurnSession | undefined
-    await placePairedTurnTools({ ...session, id: sessionId }, options, runId)
+  const { sandboxRuntimeRef: device, ...rest } = options
+  const placed = device === undefined ? options : rest
+  if (!options.pluginTools?.some((tool) => tool.runsOnHost)) return placed
+  const [{ placePairedTurnTools }, { SANDBOX_BASH_READ_TOOL }] = await Promise.all([
+    import("@/lib/sandbox/paired-turn-placement"),
+    import("@/lib/sandbox/container-turn"),
+  ])
+  const offline = await placePairedTurnTools(session, options, { container, executionRunId })
+  // A turn fenced off from the network may still run commands that are proven
+  // to have none. Only this Host can say so, never the device.
+  const claimed = placed.personalEgressReadTools?.includes(SANDBOX_BASH_READ_TOOL) === true
+  if (claimed === offline) return placed
+  const readTools = placed.personalEgressReadTools ?? []
+  return {
+    ...placed,
+    personalEgressReadTools: offline
+      ? [...readTools, SANDBOX_BASH_READ_TOOL]
+      : readTools.filter((name) => name !== SANDBOX_BASH_READ_TOOL),
   }
-  if (options.sandboxRuntimeRef === undefined) return options
-  const { sandboxRuntimeRef: _device, ...rest } = options
-  return rest
 }
 
 /** The device's answer can only tighten this Host's own (see "Personal content"). */
@@ -286,15 +323,14 @@ export async function admitPairedChatTurn(
     if (payload.pairedReader !== "owner")
       return refusal("personal_visibility_changed", "A member turn requires Host admission.")
     const requested = (payload.options ?? {}) as SendOptions
-    const hosted = await withHostPluginTools(requested, payload.pairedReader)
+    const getSession = deps.getSession ?? (await import("@/lib/db/sessions")).getSession
+    const session: PairedTurnSession = { ...(await getSession(sessionId)), id: sessionId }
+    const container = await runsInContainer(session)
+    const hosted = await withHostTools(requested, payload.pairedReader, container)
     // Without a run record nothing here can confirm the device's answer.
     const fenced =
       hosted.personalEgressFenced === false ? { ...hosted, personalEgressFenced: true } : hosted
-    const options = await withHostToolPlacement(
-      sessionId,
-      fenced,
-      deps.getSession ?? (async (id) => (await import("@/lib/db/sessions")).getSession(id))
-    )
+    const options = await withHostToolPlacement(session, fenced, container)
     return { admitted: false, untracked: true, ...(options === requested ? {} : { options }) }
   }
   // The server binds the caller's account from its own session, overwriting
@@ -397,8 +433,13 @@ export async function admitPairedChatTurn(
       }))
   )(submissionId)
   try {
+    const container = await runsInContainer(session)
     const options = {
-      ...(await withHostPluginTools((payload.options ?? {}) as SendOptions, payload.pairedReader)),
+      ...(await withHostTools(
+        (payload.options ?? {}) as SendOptions,
+        payload.pairedReader,
+        container
+      )),
     }
     // Client history and visibility assertions are never Host authority.
     for (const key of [
@@ -504,9 +545,9 @@ export async function admitPairedChatTurn(
       }
     }
     const dispatched = await withHostToolPlacement(
-      sessionId,
+      session,
       await withHostEgressDecision(sessionId, runId, prepared, payload),
-      deps.getSession ?? defaultGetSession,
+      container,
       runId
     )
     await markWorkSubmissionStarted(submissionId, now)

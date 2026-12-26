@@ -14,6 +14,7 @@ import {
 } from "@/lib/plugin/bridge/sidecar-tools-bridge"
 import { listSkillEntries } from "@/lib/plugin/registries/skill-registry"
 import { resolveSkillMarkdown } from "@/lib/skills/markdown-io"
+import { SANDBOXED_TOOLS_PLUGIN_ID } from "@/lib/sandbox/container-turn"
 import { usePluginStore } from "@/stores/plugin-runtime"
 import { loggers } from "@cognia/logging"
 
@@ -50,6 +51,14 @@ export function hostAgentTools(): PluginToolManifestEntry[] {
       !HOST_SCREEN_PLUGIN_IDS.has(tool.pluginId) &&
       toolOwnerBeforePlugin(tool.name) === undefined
   )
+}
+
+/**
+ * This Host's sandboxed tools. They act on nothing but the conversation's own
+ * sandbox, so a turn whose work runs in a container gets them from any reader.
+ */
+export function hostSandboxTools(): PluginToolManifestEntry[] {
+  return hostAgentTools().filter((tool) => tool.pluginId === SANDBOXED_TOOLS_PLUGIN_ID)
 }
 
 async function hostAgentSkills(): Promise<HostAgentSkill[]> {

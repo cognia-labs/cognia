@@ -28,6 +28,12 @@
   "outputTitle": "命令输出",
   "outputTruncated": "输出已按主机上限截断",
   "outcome": {
+    "containerOnly": {
+      "bundleUnavailable": "此主机没有可放进容器的 Agent 运行时包。主机所有者可以安装一个，或在某个项目的运行环境中开启“在常驻主机上以主机进程运行”，再在该项目里工作。",
+      "catalogUnreadable": "此主机无法读取镜像目录，因此不知道该运行哪个容器。",
+      "poolDisabled": "此主机未启用运行环境。主机所有者可以启用它，或在某个项目的运行环境中开启“在常驻主机上以主机进程运行”，再在该项目里工作。",
+      "providerUnavailable": "此主机目前没有沙箱提供方能运行该项目。"
+    },
     "fallback": {
       "bundleUnavailable": "没有可用的 Agent 运行时包，本次运行改用标准执行路径。",
       "catalogUnreadable": "无法读取镜像目录，本次运行改用标准执行路径。",

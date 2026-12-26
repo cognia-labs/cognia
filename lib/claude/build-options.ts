@@ -73,6 +73,7 @@ import {
   resolveProxyEnv,
 } from "@/lib/ai/agent/execution/account-environment"
 import { resolveSandboxEnabled, resolveSandboxSessionBinding } from "@/lib/sandbox/binding"
+import { SANDBOX_TOOLS_HINT } from "@/lib/sandbox/container-turn"
 import { resolveHostTaskPlacement } from "@/lib/sandbox/host-task-placement"
 import { sandboxSessionRuntime } from "@/lib/sandbox/session-runtime"
 import { applyUnattendedPermissionProfile } from "@/lib/ai/agent/execution/permissions/unattended-options"
@@ -4738,11 +4739,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   if (sandboxEnabled && !minimal) {
     const sandboxHint = opts.builtinProcessSandbox
       ? "Shell, background processes and persistent terminals run through the workspace OS sandbox. Use built-in bash, start_process and terminal_repl tools for coding commands. Use sandbox_edit / sandbox_write for file edits. Network follows the configured sandbox policy."
-      : "Filesystem-mutating and shell tools are sandboxed in this session. Use " +
-        "`sandbox_bash` / `sandbox_edit` / `sandbox_write` / `sandbox_text_editor` " +
-        "(from cognia-sandboxed-tools) instead of the SDK builtins; they accept the " +
-        "same shape plus an explicit writable/readable scope. The unsandboxed Bash / " +
-        "Edit / Write are not available in this session."
+      : SANDBOX_TOOLS_HINT
     const existing = opts.appendSystemPrompt?.trim() ?? ""
     opts.appendSystemPrompt = existing ? `${existing}\n\n${sandboxHint}` : sandboxHint
   }

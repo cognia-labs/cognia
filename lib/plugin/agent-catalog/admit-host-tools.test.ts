@@ -3,7 +3,7 @@ import type { SendOptions } from "@cognia/agent-config-types"
 
 import { usePluginStore } from "@/stores/plugin-runtime"
 
-import { admitHostTools, asksForHostTools } from "./admit-host-tools"
+import { admitHostTools } from "./admit-host-tools"
 
 const schema = { type: "object", properties: { id: { type: "string" } } }
 
@@ -30,6 +30,16 @@ beforeEach(() => {
             },
           },
         ],
+      },
+      "cognia-sandboxed-tools": {
+        manifest: { id: "cognia-sandboxed-tools", name: "Sandboxed Tools", version: "0.1.0" },
+        status: "enabled",
+        path: "/srv/plugins/cognia-sandboxed-tools",
+        tools: ["sandbox_bash", "sandbox_edit"].map((name) => ({
+          name,
+          pluginId: "cognia-sandboxed-tools",
+          definition: { description: "the Host's", parametersSchema: schema },
+        })),
       },
     } as never,
   })
@@ -103,10 +113,54 @@ describe("admitHostTools", () => {
     expect(admitted.pluginTools?.[0]?.permissionClasses).toEqual(["outbound"])
   })
 
+  describe("sandboxed tools", () => {
+    const sandboxed = (name: string) => ({
+      name,
+      description: "the device's",
+      jsonSchema: {},
+      pluginId: "cognia-sandboxed-tools",
+    })
+    const names = (admitted: SendOptions) =>
+      admitted.pluginTools?.map((tool) => [tool.name, tool.runsOnHost === true])
+
+    // The sandbox is bound on the machine that runs the turn.
+    it("takes the Host's own in place of the device's copies", () => {
+      const admitted = admitHostTools(options([device, sandboxed("sandbox_bash")]), "owner")
+      expect(names(admitted)).toEqual([
+        ["ask_user", false],
+        ["sandbox_bash", true],
+      ])
+      expect(admitted.pluginTools?.[1]?.description).toBe("the Host's")
+      expect(names(admitHostTools(options([sandboxed("sandbox_gone")]), "owner"))).toEqual([])
+      expect(names(admitHostTools(options([sandboxed("sandbox_bash")]), "member"))).toEqual([])
+    })
+
+    it.each(["owner", "member"])(
+      "adds those a container turn gets, whatever the device listed, for the %s",
+      (reader) => {
+        const container = new Set(["sandbox_bash"])
+        const sent = options([device, sandboxed("sandbox_edit")])
+        expect(names(admitHostTools(sent, reader, container))).toEqual([
+          ["ask_user", false],
+          ["sandbox_bash", true],
+        ])
+        expect(names(admitHostTools({}, reader, container))).toEqual([["sandbox_bash", true]])
+      }
+    )
+
+    it("does not take a name another tool of the device borrowed", () => {
+      const borrowed = { ...device, name: "sandbox_bash" }
+      const admitted = admitHostTools(options([borrowed]), "owner", new Set(["sandbox_bash"]))
+      expect(admitted.pluginTools).toEqual([
+        expect.objectContaining({ pluginId: "cognia-sandboxed-tools", runsOnHost: true }),
+      ])
+    })
+  })
+
   it("returns a turn that names no Host tool as it is", () => {
     const sent = options([device])
-    expect(asksForHostTools(sent)).toBe(false)
     expect(admitHostTools(sent, "owner")).toBe(sent)
-    expect(asksForHostTools(undefined)).toBe(false)
+    const plain = {}
+    expect(admitHostTools(plain, "owner")).toBe(plain)
   })
 })

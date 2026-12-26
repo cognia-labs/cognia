@@ -144,8 +144,8 @@ export function defaultTaskShellPlacementSources(): TaskShellPlacementSources {
       return defaultRunEnvironmentSources()
     },
     describe: async (outcome) => {
-      const { outcomeMessage } = await import("./environment-outcome-message")
-      return outcomeMessage(outcome)
+      const { containerOnlyMessage } = await import("./environment-outcome-message")
+      return containerOnlyMessage(outcome)
     },
   }
 }
