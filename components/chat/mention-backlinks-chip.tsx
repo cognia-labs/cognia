@@ -173,7 +173,7 @@ export function useOpenCitingTurn(): (sessionId: string, messageId: string) => v
   return useCallback(
     (sessionId: string, messageId: string) => {
       void (async () => {
-        await focusSessionInItsWorkspace(sessionId)
+        if (!(await focusSessionInItsWorkspace(sessionId))) return
         if (!isOnChatRoute(pathname)) router.push(CHAT_ROUTE)
         const outcome = await jumpToSessionMessageOutcome(sessionId, messageId, {
           align: "center",

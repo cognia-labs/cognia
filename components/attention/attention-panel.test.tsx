@@ -31,7 +31,7 @@ jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: pushMock }),
 }))
 
-const focusInWorkspaceMock = jest.fn(async (_sessionId: string) => undefined)
+const focusInWorkspaceMock = jest.fn(async (_sessionId: string) => true)
 jest.mock("@/lib/chat/focus-session", () => ({
   CHAT_ROUTE: "/",
   focusSessionInItsWorkspace: (id: string) => focusInWorkspaceMock(id),

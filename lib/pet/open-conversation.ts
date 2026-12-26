@@ -37,7 +37,7 @@ export interface OpenPetConversationDeps {
   showMainWindow?: () => unknown
   ensure?: () => Promise<EnsurePetConversationResult>
   /** Follow the conversation into its workspace and focus it. */
-  focus?: (conversationId: string) => Promise<void>
+  focus?: (conversationId: string) => Promise<boolean>
 }
 
 /** Where the open landed: the conversation, or the pick on Settings → Pet. */
@@ -59,7 +59,7 @@ export async function openPetConversation(
     return "pick"
   }
   const { CHAT_ROUTE, focusSessionInItsWorkspace } = await import("@/lib/chat/focus-session")
-  await (deps.focus ?? focusSessionInItsWorkspace)(result.conversationId)
-  deps.navigate(CHAT_ROUTE)
+  const opened = await (deps.focus ?? focusSessionInItsWorkspace)(result.conversationId)
+  if (opened) deps.navigate(CHAT_ROUTE)
   return "conversation"
 }

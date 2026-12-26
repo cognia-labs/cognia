@@ -515,7 +515,8 @@ describe("deleteProject dispatch", () => {
       projects: [projectFixture({ id: "old", isArchived: true })],
       activeProjectId: null,
     })
-    useProjectStore.getState().setActiveProject("old")
+    // The caller is told, so it does not go on to open something there.
+    expect(useProjectStore.getState().setActiveProject("old")).toBe(false)
     expect(useProjectStore.getState().activeProjectId).toBeNull()
   })
 

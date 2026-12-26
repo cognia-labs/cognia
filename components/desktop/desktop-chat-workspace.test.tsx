@@ -66,6 +66,11 @@ jest.mock("@cognia/logging", () => {
   }
 })
 
+// `next-intl` is stubbed here without the translator `lib/` code creates.
+jest.mock("@/lib/i18n/runtime-translator", () => ({
+  getRuntimeTranslator: async () => (key: string, values?: Record<string, unknown>) =>
+    values ? `${key}:${JSON.stringify(values)}` : key,
+}))
 jest.mock("sonner", () => ({
   toast: { error: jest.fn(), info: jest.fn(), success: jest.fn(), warning: jest.fn() },
 }))
@@ -617,6 +622,46 @@ test("selecting a conversation from another workspace switches the workspace fir
   act(() => undo.action.onClick())
   expect(useProjectStore.getState().activeProjectId).toBe("project-a")
   expect(select).toHaveBeenCalledWith("s-1")
+})
+
+test("does not open a conversation of an archived workspace, or claim to have switched", async () => {
+  // The project store refuses to activate an archived workspace, so selecting
+  // the conversation would leave it standing in a workspace it is not part of.
+  jest.mocked(toast.info).mockClear()
+  select.mockClear()
+  setSelectedGuild.mockClear()
+  useProjectStore.setState({
+    activeProjectId: "project-a",
+    loaded: true,
+    projects: [
+      { id: "project-a", name: "Default" },
+      { id: "project-b", name: "Other", isArchived: true },
+    ] as never,
+  })
+  sessionsRef.current = [
+    {
+      id: "s-2",
+      title: "elsewhere",
+      kind: "direct",
+      projectId: "project-b",
+      createdAt: 0,
+      updatedAt: 0,
+    } as unknown as ChatSession,
+  ]
+  render(<DesktopChatWorkspace />)
+  await act(async () => {
+    screen.getByTestId("channel-select-stub").click()
+  })
+  expect(useProjectStore.getState().activeProjectId).toBe("project-a")
+  expect(select).not.toHaveBeenCalled()
+  expect(setSelectedGuild).not.toHaveBeenCalled()
+  expect(toast.info).not.toHaveBeenCalled()
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith(
+      expect.stringContaining("Other"),
+      expect.objectContaining({ action: expect.objectContaining({ label: expect.any(String) }) })
+    )
+  )
 })
 
 test("selecting a conversation in the current workspace leaves the workspace alone", async () => {

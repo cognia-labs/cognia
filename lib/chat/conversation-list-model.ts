@@ -875,6 +875,60 @@ export function inBrowsedWorkspace(
   return !workspaceId || !session.projectId || session.projectId === workspaceId
 }
 
+/** What decides which rows a list can hold at all, before any quick filter. */
+export type ConversationReachOptions = Pick<
+  BuildSectionsOptions,
+  | "query"
+  | "view"
+  | "browseWorkspaceId"
+  | "activeWorkspaceId"
+  | "searchIncludesArchived"
+  | "searchIncludesAllWorkspaces"
+  | "pinnedLeadId"
+>
+
+/**
+ * The rows a list draws from: the browsed ones, or — under a query — the ones
+ * that query may reach. The one place that decides it, so the filter menu
+ * offers its choices over exactly the rows the filters then narrow.
+ *
+ * - `viewed`: what the list browses, whatever is typed — one workspace (or all
+ *   of them, grouped by workspace), on one side of the archive split.
+ * - `pool`: `viewed` while nothing is typed. A query reaches past the archive
+ *   split and past the workspace only as far as its scope says: "this
+ *   workspace" is the active one even in a list that browses all of them, since
+ *   how the rows are grouped does not say how far to look. Keeping the two
+ *   apart is what stops the archived *view* and the search *reach* from being
+ *   two controls for one thing: one decides what you are looking at, the other
+ *   what a query is allowed to find.
+ *
+ * The pinned lead belongs to every workspace: the pet is one per device,
+ * whichever workspace its conversation started in.
+ */
+export function conversationReach<S extends ChatSession>(
+  sessions: readonly S[],
+  opts: ConversationReachOptions
+): { viewed: readonly S[]; pool: readonly S[]; reachesPastView: boolean } {
+  const { browseWorkspaceId = null, activeWorkspaceId = null, pinnedLeadId = null } = opts
+  const within = (workspaceId: string | null) => (s: S) =>
+    inBrowsedWorkspace(s, workspaceId) || s.id === pinnedLeadId
+  const inView = (s: S) => (opts.view === "archived" ? s.archivedAt != null : s.archivedAt == null)
+  const browsable = browseWorkspaceId ? sessions.filter(within(browseWorkspaceId)) : sessions
+  const viewed = browsable.filter(inView)
+  if (!opts.query.trim()) return { viewed, pool: viewed, reachesPastView: false }
+
+  const everyWorkspace = opts.searchIncludesAllWorkspaces === true
+  const searchWorkspaceId = everyWorkspace ? null : (browseWorkspaceId ?? activeWorkspaceId)
+  const reachable = searchWorkspaceId ? sessions.filter(within(searchWorkspaceId)) : sessions
+  return {
+    viewed,
+    pool: opts.searchIncludesArchived ? reachable : reachable.filter(inView),
+    // Only a list that browses one workspace has another one to reach.
+    reachesPastView:
+      opts.searchIncludesArchived === true || (everyWorkspace && browseWorkspaceId !== null),
+  }
+}
+
 /** The folders `session` may be filed into — the "Move to folder" choices. */
 export function assignableFolders<F extends Pick<SessionFolder, "projectId">>(
   session: Pick<ChatSession, "projectId">,
@@ -1023,16 +1077,15 @@ export function buildConversationSections(
   // transcripts — never listed, bucketed, or matched by search on any surface
   // (desktop + mobile both flow through here).
   const listable = dedupeSessionsById(sessions).filter((s) => s.kind !== "subagent")
-  const inView = (s: ChatSession) =>
-    view === "archived" ? s.archivedAt != null : s.archivedAt == null
-  // Browsing stays in its workspace even when the rows were loaded across all
-  // of them for a search's sake — the same split the archive gets below.
-  // The pinned lead belongs to every workspace's list: the pet is one per
-  // device, whichever workspace its conversation started in.
-  const browsable = browseWorkspaceId
-    ? listable.filter((s) => inBrowsedWorkspace(s, browseWorkspaceId) || s.id === pinnedLeadId)
-    : listable
-  const viewed = browsable.filter(inView)
+  const { viewed, pool, reachesPastView } = conversationReach(listable, {
+    query,
+    view,
+    browseWorkspaceId,
+    activeWorkspaceId,
+    searchIncludesArchived,
+    searchIncludesAllWorkspaces,
+    pinnedLeadId,
+  })
   // `total` counts the *view*, deliberately before quick filters: it is what
   // separates "you have no archived conversations" from "your filters matched
   // nothing", and those need different empty states. It stays the view's own
@@ -1040,18 +1093,7 @@ export function buildConversationSections(
   // a hit from the other side is not evidence that this view has something in
   // it.
   const total = viewed.length
-
-  // A query may reach past the archive split and past the workspace; browsing
-  // never does. Keeping the two apart is what stops the archived *view* and
-  // the search *reach* from being two controls for one thing: one decides what
-  // you are looking at, the other decides what a query is allowed to find.
-  const reachesArchive = Boolean(needle) && searchIncludesArchived
-  // Only a list that browses one workspace has another one to reach.
-  const reachesOtherWorkspaces =
-    Boolean(needle) && searchIncludesAllWorkspaces && Boolean(browseWorkspaceId)
-  const reach = reachesOtherWorkspaces ? listable : browsable
-  const pool = reachesArchive ? reach : reachesOtherWorkspaces ? reach.filter(inView) : viewed
-  const viewEmpty = total === 0 && !reachesArchive && !reachesOtherWorkspaces
+  const viewEmpty = total === 0 && !reachesPastView
 
   // Quick filters narrow everything downstream — search, buckets, and the
   // section counts alike — so a count on screen always describes what is on

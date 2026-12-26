@@ -147,6 +147,75 @@ test("ignores a slower stale response after the query changes", async () => {
   expect(result.current.results[0]?.messageId).toBe("new")
 })
 
+test("the render that changes the query shows none of the previous words' hits", async () => {
+  // Enter flushes the typed words into the list and acts on the first row of
+  // that very render: a hit still standing for the previous words was opened.
+  searchChatHistory.mockResolvedValueOnce({
+    ...EMPTY_OUTCOME,
+    moreOlderHistory: true,
+    results: [{ messageId: "old", sessionId: "s1" }],
+  })
+  const renders: Array<{ query: string; ids: string[]; loading: boolean }> = []
+  const { result, rerender } = renderHook(
+    ({ query }) => {
+      const state = useChatHistorySearch(query)
+      renders.push({
+        query,
+        ids: state.results.map((hit) => hit.messageId),
+        loading: state.loading,
+      })
+      return state
+    },
+    { initialProps: { query: "first" } }
+  )
+  await waitFor(() => expect(result.current.results[0]?.messageId).toBe("old"))
+
+  searchChatHistory.mockResolvedValueOnce({
+    ...EMPTY_OUTCOME,
+    results: [{ messageId: "new", sessionId: "s2" }],
+  })
+  rerender({ query: "second" })
+  expect(renders.filter((entry) => entry.query === "second")[0]).toEqual({
+    query: "second",
+    ids: [],
+    loading: true,
+  })
+  expect(renders.some((entry) => entry.query === "second" && entry.ids.includes("old"))).toBe(false)
+  await waitFor(() => expect(result.current.results[0]?.messageId).toBe("new"))
+  expect(result.current.moreOlderHistory).toBe(false)
+})
+
+test("the words typed again after clearing start from nothing", async () => {
+  searchChatHistory.mockResolvedValue({
+    ...EMPTY_OUTCOME,
+    results: [{ messageId: "m", sessionId: "s1" }],
+  })
+  const { result, rerender } = renderHook(({ query }) => useChatHistorySearch(query), {
+    initialProps: { query: "needle" },
+  })
+  await waitFor(() => expect(result.current.results).toHaveLength(1))
+  rerender({ query: "" })
+  expect(result.current).toEqual({ ...EMPTY_OUTCOME, loading: false, error: null })
+  rerender({ query: "needle" })
+  expect(result.current).toMatchObject({ results: [], loading: true })
+  await waitFor(() => expect(result.current.results).toHaveLength(1))
+})
+
+test("searches again when conversations of no workspace come into its reach", async () => {
+  const { rerender } = renderHook(
+    ({ includeUnscoped }) =>
+      useChatHistorySearch("needle", { projectId: "project-1", includeUnscoped }),
+    { initialProps: { includeUnscoped: false } }
+  )
+  await waitFor(() => expect(searchChatHistory).toHaveBeenCalledTimes(1))
+  rerender({ includeUnscoped: true })
+  await waitFor(() => expect(searchChatHistory).toHaveBeenCalledTimes(2))
+  expect(searchChatHistory.mock.calls[1][0]).toMatchObject({
+    projectId: "project-1",
+    includeUnscoped: true,
+  })
+})
+
 test("cancels local history on unmount and skips work still waiting for a drain", async () => {
   const { rerender, unmount } = renderHook(({ query }) => useChatHistorySearch(query), {
     initialProps: { query: "stale" },

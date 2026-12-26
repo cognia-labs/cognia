@@ -52,7 +52,7 @@ const log = loggers.chat
 export type UnreadScope =
   { kind: "all-workspaces" } | { kind: "workspace"; projectId: string | null }
 
-/** Every workspace — the reach of a list grouped by, or searching across, workspaces. */
+/** Every workspace — the reach of a list grouped by workspace. */
 export const ALL_WORKSPACES_UNREAD_SCOPE: UnreadScope = Object.freeze({ kind: "all-workspaces" })
 
 /**

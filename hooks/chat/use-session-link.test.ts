@@ -8,6 +8,11 @@ import { useProjectStore } from "@/stores/project/project-store"
 import { parseSessionLink, useSessionLink } from "./use-session-link"
 
 const mockReveal = jest.fn(async (..._args: unknown[]) => true)
+// `next-intl` is stubbed here without the translator `lib/` code creates.
+jest.mock("@/lib/i18n/runtime-translator", () => ({
+  getRuntimeTranslator: async () => (key: string, values?: Record<string, unknown>) =>
+    values ? `${key}:${JSON.stringify(values)}` : key,
+}))
 jest.mock("@/lib/slash-commands/actions/side-chat", () => ({
   revealSideChat: (...args: unknown[]) => mockReveal(...args),
 }))
@@ -55,6 +60,16 @@ describe("useSessionLink", () => {
     expect(setActiveProject).toHaveBeenCalledWith("proj-9")
     expect(setActiveSession).toHaveBeenCalledWith("s1")
     expect(callbacks.onOpened).toHaveBeenCalledTimes(1)
+    expect(callbacks.onUnresolved).not.toHaveBeenCalled()
+  })
+
+  it("takes the link up but focuses nothing when the workspace is archived", async () => {
+    setActiveProject.mockReturnValue(false)
+    const callbacks = run("session=s1", async () => ({ projectId: "archived" }))
+    await waitFor(() => expect(callbacks.onConsumed).toHaveBeenCalledTimes(1))
+    expect(setActiveSession).not.toHaveBeenCalled()
+    expect(callbacks.onOpened).not.toHaveBeenCalled()
+    // The reason has been told; "this link leads nowhere" would contradict it.
     expect(callbacks.onUnresolved).not.toHaveBeenCalled()
   })
 

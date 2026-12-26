@@ -165,6 +165,8 @@ describe("MobileChannelListSourceProvider", () => {
       expect.objectContaining({
         enabled: true,
         projectId: "p1",
+        // A conversation of no workspace is on this list too.
+        includeUnscoped: true,
         includeArchived: true,
         collapseBySession: true,
         limit: 200,
@@ -172,11 +174,13 @@ describe("MobileChannelListSourceProvider", () => {
     )
   })
 
-  it("widens the message-content search across workspaces when the list groups by workspace", () => {
-    // A workspace-grouped list shows every workspace's chats, so a content
-    // match in another workspace has a row to land on — the search must not
-    // stay inside the active one.
-    sidebar = { groupBy: "workspace", search: { content: true } }
+  it.each([
+    ["this workspace", "current", "p1"],
+    ["every workspace", "all", undefined],
+  ])("grouped by workspace, searches messages in %s as asked", (_label, workspace, projectId) => {
+    // Grouping by workspace lays the rows out; the search scope alone says how
+    // far a query reaches.
+    sidebar = { groupBy: "workspace", search: { content: true, workspace } }
     const { result } = renderHook(() => useMobileChannelSearchField(), { wrapper })
     act(() => result.current.onChange("deploy"))
     act(() => {
@@ -184,7 +188,7 @@ describe("MobileChannelListSourceProvider", () => {
     })
     expect(useChatHistorySearchMock).toHaveBeenLastCalledWith(
       "deploy",
-      expect.objectContaining({ enabled: true, projectId: undefined })
+      expect.objectContaining({ enabled: true, projectId })
     )
   })
 

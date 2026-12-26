@@ -19,16 +19,19 @@
  * Honours `conversationSidebar.showUnreadBadges` — hiding a badge is a display
  * choice, and this is a badge, so it goes dark with the rest.
  *
- * Workspace-scoped like the list it summarizes (`useSessions` loads
- * `listWorkspaceSessions(activeProjectId)` — the active workspace plus the
- * conversations of no workspace — unless the grouping or the search reach
- * needs every workspace). Counting every workspace here badged conversations
- * the open section could not show, and the badge's "mark all read" cleared
- * other workspaces' unread state behind the user's back.
+ * Workspace-scoped like the list it summarizes: the active workspace plus the
+ * conversations of no workspace, unless the list is grouped by workspace
+ * ({@link browsedUnreadScope}). Counting every workspace here badged
+ * conversations the open section could not show, and the badge's "mark all
+ * read" cleared other workspaces' unread state behind the user's back.
  */
 
 import { useMemo } from "react"
-import type { ChatSession } from "@cognia/agent-config-types"
+import type {
+  ChatSession,
+  ConversationGroupBy,
+  ConversationSearchOptions,
+} from "@cognia/agent-config-types"
 import { useUnreadSessions } from "@/hooks/shell/use-unread-sessions"
 import { markSessionRead } from "@/lib/db/session-state"
 import { resolveConversationGroupBy } from "@/lib/chat/conversation-grouping"
@@ -73,7 +76,7 @@ export type UnreadSession = Pick<
  */
 export type GuildUnreadScope = UnreadScope
 
-/** Every workspace — the reach of a list grouped by, or searching across, workspaces. */
+/** Every workspace — the reach of a list grouped by workspace. */
 export const ALL_WORKSPACES_SCOPE: GuildUnreadScope = ALL_WORKSPACES_UNREAD_SCOPE
 
 /** Whether `session` is in the list `scope` describes (see `isInUnreadScope`). */
@@ -140,9 +143,30 @@ export async function markGuildRead(
 }
 
 /**
- * The reach the badges share with the conversation list. Derived from the same
- * inputs `DesktopChatWorkspace` / `AppShellMobile` hand `useSessions`: the
- * stored grouping and search reach, over the active workspace.
+ * What a conversation list *browses*, as an unread scope: the active workspace,
+ * or every one when the list is grouped by workspace.
+ *
+ * Not what it loads. A search told to reach every workspace loads them all, but
+ * that reach is the query's: with nothing typed the rows of the others are not
+ * on screen, so a badge must not count them and "mark all read" must not clear
+ * them. Only with no active workspace does a list that loaded every one browse
+ * what it loaded, there being nothing to narrow it to.
+ */
+export function browsedUnreadScope(
+  groupBy: ConversationGroupBy,
+  search: ConversationSearchOptions,
+  activeProjectId: string | null | undefined
+): GuildUnreadScope {
+  const everyWorkspace =
+    groupBy === "workspace" || (!activeProjectId && needsCrossWorkspaceSessions(groupBy, search))
+  return everyWorkspace
+    ? ALL_WORKSPACES_SCOPE
+    : { kind: "workspace", projectId: activeProjectId ?? null }
+}
+
+/**
+ * The reach the badges share with the conversation list
+ * ({@link browsedUnreadScope}), from the stored preferences.
  *
  * The stored grouping is the right input exactly where these badges render.
  * The icon column and the compact guild band are on screen only while the list
@@ -155,14 +179,15 @@ export function useGuildUnreadScope(): GuildUnreadScope {
   const sidebar = useSettingsStore((s) => s.settings?.conversationSidebar)
   const activeProjectId = useProjectStore((s) => s.activeProjectId)
   const projectStoreLoaded = useProjectStore((s) => s.loaded)
-  const crossWorkspace = needsCrossWorkspaceSessions(
-    resolveConversationGroupBy(sidebar),
-    resolveConversationSearchOptions(sidebar)
-  )
-  const projectId = projectStoreLoaded ? (activeProjectId ?? null) : null
+  const groupBy = resolveConversationGroupBy(sidebar)
+  const search = useMemo(() => resolveConversationSearchOptions(sidebar), [sidebar])
   return useMemo<GuildUnreadScope>(
-    () => (crossWorkspace ? ALL_WORKSPACES_SCOPE : { kind: "workspace", projectId }),
-    [crossWorkspace, projectId]
+    () =>
+      // Until the workspaces are known a list of one workspace has no scope yet.
+      projectStoreLoaded || groupBy === "workspace"
+        ? browsedUnreadScope(groupBy, search, activeProjectId)
+        : { kind: "workspace", projectId: null },
+    [projectStoreLoaded, groupBy, search, activeProjectId]
   )
 }
 

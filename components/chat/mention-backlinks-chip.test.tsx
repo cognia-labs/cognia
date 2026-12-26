@@ -79,7 +79,7 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ messages: [], cited: 0, turns: 0, conversations: 0 })
   jumpMock.mockReset().mockResolvedValue("landed")
-  focusMock.mockReset().mockResolvedValue(undefined)
+  focusMock.mockReset().mockResolvedValue(true)
   pushMock.mockReset()
   toastErrorMock.mockReset()
   trackEventMock.mockReset()

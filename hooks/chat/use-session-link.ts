@@ -31,12 +31,12 @@ import {
   resolveSessionLinkTarget,
   type SessionLinkLookup,
 } from "@/lib/chat/message-permalink"
+import { followSessionWorkspace } from "@/lib/chat/focus-session"
 import { getSession } from "@/lib/db/sessions"
 import { parseFilesViewParams, type ParsedFilesView } from "@/lib/filespace/link-params"
 import type { OpenFileSpacePathArgs } from "@/lib/filespace/open"
 import type { OpenFileSpacePathResult } from "@/types/filespace"
 import { useChatStore } from "@/stores/chat"
-import { useProjectStore } from "@/stores/project/project-store"
 import { revealSideChat } from "@/lib/slash-commands/actions/side-chat"
 
 /** The session a session-only link names, or null (no link, or a permalink). */
@@ -108,11 +108,11 @@ export function useSessionLink({
           }
           const { session, sessionId: focusId, asideId } = target
           if (asideId && useChatStore.getState().activeSessionId !== initialActive) return
-          if (
-            session.projectId &&
-            useProjectStore.getState().activeProjectId !== session.projectId
-          ) {
-            useProjectStore.getState().setActiveProject(session.projectId)
+          // Its workspace cannot be opened: the reason has been told, and it is
+          // not "this link leads nowhere".
+          if (!followSessionWorkspace(session)) {
+            callbacks.current.onConsumed()
+            return
           }
           if (useChatStore.getState().activeSessionId !== focusId) {
             useChatStore.getState().setActiveSession(focusId)

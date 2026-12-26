@@ -6691,6 +6691,47 @@ describe("search reach is the query's, browsing stays in the workspace (sidebar 
     expect(within(ownRow).queryByText("Alpha")).toBeNull()
   })
 
+  it("grouped by workspace, keeps a query here unless it reaches every workspace", async () => {
+    conversationSidebar = { groupBy: "workspace", search: { workspace: "current" } }
+    const { unmount } = renderList()
+    // Browsing, the other workspace is a group of its own.
+    expect(screen.getByText("Beta")).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText("searchAria"), { target: { value: "plan" } })
+    await waitFor(() =>
+      expect(useChatHistorySearch).toHaveBeenLastCalledWith(
+        "plan",
+        expect.objectContaining({ projectId: "w1", includeUnscoped: true })
+      )
+    )
+    expect(screen.getByRole("button", { name: /Shared plan/ })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /There plan/ })).toBeNull()
+    unmount()
+
+    conversationSidebar = { groupBy: "workspace", search: { workspace: "all" } }
+    renderList()
+    fireEvent.change(screen.getByLabelText("searchAria"), { target: { value: "plan" } })
+    // One flat list: the group headers are gone, so the row names its own.
+    const row = (await screen.findByRole("button", { name: /There plan/ })).closest("li")!
+    expect(
+      within(row)
+        .getByTestId("session-row-metadata")
+        .querySelector('[data-metadata-kind="workspace"]')
+    ).toHaveTextContent("Beta")
+    expect(useChatHistorySearch).toHaveBeenLastCalledWith(
+      "plan",
+      expect.objectContaining({ projectId: undefined })
+    )
+  })
+
+  it("says in a workspace's name that it is archived", () => {
+    useProjectStore.setState({
+      projects: [projects[0], { ...projects[1], isArchived: true }],
+    })
+    conversationSidebar = { groupBy: "workspace" }
+    renderList()
+    expect(screen.getByText('archivedName:{"name":"Beta"}')).toBeInTheDocument()
+  })
+
   it("empties only this workspace's archive, and says so", async () => {
     const user = userEvent.setup()
     channelListView = "archived"

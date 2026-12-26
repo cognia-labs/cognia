@@ -302,6 +302,8 @@ interface RowsProps {
   collapsed?: boolean
   /** Absent = the band is not foldable here (the caller owns no state for it). */
   onToggleCollapsed?: () => void
+  /** Offer each row's "Mark all read" ({@link GuildScopeMenuItems}). */
+  showMarkRead?: boolean
 }
 
 /** What a sortable row hands to the element that actually moves. */
@@ -366,6 +368,7 @@ export function SidebarGuildSectionRows({
   onMoveTeam,
   collapsed = false,
   onToggleCollapsed,
+  showMarkRead = true,
 }: RowsProps) {
   const t = useTranslations("desktop.channelList")
   const railT = useTranslations("desktop.guildRail")
@@ -492,6 +495,7 @@ export function SidebarGuildSectionRows({
               <GuildScopeMenuItems
                 teamId={isDm ? null : row.key}
                 unreadCount={count}
+                showMarkRead={showMarkRead}
                 onMoveTeam={onMoveTeam}
                 teamPosition={
                   isDm ? undefined : { index: teamKeys.indexOf(row.key), count: teamKeys.length }

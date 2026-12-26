@@ -2,6 +2,7 @@ import type { ChatSession, SessionFolder } from "@cognia/agent-config-types"
 
 import {
   buildConversationSections,
+  conversationReach,
   conversationSectionKey,
   dateBucketFor,
   dateBucketOrderFor,
@@ -650,6 +651,83 @@ describe("browseWorkspaceId / searchIncludesAllWorkspaces", () => {
   it("browses everything with no workspace to browse", () => {
     const model = buildConversationSections(rows, [], opts({ browseWorkspaceId: null }))
     expect(model.orderedIds.sort()).toEqual(["here", "shared", "there"])
+  })
+
+  it("keeps a query in the active workspace when the list is grouped by workspace", () => {
+    // Grouping by workspace is how the rows are laid out, not a wider search:
+    // "this workspace" still found the others'.
+    const grouped = opts({
+      groupBy: "workspace",
+      workspaces: [
+        { id: "w1", name: "Alpha" },
+        { id: "w2", name: "Beta" },
+      ],
+      activeWorkspaceId: "w1",
+      query: "deploy",
+    })
+    expect(buildConversationSections(rows, [], grouped).orderedIds.sort()).toEqual([
+      "here",
+      "shared",
+    ])
+    expect(
+      buildConversationSections(rows, [], {
+        ...grouped,
+        searchIncludesAllWorkspaces: true,
+      }).orderedIds.sort()
+    ).toEqual(["here", "shared", "there"])
+    // With nothing typed the same list still browses both.
+    expect(buildConversationSections(rows, [], { ...grouped, query: "" }).total).toBe(3)
+  })
+})
+
+describe("conversationReach", () => {
+  const here = session("here", { projectId: "w1" })
+  const shared = session("shared")
+  const there = session("there", { projectId: "w2" })
+  const hereArchived = session("here-old", { projectId: "w1", archivedAt: NOW - DAY })
+  const thereArchived = session("there-old", { projectId: "w2", archivedAt: NOW - DAY })
+  const rows = [here, shared, there, hereArchived, thereArchived]
+  const ids = (list: readonly ChatSession[]) => list.map((s) => s.id)
+  const base = { query: "", view: "active" as const, activeWorkspaceId: "w1" }
+
+  it("offers what is browsed until something is typed", () => {
+    const reach = conversationReach(rows, {
+      ...base,
+      browseWorkspaceId: "w1",
+      searchIncludesAllWorkspaces: true,
+      searchIncludesArchived: true,
+    })
+    expect(ids(reach.pool)).toEqual(["here", "shared"])
+    expect(reach.pool).toBe(reach.viewed)
+    expect(reach.reachesPastView).toBe(false)
+  })
+
+  it("offers what the query may reach, and still says what is browsed", () => {
+    const reach = conversationReach(rows, {
+      ...base,
+      query: "x",
+      browseWorkspaceId: "w1",
+      searchIncludesAllWorkspaces: true,
+    })
+    expect(ids(reach.pool)).toEqual(["here", "shared", "there"])
+    expect(ids(reach.viewed)).toEqual(["here", "shared"])
+    expect(reach.reachesPastView).toBe(true)
+  })
+
+  it("narrows a grouped-by-workspace list to the active workspace, not past its view", () => {
+    const grouped = { ...base, query: "x", browseWorkspaceId: null }
+    const reach = conversationReach(rows, grouped)
+    expect(ids(reach.viewed)).toEqual(["here", "shared", "there"])
+    expect(ids(reach.pool)).toEqual(["here", "shared"])
+    expect(reach.reachesPastView).toBe(false)
+    expect(ids(conversationReach(rows, { ...grouped, searchIncludesArchived: true }).pool)).toEqual(
+      ["here", "shared", "here-old"]
+    )
+  })
+
+  it("reaches everything when there is no active workspace to stay in", () => {
+    const reach = conversationReach(rows, { ...base, query: "x", activeWorkspaceId: null })
+    expect(ids(reach.pool)).toEqual(["here", "shared", "there"])
   })
 })
 

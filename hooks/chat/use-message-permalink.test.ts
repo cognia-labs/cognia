@@ -5,7 +5,13 @@ import { act, renderHook } from "@testing-library/react"
 import { PERMALINK_HYDRATION_TIMEOUT_MS, useMessagePermalink } from "./use-message-permalink"
 import { useChatStore } from "@/stores/chat"
 import { useChatViewportStore } from "@/stores/chat/chat-viewport-store"
+import { useProjectStore } from "@/stores/project/project-store"
 
+// `next-intl` is stubbed here without the translator `lib/` code creates.
+jest.mock("@/lib/i18n/runtime-translator", () => ({
+  getRuntimeTranslator: async () => (key: string, values?: Record<string, unknown>) =>
+    values ? `${key}:${JSON.stringify(values)}` : key,
+}))
 const mockTrackEvent = jest.fn()
 jest.mock("@/lib/telemetry/events/track-event", () => ({
   trackEvent: (...args: unknown[]) => mockTrackEvent(...args),
@@ -92,6 +98,36 @@ describe("useMessagePermalink", () => {
     expect(setActiveSession).toHaveBeenCalledWith("ses_1")
     setActiveSession.mockRestore()
     useChatStore.setState({ setActiveSession: originalSetActive })
+  })
+
+  it("consumes a link into an archived workspace without focusing or a second message", async () => {
+    const before = useProjectStore.getState()
+    useProjectStore.setState({
+      loaded: true,
+      activeProjectId: "p1",
+      projects: [
+        { id: "p1", name: "One" },
+        { id: "p2", name: "Two", isArchived: true },
+      ] as never,
+    })
+    mockLookup.mockImplementation(async (id: string) => ({ id, title: id, projectId: "p2" }))
+    const onConsumed = jest.fn()
+    const onUnresolved = jest.fn()
+    try {
+      await renderPermalinkHook(() =>
+        useMessagePermalink({ params: params("?session=s1&message=m1"), onConsumed, onUnresolved })
+      )
+      expect(onConsumed).toHaveBeenCalledTimes(1)
+      expect(onUnresolved).not.toHaveBeenCalled()
+      expect(useChatStore.getState().activeSessionId).toBeNull()
+      expect(jump).not.toHaveBeenCalled()
+    } finally {
+      useProjectStore.setState({
+        loaded: before.loaded,
+        activeProjectId: before.activeProjectId,
+        projects: before.projects,
+      })
+    }
   })
 
   it("waits for the message to exist before jumping", async () => {

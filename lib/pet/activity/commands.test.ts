@@ -1,4 +1,4 @@
-const focusSessionInItsWorkspace = jest.fn(async (_id: string) => undefined)
+const focusSessionInItsWorkspace = jest.fn(async (_id: string) => true)
 jest.mock("@/lib/chat/focus-session", () => ({
   focusSessionInItsWorkspace: (id: string) => focusSessionInItsWorkspace(id),
 }))
@@ -48,6 +48,13 @@ describe("openPetActivity", () => {
     expect(navigate).toHaveBeenCalledWith("/")
     expect(showMainWindow).toHaveBeenCalled()
     expect(runIslandRow).not.toHaveBeenCalled()
+  })
+
+  it("brings the window up without leaving the page when the workspace is archived", async () => {
+    focusSessionInItsWorkspace.mockResolvedValueOnce(false)
+    await expect(openPetActivity(activity, "chat:c1", navigate)).resolves.toBe(true)
+    expect(navigate).not.toHaveBeenCalled()
+    expect(showMainWindow).toHaveBeenCalled()
   })
 
   it("opens other work through the island", async () => {

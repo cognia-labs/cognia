@@ -75,6 +75,9 @@ jest.mock("@cognia/logging", () => {
 })
 
 const toastError = jest.fn()
+jest.mock("@/lib/i18n/runtime-translator", () => ({
+  getRuntimeTranslator: async () => (key: string) => key,
+}))
 jest.mock("sonner", () => ({
   toast: { error: (...a: unknown[]) => toastError(...a), info: jest.fn(), success: jest.fn() },
 }))
@@ -724,6 +727,7 @@ import { branchWholeConversation } from "@/lib/chat/branch-whole-conversation"
 import { MobileGlanceHome } from "@/components/mobile/glance/mobile-glance-home"
 import { AppShellMobile } from "./app-shell-mobile"
 import { requestChatTabReselect } from "@/lib/shell/chat-tab-reselect"
+import { useProjectStore } from "@/stores/project/project-store"
 
 beforeEach(() => {
   mockFullActiveSession = undefined
@@ -1435,6 +1439,44 @@ describe("<AppShellMobile />", () => {
     await waitFor(() => expect(select).toHaveBeenCalledWith("s-2"))
     expect(setSelectedGuild).toHaveBeenCalled()
     expect(screen.getByTestId("mobile-nav-sheet")).toBeInTheDocument()
+  })
+
+  it("keeps the drawer and the open chat when the picked one's workspace is archived", async () => {
+    // It said it had switched, then showed an empty chat in the wrong workspace.
+    sessionsRef.current = [
+      {
+        id: "s-2",
+        title: "archived there",
+        kind: "direct",
+        projectId: "w-old",
+        createdAt: 0,
+        updatedAt: 0,
+      } as unknown as ChatSession,
+    ]
+    const before = useProjectStore.getState()
+    useProjectStore.setState({
+      projects: [
+        { id: "w1", name: "Alpha" },
+        { id: "w-old", name: "Old", isArchived: true },
+      ] as unknown as ReturnType<typeof useProjectStore.getState>["projects"],
+      activeProjectId: "w1",
+      loaded: true,
+    })
+    try {
+      const user = userEvent.setup()
+      render(<AppShellMobile />)
+      await user.click(screen.getByTestId("mobile-nav-trigger"))
+      await screen.findByTestId("mobile-nav-sheet")
+      await user.click(screen.getByTestId("channel-select-stub"))
+      await waitFor(() =>
+        expect(toastError).toHaveBeenCalledWith("followArchived", expect.anything())
+      )
+      expect(select).not.toHaveBeenCalled()
+      expect(useProjectStore.getState().activeProjectId).toBe("w1")
+      expect(screen.getByTestId("mobile-nav-sheet")).toBeInTheDocument()
+    } finally {
+      useProjectStore.setState(before, true)
+    }
   })
 
   it("puts the drawer away when a conversation is picked from it", async () => {

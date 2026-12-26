@@ -62,6 +62,7 @@ import { usePetConversationRows } from "@/hooks/chat/use-pet-conversation-rows"
 import { useGuildSessionReconcile } from "@/hooks/shell/use-guild-session-reconcile"
 import { WelcomeModelNoticeSource } from "@/components/onboarding/welcome-model-notice-source"
 import { useWelcomeGlanceSlots } from "@/components/glance/welcome-glance"
+import { followSessionWorkspace } from "@/lib/chat/focus-session"
 import { guildFromSession } from "@/lib/chat/session-guild"
 import { resolveConversationGroupBy } from "@/lib/chat/conversation-grouping"
 import {
@@ -370,8 +371,10 @@ export function DesktopChatWorkspace() {
     sessionsRef.current = sidebarSessions
   }, [sidebarSessions])
 
+  // `false` when the conversation's workspace cannot be opened: nothing was
+  // selected, so the caller has nothing to land on either.
   const handleSwitchToSession = useCallback(
-    (id: string) => {
+    (id: string): boolean => {
       log.info("switch-to-session", { sessionId: id })
       const target = sessionsRef.current.find((s) => s.id === id)
       // Follow the conversation into its workspace *before* focusing it. Under
@@ -381,7 +384,7 @@ export function DesktopChatWorkspace() {
       // leaves all of them pointed at the workspace the user just left, and the
       // conversation itself reads as `absent` (see `use-sessions.ts`).
       if (target?.projectId) {
-        const { activeProjectId, projects, setActiveProject } = useProjectStore.getState()
+        const { activeProjectId, projects } = useProjectStore.getState()
         if (target.projectId !== activeProjectId) {
           log.info("switch-to-session crosses workspace", {
             sessionId: id,
@@ -396,7 +399,7 @@ export function DesktopChatWorkspace() {
           const previousProjectId = activeProjectId
           const previousSessionId = useChatStore.getState().activeSessionId
           const name = projects.find((p) => p.id === target.projectId)?.name ?? ""
-          setActiveProject(target.projectId)
+          if (!followSessionWorkspace(target)) return false
           toast.info(workspaceTRef.current("followedSession", { name }), {
             action: {
               label: workspaceTRef.current("undoFollow"),
@@ -411,8 +414,8 @@ export function DesktopChatWorkspace() {
         }
       }
       select(id)
-      if (!target) return
-      setSelectedGuild(guildFromSession(target))
+      if (target) setSelectedGuild(guildFromSession(target))
+      return true
     },
     [select, setSelectedGuild]
   )

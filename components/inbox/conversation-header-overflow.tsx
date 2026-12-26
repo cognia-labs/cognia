@@ -141,8 +141,7 @@ export function ConversationHeaderOverflow({
   // id, and the workspace / guild hop needs the session's projectId + kind.
   const openInChat = async () => {
     const session = await getSession(sessionId)
-    focusSession(session, sessionId, select)
-    router.push("/")
+    if (focusSession(session, sessionId, select)) router.push("/")
   }
   // Resolved here rather than inside AdapterHealthBadge so the attention dot
   // can reflect a degraded adapter while the popover is still closed.

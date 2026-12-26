@@ -32,6 +32,11 @@ export interface UseChatHistorySearchResult extends ChatSearchOutcome {
   error: Error | null
 }
 
+/** No search is running. */
+const IDLE: UseChatHistorySearchResult = { ...EMPTY_OUTCOME, loading: false, error: null }
+/** A search has been asked for and nothing has answered it yet. */
+const PENDING: UseChatHistorySearchResult = { ...EMPTY_OUTCOME, loading: true, error: null }
+
 /**
  * Race-safe UI bridge to the shared indexed chat-history engine.
  *
@@ -49,6 +54,7 @@ export function useChatHistorySearch(
     includeArchived,
     archivedFilter,
     collapseBySession,
+    includeUnscoped,
   }: UseChatHistorySearchOptions = {}
 ): UseChatHistorySearchResult {
   const trimmed = query.trim()
@@ -61,17 +67,20 @@ export function useChatHistorySearch(
         includeArchived,
         archivedFilter,
         collapseBySession,
+        includeUnscoped,
       ])
     : null
-  const lastQueryRef = useRef<string | null>(null)
   const readiness = useRef<ReturnType<typeof viewReadiness.begin> | null>(null)
   const completed = useRef<UseChatHistorySearchResult | null>(null)
   const [refreshNonce, setRefreshNonce] = useState(0)
-  const [state, setState] = useState<UseChatHistorySearchResult>({
-    ...EMPTY_OUTCOME,
-    loading: false,
-    error: null,
-  })
+  // Filed under the search it answers, so a render that already asks for
+  // another one never reads it: until the effect below has run, the state still
+  // holds the previous words' hits, and Enter on that frame opened one of them.
+  const [answer, setAnswer] = useState<{
+    key: string | null
+    result: UseChatHistorySearchResult
+  }>({ key: null, result: IDLE })
+  const state = searchKey === null ? IDLE : answer.key === searchKey ? answer.result : PENDING
 
   // Begin the lazy backfill as soon as a search-capable surface mounts. Work is
   // split into idle batches by the indexer, so this never blocks first paint.
@@ -86,7 +95,8 @@ export function useChatHistorySearch(
     const unsubDb =
       typeof onActiveDatabaseChange === "function"
         ? onActiveDatabaseChange(() => {
-            lastQueryRef.current = null
+            // Another account's rows: nothing found so far is an answer here.
+            setAnswer({ key: null, result: IDLE })
             scheduleSearchIndexDrain()
             bump()
           })
@@ -120,29 +130,28 @@ export function useChatHistorySearch(
 
   useEffect(() => {
     if (!searchKey) {
-      lastQueryRef.current = null
+      // Dropped, not kept for the same words typed again: the index moves on.
       // eslint-disable-next-line react-hooks/set-state-in-effect
-      setState({ ...EMPTY_OUTCOME, loading: false, error: null })
+      setAnswer((prev) => (prev.key === null ? prev : { key: null, result: IDLE }))
       return
     }
 
-    // Clear old offsets immediately when the query changes: keeping prior
-    // snippets while a new query is loading would highlight positions computed
-    // for different text. Only preserve current rows across an in-place refresh
-    // (e.g. backfill progress) for the same trimmed query.
-    const sameQueryRefresh = lastQueryRef.current === searchKey
-    lastQueryRef.current = searchKey
-    setState((prev) => ({
-      ...(sameQueryRefresh && prev.results.length > 0 ? prev : EMPTY_OUTCOME),
-      loading: true,
-      error: null,
+    // An in-place refresh of the same search (e.g. backfill progress) keeps its
+    // rows on screen while it runs. Another query starts from nothing: its
+    // offsets are computed for different text.
+    setAnswer((prev) => ({
+      key: searchKey,
+      result:
+        prev.key === searchKey && prev.result.results.length > 0
+          ? { ...prev.result, loading: true, error: null }
+          : PENDING,
     }))
 
     const controller = new AbortController()
     const { signal } = controller
     const finish = (result: UseChatHistorySearchResult) => {
       completed.current = result
-      setState(result)
+      setAnswer({ key: searchKey, result })
     }
     // `{ backfill: false }` — the query only needs the DIRTY sessions flushed
     // (so a just-sent message is findable). A backfill step reads 500 whole
@@ -161,12 +170,14 @@ export function useChatHistorySearch(
             includeArchived,
             archivedFilter,
             collapseBySession,
+            includeUnscoped,
           },
           {
             pendingRows: pendingSearchRows,
             overrides: { signal },
             onLocal: (outcome) => {
-              if (outcome.results.length) setState({ ...outcome, loading: true, error: null })
+              if (!outcome.results.length) return
+              setAnswer({ key: searchKey, result: { ...outcome, loading: true, error: null } })
             },
           }
         )
@@ -189,6 +200,7 @@ export function useChatHistorySearch(
     includeArchived,
     archivedFilter,
     collapseBySession,
+    includeUnscoped,
     refreshNonce,
   ])
 

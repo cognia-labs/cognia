@@ -125,13 +125,10 @@ export function useGlobalSearchActions({
           : undefined)
       const focusId = parentId ?? sessionId
       const target = sessions.find((s) => s.id === focusId)
-      if (host.onSelectSession) {
-        // The host owns focusing (mobile also closes its drawer); we still
-        // follow the workspace / guild first so its `select` lands correctly.
-        focusSession(target, focusId, host.onSelectSession)
-      } else {
-        focusSession(target, focusId, select)
-      }
+      // The host owns focusing when it hands a way in (mobile also closes its
+      // drawer); the workspace / guild are still followed first so its `select`
+      // lands correctly. Refused, there is nothing to route or jump to.
+      if (!focusSession(target, focusId, host.onSelectSession ?? select)) return
       // The palette opens over every route; the conversation only shows on
       // the chat pane's. Focusing it from `/conversations` or `/settings` used
       // to close the palette and leave the page where it was. The message

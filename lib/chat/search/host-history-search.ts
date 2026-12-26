@@ -49,6 +49,7 @@ export interface HostChatHistorySearchRequest {
   createdAfter?: number
   createdBefore?: number
   includeScopedAsides?: boolean
+  includeUnscoped?: boolean
 }
 
 export interface HostChatHistorySearchResponse {
@@ -177,6 +178,14 @@ export function parseHostChatHistorySearchRequest(payload: unknown): {
     includeScopedAsides = payload.includeScopedAsides
   }
 
+  let includeUnscoped: boolean | undefined
+  if (payload.includeUnscoped !== undefined) {
+    if (typeof payload.includeUnscoped !== "boolean") {
+      throw invalid("includeUnscoped must be a boolean")
+    }
+    includeUnscoped = payload.includeUnscoped
+  }
+
   return {
     request: {
       query: payload.query,
@@ -189,6 +198,7 @@ export function parseHostChatHistorySearchRequest(payload: unknown): {
       ...(createdAfter !== undefined ? { createdAfter } : {}),
       ...(createdBefore !== undefined ? { createdBefore } : {}),
       ...(includeScopedAsides !== undefined ? { includeScopedAsides } : {}),
+      ...(includeUnscoped !== undefined ? { includeUnscoped } : {}),
     },
     pairedReader: payload.pairedReader,
   }
@@ -223,6 +233,7 @@ export async function handleHostChatHistorySearch(
     after: request.createdAfter,
     before: request.createdBefore,
     includeScopedAsides: request.includeScopedAsides,
+    includeUnscoped: request.includeUnscoped,
   })
 
   if (outcome.results.length === 0) {
@@ -392,6 +403,7 @@ export async function searchChatHistoryWithHost(
     ...(query.includeScopedAsides !== undefined
       ? { includeScopedAsides: query.includeScopedAsides }
       : {}),
+    ...(query.includeUnscoped !== undefined ? { includeUnscoped: query.includeUnscoped } : {}),
   }
 
   const clientTransport = options.transport ?? defaultTransport

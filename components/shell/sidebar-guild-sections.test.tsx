@@ -246,6 +246,18 @@ describe("SidebarGuildSectionRows", () => {
     expect(screen.queryByTestId("sidebar-guild-menu-new-dm")).toBeNull()
   })
 
+  it("offers no mark-read where the rows on screen carry no unread state", () => {
+    // The archive draws these rows too, and its "Mark all read" cleared the
+    // active conversations it was not showing.
+    guildUnread = { dm: 0, teams: new Map([["t-1", 3]]), total: 3 }
+    render(
+      <SidebarGuildSectionRows rows={guildSectionRows(teams)} activeKey="dm" showMarkRead={false} />
+    )
+    fireEvent.contextMenu(screen.getByTestId("sidebar-guild-team-t-1"))
+    expect(screen.getByTestId("sidebar-guild-menu-manage-t-1")).toBeInTheDocument()
+    expect(screen.queryByTestId("sidebar-guild-menu-mark-read-t-1")).toBeNull()
+  })
+
   it("right-click: mark a scope read (only when it has unread) and manage teams", () => {
     guildUnread = { dm: 0, teams: new Map([["t-1", 3]]), total: 3 }
     render(<SidebarGuildSectionRows rows={guildSectionRows(teams)} activeKey="dm" />)

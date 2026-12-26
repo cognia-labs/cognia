@@ -75,6 +75,7 @@ describe("host-history-search (F16)", () => {
       query: "quarterly report",
       maxResults: 25,
       projectId: "proj-1",
+      includeUnscoped: true,
       archivedFilter: "archived",
       collapseBySession: true,
       roles: ["user", "assistant"],
@@ -87,6 +88,7 @@ describe("host-history-search (F16)", () => {
         query: "quarterly report",
         maxResults: 25,
         projectId: "proj-1",
+        includeUnscoped: true,
         archivedFilter: "archived",
         collapseBySession: true,
         roles: ["user", "assistant"],
@@ -102,6 +104,64 @@ describe("host-history-search (F16)", () => {
     expect(() =>
       parseHostChatHistorySearchRequest({ query: "ok", archivedFilter: "bogus" })
     ).toThrow(/archivedFilter/)
+    expect(() =>
+      parseHostChatHistorySearchRequest({ query: "ok", includeUnscoped: "yes" })
+    ).toThrow(/includeUnscoped/)
+  })
+
+  it("keeps the conversations of no workspace in one workspace's search, on both ends", async () => {
+    const db = getDb()
+    const rows = [
+      { sessionId: "s-here", projectId: "w1" },
+      { sessionId: "s-shared", projectId: undefined },
+      { sessionId: "s-there", projectId: "w2" },
+    ]
+    await db.sessions.bulkPut(
+      rows.map((row) => makeSession({ id: row.sessionId, projectId: row.projectId }))
+    )
+    const messages = rows.map((row, index) =>
+      makeMessage({
+        id: `m-${row.sessionId}`,
+        sessionId: row.sessionId,
+        parts: [{ type: "text", text: "deployment checklist" }],
+        createdAt: 1_000 + index,
+      })
+    )
+    await db.messages.bulkPut(messages)
+    await db.chatSearchText.bulkPut(
+      messages.map((message, index) => ({
+        messageId: message.id,
+        sessionId: message.sessionId,
+        projectId: rows[index].projectId ?? "",
+        role: "assistant" as const,
+        text: "deployment checklist",
+        createdAt: message.createdAt,
+      }))
+    )
+
+    const hits = async (includeUnscoped?: boolean) =>
+      (
+        await handleHostChatHistorySearch({
+          query: "deployment",
+          projectId: "w1",
+          ...(includeUnscoped ? { includeUnscoped } : {}),
+          pairedReader: "owner",
+        })
+      ).results
+        .map((result) => result.sessionId)
+        .sort()
+    expect(await hits(true)).toEqual(["s-here", "s-shared"])
+    expect(await hits()).toEqual(["s-here"])
+
+    // A paired client asks its Host the same question it asks itself.
+    const call = jest.fn(async () => ({ results: [] }))
+    await searchChatHistoryWithHost(
+      { query: "deployment", projectId: "w1", includeUnscoped: true },
+      { useHost: true, transport: { call } as never }
+    )
+    expect(call.mock.calls[0]).toEqual(
+      expect.arrayContaining([expect.objectContaining({ projectId: "w1", includeUnscoped: true })])
+    )
   })
 
   it("answers session_history_search on the Host while enforcing exposure and personal privacy", async () => {

@@ -3,7 +3,7 @@ import { fireEvent, render, screen } from "@testing-library/react"
 import type { ChatSession } from "@cognia/agent-config-types"
 const mockReplace = jest.fn()
 const mockSelect = jest.fn()
-const mockFocus = jest.fn()
+const mockFocus = jest.fn((..._args: unknown[]) => true)
 const mockNotFound = jest.fn()
 let mockParams = new URLSearchParams("key=telegram:a1:42")
 let mockSession: ChatSession | null | undefined
@@ -20,6 +20,7 @@ jest.mock("@/hooks/chat/use-sessions", () => ({
   },
 }))
 jest.mock("@/lib/chat/focus-session", () => ({
+  CHAT_ROUTE: "/",
   focusSession: (...args: unknown[]) => mockFocus(...args),
 }))
 jest.mock("@/lib/connectors/session-bindings", () => ({
@@ -66,6 +67,12 @@ it("focuses the exact resolved session before replacing the legacy route", () =>
   expect(mockFocus.mock.invocationCallOrder[0]).toBeLessThan(
     mockReplace.mock.invocationCallOrder[0]!
   )
+})
+it("goes to the chat page, not the conversation, when its workspace cannot be opened", () => {
+  mockSession = { id: "archived" } as ChatSession
+  mockFocus.mockReturnValueOnce(false)
+  render(<ConversationPage />)
+  expect(mockReplace).toHaveBeenCalledWith("/")
 })
 it("preserves message jumps through the shared permalink consumer", () => {
   mockSession = { id: "s1" } as ChatSession

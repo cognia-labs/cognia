@@ -23,31 +23,69 @@
  */
 
 import type { ChatSession } from "@cognia/agent-config-types"
+import { toast } from "sonner"
 
 import { guildFromSession } from "@/lib/chat/session-guild"
+import { getRuntimeTranslator } from "@/lib/i18n/runtime-translator"
+import { requestWorkspaceDialog } from "@/lib/workspace/workspace-dialog-request"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useUIStore } from "@/stores/ui"
+
+/**
+ * Make the workspace `session` lives in the active one.
+ *
+ * `false` when it cannot be: an archived workspace, or one being removed,
+ * refuses to become active, and the chat pane reads only the active
+ * workspace's conversations. The conversation has nowhere to open then, so the
+ * caller must not select it — it would stand in a workspace it does not belong
+ * to, with an empty pane. The reason is told here, with the way to the
+ * workspace's own page to restore it, so every way in says the same thing.
+ */
+export function followSessionWorkspace(
+  session: Pick<ChatSession, "projectId"> | null | undefined
+): boolean {
+  const projectId = session?.projectId
+  const { activeProjectId, setActiveProject } = useProjectStore.getState()
+  if (!projectId || projectId === activeProjectId) return true
+  if (setActiveProject(projectId) !== false) return true
+  void announceClosedWorkspace(projectId)
+  return false
+}
+
+async function announceClosedWorkspace(projectId: string): Promise<void> {
+  const t = await getRuntimeTranslator("workspace.switcher")
+  const project = useProjectStore.getState().projects.find((p) => p.id === projectId)
+  const name = project?.name ?? ""
+  if (!project?.isArchived) {
+    toast.error(t("followRemoved", { name }))
+    return
+  }
+  toast.error(t("followArchived", { name }), {
+    action: {
+      label: t("followArchivedManage"),
+      onClick: () => requestWorkspaceDialog("manage", { workspaceId: projectId }),
+    },
+  })
+}
 
 /**
  * Follow `session` into its workspace and guild, focus it through `select`,
  * and ask the conversation list to show its row. `session` may be unknown
  * (the row could not be read): the id is still focused, with nothing to
- * follow.
+ * follow. `false` when its workspace cannot be opened
+ * ({@link followSessionWorkspace}): nothing was focused, so there is nothing to
+ * route to either.
  */
 export function focusSession(
   session: Pick<ChatSession, "projectId" | "kind" | "teamId"> | undefined,
   id: string,
   select: (id: string) => void
-): void {
-  if (session?.projectId) {
-    const projectState = useProjectStore.getState()
-    if (session.projectId !== projectState.activeProjectId) {
-      projectState.setActiveProject(session.projectId)
-    }
-  }
+): boolean {
+  if (!followSessionWorkspace(session)) return false
   if (session) useUIStore.getState().setSelectedGuild(guildFromSession(session))
   select(id)
   useUIStore.getState().requestConversationReveal(id)
+  return true
 }
 
 /**
@@ -55,13 +93,13 @@ export function focusSession(
  * first (a missing or unreadable row still focuses the id) and focuses it in
  * the chat store.
  */
-export async function focusSessionInItsWorkspace(sessionId: string): Promise<void> {
+export async function focusSessionInItsWorkspace(sessionId: string): Promise<boolean> {
   const [{ useChatStore }, { getSession }] = await Promise.all([
     import("@/stores/chat"),
     import("@/lib/db/sessions"),
   ])
   const session = await getSession(sessionId).catch(() => undefined)
-  focusSession(session ?? undefined, sessionId, (id) =>
+  return focusSession(session ?? undefined, sessionId, (id) =>
     useChatStore.getState().setActiveSession(id)
   )
 }

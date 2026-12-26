@@ -42,6 +42,7 @@ import {
   type AgentThreadNode,
 } from "@/lib/agent/thread-browser"
 import { inFlightSessionIds } from "@/lib/chat/aggregate-run-state"
+import { followSessionWorkspace } from "@/lib/chat/focus-session"
 import { cn } from "@/lib/utils"
 import { useChatStore } from "@/stores/chat"
 import { useProjectStore } from "@/stores/project/project-store"
@@ -135,10 +136,7 @@ export function AgentThreadBrowser() {
   const runningCount = useMemo(() => countRunning(forest), [forest])
 
   const openNode = (node: AgentThreadNode) => {
-    const projectStore = useProjectStore.getState()
-    if (node.session.projectId && node.session.projectId !== projectStore.activeProjectId) {
-      projectStore.setActiveProject(node.session.projectId)
-    }
+    if (!followSessionWorkspace(node.session)) return
     useUIStore.getState().setSelectedGuild({ kind: "dm" })
     useChatStore.getState().setActiveSession(node.session.id)
     setOpen(false)

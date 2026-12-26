@@ -70,7 +70,9 @@ export function OriginSection({ item, task }: OriginSectionProps) {
           variant="outline"
           className="h-7 text-xs"
           onClick={() =>
-            void focusSessionInItsWorkspace(authoringSessionId).then(() => router.push("/"))
+            void focusSessionInItsWorkspace(authoringSessionId).then((opened) => {
+              if (opened) router.push("/")
+            })
           }
           data-testid="origin-open-conversation"
         >

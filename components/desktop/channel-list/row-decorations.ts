@@ -37,13 +37,13 @@ export interface RowDecorationSources {
   /** Which metadata fields the row shows, in order. */
   metadataFields: readonly ConversationSidebarMetadata[]
   /**
-   * The workspace the list browses (`null` = every workspace is on screen as
-   * its own section, or there is only one). A row of another workspace only
-   * reaches such a list through a search across workspaces, and opening it
-   * switches the workspace — so it names its workspace whatever
+   * The workspace whose rows need no label (`null` = none does: every workspace
+   * is on screen as its own section, or there is only one). A row of another
+   * workspace only reaches such a list through a search across workspaces, and
+   * opening it switches the workspace — so it names its workspace whatever
    * `metadataFields` says, before the click rather than after.
    */
-  browseWorkspaceId?: string | null
+  homeWorkspaceId?: string | null
   /** Settings → Conversation → "custom icons". Off = no avatars at all. */
   showCustomIcons: boolean
   /**
@@ -121,9 +121,7 @@ export function createRowDecorations(sources: RowDecorationSources): RowDecorati
 
   const isForeign = (session: ChatSession): boolean =>
     Boolean(
-      sources.browseWorkspaceId &&
-      session.projectId &&
-      session.projectId !== sources.browseWorkspaceId
+      sources.homeWorkspaceId && session.projectId && session.projectId !== sources.homeWorkspaceId
     )
 
   const computeMetadata = (session: ChatSession): SessionRowMetadataItem[] => {

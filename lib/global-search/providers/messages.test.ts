@@ -50,6 +50,7 @@ describe("toChatSearchQuery", () => {
       includeArchived: true,
       includeScopedAsides: true,
       projectId: "p9",
+      includeUnscoped: true,
       collapseBySession: true,
       roles: ["user"],
       after: new Date(2026, 7, 1).getTime(),
@@ -68,7 +69,8 @@ describe("toChatSearchQuery", () => {
     const widened = makeProviderInput("needle workspace:all", {
       ctx: makeTestContext({ scope: "messages" }),
     })
-    expect(toChatSearchQuery(widened.query, widened.ctx, 5).projectId).toBeUndefined()
+    expect(toChatSearchQuery(widened.query, widened.ctx, 5)).not.toHaveProperty("projectId")
+    expect(toChatSearchQuery(widened.query, widened.ctx, 5)).not.toHaveProperty("includeUnscoped")
   })
 })
 

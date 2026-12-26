@@ -121,6 +121,22 @@ it("navigates across projects and promotes a completed child as a new task snaps
   expect(setActiveSession).toHaveBeenCalledWith("promoted-1")
 })
 
+it("stays open on a thread whose workspace is archived", () => {
+  setActiveProject.mockReturnValueOnce(false)
+  forest = [
+    {
+      session: { id: "p-1", title: "Elsewhere", kind: "direct", projectId: "archived" },
+      children: [],
+      running: false,
+    } as never,
+  ]
+  renderBrowser()
+  fireEvent.click(screen.getByRole("button", { name: "Browse agent threads" }))
+  fireEvent.click(screen.getByText("Elsewhere"))
+  expect(setActiveProject).toHaveBeenCalledWith("archived")
+  expect(setActiveSession).not.toHaveBeenCalled()
+})
+
 it("badges the running-child count on the segment, shows running state, and blocks promotion", () => {
   forest = [
     parentWith({

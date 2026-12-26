@@ -150,6 +150,7 @@ import { whenSeeded } from "@/lib/db/schema"
 import { openSessionForReading } from "@/lib/chat/unread-marker"
 import { listCharacters } from "@/lib/db/characters"
 import { getTeam } from "@/lib/db/teams"
+import { followSessionWorkspace } from "@/lib/chat/focus-session"
 import { guildFromSession } from "@/lib/chat/session-guild"
 import { useGuildSessionReconcile } from "@/hooks/shell/use-guild-session-reconcile"
 import { MobileWelcomeModelNotice } from "@/components/mobile/chat/welcome-model-notice"
@@ -159,7 +160,6 @@ import {
   needsCrossWorkspaceSessions,
   resolveConversationSearchOptions,
 } from "@/lib/chat/conversation-search-scope"
-import { useProjectStore } from "@/stores/project/project-store"
 import { NewChatExecutionPicker } from "@/components/chat/new-chat-execution-picker"
 import { useNewChatExecution } from "@/hooks/chat/use-new-chat-execution"
 import { loggers } from "@cognia/logging"
@@ -702,18 +702,17 @@ export function AppShellMobile() {
     [requestChatHome]
   )
 
-  const switchToSession = (id: string, { closeNav }: { closeNav: boolean }) => {
+  const switchToSession = (id: string, { closeNav }: { closeNav: boolean }): boolean => {
     const target = sessions.find((s) => s.id === id)
     // Follow the conversation into its workspace before focusing it — see the
-    // desktop counterpart in `desktop-chat-workspace.tsx`.
-    if (target?.projectId) {
-      const { activeProjectId, setActiveProject } = useProjectStore.getState()
-      if (target.projectId !== activeProjectId) setActiveProject(target.projectId)
-    }
+    // desktop counterpart in `desktop-chat-workspace.tsx`. One that cannot be
+    // opened leaves the pane, and the drawer, where they are.
+    if (!followSessionWorkspace(target)) return false
     select(id)
-    if (!target) return
+    if (!target) return true
     setSelectedGuild(guildFromSession(target))
     if (closeNav) setNavOpen(false)
+    return true
   }
   // Picking a conversation (a row, the palette, the welcome's Continue)
   // shows it: the drawer gets out of the way.

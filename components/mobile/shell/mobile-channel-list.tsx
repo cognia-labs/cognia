@@ -51,7 +51,9 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react"
 import { useTimeZone, useTranslations } from "next-intl"
 import { useRouter } from "next/navigation"
+import { browsedUnreadScope } from "@/hooks/shell/use-guild-unread"
 import { useBulkMoveSessionWorkspace } from "@/hooks/workspace/use-move-session-workspace"
+import { useWorkspaceNames } from "@/hooks/workspace/use-workspace-names"
 import {
   ArchiveIcon,
   ChevronRightIcon,
@@ -108,6 +110,7 @@ import {
 } from "@/lib/chat/conversation-grouping"
 import { isChatsScopeGroup } from "@/lib/chat/conversation-group-preview"
 import {
+  conversationReach,
   conversationSectionKey,
   inBrowsedWorkspace,
   UNGROUPED_ID,
@@ -115,7 +118,6 @@ import {
   type DateBucket,
 } from "@/lib/chat/conversation-list-model"
 import {
-  needsCrossWorkspaceSessions,
   resolveConversationSearchOptions,
   type ResolvedConversationSearchOptions,
 } from "@/lib/chat/conversation-search-scope"
@@ -171,15 +173,19 @@ export interface MobileChannelListProps {
    */
   isLoadingSessions?: boolean
   activeSessionId: string | null
-  /** Open a conversation the user picked — the shell also puts the drawer away. */
-  onSelect: (id: string) => void
+  /**
+   * Open a conversation the user picked — the shell also puts the drawer away,
+   * unless it answers `false`: the conversation cannot be opened, and the list
+   * stays for the reader to pick another.
+   */
+  onSelect: (id: string) => boolean | void
   /**
    * Switch the open conversation without putting the drawer away: the row
    * actions' "open what takes its place" after archiving or deleting the open
    * conversation, and an archive undo reopening it. The user is still working
    * in the list then. Absent → `onSelect`.
    */
-  onSelectInPlace?: (id: string) => void
+  onSelectInPlace?: (id: string) => boolean | void
   /**
    * A group chat's "+": its welcome, where the first message starts the
    * conversation in that group chat (ADR-0270 §5). The shell also puts the
@@ -385,14 +391,7 @@ function MobileChannelListBody({
   // Group axes the pure model can't resolve on its own.
   const projects = useProjectStore((s) => s.projects)
   const activeProjectId = useProjectStore((s) => s.activeProjectId)
-  const workspaceGroups = useMemo(
-    () => projects.map((p) => ({ id: p.id, name: p.name })),
-    [projects]
-  )
-  const workspaceNameById = useMemo(
-    () => new Map(projects.map((p) => [p.id, p.name])),
-    [projects]
-  )
+  const { groups: workspaceGroups, byId: workspaceNameById } = useWorkspaceNames()
   const agentGroups = useMemo(
     () => characters.map((c) => ({ id: c.id, name: c.name })),
     [characters]
@@ -422,6 +421,10 @@ function MobileChannelListBody({
   // workspace loads them all (`needsCrossWorkspaceSessions`), but that reach is
   // the query's — with nothing typed the list and its counts stay here.
   const browseWorkspaceId = groupBy === "workspace" ? null : (activeProjectId ?? null)
+  // Whose rows need no workspace name. Search results are one flat list, so
+  // there a list grouped by workspace has no header left to say whose a row is:
+  // the active workspace is home.
+  const homeWorkspaceId = searching ? (activeProjectId ?? null) : browseWorkspaceId
   const browsedSessions = useMemo(
     () =>
       browseWorkspaceId
@@ -429,12 +432,19 @@ function MobileChannelListBody({
         : exposedSessions,
     [exposedSessions, browseWorkspaceId]
   )
-  const viewSessions = useMemo(
+  // What the filters choose among: the rows on this side of the archive split,
+  // or everything a typed query may reach.
+  const filterableSessions = useMemo(
     () =>
-      browsedSessions.filter((s) =>
-        view === "archived" ? s.archivedAt != null : s.archivedAt == null
-      ),
-    [browsedSessions, view]
+      conversationReach(exposedSessions, {
+        query,
+        view,
+        browseWorkspaceId,
+        activeWorkspaceId: activeProjectId,
+        searchIncludesArchived: searchOptions.includeArchived,
+        searchIncludesAllWorkspaces: searchOptions.workspace === "all",
+      }).pool,
+    [exposedSessions, query, view, browseWorkspaceId, activeProjectId, searchOptions]
   )
   // Every archived conversation the list browses (the active workspace, or
   // every workspace when the list is grouped by them): the Archived tab's
@@ -446,7 +456,7 @@ function MobileChannelListBody({
     [browsedSessions]
   )
   const filterController = useConversationFilterController({
-    sessions: viewSessions,
+    sessions: filterableSessions,
     workspaces: workspaceGroups,
     // Folders are frozen inside the archive (ADR-0213): the archived view has
     // no folder sections, so it offers no Folder facet either.
@@ -593,7 +603,7 @@ function MobileChannelListBody({
   // workspace when the list is grouped by them.
   const archiveScopeLabel = browseWorkspaceId
     ? workspaceNameById.get(browseWorkspaceId)
-    : needsCrossWorkspaceSessions(groupBy, searchOptions)
+    : browsedUnreadScope(groupBy, searchOptions, activeProjectId).kind === "all-workspaces"
       ? tArchiveScope("scopeAllWorkspaces")
       : undefined
 
@@ -959,7 +969,7 @@ function MobileChannelListBody({
               character={session.characterId ? characterById.get(session.characterId) : undefined}
               team={session.teamId ? teamById.get(session.teamId) : undefined}
               workspaceName={session.projectId ? workspaceNameById.get(session.projectId) : undefined}
-              foreignWorkspace={!inBrowsedWorkspace(session, browseWorkspaceId)}
+              foreignWorkspace={!inBrowsedWorkspace(session, homeWorkspaceId)}
               runtimeRef={recordedRuntimeRef(sessionRuntimeRefs, session.id)}
               settings={rowSettings}
               markArchived={mixedKinds}
@@ -1004,7 +1014,7 @@ function MobileChannelListBody({
       characterById,
       teamById,
       workspaceNameById,
-      browseWorkspaceId,
+      homeWorkspaceId,
       sessionRuntimeRefs,
       rowSettings,
       renaming,

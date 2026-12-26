@@ -116,6 +116,7 @@ jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, vars?: Record<string, unknown>) => {
     const map: Record<string, string> = {
       search: "Search",
+      archivedName: `${vars?.name ?? ""} (archived)`,
       searchAria: "Search aria",
       needsYou: "Needs you",
       working: "Working",
@@ -529,6 +530,22 @@ describe("<MobileChannelList />", () => {
       expect(setGroupCollapsed).toHaveBeenCalledWith("workspace:w2", false)
     })
 
+    it("says in a workspace group's name that the workspace is archived", () => {
+      conversationSidebar = { groupBy: "workspace" }
+      useProjectStore.setState({
+        projects: [
+          { id: "w1", name: "Alpha" },
+          { id: "w2", name: "Beta", isArchived: true },
+        ] as unknown as Project[],
+        activeProjectId: "w1",
+        loaded: true,
+      })
+      renderList({ sessions: [baseSession("there", { title: "There", projectId: "w2" })] })
+      expect(screen.getByTestId("mobile-channel-group-workspace:w2")).toHaveTextContent(
+        "Beta (archived)"
+      )
+    })
+
     it("labels the leftovers generically when grouping by agent", () => {
       conversationSidebar = { groupBy: "agent" }
       renderList({ sessions: [baseSession("loose", { title: "Loose" })] })
@@ -896,6 +913,39 @@ describe("<MobileChannelList />", () => {
           "swipe-action-archive"
         )
       ).toHaveTextContent("Unarchive")
+    })
+
+    it("grouped by workspace, searches this one unless told to reach them all", async () => {
+      const workspaceRows = [
+        baseSession("here", { title: "Here plan", projectId: "w1" }),
+        baseSession("shared", { title: "Shared plan" }),
+        baseSession("there", { title: "There plan", projectId: "w2" }),
+      ]
+      useProjectStore.setState({
+        projects: [
+          { id: "w1", name: "Alpha" },
+          { id: "w2", name: "Beta" },
+        ] as unknown as Project[],
+        activeProjectId: "w1",
+        loaded: true,
+      })
+      conversationSidebar = { groupBy: "workspace", search: { workspace: "current" } }
+      const user = userEvent.setup()
+      const { unmount } = renderList({ sessions: workspaceRows })
+      await user.type(screen.getByTestId("mobile-channel-search"), "plan")
+      await waitFor(() =>
+        expect(screen.getByTestId("mobile-channel-row-shared")).toBeInTheDocument()
+      )
+      expect(screen.getByTestId("mobile-channel-row-here")).toBeInTheDocument()
+      expect(screen.queryByTestId("mobile-channel-row-there")).toBeNull()
+      unmount()
+
+      conversationSidebar = { groupBy: "workspace", search: { workspace: "all" } }
+      renderList({ sessions: workspaceRows })
+      await user.type(screen.getByTestId("mobile-channel-search"), "plan")
+      // One flat list: with no header above it, the row itself says whose it is.
+      expect(await screen.findByTestId("mobile-channel-row-there")).toHaveTextContent("Beta")
+      expect(screen.getByTestId("mobile-channel-row-here")).not.toHaveTextContent("Alpha")
     })
 
     it("keeps a search inside the view when the archive reach is off", async () => {

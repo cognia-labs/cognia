@@ -40,11 +40,7 @@ import {
   type UseChatHistorySearchResult,
 } from "@/hooks/chat/use-chat-history-search"
 import { useDebouncedCallback } from "@/hooks/workflow/use-debounced-callback"
-import { resolveConversationGroupBy } from "@/lib/chat/conversation-grouping"
-import {
-  needsCrossWorkspaceSessions,
-  resolveConversationSearchOptions,
-} from "@/lib/chat/conversation-search-scope"
+import { resolveConversationSearchOptions } from "@/lib/chat/conversation-search-scope"
 import { listCharacters } from "@/lib/db/characters"
 import { listUnreadSessionStates, type SessionStateRow } from "@/lib/db/session-state"
 import { listTeams } from "@/lib/db/teams"
@@ -167,14 +163,14 @@ export function MobileChannelListSourceProvider({
     () => resolveConversationSearchOptions(sidebarSettings),
     [sidebarSettings]
   )
-  const groupBy = resolveConversationGroupBy(sidebarSettings)
   const view = useUIStore((s) => s.channelListView)
   const activeProjectId = useProjectStore((s) => s.activeProjectId)
   const contentSearch = useChatHistorySearch(query, {
     enabled: searchOptions.content,
-    projectId: needsCrossWorkspaceSessions(groupBy, searchOptions)
-      ? undefined
-      : (activeProjectId ?? undefined),
+    // The query's own reach, however the list is grouped, with the
+    // conversations of no workspace that every workspace lists.
+    projectId: searchOptions.workspace === "all" ? undefined : (activeProjectId ?? undefined),
+    includeUnscoped: true,
     includeArchived: searchOptions.includeArchived || view === "archived",
     archivedFilter: searchOptions.includeArchived
       ? "all"

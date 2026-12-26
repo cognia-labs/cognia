@@ -57,6 +57,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/co
 import { useIsNarrow, useMediaQuery, useRangeSelection, useEdgeResize } from "@/hooks/ui"
 import { useEdgeSwipe } from "@/hooks/ui/use-edge-swipe"
 import { useBulkMoveSessionWorkspace } from "@/hooks/workspace/use-move-session-workspace"
+import { useWorkspaceNames } from "@/hooks/workspace/use-workspace-names"
 import { jumpToSessionMessage } from "@/lib/chat/cross-session-jump"
 import {
   contentHitsBySession,
@@ -127,7 +128,7 @@ import {
 } from "@/components/shell/sidebar-guild-sections"
 import {
   aggregateGuildUnread,
-  ALL_WORKSPACES_SCOPE,
+  browsedUnreadScope,
   type GuildUnreadScope,
 } from "@/hooks/shell/use-guild-unread"
 import { NavigationIcon, TeamNavigationIcon } from "@/components/shell/navigation-icon"
@@ -185,6 +186,7 @@ import type {
 } from "@cognia/agent-config-types"
 import {
   buildConversationSections,
+  conversationReach,
   conversationSectionKey,
   dateBucketOrderFor,
   inBrowsedWorkspace,
@@ -211,7 +213,6 @@ import {
 import {
   CONTENT_SEARCH_MIN_QUERY,
   describeConversationSearchScope,
-  needsCrossWorkspaceSessions,
   resolveConversationSearchOptions,
   type ResolvedConversationSearchOptions,
 } from "@/lib/chat/conversation-search-scope"
@@ -635,7 +636,11 @@ interface Props {
   loading?: boolean
   onRetryLoad?: () => void
   activeSessionId: string | null
-  onSelect: (id: string) => void
+  /**
+   * Open a conversation. `false` when it was refused (its workspace is
+   * archived): nothing opened, so nothing that depends on it follows.
+   */
+  onSelect: (id: string) => boolean | void
   onNewDirect: () => void
   onNewTeamConversation: (teamId: string) => void
   onDelete: (id: string) => void | Promise<unknown>
@@ -809,8 +814,9 @@ export function ChannelList(props: Props) {
   const { onSelect } = props
   const handleSelect = useCallback(
     (id: string) => {
-      onSelect(id)
-      if (isNarrow) setOpenMobile(false)
+      const opened = onSelect(id)
+      if (isNarrow && opened !== false) setOpenMobile(false)
+      return opened
     },
     [onSelect, isNarrow]
   )
@@ -1071,7 +1077,7 @@ function ChannelListBodyImpl({
    * drawer, and slamming it shut after each archive interrupted it. Absent
    * (the rail, which never closes), `onSelect` serves both.
    */
-  onSelectInPlace?: (id: string) => void
+  onSelectInPlace?: (id: string) => boolean | void
   /**
    * Title-bar outlet for the header, or `null` to draw it inline. Only the
    * desktop rail passes one; the mobile Sheet keeps its header where it is.
@@ -1301,14 +1307,6 @@ function ChannelListBodyImpl({
   // The order the date headers run in — where a held (hovered) group slots a
   // run the live list only just grew. A module constant per sort.
   const dateBucketOrder = dateBucketOrderFor(sortBy)
-  // Which workspaces the *content* index is asked about — the same reach the
-  // session list is loaded with, so title hits and message hits never disagree
-  // about which conversations exist.
-  const crossWorkspaceReach = useMemo(
-    () => needsCrossWorkspaceSessions(groupBy, searchOptions),
-    [groupBy, searchOptions]
-  )
-  const scopeProjectId = crossWorkspaceReach ? undefined : (activeProjectId ?? undefined)
   // What the list *browses*: the active workspace, unless the grouping is by
   // workspace. A search told to reach every workspace loads them all, but that
   // reach is the query's — with nothing typed the list, its counts, "mark all
@@ -1328,15 +1326,16 @@ function ChannelListBodyImpl({
   // The browsing reach as a guild-unread scope, for the scope headers' "mark
   // all read" — it clears exactly what these rows could show.
   const listUnreadScope = useMemo<GuildUnreadScope>(
-    () =>
-      browseWorkspaceId === null && crossWorkspaceReach
-        ? ALL_WORKSPACES_SCOPE
-        : { kind: "workspace", projectId: activeProjectId ?? null },
-    [browseWorkspaceId, crossWorkspaceReach, activeProjectId]
+    () => browsedUnreadScope(groupBy, searchOptions, activeProjectId),
+    [groupBy, searchOptions, activeProjectId]
   )
   const contentSearch = useChatHistorySearch(query, {
     enabled: searchOptions.content,
-    projectId: scopeProjectId,
+    // The query's own reach, however the list is grouped — the same workspaces
+    // the title hits come from (`conversationReach`), with the conversations of
+    // no workspace that every workspace lists.
+    projectId: searchOptions.workspace === "all" ? undefined : (activeProjectId ?? undefined),
+    includeUnscoped: true,
     // Restrict candidate collection to the view's archive partition unless the
     // user explicitly widened search across both active and archived history.
     includeArchived: searchOptions.includeArchived || view === "archived",
@@ -1374,14 +1373,7 @@ function ChannelListBodyImpl({
   // A failed content query is its own line: "refine your search" would send
   // the reader after a query that was never the problem.
   const contentFailed = searchOptions.content && contentSearch.error !== null
-  const workspaceGroups = useMemo(
-    () => projects.map((p) => ({ id: p.id, name: p.name })),
-    [projects]
-  )
-  const workspaceById = useMemo(
-    () => new Map(projects.map((project) => [project.id, project.name])),
-    [projects]
-  )
+  const { groups: workspaceGroups, byId: workspaceById } = useWorkspaceNames()
   const agentGroups = useMemo(
     () => (characters ?? []).map((c) => ({ id: c.id, name: c.name })),
     [characters]
@@ -1415,13 +1407,24 @@ function ChannelListBodyImpl({
   // the UI store (layout state, like the archive view) so the choice survives
   // reloads; presets ride in the settings blob so they follow the profile. The
   // chip row below keeps a narrowed list from ever looking like a lost one.
-  const viewSessions = useMemo(
+  //
+  // The candidates are the rows the filters narrow: this side of the archive
+  // split, or everything a typed query may reach.
+  const filterableSessions = useMemo(
     () =>
-      browsed.filter((s) => (view === "archived" ? s.archivedAt != null : s.archivedAt == null)),
-    [browsed, view]
+      conversationReach(filtered, {
+        query,
+        view,
+        browseWorkspaceId,
+        activeWorkspaceId: activeProjectId,
+        searchIncludesArchived: searchOptions.includeArchived,
+        searchIncludesAllWorkspaces: searchOptions.workspace === "all",
+        pinnedLeadId: petConversationId,
+      }).pool,
+    [filtered, query, view, browseWorkspaceId, activeProjectId, searchOptions, petConversationId]
   )
   const filterController = useConversationFilterController({
-    sessions: viewSessions,
+    sessions: filterableSessions,
     workspaces: workspaceGroups,
     folders: modelFolders,
     characters: characters ?? undefined,
@@ -1689,6 +1692,10 @@ function ChannelListBodyImpl({
   // the same objects for the same answer — see `row-decorations.ts` for why
   // that is what keeps the memoized rows from re-rendering. Computed lazily,
   // per rendered row: a collapsed group or a windowed-away row costs nothing.
+  const searching = query.trim().length > 0
+  // Search results are one flat list, so there a list grouped by workspace has
+  // no header left to say whose a row is: the active workspace is home.
+  const homeWorkspaceId = searching ? (activeProjectId ?? null) : browseWorkspaceId
   const decorations = useMemo(
     () =>
       createRowDecorations({
@@ -1696,7 +1703,7 @@ function ChannelListBodyImpl({
         teamById,
         workspaceNameById: workspaceById,
         metadataFields,
-        browseWorkspaceId,
+        homeWorkspaceId,
         showCustomIcons,
         // In the merged rail a team session already sits under its squad's
         // section header, which carries the squad's avatar and name —
@@ -1723,7 +1730,7 @@ function ChannelListBodyImpl({
       teamById,
       workspaceById,
       metadataFields,
-      browseWorkspaceId,
+      homeWorkspaceId,
       showCustomIcons,
       merged,
       defaultModel,
@@ -1884,7 +1891,6 @@ function ChannelListBodyImpl({
   // (sidebar audit item 11). Otherwise the folder opens for renaming in place.
   // Resolves like `handleNewFolderWith`, so a cancelled dialog keeps a bulk
   // selection for another try.
-  const searching = query.trim().length > 0
   const [folderNameRequest, setFolderNameRequest] = useState<{
     ids: readonly string[]
     resolve: (ok: boolean) => void
@@ -1935,7 +1941,7 @@ function ChannelListBodyImpl({
   }, [contentHits, contentOnlyIds])
   const openRow = useCallback(
     (id: string) => {
-      onSelect(id)
+      if (onSelect(id) === false) return
       const { hits, onlyIds } = contentHitsRef.current
       const hit = onlyIds.has(id) ? hits.get(id) : undefined
       if (!hit?.messageId) return
@@ -3170,6 +3176,9 @@ function ChannelListBodyImpl({
                   onMoveTeam={moveTeam}
                   collapsed={teamsCollapsed}
                   onToggleCollapsed={toggleTeams}
+                  // The archive's rows carry no unread state, so its scope rows
+                  // offer nothing to clear in the active list (ADR-0213).
+                  showMarkRead={view === "active"}
                 />
                 {/* Folded, the band is exactly "where the list is scoped" — one
                     row. Creating a team is a settings trip, not something the
@@ -3194,7 +3203,7 @@ function ChannelListBodyImpl({
           scopeLabel={
             browseWorkspaceId
               ? workspaceById.get(browseWorkspaceId)
-              : crossWorkspaceReach
+              : listUnreadScope.kind === "all-workspaces"
                 ? tArchiveScope("scopeAllWorkspaces")
                 : undefined
           }

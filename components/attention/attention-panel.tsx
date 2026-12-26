@@ -82,7 +82,8 @@ function AttentionRow({
   const openChatSession = () => {
     const sessionId = item.sessionId
     if (!sessionId) return
-    void focusSessionInItsWorkspace(sessionId).then(() => {
+    void focusSessionInItsWorkspace(sessionId).then((opened) => {
+      if (!opened) return
       router.push(CHAT_ROUTE)
       onNavigated()
     })

@@ -105,7 +105,7 @@ describe("createRowDecorations", () => {
             ["w1", "Alpha"],
             ["w2", "Beta"],
           ]),
-          browseWorkspaceId: "w1",
+          homeWorkspaceId: "w1",
         })
       )
       // A search across workspaces brought it here; opening it switches.
@@ -125,7 +125,7 @@ describe("createRowDecorations", () => {
         sources({
           metadataFields: [],
           workspaceNameById: new Map([["w2", "Beta"]]),
-          browseWorkspaceId: "w1",
+          homeWorkspaceId: "w1",
         })
       )
       expect(bare.metadataFor(session("far", { projectId: "w2" }))).toEqual([

@@ -20,6 +20,11 @@ jest.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(mockSearch),
 }))
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn(), info: jest.fn() } }))
+const mockFocusSession = jest.fn<Promise<boolean>, [string]>()
+jest.mock("@/lib/chat/focus-session", () => ({
+  CHAT_ROUTE: "/",
+  focusSessionInItsWorkspace: (id: string) => mockFocusSession(id),
+}))
 const mockTransportCall = jest.fn()
 jest.mock("@/lib/tauri/transport-instance", () => ({
   transport: { call: (...args: unknown[]) => mockTransportCall(...args) },
@@ -442,6 +447,23 @@ describe("blocked work (N02)", () => {
     show([blocked({ kind: "scheduled_task", taskId: "t", needsApproval: true })])
     expect(screen.getByText("Stopped because a step needs your approval")).toBeInTheDocument()
     expect(screen.queryByText("The last run failed")).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ["goes to the chat of a goal", true],
+    ["stays here when the goal's chat cannot be opened", false],
+  ])("%s", async (_name, opened) => {
+    mockFocusSession.mockResolvedValue(opened)
+    show([
+      blocked({
+        kind: "goal",
+        goal: { id: "g", sessionId: "s-goal", status: "paused" },
+      } as unknown as Parameters<typeof blocked>[0]),
+    ])
+    fireEvent.click(screen.getByRole("button", { name: "Open goal" }))
+    await waitFor(() => expect(mockFocusSession).toHaveBeenCalledWith("s-goal"))
+    await act(async () => {})
+    expect(mockPush.mock.calls).toEqual(opened ? [["/"]] : [])
   })
 
   it("opens the Host's task in the Host's schedule (N06)", () => {

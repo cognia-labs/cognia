@@ -14,7 +14,7 @@ import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layo
 import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"
 import { useSideChatRequestStore } from "@/stores/chat/side-chat-request-store"
 import { useChatStore } from "@/stores/chat"
-import { useProjectStore } from "@/stores/project/project-store"
+import { followSessionWorkspace } from "@/lib/chat/focus-session"
 import { withScopedAsides } from "@/lib/chat/session-exposure"
 import { jumpToSessionMessage } from "@/lib/chat/cross-session-jump"
 
@@ -42,9 +42,7 @@ export async function revealSideChat(
   ) {
     return false
   }
-  if (parent.projectId && useProjectStore.getState().activeProjectId !== parent.projectId) {
-    useProjectStore.getState().setActiveProject(parent.projectId)
-  }
+  if (!followSessionWorkspace(parent)) return false
   if (useChatStore.getState().activeSessionId !== parentId) {
     useChatStore.getState().setActiveSession(parentId)
   }

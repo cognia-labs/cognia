@@ -22,8 +22,9 @@ export async function openPetActivity(
   if (!row) return false
   const conversationId = activityConversationId(rowId)
   if (conversationId !== null) {
-    await focusSessionInItsWorkspace(conversationId)
-    navigate("/")
+    // Refused (its workspace is archived): the main window still comes forward,
+    // because the reason is told there.
+    if (await focusSessionInItsWorkspace(conversationId)) navigate("/")
     await showMainWindow()
     return true
   }

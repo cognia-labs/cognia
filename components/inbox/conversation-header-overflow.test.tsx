@@ -99,7 +99,7 @@ jest.mock("@/hooks/chat/use-sessions", () => ({
     return { select: mockSelect }
   },
 }))
-const mockFocusSession = jest.fn()
+const mockFocusSession = jest.fn((..._args: unknown[]) => true)
 jest.mock("@/lib/chat/focus-session", () => ({
   focusSession: (...args: unknown[]) => mockFocusSession(...args),
 }))
@@ -312,6 +312,15 @@ describe("ConversationHeaderOverflow", () => {
     await userEvent.click(screen.getByTestId("conversation-header-open-in-chat"))
     await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/"))
     expect(mockFocusSession).toHaveBeenCalledWith(undefined, "s1", mockSelect)
+  })
+
+  it("stays put when the conversation's workspace cannot be opened", async () => {
+    mockGetSession.mockResolvedValueOnce({ id: "s1", projectId: "archived", kind: "direct" })
+    mockFocusSession.mockReturnValueOnce(false)
+    renderOverflow()
+    await userEvent.click(screen.getByTestId("conversation-header-open-in-chat"))
+    await waitFor(() => expect(mockFocusSession).toHaveBeenCalled())
+    expect(mockPush).not.toHaveBeenCalled()
   })
 
   it("renders the last-inbound chip inside the status group", () => {

@@ -122,7 +122,9 @@ export function NeedsMeCenter() {
 
   const openChatSession = (sessionId: string) => {
     void import("@/lib/chat/focus-session").then(({ CHAT_ROUTE, focusSessionInItsWorkspace }) =>
-      focusSessionInItsWorkspace(sessionId).then(() => router.push(CHAT_ROUTE))
+      focusSessionInItsWorkspace(sessionId).then((opened) => {
+        if (opened) router.push(CHAT_ROUTE)
+      })
     )
   }
 

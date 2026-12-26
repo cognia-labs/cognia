@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button"
 import { StateCard } from "@/components/inbox/state/state-card"
 import { PageLoading } from "@/components/ui/loading-states"
 import { useSessions } from "@/hooks/chat/use-sessions"
-import { focusSession } from "@/lib/chat/focus-session"
+import { CHAT_ROUTE, focusSession } from "@/lib/chat/focus-session"
 import { resolveConversationLinkSession } from "@/lib/connectors/session-bindings"
 import { buildSessionHref } from "@/lib/chat/message-permalink"
 import { isTauri } from "@/lib/tauri"
@@ -39,8 +39,10 @@ function ConversationInner() {
 
   useEffect(() => {
     if (!conversationKey || !session) return
-    focusSession(session, session.id, select)
-    router.replace(`/${buildSessionHref(session.id, messageId)}`)
+    // Refused (its workspace is archived, and that has been said): the chat page
+    // as it was, not a link to a conversation that cannot open.
+    const opened = focusSession(session, session.id, select)
+    router.replace(opened ? `/${buildSessionHref(session.id, messageId)}` : CHAT_ROUTE)
   }, [conversationKey, session, messageId, router, select])
 
   // When a paired browser lands on a freshly created or newly opened group

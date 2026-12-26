@@ -18,7 +18,7 @@ import userEvent from "@testing-library/user-event"
 
 import { RunArtifactLinks } from "./run-artifact-links"
 
-const focusInWorkspace = jest.fn(async (_sessionId: string) => undefined)
+const focusInWorkspace = jest.fn(async (_sessionId: string) => true)
 jest.mock("@/lib/chat/focus-session", () => ({
   focusSessionInItsWorkspace: (id: string) => focusInWorkspace(id),
 }))

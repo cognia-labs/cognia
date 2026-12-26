@@ -43,7 +43,9 @@ export function RunArtifactLinks({ output, onOpenSession }: RunArtifactLinksProp
         onOpenSession(link.id)
         router.push("/")
       } else {
-        void focusSessionInItsWorkspace(link.id).then(() => router.push("/"))
+        void focusSessionInItsWorkspace(link.id).then((opened) => {
+          if (opened) router.push("/")
+        })
       }
       return
     }

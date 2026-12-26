@@ -6,7 +6,7 @@ import {
   requestPetConversation,
 } from "./open-conversation"
 
-const focusSessionInItsWorkspace = jest.fn(async (_id: string) => {})
+const focusSessionInItsWorkspace = jest.fn(async (_id: string) => true)
 jest.mock("@/lib/chat/focus-session", () => ({
   CHAT_ROUTE: "/",
   focusSessionInItsWorkspace: (id: string) => focusSessionInItsWorkspace(id),
@@ -76,7 +76,7 @@ describe("openPetConversation", () => {
       conversationId: "s2",
       created: true,
     })
-    const focus = jest.fn(async () => {})
+    const focus = jest.fn(async () => true)
     await openPetConversation({ navigate: jest.fn(), focus })
     expect(ensurePetConversation).toHaveBeenCalled()
     expect(focus).toHaveBeenCalledWith("s2")

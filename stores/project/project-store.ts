@@ -156,7 +156,12 @@ interface ProjectState {
     mode?: ProjectRemovalMode,
     confirmedInstallIds?: readonly string[]
   ) => Promise<ProjectRemovalSummary | undefined>
-  setActiveProject: (id: string | null) => void
+  /**
+   * Work in this workspace. `false` when it was refused, because the workspace
+   * is archived or being removed: nothing changed, so a caller that goes on to
+   * open something in it must stop too.
+   */
+  setActiveProject: (id: string | null) => boolean
 
   archiveProject: (id: string) => void
   unarchiveProject: (id: string) => void
@@ -701,10 +706,10 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         set({ activeProjectId: null })
         persistActive(null)
         getPluginEventHooks().dispatchProjectSwitch(null, previousProjectId)
-        return
+        return true
       }
       const target = get().projects.find((p) => p.id === id)
-      if (target && !isSelectable(target)) return
+      if (target && !isSelectable(target)) return false
       if (!target) {
         // An id chosen before the list hydrated is an intent: `load()` keeps it
         // if the workspace exists, and repairs it if not. Once hydrated, an
@@ -714,7 +719,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
         // name a workspace this device has (W04).
         set({ activeProjectId: id })
         getPluginEventHooks().dispatchProjectSwitch(id, previousProjectId)
-        return
+        return true
       }
       set((state) => ({
         activeProjectId: id,
@@ -725,6 +730,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
       persistActive(id)
       persist(id)
       getPluginEventHooks().dispatchProjectSwitch(id, previousProjectId)
+      return true
     },
 
     archiveProject: (id) => {

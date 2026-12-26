@@ -53,11 +53,15 @@ export function toChatSearchQuery(
   limit: number
 ): ChatSearchQuery {
   const f = parsed.filters
+  const currentWorkspaceId = f.workspace === "current" ? ctx.activeProjectId : undefined
   return {
     query: parsed.text,
     limit,
     includeArchived: f.archived === true,
-    projectId: f.workspace === "current" && ctx.activeProjectId ? ctx.activeProjectId : undefined,
+    // A conversation of no workspace belongs to every one of them, as in the
+    // sessions provider: the same query must not find its title and miss its
+    // messages.
+    ...(currentWorkspaceId ? { projectId: currentWorkspaceId, includeUnscoped: true } : {}),
     collapseBySession: ctx.scope === "chats",
     roles: f.roles && f.roles.length > 0 ? f.roles : undefined,
     after: f.after,

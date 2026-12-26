@@ -52,6 +52,7 @@ import type { GuildUnreadScope, UnreadSession } from "./use-guild-unread"
 import {
   ALL_WORKSPACES_SCOPE,
   aggregateGuildUnread,
+  browsedUnreadScope,
   isInGuildUnreadScope,
   loadGuildUnread,
   markGuildRead,
@@ -80,6 +81,32 @@ beforeEach(() => {
 
 const ALL = ALL_WORKSPACES_SCOPE
 const P1: GuildUnreadScope = { kind: "workspace", projectId: "p1" }
+
+describe("browsedUnreadScope", () => {
+  const search = (workspace: "current" | "all") => ({
+    workspace,
+    includeArchived: false,
+    content: true,
+  })
+
+  it("is the active workspace, however far a search reaches", () => {
+    expect(browsedUnreadScope("team", search("current"), "p1")).toEqual(P1)
+    expect(browsedUnreadScope("team", search("all"), "p1")).toEqual(P1)
+    expect(browsedUnreadScope("none", search("all"), "p1")).toEqual(P1)
+  })
+
+  it("is every workspace when the list is grouped by them", () => {
+    expect(browsedUnreadScope("workspace", search("current"), "p1")).toBe(ALL)
+  })
+
+  it("with no active workspace, is whatever the list loaded", () => {
+    expect(browsedUnreadScope("team", search("current"), null)).toEqual({
+      kind: "workspace",
+      projectId: null,
+    })
+    expect(browsedUnreadScope("team", search("all"), null)).toBe(ALL)
+  })
+})
 
 describe("aggregateGuildUnread", () => {
   it("files each unread conversation under its guild and sums the total", () => {
@@ -300,11 +327,14 @@ describe("useGuildUnread", () => {
     expect(screen.getByTestId("probe")).toHaveTextContent("2/1/3")
   })
 
-  it("spans every workspace when the search reaches all of them", () => {
+  it("stays in the active workspace when only a search may reach the others", () => {
+    // That reach loads the other workspaces' rows, but the list does not show
+    // them until something is typed: a badge counting them, and the "mark all
+    // read" behind it, acted on conversations nobody could see.
     seedRead()
     sidebarExtras = { groupBy: "team", search: { workspace: "all" } }
     render(<Probe />)
-    expect(screen.getByTestId("probe")).toHaveTextContent("3/2/5")
+    expect(screen.getByTestId("probe")).toHaveTextContent("2/1/3")
   })
 
   it("counts nothing until the project store has loaded", () => {

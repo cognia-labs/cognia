@@ -27,10 +27,10 @@ import {
   type ReadableParams,
   type SessionLinkLookup,
 } from "@/lib/chat/message-permalink"
+import { followSessionWorkspace } from "@/lib/chat/focus-session"
 import { revealSideChat } from "@/lib/slash-commands/actions/side-chat"
 import { getSessionHistoryMode } from "@/lib/sync/session-history"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
-import { useProjectStore } from "@/stores/project/project-store"
 import { useChatStore } from "@/stores/chat"
 import { useChatViewportStore } from "@/stores/chat/chat-viewport-store"
 
@@ -176,8 +176,11 @@ export function useMessagePermalink({
     }
     if (armedKeyRef.current === key) return
     armedKeyRef.current = key
-    if (navigation.session.projectId) {
-      useProjectStore.getState().setActiveProject(navigation.session.projectId)
+    if (!followSessionWorkspace(navigation.session)) {
+      // The reason has been told: no second "this link leads nowhere".
+      disarm(true)
+      reportJump("unavailable")
+      return
     }
     if (useChatStore.getState().activeSessionId !== navigation.sessionId) {
       useChatStore.getState().setActiveSession(navigation.sessionId)
