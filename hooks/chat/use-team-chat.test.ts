@@ -19,6 +19,7 @@ jest.mock("@/lib/companion/room-send-client", () => ({
 
 import { act, renderHook, waitFor } from "@testing-library/react"
 import { toast } from "sonner"
+import type { ComposerAppendDetail } from "@/lib/chat/composer-append"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 
 const personalHistoryFixture = createDbTestFixture({ seeded: false })
@@ -201,6 +202,7 @@ jest.mock("@/lib/execution/acting-authority", () => ({
 const acquireChatLeaseMock = jest.fn().mockResolvedValue(undefined)
 const releaseChatLeaseMock = jest.fn()
 jest.mock("@/lib/execution/chat-lease", () => ({
+  isChatTurnQueued: () => false,
   acquireChatLease: (...a: unknown[]) => acquireChatLeaseMock(...a),
   releaseChatLease: (...a: unknown[]) => releaseChatLeaseMock(...a),
 }))
@@ -3470,6 +3472,60 @@ describe("useTeamChat — direct-chat parity (steer / lease / per-session)", () 
     })
     expect(chatState.removeSteerEntry).toHaveBeenCalledWith("team-1", "s1")
     expect(getSessionMock).toHaveBeenCalled()
+  })
+
+  it("offers to send what Stop put back in order, and starts with the first", async () => {
+    makeAutoResolveSetup()
+    getSessionMock.mockResolvedValue({ id: "team-1", kind: "team", teamId: "t-1", title: "T" })
+    getTeamMock.mockResolvedValue({
+      id: "t-1",
+      orchestration: "round_robin",
+      members: [],
+      supervisorCharacterId: null,
+    })
+    listCharactersByIdsMock.mockResolvedValue([])
+    routeTurnMock.mockReturnValue([])
+    const info = jest.spyOn(toast, "info").mockReturnValue("notice")
+    const composer = (event: Event) => {
+      const detail = (event as CustomEvent<ComposerAppendDetail>).detail
+      detail.claimed = true
+      detail.onTakeBack?.(async () => true)
+    }
+    window.addEventListener("cognia:composer-append", composer)
+    try {
+      const bubble = (id: string, text: string) => ({
+        id: `row-${id}`,
+        role: "user",
+        parts: [{ type: "text", text }],
+        metadata: { steer: { entryId: id, state: "queued" } },
+      })
+      chatState.messages = [bubble("s1", "first"), bubble("s2", "second")]
+      chatState.steerQueue = [
+        { id: "s1", text: "first" },
+        { id: "s2", text: "second" },
+      ]
+      const { result } = renderHook(() => useTeamChat())
+      await flush()
+      await act(async () => {
+        await result.current.stop("team-1")
+        await flush()
+      })
+      expect(chatState.steerQueue).toEqual([])
+      expect(chatState.replaceSessionMessages).toHaveBeenLastCalledWith("team-1", [])
+
+      chatState.removeSteerEntry.mockClear()
+      const notice = info.mock.calls[0]?.[1] as unknown as { action: { onClick: () => void } }
+      await act(async () => {
+        notice.action.onClick()
+        await new Promise<void>((r) => setTimeout(r, 10))
+      })
+
+      expect(chatState.enqueueSteer.mock.calls.map(([, entry]) => entry.id)).toEqual(["s1", "s2"])
+      expect(chatState.removeSteerEntry.mock.calls[0]).toEqual(["team-1", "s1"])
+    } finally {
+      window.removeEventListener("cognia:composer-append", composer)
+      info.mockRestore()
+    }
   })
 
   it("send() with an explicit sessionId targets that session, not the focused one", async () => {

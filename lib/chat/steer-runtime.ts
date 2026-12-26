@@ -499,11 +499,23 @@ async function restorePayloadOf(
   }
 }
 
+export interface SteerPutBack {
+  /** How many follow-ups went back. */
+  count: number
+  /**
+   * Undo it: take the follow-ups out of the composer and queue them again, each
+   * as it was, in the same order. The caller starts the first one. Resolves
+   * false, with nothing changed, once the person edited or sent what came back.
+   * Absent when they could not be queued as they were (a follow-up from before
+   * a reload has no entry left).
+   */
+  requeue?: () => Promise<boolean>
+}
+
 /**
  * Put undelivered follow-ups back into this conversation's composer — the
  * words, the screenshots and files, the citations, the reply target and the
- * context envelope — and drop their bubbles, in one transcript write. Returns
- * how many went back.
+ * context envelope — and drop their bubbles, in one transcript write.
  *
  * `entries` are the queue entries being returned (already removed from the
  * queue by a Stop, or still in it); their order is the send order. Bubbles of
@@ -517,8 +529,8 @@ export async function putBackPendingSteers(
   sessionId: string,
   entryIds: readonly string[],
   entries: readonly SteerEntry[] = []
-): Promise<number> {
-  if (entryIds.length === 0) return 0
+): Promise<SteerPutBack> {
+  if (entryIds.length === 0) return { count: 0 }
   const byId = new Map(entries.map((entry) => [entry.id, entry]))
   const bubbles = new Map<string, UIMessage>()
   for (const message of useChatStore.getState().sessions[sessionId]?.messages ?? []) {
@@ -538,8 +550,9 @@ export async function putBackPendingSteers(
     payloads.push(payload)
     restored.push(entryId)
   }
-  if (restored.length === 0) return 0
+  if (restored.length === 0) return { count: 0 }
   const merged = mergeComposerRestores(payloads)
+  const composer: { takeBack?: () => Promise<boolean> } = {}
   if (!isEmptyComposerRestore(merged)) {
     const claimed = dispatchComposerAppend({
       sessionId,
@@ -549,13 +562,16 @@ export async function putBackPendingSteers(
       ...(merged.replyTo ? { replyTo: merged.replyTo } : {}),
       carried: merged.carried,
       missing: merged.missing,
+      onTakeBack: (takeBack) => {
+        composer.takeBack = takeBack
+      },
     })
     if (!claimed) {
       // Nobody to hand them to: keep them where the user can still find them.
       for (const entryId of restored) {
         if (byId.has(entryId)) setSteerMessageState(sessionId, entryId, "failed")
       }
-      return 0
+      return { count: 0 }
     }
   }
   reportQueueSettled(
@@ -580,7 +596,53 @@ export async function putBackPendingSteers(
       }).catch((err) => console.error("steer put-back persist failed", err))
     }
   }
-  return restored.length
+  const count = restored.length
+  const queued = restored.flatMap((entryId) => {
+    const entry = byId.get(entryId)
+    const bubble = bubbles.get(entryId)
+    return entry && bubble ? [{ entry, bubble }] : []
+  })
+  const { takeBack } = composer
+  if (!takeBack || queued.length < count) return { count }
+  return {
+    count,
+    requeue: async () => {
+      if (!(await takeBack())) return false
+      requeueSteers(sessionId, queued)
+      return true
+    },
+  }
+}
+
+/**
+ * Queue follow-ups a Stop put back once more, bubbles and entries, in order.
+ * The bubbles get fresh ids: the rows they had were deleted, and a deleted
+ * row's id must not come back.
+ */
+function requeueSteers(
+  sessionId: string,
+  queued: readonly { entry: SteerEntry; bubble: UIMessage }[]
+): void {
+  const store = useChatStore.getState()
+  const next = [
+    ...(store.sessions[sessionId]?.messages ?? []),
+    ...queued.map(({ entry, bubble }) => {
+      const { reason: _reason, ...meta } = steerMetaOf(bubble.metadata) ?? { entryId: entry.id }
+      return {
+        ...bubble,
+        id: crypto.randomUUID(),
+        metadata: {
+          ...((bubble.metadata as Record<string, unknown> | undefined) ?? {}),
+          steer: { ...meta, state: "queued" },
+        },
+      } as UIMessage
+    }),
+  ]
+  store.replaceSessionMessages(sessionId, next)
+  for (const { entry } of queued) store.enqueueSteer(sessionId, entry)
+  void persistMessages(sessionId, next).catch((err) =>
+    console.error("steer requeue persist failed", err)
+  )
 }
 
 function mergeSteerReferences(

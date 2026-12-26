@@ -700,14 +700,6 @@ function ComposerInner(props: ComposerInnerProps) {
     acceptMotion: !props.session?.platformBinding,
     originalFiles: supportsQQOriginalFiles(props.session),
   })
-  // Files handed back from outside (a put-back follow-up) pass the same
-  // size/count/type gate as a drop or a paste.
-  const addStagedFiles = useCallback(
-    (files: File[]) => {
-      void acceptFiles(files)
-    },
-    [acceptFiles]
-  )
   // Per-command failures from the last multi-command submit. Surfaced as
   // failed-state pills on the command queue bar; cleared when the user edits.
   const [commandErrors, setCommandErrors] = useState<CommandError[]>([])
@@ -1494,7 +1486,10 @@ function ComposerInner(props: ComposerInnerProps) {
                 <ComposerAppendBridge
                   sessionId={props.session?.id}
                   textInput={textInput}
-                  addFiles={addStagedFiles}
+                  attachments={attachments}
+                  // Files handed back from outside (a put-back follow-up) pass the
+                  // same size/count/type gate as a drop or a paste.
+                  addFiles={acceptFiles}
                   requestSubmit={(text, onSubmitted) => {
                     pendingAutoSendRef.current?.onSubmitted?.(false)
                     pendingAutoSendRef.current = {

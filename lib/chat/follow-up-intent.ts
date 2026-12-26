@@ -82,3 +82,10 @@ export function effectiveFollowUpIntent(
 ): FollowUpIntent {
   return steerBlock ? "queue" : requested
 }
+
+/**
+ * How long the notice after a Stop offers to send the queued follow-ups in
+ * order: long enough to read it and decide. A plain notice is gone in four
+ * seconds.
+ */
+export const SEND_IN_ORDER_OFFER_MS = 15_000

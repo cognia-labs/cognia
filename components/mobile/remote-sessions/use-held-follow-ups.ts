@@ -126,15 +126,16 @@ export function useHeldFollowUps<F>({
     [deviceHolds]
   )
 
-  /** Stop: everything the device still holds goes back to the composer. */
+  /** Stop: everything the device still holds goes back to the composer. Returns it, in order. */
   const returnAll = useCallback(
-    (reason: "stopped") => {
+    (reason: "stopped"): readonly HeldFollowUp<F>[] => {
       const unsent = entriesRef.current.filter(deviceHolds)
-      if (unsent.length === 0) return
+      if (unsent.length === 0) return unsent
       const kept = entriesRef.current.filter((entry) => !deviceHolds(entry))
       entriesRef.current = kept
       setEntries(kept)
       returnStable(unsent, reason)
+      return unsent
     },
     [deviceHolds, returnStable]
   )

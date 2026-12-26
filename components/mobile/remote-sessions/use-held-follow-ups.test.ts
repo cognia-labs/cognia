@@ -114,7 +114,7 @@ it("returns everything on Stop and on leaving the conversation", () => {
   act(() => {
     result.current.hold({ text: "first", files: [] }, "last")
   })
-  act(() => result.current.returnAll("stopped"))
+  act(() => void result.current.returnAll("stopped"))
   expect(onReturn).toHaveBeenLastCalledWith([expect.objectContaining({ text: "first" })], "stopped")
   expect(result.current.held).toEqual([])
 
@@ -123,6 +123,22 @@ it("returns everything on Stop and on leaving the conversation", () => {
   })
   unmount()
   expect(onReturn).toHaveBeenLastCalledWith([expect.objectContaining({ text: "kept" })], "closed")
+})
+
+it("tells the caller of Stop what it gave back, in order, and nothing when it held nothing", () => {
+  const { result } = setup({ streaming: true, offline: false })
+  const returned: string[][] = []
+  const stop = () =>
+    act(() => {
+      returned.push(result.current.returnAll("stopped").map((entry) => entry.text))
+    })
+  stop()
+  act(() => {
+    result.current.hold({ text: "first", files: [] }, "last")
+    result.current.hold({ text: "second", files: [] }, "last")
+  })
+  stop()
+  expect(returned).toEqual([[], ["first", "second"]])
 })
 
 it("drops one held message on remove", () => {
@@ -188,7 +204,7 @@ describe("on a Host that holds a message until the running turn ends", () => {
     act(() => {
       result.current.hold({ text: "still here", files: [] }, "last")
     })
-    act(() => result.current.returnAll("stopped"))
+    act(() => void result.current.returnAll("stopped"))
     expect(onReturn).toHaveBeenLastCalledWith(
       [expect.objectContaining({ text: "still here" })],
       "stopped"
@@ -237,7 +253,7 @@ describe("on a Host that holds a message until the running turn ends", () => {
       })
       await waitFor(() => expect(send).toHaveBeenCalledTimes(1))
 
-      act(() => result.current.returnAll("stopped"))
+      act(() => void result.current.returnAll("stopped"))
       expect(onReturn).not.toHaveBeenCalled()
       expect(result.current.held.map((entry) => entry.text)).toEqual(["queued"])
 
@@ -256,7 +272,7 @@ describe("on a Host that holds a message until the running turn ends", () => {
         result.current.hold({ text: "queued", files: [] }, "last")
       })
       await waitFor(() => expect(send).toHaveBeenCalledTimes(1))
-      act(() => result.current.returnAll("stopped"))
+      act(() => void result.current.returnAll("stopped"))
 
       await act(async () => pending[0]!.reject(new Error("control lost")))
       expect(onReturn).toHaveBeenCalledTimes(1)

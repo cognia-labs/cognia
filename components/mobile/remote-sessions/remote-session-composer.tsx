@@ -70,6 +70,7 @@ import {
   COMPOSER_MAX_ATTACHMENT_BYTES,
   prepareComposerAttachments,
 } from "@/lib/chat/attachments/prepare"
+import { useStableCallback } from "@/hooks/ui/use-stable-callback"
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 import {
   abortSessionAttachmentUpload,
@@ -96,6 +97,7 @@ import {
   effectiveFollowUpIntent,
   followUpChoiceOf,
   followUpDefaultOf,
+  SEND_IN_ORDER_OFFER_MS,
   type FollowUpIntent,
   type LiveSteerBlock,
 } from "@/lib/chat/follow-up-intent"
@@ -185,6 +187,16 @@ export interface RemoteSessionComposerProps {
    * absent, the composer has no run-mode entry at all.
    */
   onFusionRun?: (text: string, mode: "cascade" | "panel") => Promise<void>
+}
+
+/** The draft once messages the device held are back in it, each its own paragraph. */
+function withReturnedText(draft: string, returned: readonly HeldFollowUp<StagedFile>[]): string {
+  const text = returned
+    .map((entry) => entry.text)
+    .filter(Boolean)
+    .join("\n\n")
+  if (!text) return draft
+  return draft.trim() ? `${draft}\n\n${text}` : text
 }
 
 export function RemoteSessionComposer({
@@ -544,18 +556,11 @@ export function RemoteSessionComposer({
         ).catch((error) => console.error("returning held follow-ups failed", error))
         return
       }
-      const text = entries
-        .map((entry) => entry.text)
-        .filter(Boolean)
-        .join("\n\n")
-      if (text) {
-        setDraft((current) => (current.trim() ? `${current}\n\n${text}` : text))
-      }
+      setDraft((current) => withReturnedText(current, entries))
       const files = entries.flatMap((entry) => entry.files)
       if (files.length > 0) setStaged((current) => [...current, ...files])
-      if (reason === "stopped") toast.info(tSteer("restoredOnStop", { count: entries.length }))
     },
-    [sessionId, tSteer]
+    [sessionId]
   )
   const heldFollowUps = useHeldFollowUps<StagedFile>({
     streaming,
@@ -578,10 +583,49 @@ export function RemoteSessionComposer({
   // Stop gives back what this device still holds for the turn after it, as the
   // desktop's Stop puts queued follow-ups back in the box. A message already on
   // the Host runs there as the next turn.
+  // As there, two or more can still go out as they were queued: one turn each.
+  const { hold: holdFollowUp } = heldFollowUps
+  const sendInOrder = useStableCallback(
+    (returned: readonly HeldFollowUp<StagedFile>[], before: string, after: string) => {
+      const files = new Set(returned.flatMap((entry) => entry.files.map((file) => file.id)))
+      const present = staged.filter((file) => files.has(file.id))
+      if (draft !== after || present.length < files.size) {
+        toast.info(tSteer("sendInOrderChanged"))
+        return
+      }
+      setDraft(before)
+      setStaged((current) => current.filter((file) => !files.has(file.id)))
+      for (const { text, files, fallback } of returned) {
+        holdFollowUp({ text, files, ...(fallback ? { fallback } : {}) }, "last")
+      }
+    }
+  )
+  const orderOfferRef = useRef<string | number | null>(null)
+  useEffect(
+    () => () => {
+      // Its draft leaves with this composer, so the offer has nothing to act on.
+      if (orderOfferRef.current !== null) toast.dismiss(orderOfferRef.current)
+    },
+    []
+  )
   const stop = useCallback(() => {
-    heldFollowUps.returnAll("stopped")
+    const returned = heldFollowUps.returnAll("stopped")
     onInterrupt()
-  }, [heldFollowUps, onInterrupt])
+    if (returned.length === 0) return
+    const notice = tSteer("restoredOnStop", { count: returned.length })
+    if (returned.length < 2) {
+      toast.info(notice)
+      return
+    }
+    const after = withReturnedText(draft, returned)
+    orderOfferRef.current = toast.info(notice, {
+      duration: SEND_IN_ORDER_OFFER_MS,
+      action: {
+        label: tSteer("sendInOrder"),
+        onClick: () => sendInOrder(returned, draft, after),
+      },
+    })
+  }, [draft, heldFollowUps, onInterrupt, sendInOrder, tSteer])
 
   const submit = useCallback(
     async (request?: { intent?: FollowUpIntent; alternate?: boolean; stopAndSend?: boolean }) => {

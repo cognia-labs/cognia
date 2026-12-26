@@ -12242,7 +12242,10 @@
       "putBack": "放回输入框",
       "queued": "排队中",
       "queuedHint": "会在当前回合结束后发送",
-      "restoredOnStop": "{count, plural, =1 {已停止。排队的追加消息已放回输入框。} other {已停止。# 条排队的追加消息已放回输入框。}}"
+      "restoredOnStop": "{count, plural, =1 {已停止。排队的追加消息已放回输入框。} other {已停止。# 条排队的追加消息已放回输入框。}}",
+      "sendInOrder": "依次发送",
+      "sendInOrderChanged": "追加消息放回之后，输入框的内容已经改动，所以没有依次发送。",
+      "sendInOrderStopping": "停止的这一轮还没有真正结束，追加消息仍在输入框里。"
     },
     "storeless": {
       "kinds": {

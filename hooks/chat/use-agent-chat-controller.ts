@@ -1176,6 +1176,15 @@ export function useAgentChat() {
     [getExecutionHandle]
   )
 
+  // Replay a session's queued steer NOW, without a turn boundary. Used by the
+  // Run Panel after an errored settle, where the queue is preserved but no
+  // settle event is coming — `interruptAndSteer` can't help (nothing to
+  // interrupt), so we drain directly. No-op when the queue is empty.
+  const flushSteer = useCallback(
+    (targetSessionId?: string) => flushChatSteer({ refuseCapturedTurn, sendRef }, targetSessionId),
+    [refuseCapturedTurn]
+  )
+
   const stop = useCallback(
     async (targetSessionId?: string) =>
       stopChatTurn(
@@ -1188,10 +1197,11 @@ export function useAgentChat() {
           externalTurnSettlementsRef,
           registry,
           abortRunningTurn,
+          flushSteer,
         },
         targetSessionId
       ),
-    [store, registry, abortRunningTurn, tSteer]
+    [store, registry, abortRunningTurn, tSteer, flushSteer]
   )
   useEffect(() => {
     stopRef.current = stop
@@ -1208,15 +1218,6 @@ export function useAgentChat() {
         targetSessionId
       ),
     [store, abortRunningTurn, refuseCapturedTurn]
-  )
-
-  // Replay a session's queued steer NOW, without a turn boundary. Used by the
-  // Run Panel after an errored settle, where the queue is preserved but no
-  // settle event is coming — `interruptAndSteer` can't help (nothing to
-  // interrupt), so we drain directly. No-op when the queue is empty.
-  const flushSteer = useCallback(
-    (targetSessionId?: string) => flushChatSteer({ refuseCapturedTurn, sendRef }, targetSessionId),
-    [refuseCapturedTurn]
   )
 
   const respondToApproval = useCallback(

@@ -45,6 +45,13 @@ export interface ComposerAppendDetail {
    * composer was mounted for that conversation.
    */
   claimed?: boolean
+  /**
+   * Called by a composer that can also give the material back, with the way to
+   * ask for it: exactly what this event added leaves the box, and the draft that
+   * was there before stays. Resolves false, changing nothing, once the person
+   * edited or sent what was added, or the composer is gone.
+   */
+  onTakeBack?: (takeBack: () => Promise<boolean>) => void
   /** Append, then use the claiming composer's normal guarded submit path. */
   submit?: boolean
   /** False means the text remains a draft (blocked or cancelled), not sent. */

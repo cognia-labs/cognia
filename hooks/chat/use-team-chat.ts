@@ -54,7 +54,7 @@ import {
 import type { RoomRunner } from "@/lib/chat/room/runner"
 import { withMetadata } from "@/lib/chat/room/runner"
 import { roomSendRefusalOf, sendRoomTurn, stopRoomTurn } from "@/lib/companion/room-send-client"
-import { maybeDrainSteer, putBackPendingSteers } from "@/lib/chat/steer-runtime"
+import { maybeDrainSteer } from "@/lib/chat/steer-runtime"
 import type { FollowUpIntent } from "@/lib/chat/steer"
 import { useChatStore } from "@/stores/chat"
 import { isCompanionShell } from "@/lib/chat/room/shell"
@@ -62,6 +62,7 @@ import { isTauri } from "@/lib/tauri"
 import { isCapacitor } from "@/lib/platform/detect"
 import { hasWebCompanionTarget } from "@/lib/platform/web-companion"
 import { loggers } from "@cognia/logging"
+import { putBackOnStop } from "./stop-put-back"
 
 const chatLog = loggers.chat
 
@@ -309,6 +310,20 @@ export function useTeamChat() {
     [sendViaHost]
   )
 
+  /** Replay a session's queued steer NOW, without a turn boundary. */
+  const flushSteer = useCallback(
+    (targetSessionId?: string) => {
+      const sessionId = targetSessionId ?? useChatStore.getState().activeSessionId
+      if (!sessionId) return
+      if (engine.projector) {
+        drainSteerInto(sessionId)
+        return
+      }
+      engine.runner.flushSteer(sessionId)
+    },
+    [engine, drainSteerInto]
+  )
+
   /** Cancel an in-flight team turn (the active session's by default). */
   const stop = useCallback(
     async (targetSessionId?: string) => {
@@ -317,29 +332,28 @@ export function useTeamChat() {
       // Stop does not replay queued follow-ups, but it does not drop them
       // either: they go back into the composer with everything they carried.
       const queuedSteers = useChatStore.getState().sessions[sessionId]?.steerQueue ?? []
-      const putBack = () => {
-        if (queuedSteers.length === 0) return
-        void putBackPendingSteers(
+      const putBack = (stopped: Promise<unknown>) =>
+        void putBackOnStop({
           sessionId,
-          queuedSteers.map((entry) => entry.id),
-          queuedSteers
-        )
-          .then((count) => {
-            if (count > 0) toast.info(tSteer("restoredOnStop", { count }))
-          })
-          .catch((error) => chatLog.error("steer put-back on stop failed", error))
-      }
+          queued: queuedSteers,
+          tSteer,
+          stopped,
+          sendQueued: flushSteer,
+        }).catch((error) => chatLog.error("steer put-back on stop failed", error))
       if (engine.projector) {
         engine.projector.markStopped(sessionId)
-        putBack()
-        await stopRoomTurn(sessionId).catch((err) => chatLog.error("room_stop failed", err))
+        const stopping = stopRoomTurn(sessionId).catch((err) =>
+          chatLog.error("room_stop failed", err)
+        )
+        putBack(stopping)
+        await stopping
         return
       }
       const stopping = engine.runner.stop(sessionId)
-      putBack()
+      putBack(stopping)
       await stopping
     },
-    [engine, tSteer]
+    [engine, tSteer, flushSteer]
   )
 
   /** Cut the running turn short so its settle replays the queued steer. */
@@ -355,20 +369,6 @@ export function useTeamChat() {
         return
       }
       await engine.runner.interruptAndSteer(sessionId)
-    },
-    [engine, drainSteerInto]
-  )
-
-  /** Replay a session's queued steer NOW, without a turn boundary. */
-  const flushSteer = useCallback(
-    (targetSessionId?: string) => {
-      const sessionId = targetSessionId ?? useChatStore.getState().activeSessionId
-      if (!sessionId) return
-      if (engine.projector) {
-        drainSteerInto(sessionId)
-        return
-      }
-      engine.runner.flushSteer(sessionId)
     },
     [engine, drainSteerInto]
   )

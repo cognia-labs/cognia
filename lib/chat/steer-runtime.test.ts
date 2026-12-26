@@ -618,7 +618,8 @@ describe("putBackPendingSteers", () => {
         putBackPendingSteers("s1", ["a"], [
           { id: "a", text: turn.text, citations: [entity, doc], promptPreamble: summary },
         ] as never)
-      ).resolves.toBe(1)
+        // Without a bubble there is nothing to queue it with again.
+      ).resolves.toEqual({ count: 1 })
     } finally {
       window.removeEventListener(COMPOSER_APPEND_EVENT, claim)
     }
@@ -632,6 +633,64 @@ describe("putBackPendingSteers", () => {
       outcome: "put_back",
       referenceCount: 2,
     })
+  })
+})
+
+describe("queueing put-back follow-ups again", () => {
+  const entries = [
+    { id: "a", text: "first", intent: "queue" },
+    { id: "b", text: "second", intent: "queue" },
+  ]
+
+  /** Put both back into a composer that answers `takeBack`, or into one that cannot. */
+  async function putBack(takeBack?: () => Promise<boolean>) {
+    state.sessions["s1"] = {
+      steerQueue: [],
+      messages: [
+        { id: "m0", role: "assistant", parts: [] } as unknown as UIMessage,
+        steerMessage("a", "queued", "first"),
+        steerMessage("b", "queued", "second"),
+      ],
+    }
+    const claim = (event: Event) => {
+      const detail = (event as CustomEvent<ComposerAppendDetail>).detail
+      detail.claimed = true
+      if (takeBack) detail.onTakeBack?.(takeBack)
+    }
+    window.addEventListener(COMPOSER_APPEND_EVENT, claim)
+    try {
+      return await putBackPendingSteers("s1", ["a", "b"], entries as never)
+    } finally {
+      window.removeEventListener(COMPOSER_APPEND_EVENT, claim)
+    }
+  }
+
+  it("queues each one as it was, in the same order, under a new row", async () => {
+    const { count, requeue } = await putBack(async () => true)
+    expect(count).toBe(2)
+    expect(state.sessions["s1"].messages?.map((m) => m.id)).toEqual(["m0"])
+
+    await expect(requeue?.()).resolves.toBe(true)
+
+    expect(state.sessions["s1"].steerQueue).toEqual(entries)
+    const messages = state.sessions["s1"].messages ?? []
+    expect(messages.map(textOf)).toEqual([undefined, "first", "second"])
+    expect(statesOf("s1")).toEqual([null, "queued", "queued"])
+    // The old rows were deleted, and a deleted row's id must not come back.
+    expect(messages.map((m) => m.id)).not.toContain("m-a")
+    expect(messages.map((m) => m.id)).not.toContain("m-b")
+    expect(mockPersistMessages).toHaveBeenLastCalledWith("s1", messages)
+  })
+
+  it("queues nothing when the composer no longer holds what came back", async () => {
+    const { requeue } = await putBack(async () => false)
+    await expect(requeue?.()).resolves.toBe(false)
+    expect(state.sessions["s1"].steerQueue).toEqual([])
+    expect(state.sessions["s1"].messages?.map((m) => m.id)).toEqual(["m0"])
+  })
+
+  it("does not offer it for a composer that cannot give the material back", async () => {
+    await expect(putBack()).resolves.toEqual({ count: 2 })
   })
 })
 

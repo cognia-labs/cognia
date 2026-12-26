@@ -4,6 +4,7 @@ import type React from "react"
 import { workflowRenderer } from "@/lib/task-workspace/workflow-channel"
 import { desktopTurnLeases } from "./agent-chat-turn-leases"
 import { stopFusionChatTurn } from "./router-fusion-chat-turn"
+import { putBackOnStop } from "./stop-put-back"
 import { type AgentExecutionHandle } from "@/lib/ai/agent/execution/agent-execution-handle"
 import {
   closeSession,
@@ -12,7 +13,7 @@ import {
   setSessionModel,
 } from "@/lib/ai/agent/execution/sidecar-client"
 import { restoreWithdrawnToComposer } from "@/lib/chat/restore-withdrawn"
-import { putBackPendingSteers, sessionExternalLane, steerArmed } from "@/lib/chat/steer-runtime"
+import { sessionExternalLane, steerArmed } from "@/lib/chat/steer-runtime"
 
 import { markTaskWorkspaceTurnCancelled } from "@/lib/code-adoption/turn-tracker"
 import {
@@ -60,6 +61,11 @@ export interface AgentChatSessionControlContext {
   ) => import("@/lib/ai/agent/execution/agent-execution-handle").AgentExecutionHandle | undefined
   registry: import("@/lib/chat/stream-coalescing").SessionCoalescingRegistry
   abortRunningTurn: (sessionId: string, hostStateAbortQueued: boolean) => Promise<void>
+  /**
+   * Replay the session's queued follow-ups now, without a turn boundary. Absent
+   * where they may not be replayed (a workflow Host); Stop then only puts them back.
+   */
+  flushSteer?: (sessionId: string) => void
 }
 
 /**
@@ -164,6 +170,7 @@ export async function stopChatTurn(
     | "registry"
     | "abortRunningTurn"
     | "externalTurnSettlementsRef"
+    | "flushSteer"
   >,
   targetSessionId?: string
 ) {
@@ -176,6 +183,7 @@ export async function stopChatTurn(
     externalTurnSettlementsRef,
     registry,
     abortRunningTurn,
+    flushSteer,
   } = ctx
 
   // Each pane wires its own Stop to its own session id; default to focused.
@@ -236,6 +244,10 @@ export async function stopChatTurn(
   // A synchronous failure before the interrupt is dispatched must not leave
   // the fence up, or the session would refuse every later turn.
   let abortDispatched = false
+  let stopOver = () => {}
+  const stopped = new Promise<void>((resolve) => {
+    stopOver = resolve
+  })
   try {
     let hostStateAbortQueued = false
     let withdrawn: WithdrawnHostStateMessage[] = []
@@ -270,17 +282,13 @@ export async function stopChatTurn(
     useChatStore.getState().clearSteerQueue(sessionId)
     steerArmed.delete(sessionId)
     hostStateTurnsRef.current.delete(sessionId)
-    if (queuedSteers.length > 0) {
-      void putBackPendingSteers(
-        sessionId,
-        queuedSteers.map((entry) => entry.id),
-        queuedSteers
-      )
-        .then((count) => {
-          if (count > 0) toast.info(tSteer("restoredOnStop", { count }))
-        })
-        .catch((error) => chatLog.error("steer put-back on stop failed", error))
-    }
+    void putBackOnStop({
+      sessionId,
+      queued: queuedSteers,
+      tSteer,
+      stopped,
+      ...(withdrawn.length === 0 && flushSteer ? { sendQueued: flushSteer } : {}),
+    }).catch((error) => chatLog.error("steer put-back on stop failed", error))
     // Sends still sitting unoffered in the outbox are the same: Stop overtook
     // them, so their bubbles come down and their text goes back to the
     // composer (their files' bytes are on the Host; the composer names them).
@@ -377,6 +385,7 @@ export async function stopChatTurn(
     await finishRun
   } finally {
     if (!abortDispatched) cancelStopping()
+    stopOver()
   }
 }
 

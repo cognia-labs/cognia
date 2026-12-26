@@ -9,6 +9,7 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import { personalVisibilityDigest } from "@cognia/plugin-contract/types/execution/personal-visibility"
+import type { ComposerAppendDetail } from "@/lib/chat/composer-append"
 import { applyInstantTitle } from "./agent-chat-turn-tasks"
 
 jest.mock("./agent-chat-turn-tasks", () => {
@@ -502,7 +503,7 @@ const toastInfo = jest.fn()
 jest.mock("sonner", () => ({
   toast: {
     warning: (msg: string) => toastWarning(msg),
-    info: (msg: string) => toastInfo(msg),
+    info: (...args: unknown[]) => toastInfo(...args),
   },
 }))
 const resolveSendOptionsMock = jest.fn<
@@ -11644,6 +11645,72 @@ describe("useAgentChat — Router + Fusion dispatch (ADR-0188)", () => {
       expect(toastInfo).toHaveBeenCalled()
     } finally {
       window.removeEventListener("cognia:composer-append", composer)
+    }
+  })
+
+  it("sends put-back follow-ups in order from the notice, one turn each", async () => {
+    let inBox = true
+    const composer = (event: Event) => {
+      const detail = (event as CustomEvent<ComposerAppendDetail>).detail
+      detail.claimed = true
+      detail.onTakeBack?.(async () => {
+        inBox = false
+        return true
+      })
+    }
+    const steerQueueOf = () =>
+      (chatState.otherSlices["steer-sess"]?.steerQueue ?? []) as Array<{ id: string }>
+    chatState.enqueueSteer.mockImplementation((id: string, entry: unknown) => {
+      chatState.otherSlices[id]!.steerQueue = [...steerQueueOf(), entry]
+    })
+    chatState.clearSteerQueue.mockImplementation((id: string) => {
+      if (chatState.otherSlices[id]) chatState.otherSlices[id]!.steerQueue = []
+    })
+    window.addEventListener("cognia:composer-append", composer)
+    try {
+      const bubble = (id: string, text: string) => ({
+        id: `row-${id}`,
+        role: "user",
+        parts: [{ type: "text", text }],
+        metadata: { steer: { entryId: id, state: "queued", intent: "queue" } },
+      })
+      chatState.otherSlices["steer-sess"] = {
+        ...makeSlice(),
+        status: "streaming",
+        steerQueue: [
+          { id: "q1", text: "first", intent: "queue" },
+          { id: "q2", text: "second", intent: "queue" },
+        ],
+        messages: [bubble("q1", "first"), bubble("q2", "second")],
+      }
+      const { result } = renderHook(() => useAgentChat())
+      await flush()
+      await act(async () => {
+        await result.current.stop("steer-sess")
+        await flush()
+      })
+      expect(sendPromptMock).not.toHaveBeenCalled()
+      const [, notice] = toastInfo.mock.calls.at(-1) as [
+        string,
+        { action: { onClick: () => void } },
+      ]
+
+      await act(async () => {
+        notice.action.onClick()
+        await flush()
+      })
+
+      await waitFor(() => expect(sendPromptMock).toHaveBeenCalledTimes(1))
+      expect(inBox).toBe(false)
+      expect(sendPromptMock.mock.calls[0]?.[0]).toBe("steer-sess")
+      expect(JSON.stringify(sendPromptMock.mock.calls[0]?.[1])).toContain("first")
+      expect(JSON.stringify(sendPromptMock.mock.calls[0]?.[1])).not.toContain("second")
+      // The second one waits for the end of the turn the first one started.
+      expect(steerQueueOf().map((entry) => entry.id)).toEqual(["q2"])
+    } finally {
+      window.removeEventListener("cognia:composer-append", composer)
+      chatState.enqueueSteer.mockReset()
+      chatState.clearSteerQueue.mockReset()
     }
   })
 

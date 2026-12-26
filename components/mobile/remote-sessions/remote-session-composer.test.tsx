@@ -105,11 +105,13 @@ jest.mock("@/lib/companion/attachment-upload-client", () => ({
 const toastWarning = jest.fn()
 const toastError = jest.fn()
 const toastInfo = jest.fn()
+const toastDismiss = jest.fn()
 jest.mock("sonner", () => ({
   toast: {
     warning: (...args: unknown[]) => toastWarning(...args),
     error: (...args: unknown[]) => toastError(...args),
     info: (...args: unknown[]) => toastInfo(...args),
+    dismiss: (...args: unknown[]) => toastDismiss(...args),
   },
 }))
 
@@ -677,7 +679,47 @@ describe("RemoteSessionComposer", () => {
       expect(onInterrupt).toHaveBeenCalled()
       expect(input()).toHaveValue("queued one")
       expect(screen.queryByTestId("remote-held-follow-up")).toBeNull()
-      expect(toastInfo).toHaveBeenCalled()
+      // One message is already what the box holds: there is no order to keep.
+      expect(toastInfo.mock.calls).toEqual([[expect.any(String)]])
+    })
+
+    describe("sending what Stop gave back in order", () => {
+      /** Queue two messages, leave a draft in the box and press Stop. */
+      async function stopWithTwoHeld() {
+        const user = userEvent.setup()
+        const view = setup({ streaming: true, onSteer: jest.fn(async () => true) })
+        for (const text of ["queued one", "queued two"]) {
+          await user.type(input(), text)
+          await user.keyboard("{Alt>}{Enter}{/Alt}")
+        }
+        await user.type(input(), "my draft")
+        await user.click(screen.getByTestId("remote-interrupt"))
+        expect(input()).toHaveValue("my draft\n\nqueued one\n\nqueued two")
+        const options = toastInfo.mock.calls.at(-1)?.[1] as {
+          action: { label: string; onClick: () => void }
+        }
+        return { ...view, user, press: () => act(() => options.action.onClick()) }
+      }
+
+      it("holds each as its own next turn again and keeps the draft", async () => {
+        const { press } = await stopWithTwoHeld()
+        press()
+        expect(input()).toHaveValue("my draft")
+        const held = screen.getAllByTestId("remote-held-follow-up")
+        expect(held).toHaveLength(2)
+        expect(held[0]).toHaveTextContent("queued one")
+        expect(held[1]).toHaveTextContent("queued two")
+      })
+
+      it("leaves the box alone once it was edited", async () => {
+        const { press, user } = await stopWithTwoHeld()
+        await user.type(input(), "!")
+        toastInfo.mockClear()
+        press()
+        expect(input()).toHaveValue("my draft\n\nqueued one\n\nqueued two!")
+        expect(screen.queryByTestId("remote-held-follow-up")).toBeNull()
+        expect(toastInfo).toHaveBeenCalledTimes(1)
+      })
     })
 
     it("keeps that send blocked while the transport is down", () => {

@@ -12242,7 +12242,10 @@
       "putBack": "Put back",
       "queued": "Queued",
       "queuedHint": "Will be sent when the current turn finishes",
-      "restoredOnStop": "{count, plural, =1 {Stopped. Your queued follow-up is back in the message box.} other {Stopped. Your # queued follow-ups are back in the message box.}}"
+      "restoredOnStop": "{count, plural, =1 {Stopped. Your queued follow-up is back in the message box.} other {Stopped. Your # queued follow-ups are back in the message box.}}",
+      "sendInOrder": "Send in order",
+      "sendInOrderChanged": "The message box changed after the follow-ups came back, so they were not sent.",
+      "sendInOrderStopping": "The stopped turn has not ended yet. Your follow-ups are still in the message box."
     },
     "storeless": {
       "kinds": {
