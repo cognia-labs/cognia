@@ -184,11 +184,13 @@ import type {
   ConversationSortBy,
 } from "@cognia/agent-config-types"
 import {
+  buildConversationSections,
   conversationSectionKey,
   dateBucketOrderFor,
   inBrowsedWorkspace,
   isLiveBandSection,
   owningGroupSectionKey,
+  sectionOrderToPersist,
   UNGROUPED_ID,
 } from "@/lib/chat/conversation-list-model"
 import type {
@@ -1502,7 +1504,7 @@ function ChannelListBodyImpl({
       return next
     })
   }, [])
-  // Capping happens *before* the freeze / pending-reorder chain below so every
+  // Capping happens *before* the pending-reorder / freeze chain below so every
   // downstream consumer — drop targets, the selection order, the reveal ladder
   // — reasons about the rows actually on screen, not the ones behind "Show
   // more". On the compact surfaces the capped set is just the model's. The
@@ -1519,17 +1521,66 @@ function ChannelListBodyImpl({
         : sections,
     [merged, view, sections, expandedGroupPreviews, activeSessionId]
   )
-  // The model's `orderedIds` describes the *uncapped* list. What keyboard
-  // navigation, range selection and the reveal ladder must agree with is the
-  // rendered list — same derivation, run over the capped sections.
+  // The order the user just dropped, projected over the model until the live
+  // query re-emits with it persisted (see `projectPendingReorder`). Without
+  // this the drop lands a few frames *before* the store: @dnd-kit resets its
+  // transforms, every row glides back to where it started, and the real
+  // reorder then arrives as an instant DOM swap — two similar rows read as
+  // "nothing happened". Rendering the dropped order in the same tick as the
+  // drop lets the overlay's drop animation carry the row into its final slot.
+  const [pendingReorder, setPendingReorder] = useState<PendingReorder | null>(null)
+  // Counts the hand reorders, so the hover hold below lets each one through.
+  const [reorderRevision, setReorderRevision] = useState(0)
+  // The row being dragged — drives the DragOverlay clone that follows the
+  // pointer while the source row stays put as a placeholder.
+  const [activeDragId, setActiveDragId] = useState<string | null>(null)
+  const projectedReorder = useMemo(
+    () => projectPendingReorder(cappedSections, pendingReorder),
+    [cappedSections, pendingReorder]
+  )
+  // Hold the order still while the pointer is in the list — the one moment a
+  // moving row costs something. Read from the DOM rather than derived: whether
+  // the pointer is over the list is a fact about the surface, not the model.
+  const {
+    sections: displaySections,
+    onPointerEnter: holdOrder,
+    onPointerLeave: releaseOrder,
+  } = useConversationOrderFreeze({
+    sections: projectedReorder.sections,
+    // Search results are ranked by relevance and a drag already owns the order
+    // it is previewing; a freeze on top of either would be a third story about
+    // where a row is.
+    disabled: query.trim().length > 0 || activeDragId !== null,
+    // In the scope tree an emptied squad group is still its header — fold
+    // handle, context menu, "+" — so the freeze must not drop it.
+    preserveEmptyGroups: merged,
+    // Picking a grouping or sort from the menu inside this list, or moving a
+    // row by its menu, is the reader re-arranging it on purpose; the hold must
+    // follow, not pin the old order.
+    orderKey: `${groupBy}:${sortBy}:${dateRunsOn ? "dated" : "flat"}:${reorderRevision}`,
+    dateBucketOrder,
+  })
+  // Drop the projection the moment it stops being needed: `settled` means the
+  // store now carries the dropped order; `stale` means the store moved
+  // elsewhere and the snapshot must not override it. Either way it must not
+  // linger and re-apply later against an order it never saw. Reset during
+  // render (React's "adjust state from props" pattern) rather than in an
+  // effect, so the frame that shows the store's order is the same frame that
+  // forgets the projection — no cascade, no one-frame flash of a dead override.
+  if (pendingReorder && projectedReorder.status !== "applied") setPendingReorder(null)
+  // The rows on screen, top to bottom. Range selection, the arrow keys, "open
+  // the next row" after an archive and the reveal ladder all read this one
+  // order, so it is derived from the sections being drawn: capped, with a drop
+  // projected and the hover hold applied. The model's own `orderedIds` is the
+  // live order, which can differ from the rows under the pointer.
   const renderedOrderedIds = useMemo(() => {
     const ids: string[] = []
-    for (const section of cappedSections) {
+    for (const section of displaySections) {
       if ((section.kind === "folder" || section.kind === "group") && section.collapsed) continue
       for (const s of section.sessions) ids.push(s.id)
     }
     return ids
-  }, [cappedSections])
+  }, [displaySections])
 
   // Remount token for the search field: it owns the immediate input value, so
   // clearing `query` from out here (the reveal ladder below) has to reach it.
@@ -2182,14 +2233,15 @@ function ChannelListBodyImpl({
   // keyboard is on, else the open conversation. Routed through the same row
   // actions as the menu, so it gets the same lock gate, toast, Undo and "open
   // the next row" (ADR-0213). Not live in text fields: it must never eat an
-  // edit chord, and the composer is where the open conversation is read.
+  // edit chord, and the composer is where the open conversation is read. Nor
+  // from inside a dialog or menu, which is asking about something else — except
+  // on a row, since the narrow-window drawer holding the rows is a dialog too.
   const toggleArchiveByKeyboard = useCallback(() => {
-    const focused =
-      typeof document !== "undefined" && document.activeElement instanceof HTMLElement
-        ? document.activeElement
-            .closest("[data-session-row-select]")
-            ?.getAttribute("data-session-row-select")
-        : null
+    const focus = document.activeElement
+    const focused = focus
+      ?.closest("[data-session-row-select]")
+      ?.getAttribute("data-session-row-select")
+    if (!focused && focus?.closest('[role="dialog"],[role="alertdialog"],[role="menu"]')) return
     const id = focused ?? activeSessionId
     if (!id) return
     const [row] = resolveSessions([id])
@@ -2232,53 +2284,6 @@ function ChannelListBodyImpl({
     },
     [reorderTeams, teamIds]
   )
-  // The order the user just dropped, projected over the model until the live
-  // query re-emits with it persisted (see `projectPendingReorder`). Without
-  // this the drop lands a few frames *before* the store: @dnd-kit resets its
-  // transforms, every row glides back to where it started, and the real
-  // reorder then arrives as an instant DOM swap — two similar rows read as
-  // "nothing happened". Rendering the dropped order in the same tick as the
-  // drop lets the overlay's drop animation carry the row into its final slot.
-  const [pendingReorder, setPendingReorder] = useState<PendingReorder | null>(null)
-  // The row being dragged — drives the DragOverlay clone that follows the
-  // pointer while the source row stays put as a placeholder.
-  const [activeDragId, setActiveDragId] = useState<string | null>(null)
-  const projectedReorder = useMemo(
-    () => projectPendingReorder(cappedSections, pendingReorder),
-    [cappedSections, pendingReorder]
-  )
-  // Whether the conversation list scroll viewport is off the top — drives
-  // the hairline under the pinned upper chrome in the merged rail.
-  const [listScrolled, setListScrolled] = useState(false)
-  // Hold the order still while the pointer is in the list — the one moment a
-  // moving row costs something. Read from the DOM rather than derived: whether
-  // the pointer is over the list is a fact about the surface, not the model.
-  const {
-    sections: displaySections,
-    onPointerEnter: holdOrder,
-    onPointerLeave: releaseOrder,
-  } = useConversationOrderFreeze({
-    sections: projectedReorder.sections,
-    // Search results are ranked by relevance and a drag already owns the order
-    // it is previewing; a freeze on top of either would be a third story about
-    // where a row is.
-    disabled: query.trim().length > 0 || activeDragId !== null,
-    // In the scope tree an emptied squad group is still its header — fold
-    // handle, context menu, "+" — so the freeze must not drop it.
-    preserveEmptyGroups: merged,
-    // Picking a grouping or sort from the menu inside this list is the reader
-    // re-arranging it on purpose; the hold must follow, not pin the old order.
-    orderKey: `${groupBy}:${sortBy}:${dateRunsOn ? "dated" : "flat"}`,
-    dateBucketOrder,
-  })
-  // Drop the projection the moment it stops being needed: `settled` means the
-  // store now carries the dropped order; `stale` means the store moved
-  // elsewhere and the snapshot must not override it. Either way it must not
-  // linger and re-apply later against an order it never saw. Reset during
-  // render (React's "adjust state from props" pattern) rather than in an
-  // effect, so the frame that shows the store's order is the same frame that
-  // forgets the projection — no cascade, no one-frame flash of a dead override.
-  if (pendingReorder && projectedReorder.status !== "applied") setPendingReorder(null)
   // Maps each session id to the ordered ids of the section it renders in (and
   // that section's stable key), so a drop can reorder that section (pinned /
   // date bucket / folder / recent) and tag the persisted order with the
@@ -2318,13 +2323,16 @@ function ChannelListBodyImpl({
     () => (settledId ? { id: settledId, nonce: settledNonce, holdMs: settleHoldMs } : null),
     [settledId, settledNonce, settleHoldMs]
   )
-  const handleDragStart = useCallback((e: DragStartEvent) => {
-    setActiveDragId(String(e.active.id))
-  }, [])
+  const handleDragStart = useCallback(
+    (e: DragStartEvent) => {
+      setActiveDragId(String(e.active.id))
+    },
+    [setActiveDragId]
+  )
   const handleDragCancel = useCallback(() => {
     setActiveDragId(null)
     setDropPreview(null)
-  }, [])
+  }, [setActiveDragId])
   const handleDragOver = useCallback(
     (e: DragOverEvent) => {
       // A scope-tree header drag never produces a conversation drop preview —
@@ -2343,6 +2351,46 @@ function ChannelListBodyImpl({
       )
     },
     [sectionIdsBySession]
+  )
+  // Every row of the section keyed `key`, in stored order — what a filter, a
+  // "Show more" cut and the live band leave out of the rows on screen included.
+  // Built when a reorder is made, never per render.
+  const wholeSection = useCallback(
+    (key: string): readonly ChatSession[] =>
+      buildConversationSections(filtered, modelFolders ?? EMPTY_FOLDERS, {
+        query: "",
+        view,
+        now: dayNow,
+        timeZone,
+        collapsedFolderIds,
+        groupBy,
+        sortBy,
+        workspaces: workspaceGroups,
+        agents: agentGroups,
+        teams: teamGroups,
+        dateRunsInGroups: dateRunsOn,
+        browseWorkspaceId,
+        pinnedLeadId: petConversationId,
+      })
+        .sections.flatMap(conversationReorderUnits)
+        .find((unit) => unit.key === key)
+        ?.sessions.filter((session) => session.id !== petConversationId) ?? [],
+    [
+      filtered,
+      modelFolders,
+      view,
+      dayNow,
+      timeZone,
+      collapsedFolderIds,
+      groupBy,
+      sortBy,
+      workspaceGroups,
+      agentGroups,
+      teamGroups,
+      dateRunsOn,
+      browseWorkspaceId,
+      petConversationId,
+    ]
   )
   // Write a section's new hand order and show it until the store catches up.
   const persistSectionOrder = useCallback(
@@ -2368,8 +2416,12 @@ function ChannelListBodyImpl({
         .find((unit) => unit.key === section.key)
       const baseIds = stored ? stored.sessions.map((s) => s.id) : [...section.ids]
       const pending: PendingReorder = { sectionKey: section.key, baseIds, ids }
-      const persisted = rowActions.onReorderSessions(ids, section.key)
+      const persisted = rowActions.onReorderSessions(
+        sectionOrderToPersist(wholeSection(section.key), ids, section.key),
+        section.key
+      )
       setPendingReorder(pending)
+      setReorderRevision((revision) => revision + 1)
       flashSettled(movedId)
       // A refused or failed write (already toasted by the action boundary)
       // means the store will never catch up — let go rather than keep showing
@@ -2378,9 +2430,10 @@ function ChannelListBodyImpl({
         if (ok) return
         log.warn("channel-list reorder persist failed")
         setPendingReorder((current) => (current === pending ? null : current))
+        setReorderRevision((revision) => revision + 1)
       })
     },
-    [cappedSections, rowActions, flashSettled]
+    [cappedSections, rowActions, flashSettled, wholeSection, setPendingReorder, setReorderRevision]
   )
   const handleDragEnd = useCallback(
     (e: DragEndEvent) => {
@@ -2434,7 +2487,7 @@ function ChannelListBodyImpl({
         e.activatorEvent instanceof KeyboardEvent ? "keyboard" : "pointer"
       )
     },
-    [sectionIdsBySession, rowActions, persistSectionOrder, teamIds, reorderTeams]
+    [sectionIdsBySession, rowActions, persistSectionOrder, teamIds, reorderTeams, setActiveDragId]
   )
   // The row menu's Move up / Move down (sidebar audit item 12): the same
   // reorder a drop makes, one place at a time, so a section's hand order can
@@ -2546,6 +2599,9 @@ function ChannelListBodyImpl({
       selectSection,
     ]
   )
+  // Whether the conversation list scroll viewport is off the top — drives
+  // the hairline under the pinned upper chrome in the merged rail.
+  const [listScrolled, setListScrolled] = useState(false)
   // Rows are placed at this height before they measure themselves (windowed
   // sections only).
   const rowEstimate = estimateRowHeight(density, showPreview, metadataFields.length > 0)

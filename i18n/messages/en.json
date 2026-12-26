@@ -17236,6 +17236,7 @@
         "delete": "Delete",
         "deleteConfirmBody": "This permanently removes the conversations and all their messages. This cannot be undone.",
         "deleteConfirmMore": "{count, plural, one {and # more} other {and # more}}",
+        "deleteConfirmPetKept": "Your pet's conversation stays; it can only be cleared.",
         "deleteConfirmTitle": "{count, plural, one {Delete # conversation?} other {Delete # conversations?}}",
         "deleteSuccess": "{count, plural, one {Deleted # conversation} other {Deleted # conversations}}",
         "deselectAll": "Deselect all",

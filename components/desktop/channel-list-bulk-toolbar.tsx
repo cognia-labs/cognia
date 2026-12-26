@@ -144,17 +144,19 @@ export interface ChannelListBulkToolbarProps {
   /** Leave the selection altogether ("Done", or Escape on the list). */
   onClear: () => void
   /**
-   * The selected conversations' titles, in list order. The delete confirm names
-   * them — a count alone ("Delete 3 conversations?") asked the reader to
+   * The titles of the conversations Delete removes, in list order. The confirm
+   * names them — a count alone ("Delete 3 conversations?") asked the reader to
    * trust a selection they could no longer see behind the dialog.
    */
-  selectedTitles?: readonly string[]
+  deleteTitles?: readonly string[]
   /**
-   * The selected conversations' ids. When any of them was shared as a link,
-   * the delete confirm offers to revoke those links in the same step
-   * (ADR-0222 §10); without ids it offers nothing.
+   * The ids Delete removes: the number the confirm states. When any of them was
+   * shared as a link, the confirm offers to revoke those links in the same step
+   * (ADR-0222 §10). Absent, the confirm counts the whole selection.
    */
-  selectedSessionIds?: readonly string[]
+  deleteSessionIds?: readonly string[]
+  /** The selection holds the pet's conversation, which Delete leaves alone: the confirm says so. */
+  deleteKeepsPet?: boolean
 }
 
 /** Titles the delete confirm lists before it summarizes the rest. */
@@ -208,8 +210,9 @@ export function ChannelListBulkToolbar({
   selectAllCovers = "all",
   onDeselectAll,
   onClear,
-  selectedTitles = [],
-  selectedSessionIds = NO_SESSION_IDS,
+  deleteTitles = [],
+  deleteSessionIds = NO_SESSION_IDS,
+  deleteKeepsPet = false,
 }: ChannelListBulkToolbarProps) {
   const t = useTranslations("desktop.channelList.bulk")
   const [confirmOpen, setConfirmOpen] = useState(false)
@@ -526,31 +529,36 @@ export function ChannelListBulkToolbar({
       <AlertDialog open={confirmOpen} onOpenChange={setDeleteConfirmOpen}>
         <AlertDialogContent className="max-w-[90vw] sm:max-w-md">
           <AlertDialogHeader>
-            <AlertDialogTitle>{t("deleteConfirmTitle", { count })}</AlertDialogTitle>
-            <AlertDialogDescription>{t("deleteConfirmBody")}</AlertDialogDescription>
+            <AlertDialogTitle>
+              {t("deleteConfirmTitle", { count: deleteSessionIds.length || count })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("deleteConfirmBody")}
+              {deleteKeepsPet ? ` ${t("deleteConfirmPetKept")}` : null}
+            </AlertDialogDescription>
           </AlertDialogHeader>
-          {selectedTitles.length > 0 ? (
+          {deleteTitles.length > 0 ? (
             <ul
               className="max-h-40 space-y-1 overflow-y-auto rounded-md border border-transparent bg-muted/70 px-3 py-2 text-sm"
               data-testid="channel-list-bulk-delete-titles"
             >
-              {selectedTitles.slice(0, DELETE_CONFIRM_TITLE_LIMIT).map((title, index) => (
+              {deleteTitles.slice(0, DELETE_CONFIRM_TITLE_LIMIT).map((title, index) => (
                 <li key={index} className="truncate">
                   {title}
                 </li>
               ))}
-              {selectedTitles.length > DELETE_CONFIRM_TITLE_LIMIT ? (
+              {deleteTitles.length > DELETE_CONFIRM_TITLE_LIMIT ? (
                 <li className="text-xs text-muted-foreground">
                   {t("deleteConfirmMore", {
-                    count: selectedTitles.length - DELETE_CONFIRM_TITLE_LIMIT,
+                    count: deleteTitles.length - DELETE_CONFIRM_TITLE_LIMIT,
                   })}
                 </li>
               ) : null}
             </ul>
           ) : null}
-          {confirmOpen && selectedSessionIds.length > 0 ? (
+          {confirmOpen && deleteSessionIds.length > 0 ? (
             <RevokeShareLinksOption
-              sessionIds={selectedSessionIds}
+              sessionIds={deleteSessionIds}
               checked={revokeLinksChecked}
               onCheckedChange={setRevokeLinksChecked}
             />
@@ -565,7 +573,7 @@ export function ChannelListBulkToolbar({
               onClick={() => {
                 // Started with the delete, whatever its outcome: revoking is
                 // what was asked for, and the safe direction if it is refused.
-                if (revokeLinksChecked) revokeLinks(selectedSessionIds)
+                if (revokeLinksChecked) revokeLinks(deleteSessionIds)
                 setDeleteConfirmOpen(false)
                 void onDelete?.()
               }}

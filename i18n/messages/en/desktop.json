@@ -83,6 +83,7 @@
       "markUnread": "Mark as unread",
       "newFolder": "New folder…",
       "deleteConfirmMore": "{count, plural, one {and # more} other {and # more}}",
+      "deleteConfirmPetKept": "Your pet's conversation stays; it can only be cleared.",
       "moveToWorkspace": "Move to workspace"
     },
     "cancel": "Cancel",

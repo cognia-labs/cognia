@@ -83,6 +83,7 @@
       "markUnread": "标为未读",
       "newFolder": "新建文件夹…",
       "deleteConfirmMore": "以及另外 {count} 个",
+      "deleteConfirmPetKept": "桌宠对话会保留，它只能清空。",
       "moveToWorkspace": "移动到工作区"
     },
     "cancel": "取消",

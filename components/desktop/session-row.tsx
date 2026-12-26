@@ -469,8 +469,9 @@ function SessionRowImpl({
       startRename()
       return
     }
+    // ⌘⇧⌫ is the archive shortcut (`app-catalog.ts`), never a delete.
     const deleteChord =
-      (e.key === "Delete" && !e.metaKey && !e.shiftKey) || (e.key === "Backspace" && e.metaKey)
+      !e.shiftKey && ((e.key === "Delete" && !e.metaKey) || (e.key === "Backspace" && e.metaKey))
     if (deleteChord) {
       e.preventDefault()
       if (locked) return

@@ -8,6 +8,7 @@ import {
   dateRunSectionKey,
   dedupeSessionsById,
   owningGroupSectionKey,
+  sectionOrderToPersist,
   DATE_BUCKET_ORDER,
   assignableFolders,
   folderAcceptsSession,
@@ -2056,5 +2057,63 @@ describe("search ranking", () => {
     ]
     const model = buildConversationSections(punctuated, [], opts({ query: "index" }))
     expect(model.orderedIds).toEqual(["dashed", "mid"])
+  })
+})
+
+describe("sectionOrderToPersist", () => {
+  const ranked = (id: string, manualOrder: number, updatedAt = NOW - manualOrder) =>
+    session(id, { manualOrder, manualOrderSection: "date:today", updatedAt })
+  // What the list shows once the returned ids are ranked 0..n-1.
+  const shownAfter = (rows: ChatSession[], order: readonly string[]) => {
+    const rankOf = new Map(order.map((id, index) => [id, index]))
+    const written = rows.map((row) =>
+      rankOf.has(row.id)
+        ? { ...row, manualOrder: rankOf.get(row.id)!, manualOrderSection: "date:today" }
+        : row
+    )
+    return buildConversationSections(written, [], opts()).orderedIds
+  }
+
+  it("leaves hidden rows where they are when a filter shows part of the section", () => {
+    const rows = ["A", "B", "C", "D", "E"].map((id, index) => ranked(id, index))
+    // A filter shows D and E; E is dropped above D.
+    const order = sectionOrderToPersist(rows, ["E", "D"], "date:today")
+    expect(order).toEqual(["A", "B", "C", "E", "D"])
+    expect(shownAfter(rows, order)).toEqual(["A", "B", "C", "E", "D"])
+  })
+
+  it("trades places among the shown rows only", () => {
+    const rows = ["A", "B", "C", "D", "E"].map((id, index) => ranked(id, index))
+    expect(sectionOrderToPersist(rows, ["D", "B"], "date:today")).toEqual(["A", "D", "C", "B", "E"])
+  })
+
+  it("does not rank a tail recency already keeps in place", () => {
+    const rows = Array.from({ length: 30 }, (_, i) => session(`s${i}`, { updatedAt: NOW - i }))
+    const order = sectionOrderToPersist(rows, ["s1", "s0", "s2", "s3"], "date:today")
+    expect(order).toEqual(["s1", "s0", "s2", "s3"])
+    expect(shownAfter(rows, order)).toEqual(["s1", "s0", ...rows.slice(2).map((row) => row.id)])
+  })
+
+  it("ranks the un-ranked rows a moved row's age would let slot above it", () => {
+    // The kept-open row at the end is moved to the top of a capped group.
+    const rows = Array.from({ length: 6 }, (_, i) => session(`s${i}`, { updatedAt: NOW - i }))
+    const order = sectionOrderToPersist(rows, ["s4", "s0", "s1"], "date:today")
+    expect(shownAfter(rows, order)).toEqual(["s4", "s0", "s2", "s3", "s1", "s5"])
+  })
+
+  it("extends the ranked head over a newer un-ranked row behind an old ranked one", () => {
+    const old = ranked("old", 0, NOW - 1000)
+    const rows = [old, ranked("mid", 1, NOW - 2000), session("newer", { updatedAt: NOW - 3000 })]
+    const reordered = [...rows, session("late", { updatedAt: NOW - 4000 })]
+    // Nothing behind the ranked rows outranks them: only they are written.
+    expect(sectionOrderToPersist(reordered, ["mid", "old"], "date:today")).toEqual(["mid", "old"])
+    // A tail row newer than a ranked one has to be ranked to stay behind it.
+    const stale = [old, session("fresh", { updatedAt: NOW }), session("last", { updatedAt: 1 })]
+    expect(sectionOrderToPersist(stale, ["old"], "date:today")).toEqual(["old", "fresh"])
+  })
+
+  it("ignores ids that are not in the section", () => {
+    const rows = [ranked("A", 0), ranked("B", 1)]
+    expect(sectionOrderToPersist(rows, ["B", "gone", "A"], "date:today")).toEqual(["B", "A"])
   })
 })

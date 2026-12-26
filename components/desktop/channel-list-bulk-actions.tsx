@@ -5,6 +5,7 @@ import { useCallback, useMemo, useState } from "react"
 import type { ChatSession, SessionFolder } from "@cognia/agent-config-types"
 import { AnimatePresence, motion } from "motion/react"
 
+import { useTopic } from "@/hooks/use-topic"
 import { folderAcceptsSession } from "@/lib/chat/conversation-list-model"
 import { trackConversationRowAction } from "@/lib/telemetry/conversation-list-events"
 import { useReducedMotionVariants } from "@/lib/ui/motion"
@@ -126,44 +127,58 @@ export function ChannelListBulkActions({
       return session ? [session] : []
     })
   }, [orderedIds, selected, sessions])
-  // A folder the list model would refuse for even one of the selected rows
-  // (another workspace's folder under a cross-workspace list) is not a place
-  // the selection can go: filing it there would show the move and then undo
-  // it on screen. Only the rows actually selected decide.
+  // The pet's conversation keeps its place: the write gate refuses a delete,
+  // archive, unpin or move that includes it, whole (`use-session-write.ts`).
+  // "Select all" always takes it in, so those verbs act on the rest of the
+  // selection — and on nothing, and so are not offered, when it is alone.
+  const petConversationId = useTopic("pet.conversation")?.conversationId ?? null
+  const placeableIds = useMemo(
+    () => selectedIds.filter((id) => id !== petConversationId),
+    [selectedIds, petConversationId]
+  )
+  const placeableSessions = useMemo(
+    () => shareSessions.filter((session) => session.id !== petConversationId),
+    [shareSessions, petConversationId]
+  )
+  const onlyPetSelected = selectedIds.length > 0 && placeableIds.length === 0
   // What the delete confirm names, in list order and in the rows' own words.
-  const selectedTitles = useMemo(
+  const placeableTitles = useMemo(
     () =>
-      shareSessions.map((session) =>
+      placeableSessions.map((session) =>
         sessionDisplayTitle(session.title, {
           untitled: tRow("untitled"),
           placeholder: tRow("placeholderTitle"),
         })
       ),
-    [shareSessions, tRow]
+    [placeableSessions, tRow]
   )
   const selectedSessions = useMemo(
     () => sessions.filter((session) => selected.has(session.id)),
     [sessions, selected]
   )
+  // A folder the list model would refuse for even one of the selected rows
+  // (another workspace's folder under a cross-workspace list) is not a place
+  // the selection can go: filing it there would show the move and then undo
+  // it on screen. Only the rows actually moved decide.
   const blockedFolderIds = useMemo(() => {
     const blocked = new Set<string>()
     for (const folder of folders ?? []) {
-      if (!selectedSessions.every((session) => folderAcceptsSession(folder, session))) {
+      if (!placeableSessions.every((session) => folderAcceptsSession(folder, session))) {
         blocked.add(folder.id)
       }
     }
     return blocked
-  }, [folders, selectedSessions])
+  }, [folders, placeableSessions])
   // What the selection already is, so each two-way switch offers the
   // direction that changes something. An empty selection reads as "not
   // pinned, unread, unfiled" — the bar's buttons are disabled then anyway.
   const allPinned =
-    selectedSessions.length > 0 && selectedSessions.every((session) => session.pinned === true)
+    placeableSessions.length > 0 && placeableSessions.every((session) => session.pinned === true)
   const anyUnread =
     selectedSessions.length === 0 ||
     unreadIds === undefined ||
     selectedSessions.some((session) => unreadIds.has(session.id))
-  const anyInFolder = selectedSessions.some((session) => session.folderId != null)
+  const anyInFolder = placeableSessions.some((session) => session.folderId != null)
   // A search that reaches past the archive split can select both kinds. Each
   // verb acts on the rows it means something for: Archive on the active ones
   // (re-archiving would restamp `archivedAt`), Unarchive on the archived ones,
@@ -181,15 +196,19 @@ export function ChannelListBulkActions({
     }
     return { archivedIds: archivedOut, activeIds: activeOut }
   }, [sessions, selectedIds, archived])
-  // The one workspace every selected row is in, when there is one: the menu
+  const archivableIds = useMemo(
+    () => activeIds.filter((id) => id !== petConversationId),
+    [activeIds, petConversationId]
+  )
+  // The one workspace every moved row is in, when there is one: the menu
   // lists it checked and inert. Rows of no workspace count as none.
   const sharedWorkspaceId = useMemo(() => {
-    const ids = new Set(selectedSessions.map((session) => session.projectId ?? null))
+    const ids = new Set(placeableSessions.map((session) => session.projectId ?? null))
     return ids.size === 1 ? [...ids][0] : null
-  }, [selectedSessions])
+  }, [placeableSessions])
   // A folder made from here lands in the active workspace; it is only offered
-  // when that folder could hold every selected row.
-  const newFolderFits = selectedSessions.every((session) =>
+  // when that folder could hold every moved row.
+  const newFolderFits = placeableSessions.every((session) =>
     folderAcceptsSession({ projectId: newFolderProjectId ?? undefined }, session)
   )
 
@@ -233,14 +252,26 @@ export function ChannelListBulkActions({
               allPinned={allPinned}
               anyUnread={anyUnread}
               anyInFolder={anyInFolder}
-              onDelete={onDelete ? () => runAndClear(() => onDelete(selectedIds)) : undefined}
+              onDelete={
+                onDelete && !onlyPetSelected
+                  ? () => runAndClear(() => onDelete(placeableIds))
+                  : undefined
+              }
               onPin={
-                onSetPinned ? () => runAndClear(() => onSetPinned(selectedIds, true)) : undefined
+                onSetPinned && !onlyPetSelected
+                  ? () => runAndClear(() => onSetPinned(placeableIds, true))
+                  : undefined
               }
               onUnpin={
-                onSetPinned ? () => runAndClear(() => onSetPinned(selectedIds, false)) : undefined
+                onSetPinned && !onlyPetSelected
+                  ? () => runAndClear(() => onSetPinned(placeableIds, false))
+                  : undefined
               }
-              onArchive={onArchive ? () => runAndClear(() => onArchive(activeIds)) : undefined}
+              onArchive={
+                onArchive && (activeIds.length === 0 || archivableIds.length > 0)
+                  ? () => runAndClear(() => onArchive(archivableIds))
+                  : undefined
+              }
               onUnarchive={
                 onUnarchive ? () => runAndClear(() => onUnarchive(archivedIds)) : undefined
               }
@@ -251,27 +282,27 @@ export function ChannelListBulkActions({
               folders={folders}
               blockedFolderIds={blockedFolderIds}
               onMoveToFolder={
-                onMoveToFolder
-                  ? (folderId) => runAndClear(() => onMoveToFolder(selectedIds, folderId))
+                onMoveToFolder && !onlyPetSelected
+                  ? (folderId) => runAndClear(() => onMoveToFolder(placeableIds, folderId))
                   : undefined
               }
               onNewFolder={
-                onNewFolder && newFolderFits
-                  ? () => runAndClear(() => onNewFolder(selectedIds))
+                onNewFolder && newFolderFits && !onlyPetSelected
+                  ? () => runAndClear(() => onNewFolder(placeableIds))
                   : undefined
               }
               workspaceTargets={workspaceTargets}
               sharedWorkspaceId={sharedWorkspaceId}
               onMoveToWorkspace={
-                onMoveToWorkspace
+                onMoveToWorkspace && !onlyPetSelected
                   ? (workspaceId) =>
                       runAndClear(() =>
                         onMoveToWorkspace(
                           // In list order, named as the rows name themselves:
                           // the outcome toast lists the ones that did not move.
-                          shareSessions.flatMap((session, index) =>
+                          placeableSessions.flatMap((session, index) =>
                             session.archivedAt == null
-                              ? [{ ...session, title: selectedTitles[index] }]
+                              ? [{ ...session, title: placeableTitles[index] }]
                               : []
                           ),
                           workspaceId
@@ -283,8 +314,9 @@ export function ChannelListBulkActions({
               onSelectAll={onSelectAll}
               selectAllCovers={selectAllCovers}
               onDeselectAll={onDeselectAll}
-              selectedTitles={selectedTitles}
-              selectedSessionIds={selectedIds}
+              deleteTitles={placeableTitles}
+              deleteSessionIds={placeableIds}
+              deleteKeepsPet={placeableIds.length < selectedIds.length}
               onShare={() => {
                 if (shareSessions.length === 0) return
                 // Every sibling action reports itself through the list's

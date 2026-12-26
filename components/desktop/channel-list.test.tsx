@@ -631,6 +631,79 @@ test("moves a conversation one place from its menu, the drag-free reorder (audit
   )
 })
 
+test("a reorder under a quick filter keeps the hidden rows' places (audit item 10)", () => {
+  conversationSidebar = { groupBy: "date" }
+  conversationFilters = { unread: false, pinned: false, branched: true, kind: "all" }
+  callQueue.push(characters, [], undefined)
+  const onReorderSessions = jest.fn(async () => true)
+  const now = Date.now()
+  const ranked = (id: string, manualOrder: number, over: Partial<ChatSession> = {}) =>
+    baseSession(id, {
+      updatedAt: now - manualOrder,
+      manualOrder,
+      manualOrderSection: "date:today",
+      ...over,
+    })
+  render(
+    <ChannelList
+      sessions={[
+        ranked("A", 0),
+        ranked("B", 1),
+        ranked("C", 2),
+        ranked("D", 3, { parentSessionId: "A" }),
+        ranked("E", 4, { parentSessionId: "A" }),
+      ]}
+      activeSessionId={null}
+      onSelect={jest.fn()}
+      onNewDirect={jest.fn()}
+      onNewTeamConversation={jest.fn()}
+      onDelete={jest.fn()}
+      onRename={jest.fn()}
+      onReorderSessions={onReorderSessions}
+    />
+  )
+  expect(screen.queryByText("C")).toBeNull()
+  act(() => {
+    mockDragEnd?.({
+      active: { id: "E", data: { current: { type: "session", folderId: null } } },
+      over: { id: "D", data: { current: { type: "session", folderId: null } } },
+    })
+  })
+  expect(onReorderSessions).toHaveBeenCalledWith(["A", "B", "C", "E", "D"], "date:today")
+})
+
+test("a menu move shows at once while the pointer rests in the list", async () => {
+  conversationSidebar = { groupBy: "date" }
+  for (let i = 0; i < 8; i++) callQueue.push(characters, [], undefined)
+  const now = Date.now()
+  const user = userEvent.setup()
+  const { container } = render(
+    <ChannelList
+      sessions={[
+        baseSession("first", { title: "First", updatedAt: now }),
+        baseSession("second", { title: "Second", updatedAt: now - 1 }),
+      ]}
+      activeSessionId={null}
+      onSelect={jest.fn()}
+      onNewDirect={jest.fn()}
+      onNewTeamConversation={jest.fn()}
+      onDelete={jest.fn()}
+      onRename={jest.fn()}
+      onReorderSessions={jest.fn(async () => true)}
+    />
+  )
+  fireEvent.mouseEnter(container.querySelector("[data-slot=scroll-area]")!)
+  await user.click(screen.getAllByRole("button", { name: "actionsMenu" })[1]!)
+  await user.click(await screen.findByTestId("session-row-dropdown-move-up-second"))
+  await waitFor(() =>
+    expect(
+      Array.from(container.querySelectorAll<HTMLElement>("[data-session-row-select]")).map(
+        (row) => row.dataset.sessionRowSelect
+      )
+    ).toEqual(["second", "first"])
+  )
+})
+
 test("offers no menu reorder where the order is not the user's", async () => {
   conversationSidebar = { groupBy: "date", sortBy: "title" }
   for (let i = 0; i < 6; i++) callQueue.push(characters, [], undefined)
@@ -3094,6 +3167,38 @@ describe("order freeze", () => {
     )
     expect(listOrder()).toEqual(["Alpha", "Bravo"])
     expect(container.textContent).not.toContain("orderPending")
+  })
+
+  test("selects the rows as drawn while the order is held (audit item 02)", async () => {
+    conversationSidebar = { groupBy: "none" }
+    const { container, rerender } = renderWith([
+      baseSession("s-a", { title: "Alpha", updatedAt: 30 }),
+      baseSession("s-b", { title: "Bravo", updatedAt: 20 }),
+      baseSession("s-c", { title: "Charlie", updatedAt: 10 }),
+    ])
+    fireEvent.mouseEnter(container.querySelector("[data-slot=scroll-area]")!)
+    fireEvent.click(screen.getByRole("button", { name: /Alpha/ }))
+    // A reply lands in Charlie: the live order is now Charlie, Alpha, Bravo.
+    rerender(
+      <ChannelList
+        sessions={[
+          baseSession("s-a", { title: "Alpha", updatedAt: 30 }),
+          baseSession("s-b", { title: "Bravo", updatedAt: 20 }),
+          baseSession("s-c", { title: "Charlie", updatedAt: 99 }),
+        ]}
+        activeSessionId={null}
+        onSelect={jest.fn()}
+        onNewDirect={jest.fn()}
+        onNewTeamConversation={jest.fn()}
+        onDelete={jest.fn()}
+        onRename={jest.fn()}
+      />
+    )
+    expect(listOrder()).toEqual(["Alpha", "Bravo", "Charlie"])
+    // Bravo and Charlie are neighbours on screen; two rows are selected.
+    fireEvent.click(screen.getByRole("button", { name: /Bravo/ }))
+    fireEvent.click(screen.getByRole("button", { name: /Charlie/ }), { shiftKey: true })
+    expect((await screen.findByRole("toolbar")).textContent).toContain(`{"count":2}`)
   })
 
   test("does not freeze a scrolled list nobody is pointing at", () => {
@@ -5928,6 +6033,15 @@ describe("managing conversations", () => {
     expect(onSelect).not.toHaveBeenCalled()
   })
 
+  it("starts a Shift+Arrow range from the row the keyboard is on (audit item 09)", async () => {
+    renderList()
+    const alpha = screen.getByRole("button", { name: /Alpha/ })
+    act(() => alpha.focus())
+    fireEvent.keyDown(alpha, { key: "ArrowDown", shiftKey: true })
+    await screen.findByRole("toolbar")
+    expect(count()).toBe('selectedCount:{"count":2}')
+  })
+
   it("offers nothing to select in an empty list", async () => {
     const user = userEvent.setup()
     renderList({ sessions: [] })
@@ -6404,6 +6518,31 @@ describe("archive view entry points and archived rows (ADR-0213)", () => {
       )
       return waitFor(() => expect(onUnarchive).toHaveBeenCalledWith("s-arc1"))
     })
+  })
+
+  it("leaves the open conversation alone while a dialog or menu holds the focus", () => {
+    const onArchive = jest.fn()
+    renderList({ activeSessionId: "s-act", onArchive })
+    const pressArchive = () =>
+      act(() =>
+        getAppRegistration("shell.conversation.toggleArchive")!.handler(
+          new KeyboardEvent("keydown", { key: "Backspace", metaKey: true, shiftKey: true })
+        )
+      )
+    const dialog = document.createElement("div")
+    dialog.setAttribute("role", "alertdialog")
+    const confirm = document.createElement("button")
+    dialog.append(confirm)
+    document.body.append(dialog)
+    try {
+      confirm.focus()
+      pressArchive()
+      expect(onArchive).not.toHaveBeenCalled()
+    } finally {
+      dialog.remove()
+    }
+    pressArchive()
+    return waitFor(() => expect(onArchive).toHaveBeenCalledWith("s-act"))
   })
 
   it("keeps the narrow drawer open when an archive opens the next conversation", async () => {

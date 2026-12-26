@@ -17236,6 +17236,7 @@
         "delete": "删除",
         "deleteConfirmBody": "将永久删除这些对话及其所有消息，不可撤销。",
         "deleteConfirmMore": "以及另外 {count} 个",
+        "deleteConfirmPetKept": "桌宠对话会保留，它只能清空。",
         "deleteConfirmTitle": "删除 {count} 个对话？",
         "deleteSuccess": "已删除 {count} 个对话",
         "deselectAll": "取消全选",

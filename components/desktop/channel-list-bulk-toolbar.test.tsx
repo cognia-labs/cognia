@@ -298,7 +298,7 @@ test("marks the selection read", async () => {
 
 test("names what Delete will remove, and summarizes past five", async () => {
   const user = userEvent.setup()
-  setup({ count: 7, selectedTitles: ["A", "B", "C", "D", "E", "F", "G"] })
+  setup({ count: 7, deleteTitles: ["A", "B", "C", "D", "E", "F", "G"] })
   await user.click(screen.getByRole("button", { name: "delete" }))
   const list = await screen.findByTestId("channel-list-bulk-delete-titles")
   const items = Array.from(list.querySelectorAll("li")).map((item) => item.textContent)
@@ -379,7 +379,7 @@ describe("revoking the selection's share links", () => {
 
   test("offers the option for the selected conversations and revokes with the delete", async () => {
     const user = userEvent.setup()
-    const { onDelete } = setup({ selectedSessionIds: ["s1", "s2"] })
+    const { onDelete } = setup({ deleteSessionIds: ["s1", "s2"] })
     await user.click(screen.getByRole("button", { name: "delete" }))
     const option = await screen.findByRole("checkbox", { name: "revoke share links" })
     expect(option).toHaveAttribute("data-session-ids", "s1,s2")
@@ -391,7 +391,7 @@ describe("revoking the selection's share links", () => {
 
   test("leaves the links alone unless asked, and forgets the choice on cancel", async () => {
     const user = userEvent.setup()
-    const { onDelete } = setup({ selectedSessionIds: ["s1"] })
+    const { onDelete } = setup({ deleteSessionIds: ["s1"] })
     await user.click(screen.getByRole("button", { name: "delete" }))
     await user.click(await screen.findByRole("checkbox", { name: "revoke share links" }))
     await user.click(screen.getByRole("button", { name: "cancel" }))

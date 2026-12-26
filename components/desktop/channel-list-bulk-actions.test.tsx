@@ -54,6 +54,7 @@ jest.mock("@/components/share/revoke-share-links-option", () => ({
   useRevokeShareLinksAfterDelete: () => jest.fn(),
 }))
 
+import { clearTopic, publishTopic } from "@/lib/runtime/topics"
 import { ChannelListBulkActions } from "./channel-list-bulk-actions"
 
 function session(id: string, title: string): ChatSession {
@@ -532,4 +533,87 @@ it("says Select all reaches only the rows shown, where the list folds them (audi
   const button = screen.getByTestId("channel-list-bulk-select-all")
   expect(button).toHaveTextContent("selectAllShown")
   expect(button).toHaveAttribute("title", "selectAllShownHint")
+})
+
+describe("with the pet's conversation in the selection", () => {
+  // The write gate refuses a delete, archive, unpin or move holding it, whole
+  // (`use-session-write.ts`), and "Select all" always holds it.
+  beforeEach(() => publishTopic("pet.conversation", { conversationId: "pet" }))
+  afterEach(() => clearTopic("pet.conversation"))
+
+  const pet = { ...session("pet", "Mochi"), pinned: true } as ChatSession
+  const rows = [
+    pet,
+    { ...session("a", "Alpha"), pinned: true, folderId: "f1", projectId: "p1" } as ChatSession,
+    { ...session("b", "Beta"), pinned: true, projectId: "p1" } as ChatSession,
+  ]
+
+  function renderAll(props: Partial<Parameters<typeof ChannelListBulkActions>[0]> = {}) {
+    const writers = {
+      onDelete: jest.fn(async () => true),
+      onArchive: jest.fn(async () => true),
+      onSetPinned: jest.fn(async () => true),
+      onMoveToFolder: jest.fn(async () => true),
+      onMoveToWorkspace: jest.fn(async () => true),
+      onMarkRead: jest.fn(async () => true),
+      onClear: jest.fn(),
+    }
+    render(
+      <ChannelListBulkActions
+        visible
+        selected={new Set(["pet", "a", "b"])}
+        orderedIds={["pet", "a", "b"]}
+        sessions={rows}
+        archived={false}
+        folders={[{ id: "f1", name: "F1", order: 0 }] as never}
+        workspaceTargets={[
+          { id: "p1", name: "One" },
+          { id: "p2", name: "Two" },
+        ]}
+        {...writers}
+        {...props}
+      />
+    )
+    return writers
+  }
+
+  it("deletes the rest, names and counts only them, and says the pet's stays", async () => {
+    const user = userEvent.setup()
+    const { onDelete } = renderAll()
+    await user.click(screen.getByRole("button", { name: "delete" }))
+    const dialog = await screen.findByRole("alertdialog")
+    const list = within(dialog).getByTestId("channel-list-bulk-delete-titles")
+    expect(Array.from(list.querySelectorAll("li")).map((item) => item.textContent)).toEqual([
+      "Alpha",
+      "Beta",
+    ])
+    expect(dialog).toHaveTextContent("deleteConfirmPetKept")
+    expect(screen.getByTestId("revoke-links-option")).toHaveAttribute("data-session-ids", "a,b")
+    await user.click(within(dialog).getByRole("button", { name: "delete" }))
+    expect(onDelete).toHaveBeenCalledWith(["a", "b"])
+  })
+
+  it("archives, unpins and files the rest, and still marks all of it read", async () => {
+    const user = userEvent.setup()
+    const writers = renderAll()
+    await user.click(screen.getByRole("button", { name: "archive" }))
+    expect(writers.onArchive).toHaveBeenCalledWith(["a", "b"])
+    await user.click(screen.getByRole("button", { name: "unpin" }))
+    expect(writers.onSetPinned).toHaveBeenCalledWith(["a", "b"], false)
+    await user.click(screen.getByTestId("channel-list-bulk-move-to-folder"))
+    await user.click(await screen.findByTestId("channel-list-bulk-folder-f1"))
+    expect(writers.onMoveToFolder).toHaveBeenCalledWith(["a", "b"], "f1")
+    await user.click(screen.getByRole("button", { name: "markRead" }))
+    expect(writers.onMarkRead).toHaveBeenCalledWith(["pet", "a", "b"])
+  })
+
+  it("offers none of the refused verbs when it is the whole selection", () => {
+    renderAll({ selected: new Set(["pet"]) })
+    for (const name of ["delete", "archive", "pin", "unpin"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull()
+    }
+    expect(screen.queryByTestId("channel-list-bulk-move-to-folder")).toBeNull()
+    expect(screen.getByRole("button", { name: "markRead" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "share" })).toBeInTheDocument()
+  })
 })

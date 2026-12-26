@@ -47,14 +47,17 @@ export function useRangeSelection(orderedIds: readonly string[]): UseRangeSelect
   const [rawAnchor, setRawAnchor] = useState<string | null>(null)
   const [lastInteractionWasModified, setLastInteractionWasModified] = useState(false)
 
-  // Mirror the anchor into a ref so `handleClick` can read it without
-  // listing it as a useCallback dependency. Each click would otherwise
-  // rebuild `handleClick`, recreating every SessionRow's `onSelect` prop
-  // and defeating React.memo on the rows.
-  const rawAnchorRef = useRef<string | null>(rawAnchor)
-  useEffect(() => {
-    rawAnchorRef.current = rawAnchor
-  }, [rawAnchor])
+  // `handleClick` reads the anchor from a ref rather than listing it as a
+  // useCallback dependency. Each click would otherwise rebuild `handleClick`,
+  // recreating every SessionRow's `onSelect` prop and defeating React.memo on
+  // the rows. The ref is written with the state, not from an effect: one event
+  // can park the anchor and extend from it (Shift+Arrow from an empty
+  // selection), and the second call has to see the first.
+  const rawAnchorRef = useRef<string | null>(null)
+  const setAnchor = useCallback((id: string | null) => {
+    rawAnchorRef.current = id
+    setRawAnchor(id)
+  }, [])
   // Same reason, and the bigger one: `orderedIds` is a fresh array whenever
   // the list model recomputes — every session write that changes a row — so a
   // callback depending on it handed every row a new `onSelect` on each of
@@ -92,63 +95,66 @@ export function useRangeSelection(orderedIds: readonly string[]): UseRangeSelect
     return orderedIds.includes(rawAnchor) ? rawAnchor : null
   }, [rawAnchor, orderedIds])
 
-  const handleClick = useCallback((id: string, e: RangeSelectionMouseEvent) => {
-    const ctrl = e.ctrlKey || e.metaKey
-    const shift = e.shiftKey
-    const ids = orderedIdsRef.current
-    setLastInteractionWasModified(ctrl || shift)
+  const handleClick = useCallback(
+    (id: string, e: RangeSelectionMouseEvent) => {
+      const ctrl = e.ctrlKey || e.metaKey
+      const shift = e.shiftKey
+      const ids = orderedIdsRef.current
+      setLastInteractionWasModified(ctrl || shift)
 
-    if (shift) {
-      // Range from the current visible anchor → id (inclusive). The
-      // anchor is read through a ref so the click handler doesn't have
-      // to depend on `rawAnchor` (which would invalidate it after every
-      // click and break SessionRow memoization).
-      const currentAnchor = rawAnchorRef.current
-      const visibleAnchor =
-        currentAnchor !== null && ids.includes(currentAnchor) ? currentAnchor : null
-      if (visibleAnchor === null) {
-        setRawSelected(new Set([id]))
-        setRawAnchor(id)
+      if (shift) {
+        // Range from the current visible anchor → id (inclusive). The
+        // anchor is read through a ref so the click handler doesn't have
+        // to depend on `rawAnchor` (which would invalidate it after every
+        // click and break SessionRow memoization).
+        const currentAnchor = rawAnchorRef.current
+        const visibleAnchor =
+          currentAnchor !== null && ids.includes(currentAnchor) ? currentAnchor : null
+        if (visibleAnchor === null) {
+          setRawSelected(new Set([id]))
+          setAnchor(id)
+          return
+        }
+        const a = ids.indexOf(visibleAnchor)
+        const b = ids.indexOf(id)
+        if (a === -1 || b === -1) {
+          setRawSelected(new Set([id]))
+          setAnchor(id)
+          return
+        }
+        const [lo, hi] = a <= b ? [a, b] : [b, a]
+        const range = ids.slice(lo, hi + 1)
+        if (ctrl) {
+          // Additive Shift+Ctrl: union with the current selection.
+          setRawSelected((prev) => {
+            const next = new Set(prev)
+            for (const rid of range) next.add(rid)
+            return next
+          })
+          return
+        }
+        setRawSelected(new Set(range))
+        // Plain Shift leaves the anchor in place so successive Shift-clicks
+        // continue to extend from the original anchor (Explorer behavior).
         return
       }
-      const a = ids.indexOf(visibleAnchor)
-      const b = ids.indexOf(id)
-      if (a === -1 || b === -1) {
-        setRawSelected(new Set([id]))
-        setRawAnchor(id)
-        return
-      }
-      const [lo, hi] = a <= b ? [a, b] : [b, a]
-      const range = ids.slice(lo, hi + 1)
+
       if (ctrl) {
-        // Additive Shift+Ctrl: union with the current selection.
         setRawSelected((prev) => {
           const next = new Set(prev)
-          for (const rid of range) next.add(rid)
+          if (next.has(id)) next.delete(id)
+          else next.add(id)
           return next
         })
+        setAnchor(id)
         return
       }
-      setRawSelected(new Set(range))
-      // Plain Shift leaves the anchor in place so successive Shift-clicks
-      // continue to extend from the original anchor (Explorer behavior).
-      return
-    }
 
-    if (ctrl) {
-      setRawSelected((prev) => {
-        const next = new Set(prev)
-        if (next.has(id)) next.delete(id)
-        else next.add(id)
-        return next
-      })
-      setRawAnchor(id)
-      return
-    }
-
-    setRawSelected(new Set([id]))
-    setRawAnchor(id)
-  }, [])
+      setRawSelected(new Set([id]))
+      setAnchor(id)
+    },
+    [setAnchor]
+  )
 
   const selectAll = useCallback(() => {
     const ids = orderedIdsRef.current
@@ -156,27 +162,27 @@ export function useRangeSelection(orderedIds: readonly string[]): UseRangeSelect
       if (prev.size === ids.length && ids.every((id) => prev.has(id))) return prev
       return new Set(ids)
     })
-    setRawAnchor((prev) => {
-      const next = ids.length > 0 ? ids[ids.length - 1] : null
-      return prev === next ? prev : next
-    })
-    setLastInteractionWasModified((prev) => (prev === true ? prev : true))
-  }, [])
-
-  const selectIds = useCallback((ids: readonly string[]) => {
-    setRawSelected(new Set(ids))
-    setRawAnchor(ids.length > 0 ? ids[ids.length - 1]! : null)
+    setAnchor(ids.length > 0 ? ids[ids.length - 1]! : null)
     setLastInteractionWasModified(true)
-  }, [])
+  }, [setAnchor])
 
-  // Guarded with previous-value setters so a caller that invokes `clear()`
-  // when state is already empty (e.g. the channel-list's mount-time effect)
-  // does NOT trigger a redundant re-render.
+  const selectIds = useCallback(
+    (ids: readonly string[]) => {
+      setRawSelected(new Set(ids))
+      setAnchor(ids.length > 0 ? ids[ids.length - 1]! : null)
+      setLastInteractionWasModified(true)
+    },
+    [setAnchor]
+  )
+
+  // An empty set is a new object each time, so the selection keeps its previous
+  // value when there is nothing to clear: a caller that invokes `clear()` on an
+  // empty state (the channel-list's mount-time effect) triggers no re-render.
   const clear = useCallback(() => {
     setRawSelected((prev) => (prev.size === 0 ? prev : new Set()))
-    setRawAnchor((prev) => (prev === null ? prev : null))
-    setLastInteractionWasModified((prev) => (prev === false ? prev : false))
-  }, [])
+    setAnchor(null)
+    setLastInteractionWasModified(false)
+  }, [setAnchor])
 
   const isSelected = useCallback((id: string) => selected.has(id), [selected])
 

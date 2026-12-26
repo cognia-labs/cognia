@@ -1280,6 +1280,15 @@ describe("row actions, keys and state", () => {
     expect(onRename).toHaveBeenCalledWith("s-1", "你好")
   })
 
+  test("⌘⌫ asks to delete, ⌘⇧⌫ is left to the archive shortcut (audit item 01)", () => {
+    setup()
+    const button = screen.getByRole("button", { name: /Hello/ })
+    fireEvent.keyDown(button, { key: "Backspace", metaKey: true, shiftKey: true })
+    expect(screen.queryByRole("alertdialog")).toBeNull()
+    fireEvent.keyDown(button, { key: "Backspace", metaKey: true })
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument()
+  })
+
   test("F2 renames and Delete asks to delete, from the row's own button", () => {
     setup({ session: { ...baseSession, title: "" } })
     const button = screen.getByRole("button", { name: /untitled/ })

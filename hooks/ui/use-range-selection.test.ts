@@ -52,6 +52,28 @@ describe("useRangeSelection", () => {
     expect(result.current.anchorId).toBe("b")
   })
 
+  it("extends from an anchor parked earlier in the same event", () => {
+    // Shift+Arrow with nothing selected: the row being left becomes the
+    // anchor, then the range grows to the next one, before React renders.
+    const { result } = renderHook(() => useRangeSelection(["a", "b", "c"]))
+    act(() => {
+      result.current.handleClick("a", CTRL)
+      result.current.handleClick("b", SHIFT)
+    })
+    expect(ids(result.current.selected)).toEqual(["a", "b"])
+    expect(result.current.anchorId).toBe("a")
+  })
+
+  it("forgets the anchor within the event that clears the selection", () => {
+    const { result } = renderHook(() => useRangeSelection(["a", "b", "c"]))
+    act(() => result.current.handleClick("a", PLAIN))
+    act(() => {
+      result.current.clear()
+      result.current.handleClick("c", SHIFT)
+    })
+    expect(ids(result.current.selected)).toEqual(["c"])
+  })
+
   it("Shift-click after no anchor falls back to selecting just the clicked id", () => {
     const { result } = renderHook(() => useRangeSelection(["a", "b", "c"]))
     act(() => result.current.handleClick("b", SHIFT))

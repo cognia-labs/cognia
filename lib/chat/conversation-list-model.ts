@@ -604,6 +604,49 @@ function orderSectionSessions(
 }
 
 /**
+ * The ids to rank, in order, so that a section reads as `full` with its rows
+ * on screen rearranged into `shown` — the inverse of {@link orderSectionSessions}.
+ *
+ * A reorder is made on the rows on screen, and a quick filter, a "Show more"
+ * cut or the live band can leave those as only part of the section. Ranking
+ * just them renumbers from zero into ranks the hidden rows already hold, and
+ * the section comes back shuffled once the rest shows. So the hidden rows keep
+ * their places, and the shown ones trade places among themselves.
+ *
+ * The trailing rows nobody arranged are left un-ranked where recency keeps them
+ * in place by itself: ranking them would write the whole tail of a long section
+ * for a move at its head, and stop that tail from following activity.
+ *
+ * @param full  every row of the section, in its stored order
+ * @param shown the ids on screen, in their new order (ids of no row in `full`
+ *              are ignored)
+ */
+export function sectionOrderToPersist(
+  full: readonly ChatSession[],
+  shown: readonly string[],
+  sectionKey: string
+): string[] {
+  const byId = new Map(full.map((session) => [session.id, session]))
+  const queue = shown.flatMap((id) => byId.get(id) ?? [])
+  const moved = new Set(queue)
+  let next = 0
+  const order = full.map((session) => (moved.has(session) ? queue[next++]! : session))
+
+  let cut = 0
+  let oldest: ChatSession | undefined
+  for (const [index, session] of order.entries()) {
+    if (moved.has(session) || manualRankIn(session, sectionKey) != null) cut = index + 1
+  }
+  for (const session of order.slice(0, cut)) {
+    if (!oldest || byRecent(oldest, session) < 0) oldest = session
+  }
+  // An un-ranked row slots in front of the first ranked row it is newer than,
+  // so the tail starts where nothing ranked is older than it.
+  while (oldest && cut < order.length && byRecent(oldest, order[cut]!) > 0) cut += 1
+  return order.slice(0, cut).map((session) => session.id)
+}
+
+/**
  * The timestamp the list reads this session's "when" from, under `basis`.
  *
  * Creation time falls back to activity when a legacy row carries no
