@@ -272,6 +272,95 @@ describe("createAgentSession", () => {
       expect(shutdown).toHaveBeenCalledTimes(1)
     }
   )
+  it("a turn that runs out of time leaves the start at once, and closing ends it (P01)", async () => {
+    let startSignal: AbortSignal | undefined
+    const stopped = jest.fn()
+    const bootstrap = jest.fn(
+      (_cwd: string, options?: { signal?: AbortSignal }) =>
+        new Promise<never>((_, reject) => {
+          startSignal = options!.signal
+          startSignal!.addEventListener("abort", () => {
+            stopped()
+            reject(startSignal!.reason)
+          })
+        })
+    )
+    const capture = jest.fn(async () => result("ok"))
+    const transcript = memFs()
+    const session = createAgentSession({
+      config: cfg(),
+      home: HOME,
+      bootstrap: bootstrap as never,
+      capture,
+      transcriptFs: transcript.fsx,
+      loadPluginRuntime: async () => undefined,
+      ensureDb: async () => undefined,
+      resolveSkillIds: () => [],
+      primePromptOverrides: async () => ({}),
+      resolveOptions: async () => ({ provider: "anthropic", model: "m" }) as never,
+    })
+    const turn = new AbortController()
+    const sent = session.send("hi", {
+      gate: createPermissionGate({ yes: true }),
+      signal: turn.signal,
+    })
+    while (bootstrap.mock.calls.length === 0) await new Promise((resolve) => setImmediate(resolve))
+    turn.abort("the turn exceeded its wall-clock deadline")
+    await expect(sent).rejects.toMatchObject({ code: "aborted" })
+    // The next turn may still want this start; only closing the session ends it.
+    expect(stopped).not.toHaveBeenCalled()
+    await session.close()
+    expect(stopped).toHaveBeenCalledTimes(1)
+    expect(capture).not.toHaveBeenCalled()
+    expect(transcript.files.size).toBe(0)
+  })
+
+  it("does not wait for the plugin runtime of a turn that ran out of time (P01)", async () => {
+    const bootstrap = jest.fn()
+    const resolveOptions = jest.fn()
+    let pluginsReady!: () => void
+    const session = createAgentSession({
+      config: { ...cfg(), pluginTools: true },
+      home: HOME,
+      bootstrap: bootstrap as never,
+      transcriptFs: memFs().fsx,
+      loadPluginRuntime: () => new Promise<void>((resolve) => (pluginsReady = resolve)),
+      resolveOptions,
+    })
+    const turn = new AbortController()
+    const sent = session.send("hi", {
+      gate: createPermissionGate({ yes: true }),
+      signal: turn.signal,
+    })
+    turn.abort()
+    await expect(sent).rejects.toMatchObject({ code: "aborted" })
+    await session.close()
+    // The runtime belongs to the process. When it does arrive, the closed
+    // session builds nothing on it.
+    pluginsReady()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(resolveOptions).not.toHaveBeenCalled()
+    expect(bootstrap).not.toHaveBeenCalled()
+  })
+
+  it("starts nothing for a turn that is already cancelled", async () => {
+    const loadPluginRuntime = jest.fn(async () => undefined)
+    const session = createAgentSession({
+      config: { ...cfg(), pluginTools: true },
+      home: HOME,
+      transcriptFs: memFs().fsx,
+      loadPluginRuntime,
+    })
+    await expect(
+      session.send("hi", {
+        gate: createPermissionGate({ yes: true }),
+        signal: AbortSignal.abort(),
+      })
+    ).rejects.toMatchObject({ code: "aborted" })
+    expect(loadPluginRuntime).not.toHaveBeenCalled()
+    await session.close()
+  })
+
   it("binds the default plugin-tool executor to this session's resolved search config", async () => {
     const { makeConfiguredCliPluginToolHandle } = jest.requireMock(
       "./configured-plugin-tool-handle"
@@ -668,6 +757,65 @@ describe("createAgentSession", () => {
     await session.send("hi", { gate: createPermissionGate({ yes: true }) })
     const sendOptions = capture.mock.calls[0][2] as SendOptions
     expect(sendOptions.aiSdkMaxSteps).toBe(128)
+  })
+
+  it("gives both engines the lowest turn limit, per turn", async () => {
+    const limits: Array<number | undefined> = []
+    const capture = jest.fn(async (_id: string, _prompt: unknown, options: SendOptions) => {
+      limits.push(options.maxTurns)
+      return result("ok")
+    })
+    const gate = createPermissionGate({ yes: true })
+    for (const provider of ["anthropic", "opencode-go"]) {
+      const session = createAgentSession({
+        // A stored step cap must not outrank what was typed for this launch.
+        config: cfg({ aiSdkMaxSteps: 128, maxTurns: 10 }),
+        sessionId: `s_turns_${provider}`,
+        home: HOME,
+        now: () => 1000,
+        bootstrap: jest
+          .fn()
+          .mockResolvedValue({ transport: {}, shutdown: jest.fn() } as unknown as SidecarBootstrap),
+        // An agent mode's own limit: it may tighten the launch's, never widen it.
+        resolveOptions: async () => ({ model: "m", provider, maxTurns: 40 }) as never,
+        capture: capture as never,
+        transcriptFs: memFs().fsx,
+      })
+      await session.send("one", { gate, maxTurns: 3 })
+      await session.send("two", { gate })
+      await session.close()
+    }
+    expect(limits).toEqual([3, 10, 3, 10])
+  })
+
+  it("starts fresh on a handed-over transcript whose prompt carries the history", async () => {
+    const { fsx } = memFs()
+    appendTranscript(HOME, "s_import", { role: "user", content: "earlier q" }, fsx)
+    appendTranscript(HOME, "s_import", { role: "assistant", content: "earlier a" }, fsx)
+    const capture = jest.fn().mockResolvedValue(result("ok"))
+    const base = {
+      config: cfg({ provider: "deepseek" }),
+      sessionId: "s_import",
+      home: HOME,
+      bootstrap: jest
+        .fn()
+        .mockResolvedValue({ transport: {}, shutdown: jest.fn() } as unknown as SidecarBootstrap),
+      resolveOptions: async () => ({ model: "m", provider: "deepseek" }) as never,
+      capture,
+      transcriptFs: fsx,
+    }
+    const gate = createPermissionGate({ yes: true })
+    // Without the flag the same file is a damaged native session, and stays refused.
+    const native = createAgentSession(base)
+    await expect(native.send("next", { gate })).rejects.toThrow(/no compatible durable/)
+    await native.close()
+
+    const session = createAgentSession({ ...base, historyInPrompt: true })
+    await session.send("[earlier q / earlier a] next", { gate, canonicalPrompt: "next" })
+    expect((capture.mock.calls[0][2] as SendOptions).initialConversation).toBeUndefined()
+    const stored = readTranscript(HOME, "s_import", fsx).map((entry) => entry.content)
+    expect(stored).toEqual(["earlier q", "earlier a", "next", "ok"])
+    await session.close()
   })
 
   it("forwards one host deadline for verification without resetting it at capture", async () => {

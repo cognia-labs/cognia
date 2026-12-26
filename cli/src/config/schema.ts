@@ -1411,6 +1411,12 @@ export const cliConfigFileSchema = z
 
 export type CliConfigFile = z.infer<typeof cliConfigFileSchema>
 
+/**
+ * What the command line lays over the config files: any stored field, plus the
+ * limits that belong to one launch and have no place in a file.
+ */
+export type CliConfigOverrides = Partial<CliConfigFile> & { maxTurns?: number }
+
 /** One stored account's secrets: a metered key, a subscription token, or both. */
 export const storedProviderSecretSchema = z
   .object({
@@ -1689,6 +1695,9 @@ export interface ResolvedConfig {
    * (subagents / `/goal`) overrides it. The Anthropic channel is unaffected (its
    * loop lives in the Agent SDK). */
   aiSdkMaxSteps?: number
+  /** `--max-turns`: the turn limit of this launch, on every engine. It lowers a
+   * limit an agent mode or a grant already set and never raises one. */
+  maxTurns?: number
   /** Opt-in generic foreground verification batches; requires a finite turn timeout. */
   verificationRuntime?: {
     enabled?: boolean

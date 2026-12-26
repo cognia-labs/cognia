@@ -20,8 +20,9 @@ import type { OutputSink } from "./output"
 import { realOutput } from "./output"
 import { loadConfig as defaultLoadConfig, resolveHome } from "../config/load"
 import { configureCliLogging as defaultConfigureLogging } from "../config/cli-logging"
-import { createAgentRpcServer } from "../agent/rpc/server"
-import { createAgentRuntimeService } from "../agent/rpc/runtime-service"
+import type { createAgentRpcServer } from "../agent/rpc/server"
+import type { createAgentRuntimeService } from "../agent/rpc/runtime-service"
+import { VERSION } from "../version"
 
 export interface RpcCommandDeps {
   out?: OutputSink
@@ -69,23 +70,29 @@ export async function rpcCommand(args: ParsedArgs, deps: RpcCommandDeps = {}): P
   // stdout is the JSON-RPC wire: a single library `[INFO]` line on it breaks
   // client framing (the default console transport writes there). Route every
   // diagnostic to stderr — same headless surface `run` uses — before the
-  // service boots the plugin/external-agent stack that produces the noise.
-  const restoreLogging = (deps.configureLogging ?? defaultConfigureLogging)({
+  // service boots the plugin/external-agent stack that produces the noise. It
+  // is never undone: stdout stays the wire until the process ends.
+  ;(deps.configureLogging ?? defaultConfigureLogging)({
     surface: "headless",
     verbose: boolFlag(args, "verbose") || boolFlag(args, "debug"),
   })
   try {
-    service = (deps.createService ?? createAgentRuntimeService)({
+    // Loaded here: they bring the whole agent, and the help needs none of it.
+    const createService =
+      deps.createService ?? (await import("../agent/rpc/runtime-service")).createAgentRuntimeService
+    const createServer =
+      deps.createServer ?? (await import("../agent/rpc/server")).createAgentRpcServer
+    service = createService({
       config: runtimeConfig,
       home,
     })
-    const server = (deps.createServer ?? createAgentRpcServer)({
+    const server = createServer({
       input: process.stdin,
       output: process.stdout,
       diagnostic: process.stderr,
       service,
-      hostVersion: process.env.npm_package_version ?? "0.1.0",
-      runtimeVersion: process.env.npm_package_version ?? "0.1.0",
+      hostVersion: VERSION,
+      runtimeVersion: VERSION,
       instanceId: randomUUID(),
     })
 
@@ -96,7 +103,5 @@ export async function rpcCommand(args: ParsedArgs, deps: RpcCommandDeps = {}): P
     const message = err instanceof Error ? err.message : String(err)
     process.stderr.write(JSON.stringify({ level: "error", message }) + "\n")
     return 1
-  } finally {
-    restoreLogging()
   }
 }

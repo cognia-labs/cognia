@@ -211,7 +211,7 @@ export async function chatCommand(args: ParsedArgs, deps: ChatDeps = {}): Promis
   // pull Ink into the bundle's eager graph.
   const isTty = deps.isTty ?? (() => Boolean(stdout.isTTY && stdin.isTTY))
   const initialCommand = launchCommandFromFlags(args)
-  const initialPrompt = args.positionals.join(" ").trim() || undefined
+  const initialPrompt = [...args.positionals, ...args.rest].join(" ").trim() || undefined
   const noSession = boolFlag(args, "no-session")
   const configureLogging = deps.configureLogging ?? defaultConfigureLogging
   const verbose = boolFlag(args, "verbose") || boolFlag(args, "debug")

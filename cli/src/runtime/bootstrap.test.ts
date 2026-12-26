@@ -348,6 +348,31 @@ describe("bootstrapSidecar", () => {
     expect(f.kill).toHaveBeenCalled()
   })
 
+  it.each([
+    ["a child that never gets ready", "setInterval(() => {}, 1000)", "SIGTERM"],
+    [
+      "one that ignores the first signal",
+      'process.on("SIGTERM", () => {}); process.stderr.write("up"); setInterval(() => {}, 1000)',
+      "SIGKILL",
+    ],
+  ])("gives up on %s only once its process is gone (P01)", async (_name, code, signal) => {
+    const { spawn } = jest.requireActual<typeof import("node:child_process")>("node:child_process")
+    const child = spawn(process.execPath, ["-e", code], { stdio: ["pipe", "pipe", "pipe"] })
+    if (signal === "SIGKILL") await new Promise((resolve) => child.stderr.once("data", resolve))
+    const turn = new AbortController()
+    const boot = bootstrapSidecar({
+      scriptPath: "/x/claude-host.mjs",
+      spawn: () => child as never,
+      signal: turn.signal,
+    })
+    const rejected = expect(boot).rejects.toThrow("out of time")
+    const started = Date.now()
+    turn.abort(new Error("out of time"))
+    await rejected
+    expect(child.signalCode).toBe(signal)
+    expect(Date.now() - started).toBeLessThan(3_000)
+  })
+
   it("tears down (not crash) when the child emits an 'error' event", async () => {
     const f = fakeChild()
     const spawn: SpawnFn = () => {

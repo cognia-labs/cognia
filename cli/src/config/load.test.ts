@@ -1,10 +1,13 @@
 /**
  * @jest-environment node
  */
+import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 
 import {
   describeProviderCredentials,
+  loadConfig,
   resolveConfig,
   userConfigPath,
   credentialsPath,
@@ -1122,4 +1125,39 @@ describe("describeProviderCredentials", () => {
     // The same key a resolution picks.
     expect(run(files, { env }).providers.openai?.apiKey).toBe("e")
   })
+})
+
+describe("loadConfig --cwd", () => {
+  const shellCwd = process.cwd()
+  const home = process.env.COGNIA_HOME
+  let root: string
+
+  beforeEach(() => {
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cognia-cwd-")))
+    // The same name one level down: resolving twice would pick the wrong project.
+    fs.mkdirSync(path.join(root, "child", "child", ".cognia"), { recursive: true })
+    fs.writeFileSync(path.join(root, "child", "child", ".cognia", "config.json"), "not json")
+    process.env.COGNIA_HOME = path.join(root, "home")
+    process.chdir(root)
+  })
+
+  afterEach(() => {
+    process.chdir(shellCwd)
+    if (home === undefined) delete process.env.COGNIA_HOME
+    else process.env.COGNIA_HOME = home
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  it("names the same directory whether it is relative or absolute", () => {
+    const child = path.join(root, "child")
+    expect(loadConfig({ cwd: "child" }).cwd).toBe(child)
+    expect(loadConfig({ cwd: child }).cwd).toBe(child)
+    expect(loadConfig().cwd).toBe(root)
+  })
+})
+
+it("keeps the launch's turn limit out of the stored step cap", () => {
+  const files = { [userConfigPath(HOME)]: JSON.stringify({ aiSdkMaxSteps: 512 }) }
+  expect(run(files, { flags: { maxTurns: 5 } })).toMatchObject({ maxTurns: 5, aiSdkMaxSteps: 512 })
+  expect(run(files)).not.toHaveProperty("maxTurns")
 })

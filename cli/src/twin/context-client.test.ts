@@ -47,6 +47,27 @@ describe("fetchTwinContext", () => {
     })
   })
 
+  it("ends the request with the turn that asked for it", async () => {
+    const turn = new AbortController()
+    let requestEnded = false
+    const doFetch = jest.fn(
+      (_url: string, init: RequestInit) =>
+        new Promise<Response>((_, reject) => {
+          init.signal!.addEventListener("abort", () => {
+            requestEnded = true
+            reject(new Error("aborted"))
+          })
+        })
+    )
+    const pending = fetchTwinContext(
+      { characterId: "c1", message: "hi" },
+      { endpoint, fetch: doFetch as unknown as typeof fetch, signal: turn.signal }
+    )
+    turn.abort()
+    await expect(pending).resolves.toBeNull()
+    expect(requestEnded).toBe(true)
+  })
+
   it("returns null on HTTP errors, renderer failures, and thrown fetches", async () => {
     const httpErr = jest.fn(async () => jsonResponse({}, false))
     expect(

@@ -85,7 +85,7 @@ Usage:
                               [--provider-account name] [--cwd dir]
                               [--system s] [--allow a,b] [--yes] [--max-turns n]
                               [--output-format text|json|stream-json] [--json]
-                              [--timeout ms] [--handoff]
+                              [--timeout 30s] [--handoff]
                               [--plugin-tools] [--dev-plugins [--dev-plugins-dir d]]
   cognia-agent handoff <sessionId>          push a session to the desktop app
   cognia-agent attach --target <id> [--session <id>]  attach to HostState
@@ -195,7 +195,11 @@ Flags:
       --json            alias for --output-format stream-json. On another
                         command: one JSON answer on stdout, a failure as one JSON
                         object on stderr; a command without one refuses the flag
-      --max-turns n     cap the agentic loop for this run
+      --max-turns n     cap the agentic loop for this run, on every engine; an
+                        external agent whose steps cannot be counted is refused
+      --timeout 30s     run: end the turn after this long, start-up included
+                        (500ms, 30s, 2m; a bare number is milliseconds)
+      --handoff         run: continue the session in the running desktop app
       --plugin-tools    expose in-tree first-party plugin tools to the agent
       --verbose         run/chat: show info + debug library logs on stderr
                         (default: warnings and errors only; COGNIA_LOG_LEVEL overrides)
@@ -206,6 +210,10 @@ Flags:
                         gets the same mode and sandbox; chat asks to confirm once
   -h, --help            show this help
   -v, --version         print the version
+
+Exit codes of run: 0 answered, 1 the turn failed or ran out of time, 2 the
+command line or config cannot be used, 3 answered but --handoff did not reach
+the desktop, 130 / 143 stopped by SIGINT / SIGTERM.
 `
 
 /** Where the usage lines end and the flags of a turn begin. */

@@ -354,7 +354,7 @@ describe("providerCommand", () => {
   it("usage: rejects a non-positive --days", async () => {
     const r = run(["provider", "usage", "--days", "0"])
     expect(await r.code).toBe(2)
-    expect(r.stderr()).toMatch(/--days must be a positive number/)
+    expect(r.stderr()).toMatch(/--days needs a number greater than 0, got "0"/)
   })
 
   it.each(["capabilities", "models", "usage"])(
@@ -577,6 +577,24 @@ describe("providerCommand", () => {
     )
     expect(executor.execute).not.toHaveBeenCalledWith("health.probe", "groq", {}, {})
   })
+
+  it.each([["5x"], ["0"], ["-1"], ["1.5"]])(
+    "probe: an unreadable --timeout %s is refused before anything is contacted",
+    async (value) => {
+      const connect = jest.fn()
+      const flags = ["--live", "--yes", "--timeout", value]
+      const here = run(["provider", "probe", ...flags], { connect })
+      expect(await here.code).toBe(2)
+      expect(here.stderr()).toContain(`--timeout needs`)
+      const onHost = run(["provider", "probe", ...flags], {
+        connect,
+        resolveHost: () => HOST_SELECTED,
+      })
+      expect(await onHost.code).toBe(2)
+      expect(connect).not.toHaveBeenCalled()
+      expect(executor.execute).not.toHaveBeenCalled()
+    }
+  )
 
   it("probe --live --yes: probes locally when no Host is selected", async () => {
     const r = run(["provider", "probe", "--live", "--yes", "--provider", "openai"])

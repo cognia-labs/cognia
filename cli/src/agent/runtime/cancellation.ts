@@ -144,8 +144,20 @@ export function createTurnCancellation(options: CancellationOptions = {}): TurnC
     controller.abort(errorForCancelReason(next, nextDetail ?? undefined).message)
   }
 
-  const onSigint = (): void => cancel("sigint")
-  const onSigterm = (): void => cancel("sigterm")
+  const releaseSignals = (): void => {
+    proc.off("SIGINT", onSigint)
+    proc.off("SIGTERM", onSigterm)
+  }
+  // Only the first signal is ours. With the handlers gone, a second one has its
+  // default effect, so a teardown that hangs can still be interrupted.
+  const onSigint = (): void => {
+    releaseSignals()
+    cancel("sigint")
+  }
+  const onSigterm = (): void => {
+    releaseSignals()
+    cancel("sigterm")
+  }
   const onExternalAbort = (): void => cancel("abort")
 
   if (options.signal) {
@@ -233,10 +245,7 @@ export function createTurnCancellation(options: CancellationOptions = {}): TurnC
       if (options.signal) {
         options.signal.removeEventListener("abort", onExternalAbort)
       }
-      if (options.handleSignals) {
-        proc.off("SIGINT", onSigint)
-        proc.off("SIGTERM", onSigterm)
-      }
+      if (options.handleSignals) releaseSignals()
       // Any waiter still parked at normal completion is also denied — a turn
       // that ends with an unanswered approval must not leave it dangling.
       for (const deny of pending.splice(0)) {

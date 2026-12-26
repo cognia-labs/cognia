@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url"
 
 import { setExtensionHostFileReader } from "@/lib/browser/extension-engine"
 import { redactCredentialText } from "@/lib/security/redact-credentials"
+import { unlessAborted } from "@/lib/utils/abort"
 import { DEFAULT_REDACTION_KEYS } from "@/packages/logging/src/redaction-patterns"
 
 import {
@@ -95,6 +96,8 @@ export interface BootstrapOptions {
   execPath?: string
   /** `host_rpc` handlers. Defaults to {@link cliHostRpcHandlers}. */
   hostRpc?: Readonly<Record<string, HostRpcHandler>>
+  /** Gives the start up: the child is killed and has exited before this rejects. */
+  signal?: AbortSignal
 }
 
 export interface SidecarBootstrap {
@@ -449,12 +452,17 @@ export async function bootstrapSidecar(opts: BootstrapOptions = {}): Promise<Sid
   const child = spawn(script, { cwd, env })
   let exited = false
   let exitCode: number | null = null
-  const cleanupEnded = new Promise<void>((resolve) => {
+  const childExit = new Promise<void>((resolve) => {
     child.on("exit", (code) => {
       exited = true
       exitCode = code
       resolve()
     })
+  })
+  // A spawn fault reports an error and never an exit.
+  let faulted = false
+  child.on("error", () => {
+    faulted = true
   })
   const diagnostics = startupDiagnostics(child.stderr, env)
   const transport = new StdioTransport(toHandle(child), {
@@ -463,16 +471,41 @@ export async function bootstrapSidecar(opts: BootstrapOptions = {}): Promise<Sid
   setExtensionHostFileReader(async (file) => new Uint8Array(await fs.promises.readFile(file)))
   installCodeSearchBackend()
 
+  /** Kill a child that never became usable, and wait until it is gone. */
+  const reap = async () => {
+    for (const [signal, graceMs] of [
+      [undefined, 1_000],
+      ["SIGKILL", 250],
+    ] as const) {
+      try {
+        child.kill(signal)
+      } catch {
+        return // already dead
+      }
+      if (exited || faulted) return
+      let timer: ReturnType<typeof setTimeout> | undefined
+      await Promise.race([
+        childExit,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, graceMs)
+        }),
+      ])
+      clearTimeout(timer)
+      if (exited) return
+    }
+  }
+
   try {
-    await transport.whenReady(opts.readyTimeoutMs)
+    await unlessAborted(transport.whenReady(opts.readyTimeoutMs), opts.signal)
   } catch (err) {
+    if (opts.signal?.aborted) {
+      diagnostics.discard()
+      await reap()
+      throw err
+    }
     const failure = await diagnostics.failure(err)
     diagnostics.discard()
-    try {
-      child.kill()
-    } catch {
-      // ignore — already dead
-    }
+    await reap()
     throw failure
   }
   diagnostics.discard()
@@ -501,7 +534,7 @@ export async function bootstrapSidecar(opts: BootstrapOptions = {}): Promise<Sid
           // shutdown is the actual process exit, never a delay followed by kill.
           child.stdin.end()
           await Promise.race([
-            cleanupEnded,
+            childExit,
             new Promise<never>((_, reject) => {
               timer = setTimeout(
                 () => reject(new Error("sidecar cleanup did not finish within 5 seconds")),

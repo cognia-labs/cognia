@@ -197,13 +197,19 @@ export interface CliContextAssemblerParams {
   agentRef?: SendOptions["agentRef"]
   /** Load Prompt Center overrides before options resolve (see `primeCliPromptOverrides`). */
   primePromptOverrides?: (cwd: string) => Promise<PrimedCliPromptOverrides>
+  /** The owning session's lifetime. A context still being built stops at its next step. */
+  signal?: AbortSignal
 }
 
 export interface CliContextAssembler {
   /** Resolve (and cache) the session-stable context. */
   resolveSession(): Promise<ResolvedCliSessionContext>
   /** Resolve one turn against an already-resolved session context. */
-  resolveTurn(prompt: string, session: ResolvedCliSessionContext): Promise<ResolvedCliTurn>
+  resolveTurn(
+    prompt: string,
+    session: ResolvedCliSessionContext,
+    signal?: AbortSignal
+  ): Promise<ResolvedCliTurn>
   /** Drop the cached session context so the next resolve re-reads everything. */
   invalidate(patch?: Partial<ResolvedConfig>): void
   /** The cached context, or null before the first resolve. Never resolves. */
@@ -275,6 +281,7 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
   let twinNoticeShown = false
 
   async function build(config: ResolvedConfig): Promise<ResolvedCliSessionContext> {
+    params.signal?.throwIfAborted()
     // Hydrate the in-tree plugin runtime BEFORE resolving options so
     // `buildPluginToolsManifest` (inside `resolveSendOptions`) sees the plugins.
     // A missing runtime would silently remove the sandbox's write tools.
@@ -284,7 +291,10 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
         : undefined
       const result = await (params.loadPluginRuntime
         ? params.loadPluginRuntime()
-        : ensurePluginRuntime({ devPluginsDir }))
+        : ensurePluginRuntime({
+            devPluginsDir,
+            scope: config.pluginTools || config.devPlugins ? "all" : "sandbox",
+          }))
       if (result && typeof result === "object" && "ok" in result && result.ok === false) {
         const reason = "error" in result ? String(result.error) : "Unknown startup failure"
         throw Object.assign(
@@ -295,6 +305,7 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
         )
       }
     }
+    params.signal?.throwIfAborted()
     let ephemeralSkillIds = resolveSkillIds()
     let databaseError: CliDbSnapshotError | null = null
     let databaseReady = false
@@ -323,6 +334,7 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
     // Prompt Center overrides (ADR-0236). Skipped when the store was found
     // unsafe above: the user's data was moved aside and is reported once.
     const primedPrompts = databaseError === null ? await primePromptOverrides(config.cwd) : {}
+    params.signal?.throwIfAborted()
     const ctx = toBuildContext({
       sessionId,
       config,
@@ -352,6 +364,7 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
       // the user's config `disabledTools` deny-list (any tool name).
       [...resolveDisabledMcpTools(), ...(config.disabledTools ?? [])]
     )
+    params.signal?.throwIfAborted()
     const minimal = sendOptions.engineMode === "minimal"
     const skillLoadMode = minimal ? "name" : (config.skillLoadMode ?? "name")
     let contextualSkills: Array<LoadableSkill & { intents: string[] }> = []
@@ -506,7 +519,7 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
       }
       return inflight
     },
-    async resolveTurn(prompt, session) {
+    async resolveTurn(prompt, session, signal) {
       const sendOptions = session.sendOptions
       let dynamicTwinContext: string | undefined
       let stableTwinContext: string | undefined
@@ -514,11 +527,11 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
       // Digital-twin grounding (opt-in): REDACTED context from the running
       // desktop. Unreachable desktop → one notice, turn ungrounded.
       if (sendOptions.engineMode !== "minimal" && config.twin?.enabled && config.twin.characterId) {
-        const twin = await fetchTwin({
-          characterId: config.twin.characterId,
-          message: prompt,
-          sessionId,
-        })
+        const twin = await fetchTwin(
+          { characterId: config.twin.characterId, message: prompt, sessionId },
+          { signal }
+        )
+        signal?.throwIfAborted()
         if (!twin) {
           if (!twinNoticeShown) {
             twinNoticeShown = true
@@ -569,6 +582,7 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
               process.env.GOOGLE_GENERATIVE_AI_API_KEY ??
               process.env.GEMINI_API_KEY ??
               null,
+            signal,
           }))
       const touched =
         built.imageCount > 0 ||

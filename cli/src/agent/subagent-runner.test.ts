@@ -794,6 +794,11 @@ describe("runCliSubagent", () => {
     await runCliSubagent(def(), "go", "p", base)
     expect((capture.mock.calls[1][2] as SendOptions).aiSdkMaxSteps).toBe(200)
     expect((capture.mock.calls[1][2] as SendOptions).maxTurns).toBeUndefined()
+
+    // `run --max-turns` holds for what the run dispatches too.
+    const limited = { ...base, config: cfg({ aiSdkMaxSteps: 200, maxTurns: 3 }) }
+    await runCliSubagent(def({ maxTurns: 7 }), "go", "p", limited)
+    expect((capture.mock.calls[2][2] as SendOptions).maxTurns).toBe(3)
   })
 
   it("runs with no wall-clock and the generous subagent idle window", async () => {

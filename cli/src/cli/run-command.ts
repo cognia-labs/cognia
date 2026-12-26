@@ -14,7 +14,9 @@
  *   - json         a single buffered `{type:"result"}` object (no event lines).
  */
 
-import { cliEngineSelection, type CliConfigFile } from "../config/schema"
+import { statSync } from "node:fs"
+
+import { cliEngineSelection, type CliConfigOverrides } from "../config/schema"
 import { isTrusted } from "../config/trusted-folders"
 import type { AgentWorkspaceCaptureReceipt } from "@cognia/agent-config-types/agent-run-result"
 import { loadConfig as defaultLoadConfig } from "../config/load"
@@ -22,10 +24,18 @@ import { configureCliLogging as defaultConfigureLogging } from "../config/cli-lo
 import { createPermissionGate } from "../agent/permission-gate"
 import { formatAttachmentNotice } from "../tui/runtime/attachment-notice"
 import type { AttachmentSummary } from "../agent/session-context"
-import { runHeadlessTurn as defaultRun } from "../agent/run"
-import { maybePushHandoff as defaultPushHandoff } from "./handoff-cmd"
-import { boolFlag, numberFlag, stringFlag, type ParsedArgs } from "./args"
+import type { runHeadlessTurn as defaultRun } from "../agent/run"
+import { createAnswerWriter } from "./answer-writer"
+import type { pushSessionHandoff as defaultPushHandoff, HandoffOutcome } from "./handoff-cmd"
+import { boolFlag, flagsMissingValues, limitFlag, stringFlag, type ParsedArgs } from "./args"
+import { EXIT_FAILURE, EXIT_OK, EXIT_USAGE } from "./errors"
+import { parseDuration } from "./format"
 import { realOutput, type OutputSink } from "./output"
+
+/** The delivery half of a `run --handoff` result, apart from the turn's own outcome. */
+type RunHandoffReceipt =
+  | Extract<HandoffOutcome, { ok: true }>
+  | (Extract<HandoffOutcome, { ok: false }> & { retry: string })
 
 /** Machine-readable output modes (Claude-Code-aligned triad). */
 export type OutputFormat = "text" | "json" | "stream-json"
@@ -53,7 +63,7 @@ function reportWorkspaceCapture(out: OutputSink, receipt?: AgentWorkspaceCapture
 }
 
 export interface RunDeps {
-  loadConfig?: (flags?: Partial<CliConfigFile>) => ReturnType<typeof defaultLoadConfig>
+  loadConfig?: (flags?: CliConfigOverrides) => ReturnType<typeof defaultLoadConfig>
   run?: typeof defaultRun
   pushHandoff?: typeof defaultPushHandoff
   out?: OutputSink
@@ -86,6 +96,7 @@ async function defaultReadStdin(): Promise<string> {
 
 /** Resolve the output format from `--output-format`, falling back to `--json`. */
 export function resolveOutputFormat(args: ParsedArgs): OutputFormat {
+  if (args.flags["output-format"] === true) throw new Error("--output-format needs a value")
   const raw = stringFlag(args, "output-format")
   if (raw === "text" || raw === "json" || raw === "stream-json") return raw
   if (raw !== undefined) {
@@ -103,6 +114,16 @@ export function mergePrompt(argPrompt: string, stdin: string): string {
   return a || s
 }
 
+/** `a, b,c` as a list; undefined when the flag is absent. */
+function commaList(raw: string | undefined): string[] | undefined {
+  return raw
+    ? raw
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean)
+    : undefined
+}
+
 /**
  * Was the session launched with permissions disarmed?
  *
@@ -114,9 +135,46 @@ export function bypassRequested(args: ParsedArgs): boolean {
   return boolFlag(args, "bypass") || boolFlag(args, "dangerously-skip-permissions")
 }
 
+const MAX_TIMER_MS = 2 ** 31 - 1
+
+/**
+ * `run --timeout`: a bare number is milliseconds, as published. The units of
+ * `api --timeout` (`500ms`, `30s`, `2m`, `1h`) are read too.
+ */
+export function runTimeoutMs(args: ParsedArgs): number | undefined {
+  if (!("timeout" in args.flags)) return undefined
+  const raw = stringFlag(args, "timeout")?.trim() ?? ""
+  const timeoutMs = parseDuration(/^[\d.]+$/.test(raw) ? `${raw}ms` : raw)
+  // Rounded to nothing (`0.2`) it would be no timeout at all, and past the
+  // longest timer Node can set it would fire at once.
+  if (timeoutMs && timeoutMs <= MAX_TIMER_MS) return timeoutMs
+  throw new Error(
+    raw
+      ? `unusable --timeout "${raw}" (milliseconds, or a duration such as 500ms, 30s, 2m; at most 596h)`
+      : "--timeout needs a value"
+  )
+}
+
+/** Without its value, each of these would leave the turn on a default nobody chose. */
+const OVERRIDE_VALUE_FLAGS = [
+  "model",
+  "provider",
+  "protocol",
+  "provider-account",
+  "backend",
+  "cwd",
+  "system",
+  "allow",
+  "dev-plugins-dir",
+] as const
+
 /** Map run flags onto the config loader's override layer. */
-export function runFlagsToOverrides(args: ParsedArgs): Partial<CliConfigFile> {
-  const flags: Partial<CliConfigFile> = {}
+export function runFlagsToOverrides(args: ParsedArgs): CliConfigOverrides {
+  const missing = flagsMissingValues(args, OVERRIDE_VALUE_FLAGS)
+  if (missing.length > 0) {
+    throw new Error(`${missing.map((name) => `--${name}`).join(", ")} needs a value`)
+  }
+  const flags: CliConfigOverrides = {}
   const engine = stringFlag(args, "engine")
   if ("engine" in args.flags) {
     if (engine !== "ai-sdk" && engine !== "claude-agent-sdk")
@@ -156,7 +214,7 @@ export function runFlagsToOverrides(args: ParsedArgs): Partial<CliConfigFile> {
   // Validated in `resolveConfig` so a typo fails loudly instead of silently
   // sending the turn in the wrong shape.
   const protocol = stringFlag(args, "protocol")
-  if (protocol) flags.protocol = protocol as NonNullable<CliConfigFile["protocol"]>
+  if (protocol) flags.protocol = protocol as NonNullable<CliConfigOverrides["protocol"]>
   // Which stored account of the active provider this run uses (`auth login --name`).
   const providerAccount = stringFlag(args, "provider-account")
   if (providerAccount) flags.providerAccount = providerAccount
@@ -166,17 +224,11 @@ export function runFlagsToOverrides(args: ParsedArgs): Partial<CliConfigFile> {
   if (cwd) flags.cwd = cwd
   const system = stringFlag(args, "system")
   if (system) flags.systemPrompt = system
-  const allow = stringFlag(args, "allow")
-  if (allow) {
-    flags.allowedTools = allow
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean)
-  }
-  // `--max-turns` bounds the ai-sdk channel's agentic step budget too (the
-  // Anthropic channel reads `SendOptions.maxTurns`, patched in `runHeadlessTurn`).
-  const maxTurns = numberFlag(args, "max-turns")
-  if (maxTurns !== undefined && maxTurns >= 1) flags.aiSdkMaxSteps = Math.floor(maxTurns)
+  const allow = commaList(stringFlag(args, "allow"))
+  if (allow) flags.allowedTools = allow
+  // One limit for the launch. The session hands it to whichever engine runs.
+  const maxTurns = limitFlag(args, "max-turns", { integer: true })
+  if (maxTurns !== undefined) flags.maxTurns = maxTurns
   // Opt-in gate for in-tree plugin tool execution (off by default). Reaches the
   // session through `config.pluginTools`, which `session-runner` reads to
   // bootstrap the plugin runtime + subscribe the `plugin_tool_exec` round-trip.
@@ -199,18 +251,110 @@ export function runFlagsToOverrides(args: ParsedArgs): Partial<CliConfigFile> {
 export async function runCommand(args: ParsedArgs, deps: RunDeps = {}): Promise<number> {
   const out = deps.out ?? realOutput
   const loadConfig = deps.loadConfig ?? defaultLoadConfig
-  const run = deps.run ?? defaultRun
   // stdout carries the answer (text or JSONL), so every library log line moves
   // to stderr and, unless `--verbose`, only warnings and errors survive. Done
-  // before config/plugin loading, which is where the noise starts.
-  const restoreLogging = (deps.configureLogging ?? defaultConfigureLogging)({
+  // before config/plugin loading, which is where the noise starts. It stays that
+  // way until the process ends: a plugin still activating when the turn ran out
+  // of time logs after the result was printed.
+  ;(deps.configureLogging ?? defaultConfigureLogging)({
     surface: "headless",
     verbose: boolFlag(args, "verbose") || boolFlag(args, "debug"),
   })
+  return runCommandInner(args, deps, { out, loadConfig })
+}
+
+/** The agent takes most of a second to load, so only a sound request loads it. */
+async function loadAgent(): Promise<typeof defaultRun> {
+  await (await import("./host-runtime")).startHostRuntime()
+  return (await import("../agent/run")).runHeadlessTurn
+}
+
+/** A run that cannot start because of how it was asked for: exit 2, nothing sent. */
+class RunUsageError extends Error {}
+
+/** `run` exit codes beyond 0, 1 (the turn failed) and 2 (usage). */
+const EXIT_HANDOFF_FAILED = 3
+const EXIT_SIGINT = 130
+const EXIT_SIGTERM = 143
+
+/** What the error's structured code (`AgentStructuredError.code`) says about the exit. */
+function exitCodeFor(error: Error): number {
+  if (error instanceof RunUsageError || error.name === "usage_error") return EXIT_USAGE
+  if (error.name === "cancelled") return EXIT_SIGINT
+  if (error.name === "interrupted") return EXIT_SIGTERM
+  return EXIT_FAILURE
+}
+
+/** Everything the command line decides, read before stdin, config or the engine. */
+function readRunRequest(args: ParsedArgs) {
+  const handoff = boolFlag(args, "handoff")
+  const persist = !boolFlag(args, "no-session")
+  if (handoff && !persist) {
+    throw new RunUsageError(
+      "--handoff needs the session that --no-session does not keep; use one of them"
+    )
+  }
+  const expectedEndpoint = stringFlag(args, "expect-endpoint")?.trim()
+  if ("expect-endpoint" in args.flags && !expectedEndpoint) {
+    throw new RunUsageError("--expect-endpoint needs a URL or provider-default")
+  }
   try {
-    return await runCommandInner(args, deps, { out, loadConfig, run })
-  } finally {
-    restoreLogging()
+    return {
+      handoff,
+      persist,
+      expectedEndpoint,
+      requireTrustedWorkspace: boolFlag(args, "require-trusted-workspace"),
+      overrides: runFlagsToOverrides(args),
+      timeoutMs: runTimeoutMs(args),
+      allow: commaList(stringFlag(args, "allow")),
+    }
+  } catch (err) {
+    throw new RunUsageError((err as Error).message)
+  }
+}
+
+/** The positional prompt, words after `--` included, merged with piped stdin. */
+async function readRunPrompt(args: ParsedArgs, deps: RunDeps): Promise<string> {
+  const words = [deps.promptOverride ?? args.positionals.join(" "), ...args.rest]
+  let stdin: string
+  try {
+    stdin = await (deps.readStdin ?? defaultReadStdin)()
+  } catch (err) {
+    throw new RunUsageError((err as Error).message)
+  }
+  const prompt = mergePrompt(words.filter(Boolean).join(" "), stdin)
+  if (!prompt) {
+    throw new RunUsageError(
+      'a prompt is required — e.g. cognia-agent run "fix the bug" (or pipe via stdin)'
+    )
+  }
+  return prompt
+}
+
+function loadRunConfig(
+  request: ReturnType<typeof readRunRequest>,
+  loadConfig: NonNullable<RunDeps["loadConfig"]>
+): ReturnType<typeof defaultLoadConfig> {
+  try {
+    const config = loadConfig(request.overrides)
+    // Every child process starts there. A missing directory would otherwise
+    // read as a sidecar that keeps dying.
+    if (request.overrides.cwd && !statSync(config.cwd, { throwIfNoEntry: false })?.isDirectory())
+      throw new Error(`--cwd is not a directory: ${config.cwd}`)
+    if (
+      request.requireTrustedWorkspace &&
+      (!config.cliHome || !isTrusted(config.cliHome, config.cwd))
+    )
+      throw new Error("--require-trusted-workspace requires a trusted workspace")
+    if (request.expectedEndpoint) {
+      const selected = cliEngineSelection(config)
+      if (!selected) throw new Error("--expect-endpoint requires --backend builtin")
+      if (config.engineMode && selected.mode !== config.engineMode)
+        throw new Error("resolved engine mode does not match --engine-mode")
+    }
+    return config
+  } catch (err) {
+    throw new RunUsageError(`config error: ${(err as Error).message}`)
   }
 }
 
@@ -220,127 +364,90 @@ async function runCommandInner(
   io: {
     out: OutputSink
     loadConfig: NonNullable<RunDeps["loadConfig"]>
-    run: typeof defaultRun
   }
 ): Promise<number> {
-  const { out, loadConfig, run } = io
+  const { out, loadConfig } = io
 
+  // Decided first: every later failure is reported the way this one asks for.
   let format: OutputFormat
   try {
     format = resolveOutputFormat(args)
   } catch (err) {
     out.error((err as Error).message)
-    return 2
+    return EXIT_USAGE
   }
 
-  const argPrompt =
-    deps.promptOverride !== undefined ? deps.promptOverride : args.positionals.join(" ")
-  let stdin = ""
-  try {
-    stdin = await (deps.readStdin ?? defaultReadStdin)()
-  } catch (err) {
-    out.error(`run: ${(err as Error).message}`)
-    return 2
-  }
-  const prompt = mergePrompt(argPrompt, stdin)
-  if (!prompt) {
-    out.error('run: a prompt is required — e.g. cognia-agent run "fix the bug" (or pipe via stdin)')
-    return 2
-  }
-
-  let config: ReturnType<typeof defaultLoadConfig>
-  const requireTrustedWorkspace = boolFlag(args, "require-trusted-workspace")
-  try {
-    config = loadConfig(runFlagsToOverrides(args))
-    if (requireTrustedWorkspace && (!config.cliHome || !isTrusted(config.cliHome, config.cwd)))
-      throw new Error("--require-trusted-workspace requires a trusted workspace")
-    if ("expect-endpoint" in args.flags) {
-      if (!stringFlag(args, "expect-endpoint")?.trim())
-        throw new Error("--expect-endpoint needs a URL or provider-default")
-      const selected = cliEngineSelection(config)
-      if (!selected) throw new Error("--expect-endpoint requires --backend builtin")
-      if (config.engineMode && selected.mode !== config.engineMode)
-        throw new Error("resolved engine mode does not match --engine-mode")
-    }
-  } catch (err) {
-    out.error(`config error: ${(err as Error).message}`)
-    return 2
-  }
-
-  const allowList = (() => {
-    const a = stringFlag(args, "allow")
-    return a
-      ? a
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean)
-      : undefined
-  })()
-  // `--bypass` implies `--yes`: without it the mode would disarm the sidecar's
-  // gate while this CLI-side gate still denied anything that did reach it —
-  // "bypass" that refuses tools is worse than no flag at all.
-  const gate = createPermissionGate({
-    yes: boolFlag(args, "yes") || bypassRequested(args),
-    allow: allowList,
-  })
-
-  const timeoutRaw = stringFlag(args, "timeout")
-  const timeoutMs = timeoutRaw ? Number(timeoutRaw) : undefined
-  const maxTurns = numberFlag(args, "max-turns")
-
-  const streamEvents = format === "stream-json"
-  let streamedText = false
-  let permissionRequests = 0
   let attachmentSummary: AttachmentSummary | undefined
+  const attachmentReport = () => {
+    if (!attachmentSummary) return { warning: null, json: {} }
+    const { skipped, failed, ocr } = attachmentSummary
+    const incomplete = skipped.length > 0 || failed.length > 0
+    return {
+      warning: incomplete ? formatAttachmentNotice(attachmentSummary) : null,
+      json: incomplete || ocr.length > 0 ? { attachments: attachmentSummary } : {},
+    }
+  }
+
   try {
+    const request = readRunRequest(args)
+    const prompt = await readRunPrompt(args, deps)
+    const config = loadRunConfig(request, loadConfig)
+    // `--bypass` implies `--yes`: without it the mode would disarm the sidecar's
+    // gate while this CLI-side gate still denied anything that did reach it —
+    // "bypass" that refuses tools is worse than no flag at all.
+    const gate = createPermissionGate({
+      yes: boolFlag(args, "yes") || bypassRequested(args),
+      allow: request.allow,
+    })
+
+    const answer = createAnswerWriter(out)
+    let permissionRequests = 0
+    const run = deps.run ?? (await loadAgent())
     const result = await run({
       config,
       prompt,
-      ...(requireTrustedWorkspace ? { requireTrustedWorkspace } : {}),
-      ...(stringFlag(args, "expect-endpoint")
-        ? { expectedEndpoint: stringFlag(args, "expect-endpoint") }
-        : {}),
-      gate: (request, signal) => {
+      ...(request.requireTrustedWorkspace ? { requireTrustedWorkspace: true } : {}),
+      ...(request.expectedEndpoint ? { expectedEndpoint: request.expectedEndpoint } : {}),
+      gate: (permission, signal) => {
         permissionRequests++
-        return gate(request, signal)
+        return gate(permission, signal)
       },
-      ...(boolFlag(args, "no-session") ? { persist: false } : {}),
-      timeoutMs: Number.isFinite(timeoutMs) ? timeoutMs : undefined,
-      ...(maxTurns !== undefined && maxTurns >= 1 ? { maxSteps: Math.floor(maxTurns) } : {}),
+      ...(request.persist ? {} : { persist: false }),
+      timeoutMs: request.timeoutMs,
+      handleSignals: true,
       onAttachments: (summary) => {
         attachmentSummary = summary
       },
       onEvent: (event) => {
-        if (streamEvents) {
-          out.json(event)
-          return
-        }
-        if (format === "text" && event.type === "text-delta" && event.delta) {
-          out.write(event.delta)
-          streamedText = true
-        }
+        if (format === "stream-json") out.json(event)
+        else if (format === "text") answer.onEvent(event)
       },
     })
 
-    const attachmentWarning =
-      attachmentSummary &&
-      (attachmentSummary.skipped.length > 0 || attachmentSummary.failed.length > 0)
-        ? formatAttachmentNotice(attachmentSummary)
-        : null
-    const reportAttachmentsJson = Boolean(
-      attachmentSummary &&
-      (attachmentSummary.skipped.length > 0 ||
-        attachmentSummary.failed.length > 0 ||
-        attachmentSummary.ocr.length > 0)
-    )
-
     if (format === "text") {
-      // Non-streaming providers emit no text-delta; print the final reply once.
-      if (!streamedText) out.write(result.text)
-      out.write("\n")
-      if (attachmentWarning) out.error(`attachments: ${attachmentWarning}`)
+      answer.finish(result.text)
+      const { warning } = attachmentReport()
+      if (warning) out.error(`attachments: ${warning}`)
       reportWorkspaceCapture(out, result.workspaceCapture)
-    } else {
+    }
+
+    // --handoff: push this session to a running desktop to continue there. The
+    // answer above stands whatever becomes of the delivery, which can be
+    // repeated on its own.
+    let handoff: RunHandoffReceipt | undefined
+    if (request.handoff) {
+      const push = deps.pushHandoff ?? (await import("./handoff-cmd")).pushSessionHandoff
+      const outcome = await push(result.sessionId, prompt)
+      const retry = `cognia-agent handoff ${result.sessionId}`
+      handoff = outcome.ok ? outcome : { ...outcome, retry }
+      out.error(
+        outcome.ok
+          ? `Handed off session ${outcome.sessionId} to the desktop app.`
+          : `handoff failed: ${outcome.error}\nThe answer is saved. Hand it off again with: ${retry}`
+      )
+    }
+
+    if (format !== "text") {
       // Both `json` and `stream-json` end with the authoritative result object;
       // `json` emits ONLY this line, `stream-json` appends it after the events.
       out.json({
@@ -352,49 +459,39 @@ async function runCommandInner(
         ...(result.observed ? { ...result.observed, permissionRequests, interventions: 0 } : {}),
         sdkSessionId: result.sdkSessionId,
         ...(result.workspaceCapture ? { workspaceCapture: result.workspaceCapture } : {}),
-        ...(reportAttachmentsJson ? { attachments: attachmentSummary } : {}),
+        ...attachmentReport().json,
+        ...(handoff ? { handoff } : {}),
       })
     }
-
-    // --handoff: push this session to a running desktop to continue there.
-    if (boolFlag(args, "handoff")) {
-      const push = deps.pushHandoff ?? defaultPushHandoff
-      await push(result.sessionId, prompt, { out })
-    }
-    return 0
+    return handoff && !handoff.ok ? EXIT_HANDOFF_FAILED : EXIT_OK
   } catch (err) {
     const error = err as Error & { workspaceCapture?: AgentWorkspaceCaptureReceipt }
-    const attachmentWarning =
-      attachmentSummary &&
-      (attachmentSummary.skipped.length > 0 || attachmentSummary.failed.length > 0)
-        ? formatAttachmentNotice(attachmentSummary)
-        : null
-    const reportAttachmentsJson = Boolean(
-      attachmentSummary &&
-      (attachmentSummary.skipped.length > 0 ||
-        attachmentSummary.failed.length > 0 ||
-        attachmentSummary.ocr.length > 0)
-    )
-    // A failed run must still TERMINATE the machine-readable stream. Without
-    // this, `--output-format json|stream-json` wrote nothing at all to stdout
-    // on failure — the reason went to stderr as prose — so a consumer saw an
-    // empty stream plus a bare exit code and could not tell a provider 404
-    // from a turn that genuinely produced no reply. Mirrors the success
-    // branch's terminal `result` line, and carries the structured code
-    // `runHeadlessTurn` stamps onto `error.name` (`AgentStructuredError.code`).
+    const usage = error instanceof RunUsageError
+    // A failed run must still TERMINATE the machine-readable stream, whichever
+    // step failed. Without this, `--output-format json|stream-json` wrote
+    // nothing at all to stdout on failure, so a consumer saw an empty stream
+    // plus a bare exit code and could not tell a provider 404 from a turn that
+    // genuinely produced no reply. Mirrors the success branch's terminal
+    // `result` line, and carries the structured code `runHeadlessTurn` stamps
+    // onto `error.name` (`AgentStructuredError.code`).
+    const { warning, json } = attachmentReport()
     if (format !== "text") {
       out.json({
         type: "result",
         is_error: true,
-        subtype: error.name && error.name !== "Error" ? error.name : "error_during_execution",
+        subtype: usage
+          ? "usage_error"
+          : error.name && error.name !== "Error"
+            ? error.name
+            : "error_during_execution",
         error: error.message,
         ...(error.workspaceCapture ? { workspaceCapture: error.workspaceCapture } : {}),
-        ...(reportAttachmentsJson ? { attachments: attachmentSummary } : {}),
+        ...json,
       })
     }
-    if (format === "text" && attachmentWarning) out.error(`attachments: ${attachmentWarning}`)
-    out.error(`run failed: ${error.message}`)
+    if (format === "text" && warning) out.error(`attachments: ${warning}`)
+    out.error(usage ? `run: ${error.message}` : `run failed: ${error.message}`)
     if (format === "text") reportWorkspaceCapture(out, error.workspaceCapture)
-    return 1
+    return exitCodeFor(error)
   }
 }

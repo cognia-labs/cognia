@@ -20,6 +20,7 @@
  */
 import { setTransport } from "@/lib/tauri"
 import type { Transport } from "@/lib/tauri/transport-types"
+import { unlessAborted } from "@/lib/utils/abort"
 
 import {
   bootstrapSidecar,
@@ -101,6 +102,12 @@ export function installCliSidecarTransport(): void {
 export interface SidecarLeaseOptions {
   /** Runtime-service authority for the leasing session's worker tools. */
   workerToolAdmission?: { sessionId: string; admit: WorkerToolAdmitter }
+  /**
+   * Stop waiting for the sidecar and give the lease back. A start nobody else
+   * is waiting for is stopped with it, and its process has exited before the
+   * acquire rejects.
+   */
+  signal?: AbortSignal
 }
 
 export interface CliSidecarLease extends SidecarBootstrap {
@@ -110,6 +117,8 @@ export interface CliSidecarLease extends SidecarBootstrap {
 
 interface Running {
   boot: Promise<SidecarBootstrap>
+  /** Stops a start that is still in progress. */
+  starting: AbortController
   leases: number
   exited: boolean
   admitters: Map<string, WorkerToolAdmitter>
@@ -128,16 +137,20 @@ export async function acquireCliSidecar(
   start: (options: BootstrapOptions) => Promise<SidecarBootstrap> = bootstrapSidecar
 ): Promise<CliSidecarLease> {
   installCliSidecarTransport()
+  options.signal?.throwIfAborted()
   if (!running || running.exited) {
     const admitters = new Map<string, WorkerToolAdmitter>()
+    const starting = new AbortController()
     const next: Running = {
       leases: 0,
       exited: false,
       admitters,
+      starting,
       boot: start({
         cwd,
         env: process.env,
         hostRpc: cliHostRpcHandlers(undefined, (sessionId) => admitters.get(sessionId)),
+        signal: starting.signal,
       }).then((boot) => {
         boot.transport.subscribe(SIDECAR_EVENT, (payload) => {
           if ((payload as { type?: unknown } | null)?.type === "sidecar_exited") next.exited = true
@@ -156,7 +169,7 @@ export async function acquireCliSidecar(
   const worker = options.workerToolAdmission
   if (worker) lease.admitters.set(worker.sessionId, worker.admit)
   let released = false
-  const release = async (boot?: SidecarBootstrap) => {
+  const release = async () => {
     if (released) return
     released = true
     if (worker && lease.admitters.get(worker.sessionId) === worker.admit)
@@ -168,13 +181,17 @@ export async function acquireCliSidecar(
       // A deliberate stop is not a crash: stop forwarding before it exits.
       cliSidecarTransport.attach(null)
     }
+    // The last owner may leave while the process is still starting. Stop the
+    // start and wait for it: a failed one has reaped its own child.
+    lease.starting.abort(new Error("the last session left before the sidecar was ready"))
+    const boot = await lease.boot.catch(() => undefined)
     // A crashed process is already gone. Its non-zero exit must not prevent
     // the former owners from acquiring the replacement.
     if (!lease.exited) await boot?.shutdown()
   }
   let boot: SidecarBootstrap
   try {
-    boot = await lease.boot
+    boot = await unlessAborted(lease.boot, options.signal)
   } catch (error) {
     await release()
     throw error
@@ -182,6 +199,6 @@ export async function acquireCliSidecar(
   return {
     transport: boot.transport,
     isCurrent: () => !released && running === lease && !lease.exited,
-    shutdown: () => release(boot),
+    shutdown: release,
   }
 }

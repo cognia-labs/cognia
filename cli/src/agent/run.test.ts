@@ -145,6 +145,27 @@ describe("runHeadlessTurn — parameter mapping", () => {
     })
   })
 
+  it("forwards what a continued session and a terminal run ask for", async () => {
+    await runHeadlessTurn({
+      config,
+      prompt: "earlier turns, then the question",
+      gate,
+      canonicalPrompt: "the question",
+      historyInPrompt: true,
+      handleSignals: true,
+    })
+    expect(lastParams()).toMatchObject({
+      canonicalPrompt: "the question",
+      historyInPrompt: true,
+      handleSignals: true,
+    })
+
+    await runHeadlessTurn({ config, prompt: "p", gate })
+    expect(lastParams()).not.toHaveProperty("canonicalPrompt")
+    expect(lastParams()).not.toHaveProperty("historyInPrompt")
+    expect(lastParams()).not.toHaveProperty("handleSignals")
+  })
+
   it("forwards maxSteps", async () => {
     await runHeadlessTurn({ config, prompt: "p", gate, maxSteps: 9 })
     expect(lastParams().maxSteps).toBe(9)

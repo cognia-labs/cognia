@@ -73,7 +73,7 @@ import {
   USAGE_CLI_SCOPES,
   type SourceDiagnostic,
 } from "../provider/usage-filters"
-import { boolFlag, numberFlag, stringFlag, type ParsedArgs } from "./args"
+import { boolFlag, limitFlag, stringFlag, type ParsedArgs } from "./args"
 import { EXIT_FAILURE, EXIT_USAGE, emitFailure } from "./errors"
 import { realOutput, type OutputSink } from "./output"
 
@@ -224,6 +224,17 @@ export async function providerCommand(
     return 2
   }
 
+  // Before anything is contacted: an unreadable limit must not become no limit.
+  let timeoutMs: number | undefined
+  let days: number
+  try {
+    timeoutMs = limitFlag(args, "timeout", { integer: true })
+    days = limitFlag(args, "days") ?? 7
+  } catch (error) {
+    out.error(`${(error as Error).message}\n`)
+    return 2
+  }
+
   const env = deps.env ?? process.env
   const home = deps.home ?? resolveHome(env, os.homedir())
   const profile = stringFlag(args, "host") ?? stringFlag(args, "profile")
@@ -276,7 +287,6 @@ export async function providerCommand(
         if (!result.ok) return hostVerbFailure(out, result)
         return printBalance(out, json, result.report, verb)
       }
-      const timeout = numberFlag(args, "timeout")
       const adminLease = stringFlag(args, "admin-lease")
       const model = stringFlag(args, "model")
       const result = await probeOnHost({
@@ -287,7 +297,7 @@ export async function providerCommand(
         ...(providerId ? { providerId } : {}),
         ...(model ? { model } : {}),
         ...(adminLease ? { adminLease } : {}),
-        ...(timeout ? { waitMs: timeout } : {}),
+        ...(timeoutMs ? { waitMs: timeoutMs } : {}),
       })
       if (!result.ok) return hostVerbFailure(out, result)
       return printProbe(out, json, result.report)
@@ -394,11 +404,6 @@ export async function providerCommand(
     }
 
     case "usage": {
-      const days = numberFlag(args, "days") ?? 7
-      if (!Number.isFinite(days) || days <= 0) {
-        out.error(`--days must be a positive number\n`)
-        return 2
-      }
       const scope = parseScope(stringFlag(args, "scope"))
       if (!scope) {
         out.error(`--scope must be one of: ${USAGE_CLI_SCOPES.join(", ")}\n`)
@@ -487,7 +492,7 @@ export async function providerCommand(
         executor,
         ...(providerId ? { providerId } : {}),
         ...(stringFlag(args, "model") ? { model: stringFlag(args, "model") } : {}),
-        ...(numberFlag(args, "timeout") ? { timeoutMs: numberFlag(args, "timeout") } : {}),
+        ...(timeoutMs ? { timeoutMs } : {}),
       })
       if (report.via === "local" && report.notConfigured) {
         out.error(

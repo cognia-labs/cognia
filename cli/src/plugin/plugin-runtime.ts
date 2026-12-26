@@ -169,8 +169,24 @@ export interface PluginRuntimeResult {
   workflowCatalogError?: string
 }
 
+/**
+ * How much of the plugin runtime a caller needs.
+ *
+ * - `all`: the first-party plugins and their tools (`--plugin-tools`).
+ * - `sandbox`: only the plugin behind the `sandbox_*` tools. Sandboxing is on
+ *   by default, so this is what an ordinary turn asks for.
+ *
+ * Plugins the user installed or enabled load either way. A later `all` starts
+ * what an earlier `sandbox` left out.
+ */
+export type PluginRuntimeScope = "sandbox" | "all"
+
+const SANDBOX_TOOLS_PLUGIN_ID = "cognia-sandboxed-tools"
+
 /** Injectable seams (tests). Defaults wire the real desktop modules. */
 export interface PluginRuntimeDeps {
+  /** Defaults to `all`. */
+  scope?: PluginRuntimeScope
   workflowChannel?: import("./workflow-channel").WorkflowChannel
   /** A dedicated, already spawned local renderer. Never share its channel with an agent. */
   workflowRenderer?: Omit<import("./workflow-channel").WorkflowChannel, "port"> & {
@@ -186,6 +202,8 @@ export interface PluginRuntimeDeps {
   installIndexedDb?: () => Promise<void>
   configureGuard?: () => void | Promise<void>
   initManager?: () => Promise<void>
+  /** Start the plugins a `sandbox` bootstrap left out. */
+  startRemaining?: () => Promise<void>
   /** Reconcile the loaded plugins against the CLI `/plugin disable` overlay.
    * Defaults to reading `~/.cognia/plugin-state.json` and flipping the runtime
    * store. Injected in tests. */
@@ -210,6 +228,8 @@ export interface PluginRuntimeDeps {
 }
 
 let cached: Promise<PluginRuntimeResult> | null = null
+/** What {@link cached} covers. Meaningless while nothing is cached. */
+let cachedScope: PluginRuntimeScope = "all"
 let lifetime = new AbortController()
 let configuredStartupAdmission: StartupAdmissionPort | undefined
 
@@ -239,6 +259,29 @@ async function installOsSandboxExecutor(): Promise<void> {
     import("../runtime/sandbox/os-sandbox-exec"),
   ])
   setOsSandboxExec(createNodeOsSandboxExecutor())
+}
+
+async function countPluginTools(deps: PluginRuntimeDeps): Promise<number> {
+  if (deps.manifestCount) return deps.manifestCount()
+  const { buildPluginToolsManifest } = await import("@/lib/plugin/bridge/sidecar-tools-bridge")
+  return buildPluginToolsManifest({}).length
+}
+
+/** Widen a running `sandbox` runtime to every startup plugin. */
+async function startRemainingPlugins(
+  running: PluginRuntimeResult,
+  deps: PluginRuntimeDeps
+): Promise<PluginRuntimeResult> {
+  try {
+    if (deps.startRemaining) await deps.startRemaining()
+    else {
+      const { getPluginManager } = await import("@/lib/plugin/core/manager")
+      await getPluginManager().startRemainingPlugins()
+    }
+    return { ...running, toolCount: await countPluginTools(deps) }
+  } catch (err) {
+    return { ok: false, toolCount: 0, error: err instanceof Error ? err.message : String(err) }
+  }
 }
 
 async function bootstrap(deps: PluginRuntimeDeps): Promise<PluginRuntimeResult> {
@@ -311,6 +354,12 @@ async function bootstrap(deps: PluginRuntimeDeps): Promise<PluginRuntimeResult> 
           nodeHostInvoker,
           nodeHostSubscriber,
           startupAdmission: deps.startupAdmission ?? configuredStartupAdmission,
+          ...(deps.scope === "sandbox"
+            ? {
+                startupScope: (plugin) =>
+                  plugin.source !== "builtin" || plugin.manifest.id === SANDBOX_TOOLS_PLUGIN_ID,
+              }
+            : {}),
           lifecycleStateAdapter: headless
             ? withProjectedLifecycle(
                 createCliPluginLifecycleStateAdapter(home),
@@ -441,14 +490,7 @@ async function bootstrap(deps: PluginRuntimeDeps): Promise<PluginRuntimeResult> 
       // ignore — dev-plugin registration is non-critical
     }
 
-    const manifestCount =
-      deps.manifestCount ??
-      (async () => {
-        const { buildPluginToolsManifest } =
-          await import("@/lib/plugin/bridge/sidecar-tools-bridge")
-        return buildPluginToolsManifest({}).length as number
-      })
-    const toolCount = await manifestCount()
+    const toolCount = await countPluginTools(deps)
     // The workflow-workspace profiles are one optional feature of the runtime:
     // an unreadable or malformed `workflow-workspaces.json` offers no workflow
     // choices and says why, but never takes every plugin tool down with it.
@@ -541,12 +583,24 @@ export function ensurePluginRuntime(deps: PluginRuntimeDeps = {}): Promise<Plugi
       }
     })
   }
-  if (!cached) {
-    const pending = bootstrap(deps).then((result) => {
-      if (!result.ok && cached === pending) cached = null
+  const scope = deps.scope ?? "all"
+  if (!cached || (scope === "all" && cachedScope === "sandbox")) {
+    const narrower = cached
+    const start = async (): Promise<PluginRuntimeResult> => {
+      const running = await narrower
+      const result = running?.ok
+        ? await startRemainingPlugins(running, deps)
+        : await bootstrap(deps)
+      if (!result.ok && cached === pending) {
+        // A failure can be retried. What ran before a failed widening still runs.
+        cached = running?.ok ? narrower : null
+        cachedScope = "sandbox"
+      }
       return result
-    })
+    }
+    const pending: Promise<PluginRuntimeResult> = start()
     cached = pending
+    cachedScope = scope
   }
   return cached
 }

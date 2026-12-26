@@ -1170,45 +1170,35 @@ describe("failure classification", () => {
 })
 
 describe("configuration plumbing", () => {
-  it("threads --max-steps onto the session config", async () => {
+  it("hands the turn's own limit and the asked prompt to the session, not to its config", async () => {
     const fsx = createMemoryFs()
-    let seen: AgentSessionParams | null = null
-    await runUnifiedTurn(
+    const sends: SendTurnOptions[] = []
+    const seen: AgentSessionParams[] = []
+    const createSession = ((p: AgentSessionParams) => {
+      seen.push(p)
+      return {
+        sessionId: "fake",
+        async send(_prompt: string, opts: SendTurnOptions) {
+          sends.push(opts)
+          return { text: "ok" } as unknown as RunAndCaptureResult
+        },
+        async close() {},
+      }
+    }) as (p: AgentSessionParams) => AgentSession
+    const { envelopes } = await runUnifiedTurn(
       params(fsx, {
         maxSteps: 7,
-        createSession: ((p: AgentSessionParams) => {
-          seen = p
-          return {
-            sessionId: "fake",
-            async send() {
-              return { text: "ok" } as unknown as RunAndCaptureResult
-            },
-            async close() {},
-          }
-        }) as (p: AgentSessionParams) => AgentSession,
+        canonicalPrompt: "asked",
+        historyInPrompt: true,
+        createSession,
       })
     )
-    expect((seen as unknown as AgentSessionParams).config.aiSdkMaxSteps).toBe(7)
-  })
-
-  it("leaves the config untouched when --max-steps is absent", async () => {
-    const fsx = createMemoryFs()
-    let seen: AgentSessionParams | null = null
-    await runUnifiedTurn(
-      params(fsx, {
-        createSession: ((p: AgentSessionParams) => {
-          seen = p
-          return {
-            sessionId: "fake",
-            async send() {
-              return { text: "ok" } as unknown as RunAndCaptureResult
-            },
-            async close() {},
-          }
-        }) as (p: AgentSessionParams) => AgentSession,
-      })
-    )
-    expect((seen as unknown as AgentSessionParams).config.aiSdkMaxSteps).toBeUndefined()
+    await runUnifiedTurn(params(createMemoryFs(), { createSession }))
+    expect(sends[0]).toMatchObject({ maxTurns: 7, canonicalPrompt: "asked" })
+    expect(sends[1]).not.toHaveProperty("maxTurns")
+    expect(seen.map((p) => p.config)).toEqual([config, config])
+    expect(seen.map((p) => p.historyInPrompt)).toEqual([true, undefined])
+    expect(envelopes.map((e) => e.event)).toContainEqual({ kind: "user-input", text: "asked" })
   })
 
   it("falls back to the config's stream-idle deadline when no flag was given", async () => {

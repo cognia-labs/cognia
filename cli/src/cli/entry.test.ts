@@ -1,10 +1,10 @@
 /** @jest-environment node */
+export {}
+
 const mockOrder: string[] = []
 let mockBoot: () => Promise<number>
 let mockForceExit: boolean | undefined
-
-const loadReactSpy = jest.fn(async () => undefined)
-const installExternalHostSpy = jest.fn(() => mockOrder.push("external-host"))
+let mockLingerMs: number | undefined
 
 jest.mock("./role", () => ({
   BUILTIN_HOOK_FLAG: "--builtin-hook",
@@ -12,159 +12,102 @@ jest.mock("./role", () => ({
 }))
 jest.mock("./entry-runtime", () => ({
   ...jest.requireActual("./entry-runtime"),
-  withCliProductionEnvironment: async (load: () => Promise<unknown>) => {
-    mockOrder.push("environment")
-    return load()
-  },
-  loadCliReactRuntime: () => loadReactSpy(),
   installClosedPipeHandler: jest.fn(),
   runProcessEntrypoint: (
     boot: () => Promise<number>,
     _proc: unknown,
-    options: { forceExitOnSuccess?: boolean }
+    options: { forceExitOnSuccess?: boolean; lingerMs?: number }
   ) => {
     mockForceExit = options.forceExitOnSuccess
+    mockLingerMs = options.lingerMs
     mockBoot = boot
   },
 }))
-jest.mock("../runtime/external/host-branch", () => ({
-  installCliExternalAgentHost: () => installExternalHostSpy(),
+jest.mock("../runtime/process-proxy", () => ({
+  installProcessProxy: async () => void mockOrder.push("proxy"),
 }))
-jest.mock("../runtime/cli-host-marker", () => ({
-  markCliHostProcess: () => mockOrder.push("marker"),
+const startHostRuntimeSpy = jest.fn(async (_options: unknown) => void mockOrder.push("runtime"))
+jest.mock("./host-runtime", () => ({
+  startHostRuntime: (options: unknown) => startHostRuntimeSpy(options),
+  stopHostRuntime: async () => void mockOrder.push("stop"),
 }))
-jest.mock("../runtime/code-search-backend", () => ({
-  closeCliCodeSearch: () => mockOrder.push("close-code-search"),
-}))
-jest.mock("../db/install-indexeddb", () => {
-  mockOrder.push("indexeddb")
-  return {}
-})
-jest.mock("@/lib/vector/runtime-adapters", () => ({
-  installVectorRuntimeAdapters: () => mockOrder.push("vector"),
-}))
-const mainSpy = jest.fn((_argv?: string[]) => {
+const mainSpy = jest.fn(async (_argv: string[]) => {
   mockOrder.push("main")
   return 0
 })
-jest.mock("./index", () => ({
-  HELP: "cognia-agent — standalone Cognia coding agent\n",
-  CHAT_CLI_HELP: "cognia-agent chat — interactive terminal coding agent\n",
-  main: (argv: string[]) => mainSpy(argv),
-}))
+jest.mock("./index", () => ({ main: (argv: string[]) => mainSpy(argv) }))
+
+const realArgv = process.argv
 
 beforeAll(() => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   require("./entry")
 })
 
-test("installs vector capabilities after the database preamble and before CLI consumers", async () => {
-  await expect(mockBoot()).resolves.toBe(0)
-  expect(mockOrder).toEqual([
-    "environment",
-    "marker",
-    "indexeddb",
-    "vector",
-    "external-host",
-    "main",
-    "close-code-search",
-  ])
+beforeEach(() => {
+  mockOrder.length = 0
+  startHostRuntimeSpy.mockClear()
+  mainSpy.mockClear()
 })
 
-test("serve pins the React runtime and skips the local external-agent host on person-brain", async () => {
-  const argv = process.argv
+afterEach(() => {
+  process.argv = realArgv
+})
+
+function boot(...argv: string[]): Promise<number> {
+  process.argv = [realArgv[0], "cognia-agent", ...argv]
+  return mockBoot()
+}
+
+test("a command that needs the runtime gets it before any of its code loads", async () => {
+  await expect(boot("chat")).resolves.toBe(0)
+  expect(mockOrder).toEqual(["proxy", "runtime", "main", "stop"])
+  expect(mainSpy).toHaveBeenCalledWith(["chat"])
+})
+
+test("closes what the command opened although the command failed", async () => {
+  mainSpy.mockRejectedValueOnce(new Error("boom"))
+  await expect(boot("chat")).rejects.toThrow("boom")
+  expect(mockOrder).toEqual(["proxy", "runtime", "stop"])
+})
+
+test("serve skips the local external-agent host on a person brain only", async () => {
   const prevProfile = process.env.COGNIA_BRAIN_PROFILE
+  const serve = ["serve", "--server-url", "http://127.0.0.1:1"]
   try {
-    process.argv = [argv[0], "cognia-agent", "serve", "--server-url", "http://127.0.0.1:1"]
     delete process.env.COGNIA_BRAIN_PROFILE
-    mockOrder.length = 0
-    loadReactSpy.mockClear()
-    installExternalHostSpy.mockClear()
-    await expect(mockBoot()).resolves.toBe(0)
-    expect(loadReactSpy).toHaveBeenCalledTimes(1)
-    expect(installExternalHostSpy).toHaveBeenCalledTimes(1)
-
+    await boot(...serve)
     process.env.COGNIA_BRAIN_PROFILE = "person"
-    mockOrder.length = 0
-    loadReactSpy.mockClear()
-    installExternalHostSpy.mockClear()
-    await expect(mockBoot()).resolves.toBe(0)
-    expect(loadReactSpy).toHaveBeenCalledTimes(1)
-    expect(installExternalHostSpy).not.toHaveBeenCalled()
-
-    // Match `resolveBrainProfile` exact `"person"` matching (typos/casing are rejected by `serve`).
+    await boot(...serve)
+    // `resolveBrainProfile` matches exactly; `serve` rejects other spellings.
     process.env.COGNIA_BRAIN_PROFILE = "Person"
-    mockOrder.length = 0
-    loadReactSpy.mockClear()
-    installExternalHostSpy.mockClear()
-    await expect(mockBoot()).resolves.toBe(0)
-    expect(installExternalHostSpy).toHaveBeenCalledTimes(1)
+    await boot(...serve)
+    expect(startHostRuntimeSpy.mock.calls).toEqual([
+      [{ externalAgents: true }],
+      [{ externalAgents: false }],
+      [{ externalAgents: true }],
+    ])
   } finally {
-    process.argv = argv
     if (prevProfile === undefined) delete process.env.COGNIA_BRAIN_PROFILE
     else process.env.COGNIA_BRAIN_PROFILE = prevProfile
   }
 })
 
-test.each(["--version", "-v", "version"])("%s avoids loading the host runtime", async (flag) => {
-  const argv = process.argv
-  const write = jest.spyOn(process.stdout, "write").mockReturnValue(true)
-  try {
-    process.argv = [argv[0], "cognia-agent", flag]
-    mockOrder.length = 0
-    await expect(mockBoot()).resolves.toBe(0)
-    expect(write).toHaveBeenCalledWith(expect.stringMatching(/^\d+\.\d+\.\d+.*\n$/))
-    expect(mockOrder).toEqual([])
-  } finally {
-    process.argv = argv
-    write.mockRestore()
+test.each([["--version"], ["help"], ["chat", "--help"], ["run", "-h"], ["definitely", "--help"]])(
+  "%s %s answers without preparing anything",
+  async (...argv) => {
+    const words = argv.filter((word) => typeof word === "string")
+    await expect(boot(...words)).resolves.toBe(0)
+    expect(mockOrder).toEqual(["main", "stop"])
+    expect(mainSpy).toHaveBeenCalledWith(words)
   }
-})
+)
 
-test.each(["--help", "-h", "help"])("%s avoids loading the host runtime", async (flag) => {
-  const argv = process.argv
-  const write = jest.spyOn(process.stdout, "write").mockReturnValue(true)
-  try {
-    process.argv = [argv[0], "cognia-agent", flag]
-    mockOrder.length = 0
-    await expect(mockBoot()).resolves.toBe(0)
-    expect(write).toHaveBeenCalledWith(expect.stringContaining("cognia-agent"))
-    expect(mockOrder).toEqual([])
-  } finally {
-    process.argv = argv
-    write.mockRestore()
-  }
-})
-
-test.each(["--help", "-h"])("chat %s avoids loading the host runtime", async (flag) => {
-  const argv = process.argv
-  const write = jest.spyOn(process.stdout, "write").mockReturnValue(true)
-  try {
-    process.argv = [argv[0], "cognia-agent", "chat", flag]
-    mockOrder.length = 0
-    await expect(mockBoot()).resolves.toBe(0)
-    expect(write).toHaveBeenCalledWith(expect.stringContaining("cognia-agent chat"))
-    expect(mockOrder).toEqual([])
-  } finally {
-    process.argv = argv
-    write.mockRestore()
-  }
-})
-
-test.each(["config", "auth", "update", "durability", "host", "api"])(
-  "lightweight command %s dispatches straight to main without host runtime preamble",
-  async (cmd) => {
-    const argv = process.argv
-    try {
-      process.argv = [argv[0], "cognia-agent", cmd, "--help"]
-      mockOrder.length = 0
-      mainSpy.mockClear()
-      await expect(mockBoot()).resolves.toBe(0)
-      expect(mockOrder).toEqual(["main"])
-      expect(mainSpy).toHaveBeenCalledWith([cmd, "--help"])
-    } finally {
-      process.argv = argv
-    }
+test.each(["config", "auth", "run", "worker", "sessions-of-the-api"])(
+  "%s only gets the network settings",
+  async (command) => {
+    await expect(boot(command)).resolves.toBe(0)
+    expect(mockOrder).toEqual(["proxy", "main", "stop"])
   }
 )
 
@@ -216,6 +159,21 @@ test("a paired terminal can finish after cleanup even with timers in shared UI s
       await import("./entry")
     })
     expect(mockForceExit).toBe(true)
+  } finally {
+    process.argv = argv
+  }
+})
+
+test("a finished command ends soon although a plugin or a UI timer still holds the process", async () => {
+  const argv = process.argv
+  try {
+    process.argv = [argv[0], "cognia-agent", "run", "hi"]
+    await jest.isolateModulesAsync(async () => {
+      await import("./entry")
+    })
+    expect(mockForceExit).toBe(true)
+    expect(mockLingerMs).toBeGreaterThan(0)
+    expect(mockLingerMs).toBeLessThanOrEqual(500)
   } finally {
     process.argv = argv
   }

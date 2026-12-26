@@ -1,5 +1,13 @@
+/** The parts of a stdio stream that tell whether the reader has everything. */
+interface PendingOutput {
+  writableLength?: number
+  destroyed?: boolean
+  write(text: string, done?: () => void): unknown
+}
+
 export interface EntrypointProcess {
-  stderr: { write(text: string): unknown }
+  stdout?: PendingOutput
+  stderr: PendingOutput
   exit(code: number): never
   exitCode: number | string | null | undefined
 }
@@ -77,7 +85,11 @@ export function handleFatalEntrypointError(
 export async function runProcessEntrypoint(
   boot: () => Promise<number>,
   proc: EntrypointProcess = process,
-  options: { forceExitOnSuccess?: boolean } = {}
+  options: {
+    forceExitOnSuccess?: boolean
+    /** How long work nobody waits for may go on before the forced exit. */
+    lingerMs?: number
+  } = {}
 ): Promise<void> {
   let code: number
   try {
@@ -86,7 +98,22 @@ export async function runProcessEntrypoint(
     handleFatalEntrypointError(error, proc)
   }
   proc.exitCode = code
-  if (options.forceExitOnSuccess) proc.exit(code)
+  if (!options.forceExitOnSuccess) return
+  // Unreferenced: a process with nothing left to do ends here by itself.
+  if (options.lingerMs)
+    await new Promise<void>((resolve) => void setTimeout(resolve, options.lingerMs).unref())
+  await Promise.all([outputTaken(proc.stdout), outputTaken(proc.stderr)])
+  proc.exit(code)
+}
+
+/**
+ * Wait until the reader has taken what was written. A pipe buffers what a slow
+ * reader has not read yet, and `exit()` drops it: `run | jq` would lose the end
+ * of a long answer.
+ */
+async function outputTaken(stream: PendingOutput | undefined): Promise<void> {
+  if (!stream?.writableLength || stream.destroyed) return
+  await new Promise<void>((resolve) => stream.write("", resolve))
 }
 
 /** The `on("error", …)` surface of a `process.stdout`/`stderr` socket. */

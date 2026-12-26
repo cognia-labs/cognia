@@ -45,6 +45,19 @@ cognia-agent completions zsh  > "${fpath[1]}/_cognia-agent"
 cognia-agent completions bash > ~/.local/share/bash-completion/completions/cognia-agent
 ```
 
+`run` ends with 0 when the agent answered, 1 when the turn failed or ran out of
+time, 2 when the command line, the prompt or the config cannot be used (nothing
+is sent), and 3 when the agent answered but `--handoff` did not reach the
+desktop. SIGINT and SIGTERM end it with 130 and 143 after its processes are
+stopped; a second signal ends it at once. With `--output-format json` or
+`stream-json`, every one of these ends with a `{"type":"result"}` line, which
+carries `is_error` and `subtype` for a failure and `handoff` for the delivery.
+
+`--timeout` counts from the start of the turn, start-up included. It takes
+`500ms`, `30s` or `2m`; a bare number is milliseconds. `--max-turns` limits the
+agent loop on every engine, sub-agents included, and only ever lowers a limit
+that is already set.
+
 `cognia-agent <command> --help` prints that command's own usage. On every
 command except `run`, `--json` means one JSON answer on stdout, and a failure is
 one JSON object on stderr; a command that has no JSON answer refuses the flag
@@ -572,7 +585,7 @@ a session-only change. **Custom limits sources** remains a read-only summary of
 
 ### Optional verification budget
 
-With a finite `run --timeout` (milliseconds), `verificationRuntime.enabled: true`
+With a finite `run --timeout`, `verificationRuntime.enabled: true`
 adds host-clock remaining-time feedback and the deferred `verification_batch`
 tool. The feedback is a temporary user message at the current request tail;
 system instructions, tool definitions and prior history stay unchanged. Previous

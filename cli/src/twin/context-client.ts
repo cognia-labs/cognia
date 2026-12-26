@@ -40,6 +40,8 @@ export interface TwinContextClientDeps extends HandoffClientDeps {
   /** Pre-resolved endpoint (skips detectDesktop). */
   endpoint?: BridgeEndpoint | null
   timeoutMs?: number
+  /** The turn asking. Its cancellation ends the request before the timeout. */
+  signal?: AbortSignal
 }
 
 /**
@@ -64,7 +66,7 @@ export async function fetchTwinContext(
         [DEV_TOKEN_HEADER]: endpoint.devToken,
       },
       body: JSON.stringify(request),
-      signal: controller.signal,
+      signal: deps.signal ? AbortSignal.any([controller.signal, deps.signal]) : controller.signal,
     })
     if (!res.ok) return null
     const body = (await res.json()) as { ok?: boolean; result?: TwinContextResult }

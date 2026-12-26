@@ -295,3 +295,26 @@ describe("api plane flags", () => {
     expect(args.flags.id).toBe("abc")
   })
 })
+
+describe("limitFlag", () => {
+  const read = (value: string[], options?: Parameters<typeof limitFlag>[2]) =>
+    limitFlag(parseArgv(["run", ...value]), "max-turns", options)
+
+  it("reads a limit, and knows an absent one from an unreadable one", () => {
+    expect(read([])).toBeUndefined()
+    expect(read(["--max-turns", "4"])).toBe(4)
+    expect(read(["--max-turns", "1.5"])).toBe(1.5)
+    expect(read(["--max-turns", "0"], { allowZero: true })).toBe(0)
+  })
+
+  it.each([["--max-turns"], ["--max-turns", "many"], ["--max-turns", "0"], ["--max-turns=-1"]])(
+    "refuses %s %s instead of running without the limit",
+    (...value) => {
+      expect(() => read(value.filter(Boolean))).toThrow(/^--max-turns needs a/)
+    }
+  )
+
+  it("refuses part of a turn when only whole ones count", () => {
+    expect(() => read(["--max-turns", "1.5"], { integer: true })).toThrow("a whole number")
+  })
+})

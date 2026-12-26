@@ -389,6 +389,33 @@ describe("workerCommand daemon and service", () => {
     expect(await run("daemon restart --timeout 5", deps)).toBe(0)
     expect(restart.mock.calls[0]![1]).toMatchObject({ drainTimeoutMs: 5_000 })
     expect(output.stderr.join("")).toContain("waiting for 2 running turn(s)")
+    // Published as "restart only an idle worker", so 0 stays a value.
+    expect(await run("daemon restart --timeout 0", deps)).toBe(0)
+    expect(restart.mock.calls[1]![1]).toMatchObject({ drainTimeoutMs: 0 })
+  })
+
+  it.each([
+    "daemon restart --timeout 4s",
+    "daemon restart --timeout=-1",
+    "daemon start --max-active-turns 0",
+    "daemon start --max-active-turns 33",
+    "daemon logs -n many",
+    "service install --max-active-turns x",
+  ])("refuses an unreadable limit before acting: %s", async (line) => {
+    const act = jest.fn()
+    expect(
+      await run(line, {
+        daemon: { restart: act, start: act, logs: act },
+        service: { ...notInstalled, install: act },
+      })
+    ).toBe(2)
+    expect(act).not.toHaveBeenCalled()
+  })
+
+  it("treats a missing required flag as a usage error", async () => {
+    expect(await run("runs")).toBe(1) // the helper has no retained-run review here
+    expect(await run("bind --repository-ref r")).toBe(2)
+    expect(output.stderr.join("")).toContain("--path is required")
   })
 
   it("prints the daemon's log and what the runtime printed beneath it", async () => {

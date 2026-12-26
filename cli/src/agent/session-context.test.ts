@@ -26,6 +26,15 @@ jest.mock("@/lib/db/skills", () => {
   return { ...actual, listSkillsByIds: jest.fn(actual.listSkillsByIds) }
 })
 
+const mockEnsurePluginRuntime = jest.fn(async (_deps?: { scope?: string }) => ({
+  ok: true,
+  toolCount: 0,
+}))
+jest.mock("../plugin/plugin-runtime", () => ({
+  ...jest.requireActual("../plugin/plugin-runtime"),
+  ensurePluginRuntime: (deps?: { scope?: string }) => mockEnsurePluginRuntime(deps),
+}))
+
 const HOME = "/home/u/.cognia"
 
 function cfg(overrides: Partial<ResolvedConfig> = {}): ResolvedConfig {
@@ -302,6 +311,35 @@ describe("createCliContextAssembler — session context", () => {
     )
     await assembler.resolveSession()
     expect(hydrations).toBe(1)
+  })
+
+  it.each([
+    ["a sandboxed session", { sandbox: { enabled: true } }, "sandbox"],
+    ["--plugin-tools", { sandbox: { enabled: true }, pluginTools: true }, "all"],
+    ["--dev-plugins", { devPlugins: true }, "all"],
+  ] as const)("asks for as much of the runtime as %s needs (P03)", async (_name, config, scope) => {
+    mockEnsurePluginRuntime.mockClear()
+    const assembler = makeAssembler({ loadPluginRuntime: undefined }, cfg(config))
+    await assembler.resolveSession()
+    expect(mockEnsurePluginRuntime).toHaveBeenCalledTimes(1)
+    expect(mockEnsurePluginRuntime.mock.calls[0]![0]).toMatchObject({ scope })
+  })
+
+  it("stops building at the next step once the session has closed (P01)", async () => {
+    const lifetime = new AbortController()
+    const resolveOptions = jest.fn()
+    const primePromptOverrides = jest.fn(async () => {
+      lifetime.abort(new Error("agent session is closed"))
+      return {}
+    })
+    const assembler = makeAssembler({
+      signal: lifetime.signal,
+      primePromptOverrides,
+      resolveOptions,
+    })
+    await expect(assembler.resolveSession()).rejects.toThrow("agent session is closed")
+    expect(primePromptOverrides).toHaveBeenCalledTimes(1)
+    expect(resolveOptions).not.toHaveBeenCalled()
   })
 
   it("does not load it for a sandbox block that only sets a ceiling", async () => {

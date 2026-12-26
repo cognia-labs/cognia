@@ -159,6 +159,16 @@ describe("signal handlers", () => {
     expect(sigterm.toError()?.code).toBe("interrupted")
   })
 
+  it("lets a second signal end the process while the first is being handled", () => {
+    const proc = fakeProc()
+    const scope = createTurnCancellation({ handleSignals: true, proc })
+    proc.emit("SIGINT")
+    expect(scope.cancelled).toBe(true)
+    // No listener left: Node's default for SIGINT and SIGTERM is to terminate.
+    expect(proc.handlers.get("SIGINT")?.size).toBe(0)
+    expect(proc.handlers.get("SIGTERM")?.size).toBe(0)
+  })
+
   it("removes its handlers on finalize so a long-lived process does not leak them", async () => {
     const proc = fakeProc()
     const scope = createTurnCancellation({ handleSignals: true, proc })

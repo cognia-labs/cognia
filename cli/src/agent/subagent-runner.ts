@@ -46,6 +46,7 @@ import { type PermissionResponder } from "./permission-gate"
 import { assertNoPersonalTranscript, captureCliReply } from "./personal-history"
 import { readTranscript } from "./transcript"
 import { subagentSessionId } from "./subagent-session-id"
+import { lowestTurnLimit } from "./turn-limit"
 import { approvalKey } from "./command-approval"
 import { type PrimedCliPromptOverrides } from "./prompt-overrides"
 import { createCliContextAssembler, type CliContextAssemblerParams } from "./session-context"
@@ -272,7 +273,7 @@ async function runCliExternalSubagent(
     }
   )
   const hasCeiling = Object.keys(childCeiling).length > 0
-  const maxTurnsCeiling = typeof def.maxTurns === "number" ? def.maxTurns : undefined
+  const maxTurnsCeiling = lowestTurnLimit(def.maxTurns, deps.config.maxTurns)
 
   if (deps.executeExternal) {
     return deps.executeExternal({
@@ -548,11 +549,11 @@ export async function runCliSubagent(
       ]
     }
     if (def.effort) sendOptions.effort = def.effort
-    // Bound the subagent: an explicit `maxTurns` from its definition wins as the
-    // ai-sdk step budget; otherwise it inherits the parent's configured cap.
-    if (typeof def.maxTurns === "number" && def.maxTurns > 0) {
-      sendOptions.maxTurns = def.maxTurns
-    }
+    // Bound the subagent: the lowest of its definition's `maxTurns`, the
+    // launch's `--max-turns` and what the options resolved. Without any, the
+    // ai-sdk loop keeps the parent's configured step cap.
+    const turnLimit = lowestTurnLimit(sendOptions.maxTurns, def.maxTurns, childConfig.maxTurns)
+    if (turnLimit !== undefined) sendOptions.maxTurns = turnLimit
     if (sendOptions.aiSdkMaxSteps === undefined && childConfig.aiSdkMaxSteps !== undefined) {
       sendOptions.aiSdkMaxSteps = childConfig.aiSdkMaxSteps
     }

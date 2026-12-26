@@ -495,6 +495,13 @@ export interface PluginManagerConfig {
    * admitted.
    */
   startupAdmission?: StartupAdmissionPort
+  /**
+   * Which plugins may start with the boot because they declare it. Omitted:
+   * all of them. A host that needs only a few names them here. The others stay
+   * installed, and start when the person enables them or when
+   * {@link PluginManager.startRemainingPlugins} runs.
+   */
+  startupScope?: (plugin: Pick<Plugin, "manifest" | "source">) => boolean
   /** Host-specific durable lifecycle control-plane storage. */
   lifecycleStateAdapter?: PluginLifecycleStateAdapter
   /** Shared within one host realm; injectable for isolated tests/dev hosts. */
@@ -1199,6 +1206,7 @@ export class PluginManager {
   private disposed = false
   /** Set when the account is torn down mid-boot: start no further plugins. */
   private bootCancelled = false
+  private startupScope: PluginManagerConfig["startupScope"]
   private compatibilityMode: "warn" | "block"
   private pluginPointGovernanceMode: PluginPointGovernanceMode
   private compatibilityRuntime: CompatibilityRuntime
@@ -1220,6 +1228,7 @@ export class PluginManager {
 
   constructor(config: PluginManagerConfig) {
     this.config = config
+    this.startupScope = config.startupScope
     this.managerId = config.managerId ?? `plugin-manager-${++getPluginManagerRuntime().sequence}`
     this.serviceRegistry =
       config.serviceRegistry ??
@@ -2827,6 +2836,14 @@ export class PluginManager {
    * auto-enable behaviour is untouched.
    */
   private isBlockedByRuntimeProfile(manifest: PluginManifest): boolean {
+    // The standalone CLI runs the browser bundles in a process without a page.
+    // A plugin that says it needs a screen would only fail to start there.
+    if (
+      this.runtimeProfile === "browser" &&
+      typeof document === "undefined" &&
+      manifest.runtimeCompatibility?.headless?.availability === "blocked"
+    )
+      return true
     return this.collectRuntimeProfileDiagnostics(manifest).some(
       (diagnostic) => diagnostic.severity === "error"
     )
@@ -3426,7 +3443,7 @@ export class PluginManager {
             ((intents.get(plugin.manifest.id) === "enabled" &&
               !this.startsOnItsEvents(plugin.manifest)) ||
               this.config.autoEnable ||
-              this.shouldActivateOnStartup(plugin.manifest)) &&
+              (this.shouldActivateOnStartup(plugin.manifest) && this.isInStartupScope(plugin))) &&
             // Preflight both the plugin and every required dependency. A
             // compatible parent with a host-blocked dependency must remain
             // installed/visible instead of being reported as a load failure.
@@ -7220,6 +7237,21 @@ export class PluginManager {
     )
   }
 
+  private isInStartupScope(plugin: Plugin): boolean {
+    return this.startupScope?.(plugin) ?? true
+  }
+
+  /**
+   * Start what {@link PluginManagerConfig.startupScope} left out of the boot,
+   * for a host that turns out to need all of it. Does nothing the second time.
+   */
+  async startRemainingPlugins(): Promise<void> {
+    if (!this.startupScope) return
+    this.startupScope = undefined
+    await this.restorePluginStates()
+    await this.handleActivationEvent("startup")
+  }
+
   private shouldActivateOnStartup(manifest: PluginManifest): boolean {
     try {
       return this.parseActivationSpec(manifest).startup
@@ -7377,7 +7409,11 @@ export class PluginManager {
       if (options?.targetPluginId && id !== options.targetPluginId) return false
       if (reentrantActivation && id === options?.initiatorPluginId) return false
       if (plugin.status === "enabled" && !this.isPluginActivating(id)) return false
-      if (this.shouldActivateForEvent(plugin.manifest, event)) return true
+      if (
+        this.shouldActivateForEvent(plugin.manifest, event) &&
+        (event !== "startup" || this.isInStartupScope(plugin))
+      )
+        return true
       if (plugin.status !== "suspended" && !this.isPluginActivating(id)) return false
       // An owner may have registered its tool dynamically at startup. An
       // explicit target always wins, even without a lazy activation declaration.

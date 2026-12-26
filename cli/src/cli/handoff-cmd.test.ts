@@ -146,7 +146,7 @@ describe("maybePushHandoff", () => {
       },
     })
     expect(ok).toBe(false)
-    expect(s.stderr()).toMatch(/handoff failed: HTTP 401/)
+    expect(s.stderr()).toMatch(/handoff: HTTP 401/)
   })
 })
 
@@ -174,6 +174,18 @@ it("encodes imported ids consistently in handoff drop paths", () => {
 })
 
 describe("resumeCommand", () => {
+  it("keeps library logs off stdout, like run", async () => {
+    const configureLogging = jest.fn(() => jest.fn())
+    const code = await resumeCommand(parseArgv(["resume", "missing", "continue"]), {
+      out: sink().out,
+      home: HOME,
+      readDrop: () => null,
+      configureLogging,
+    })
+    expect(code).toBe(2)
+    expect(configureLogging).toHaveBeenCalledWith({ surface: "headless", verbose: false })
+  })
+
   it("withholds imported personal history before the handoff preamble while retaining canonical marks", async () => {
     const s = sink()
     const run = jest.fn().mockResolvedValue({ sessionId: "private", text: "continued" })
@@ -548,16 +560,10 @@ describe("resumeCommand", () => {
     expect(run.mock.calls[0][0].prompt).toContain("73 tests passed")
   })
 
-  it("records only the new user input instead of recursively copying the handoff context", async () => {
+  it("asks for only the new user input to be recorded, not the context sent with it", async () => {
     const s = sink()
     const append = jest.fn()
-    const run = jest.fn().mockImplementation(async (params) => {
-      params.transcriptFs.append(
-        "/transcript",
-        JSON.stringify({ ts: 2, role: "user", content: params.prompt }) + "\n"
-      )
-      return { sessionId: "new", text: "done" }
-    })
+    const run = jest.fn().mockResolvedValue({ sessionId: "new", text: "done" })
     await resumeCommand(parseArgv(["resume", "new", "next step"]), {
       out: s.out,
       home: HOME,
@@ -566,7 +572,10 @@ describe("resumeCommand", () => {
       readDrop: () => JSON.stringify({ ts: 1, role: "user", content: "original instructions" }),
       transcriptFs: { read: () => null, mkdirp: jest.fn(), append, write: jest.fn() },
     })
-    expect(JSON.parse(append.mock.calls[0][1]).content).toBe("next step")
+    expect(run.mock.calls[0][0]).toMatchObject({
+      canonicalPrompt: "next step",
+      historyInPrompt: true,
+    })
     expect(run.mock.calls[0][0].prompt).toContain("original instructions")
   })
 
@@ -618,6 +627,74 @@ describe("resumeCommand", () => {
     expect(passed.prompt).toMatch(/earlier q/)
     expect(passed.prompt).toMatch(/earlier a/)
     expect(passed.prompt).toMatch(/what next\?/)
+  })
+})
+
+describe("resume after the handoff's first turn", () => {
+  const imported = [
+    { ts: 1, role: "user", content: "earlier q" },
+    { ts: 2, role: "assistant", content: "earlier a" },
+  ]
+  const lines = (entries: unknown[]) => entries.map((e) => JSON.stringify(e)).join("\n") + "\n"
+
+  async function resume(stored: unknown[]) {
+    const s = sink()
+    const run = jest.fn().mockResolvedValue({ sessionId: "s1", text: "again" })
+    const code = await resumeCommand(parseArgv(["resume", "s1", "and now?"]), {
+      out: s.out,
+      home: HOME,
+      readDrop: () => lines(imported),
+      transcriptFs: {
+        read: () => lines(stored),
+        mkdirp: jest.fn(),
+        append: jest.fn(),
+        write: jest.fn(),
+      },
+      loadConfig: () => cfg(),
+      run,
+    })
+    expect(code).toBe(0)
+    return run.mock.calls[0][0]
+  }
+
+  it("lets the runtime's own history speak instead of sending the preamble again", async () => {
+    const passed = await resume([
+      ...imported,
+      { ts: 3, role: "user", content: "what next?" },
+      { ts: 4, role: "assistant", content: "continued", meta: { runtimeHistory: { version: 1 } } },
+    ])
+    expect(passed.prompt).toBe("and now?")
+    expect(passed).not.toHaveProperty("historyInPrompt")
+  })
+
+  it("still sends the preamble when no turn ever answered here", async () => {
+    const passed = await resume([...imported, { ts: 3, role: "user", content: "what next?" }])
+    expect(passed.prompt).toContain("earlier a")
+    expect(passed).toMatchObject({ historyInPrompt: true, canonicalPrompt: "and now?" })
+  })
+})
+
+describe("resume output", () => {
+  it.each([
+    ["only a final text", [], "continued"],
+    ["deltas and a final text", ["con", "tinued"], "continued"],
+  ])("prints the answer once with %s", async (_name, deltas, text) => {
+    const s = sink()
+    const run = jest.fn().mockImplementation(async (params) => {
+      for (const delta of deltas) params.onEvent({ type: "text-delta", delta })
+      return { sessionId: "s1", text }
+    })
+    const code = await resumeCommand(parseArgv(["resume", "s1", "--", "--next?"]), {
+      out: s.out,
+      home: HOME,
+      readDrop: () => JSON.stringify({ ts: 1, role: "user", content: "earlier q" }),
+      transcriptFs: { read: () => null, mkdirp: jest.fn(), append: jest.fn(), write: jest.fn() },
+      loadConfig: () => cfg(),
+      run,
+    })
+    expect(code).toBe(0)
+    expect(s.stdout()).toBe("continued\n")
+    expect(run.mock.calls[0][0].canonicalPrompt).toBe("--next?")
   })
 })
 

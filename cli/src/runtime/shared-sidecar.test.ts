@@ -143,6 +143,66 @@ describe("the CLI's shared sidecar (S02)", () => {
     stop()
   })
 
+  it("stops a start its only session gave up on, and waits until it is gone (P01)", async () => {
+    const order: string[] = []
+    const start = jest
+      .fn<Promise<SidecarBootstrap>, [BootstrapOptions]>()
+      .mockImplementationOnce(
+        ({ signal }) =>
+          new Promise((_, reject) => {
+            signal!.addEventListener("abort", () => {
+              order.push("kill")
+              setTimeout(() => {
+                order.push("exited")
+                reject(signal!.reason)
+              }, 5)
+            })
+          })
+      )
+      .mockImplementation(async (options) => fakeSidecar(options).boot)
+    const turn = new AbortController()
+    const first = acquireCliSidecar("/a", { signal: turn.signal }, start)
+    const stopped = expect(first).rejects.toBe("out of time")
+    turn.abort("out of time")
+    await stopped
+    expect(order).toEqual(["kill", "exited"])
+
+    // Nothing of it is left for the next session.
+    const lease = await acquireCliSidecar("/a", {}, start)
+    expect(start).toHaveBeenCalledTimes(2)
+    expect(lease.isCurrent!()).toBe(true)
+    await lease.shutdown()
+  })
+
+  it("keeps a start another session still waits for", async () => {
+    let ready!: () => void
+    const start = jest.fn(
+      (options: BootstrapOptions) =>
+        new Promise<SidecarBootstrap>((resolve, reject) => {
+          ready = () => resolve(fakeSidecar(options).boot)
+          options.signal!.addEventListener("abort", () => reject(new Error("stopped")))
+        })
+    )
+    const turn = new AbortController()
+    const leaving = acquireCliSidecar("/a", { signal: turn.signal }, start)
+    const staying = acquireCliSidecar("/b", {}, start)
+    turn.abort(new Error("cancelled"))
+    await expect(leaving).rejects.toThrow("cancelled")
+    ready()
+    const lease = await staying
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(lease.isCurrent!()).toBe(true)
+    await lease.shutdown()
+  })
+
+  it("starts nothing for a session that is already gone", async () => {
+    const start = jest.fn()
+    await expect(
+      acquireCliSidecar("/a", { signal: AbortSignal.abort(new Error("closed")) }, start)
+    ).rejects.toThrow("closed")
+    expect(start).not.toHaveBeenCalled()
+  })
+
   it("starts afresh after a sidecar that failed to start", async () => {
     const start = jest
       .fn<Promise<SidecarBootstrap>, [BootstrapOptions]>()

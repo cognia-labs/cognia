@@ -138,7 +138,7 @@ export function createTurnHistory(home: string, sessionId: string) {
         version = current
       }
       // Re-evaluate readers and marks even on a cache hit.
-      return prepareCliPersonalMessages(sessionId, rows)
+      return prepareCliPersonalMessages(sessionId, rows, home)
     },
   }
 }
@@ -148,13 +148,19 @@ export async function prepareCliPersonalHistory(
   sessionId: string,
   fsx?: TranscriptFs
 ) {
-  return prepareCliPersonalMessages(sessionId, readCanonicalTranscript(home, sessionId, fsx))
+  return prepareCliPersonalMessages(sessionId, readCanonicalTranscript(home, sessionId, fsx), home)
 }
 
-/** Imported desktop handoffs pass this boundary before formatting or summarizing. */
+/**
+ * Imported desktop handoffs pass this boundary before formatting or summarizing.
+ *
+ * Who may read a session is a question for the CLI's own store. It is opened
+ * here, because a caller can reach this before any turn did.
+ */
 export async function prepareCliPersonalMessages(
   sessionId: string,
-  records: readonly TranscriptEntry[]
+  records: readonly TranscriptEntry[],
+  home?: string
 ) {
   const entries = records.map((entry, index) => ({
     ...entry,
@@ -165,11 +171,12 @@ export async function prepareCliPersonalMessages(
   }))
   // A standalone CLI without IndexedDB has no Host identity or adapter binding.
   // Imported records already carry portable marks; none can grant a reader.
-  const prepared =
-    typeof indexedDB === "undefined"
-      ? withholdForReaders(entries, [])
-      : await preparePersonalHistory(sessionId, entries)
-  return { ...prepared, entries: records }
+  if (typeof indexedDB === "undefined") {
+    return { ...withholdForReaders(entries, []), entries: records }
+  }
+  const { ensureCliDb } = await import("../db/bootstrap")
+  await ensureCliDb(home ? { home } : {})
+  return { ...(await preparePersonalHistory(sessionId, entries)), entries: records }
 }
 
 /** Discard opaque provider memory and seed only filtered canonical messages. */

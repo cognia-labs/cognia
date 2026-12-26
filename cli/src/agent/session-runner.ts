@@ -91,6 +91,7 @@ import { type AgentSummary } from "./discover-agents"
 import type { AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-mode"
 import type { TraceContext } from "@/types/agent-trace/trace-context"
 import { toTraceparent } from "@/lib/agent-trace/trace-context"
+import { unlessAborted } from "@/lib/utils/abort"
 import { clearCliSubagentContext } from "./subagent-dispatch"
 import { cancelSessionCliBackgroundRuns } from "./subagent-background-tasks"
 import { makeConfiguredCliPluginToolHandle } from "./configured-plugin-tool-handle"
@@ -109,6 +110,8 @@ import {
   type ResolvedCliSessionContext,
 } from "./session-context"
 import { registerTurnSubagentContext } from "./turn-dispatch"
+import { lowestTurnLimit } from "./turn-limit"
+import { beforeTurnStops } from "./turn-start"
 import { createEnvelopeEmitter } from "./runtime/turn-events"
 import {
   clearToolHostStatus,
@@ -154,6 +157,11 @@ export interface AgentSessionParams {
   compositionSelection?: AgentCompositionSelectionV1
   /** Definition-owned JSON Schema, lowered onto the native SDK output format. */
   outputSchema?: Record<string, unknown>
+  /**
+   * The first prompt carries the session's earlier messages itself (a desktop
+   * handoff), so the runtime starts empty instead of restoring the transcript.
+   */
+  historyInPrompt?: boolean
   /**
    * Have the sidecar snapshot each mutating tool call's target files before
    * the call runs (`file_pre_mutation` frames), for a host that rewinds files.
@@ -310,6 +318,9 @@ function observeRuntime(options: SendOptions, expectedEndpoint?: string): CliRun
 }
 
 export interface SendTurnOptions {
+  /** Turn limit of THIS turn, on every engine (RPC `maxSteps`). It joins the
+   * launch's own limit (`config.maxTurns`); the lowest one holds. */
+  maxTurns?: number
   expectedEndpoint?: string
   requireTrustedWorkspace?: boolean
   onRuntime?: (identity: CliRuntimeIdentity) => void
@@ -772,6 +783,9 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
     })
   const setSessionMode = params.setSessionMode ?? defaultSetSessionMode
 
+  // Ends when the session closes, so a start still in progress stops with it.
+  const lifetime = new AbortController()
+
   // Storage restored from the CLI transcript can turn off native checkpoints.
   // Publish the resolved spec with the effective setting after that step.
   let pendingSpec: ResolvedAgentExecutionSpec | undefined
@@ -805,6 +819,7 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
         }
       : {}),
     ...(params.compositionSelection ? { compositionSelection: params.compositionSelection } : {}),
+    signal: lifetime.signal,
   })
 
   let boot: CliSidecarLease | null = null
@@ -845,6 +860,8 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
   let liveAiSdkPlan: boolean | undefined
   let optionsInvalidated = false
   const baseAppendPrompts = new WeakMap<SendOptions, string | undefined>()
+  // What the agent mode or a grant resolved, before a turn's own limit.
+  const baseMaxTurns = new WeakMap<SendOptions, number | undefined>()
 
   function recordPersonalVisibility(
     options: SendOptions,
@@ -925,8 +942,9 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
       invalidateOptions({ permissionMode: sendOptionsOverrideMode, permissionModeExplicit: true })
       sendOptionsOverrideMode = null
     }
-    const session = await assembler.resolveSession()
-    if (closed) throw new Error("agent session is closed")
+    // The plugin runtime behind this belongs to the process and may go on after
+    // the session closes, so closing does not wait for it.
+    const session = await unlessAborted(assembler.resolveSession(), lifetime.signal)
     if (!baseAppendPrompts.has(session.sendOptions))
       baseAppendPrompts.set(session.sendOptions, session.sendOptions.appendSystemPrompt)
     // Before the spec is published below: the memory store rules out native
@@ -946,23 +964,27 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
     if (!boot) {
       // Read canonical history before touching opaque runtime restore state.
       const history = await turnHistory.prepare()
-      const restored = restoreRuntimeHistory(
-        session.sendOptions,
-        readTranscriptTail(home, sessionId, transcriptFs),
-        history,
-        baseAppendPrompts.get(session.sendOptions),
-        incognito
-      )
+      const carried = params.historyInPrompt === true && turnSequence === 0
+      const restored = carried
+        ? undefined
+        : restoreRuntimeHistory(
+            session.sendOptions,
+            readTranscriptTail(home, sessionId, transcriptFs),
+            history,
+            baseAppendPrompts.get(session.sendOptions),
+            incognito
+          )
       restoredOptions.add(session.sendOptions)
       recordPersonalVisibility(session.sendOptions, history)
       pendingRestoreNotice = restored ? runtimeHistoryRestoreNotice(restored) : undefined
       publishStatus(session, "initializing")
       try {
-        boot = params.admitWorkerTool
-          ? await bootstrap(params.config.cwd, {
-              workerToolAdmission: { sessionId, admit: params.admitWorkerTool },
-            })
-          : await bootstrap(params.config.cwd)
+        boot = await bootstrap(params.config.cwd, {
+          signal: lifetime.signal,
+          ...(params.admitWorkerTool
+            ? { workerToolAdmission: { sessionId, admit: params.admitWorkerTool } }
+            : {}),
+        })
       } catch (error) {
         publishStatus(session, "failed", error instanceof Error ? error.message : String(error))
         throw error
@@ -1020,7 +1042,7 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
       await ensureReady()
     },
     async send(prompt, opts) {
-      const session = await ensureReady()
+      const session = await beforeTurnStops(opts.signal, ensureReady)
       if (pendingRestoreNotice) {
         opts.onRestoreNotice?.(pendingRestoreNotice)
         pendingRestoreNotice = undefined
@@ -1046,7 +1068,7 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
       if (!sendOptions.resumeSessionId && lastSdkSessionId) {
         sendOptions.resumeSessionId = lastSdkSessionId
       }
-      const personalHistory = await turnHistory.prepare()
+      const personalHistory = await beforeTurnStops(opts.signal, () => turnHistory.prepare())
       const admissionEnabled = opts.workerToolAdmission === true
       const runtimeName =
         sendOptions.execution?.runtimeAdapter ??
@@ -1132,6 +1154,17 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
           },
         }
       }
+      // The one limit both engines read (`maxTurns` is the Claude Agent SDK's
+      // own option, and the ai-sdk loop takes it before `aiSdkMaxSteps`). The
+      // options are reused, so each turn starts from what was resolved.
+      if (!baseMaxTurns.has(sendOptions)) baseMaxTurns.set(sendOptions, sendOptions.maxTurns)
+      const turnLimit = lowestTurnLimit(
+        baseMaxTurns.get(sendOptions),
+        params.config.maxTurns,
+        opts.maxTurns
+      )
+      if (turnLimit === undefined) delete sendOptions.maxTurns
+      else sendOptions.maxTurns = turnLimit
       // Non-Anthropic (ai-sdk) channel agentic step budget. The sidecar's
       // `dispatchAiSdk` runs a manual agent loop and continues across tool-call
       // legs up to this many steps; without it the channel silently stopped after
@@ -1179,7 +1212,9 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
         databaseErrorShown = true
         opts.onDatabaseError?.(session.databaseError)
       }
-      const turn = await assembler.resolveTurn(prompt, session)
+      const turn = await beforeTurnStops(opts.signal, () =>
+        assembler.resolveTurn(prompt, session, opts.signal)
+      )
       const scopedSkillIds = [
         ...(session.skillLoadScope?.allowedSkillIds ?? session.activeSkillIds),
         ...(turn.contextualSkillIds ?? []),
@@ -1514,6 +1549,7 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
     async close() {
       if (closed) return
       closed = true
+      lifetime.abort(new Error("agent session is closed"))
       // A cold manual dispatch may still be starting the owned transport.
       // Wait for it before detaching subscribers and shutting that transport down.
       await readyPromise?.catch(() => undefined)

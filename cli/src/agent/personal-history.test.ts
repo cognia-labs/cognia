@@ -20,11 +20,13 @@ import { preparePersonalHistory } from "@/lib/execution/personal-visibility"
 import { runAndCaptureAssistantReply } from "@/lib/ai/agent/execution/run-and-capture"
 import { finishToolExecutionRun } from "@/lib/execution/acting-authority"
 import { addPersonalMarksToRun } from "@/lib/execution/personal-marks"
+import { ensureCliDb } from "../db/bootstrap"
 import {
   assertNoPersonalTranscript,
   captureCliReply,
   createTurnHistory,
   prepareCliPersonalHistory,
+  prepareCliPersonalMessages,
   readCanonicalTranscript,
   rebuildCliPersonalHistory,
 } from "./personal-history"
@@ -275,7 +277,20 @@ describe("CLI canonical personal history", () => {
   it("uses the Host reader resolution when a Host database exists and never swallows its failure", async () => {
     const original = Object.getOwnPropertyDescriptor(globalThis, "indexedDB")
     Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: {} })
+    const order: string[] = []
+    jest.mocked(ensureCliDb).mockImplementationOnce(async () => {
+      order.push("open store")
+      return {} as Awaited<ReturnType<typeof ensureCliDb>>
+    })
+    jest.mocked(preparePersonalHistory).mockImplementationOnce(async () => {
+      order.push("read")
+      return { messages: [], visibilityDigest: "d", withheldMessageIds: [], readers: [] }
+    })
     try {
+      // `resume` gets here before any turn opened the CLI's store.
+      await prepareCliPersonalMessages("s", [], HOME)
+      expect(order).toEqual(["open store", "read"])
+      expect(ensureCliDb).toHaveBeenLastCalledWith({ home: HOME })
       jest
         .mocked(preparePersonalHistory)
         .mockRejectedValueOnce(new Error("Host binding unavailable"))

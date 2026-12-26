@@ -11,23 +11,13 @@
  * `@/lib` module — exactly as the static import used to guarantee.
  */
 
-import { VERSION } from "../version"
 import { BUILTIN_HOOK_FLAG, selectRole } from "./role"
 import {
   handleFatalEntrypointError,
-  withCliProductionEnvironment,
   installClosedPipeHandler,
-  loadCliReactRuntime,
   normalizeProcessExitCode,
   runProcessEntrypoint,
 } from "./entry-runtime"
-
-/**
- * Pure control-plane / config / durability commands that touch no Dexie tables,
- * React/Ink UI, vector adapters, or local external-agent process table. Running
- * them directly avoids ~150-300 ms of host-runtime preamble on every invocation.
- */
-const LIGHTWEIGHT_COMMANDS = new Set(["config", "auth", "update", "durability", "host", "api"])
 
 async function boot(): Promise<number> {
   const role = selectRole(process.env)
@@ -81,84 +71,32 @@ async function boot(): Promise<number> {
     return ok ? 0 : 1
   }
 
-  // Version, help, and pure control-plane commands need no database, React,
-  // vector adapters or external-agent host. Leave flags in larger commands to
-  // the normal host-runtime boot path.
-  if (process.argv.length === 3 && ["--version", "-v", "version"].includes(process.argv[2])) {
-    installClosedPipeHandler(process)
-    process.stdout.write(`${VERSION}\n`)
-    return 0
+  // Public CLI only: `run … | head` closes stdout mid-stream, and an unhandled
+  // EPIPE would crash the turn with a stack dump. Sidecar roles keep Node's
+  // default — their stdout IS a protocol wire, so a dead consumer SHOULD surface
+  // as a process failure to the supervisor.
+  installClosedPipeHandler(process)
+  const argv = process.argv.slice(2)
+  const { commandNeeds } = await import("./command-needs")
+  const needs = commandNeeds(argv, Boolean(process.stdout.isTTY && process.stdin.isTTY))
+  if (needs !== "nothing") {
+    const { installProcessProxy } = await import("../runtime/process-proxy")
+    await installProcessProxy()
   }
-  if (process.argv.length === 3 && ["--help", "-h", "help"].includes(process.argv[2])) {
-    installClosedPipeHandler(process)
-    const { HELP } = await import("./index")
-    process.stdout.write(HELP)
-    return 0
+  const { startHostRuntime, stopHostRuntime } = await import("./host-runtime")
+  if (needs === "host-runtime") {
+    await startHostRuntime({
+      // A person brain runs no local external agents; skip installing the host
+      // only to uninstall it inside `serveCommand`. Match `resolveBrainProfile`
+      // (`cli/src/serve/brain-profile.ts`) exact check.
+      externalAgents: !(argv[0] === "serve" && process.env.COGNIA_BRAIN_PROFILE === "person"),
+    })
   }
-  if (
-    process.argv.length === 4 &&
-    process.argv[2] === "chat" &&
-    ["--help", "-h"].includes(process.argv[3])
-  ) {
-    installClosedPipeHandler(process)
-    const { CHAT_CLI_HELP } = await import("./index")
-    process.stdout.write(CHAT_CLI_HELP)
-    return 0
-  }
-  // Every path below may reach the network.
-  const { installProcessProxy } = await import("../runtime/process-proxy")
-  await installProcessProxy()
-  if (process.argv.length >= 3 && LIGHTWEIGHT_COMMANDS.has(process.argv[2])) {
-    installClosedPipeHandler(process)
-    const { main } = await import("./index")
-    return await main(process.argv.slice(2))
-  }
-
-  const main = await withCliProductionEnvironment(async () => {
-    // Public CLI only: `run … | head` closes stdout mid-stream, and an
-    // unhandled EPIPE would crash the turn with a stack dump. Sidecar roles
-    // keep Node's default — their stdout IS a protocol wire, so a dead consumer
-    // SHOULD surface as a process failure to the supervisor.
-    installClosedPipeHandler(process)
-
-    const isServe = process.argv[2] === "serve"
-    // Match `resolveBrainProfile` (`cli/src/serve/brain-profile.ts`) exact check.
-    const isPersonBrain = isServe && process.env.COGNIA_BRAIN_PROFILE === "person"
-
-    // React's build mode is decided by whichever module evaluates it first;
-    // decide it here, under the production default, for every lazy command.
-    // `serve` renders no UI but still loads React (every zustand store imports
-    // `zustand/react`), so it needs the production build pinned as much as any.
-    await loadCliReactRuntime()
-
-    // Before the preamble, and before anything from `@/lib`: this process owns a
-    // process table and nothing in the shared graph can tell by looking. Without
-    // the marker the external-agent process plane refuses every stdio agent with
-    // "the desktop app, or a paired Host". See ../runtime/cli-host-marker.
-    const { markCliHostProcess } = await import("../runtime/cli-host-marker")
-    markCliHostProcess()
-
-    // MUST be first on the CLI path: installs a synchronous IndexedDB on the
-    // global before any `@/lib` module (and the eager Dexie databases they
-    // construct at import) is evaluated. See ../db/install-indexeddb.
-    await import("../db/install-indexeddb")
-    const { installVectorRuntimeAdapters } = await import("@/lib/vector/runtime-adapters")
-    installVectorRuntimeAdapters()
-    // The shared external-agent code reaches this process's own process table,
-    // PTY terminals and hook policy through the host installed here (ADR-0217).
-    // A person brain runs no local external agents; skip installing it only to
-    // uninstall it inside `serveCommand`.
-    if (!isPersonBrain) {
-      const { installCliExternalAgentHost } = await import("../runtime/external/host-branch")
-      installCliExternalAgentHost()
-    }
-    return (await import("./index")).main
-  })
+  const { main } = await import("./index")
   try {
-    return await main(process.argv.slice(2))
+    return await main(argv)
   } finally {
-    const { closeCliCodeSearch } = await import("../runtime/code-search-backend")
-    closeCliCodeSearch()
+    await stopHostRuntime()
   }
 }
 
@@ -172,19 +110,20 @@ if (BUILTIN_HOOK_FLAG && process.argv[2] === BUILTIN_HOOK_FLAG) {
     .catch((error: unknown) => handleFatalEntrypointError(error, process))
 } else
   void runProcessEntrypoint(boot, process, {
-    // Bun 1.4 can retain an already-killed native subprocess handle even after a
-    // CLI command has completed and reports no active resources. Dedicated
-    // roles intentionally return from boot while stdin/IPC keeps their protocol
-    // loop alive, so only the public CLI may terminate at this boundary.
-    forceExitOnSuccess:
-      selectRole(process.env) === "cli" &&
-      // `serve` has closed its store by the time it returns, and its supervisor
-      // waits for the exit: a runtime's leftover handle must not hold it up.
-      (process.argv[2] === "serve" ||
-        // Both halves of workflow-chat drain their streams and dispose the
-        // Host before returning. UI store timers must not keep either alive.
-        process.argv[2] === "workflow-chat" ||
-        Boolean(
-          (globalThis as { Bun?: { isStandaloneExecutable?: boolean } }).Bun?.isStandaloneExecutable
-        )),
+    // A public command has stopped what it started by the time it returns, so
+    // nothing may hold the process much longer: a plugin still activating for a
+    // turn that ran out of time or a UI store's timer made `run --timeout 200`
+    // end seconds late. The dedicated roles return from boot while stdin or IPC
+    // keeps their protocol loop alive, so they must not end here.
+    forceExitOnSuccess: selectRole(process.env) === "cli",
+    // A store write nobody waited for still gets to finish. Bun 1.4 can retain
+    // the handle of a subprocess it already killed, so there the wait would
+    // always run out. `serve` and `workflow-chat` close their stores and
+    // dispose the Host before they return.
+    lingerMs:
+      process.argv[2] === "serve" ||
+      process.argv[2] === "workflow-chat" ||
+      (globalThis as { Bun?: { isStandaloneExecutable?: boolean } }).Bun?.isStandaloneExecutable
+        ? 0
+        : 250,
   })

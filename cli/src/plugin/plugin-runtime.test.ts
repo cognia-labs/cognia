@@ -6,6 +6,7 @@ import os from "node:os"
 import path from "node:path"
 import { HostAuthSecrets } from "@/lib/plugin/auth/connection-credentials"
 import type { PluginLifecycleStateAdapter } from "@/lib/plugin/core/lifecycle-state"
+import type { PluginManagerConfig } from "@/lib/plugin/core/manager"
 import { writeFrontendTrust } from "@/lib/plugin/core/plugins-policy-storage"
 import { readPluginState } from "./plugin-state"
 import {
@@ -464,6 +465,118 @@ describe("ensurePluginRuntime", () => {
     await ensurePluginRuntime(deps)
     await ensurePluginRuntime(deps)
     expect(runs).toBe(1)
+  })
+
+  it("widens a sandbox-only runtime once something needs every plugin (P03)", async () => {
+    const calls: string[] = []
+    let tools = 4
+    const deps = {
+      installShims: () => {},
+      installIndexedDb: async () => {},
+      configureGuard: () => {},
+      initManager: async () => void calls.push("init"),
+      applyDisabled: () => {},
+      registerDisk: () => {},
+      startRemaining: async () => {
+        calls.push("rest")
+        tools = 40
+      },
+      manifestCount: () => tools,
+    }
+    const narrow = ensurePluginRuntime({ ...deps, scope: "sandbox" })
+    // Asked for while the first start is still running.
+    const wide = ensurePluginRuntime(deps)
+    await expect(narrow).resolves.toEqual({ ok: true, toolCount: 4 })
+    await expect(wide).resolves.toEqual({ ok: true, toolCount: 40 })
+    // Both scopes are covered now.
+    await expect(ensurePluginRuntime({ ...deps, scope: "sandbox" })).resolves.toEqual({
+      ok: true,
+      toolCount: 40,
+    })
+    await ensurePluginRuntime(deps)
+    expect(calls).toEqual(["init", "rest"])
+  })
+
+  it("keeps the sandbox tools when the other plugins cannot be started, and tries again", async () => {
+    let attempts = 0
+    const deps = {
+      installShims: () => {},
+      installIndexedDb: async () => {},
+      configureGuard: () => {},
+      initManager: async () => {},
+      applyDisabled: () => {},
+      registerDisk: () => {},
+      startRemaining: async () => {
+        if (++attempts === 1) throw new Error("not now")
+      },
+      manifestCount: () => 4,
+    }
+    await ensurePluginRuntime({ ...deps, scope: "sandbox" })
+    await expect(ensurePluginRuntime(deps)).resolves.toEqual({
+      ok: false,
+      toolCount: 0,
+      error: "not now",
+    })
+    await expect(ensurePluginRuntime({ ...deps, scope: "sandbox" })).resolves.toMatchObject({
+      ok: true,
+    })
+    await expect(ensurePluginRuntime(deps)).resolves.toMatchObject({ ok: true })
+    expect(attempts).toBe(2)
+  })
+
+  it("bootstraps again for a wider caller when the narrower start failed", async () => {
+    let boots = 0
+    const deps = {
+      installShims: () => {},
+      installIndexedDb: async () => {},
+      configureGuard: () => {
+        if (++boots < 3) throw new Error("no store")
+      },
+      initManager: async () => {},
+      applyDisabled: () => {},
+      registerDisk: () => {},
+      startRemaining: async () => {
+        throw new Error("there is no manager to widen")
+      },
+      manifestCount: () => 4,
+    }
+    const narrow = ensurePluginRuntime({ ...deps, scope: "sandbox" })
+    const wide = ensurePluginRuntime(deps)
+    await expect(narrow).resolves.toMatchObject({ ok: false, error: "no store" })
+    await expect(wide).resolves.toMatchObject({ ok: false, error: "no store" })
+    await expect(ensurePluginRuntime(deps)).resolves.toMatchObject({ ok: true })
+  })
+
+  it.each([
+    ["sandbox", { builtin: false, sandboxTools: true, disk: true }],
+    ["all", undefined],
+  ] as const)("names the plugins a %s start may activate", async (scope, expected) => {
+    jest.resetModules()
+    const initializePluginManager = jest.fn(async (_config: PluginManagerConfig) => undefined)
+    jest.doMock("@/lib/plugin/core/manager", () => ({ initializePluginManager }))
+    try {
+      const { ensurePluginRuntime: ensure } = await import("./plugin-runtime")
+      await ensure({
+        scope,
+        installShims: () => {},
+        installIndexedDb: async () => {},
+        configureGuard: () => {},
+        applyDisabled: () => {},
+        registerDisk: () => {},
+        manifestCount: () => 0,
+      })
+    } finally {
+      jest.dontMock("@/lib/plugin/core/manager")
+    }
+    const inScope = initializePluginManager.mock.calls[0]![0].startupScope
+    if (!expected) return expect(inScope).toBeUndefined()
+    const ask = (id: string, source: "builtin" | "local") =>
+      inScope!({ manifest: { id } as never, source })
+    expect({
+      builtin: ask("cognia-web-tools", "builtin"),
+      sandboxTools: ask("cognia-sandboxed-tools", "builtin"),
+      disk: ask("someone.notes", "local"),
+    }).toEqual(expected)
   })
 
   it("bootstraps a new manager after stopPluginRuntime disposed the previous one (N18)", async () => {

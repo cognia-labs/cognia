@@ -1620,6 +1620,32 @@ describe("external-agent turn bounds", () => {
     await session.close()
   })
 
+  it("replays no history beside a prompt that already carries it, and holds the launch's turn limit", async () => {
+    const transcript = memoryTranscript()
+    transcript.fs.append(
+      "/home/.cognia/sessions/handed-over.jsonl",
+      JSON.stringify({ ts: 1, role: "user", content: "earlier q" }) + "\n"
+    )
+    const { manager, getExecuteOptions } = fakeManager()
+    const session = createExternalAgentSession({
+      disableToolHost: true,
+      config: { ...baseConfig, agentBackend: "codex", maxTurns: 9 },
+      sessionId: "handed-over",
+      home: "/home/.cognia",
+      manager,
+      transcriptFs: transcript.fs,
+      historyInPrompt: true,
+    })
+    await session.send("preamble with earlier q", {
+      gate: async () => ({ decision: "allow" }),
+      canonicalPrompt: "what next?",
+      maxTurns: 4,
+    })
+    expect(getExecuteOptions()?.context?.custom?.conversationHistory).toBeUndefined()
+    expect(getExecuteOptions()).toMatchObject({ maxTurnsCeiling: 4 })
+    await session.close()
+  })
+
   /** A manager whose turn emits one event and then never finishes. */
   function hangingManager(opts: { onPermission?: boolean } = {}) {
     const manager: ExternalAgentSessionManager = {
@@ -1725,6 +1751,60 @@ describe("external-agent turn bounds", () => {
     expect((error as RunAndCaptureError).code).toBe("session_error")
     expect(manager.cancel).toHaveBeenCalledWith(expect.any(String), "acp-hang")
     expect(manager.removeAgent).not.toHaveBeenCalled()
+  })
+
+  it("ends an agent that is still starting when the turn runs out of time (P01)", async () => {
+    let failStart!: (error: Error) => void
+    const { manager } = fakeManager()
+    manager.addAgent = jest.fn(() => new Promise<void>((_, reject) => (failStart = reject)))
+    manager.removeAgent = jest.fn(async () => failStart(new Error("Agent registration cancelled")))
+    const session = createExternalAgentSession({
+      disableToolHost: true,
+      config: baseConfig,
+      sessionId: "slow-start",
+      manager,
+      transcriptFs: memoryTranscript().fs,
+    })
+    const turn = new AbortController()
+    const sent = session.send("go", {
+      gate: async () => ({ decision: "allow" }),
+      signal: turn.signal,
+    })
+    while (jest.mocked(manager.addAgent).mock.calls.length === 0)
+      await new Promise((resolve) => setImmediate(resolve))
+    turn.abort()
+    await expect(sent).rejects.toMatchObject({ code: "aborted" })
+    expect(manager.removeAgent).not.toHaveBeenCalled()
+    await session.close()
+    expect(manager.removeAgent).toHaveBeenCalledWith("cli-external-slow-start")
+    expect(manager.execute).not.toHaveBeenCalled()
+  })
+
+  it("joins a start an earlier turn stopped waiting for instead of racing it", async () => {
+    let finishStart!: () => void
+    const { manager } = fakeManager()
+    manager.addAgent = jest.fn(() => new Promise<void>((resolve) => (finishStart = resolve)))
+    const session = createExternalAgentSession({
+      disableToolHost: true,
+      config: baseConfig,
+      manager,
+      transcriptFs: memoryTranscript().fs,
+    })
+    const turn = new AbortController()
+    const first = session.send("one", {
+      gate: async () => ({ decision: "allow" }),
+      signal: turn.signal,
+    })
+    while (jest.mocked(manager.addAgent).mock.calls.length === 0)
+      await new Promise((resolve) => setImmediate(resolve))
+    turn.abort()
+    await expect(first).rejects.toMatchObject({ code: "aborted" })
+    const second = session.send("two", { gate: async () => ({ decision: "allow" }) })
+    finishStart()
+    await second
+    expect(manager.addAgent).toHaveBeenCalledTimes(1)
+    expect(manager.removeAgent).not.toHaveBeenCalled()
+    await session.close()
   })
 
   it("clears a stale registration left by a failed init before retrying", async () => {

@@ -44,6 +44,12 @@ export interface RunHeadlessParams {
   requireTrustedWorkspace?: boolean
   config: ResolvedConfig
   prompt: string
+  /** What the user asked, when `prompt` carries context around it. Persisted as the turn. */
+  canonicalPrompt?: string
+  /** `prompt` already carries the session's earlier messages; restore none of them. */
+  historyInPrompt?: boolean
+  /** Turn SIGINT/SIGTERM into a cancelled turn with its cleanup (command entry points). */
+  handleSignals?: boolean
   /** Reuse an existing session id (resume/handoff); minted when omitted. */
   sessionId?: string
   persist?: boolean
@@ -96,6 +102,9 @@ export async function runHeadlessTurn(params: RunHeadlessParams): Promise<RunHea
     ...(params.requireTrustedWorkspace ? { requireTrustedWorkspace: true } : {}),
     config: params.config,
     prompt: params.prompt,
+    ...(params.canonicalPrompt !== undefined ? { canonicalPrompt: params.canonicalPrompt } : {}),
+    ...(params.historyInPrompt ? { historyInPrompt: true } : {}),
+    ...(params.handleSignals ? { handleSignals: true } : {}),
     gate: params.gate,
     ...(params.sessionId ? { sessionId: params.sessionId } : {}),
     ...(params.persist !== undefined ? { persist: params.persist } : {}),

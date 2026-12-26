@@ -4,6 +4,7 @@
 
 import { rpcCommand } from "./rpc-command"
 import type { ParsedArgs } from "./args"
+import { VERSION } from "../version"
 
 function makeArgs(overrides: Partial<ParsedArgs> = {}): ParsedArgs {
   return {
@@ -30,6 +31,28 @@ describe("rpcCommand", () => {
     const code = await rpcCommand(makeArgs({ help: true }), { out })
     expect(code).toBe(0)
     expect(lines.join("")).toContain("JSON-RPC 2.0")
+  })
+
+  it("reports its own version, not the version of the project it was started in", async () => {
+    const before = process.env.npm_package_version
+    process.env.npm_package_version = "9.9.91"
+    const createServer = jest.fn((_options: { hostVersion: string; runtimeVersion: string }) => ({
+      serve: async () => undefined,
+    }))
+    try {
+      await rpcCommand(makeArgs(), {
+        loadConfig: () => ({}) as never,
+        createService: () => ({ close: jest.fn() }) as never,
+        createServer: createServer as never,
+      })
+    } finally {
+      if (before === undefined) delete process.env.npm_package_version
+      else process.env.npm_package_version = before
+    }
+    expect(createServer.mock.calls[0]![0]).toMatchObject({
+      hostVersion: VERSION,
+      runtimeVersion: VERSION,
+    })
   })
 
   it("starts the RPC service with CLI model, provider, and backend overrides", async () => {
@@ -68,8 +91,8 @@ describe("rpcCommand", () => {
     expect(createServer).toHaveBeenCalledWith(
       expect.objectContaining({
         service: createService.mock.results[0]!.value,
-        hostVersion: expect.any(String),
-        runtimeVersion: expect.any(String),
+        hostVersion: VERSION,
+        runtimeVersion: VERSION,
         instanceId: expect.any(String),
       })
     )
@@ -79,7 +102,7 @@ describe("rpcCommand", () => {
   it("routes library logs to stderr for the life of the server", async () => {
     // stdout is the JSON-RPC wire — a single `[INFO]` from the plugin or
     // external-agent stack on it breaks client framing. The command must
-    // install the CLI sink before the service boots and restore it after.
+    // install the CLI sink before the service boots.
     const calls: string[] = []
     const restore = jest.fn(() => {
       calls.push("restore")
@@ -105,7 +128,8 @@ describe("rpcCommand", () => {
 
     expect(code).toBe(0)
     expect(configureLogging).toHaveBeenCalledWith({ surface: "headless", verbose: true })
-    expect(calls).toEqual(["configure", "service", "serve", "restore"])
+    // Never restored: a late log line on stdout would break the framing.
+    expect(calls).toEqual(["configure", "service", "serve"])
   })
 
   it("returns 1 and emits a structured diagnostic when startup fails", async () => {

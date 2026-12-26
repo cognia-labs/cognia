@@ -100,6 +100,8 @@ import { createIdleWatchdog } from "./idle-watchdog"
 import { isResumableLink, readExternalLink, writeExternalLink } from "./external-session-link"
 import { mintSessionId } from "./run"
 import type { AgentModelOption, AgentSession, SendTurnOptions } from "./session-runner"
+import { lowestTurnLimit } from "./turn-limit"
+import { beforeTurnStops } from "./turn-start"
 import { appendTranscript, type TranscriptFs } from "./transcript"
 import { prepareCliPersonalHistory } from "./personal-history"
 import { toolCallExecutionRunId } from "@/lib/execution/acting-authority"
@@ -378,6 +380,8 @@ export interface ExternalAgentSessionParams {
       negotiated?: import("@cognia/plugin-contract/types/agent/external-agent").AcpCapabilities
     }
   }
+  /** The first prompt carries the session's earlier messages; replay none beside it. */
+  historyInPrompt?: boolean
   /** Publish the session's actual projected tool surface back to capability UI. */
   onToolHostStatus?: (snapshot: ToolHostSnapshot) => void
   /**
@@ -695,6 +699,8 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
       buildToolHostMcpServers({ endpoint: broker.endpoint, token: broker.token }))
   const toolHostEnabled = params.disableToolHost !== true
   let negotiated = params.connection?.capabilities?.negotiated
+  // Ends when the session closes, so a context still being built stops with it.
+  const lifetime = new AbortController()
 
   // The ONE Cognia resolver. Attachments are built with vision OFF because the
   // external transport carries a single text prompt: images and PDFs then take
@@ -719,6 +725,7 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
           anthropicKey: () =>
             params.config.providers["anthropic"]?.apiKey ?? process.env.ANTHROPIC_API_KEY ?? null,
         }),
+      signal: lifetime.signal,
     })
 
   // Re-resolved lazily so a `/mcp` toggle reaches the NEXT turn's `session/new`
@@ -819,8 +826,16 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
   // session so the new mode is the one the agent actually runs under.
   let permissionModeStale = false
 
+  // One start at a time: a turn that stopped waiting for the agent leaves its
+  // start running, and the next turn joins it instead of racing it.
+  let starting: Promise<void> | undefined
   const ensureAgent = async (): Promise<void> => {
     if (initialized) return
+    return (starting ??= startAgent().finally(() => {
+      starting = undefined
+    }))
+  }
+  const startAgent = async (): Promise<void> => {
     const presetId = backend === "codex" ? await resolvePreferredCodexExecutablePresetId() : backend
     resolvedPresetId = presetId
     requestedModel = resolveBackendModel(params.config, presetId)
@@ -892,6 +907,7 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
       await manager.removeAgent(agentId).catch(() => undefined)
     }
     agentRegistrationAttempted = true
+    if (closed) throw new Error("agent session is closed")
     await manager.addAgent(config)
     negotiated = manager.getAgentCapabilities?.(agentId) ?? negotiated
     supportsMcp = canHostCogniaTools(negotiated, config.protocol)
@@ -1700,7 +1716,7 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
           )
         if (submitted.action === "modify" && submitted.modifiedPrompt !== undefined)
           prompt = submitted.modifiedPrompt
-        await ensureAgent()
+        await beforeTurnStops(opts.signal, ensureAgent)
         let reasoningEffort: string | undefined
         if (resolvedPresetId === "codex-app-server") {
           reasoningEffort = toCodexReasoningEffort(params.config.thinkingLevel)
@@ -1732,7 +1748,10 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
           // after the model. An agent with no axis never sees a write.
           reasoningEffort = thinkingLevelToEffort(params.config.thinkingLevel)
         }
-        const { session, restarted, personalHistory } = await reconcile()
+        const { session, restarted, personalHistory } = await beforeTurnStops(
+          opts.signal,
+          reconcile
+        )
         const turnNumber = turnSequence++
         const turnIdentity = {
           runId: `${sessionId}:r${turnNumber}`,
@@ -1764,7 +1783,9 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
           databaseErrorShown = true
           opts.onDatabaseError?.(session.databaseError)
         }
-        const turn = await assembler.resolveTurn(prompt, session)
+        const turn = await beforeTurnStops(opts.signal, () =>
+          assembler.resolveTurn(prompt, session, opts.signal)
+        )
         const releaseSkillScope = bindExternalTurnSkillScope({
           sessionId,
           activeSkillIds: session.activeSkillIds,
@@ -1829,9 +1850,10 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
         // SDK gateway credentials are scoped to one process/turn. Its latest
         // wire has no resume request, so subsequent tasks replay Cognia history.
         const conversationHistory =
-          restarted ||
-          !externalSessionId ||
-          (protocol === "dsh-sdk" && externalSessionId?.startsWith("cognia-gateway:"))
+          !(params.historyInPrompt && turnNumber === 0) &&
+          (restarted ||
+            !externalSessionId ||
+            (protocol === "dsh-sdk" && externalSessionId?.startsWith("cognia-gateway:")))
             ? personalHistory.messages
                 .map((entry) => `${entry.role}: ${entry.content}`)
                 .join("\n\n")
@@ -1880,6 +1902,7 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
         let observedSessionId = externalSessionId
         let streamedText = ""
         dispatchStreamStart(sessionId)
+        const maxTurnsCeiling = lowestTurnLimit(params.config.maxTurns, opts.maxTurns)
         let result: ExternalAgentResult
         try {
           const executionOptions: ExternalAgentExecutionOptions = {
@@ -1938,6 +1961,9 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
                 }
               : {}),
             ...(opts.signal ? { signal: opts.signal } : {}),
+            // The manager counts steps and cancels at the ceiling. It refuses the
+            // turn on a protocol whose steps it cannot count.
+            ...(maxTurnsCeiling !== undefined ? { maxTurnsCeiling } : {}),
             // Always explicit: an omitted budget makes the manager fall back to the
             // agent config's `timeout`, which is the CONNECT budget and would cap
             // every turn at a minute.
@@ -2372,6 +2398,7 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
     async close() {
       if (closed) return
       closed = true
+      lifetime.abort(new Error("agent session is closed"))
       runtimeUnsubscribe?.()
       runtimeListeners.clear()
       pendingRuntimeEvents.length = 0
@@ -2389,7 +2416,11 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
       clearSessionMcpStatus(sessionId)
       releaseHostRuntime()
       await stopToolHost()
-      if (!initialized) return
+      if (!initialized) {
+        // The agent may still be starting. Its process is ours to end.
+        if (ownsAgent && agentRegistrationAttempted) await manager.removeAgent(agentId)
+        return
+      }
       if (externalSessionId) {
         try {
           await manager.cancel(agentId, externalSessionId)

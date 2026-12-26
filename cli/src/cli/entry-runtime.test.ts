@@ -219,6 +219,47 @@ describe("runProcessEntrypoint", () => {
     expect(proc.exit).toHaveBeenCalledWith(0)
   })
 
+  it("gives leftover work a short time, then ends although a handle is still open", async () => {
+    const order: string[] = []
+    const proc: EntrypointProcess = {
+      stderr: { write: jest.fn() },
+      exit: jest.fn(() => void order.push("exit")) as unknown as EntrypointProcess["exit"],
+      exitCode: undefined,
+    }
+    setTimeout(() => order.push("a write nobody waited for"), 5)
+
+    const started = Date.now()
+    await runProcessEntrypoint(async () => 3, proc, { forceExitOnSuccess: true, lingerMs: 60 })
+
+    expect(order).toEqual(["a write nobody waited for", "exit"])
+    expect(proc.exit).toHaveBeenCalledWith(3)
+    expect(Date.now() - started).toBeLessThan(2_000)
+  })
+
+  it("ends only after a slow reader has taken the whole answer", async () => {
+    let taken: (() => void) | undefined
+    const stdout = {
+      writableLength: 4096,
+      write: jest.fn((_text: string, done?: () => void) => {
+        taken = done
+        return false
+      }),
+    }
+    const proc: EntrypointProcess = {
+      stdout,
+      stderr: { write: jest.fn() },
+      exit: jest.fn() as unknown as EntrypointProcess["exit"],
+      exitCode: undefined,
+    }
+    const ended = runProcessEntrypoint(async () => 0, proc, { forceExitOnSuccess: true })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(stdout.write).toHaveBeenCalledWith("", expect.any(Function))
+    expect(proc.exit).not.toHaveBeenCalled()
+    taken!()
+    await ended
+    expect(proc.exit).toHaveBeenCalledWith(0)
+  })
+
   it("formats non-Error fatal values before terminating", async () => {
     const stderr: string[] = []
     const proc: EntrypointProcess = {

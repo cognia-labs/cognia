@@ -97,6 +97,10 @@ export interface UnifiedTurnParams {
   requireTrustedWorkspace?: boolean
   config: ResolvedConfig
   prompt: string
+  /** What the user asked, when `prompt` carries context around it. Persisted as the turn. */
+  canonicalPrompt?: string
+  /** `prompt` already carries the session's earlier messages; restore none of them. */
+  historyInPrompt?: boolean
   gate: PermissionResponder
 
   /** Reuse an existing session; minted when omitted. */
@@ -138,7 +142,7 @@ export interface UnifiedTurnParams {
   /** Install SIGINT/SIGTERM handlers. On for the CLI, off for in-process SDK use. */
   handleSignals?: boolean
   retry?: Partial<RetryPolicy>
-  /** Hard cap on agentic steps (`--max-steps`). */
+  /** Hard cap on this turn's agentic steps, on whichever engine runs it. */
   maxSteps?: number
 
   home?: string
@@ -468,7 +472,7 @@ export async function runUnifiedTurn(params: UnifiedTurnParams): Promise<Unified
       emitter.emit({ kind: "lifecycle", phase: "started" })
       // The user's input is recorded BEFORE the provider is called, so a turn
       // that dies mid-flight still shows what was asked.
-      emitter.emit({ kind: "user-input", text: params.prompt })
+      emitter.emit({ kind: "user-input", text: params.canonicalPrompt ?? params.prompt })
       for (const warning of warnings) {
         emitter.emit({ kind: "warning", code: warning.code, message: warning.message })
       }
@@ -526,6 +530,10 @@ export async function runUnifiedTurn(params: UnifiedTurnParams): Promise<Unified
         const captured = await session.send(params.prompt, {
           ...(params.expectedEndpoint ? { expectedEndpoint: params.expectedEndpoint } : {}),
           ...(params.requireTrustedWorkspace ? { requireTrustedWorkspace: true } : {}),
+          ...(params.maxSteps !== undefined ? { maxTurns: params.maxSteps } : {}),
+          ...(params.canonicalPrompt !== undefined
+            ? { canonicalPrompt: params.canonicalPrompt }
+            : {}),
           onRuntime: (identity) => {
             runtime = identity
           },
@@ -822,10 +830,7 @@ function buildSession(
   backend: BackendSelectResult
 ): AgentSession {
   const base: AgentSessionParams = {
-    config:
-      params.maxSteps !== undefined
-        ? { ...params.config, aiSdkMaxSteps: params.maxSteps }
-        : params.config,
+    config: params.config,
     sessionId,
     home,
     ...(params.resolveOptions ? { resolveOptions: params.resolveOptions } : {}),
@@ -839,6 +844,7 @@ function buildSession(
     ...(params.admitWorkerTool ? { admitWorkerTool: params.admitWorkerTool } : {}),
     ...(params.compositionSelection ? { compositionSelection: params.compositionSelection } : {}),
     ...(params.outputSchema ? { outputSchema: params.outputSchema } : {}),
+    ...(params.historyInPrompt ? { historyInPrompt: true } : {}),
   }
   if (backend.kind === "external") {
     return (params.createExternalSession ?? createExternalAgentSession)(base)

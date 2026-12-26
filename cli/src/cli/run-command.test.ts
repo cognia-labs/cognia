@@ -7,6 +7,7 @@ import {
   runFlagsToOverrides,
   resolveOutputFormat,
   mergePrompt,
+  runTimeoutMs,
   MAX_STDIN_BYTES,
 } from "./run-command"
 import { parseArgv } from "./args"
@@ -183,13 +184,21 @@ describe("runFlagsToOverrides", () => {
     })
   })
 
-  it("maps --max-turns onto the ai-sdk step budget (floored, ≥1)", () => {
-    expect(runFlagsToOverrides(parseArgv(["run", "hi", "--max-turns", "8"]))).toMatchObject({
-      aiSdkMaxSteps: 8,
+  it("carries --max-turns as the launch's one turn limit, not as a stored step cap", () => {
+    expect(runFlagsToOverrides(parseArgv(["run", "hi", "--max-turns", "8"]))).toEqual({
+      maxTurns: 8,
     })
-    // Non-numeric / <1 values are ignored rather than producing a bad budget.
-    expect(runFlagsToOverrides(parseArgv(["run", "hi", "--max-turns", "0"]))).not.toHaveProperty(
-      "aiSdkMaxSteps"
+    expect(runFlagsToOverrides(parseArgv(["run", "hi"]))).toEqual({})
+  })
+
+  it.each(["0", "-1", "2.5", "abc", "", undefined])("refuses --max-turns %j", (value) => {
+    const argv = ["run", "hi", value === undefined ? "--max-turns" : `--max-turns=${value}`]
+    expect(() => runFlagsToOverrides(parseArgv(argv))).toThrow(/--max-turns needs/)
+  })
+
+  it("refuses a flag without its value instead of running on a default", () => {
+    expect(() => runFlagsToOverrides(parseArgv(["run", "hi", "--cwd", "--model"]))).toThrow(
+      "--model, --cwd needs a value"
     )
   })
 
@@ -207,6 +216,27 @@ describe("runFlagsToOverrides", () => {
       pluginTools: true,
     })
   })
+})
+
+describe("runTimeoutMs", () => {
+  it.each([
+    ["400", 400],
+    ["4s", 4000],
+    ["500ms", 500],
+    ["2m", 120_000],
+  ])("reads %s, a bare number being milliseconds", (value, expected) => {
+    expect(runTimeoutMs(parseArgv(["run", "hi", "--timeout", value]))).toBe(expected)
+  })
+  it("is unset without the flag", () => {
+    expect(runTimeoutMs(parseArgv(["run", "hi"]))).toBeUndefined()
+  })
+  it.each(["0", "0.2", "-5", "soon", "4 days", "", "600h", undefined])(
+    "refuses %j instead of running without a limit",
+    (value) => {
+      const argv = ["run", "hi", value === undefined ? "--timeout" : `--timeout=${value}`]
+      expect(() => runTimeoutMs(parseArgv(argv))).toThrow(/--timeout/)
+    }
+  )
 })
 
 describe("resolveOutputFormat", () => {
@@ -324,12 +354,12 @@ describe("runCommand", () => {
     expect(s.stderr.join("")).toMatch(/prompt is required/)
   })
 
-  it("routes library logs off stdout for the run and restores them afterwards", async () => {
+  it("routes library logs off stdout, and keeps them off after the result", async () => {
     const s = sink()
     const restore = jest.fn()
     const configureLogging = jest.fn(() => restore)
     const run = jest.fn(async () => {
-      expect(restore).not.toHaveBeenCalled()
+      expect(configureLogging).toHaveBeenCalledTimes(1)
       return { sessionId: "s1", text: "done" }
     })
     const code = await runCommand(parseArgv(["run", "do it", "--yes", "--verbose"]), {
@@ -341,9 +371,8 @@ describe("runCommand", () => {
     })
     expect(code).toBe(0)
     expect(configureLogging).toHaveBeenCalledWith({ surface: "headless", verbose: true })
-    expect(restore).toHaveBeenCalledTimes(1)
 
-    // Quiet by default, and restored even when the turn fails.
+    // Quiet by default.
     const failing = jest.fn().mockRejectedValue(new Error("provider down"))
     await runCommand(parseArgv(["run", "do it"]), {
       out: sink().out,
@@ -353,7 +382,8 @@ describe("runCommand", () => {
       ...noStdin,
     })
     expect(configureLogging).toHaveBeenLastCalledWith({ surface: "headless", verbose: false })
-    expect(restore).toHaveBeenCalledTimes(2)
+    // A plugin that finishes activating after the result would log on stdout.
+    expect(restore).not.toHaveBeenCalled()
   })
 
   it("runs a turn and prints the reply text (non-json)", async () => {
@@ -510,31 +540,155 @@ describe("runCommand", () => {
     expect(s.stderr.join("")).toMatch(/exceeds/)
   })
 
-  it("forwards --max-turns to the headless turn", async () => {
+  it("keeps words after -- as they were typed", async () => {
     const s = sink()
     const run = jest.fn().mockResolvedValue({ sessionId: "s1", text: "x" })
-    await runCommand(parseArgv(["run", "hi", "--max-turns", "5"]), {
-      out: s.out,
-      loadConfig: () => cfg(),
-      run,
-      ...noStdin,
-    })
-    expect(run.mock.calls[0][0].maxSteps).toBe(5)
+    const deps = { out: s.out, loadConfig: () => cfg(), run, ...noStdin }
+    await runCommand(parseArgv(["run", "--", "--hello  there", "-x"]), deps)
+    await runCommand(parseArgv(["run", "say", "--", "--hello"]), deps)
+    // `-p -- config`: how to ask about a word that is also a command.
+    await runCommand(parseArgv(["-p", "--", "config"]), { ...deps, promptOverride: "" })
+    expect(run.mock.calls.map(([params]) => params.prompt)).toEqual([
+      "--hello  there -x",
+      "say --hello",
+      "config",
+    ])
   })
 
-  it("pushes a handoff after the turn when --handoff is set", async () => {
-    const s = sink()
-    const run = jest.fn().mockResolvedValue({ sessionId: "s_run", text: "done" })
-    const pushHandoff = jest.fn().mockResolvedValue(true)
-    const code = await runCommand(parseArgv(["run", "do it", "--yes", "--handoff"]), {
-      out: s.out,
-      loadConfig: () => cfg(),
-      run,
-      pushHandoff,
-      ...noStdin,
+  describe("--handoff", () => {
+    const turn = () => jest.fn().mockResolvedValue({ sessionId: "s_run", text: "done" })
+
+    it("delivers after the answer, and says so beside it", async () => {
+      const s = sink()
+      const pushHandoff = jest.fn().mockResolvedValue({ ok: true, sessionId: "desk" })
+      const code = await runCommand(parseArgv(["run", "do it", "--yes", "--handoff"]), {
+        out: s.out,
+        loadConfig: () => cfg(),
+        run: turn(),
+        pushHandoff,
+        ...noStdin,
+      })
+      expect(code).toBe(0)
+      expect(pushHandoff).toHaveBeenCalledWith("s_run", "do it")
+      expect(s.text()).toBe("done\n")
+      expect(s.stderr.join("")).toContain("Handed off session desk")
     })
-    expect(code).toBe(0)
-    expect(pushHandoff).toHaveBeenCalledWith("s_run", "do it", { out: s.out })
+
+    it.each(["json", "stream-json"])("puts the receipt in the one %s result", async (format) => {
+      const s = sink()
+      const code = await runCommand(
+        parseArgv(["run", "do it", "--handoff", "--output-format", format]),
+        {
+          out: s.out,
+          loadConfig: () => cfg(),
+          run: turn(),
+          pushHandoff: async () => ({ ok: true, sessionId: "desk" }),
+          ...noStdin,
+        }
+      )
+      expect(code).toBe(0)
+      expect(s.stdout).toEqual([])
+      expect(s.jsonl).toEqual([
+        expect.objectContaining({
+          type: "result",
+          is_error: false,
+          text: "done",
+          handoff: { ok: true, sessionId: "desk" },
+        }),
+      ])
+    })
+
+    it("tells a failed delivery apart from a failed turn, with the way to repeat it", async () => {
+      const s = sink()
+      const code = await runCommand(
+        parseArgv(["run", "do it", "--handoff", "--output-format", "json"]),
+        {
+          out: s.out,
+          loadConfig: () => cfg(),
+          run: turn(),
+          pushHandoff: async () => ({ ok: false, error: "no running Cognia desktop found" }),
+          ...noStdin,
+        }
+      )
+      expect(code).toBe(3)
+      expect(s.jsonl).toEqual([
+        expect.objectContaining({
+          is_error: false,
+          text: "done",
+          handoff: {
+            ok: false,
+            error: "no running Cognia desktop found",
+            retry: "cognia-agent handoff s_run",
+          },
+        }),
+      ])
+    })
+
+    it("refuses --no-session before the model runs", async () => {
+      const s = sink()
+      const run = turn()
+      const code = await runCommand(parseArgv(["run", "do it", "--handoff", "--no-session"]), {
+        out: s.out,
+        loadConfig: () => cfg(),
+        run,
+        ...noStdin,
+      })
+      expect(code).toBe(2)
+      expect(run).not.toHaveBeenCalled()
+      expect(s.stderr.join("")).toContain("--no-session")
+    })
+  })
+
+  describe.each(["json", "stream-json"])("failures before the turn with %s", (format) => {
+    const machine = ["--output-format", format]
+    it.each([
+      ["no prompt", ["run", ...machine]],
+      ["a bad engine", ["run", "hi", "--engine", "nope", ...machine]],
+      ["a bad timeout", ["run", "hi", "--timeout", "never", ...machine]],
+      ["exclusive flags", ["run", "hi", "--handoff", "--no-session", ...machine]],
+    ])("ends the stream with one usage_error result: %s", async (_name, argv) => {
+      const s = sink()
+      const run = jest.fn()
+      const readStdin = jest.fn(async () => "")
+      expect(
+        await runCommand(parseArgv(argv), { out: s.out, loadConfig: () => cfg(), run, readStdin })
+      ).toBe(2)
+      expect(run).not.toHaveBeenCalled()
+      expect(s.stdout).toEqual([])
+      expect(s.jsonl).toEqual([
+        { type: "result", is_error: true, subtype: "usage_error", error: expect.any(String) },
+      ])
+    })
+
+    it("does not wait for stdin when a flag is already wrong", async () => {
+      const readStdin = jest.fn(async () => "")
+      await runCommand(parseArgv(["run", "--engine", "nope", ...machine]), {
+        out: sink().out,
+        loadConfig: () => cfg(),
+        run: jest.fn(),
+        readStdin,
+      })
+      expect(readStdin).not.toHaveBeenCalled()
+    })
+  })
+
+  it.each([
+    ["usage_error", 2],
+    ["cancelled", 130],
+    ["interrupted", 143],
+    ["timeout", 1],
+    ["provider_error", 1],
+  ])("exits for a turn that ended as %s with %i", async (code, exit) => {
+    const run = jest.fn().mockRejectedValue(Object.assign(new Error("x"), { name: code }))
+    expect(
+      await runCommand(parseArgv(["run", "hi"]), {
+        out: sink().out,
+        loadConfig: () => cfg(),
+        run,
+        ...noStdin,
+      })
+    ).toBe(exit)
+    expect(run.mock.calls[0][0].handleSignals).toBe(true)
   })
 
   it("does not push a handoff without --handoff", async () => {
@@ -685,6 +839,30 @@ describe("runCommand", () => {
     })
     expect(code).toBe(1)
     expect(s.jsonl[0]).toMatchObject({ is_error: true, subtype: "error_during_execution" })
+  })
+
+  it("refuses a --cwd that is not a directory before anything starts", async () => {
+    const run = jest.fn().mockResolvedValue({ sessionId: "s1", text: "done" })
+    const at = async (cwd: string) => {
+      const s = sink()
+      const code = await runCommand(
+        parseArgv(["run", "hi", "--cwd", cwd, "--output-format", "json"]),
+        { out: s.out, loadConfig: (flags) => ({ ...cfg(), cwd: flags!.cwd! }), run, ...noStdin }
+      )
+      return { code, last: s.jsonl.at(-1) }
+    }
+    const refused = {
+      code: 2,
+      last: expect.objectContaining({
+        is_error: true,
+        subtype: "usage_error",
+        error: expect.stringContaining("--cwd is not a directory"),
+      }),
+    }
+    expect(await at(`${__dirname}/no-such-dir`)).toEqual(refused)
+    expect(await at(__filename)).toEqual(refused)
+    expect(run).not.toHaveBeenCalled()
+    expect((await at(__dirname)).code).toBe(0)
   })
 
   it("returns exit 2 on a config load error", async () => {

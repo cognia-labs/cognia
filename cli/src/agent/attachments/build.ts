@@ -40,6 +40,8 @@ export interface BuildAttachmentDeps {
   extractRichDocBlock?: (ref: string, cwd: string) => Promise<RichDocResult>
   resolveImageRef?: (ref: string, cwd: string) => Promise<ImageResolution>
   resolvePdfRef?: (ref: string, cwd: string) => Promise<PdfResolution>
+  /** The turn's cancellation: no further reference is read or sent to OCR. */
+  signal?: AbortSignal
 }
 
 export interface CliAttachmentSource {
@@ -127,6 +129,7 @@ export async function buildAttachmentContent(
   const attachmentParts: UIMessage["parts"] = []
 
   for (const ref of refs) {
+    deps.signal?.throwIfAborted()
     const kind = classifyRef(ref)
     let original: Buffer | undefined
     const sourceSegments: AttachmentSegment[] = []

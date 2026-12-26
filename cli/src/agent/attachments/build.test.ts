@@ -238,3 +238,23 @@ describe("durable CLI attachment sources", () => {
     }
   })
 })
+
+it("reads and sends nothing more once the turn has stopped", async () => {
+  const turn = new AbortController()
+  const read: string[] = []
+  await expect(
+    buildAttachmentContent("look at @a.png and @b.png", "/work", {
+      ...baseDeps,
+      provider: "openai",
+      model: "text-only",
+      isAnthropic: false,
+      signal: turn.signal,
+      resolveImageRef: async (ref) => {
+        read.push(ref)
+        turn.abort(new Error("out of time"))
+        return { kind: "text", text: "a" } as never
+      },
+    })
+  ).rejects.toThrow("out of time")
+  expect(read).toEqual(["a.png"])
+})

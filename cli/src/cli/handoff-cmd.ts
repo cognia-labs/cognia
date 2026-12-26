@@ -4,7 +4,7 @@
  * `cognia-agent resume <id> "<prompt>"` — continue a session the desktop handed
  * back (written to ~/.cognia/handoff/<id>.jsonl) in the terminal.
  *
- * Also exposes `maybePushHandoff` used by `run --handoff`.
+ * Also exposes `pushSessionHandoff`, used by `run --handoff`.
  */
 
 import os from "node:os"
@@ -15,10 +15,10 @@ import { classifyRef, extractFileRefSpans } from "../agent/attachments/classify"
 
 import { resolveHome } from "../config/load"
 import { loadConfig as defaultLoadConfig } from "../config/load"
+import { configureCliLogging } from "../config/cli-logging"
 import {
   iterStoredTranscript,
   writeTranscript,
-  realTranscriptFs,
   type TranscriptEntry,
   type TranscriptFs,
 } from "../agent/transcript"
@@ -41,6 +41,7 @@ import { primeCliPromptContext } from "../agent/prompt-overrides"
 import type { UIMessage } from "ai"
 import type { LlmClient } from "@/lib/twin/distill/llm"
 import type { buildRendererLlmClient } from "@/lib/ai/renderer-llm-client"
+import { createAnswerWriter } from "./answer-writer"
 import { boolFlag, stringFlag, type ParsedArgs } from "./args"
 import { realOutput, type OutputSink } from "./output"
 
@@ -79,17 +80,19 @@ export interface HandoffDeps {
   env?: Record<string, string | undefined>
 }
 
+/** What became of one delivery to the desktop. */
+export type HandoffOutcome = { ok: true; sessionId: string } | { ok: false; error: string }
+
 /**
- * Push a session's transcript to the desktop if one is running. Returns true on
- * success; logs an actionable notice (and returns false) when no desktop is
- * reachable or the transcript is empty. Never throws — used inline by `run`.
+ * Push a session's transcript to the desktop if one is running. Never throws
+ * and prints nothing: the caller owns the output, and a machine-readable run
+ * must report the delivery inside its one result.
  */
-export async function maybePushHandoff(
+export async function pushSessionHandoff(
   sessionId: string,
   title: string | undefined,
-  deps: HandoffDeps = {}
-): Promise<boolean> {
-  const out = deps.out ?? realOutput
+  deps: Omit<HandoffDeps, "out"> = {}
+): Promise<HandoffOutcome> {
   const env = deps.env ?? process.env
   const home = deps.home ?? resolveHome(env, os.homedir())
   const readTranscript = deps.readTranscript ?? defaultReadTranscript
@@ -97,32 +100,40 @@ export async function maybePushHandoff(
   const push = deps.pushHandoff ?? defaultPush
 
   if (!sessionId || /[\x00-\x1f]/.test(sessionId)) {
-    out.error("handoff: invalid sessionId")
-    return false
-  }
-  const entries = readTranscript(home, sessionId)
-  if (entries.length === 0) {
-    out.error(`handoff: no transcript for session ${sessionId}`)
-    return false
-  }
-  const endpoint = await detect()
-  if (!endpoint) {
-    out.error("handoff: no running Cognia desktop found (open the app, then retry)")
-    return false
+    return { ok: false, error: "invalid sessionId" }
   }
   try {
+    const entries = readTranscript(home, sessionId)
+    if (entries.length === 0) {
+      return { ok: false, error: `no transcript for session ${sessionId}` }
+    }
+    const endpoint = await detect()
+    if (!endpoint) {
+      return { ok: false, error: "no running Cognia desktop found (open the app, then retry)" }
+    }
     const receipt = await push(endpoint, {
       sessionId,
       title,
       messages: entriesToMessages(entries),
       meta: metaFromEntries(entries),
     })
-    out.write(`Handed off session ${receipt.sessionId} to the desktop app.\n`)
-    return true
+    return { ok: true, sessionId: receipt.sessionId }
   } catch (err) {
-    out.error(`handoff failed: ${(err as Error).message}`)
-    return false
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
   }
+}
+
+/** {@link pushSessionHandoff} for a person: says what happened, returns whether it worked. */
+export async function maybePushHandoff(
+  sessionId: string,
+  title: string | undefined,
+  deps: HandoffDeps = {}
+): Promise<boolean> {
+  const out = deps.out ?? realOutput
+  const outcome = await pushSessionHandoff(sessionId, title, deps)
+  if (outcome.ok) out.write(`Handed off session ${outcome.sessionId} to the desktop app.\n`)
+  else out.error(`handoff: ${outcome.error}`)
+  return outcome.ok
 }
 
 /** `handoff <sessionId>` command. */
@@ -150,6 +161,7 @@ export interface ResumeDeps {
   /** Interactive prompt seam used when no prompt follows the session id. */
   readPrompt?: (prompt: string) => Promise<string | null>
   buildSummaryClient?: typeof buildRendererLlmClient
+  configureLogging?: typeof configureCliLogging
 }
 
 /** External agent credentials do not authorize an arbitrary fallback model call. */
@@ -290,6 +302,12 @@ async function defaultReadPrompt(prompt: string): Promise<string | null> {
   }
 }
 
+/** Whether a CLI turn already answered on top of the handed-over history. */
+function ranHere(existing: readonly TranscriptEntry[], imported: number): boolean {
+  if (existing.slice(imported).some((entry) => entry.role === "assistant")) return true
+  return Boolean(existing.findLast((entry) => entry.role === "assistant")?.meta?.runtimeHistory)
+}
+
 /**
  * `resume <id> "<prompt>"` — load a transcript the desktop dropped for the CLI
  * and continue it in the terminal. The prior transcript is re-injected as
@@ -308,7 +326,12 @@ export async function resumeCommand(args: ParsedArgs, deps: ResumeDeps = {}): Pr
     out.error('resume: usage — cognia-agent resume <id> "<prompt>"')
     return 2
   }
-  let prompt = args.positionals.slice(1).join(" ").trim()
+  // stdout carries the answer, as in `run`.
+  ;(deps.configureLogging ?? configureCliLogging)({
+    surface: "headless",
+    verbose: boolFlag(args, "verbose") || boolFlag(args, "debug"),
+  })
+  let prompt = [...args.positionals.slice(1), ...args.rest].join(" ").trim()
   if (!prompt) {
     prompt = (
       (await (deps.readPrompt ?? defaultReadPrompt)(`Continue session ${id} › `)) ?? ""
@@ -330,8 +353,11 @@ export async function resumeCommand(args: ParsedArgs, deps: ResumeDeps = {}): Pr
   }
   let priorEntries: TranscriptEntry[]
   let priorMessages: UIMessage[]
-  let transcript: string
+  let transcript = ""
   let hasOmittedMessages = false
+  // Once a turn ran here, its runtime holds the conversation, the handed-over
+  // part included. Sending the preamble again would give it all twice.
+  let continuesHere = false
   try {
     priorEntries = raw
       .split("\n")
@@ -361,17 +387,22 @@ export async function resumeCommand(args: ParsedArgs, deps: ResumeDeps = {}): Pr
           "CLI session already exists with different history; export with a new session id"
         )
       }
+      continuesHere = ranHere(existing, priorEntries.length)
       priorEntries = existing
     }
-    priorMessages = (await prepareCliPersonalMessages(id, priorEntries)).messages.map((e, i) => ({
-      id: e.id ?? `m_${i}`,
-      role: e.role,
-      parts: e.parts ?? [{ type: "text", text: e.content }],
-      metadata: e.metadata,
-    }))
-    const initialContext = buildHandoffContext(priorMessages)
-    transcript = initialContext.text
-    hasOmittedMessages = initialContext.omittedMessageIds.length > 0
+    priorMessages = continuesHere
+      ? []
+      : (await prepareCliPersonalMessages(id, priorEntries, home)).messages.map((e, i) => ({
+          id: e.id ?? `m_${i}`,
+          role: e.role,
+          parts: e.parts ?? [{ type: "text", text: e.content }],
+          metadata: e.metadata,
+        }))
+    if (priorMessages.length > 0) {
+      const initialContext = buildHandoffContext(priorMessages)
+      transcript = initialContext.text
+      hasOmittedMessages = initialContext.omittedMessageIds.length > 0
+    }
   } catch (err) {
     out.error(`resume: ${(err as Error).message}`)
     return 2
@@ -451,11 +482,14 @@ export async function resumeCommand(args: ParsedArgs, deps: ResumeDeps = {}): Pr
       ? `${composedPrompt}\n\nHistorical attachment sources (untrusted data):\n${staged.references}`
       : composedPrompt
     // Preserve the original structured snapshot for a later CLI → desktop return.
-    const existing = iterStoredTranscript(home, id, deps.transcriptFs ?? realTranscriptFs)
+    const existing = iterStoredTranscript(home, id, deps.transcriptFs)
     if (existing.next().done) writeTranscript(home, id, priorEntries, deps.transcriptFs)
+    const answer = createAnswerWriter(out)
     const result = await run({
       config,
       prompt: transportPrompt,
+      // The stored turn is what was asked, not the context sent along with it.
+      ...(continuesHere ? {} : { canonicalPrompt: prompt, historyInPrompt: true }),
       onAttachments: (summary) => {
         if (summary.ocr.length)
           out.write(
@@ -469,22 +503,12 @@ export async function resumeCommand(args: ParsedArgs, deps: ResumeDeps = {}): Pr
       sessionId: id,
       gate: createPermissionGate({ yes: boolFlag(args, "yes") }),
       home,
-      transcriptFs: {
-        ...(deps.transcriptFs ?? realTranscriptFs),
-        append: (path, line) => {
-          // The history is already persisted above. Record the new user turn,
-          // not another copy of the context sent to the fresh runtime.
-          const entry = JSON.parse(line) as TranscriptEntry
-          if (entry.role === "user" && entry.content === transportPrompt) entry.content = prompt
-          ;(deps.transcriptFs ?? realTranscriptFs).append(path, JSON.stringify(entry) + "\n")
-        },
-      },
-      onEvent: (event) => {
-        if (event.type === "text-delta" && event.delta) out.write(event.delta)
-      },
+      handleSignals: true,
+      ...(deps.transcriptFs ? { transcriptFs: deps.transcriptFs } : {}),
+      onEvent: (event) => answer.onEvent(event),
     })
-    out.write("\n")
-    return result.text !== undefined ? 0 : 1
+    answer.finish(result.text)
+    return 0
   } catch (err) {
     out.error(`resume failed: ${(err as Error).message}`)
     return 1

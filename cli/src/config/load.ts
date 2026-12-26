@@ -30,6 +30,7 @@ import {
   credentialsFileSchema,
   DEFAULT_RESOLVED_CONFIG,
   type CliConfigFile,
+  type CliConfigOverrides,
   type CliRouterFusionConfig,
   type CliSandboxConfig,
   type CliSearchConfig,
@@ -61,7 +62,7 @@ export interface ResolveConfigInput {
   /** Process environment. */
   env: Record<string, string | undefined>
   /** Overrides from parsed CLI flags (highest precedence). */
-  flags?: Partial<CliConfigFile>
+  flags?: CliConfigOverrides
   /** Injected reader; defaults to real fs in {@link loadConfig}. */
   readFile: FileReader
   /**
@@ -887,6 +888,7 @@ export function resolveConfig(input: ResolveConfigInput): ResolvedConfig {
   acc.cwd = path.isAbsolute(acc.cwd) ? acc.cwd : path.resolve(cwd, acc.cwd)
   return {
     ...acc,
+    ...(flags?.maxTurns !== undefined ? { maxTurns: flags.maxTurns } : {}),
     bypassConfirmation: flags?.bypassConfirmation ?? userFile?.bypassConfirmation ?? "ask",
     // The user's own built-in hook choices, which the TUI toggles write. A
     // project's overrides reach the hooks as a project scope, where they can
@@ -965,15 +967,18 @@ export const fsReader: FileReader = readTextFileOrNull
  * Load + resolve config using the real environment and filesystem. `flags`
  * comes from the command parser; everything else is read from the OS.
  */
-export function loadConfig(flags?: Partial<CliConfigFile>): ResolvedConfig {
+export function loadConfig(flags?: CliConfigOverrides): ResolvedConfig {
   const env = process.env
   const home = resolveHome(env, os.homedir())
-  const cwd = flags?.cwd ?? process.cwd()
+  // `--cwd` is relative to the shell's directory, and is resolved here only:
+  // `resolveConfig` reads a relative `cwd` against the directory it is given,
+  // which is already the project one.
+  const cwd = path.resolve(flags?.cwd ?? process.cwd())
   return resolveConfig({
     home,
     cwd,
     env,
-    flags,
+    flags: flags?.cwd === undefined ? flags : { ...flags, cwd },
     readFile: fsReader,
     projectTrusted: isTrusted(home, cwd),
   })
