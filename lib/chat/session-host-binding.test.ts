@@ -1,6 +1,7 @@
 import {
   assessSessionHostBinding,
   guardSessionHostSend,
+  runsOnAlwaysOnHost,
   sessionHostLiveState,
   sessionHostWorkspaceRoots,
   switchSessionHostTarget,
@@ -38,6 +39,40 @@ jest.mock("@/lib/task-workspace/origin", () => ({
 const local = { kind: "local" as const }
 const a = { kind: "remote" as const, hostId: "a", accountId: "account-a" }
 const ready: SessionHostLiveState = { online: true, connectionState: "ready", capable: true }
+
+describe("runsOnAlwaysOnHost", () => {
+  const nothing = { activeHostId: null, hosts: [] }
+  const hosts = [
+    { id: "server", featureManifest: { platform: "headless" } },
+    { id: "mac", featureManifest: { platform: "tauri" } },
+  ] as never
+  const paired = (platform: string) =>
+    ({ target: { kind: "companion" }, host: { platform } }) as never
+  const unpaired = { target: null } as never
+
+  it("asks the paired Host, else the one this desktop drives", () => {
+    expect(runsOnAlwaysOnHost(null, paired("headless"), nothing)).toBe(true)
+    expect(runsOnAlwaysOnHost(null, paired("tauri"), { activeHostId: "server", hosts })).toBe(false)
+    expect(runsOnAlwaysOnHost(null, unpaired, { activeHostId: "server", hosts })).toBe(true)
+    expect(runsOnAlwaysOnHost(null, unpaired, { activeHostId: "mac", hosts })).toBe(false)
+    expect(runsOnAlwaysOnHost(null, unpaired, nothing)).toBe(false)
+  })
+
+  it("follows a chat that is bound to a machine", () => {
+    const remote = { activeHostId: "server", hosts }
+    const bound = (origin: unknown) => ({ hostBinding: { origin } }) as never
+    expect(runsOnAlwaysOnHost(bound({ kind: "local" }), unpaired, remote)).toBe(false)
+    expect(runsOnAlwaysOnHost(bound({ kind: "remote", hostId: "mac" }), unpaired, remote)).toBe(
+      false
+    )
+    expect(
+      runsOnAlwaysOnHost(bound({ kind: "remote", hostId: "server" }), unpaired, {
+        activeHostId: "mac",
+        hosts,
+      })
+    ).toBe(true)
+  })
+})
 
 describe("assessSessionHostBinding", () => {
   it("binds an unbound session on its first send", () => {

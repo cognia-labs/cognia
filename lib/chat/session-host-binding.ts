@@ -35,6 +35,25 @@ export interface SessionHostLiveState {
   capable: boolean
 }
 
+/**
+ * Whether a chat's turns run on an always-on Host: the one a phone or a web
+ * page is paired with, or the one this desktop drives. A chat that is bound to
+ * a machine runs there, whichever Host the desktop drives at the moment.
+ */
+export function runsOnAlwaysOnHost(
+  session: Pick<ChatSession, "hostBinding"> | null | undefined,
+  snapshot = getRuntimeSnapshot(),
+  remote: Pick<
+    ReturnType<typeof useRemoteHostStore.getState>,
+    "activeHostId" | "hosts"
+  > = useRemoteHostStore.getState()
+): boolean {
+  if (snapshot.target?.kind === "companion") return snapshot.host?.platform === "headless"
+  const origin = session?.hostBinding?.origin
+  const hostId = origin ? (origin.kind === "remote" ? origin.hostId : null) : remote.activeHostId
+  return remote.hosts.find((host) => host.id === hostId)?.featureManifest?.platform === "headless"
+}
+
 /** No I/O, fallback or per-turn routing. Account identity is part of the Host. */
 export function assessSessionHostBinding(
   binding: SessionHostBinding | undefined,

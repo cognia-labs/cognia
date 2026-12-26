@@ -3460,6 +3460,42 @@ describe("useAgentChat — actions", () => {
     expect(sendPromptMock).toHaveBeenCalled()
   })
 
+  it.each([
+    ["headless", true],
+    ["tauri", false],
+  ])("leaves an environment of another device to a paired %s Host: %s", async (platform, sent) => {
+    getProjectEnvironmentMock.mockResolvedValue(undefined)
+    getSessionMock.mockResolvedValue({
+      id: "sess-1",
+      title: "Paired",
+      model: "sonnet",
+      executionContext: {
+        location: "local",
+        projectId: "project-1",
+        projectRoot: "/repo",
+        environmentId: "env-of-the-phone",
+        lifecycle: { state: "ready", createdAt: 1, updatedAt: 2, pinned: false },
+      },
+    })
+    setRuntimeSnapshot({
+      target: { id: "host-1", kind: "companion", platform: "web", hostKind: "cloud" },
+      vaultState: "unlocked",
+      connectionState: "online",
+      host: { compatible: true, platform, operations: ["agent_send"] },
+    } as never)
+    try {
+      const { result } = renderHook(() => useAgentChat())
+      await flush()
+      await act(async () => {
+        await result.current.send("hello")
+      })
+      expect(executeProjectEnvironmentMock).not.toHaveBeenCalled()
+      expect(sendPromptMock).toHaveBeenCalledTimes(sent ? 1 : 0)
+    } finally {
+      __resetRuntimeSnapshotForTesting()
+    }
+  })
+
   it("preserves attachment provenance on the optimistic user message", async () => {
     const { makeUserMessage } = jest.requireMock("@/lib/chat/sdk-message-adapter") as {
       makeUserMessage: jest.Mock

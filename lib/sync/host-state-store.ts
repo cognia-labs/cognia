@@ -75,6 +75,7 @@ import {
 import { hostSessionMoveRejection, planHostSessionMove } from "./host-state-session-move"
 import { validateHostProjectIntent } from "./host-state-project-writes"
 import { WorkspaceRemovalInProgressError } from "@/lib/workspace/workspace-removal-fence"
+import { isHeadlessHost } from "@/lib/platform/detect"
 import {
   hostStateBranchRejection,
   planEditBranch,
@@ -615,7 +616,26 @@ async function placementForCreate(
     }
   }
   if (execution.environmentId) {
-    const environment = await db.projectEnvironments.get(execution.environmentId)
+    let environment = await db.projectEnvironments.get(execution.environmentId)
+    if (!environment && isHeadlessHost()) {
+      // Environments are set up on a device, and only those that say how work
+      // runs are sent here (`lib/workspace/host-environment.ts`). Store this one
+      // as an environment that asks for nothing: its work runs in a container,
+      // and every later reader on this Host knows the environment.
+      environment = {
+        id: execution.environmentId,
+        projectId: project.id,
+        name: execution.environmentId,
+        isEnabled: true,
+        setupScript: { default: "" },
+        actions: [],
+        variables: {},
+        keyringReferences: [],
+        createdAt: now,
+        updatedAt: now,
+      }
+      await db.projectEnvironments.add(environment)
+    }
     if (!environment?.isEnabled || environment.projectId !== project.id) {
       return {
         rejection: {

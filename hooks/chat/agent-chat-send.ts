@@ -93,6 +93,7 @@ import {
 } from "@/lib/chat/session-aside-context"
 import { resolveEffectiveCwdForSession } from "@/lib/chat/session-effective-cwd"
 import { isEmbeddedSession } from "@/lib/chat/session-exposure"
+import { runsOnAlwaysOnHost } from "@/lib/chat/session-host-binding"
 import { assertSessionWorkspaceLeaseFree } from "@/lib/chat/session-write-guard"
 import { type SilenceWatchdog } from "@/lib/chat/silence-watchdog"
 import {
@@ -4326,8 +4327,15 @@ export async function runChatSend(
     }
   }
 
-  if (turnUsesWorkingCopy && executionContext?.environmentId) {
-    const environment = await getProjectEnvironment(executionContext.environmentId)
+  const environment =
+    turnUsesWorkingCopy && executionContext?.environmentId
+      ? await getProjectEnvironment(executionContext.environmentId)
+      : undefined
+  // Environments do not sync, and an always-on Host has those of every device
+  // that is paired with it. One that another device set up has no setup here,
+  // and the Host itself applies how it runs.
+  const environmentOfAnotherDevice = !environment && runsOnAlwaysOnHost(session)
+  if (turnUsesWorkingCopy && executionContext?.environmentId && !environmentOfAnotherDevice) {
     if (!environment || environment.projectId !== executionContext.projectId) {
       return await refuseTurn({
         errorCode: "environment_unavailable",

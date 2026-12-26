@@ -4,6 +4,7 @@ import { useLiveQuery } from "dexie-react-hooks"
 import type { Character, ChatSession } from "@cognia/agent-config-types"
 
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
+import { runsOnAlwaysOnHost } from "@/lib/chat/session-host-binding"
 import {
   hostChatWork,
   resolveChatSandboxState,
@@ -14,22 +15,6 @@ import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
 import { useSettingsStore } from "@/stores/settings"
-
-/**
- * Whether this chat's turns run on an always-on Host: the one a phone or a web
- * page is paired with, or the one this desktop drives. A chat that is bound to
- * a machine runs there, whichever Host the desktop drives at the moment.
- */
-function useOnAlwaysOnHost(session: ChatSession | null | undefined): boolean {
-  const snapshot = useRuntimeSnapshot()
-  const origin = session?.hostBinding?.origin
-  const drivenPlatform = useRemoteHostStore((store) => {
-    const hostId = origin ? (origin.kind === "remote" ? origin.hostId : null) : store.activeHostId
-    return store.hosts.find((host) => host.id === hostId)?.featureManifest?.platform
-  })
-  const paired = snapshot.target?.kind === "companion"
-  return (paired ? snapshot.host?.platform : drivenPlatform) === "headless"
-}
 
 export interface ChatSandbox {
   state: ChatSandboxState
@@ -47,7 +32,8 @@ export function useChatSandboxState(
 ): ChatSandbox {
   const appSettings = useSettingsStore((store) => store.settings)
   const externalRuntime = useRuntimeRefForSession(session?.id).kind !== "builtin"
-  const onHost = useOnAlwaysOnHost(session)
+  const snapshot = useRuntimeSnapshot()
+  const onHost = useRemoteHostStore((store) => runsOnAlwaysOnHost(session, snapshot, store))
 
   const activeProjectId = useProjectStore((store) => store.activeProjectId)
   const projectId = session

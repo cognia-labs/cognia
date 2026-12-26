@@ -4,6 +4,11 @@ import "fake-indexeddb/auto"
 import { fenceWorkspaceForRemoval } from "@/lib/workspace/workspace-removal-fence"
 import { invalidateTranscriptRuntime } from "@/lib/chat/transcript/revision-events"
 
+const headless = jest.fn(() => false)
+jest.mock("@/lib/platform/detect", () => ({
+  ...jest.requireActual("@/lib/platform/detect"),
+  isHeadlessHost: () => headless(),
+}))
 jest.mock("@/lib/chat/transcript/revision-events", () => ({
   ...jest.requireActual("@/lib/chat/transcript/revision-events"),
   invalidateTranscriptRuntime: jest.fn(async () => undefined),
@@ -1025,6 +1030,48 @@ describe("HostState durable store", () => {
         rejection: { code: "host_state_environment_unavailable" },
       })
       expect(await getDb().sessions.get("session-new")).toBeUndefined()
+    })
+
+    it("takes an environment it does not have on an always-on Host, as one that asks for nothing", async () => {
+      headless.mockReturnValue(true)
+      try {
+        await getDb().projects.update("project-host", {
+          roots: [{ id: "root", path: "/host/root", isPrimary: true } as never],
+        })
+        await acquireWritableLease()
+        const create = async (actionId: string, environmentId: string) => {
+          const seed = {
+            projectId: "project-host",
+            execution: { location: "local" as const, rootId: "root", environmentId },
+          }
+          const { event } = await commitHostStateAction({
+            action: { ...createAction({ kind: "session.create", seed }), actionId },
+            sessionSeed: await ownedSessionSeed(seed),
+            mutation: { kind: "session.renamed", title: "From the phone", revision: 1 },
+            now: 30,
+          })
+          return event
+        }
+        await getDb().projectEnvironments.put({
+          id: "theirs",
+          projectId: "elsewhere",
+          isEnabled: true,
+        } as never)
+        expect(await create("other-workspace", "theirs")).toMatchObject({
+          outcome: "rejected",
+          rejection: { code: "host_state_environment_unavailable" },
+        })
+
+        expect((await create("own", "env-of-the-phone")).outcome).toBe("applied")
+        expect((await getDb().sessions.get("session-new"))?.executionContext).toMatchObject({
+          environmentId: "env-of-the-phone",
+        })
+        const stored = await getDb().projectEnvironments.get("env-of-the-phone")
+        expect(stored).toMatchObject({ projectId: "project-host", isEnabled: true })
+        expect(stored).not.toHaveProperty("runtime")
+      } finally {
+        headless.mockReturnValue(false)
+      }
     })
 
     it("persists executionContext from a validated execution seed on session.create (F2)", async () => {
