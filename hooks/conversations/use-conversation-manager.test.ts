@@ -256,6 +256,26 @@ describe("useConversationManager", () => {
     expect(saved.views).toHaveLength(1)
   })
 
+  it("keeps both of two shared changes made before the first one is stored", () => {
+    // `save` is a stub here, so the stored settings never catch up in between.
+    useSettingsStore.setState({
+      settings: { conversationSidebar: { density: "compact" } },
+    } as never)
+    const { result } = render()
+    act(() => {
+      result.current.filterController.actions.setViewPinned("builtin:unread", true)
+      result.current.filterController.actions.removeView("builtin:globalSearch")
+      result.current.filterController.actions.setViewPinned("builtin:recentlyCreated", true)
+    })
+    expect(save).toHaveBeenLastCalledWith({
+      conversationSidebar: {
+        density: "compact",
+        hiddenViewIds: ["builtin:globalSearch"],
+        pinnedViewIds: ["builtin:unread", "builtin:recentlyCreated"],
+      },
+    })
+  })
+
   it("reaches every workspace and the open tab's side when searching titles", () => {
     const { result } = render()
     expect(result.current.filterController.search).toEqual({
