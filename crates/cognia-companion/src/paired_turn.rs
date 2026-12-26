@@ -41,9 +41,11 @@ pub const TURN_STOPPED: &str = "turn_stopped";
 /// The send option that asks for the setup of the Host's own environment
 /// (`HOST_ENVIRONMENT_SETUP_OPTION` in `lib/tauri/transport-types.ts`).
 const ENVIRONMENT_SETUP_OPTION: &str = "hostEnvironmentSetup";
-/// A setup may run for an hour and five seconds; the rest is for the admission
+/// A setup is an accepted `mise install` of up to half an hour, then a script
+/// of up to half an hour or a bootstrap of up to an hour and five seconds
+/// (`lib/project-environment/executor.ts`). The rest is for the admission
 /// itself. The device waits a little longer than this.
-const SETUP_ADMISSION_TIMEOUT: Duration = Duration::from_secs(3_660);
+const SETUP_ADMISSION_TIMEOUT: Duration = Duration::from_secs(5_460);
 
 /// How long to wait for the brain's answer to these admission arguments.
 fn admission_timeout(args: &Value) -> Duration {

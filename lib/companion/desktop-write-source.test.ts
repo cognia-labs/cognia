@@ -3746,6 +3746,28 @@ it("forwards paired-host canonical instructions and the native tool allowlist", 
   )
 })
 
+it("takes an external run as the owner's only from the Host's own mark", async () => {
+  const base = {
+    runId: "run",
+    chatSessionId: "chat",
+    prompt: "task",
+    stamp: { configId: "cfg", revision: "rev", lifecycleGeneration: 1 },
+  }
+  for (const [pairedReader, ownerTurn] of [
+    ["owner", true],
+    ["member", false],
+    [undefined, false],
+  ] as const) {
+    remoteRunStartMock.mockClear()
+    await dispatchCommand("external_agent_run_turn", {
+      ...base,
+      ownerTurn: true,
+      ...(pairedReader ? { pairedReader } : {}),
+    })
+    expect(remoteRunStartMock.mock.calls[0][0]).toHaveProperty("ownerTurn", ownerTurn)
+  }
+})
+
 describe("external_agent_run_turn: session reset", () => {
   const base = {
     runId: "run",

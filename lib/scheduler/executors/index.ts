@@ -965,6 +965,8 @@ async function runChatPrompt(
       surface: "scheduled",
       ...(executionContext.projectId ? { projectId: executionContext.projectId } : {}),
     })
+    // A setup has its own time limit, so it does not use up the task's.
+    const releaseClock = holdExecutionClock(options.signal)
     const setup = await measurePhase(
       execution,
       "environment-setup",
@@ -975,11 +977,15 @@ async function runChatPrompt(
           executionRoot,
           scope: executionContext.location,
           surface: "scheduled",
+          ...(options.signal ? { signal: options.signal } : {}),
         }),
       { outcome: environmentSetupPhaseOutcome }
-    )
-    if (!setup.success) {
-      if (taskLease) await taskLease.settle("failed").catch(() => undefined)
+    ).finally(releaseClock)
+    if (!setup.success || options.signal?.aborted) {
+      if (taskLease)
+        await taskLease
+          .settle(options.signal?.aborted ? "cancelled" : "failed")
+          .catch(() => undefined)
       return { success: false, error: setup.error ?? "Scheduled project environment setup failed" }
     }
   }

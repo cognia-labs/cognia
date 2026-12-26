@@ -437,6 +437,19 @@ describe("local Tauri AgentTeam execution environment", () => {
     expect(environment.getInteractiveSurfaces("child-1")).toBeNull()
   })
 
+  it("hands the setup the task's stop signal", async () => {
+    const executeSetup = jest.fn(async () => ({ success: true }))
+    const environment = createLocalTauriExecutionEnvironment({ executeSetup })
+    const { signal } = new AbortController()
+    await environment.prepare(profile(), "/repo", { executionRunId: "run-1" }, signal)
+    expect(executeSetup).toHaveBeenLastCalledWith(
+      profile(),
+      "/repo",
+      { executionRunId: "run-1" },
+      signal
+    )
+  })
+
   it("uses the host-neutral execution transport outside Tauri", async () => {
     const executeSetup = jest.fn(async () => ({ success: true }))
     const environment = createLocalTauriExecutionEnvironment({

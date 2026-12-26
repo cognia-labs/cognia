@@ -26,6 +26,7 @@ jest.mock("@/lib/platform/detect", () => {
 })
 import * as platformDetect from "@/lib/platform/detect"
 import { BUILT_IN_EXECUTOR_TASK_TYPES } from "../executor-owners"
+import { startExecutionClock } from "../execution-clock"
 
 const hostState = (
   platformDetect as unknown as { __hostState: { tauri: boolean; platform?: string } }
@@ -320,6 +321,7 @@ jest.mock("@cognia/logging", () => {
     loggers: {
       app: stub,
       ai: stub,
+      network: stub,
       chat: stub,
       agent: stub,
       mcp: stub,
@@ -1367,6 +1369,7 @@ describe("executeChatTask", () => {
       executionRoot: "/bundle/primary",
       scope: "local",
       surface: "scheduled",
+      signal: expect.any(AbortSignal),
     })
     expect(acquireWorkspaceBundleMock).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1378,6 +1381,68 @@ describe("executeChatTask", () => {
     expect(sendPromptMock).toHaveBeenCalled()
     expect(result.success).toBe(true)
   })
+  describe("a setup that takes long", () => {
+    const task = () =>
+      makeTask({
+        payload: {
+          prompt: "hi",
+          executionContext: {
+            location: "local",
+            projectId: "project-1",
+            projectRoot: "/repo",
+            environmentId: "env-1",
+            taskWorkspace: { taskId: "task-1", workspaceKey: "session-1" },
+          },
+        },
+      })
+    beforeEach(() =>
+      getProjectEnvironmentMock.mockResolvedValue({
+        id: "env-1",
+        projectId: "project-1",
+        name: "Development",
+        isEnabled: true,
+        setupScript: { default: "pnpm install" },
+        actions: [],
+        variables: {},
+        keyringReferences: [],
+        createdAt: 1,
+        updatedAt: 1,
+      })
+    )
+
+    it("does not use up the task's own time", async () => {
+      const controller = new AbortController()
+      const clock = startExecutionClock(controller, 100)
+      executeProjectEnvironmentMock.mockImplementation(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 200))
+        return { success: true, bypassed: false }
+      })
+      emitTerminalResult()
+      try {
+        const result = await executeChatTask(task(), makeExecution(), controller.signal)
+        expect(controller.signal.aborted).toBe(false)
+        expect(result.success).toBe(true)
+      } finally {
+        clock.clear()
+      }
+    })
+
+    it("ends when the task is cancelled, and the turn never starts", async () => {
+      const controller = new AbortController()
+      executeProjectEnvironmentMock.mockImplementation(
+        ({ signal }: { signal: AbortSignal }) =>
+          new Promise((resolve) => {
+            // The script had just ended when the cancel arrived.
+            signal.addEventListener("abort", () => resolve({ success: true, bypassed: false }))
+            controller.abort()
+          })
+      )
+      const result = await executeChatTask(task(), makeExecution(), controller.signal)
+      expect(result.success).toBe(false)
+      expect(sendPromptMock).not.toHaveBeenCalled()
+    })
+  })
+
   it("records where a scheduled chat run's time went", async () => {
     getProjectEnvironmentMock.mockResolvedValue({
       id: "env-1",

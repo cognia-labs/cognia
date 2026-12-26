@@ -8,6 +8,10 @@ import type {
 } from "@cognia/plugin-contract/types/agent/external-agent"
 import type { ExternalAgentSessionEntry } from "@cognia/agent-contracts/session-operations"
 import type { ExternalAgentConfigRecord } from "@/types/agent/external-agent-config-store"
+import type {
+  HostTurnSetupInput,
+  HostTurnSetupResult,
+} from "@/lib/project-environment/host-turn-setup"
 
 import {
   executeRemoteSessionOperation,
@@ -169,7 +173,11 @@ function setup(
   __resetRemoteRunStateForTests()
   restore = __setRemoteRunDepsForTests({
     startHostToolHost: over.startHostToolHost,
-    beginPersonalRun: async () => ({ context: {}, finish: async () => undefined }),
+    beginPersonalRun: async () => ({
+      executionRunId: "personal-run",
+      context: {},
+      finish: async () => undefined,
+    }),
     admit: async (runId, stamp) =>
       over.admitRefusal
         ? ({ ok: false, refusal: over.admitRefusal } as never)
@@ -2494,6 +2502,7 @@ describe("execution placement, handoff cwd, and paired desktop environment (F2, 
           },
           {
             isHeadless: () => false,
+            setUpEnvironment: async () => ({ ok: true }),
             placeAgentRun: placeAgentRunMock as never,
             agentNeedsRespawn: agentNeedsRespawnMock as never,
           }
@@ -2529,6 +2538,7 @@ describe("execution placement, handoff cwd, and paired desktop environment (F2, 
         },
         {
           isHeadless: () => false,
+          setUpEnvironment: async () => ({ ok: true }),
           placeAgentRun: placeAgentRunMock as never,
           agentNeedsRespawn: agentNeedsRespawnMock as never,
         }
@@ -2537,6 +2547,132 @@ describe("execution placement, handoff cwd, and paired desktop environment (F2, 
       expect(outcome).toEqual({ captureAvailable: false })
     } finally {
       await fixture.dispose()
+    }
+  })
+
+  it("sets up the desktop Host's own environment before the agent is placed", async () => {
+    const fixture = (await import("@/lib/db/test-fixture")).createDbTestFixture({ seeded: false })
+    await fixture.initialize()
+    const order: string[] = []
+    const placeAgentRun = jest.fn(async () => {
+      order.push("place")
+      return { kind: "off" as const }
+    })
+    const setUpEnvironment = jest.fn(
+      async (_input: HostTurnSetupInput): Promise<HostTurnSetupResult> => {
+        order.push("setup")
+        return { ok: true }
+      }
+    )
+    try {
+      const { getDb } = await import("@/lib/db/schema")
+      await getDb().sessions.put({
+        id: "chat-setup",
+        title: "Setup",
+        projectId: "proj-setup",
+        executionContext: {
+          location: "local",
+          projectId: "proj-setup",
+          projectRoot: "/host/repo",
+          environmentId: "env-setup",
+          taskWorkspace: { taskId: "t", workspaceKey: "k" },
+        },
+        createdAt: 1,
+        updatedAt: 1,
+      } as never)
+      await getDb().projectEnvironments.put({
+        id: "env-setup",
+        projectId: "proj-setup",
+        isEnabled: true,
+      } as never)
+      const controller = new AbortController()
+      const input = {
+        agentId: "eac_1",
+        chatSessionId: "chat-setup",
+        manager: h.manager,
+        workingDirectory: "/host/wt",
+        projectPath: "/host/repo",
+        executionRunId: "personal-run",
+        ownerTurn: true,
+        signal: controller.signal,
+      }
+      const overrides = {
+        isHeadless: () => false,
+        placeAgentRun: placeAgentRun as never,
+        agentNeedsRespawn: (() => false) as never,
+        setUpEnvironment,
+      }
+      await defaultPrepareRemoteExecution(input, overrides)
+      expect(order).toEqual(["setup", "place"])
+      expect(setUpEnvironment).toHaveBeenCalledWith({
+        session: expect.objectContaining({ id: "chat-setup" }),
+        executionRoot: "/host/wt",
+        executionRunId: "personal-run",
+        owner: true,
+        signal: controller.signal,
+      })
+
+      // Unless the Host verified the owner, the setup is asked for as a member.
+      const { ownerTurn: _owner, ...unverified } = input
+      await defaultPrepareRemoteExecution(unverified, overrides)
+      expect(setUpEnvironment.mock.lastCall?.[0].owner).toBe(false)
+
+      // A failed setup ends the turn with the Host's reason; nothing starts.
+      placeAgentRun.mockClear()
+      setUpEnvironment.mockResolvedValueOnce({
+        ok: false,
+        code: "environment_setup_failed",
+        message: "Project environment setup exited with code 1",
+      })
+      await expect(defaultPrepareRemoteExecution(input, overrides)).rejects.toMatchObject({
+        code: "environment_setup_failed",
+        message: "Project environment setup exited with code 1",
+      })
+
+      // Stopped while it ran: whatever the setup reports, nothing starts.
+      setUpEnvironment.mockImplementationOnce(async () => {
+        controller.abort()
+        return { ok: true }
+      })
+      await expect(defaultPrepareRemoteExecution(input, overrides)).rejects.toThrow()
+      expect(placeAgentRun).not.toHaveBeenCalled()
+    } finally {
+      await fixture.dispose()
+    }
+  })
+
+  it("hands the preparation the run, its caller's standing and its stop signal", async () => {
+    const prepareExecution = jest.fn(
+      async (_input: { ownerTurn?: boolean; signal?: AbortSignal }) => ({ captureAvailable: true })
+    )
+    const undo = __setRemoteRunDepsForTests({ placeRun: async () => ({}), prepareExecution })
+    try {
+      await startRemoteExternalRun({
+        runId: "run-owner",
+        chatSessionId: "chat-owner",
+        stamp: STAMP,
+        prompt: "hi",
+        ownerTurn: true,
+      })
+      expect(prepareExecution).toHaveBeenCalledWith(
+        expect.objectContaining({ executionRunId: "personal-run", ownerTurn: true })
+      )
+      const { signal } = prepareExecution.mock.calls[0]![0]
+      expect(signal?.aborted).toBe(false)
+      await cancelRemoteExternalRun("run-owner")
+      expect(signal?.aborted).toBe(true)
+      h.fail("aborted")
+      await flush()
+
+      await startRemoteExternalRun({
+        runId: "run-unverified",
+        chatSessionId: "chat-owner",
+        stamp: STAMP,
+        prompt: "hi",
+      })
+      expect(prepareExecution.mock.lastCall?.[0].ownerTurn).toBe(false)
+    } finally {
+      undo()
     }
   })
 })
@@ -2909,6 +3045,7 @@ describe("audit regressions: A2, A7, A8, and F2 durable outcome recovery", () =>
     const outcomes: Array<string | undefined> = []
     const undo = __setRemoteRunDepsForTests({
       beginPersonalRun: async () => ({
+        executionRunId: "personal-run",
         context: { personalSources: [] },
         finish: async (outcome?: "completed" | "failed" | "cancelled") => {
           outcomes.push(outcome)

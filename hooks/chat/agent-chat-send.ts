@@ -4363,6 +4363,8 @@ export async function runChatSend(
     // inline, so the trust gate cannot end up applied on only one of the
     // two run paths (the other is the scheduler executor).
     const environmentRoot = sendOptions.cwd ?? executionContext.projectRoot
+    // A setup can run for many minutes, so Stop ends it as it ends the checkout.
+    checkoutAbortRef.current.set(sessionId, checkoutAbort)
     const resolvedEnvironment = await resolveEnvironmentForRun({
       environment,
       executionRoot: environmentRoot,
@@ -4376,7 +4378,13 @@ export async function runChatSend(
       scope: executionContext.location,
       surface: "interactive",
       bypassOnFailure: callOptions?.bypassEnvironmentSetup,
+      signal: checkoutAbort.signal,
     })
+    if (checkoutAbort.signal.aborted) {
+      endStoppedCheckout()
+      return true
+    }
+    forgetCheckoutAbort()
     if (!setup.success) {
       return await refuseTurn({
         errorCode: "environment_setup_failed",

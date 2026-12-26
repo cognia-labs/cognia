@@ -6,6 +6,11 @@
  */
 import { personChatCapability } from "@/lib/headless/person-chat"
 import { archiveSessionScratchWorkspace } from "@/lib/task-workspace/managed-workspace"
+import { isHeadlessHost } from "@/lib/platform/detect"
+import {
+  beginPairedTurnAdmission,
+  TURN_STOPPED,
+} from "@/lib/work-submission/paired-turn-admissions"
 import { WorkSubmissionRejectedError } from "@/lib/work-submission/service"
 import {
   canonicalHostStateJson,
@@ -113,6 +118,7 @@ import { refusedHostMessageId } from "@/lib/chat/refused-host-message"
 import { announceFileSpaceSessionsChanged } from "@/lib/filespace/lifecycle"
 import { runtimeFailureSource, type TurnFailureSource } from "@/lib/perf/turn-failure-class"
 import type { OwnerTurnLineDeps } from "./host-state-turn-line"
+import type { setUpHostTurnEnvironment } from "@/lib/project-environment/host-turn-setup"
 import {
   hostTurnObserver,
   startHostTurnInFlightReporter,
@@ -242,6 +248,8 @@ interface AgentRpcHostStateDispatcherDependencies {
    * record and the sidecar's events by default.
    */
   ownerTurnLine?: (action: HostStateAction) => OwnerTurnLineDeps
+  /** Runs the setup of this Host's own environment before an owner's turn. */
+  setUpEnvironment?: typeof setUpHostTurnEnvironment
   /** Told which runtime runs each send, and its turn id (ADR-0259 §7). */
   turnObserver?: HostTurnObserver
 }
@@ -789,6 +797,48 @@ export function createAgentRpcHostStateDispatcher(
                   (
                     await import("@/lib/companion/desktop-write-source")
                   ).projectBrainRuntimeEnvelope(envelope))
+              // The conversation's environment is set up first, as for a chat
+              // typed on this Host. An always-on Host has no setups (ADR-0224).
+              const needsSetup =
+                Boolean(session.executionContext?.environmentId) &&
+                options!.toolSurface !== "none" &&
+                !isHeadlessHost()
+              const setUp = async () => {
+                // Until the send no runtime knows this turn, so a Stop reaches
+                // it here (`interruptSession`).
+                const admitting = beginPairedTurnAdmission(action.actionId, sessionId)
+                try {
+                  const setup = await (
+                    dependencies.setUpEnvironment ??
+                    (await import("@/lib/project-environment/host-turn-setup"))
+                      .setUpHostTurnEnvironment
+                  )({
+                    session,
+                    ...(options!.cwd ? { executionRoot: options!.cwd } : {}),
+                    ...(receipt ? { executionRunId: receipt.runId } : {}),
+                    // A member's send never gets here: it is refused on
+                    // arrival, or runs on one of the member rails above.
+                    owner: true,
+                    signal: admitting.signal,
+                  })
+                  if (admitting.signal.aborted)
+                    throw new HostStateDispatchAbandonedError(TURN_STOPPED)
+                  if (!setup.ok) {
+                    hostStateLog.warn("the environment of a queued turn was not set up", {
+                      actionId: action.actionId,
+                      errorCode: setup.code,
+                      reason: setup.message,
+                    })
+                    throw new HostStateDispatchAbandonedError(setup.code)
+                  }
+                } finally {
+                  admitting.end()
+                }
+              }
+              let announce: (announcement: Promise<void>) => void = () => {}
+              const announced = new Promise<void>((resolve) => {
+                announce = resolve
+              })
               const { admitOwnerTurn } = await import("./host-state-turn-line")
               const admission = await admitOwnerTurn(
                 sessionId,
@@ -800,10 +850,19 @@ export function createAgentRpcHostStateDispatcher(
                   }
                   await dispatch(options!)
                 },
-                (dependencies.ownerTurnLine ?? hostOwnerTurnLine)(action)
+                (dependencies.ownerTurnLine ?? hostOwnerTurnLine)(action),
+                needsSetup
+                  ? async () => {
+                      // A quick setup must not have the send reported as
+                      // delivered before it is reported as waiting.
+                      await announced
+                      await setUp()
+                    }
+                  : undefined
               )
               if (admission.queued) {
-                await queueEvent(0, "accepted")
+                announce(queueEvent(0, "accepted"))
+                await announced
                 deferred = admission.started
               } else {
                 await admission.started
@@ -833,7 +892,7 @@ export function createAgentRpcHostStateDispatcher(
                 const { settleChatTurn } = await import("@/lib/work-submission/chat-adapter")
                 await settleChatTurn({
                   runId: workSubmissionAdapter.hostStateRunId(action.actionId),
-                  outcome: "failed",
+                  outcome: failure.code === TURN_STOPPED ? "cancelled" : "failed",
                   errorCode: failure.code,
                   resetAt: failure.resetAt,
                 })

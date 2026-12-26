@@ -2730,9 +2730,14 @@ export async function dispatchTeammate(
         }
         let prepared = environment.preparedByRepository.get(durableRepositoryId)
         if (!prepared) {
-          prepared = await environment.adapter.prepare(environment.profile, taskWorkspaceRoot, {
-            executionRunId: teamCtx.personalExecutionRunId ?? `execution:team:${teamCtx.runId}`,
-          })
+          prepared = await environment.adapter.prepare(
+            environment.profile,
+            taskWorkspaceRoot,
+            {
+              executionRunId: teamCtx.personalExecutionRunId ?? `execution:team:${teamCtx.runId}`,
+            },
+            combinedSignal
+          )
           environment.preparedByRepository.set(durableRepositoryId, prepared)
         }
         durableEnvironmentSession = await environment.adapter.openChild({
@@ -2742,6 +2747,7 @@ export async function dispatchTeammate(
           teammateId: teammate.id,
           repositoryPath: taskWorkspaceRoot,
           profile: prepared,
+          signal: combinedSignal,
         })
         activeDispatch.attachEnvironment(environment.adapter)
         taskWorkspaceExecutionRoot = durableEnvironmentSession.executionRoot

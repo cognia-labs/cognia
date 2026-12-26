@@ -58,8 +58,24 @@ jest.mock("@/lib/work-submission/host-adapter", () => ({
 
 jest.mock("@/lib/db/schema", () => ({ getDb: () => ({}) }))
 
+const settleChatTurnMock = jest.fn(async (..._args: unknown[]) => true)
+jest.mock("@/lib/work-submission/chat-adapter", () => ({
+  settleChatTurn: (...args: unknown[]) => settleChatTurnMock(...args),
+}))
+
+const headlessMock = jest.fn(() => false)
+jest.mock("@/lib/platform/detect", () => ({
+  ...jest.requireActual("@/lib/platform/detect"),
+  isHeadlessHost: () => headlessMock(),
+}))
+
 import { createAgentRpcHostStateDispatcher } from "./host-state-service"
 import { __resetOwnerTurnLinesForTesting, type OwnerTurnLineDeps } from "./host-state-turn-line"
+import { stopPairedTurnAdmissions } from "@/lib/work-submission/paired-turn-admissions"
+import type {
+  HostTurnSetupInput,
+  HostTurnSetupResult,
+} from "@/lib/project-environment/host-turn-setup"
 import type { AgentEventEnvelope } from "@cognia/agent-config-types/agent-execution"
 
 /** A conversation with nothing running; each turn ends as soon as it starts. */
@@ -89,6 +105,7 @@ beforeEach(() => {
   buildSendOptionsMock.mockClear()
   prepareTranscriptRuntimeSendMock.mockClear()
   sendPromptMock.mockClear()
+  settleChatTurnMock.mockClear()
   runtimeRefMock.mockReturnValue({ kind: "builtin" })
 })
 
@@ -232,5 +249,135 @@ describe("the owner's rail keeps one turn per conversation (F05)", () => {
     })(enqueue("s-idle"))
     expect(sendPromptMock).toHaveBeenCalledTimes(1)
     expect(projected).toEqual([])
+  })
+})
+
+describe("the setup of the Host's own environment", () => {
+  const contextOf = (environmentId?: string) => ({
+    location: "local",
+    projectId: "p1",
+    projectRoot: "/repo",
+    ...(environmentId ? { environmentId } : {}),
+    taskWorkspace: { taskId: "t", workspaceKey: "k" },
+  })
+  const inEnvironment = (id: string) =>
+    getSessionMock.mockResolvedValueOnce({
+      id,
+      title: "t",
+      createdAt: 1,
+      updatedAt: 1,
+      executionContext: contextOf("env-1"),
+    } as never)
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 10))
+
+  /** A dispatcher whose setup ends when the test says so. */
+  function withSetup() {
+    const projected: AgentEventEnvelope[] = []
+    let end: (result: HostTurnSetupResult) => void = () => {}
+    const setUpEnvironment = jest.fn(
+      (_input: HostTurnSetupInput) =>
+        new Promise<HostTurnSetupResult>((resolve) => {
+          end = resolve
+        })
+    )
+    return {
+      projected,
+      setUpEnvironment,
+      endSetup: (result: HostTurnSetupResult) => end(result),
+      phases: () =>
+        projected.map(({ event }) =>
+          event.kind === "queue"
+            ? [event.phase, event.reason].filter(Boolean).join(":")
+            : event.kind
+        ),
+      dispatch: dispatcher({
+        setUpEnvironment,
+        projectRuntimeEnvelope: async (envelope) => {
+          projected.push(envelope)
+        },
+      }),
+    }
+  }
+
+  it("runs it before the turn, without holding up the device's request", async () => {
+    const host = withSetup()
+    inEnvironment("s-env")
+    buildSendOptionsMock.mockResolvedValueOnce({ model: "sonnet", cwd: "/repo/wt" } as never)
+    await host.dispatch(enqueue("s-env"))
+    await settled()
+    expect(host.phases()).toEqual(["accepted"])
+    expect(sendPromptMock).not.toHaveBeenCalled()
+    expect(host.setUpEnvironment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        session: expect.objectContaining({ id: "s-env" }),
+        executionRoot: "/repo/wt",
+        owner: true,
+      })
+    )
+
+    host.endSetup({ ok: true })
+    await settled()
+    expect(sendPromptMock).toHaveBeenCalledTimes(1)
+    expect(host.phases()).toEqual(["accepted", "delivered"])
+  })
+
+  it("does not start the turn when it fails, and tells the device why", async () => {
+    const host = withSetup()
+    inEnvironment("s-fail")
+    await host.dispatch(enqueue("s-fail"))
+    await settled()
+    host.endSetup({ ok: false, code: "environment_setup_failed", message: "exited with code 1" })
+    await settled()
+    expect(sendPromptMock).not.toHaveBeenCalled()
+    expect(host.phases()).toEqual(["accepted", "dropped:environment_setup_failed"])
+    expect(settleChatTurnMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ outcome: "failed", errorCode: "environment_setup_failed" })
+    )
+  })
+
+  it("is ended by a Stop, and the turn never starts", async () => {
+    const host = withSetup()
+    inEnvironment("s-stop")
+    await host.dispatch(enqueue("s-stop"))
+    await settled()
+    expect(stopPairedTurnAdmissions({ sessionId: "another" })).toBe(false)
+    expect(stopPairedTurnAdmissions({ sessionId: "s-stop" })).toBe(true)
+    expect(host.setUpEnvironment.mock.calls[0]?.[0].signal?.aborted).toBe(true)
+    // The setup may still report success if it had just ended.
+    host.endSetup({ ok: true })
+    await settled()
+    expect(sendPromptMock).not.toHaveBeenCalled()
+    expect(host.phases()).toEqual(["accepted", "dropped:turn_stopped"])
+    expect(settleChatTurnMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ outcome: "cancelled", errorCode: "turn_stopped" })
+    )
+    expect(stopPairedTurnAdmissions({ sessionId: "s-stop" })).toBe(false)
+  })
+
+  it("is not asked for without an environment, without tools, or on an always-on Host", async () => {
+    const host = withSetup()
+    getSessionMock.mockResolvedValueOnce({
+      id: "s-none",
+      title: "t",
+      createdAt: 1,
+      updatedAt: 1,
+      executionContext: contextOf(),
+    } as never)
+    await host.dispatch(enqueue("s-none"))
+
+    inEnvironment("s-tool-less")
+    buildSendOptionsMock.mockResolvedValueOnce({ model: "sonnet", toolSurface: "none" } as never)
+    await host.dispatch(enqueue("s-tool-less"))
+
+    headlessMock.mockReturnValue(true)
+    try {
+      inEnvironment("s-always-on")
+      await host.dispatch(enqueue("s-always-on"))
+    } finally {
+      headlessMock.mockReturnValue(false)
+    }
+    expect(host.setUpEnvironment).not.toHaveBeenCalled()
+    expect(sendPromptMock).toHaveBeenCalledTimes(3)
+    expect(host.projected).toEqual([])
   })
 })

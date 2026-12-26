@@ -676,9 +676,12 @@ export async function runTeamLifecycle(
               try {
                 if (remote) await remote.runSetup(input.profile.profile, lease.primaryAlias)
                 else
-                  await setupAdapter.prepare(input.profile.profile, lease.primaryAlias, {
-                    executionRunId: `execution:team:${input.runId}`,
-                  })
+                  await setupAdapter.prepare(
+                    input.profile.profile,
+                    lease.primaryAlias,
+                    { executionRunId: `execution:team:${input.runId}` },
+                    input.signal
+                  )
               } catch (error) {
                 try {
                   await lease.abort()

@@ -1,11 +1,15 @@
 /**
- * The turns of paired devices that this Host is still admitting.
+ * The turns of paired devices that this Host is still preparing: one being
+ * admitted, or one taken from the HostState queue.
  *
- * Admission runs the setup of the project's environment, which can take
- * minutes. Until it ends no runtime knows the turn, so an interrupt sent there
- * would miss it and the turn would start after the person stopped it. Kept
- * apart from the adapter so that `interruptSession` can reach it synchronously.
+ * Both run the setup of the project's environment, which can take minutes.
+ * Until it ends no runtime knows the turn, so an interrupt sent there would miss
+ * it and the turn would start after the person stopped it. Kept apart from the
+ * adapter so that `interruptSession` can reach it synchronously.
  */
+
+/** The error code of a turn that was stopped before it started. */
+export const TURN_STOPPED = "turn_stopped"
 
 interface PairedTurnAdmissionEntry {
   sessionId: string

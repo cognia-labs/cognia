@@ -4372,6 +4372,7 @@ async function externalAgentRunTurn(payload: Record<string, unknown>): Promise<{
     ...(attachments?.length ? { attachments } : {}),
     ...(origin ? { origin } : {}),
     callerDeviceId: payload.callerDeviceId as string | undefined,
+    ownerTurn: payload.pairedReader === "owner",
     stamp: {
       configId: stamp.configId,
       revision: stamp.revision,

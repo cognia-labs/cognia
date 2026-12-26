@@ -3456,8 +3456,74 @@ describe("useAgentChat — actions", () => {
       scope: "managedWorktree",
       surface: "interactive",
       bypassOnFailure: undefined,
+      signal: expect.any(AbortSignal),
     })
     expect(sendPromptMock).toHaveBeenCalled()
+  })
+
+  it("ends the setup of the environment when Stop is pressed while it runs", async () => {
+    getProjectEnvironmentMock.mockResolvedValue({
+      id: "env-1",
+      projectId: "project-1",
+      name: "Development",
+      isEnabled: true,
+      setupScript: { default: "pnpm install" },
+      actions: [],
+      variables: {},
+      keyringReferences: [],
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    getSessionMock.mockResolvedValue({
+      id: "sess-1",
+      title: "Local",
+      model: "sonnet",
+      executionContext: {
+        location: "local",
+        projectId: "project-1",
+        projectRoot: "/repo",
+        environmentId: "env-1",
+        lifecycle: { state: "ready", createdAt: 1, updatedAt: 2, pinned: false },
+      },
+    })
+    let setupSignal: AbortSignal | undefined
+    executeProjectEnvironmentMock.mockImplementationOnce(
+      ({ signal }: { signal: AbortSignal }) =>
+        new Promise((resolve) => {
+          setupSignal = signal
+          signal.addEventListener("abort", () =>
+            resolve({ success: false, bypassed: false, cancelled: true, error: "cancelled" })
+          )
+        })
+    )
+
+    const { result } = renderHook(() => useAgentChat())
+    await flush()
+    let sending: Promise<boolean | void> | undefined
+    act(() => {
+      sending = result.current.send("hello")
+    })
+    await waitFor(() => expect(setupSignal).toBeDefined())
+    await act(async () => {
+      await result.current.stop("sess-1")
+      await sending
+    })
+
+    expect(setupSignal!.aborted).toBe(true)
+    expect(sendPromptMock).not.toHaveBeenCalled()
+    // Stopped, not failed: no error card, and the turn is recorded as cancelled.
+    const codes = chatState.setSessionDiagnostic.mock.calls.map(
+      (call) => (call[1] as { code?: string } | null)?.code
+    )
+    expect(codes).not.toContain("environmentSetupFailed")
+    expect(settleChatTurnForSessionMock).toHaveBeenCalledWith(
+      "sess-1",
+      expect.objectContaining({ outcome: "cancelled" })
+    )
+    expect(settleChatTurnForSessionMock).not.toHaveBeenCalledWith(
+      "sess-1",
+      expect.objectContaining({ outcome: "failed" })
+    )
   })
 
   describe("an environment this device does not hold", () => {

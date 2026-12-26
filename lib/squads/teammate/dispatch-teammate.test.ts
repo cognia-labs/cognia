@@ -1194,6 +1194,7 @@ describe("dispatchTeammate — durable execution environment", () => {
         runId: "run1",
         childRunId: "child-1",
         repositoryPath: "/repo",
+        signal: expect.any(AbortSignal),
       })
     )
     expect(beginTaskWorkspaceTurnMock).not.toHaveBeenCalled()

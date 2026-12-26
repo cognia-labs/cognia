@@ -27,6 +27,8 @@ export interface OpenAgentChildInput {
   teammateId: string
   repositoryPath: string
   profile: PreparedAgentEnvironment
+  /** Ends the setup of the child's working copy when the task stops. */
+  signal?: AbortSignal
 }
 
 export interface AgentChildEnvironmentSession {
@@ -51,7 +53,8 @@ export interface AgentExecutionEnvironment {
   prepare(
     profile: ProjectEnvironmentVersion,
     repositoryPath: string,
-    credentialContext?: PersonalCredentialContext
+    credentialContext?: PersonalCredentialContext,
+    signal?: AbortSignal
   ): Promise<PreparedAgentEnvironment>
   openChild(input: OpenAgentChildInput): Promise<AgentChildEnvironmentSession>
   suspend(childRunId: string): Promise<void>
@@ -103,7 +106,8 @@ export interface LocalTauriEnvironmentOptions {
   executeSetup?: (
     profile: ProjectEnvironmentVersion,
     repositoryPath: string,
-    credentialContext?: PersonalCredentialContext
+    credentialContext?: PersonalCredentialContext,
+    signal?: AbortSignal
   ) => Promise<{ success: boolean; error?: string }>
   openWorkspace?: (input: OpenAgentChildInput) => Promise<OpenWorkspaceResult>
   acquireWorkspaceBundle?: AcquireBundle
@@ -170,7 +174,8 @@ export function createLocalTauriExecutionEnvironment(
     (async (
       profile: ProjectEnvironmentVersion,
       repositoryPath: string,
-      credentialContext?: PersonalCredentialContext
+      credentialContext?: PersonalCredentialContext,
+      signal?: AbortSignal
     ) => {
       const { executeProjectEnvironment } = await import("@/lib/project-environment/executor")
       return executeProjectEnvironment({
@@ -179,6 +184,7 @@ export function createLocalTauriExecutionEnvironment(
         executionRoot: repositoryPath,
         scope: "managedWorktree",
         surface: "scheduled",
+        ...(signal ? { signal } : {}),
       })
     })
 
@@ -239,7 +245,7 @@ export function createLocalTauriExecutionEnvironment(
     capabilities,
     preflight,
 
-    async prepare(profile, repositoryPath, credentialContext) {
+    async prepare(profile, repositoryPath, credentialContext, signal) {
       const requested = profile.policy
       if (
         (options.sandboxSupported === undefined || options.networkPolicySupported === undefined) &&
@@ -260,9 +266,11 @@ export function createLocalTauriExecutionEnvironment(
       if (!check.ok) {
         throw new Error(`Execution environment cannot enforce: ${check.missing.join(", ")}`)
       }
-      const result = await (credentialContext
-        ? executeSetup(profile, repositoryPath, credentialContext)
-        : executeSetup(profile, repositoryPath))
+      const result = await (signal
+        ? executeSetup(profile, repositoryPath, credentialContext, signal)
+        : credentialContext
+          ? executeSetup(profile, repositoryPath, credentialContext)
+          : executeSetup(profile, repositoryPath))
       if (!result.success) throw new Error(result.error ?? "Project environment setup failed")
       const snapshot = structuredClone(profile)
       return { profile: Object.freeze(snapshot), executionRoot: repositoryPath, preparedAt: now() }

@@ -235,5 +235,17 @@ unavailable".
   the turn never starts (`crates/cognia-companion/src/paired_turn.rs`,
   `lib/work-submission/paired-turn-admissions.ts`).
 
-This covers turns of the built-in agent. An external agent that runs on the Host,
-and a message that the Host takes from its queue, still start without the setup.
+- **Every turn a device starts on the Host gets it.** That includes an external
+  agent that runs on the Host
+  (`lib/ai/agent/external/runtimes/remote/remote-run-service.ts`) and a message
+  that the Host takes from its HostState queue (`lib/sync/host-state-service.ts`).
+  The queue runs the setup in the background. Meanwhile the message shows as
+  waiting, and other conversations go on.
+
+A setup also gets more time, on every path. Each of its steps, the accepted
+`mise install` and the script, may run for half an hour
+(`SETUP_STEP_TIMEOUT_SECS` in `lib/project-environment/executor.ts`). Before, the
+Host's default of 30 seconds ended an ordinary dependency install. An action keeps
+that default, and a bootstrap agent keeps its own budget. Because a setup can now
+run for long, a Stop ends it in a chat, in a scheduled task and in a Squad's task.
+The time a setup takes does not count towards a scheduled task's own limit.

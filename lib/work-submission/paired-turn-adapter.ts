@@ -83,7 +83,11 @@ import type { TeamFileRunInput } from "@/types/team-files"
 
 import { chatSubmissionId } from "./chat-adapter"
 import { startWorkSubmissionLeaseHeartbeat } from "./lease-heartbeat"
-import { beginPairedTurnAdmission, stopPairedTurnAdmissions } from "./paired-turn-admissions"
+import {
+  beginPairedTurnAdmission,
+  stopPairedTurnAdmissions,
+  TURN_STOPPED,
+} from "./paired-turn-admissions"
 import {
   acceptWorkSubmission,
   markWorkSubmissionStarted,
@@ -161,8 +165,6 @@ function refusal(code: string, message: string): PairedTurnAdmission {
 }
 
 /** The turn was stopped before it started; nothing of it ran. */
-const TURN_STOPPED = "turn_stopped"
-
 function stoppedRefusal(): PairedTurnAdmission {
   return refusal(TURN_STOPPED, "The turn was stopped before it started.")
 }

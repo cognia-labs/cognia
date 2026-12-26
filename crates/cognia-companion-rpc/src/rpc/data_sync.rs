@@ -26,6 +26,29 @@ fn bridge_timeout(name: &str) -> std::time::Duration {
     }
 }
 
+/// The commands whose answer depends on whether the caller's device belongs to
+/// this Host's owner. The mark is verified here and replaces the client's own.
+fn stamps_paired_reader(name: &str) -> bool {
+    matches!(
+        name,
+        "host_state_submit"
+            | "memory_search"
+            | "memory_list"
+            | "memory_store"
+            | "memory_update"
+            | "memory_forget"
+            | "memory_mutate"
+            | "retrieval_profile_dek_export"
+            | "backup_export"
+            | "backup_import"
+            | "session_history_search"
+            | "session_message_find"
+            | "plugin_agent_catalog_get"
+            // Only the owner's turn may start the setup of the Host's environment.
+            | "external_agent_run_turn"
+    )
+}
+
 pub(super) const COMMANDS: &[&str] = &[
     "register_push_token",
     "revoke_push_token",
@@ -1297,22 +1320,7 @@ pub(super) async fn dispatch(
             // ADR-0060: some TS dispatch arms must know the authenticated
             // caller device. Injected server-side (overwriting any
             // client-sent value) so a device can never spoof another's id.
-            let args = if matches!(
-                name,
-                "host_state_submit"
-                    | "memory_search"
-                    | "memory_list"
-                    | "memory_store"
-                    | "memory_update"
-                    | "memory_forget"
-                    | "memory_mutate"
-                    | "retrieval_profile_dek_export"
-                    | "backup_export"
-                    | "backup_import"
-                    | "session_history_search"
-                    | "session_message_find"
-                    | "plugin_agent_catalog_get"
-            ) {
+            let args = if stamps_paired_reader(name) {
                 paired_reader.stamp(args)
             } else {
                 args
@@ -1729,6 +1737,13 @@ mod tests {
         assert!(answerable_approval(waitpoint("approval", Some(now)), now).is_none());
         assert!(answerable_approval(waitpoint("approval", Some(now - 1)), now).is_none());
         assert!(answerable_approval(waitpoint("event", None), now).is_none());
+    }
+
+    #[test]
+    fn an_external_agent_turn_says_whether_the_owner_sent_it() {
+        assert!(COMMANDS.contains(&"external_agent_run_turn"));
+        assert!(stamps_paired_reader("external_agent_run_turn"));
+        assert!(!stamps_paired_reader("external_agent_cancel_run"));
     }
 
     #[tokio::test]

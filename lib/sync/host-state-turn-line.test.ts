@@ -154,3 +154,54 @@ it("rejects with a bounded timeout instead of deadlocking when an external turn 
   expect(admission.queued).toBe(true)
   await expect(admission.started).rejects.toThrow("timed out waiting for running turn")
 })
+
+it("runs a send's preparation in line, without making its caller wait for it", async () => {
+  const chat = conversation()
+  const order: string[] = []
+  let prepared = () => {}
+  const admission = await admitOwnerTurn(
+    "s1",
+    async (waited) => void order.push(`start:${waited}`),
+    chat.deps,
+    async () => {
+      order.push("prepare")
+      await new Promise<void>((resolve) => (prepared = resolve))
+    }
+  )
+  expect(admission.queued).toBe(true)
+  await settle()
+  expect(order).toEqual(["prepare"])
+
+  // A turn typed on the Host while the send is prepared is not cut short, and
+  // its end does not free the line for the send after this one.
+  chat.setRunning(true)
+  prepared()
+  await settle()
+  expect(order).toEqual(["prepare"])
+  chat.endTurn()
+  const next = jest.fn(async () => undefined)
+  await admitOwnerTurn("s1", next, chat.deps)
+  chat.setRunning(false)
+  await admission.started
+  expect(order).toEqual(["prepare", "start:true"])
+  await settle()
+  expect(next).not.toHaveBeenCalled()
+  chat.endTurn()
+  await settle()
+  expect(next).toHaveBeenCalledTimes(1)
+})
+
+it("frees the line when the preparation fails, and never starts that send", async () => {
+  const chat = conversation()
+  const start = jest.fn(async () => undefined)
+  const admission = await admitOwnerTurn("s1", start, chat.deps, async () => {
+    throw new Error("setup failed")
+  })
+  await expect(admission.started).rejects.toThrow("setup failed")
+  expect(start).not.toHaveBeenCalled()
+  const next = jest.fn(async () => undefined)
+  await (
+    await admitOwnerTurn("s1", next, chat.deps)
+  ).started
+  expect(next).toHaveBeenCalledTimes(1)
+})

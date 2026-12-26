@@ -149,6 +149,12 @@ export interface RemoteRunRequest {
    */
   callerDeviceId?: string
   /**
+   * Whether that caller is a device of this Host's owner, as the RPC layer
+   * verified it. Only the owner's turn may start the setup of the Host's own
+   * environment, which runs with the owner's secrets.
+   */
+  ownerTurn?: boolean
+  /**
    * The turn's images, staged on this Host through the chunked upload plane,
    * in turn order. Item `i` was staged under {@link remoteRunAttachmentScope}
    * `(runId, i)`, so a ref staged for any other run or position resolves to
@@ -499,6 +505,8 @@ const decisions = new Map<string, PendingDecision>()
 
 /** A remote correlation id is not an execution row. Mint the Host-owned run. */
 export async function beginRemotePersonalRun(sessionId: string): Promise<{
+  /** The run that carries this turn's personal sources. */
+  executionRunId: string
   context: PersonalEgressContext
   finish(outcome?: "completed" | "failed" | "cancelled"): Promise<void>
 }> {
@@ -511,6 +519,7 @@ export async function beginRemotePersonalRun(sessionId: string): Promise<{
   })
   const { bindExternalRunAuthority } = await import("../../policy/run-authority")
   return {
+    executionRunId: run.id,
     context: bindExternalRunAuthority(
       { personalSources: [{ executionRunId: run.id }, { sessionId, sessionDerived: true }] },
       run.id
@@ -601,6 +610,11 @@ export interface RemoteRunDeps {
     manager: ExternalRunManager
     workingDirectory?: string
     projectPath?: string
+    /** The run that carries the turn's personal sources. */
+    executionRunId?: string
+    /** `RemoteRunRequest.ownerTurn`. */
+    ownerTurn?: boolean
+    signal?: AbortSignal
   }) => Promise<{ captureAvailable: boolean }>
   /** Notify the authorized device when an external run blocks on user input. */
   notifyNeedsInput: (input: {
@@ -1115,15 +1129,22 @@ export async function defaultPrepareRemoteExecution(
     manager,
     workingDirectory,
     projectPath,
+    executionRunId,
+    ownerTurn,
+    signal,
   }: {
     agentId: string
     chatSessionId: string
     manager: ExternalRunManager
     workingDirectory?: string
     projectPath?: string
+    executionRunId?: string
+    ownerTurn?: boolean
+    signal?: AbortSignal
   },
   overrides?: {
     isHeadless?: () => boolean
+    setUpEnvironment?: typeof import("@/lib/project-environment/host-turn-setup").setUpHostTurnEnvironment
     placeAgentRun?: typeof import("@/lib/sandbox/run-environment").placeAgentRun
     agentNeedsRespawn?: typeof import("@/lib/sandbox/run-environment").agentNeedsRespawn
   }
@@ -1173,6 +1194,24 @@ export async function defaultPrepareRemoteExecution(
         placement.outcome.target?.kind === "remote"
       ),
     }
+  }
+
+  // The setup of the Host's own environment runs before the agent starts, as
+  // for a turn typed on this Host.
+  if (session?.executionContext?.environmentId) {
+    const setUp =
+      overrides?.setUpEnvironment ??
+      (await import("@/lib/project-environment/host-turn-setup")).setUpHostTurnEnvironment
+    const executionRoot = workingDirectory ?? projectPath
+    const setup = await setUp({
+      session,
+      ...(executionRoot ? { executionRoot } : {}),
+      ...(executionRunId ? { executionRunId } : {}),
+      owner: ownerTurn === true,
+      ...(signal ? { signal } : {}),
+    })
+    signal?.throwIfAborted()
+    if (!setup.ok) throw Object.assign(new Error(setup.message), { code: setup.code })
   }
 
   // Paired desktop Host: apply the project's configured runtime environment
@@ -2090,6 +2129,9 @@ export async function startRemoteExternalRun(request: RemoteRunRequest): Promise
         manager,
         workingDirectory: run.workspace?.workingDirectory ?? placed.workingDirectory,
         projectPath: placed.workingDirectory,
+        executionRunId: personalRun.executionRunId,
+        ownerTurn: request.ownerTurn === true,
+        signal: controller.signal,
       })
       if (!prepared.captureAvailable) {
         // Abort and detach any already-opened local lease so remote-filesystem

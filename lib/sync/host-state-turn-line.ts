@@ -54,11 +54,17 @@ const lines = new Map<string, Promise<void>>()
  * Admit one send. With nothing before it, `start` runs now; otherwise once
  * everything before it has ended, in the order sends were admitted. `start`
  * is told whether the send waited, as `queued` reported.
+ *
+ * `prepare` is work the turn needs first and that can take minutes (the setup
+ * of a project environment). A send with one always waits, so its caller does
+ * not. It runs once nothing runs before the send, and the send is not handed
+ * over when it rejects.
  */
 export async function admitOwnerTurn(
   sessionId: string,
   start: (waited: boolean) => Promise<void>,
-  deps: OwnerTurnLineDeps
+  deps: OwnerTurnLineDeps,
+  prepare?: () => Promise<void>
 ): Promise<OwnerTurnAdmission> {
   const ahead = lines.get(sessionId)
   let release!: () => void
@@ -69,7 +75,7 @@ export async function admitOwnerTurn(
   void ended.then(() => {
     if (lines.get(sessionId) === ended) lines.delete(sessionId)
   })
-  let queued = ahead !== undefined
+  let queued = ahead !== undefined || prepare !== undefined
   if (!queued) {
     try {
       queued = await deps.turnRunning()
@@ -80,6 +86,11 @@ export async function admitOwnerTurn(
   }
   const started = (ahead ?? Promise.resolve()).then(async () => {
     await untilNoTurnRuns(deps)
+    if (prepare) {
+      await prepare()
+      // A turn typed on the Host may have started meanwhile.
+      await untilNoTurnRuns(deps)
+    }
     // Listening before the send, so a turn that ends at once still frees the line.
     let finished = false
     let stop: (() => void) | null = null
