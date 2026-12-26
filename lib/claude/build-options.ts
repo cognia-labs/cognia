@@ -4703,8 +4703,12 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     // rethrows a provider that refused to close, and a send must not be
     // impossible because an E2B teardown is timing out. The runtime keeps the
     // records it could not release and retries them on the next bind.
+    // The ref stays off the options, where it means that this turn is isolated.
     try {
-      await sandboxSessionRuntime.releaseSession(session.id)
+      await sandboxSessionRuntime.bindUnsandboxedSession({
+        sessionId: session.id,
+        executionRunId: turnRunId,
+      })
     } catch (err) {
       loggers.app.warn("sandbox runtime release failed", {
         sessionId: session.id,

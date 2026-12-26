@@ -1431,6 +1431,50 @@ describe("SandboxSessionRuntime", () => {
     })
   })
 
+  it("places the tools of a turn without a sandbox, and enables nothing else through it", async () => {
+    const deps = createDeps()
+    let minted = 0
+    deps.makeRef.mockImplementation(() => `sandbox-runtime:${++minted}`)
+    const runtime = new SandboxSessionRuntime(deps)
+    // An isolated turn came first; its placement must not survive.
+    const isolated = await runtime.bindSession({
+      sessionId: "session-1",
+      binding: { shellTier: "os", computerTarget: "local" },
+      policy: null,
+      confine: null,
+      sandboxEnabled: true,
+      computerUseEnabled: false,
+      workspaceRoot: "/workspace",
+    })
+    expect(runtime.toolPlacementForSession("session-1")).toBe(isolated)
+
+    const plain = await runtime.bindUnsandboxedSession({ sessionId: "session-1" })
+    expect(plain).not.toBe(isolated)
+    expect(runtime.toolPlacementForSession("session-1")).toBe(plain)
+    // Nobody may read it as a sandbox the turn chose.
+    expect(runtime.activeRefForSession("session-1")).toBeUndefined()
+    expect(runtime.attest(plain)).toBeNull()
+    await expect(runtime.executeSandbox(plain, payload)).rejects.toMatchObject({
+      code: "surface-disabled",
+    })
+    await expect(runtime.decorateComputerUseContext(plain, {} as never)).rejects.toMatchObject({
+      code: "surface-disabled",
+    })
+    await expect(runtime.executeSandbox(isolated, payload)).rejects.toMatchObject({
+      code: "runtime-released",
+    })
+
+    // The next turn keeps it, so a call of the turn before still has one.
+    const release = jest.spyOn(runtime, "releaseSession")
+    await expect(runtime.bindUnsandboxedSession({ sessionId: "session-1" })).resolves.toBe(plain)
+    expect(release).not.toHaveBeenCalled()
+    release.mockRestore()
+
+    // A closed conversation has none, and its tools refuse.
+    await runtime.releaseSession("session-1")
+    expect(runtime.toolPlacementForSession("session-1")).toBeUndefined()
+  })
+
   it("does not re-read the connection when the binding is unchanged", async () => {
     const deps = createDeps()
     deps.makeRef.mockReturnValue("sandbox-runtime:stable")

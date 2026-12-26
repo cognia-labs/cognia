@@ -184,7 +184,7 @@ function operationContext(row: SandboxConnectionRow) {
  * plugin-to-plugin call, or the CLI rail. They have no send envelope to carry
  * a ref, and before the runtime existed they ran on the host OS tier with no
  * resolved policy. This record reproduces exactly that placement so those
- * paths keep working; a chat send always has its own ref and never lands here.
+ * paths keep working; a chat turn always has its own record and never lands here.
  */
 /** Sentinel owner. No real `ChatSession.id` can collide with it. */
 const HOST_FALLBACK_SESSION_ID = "__sandbox_host_fallback__"
@@ -578,6 +578,33 @@ export class SandboxSessionRuntime {
     this.activeBySession.set(input.sessionId, ref)
     this.retireRecord(previousRef)
     return ref
+  }
+
+  /**
+   * Bind a turn that asked for neither a sandbox nor Computer Use. Its plugin
+   * tools still run somewhere, and they read "no record" as a conversation that
+   * is gone and refuse. This record places them on this machine and enables
+   * neither surface, so a sandboxed command or a Computer Use call made through
+   * it refuses.
+   */
+  async bindUnsandboxedSession(
+    input: Pick<BindSandboxSessionInput, "sessionId" | "executionRunId">
+  ): Promise<SandboxRuntimeRef> {
+    const plain: BindSandboxSessionInput = {
+      ...input,
+      binding: { shellTier: "os", computerTarget: "local" },
+      policy: null,
+      confine: null,
+      sandboxEnabled: false,
+      computerUseEnabled: false,
+    }
+    // What an isolated turn before this one claimed is given back first. An
+    // unchanged record has claimed nothing, and releasing it would leave a tool
+    // call of a turn still running without one.
+    const activeRef = this.activeBySession.get(input.sessionId)
+    const active = activeRef ? this.records.get(activeRef) : undefined
+    if (active?.fingerprint !== fingerprint(plain)) await this.releaseSession(input.sessionId)
+    return this.bindSession(plain)
   }
 
   /**
@@ -1355,11 +1382,21 @@ export class SandboxSessionRuntime {
   /**
    * The ref currently bound for `sessionId`, if any. For rails that dispatch
    * plugin tools without a send envelope to carry the ref (the CLI) but do
-   * own a session id.
+   * own a session id. A turn bound with {@link bindUnsandboxedSession} has none:
+   * it chose no placement for a caller to follow.
    */
   activeRefForSession(sessionId: string | null | undefined): SandboxRuntimeRef | undefined {
-    if (!sessionId) return undefined
-    return this.activeBySession.get(sessionId)
+    const ref = this.toolPlacementForSession(sessionId)
+    const record = ref ? this.records.get(ref) : undefined
+    return record && !record.sandboxEnabled && !record.computerUseEnabled ? undefined : ref
+  }
+
+  /**
+   * Where the plugin tools of `sessionId` run now, for the seam that invokes
+   * them. Nothing here means the conversation's turn is gone.
+   */
+  toolPlacementForSession(sessionId: string | null | undefined): SandboxRuntimeRef | undefined {
+    return sessionId ? this.activeBySession.get(sessionId) : undefined
   }
 
   /**

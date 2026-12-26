@@ -205,7 +205,8 @@ async function defaultDeps(): Promise<InvokePluginToolDeps> {
     // Pass the singleton getters through directly — no wrapper lambdas.
     getGuard: getPermissionGuard,
     getBroker: getPluginConsentBroker,
-    resolveSandboxRuntimeRef: (sessionId) => sandboxSessionRuntime.activeRefForSession(sessionId),
+    resolveSandboxRuntimeRef: (sessionId) =>
+      sandboxSessionRuntime.toolPlacementForSession(sessionId),
   }
 }
 

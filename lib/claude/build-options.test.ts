@@ -8259,6 +8259,19 @@ describe("resolveSendOptions — ADR-0028 sandbox builtin replacement", () => {
       }
     })
 
+    it("leaves a turn without a sandbox somewhere for its plugin tools to run", async () => {
+      mGetCharacter.mockResolvedValue(makeChar({ id: "c1", sandboxEnabled: false }))
+      const opts = await resolveSendOptions({
+        session: makeSession({ id: "s-plain", characterId: "c1" }),
+      })
+      // On the options the ref would say that the turn is isolated.
+      expect(opts.sandboxRuntimeRef).toBeUndefined()
+      expect(sandboxSessionRuntime.activeRefForSession("s-plain")).toBeUndefined()
+      // Without this, every plugin tool of the turn was refused as belonging to
+      // a conversation that is gone.
+      expect(sandboxSessionRuntime.toolPlacementForSession("s-plain")).toEqual(expect.any(String))
+    })
+
     it("does not fail the send when releasing a disabled session's runtime throws", async () => {
       const releaseSpy = jest
         .spyOn(sandboxSessionRuntime, "releaseSession")
