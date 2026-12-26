@@ -11,6 +11,7 @@ import {
   EMPTY_CONVERSATION_FILTERS,
   resolveConversationFilters,
 } from "@/lib/chat/conversation-filters"
+import type { ActiveConversationView } from "@/lib/chat/conversation-views"
 import type { ConversationFilters } from "@cognia/agent-config-types"
 
 /** Conversation-sidebar (ChannelList) width bounds, in px. Shared by the
@@ -224,9 +225,12 @@ interface UIState {
    * anything, which is also why "update this view" could not be offered — by
    * then nothing knew which view was meant. The chip says "name · modified"
    * instead, and `conversationViewDrift` supplies the "modified".
+   *
+   * Its `origin` is what the view replaced, so leaving it after a reload still
+   * puts the list back.
    */
-  activeConversationViewId: string | null
-  setActiveConversationViewId: (viewId: string | null) => void
+  activeConversationView: ActiveConversationView | null
+  setActiveConversationView: (view: ActiveConversationView | null) => void
 
   /**
    * A conversation the list still has to make visible — set by
@@ -557,11 +561,8 @@ export const useUIStore = create<UIState>()(
         set({ conversationFilters: resolveConversationFilters(filters) }),
       resetConversationFilters: () => set({ conversationFilters: EMPTY_CONVERSATION_FILTERS }),
 
-      activeConversationViewId: null,
-      setActiveConversationViewId: (viewId) =>
-        set((s) =>
-          s.activeConversationViewId === viewId ? s : { activeConversationViewId: viewId }
-        ),
+      activeConversationView: null,
+      setActiveConversationView: (activeConversationView) => set({ activeConversationView }),
 
       pendingConversationReveal: null,
       requestConversationReveal: (sessionId) => set({ pendingConversationReveal: sessionId }),
@@ -710,7 +711,7 @@ export const useUIStore = create<UIState>()(
         collapsedFolderIds: s.collapsedFolderIds,
         groupCollapseOverrides: s.groupCollapseOverrides,
         conversationFilters: s.conversationFilters,
-        activeConversationViewId: s.activeConversationViewId,
+        activeConversationView: s.activeConversationView,
         guildRailCollapsed: s.guildRailCollapsed,
         statusBarCollapsed: s.statusBarCollapsed,
         webTitleBarEnabled: s.webTitleBarEnabled,

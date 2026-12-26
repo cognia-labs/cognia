@@ -15,6 +15,7 @@ import {
   DEFAULT_CONVERSATION_SORT_BY,
   resolveConversationFilters,
 } from "@/lib/chat/conversation-filters"
+import type { ActiveConversationView } from "@/lib/chat/conversation-views"
 import type {
   ConversationArchiveOrder,
   ConversationManagerTab,
@@ -25,7 +26,7 @@ interface ConversationManagerState {
   // Persisted preferences
   sortBy: ConversationSortBy
   filters: ConversationFilters
-  activeViewId: string | null
+  activeView: ActiveConversationView | null
   /** Let the search field reach message content, not only titles. */
   searchContent: boolean
   /**
@@ -41,7 +42,7 @@ interface ConversationManagerState {
   setArchiveOrder: (order: ConversationArchiveOrder | null) => void
   setFilters: (filters: ConversationFilters) => void
   resetFilters: () => void
-  setActiveViewId: (id: string | null) => void
+  setActiveView: (view: ActiveConversationView | null) => void
   setSearchContent: (enabled: boolean) => void
   setTab: (tab: ConversationManagerTab) => void
 }
@@ -51,7 +52,7 @@ export const useConversationManagerStore = create<ConversationManagerState>()(
     (set) => ({
       sortBy: DEFAULT_CONVERSATION_SORT_BY,
       filters: resolveConversationFilters(undefined),
-      activeViewId: null,
+      activeView: null,
       searchContent: false,
       archiveOrder: null,
 
@@ -64,9 +65,8 @@ export const useConversationManagerStore = create<ConversationManagerState>()(
       // Normalized on write, like the sidebar's store, so a partial (or a blob
       // from an older build) never leaves an unreadable field behind.
       setFilters: (filters) => set({ filters: resolveConversationFilters(filters) }),
-      resetFilters: () =>
-        set({ filters: resolveConversationFilters(undefined), activeViewId: null }),
-      setActiveViewId: (activeViewId) => set({ activeViewId }),
+      resetFilters: () => set({ filters: resolveConversationFilters(undefined), activeView: null }),
+      setActiveView: (activeView) => set({ activeView }),
       setSearchContent: (searchContent) => set({ searchContent }),
       setTab: (tab) => set({ tab }),
     }),
@@ -77,7 +77,7 @@ export const useConversationManagerStore = create<ConversationManagerState>()(
       partialize: (s) => ({
         sortBy: s.sortBy,
         filters: s.filters,
-        activeViewId: s.activeViewId,
+        activeView: s.activeView,
         searchContent: s.searchContent,
         archiveOrder: s.archiveOrder,
       }),

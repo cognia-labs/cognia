@@ -2,9 +2,24 @@
  * @jest-environment jsdom
  */
 
+import type { ComponentProps } from "react"
 import { render, screen } from "@testing-library/react"
 
 import { SidebarRow } from "./sidebar-row"
+
+const mockGroups: string[] = []
+jest.mock("@/components/chat/motion/motion-reveal", () => {
+  const actual = jest.requireActual<typeof import("@/components/chat/motion/motion-reveal")>(
+    "@/components/chat/motion/motion-reveal"
+  )
+  return {
+    ...actual,
+    MotionSelectionIndicator: (props: ComponentProps<typeof actual.MotionSelectionIndicator>) => {
+      mockGroups.push(props.groupId)
+      return <actual.MotionSelectionIndicator {...props} />
+    },
+  }
+})
 
 describe("SidebarRow", () => {
   it("marks the active row as the current page and carries rest props to the button", () => {
@@ -55,6 +70,20 @@ describe("SidebarRow", () => {
       />
     )
     expect(screen.getByTestId("row")).not.toHaveAttribute("aria-current")
+  })
+
+  it("shares one travelling tint, unless a second selection asks for its own", () => {
+    mockGroups.length = 0
+    const row = { onClick: () => {}, icon: <span />, label: "Row" }
+    render(
+      <>
+        <SidebarRow {...row} testId="a" active />
+        <SidebarRow {...row} testId="b" />
+        <SidebarRow {...row} testId="c" active highlightGroup="views" />
+      </>
+    )
+    expect(mockGroups[0]).toBe(mockGroups[1])
+    expect(mockGroups[2]).toBe("views")
   })
 
   it("keeps a plain tab stop and runs its handler outside a roving scope", () => {

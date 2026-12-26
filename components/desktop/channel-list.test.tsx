@@ -3,6 +3,7 @@
  */
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import type { ConversationAttention } from "@/lib/chat/conversation-attention"
+import type { ActiveConversationView } from "@/lib/chat/conversation-views"
 import { EMPTY_CONVERSATION_FILTERS } from "@/lib/chat/conversation-filters"
 import userEvent from "@testing-library/user-event"
 import { createRoot } from "react-dom/client"
@@ -223,6 +224,7 @@ let conversationFilters: Record<string, unknown> = {
 }
 const setConversationFilters = jest.fn()
 const resetConversationFilters = jest.fn()
+let activeConversationView: ActiveConversationView | null = null
 let channelListView: "active" | "archived" = "active"
 let pendingConversationReveal: string | null = null
 /** The live band's state, snooze-free unless a test says otherwise. */
@@ -278,6 +280,11 @@ jest.mock("@/stores/ui", () => ({
       conversationFilters,
       setConversationFilters,
       resetConversationFilters,
+      activeConversationView,
+      setActiveConversationView: (next: ActiveConversationView | null) => {
+        activeConversationView = next
+        emitUiChange()
+      },
       sidebarWidth: 256,
       setSidebarWidth,
       sidebarCollapsed,
@@ -495,6 +502,7 @@ beforeEach(() => {
   conversationSidebar = null
   sidebarSide = "left"
   conversationFilters = { unread: false, pinned: false, branched: false, kind: "all" }
+  activeConversationView = null
   setSidebarCollapsed.mockReset()
   setSidebarWidth.mockReset()
   setGroupCollapsed.mockReset()
@@ -5006,6 +5014,46 @@ describe("scope tree (merged rail)", () => {
       </TitleBarOutletsProvider>
     )
   }
+
+  it("draws pinned views above the search row, and none without a pin", async () => {
+    const user = userEvent.setup()
+    const { unmount } = renderMerged([baseSession("s-a", { title: "Alpha" })])
+    expect(screen.queryByTestId("channel-list-pinned-views")).toBeNull()
+    unmount()
+
+    conversationSidebar = { groupBy: "team", pinnedViewIds: ["builtin:unread"] }
+    renderMerged([baseSession("s-a", { title: "Alpha" })])
+    const pins = screen.getByTestId("channel-list-pinned-views")
+    expect(screen.getByTestId("channel-list-pinned-strip")).toContainElement(pins)
+    const above = (first: HTMLElement, second: HTMLElement) =>
+      Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(above(screen.getByTestId("sidebar-new-conversation"), pins)).toBe(true)
+    expect(above(pins, screen.getByTestId("channel-list-search-row"))).toBe(true)
+
+    await user.click(screen.getByTestId("channel-list-pinned-view-builtin:unread"))
+    expect(setConversationFilters).toHaveBeenCalledWith(expect.objectContaining({ unread: true }))
+    await waitFor(() =>
+      expect(saveSettings).toHaveBeenCalledWith({
+        conversationSidebar: expect.objectContaining({ sortBy: "unread", groupBy: "team" }),
+      })
+    )
+    expect(activeConversationView).toEqual({
+      id: "builtin:unread",
+      origin: { filters: expect.objectContaining({ unread: false }), sortBy: "recent" },
+    })
+  })
+
+  it("adds no chip strip for a pinned view in effect", () => {
+    conversationSidebar = { groupBy: "team", sortBy: "unread", pinnedViewIds: ["builtin:unread"] }
+    conversationFilters = { unread: true, pinned: false, branched: false, kind: "all" }
+    activeConversationView = { id: "builtin:unread", origin: {} }
+    renderMerged([baseSession("s-a", { title: "Alpha" })])
+    expect(screen.getByTestId("channel-list-pinned-view-builtin:unread")).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    )
+    expect(screen.queryByTestId("channel-list-filter-chips")).toBeNull()
+  })
 
   it("uses anime artwork for team scope headers and restores their emoji in Ordinary", () => {
     teamOrderSettingsStore.setState({ settings: null })

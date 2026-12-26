@@ -4,12 +4,17 @@
 
 import { act, renderHook } from "@testing-library/react"
 
-import { useConversationFilterController } from "./use-conversation-filter-controller"
+import {
+  resolveConversationSidebarPatch,
+  useConversationFilterController,
+  type ConversationSidebarPatch,
+} from "./use-conversation-filter-controller"
 import {
   CONVERSATION_FILTER_UNASSIGNED,
   EMPTY_CONVERSATION_FILTERS,
 } from "@/lib/chat/conversation-filters"
-import { BUILT_IN_VIEW_IDS } from "@/lib/chat/conversation-views"
+import { BUILT_IN_VIEW_IDS, type ActiveConversationView } from "@/lib/chat/conversation-views"
+import { DEFAULT_CONVERSATION_GROUP_BY } from "@/lib/chat/conversation-grouping"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { useUIStore } from "@/stores/ui"
 import type {
@@ -65,7 +70,15 @@ const sessions = [
 ]
 
 function setup(settings: ConversationSidebarSettings = {}, scopeOwnsKind = false) {
-  const saveSidebarSettings = jest.fn()
+  // What a surface writes: each patch resolved against the settings as they are.
+  let stored = settings
+  const saveSidebarSettings = jest.fn((patch: Partial<ConversationSidebarSettings>) => {
+    stored = { ...stored, ...patch }
+  })
+  const save = (change: ConversationSidebarPatch) => {
+    const patch = resolveConversationSidebarPatch(change, stored)
+    if (patch) saveSidebarSettings(patch)
+  }
   const hook = renderHook(
     (props: { sidebarSettings: ConversationSidebarSettings }) =>
       useConversationFilterController({
@@ -75,18 +88,21 @@ function setup(settings: ConversationSidebarSettings = {}, scopeOwnsKind = false
         characters,
         teams: [{ id: "t1", name: "Squad" }],
         sidebarSettings: props.sidebarSettings,
-        saveSidebarSettings,
+        saveSidebarSettings: save,
         scopeOwnsKind,
       }),
     { initialProps: { sidebarSettings: settings } }
   )
-  return { ...hook, saveSidebarSettings }
+  /** The store's echo of everything written so far. */
+  const settle = () => hook.rerender({ sidebarSettings: stored })
+  return { ...hook, saveSidebarSettings, settle }
 }
 
 beforeEach(() => {
   jest.mocked(trackConversationFiltered).mockClear()
   buildOptionsMock.mockClear()
   useUIStore.getState().resetConversationFilters()
+  useUIStore.getState().setActiveConversationView(null)
   useSettingsStore.setState({
     settings: { defaultModel: "default-model", defaultProvider: "default-provider" } as never,
   })
@@ -200,7 +216,7 @@ describe("useConversationFilterController", () => {
     // controller its own state owner; the sidebar's store stays untouched.
     function setupOwned() {
       let filters: ConversationFilters = EMPTY_CONVERSATION_FILTERS
-      let activeViewId: string | null = null
+      let activeView: ActiveConversationView | null = null
       const owner = {
         setFilters: jest.fn((next: ConversationFilters) => {
           filters = next
@@ -208,8 +224,8 @@ describe("useConversationFilterController", () => {
         reset: jest.fn(() => {
           filters = EMPTY_CONVERSATION_FILTERS
         }),
-        setActiveViewId: jest.fn((id: string | null) => {
-          activeViewId = id
+        setActiveView: jest.fn((view: ActiveConversationView | null) => {
+          activeView = view
         }),
       }
       const hook = renderHook(() =>
@@ -221,7 +237,7 @@ describe("useConversationFilterController", () => {
           teams: [{ id: "t1", name: "Squad" }],
           sidebarSettings: {},
           saveSidebarSettings: jest.fn(),
-          filterState: { ...owner, filters, activeViewId },
+          filterState: { ...owner, filters, activeView },
         })
       )
       return { ...hook, owner }
@@ -244,11 +260,13 @@ describe("useConversationFilterController", () => {
     })
 
     it("tracks the active view through the owner", () => {
-      const before = useUIStore.getState().activeConversationViewId
       const { result, owner } = setupOwned()
       act(() => result.current.actions.applyView(BUILT_IN_VIEW_IDS.unread))
-      expect(owner.setActiveViewId).toHaveBeenCalledWith(BUILT_IN_VIEW_IDS.unread)
-      expect(useUIStore.getState().activeConversationViewId).toBe(before)
+      expect(owner.setActiveView).toHaveBeenCalledWith({
+        id: BUILT_IN_VIEW_IDS.unread,
+        origin: { filters: EMPTY_CONVERSATION_FILTERS, sortBy: "recent" },
+      })
+      expect(useUIStore.getState().activeConversationView).toBeNull()
     })
   })
 
@@ -421,15 +439,20 @@ describe("useConversationFilterController", () => {
         { id: "v2", name: "By agent", createdAt: 2, groupBy: "agent" },
       ],
     })
-    act(() => result.current.actions.applyView("v1"))
-    expect(useUIStore.getState().conversationFilters.unread).toBe(true)
-    expect(saveSidebarSettings).toHaveBeenLastCalledWith({ sortBy: "unread" })
-
-    // v2 says nothing about filters, so the ones on screen survive — otherwise
-    // every grouping-only view would double as a filter reset.
+    // v2 says nothing about filters, so the ones the user set survive —
+    // otherwise every grouping-only view would double as a filter reset.
+    act(() => result.current.actions.toggle("pinned", true))
     act(() => result.current.actions.applyView("v2"))
-    expect(useUIStore.getState().conversationFilters.unread).toBe(true)
+    expect(useUIStore.getState().conversationFilters.pinned).toBe(true)
     expect(saveSidebarSettings).toHaveBeenLastCalledWith({ groupBy: "agent" })
+
+    act(() => result.current.actions.applyView("v1"))
+    expect(useUIStore.getState().conversationFilters).toMatchObject({ unread: true, pinned: false })
+    // The grouping v2 brought goes with it.
+    expect(saveSidebarSettings).toHaveBeenLastCalledWith({
+      sortBy: "unread",
+      groupBy: DEFAULT_CONVERSATION_GROUP_BY,
+    })
   })
 
   it("reports drift on the view's own dimensions, and only those", () => {
@@ -489,13 +512,40 @@ describe("useConversationFilterController", () => {
     expect(saveSidebarSettings).toHaveBeenLastCalledWith({ sortBy: "unread" })
   })
 
-  it("leaves a view without changing what is on screen", () => {
-    const views = [{ id: "v1", name: "Unread first", createdAt: 1, filters: { unread: true } }]
-    const { result } = setup({ views })
+  it("puts the list back as it was on the way out of a view", () => {
+    const views = [
+      {
+        id: "v1",
+        name: "Unread first",
+        createdAt: 1,
+        filters: { unread: true },
+        sortBy: "unread" as const,
+      },
+    ]
+    const { result, saveSidebarSettings, settle } = setup({ sortBy: "title", views })
+    act(() => result.current.actions.toggle("pinned", true))
     act(() => result.current.actions.applyView("v1"))
-    act(() => result.current.actions.clearView())
+    settle()
+    // Changed while in the view, and no part of it: that stays.
+    act(() => result.current.actions.setGroupBy("agent"))
+    settle()
+    act(() => result.current.actions.leaveView())
+    settle()
     expect(result.current.activeView).toBeUndefined()
-    expect(useUIStore.getState().conversationFilters.unread).toBe(true)
+    expect(useUIStore.getState().conversationFilters).toMatchObject({ unread: false, pinned: true })
+    expect(saveSidebarSettings).toHaveBeenLastCalledWith({ sortBy: "title" })
+    expect(result.current.groupBy).toBe("agent")
+  })
+
+  it("goes back to before the first of two views picked faster than they are saved", () => {
+    const { result, saveSidebarSettings, settle } = setup({ sortBy: "title", groupBy: "agent" })
+    act(() => result.current.actions.applyView(BUILT_IN_VIEW_IDS.unread))
+    // No echo yet: the settings on screen are still the ones from before.
+    act(() => result.current.actions.applyView(BUILT_IN_VIEW_IDS.recentlyCreated))
+    settle()
+    expect(useUIStore.getState().conversationFilters.unread).toBe(false)
+    act(() => result.current.actions.leaveView())
+    expect(saveSidebarSettings).toHaveBeenLastCalledWith({ sortBy: "title", groupBy: "agent" })
   })
 
   it("renames and deletes custom views", () => {
@@ -533,7 +583,79 @@ describe("useConversationFilterController", () => {
     const { result } = setup({ views })
     act(() => result.current.actions.applyView("v1"))
     act(() => result.current.actions.removeView("v1"))
-    expect(useUIStore.getState().activeConversationViewId).toBeNull()
+    expect(useUIStore.getState().activeConversationView).toBeNull()
+    // Nothing on screen would say why the list was still narrowed.
+    expect(useUIStore.getState().conversationFilters.unread).toBe(false)
+  })
+
+  describe("pinned views", () => {
+    const views = [
+      { id: "v1", name: "Unread", createdAt: 1, filters: { unread: true } },
+      { id: "v2", name: "Teams", createdAt: 2, filters: { kind: "team" as const } },
+    ]
+    const pinnedIds = (result: ReturnType<typeof setup>["result"]) =>
+      result.current.pinnedViews.map((view) => view.id)
+
+    it("pins built-in and saved views in the order they were pinned", () => {
+      const { result, settle } = setup({ views })
+      expect(result.current.pinnedViews).toEqual([])
+      act(() => result.current.actions.setViewPinned("v2", true))
+      act(() => result.current.actions.setViewPinned(BUILT_IN_VIEW_IDS.unread, true))
+      settle()
+      expect(pinnedIds(result)).toEqual(["v2", BUILT_IN_VIEW_IDS.unread])
+      act(() => result.current.actions.setViewPinned("v2", false))
+      settle()
+      expect(pinnedIds(result)).toEqual([BUILT_IN_VIEW_IDS.unread])
+    })
+
+    it("applies both of two moves made before the first one is saved", () => {
+      const { result, settle, saveSidebarSettings } = setup({
+        views,
+        pinnedViewIds: ["v1", BUILT_IN_VIEW_IDS.unread, "v2"],
+      })
+      act(() => {
+        result.current.actions.movePinnedView("v2", -1)
+        result.current.actions.movePinnedView("v2", -1)
+      })
+      settle()
+      expect(pinnedIds(result)).toEqual(["v2", "v1", BUILT_IN_VIEW_IDS.unread])
+      saveSidebarSettings.mockClear()
+      act(() => result.current.actions.movePinnedView("v2", -1))
+      expect(saveSidebarSettings).not.toHaveBeenCalled()
+    })
+
+    it("saves a view and pins it in one write", () => {
+      const { result, saveSidebarSettings, settle } = setup({ pinnedViewIds: ["v1"], views })
+      act(() => result.current.actions.toggle("pinned", true))
+      let id: string | null = null
+      act(() => {
+        id = result.current.actions.saveView("Mine", ["filters"], { pinned: true })
+      })
+      expect(saveSidebarSettings.mock.calls).toEqual([
+        [{ views: [...views, expect.objectContaining({ id })], pinnedViewIds: ["v1", id] }],
+      ])
+      settle()
+      // Leaving what was just saved clears the filters it was saved from.
+      act(() => result.current.actions.leaveView())
+      expect(useUIStore.getState().conversationFilters.pinned).toBe(false)
+    })
+
+    it("unpins what is deleted or hidden, in the same write", () => {
+      const { result, saveSidebarSettings } = setup({
+        views,
+        pinnedViewIds: ["v1", BUILT_IN_VIEW_IDS.unread],
+      })
+      act(() => result.current.actions.removeView("v1"))
+      expect(saveSidebarSettings).toHaveBeenLastCalledWith({
+        views: [views[1]],
+        pinnedViewIds: [BUILT_IN_VIEW_IDS.unread],
+      })
+      act(() => result.current.actions.removeView(BUILT_IN_VIEW_IDS.unread))
+      expect(saveSidebarSettings).toHaveBeenLastCalledWith({
+        hiddenViewIds: [BUILT_IN_VIEW_IDS.unread],
+        pinnedViewIds: [],
+      })
+    })
   })
 
   it("merges one search axis at a time so flipping one never drops the others", () => {

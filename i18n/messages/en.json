@@ -16770,7 +16770,6 @@
         "unread": "Unread"
       },
       "builtInBadge": "Built in",
-      "clear": "Leave view",
       "delete": "Delete view {name}",
       "dimensions": {
         "filters": "Filters",
@@ -16783,12 +16782,21 @@
       "hidden": "Hidden built-in views",
       "hide": "Hide view {name}",
       "label": "Views",
+      "leave": "Leave view",
       "manage": "Manage views…",
-      "manageDescription": "Rename or remove your saved views, and put back any built-in ones you have hidden. Changes apply immediately.",
+      "manageDescription": "Rename or remove your saved views, pin the ones you switch between to the sidebar, and put back any built-in ones you have hidden. Changes apply immediately.",
       "manageTitle": "Manage views",
       "modified": "Modified",
       "modifiedChip": "{name} · modified",
+      "moveEarlier": "Move earlier",
+      "moveEarlierNamed": "Move view {name} earlier",
+      "moveLater": "Move later",
+      "moveLaterNamed": "Move view {name} later",
       "namePlaceholder": "View name",
+      "pin": "Pin to sidebar",
+      "pinNamed": "Pin view {name} to the sidebar",
+      "pinnedLabel": "Pinned views",
+      "pinnedOrder": "Order in the sidebar",
       "rename": "Rename view {name}",
       "restore": "Restore view {name}",
       "revert": "Reset to view",
@@ -16798,6 +16806,7 @@
       "saveRejected": "Enter a name, and pin at least one part of the view.",
       "saveShort": "Save",
       "saveTitle": "Save view",
+      "unpin": "Unpin from sidebar",
       "update": "Update this view"
     },
     "workspace": {

@@ -6,7 +6,7 @@ import { act, renderHook } from "@testing-library/react"
 
 import {
   __resetTeamOrderQueueForTests,
-  enqueueTeamPrefsWrite,
+  enqueueConversationSidebarWrite,
   useOrderedTeams,
 } from "./use-ordered-teams"
 import { useSettingsStore } from "@/stores/settings/settings-store"
@@ -122,7 +122,7 @@ describe("useOrderedTeams", () => {
   })
 })
 
-describe("enqueueTeamPrefsWrite", () => {
+describe("enqueueConversationSidebarWrite", () => {
   it("serializes every team preference, each reading the store as it reaches the front", async () => {
     let stored: Record<string, unknown> = { showPreview: true }
     const save = jest.fn(async (patch: { conversationSidebar: Record<string, unknown> }) => {
@@ -134,8 +134,8 @@ describe("enqueueTeamPrefsWrite", () => {
       save: save as never,
     })
     await Promise.all([
-      enqueueTeamPrefsWrite(() => ({ teamOrder: ["b", "a"] })),
-      enqueueTeamPrefsWrite((current) => ({
+      enqueueConversationSidebarWrite(() => ({ teamOrder: ["b", "a"] })),
+      enqueueConversationSidebarWrite((current) => ({
         mutedTeamIds: [...(current?.mutedTeamIds ?? []), "a"],
       })),
     ])
@@ -149,8 +149,8 @@ describe("enqueueTeamPrefsWrite", () => {
       .mockRejectedValueOnce(new Error("disk full"))
       .mockResolvedValueOnce(undefined)
     useSettingsStore.setState({ settings: {} as never, save: save as never })
-    const failed = enqueueTeamPrefsWrite(() => ({ teamOrder: ["a"] }))
-    const next = enqueueTeamPrefsWrite(() => ({ teamOrder: ["b"] }))
+    const failed = enqueueConversationSidebarWrite(() => ({ teamOrder: ["a"] }))
+    const next = enqueueConversationSidebarWrite(() => ({ teamOrder: ["b"] }))
     await expect(failed).rejects.toThrow("disk full")
     await expect(next).resolves.toBeUndefined()
     expect(save).toHaveBeenCalledTimes(2)

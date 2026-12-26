@@ -10,7 +10,7 @@ describe("conversation manager store", () => {
     expect(useConversationManagerStore.getState()).toMatchObject({
       tab: "active",
       sortBy: "recent",
-      activeViewId: null,
+      activeView: null,
       searchContent: false,
       archiveOrder: null,
       filters: resolveConversationFilters(undefined),
@@ -31,14 +31,14 @@ describe("conversation manager store", () => {
   it("normalizes filters on write and clears them with the selected view", () => {
     const s = useConversationManagerStore.getState()
     s.setFilters({ pinned: true })
-    s.setActiveViewId("v1")
+    s.setActiveView({ id: "v1", origin: {} })
     expect(useConversationManagerStore.getState().filters).toEqual(
       resolveConversationFilters({ pinned: true })
     )
     s.resetFilters()
     expect(useConversationManagerStore.getState()).toMatchObject({
       filters: resolveConversationFilters(undefined),
-      activeViewId: null,
+      activeView: null,
     })
   })
 
@@ -58,7 +58,7 @@ describe("conversation manager store", () => {
     const options = useConversationManagerStore.persist.getOptions()
     const saved = options.partialize!(useConversationManagerStore.getState()) as object
     expect(Object.keys(saved).sort()).toEqual([
-      "activeViewId",
+      "activeView",
       "archiveOrder",
       "filters",
       "searchContent",

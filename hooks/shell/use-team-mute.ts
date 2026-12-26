@@ -19,7 +19,7 @@ import { useCallback, useMemo } from "react"
 import { useShallow } from "zustand/react/shallow"
 
 import { useGuildUnread, type GuildUnread } from "@/hooks/shell/use-guild-unread"
-import { enqueueTeamPrefsWrite } from "@/hooks/shell/use-ordered-teams"
+import { enqueueConversationSidebarWrite } from "@/hooks/shell/use-ordered-teams"
 import { applyGuildMute, mutedTeamSet, withTeamMuted } from "@/lib/shell/guild-mute"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 
@@ -35,7 +35,7 @@ export function useMutedTeamIds(): ReadonlySet<string> {
 
 /** Mute (`true`) or unmute (`false`) one team's badges. */
 export function setTeamMuted(teamId: string, muted: boolean): Promise<void> {
-  return enqueueTeamPrefsWrite((current) => ({
+  return enqueueConversationSidebarWrite((current) => ({
     mutedTeamIds: withTeamMuted(current?.mutedTeamIds, teamId, muted),
   }))
 }

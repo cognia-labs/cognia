@@ -95,10 +95,23 @@ no migration (a preset is a view that pins only its filters), and what stops
 
 Storage is split along the axis it already was: definitions live in the settings
 blob so they follow the profile, while **which view is active**
-(`activeConversationViewId`) is UI-store layout state, so a phone and a desktop
+(`activeConversationView`) is UI-store layout state, so a phone and a desktop
 can sit in different views. Applying a view therefore writes to both, which is
 why that write lives in `useConversationFilterController` rather than in each
 surface.
+
+The active view also carries its `origin`: what the list held, for the
+dimensions the view pins, before it was entered. **Leaving a view puts that
+back**, and entering another one starts from it, so a view never leaves its
+filters or sort behind (`switchConversationView`). What the user set in
+dimensions the view does not pin stays as it is.
+
+Views can be **pinned** (`pinnedViewIds`, in the settings blob, in the user's
+order): rows between "New conversation" and the search field on the desktop, a
+chip row on the phone. Each is a toggle. A press enters the view, a press on the
+one in effect leaves it, and a press on one that was changed since resets it.
+Its row names it and says when it was modified, so the chips below name only
+what the row does not.
 
 The chip says `name · modified` once any pinned dimension drifts
 (`conversationViewDrift`), and offers *reset to view* / *update this view*.

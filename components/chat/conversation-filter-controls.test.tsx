@@ -18,6 +18,7 @@ import {
   ConversationFilterChips,
   ConversationFilterMenu,
   ConversationSearchScopeControl,
+  conversationFilterChipsVisible,
   type ConversationFilterViewModel,
 } from "./conversation-filter-controls"
 import { EMPTY_CONVERSATION_FILTER_OPTIONS } from "@/lib/chat/conversation-filter-options"
@@ -38,7 +39,9 @@ function makeModel(overrides: Partial<ConversationFilterViewModel> = {}) {
     setGroupBy: jest.fn(),
     setSearchOptions: jest.fn(),
     applyView: jest.fn(),
-    clearView: jest.fn(),
+    leaveView: jest.fn(),
+    setViewPinned: jest.fn(),
+    movePinnedView: jest.fn(),
     revertView: jest.fn(),
     saveView: jest.fn((): string | null => "new-id"),
     updateView: jest.fn(),
@@ -54,6 +57,7 @@ function makeModel(overrides: Partial<ConversationFilterViewModel> = {}) {
     search: { workspace: "current", includeArchived: false, content: false },
     options: EMPTY_CONVERSATION_FILTER_OPTIONS,
     views: [],
+    pinnedViews: [],
     activeView: undefined,
     activeViewDrift: [],
     hiddenViewIds: [],
@@ -83,13 +87,19 @@ function menu(overrides: Partial<ConversationFilterViewModel> = {}) {
 
 function chips(
   overrides: Partial<ConversationFilterViewModel> = {},
-  counts: { shown?: number; total?: number } = {}
+  counts: { shown?: number; total?: number; pinnedViewsShown?: boolean } = {}
 ) {
   const { model, actions } = makeModel(overrides)
+  const { shown = 0, total = 0, pinnedViewsShown } = counts
   const utils = render(
-    <ConversationFilterChips model={model} shown={counts.shown ?? 0} total={counts.total ?? 0} />
+    <ConversationFilterChips
+      model={model}
+      shown={shown}
+      total={total}
+      pinnedViewsShown={pinnedViewsShown}
+    />
   )
-  return { ...utils, actions }
+  return { ...utils, actions, model }
 }
 
 beforeEach(() => {
@@ -428,7 +438,7 @@ describe("ConversationFilterMenu (desktop)", () => {
       within(within(dialog).getByTestId("conversation-view-dimension-sortBy")).getByRole("checkbox")
     )
     await user.click(within(dialog).getByRole("button", { name: "views.saveAction" }))
-    expect(actions.saveView).toHaveBeenCalledWith("Mine", ["filters", "sortBy"])
+    expect(actions.saveView).toHaveBeenCalledWith("Mine", ["filters", "sortBy"], { pinned: false })
     expect(screen.queryByTestId("conversation-view-save-dialog")).toBeNull()
   })
 
@@ -488,6 +498,81 @@ describe("ConversationFilterMenu (desktop)", () => {
 
     await user.click(within(dialog).getByRole("button", { name: 'views.delete:{"name":"Unread"}' }))
     expect(actions.removeView).toHaveBeenCalledWith("p1")
+  })
+
+  it("pins the current view from the menu, and offers to take a pinned one off", async () => {
+    const user = userEvent.setup()
+    const view = customView("p1", "Focus", {
+      filters: { ...EMPTY_CONVERSATION_FILTERS, unread: true },
+    }) as ConversationFilterViewModel["views"][number]
+    const openViews = async () => {
+      await user.click(screen.getByTestId("conversation-filter-trigger"))
+      await user.hover(await screen.findByRole("menuitem", { name: /views\.label/ }))
+      return screen.findByTestId("conversation-filter-trigger-view-pin")
+    }
+    const first = menu({ views: [view], activeView: view })
+    const pin = await openViews()
+    expect(pin).toHaveTextContent("views.pin")
+    pick(pin)
+    expect(first.actions.setViewPinned).toHaveBeenCalledWith("p1", true)
+    first.unmount()
+
+    const second = menu({ views: [view], pinnedViews: [view], activeView: view })
+    const unpin = await openViews()
+    expect(unpin).toHaveTextContent("views.unpin")
+    pick(unpin)
+    expect(second.actions.setViewPinned).toHaveBeenCalledWith("p1", false)
+  })
+
+  it("pins a view while saving it, when asked to", async () => {
+    const user = userEvent.setup()
+    const { actions } = menu({ sortBy: "title", suggestedViewDimensions: ["sortBy"] })
+    await user.click(screen.getByTestId("conversation-filter-trigger"))
+    await user.hover(await screen.findByRole("menuitem", { name: /views\.label/ }))
+    pick(await screen.findByRole("menuitem", { name: "views.save" }))
+    const dialog = await screen.findByTestId("conversation-view-save-dialog")
+    await user.type(within(dialog).getByRole("textbox"), "Mine")
+    await user.click(within(dialog).getByTestId("conversation-view-save-pin"))
+    await user.click(within(dialog).getByRole("button", { name: "views.saveAction" }))
+    expect(actions.saveView).toHaveBeenCalledWith("Mine", ["sortBy"], { pinned: true })
+  })
+
+  it("pins views and orders the pinned ones in the manage dialog", async () => {
+    const user = userEvent.setup()
+    const views = ["a", "b", "c"].map((id) =>
+      customView(id, id.toUpperCase(), { sortBy: "title" })
+    ) as ConversationFilterViewModel["views"]
+    const { actions } = menu({ views, pinnedViews: [views[2]!, views[0]!] })
+    await user.click(screen.getByTestId("conversation-filter-trigger"))
+    await user.hover(await screen.findByRole("menuitem", { name: /views\.label/ }))
+    pick(await screen.findByRole("menuitem", { name: "views.manage" }))
+    const dialog = await screen.findByTestId("conversation-view-manage-dialog")
+
+    const pinB = within(dialog).getByTestId("conversation-view-pin-b")
+    expect(pinB).toHaveAttribute("aria-pressed", "false")
+    await user.click(pinB)
+    expect(actions.setViewPinned).toHaveBeenLastCalledWith("b", true)
+    const pinA = within(dialog).getByTestId("conversation-view-pin-a")
+    expect(pinA).toHaveAttribute("aria-pressed", "true")
+    await user.click(pinA)
+    expect(actions.setViewPinned).toHaveBeenLastCalledWith("a", false)
+
+    const order = within(dialog).getByTestId("conversation-view-pinned-order")
+    expect(
+      within(order)
+        .getAllByRole("listitem")
+        .map((row) => row.textContent)
+    ).toEqual(["C", "A"])
+    expect(
+      within(order).getByRole("button", { name: 'views.moveEarlierNamed:{"name":"C"}' })
+    ).toBeDisabled()
+    expect(
+      within(order).getByRole("button", { name: 'views.moveLaterNamed:{"name":"A"}' })
+    ).toBeDisabled()
+    await user.click(
+      within(order).getByRole("button", { name: 'views.moveEarlierNamed:{"name":"A"}' })
+    )
+    expect(actions.movePinnedView).toHaveBeenCalledWith("a", -1)
   })
 
   it("goes through the conversations for its choices only while it is open", async () => {
@@ -603,6 +688,27 @@ describe("ConversationFilterMenu (mobile drawer)", () => {
     expect(await screen.findByTestId("conversation-view-manage-dialog")).toBeInTheDocument()
   })
 
+  it("pins and leaves the current view from the drawer", async () => {
+    const user = userEvent.setup()
+    const view = {
+      id: "p1",
+      name: "Focus",
+      builtIn: false,
+      createdAt: 1,
+      overlay: { sortBy: "title" },
+    } as ConversationFilterViewModel["views"][number]
+    const { actions } = menu({ views: [view], activeView: view })
+    await user.click(screen.getByTestId("conversation-filter-trigger"))
+    const drawer = await screen.findByTestId("conversation-filter-trigger-drawer")
+    // Nothing was changed, so there is nothing to reset or update.
+    expect(within(drawer).queryByTestId("conversation-filter-trigger-view-revert")).toBeNull()
+    expect(within(drawer).queryByTestId("conversation-filter-trigger-view-update")).toBeNull()
+    tap(within(drawer).getByTestId("conversation-filter-trigger-view-pin"))
+    expect(actions.setViewPinned).toHaveBeenCalledWith("p1", true)
+    tap(within(drawer).getByTestId("conversation-filter-trigger-view-leave"))
+    expect(actions.leaveView).toHaveBeenCalled()
+  })
+
   it("clears everything from the footer when filters are active", async () => {
     const user = userEvent.setup()
     const { actions } = menu({
@@ -691,10 +797,70 @@ describe("ConversationFilterChips", () => {
     const root = screen.getByTestId("conversation-filter-chips")
     expect(root).toHaveTextContent("Focus")
     expect(root).not.toHaveTextContent("filters.options.unread")
-    // The × leaves the view; it does not clear the filters the view pinned.
-    await user.click(screen.getByRole("button", { name: "views.clear" }))
-    expect(actions.clearView).toHaveBeenCalled()
+    // The × leaves the view, which is not the same as clearing every filter.
+    await user.click(screen.getByRole("button", { name: "views.leave" }))
+    expect(actions.leaveView).toHaveBeenCalled()
     expect(actions.reset).not.toHaveBeenCalled()
+  })
+
+  describe("under pinned views", () => {
+    const unread = { ...EMPTY_CONVERSATION_FILTERS, unread: true }
+    const focus = {
+      id: "p1",
+      name: "Focus",
+      builtIn: false,
+      createdAt: 1,
+      overlay: { filters: unread, sortBy: "unread" },
+    } as ConversationFilterViewModel["views"][number]
+    const inFocus: Partial<ConversationFilterViewModel> = {
+      views: [focus],
+      pinnedViews: [focus],
+      activeView: focus,
+      filters: unread,
+      activeFilters: 1,
+      sortBy: "unread",
+    }
+
+    it("says nothing about a pinned view in effect: its row does", () => {
+      const { container, model } = chips(inFocus, { pinnedViewsShown: true })
+      expect(container).toBeEmptyDOMElement()
+      expect(conversationFilterChipsVisible(model, true)).toBe(false)
+      // A surface that does not draw the pinned views still names it.
+      expect(conversationFilterChipsVisible(model)).toBe(true)
+    })
+
+    it("names what a changed view now holds, and leaves 'modified' to its row", () => {
+      const changed = { ...inFocus, activeViewDrift: ["sortBy" as const], sortBy: "title" as const }
+      const { unmount } = chips(changed, { pinnedViewsShown: true })
+      const root = screen.getByTestId("conversation-filter-chips")
+      expect(root).toHaveTextContent("sort.options.title")
+      expect(root).toHaveTextContent("filters.options.unread")
+      expect(root).not.toHaveTextContent("Focus")
+      unmount()
+      // No row to say it for a surface without pinned views, or an unpinned view.
+      const plain = chips(changed)
+      expect(screen.getByTestId("conversation-filter-chips-view-modified")).toBeInTheDocument()
+      plain.unmount()
+      chips({ ...changed, pinnedViews: [] }, { pinnedViewsShown: true })
+      expect(screen.getByTestId("conversation-filter-chips-view-modified")).toBeInTheDocument()
+    })
+
+    it("names a view in effect that is not pinned", () => {
+      chips({ ...inFocus, pinnedViews: [] }, { pinnedViewsShown: true })
+      expect(screen.getByTestId("conversation-filter-chips")).toHaveTextContent("Focus")
+    })
+
+    it("names filters the view has no part in", () => {
+      const sorted = { ...focus, overlay: { sortBy: "unread" as const } }
+      chips(
+        { ...inFocus, views: [sorted], pinnedViews: [sorted], activeView: sorted },
+        { pinnedViewsShown: true }
+      )
+      const root = screen.getByTestId("conversation-filter-chips")
+      expect(root).toHaveTextContent("filters.options.unread")
+      expect(root).not.toHaveTextContent("sort.options.unread")
+      expect(root).not.toHaveTextContent("Focus")
+    })
   })
 
   it("says 'modified' once the view has drifted, and offers the way back", async () => {

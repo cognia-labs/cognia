@@ -89,7 +89,7 @@ The sidebar footer (user card, theme cycle, gear) is deleted, and the status bar
 
 ### 3. The conversation sidebar holds conversations only
 
-The sidebar shows the current workspace's conversations as one tree: direct conversations and group chats (Rooms) together. Top to bottom: New conversation, search with filters, the live band (§4), then the existing model unchanged: pinned → folders → the primary grouping, with its sort, filters, saved views and display options.
+The sidebar shows the current workspace's conversations as one tree: direct conversations and group chats (Rooms) together. Top to bottom: New conversation, the views the user pinned (none by default), search with filters, the live band (§4), then the existing model unchanged: pinned → folders → the primary grouping, with its sort, filters, saved views and display options.
 
 The `groupBy` setting applies on the expanded sidebar too. The rule that forced the team axis there (`effectiveGroupBy = merged ? "team" : groupBy`) is removed. The default becomes `team`, labelled 按群聊 / By group chat: direct conversations in one group and each Room in its own, dated inside. That is what the expanded sidebar draws today. Desktop, collapsed peek and phone drawer then agree.
 

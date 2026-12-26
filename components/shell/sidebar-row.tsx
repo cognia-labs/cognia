@@ -33,6 +33,8 @@ export interface SidebarRowProps extends Omit<
    * headers): those read as headings — bold, no fill — not as a choice.
    */
   highlight?: boolean
+  /** Rows the tint travels between. Two selections on screen at once need two. */
+  highlightGroup?: string
   /** Before the icon slot: a disclosure chevron for collapsible rows. */
   leading?: ReactNode
   /** Leading glyph — an icon, an avatar, a chevron. */
@@ -56,6 +58,7 @@ export function SidebarRow({
   pending,
   onClick,
   highlight = true,
+  highlightGroup = SIDEBAR_SELECTION_GROUP,
   leading,
   icon,
   label,
@@ -96,7 +99,7 @@ export function SidebarRow({
       )}
     >
       <MotionSelectionIndicator
-        groupId={SIDEBAR_SELECTION_GROUP}
+        groupId={highlightGroup}
         active={active && highlight}
         className="absolute inset-0 rounded-md bg-primary/10"
       />

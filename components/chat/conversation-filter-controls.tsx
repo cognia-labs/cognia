@@ -8,7 +8,9 @@
  * filter chip rendering for the chat sidebar.
  */
 import {
+  ArrowDownIcon,
   ArrowDownUpIcon,
+  ArrowUpIcon,
   BookmarkIcon,
   BookmarkPlusIcon,
   BotIcon,
@@ -21,6 +23,8 @@ import {
   FilterIcon,
   FolderTreeIcon,
   LayersIcon,
+  PinIcon,
+  PinOffIcon,
   RotateCcwIcon,
   SaveIcon,
   SettingsIcon,
@@ -144,6 +148,7 @@ export type ConversationFilterViewModel = Pick<
   | "search"
   | "options"
   | "views"
+  | "pinnedViews"
   | "activeView"
   | "activeViewDrift"
   | "hiddenViewIds"
@@ -159,7 +164,7 @@ export type ConversationFilterViewModel = Pick<
  * app's locale instead of whichever one the view happened to be created in.
  * Custom views carry the user's own words and are shown verbatim.
  */
-function useViewLabel() {
+export function useConversationViewLabel() {
   const t = useTranslations("conversationFilters")
   return useCallback(
     (view: Pick<ResolvedConversationView, "name" | "builtIn">) =>
@@ -504,15 +509,7 @@ export function ConversationFilterMenu({
         suggested={model.suggestedViewDimensions}
         onSave={model.actions.saveView}
       />
-      <ManageViewsDialog
-        open={manageOpen}
-        onOpenChange={setManageOpen}
-        views={model.views}
-        hiddenViewIds={model.hiddenViewIds}
-        onRename={model.actions.renameView}
-        onRemove={model.actions.removeView}
-        onRestore={model.actions.restoreView}
-      />
+      <ManageConversationViewsDialog open={manageOpen} onOpenChange={setManageOpen} model={model} />
     </>
   )
 }
@@ -639,10 +636,18 @@ function FilterDropdown({
   onManageViews,
 }: ShellProps & { side: NonNullable<ConversationFilterMenuProps["side"]> }) {
   const t = useTranslations("conversationFilters")
-  const labelOf = useViewLabel()
-  const { activeFilters, views, activeView, activeViewDrift, suggestedViewDimensions, actions } =
-    model
+  const labelOf = useConversationViewLabel()
+  const {
+    activeFilters,
+    views,
+    pinnedViews,
+    activeView,
+    activeViewDrift,
+    suggestedViewDimensions,
+    actions,
+  } = model
   const modified = activeViewDrift.length > 0
+  const activePinned = pinnedViews.some((view) => view.id === activeView?.id)
   // Saving is only meaningful when something is worth pinning; sitting inside
   // an unmodified view means it is already saved.
   const canSave = suggestedViewDimensions.length > 0 && !(activeView && !modified)
@@ -718,9 +723,20 @@ function FilterDropdown({
                     )}
                   </>
                 ) : null}
-                <DropdownMenuItem onSelect={actions.clearView}>
+                <DropdownMenuItem
+                  onSelect={() => actions.setViewPinned(activeView.id, !activePinned)}
+                  data-testid={`${testId}-view-pin`}
+                >
+                  {activePinned ? (
+                    <PinOffIcon className="size-4" />
+                  ) : (
+                    <PinIcon className="size-4" />
+                  )}
+                  {activePinned ? t("views.unpin") : t("views.pin")}
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={actions.leaveView} data-testid={`${testId}-view-leave`}>
                   <XIcon className="size-4" />
-                  {t("views.clear")}
+                  {t("views.leave")}
                 </DropdownMenuItem>
               </>
             ) : null}
@@ -879,10 +895,18 @@ function DrawerFacets({ model, testId }: Pick<ShellProps, "model" | "testId">) {
 
 function FilterDrawer({ model, triggerClassName, testId, onSaveView, onManageViews }: ShellProps) {
   const t = useTranslations("conversationFilters")
-  const labelOf = useViewLabel()
-  const { activeFilters, views, activeView, activeViewDrift, suggestedViewDimensions, actions } =
-    model
+  const labelOf = useConversationViewLabel()
+  const {
+    activeFilters,
+    views,
+    pinnedViews,
+    activeView,
+    activeViewDrift,
+    suggestedViewDimensions,
+    actions,
+  } = model
   const modified = activeViewDrift.length > 0
+  const activePinned = pinnedViews.some((view) => view.id === activeView?.id)
   const [open, setOpen] = useState(false)
   const canSave = suggestedViewDimensions.length > 0 && !(activeView && !modified)
   return (
@@ -965,19 +989,43 @@ function FilterDrawer({ model, triggerClassName, testId, onSaveView, onManageVie
                   })}
                 </div>
               )}
-              {activeView && modified ? (
-                // Same two exits the desktop menu offers, at touch size.
-                <div className="flex gap-2">
+              {activeView ? (
+                // What the desktop menu offers for the current view, at touch size.
+                <div className="flex flex-wrap gap-2">
                   <Button
                     size="xs"
                     variant="outline"
-                    onClick={actions.revertView}
-                    data-testid={`${testId}-view-revert`}
+                    onClick={() => actions.setViewPinned(activeView.id, !activePinned)}
+                    data-testid={`${testId}-view-pin`}
                   >
-                    <RotateCcwIcon className="size-3.5" />
-                    {t("views.revert")}
+                    {activePinned ? (
+                      <PinOffIcon className="size-3.5" />
+                    ) : (
+                      <PinIcon className="size-3.5" />
+                    )}
+                    {activePinned ? t("views.unpin") : t("views.pin")}
                   </Button>
-                  {activeView.builtIn ? null : (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={actions.leaveView}
+                    data-testid={`${testId}-view-leave`}
+                  >
+                    <XIcon className="size-3.5" />
+                    {t("views.leave")}
+                  </Button>
+                  {modified ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={actions.revertView}
+                      data-testid={`${testId}-view-revert`}
+                    >
+                      <RotateCcwIcon className="size-3.5" />
+                      {t("views.revert")}
+                    </Button>
+                  ) : null}
+                  {activeView.builtIn || !modified ? null : (
                     <Button
                       size="xs"
                       variant="outline"
@@ -1024,10 +1072,11 @@ function SaveViewDialog({
   onOpenChange: (open: boolean) => void
   /** Dimensions the current state has moved off its defaults — pre-ticked. */
   suggested: readonly ConversationViewDimension[]
-  onSave: (name: string, dimensions: readonly ConversationViewDimension[]) => string | null
+  onSave: ConversationFilterViewModel["actions"]["saveView"]
 }) {
   const t = useTranslations("conversationFilters")
   const [name, setName] = useState("")
+  const [pinned, setPinned] = useState(false)
   const [rejected, setRejected] = useState(false)
   const [picked, setPicked] = useState<readonly ConversationViewDimension[]>(suggested)
   // Reset the draft each time the dialog opens — derived from `open` at the
@@ -1036,6 +1085,7 @@ function SaveViewDialog({
   if (seenOpen !== open) {
     setSeenOpen(open)
     setName("")
+    setPinned(false)
     setRejected(false)
     // Whatever the user has moved is presumably why they are saving; starting
     // from an empty set makes them re-state what is already on screen.
@@ -1046,7 +1096,7 @@ function SaveViewDialog({
       on ? [...current, dimension] : current.filter((entry) => entry !== dimension)
     )
   const submit = () => {
-    const id = onSave(name, picked)
+    const id = onSave(name, picked, { pinned })
     if (id) onOpenChange(false)
     else setRejected(true)
   }
@@ -1103,6 +1153,14 @@ function SaveViewDialog({
               </label>
             ))}
           </fieldset>
+          <label className="flex items-center gap-2 border-t pt-3 text-sm">
+            <Checkbox
+              checked={pinned}
+              onCheckedChange={(checked) => setPinned(checked === true)}
+              data-testid="conversation-view-save-pin"
+            />
+            <span>{t("views.pin")}</span>
+          </label>
           {rejected ? (
             <p className="text-xs text-destructive" role="alert">
               {t("views.saveRejected")}
@@ -1122,25 +1180,17 @@ function SaveViewDialog({
   )
 }
 
-function ManageViewsDialog({
+export function ManageConversationViewsDialog({
   open,
   onOpenChange,
-  views,
-  hiddenViewIds,
-  onRename,
-  onRemove,
-  onRestore,
+  model: { views, pinnedViews, hiddenViewIds, actions },
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
-  views: ConversationFilterViewModel["views"]
-  hiddenViewIds: readonly string[]
-  onRename: (id: string, name: string) => void
-  onRemove: (id: string) => void
-  onRestore: (id: string) => void
+  model: Pick<ConversationFilterViewModel, "views" | "pinnedViews" | "hiddenViewIds" | "actions">
 }) {
   const t = useTranslations("conversationFilters")
-  const labelOf = useViewLabel()
+  const labelOf = useConversationViewLabel()
   const hidden = useMemo(
     () => BUILT_IN_CONVERSATION_VIEWS.filter((view) => hiddenViewIds.includes(view.id)),
     [hiddenViewIds]
@@ -1155,17 +1205,57 @@ function ManageViewsDialog({
           <DialogTitle>{t("views.manageTitle")}</DialogTitle>
           <DialogDescription>{t("views.manageDescription")}</DialogDescription>
         </DialogHeader>
-        <ul className="flex max-h-[60vh] flex-col gap-1 overflow-y-auto">
+        <ul className="flex max-h-[45vh] flex-col gap-1 overflow-y-auto">
           {views.map((view) => (
             <ViewRow
               key={view.id}
               view={view}
               label={labelOf(view)}
-              onRename={onRename}
-              onRemove={onRemove}
+              pinned={pinnedViews.some((entry) => entry.id === view.id)}
+              onPin={actions.setViewPinned}
+              onRename={actions.renameView}
+              onRemove={actions.removeView}
             />
           ))}
         </ul>
+        {pinnedViews.length > 1 ? (
+          <div className="flex flex-col gap-1 border-t pt-3">
+            <p className="text-xs text-muted-foreground">{t("views.pinnedOrder")}</p>
+            <ol
+              className="flex max-h-[25vh] flex-col overflow-y-auto"
+              data-testid="conversation-view-pinned-order"
+            >
+              {pinnedViews.map((view, index) => {
+                const name = labelOf(view)
+                return (
+                  <li key={view.id} className="flex items-center gap-1 px-1">
+                    <span className="flex-1 truncate text-sm">{name}</span>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="size-9 shrink-0 text-muted-foreground"
+                      disabled={index === 0}
+                      aria-label={t("views.moveEarlierNamed", { name })}
+                      onClick={() => actions.movePinnedView(view.id, -1)}
+                    >
+                      <ArrowUpIcon className="size-4" />
+                    </Button>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="size-9 shrink-0 text-muted-foreground"
+                      disabled={index === pinnedViews.length - 1}
+                      aria-label={t("views.moveLaterNamed", { name })}
+                      onClick={() => actions.movePinnedView(view.id, 1)}
+                    >
+                      <ArrowDownIcon className="size-4" />
+                    </Button>
+                  </li>
+                )
+              })}
+            </ol>
+          </div>
+        ) : null}
         {hidden.length > 0 ? (
           // Built-ins are code, not data: they are hidden rather than deleted,
           // so there has to be somewhere to put them back from.
@@ -1177,7 +1267,7 @@ function ManageViewsDialog({
                   key={view.id}
                   size="xs"
                   variant="outline"
-                  onClick={() => onRestore(view.id)}
+                  onClick={() => actions.restoreView(view.id)}
                   aria-label={t("views.restore", { name: labelOf(view) })}
                   data-testid={`conversation-view-restore-${view.id}`}
                 >
@@ -1201,11 +1291,15 @@ function ManageViewsDialog({
 function ViewRow({
   view,
   label,
+  pinned,
+  onPin,
   onRename,
   onRemove,
 }: {
   view: ResolvedConversationView
   label: string
+  pinned: boolean
+  onPin: (id: string, pinned: boolean) => void
   onRename: (id: string, name: string) => void
   onRemove: (id: string) => void
 }) {
@@ -1216,6 +1310,20 @@ function ViewRow({
     if (next && next !== label) onRename(view.id, next)
     else setDraft(label)
   }
+  const pinButton = (
+    <Button
+      size="icon"
+      variant="ghost"
+      className={cn("size-9 shrink-0", pinned ? "text-primary" : "text-muted-foreground")}
+      aria-pressed={pinned}
+      aria-label={t("views.pinNamed", { name: label })}
+      title={pinned ? t("views.unpin") : t("views.pin")}
+      onClick={() => onPin(view.id, !pinned)}
+      data-testid={`conversation-view-pin-${view.id}`}
+    >
+      <PinIcon className={cn("size-4", pinned && "fill-current")} />
+    </Button>
+  )
   // A built-in's name is a translation key, so it cannot be edited in place —
   // renaming it would either break the key or strand the row in one locale.
   if (view.builtIn) {
@@ -1223,6 +1331,7 @@ function ViewRow({
       <li className="flex items-center gap-2 px-1">
         <span className="flex-1 truncate text-sm">{label}</span>
         <span className="shrink-0 text-2xs text-muted-foreground">{t("views.builtInBadge")}</span>
+        {pinButton}
         <Button
           size="icon"
           variant="ghost"
@@ -1256,6 +1365,7 @@ function ViewRow({
         aria-label={t("views.rename", { name: label })}
         className="h-9"
       />
+      {pinButton}
       <Button
         size="icon"
         variant="ghost"
@@ -1436,8 +1546,48 @@ export interface ConversationFilterChipsProps {
   shown: number
   /** Conversations in this view before filters — the denominator. */
   total: number
+  /** This surface draws the pinned views, which already name and highlight the one in effect. */
+  pinnedViewsShown?: boolean
   className?: string
   testId?: string
+}
+
+/**
+ * What the chips have left to say. A view in effect explains its own filters
+ * and sort by its name, and one drawn above the list needs no chip for that
+ * name either: its row says "modified" too, and a press on it is the way back.
+ */
+function filterChipParts(
+  {
+    activeFilters,
+    sortBy,
+    activeView,
+    activeViewDrift,
+    pinnedViews,
+  }: Pick<
+    ConversationFilterViewModel,
+    "activeFilters" | "sortBy" | "activeView" | "activeViewDrift" | "pinnedViews"
+  >,
+  pinnedViewsShown: boolean
+) {
+  const inEffect = activeViewDrift.length === 0 ? activeView : undefined
+  const named = pinnedViewsShown && pinnedViews.some((view) => view.id === activeView?.id)
+  const drawn = named ? inEffect?.overlay : undefined
+  return {
+    view: activeView != null && !named,
+    sort: sortBy !== DEFAULT_CONVERSATION_SORT_BY && !drawn?.sortBy,
+    filters: activeFilters > 0 && !drawn?.filters,
+    facets: !inEffect?.overlay.filters,
+  }
+}
+
+/** Whether {@link ConversationFilterChips} would draw anything. */
+export function conversationFilterChipsVisible(
+  model: Parameters<typeof filterChipParts>[0],
+  pinnedViewsShown = false
+): boolean {
+  const parts = filterChipParts(model, pinnedViewsShown)
+  return parts.view || parts.sort || parts.filters
 }
 
 /** How many facet values a chip names before collapsing the rest into "+N". */
@@ -1460,15 +1610,16 @@ export function ConversationFilterChips({
   model,
   shown,
   total,
+  pinnedViewsShown = false,
   className,
   testId = "conversation-filter-chips",
 }: ConversationFilterChipsProps) {
   const t = useTranslations("conversationFilters")
-  const labelOf = useViewLabel()
-  const { filters, activeFilters, sortBy, activeView, activeViewDrift, actions } = model
-  const sortPinned = sortBy !== DEFAULT_CONVERSATION_SORT_BY
+  const labelOf = useConversationViewLabel()
+  const { filters, sortBy, activeView, activeViewDrift, actions } = model
   const modified = activeViewDrift.length > 0
-  if (activeFilters === 0 && !sortPinned && !activeView) return null
+  const parts = filterChipParts(model, pinnedViewsShown)
+  if (!parts.view && !parts.sort && !parts.filters) return null
 
   const chips: ReactNode[] = []
   // Inside a view, its name replaces the facet-by-facet breakdown — that is
@@ -1476,32 +1627,31 @@ export function ConversationFilterChips({
   // chip says so and offers the way back, rather than silently dropping the
   // view and leaving them to work out which of ten facets moved.
   if (activeView && !modified) {
-    chips.push(
-      <FilterChip
-        key="view"
-        icon={BookmarkIcon}
-        label={labelOf(activeView)}
-        removeLabel={t("views.clear")}
-        onRemove={actions.clearView}
-      />
-    )
-  } else if (activeView) {
+    if (parts.view)
+      chips.push(
+        <FilterChip
+          key="view"
+          icon={BookmarkIcon}
+          label={labelOf(activeView)}
+          removeLabel={t("views.leave")}
+          onRemove={actions.leaveView}
+        />
+      )
+  } else if (parts.view && activeView) {
     chips.push(
       <FilterChip
         key="view"
         icon={BookmarkIcon}
         label={t("views.modifiedChip", { name: labelOf(activeView) })}
         title={t("views.revert")}
-        removeLabel={t("views.clear")}
-        onRemove={actions.clearView}
+        removeLabel={t("views.leave")}
+        onRemove={actions.leaveView}
         onClick={actions.revertView}
         testId={`${testId}-view-modified`}
       />
     )
   }
-  if (activeView && !modified) {
-    // Nothing more to say: every facet on screen is the view's own.
-  } else {
+  if (parts.facets) {
     for (const key of CONVERSATION_FILTER_TOGGLES) {
       if (!filters[key]) continue
       const label = t(`filters.options.${key}`)
@@ -1566,14 +1716,14 @@ export function ConversationFilterChips({
 
   return (
     <div className={cn("flex flex-wrap items-center gap-1", className)} data-testid={testId}>
-      {sortPinned ? (
+      {parts.sort ? (
         <span className="inline-flex items-center gap-1 rounded-pill bg-muted px-2 py-0.5 text-2xs text-muted-foreground">
           <ArrowDownUpIcon className="size-2.5" aria-hidden />
           {t(`sort.options.${sortBy}`)}
         </span>
       ) : null}
       {chips}
-      {activeFilters > 0 ? (
+      {parts.filters ? (
         <>
           <span
             className="ml-auto text-2xs text-muted-foreground tabular-nums"

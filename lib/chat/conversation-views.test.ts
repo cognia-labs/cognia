@@ -5,16 +5,21 @@ import { resolveConversationSearchOptions } from "@/lib/chat/conversation-search
 import {
   BUILT_IN_CONVERSATION_VIEWS,
   BUILT_IN_VIEW_IDS,
-  applyConversationView,
+  applyConversationViewOverlay,
   captureConversationViewOverlay,
   conversationViewDrift,
   conversationViewIsActive,
   conversationViewOverlayIsEmpty,
+  movePinnedConversationView,
+  pinnedConversationViews,
   removeConversationView,
   renameConversationView,
   resolveConversationViews,
+  savedConversationViewOrigin,
   setBuiltInViewHidden,
+  setConversationViewPinned,
   suggestedConversationViewDimensions,
+  switchConversationView,
   toStoredConversationView,
   upsertConversationView,
   type ConversationViewState,
@@ -164,24 +169,115 @@ describe("conversationViewDrift", () => {
   })
 })
 
-describe("applyConversationView", () => {
+describe("applyConversationViewOverlay", () => {
   it("splits the write by where the state lives", () => {
-    const v = view({
-      overlay: {
-        filters: resolveConversationFilters({ unread: true }),
-        sortBy: "unread",
-        search: { workspace: "all" },
-      },
+    const applied = applyConversationViewOverlay({
+      filters: resolveConversationFilters({ unread: true }),
+      sortBy: "unread",
+      search: { workspace: "all" },
     })
-    const applied = applyConversationView(v)
     expect(applied.filters?.unread).toBe(true)
     expect(applied.settings).toEqual({ sortBy: "unread", search: { workspace: "all" } })
   })
 
   it("leaves filters alone — not cleared — when the view does not pin them", () => {
-    const applied = applyConversationView(view({ overlay: { sortBy: "title" } }))
+    const applied = applyConversationViewOverlay({ sortBy: "title" })
     expect(applied.filters).toBeUndefined()
     expect(applied.settings).toEqual({ sortBy: "title" })
+  })
+})
+
+describe("switchConversationView", () => {
+  const none = resolveConversationFilters(undefined)
+  const unread = resolveConversationFilters({ unread: true })
+  const pinned = resolveConversationFilters({ pinned: true })
+  const unreadView = view({ id: "unread", overlay: { filters: unread, sortBy: "unread" } })
+  const createdView = view({ id: "created", overlay: { sortBy: "created", groupBy: "date" } })
+
+  it("remembers what the view replaced, and nothing it left alone", () => {
+    expect(switchConversationView(unreadView, state({ filters: pinned }))).toEqual({
+      overlay: { filters: unread, sortBy: "unread" },
+      origin: { filters: pinned, sortBy: "recent" },
+    })
+  })
+
+  it("puts exactly that back on the way out", () => {
+    const { origin } = switchConversationView(unreadView, state({ filters: pinned }))
+    expect(
+      switchConversationView(null, state({ filters: unread, sortBy: "unread" }), origin)
+    ).toEqual({ overlay: { filters: pinned, sortBy: "recent" }, origin: {} })
+  })
+
+  it("takes the first view's settings away when another follows it", () => {
+    const { origin } = switchConversationView(unreadView, state())
+    const next = switchConversationView(
+      createdView,
+      state({ filters: unread, sortBy: "unread" }),
+      origin
+    )
+    // Not still narrowed to unread conversations.
+    expect(next.overlay).toEqual({ filters: none, sortBy: "created", groupBy: "date" })
+    // Leaving the second one goes back to before the first.
+    expect(next.origin).toEqual({ sortBy: "recent", groupBy: "workspace" })
+  })
+
+  it("keeps the origin when the view the list is in is applied again", () => {
+    const { origin } = switchConversationView(unreadView, state())
+    expect(
+      switchConversationView(unreadView, state({ filters: pinned, sortBy: "title" }), origin)
+    ).toEqual({ overlay: { filters: unread, sortBy: "unread" }, origin })
+  })
+
+  it("restores the whole search reach, not only the axes a view names", () => {
+    const wide = view({ overlay: { search: { workspace: "all" } } })
+    const before = resolveConversationSearchOptions({ search: { content: true } })
+    expect(switchConversationView(wide, state({ search: before })).origin).toEqual({
+      search: before,
+    })
+  })
+})
+
+describe("savedConversationViewOrigin", () => {
+  const none = resolveConversationFilters(undefined)
+  const unread = resolveConversationFilters({ unread: true })
+
+  it("leads out of a freshly saved view to an unfiltered list", () => {
+    // A sort is a standing preference: leaving must not reset it to a default.
+    expect(savedConversationViewOrigin({ filters: unread, sortBy: "title" })).toEqual({
+      filters: none,
+    })
+    expect(savedConversationViewOrigin({ sortBy: "title" })).toEqual({})
+  })
+
+  it("keeps what the view it was saved from had replaced", () => {
+    const from = { sortBy: "recent" as const, filters: unread }
+    expect(savedConversationViewOrigin({ filters: none }, from)).toEqual(from)
+  })
+})
+
+describe("pinned views", () => {
+  const views = ["a", "b", "c"].map((id) => view({ id }))
+
+  it("follows the user's order and skips ids that name no view, once each", () => {
+    const ids = (pinned: unknown) =>
+      pinnedConversationViews(views, pinned as string[]).map((entry) => entry.id)
+    expect(ids(["c", "gone", "a", "c"])).toEqual(["c", "a"])
+    expect(ids(undefined)).toEqual([])
+    expect(ids("a")).toEqual([])
+  })
+
+  it("pins at the end, once, and unpins", () => {
+    expect(setConversationViewPinned(undefined, "a", true)).toEqual(["a"])
+    expect(setConversationViewPinned(["b"], "a", true)).toEqual(["b", "a"])
+    expect(setConversationViewPinned(["a", "b"], "a", true)).toEqual(["a", "b"])
+    expect(setConversationViewPinned(["a", "b"], "a", false)).toEqual(["b"])
+  })
+
+  it("moves among the views on screen, past an id that is not", () => {
+    expect(movePinnedConversationView(["a", "gone", "b"], ["a", "b"], "b", -1)).toEqual(["b", "a"])
+    expect(movePinnedConversationView(["a", "b"], ["a", "b"], "a", -1)).toBeNull()
+    expect(movePinnedConversationView(["a", "b"], ["a", "b"], "b", 1)).toBeNull()
+    expect(movePinnedConversationView(["a", "b"], ["a", "b"], "c", 1)).toBeNull()
   })
 })
 

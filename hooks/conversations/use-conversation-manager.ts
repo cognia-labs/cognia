@@ -33,7 +33,11 @@ import type {
 import { loggers } from "@cognia/logging"
 
 import { createRowDecorations } from "@/components/desktop/channel-list/row-decorations"
-import { useConversationFilterController } from "@/hooks/chat/use-conversation-filter-controller"
+import {
+  resolveConversationSidebarPatch,
+  useConversationFilterController,
+  type ConversationSidebarPatch,
+} from "@/hooks/chat/use-conversation-filter-controller"
 import {
   useConversationDayClock,
   useConversationListModel,
@@ -87,8 +91,8 @@ export function useConversationManager({ query }: { query: string }) {
   const storedFilters = useConversationManagerStore((s) => s.filters)
   const setFilters = useConversationManagerStore((s) => s.setFilters)
   const resetFilters = useConversationManagerStore((s) => s.resetFilters)
-  const activeViewId = useConversationManagerStore((s) => s.activeViewId)
-  const setActiveViewId = useConversationManagerStore((s) => s.setActiveViewId)
+  const activeView = useConversationManagerStore((s) => s.activeView)
+  const setActiveView = useConversationManagerStore((s) => s.setActiveView)
 
   const {
     sessions,
@@ -132,14 +136,18 @@ export function useConversationManager({ query }: { query: string }) {
     [sidebarSettings, sortBy, searchContent]
   )
   const savePageSettings = useCallback(
-    (patch: Partial<ConversationSidebarSettings>) => {
+    (change: ConversationSidebarPatch) => {
+      const patch = resolveConversationSidebarPatch(change, sidebarSettingsRef.current)
+      if (!patch) return
       // Grouping does not apply to a flat table; the page's own fields stay
       // here; anything else (saved views, hidden built-ins) is the profile's.
       const { sortBy: nextSort, search, groupBy: _groupBy, ...shared } = patch
       if (nextSort) setSortBy(nextSort)
       if (search && typeof search.content === "boolean") setSearchContent(search.content)
       if (Object.keys(shared).length > 0) {
-        void saveSettings({ conversationSidebar: { ...sidebarSettingsRef.current, ...shared } })
+        // Advanced here, not on the store's echo: the next change starts from it.
+        sidebarSettingsRef.current = { ...sidebarSettingsRef.current, ...shared }
+        void saveSettings({ conversationSidebar: sidebarSettingsRef.current })
       }
     },
     [saveSettings, setSortBy, setSearchContent]
@@ -149,10 +157,10 @@ export function useConversationManager({ query }: { query: string }) {
       filters: storedFilters,
       setFilters,
       reset: resetFilters,
-      activeViewId,
-      setActiveViewId,
+      activeView,
+      setActiveView,
     }),
-    [storedFilters, setFilters, resetFilters, activeViewId, setActiveViewId]
+    [storedFilters, setFilters, resetFilters, activeView, setActiveView]
   )
 
   const workspaceGroups = useMemo(

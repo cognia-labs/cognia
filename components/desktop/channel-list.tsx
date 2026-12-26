@@ -226,7 +226,6 @@ import {
 } from "@/lib/chat/conversation-grouping"
 import {
   CONVERSATION_SORT_BY_OPTIONS,
-  DEFAULT_CONVERSATION_SORT_BY,
   resolveConversationSortBy,
   sortSupportsDateBuckets,
   sortSupportsManualOrder,
@@ -235,9 +234,15 @@ import {
   ConversationFilterChips,
   ConversationFilterMenu,
   ConversationSearchScopeControl,
+  conversationFilterChipsVisible,
 } from "@/components/chat/conversation-filter-controls"
 import { NeedsYouElsewhere } from "@/components/chat/needs-you-elsewhere"
-import { useConversationFilterController } from "@/hooks/chat/use-conversation-filter-controller"
+import { ChannelListPinnedViews } from "./channel-list/pinned-views"
+import {
+  resolveConversationSidebarPatch,
+  useConversationFilterController,
+  type ConversationSidebarPatch,
+} from "@/hooks/chat/use-conversation-filter-controller"
 import { useOpenContentHit } from "@/hooks/chat/use-open-content-hit"
 import { resolveSessionModelIdentity, sessionModelLabels } from "@/lib/chat/session-model-identity"
 import { recordedRuntimeRef, useSessionModelLanes } from "@/hooks/chat/use-session-model-lanes"
@@ -1040,7 +1045,9 @@ function ChannelListBodyImpl({
     }
   }, [sidebarSettings])
   const saveSidebarSettings = useCallback(
-    (patch: Partial<ConversationSidebarSettings>) => {
+    (change: ConversationSidebarPatch) => {
+      const patch = resolveConversationSidebarPatch(change, sidebarSettingsRef.current)
+      if (!patch) return
       const next = { ...sidebarSettingsRef.current, ...patch }
       // Advance the merge base before the async store write resolves. A user
       // can reopen the menu and toggle another option immediately; merging
@@ -2493,10 +2500,7 @@ function ChannelListBodyImpl({
   const searchReachVisible = searching && (merged ? searchControlsFolded : searchExpanded)
   // Filter chips self-hide when nothing is set; this is the same predicate so
   // the chrome block (and its divider) only renders when a chip could.
-  const chipsVisible =
-    activeFilters > 0 ||
-    filterController.activeView != null ||
-    sortBy !== DEFAULT_CONVERSATION_SORT_BY
+  const chipsVisible = conversationFilterChipsVisible(filterController, true)
   // The status lines under the field (content-search hints) are chrome too.
   const searchStatusVisible = contentBelowMinQuery || (contentTruncated && query.trim().length > 0)
   // Everything under the field slot that is not the field: the archived chip,
@@ -2836,6 +2840,7 @@ function ChannelListBodyImpl({
         // everything is not "your filters matched nothing".
         shown={renderedOrderedIds.length}
         total={total}
+        pinnedViewsShown
         className="px-3 pb-2"
         testId="channel-list-filter-chips"
       />
@@ -2886,6 +2891,7 @@ function ChannelListBodyImpl({
   )
   const searchChrome = (
     <>
+      <ChannelListPinnedViews model={filterController} />
       {/* The Sheet's field is a permanent row — there is no rail morph on
           this path, only the field's own expanded fold above. */}
       {searchFieldRow}
@@ -2954,6 +2960,7 @@ function ChannelListBodyImpl({
               // collapse button. With a bar, its own toggle segment does it.
               collapseToggle={headerOutlet === null}
             />
+            <ChannelListPinnedViews model={filterController} />
             {/* The search row heads the conversation list it narrows; the
                 secondary chrome it can surface (archived chip, filter chips,
                 the bulk bar, status hints) slides open right under it instead

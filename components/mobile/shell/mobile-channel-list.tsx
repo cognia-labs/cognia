@@ -105,7 +105,12 @@ import { useConversationAttention } from "@/hooks/chat/use-conversation-attentio
 import { useOpenContentHit } from "@/hooks/chat/use-open-content-hit"
 import { conversationRowAttention } from "@/lib/chat/conversation-attention"
 import { contentHitsBySession, NO_CONTENT_HITS } from "@/lib/chat/search/content-hits"
-import { useConversationFilterController } from "@/hooks/chat/use-conversation-filter-controller"
+import {
+  resolveConversationSidebarPatch,
+  useConversationFilterController,
+  type ConversationSidebarPatch,
+} from "@/hooks/chat/use-conversation-filter-controller"
+import { enqueueConversationSidebarWrite } from "@/hooks/shell/use-ordered-teams"
 import {
   CONVERSATION_GROUP_AXIS_ICON,
   CONVERSATION_UNGROUPED_LABEL_KEY,
@@ -146,7 +151,6 @@ import type {
   Character,
   ChatSession,
   ConversationSidebarDensity,
-  ConversationSidebarSettings,
   SessionFolder,
   Team,
 } from "@cognia/agent-config-types"
@@ -170,6 +174,7 @@ import {
 import { MobileChannelRowActions } from "./mobile-channel-row-actions"
 import { ConversationDeleteConfirm } from "@/components/chat/conversation-delete-confirm"
 import { MobileChannelSearchField } from "./mobile-channel-search-field"
+import { MobilePinnedViews } from "./mobile-pinned-views"
 
 
 export interface MobileChannelListProps {
@@ -344,7 +349,6 @@ function MobileChannelListBody({
   const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)
   const { sessionRuntimeRefs, defaultRuntimeRef, agentNameOf, agentDefaultOf } =
     useSessionModelLanes()
-  const saveSettings = useSettingsStore((s) => s.save)
   const density: ConversationSidebarDensity = sidebarSettings?.density ?? "comfortable"
   const showPreview = sidebarSettings?.showPreview ?? false
   const showTimestamps = sidebarSettings?.showTimestamps ?? true
@@ -359,12 +363,14 @@ function MobileChannelListBody({
     () => resolveConversationSidebarMetadata(sidebarSettings),
     [sidebarSettings]
   )
-  // The mobile list has no optimistic save queue: merge the patch into the
-  // settings the store currently holds and write straight through.
+  // The mobile list has no optimistic copy of the settings: each patch is
+  // merged into the stored ones when its turn to be written comes.
   const saveSidebarSettings = useCallback(
-    (patch: Partial<ConversationSidebarSettings>) =>
-      void saveSettings({ conversationSidebar: { ...sidebarSettings, ...patch } }),
-    [saveSettings, sidebarSettings]
+    (patch: ConversationSidebarPatch) =>
+      void enqueueConversationSidebarWrite((current) =>
+        resolveConversationSidebarPatch(patch, current)
+      ),
+    []
   )
 
   const characterById = useMemo(() => {
@@ -597,11 +603,11 @@ function MobileChannelListBody({
   }, [query, projects.length])
   const widenSearch = useCallback(
     (patch: Partial<ResolvedConversationSearchOptions>) => {
-      saveSidebarSettings({
-        search: { ...resolveConversationSearchOptions(sidebarSettings), ...patch },
-      })
+      saveSidebarSettings((current) => ({
+        search: { ...resolveConversationSearchOptions(current), ...patch },
+      }))
     },
-    [saveSidebarSettings, sidebarSettings]
+    [saveSidebarSettings]
   )
   // Each axis the search scope leaves closed, offered as one tap — the same
   // rule as the desktop sidebar.
@@ -1168,6 +1174,7 @@ function MobileChannelListBody({
             testId="mobile-channel-filter"
           />
         </div>
+        <MobilePinnedViews model={filterController} />
       </div>
 
       <ConversationFilterChips
@@ -1176,6 +1183,7 @@ function MobileChannelListBody({
         // the desktop sidebar.
         shown={visibleCount}
         total={total}
+        pinnedViewsShown
         className="shrink-0 border-b border-border px-3 py-1.5"
         testId="mobile-channel-filter-chips"
       />

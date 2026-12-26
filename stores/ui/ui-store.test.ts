@@ -215,27 +215,22 @@ describe("useUIStore", () => {
     })
   })
 
-  describe("activeConversationViewId", () => {
-    it("defaults to no view and round-trips a selection", () => {
-      const { result } = renderHook(() => useUIStore())
-      expect(result.current.activeConversationViewId).toBeNull()
-      act(() => result.current.setActiveConversationViewId("builtin:unread"))
-      expect(result.current.activeConversationViewId).toBe("builtin:unread")
-      act(() => result.current.setActiveConversationViewId(null))
-      expect(result.current.activeConversationViewId).toBeNull()
-    })
-
-    it("does not re-emit for the same id", () => {
-      // The chip and the filter menu both subscribe; a no-op write would
-      // re-render them on every unrelated store touch.
-      const { result } = renderHook(() => useUIStore())
-      act(() => result.current.setActiveConversationViewId("v1"))
-      const before = useUIStore.getState()
-      act(() => result.current.setActiveConversationViewId("v1"))
-      expect(useUIStore.getState()).toBe(before)
-      // The store is shared across tests in this file and persists — leave it
-      // as found so the partialize assertion below is not order-dependent.
-      act(() => result.current.setActiveConversationViewId(null))
+  describe("activeConversationView", () => {
+    it("defaults to no view, and keeps what the view replaced across a reload", async () => {
+      expect(useUIStore.getState().activeConversationView).toBeNull()
+      const active = { id: "builtin:unread", origin: { sortBy: "recent" as const } }
+      act(() => useUIStore.getState().setActiveConversationView(active))
+      flushPendingPersistWrites()
+      const saved = window.localStorage.getItem("cognia-ui")!
+      act(() => useUIStore.getState().setActiveConversationView(null))
+      expect(useUIStore.getState().activeConversationView).toBeNull()
+      flushPendingPersistWrites()
+      window.localStorage.setItem("cognia-ui", saved)
+      await useUIStore.persist.rehydrate()
+      expect(useUIStore.getState().activeConversationView).toEqual(active)
+      // The store is shared across tests in this file and persists: leave it as
+      // found so the partialize assertion below is not order-dependent.
+      act(() => useUIStore.getState().setActiveConversationView(null))
     })
   })
 
@@ -286,7 +281,7 @@ describe("useUIStore", () => {
         collapsedFolderIds: [],
         groupCollapseOverrides: {},
         conversationFilters: EMPTY_CONVERSATION_FILTERS,
-        activeConversationViewId: null,
+        activeConversationView: null,
         guildRailCollapsed: true,
         statusBarCollapsed: true,
         webTitleBarEnabled: true,

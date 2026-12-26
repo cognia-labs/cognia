@@ -236,6 +236,7 @@ let conversationFilters: Record<string, unknown> = {
 }
 const setConversationFilters = jest.fn()
 const resetConversationFilters = jest.fn()
+const setActiveConversationView = jest.fn()
 jest.mock("@/stores/ui", () => ({
   useUIStore: <T,>(selector: (s: Record<string, unknown>) => T): T => {
     const react = jest.requireActual<typeof import("react")>("react")
@@ -261,6 +262,8 @@ jest.mock("@/stores/ui", () => ({
       conversationFilters,
       setConversationFilters,
       resetConversationFilters,
+      activeConversationView: null,
+      setActiveConversationView,
     })
   },
 }))
@@ -268,13 +271,21 @@ jest.mock("@/stores/ui", () => ({
 // Behavior prefs default to today's behavior; tests override as needed.
 let conversationSidebar: Record<string, unknown> | null = null
 const saveSettings = jest.fn()
-jest.mock("@/stores/settings", () => ({
-  useSettingsStore: <T,>(selector: (s: { settings: unknown; save: typeof saveSettings }) => T): T =>
-    selector({
-      settings: conversationSidebar ? { conversationSidebar } : null,
-      save: saveSettings,
+jest.mock("@/stores/settings", () => {
+  type State = { settings: unknown; save: typeof saveSettings }
+  const getState = (): State => ({
+    settings: conversationSidebar ? { conversationSidebar } : null,
+    save: saveSettings,
+  })
+  return {
+    useSettingsStore: Object.assign(<T,>(selector: (s: State) => T): T => selector(getState()), {
+      getState,
     }),
-}))
+  }
+})
+// The phone list's writes go through the queue in `use-ordered-teams`, which
+// reads the same store from its own module.
+jest.mock("@/stores/settings/settings-store", () => jest.requireMock("@/stores/settings"))
 
 const useChatHistorySearch = jest.fn()
 let historySearchState = {
@@ -1357,6 +1368,25 @@ describe("<MobileChannelList />", () => {
       await user.hover(await screen.findByTestId("mobile-channel-filter-section-sort"))
       fireEvent.click(await screen.findByRole("menuitemradio", { name: "sort.options.oldest" }))
       expect(saveSettings).toHaveBeenCalledWith({ conversationSidebar: { sortBy: "oldest" } })
+    })
+
+    it("puts pinned views under the tabs, and enters one with a tap", async () => {
+      conversationSidebar = { pinnedViewIds: ["builtin:recentlyCreated"] }
+      const user = userEvent.setup()
+      renderList()
+      await user.click(screen.getByTestId("mobile-channel-pinned-view-builtin:recentlyCreated"))
+      await waitFor(() =>
+        expect(saveSettings).toHaveBeenCalledWith({
+          conversationSidebar: {
+            pinnedViewIds: ["builtin:recentlyCreated"],
+            sortBy: "created",
+            groupBy: "date",
+          },
+        })
+      )
+      expect(setActiveConversationView).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "builtin:recentlyCreated" })
+      )
     })
 
     it("clears filters from the empty state when they hide everything", async () => {

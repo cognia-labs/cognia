@@ -3662,6 +3662,12 @@ export interface ConversationSidebarSettings {
    * are code, not data) but they can be taken out of the menu.
    */
   hiddenViewIds?: string[]
+  /**
+   * Ids of the views, built-in or saved, drawn above the conversation list for
+   * one-click switching, in the user's order. An id that names no view is
+   * skipped. Defaults to none.
+   */
+  pinnedViewIds?: string[]
   /** Show per-conversation unread badges. Defaults to on. */
   showUnreadBadges?: boolean
   /**

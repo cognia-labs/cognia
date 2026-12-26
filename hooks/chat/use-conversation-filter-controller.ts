@@ -31,16 +31,22 @@ import {
 } from "@/lib/chat/conversation-grouping"
 import { resolveConversationSearchOptions } from "@/lib/chat/conversation-search-scope"
 import {
-  applyConversationView,
+  applyConversationViewOverlay,
   captureConversationViewOverlay,
   conversationViewDrift,
+  movePinnedConversationView,
+  pinnedConversationViews,
   removeConversationView,
   renameConversationView,
   resolveConversationViews,
+  savedConversationViewOrigin,
   setBuiltInViewHidden,
+  setConversationViewPinned,
   suggestedConversationViewDimensions,
+  switchConversationView,
   toStoredConversationView,
   upsertConversationView,
+  type ActiveConversationView,
   type ConversationViewDimension,
   type ConversationViewState,
   type ResolvedConversationView,
@@ -58,7 +64,6 @@ import type {
   ConversationSearchOptions,
   ConversationSidebarSettings,
   ConversationSortBy,
-  ConversationView,
 } from "@cognia/agent-config-types"
 
 /**
@@ -81,6 +86,23 @@ import type {
  * `ConversationFilterChips`.
  */
 
+/**
+ * A change to the sidebar settings. A function gets them as they are when the
+ * change is written, and returns `null` to write nothing.
+ */
+export type ConversationSidebarPatch =
+  | Partial<ConversationSidebarSettings>
+  | ((
+      current: ConversationSidebarSettings | null | undefined
+    ) => Partial<ConversationSidebarSettings> | null)
+
+export function resolveConversationSidebarPatch(
+  patch: ConversationSidebarPatch,
+  current: ConversationSidebarSettings | null | undefined
+): Partial<ConversationSidebarSettings> | null {
+  return typeof patch === "function" ? patch(current) : patch
+}
+
 export interface UseConversationFilterControllerInput {
   /** Conversations in the current view (after the archive split, before filters). */
   sessions: readonly ChatSession[]
@@ -91,11 +113,8 @@ export interface UseConversationFilterControllerInput {
   teams?: readonly NamedEntity[]
   /** Current sidebar settings (the surface already subscribes to them). */
   sidebarSettings: ConversationSidebarSettings | null | undefined
-  /**
-   * Persist a sidebar-settings patch. The desktop sidebar routes this through
-   * its optimistic save queue; the mobile list writes straight to the store.
-   */
-  saveSidebarSettings: (patch: Partial<ConversationSidebarSettings>) => void | Promise<void>
+  /** Persist a sidebar-settings patch, resolved with {@link resolveConversationSidebarPatch}. */
+  saveSidebarSettings: (patch: ConversationSidebarPatch) => void | Promise<void>
   /**
    * True when the surface's own chrome already splits the list into direct vs
    * team conversations, so the `kind` facet has nothing left to decide.
@@ -125,8 +144,8 @@ export interface ConversationFilterStateOwner {
   filters: ConversationFilters | undefined
   setFilters: (next: ConversationFilters) => void
   reset: () => void
-  activeViewId: string | null
-  setActiveViewId: (id: string | null) => void
+  activeView: ActiveConversationView | null
+  setActiveView: (view: ActiveConversationView | null) => void
 }
 
 export interface ConversationFilterActions {
@@ -144,17 +163,24 @@ export interface ConversationFilterActions {
    */
   setGroupBy: (groupBy: ConversationGroupBy) => void
   setSearchOptions: (patch: Partial<ConversationSearchOptions>) => void
-  /** Put the list into a saved view; unknown ids are ignored. */
+  /**
+   * Put the list into a saved view; unknown ids are ignored. The view it was in
+   * takes its settings along, and the one it is already in is put back as saved.
+   */
   applyView: (id: string) => void
-  /** Leave the current view without changing what is on screen. */
-  clearView: () => void
+  /** Leave the current view: what it changed goes back to what it was before. */
+  leaveView: () => void
   /** Put back every dimension the active view pins. */
   revertView: () => void
   /**
    * Save the current state under `name`, pinning `dimensions`. Returns the new
    * view id, or `null` when refused (blank name, or nothing worth pinning).
    */
-  saveView: (name: string, dimensions: readonly ConversationViewDimension[]) => string | null
+  saveView: (
+    name: string,
+    dimensions: readonly ConversationViewDimension[],
+    options?: { pinned?: boolean }
+  ) => string | null
   /** Re-capture the active view's own dimensions from the current state. */
   updateView: (id: string) => void
   renameView: (id: string, name: string) => void
@@ -162,6 +188,10 @@ export interface ConversationFilterActions {
   removeView: (id: string) => void
   /** Put a hidden built-in view back in the menu. */
   restoreView: (id: string) => void
+  /** Draw a view above the list, after the ones already there, or take it off. */
+  setViewPinned: (id: string, pinned: boolean) => void
+  /** Move a pinned view one place among the ones on screen. */
+  movePinnedView: (id: string, delta: -1 | 1) => void
 }
 
 export interface ConversationFilterController {
@@ -184,6 +214,8 @@ export interface ConversationFilterController {
   readonly options: ConversationFilterOptions
   /** Every view the menu should offer: visible built-ins, then the saved ones. */
   views: ResolvedConversationView[]
+  /** The ones pinned above the list, in the user's order. */
+  pinnedViews: ResolvedConversationView[]
   /** The view the list is sitting in, if it still exists. */
   activeView: ResolvedConversationView | undefined
   /**
@@ -205,7 +237,6 @@ export interface ConversationFilterController {
 const EMPTY_SESSIONS: readonly ChatSession[] = []
 const EMPTY_DRIFT: ConversationViewDimension[] = []
 const EMPTY_IDS: string[] = []
-const EMPTY_VIEWS: ConversationView[] = []
 
 export function useConversationFilterController({
   sessions,
@@ -263,10 +294,15 @@ export function useConversationFilterController({
     const raw = sidebarSettings?.hiddenViewIds
     return Array.isArray(raw) ? raw : EMPTY_IDS
   }, [sidebarSettings?.hiddenViewIds])
-  const storeActiveViewId = useUIStore((s) => s.activeConversationViewId)
-  const storeSetActiveViewId = useUIStore((s) => s.setActiveConversationViewId)
-  const activeViewId = filterState ? filterState.activeViewId : storeActiveViewId
-  const setActiveViewId = filterState ? filterState.setActiveViewId : storeSetActiveViewId
+  const pinnedViews = useMemo(
+    () => pinnedConversationViews(views, sidebarSettings?.pinnedViewIds),
+    [views, sidebarSettings?.pinnedViewIds]
+  )
+  const storeActiveView = useUIStore((s) => s.activeConversationView)
+  const storeSetActiveView = useUIStore((s) => s.setActiveConversationView)
+  const current = filterState ? filterState.activeView : storeActiveView
+  const setActiveView = filterState ? filterState.setActiveView : storeSetActiveView
+  const activeViewId = current?.id
   // A view the user deleted on another device leaves a dangling id here; the
   // chip must then show nothing rather than a name it cannot resolve.
   const activeView = useMemo(
@@ -360,17 +396,6 @@ export function useConversationFilterController({
     }
   }, [sessions, workspaces, folders, agents, teams, filterContext, filters])
 
-  const saveViews = useCallback(
-    (next: ConversationView[]) => void saveSidebarSettings({ views: next }),
-    [saveSidebarSettings]
-  )
-  // The stored list, not the resolved one: built-ins and legacy presets are
-  // read into `views` for display but must never be written back as rows.
-  const storedViews = useMemo(() => {
-    const raw = sidebarSettings?.views
-    return Array.isArray(raw) ? raw : EMPTY_VIEWS
-  }, [sidebarSettings?.views])
-
   // Every filter mutation funnels through here so the behavior event names the
   // control that changed (`facet`) and how many filters now narrow the list —
   // never a value the user typed or picked.
@@ -380,6 +405,28 @@ export function useConversationFilterController({
       void trackConversationFiltered(facet, countActiveConversationFilters(next))
     },
     [setConversationFilters]
+  )
+  // Into `view`, or out of every view. `patch` rides in the same settings write.
+  const switchView = useCallback(
+    (view: ResolvedConversationView | null, patch?: ConversationSidebarPatch) => {
+      const { overlay, origin } = switchConversationView(
+        view,
+        viewState,
+        activeView ? current?.origin : undefined
+      )
+      const { filters: nextFilters, settings } = applyConversationViewOverlay(overlay)
+      if (nextFilters) applyFilters("view", nextFilters)
+      if (patch) {
+        void saveSidebarSettings((stored) => ({
+          ...settings,
+          ...resolveConversationSidebarPatch(patch, stored),
+        }))
+      } else if (Object.keys(settings).length > 0) {
+        void saveSidebarSettings(settings)
+      }
+      setActiveView(view ? { id: view.id, origin } : null)
+    },
+    [viewState, activeView, current, applyFilters, saveSidebarSettings, setActiveView]
   )
   const actions = useMemo<ConversationFilterActions>(
     () => ({
@@ -404,34 +451,31 @@ export function useConversationFilterController({
 
       applyView: (id) => {
         const view = views.find((entry) => entry.id === id)
-        if (!view) return
-        const { filters: nextFilters, settings } = applyConversationView(view)
-        // Only what the view pins moves. A view that says nothing about filters
-        // leaves the ones on screen alone — clearing them would make every
-        // sort-only view double as a filter reset.
-        if (nextFilters) applyFilters("view", nextFilters)
-        if (Object.keys(settings).length > 0) void saveSidebarSettings(settings)
-        setActiveViewId(id)
+        if (view) switchView(view)
       },
-      clearView: () => setActiveViewId(null),
+      leaveView: () => switchView(null),
       revertView: () => {
-        if (!activeView) return
-        const { filters: nextFilters, settings } = applyConversationView(activeView)
-        if (nextFilters) applyFilters("view", nextFilters)
-        if (Object.keys(settings).length > 0) void saveSidebarSettings(settings)
+        if (activeView) switchView(activeView)
       },
 
-      saveView: (name, dimensions) => {
+      // The view writes below start from the stored lists, not from `views`:
+      // built-ins and legacy presets are read into it for display but must
+      // never be written back as rows.
+      saveView: (name, dimensions, options) => {
         const id = nanoid()
-        const stored = toStoredConversationView({
-          id,
-          name,
-          createdAt: Date.now(),
-          overlay: captureConversationViewOverlay(viewState, dimensions),
-        })
+        const overlay = captureConversationViewOverlay(viewState, dimensions)
+        const stored = toStoredConversationView({ id, name, createdAt: Date.now(), overlay })
         if (!stored) return null
-        saveViews(upsertConversationView(storedViews, stored))
-        setActiveViewId(id)
+        void saveSidebarSettings((settings) => ({
+          views: upsertConversationView(settings?.views, stored),
+          ...(options?.pinned
+            ? { pinnedViewIds: setConversationViewPinned(settings?.pinnedViewIds, id, true) }
+            : {}),
+        }))
+        setActiveView({
+          id,
+          origin: savedConversationViewOrigin(overlay, activeView ? current?.origin : undefined),
+        })
         return id
       },
       updateView: (id) => {
@@ -451,38 +495,58 @@ export function useConversationFilterController({
           overlay: captureConversationViewOverlay(viewState, dimensions),
         })
         if (!stored) return
-        saveViews(upsertConversationView(storedViews, stored))
+        void saveSidebarSettings((settings) => ({
+          views: upsertConversationView(settings?.views, stored),
+        }))
       },
-      renameView: (id, name) => saveViews(renameConversationView(storedViews, id, name)),
+      renameView: (id, name) =>
+        void saveSidebarSettings((settings) => ({
+          views: renameConversationView(settings?.views, id, name),
+        })),
       removeView: (id) => {
-        const view = views.find((entry) => entry.id === id)
-        if (view?.builtIn) {
-          void saveSidebarSettings({
-            hiddenViewIds: setBuiltInViewHidden(hiddenViewIds, id, true),
-          })
-        } else {
-          saveViews(removeConversationView(storedViews, id))
-        }
-        // Whichever it was, the list is no longer in it.
-        if (activeViewId === id) setActiveViewId(null)
+        const builtIn = views.some((entry) => entry.id === id && entry.builtIn)
+        const remove: ConversationSidebarPatch = (settings) => ({
+          ...(builtIn
+            ? { hiddenViewIds: setBuiltInViewHidden(settings?.hiddenViewIds, id, true) }
+            : { views: removeConversationView(settings?.views, id) }),
+          ...(settings?.pinnedViewIds?.includes(id)
+            ? { pinnedViewIds: setConversationViewPinned(settings.pinnedViewIds, id, false) }
+            : {}),
+        })
+        // The list cannot stay in a view that is gone.
+        if (activeViewId === id) switchView(null, remove)
+        else void saveSidebarSettings(remove)
       },
       restoreView: (id) =>
-        void saveSidebarSettings({ hiddenViewIds: setBuiltInViewHidden(hiddenViewIds, id, false) }),
+        void saveSidebarSettings((settings) => ({
+          hiddenViewIds: setBuiltInViewHidden(settings?.hiddenViewIds, id, false),
+        })),
+      setViewPinned: (id, pinned) =>
+        void saveSidebarSettings((settings) => ({
+          pinnedViewIds: setConversationViewPinned(settings?.pinnedViewIds, id, pinned),
+        })),
+      movePinnedView: (id, delta) => {
+        const shown = pinnedViews.map((view) => view.id)
+        void saveSidebarSettings((settings) => {
+          const next = movePinnedConversationView(settings?.pinnedViewIds, shown, id, delta)
+          return next && { pinnedViewIds: next }
+        })
+      },
     }),
     [
       storedFilters,
       search,
       viewState,
       views,
-      storedViews,
-      hiddenViewIds,
+      pinnedViews,
       activeView,
       activeViewId,
-      setActiveViewId,
+      current,
+      setActiveView,
+      switchView,
       applyFilters,
       resetConversationFilters,
       saveSidebarSettings,
-      saveViews,
     ]
   )
 
@@ -496,6 +560,7 @@ export function useConversationFilterController({
       return readOptions()
     },
     views,
+    pinnedViews,
     activeView,
     activeViewDrift,
     hiddenViewIds,

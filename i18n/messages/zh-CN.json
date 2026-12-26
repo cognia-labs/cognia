@@ -16770,7 +16770,6 @@
         "unread": "未读"
       },
       "builtInBadge": "内置",
-      "clear": "退出视图",
       "delete": "删除视图 {name}",
       "dimensions": {
         "filters": "筛选",
@@ -16783,12 +16782,21 @@
       "hidden": "已隐藏的内置视图",
       "hide": "隐藏视图 {name}",
       "label": "视图",
+      "leave": "退出视图",
       "manage": "管理视图…",
-      "manageDescription": "重命名或删除你保存的视图，也可以恢复被隐藏的内置视图。改动立即生效。",
+      "manageDescription": "重命名或删除你保存的视图，把常用的固定到侧栏，也可以恢复被隐藏的内置视图。改动立即生效。",
       "manageTitle": "管理视图",
       "modified": "已修改",
       "modifiedChip": "{name} · 已修改",
+      "moveEarlier": "前移",
+      "moveEarlierNamed": "前移视图 {name}",
+      "moveLater": "后移",
+      "moveLaterNamed": "后移视图 {name}",
       "namePlaceholder": "视图名称",
+      "pin": "固定到侧栏",
+      "pinNamed": "将视图 {name} 固定到侧栏",
+      "pinnedLabel": "已固定的视图",
+      "pinnedOrder": "在侧栏中的顺序",
       "rename": "重命名视图 {name}",
       "restore": "恢复视图 {name}",
       "revert": "恢复视图",
@@ -16798,6 +16806,7 @@
       "saveRejected": "请填写名称，并至少固定一个维度。",
       "saveShort": "保存",
       "saveTitle": "保存视图",
+      "unpin": "从侧栏取消固定",
       "update": "更新此视图"
     },
     "workspace": {

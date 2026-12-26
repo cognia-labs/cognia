@@ -36,6 +36,10 @@ import { resolveConversationSearchOptions } from "@/lib/chat/conversation-search
  * the *definitions* live in the settings blob so they follow the profile across
  * devices, while *which view is active* lives in the UI store, so a phone and a
  * desktop can sit in different views without fighting each other.
+ *
+ * "Pin" has two meanings here. A view pins *dimensions* (it states them); the
+ * user pins *views* above the list (`pinnedViewIds`), where one press enters a
+ * view and the next leaves it.
  */
 
 /** The dimensions a view may pin. Absent = leave the current value alone. */
@@ -242,12 +246,74 @@ export function conversationViewIsActive(
 }
 
 /**
- * The two writes applying a view needs, split by where they land: `filters` go
- * to the UI store (layout state, per device), the rest to the settings blob
+ * The view a surface is sitting in, and how it got there: `origin` holds what
+ * the list had before in every dimension the view changed, so leaving it puts
+ * those back.
+ */
+export interface ActiveConversationView {
+  id: string
+  origin: ConversationViewOverlay
+}
+
+export interface ConversationViewSwitch {
+  /** What to write. A dimension it leaves out stays as it is on screen. */
+  overlay: ConversationViewOverlay
+  /** {@link ActiveConversationView.origin} of the view that was entered. */
+  origin: ConversationViewOverlay
+}
+
+/**
+ * Go from the current state into `view`, or out of every view (`null`).
+ *
+ * The view being left (`from`, its origin) takes its settings with it, so
+ * "Recently created" after "Unread" is not still narrowed to unread
+ * conversations. What the user set themselves, before the first view or in a
+ * dimension no view pins, stays. Entering the view the list is already in puts
+ * its dimensions back and keeps the origin.
+ */
+export function switchConversationView(
+  view: ResolvedConversationView | null,
+  state: ConversationViewState,
+  from: ConversationViewOverlay = {}
+): ConversationViewSwitch {
+  if (!view) return { overlay: from, origin: {} }
+  const before: ConversationViewState = {
+    ...state,
+    ...from,
+    search: resolveConversationSearchOptions({ search: from.search ?? state.search }),
+  }
+  return {
+    overlay: { ...from, ...view.overlay },
+    origin: {
+      ...(view.overlay.filters ? { filters: before.filters } : {}),
+      ...(view.overlay.sortBy ? { sortBy: before.sortBy } : {}),
+      ...(view.overlay.groupBy ? { groupBy: before.groupBy } : {}),
+      ...(view.overlay.search ? { search: before.search } : {}),
+    },
+  }
+}
+
+/**
+ * The origin of a view just saved from the state on screen. Leaving it clears
+ * the filters it was saved from. A sort, grouping or search reach is a standing
+ * preference, so it only goes back where the view the list was in (`from`) had
+ * changed it.
+ */
+export function savedConversationViewOrigin(
+  overlay: ConversationViewOverlay,
+  from: ConversationViewOverlay = {}
+): ConversationViewOverlay {
+  if (!overlay.filters || from.filters) return from
+  return { ...from, filters: resolveConversationFilters(undefined) }
+}
+
+/**
+ * The two writes an overlay needs, split by where they land: `filters` go to
+ * the UI store (layout state, per device), the rest to the settings blob
  * (follows the profile). Returning them rather than performing them keeps this
  * module pure and lets the controller own the store handles.
  *
- * `filters` is `undefined` when the view does not pin them — the caller must
+ * `filters` is `undefined` when the overlay does not pin them — the caller must
  * leave the current filters alone, not clear them.
  */
 export interface ConversationViewApplication {
@@ -255,12 +321,14 @@ export interface ConversationViewApplication {
   settings: Partial<ConversationSidebarSettings>
 }
 
-export function applyConversationView(view: ResolvedConversationView): ConversationViewApplication {
+export function applyConversationViewOverlay(
+  overlay: ConversationViewOverlay
+): ConversationViewApplication {
   const settings: Partial<ConversationSidebarSettings> = {}
-  if (view.overlay.sortBy) settings.sortBy = view.overlay.sortBy
-  if (view.overlay.groupBy) settings.groupBy = view.overlay.groupBy
-  if (view.overlay.search) settings.search = view.overlay.search
-  return { filters: view.overlay.filters, settings }
+  if (overlay.sortBy) settings.sortBy = overlay.sortBy
+  if (overlay.groupBy) settings.groupBy = overlay.groupBy
+  if (overlay.search) settings.search = overlay.search
+  return { filters: overlay.filters, settings }
 }
 
 /**
@@ -358,6 +426,47 @@ export function setBuiltInViewHidden(
   if (hidden) current.add(id)
   else current.delete(id)
   return [...current]
+}
+
+/** The views pinned above the list, in the user's order. Ids that name no view are skipped. */
+export function pinnedConversationViews(
+  views: readonly ResolvedConversationView[],
+  pinnedIds: readonly string[] | null | undefined
+): ResolvedConversationView[] {
+  if (!Array.isArray(pinnedIds)) return []
+  const byId = new Map(views.map((view) => [view.id, view]))
+  return [...new Set<string>(pinnedIds)].flatMap((id) => byId.get(id) ?? [])
+}
+
+/** Pin a view after the ones already pinned, or unpin it. */
+export function setConversationViewPinned(
+  pinnedIds: readonly string[] | null | undefined,
+  id: string,
+  pinned: boolean
+): string[] {
+  const rest = (pinnedIds ?? []).filter((entry) => entry !== id)
+  if (!pinned) return rest
+  return pinnedIds?.includes(id) ? [...pinnedIds] : [...rest, id]
+}
+
+/**
+ * Move a pinned view by `delta` among the ones on screen (`shownIds`), or
+ * `null` where there is no such place. Ids that name no view any more go with
+ * the write: nothing draws them, so a move past one would change nothing.
+ */
+export function movePinnedConversationView(
+  pinnedIds: readonly string[] | null | undefined,
+  shownIds: readonly string[],
+  id: string,
+  delta: number
+): string[] | null {
+  const shown = new Set(shownIds)
+  const ids = (pinnedIds ?? []).filter((entry) => shown.has(entry))
+  const from = ids.indexOf(id)
+  const to = from + delta
+  if (from < 0 || to < 0 || to >= ids.length) return null
+  ids.splice(to, 0, ...ids.splice(from, 1))
+  return ids
 }
 
 /**
