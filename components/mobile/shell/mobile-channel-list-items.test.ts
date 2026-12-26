@@ -1,6 +1,6 @@
 import type { ChatSession, SessionFolder } from "@cognia/agent-config-types"
 
-import type { ConversationSection } from "@/lib/chat/conversation-list-model"
+import { UNGROUPED_ID, type ConversationSection } from "@/lib/chat/conversation-list-model"
 
 import {
   buildMobileChannelListItems,
@@ -89,6 +89,20 @@ describe("buildMobileChannelListItems", () => {
       "header:folder:g",
       "row:a",
     ])
+  })
+
+  it("keeps an empty group chat's header for its +, unless the list is narrowed", () => {
+    const group = (id: string): ConversationSection => ({
+      kind: "group",
+      axis: "team",
+      group: { id, name: id },
+      sessions: [],
+      collapsed: false,
+    })
+    const sections = [group(UNGROUPED_ID), group("t-1")]
+    // "Chats" (conversations of no group chat) has no "+", so nothing to keep.
+    expect(kinds({ sections })).toEqual(["header:team:t-1"])
+    expect(kinds({ sections, narrowed: true })).toEqual([])
   })
 
   it("puts status notices above the rows, and never says empty while still searching", () => {

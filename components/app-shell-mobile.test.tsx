@@ -1479,6 +1479,39 @@ describe("<AppShellMobile />", () => {
     }
   })
 
+  it("follows a conversation the list does not hold by the row that came with it", async () => {
+    // "N more need you" names conversations of other workspaces: none of them
+    // is among the sessions this shell loaded.
+    sessionsRef.current = []
+    const before = useProjectStore.getState()
+    useProjectStore.setState({
+      projects: [
+        { id: "w1", name: "Alpha" },
+        { id: "w2", name: "Beta" },
+      ] as unknown as ReturnType<typeof useProjectStore.getState>["projects"],
+      activeProjectId: "w1",
+      loaded: true,
+    })
+    try {
+      const user = userEvent.setup()
+      render(<AppShellMobile />)
+      await user.click(screen.getByTestId("mobile-nav-trigger"))
+      await screen.findByTestId("mobile-nav-sheet")
+      const { onSelect } = channelListPropsRef.current as {
+        onSelect: (id: string, session: ChatSession) => boolean
+      }
+      act(() => {
+        const far = { id: "s-9", title: "far", kind: "direct", projectId: "w2" }
+        expect(onSelect("s-9", far as unknown as ChatSession)).toBe(true)
+      })
+      expect(useProjectStore.getState().activeProjectId).toBe("w2")
+      expect(select).toHaveBeenCalledWith("s-9")
+      await waitFor(() => expect(screen.queryByTestId("mobile-nav-sheet")).toBeNull())
+    } finally {
+      useProjectStore.setState(before, true)
+    }
+  })
+
   it("puts the drawer away when a conversation is picked from it", async () => {
     sessionsRef.current = [
       { id: "s-2", title: "picked", kind: "direct", createdAt: 0, updatedAt: 0 } as ChatSession,

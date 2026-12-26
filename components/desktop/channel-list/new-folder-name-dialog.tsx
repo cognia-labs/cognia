@@ -1,14 +1,14 @@
 "use client"
 
 /**
- * Name a folder before it is made — for "Move to folder → New folder…" while
- * a search holds the list.
+ * Name a folder before it is made — for "New folder" and "Move to folder → New
+ * folder…" while the list draws no folder headers.
  *
  * Everywhere else the folder is created under its placeholder name and its
  * header opens for renaming in place (`useChannelListActions`). A search
- * flattens the list into one result section with no folder headers, so that
- * rename had nowhere to open: the rows were filed into "New folder" and the
- * name only surfaced once the query was cleared (sidebar audit item 11). Asking
+ * flattens the list into one result section, and a list narrowed to nothing
+ * draws none, so that rename had nowhere to open: the folder was left as "New
+ * folder", and its name field took the focus once the list came back. Asking
  * first keeps the one trip the menu promises.
  */
 
@@ -27,7 +27,8 @@ import {
 import { Input } from "@/components/ui/input"
 
 export interface NewFolderNameDialogProps {
-  /** How many conversations the folder is made for; `0` = closed. */
+  open: boolean
+  /** How many conversations it is made for; `0` for an empty folder. */
   count: number
   /** What the field starts with — the placeholder name the folder would get. */
   defaultName: string
@@ -37,12 +38,12 @@ export interface NewFolderNameDialogProps {
 }
 
 export function NewFolderNameDialog({
+  open,
   count,
   defaultName,
   onConfirm,
   onCancel,
 }: NewFolderNameDialogProps) {
-  const open = count > 0
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? undefined : onCancel())}>
       {open ? (
@@ -58,7 +59,12 @@ export function NewFolderNameDialog({
 }
 
 /** Mounted per opening, so the field always starts from the default name. */
-function NewFolderNameForm({ count, defaultName, onConfirm, onCancel }: NewFolderNameDialogProps) {
+function NewFolderNameForm({
+  count,
+  defaultName,
+  onConfirm,
+  onCancel,
+}: Omit<NewFolderNameDialogProps, "open">) {
   const t = useTranslations("desktop.channelList.newFolderDialog")
   const tList = useTranslations("desktop.channelList")
   const [name, setName] = useState(defaultName)
@@ -72,7 +78,9 @@ function NewFolderNameForm({ count, defaultName, onConfirm, onCancel }: NewFolde
       <form onSubmit={submit} className="grid gap-4">
         <DialogHeader>
           <DialogTitle>{t("title")}</DialogTitle>
-          <DialogDescription>{t("description", { count })}</DialogDescription>
+          <DialogDescription>
+            {count > 0 ? t("description", { count }) : t("descriptionEmpty")}
+          </DialogDescription>
         </DialogHeader>
         <Input
           autoFocus
@@ -87,7 +95,7 @@ function NewFolderNameForm({ count, defaultName, onConfirm, onCancel }: NewFolde
             {tList("cancel")}
           </Button>
           <Button type="submit" disabled={!trimmed} data-testid="new-folder-name-confirm">
-            {t("confirm")}
+            {count > 0 ? t("confirm") : t("confirmEmpty")}
           </Button>
         </DialogFooter>
       </form>

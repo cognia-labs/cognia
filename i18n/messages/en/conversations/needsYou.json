@@ -1,0 +1,5 @@
+{
+  "archived": "Archived",
+  "hint": "Waiting for you, not in this list",
+  "more": "{count, plural, one {# more needs you} other {# more need you}}"
+}

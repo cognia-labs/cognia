@@ -12,6 +12,9 @@
  *     or a quick filter). Its header next to "nothing matched" read as a result.
  *   - The same folder, expanded and un-narrowed, keeps its header and says it
  *     is empty, so a folder the user just made is not an unexplained heading.
+ *   - An empty group chat keeps its header for the same reason and one more: the
+ *     header's "+" starts a conversation there. It says nothing else, and the
+ *     "Chats" bucket of conversations in no group chat has no header when empty.
  *   - Collapsed folders and groups keep their header and drop their rows.
  *   - Every header carries its row count.
  *
@@ -20,6 +23,7 @@
 
 import type { ChatSession } from "@cognia/agent-config-types"
 
+import { isChatsScopeGroup } from "@/lib/chat/conversation-group-preview"
 import { conversationSectionKey, type ConversationSection } from "@/lib/chat/conversation-list-model"
 
 /** Status lines that sit above the rows, inside the same scroll container. */
@@ -82,11 +86,11 @@ export function buildMobileChannelListItems({
     const sectionKey = conversationSectionKey(section)
     const count = section.sessions.length
     if (count === 0) {
-      // Only folders are emitted empty by the model (groups need
-      // `emitEmptyGroups`, which this surface does not ask for).
-      if (section.kind !== "folder" || narrowed) continue
+      const groupChat =
+        section.kind === "group" && section.axis === "team" && !isChatsScopeGroup(section)
+      if ((section.kind !== "folder" && !groupChat) || narrowed) continue
       items.push({ kind: "header", key: `header:${sectionKey}`, sectionKey, section, count })
-      if (!section.collapsed) {
+      if (section.kind === "folder" && !section.collapsed) {
         items.push({
           kind: "folder-empty",
           key: `folder-empty:${section.folder.id}`,

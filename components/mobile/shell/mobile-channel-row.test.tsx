@@ -214,6 +214,16 @@ describe("<MobileChannelRow />", () => {
     expect(screen.getByTestId("mobile-channel-content-match-s1")).toHaveTextContent("contentMatch")
   })
 
+  it("shows the excerpt that matched, once it is known", () => {
+    renderRow({
+      contentMatch: true,
+      contentSnippet: { text: "…the zzz deploy", positions: [5, 6, 7] },
+    })
+    const line = screen.getByTestId("mobile-channel-content-match-s1")
+    expect(line).toHaveTextContent("…the zzz deploy")
+    expect(line.querySelector("mark")).toHaveTextContent("zzz")
+  })
+
   it("shows the preview line only when the preference is on", () => {
     const session = { ...baseSession, lastMessagePreview: "see you at 9" }
     const { unmount } = renderRow({ session })

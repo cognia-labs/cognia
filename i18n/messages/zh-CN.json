@@ -16727,6 +16727,13 @@
       "includeArchived": "包含已归档对话",
       "label": "搜索范围",
       "labelActive": "搜索范围 — 已放宽 {count} 项",
+      "summary": {
+        "active": "含活跃对话",
+        "archived": "含已归档",
+        "content": "标题和消息",
+        "titles": "仅标题"
+      },
+      "summaryLabel": "搜索范围：{summary}",
       "workspace": {
         "all": "全部工作区",
         "current": "当前工作区",
@@ -16889,6 +16896,11 @@
       "unreadSortHint": "未读对话在前，其余按最近活动排序",
       "usage": "{turns} 轮 · {tokens} · {cost}",
       "usageCompact": "{turns} 轮 · {tokens}"
+    },
+    "needsYou": {
+      "archived": "已归档",
+      "hint": "正在等你处理，但不在当前列表中",
+      "more": "还有 {count} 个对话需要你处理"
     }
   },
   "crashDialog": {
@@ -17326,11 +17338,14 @@
       "newFolder": "新建文件夹",
       "newFolderDialog": {
         "confirm": "创建并移入",
+        "confirmEmpty": "创建",
         "description": "创建后，{count} 个对话将移入其中。",
+        "descriptionEmpty": "创建后是空的，之后可以把对话移入其中。",
         "nameLabel": "文件夹名称",
         "title": "为新文件夹命名"
       },
       "newFolderName": "新建文件夹",
+      "newGroupConversation": "新建群聊对话",
       "openSessions": "打开对话列表",
       "pinDropZone": "拖到这里置顶",
       "pinSidebar": "固定",
@@ -17884,7 +17899,9 @@
       "markRead": "标为已读",
       "markUnread": "标为未读",
       "moveDown": "下移",
+      "moveToBottom": "移到底部",
       "moveToFolder": "移动到文件夹",
+      "moveToTop": "移到顶部",
       "moveToWorkspace": "移动到工作区",
       "moveUp": "上移",
       "newFolder": "新建文件夹…",

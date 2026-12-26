@@ -181,6 +181,18 @@ jest.mock("@/hooks/shell/use-guild-unread", () => ({
 }))
 import { listUnreadSessionStates } from "@/lib/db/session-state"
 const mockLiveQuerySource = jest.fn()
+// `NeedsYouElsewhere` reads the rows this list does not hold.
+const elsewhereRows: ChatSession[] = []
+jest.mock("@/lib/db/sessions", () => ({
+  ...jest.requireActual("@/lib/db/sessions"),
+  getSessionsByIds: (ids: readonly string[]) => elsewhereRows.filter((row) => ids.includes(row.id)),
+}))
+jest.mock("@/hooks/data/use-client-live-query", () => ({
+  useClientLiveQuery: (query: () => unknown, _deps: unknown[], initial: unknown) => {
+    const value = query()
+    return value instanceof Promise ? initial : value
+  },
+}))
 jest.mock("@/hooks/data", () => ({
   useClientLiveQuery: <T,>(_q: () => Promise<T> | T, _d: unknown[], _i: T): T | undefined => {
     mockLiveQuerySource(_q)
@@ -320,7 +332,7 @@ jest.mock("@/hooks/chat/use-chat-history-search", () => ({
 
 const mockJumpToSessionMessage = jest.fn(async (..._args: unknown[]) => true)
 jest.mock("@/lib/chat/cross-session-jump", () => ({
-  jumpToSessionMessage: (...args: unknown[]) => mockJumpToSessionMessage(...args),
+  jumpToSessionMessageOutcome: (...args: unknown[]) => mockJumpToSessionMessage(...args),
 }))
 
 let isNarrow = false
@@ -470,6 +482,7 @@ beforeEach(() => {
   mockDragEndById.clear()
   mockGuildUnread = { dm: 0, teams: new Map<string, number>(), total: 0 }
   mockAttention = attentionOf()
+  elsewhereRows.length = 0
   selectedGuild = { kind: "dm" }
   collapsedFolderIds = []
   channelListView = "active"
@@ -629,6 +642,43 @@ test("moves a conversation one place from its menu, the drag-free reorder (audit
   expect(listTelemetry.trackConversationReordered).toHaveBeenCalledWith(
     expect.objectContaining({ via: "menu", sectionKey: "date:today" })
   )
+})
+
+test("moves a conversation straight to an end of its section from its menu", async () => {
+  conversationSidebar = { groupBy: "date" }
+  for (let i = 0; i < 12; i++) callQueue.push(characters, [], undefined)
+  const onReorderSessions = jest.fn(async () => true)
+  const now = Date.now()
+  const user = userEvent.setup()
+  render(
+    <ChannelList
+      sessions={["a", "b", "c", "d"].map((id, index) =>
+        baseSession(id, { title: id, updatedAt: now - index })
+      )}
+      activeSessionId={null}
+      onSelect={jest.fn()}
+      onNewDirect={jest.fn()}
+      onNewTeamConversation={jest.fn()}
+      onDelete={jest.fn()}
+      onRename={jest.fn()}
+      onReorderSessions={onReorderSessions}
+    />
+  )
+  const openMenu = (index: number) =>
+    user.click(screen.getAllByRole("button", { name: "actionsMenu" })[index]!)
+  // One place from the top, "to top" would repeat "up".
+  await openMenu(1)
+  await screen.findByTestId("session-row-dropdown-move-up-b")
+  expect(screen.queryByTestId("session-row-dropdown-move-to-top-b")).toBeNull()
+  await user.click(screen.getByTestId("session-row-dropdown-move-to-bottom-b"))
+  expect(onReorderSessions).toHaveBeenLastCalledWith(["a", "c", "d", "b"], "date:today")
+  // The list now reads a, c, d, b.
+  await waitFor(() =>
+    expect(screen.getAllByRole("button", { name: "actionsMenu" })).toHaveLength(4)
+  )
+  await openMenu(2)
+  await user.click(await screen.findByTestId("session-row-dropdown-move-to-top-d"))
+  expect(onReorderSessions).toHaveBeenLastCalledWith(["d", "a", "c", "b"], "date:today")
 })
 
 test("a reorder under a quick filter keeps the hidden rows' places (audit item 10)", () => {
@@ -2871,6 +2921,24 @@ describe("interaction upgrades", () => {
     act(() => registration!.handler(new KeyboardEvent("keydown", { key: "/" })))
     expect(setSidebarCollapsed).not.toHaveBeenCalled()
     expect(screen.getByLabelText("searchAria")).toHaveFocus()
+
+    // Answered: folding the rail away and back is not another request.
+    screen.getByLabelText("searchAria").blur()
+    for (const collapsed of [true, false]) {
+      sidebarCollapsed = collapsed
+      rerender(
+        <ChannelList
+          sessions={[dmA]}
+          activeSessionId={null}
+          onSelect={jest.fn()}
+          onNewDirect={jest.fn()}
+          onNewTeamConversation={jest.fn()}
+          onDelete={jest.fn()}
+          onRename={jest.fn()}
+        />
+      )
+    }
+    expect(screen.getByLabelText("searchAria")).not.toHaveFocus()
   })
 
   test("⌘⌥] / ⌘⌥[ step the active conversation through the visible order", () => {
@@ -4720,7 +4788,7 @@ describe("title-bar projection", () => {
     expect(onNewTeamConversation).toHaveBeenCalledWith("t-1")
   })
 
-  it("expands on focus by folding its neighbours under it, and offers to take the words global", () => {
+  it("expands on focus by folding its neighbours under it, and offers to take the words global", async () => {
     sidebarSearchCollapsible = true
     const requests: unknown[] = []
     const onRequest = (event: Event) => requests.push((event as CustomEvent).detail)
@@ -4753,6 +4821,18 @@ describe("title-bar projection", () => {
       // ⌘Enter is the keyboard route to the same place.
       fireEvent.keyDown(input, { key: "Enter", metaKey: true })
       expect(requests).toHaveLength(2)
+      // None of the field's keys fire while an input method is composing.
+      fireEvent.keyDown(input, { key: "Enter", metaKey: true, isComposing: true })
+      fireEvent.keyDown(input, { key: "Escape", isComposing: true })
+      expect(requests).toHaveLength(2)
+      expect(input).toHaveValue("budget")
+
+      // The controls stay folded while the words are held, so the reach they
+      // set is spelled out and changed on a line of its own under the field.
+      const reach = await screen.findByTestId("channel-list-search-reach-scope")
+      expect(reach.closest("[inert]")).toBeNull()
+      expect(reach).toHaveTextContent("searchScope.workspace.current · searchScope.summary.titles")
+      expect(screen.getByTestId("channel-list-search-reach-filter")).toBeInTheDocument()
 
       // Text keeps it expanded even unfocused; Escape clears, and a second
       // Escape lets the empty field go — the controls slide back out.
@@ -4765,6 +4845,7 @@ describe("title-bar projection", () => {
       expect(input).not.toHaveFocus()
       expect(search).not.toHaveAttribute("data-expanded")
       expect(screen.getByTestId("channel-list-search-controls")).not.toHaveAttribute("inert")
+      expect(screen.queryByTestId("channel-list-search-reach")).toBeNull()
       expect(screen.getByTestId("sidebar-new-conversation")).toBeInTheDocument()
     } finally {
       window.removeEventListener("cognia:command-palette:request", onRequest)
@@ -4939,6 +5020,60 @@ describe("scope tree (merged rail)", () => {
     )
     expect(button.querySelector("img")).toBeNull()
     expect(button).toHaveTextContent("🧠")
+  })
+
+  it("starts a group chat conversation from ⋯ when no header draws its +", async () => {
+    conversationSidebar = { groupBy: "none" }
+    const onNewTeamConversation = jest.fn()
+    const user = userEvent.setup()
+    renderMerged([dmSession], { onNewTeamConversation })
+    expect(screen.queryByTestId("sidebar-scope-t-1")).toBeNull()
+    await user.click(screen.getByTestId("channel-list-actions-menu"))
+    fireEvent.keyDown(await screen.findByTestId("channel-list-new-in-group"), {
+      key: "ArrowRight",
+    })
+    // Every group chat, in the rail's order.
+    expect(
+      (await screen.findAllByTestId(/^channel-list-new-in-group-/)).map((item) => item.textContent)
+    ).toEqual(["Alpha", "Beta"])
+    await user.click(screen.getByTestId("channel-list-new-in-group-t-2"))
+    expect(onNewTeamConversation).toHaveBeenCalledWith("t-2")
+  })
+
+  it("lists what needs you but is not in the list, and opens it with its row", async () => {
+    const far = baseSession("s-far", { title: "Far away", projectId: "w-9" })
+    elsewhereRows.push(far)
+    mockAttention = attentionOf({
+      needsYou: new Map([
+        [dmSession.id, ["approval"]],
+        ["s-far", ["question"]],
+      ]),
+    })
+    const onSelect = jest.fn()
+    const user = userEvent.setup()
+    const { unmount } = renderMerged([dmSession], { onSelect })
+    const trigger = screen.getByTestId("channel-list-needs-you-elsewhere-trigger")
+    expect(trigger).toHaveTextContent('more:{"count":1}')
+    await user.click(trigger)
+    await user.click(await screen.findByTestId("channel-list-needs-you-elsewhere-s-far"))
+    expect(onSelect).toHaveBeenCalledWith("s-far", far)
+    unmount()
+
+    // A search that leaves the other one out hides it from the list as well,
+    // and the words stay when it is opened from here.
+    elsewhereRows.push(dmSession)
+    renderMerged([dmSession], { onSelect })
+    const search = screen.getByLabelText("searchAria")
+    fireEvent.change(search, { target: { value: "nothing like it" } })
+    await waitFor(() =>
+      expect(screen.getByTestId("channel-list-needs-you-elsewhere-trigger")).toHaveTextContent(
+        'more:{"count":2}'
+      )
+    )
+    await user.click(screen.getByTestId("channel-list-needs-you-elsewhere-trigger"))
+    await user.click(await screen.findByTestId(`channel-list-needs-you-elsewhere-${dmSession.id}`))
+    expect(onSelect).toHaveBeenLastCalledWith(dmSession.id, dmSession)
+    expect(search).toHaveValue("nothing like it")
   })
 
   it("nests each squad's sessions under its own collapsible header", async () => {
@@ -6232,6 +6367,61 @@ describe("managing conversations", () => {
     await waitFor(() => expect(onBulkAssignToFolder).toHaveBeenCalledWith(["s-b"], "f-row"))
     expect(onCreateFolder).toHaveBeenCalledWith("Launch")
     expect(screen.queryByTestId("new-folder-name-dialog")).toBeNull()
+  })
+
+  it("asks for the name of a folder made from ⋯ while a search holds the list", async () => {
+    const user = userEvent.setup()
+    const onCreateFolder = jest.fn(async () => ({
+      id: "f-new",
+      name: "Launch",
+      order: 0,
+      createdAt: 0,
+      updatedAt: 0,
+    }))
+    renderList({ folders: [], onCreateFolder })
+    const search = screen.getByLabelText("searchAria")
+    fireEvent.change(search, { target: { value: "bravo" } })
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { name: "actionsMenu" })).toHaveLength(1)
+    )
+    const openDialog = async () => {
+      await user.click(screen.getByTestId("channel-list-actions-menu"))
+      await user.click(await screen.findByRole("menuitem", { name: "newFolder" }))
+      return screen.findByTestId("new-folder-name-input")
+    }
+    await openDialog()
+    await user.keyboard("{Escape}")
+    await waitFor(() => expect(screen.queryByTestId("new-folder-name-dialog")).toBeNull())
+    expect(onCreateFolder).not.toHaveBeenCalled()
+
+    const input = await openDialog()
+    expect(screen.getByText("descriptionEmpty")).toBeInTheDocument()
+    await user.clear(input)
+    await user.type(input, "Launch{Enter}")
+    await waitFor(() => expect(onCreateFolder.mock.calls).toEqual([["Launch"]]))
+    expect(screen.queryByTestId("new-folder-name-dialog")).toBeNull()
+    expect(search).toHaveValue("bravo")
+  })
+
+  it("asks for the name when a filter leaves nothing to draw a folder in", async () => {
+    const user = userEvent.setup()
+    const onCreateFolder = jest.fn(async () => ({
+      id: "f-new",
+      name: "Launch",
+      order: 0,
+      createdAt: 0,
+      updatedAt: 0,
+    }))
+    conversationFilters = { unread: false, pinned: true, branched: false, kind: "all" }
+    renderList({ folders: [], onCreateFolder })
+    await screen.findByTestId("channel-list-empty-narrowed")
+    await user.click(screen.getByTestId("channel-list-actions-menu"))
+    await user.click(await screen.findByRole("menuitem", { name: "newFolder" }))
+    const input = await screen.findByTestId("new-folder-name-input")
+    expect(onCreateFolder).not.toHaveBeenCalled()
+    await user.clear(input)
+    await user.type(input, "Launch{Enter}")
+    await waitFor(() => expect(onCreateFolder.mock.calls).toEqual([["Launch"]]))
   })
 
   it("makes nothing when the name is cancelled", async () => {

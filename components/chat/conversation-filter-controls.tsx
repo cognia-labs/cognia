@@ -14,6 +14,7 @@ import {
   BotIcon,
   CalendarClockIcon,
   CheckIcon,
+  ChevronDownIcon,
   CircleDotIcon,
   CpuIcon,
   EyeOffIcon,
@@ -97,6 +98,7 @@ import {
   type ConversationViewDimension,
   type ResolvedConversationView,
 } from "@/lib/chat/conversation-views"
+import { isImeComposing } from "@/lib/ui/ime"
 import { cn } from "@/lib/utils"
 import { CountPill } from "@/components/shared/count-pill"
 import {
@@ -238,10 +240,6 @@ const FAMILY_ICON: Record<ConversationFacetFamilyKey, LucideIcon> = {
 
 /** The menu's two levels, and what each top-level row says about itself. */
 type FacetEntry = FacetMenuEntry<FacetSection>
-
-function useFacetEntries(sections: FacetSection[]): FacetEntry[] {
-  return useMemo(() => groupFacetSections(sections), [sections])
-}
 
 /**
  * A family's row summary: the sections inside it that have something to say,
@@ -399,6 +397,18 @@ function useFacetSections(model: ConversationFilterViewModel): FacetSection[] {
   }, [t, filters, sortBy, options, actions, scopeOwnsKind])
 }
 
+/**
+ * The menu's rows. One fold, two renderers: the dropdown and the drawer both
+ * read this, so they cannot nest different things. Only from inside their open
+ * content, though — a facet lists every model, provider and agent the
+ * conversations use, and a closed menu has no reason to go through them all on
+ * every change to the list.
+ */
+function useFacetEntries(model: ConversationFilterViewModel): FacetEntry[] {
+  const sections = useFacetSections(model)
+  return useMemo(() => groupFacetSections(sections), [sections])
+}
+
 // ---------------------------------------------------------------------------
 // Trigger
 // ---------------------------------------------------------------------------
@@ -463,10 +473,6 @@ export function ConversationFilterMenu({
   testId = "conversation-filter-trigger",
 }: ConversationFilterMenuProps) {
   const isMobile = useIsMobile()
-  const sections = useFacetSections(model)
-  // One fold, two renderers. Computing it here rather than inside each shell is
-  // what stops the dropdown and the drawer from nesting different things.
-  const entries = useFacetEntries(sections)
   const [saveOpen, setSaveOpen] = useState(false)
   const [manageOpen, setManageOpen] = useState(false)
   const openSave = useCallback(() => setSaveOpen(true), [])
@@ -477,7 +483,6 @@ export function ConversationFilterMenu({
       {isMobile ? (
         <FilterDrawer
           model={model}
-          entries={entries}
           triggerClassName={triggerClassName}
           testId={testId}
           onSaveView={openSave}
@@ -486,7 +491,6 @@ export function ConversationFilterMenu({
       ) : (
         <FilterDropdown
           model={model}
-          entries={entries}
           side={side}
           triggerClassName={triggerClassName}
           testId={testId}
@@ -515,7 +519,6 @@ export function ConversationFilterMenu({
 
 interface ShellProps {
   model: ConversationFilterViewModel
-  entries: FacetEntry[]
   triggerClassName?: string
   testId: string
   onSaveView: () => void
@@ -594,9 +597,41 @@ function FacetSectionSubmenu({ section, testId }: { section: FacetSection; testI
   )
 }
 
+/** The open dropdown's facet rows. */
+function DropdownFacets({ model, testId }: Pick<ShellProps, "model" | "testId">) {
+  const t = useTranslations("conversationFilters")
+  const entries = useFacetEntries(model)
+  return (
+    <>
+      {entries.map((entry) =>
+        entry.kind === "section" ? (
+          <FacetSectionSubmenu key={entry.key} section={entry.section} testId={testId} />
+        ) : (
+          <DropdownMenuSub key={entry.key}>
+            <DropdownMenuSubTrigger className="gap-2" data-testid={`${testId}-family-${entry.key}`}>
+              <FamilyIcon family={entry.key} />
+              <span className="flex-1 truncate">{t(`families.${entry.key}`)}</span>
+              {familySummary(entry) ? (
+                <span className="max-w-24 truncate text-xs text-muted-foreground">
+                  {familySummary(entry)}
+                </span>
+              ) : null}
+              <SectionCount count={entry.activeCount} />
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="w-56">
+              {entry.sections.map((section) => (
+                <FacetSectionSubmenu key={section.key} section={section} testId={testId} />
+              ))}
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        )
+      )}
+    </>
+  )
+}
+
 function FilterDropdown({
   model,
-  entries,
   side,
   triggerClassName,
   testId,
@@ -705,32 +740,7 @@ function FilterDropdown({
           </DropdownMenuSubContent>
         </DropdownMenuSub>
         <DropdownMenuSeparator />
-        {entries.map((entry) =>
-          entry.kind === "section" ? (
-            <FacetSectionSubmenu key={entry.key} section={entry.section} testId={testId} />
-          ) : (
-            <DropdownMenuSub key={entry.key}>
-              <DropdownMenuSubTrigger
-                className="gap-2"
-                data-testid={`${testId}-family-${entry.key}`}
-              >
-                <FamilyIcon family={entry.key} />
-                <span className="flex-1 truncate">{t(`families.${entry.key}`)}</span>
-                {familySummary(entry) ? (
-                  <span className="max-w-24 truncate text-xs text-muted-foreground">
-                    {familySummary(entry)}
-                  </span>
-                ) : null}
-                <SectionCount count={entry.activeCount} />
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="w-56">
-                {entry.sections.map((section) => (
-                  <FacetSectionSubmenu key={section.key} section={section} testId={testId} />
-                ))}
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-          )
-        )}
+        <DropdownFacets model={model} testId={testId} />
         {activeFilters > 0 ? (
           <>
             <DropdownMenuSeparator />
@@ -816,14 +826,58 @@ function FacetSectionAccordionItem({ section, testId }: { section: FacetSection;
   )
 }
 
-function FilterDrawer({
-  model,
-  entries,
-  triggerClassName,
-  testId,
-  onSaveView,
-  onManageViews,
-}: ShellProps) {
+/** The open drawer's facet rows. */
+function DrawerFacets({ model, testId }: Pick<ShellProps, "model" | "testId">) {
+  const t = useTranslations("conversationFilters")
+  const entries = useFacetEntries(model)
+  return (
+    <Accordion type="multiple" defaultValue={defaultOpenFacetEntries(entries)}>
+      {entries.map((entry) =>
+        entry.kind === "section" ? (
+          <FacetSectionAccordionItem key={entry.key} section={entry.section} testId={testId} />
+        ) : (
+          <AccordionItem key={entry.key} value={entry.key}>
+            <AccordionTrigger
+              className="items-center py-3 hover:no-underline"
+              data-testid={`${testId}-family-${entry.key}`}
+            >
+              <span className="flex min-w-0 flex-1 items-center gap-2">
+                <FamilyIcon family={entry.key} />
+                <span className="truncate">{t(`families.${entry.key}`)}</span>
+                {familySummary(entry) ? (
+                  <span className="ml-1 truncate text-xs font-normal text-muted-foreground">
+                    {familySummary(entry)}
+                  </span>
+                ) : null}
+                <SectionCount count={entry.activeCount} className="ml-auto" />
+              </span>
+            </AccordionTrigger>
+            {/* Nested, not flattened with a heading: the whole point of
+                the fold is that a family's facets are out of the way
+                until the user says which question they are asking. */}
+            <AccordionContent className="pb-1 pl-3">
+              {/* The family's first section opens with it. Opening
+                  "Narrow the list" onto two more closed rows is a
+                  second tap that answers nothing, and the fold is only
+                  worth having if the first thing under it is already
+                  on screen. */}
+              <Accordion
+                type="multiple"
+                defaultValue={entry.sections[0] ? [entry.sections[0].key] : []}
+              >
+                {entry.sections.map((section) => (
+                  <FacetSectionAccordionItem key={section.key} section={section} testId={testId} />
+                ))}
+              </Accordion>
+            </AccordionContent>
+          </AccordionItem>
+        )
+      )}
+    </Accordion>
+  )
+}
+
+function FilterDrawer({ model, triggerClassName, testId, onSaveView, onManageViews }: ShellProps) {
   const t = useTranslations("conversationFilters")
   const labelOf = useViewLabel()
   const { activeFilters, views, activeView, activeViewDrift, suggestedViewDimensions, actions } =
@@ -937,57 +991,7 @@ function FilterDrawer({
                 </div>
               ) : null}
             </div>
-            <Accordion type="multiple" defaultValue={defaultOpenFacetEntries(entries)}>
-              {entries.map((entry) =>
-                entry.kind === "section" ? (
-                  <FacetSectionAccordionItem
-                    key={entry.key}
-                    section={entry.section}
-                    testId={testId}
-                  />
-                ) : (
-                  <AccordionItem key={entry.key} value={entry.key}>
-                    <AccordionTrigger
-                      className="items-center py-3 hover:no-underline"
-                      data-testid={`${testId}-family-${entry.key}`}
-                    >
-                      <span className="flex min-w-0 flex-1 items-center gap-2">
-                        <FamilyIcon family={entry.key} />
-                        <span className="truncate">{t(`families.${entry.key}`)}</span>
-                        {familySummary(entry) ? (
-                          <span className="ml-1 truncate text-xs font-normal text-muted-foreground">
-                            {familySummary(entry)}
-                          </span>
-                        ) : null}
-                        <SectionCount count={entry.activeCount} className="ml-auto" />
-                      </span>
-                    </AccordionTrigger>
-                    {/* Nested, not flattened with a heading: the whole point of
-                        the fold is that a family's facets are out of the way
-                        until the user says which question they are asking. */}
-                    <AccordionContent className="pb-1 pl-3">
-                      {/* The family's first section opens with it. Opening
-                          "Narrow the list" onto two more closed rows is a
-                          second tap that answers nothing, and the fold is only
-                          worth having if the first thing under it is already
-                          on screen. */}
-                      <Accordion
-                        type="multiple"
-                        defaultValue={entry.sections[0] ? [entry.sections[0].key] : []}
-                      >
-                        {entry.sections.map((section) => (
-                          <FacetSectionAccordionItem
-                            key={section.key}
-                            section={section}
-                            testId={testId}
-                          />
-                        ))}
-                      </Accordion>
-                    </AccordionContent>
-                  </AccordionItem>
-                )
-              )}
-            </Accordion>
+            <DrawerFacets model={model} testId={testId} />
           </div>
           <DrawerFooter className="flex-row gap-2 pt-3">
             {activeFilters > 0 ? (
@@ -1239,6 +1243,7 @@ function ViewRow({
         onChange={(event) => setDraft(event.target.value)}
         onBlur={commit}
         onKeyDown={(event) => {
+          if (isImeComposing(event)) return
           if (event.key === "Enter") {
             event.preventDefault()
             commit()
@@ -1280,6 +1285,12 @@ export interface ConversationSearchScopeControlProps {
    * the same switch brings the *active* conversations in — and is labelled so.
    */
   view?: "active" | "archived"
+  /**
+   * Spell the reach out on the trigger ("This workspace · titles only") instead
+   * of drawing an icon: for a line of its own under a search in progress, where
+   * what the results leave out is the thing to read.
+   */
+  labelled?: boolean
 }
 
 /**
@@ -1302,35 +1313,65 @@ export function ConversationSearchScopeControl({
   triggerClassName,
   testId = "conversation-search-scope",
   view = "active",
+  labelled = false,
 }: ConversationSearchScopeControlProps) {
   const t = useTranslations("conversationFilters")
   const { search, actions } = model
   const widened = countWidenedSearchAxes(search)
   const label =
     widened > 0 ? t("searchScope.labelActive", { count: widened }) : t("searchScope.label")
+  const summary = [
+    t(`searchScope.workspace.${search.workspace}`),
+    search.content ? t("searchScope.summary.content") : t("searchScope.summary.titles"),
+    search.includeArchived
+      ? t(`searchScope.summary.${view === "archived" ? "active" : "archived"}`)
+      : null,
+  ]
+    .filter(Boolean)
+    .join(" · ")
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button
-          type="button"
-          size="icon"
-          variant="ghost"
-          aria-label={label}
-          title={label}
-          className={cn("relative", triggerClassName)}
-          data-testid={testId}
-        >
-          <TelescopeIcon className="size-4" />
-          {widened > 0 ? (
-            <span
-              aria-hidden
-              className="absolute top-1 right-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-pill bg-primary px-0.5 text-2xs leading-none font-semibold text-primary-foreground tabular-nums"
-              data-testid={`${testId}-dot`}
-            >
-              {widened}
-            </span>
-          ) : null}
-        </Button>
+        {labelled ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            aria-label={t("searchScope.summaryLabel", { summary })}
+            title={t("searchScope.summaryLabel", { summary })}
+            className={cn(
+              // Wraps rather than truncates: the end of the line is what is left out.
+              "h-auto min-h-7 min-w-0 justify-start gap-1.5 px-2 py-1 text-xs font-normal text-muted-foreground",
+              triggerClassName
+            )}
+            data-testid={testId}
+          >
+            <TelescopeIcon className="size-3.5" aria-hidden />
+            <span className="min-w-0 text-left whitespace-normal">{summary}</span>
+            <ChevronDownIcon className="size-3" aria-hidden />
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            aria-label={label}
+            title={label}
+            className={cn("relative", triggerClassName)}
+            data-testid={testId}
+          >
+            <TelescopeIcon className="size-4" />
+            {widened > 0 ? (
+              <span
+                aria-hidden
+                className="absolute top-1 right-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-pill bg-primary px-0.5 text-2xs leading-none font-semibold text-primary-foreground tabular-nums"
+                data-testid={`${testId}-dot`}
+              >
+                {widened}
+              </span>
+            ) : null}
+          </Button>
+        )}
       </DropdownMenuTrigger>
       <DropdownMenuContent
         side={side}
@@ -1424,7 +1465,7 @@ export function ConversationFilterChips({
 }: ConversationFilterChipsProps) {
   const t = useTranslations("conversationFilters")
   const labelOf = useViewLabel()
-  const { filters, activeFilters, sortBy, options, activeView, activeViewDrift, actions } = model
+  const { filters, activeFilters, sortBy, activeView, activeViewDrift, actions } = model
   const sortPinned = sortBy !== DEFAULT_CONVERSATION_SORT_BY
   const modified = activeViewDrift.length > 0
   if (activeFilters === 0 && !sortPinned && !activeView) return null
@@ -1488,7 +1529,9 @@ export function ConversationFilterChips({
       const selected = filters[key]
       if (selected.length === 0) continue
       const meta = LIST_FACET_META[key]
-      const byValue = new Map(options[key].map((option) => [option.value, option]))
+      // Read here, not above: building the options goes through every
+      // conversation, and most chips need no names from them.
+      const byValue = new Map(model.options[key].map((option) => [option.value, option]))
       const names = selected.map((value) => {
         if (value === CONVERSATION_FILTER_UNASSIGNED) return t(`${meta.ns}.unassigned`)
         return byValue.get(value)?.label ?? value

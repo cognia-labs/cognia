@@ -70,7 +70,14 @@
     "includeActive": "Include active conversations",
     "includeArchived": "Include archived conversations",
     "content": "Search message content",
-    "contentHint": "Needs {count} characters, and reads the local message index."
+    "contentHint": "Needs {count} characters, and reads the local message index.",
+    "summaryLabel": "Search reach: {summary}",
+    "summary": {
+      "active": "active too",
+      "archived": "archived too",
+      "content": "titles and messages",
+      "titles": "titles only"
+    }
   },
   "sections": {
     "location": "Workspace & folder",

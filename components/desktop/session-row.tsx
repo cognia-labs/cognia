@@ -93,6 +93,9 @@ const log = loggers.ui
 
 type SessionRowMetadataKind = ConversationSidebarMetadata
 
+/** Where a row's menu moves it in its section: a step, or straight to an end. */
+export type SectionMove = -1 | 1 | "first" | "last"
+
 export interface SessionRowMetadataItem {
   kind: SessionRowMetadataKind
   value: string
@@ -196,13 +199,15 @@ interface SessionRowProps {
   /** Toggle the pinned state for this row. */
   onTogglePinned?: (id: string, pinned: boolean) => void | Promise<unknown>
   /**
-   * Move this row one place inside its section's hand-set order: the menu's
-   * Move up / Move down, offered where `canMoveUp` / `canMoveDown` say there is
-   * a place to go (the list decides: hand order only, never under a search).
+   * Move this row inside its section's hand-set order, one place or to an end:
+   * the menu's Move entries, each offered where its `canMove…` says there is a
+   * place to go (the list decides: hand order only, never under a search).
    */
-  onMoveInSection?: (id: string, delta: -1 | 1) => void
+  onMoveInSection?: (id: string, move: SectionMove) => void
   canMoveUp?: boolean
   canMoveDown?: boolean
+  canMoveToTop?: boolean
+  canMoveToBottom?: boolean
   /** Archive this session (hides it from the active list). */
   onArchive?: (id: string) => void | Promise<unknown>
   /** Restore this session from the Archived view back to the active list. */
@@ -336,6 +341,8 @@ function SessionRowImpl({
   onMoveInSection,
   canMoveUp = false,
   canMoveDown = false,
+  canMoveToTop = false,
+  canMoveToBottom = false,
   onArchive,
   onUnarchive,
   folders,
@@ -577,6 +584,10 @@ function SessionRowImpl({
     onTogglePinned: onTogglePinned ? handleTogglePinned : undefined,
     onMoveUp: onMoveInSection && canMoveUp ? () => onMoveInSection(session.id, -1) : undefined,
     onMoveDown: onMoveInSection && canMoveDown ? () => onMoveInSection(session.id, 1) : undefined,
+    onMoveToTop:
+      onMoveInSection && canMoveToTop ? () => onMoveInSection(session.id, "first") : undefined,
+    onMoveToBottom:
+      onMoveInSection && canMoveToBottom ? () => onMoveInSection(session.id, "last") : undefined,
     onMarkRead: extraActions?.onMarkRead ? () => extraActions.onMarkRead!(session.id) : undefined,
     onMarkUnread: extraActions?.onMarkUnread
       ? () => extraActions.onMarkUnread!(session.id)

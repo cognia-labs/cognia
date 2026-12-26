@@ -70,7 +70,14 @@
     "includeActive": "包含活跃对话",
     "includeArchived": "包含已归档对话",
     "content": "搜索消息内容",
-    "contentHint": "需要 {count} 个字符，读取本机消息索引。"
+    "contentHint": "需要 {count} 个字符，读取本机消息索引。",
+    "summaryLabel": "搜索范围：{summary}",
+    "summary": {
+      "active": "含活跃对话",
+      "archived": "含已归档",
+      "content": "标题和消息",
+      "titles": "仅标题"
+    }
   },
   "sections": {
     "location": "工作区与文件夹",

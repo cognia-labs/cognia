@@ -57,8 +57,10 @@ import { Input } from "@/components/ui/input"
 import { LongPress } from "@/components/interactions/long-press"
 import { SwipeRow, type SwipeAction } from "@/components/interactions/swipe-row"
 import { PlatformBadge } from "@/components/inbox/platform-badge"
+import { MatchHighlight } from "@/components/chat/completion/match-highlight"
 import { SessionRunIndicator } from "@/components/chat/session-run-indicator"
 import { sessionDisplayTitle } from "@/lib/chat/placeholder-title"
+import type { Snippet } from "@/lib/chat/search/snippet"
 import { useInlineRename } from "@/hooks/ui/use-inline-rename"
 import type { AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
 import {
@@ -121,6 +123,8 @@ export interface MobileChannelRowProps {
   unread: number
   /** Surfaced only because the query hit its message content. */
   contentMatch: boolean
+  /** The message excerpt that matched, for a {@link contentMatch} row. */
+  contentSnippet?: Snippet
   /** The conversation's live turn state (`useSessionRunStatusMap`); idle draws nothing. */
   runStatus?: ChatStatus
   character?: Character
@@ -254,6 +258,7 @@ function MobileChannelRowImpl({
   active,
   unread,
   contentMatch,
+  contentSnippet,
   runStatus = "idle",
   character,
   team,
@@ -511,7 +516,19 @@ function MobileChannelRowImpl({
                 data-testid={`mobile-channel-content-match-${session.id}`}
               >
                 <MessageSquareTextIcon className="size-3 shrink-0" aria-hidden />
-                <span className="truncate">{tRow("contentMatch")}</span>
+                {contentSnippet ? (
+                  <>
+                    <span className="sr-only">{tRow("contentMatch")}</span>
+                    <MatchHighlight
+                      text={contentSnippet.text}
+                      positions={contentSnippet.positions}
+                      className="min-w-0 truncate"
+                      markClassName="bg-transparent font-medium text-foreground"
+                    />
+                  </>
+                ) : (
+                  <span className="truncate">{tRow("contentMatch")}</span>
+                )}
               </span>
             ) : null}
             {metadata.length > 0 ? (

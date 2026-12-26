@@ -64,6 +64,7 @@ import {
   MoreHorizontalIcon,
   PlusIcon,
   Trash2Icon,
+  UsersIcon,
 } from "lucide-react"
 import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual"
 
@@ -72,6 +73,8 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { LoadingRegion } from "@/components/ui/loading-region"
@@ -87,6 +90,7 @@ import {
   type SearchWidening,
 } from "@/components/chat/conversation-list-empty-state"
 import { EmptyArchiveDialog } from "@/components/chat/empty-archive-dialog"
+import { NeedsYouElsewhere } from "@/components/chat/needs-you-elsewhere"
 import { ChannelListBulkActions } from "@/components/desktop/channel-list-bulk-actions"
 import { ThreadHandoffSourceDialog } from "@/components/thread-handoff/thread-handoff-source-dialog"
 import {
@@ -98,7 +102,9 @@ import {
   type ConversationRevealStep,
 } from "@/hooks/chat/use-conversation-reveal"
 import { useConversationAttention } from "@/hooks/chat/use-conversation-attention"
+import { useOpenContentHit } from "@/hooks/chat/use-open-content-hit"
 import { conversationRowAttention } from "@/lib/chat/conversation-attention"
+import { contentHitsBySession, NO_CONTENT_HITS } from "@/lib/chat/search/content-hits"
 import { useConversationFilterController } from "@/hooks/chat/use-conversation-filter-controller"
 import {
   CONVERSATION_GROUP_AXIS_ICON,
@@ -129,6 +135,7 @@ import { filterExposedSessions } from "@/lib/chat/session-exposure"
 import { inFlightIdSet } from "@/lib/chat/aggregate-run-state"
 import { useConversationRowActions } from "@/hooks/chat/use-conversation-row-actions"
 import { ConversationExportDialog } from "@/components/chat/conversation-export-dialog"
+import { avatarColor } from "@/lib/ui/avatar"
 import { cn } from "@/lib/utils"
 import { useProjectStore } from "@/stores/project/project-store"
 import { useSettingsStore } from "@/stores/settings"
@@ -176,9 +183,10 @@ export interface MobileChannelListProps {
   /**
    * Open a conversation the user picked — the shell also puts the drawer away,
    * unless it answers `false`: the conversation cannot be opened, and the list
-   * stays for the reader to pick another.
+   * stays for the reader to pick another. The row comes along when it is not
+   * one of `sessions`.
    */
-  onSelect: (id: string) => boolean | void
+  onSelect: (id: string, session?: ChatSession) => boolean | void
   /**
    * Switch the open conversation without putting the drawer away: the row
    * actions' "open what takes its place" after archiving or deleting the open
@@ -399,10 +407,19 @@ function MobileChannelListBody({
   const teamGroups = useMemo(() => teams.map((team) => ({ id: team.id, name: team.name })), [teams])
 
   const searching = query.trim().length > 0
-  const contentMatchIds = useMemo<ReadonlySet<string> | undefined>(() => {
-    if (!searchOptions.content || !searching) return undefined
-    return new Set(contentSearch.results.map((result) => result.sessionId))
-  }, [searchOptions.content, searching, contentSearch.results])
+  // The message each conversation matched in, as on the desktop sidebar: a row
+  // listed only for its content shows that excerpt and opens at that message.
+  const contentHits = useMemo(
+    () =>
+      searchOptions.content && searching
+        ? contentHitsBySession(contentSearch.results)
+        : NO_CONTENT_HITS,
+    [searchOptions.content, searching, contentSearch.results]
+  )
+  const contentMatchIds = useMemo<ReadonlySet<string>>(
+    () => new Set(contentHits.keys()),
+    [contentHits]
+  )
   // A content query resolves a beat after the title hits; until it settles the
   // result set is incomplete and the list must not claim there is nothing.
   const contentPending = searchOptions.content && contentSearch.loading && searching
@@ -502,7 +519,11 @@ function MobileChannelListBody({
     teams: teamGroups,
     activeWorkspaceId: activeProjectId,
     groupCollapseOverrides,
-    contentMatchIds: searchOptions.content ? contentMatchIds : undefined,
+    // A group chat keeps its header, and so its "+", with nothing under it
+    // (every conversation pinned, filed or waiting above, or none at all), as
+    // in the desktop sidebar's tree.
+    emitEmptyGroups: groupBy === "team" && view === "active",
+    contentMatchIds,
     searchIncludesArchived: searchOptions.includeArchived,
     browseWorkspaceId,
     searchIncludesAllWorkspaces: searchOptions.workspace === "all",
@@ -788,15 +809,21 @@ function MobileChannelListBody({
   // ref that is refreshed after every commit. A callback that closed over the
   // session map would change on every session write and re-render every
   // memoized row on screen for a change to one of them.
-  const latest = useRef({ onSelect, sessionsById, rowActions, commitRename, selecting, toggleSelected })
+  const openRow = useOpenContentHit({ onSelect, hits: contentHits, contentOnlyIds })
+  const latest = useRef({ openRow, sessionsById, rowActions, commitRename, selecting, toggleSelected })
   useEffect(() => {
-    latest.current = { onSelect, sessionsById, rowActions, commitRename, selecting, toggleSelected }
+    latest.current = { openRow, sessionsById, rowActions, commitRename, selecting, toggleSelected }
   })
   // A tap opens the conversation — or, while selecting, flips its check.
   const handleRowSelect = useCallback((id: string) => {
     if (latest.current.selecting) latest.current.toggleSelected(id)
-    else latest.current.onSelect(id)
+    else latest.current.openRow(id)
   }, [])
+  // One that needs the reader but is not in this list (`NeedsYouElsewhere`).
+  const openElsewhere = useCallback(
+    (session: ChatSession) => void onSelect(session.id, session),
+    [onSelect]
+  )
   const handleOpenActions = useCallback((id: string) => setActionsId(id), [])
   const handleSwipeAction = useCallback((id: string, action: MobileChannelSwipeActionId) => {
     const session = latest.current.sessionsById.get(id)
@@ -965,6 +992,9 @@ function MobileChannelListBody({
               active={session.id === activeSessionId}
               unread={showUnreadBadges ? (unreadCountById.get(session.id) ?? 0) : 0}
               contentMatch={contentOnlyIds.has(session.id)}
+              contentSnippet={
+                contentOnlyIds.has(session.id) ? contentHits.get(session.id)?.snippet : undefined
+              }
               runStatus={runStatusById?.get(session.id)}
               character={session.characterId ? characterById.get(session.characterId) : undefined}
               team={session.teamId ? teamById.get(session.teamId) : undefined}
@@ -1010,6 +1040,7 @@ function MobileChannelListBody({
       showUnreadBadges,
       unreadCountById,
       contentOnlyIds,
+      contentHits,
       runStatusById,
       characterById,
       teamById,
@@ -1082,6 +1113,28 @@ function MobileChannelListBody({
                 <HistoryIcon className="size-4" />
                 {tList("manageConversations")}
               </DropdownMenuItem>
+              {/* The header's "+" for every group chat, whatever the list is
+                  grouped by or narrowed to. Not in the archive: it starts
+                  nothing there, as on the headers. */}
+              {!archived && teams.length > 0 ? (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+                    {tList("newGroupConversation")}
+                  </DropdownMenuLabel>
+                  {teams.map((team) => (
+                    <DropdownMenuItem
+                      key={team.id}
+                      className="min-h-11"
+                      onSelect={() => onNewTeamConversation(team.id)}
+                      data-testid={`mobile-channel-new-in-group-${team.id}`}
+                    >
+                      <UsersIcon className="size-4" style={{ color: avatarColor(team) }} />
+                      <span className="truncate">{team.name}</span>
+                    </DropdownMenuItem>
+                  ))}
+                </>
+              ) : null}
               {archived ? (
                 <DropdownMenuItem
                   className="min-h-11"
@@ -1126,6 +1179,18 @@ function MobileChannelListBody({
         className="shrink-0 border-b border-border px-3 py-1.5"
         testId="mobile-channel-filter-chips"
       />
+
+      {isLoadingSessions ? null : (
+        <NeedsYouElsewhere
+          needsYou={attention.needsYou}
+          shownIds={orderedIds}
+          onOpen={openElsewhere}
+          className="shrink-0 border-b border-border px-1"
+          triggerClassName="h-11"
+          itemClassName="min-h-11 justify-center"
+          testId="mobile-channel-needs-you-elsewhere"
+        />
+      )}
 
       <p id={actionsHintId} className="sr-only">
         {selecting ? t("selectionRowHint") : t("rowActionsHint")}

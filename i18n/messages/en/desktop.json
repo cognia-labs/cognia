@@ -138,13 +138,16 @@
     "newChat": "New conversation",
     "newConversation": "New conversation",
     "newConversationIn": "New conversation in {name}",
+    "newGroupConversation": "New group chat conversation",
     "newFolder": "New folder",
     "newFolderName": "New folder",
     "newFolderDialog": {
       "title": "Name the new folder",
       "description": "{count, plural, one {The conversation moves into it once it is created.} other {# conversations move into it once it is created.}}",
+      "descriptionEmpty": "It starts empty. You can move conversations into it later.",
       "nameLabel": "Folder name",
-      "confirm": "Create and move"
+      "confirm": "Create and move",
+      "confirmEmpty": "Create"
     },
     "openSessions": "Open conversations",
     "pinDropZone": "Drop here to pin",
@@ -736,6 +739,8 @@
     "newFolder": "New folder…",
     "moveUp": "Move up",
     "moveDown": "Move down",
+    "moveToTop": "Move to top",
+    "moveToBottom": "Move to bottom",
     "petConversation": "Pet conversation",
     "clearConversation": "Clear conversation"
   },

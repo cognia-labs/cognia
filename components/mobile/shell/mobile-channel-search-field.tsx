@@ -19,6 +19,7 @@ import { SearchIcon, XIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { isImeComposing } from "@/lib/ui/ime"
 import { cn } from "@/lib/utils"
 
 import { useMobileChannelSearchField } from "./mobile-channel-list-source"
@@ -46,6 +47,8 @@ export function MobileChannelSearchField({ className }: { className?: string }) 
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => {
           // Escape empties the box first; a second Escape reaches the drawer.
+          // One pressed mid-composition only drops the input-method candidate.
+          if (isImeComposing(e)) return
           if (e.key === "Escape" && hasValue) {
             e.preventDefault()
             e.stopPropagation()

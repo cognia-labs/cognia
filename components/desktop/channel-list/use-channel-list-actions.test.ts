@@ -129,6 +129,17 @@ describe("useChannelListActions", () => {
     expect(result.current.renamingFolderId).toBeNull()
   })
 
+  it("opens no rename for a folder whose name was asked for up front", async () => {
+    const handlers = callbacks()
+    handlers.onCreateFolder.mockResolvedValue(folder("made"))
+    const { result } = renderHook(() =>
+      useChannelListActions({ ...handlers, folders: [], newFolderName: "New folder" })
+    )
+    await act(async () => result.current.handleNewFolder("Launch"))
+    expect(handlers.onCreateFolder.mock.calls).toEqual([["Launch"]])
+    expect(result.current.renamingFolderId).toBeNull()
+  })
+
   it("logs rejected folder creation without entering rename mode", async () => {
     const handlers = callbacks()
     handlers.onCreateFolder.mockRejectedValue(new Error("create failed"))

@@ -53,17 +53,23 @@ export function useChannelListActions(options: UseChannelListActionsOptions) {
   }, [])
 
   const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null)
-  const handleNewFolder = useCallback(() => {
-    const { onCreateFolder } = latest.current.options
-    if (!onCreateFolder) return
-    let created: unknown
-    void runWrite("folderCreate", [], async () => {
-      created = await onCreateFolder(latest.current.options.newFolderName)
-    }).then((ok) => {
-      const id = ok ? (created as SessionFolder | undefined)?.id : undefined
-      if (id) setRenamingFolderId(id)
-    })
-  }, [runWrite])
+  // An empty folder. Without a `name` it is created under the placeholder and
+  // its header opens for renaming; a `name` was asked for up front, where the
+  // list draws no folder header to rename in, and nothing opens.
+  const handleNewFolder = useCallback(
+    (name?: string) => {
+      const { onCreateFolder } = latest.current.options
+      if (!onCreateFolder) return
+      let created: unknown
+      void runWrite("folderCreate", [], async () => {
+        created = await onCreateFolder(name ?? latest.current.options.newFolderName)
+      }).then((ok) => {
+        const id = ok ? (created as SessionFolder | undefined)?.id : undefined
+        if (id && name === undefined) setRenamingFolderId(id)
+      })
+    },
+    [runWrite]
+  )
   const handleFolderRenameSettled = useCallback((id: string) => {
     setRenamingFolderId((current) => (current === id ? null : current))
   }, [])

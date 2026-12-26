@@ -664,6 +664,22 @@ test("does not open a conversation of an archived workspace, or claim to have sw
   )
 })
 
+test("follows a conversation the list does not hold by the row that came with it", async () => {
+  // "N more need you" names conversations of other workspaces: none of them is
+  // among the sessions this shell loaded.
+  useProjectStore.setState({ activeProjectId: "project-a", loaded: false })
+  sessionsRef.current = []
+  render(<DesktopChatWorkspace />)
+  const onSelect = channelListPropsLog.at(-1)!.onSelect as (id: string, row: unknown) => boolean
+  await act(async () => {
+    expect(
+      onSelect("s-9", { id: "s-9", title: "far", kind: "direct", projectId: "project-b" })
+    ).toBe(true)
+  })
+  expect(useProjectStore.getState().activeProjectId).toBe("project-b")
+  expect(select).toHaveBeenCalledWith("s-9")
+})
+
 test("selecting a conversation in the current workspace leaves the workspace alone", async () => {
   const setActiveProject = jest.spyOn(useProjectStore.getState(), "setActiveProject")
   useProjectStore.setState({ activeProjectId: "project-a", loaded: false })

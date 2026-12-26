@@ -138,13 +138,16 @@
     "newChat": "新建对话",
     "newConversation": "新建对话",
     "newConversationIn": "在「{name}」中新建对话",
+    "newGroupConversation": "新建群聊对话",
     "newFolder": "新建文件夹",
     "newFolderName": "新建文件夹",
     "newFolderDialog": {
       "title": "为新文件夹命名",
       "description": "创建后，{count} 个对话将移入其中。",
+      "descriptionEmpty": "创建后是空的，之后可以把对话移入其中。",
       "nameLabel": "文件夹名称",
-      "confirm": "创建并移入"
+      "confirm": "创建并移入",
+      "confirmEmpty": "创建"
     },
     "openSessions": "打开对话列表",
     "pinDropZone": "拖到这里置顶",
@@ -736,6 +739,8 @@
     "newFolder": "新建文件夹…",
     "moveUp": "上移",
     "moveDown": "下移",
+    "moveToTop": "移到顶部",
+    "moveToBottom": "移到底部",
     "petConversation": "桌宠对话",
     "clearConversation": "清空对话"
   },

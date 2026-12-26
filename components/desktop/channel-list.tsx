@@ -58,7 +58,6 @@ import { useIsNarrow, useMediaQuery, useRangeSelection, useEdgeResize } from "@/
 import { useEdgeSwipe } from "@/hooks/ui/use-edge-swipe"
 import { useBulkMoveSessionWorkspace } from "@/hooks/workspace/use-move-session-workspace"
 import { useWorkspaceNames } from "@/hooks/workspace/use-workspace-names"
-import { jumpToSessionMessage } from "@/lib/chat/cross-session-jump"
 import {
   contentHitsBySession,
   NO_CONTENT_HITS,
@@ -89,6 +88,7 @@ import { loggers } from "@cognia/logging"
 import { avatarColor, type AvatarSubject } from "@/lib/ui/avatar"
 import { SHELL_DOCK_TIMING_CLASS } from "@/lib/ui/shell-dock-motion"
 import { HOVER_REVEAL_CONTROL_BASE_CLASS } from "@/lib/ui/hover-reveal"
+import { isImeComposing } from "@/lib/ui/ime"
 import { cn } from "@/lib/utils"
 import {
   useUIStore,
@@ -236,7 +236,9 @@ import {
   ConversationFilterMenu,
   ConversationSearchScopeControl,
 } from "@/components/chat/conversation-filter-controls"
+import { NeedsYouElsewhere } from "@/components/chat/needs-you-elsewhere"
 import { useConversationFilterController } from "@/hooks/chat/use-conversation-filter-controller"
+import { useOpenContentHit } from "@/hooks/chat/use-open-content-hit"
 import { resolveSessionModelIdentity, sessionModelLabels } from "@/lib/chat/session-model-identity"
 import { recordedRuntimeRef, useSessionModelLanes } from "@/hooks/chat/use-session-model-lanes"
 import type { Character, ChatSession, SessionFolder, Team } from "@cognia/agent-config-types"
@@ -298,7 +300,12 @@ import {
   useRowsWindowed,
   type RowPlacement,
 } from "./channel-list/row-window"
-import { SessionRow, sessionRowPropsEqual, type SessionRowMetadataItem } from "./session-row"
+import {
+  SessionRow,
+  sessionRowPropsEqual,
+  type SectionMove,
+  type SessionRowMetadataItem,
+} from "./session-row"
 import type { ChatStatus } from "@/stores/chat/chat-store"
 import { inFlightIdSet } from "@/lib/chat/aggregate-run-state"
 
@@ -313,6 +320,7 @@ const log = loggers.ui
  * fallback keeps the reference constant.
  */
 const EMPTY_FOLDERS: SessionFolder[] = []
+const NO_TEAMS: readonly Team[] = []
 
 /** Shared identity for the scope tree's "Show more" expansions before any exist. */
 const EMPTY_GROUP_PREVIEWS: ReadonlySet<string> = new Set<string>()
@@ -398,7 +406,13 @@ function estimateRowHeight(
 }
 
 /** A row with no hand order to step through offers no Move up / Move down. */
-const NO_SECTION_MOVES = { onMoveInSection: undefined, canMoveUp: false, canMoveDown: false }
+const NO_SECTION_MOVES = {
+  onMoveInSection: undefined,
+  canMoveUp: false,
+  canMoveDown: false,
+  canMoveToTop: false,
+  canMoveToBottom: false,
+}
 
 /** What ↓ / Enter in the search field asks of the results: reach the first, or open it. */
 type SearchResultsIntent = "focus" | "open"
@@ -516,9 +530,10 @@ interface Props {
   activeSessionId: string | null
   /**
    * Open a conversation. `false` when it was refused (its workspace is
-   * archived): nothing opened, so nothing that depends on it follows.
+   * archived): nothing opened, so nothing that depends on it follows. The row
+   * comes along when it is not one of `sessions`.
    */
-  onSelect: (id: string) => boolean | void
+  onSelect: (id: string, session?: ChatSession) => boolean | void
   onNewDirect: () => void
   onNewTeamConversation: (teamId: string) => void
   onDelete: (id: string) => void | Promise<unknown>
@@ -691,8 +706,8 @@ export function ChannelList(props: Props) {
   // `isNarrow` flips only on a breakpoint.
   const { onSelect } = props
   const handleSelect = useCallback(
-    (id: string) => {
-      const opened = onSelect(id)
+    (...target: Parameters<Props["onSelect"]>) => {
+      const opened = onSelect(...target)
       if (isNarrow && opened !== false) setOpenMobile(false)
       return opened
     },
@@ -1797,11 +1812,13 @@ function ChannelListBodyImpl({
     onBranch,
     onFolderDeleted: forgetFolderCollapse,
   })
-  // "Move to folder → New folder…" while a search holds the list asks for the
-  // name first: the flat result list has no folder header to rename it in
-  // (sidebar audit item 11). Otherwise the folder opens for renaming in place.
-  // Resolves like `handleNewFolderWith`, so a cancelled dialog keeps a bulk
-  // selection for another try.
+  // Whether the list draws folder headers right now: a search is one flat
+  // result list, and a list narrowed to nothing is an empty state. A folder made
+  // then has nowhere to be renamed in place, so its name is asked for first —
+  // "New folder" in the ⋯ menu and "Move to folder → New folder…" alike.
+  // `newFolderWith` resolves like `handleNewFolderWith`, so a cancelled dialog
+  // keeps a bulk selection for another try.
+  const folderHeadersDrawn = !searching && (filteredCount > 0 || (merged && activeFilters === 0))
   const [folderNameRequest, setFolderNameRequest] = useState<{
     ids: readonly string[]
     resolve: (ok: boolean) => void
@@ -1810,20 +1827,25 @@ function ChannelListBodyImpl({
     () =>
       handleNewFolderWith
         ? (ids: readonly string[]): Promise<boolean> =>
-            searching
-              ? new Promise<boolean>((resolve) => setFolderNameRequest({ ids, resolve }))
-              : handleNewFolderWith(ids)
+            folderHeadersDrawn
+              ? handleNewFolderWith(ids)
+              : new Promise<boolean>((resolve) => setFolderNameRequest({ ids, resolve }))
         : undefined,
-    [handleNewFolderWith, searching]
+    [handleNewFolderWith, folderHeadersDrawn]
   )
+  const newEmptyFolder = useCallback(() => {
+    if (folderHeadersDrawn) handleNewFolder()
+    else setFolderNameRequest({ ids: [], resolve: () => {} })
+  }, [folderHeadersDrawn, handleNewFolder])
   const confirmFolderName = useCallback(
     (name: string) => {
       const request = folderNameRequest
-      if (!request || !handleNewFolderWith) return
+      if (!request) return
       setFolderNameRequest(null)
-      void handleNewFolderWith(request.ids, name).then(request.resolve)
+      if (request.ids.length === 0) handleNewFolder(name)
+      else void handleNewFolderWith?.(request.ids, name).then(request.resolve)
     },
-    [folderNameRequest, handleNewFolderWith]
+    [folderNameRequest, handleNewFolder, handleNewFolderWith]
   )
   const cancelFolderName = useCallback(() => {
     folderNameRequest?.resolve(false)
@@ -1844,21 +1866,14 @@ function ChannelListBodyImpl({
     : null
 
   // Opening a row. One that surfaced only through its message content opens
-  // at the message it matched (sidebar audit item 6); the conversation itself
-  // opens either way, so a jump that cannot land costs nothing but the scroll.
-  const contentHitsRef = useRef({ hits: contentHits, onlyIds: contentOnlyIds })
-  useEffect(() => {
-    contentHitsRef.current = { hits: contentHits, onlyIds: contentOnlyIds }
-  }, [contentHits, contentOnlyIds])
-  const openRow = useCallback(
-    (id: string) => {
-      if (onSelect(id) === false) return
-      const { hits, onlyIds } = contentHitsRef.current
-      const hit = onlyIds.has(id) ? hits.get(id) : undefined
-      if (!hit?.messageId) return
-      void jumpToSessionMessage(id, hit.messageId, { align: "center" }).then((landed) => {
-        if (!landed) log.warn("channel-list content hit jump did not land")
-      })
+  // at the message it matched.
+  const openRow = useOpenContentHit({ onSelect, hits: contentHits, contentOnlyIds })
+  // One that needs the reader but is not in this list (`NeedsYouElsewhere`).
+  // The list keeps its search, filters and view.
+  const openElsewhere = useCallback(
+    (session: ChatSession) => {
+      void trackConversationOpened(session.id, "click")
+      onSelect(session.id, session)
     },
     [onSelect]
   )
@@ -1909,9 +1924,13 @@ function ChannelListBodyImpl({
   // searches constantly can pin them out permanently instead of paying the
   // fold per query.
   const searchCollapsible = useUIStore((s) => s.sidebarSearchCollapsible)
+  // A request is answered once, when the rail is there to take the focus. An
+  // answered one left standing would steal it again on every later expand.
   const [searchFocusRequest, setSearchFocusRequest] = useState(0)
+  const answeredSearchFocusRef = useRef(0)
   useEffect(() => {
-    if (searchFocusRequest === 0 || railCollapsed) return
+    if (searchFocusRequest === answeredSearchFocusRef.current || railCollapsed) return
+    answeredSearchFocusRef.current = searchFocusRequest
     searchInputRef.current?.focus()
     searchInputRef.current?.select()
   }, [searchFocusRequest, railCollapsed])
@@ -2418,16 +2437,15 @@ function ChannelListBodyImpl({
     },
     [sectionIdsBySession, rowActions, persistSectionOrder, teamIds, reorderTeams, setActiveDragId]
   )
-  // The row menu's Move up / Move down (sidebar audit item 12): the same
-  // reorder a drop makes, one place at a time, so a section's hand order can
-  // be changed without a pointer drag — and in a section long enough to be
-  // windowed, where rows cannot be dragged at all.
+  // The row menu's Move up / down / to top / to bottom: the same reorder a
+  // drop makes, without a pointer drag — one place at a time, or straight to
+  // the end a drag would have to scroll a long section for.
   const moveInSection = useCallback(
-    (id: string, delta: -1 | 1) => {
+    (id: string, move: SectionMove) => {
       const unit = sectionIdsBySession.get(id)
       if (!unit) return
       const index = unit.ids.indexOf(id)
-      const target = index + delta
+      const target = move === "first" ? 0 : move === "last" ? unit.ids.length - 1 : index + move
       if (index < 0 || target < 0 || target >= unit.ids.length) return
       const next = [...unit.ids]
       next.splice(target, 0, ...next.splice(index, 1))
@@ -2442,7 +2460,7 @@ function ChannelListBodyImpl({
     moveInSectionRef.current = moveInSection
   }, [moveInSection])
   const handleMoveInSection = useCallback(
-    (id: string, delta: -1 | 1) => moveInSectionRef.current(id, delta),
+    (id: string, move: SectionMove) => moveInSectionRef.current(id, move),
     []
   )
 
@@ -2469,6 +2487,10 @@ function ChannelListBodyImpl({
   // controls out permanently.
   const [searchExpanded, setSearchExpanded] = useState(false)
   const searchControlsFolded = merged && searchCollapsible && searchExpanded
+  // …but only the controls' place in the row is given up, not the controls: a
+  // held query gets them back on a line of its own, with what it searches
+  // spelled out, so its reach can be read and changed without clearing it.
+  const searchReachVisible = searching && (merged ? searchControlsFolded : searchExpanded)
   // Filter chips self-hide when nothing is set; this is the same predicate so
   // the chrome block (and its divider) only renders when a chip could.
   const chipsVisible =
@@ -2481,7 +2503,11 @@ function ChannelListBodyImpl({
   // the filter chips, the bulk bar, the status lines. In the merged rail this
   // is what opens the strip below New chat — the field itself no longer does.
   const secondaryChromeVisible =
-    view === "archived" || chipsVisible || toolbarVisible || searchStatusVisible
+    view === "archived" ||
+    searchReachVisible ||
+    chipsVisible ||
+    toolbarVisible ||
+    searchStatusVisible
 
   // Per-scope unread counts for the scope tree's group headers, aggregated from
   // the unread read the rows already hold — the headers used to run a second
@@ -2628,12 +2654,13 @@ function ChannelListBodyImpl({
     archivedCount: archivedInScope.length,
     onManageConversations: openConversationManager,
     onEmptyArchive: archivedInScope.length > 0 ? () => setEmptyArchiveOpen(true) : undefined,
-    onNewFolder: view === "active" && onCreateFolder ? handleNewFolder : undefined,
+    onNewFolder: view === "active" && onCreateFolder ? newEmptyFolder : undefined,
     onSelectConversations: enterSelection,
     // Nothing on screen to select, or a selection already in play.
     selectConversationsDisabled: renderedOrderedIds.length === 0 || toolbarVisible,
     onNewDirect: handleNewDirect,
     onNewTeamConversation: handleNewTeamConversation,
+    groupChats: teams ?? NO_TEAMS,
   }
   // The guild group under the list: Chats first, then every team in the user's
   // own order. One block, always in the same place — selecting a scope must
@@ -2761,6 +2788,27 @@ function ChannelListBodyImpl({
   // chat" only while it has something to say.
   const secondaryChrome = (
     <>
+      {searchReachVisible ? (
+        <div
+          className="flex min-w-0 items-center gap-1 px-2 pb-1"
+          data-testid="channel-list-search-reach"
+        >
+          <ConversationSearchScopeControl
+            model={filterController}
+            labelled
+            side="bottom"
+            triggerClassName="flex-1"
+            testId="channel-list-search-reach-scope"
+            view={view}
+          />
+          <ConversationFilterMenu
+            model={filterController}
+            side={merged ? "right" : "bottom"}
+            triggerClassName={merged ? SEARCH_SHELL_CONTROL_CLASS : "size-8 rounded-md"}
+            testId="channel-list-search-reach-filter"
+          />
+        </div>
+      ) : null}
       {merged && view === "archived" ? (
         // Where you are, now that neither a heading row nor the archived
         // toggle is on screen: a chip that says it and takes you back.
@@ -2921,6 +2969,15 @@ function ChannelListBodyImpl({
           </div>
         ) : (
           searchChrome
+        )}
+        {loading ? null : (
+          <NeedsYouElsewhere
+            needsYou={attention.needsYou}
+            shownIds={renderedOrderedIds}
+            onOpen={openElsewhere}
+            className="shrink-0 px-2 py-1"
+            testId="channel-list-needs-you-elsewhere"
+          />
         )}
         {/* Where "drop here to pin" shows during a drag (`PinDropZone`): over the
             foot of the chrome above, taking no room of its own. */}
@@ -3118,6 +3175,7 @@ function ChannelListBodyImpl({
         ) : null}
         <ConversationExportDialog session={exportSession} onClose={closeExport} />
         <NewFolderNameDialog
+          open={folderNameRequest !== null}
           count={folderNameRequest?.ids.length ?? 0}
           defaultName={t("newFolderName")}
           onConfirm={confirmFolderName}
@@ -3278,6 +3336,9 @@ function ChannelListSearch({
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
           onKeyDown={(event) => {
+            // Escape, Enter and the arrows all belong to the input method while
+            // it is composing: Escape drops the candidate, not the whole query.
+            if (isImeComposing(event)) return
             if (event.key === "Escape") {
               // Text → clear it; empty → leave the search mode (or just blur
               // where the row is permanent).
@@ -3297,8 +3358,6 @@ function ChannelListSearch({
               !event.altKey &&
               !event.metaKey &&
               !event.ctrlKey &&
-              // An IME composition owns its own Enter and arrows.
-              !event.nativeEvent.isComposing &&
               value.trim().length > 0
             ) {
               // From the words to the hits: ↓ lands on the first result, Enter
@@ -3628,6 +3687,13 @@ interface HeaderActionsProps {
   selectConversationsDisabled?: boolean
   onNewDirect: () => void
   onNewTeamConversation: (teamId: string) => void
+  /**
+   * The group chats a conversation can be started in, in the rail's order. The
+   * expanded sidebar's own door is the "+" on a group chat's header, and those
+   * headers are only drawn when the list is grouped by group chat and nothing
+   * narrows it — so the menu always carries the same doors.
+   */
+  groupChats: readonly Team[]
 }
 
 /** Display options · archived toggle · new — the list's own actions. */
@@ -3657,6 +3723,7 @@ function HeaderActions({
   selectConversationsDisabled = false,
   onNewDirect,
   onNewTeamConversation,
+  groupChats,
 }: HeaderActionsProps) {
   const t = useTranslations("desktop.channelList")
   const isTeam = selectedGuild.kind === "team"
@@ -3773,6 +3840,30 @@ function HeaderActions({
             <Trash2Icon className="size-4" />
             {tArchive("action")}
           </DropdownMenuItem>
+        ) : null}
+        {compact && groupChats.length > 0 ? (
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger className="gap-2" data-testid="channel-list-new-in-group">
+              <UsersIcon className="size-4 text-muted-foreground" aria-hidden />
+              <span className="flex-1 truncate">{t("newGroupConversation")}</span>
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="max-h-[min(70vh,480px)] w-56 overflow-y-auto">
+              {groupChats.map((groupChat) => (
+                <DropdownMenuItem
+                  key={groupChat.id}
+                  onSelect={() => onNewTeamConversation(groupChat.id)}
+                  data-testid={`channel-list-new-in-group-${groupChat.id}`}
+                >
+                  <UsersIcon
+                    className="size-4"
+                    style={{ color: avatarColor(groupChat) }}
+                    aria-hidden
+                  />
+                  <span className="truncate">{groupChat.name}</span>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
         ) : null}
         <DropdownMenuSeparator />
         {onSelectConversations || onNewFolder ? (
@@ -4123,7 +4214,7 @@ function ConversationSectionsImpl({
   /** The desktop pet's conversation: its badge and Clear, and never dragged. */
   petConversationId: string | null
   /** The row menu's Move up / Move down — offered where `reorderable`. */
-  onMoveInSection?: (id: string, delta: -1 | 1) => void
+  onMoveInSection?: (id: string, move: SectionMove) => void
   metadataFor: (session: ChatSession) => SessionRowMetadataItem[]
   titleMotion: ConversationSidebarTitleMotion
   unreadById: Map<string, number>
@@ -4230,7 +4321,11 @@ function ConversationSectionsImpl({
     return {
       onMoveInSection,
       canMoveUp: unit.ids[0] !== id,
-      canMoveDown: unit.ids[unit.ids.length - 1] !== id,
+      canMoveDown: unit.ids.at(-1) !== id,
+      // Only where it is further than one place: next to the end it would be
+      // the same entry twice.
+      canMoveToTop: unit.ids[0] !== id && unit.ids[1] !== id,
+      canMoveToBottom: unit.ids.at(-1) !== id && unit.ids.at(-2) !== id,
     }
   }
   const rowProps = (s: ChatSession): ComponentProps<typeof SessionRow> => ({

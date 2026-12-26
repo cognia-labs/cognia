@@ -66,6 +66,16 @@ describe("<MobileChannelSearchField />", () => {
     expect(notCancelled).toBe(false)
   })
 
+  it("keeps the words when Escape only drops an input-method candidate", () => {
+    value = "octo"
+    render(<MobileChannelSearchField />)
+    fireEvent.keyDown(screen.getByTestId("mobile-channel-search"), {
+      key: "Escape",
+      isComposing: true,
+    })
+    expect(onClear).not.toHaveBeenCalled()
+  })
+
   it("lets Escape through to the drawer once the box is empty", () => {
     render(<MobileChannelSearchField />)
     const notCancelled = fireEvent.keyDown(screen.getByTestId("mobile-channel-search"), {

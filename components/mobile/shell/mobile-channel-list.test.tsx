@@ -31,8 +31,18 @@ jest.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }))
 
+const elsewhereRows: ChatSession[] = []
 jest.mock("@/lib/db/sessions", () => ({
   listSessionBranches: (id: string) => listSessionBranches(id),
+  getSessionsByIds: (ids: readonly string[]) =>
+    elsewhereRows.filter((row) => ids.includes(row.id)),
+}))
+jest.mock("@/hooks/data/use-client-live-query", () => ({
+  useClientLiveQuery: (query: () => unknown) => query(),
+}))
+const mockJumpToMessage = jest.fn(async (..._args: unknown[]) => "landed")
+jest.mock("@/lib/chat/cross-session-jump", () => ({
+  jumpToSessionMessageOutcome: (...args: unknown[]) => mockJumpToMessage(...args),
 }))
 
 // The delete confirms count the conversation's share links (ADR-0222 §10);
@@ -268,7 +278,7 @@ jest.mock("@/stores/settings", () => ({
 
 const useChatHistorySearch = jest.fn()
 let historySearchState = {
-  results: [] as Array<{ sessionId: string }>,
+  results: [] as Array<{ sessionId: string; messageId?: string; snippet?: unknown }>,
   moreOlderHistory: false,
   indexIncomplete: false,
   loading: false,
@@ -428,6 +438,8 @@ describe("<MobileChannelList />", () => {
     deleteSessionsRoutedMock.mockClear()
     filterControllerMock.mockClear()
     mockAttention = attentionOf()
+    elsewhereRows.length = 0
+    mockJumpToMessage.mockClear()
   })
 
   describe("layout", () => {
@@ -588,6 +600,44 @@ describe("<MobileChannelList />", () => {
       expect(setGroupCollapsed).not.toHaveBeenCalled()
     })
 
+    it("keeps a group chat's + when nothing is left under its header", async () => {
+      conversationSidebar = { groupBy: "team" }
+      teamsRef.value = [
+        { id: "t1", name: "Squad" },
+        { id: "t2", name: "Empty" },
+      ]
+      const user = userEvent.setup()
+      const { props } = renderList({
+        sessions: [
+          // Lifted into Pinned, so its own group holds nothing.
+          baseSession("s1", { title: "Standup", kind: "team", teamId: "t1", pinned: true }),
+        ],
+      })
+      expect(screen.getByTestId("mobile-channel-group-team:t1")).toBeInTheDocument()
+      expect(screen.queryByTestId("mobile-channel-group-team:__ungrouped__")).toBeNull()
+      await user.click(screen.getByTestId("mobile-channel-group-new-t2"))
+      expect(props.onNewTeamConversation).toHaveBeenCalledWith("t2")
+    })
+
+    it("starts a group chat conversation from ⋯ whatever the list is grouped by", async () => {
+      conversationSidebar = { groupBy: "none" }
+      teamsRef.value = [{ id: "t1", name: "Squad" }]
+      const user = userEvent.setup()
+      const { props, unmount } = renderList()
+      await user.click(screen.getByTestId("mobile-channel-list-menu"))
+      const entry = await screen.findByTestId("mobile-channel-new-in-group-t1")
+      expect(entry).toHaveTextContent("Squad")
+      await user.click(entry)
+      expect(props.onNewTeamConversation).toHaveBeenCalledWith("t1")
+      unmount()
+      // The archive starts nothing.
+      channelListView = "archived"
+      renderList()
+      await user.click(screen.getByTestId("mobile-channel-list-menu"))
+      await screen.findByTestId("mobile-channel-manage")
+      expect(screen.queryByTestId("mobile-channel-new-in-group-t1")).toBeNull()
+    })
+
     it("offers no group chat + in the archive or under another grouping", () => {
       teamsRef.value = [{ id: "t1", name: "Squad" }]
       const teamRow = baseSession("s1", { title: "Standup", kind: "team", teamId: "t1" })
@@ -619,6 +669,26 @@ describe("<MobileChannelList />", () => {
       })
       expect(screen.queryByText("Canvas assistant")).toBeNull()
     })
+  })
+
+  it("lists what needs you but is not in the list, and opens it with its row", async () => {
+    const far = baseSession("far", { title: "Far away", projectId: "w-9" })
+    elsewhereRows.push(far)
+    mockAttention = attentionOf({
+      needsYou: new Map([
+        ["s2", ["approval"]],
+        ["far", ["question"]],
+      ]),
+    })
+    const user = userEvent.setup()
+    const { props } = renderList()
+    const trigger = screen.getByTestId("mobile-channel-needs-you-elsewhere-trigger")
+    expect(trigger).toHaveClass("h-11")
+    await user.click(trigger)
+    // `s2` is on screen, in the live band.
+    expect(await screen.findAllByRole("menuitem")).toHaveLength(1)
+    await user.click(screen.getByTestId("mobile-channel-needs-you-elsewhere-far"))
+    expect(props.onSelect).toHaveBeenCalledWith("far", far)
   })
 
   describe("folders", () => {
@@ -869,6 +939,29 @@ describe("<MobileChannelList />", () => {
       await waitFor(() => expect(screen.getByTestId("mobile-channel-row-s3")).toBeInTheDocument())
       expect(screen.getByTestId("mobile-channel-content-match-s3")).toBeInTheDocument()
       expect(screen.queryByTestId("mobile-channel-row-s2")).toBeNull()
+    })
+
+    it("shows the excerpt that matched and opens the conversation at that message", async () => {
+      conversationSidebar = { search: { content: true } }
+      historySearchState = {
+        ...historySearchState,
+        results: [
+          {
+            sessionId: "s3",
+            messageId: "m-9",
+            snippet: { text: "…the zzz deploy", positions: [5, 6, 7] },
+          },
+        ],
+      }
+      const user = userEvent.setup()
+      const { props } = renderList()
+      await user.type(screen.getByTestId("mobile-channel-search"), "zzz")
+      expect(await screen.findByTestId("mobile-channel-content-match-s3")).toHaveTextContent(
+        "…the zzz deploy"
+      )
+      await user.click(screen.getByTestId("mobile-channel-row-s3"))
+      expect(props.onSelect).toHaveBeenCalledWith("s3")
+      expect(mockJumpToMessage).toHaveBeenCalledWith("s3", "m-9", { align: "center" })
     })
 
     it("does not claim 'nothing matched' while the message index is still answering", async () => {

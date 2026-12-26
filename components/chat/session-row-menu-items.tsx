@@ -38,8 +38,10 @@ import {
   ArchiveIcon,
   ArchiveRestoreIcon,
   ArrowDownIcon,
+  ArrowDownToLineIcon,
   ArrowRightLeftIcon,
   ArrowUpIcon,
+  ArrowUpToLineIcon,
   CheckIcon,
   CircleCheckIcon,
   EraserIcon,
@@ -91,14 +93,15 @@ export interface SessionRowMenuItemsProps {
   onRename: () => void
   onTogglePinned?: () => void
   /**
-   * Move the row one place up / down inside its section's hand-set order —
-   * the menu's equivalent of dragging it (WCAG 2.5.7), and the only way to
-   * reorder a section long enough to be windowed, where rows cannot be
-   * dragged. Absent where the order is not the user's (another sort, a
-   * search, the archive) or at that end of the section.
+   * Move the row inside its section's hand-set order, one place or straight to
+   * an end — the menu's equivalent of dragging it (WCAG 2.5.7). Absent where
+   * the order is not the user's (another sort, a search, the archive) or where
+   * there is no such place to go.
    */
   onMoveUp?: () => void
   onMoveDown?: () => void
+  onMoveToTop?: () => void
+  onMoveToBottom?: () => void
   onMarkRead?: () => void
   onMarkUnread?: () => void
   /**
@@ -161,6 +164,8 @@ export function SessionRowMenuItems({
   onTogglePinned,
   onMoveUp,
   onMoveDown,
+  onMoveToTop,
+  onMoveToBottom,
   onMarkRead,
   onMarkUnread,
   attention,
@@ -242,6 +247,18 @@ export function SessionRowMenuItems({
         <Item onSelect={onMoveDown} disabled={locked} data-testid={testId("move-down")}>
           <ArrowDownIcon className="mr-2 size-4" />
           {t("moveDown")}
+        </Item>
+      ) : null}
+      {onMoveToTop && !isArchived && !kept ? (
+        <Item onSelect={onMoveToTop} disabled={locked} data-testid={testId("move-to-top")}>
+          <ArrowUpToLineIcon className="mr-2 size-4" />
+          {t("moveToTop")}
+        </Item>
+      ) : null}
+      {onMoveToBottom && !isArchived && !kept ? (
+        <Item onSelect={onMoveToBottom} disabled={locked} data-testid={testId("move-to-bottom")}>
+          <ArrowDownToLineIcon className="mr-2 size-4" />
+          {t("moveToBottom")}
         </Item>
       ) : null}
       {readStateAction ? (

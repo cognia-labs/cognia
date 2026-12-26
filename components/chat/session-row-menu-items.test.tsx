@@ -231,13 +231,24 @@ describe("the pet conversation", () => {
       onTogglePinned: jest.fn(),
       onMoveUp: jest.fn(),
       onMoveDown: jest.fn(),
+      onMoveToTop: jest.fn(),
+      onMoveToBottom: jest.fn(),
       onArchive: jest.fn(),
       onAssignToFolder: jest.fn(),
       onNewFolder: jest.fn(),
       onRename: jest.fn(),
       onBranch: jest.fn(),
     })
-    for (const id of ["pin", "move-up", "move-down", "archive", "move-folder", "handoff"]) {
+    for (const id of [
+      "pin",
+      "move-up",
+      "move-down",
+      "move-to-top",
+      "move-to-bottom",
+      "archive",
+      "move-folder",
+      "handoff",
+    ]) {
       expect(screen.queryByTestId(`session-row-dropdown-${id}-s-1`)).toBeNull()
     }
     // Renaming or branching it leaves it where it is.

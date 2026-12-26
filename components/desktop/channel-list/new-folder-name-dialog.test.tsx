@@ -10,11 +10,12 @@ jest.mock("next-intl", () => ({
 
 import { NewFolderNameDialog } from "./new-folder-name-dialog"
 
-function renderDialog(count = 2) {
+function renderDialog(count = 2, open = true) {
   const onConfirm = jest.fn()
   const onCancel = jest.fn()
   const view = render(
     <NewFolderNameDialog
+      open={open}
       count={count}
       defaultName="New folder"
       onConfirm={onConfirm}
@@ -25,8 +26,14 @@ function renderDialog(count = 2) {
 }
 
 it("renders nothing while closed", () => {
-  renderDialog(0)
+  renderDialog(0, false)
   expect(screen.queryByTestId("new-folder-name-dialog")).toBeNull()
+})
+
+it("says an empty folder starts empty, and offers to create it rather than move", () => {
+  renderDialog(0)
+  expect(screen.getByText("descriptionEmpty")).toBeInTheDocument()
+  expect(screen.getByTestId("new-folder-name-confirm")).toHaveTextContent("confirmEmpty")
 })
 
 it("starts from the placeholder name, selected, and says how many it files", () => {

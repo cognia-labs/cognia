@@ -163,7 +163,7 @@ import {
 import { NewChatExecutionPicker } from "@/components/chat/new-chat-execution-picker"
 import { useNewChatExecution } from "@/hooks/chat/use-new-chat-execution"
 import { loggers } from "@cognia/logging"
-import type { Character, SendContent, Team } from "@cognia/agent-config-types"
+import type { Character, ChatSession, SendContent, Team } from "@cognia/agent-config-types"
 import { onComposerMentionRequest } from "@/lib/chat/composer-mention-request"
 import { impact, notify } from "@/lib/capacitor/haptics"
 import { SETTINGS_ROUTE, settingsHref } from "@/lib/settings/deep-link"
@@ -702,8 +702,11 @@ export function AppShellMobile() {
     [requestChatHome]
   )
 
-  const switchToSession = (id: string, { closeNav }: { closeNav: boolean }): boolean => {
-    const target = sessions.find((s) => s.id === id)
+  const switchToSession = (
+    id: string,
+    { closeNav, session }: { closeNav: boolean; session?: ChatSession }
+  ): boolean => {
+    const target = session ?? sessions.find((s) => s.id === id)
     // Follow the conversation into its workspace before focusing it — see the
     // desktop counterpart in `desktop-chat-workspace.tsx`. One that cannot be
     // opened leaves the pane, and the drawer, where they are.
@@ -716,7 +719,8 @@ export function AppShellMobile() {
   }
   // Picking a conversation (a row, the palette, the welcome's Continue)
   // shows it: the drawer gets out of the way.
-  const handleSwitchToSession = (id: string) => switchToSession(id, { closeNav: true })
+  const handleSwitchToSession = (id: string, session?: ChatSession) =>
+    switchToSession(id, { closeNav: true, session })
   // The drawer's own follow-ups — the row that takes the open conversation's
   // place after it is archived or deleted there, an archive undo reopening it
   // — switch the pane behind the drawer and leave the drawer where the user is

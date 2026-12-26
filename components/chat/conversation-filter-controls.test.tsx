@@ -479,11 +479,27 @@ describe("ConversationFilterMenu (desktop)", () => {
     const dialog = await screen.findByTestId("conversation-view-manage-dialog")
     const rename = within(dialog).getByRole("textbox", { name: 'views.rename:{"name":"Unread"}' })
     await user.clear(rename)
-    await user.type(rename, "Unread only{Enter}")
+    await user.type(rename, "Unread only")
+    // Confirming an input-method candidate is not a rename.
+    fireEvent.keyDown(rename, { key: "Enter", isComposing: true })
+    expect(actions.renameView).not.toHaveBeenCalled()
+    await user.type(rename, "{Enter}")
     expect(actions.renameView).toHaveBeenCalledWith("p1", "Unread only")
 
     await user.click(within(dialog).getByRole("button", { name: 'views.delete:{"name":"Unread"}' }))
     expect(actions.removeView).toHaveBeenCalledWith("p1")
+  })
+
+  it("goes through the conversations for its choices only while it is open", async () => {
+    const user = userEvent.setup()
+    const read = jest.fn(() => EMPTY_CONVERSATION_FILTER_OPTIONS)
+    const { model } = makeModel()
+    Object.defineProperty(model, "options", { get: read })
+    render(<ConversationFilterMenu model={model} />)
+    expect(read).not.toHaveBeenCalled()
+    await user.click(screen.getByTestId("conversation-filter-trigger"))
+    await screen.findByTestId("conversation-filter-trigger-menu")
+    expect(read).toHaveBeenCalled()
   })
 
   it("hides rather than deletes a built-in view, and offers to restore it", async () => {
@@ -768,6 +784,27 @@ describe("ConversationSearchScopeControl", () => {
     expect(actions.setSearchOptions).toHaveBeenCalledWith({ includeArchived: true })
     // Composing a reach, not firing a command.
     expect(screen.getByTestId("conversation-search-scope-menu")).toBeInTheDocument()
+  })
+
+  it("spells the reach out on a labelled trigger, and opens the same menu from it", async () => {
+    const user = userEvent.setup()
+    const { model, actions } = makeModel({
+      search: { workspace: "all", includeArchived: true, content: true },
+    })
+    const { rerender } = render(<ConversationSearchScopeControl model={model} labelled />)
+    const trigger = screen.getByTestId("conversation-search-scope")
+    const reach =
+      "searchScope.workspace.all · searchScope.summary.content · searchScope.summary.archived"
+    expect(trigger).toHaveTextContent(reach)
+    expect(trigger).toHaveAccessibleName(
+      `searchScope.summaryLabel:${JSON.stringify({ summary: reach })}`
+    )
+    // In the archive the same switch lets the active conversations in.
+    rerender(<ConversationSearchScopeControl model={model} labelled view="archived" />)
+    expect(trigger).toHaveTextContent("searchScope.summary.active")
+    await user.click(trigger)
+    pick(await screen.findByTestId("conversation-search-scope-workspace-current"))
+    expect(actions.setSearchOptions).toHaveBeenCalledWith({ workspace: "current" })
   })
 
   it("marks the current workspace reach and can widen it", async () => {

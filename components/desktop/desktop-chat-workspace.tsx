@@ -42,7 +42,7 @@ import type { ComposerHandle } from "@/components/chat/composer"
 import type { ComposerTurnMetadata } from "@/lib/chat/turn-metadata"
 import { turnMetadataSendOptions } from "@/lib/chat/turn-metadata"
 import type { AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
-import type { Character, SendContent } from "@cognia/agent-config-types"
+import type { Character, ChatSession, SendContent } from "@cognia/agent-config-types"
 import { onComposerMentionRequest } from "@/lib/chat/composer-mention-request"
 import { useAgentChat, useSessions, useTeamChat } from "@/hooks/chat"
 import { useChatStore } from "@/stores/chat"
@@ -374,9 +374,9 @@ export function DesktopChatWorkspace() {
   // `false` when the conversation's workspace cannot be opened: nothing was
   // selected, so the caller has nothing to land on either.
   const handleSwitchToSession = useCallback(
-    (id: string): boolean => {
+    (id: string, session?: ChatSession): boolean => {
       log.info("switch-to-session", { sessionId: id })
-      const target = sessionsRef.current.find((s) => s.id === id)
+      const target = session ?? sessionsRef.current.find((s) => s.id === id)
       // Follow the conversation into its workspace *before* focusing it. Under
       // `groupBy: "workspace"` the list spans every workspace, and everything
       // downstream of the chat pane — artifacts, terminals, the workspace panel,

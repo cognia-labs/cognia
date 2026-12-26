@@ -16727,6 +16727,13 @@
       "includeArchived": "Include archived conversations",
       "label": "Search reach",
       "labelActive": "Search reach — {count} widened",
+      "summary": {
+        "active": "active too",
+        "archived": "archived too",
+        "content": "titles and messages",
+        "titles": "titles only"
+      },
+      "summaryLabel": "Search reach: {summary}",
       "workspace": {
         "all": "All workspaces",
         "current": "This workspace",
@@ -16889,6 +16896,11 @@
       "unreadSortHint": "Unread conversations first, then by last activity",
       "usage": "{turns, plural, one {# turn} other {# turns}} · {tokens} · {cost}",
       "usageCompact": "{turns, plural, one {# turn} other {# turns}} · {tokens}"
+    },
+    "needsYou": {
+      "archived": "Archived",
+      "hint": "Waiting for you, not in this list",
+      "more": "{count, plural, one {# more needs you} other {# more need you}}"
     }
   },
   "crashDialog": {
@@ -17326,11 +17338,14 @@
       "newFolder": "New folder",
       "newFolderDialog": {
         "confirm": "Create and move",
+        "confirmEmpty": "Create",
         "description": "{count, plural, one {The conversation moves into it once it is created.} other {# conversations move into it once it is created.}}",
+        "descriptionEmpty": "It starts empty. You can move conversations into it later.",
         "nameLabel": "Folder name",
         "title": "Name the new folder"
       },
       "newFolderName": "New folder",
+      "newGroupConversation": "New group chat conversation",
       "openSessions": "Open conversations",
       "pinDropZone": "Drop here to pin",
       "pinSidebar": "Keep open",
@@ -17884,7 +17899,9 @@
       "markRead": "Mark as read",
       "markUnread": "Mark as unread",
       "moveDown": "Move down",
+      "moveToBottom": "Move to bottom",
       "moveToFolder": "Move to folder",
+      "moveToTop": "Move to top",
       "moveToWorkspace": "Move to workspace",
       "moveUp": "Move up",
       "newFolder": "New folder…",
