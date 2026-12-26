@@ -4,10 +4,10 @@ import type { HostFeatureManifest } from "@/lib/platform/host-feature-manifest"
 import type { CodeCheckout, CreatedCodeSnapshot, TransferChunk } from "@/lib/task-workspace/types"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
-const environment = jest.fn(async (): Promise<unknown> => undefined)
+const environments = jest.fn(async (): Promise<unknown> => undefined)
 jest.mock("@/lib/workspace/project-transfer", () => ({
   ...jest.requireActual("@/lib/workspace/project-transfer"),
-  transferredEnvironment: () => environment(),
+  transferredEnvironments: () => environments(),
 }))
 
 import {
@@ -286,7 +286,7 @@ describe("continueSessionOnAlwaysOnHost", () => {
     })
     const copy = calls.find((entry) => entry.name === "project_mutate")?.args.project
     expect(copy).not.toHaveProperty("repository")
-    expect(copy).not.toHaveProperty("environment")
+    expect(copy).not.toHaveProperty("environments")
   })
 
   it("takes along how the workspace's work runs", async () => {
@@ -295,12 +295,11 @@ describe("continueSessionOnAlwaysOnHost", () => {
       name: "Tools",
       runtime: { source: { kind: "auto" }, hostProcess: true, updatedAt: 1 },
     }
-    environment.mockResolvedValueOnce(asHostProcess)
+    const sent = { environments: [asHostProcess], defaultEnvironmentId: "env-1" }
+    environments.mockResolvedValueOnce(sent)
     const { deps, calls } = harness()
     await continueSessionOnAlwaysOnHost(session, host, {}, deps)
-    expect(calls.find((entry) => entry.name === "project_mutate")?.args.project).toMatchObject({
-      environment: asHostProcess,
-    })
+    expect(calls.find((entry) => entry.name === "project_mutate")?.args.project).toMatchObject(sent)
   })
 
   it("cancels the upload, discards the snapshot and leaves the conversation when a chunk fails", async () => {

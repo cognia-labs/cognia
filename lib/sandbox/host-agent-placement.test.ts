@@ -3,7 +3,12 @@ jest.mock("./environment-outcome-message", () => ({
 }))
 
 import type { SandboxPlacementOutcome } from "./environment-placement"
+import { getDb } from "@/lib/db/schema"
+import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { useProjectStore } from "@/stores/project/project-store"
+
 import {
+  defaultHostAgentPlacementSources,
   withHostRoots,
   ensureHostAgentPlacement,
   placeDispatchedAgent,
@@ -326,5 +331,29 @@ describe("withHostRoots (ADR-0224 A11, A11b)", () => {
     })
     expect(runOnHost).not.toHaveBeenCalled()
     expect(place).not.toHaveBeenCalled()
+  })
+})
+
+describe("defaultHostAgentPlacementSources", () => {
+  const fixture = createDbTestFixture()
+  const initial = useProjectStore.getState()
+  beforeAll(fixture.initialize)
+  afterAll(async () => {
+    useProjectStore.setState(initial, true)
+    await fixture.dispose()
+  })
+
+  it("knows the stored workspaces on a Host where nothing has loaded them", async () => {
+    await getDb().projects.put({
+      id: "stored",
+      name: "Stored",
+      roots: [{ id: "r", path: "/srv/stored", isPrimary: true }],
+      createdAt: new Date(0),
+      updatedAt: new Date(0),
+      lastAccessedAt: new Date(0),
+    } as never)
+    useProjectStore.setState({ projects: [], loaded: false })
+    const projects = await defaultHostAgentPlacementSources().projects()
+    expect(projects.map((project) => project.id)).toContain("stored")
   })
 })

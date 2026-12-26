@@ -291,7 +291,8 @@ describe("createOnHost with a workspace that travels", () => {
     })
     await createOnHost(loadedTask({ projectId: "p-app" }), context(call))
     expect((call.mock.calls[0]![1] as { project: unknown }).project).toMatchObject({
-      environment: { id: "env-1", name: "Tools", runtime },
+      environments: [{ id: "env-1", name: "Tools", runtime }],
+      defaultEnvironmentId: "env-1",
     })
     expect(JSON.stringify(call.mock.calls[0]![1])).not.toMatch(/stays-here|pnpm install/)
   })

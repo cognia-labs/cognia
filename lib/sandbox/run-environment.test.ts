@@ -5,7 +5,10 @@
  */
 
 const translate = jest.fn(async (): Promise<(key: string) => string> => (key) => `t:${key}`)
-jest.mock("@/lib/db/project-environments", () => ({ listProjectEnvironments: jest.fn() }))
+jest.mock("@/lib/db/project-environments", () => ({
+  ...jest.requireActual("@/lib/db/project-environments"),
+  listProjectEnvironments: jest.fn(),
+}))
 jest.mock("@/stores/project/project-store", () => ({ useProjectStore: { getState: jest.fn() } }))
 jest.mock("@/lib/workspace/approvals", () => ({ getWorkspaceApproval: jest.fn() }))
 jest.mock("@/lib/i18n/runtime-translator", () => ({
@@ -140,7 +143,9 @@ it("keeps an empty project off and uses the production read and trust boundaries
   jest.mocked(listProjectEnvironments).mockResolvedValue([])
   jest
     .mocked(useProjectStore.getState)
-    .mockReturnValue({ projects: [] } as unknown as ReturnType<typeof useProjectStore.getState>)
+    .mockReturnValue({ projects: [], load: async () => {} } as unknown as ReturnType<
+      typeof useProjectStore.getState
+    >)
   jest.mocked(getWorkspaceApproval).mockResolvedValue(undefined)
   const from = defaultRunEnvironmentSources()
   await expect(from.selection("empty")).resolves.toEqual({ runtime: undefined, policy: undefined })
@@ -168,6 +173,22 @@ it("keeps an empty project off and uses the production read and trust boundaries
   } finally {
     call.mockRestore()
   }
+})
+
+it("selects by the project's default once the store is loaded, and never another than the named one", async () => {
+  const row = (id: string) =>
+    ({ id, projectId: "p1", isEnabled: true, runtime: { for: id }, policy: undefined }) as never
+  jest.mocked(listProjectEnvironments).mockResolvedValue([row("newest"), row("default")])
+  // A headless Host after a restart: nothing has filled the store yet.
+  const store = { projects: [] as unknown[], load: jest.fn(async () => {}) }
+  store.load.mockImplementation(async () => {
+    store.projects = [{ id: "p1", defaultEnvironmentId: "default" }]
+  })
+  jest.mocked(useProjectStore.getState).mockImplementation(() => store as never)
+  const { selection } = defaultRunEnvironmentSources()
+  await expect(selection("p1")).resolves.toMatchObject({ runtime: { for: "default" } })
+  await expect(selection("p1", "newest")).resolves.toMatchObject({ runtime: { for: "newest" } })
+  await expect(selection("p1", "gone")).resolves.toEqual({ runtime: undefined, policy: undefined })
 })
 
 describe("the off path", () => {

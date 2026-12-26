@@ -128,6 +128,8 @@ pub use host_admin::{
 const TWIN_DRAFT_REVIEW_CONFLICT_SENTINEL: &str = "[TWIN_DRAFT_REVIEW_CONFLICT]";
 /// Prefix `lib/workflow/remote/run-rejection.ts` puts on a refused workflow run.
 const WORKFLOW_RUN_REJECTED_SENTINEL: &str = "[WORKFLOW_RUN_REJECTED]";
+/// Prefix `lib/workspace/project-transfer.ts` puts on an argument it refuses.
+const PROJECT_MUTATE_INVALID_SENTINEL: &str = "[PROJECT_MUTATE_INVALID]";
 
 fn map_desktop_write_bridge_error(command: &str, detail: String) -> (StatusCode, Json<RpcError>) {
     if command == "twin_draft_review" && detail.starts_with(TWIN_DRAFT_REVIEW_CONFLICT_SENTINEL) {
@@ -158,6 +160,16 @@ fn map_desktop_write_bridge_error(command: &str, detail: String) -> (StatusCode,
                     .trim_start_matches(WORKFLOW_RUN_REJECTED_SENTINEL)
                     .trim(),
             )),
+        );
+    }
+    // The device sent a workspace the Host cannot take: repeating it verbatim
+    // cannot succeed, and the Host is not at fault.
+    if command == "project_mutate" && detail.starts_with(PROJECT_MUTATE_INVALID_SENTINEL) {
+        return RpcError::malformed(
+            detail
+                .trim_start_matches(PROJECT_MUTATE_INVALID_SENTINEL)
+                .trim()
+                .to_string(),
         );
     }
     // ADR-0260 §8: a toggle the Host could not apply says why, instead of

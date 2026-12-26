@@ -830,7 +830,7 @@ function RunPanelImpl({
               type="button"
               onClick={openTraceInspector}
               title={currentTool.label}
-              aria-label={`${currentTool.label} — ${t("inspectTool")}`}
+              aria-label={t("inspectTool", { tool: currentTool.label })}
               data-testid="run-status-current-tool"
               className="flex min-w-0 max-w-[45%] shrink items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground/90 underline-offset-2 hover:bg-foreground/5 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 pointer-coarse:min-h-11"
             >
@@ -850,9 +850,9 @@ function RunPanelImpl({
               onClick={openTraceInspector}
               data-testid="run-panel-inspect"
               className="h-6 shrink-0 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground pointer-coarse:min-h-11"
-              aria-label={t("inspectTool")}
+              aria-label={t("inspectTool", { tool: tp("sectionTools") })}
             >
-              <span>{t("inspectTool")}</span>
+              <span>{t("inspectTool", { tool: tp("sectionTools") })}</span>
               <ArrowUpRightIcon className="size-3" aria-hidden />
             </Button>
           ) : null}

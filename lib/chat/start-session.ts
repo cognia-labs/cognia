@@ -29,6 +29,7 @@ import {
   defaultEnsureDefaultWorkspaceDeps,
   ensureDefaultWorkspace,
 } from "@/lib/workspace/ensure-default-workspace"
+import { isPairedWorkspaceClient } from "@/lib/workspace/project-writes"
 import { primaryRootOf } from "@/lib/workspace/roots"
 import { DEFAULT_EXECUTION_LOCATION, loadDeclaredWorkspace } from "@/lib/workspace/repo-declared"
 import { useSettingsStore } from "@/stores/settings"
@@ -118,6 +119,7 @@ export interface NewSessionInput extends SessionSeed {
    * workspace default for the next new chat. Default `true` — the new-chat
    * selector's contract. A machine-started conversation (a project thread,
    * ADR-0204) passes `false`: its placement is its own, not a user's pick.
+   * A paired client never remembers the environment.
    */
   rememberChoice?: boolean
 }
@@ -415,7 +417,15 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
   }
   // Same remember-the-choice contract as the location: a per-chat environment
   // pick becomes the workspace default for the next new chat. "" clears it.
-  if (ownerProjectId && environmentId !== undefined && rememberChoice) {
+  // Not on a paired client: there the workspace is the Host's, and its default
+  // decides how all work that names no environment runs on that Host. Changing
+  // it needs the approval that the environment settings ask for.
+  if (
+    ownerProjectId &&
+    environmentId !== undefined &&
+    rememberChoice &&
+    !isPairedWorkspaceClient()
+  ) {
     updateProject(ownerProjectId, { defaultEnvironmentId: environmentId || undefined })
   }
 

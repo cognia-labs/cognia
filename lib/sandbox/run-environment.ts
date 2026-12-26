@@ -537,25 +537,20 @@ export function defaultRunEnvironmentSources(): RunEnvironmentSources {
     buildRecord: async (projectId, buildKey) =>
       (await environmentBuildGet({ projectId, buildKey })).record,
     selection: async (projectId, environmentId) => {
-      const [{ listProjectEnvironments }, { useProjectStore }] = await Promise.all([
-        import("@/lib/db/project-environments"),
-        import("@/stores/project/project-store"),
-      ])
-      const environments = await listProjectEnvironments(projectId)
-      const preferred =
-        environmentId ??
-        useProjectStore.getState().projects.find((project) => project.id === projectId)
-          ?.defaultEnvironmentId
-      // The environment a session runs is the one it names, else the
-      // project's default. A disabled definition's selection is not a
-      // selection: running it would apply a configuration the user switched
-      // off.
-      const chosen =
-        (preferred
-          ? environments.find((environment) => environment.id === preferred)
-          : undefined) ?? environments.find((environment) => environment.isEnabled)
-      if (!chosen?.isEnabled) return { runtime: undefined, policy: undefined }
-      return { runtime: chosen.runtime, policy: chosen.policy }
+      const [{ listProjectEnvironments, pickProjectEnvironment }, { useProjectStore }] =
+        await Promise.all([
+          import("@/lib/db/project-environments"),
+          import("@/stores/project/project-store"),
+        ])
+      // No UI loads the store on a headless Host. Until something else does,
+      // the project's default would be unknown and another environment used.
+      await useProjectStore.getState().load()
+      const chosen = pickProjectEnvironment(await listProjectEnvironments(projectId), {
+        named: environmentId,
+        defaultId: useProjectStore.getState().projects.find((project) => project.id === projectId)
+          ?.defaultEnvironmentId,
+      })
+      return { runtime: chosen?.runtime, policy: chosen?.policy }
     },
     catalog: () => fetchEnvironmentCatalog(),
     declarationFiles: async (root) => {

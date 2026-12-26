@@ -11,7 +11,7 @@
 import type { AppSettings, Character, ChatSession } from "@cognia/agent-config-types"
 import type { SandboxShellTier } from "@cognia/plugin-contract/types/sandbox/index"
 
-import { defaultProjectEnvironment, listProjectEnvironments } from "@/lib/db/project-environments"
+import { listProjectEnvironments, pickProjectEnvironment } from "@/lib/db/project-environments"
 
 import { resolveSandboxEnabled, resolveSandboxSessionBinding } from "./binding"
 import { resolveHostTaskPlacement, type HostTaskSession } from "./host-task-placement"
@@ -30,8 +30,9 @@ export type HostChatWork = "container" | "host-process" | "unknown"
 
 /**
  * The Host's own rule, answered from this device's copy of the project's
- * environments. The Host has the same setting, because a device sends it along
- * (`lib/workspace/host-environment.ts`). Environments do not sync, so a setting
+ * environments. The Host has the same settings, because a device sends them
+ * along (`lib/workspace/host-environment.ts`), and picks between them the same
+ * way (`pickProjectEnvironment`). Environments do not sync, so a setting
  * that another device sent shows here only as an environment id this device
  * does not know. Its answer is `unknown`: claiming a container for a project
  * that runs as host processes would promise isolation there is none of.
@@ -44,12 +45,13 @@ export async function hostChatWork(
   const placement = await resolveHostTaskPlacement(session, {
     isHost: () => true,
     selection: async (projectId, environmentId) => {
+      const environments = await listProjectEnvironments(projectId)
       const wanted = environmentId ?? defaultEnvironmentId
-      if (wanted) {
-        const known = await listProjectEnvironments(projectId)
-        unknown = !known.some((environment) => environment.id === wanted)
-      }
-      const chosen = await defaultProjectEnvironment(projectId, wanted)
+      unknown = Boolean(wanted) && !environments.some((environment) => environment.id === wanted)
+      const chosen = pickProjectEnvironment(environments, {
+        named: environmentId,
+        defaultId: defaultEnvironmentId,
+      })
       return { runtime: chosen?.runtime, policy: chosen?.policy }
     },
   })

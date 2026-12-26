@@ -378,7 +378,12 @@ describe("RunPanel — idle replay", () => {
       const { rerender } = render(<RunPanel sessionId={SID} />)
       // Clicking the active tool label itself routes straight to Trace under default "auto" mode,
       // and avoids rendering a redundant second Inspect button on the same line.
-      fireEvent.click(screen.getByTestId("run-status-current-tool"))
+      const currentTool = screen.getByTestId("run-status-current-tool")
+      // The message has a `{tool}` slot: without a value the raw key is shown.
+      expect(currentTool).toHaveAccessibleName(
+        `inspectTool:${JSON.stringify({ tool: currentTool.title })}`
+      )
+      fireEvent.click(currentTool)
       expect(focusHandler).toHaveBeenCalledWith(SID, { kind: "tool-call", callId: "tc-7" })
       expect(screen.queryByTestId("run-panel-body")).not.toBeInTheDocument()
       expect(screen.queryByTestId("run-panel-inspect")).not.toBeInTheDocument()
@@ -390,6 +395,9 @@ describe("RunPanel — idle replay", () => {
         runTiming: { startedAt: Date.now() - 2_000, pausedAt: null, pausedAccumMs: 0 },
       })
       rerender(<RunPanel sessionId={SID} />)
+      expect(screen.getByTestId("run-panel-inspect")).toHaveTextContent(
+        'inspectTool:{"tool":"sectionTools"}'
+      )
       fireEvent.click(screen.getByTestId("run-panel-inspect"))
       expect(focusHandler).toHaveBeenCalledWith(SID, { kind: "run-trace" })
 

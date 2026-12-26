@@ -652,6 +652,42 @@ describe("startNewSession", () => {
     })
   })
 
+  it("leaves the default environment of a workspace on a paired Host alone", async () => {
+    const updateProject = jest.fn()
+    const project = {
+      id: "p_paired",
+      name: "Paired",
+      roots: [{ id: "root-1", path: "/repo", isPrimary: true }],
+      defaultEnvironmentId: "env-default",
+    }
+    jest.spyOn(useProjectStore, "getState").mockReturnValue({
+      ...useProjectStore.getState(),
+      projects: [project],
+      activeProjectId: project.id,
+      addSessionToProject: jest.fn(),
+      updateProject,
+    } as unknown as ReturnType<typeof useProjectStore.getState>)
+    setRuntimeSnapshot({
+      target: { kind: "companion", baseUrl: "https://host.example" } as never,
+      vaultState: "unavailable",
+      connectionState: "offline",
+    })
+
+    const session = await startNewSession({
+      executionLocation: "managedWorktree",
+      environmentId: "env-picked",
+    })
+
+    expect(session.executionContext?.environmentId).toBe("env-picked")
+    expect(updateProject).toHaveBeenCalledWith(project.id, {
+      defaultExecutionLocation: "managedWorktree",
+    })
+    expect(updateProject).not.toHaveBeenCalledWith(
+      project.id,
+      expect.objectContaining({ defaultEnvironmentId: expect.anything() })
+    )
+  })
+
   it("refuses a stale Host root before creating a chat on the primary checkout", async () => {
     setRuntimeSnapshot({
       target: null,

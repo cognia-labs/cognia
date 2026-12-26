@@ -3,10 +3,23 @@ import "fake-indexeddb/auto"
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { ProjectEnvironment } from "@cognia/plugin-contract/types/project-environment"
 
+const headless = jest.fn(() => false)
+jest.mock("@/lib/platform/detect", () => ({
+  ...jest.requireActual("@/lib/platform/detect"),
+  isHeadlessHost: () => headless(),
+}))
+
 import { putProjectEnvironment } from "@/lib/db/project-environments"
 import { __enableDbRuntimeForTesting, __resetDbForTesting, getDb } from "@/lib/db/schema"
+import {
+  applyProjectMutate,
+  handoffProject,
+  transferredEnvironments,
+} from "@/lib/workspace/project-transfer"
+import { useProjectStore } from "@/stores/project/project-store"
 
 import { hostChatWork, resolveChatSandboxState } from "./chat-sandbox-state"
+import { resolveHostTaskPlacement } from "./host-task-placement"
 
 const session: ChatSession = { id: "s1", title: "x", createdAt: 0, updatedAt: 0 }
 
@@ -97,5 +110,82 @@ describe("hostChatWork", () => {
     expect(await hostChatWork(chat, "env-of-the-phone")).toBe("unknown")
     await putProjectEnvironment(environment())
     expect(await hostChatWork(chat, "env-of-the-phone")).toBe("unknown")
+  })
+
+  it("does not take another environment's answer for the one the chat names", async () => {
+    await putProjectEnvironment(environment({ runtime: hostProcess }))
+    await putProjectEnvironment(environment({ id: "off", isEnabled: false, runtime: hostProcess }))
+    const naming = (environmentId: string) =>
+      ({ ...chat, executionContext: { projectId: "p1", environmentId } }) as never
+    expect(await hostChatWork(naming("off"), "env-1")).toBe("container")
+    expect(await hostChatWork(naming("gone"), "env-1")).toBe("unknown")
+  })
+
+  describe("next to the Host", () => {
+    const initial = useProjectStore.getState()
+    afterEach(() => {
+      headless.mockReturnValue(false)
+      useProjectStore.setState(initial, true)
+    })
+
+    const optedOut = environment({ id: "tools", runtime: hostProcess })
+    const boxed = environment({
+      id: "box",
+      runtime: { source: { kind: "auto" }, updatedAt: 1 },
+      updatedAt: 2,
+    })
+    const plain = environment({ id: "plain", updatedAt: 3 })
+
+    // Each device setup, and what a chat gets that names nothing, then one per environment.
+    it.each([
+      ["a default that opts out", [optedOut, boxed, plain], "tools", "host-process"],
+      ["a default that does not", [optedOut, boxed, plain], "box", "container"],
+      ["a default that asks for nothing", [optedOut, boxed, plain], "plain", "container"],
+      ["no default", [optedOut, boxed], undefined, "container"],
+      ["no default and one environment", [optedOut], undefined, "host-process"],
+      [
+        "a default that is off",
+        [
+          { ...optedOut, isEnabled: false },
+          { ...boxed, runtime: hostProcess },
+        ],
+        "tools",
+        "container",
+      ],
+    ] as const)("says what the Host does: %s", async (_what, rows, defaultId, unnamed) => {
+      const project = {
+        id: "p1",
+        name: "App",
+        roots: [{ id: "r", path: "/srv/app", isPrimary: true }],
+        defaultEnvironmentId: defaultId,
+      } as never
+      const chats = [undefined, ...rows.map((row) => row.id)].map(
+        (environmentId) =>
+          ({
+            id: "s1",
+            projectId: "p1",
+            executionContext: { projectId: "p1", environmentId },
+          }) as never
+      )
+
+      for (const row of rows) await putProjectEnvironment(row)
+      const labels = []
+      for (const session of chats) labels.push(await hostChatWork(session, defaultId))
+      const sent = JSON.parse(
+        JSON.stringify(handoffProject(project, await transferredEnvironments(project)))
+      )
+
+      // The Host has its own database, and nothing fills its store at start.
+      await getDb().projectEnvironments.clear()
+      headless.mockReturnValue(true)
+      useProjectStore.setState({ projects: [], loaded: false })
+      await applyProjectMutate({ operation: "upsert", operationId: "op", project: sent })
+      useProjectStore.setState({ projects: [], loaded: false })
+      const work = []
+      for (const session of chats) work.push((await resolveHostTaskPlacement(session)).kind)
+
+      expect(work).toEqual(labels)
+      expect(work[0]).toBe(unnamed)
+    })
   })
 })

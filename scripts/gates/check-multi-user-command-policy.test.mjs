@@ -15,10 +15,15 @@ const policyDoc = JSON.parse(
   fs.readFileSync(path.join(REPO_ROOT, "protocol/multi-user-desktop-command-policy.json"), "utf8")
 )
 
-test("repository desktop command policy covers all 90 commands cleanly", () => {
+test("repository desktop command policy covers every command of its groups cleanly", () => {
   const result = auditMultiUserDesktopCommandPolicy({ commandsDoc, policyDoc })
   assert.equal(result.ok, true, result.errors.join("\n"))
-  assert.equal(result.checkedCount, 90)
+  const prefixes = Object.keys(policyDoc.groups)
+  const governed = commandsDoc.commands.filter((command) =>
+    prefixes.some((prefix) => command.name.startsWith(prefix))
+  )
+  assert.ok(governed.length > 0)
+  assert.equal(result.checkedCount, governed.length)
 })
 
 test("rejects an unclassified desktop command added to companion-commands.json", () => {

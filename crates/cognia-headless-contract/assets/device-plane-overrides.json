@@ -9419,38 +9419,41 @@
                 ],
                 "additionalProperties": false
               },
-              "environment": {
-                "anyOf": [
-                  {
-                    "type": "null"
-                  },
-                  {
-                    "type": "object",
-                    "properties": {
-                      "id": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 256
-                      },
-                      "name": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 200
-                      },
-                      "runtime": {
-                        "type": "object",
-                        "additionalProperties": {},
-                        "example": {}
-                      }
+              "environments": {
+                "type": "array",
+                "maxItems": 100,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
                     },
-                    "required": [
-                      "id",
-                      "name"
-                    ],
-                    "additionalProperties": false
-                  }
-                ],
-                "description": "How the workspace's work runs on an always-on host: the container it asks for, or host processes instead (lib/project-environment/runtime-selection.ts). Absent leaves the host's setting alone; null clears it. A desktop ignores it."
+                    "name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 200
+                    },
+                    "runtime": {
+                      "type": "object",
+                      "additionalProperties": {},
+                      "example": {}
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name"
+                  ],
+                  "additionalProperties": false
+                },
+                "description": "How the workspace's work runs on an always-on host, per environment: the container it asks for, or host processes instead (lib/project-environment/runtime-selection.ts). One without a runtime loses the one the host has. Environments that are not listed stay as they are. A desktop ignores the list."
+              },
+              "defaultEnvironmentId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "description": "The environment that work without its own uses, out of environments. Absent leaves the host's default alone."
               }
             },
             "required": [

@@ -250,6 +250,9 @@ export function defaultHostAgentPlacementSources(): HostAgentPlacementSources {
         import("@/lib/remote-host/code-supply/host-project-source"),
         import("@/lib/db/schema"),
       ])
+      // No UI loads the store on a headless Host. An empty list would run an
+      // agent that names only its folder as a host process.
+      await useProjectStore.getState().load()
       const projects = useProjectStore.getState().projects
       // Best-effort: a read that fails names no checkouts, and the clones
       // still count.

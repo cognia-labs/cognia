@@ -8,7 +8,6 @@ import {
   LEGACY_COGNIA_DB_NAME,
 } from "./schema"
 import {
-  defaultProjectEnvironment,
   deleteProjectEnvironment,
   createProjectEnvironmentVersion,
   compareProjectEnvironmentVersions,
@@ -16,6 +15,7 @@ import {
   getProjectEnvironmentVersion,
   listProjectEnvironments,
   listProjectEnvironmentVersions,
+  pickProjectEnvironment,
   putProjectEnvironment,
   rollbackProjectEnvironmentVersion,
   updateProjectEnvironmentInitialization,
@@ -65,15 +65,22 @@ describe("project environments persistence", () => {
     expect(await getProjectEnvironment("env-1")).toEqual(environment())
   })
 
-  it("picks the environment a run without one uses", async () => {
-    await putProjectEnvironment(environment({ isEnabled: false }))
-    expect(await defaultProjectEnvironment("project-1", undefined)).toBeUndefined()
-
-    await putProjectEnvironment(environment({ id: "env-2", name: "CI" }))
-    expect((await defaultProjectEnvironment("project-1", undefined))?.id).toBe("env-2")
-    expect((await defaultProjectEnvironment("project-1", "env-2"))?.id).toBe("env-2")
-    // A default that is switched off is not replaced by another one.
-    expect(await defaultProjectEnvironment("project-1", "env-1")).toBeUndefined()
+  it("picks the environment a run uses", () => {
+    const rows = [
+      environment({ id: "off", isEnabled: false }),
+      environment({ id: "first" }),
+      environment({ id: "second" }),
+    ]
+    const pick = (named?: string, defaultId?: string) =>
+      pickProjectEnvironment(rows, { named, defaultId })?.id
+    expect(pick("second", "first")).toBe("second")
+    expect(pick(undefined, "second")).toBe("second")
+    expect(pick()).toBe("first")
+    expect(pick(undefined, "gone")).toBe("first")
+    // Neither one that is named nor a default that is off is replaced by another.
+    expect(pick("gone", "first")).toBeUndefined()
+    expect(pick("off", "first")).toBeUndefined()
+    expect(pick(undefined, "off")).toBeUndefined()
   })
 
   it("rejects variables stored as both plain values and keyring references", async () => {

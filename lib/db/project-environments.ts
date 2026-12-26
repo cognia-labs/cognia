@@ -101,17 +101,22 @@ export async function listProjectEnvironments(projectId: string): Promise<Projec
 }
 
 /**
- * The environment a run of the project uses when it names none: the project's
- * default, else the first enabled one. A disabled default is not one.
+ * The environment a run uses, out of its project's `environments`: the one it
+ * names, else the project's default, else the first enabled one.
+ *
+ * A named environment that is gone or disabled is not replaced by another one,
+ * and neither is a disabled default. Another environment can ask for the
+ * opposite, such as running as host processes instead of in a container.
  */
-export async function defaultProjectEnvironment(
-  projectId: string,
-  defaultEnvironmentId: string | undefined
-): Promise<ProjectEnvironment | undefined> {
-  const environments = await listProjectEnvironments(projectId)
+export function pickProjectEnvironment(
+  environments: readonly ProjectEnvironment[],
+  choice: { named: string | undefined; defaultId: string | undefined }
+): ProjectEnvironment | undefined {
+  const byId = (id: string | undefined) => environments.find((environment) => environment.id === id)
   const chosen =
-    environments.find((environment) => environment.id === defaultEnvironmentId) ??
-    environments.find((environment) => environment.isEnabled)
+    choice.named !== undefined
+      ? byId(choice.named)
+      : (byId(choice.defaultId) ?? environments.find((environment) => environment.isEnabled))
   return chosen?.isEnabled ? chosen : undefined
 }
 

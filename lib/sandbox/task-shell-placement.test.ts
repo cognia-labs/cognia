@@ -1,7 +1,12 @@
 import type { SandboxPlacementOutcome } from "./environment-placement"
 import type { RunEnvironmentSources } from "./run-environment"
-import { resolveTaskShellPlacement, type TaskShellPlacementSources } from "./task-shell-placement"
+import {
+  defaultTaskShellPlacementSources,
+  resolveTaskShellPlacement,
+  type TaskShellPlacementSources,
+} from "./task-shell-placement"
 import { createManagedWorkspaceContext } from "@/lib/task-workspace/managed-workspace"
+import { useProjectStore } from "@/stores/project/project-store"
 
 const placement = { kind: "container", spec: { specDigest: "sha256:abc" } } as never
 
@@ -170,6 +175,18 @@ describe("resolveTaskShellPlacement", () => {
           : "off"
     expect((error as Error).message).toContain(expected)
   })
+})
+
+it("loads the workspaces before it looks for one", async () => {
+  const project = { id: "p1", roots: [] }
+  const load = jest.fn(async () => useProjectStore.setState({ projects: [project] as never }))
+  const initial = useProjectStore.getState()
+  useProjectStore.setState({ projects: [], load })
+  try {
+    await expect(defaultTaskShellPlacementSources().project("p1")).resolves.toBe(project)
+  } finally {
+    useProjectStore.setState(initial, true)
+  }
 })
 
 function setup() {

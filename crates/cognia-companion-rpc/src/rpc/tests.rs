@@ -5878,6 +5878,25 @@ fn twin_draft_review_conflict_is_non_retryable_at_the_rpc_boundary() {
 }
 
 #[test]
+fn a_workspace_the_host_cannot_take_is_a_bad_request() {
+    let refused = format!("{PROJECT_MUTATE_INVALID_SENTINEL} project.name is required");
+    let (status, Json(error)) = map_desktop_write_bridge_error("project_mutate", refused.clone());
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error.code, "malformed_request");
+    assert_eq!(error.message, "project.name is required");
+    assert!(!error.retryable);
+
+    for (command, detail) in [
+        ("project_mutate", "the database is closed".to_string()),
+        ("twin_source_create", refused),
+    ] {
+        let (status, Json(error)) = map_desktop_write_bridge_error(command, detail);
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(error.code, "internal_error");
+    }
+}
+
+#[test]
 fn memory_operation_in_flight_is_retryable_only_for_exact_command_sentinels() {
     for command in ["memory_store", "memory_mutate"] {
         let detail = format!("{command}: operation still in flight");

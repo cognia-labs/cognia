@@ -133,6 +133,7 @@ export function defaultTaskShellPlacementSources(): TaskShellPlacementSources {
     },
     project: async (projectId) => {
       const { useProjectStore } = await import("@/stores/project/project-store")
+      await useProjectStore.getState().load()
       return useProjectStore.getState().projects.find((project) => project.id === projectId)
     },
     prepare: async (request, runEnvironment) => {
