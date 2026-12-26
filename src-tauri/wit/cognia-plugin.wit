@@ -1,4 +1,4 @@
-/// cognia-next WASM plugin contract — v0.2.1
+/// cognia-next WASM plugin contract — v0.2.2
 ///
 /// A plugin imports the cognia capabilities it needs (each capability is
 /// gated by the host's `CapabilityGranter`) and exports a small set of
@@ -65,7 +65,7 @@
 /// separator is human-facing and may change in any release; the codes are
 /// stable for the life of the 0.2 contract.
 
-package cognia:plugin@0.2.1;
+package cognia:plugin@0.2.2;
 
 interface logger {
     enum log-level {
@@ -194,9 +194,45 @@ interface workflow {
     /// which is a normal, retryable outcome and not a host fault. The payload
     /// bytes are never logged; only their length is.
     emit-event: func(workflow-id: string, kind: string, payload: list<u8>) -> result<_, string>;
+
+    /// Added in v0.2.2, with `emit-trigger-event`. One event for one trigger.
+    record trigger-event {
+        /// `workflow-id`, `kind` and `payload` as in `emit-event`.
+        workflow-id: string,
+        kind: string,
+        /// The trigger node the event is for. Without it the workflow must
+        /// have exactly one enabled trigger of `kind`.
+        trigger-id: option<string>,
+        /// The event's own id at its source, such as a delivery or message
+        /// id. A second event with the same id for the same trigger joins the
+        /// run the first one started. Without it every event is a new one.
+        event-id: option<string>,
+        payload: list<u8>,
+    }
+
+    record trigger-run {
+        run-id: string,
+        /// An earlier event with the same `event-id` started this run.
+        duplicate: bool,
+    }
+
+    /// What an accepted event started.
+    variant trigger-receipt {
+        run(trigger-run),
+        /// The workflow is placed on another device, which starts the run.
+        /// Carries the id of the hand-off.
+        handed-off(string),
+    }
+
+    /// Added in v0.2.2. `emit-event` for a named trigger and a named event,
+    /// answered with what it started: as soon as the run is durably accepted,
+    /// never when it ends. Same capability, caps and errors as `emit-event`;
+    /// `trigger-id` and `event-id` are 1 to 256 bytes when present
+    /// (`INVALID_REQUEST`).
+    emit-trigger-event: func(event: trigger-event) -> result<trigger-receipt, string>;
 }
 
-/// The plugin world v0.2.1. Hosts implement every `import`, guests implement
+/// The plugin world v0.2.2. Hosts implement every `import`, guests implement
 /// every `export`. cognia-specific WIT lives here; the WASI Preview 2 worlds
 /// (filesystem/clocks/io/random/cli) are added to the same component at link
 /// time on the host side without appearing in this file — they are standard

@@ -221,7 +221,9 @@ its own copy of the payload, and steps inside loops are reported with
 
 **A WASM plugin** contributes what its manifest declares. The guest is the
 source of its triggers and calls `workflow.emit-event`; the payload must be
-JSON.
+JSON. Since contract 0.2.2, `workflow.emit-trigger-event` also takes the trigger
+node and the event id, and answers with the run, like `emit` does for a
+JavaScript plugin.
 
 **A published workflow app** may only use contributions its plugins declare
 in `manifest.workflows`, because the release locks plugins by their manifest.

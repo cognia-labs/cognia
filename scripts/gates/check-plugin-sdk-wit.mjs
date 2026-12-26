@@ -7,8 +7,8 @@
  * external plugin authors never see a stale contract.
  *
  * The canonical path and the mirror list live in `lib/wit-mirrors.mjs`, shared
- * with the writer so the two cannot disagree. Two of the mirrors are guest-side
- * copies named `world.wit` — this compares content, not filenames.
+ * with the writer so the two cannot disagree. One of the mirrors is a guest-side
+ * copy named `world.wit` — this compares content, not filenames.
  *
  * Fix drift by running `pnpm sync:plugin-sdk-wit`.
  */

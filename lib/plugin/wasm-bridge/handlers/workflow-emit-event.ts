@@ -1,5 +1,7 @@
 /**
- * `workflow.emit-event` — hand one trigger event to the workflow runtime.
+ * `workflow.emit-event` and `workflow.emit-trigger-event`: hand one trigger
+ * event to the workflow runtime. The two guest functions are one bridge
+ * operation; the second also names its trigger node and the event.
  *
  * `dispatchPluginTrigger` never throws: every failure mode comes back as
  * `{ accepted: false, reason }`. That makes the success condition explicit
@@ -36,6 +38,7 @@ export async function workflowEmitEvent(
     )
   }
   const triggerId = typeof payload.triggerId === "string" ? payload.triggerId : undefined
+  const eventId = typeof payload.eventId === "string" ? payload.eventId : undefined
 
   const bytes = serializedByteLength(payload)
   if (bytes === null) {
@@ -54,6 +57,7 @@ export async function workflowEmitEvent(
     kind,
     payload: payload.payload,
     triggerId,
+    eventId,
   })
 
   if (!result.accepted) {

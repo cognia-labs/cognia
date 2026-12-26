@@ -455,6 +455,33 @@ mod tests {
     }
 
     #[test]
+    fn a_guest_built_against_an_earlier_patch_still_links() {
+        // (component (import "cognia:plugin/workflow@0.2.1" (instance
+        //   (export "emit-event" (func (param "workflow-id" string) (param "kind" string)
+        //     (param "payload" (list u8)) (result (result (error string))))))))
+        const GUEST: &str = "0061736d0d000100073b01420401707d016a0001730140030b776f726b666c6f77\
+            2d696473046b696e6473077061796c6f616400000104000a656d69742d6576656e7401020a2101001c63\
+            6f676e69613a706c7567696e2f776f726b666c6f7740302e322e310500";
+        let guest = hex::decode(GUEST).unwrap();
+        let links = |bytes: &[u8]| {
+            let component = Component::new(engine(), bytes).unwrap();
+            WasmPluginHost::version_linker("0.2.1")
+                .unwrap()
+                .instantiate_pre(&component)
+                .is_ok()
+        };
+        assert!(links(&guest));
+        // The check is real: an import the host has no function for does not link.
+        let position = guest
+            .windows(10)
+            .position(|name| name == b"emit-event")
+            .unwrap();
+        let mut unknown = guest;
+        unknown[position..position + 10].copy_from_slice(b"omit-event");
+        assert!(!links(&unknown));
+    }
+
+    #[test]
     fn version_linker_reports_upgrade_required_for_v0_1() {
         let Err(err) = WasmPluginHost::version_linker("0.1.0") else {
             panic!("v0.1 must not resolve to a linker")

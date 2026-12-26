@@ -397,6 +397,19 @@ clipboard contents, AI prompts and completions, and workflow payloads
 pinned by a test that builds a diagnostic from a payload containing a
 sentinel string and asserts the sentinel never appears.
 
+## Amendment — 2026-12-26 (contract 0.2.2)
+
+`workflow.emit-trigger-event` was added. `emit-event` can name neither the
+trigger node, so a workflow with two triggers of one kind always refused the
+event as ambiguous, nor the event, so a redelivery started a second run. The new
+function takes both ids and answers with the run it started or joined, or with
+the hand-off when the workflow is placed on another device. Both functions are
+one bridge operation.
+
+A patch version only adds functions. A guest built against 0.2.0 or 0.2.1 loads
+unchanged; one built against 0.2.2 that imports the new function does not link
+on an older host.
+
 ---
 
 ## References

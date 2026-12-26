@@ -18,7 +18,7 @@
 //! | `clipboard:read`     | `cognia:plugin/clipboard.read-text`  |
 //! | `clipboard:write`    | `cognia:plugin/clipboard.write-text` |
 //! | `ai:chat`            | `cognia:plugin/ai.generate-text`     |
-//! | `extension:workflow` | `cognia:plugin/workflow.emit-event`  |
+//! | `extension:workflow` | `cognia:plugin/workflow.*`           |
 //!
 //! `logger` stays ungated: the host owns the only transport, injects plugin
 //! identity, and bounds both arguments, so it exposes no surface to gate.

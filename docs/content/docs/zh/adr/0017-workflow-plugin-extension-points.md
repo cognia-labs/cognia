@@ -152,7 +152,7 @@ interface PluginWorkflowAPI {
 
 **工作流钩子只用于观察。** 它们需要 `workflow:read`，每个插件拿到自己的一份数据副本，循环内的步骤带有 `run.iterations`。
 
-**WASM 插件**贡献清单中声明的内容。它的触发源就是 guest 本身，由 guest 调用 `workflow.emit-event`；负载必须是 JSON。
+**WASM 插件**贡献清单中声明的内容。它的触发源就是 guest 本身，由 guest 调用 `workflow.emit-event`；负载必须是 JSON。从契约 0.2.2 起，`workflow.emit-trigger-event` 还可以指定触发器节点和事件 id，并返回对应的运行，与 JavaScript 插件的 `emit` 一致。
 
 **发布为应用的工作流**只能使用插件在 `manifest.workflows` 中声明过的贡献，因为发布时按清单锁定插件。
 

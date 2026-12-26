@@ -320,34 +320,72 @@ impl cognia::plugin::workflow::Host for HostState {
         kind: String,
         payload: Vec<u8>,
     ) -> Result<(), String> {
-        // Capability + validation live in `prepare`, so both run before the
-        // service lookup and before anything is allocated.
-        let event = workflow::prepare(self, workflow_id, kind, payload)?;
-
-        let bridge = self
-            .services
-            .as_ref()
-            .and_then(|s| s.renderer_bridge())
-            .ok_or_else(|| host_unavailable("workflow.emit-event"))?;
-
-        let body = serde_json::json!({
-            "workflowId": event.workflow_id,
-            "kind": event.kind,
-            "payload": event.payload,
-        });
-
-        let timeout = Duration::from_millis(effective_timeout_ms(self.call_timeout_ms));
-        bridge
-            .dispatch(
-                &self.plugin_id,
-                WasmBridgeOperation::WorkflowEmitEvent,
-                body,
-                timeout,
-            )
-            .await
-            .map(|_| ())
-            .map_err(|e| e.to_wire())
+        let event = workflow::GuestTriggerEvent {
+            workflow_id,
+            kind,
+            payload,
+            ..Default::default()
+        };
+        dispatch_trigger_event(self, event).await.map(|_| ())
     }
+
+    async fn emit_trigger_event(
+        &mut self,
+        event: cognia::plugin::workflow::TriggerEvent,
+    ) -> Result<cognia::plugin::workflow::TriggerReceipt, String> {
+        use cognia::plugin::workflow::{TriggerReceipt, TriggerRun};
+        let event = workflow::GuestTriggerEvent {
+            workflow_id: event.workflow_id,
+            kind: event.kind,
+            trigger_id: event.trigger_id,
+            event_id: event.event_id,
+            payload: event.payload,
+        };
+        let answer = dispatch_trigger_event(self, event).await?;
+        Ok(match workflow::receipt(&answer)? {
+            workflow::TriggerReceipt::Run { run_id, duplicate } => {
+                TriggerReceipt::Run(TriggerRun { run_id, duplicate })
+            }
+            workflow::TriggerReceipt::HandedOff(id) => TriggerReceipt::HandedOff(id),
+        })
+    }
+}
+
+async fn dispatch_trigger_event(
+    state: &mut HostState,
+    event: workflow::GuestTriggerEvent,
+) -> Result<serde_json::Value, String> {
+    // Capability + validation live in `prepare`, so both run before the
+    // service lookup and before anything is allocated.
+    let event = workflow::prepare(state, event)?;
+
+    let bridge = state
+        .services
+        .as_ref()
+        .and_then(|s| s.renderer_bridge())
+        .ok_or_else(|| host_unavailable("workflow.emit-event"))?;
+
+    let mut body = serde_json::json!({
+        "workflowId": event.workflow_id,
+        "kind": event.kind,
+        "payload": event.payload,
+    });
+    for (key, id) in [("triggerId", event.trigger_id), ("eventId", event.event_id)] {
+        if let Some(id) = id {
+            body[key] = id.into();
+        }
+    }
+
+    let timeout = Duration::from_millis(effective_timeout_ms(state.call_timeout_ms));
+    bridge
+        .dispatch(
+            &state.plugin_id,
+            WasmBridgeOperation::WorkflowEmitEvent,
+            body,
+            timeout,
+        )
+        .await
+        .map_err(|e| e.to_wire())
 }
 
 // =============================================================================
@@ -888,6 +926,8 @@ mod tests {
         let frame = transport.frames_for(REQUEST_EVENT).remove(0);
         assert_eq!(frame["payload"]["workflowId"], serde_json::json!("wf"));
         assert_eq!(frame["payload"]["payload"]["n"], serde_json::json!(1));
+        assert!(frame["payload"].get("triggerId").is_none());
+        assert!(frame["payload"].get("eventId").is_none());
 
         bridge.resolve(WasmRendererResponse {
             request_id: frame["requestId"].as_str().unwrap().to_string(),
@@ -928,6 +968,54 @@ mod tests {
         });
 
         assert!(handle.await.unwrap().is_ok());
+    }
+
+    #[tokio::test]
+    async fn emit_trigger_event_names_its_trigger_and_event_and_answers_with_the_run() {
+        use cognia::plugin::workflow::{TriggerEvent, TriggerReceipt};
+        let transport = Arc::new(RecordingWasmBridgeTransport::new());
+        let bridge = WasmRendererBridge::new(transport.clone());
+        let services = Arc::new(RecordingWasmHostServices::empty().with_bridge(bridge.clone()));
+        let mut st = test_host_state_with("demo", &["extension:workflow"], Some(services), 30_000);
+
+        let handle = tokio::spawn(async move {
+            st.emit_trigger_event(TriggerEvent {
+                workflow_id: "wf".into(),
+                kind: "tick".into(),
+                trigger_id: Some("n_tick".into()),
+                event_id: Some("delivery-7".into()),
+                payload: b"{}".to_vec(),
+            })
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        let frame = transport.frames_for(REQUEST_EVENT).remove(0);
+        assert_eq!(
+            frame["payload"],
+            serde_json::json!({
+                "workflowId": "wf",
+                "kind": "tick",
+                "payload": {},
+                "triggerId": "n_tick",
+                "eventId": "delivery-7",
+            })
+        );
+        bridge.resolve(WasmRendererResponse {
+            request_id: frame["requestId"].as_str().unwrap().to_string(),
+            plugin_id: "demo".into(),
+            result: Some(
+                serde_json::json!({ "accepted": true, "runId": "run-1", "duplicate": true }),
+            ),
+            error: None,
+        });
+
+        match handle.await.unwrap().unwrap() {
+            TriggerReceipt::Run(run) => {
+                assert_eq!((run.run_id.as_str(), run.duplicate), ("run-1", true));
+            }
+            TriggerReceipt::HandedOff(id) => panic!("handed off {id}"),
+        }
     }
 
     #[tokio::test]

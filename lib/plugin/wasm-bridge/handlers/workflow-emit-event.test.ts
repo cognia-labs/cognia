@@ -32,21 +32,26 @@ describe("success", () => {
     })
   })
 
-  it("forwards the plugin id, workflow, kind, payload, and triggerId", async () => {
-    await workflowEmitEvent("acme.plugin", payload({ triggerId: "node-7" }), signal())
+  it("forwards the plugin id, workflow, kind, payload, triggerId and eventId", async () => {
+    await workflowEmitEvent(
+      "acme.plugin",
+      payload({ triggerId: "node-7", eventId: "delivery-7" }),
+      signal()
+    )
     expect(mockDispatchPluginTrigger).toHaveBeenCalledWith({
       pluginId: "acme.plugin",
       workflowId: "wf-1",
       kind: "tick",
       payload: { n: 1 },
       triggerId: "node-7",
+      eventId: "delivery-7",
     })
   })
 
-  it("omits triggerId when it is not a string", async () => {
-    await workflowEmitEvent("p", payload({ triggerId: 7 }), signal())
+  it("omits ids that are not strings", async () => {
+    await workflowEmitEvent("p", payload({ triggerId: 7, eventId: null }), signal())
     expect(mockDispatchPluginTrigger).toHaveBeenCalledWith(
-      expect.objectContaining({ triggerId: undefined })
+      expect.objectContaining({ triggerId: undefined, eventId: undefined })
     )
   })
 })
