@@ -7,7 +7,7 @@ import { EMPTY_CONVERSATION_FILTERS } from "@/lib/chat/conversation-filters"
 import userEvent from "@testing-library/user-event"
 import { createRoot } from "react-dom/client"
 import { flushSync } from "react-dom"
-import type { Character, ChatSession, Team } from "@cognia/agent-config-types"
+import type { Character, ChatSession, SessionFolder, Team } from "@cognia/agent-config-types"
 import type { SelectedGuild } from "@/stores/ui"
 import { HOVER_REVEAL_REQUIRED_VARIANTS } from "@/lib/ui/hover-reveal"
 import { getAppRegistration, __resetAppRuntimeForTesting } from "@/lib/shortcuts/app-runtime"
@@ -799,6 +799,10 @@ test("offers a pin drop zone for the length of a drag while nothing is pinned", 
   const zone = screen.getByTestId("channel-list-pin-drop-zone")
   expect(zone).toHaveTextContent("pinDropZone")
   expect(mockDroppableNodes.get("pin-drop:pinned")).toBe(zone)
+  // Not one of the list's own rows: inserted there it pushed them all down as
+  // the drag began, and was scrolled out of sight by the correction.
+  expect(zone.closest("[data-slot=scroll-area-viewport]")).toBeNull()
+  expect(screen.getByTestId("channel-list-keyboard-root")).toContainElement(zone)
   act(() => mockDragCancel?.())
   expect(screen.queryByTestId("channel-list-pin-drop-zone")).toBeNull()
 })
@@ -3319,13 +3323,55 @@ describe("order freeze", () => {
   })
 })
 
-describe("virtualized flat lists", () => {
-  const many = (count: number, prefix: string) =>
+describe("a long list is windowed as a whole (sidebar audit 08, 18, 19, 20)", () => {
+  const VIEWPORT = 600
+  const ROW = 36
+  const clientHeight = Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight")!
+  const offsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight")!
+  const scrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView")
+  const scrolledTo = jest.fn()
+
+  beforeEach(() => {
+    // jsdom lays nothing out: the viewport and the rows get their sizes here.
+    Object.defineProperty(Element.prototype, "clientHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.dataset?.slot === "scroll-area-viewport" ? VIEWPORT : 0
+      },
+    })
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.dataset.index === undefined ? 0 : ROW
+      },
+    })
+    scrolledTo.mockReset()
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      writable: true,
+      value(this: Element) {
+        scrolledTo(
+          this.querySelector<HTMLElement>("[data-session-row-select]")?.dataset.sessionRowSelect
+        )
+      },
+    })
+  })
+  afterEach(() => {
+    Object.defineProperty(Element.prototype, "clientHeight", clientHeight)
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeight)
+    if (scrollIntoView) Object.defineProperty(Element.prototype, "scrollIntoView", scrollIntoView)
+    else Reflect.deleteProperty(Element.prototype, "scrollIntoView")
+  })
+
+  const many = (count: number, prefix: string, over: Partial<ChatSession> = {}) =>
     Array.from({ length: count }, (_, i) =>
-      baseSession(`${prefix}-${i}`, { title: `${prefix} ${i}`, updatedAt: count - i })
+      baseSession(`${prefix}-${i}`, { title: `${prefix} ${i}`, updatedAt: count - i, ...over })
     )
 
-  const renderWith = (sessions: ChatSession[]) => {
+  const renderWith = (
+    sessions: ChatSession[],
+    props: Partial<React.ComponentProps<typeof ChannelList>> = {}
+  ) => {
     callQueue.push(characters, [], undefined)
     return render(
       <ChannelList
@@ -3336,8 +3382,23 @@ describe("virtualized flat lists", () => {
         onNewTeamConversation={jest.fn()}
         onDelete={jest.fn()}
         onRename={jest.fn()}
+        {...props}
       />
     )
+  }
+  const rowButtons = () =>
+    Array.from(document.querySelectorAll<HTMLElement>("[data-session-row-select]"))
+  const mountedIds = () => rowButtons().map((button) => button.dataset.sessionRowSelect!)
+  const rowButton = (id: string) =>
+    rowButtons().find((button) => button.dataset.sessionRowSelect === id)
+  const scrollList = (top: number) => {
+    const viewport = document
+      .querySelector("[data-session-row-select]")!
+      .closest<HTMLElement>("[data-slot=scroll-area-viewport]")!
+    act(() => {
+      viewport.scrollTop = top
+      fireEvent.scroll(viewport)
+    })
   }
 
   test("renders an ordinary flat list without windowing", () => {
@@ -3345,25 +3406,55 @@ describe("virtualized flat lists", () => {
     conversationSidebar = { groupBy: "none", sortBy: "title" }
     renderWith(many(20, "Chat"))
     expect(screen.queryByTestId("channel-list-virtual-rows")).toBeNull()
+    expect(rowButtons()).toHaveLength(20)
   })
 
-  test("windows a long flat list, painting a fraction of its rows", () => {
+  test("windows a long flat list, reserving the height of every row", () => {
     conversationSidebar = { groupBy: "none", sortBy: "title", metadata: [] }
     renderWith(many(400, "Chat"))
-    const container = screen.getByTestId("channel-list-virtual-rows")
-    // jsdom gives every element a zero client height, so the window resolves to
-    // nothing; what the test can prove is that the list is no longer painting
-    // 400 rows, and that it still reserves their full scroll height — at the
-    // comfortable row's real height (36px) plus the 2px gap the flow lists
+    expect(rowButtons().length).toBeGreaterThan(VIEWPORT / (ROW + 2))
+    expect(rowButtons().length).toBeLessThan(40)
+    // The comfortable row's real height (36px) plus the 2px gap the flow lists
     // draw, not a flat 44px guess.
-    expect(screen.queryAllByRole("listitem").length).toBeLessThan(400)
-    expect(container.querySelector("ul")).toHaveStyle({ height: `${400 * 36 + 399 * 2}px` })
+    expect(screen.getByTestId("channel-list-virtual-rows")).toHaveStyle({
+      height: `${400 * ROW + 399 * 2}px`,
+    })
+  })
+
+  test("mounts as few rows when the same history is filed into folders", () => {
+    // Five sections of 200 each stayed under a per-section limit, and all
+    // thousand rows mounted.
+    const folders = ["a", "b", "c", "d"].map((id, order) => ({
+      id,
+      name: `Folder ${id}`,
+      order,
+      createdAt: 0,
+      updatedAt: 0,
+    })) as unknown as SessionFolder[]
+    conversationSidebar = { groupBy: "none", sortBy: "recent", metadata: [] }
+    renderWith(
+      [
+        ...folders.flatMap((folder) => many(200, folder.id, { folderId: folder.id })),
+        ...many(200, "rest"),
+      ],
+      { folders }
+    )
+    expect(screen.getAllByTestId("channel-list-virtual-rows")).toHaveLength(5)
+    expect(rowButtons().length).toBeLessThan(40)
+    expect(mountedIds()[0]).toBe("a-0")
+    // Each folder still draws its own header, and still says how many it holds.
+    for (const folder of folders) expect(screen.getByText(folder.name)).toBeInTheDocument()
+    scrollList(4 * (200 * (ROW + 2)) + 1000)
+    expect(mountedIds()).toContain("rest-20")
+    expect(rowButtons().length).toBeLessThan(42)
   })
 
   test("estimates windowed rows from the density and the lines they show", () => {
+    // Nothing measures here, so the estimates are what the heights show.
+    Object.defineProperty(Element.prototype, "clientHeight", { configurable: true, value: 0 })
     conversationSidebar = { groupBy: "none", sortBy: "title", density: "compact", metadata: [] }
     const { unmount } = renderWith(many(300, "Chat"))
-    expect(screen.getByTestId("channel-list-virtual-rows").querySelector("ul")).toHaveStyle({
+    expect(screen.getByTestId("channel-list-virtual-rows")).toHaveStyle({
       height: `${300 * 28 + 299 * 2}px`,
     })
     unmount()
@@ -3374,14 +3465,12 @@ describe("virtualized flat lists", () => {
       metadata: ["model"],
     }
     renderWith(many(300, "Chat"))
-    expect(screen.getByTestId("channel-list-virtual-rows").querySelector("ul")).toHaveStyle({
+    expect(screen.getByTestId("channel-list-virtual-rows")).toHaveStyle({
       height: `${300 * (36 + 18 + 18) + 299 * 2}px`,
     })
   })
 
-  test("windows a long grouped section too, keeping its sticky header and drag everywhere else", () => {
-    // Grouped lists — the default — used to never window, so "Show all" or a
-    // long history in one bucket painted every row with a sortable each.
+  test("keeps sticky headers and dragging in a windowed list", () => {
     conversationSidebar = { groupBy: "date", sortBy: "recent" }
     mockSortableItems.length = 0
     renderWith([
@@ -3389,37 +3478,90 @@ describe("virtualized flat lists", () => {
       baseSession("pin-2", { title: "Pinned two", pinned: true }),
       ...many(400, "Chat"),
     ])
-    const windowed = screen.getByTestId("channel-list-virtual-rows")
-    // Every row is ancient, so they share one "Older" bucket — whose header is
+    // Every row is ancient, so they share one "Older" bucket, whose header is
     // not part of the window and still sticks.
-    const section = windowed.closest("section")!
-    expect(within(section).getByText("bucketOlder").parentElement!.className).toContain("sticky")
-    expect(screen.queryAllByRole("listitem").length).toBeLessThan(400)
-    // Dragging is off only where the rows are windowed: the long bucket gets no
-    // sortable context and no grips; the small Pinned section keeps both.
-    expect(mockSortableItems.some((items) => items.includes("Chat-0"))).toBe(false)
-    expect(mockSortableItems.some((items) => items.includes("pin-1"))).toBe(true)
-    const pinnedRow = screen.getByText("Pinned one").closest("li")!
-    expect(within(pinnedRow).getByLabelText("dragHandle")).toBeInTheDocument()
-    expect(within(windowed).queryAllByLabelText("dragHandle")).toHaveLength(0)
+    const older = screen.getByText("bucketOlder").closest("section")!
+    expect(within(older).getByText("bucketOlder").parentElement!.className).toContain("sticky")
+    // The order a drag works on is the whole section's, mounted or not.
+    const context = mockSortableItems.find((items) => items.includes("Chat-0"))
+    expect(context).toHaveLength(400)
+    expect(mockSortableItems).toContainEqual(["pin-1", "pin-2"])
+    const row = rowButton("Chat-0")!.closest("li")!
+    expect(within(row).getByLabelText("dragHandle")).toBeInTheDocument()
+    expect(row).toHaveStyle({ position: "absolute", top: "0px" })
   })
 
-  test("requests scrolling when keyboard focus moves to an unmounted row", () => {
-    conversationSidebar = { groupBy: "none", sortBy: "title" }
-    const scrollTo = jest.fn()
-    const previous = HTMLElement.prototype.scrollTo
-    HTMLElement.prototype.scrollTo = scrollTo
+  test("keyboard focus crosses the window and brings the row with it", async () => {
+    const user = userEvent.setup()
+    conversationSidebar = { groupBy: "none", sortBy: "recent", metadata: [] }
+    renderWith(many(400, "Chat"))
+    await act(async () => rowButton("Chat-0")!.focus())
+    await user.keyboard("{End}")
+    expect(rowButton("Chat-399")).toHaveFocus()
+    expect(scrolledTo).toHaveBeenLastCalledWith("Chat-399")
+    await user.keyboard("{ArrowUp}")
+    expect(rowButton("Chat-398")).toHaveFocus()
+    await user.keyboard("{Home}")
+    expect(rowButton("Chat-0")).toHaveFocus()
+  })
+
+  test("the list keeps its one tab stop wherever it is scrolled (18)", () => {
+    conversationSidebar = { groupBy: "none", sortBy: "recent", metadata: [] }
+    renderWith(many(1000, "Chat"))
+    scrollList(500 * (ROW + 2))
+    expect(mountedIds()).toContain("Chat-505")
+    expect(mountedIds()).not.toContain("Chat-30")
+    const stops = rowButtons().filter((button) => button.tabIndex === 0)
+    expect(stops.map((button) => button.dataset.sessionRowSelect)).toEqual(["Chat-0"])
+  })
+
+  test("↓ in the search field reaches a first hit that is scrolled away (19)", async () => {
+    const user = userEvent.setup()
+    conversationSidebar = { groupBy: "none", sortBy: "recent", metadata: [] }
+    // The open conversation holds the tab stop, so nothing keeps the first hit.
+    renderWith(many(400, "Chat"), { activeSessionId: "Chat-200" })
+    const field = screen.getByLabelText("searchAria")
+    await user.type(field, "Chat")
+    await waitFor(() => expect(screen.getByText("sectionResults")).toBeInTheDocument())
+    scrollList(200 * (ROW + 2))
+    const first = "Chat-0"
+    expect(mountedIds()).not.toContain(first)
+    act(() => field.focus())
+    await user.keyboard("{ArrowDown}")
+    expect(rowButton(first)).toHaveFocus()
+    await user.keyboard("{ArrowDown}")
+    expect(rowButton("Chat-1")).toHaveFocus()
+  })
+
+  test("stepping the open conversation leaves the focus in the composer (19)", async () => {
+    conversationSidebar = { groupBy: "none", sortBy: "recent", metadata: [] }
+    const composer = document.body.appendChild(document.createElement("textarea"))
     try {
-      renderWith(many(400, "Chat"))
-      expect(screen.getByTestId("channel-list-virtual-rows")).toBeInTheDocument()
-      // Keys act where the list holds focus: its root (or a row's button).
-      const list = screen.getByTestId("channel-list-keyboard-root")
-      scrollTo.mockClear()
-      fireEvent.keyDown(list, { key: "End" })
-      expect(scrollTo).toHaveBeenCalled()
+      renderWith(many(400, "Chat"), { activeSessionId: "Chat-300" })
+      composer.focus()
+      act(() =>
+        getAppRegistration("shell.conversation.next")!.handler(
+          new KeyboardEvent("keydown", { key: "]", ctrlKey: true, altKey: true })
+        )
+      )
+      expect(rowButton("Chat-301")).toHaveAttribute("data-session-row-select", "Chat-301")
+      expect(composer).toHaveFocus()
     } finally {
-      HTMLElement.prototype.scrollTo = previous
+      composer.remove()
     }
+  })
+
+  test("a conversation opened from elsewhere is scrolled to, wherever it is (20)", async () => {
+    conversationSidebar = { groupBy: "none", sortBy: "title" }
+    const list = [
+      ...many(300, "Chat"),
+      baseSession("zebra", { title: "ZebraUnique", updatedAt: 1 }),
+    ]
+    pendingConversationReveal = "zebra"
+    renderWith(list, { activeSessionId: "zebra" })
+    await waitFor(() => expect(scrolledTo).toHaveBeenCalledWith("zebra"))
+    expect(document.body).toHaveFocus()
+    expect(pendingConversationReveal).toBeNull()
   })
 })
 

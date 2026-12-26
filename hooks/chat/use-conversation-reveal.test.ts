@@ -43,6 +43,7 @@ function renderLadder(options: {
 }) {
   const narrowing = [...options.narrowing]
   const undone: string[] = []
+  const shown: string[] = []
   const view = renderHook(() =>
     useConversationReveal({
       activeSessionId: options.activeSessionId === undefined ? "s1" : options.activeSessionId,
@@ -57,9 +58,10 @@ function renderLadder(options: {
             listeners.forEach((listener) => listener())
           },
         })),
+      onVisible: (id) => shown.push(id),
     })
   )
-  return { ...view, undone, narrowing }
+  return { ...view, undone, narrowing, shown }
 }
 
 describe("useConversationReveal", () => {
@@ -71,15 +73,18 @@ describe("useConversationReveal", () => {
 
   it("clears the marker without touching the list when the row is already visible", () => {
     pending = "s1"
-    const { undone } = renderLadder({ narrowing: [] })
+    const { undone, shown } = renderLadder({ narrowing: [] })
     expect(undone).toEqual([])
     expect(clearReveal).toHaveBeenCalledTimes(1)
+    // Listed is not on screen: the surface still has to scroll to it, once.
+    expect(shown).toEqual(["s1"])
   })
 
   it("undoes each narrowing dimension in order until the row is on screen", () => {
     pending = "s1"
-    const { undone } = renderLadder({ narrowing: ["view", "query", "filters"] })
+    const { undone, shown } = renderLadder({ narrowing: ["view", "query", "filters"] })
     expect(undone).toEqual(["view", "query", "filters"])
+    expect(shown).toEqual(["s1"])
     expect(clearReveal).toHaveBeenCalledTimes(1)
   })
 

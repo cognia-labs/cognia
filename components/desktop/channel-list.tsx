@@ -75,7 +75,6 @@ import {
   type ConversationRowAttention,
 } from "@/lib/chat/conversation-attention"
 import { useConversationOrderFreeze } from "@/hooks/chat/use-conversation-order-freeze"
-import { useVirtualizer } from "@tanstack/react-virtual"
 import {
   useConversationReveal,
   type ConversationRevealStep,
@@ -160,10 +159,12 @@ import {
   PointerSensor,
   KeyboardSensor,
   closestCenter,
+  pointerWithin,
   defaultDropAnimationSideEffects,
   useSensor,
   useSensors,
   useDroppable,
+  type CollisionDetection,
   type DragEndEvent,
   type DragOverEvent,
   type DragStartEvent,
@@ -281,6 +282,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
+  type RefObject,
 } from "react"
 import { ChannelListBulkActions } from "./channel-list-bulk-actions"
 import { useChannelListActions } from "./channel-list/use-channel-list-actions"
@@ -289,6 +291,13 @@ import type { ConversationRowExtraActions } from "@/hooks/chat/use-conversation-
 import { ConversationExportDialog } from "@/components/chat/conversation-export-dialog"
 import { CountPill } from "@/components/shared/count-pill"
 import { createRowDecorations } from "./channel-list/row-decorations"
+import {
+  RowRunList,
+  RowWindow,
+  ROW_WINDOW_THRESHOLD,
+  useRowsWindowed,
+  type RowPlacement,
+} from "./channel-list/row-window"
 import { SessionRow, sessionRowPropsEqual, type SessionRowMetadataItem } from "./session-row"
 import type { ChatStatus } from "@/stores/chat/chat-store"
 import { inFlightIdSet } from "@/lib/chat/aggregate-run-state"
@@ -374,28 +383,6 @@ function SectionChevron({ collapsed }: { collapsed: boolean }) {
 }
 
 /**
- * Rows past which a section switches to windowed rendering — any section: a
- * date bucket, a workspace / agent / squad group, a folder, the flat list.
- *
- * High enough that an ordinary profile never pays for the machinery, low
- * enough that the lists which genuinely explode — a search across every
- * workspace, "Show all" on years of chats, one workspace group holding the
- * whole history — do not paint (and wire a sortable and a live query for)
- * thousands of rows to show twenty.
- */
-const VIRTUAL_ROW_THRESHOLD = 200
-
-/** The vertical gap between rows — `gap-0.5` in the flow lists, `gap` when windowed. */
-const ROW_GAP_PX = 2
-
-/**
- * Height of a stuck section header (`h-7`). The windowed list keeps a row it
- * scrolls to clear of it; the viewport's scroll padding does the same for the
- * rows' own `scrollIntoView`.
- */
-const SECTION_HEADER_PX = 28
-
-/**
  * Where a windowed list places its rows before they have measured themselves:
  * the row's padding and text line for its density, plus the optional preview
  * and metadata lines. Measurement corrects every row as it mounts; a close
@@ -410,129 +397,11 @@ function estimateRowHeight(
   return (density === "compact" ? 28 : 36) + (showPreview ? line : 0) + (hasMetadata ? line : 0)
 }
 
-/** What the windowed list hands a row so it can place and measure itself. */
 /** A row with no hand order to step through offers no Move up / Move down. */
 const NO_SECTION_MOVES = { onMoveInSection: undefined, canMoveUp: false, canMoveDown: false }
 
 /** What ↓ / Enter in the search field asks of the results: reach the first, or open it. */
 type SearchResultsIntent = "focus" | "open"
-
-interface RowPositioning {
-  nodeRef: (el: HTMLElement | null) => void
-  nodeStyle: CSSProperties
-  virtualIndex: number
-}
-
-/**
- * A windowed list of conversation rows, used by any section past
- * {@link VIRTUAL_ROW_THRESHOLD} (see `SectionRows`).
- *
- * The section's sticky header is not part of the window — it stays in the
- * section above this list — so it keeps sticking while the rows under it are
- * windowed. What windowing does take away is dragging: dnd-kit's sortable
- * context needs every item of it in the DOM, so a windowed section's rows are
- * plain rows (no grip, not a drop target) until the section is back under the
- * threshold. Rows measure themselves, so density and the optional lines still
- * decide their real height.
- */
-function VirtualRows({
-  sessions,
-  renderRow,
-  focusedId,
-  estimateSize,
-  scrollPaddingStart,
-  className,
-}: {
-  sessions: readonly ChatSession[]
-  focusedId: string | null
-  /** Pre-measurement row height (`estimateRowHeight`). */
-  estimateSize: number
-  /** Space kept clear above a row this list scrolls to (a stuck header). */
-  scrollPaddingStart: number
-  /** Indentation etc. — on the wrapper, since the rows are absolutely placed. */
-  className?: string
-  /**
-   * Renders one row, given the positioning the virtualizer needs on its `<li>`.
-   * `SessionRow` already accepts `nodeRef` / `nodeStyle` because a drag
-   * positions the same element the same way, and writes `virtualIndex` as the
-   * `data-index` the measurer reads.
-   */
-  renderRow: (session: ChatSession, positioning: RowPositioning) => ReactNode
-}) {
-  const scrollRef = useRef<HTMLDivElement>(null)
-  const [scrollMargin, setScrollMargin] = useState(0)
-  useLayoutEffect(() => {
-    const element = scrollRef.current
-    const viewport = element?.closest<HTMLElement>("[data-slot=scroll-area-viewport]")
-    if (!element || !viewport) return
-    // Section headings, other sections and the pinned block precede this list
-    // in the shared viewport. Virtual offsets must use that same coordinate
-    // system.
-    const measure = () =>
-      setScrollMargin(
-        element.getBoundingClientRect().top -
-          viewport.getBoundingClientRect().top +
-          viewport.scrollTop
-      )
-    measure()
-    // Anything above this list changing height moves it, and every such change
-    // resizes the viewport's content box — Radix's one child of the viewport.
-    // The viewport itself covers the rail being resized.
-    const observer = new ResizeObserver(measure)
-    observer.observe(viewport)
-    const content = viewport.firstElementChild
-    if (content) observer.observe(content)
-    return () => observer.disconnect()
-  }, [])
-  // TanStack Virtual returns functions that are not safe to memoize; that is
-  // what this lint flags. No React Compiler runs on this code (it is not
-  // enabled), so the memoization here is the manual kind throughout.
-  // eslint-disable-next-line react-hooks/incompatible-library
-  const virtualizer = useVirtualizer({
-    count: sessions.length,
-    // The section scrolls inside the list's own ScrollArea viewport, which is
-    // this element's nearest scrollable ancestor.
-    getScrollElement: () =>
-      scrollRef.current?.closest<HTMLElement>("[data-slot=scroll-area-viewport]") ?? null,
-    estimateSize: () => estimateSize,
-    gap: ROW_GAP_PX,
-    overscan: 8,
-    scrollMargin,
-    scrollPaddingStart,
-    getItemKey: (index) => sessions[index]!.id,
-  })
-  const focusedIndex = focusedId ? sessions.findIndex((session) => session.id === focusedId) : -1
-  useEffect(() => {
-    // An unmounted row cannot run SessionRow's scrollIntoView effect.
-    // Materialize it first so Home/End and arrows cross the window boundary.
-    if (focusedIndex >= 0) virtualizer.scrollToIndex(focusedIndex, { align: "auto" })
-  }, [focusedIndex, virtualizer])
-  const items = virtualizer.getVirtualItems()
-  return (
-    <div ref={scrollRef} className={className} data-testid="channel-list-virtual-rows">
-      {/* The rows position themselves: wrapping each one would nest an `<li>`
-          inside an `<li>`, and the row already takes a ref and a style for
-          exactly this reason. `measureElement` goes in as-is — it is stable,
-          and reads the row's `data-index` — so a re-render never detaches and
-          re-attaches it (each re-attach is a forced layout read). */}
-      <ul className="relative flex flex-col" style={{ height: virtualizer.getTotalSize() }}>
-        {items.map((item) =>
-          renderRow(sessions[item.index]!, {
-            nodeRef: virtualizer.measureElement,
-            virtualIndex: item.index,
-            nodeStyle: {
-              position: "absolute",
-              top: 0,
-              left: 0,
-              width: "100%",
-              transform: `translateY(${item.start - scrollMargin}px)`,
-            },
-          })
-        )}
-      </ul>
-    </div>
-  )
-}
 
 /** Whether two id lists hold the same ids in the same order. */
 function sameIdList(a: readonly string[], b: readonly string[]): boolean {
@@ -560,19 +429,20 @@ function useStableIdList(sessions: readonly ChatSession[]): string[] {
   return stable
 }
 
+/** Draws one conversation row; `placement` comes with it when the list is windowed. */
+type RenderRow = (session: ChatSession, placement?: RowPlacement) => ReactNode
+
 /**
- * One section's rows: windowed past {@link VIRTUAL_ROW_THRESHOLD}, otherwise a
- * plain list, inside a sortable context when its rows can be dragged.
+ * One section's rows, inside a sortable context when they can be dragged. The
+ * context holds every row's id whether or not the row is mounted
+ * (`RowRunList`): dnd-kit reads the order from the ids and measures the rows
+ * that are there, and the list scrolls the others in under the pointer.
  */
 function SectionRows({
   sectionKey,
   sessions,
   sortable,
   renderRow,
-  renderPositionedRow,
-  focusedId,
-  estimateSize,
-  scrollPaddingStart,
   className,
   empty,
 }: {
@@ -580,32 +450,20 @@ function SectionRows({
   sessions: readonly ChatSession[]
   /** The rows are drag-reorderable here (recency sort, not a search). */
   sortable: boolean
-  renderRow: (session: ChatSession) => ReactNode
-  renderPositionedRow: (session: ChatSession, positioning: RowPositioning) => ReactNode
-  focusedId: string | null
-  estimateSize: number
-  scrollPaddingStart: number
+  renderRow: RenderRow
   className?: string
   /** Rendered inside the list when the section holds no rows. */
   empty?: ReactNode
 }) {
   const ids = useStableIdList(sessions)
-  if (sessions.length > VIRTUAL_ROW_THRESHOLD) {
-    return (
-      <VirtualRows
-        sessions={sessions}
-        renderRow={renderPositionedRow}
-        focusedId={focusedId}
-        estimateSize={estimateSize}
-        scrollPaddingStart={scrollPaddingStart}
-        className={className}
-      />
-    )
-  }
   const list = (
-    <ul className={cn("flex flex-col gap-0.5", className)}>
-      {sessions.length === 0 ? empty : sessions.map(renderRow)}
-    </ul>
+    <RowRunList
+      runKey={sectionKey}
+      rows={sessions}
+      renderRow={renderRow}
+      className={className}
+      empty={empty}
+    />
   )
   return sortable ? (
     <SortableContext id={sectionKey} items={ids} strategy={verticalListSortingStrategy}>
@@ -613,6 +471,26 @@ function SectionRows({
     </SortableContext>
   ) : (
     list
+  )
+}
+
+/**
+ * A section's foldable body. In a windowed list it opens and closes at once:
+ * animating the height would lay the whole list out on every frame, and for its
+ * length rows the window counts as on screen would be clipped away.
+ */
+function SectionBody({ children }: { children: ReactNode }) {
+  const windowed = useRowsWindowed()
+  return (
+    <CollapsibleContent
+      className={cn(
+        "overflow-hidden pt-0.5",
+        !windowed &&
+          "data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down motion-reduce:animate-none"
+      )}
+    >
+      {children}
+    </CollapsibleContent>
   )
 }
 
@@ -1654,11 +1532,44 @@ function ChannelListBodyImpl({
       setGroupCollapsed,
     ]
   )
+  const containerRef = useRef<HTMLDivElement>(null)
+  const rowButton = useCallback(
+    (id: string) =>
+      Array.from(
+        containerRef.current?.querySelectorAll<HTMLElement>("[data-session-row-select]") ?? []
+      ).find((element) => element.dataset.sessionRowSelect === id) ?? null,
+    []
+  )
+  // Scrolls only, and only as far as it must: a jump from elsewhere has put the
+  // focus where the reader is going to type.
+  const showRow = useCallback(
+    (id: string) => {
+      const show = () => {
+        const row = rowButton(id)?.closest("li")
+        row?.scrollIntoView({ block: "nearest" })
+        return row
+      }
+      const row = show()
+      if (!row) {
+        // A list that has just mounted (the jump came from another page) draws
+        // its rows once it knows its height, within this frame.
+        requestAnimationFrame(show)
+        return
+      }
+      // A section opened to show it may still be unfolding, which leaves the row
+      // outside the page until it is done.
+      const unfolding = row.closest("[data-slot=collapsible-content]")?.getAnimations?.() ?? []
+      if (unfolding.length === 0) return
+      void Promise.allSettled(unfolding.map((animation) => animation.finished)).then(show)
+    },
+    [rowButton]
+  )
   useConversationReveal({
     activeSessionId,
     listed: revealListed,
     visible: revealVisible,
     steps: revealSteps,
+    onVisible: showRow,
   })
 
   // One search event per settled query (debounced upstream, so this is per
@@ -1991,7 +1902,6 @@ function ChannelListBodyImpl({
     [onSelect]
   )
 
-  const containerRef = useRef<HTMLDivElement>(null)
   const railCollapsed = useUIStore((s) => surface === "rail" && s.sidebarCollapsed)
   const setSidebarCollapsed = useUIStore((s) => s.setSidebarCollapsed)
   // Whether the controls beside the rail's search field may fold away while
@@ -2134,6 +2044,7 @@ function ChannelListBodyImpl({
   // already flushed its debounced query; when the list has not rendered that
   // query yet, the intent waits here for it (and for message hits still on
   // their way), so the first result is the first result of what was typed.
+  const takeFocusRef = useRef<string | null>(null)
   const pendingResultsIntentRef = useRef<{ intent: SearchResultsIntent; query: string } | null>(
     null
   )
@@ -2152,15 +2063,26 @@ function ChannelListBodyImpl({
         return
       }
       // The row's own focus handler moves the ring (`handleRowFocus`). A row
-      // windowed out of the DOM gets the ring first, which scrolls it in.
-      const button = Array.from(
-        containerRef.current?.querySelectorAll<HTMLElement>("[data-session-row-select]") ?? []
-      ).find((element) => element.dataset.sessionRowSelect === first)
-      if (button) button.focus()
-      else setFocusedId(first)
+      // windowed out of the page gets the ring first, which mounts it, and the
+      // focus once it is there.
+      const button = rowButton(first)
+      if (button) {
+        button.focus()
+        return
+      }
+      takeFocusRef.current = first
+      setFocusedId(first)
     },
-    [openRow]
+    [openRow, rowButton]
   )
+  // Only for the row that was asked for: a ring that moves for any other reason
+  // (⌘⌥] steps the open conversation) leaves the focus where the reader is.
+  useLayoutEffect(() => {
+    const wanted = takeFocusRef.current
+    if (wanted === null || wanted !== focusedId) return
+    takeFocusRef.current = null
+    rowButton(wanted)?.focus()
+  }, [focusedId, rowButton])
   const handleSearchResultsKey = useCallback(
     (intent: SearchResultsIntent, value: string) => {
       const latest = latestSearchRef.current
@@ -2314,6 +2236,7 @@ function ChannelListBodyImpl({
     }
     return map
   }, [displaySections, petConversationId])
+  const pinDropHostRef = useRef<HTMLDivElement>(null)
   const [dropPreview, setDropPreview] = useState<ConversationDropPreview | null>(null)
   // "This is the row you just moved": the same landing mark conversation
   // jumps use, so a reorder between look-alike rows still answers which one
@@ -2999,6 +2922,9 @@ function ChannelListBodyImpl({
         ) : (
           searchChrome
         )}
+        {/* Where "drop here to pin" shows during a drag (`PinDropZone`): over the
+            foot of the chrome above, taking no room of its own. */}
+        <div ref={pinDropHostRef} className="relative z-30 h-0 shrink-0" />
         <ScrollArea
           // Dedicated scrolling region for the conversation / team list only.
           // Expanding a team header or lifting a "Show more" cap stays inside
@@ -3077,7 +3003,7 @@ function ChannelListBodyImpl({
           ) : (
             <DndContext
               sensors={dndSensors}
-              collisionDetection={closestCenter}
+              collisionDetection={conversationCollision}
               onDragStart={handleDragStart}
               onDragOver={handleDragOver}
               onDragEnd={handleDragEnd}
@@ -3088,6 +3014,7 @@ function ChannelListBodyImpl({
                 scopeTree={scopeTree}
                 dropPreview={dropPreview}
                 activeDragId={activeDragId}
+                pinDropHostRef={pinDropHostRef}
                 settled={settled}
                 activeSessionId={activeSessionId}
                 focusedId={focusedId}
@@ -4108,6 +4035,7 @@ function ConversationSectionsImpl({
   scopeTree,
   dropPreview,
   activeDragId,
+  pinDropHostRef,
   settled,
   activeSessionId,
   focusedId,
@@ -4169,6 +4097,8 @@ function ConversationSectionsImpl({
   dropPreview: ConversationDropPreview | null
   /** Row currently being dragged — rendered again as the pointer-following overlay. */
   activeDragId: string | null
+  /** Where the pin target shows while an unpinned row is dragged. */
+  pinDropHostRef: RefObject<HTMLElement | null>
   /** Row that was just dropped into a new slot; carries the landing mark for `holdMs`. */
   settled: { id: string; nonce: number; holdMs: number } | null
   activeSessionId: string | null
@@ -4178,7 +4108,7 @@ function ConversationSectionsImpl({
   showTimestamps: boolean
   /** The list's day clock — rows format their stamp against it. */
   now: number
-  /** Pre-measurement row height for windowed sections. */
+  /** Pre-measurement row height for a windowed list. */
   rowEstimate: number
   /** Trimmed active query — emphasized inside matching titles. */
   searchQuery: string
@@ -4348,34 +4278,20 @@ function ConversationSectionsImpl({
     onRowFocus,
     petConversation: s.id === petConversationId,
   })
-  const renderSortableRow = (s: ChatSession) =>
+  const renderStaticRow: RenderRow = (s, placement) => (
+    <SessionRow key={s.id} {...rowProps(s)} {...placement} />
+  )
+  const renderSortableRow: RenderRow = (s, placement) =>
     reorderable && s.id !== petConversationId ? (
       <SortableSessionRow
         key={s.id}
         {...rowProps(s)}
+        {...placement}
         dropPosition={dropPreview?.targetId === s.id ? dropPreview.position : undefined}
       />
     ) : (
-      <SessionRow key={s.id} {...rowProps(s)} />
+      renderStaticRow(s, placement)
     )
-  const renderStaticRow = (s: ChatSession) => <SessionRow key={s.id} {...rowProps(s)} />
-  /**
-   * A row the virtualizer places itself. Never a `SortableSessionRow`: dragging
-   * needs every item of its sortable context in the DOM, which is precisely
-   * what windowing takes away (see `SectionRows`).
-   */
-  const renderPositionedRow = (s: ChatSession, positioning: RowPositioning) => (
-    <SessionRow key={s.id} {...rowProps(s)} {...positioning} />
-  )
-  // Shared by every section: what a windowed list needs besides its rows.
-  const rowsProps = {
-    renderPositionedRow,
-    focusedId,
-    estimateSize: rowEstimate,
-    // A row the list scrolls to stops below its stuck section header.
-    scrollPaddingStart: SECTION_HEADER_PX,
-  }
-
   // The pointer-following clone. The source row stays in the list as a
   // dimmed placeholder (see `SortableSessionRow`) and shifts into the target
   // slot with its neighbours, so on drop the overlay only has to glide onto
@@ -4396,6 +4312,27 @@ function ConversationSectionsImpl({
   const teamsStartIndex = sections.findIndex(
     (section) => section.kind === "group" && section.axis === "team" && !isChatsScopeGroup(section)
   )
+  // What the window places: the rows of every section that shows its rows. The
+  // decision to window counts the folded ones too, so opening or closing a
+  // section never switches the whole list between the two ways of drawing it.
+  const windowed =
+    sections.reduce((count, section) => count + section.sessions.length, 0) > ROW_WINDOW_THRESHOLD
+  const rowRuns = useMemo(
+    () =>
+      windowed
+        ? sections
+            .filter((section) => !("collapsed" in section && section.collapsed))
+            .flatMap(conversationReorderUnits)
+            .map((unit) => ({ key: unit.key, ids: unit.sessions.map((session) => session.id) }))
+        : [],
+    [windowed, sections]
+  )
+  // The list's way in by keyboard, the open conversation (a jump from elsewhere
+  // scrolls to it), and the row being dragged.
+  const pinnedIds = useMemo(
+    () => [tabStopId, activeSessionId, activeDragId].filter((id): id is string => id !== null),
+    [tabStopId, activeSessionId, activeDragId]
+  )
   const searching = searchQuery.length > 0
   // `SortableContext` wants a mutable array; copying the readonly order inline
   // made a new one — a new context value for every squad header — per render.
@@ -4403,7 +4340,7 @@ function ConversationSectionsImpl({
   const teamOrderItems = useMemo(() => (teamOrderIds ? [...teamOrderIds] : []), [teamOrderIds])
 
   // Dragging an unpinned row while nothing is pinned: there is no Pinned
-  // header to drop on yet, so the list offers one for the length of the drag.
+  // header to drop on yet, so the sidebar offers one for the length of the drag.
   // Never in the archive: an archived row's pin is frozen (ADR-0213).
   const pinDropEnabled = Boolean(onTogglePinned) && !searching && !archivedView
   const showPinDropZone =
@@ -4414,7 +4351,7 @@ function ConversationSectionsImpl({
 
   const body = (
     <>
-      {showPinDropZone ? <PinDropZone /> : null}
+      {showPinDropZone ? <PinDropZone hostRef={pinDropHostRef} /> : null}
       {sections.map((section, index) => {
         if (section.kind === "folder") {
           const { folder, collapsed } = section
@@ -4437,7 +4374,6 @@ function ConversationSectionsImpl({
               }
               sortable={reorderable}
               renderRow={renderSortableRow}
-              rowsProps={rowsProps}
             />
           )
         }
@@ -4492,7 +4428,6 @@ function ConversationSectionsImpl({
                 onSelectConversations={() => scopeTree.onSelectSection(key)}
                 sortable={reorderable}
                 renderRow={renderSortableRow}
-                rowsProps={rowsProps}
               />
             )
             return teamsLabel ? (
@@ -4519,7 +4454,6 @@ function ConversationSectionsImpl({
               onToggle={() => onToggleGroup(key, !section.collapsed)}
               sortable={reorderable}
               renderRow={renderSortableRow}
-              rowsProps={rowsProps}
             />
           )
           return teamsLabel ? (
@@ -4565,7 +4499,6 @@ function ConversationSectionsImpl({
               sessions={section.sessions}
               sortable={!staticRows && reorderable}
               renderRow={staticRows ? renderStaticRow : renderSortableRow}
-              {...rowsProps}
             />
           </section>
         )
@@ -4585,7 +4518,13 @@ function ConversationSectionsImpl({
   )
 
   return (
-    <div className="flex flex-col gap-2 p-2">
+    <RowWindow
+      runs={rowRuns}
+      enabled={windowed}
+      pinnedIds={pinnedIds}
+      estimateRowSize={rowEstimate}
+      className="flex flex-col gap-2 p-2"
+    >
       {/* The squad headers share one sortable list inside the session DnD
           context — a different draggable `type`, so a header drag reorders
           groups while a row drag still reorders within its section. */}
@@ -4600,7 +4539,7 @@ function ConversationSectionsImpl({
       ) : (
         body
       )}
-    </div>
+    </RowWindow>
   )
 }
 
@@ -4671,13 +4610,11 @@ function DateRunRows({
   nested,
   sortable,
   renderRow,
-  rowsProps,
 }: {
   run: ConversationDateSection
   nested: boolean
   sortable: boolean
-  renderRow: (s: ChatSession) => ReactNode
-  rowsProps: SectionRowsProps
+  renderRow: RenderRow
 }) {
   const t = useTranslations("desktop.channelList")
   const runKey = conversationSectionKey(run)
@@ -4699,7 +4636,6 @@ function DateRunRows({
         sortable={sortable}
         renderRow={renderRow}
         className={nested ? "pl-4" : undefined}
-        {...rowsProps}
       />
     </div>
   )
@@ -4767,18 +4703,40 @@ function PinDropHeading({ label, count }: { label: string; count: number }) {
 }
 
 /**
+ * A row over the pin target is dropped there, whatever lies nearer: the target
+ * is drawn above rows that are scrolled under it. Everywhere else the nearest
+ * row or header takes the drop.
+ */
+const conversationCollision: CollisionDetection = (args) => {
+  const pin = args.droppableContainers.filter((container) => container.id === PIN_DROP_ID)
+  const onPin = pin.length > 0 ? pointerWithin({ ...args, droppableContainers: pin }) : []
+  return onPin.length > 0 ? onPin : closestCenter(args)
+}
+
+/**
  * Stands in for the Pinned header while an unpinned row is dragged and nothing
  * is pinned yet — otherwise the first pin could never be made by drag.
+ *
+ * Over the list, not in it: a strip inserted above the rows pushed them down as
+ * the drag began. dnd-kit scrolled them back under the pointer, which put the
+ * strip itself out of sight and left the list a strip further down after every
+ * drag. Here nothing moves, and it is in reach wherever the list is scrolled.
  */
-function PinDropZone() {
+function PinDropZone({ hostRef }: { hostRef: RefObject<HTMLElement | null> }) {
+  const [host, setHost] = useState<HTMLElement | null>(null)
+  useLayoutEffect(() => setHost(hostRef.current), [hostRef])
+  return host ? createPortal(<PinDropTarget />, host) : null
+}
+
+function PinDropTarget() {
   const t = useTranslations("desktop.channelList")
   const { setNodeRef, isOver } = useDroppable({ id: PIN_DROP_ID, data: { type: "pin" } })
   return (
     <div
       ref={setNodeRef}
       className={cn(
-        "flex h-9 items-center justify-center gap-1.5 rounded-md border border-dashed text-[11px] text-muted-foreground",
-        isOver ? HEADER_DROP_CUE : "border-border"
+        "absolute inset-x-2 bottom-0.5 flex h-9 items-center justify-center gap-1.5 rounded-md border border-dashed text-[11px] text-muted-foreground shadow-(--elevation-1)",
+        isOver ? HEADER_DROP_CUE : "border-border bg-background"
       )}
       data-testid="channel-list-pin-drop-zone"
       data-drop-active={isOver || undefined}
@@ -4788,12 +4746,6 @@ function PinDropZone() {
     </div>
   )
 }
-
-/** The props every section component hands its rows through. */
-type SectionRowsProps = Pick<
-  ComponentProps<typeof SectionRows>,
-  "renderPositionedRow" | "focusedId" | "estimateSize" | "scrollPaddingStart"
->
 
 /**
  * A conversation row wired for @dnd-kit sorting: draggable (grip handle) and a
@@ -4829,14 +4781,24 @@ function SortableSessionRowImpl(props: ComponentProps<typeof SessionRow>) {
     },
   })
   const transformCss = CSS.Transform.toString(transform)
+  // A windowed row is also placed and measured by the window (`RowPlacement`):
+  // it sets where the row lies, the drag what it is moved by.
+  const { nodeRef: measureRef, nodeStyle: placedStyle } = props
   const style = useMemo<CSSProperties>(
-    () => ({ transform: transformCss, transition }),
-    [transformCss, transition]
+    () => ({ ...placedStyle, transform: transformCss, transition }),
+    [placedStyle, transformCss, transition]
+  )
+  const nodeRef = useCallback(
+    (el: HTMLElement | null) => {
+      setNodeRef(el)
+      measureRef?.(el)
+    },
+    [setNodeRef, measureRef]
   )
   return (
     <SessionRow
       {...props}
-      nodeRef={setNodeRef}
+      nodeRef={nodeRef}
       dragListeners={listeners as unknown as Record<string, unknown>}
       dragAttributes={attributes as unknown as Record<string, unknown>}
       dragActivatorRef={setActivatorNodeRef}
@@ -4860,7 +4822,6 @@ function GroupSection({
   onToggle,
   sortable,
   renderRow,
-  rowsProps,
 }: {
   sectionKey: string
   axis: ConversationGroupAxis
@@ -4869,8 +4830,7 @@ function GroupSection({
   sessions: ChatSession[]
   onToggle: () => void
   sortable: boolean
-  renderRow: (s: ChatSession) => ReactNode
-  rowsProps: SectionRowsProps
+  renderRow: RenderRow
 }) {
   const Icon = CONVERSATION_GROUP_AXIS_ICON[axis]
   return (
@@ -4897,15 +4857,14 @@ function GroupSection({
             </Button>
           </CollapsibleTrigger>
         </div>
-        <CollapsibleContent className="overflow-hidden pt-0.5 data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down motion-reduce:animate-none">
+        <SectionBody>
           <SectionRows
             sectionKey={sectionKey}
             sessions={sessions}
             sortable={sortable}
             renderRow={renderRow}
-            {...rowsProps}
           />
-        </CollapsibleContent>
+        </SectionBody>
       </section>
     </Collapsible>
   )
@@ -4993,7 +4952,6 @@ function ScopeTreeGroupSection({
   onSelectConversations,
   sortable,
   renderRow,
-  rowsProps,
 }: {
   sectionKey: string
   /** The group this header acts on; `null` = the Chats bucket. */
@@ -5031,8 +4989,7 @@ function ScopeTreeGroupSection({
   /** Select every conversation in the group, past its "Show more" cut too. */
   onSelectConversations: () => void
   sortable: boolean
-  renderRow: (s: ChatSession) => ReactNode
-  rowsProps: SectionRowsProps
+  renderRow: RenderRow
 }) {
   const t = useTranslations("desktop.channelList")
   const railT = useTranslations("desktop.guildRail")
@@ -5076,7 +5033,6 @@ function ScopeTreeGroupSection({
           nested={nested}
           sortable={sortable}
           renderRow={renderRow}
-          rowsProps={rowsProps}
         />
       ))
     ) : (
@@ -5086,7 +5042,6 @@ function ScopeTreeGroupSection({
         sortable={sortable}
         renderRow={renderRow}
         className={nested ? "pl-4" : undefined}
-        {...rowsProps}
       />
     )
   const moreRow =
@@ -5275,10 +5230,10 @@ function ScopeTreeGroupSection({
             />
           </ContextMenuContent>
         </ContextMenu>
-        <CollapsibleContent className="overflow-hidden pt-0.5 data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down motion-reduce:animate-none">
+        <SectionBody>
           {rowsList}
           {moreRow}
-        </CollapsibleContent>
+        </SectionBody>
       </section>
     </Collapsible>
   )
@@ -5303,7 +5258,6 @@ function FolderSection({
   onSelectConversations,
   sortable,
   renderRow,
-  rowsProps,
 }: {
   folder: SessionFolder
   collapsed: boolean
@@ -5321,8 +5275,7 @@ function FolderSection({
   /** Select every conversation in the folder (selection mode). */
   onSelectConversations?: () => void
   sortable: boolean
-  renderRow: (s: ChatSession) => ReactNode
-  rowsProps: SectionRowsProps
+  renderRow: RenderRow
 }) {
   const t = useTranslations("desktop.channelList")
   const { setNodeRef, isOver } = useDroppable({
@@ -5354,7 +5307,7 @@ function FolderSection({
           onRenameSettled={onRenameSettled}
           onSelectConversations={onSelectConversations}
         />
-        <CollapsibleContent className="overflow-hidden pt-0.5 data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down motion-reduce:animate-none">
+        <SectionBody>
           <SectionRows
             sectionKey={`folder:${folder.id}`}
             sessions={sessions}
@@ -5363,9 +5316,8 @@ function FolderSection({
             empty={
               <li className="px-3 py-1 text-[11px] text-muted-foreground">{t("emptyFolder")}</li>
             }
-            {...rowsProps}
           />
-        </CollapsibleContent>
+        </SectionBody>
       </section>
     </Collapsible>
   )

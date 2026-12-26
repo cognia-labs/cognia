@@ -36,6 +36,12 @@ export interface UseConversationRevealParams {
    * sits in — depends on which row is being revealed.
    */
   steps: (sessionId: string) => readonly ConversationRevealStep[]
+  /**
+   * The row is in the list now, with nothing left hiding it: the surface scrolls
+   * to it. Being listed is not being on screen: a long list renders around its
+   * viewport, and the row asked for may be a thousand rows away.
+   */
+  onVisible?: (sessionId: string) => void
 }
 
 /**
@@ -62,6 +68,7 @@ export function useConversationReveal({
   listed,
   visible,
   steps,
+  onVisible,
 }: UseConversationRevealParams): void {
   const pending = useUIStore((s) => s.pendingConversationReveal)
   const clearReveal = useUIStore((s) => s.clearConversationReveal)
@@ -78,6 +85,7 @@ export function useConversationReveal({
     if (!listed(pending)) return
     if (visible(pending)) {
       clearReveal()
+      onVisible?.(pending)
       return
     }
     const step = steps(pending).find((candidate) => candidate.active)
@@ -88,5 +96,5 @@ export function useConversationReveal({
       return
     }
     step.undo()
-  }, [pending, activeSessionId, listed, visible, steps, clearReveal])
+  }, [pending, activeSessionId, listed, visible, steps, onVisible, clearReveal])
 }
