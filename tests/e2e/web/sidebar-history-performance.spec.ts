@@ -12,6 +12,25 @@ import { resetCogniaDb, setCogniaSettings, waitForTestGlobals } from "../helpers
 // disposable browser context; exercise the real model, Dexie and row renderer.
 // The evidence each test writes names its dataset and sample count; it is
 // recorded for comparison and gated by virtualization + p95 latency budgets (UI11).
+
+/** What a switch may take at p95 (`SIDEBAR_PERF_BUDGET_MS` overrides it). */
+function budgetFromEnv(): number {
+  const raw = Number(process.env.SIDEBAR_PERF_BUDGET_MS?.trim() || Number.NaN)
+  return Number.isFinite(raw) && raw > 0 ? raw : 2500
+}
+
+function p95Of(samples: readonly number[]): number {
+  if (samples.length === 0) return Number.POSITIVE_INFINITY
+  const sorted = [...samples].sort((a, b) => a - b)
+  const position = (sorted.length - 1) * 0.95
+  const lower = Math.floor(position)
+  const upper = Math.min(lower + 1, sorted.length - 1)
+  return sorted[lower]! + (position - lower) * (sorted[upper]! - sorted[lower]!)
+}
+
+/** Every row the list has in the DOM, whichever section it is under. */
+const MOUNTED_ROWS = '[data-testid="channel-list-virtual-rows"] > li'
+
 test("@critical sidebar preserves natural title order across a large history", async ({ page }) => {
   test.setTimeout(180_000)
   await page.goto("/")
@@ -48,10 +67,8 @@ test("@critical sidebar preserves natural title order across a large history", a
   })
   await page.reload()
   await waitForTestGlobals(page, 30_000)
-  // The default rail is the scope tree, whose Chats group previews the newest
-  // four rows. "Show all" is where the whole history renders — and, past 200
-  // rows, where it is windowed.
-  await page.getByTestId("sidebar-scope-more-chats").click()
+  // Ungrouped, the whole history is one section with no preview cap: past 200
+  // rows the list is windowed as it stands.
   const list = page.getByTestId("channel-list-virtual-rows")
   await expect(list).toBeVisible()
   await expect(list.getByRole("button", { name: "History 0", exact: true })).toBeVisible()
@@ -96,22 +113,8 @@ test("@critical sidebar preserves natural title order across a large history", a
   expect(titles.slice(0, 10).map((title) => title.trim())).toEqual(
     Array.from({ length: 10 }, (_, index) => `History ${index}`)
   )
-  const sortedSamples = [...samples].sort((a, b) => a - b)
-  const p95Ms = (() => {
-    if (sortedSamples.length === 0) return Number.POSITIVE_INFINITY
-    if (sortedSamples.length === 1) return sortedSamples[0]!
-    const position = (sortedSamples.length - 1) * 0.95
-    const lower = Math.floor(position)
-    const fraction = position - lower
-    return (
-      sortedSamples[lower]! +
-      fraction *
-        (sortedSamples[Math.min(lower + 1, sortedSamples.length - 1)]! - sortedSamples[lower]!)
-    )
-  })()
-  const rawBudget = process.env.SIDEBAR_PERF_BUDGET_MS?.trim()
-  const parsedBudget = rawBudget ? Number(rawBudget) : Number.NaN
-  const budgetMs = Number.isFinite(parsedBudget) && parsedBudget > 0 ? parsedBudget : 2500
+  const p95Ms = p95Of(samples)
+  const budgetMs = budgetFromEnv()
   const mountedRows = await list.locator("li").count()
   const evidence = {
     dataset: {
@@ -149,6 +152,139 @@ test("@critical sidebar preserves natural title order across a large history", a
   await expect(list.getByRole("button", { name: "History 0", exact: true })).toBeVisible()
   await expect(list.getByRole("button", { name: "History 0", exact: true })).toBeFocused()
   await page.screenshot({ path: test.info().outputPath("sidebar-keyboard.png") })
+})
+
+// The same 1,000 conversations over five sections of 200, none of which is long
+// on its own: the list is windowed as a whole, not section by section (sidebar
+// audit 08, 22).
+test("@critical sidebar keeps a history split over sections windowed", async ({ page }) => {
+  test.setTimeout(180_000)
+  const FOLDERS = 4
+  const PER_SECTION = 200
+  await page.goto("/")
+  await resetCogniaDb(page)
+  await page.goto("about:blank")
+  await page.goto("/")
+  await waitForTestGlobals(page, 30_000)
+  const sidebar = (sortBy: "title" | "unread") => ({
+    groupBy: "none" as const,
+    sortBy,
+    showPreview: false,
+    showTimestamps: false,
+    metadata: [],
+  })
+  await setCogniaSettings(page, {
+    onboardingProgress: { version: 2, path: "completed", completedAt: "2026-09-07T00:00:00.000Z" },
+    conversationSidebar: sidebar("title"),
+  })
+  await page.goto("/")
+  await waitForTestGlobals(page, 30_000)
+  await expect(
+    page.getByRole("button", { name: "New conversation", exact: true }).first()
+  ).toBeVisible()
+  // Folders are made through the list's own menu, so they belong to the
+  // workspace it shows; the rows are filed as they are seeded.
+  const folderIds: string[] = []
+  for (let index = 0; index < FOLDERS; index++) {
+    await page.getByTestId("channel-list-actions-menu").click()
+    await page.getByRole("menuitem", { name: "New folder", exact: true }).click()
+    const field = page.getByRole("textbox", { name: "Rename folder" })
+    await field.fill(`Section ${index}`)
+    await field.press("Enter")
+    const header = page.locator('[data-testid^="folder-header-"]', {
+      hasText: `Section ${index}`,
+    })
+    await expect(header).toBeVisible()
+    folderIds.push((await header.getAttribute("data-testid"))!.slice("folder-header-".length))
+  }
+  await page.evaluate(
+    async ({ folderIds, perSection }) => {
+      const total = (folderIds.length + 1) * perSection
+      for (let start = 0; start < total; start += 50) {
+        await Promise.all(
+          Array.from({ length: Math.min(50, total - start) }, (_, offset) => {
+            const row = start + offset
+            return window.__cogniaSeedConversation!({
+              turns: 0,
+              title: `History ${row}`,
+              folderId: folderIds[Math.floor(row / perSection)],
+            })
+          })
+        )
+      }
+    },
+    { folderIds, perSection: PER_SECTION }
+  )
+  await page.reload()
+  await waitForTestGlobals(page, 30_000)
+  await expect(page.getByRole("button", { name: "History 0", exact: true })).toBeVisible()
+  expect(await page.locator(MOUNTED_ROWS).count()).toBeLessThanOrEqual(80)
+
+  const samples: number[] = []
+  const firstRow = page.locator(`${MOUNTED_ROWS} button`).first()
+  for (let sample = 0; sample < 7; sample++) {
+    // Nothing is unread, so this falls back to the newest first.
+    await setCogniaSettings(page, { conversationSidebar: sidebar("unread") })
+    await expect(firstRow).not.toHaveText("History 0")
+    const duration = await page.evaluate(async (settings) => {
+      const started = performance.now()
+      await window.__cogniaSetSettings!({ conversationSidebar: settings })
+      await new Promise<void>((resolve) => {
+        const check = () => {
+          const first = document.querySelector(
+            '[data-testid="channel-list-virtual-rows"] li button'
+          )
+          if (first?.textContent?.trim() === "History 0") requestAnimationFrame(() => resolve())
+          else requestAnimationFrame(check)
+        }
+        requestAnimationFrame(check)
+      })
+      return performance.now() - started
+    }, sidebar("title"))
+    // The first switch warms the list and is discarded.
+    if (sample > 0) samples.push(duration)
+  }
+  const mountedRows = await page.locator(MOUNTED_ROWS).count()
+  const evidence = {
+    dataset: {
+      id: "sidebar-history/local-sections",
+      conversations: (FOLDERS + 1) * PER_SECTION,
+      sections: FOLDERS + 1,
+      sort: "unread → title",
+    },
+    sampleCount: samples.length,
+    samples,
+    p95Ms: p95Of(samples),
+    budgetMs: budgetFromEnv(),
+    mountedRows,
+  }
+  if (process.env.SIDEBAR_PERF_OUTPUT) {
+    writeFileSync(
+      `${process.env.SIDEBAR_PERF_OUTPUT}.sections.json`,
+      JSON.stringify(evidence, null, 2)
+    )
+  }
+  await test.info().attach("sidebar-sections-performance", {
+    body: JSON.stringify(evidence, null, 2),
+    contentType: "application/json",
+  })
+  expect(mountedRows).toBeLessThanOrEqual(80)
+  expect(evidence.p95Ms).toBeLessThanOrEqual(evidence.budgetMs)
+
+  // The keyboard goes from the first section's head to the last one's foot.
+  await page.getByRole("button", { name: "History 0", exact: true }).focus()
+  await page.keyboard.press("End")
+  await expect(page.getByRole("button", { name: "History 999", exact: true })).toBeFocused()
+  await page.keyboard.press("Home")
+  await expect(page.getByRole("button", { name: "History 0", exact: true })).toBeFocused()
+
+  // A click after a scroll opens the row under the pointer, not a neighbour.
+  await page.keyboard.press("End")
+  await page.getByRole("button", { name: "History 998", exact: true }).click()
+  await expect(page.getByRole("button", { name: "History 998", exact: true })).toHaveAttribute(
+    "aria-current",
+    /.+/
+  )
 })
 
 test("@critical paired web sidebar receives complete recent-first history over HTTP", async ({
@@ -282,7 +418,9 @@ test("@critical paired web sidebar receives complete recent-first history over H
         completedAt: "2026-09-07T00:00:00.000Z",
       },
       conversationSidebar: {
-        groupBy: "workspace",
+        // The scope tree: its Chats header counts the whole group, and its
+        // preview opens onto the whole history.
+        groupBy: "team",
         sortBy: "recent",
         showTimestamps: false,
         metadata: [],

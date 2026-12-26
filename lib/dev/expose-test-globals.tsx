@@ -142,6 +142,8 @@ declare global {
     __cogniaSeedConversation?: (draft: {
       turns: number
       title?: string
+      /** File it into this conversation folder. */
+      folderId?: string
       media?: ChatPerfMediaOptions
     }) => Promise<{
       sessionId: string
@@ -772,7 +774,7 @@ export function ExposeTestGlobals(): null {
         })
 
         window.__cogniaSeedConversation = async (draft) => {
-          const { createSession } = await import("@/lib/db/sessions")
+          const { assignSessionToFolder, createSession } = await import("@/lib/db/sessions")
           const { persistMessages } = await import("@/lib/db/messages")
           const { buildPerfConversation, createNoiseImageDataUrl, measurePerfWorkload } =
             await import("./chat-perf-fixtures")
@@ -780,6 +782,7 @@ export function ExposeTestGlobals(): null {
             title: draft.title ?? "Anchors spec",
             programmaticCreator: "dev-fixture",
           })
+          if (draft.folderId) await assignSessionToFolder(session.id, draft.folderId)
           const longEdge = draft.media?.imageLongEdge ?? 1568
           const { messages } = buildPerfConversation({
             sessionId: session.id,
