@@ -59,6 +59,8 @@ const COMMAND_KINDS = [
   "workflow_create",
   "workflow_update",
   "workflow_delete",
+  "workflow_folder_upsert",
+  "workflow_folder_delete",
   "workflow_schedule_pause",
   "workflow_schedule_resume",
   // Bot control plane

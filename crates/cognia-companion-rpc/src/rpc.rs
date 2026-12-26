@@ -142,11 +142,13 @@ fn map_desktop_write_bridge_error(command: &str, detail: String) -> (StatusCode,
         );
     }
     // A workflow run the Host refused to start (not deployed, invalid graph,
-    // unknown step): an answer, not an outage. 422 and not retryable, so a
+    // unknown step), or a draft it refused to publish: an answer, not an outage. 422 and not retryable, so a
     // queued run that cannot happen is given up on with its reason instead
     // of retried five times as a 500 (`lib/workflow/remote/run-rejection.ts`).
-    if matches!(command, "workflow_preview_run" | "workflow_trigger_manual")
-        && detail.starts_with(WORKFLOW_RUN_REJECTED_SENTINEL)
+    if matches!(
+        command,
+        "workflow_preview_run" | "workflow_publish" | "workflow_trigger_manual"
+    ) && detail.starts_with(WORKFLOW_RUN_REJECTED_SENTINEL)
     {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1324,6 +1326,9 @@ const KNOWN_COMMANDS: &[&str] = &[
     "workflow_create",
     "workflow_update",
     "workflow_delete",
+    "workflow_publish",
+    "workflow_folder_upsert",
+    "workflow_folder_delete",
     "workflow_run_list",
     // A paired editor's draft preview of the Host's saved copy, and a paired
     // run detail's step events (events never ride companion sync).
@@ -2328,6 +2333,8 @@ const CONTROL_COMMANDS: &[&str] = &[
     // Workflow destructive ops + the HITL approval gate (approving a
     // workflow decision steers execution — same elevation as goal_*).
     "workflow_delete",
+    // Arms the workflow's triggers on this Host.
+    "workflow_publish",
     "scheduled_task_create",
     "scheduled_task_update",
     "scheduled_task_delete",

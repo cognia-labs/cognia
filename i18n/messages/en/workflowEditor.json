@@ -254,7 +254,15 @@
       "publishVersion": "Publish this version",
       "stagingBadge": "Staging",
       "stagingSummary": "Staging v{sequence} · revision {revision}",
-      "onHost": "This workflow runs on the paired Host. Save your changes here, then publish on the Host.",
+      "host": {
+        "hint": "The paired Host runs this workflow and publishes it. Unsaved edits are saved and sent to the Host first. Staging, version history, roll back and unpublish are on the Host.",
+        "pending": "The Host has not received the latest changes yet, so nothing was published. They stay queued. Publish again once they arrive.",
+        "saveRefused": "The Host did not accept the latest changes, so nothing was published: {detail}",
+        "refused": "Nothing was published: {detail}",
+        "blocked": "The Host found problems that block publishing: {detail}",
+        "changed": "The Host has a different version of this workflow, so nothing was published. Once this device has synced, reload the latest version and review it.",
+        "consent": "Someone has to approve this on the Host first (code {code}). Then publish again."
+      },
       "savedElsewhere": "This workflow was saved somewhere else after you opened it, so nothing was published. Reload the latest version to review it first.",
       "reloadLatest": "Reload latest",
       "triggersNotRegistered": "The change is live, but its triggers could not be updated: {error}",

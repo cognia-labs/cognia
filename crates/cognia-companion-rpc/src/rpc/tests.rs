@@ -5346,6 +5346,9 @@ fn wave41_reads_are_read_only_and_writes_are_not() {
         "terminal_kill_port",
         "plugin_install",
         "workflow_delete",
+        "workflow_publish",
+        "workflow_folder_upsert",
+        "workflow_folder_delete",
         "twin_delete",
         "backup_import",
     ] {
@@ -5394,6 +5397,7 @@ fn wave41_destructive_writes_are_control_gated() {
         "plugin_install",
         "plugin_uninstall",
         "workflow_delete",
+        "workflow_publish",
         "workflow_cancel_run",
         "twin_delete",
         "twin_source_delete",
@@ -5411,6 +5415,8 @@ fn wave41_destructive_writes_are_control_gated() {
     for ungated in [
         "workflow_create",
         "workflow_update",
+        "workflow_folder_upsert",
+        "workflow_folder_delete",
         "workflow_schedule_pause",
         "workflow_run_list",
         "twin_source_update",

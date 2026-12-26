@@ -1552,6 +1552,10 @@ describe("readDexieDelta", () => {
       { id: "wf-old", updatedAt: 1 } as never,
       { id: "wf-new", updatedAt: 20 } as never,
     ])
+    await db.workflowFolders.bulkPut([
+      { id: "wff-old", updatedAt: 1 } as never,
+      { id: "wff-new", updatedAt: 25 } as never,
+    ])
     await db.twinProfile.bulkPut([
       { id: "twin-missing" } as never,
       { id: "twin-old", updatedAt: 2 } as never,
@@ -1576,6 +1580,9 @@ describe("readDexieDelta", () => {
     )
     await expect(readDexieDelta("workflows", 10)).resolves.toEqual(
       expect.objectContaining({ rows: [expect.objectContaining({ id: "wf-new" })] })
+    )
+    await expect(readDexieDelta("workflowFolders", 10)).resolves.toEqual(
+      expect.objectContaining({ rows: [expect.objectContaining({ id: "wff-new" })] })
     )
     await expect(readDexieDelta("twinProfile", 10)).resolves.toEqual(
       expect.objectContaining({ rows: [expect.objectContaining({ id: "twin-new" })] })

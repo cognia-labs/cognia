@@ -30,14 +30,16 @@ import {
   getRecentlyFailedWorkflowIds,
   getRunCounts,
   listWorkflowsInFolder,
-  moveWorkflowsToFolder,
   newWorkflowId,
 } from "@/lib/db/workflows"
 import {
   parseWorkflowsImport,
   prepareImportedWorkflowsForCreation,
 } from "@/lib/workflow/editor/workflow-json"
-import { createAuthoredWorkflows } from "@/lib/workflow/remote/host-writes"
+import {
+  createAuthoredWorkflows,
+  organizeAuthoredWorkflows,
+} from "@/lib/workflow/remote/host-writes"
 import { ROOT_FOLDER_ID } from "@/types/workflow/folder"
 import {
   countActiveFacetFilters,
@@ -268,7 +270,7 @@ export function WorkflowLibrary() {
     if (typeof overFolderId !== "string" || typeof wfId !== "string") return
     const ids = resolveDragMoveIds(wfId, useWorkflowLibraryStore.getState().selection)
     try {
-      await moveWorkflowsToFolder(ids, overFolderId)
+      await organizeAuthoredWorkflows(ids, { folderId: overFolderId })
       toast.success(t("move.moved", { count: ids.length }))
       useWorkflowLibraryStore.getState().clearSelection()
     } catch {

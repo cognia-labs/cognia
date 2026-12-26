@@ -12,15 +12,20 @@ jest.mock("./write-authority", () => ({ workflowWriteAuthority: () => writeAutho
 
 import {
   awaitWorkflowHostWritesSettled,
+  createAuthoredFolder,
   createAuthoredWorkflow,
   createAuthoredWorkflows,
+  deleteAuthoredFolder,
+  deleteAuthoredWorkflows,
   duplicateAuthoredWorkflow,
+  organizeAuthoredWorkflows,
+  renameAuthoredFolder,
   saveAuthoredWorkflowAsTemplate,
   pendingWorkflowHostWriteIds,
   queueWorkflowCreateOnHost,
   queueWorkflowSaveOnHost,
   saveWorkflowThroughHost,
-  workflowDefinitionPayload,
+  updateAuthoredWorkflow,
   workflowHostChannel,
 } from "./host-writes"
 
@@ -32,6 +37,7 @@ beforeEach(async () => {
   await dbFixture.restore()
   await getDb().mobileOutboundQueue.clear()
   await getDb().workflows.clear()
+  await getDb().workflowFolders.clear()
   setActiveRuntimeTargetContext(scope.accountId, scope.targetId)
   writeAuthority = "host"
 })
@@ -56,22 +62,6 @@ function workflow(overrides: Partial<VisualWorkflow> = {}): VisualWorkflow {
     ...overrides,
   }
 }
-
-describe("workflowDefinitionPayload", () => {
-  it("carries the editor's fields, never identity or publication, and clears with null", () => {
-    const payload = workflowDefinitionPayload(
-      workflow({
-        description: undefined,
-        published: { versionId: "v1" } as VisualWorkflow["published"],
-        triggerPauses: { n_cron: 5 },
-      })
-    )
-    expect(payload).toMatchObject({ name: "Phone draft", nodes: [], description: null })
-    for (const key of ["id", "createdAt", "updatedAt", "published", "triggerPauses"]) {
-      expect(payload).not.toHaveProperty(key)
-    }
-  })
-})
 
 describe("queued Host writes", () => {
   it("orders a create before the saves that follow it on the workflow's channel", async () => {
@@ -271,13 +261,12 @@ describe("copying a workflow", () => {
   })
 })
 
+const jobs = () => getDb().mobileOutboundQueue.toCollection().sortBy("clientSeq")
+
 describe("saveWorkflowThroughHost", () => {
   it("moves the mirror and queues the same definition", async () => {
     const row = await createAuthoredWorkflow({ name: "Phone draft" })
-    const saved = await saveWorkflowThroughHost(
-      { ...row, name: "Renamed" },
-      { expectedUpdatedAt: row.updatedAt }
-    )
+    const saved = await saveWorkflowThroughHost({ ...row, name: "Renamed" }, { base: row })
     expect(saved.workflow.updatedAt).toBeGreaterThan(row.updatedAt)
     expect((await getDb().workflows.get(row.id))?.name).toBe("Renamed")
     const queued = await getDb().mobileOutboundQueue.toArray()
@@ -291,8 +280,7 @@ describe("saveWorkflowThroughHost", () => {
   // The mirror used to move alone, so the retry conflicted with its own save.
   it("leaves the mirror as it was when the write cannot be queued, so the same save can be retried", async () => {
     const row = await createAuthoredWorkflow({ name: "Phone draft" })
-    const save = () =>
-      saveWorkflowThroughHost({ ...row, name: "Renamed" }, { expectedUpdatedAt: row.updatedAt })
+    const save = () => saveWorkflowThroughHost({ ...row, name: "Renamed" }, { base: row })
 
     // Outside any routed Host the queue refuses to take the job.
     clearActiveRuntimeTargetContext()
@@ -306,13 +294,148 @@ describe("saveWorkflowThroughHost", () => {
     await expect(save()).resolves.toMatchObject({ workflow: { name: "Renamed" } })
   })
 
-  it("refuses to write over a mirror that moved on, and queues nothing", async () => {
+  // The Host stamps the save with its own clock, and the pull writes that row.
+  it("saves again after the pull that confirms the save before it", async () => {
     const row = await createAuthoredWorkflow({ name: "Phone draft" })
-    await getDb().workflows.update(row.id, { updatedAt: row.updatedAt + 5 })
+    const { workflow: saved } = await saveWorkflowThroughHost(
+      { ...row, name: "One" },
+      { base: row }
+    )
+    await getDb().workflows.put({
+      ...JSON.parse(JSON.stringify(saved)),
+      createdAt: 5,
+      updatedAt: saved.updatedAt + 60_000,
+    })
+    await expect(
+      saveWorkflowThroughHost({ ...saved, name: "Two" }, { base: saved })
+    ).resolves.toMatchObject({ workflow: { name: "Two" } })
+  })
+
+  it("refuses to write over a definition saved elsewhere, and queues nothing", async () => {
+    const row = await createAuthoredWorkflow({ name: "Phone draft" })
+    const elsewhere = { ...row, description: "From the desktop", updatedAt: row.updatedAt + 5 }
+    await getDb().workflows.put(elsewhere)
     await getDb().mobileOutboundQueue.clear()
     await expect(
-      saveWorkflowThroughHost(row, { expectedUpdatedAt: row.updatedAt })
-    ).rejects.toMatchObject({ name: "WorkflowSaveConflictError" })
+      saveWorkflowThroughHost({ ...row, name: "Mine" }, { base: row })
+    ).rejects.toMatchObject({
+      name: "WorkflowSaveConflictError",
+      currentWorkflow: elsewhere,
+    })
+    expect(await getDb().workflows.get(row.id)).toEqual(elsewhere)
+    expect(await getDb().mobileOutboundQueue.count()).toBe(0)
+  })
+})
+
+describe("the library's changes to a workflow", () => {
+  it("stay in this process where it owns its workflows", async () => {
+    writeAuthority = "local"
+    const row = await createAuthoredWorkflow({ name: "Desktop draft" })
+    await updateAuthoredWorkflow(row.id, { name: "Renamed" })
+    await organizeAuthoredWorkflows([row.id], { tags: ["x"] })
+    expect(await getDb().workflows.get(row.id)).toMatchObject({ name: "Renamed", tags: ["x"] })
+    await deleteAuthoredWorkflows([row])
+    expect(await getDb().workflows.get(row.id)).toBeUndefined()
+    expect(await getDb().mobileOutboundQueue.count()).toBe(0)
+  })
+
+  // Each of these used to change the mirror alone, and the next pull undid it.
+  it("reach the Host as the fields that changed, after the saves queued before", async () => {
+    const row = await createAuthoredWorkflow({ name: "Phone draft", description: "Old" })
+    await queueWorkflowSaveOnHost({ ...row, name: "Edited" })
+    await updateAuthoredWorkflow(row.id, { name: "Renamed", description: undefined })
+    await organizeAuthoredWorkflows([row.id], { folderId: "wff_a" })
+    expect(await getDb().workflows.get(row.id)).toMatchObject({
+      name: "Renamed",
+      folderId: "wff_a",
+    })
+    const [, save, rename, move] = await jobs()
+    expect(save.payload).toMatchObject({ patch: { name: "Edited", nodes: [] } })
+    expect(rename).toMatchObject({
+      command: "workflow_update",
+      channel: workflowHostChannel(row.id),
+      payload: { id: row.id, patch: { name: "Renamed", description: null } },
+    })
+    expect(move.payload).toEqual({ id: row.id, patch: { folderId: "wff_a" } })
+  })
+
+  it("answer undefined for a workflow that is gone, and queue nothing", async () => {
+    await expect(updateAuthoredWorkflow("wf_missing", { name: "x" })).resolves.toBeUndefined()
+    expect(await getDb().mobileOutboundQueue.count()).toBe(0)
+  })
+
+  it("send only the rows a function changed, and no built-in", async () => {
+    const tagged = await createAuthoredWorkflow({ name: "Tagged", tags: ["shared"] })
+    const plain = await createAuthoredWorkflow({ name: "Plain" })
+    await getDb().workflows.put(workflow({ id: "wf_builtin", isBuiltIn: true, tags: [] }))
+    await getDb().mobileOutboundQueue.clear()
+    await organizeAuthoredWorkflows([tagged.id, plain.id, "wf_builtin"], ({ tags }) =>
+      tags?.includes("shared") ? undefined : { tags: [...(tags ?? []), "shared"] }
+    )
+    expect((await getDb().workflows.get("wf_builtin"))?.tags).toEqual(["shared"])
+    expect((await jobs()).map((job) => job.payload)).toEqual([
+      { id: plain.id, patch: { tags: ["shared"] } },
+    ])
+  })
+
+  it("delete all of a selection or none, and drop the saves a delete makes moot", async () => {
+    const [a, b] = await createAuthoredWorkflows([
+      { draft: { name: "A" } },
+      { draft: { name: "B" } },
+    ])
+    await queueWorkflowSaveOnHost(a)
+    await deleteAuthoredWorkflows([a, b], (name) => `Delete ${name}`)
+    expect(await getDb().workflows.count()).toBe(0)
+    const queued = await jobs()
+    for (const { id, name } of [a, b]) {
+      const forOne = queued.filter((job) => job.channel === workflowHostChannel(id))
+      expect(forOne.map(({ command, payload, label }) => [command, payload.id, label])).toEqual([
+        ["workflow_create", id, name],
+        ["workflow_delete", id, `Delete ${name}`],
+      ])
+    }
+  })
+
+  it("keep every mirror row when one delete cannot be queued", async () => {
+    const [a, b] = await createAuthoredWorkflows([
+      { draft: { name: "A" } },
+      { draft: { name: "B" } },
+    ])
+    clearActiveRuntimeTargetContext()
+    await expect(deleteAuthoredWorkflows([a, b])).rejects.toThrow()
+    expect(await getDb().workflows.count()).toBe(2)
+  })
+})
+
+describe("library folders", () => {
+  it("stay in this process where it owns its workflows", async () => {
+    writeAuthority = "local"
+    const folder = await createAuthoredFolder({ name: "Reports" })
+    await renameAuthoredFolder(folder.id, "Weekly")
+    expect((await getDb().workflowFolders.get(folder.id))?.name).toBe("Weekly")
+    await deleteAuthoredFolder(folder.id)
+    expect(await getDb().workflowFolders.count()).toBe(0)
+    expect(await getDb().mobileOutboundQueue.count()).toBe(0)
+  })
+
+  it("reach the Host in the order they were changed, each as it then is", async () => {
+    const folder = await createAuthoredFolder({ name: "Reports" })
+    await renameAuthoredFolder(folder.id, "Weekly")
+    await deleteAuthoredFolder(folder.id)
+    const queued = await jobs()
+    expect(new Set(queued.map((job) => job.channel)).size).toBe(1)
+    expect(queued.map(({ command, payload }) => [command, payload])).toEqual([
+      ["workflow_folder_upsert", { id: folder.id, name: "Reports", parentFolderId: "root" }],
+      ["workflow_folder_upsert", { id: folder.id, name: "Weekly", parentFolderId: "root" }],
+      ["workflow_folder_delete", { id: folder.id }],
+    ])
+    // Held back from the pull until the Host has them.
+    expect([...(await pendingWorkflowHostWriteIds())]).toEqual([folder.id])
+  })
+
+  it("queue nothing for a folder that is gone", async () => {
+    await renameAuthoredFolder("wff_missing", "x")
+    await deleteAuthoredFolder("wff_missing")
     expect(await getDb().mobileOutboundQueue.count()).toBe(0)
   })
 })

@@ -408,6 +408,7 @@
     "workflow_handoff_create",
     "workflow_human_input_submit",
     "workflow_preview_run",
+    "workflow_publish",
     "workflow_register_trigger",
     "workflow_schedule_resume",
     "workflow_step_result",

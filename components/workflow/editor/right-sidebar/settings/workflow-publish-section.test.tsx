@@ -3,7 +3,7 @@
  */
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
-import { useState } from "react"
+import { useState, type ComponentProps } from "react"
 import * as promotion from "@/lib/workflow/publish/promotion-preflight"
 import { loadPort } from "@/lib/modules/ports"
 import zhMessages from "@/i18n/messages/zh-CN.json"
@@ -87,6 +87,14 @@ function wrap(ui: React.ReactElement) {
   )
 }
 
+const saved = (updatedAt: number) => ({ id: "wf1", updatedAt }) as VisualWorkflow
+
+function PublishSection(
+  props: Omit<ComponentProps<typeof WorkflowPublishSection>, "savedWorkflow">
+) {
+  return <WorkflowPublishSection savedWorkflow={saved(1)} {...props} />
+}
+
 function ControlledPublishSection({
   initialPublished,
 }: {
@@ -94,11 +102,7 @@ function ControlledPublishSection({
 }) {
   const [published, setPublished] = useState(initialPublished)
   return (
-    <WorkflowPublishSection
-      workflowId="wf1"
-      published={published}
-      onPublicationChange={setPublished}
-    />
+    <PublishSection workflowId="wf1" published={published} onPublicationChange={setPublished} />
   )
 }
 
@@ -142,7 +146,7 @@ describe("WorkflowPublishSection", () => {
 
   it("surfaces a publish error", async () => {
     publishWorkflow.mockRejectedValue(new Error("workflow not found"))
-    wrap(<WorkflowPublishSection workflowId="wf1" onPublicationChange={() => undefined} />)
+    wrap(<PublishSection workflowId="wf1" onPublicationChange={() => undefined} />)
     fireEvent.click(screen.getByTestId("workflow-publish-button"))
     await waitFor(() => expect(screen.getByText("workflow not found")).toBeInTheDocument())
   })
@@ -150,7 +154,7 @@ describe("WorkflowPublishSection", () => {
   it("surfaces an unpublish error (non-Error rejection)", async () => {
     unpublishWorkflow.mockRejectedValue("boom")
     wrap(
-      <WorkflowPublishSection
+      <PublishSection
         workflowId="wf1"
         published={{ at: 1, toolName: "wf_demo" }}
         onPublicationChange={() => undefined}
@@ -198,7 +202,7 @@ describe("WorkflowPublishSection", () => {
 
   it("follows publication prop changes instead of retaining stale local state", () => {
     const view = wrap(
-      <WorkflowPublishSection
+      <PublishSection
         workflowId="wf1"
         published={{ at: 1, toolName: "wf_demo" }}
         onPublicationChange={() => undefined}
@@ -208,7 +212,7 @@ describe("WorkflowPublishSection", () => {
 
     view.rerender(
       <NextIntlClientProvider locale="en" messages={enMessages}>
-        <WorkflowPublishSection workflowId="wf1" onPublicationChange={() => undefined} />
+        <PublishSection workflowId="wf1" onPublicationChange={() => undefined} />
       </NextIntlClientProvider>
     )
 
@@ -293,7 +297,7 @@ describe("WorkflowPublishSection", () => {
     restoreWorkflowVersionToDraft.mockResolvedValue(restored)
     const onDraftRestored = jest.fn()
     wrap(
-      <WorkflowPublishSection
+      <PublishSection
         workflowId="wf1"
         published={{ at: 1, toolName: "wf_demo" }}
         onPublicationChange={() => undefined}
@@ -316,14 +320,14 @@ describe("WorkflowPublishSection", () => {
     const order: string[] = []
     const saveDraft = jest.fn(async () => {
       order.push("save")
-      return { editedDuringSave: false, updatedAt: 2 }
+      return { editedDuringSave: false, workflow: saved(2) }
     })
     publishWorkflow.mockImplementation(async () => {
       order.push("publish")
       return { toolName: "wf_demo", workflowInterface: {}, created: true, skillId: "s1" }
     })
     wrap(
-      <WorkflowPublishSection
+      <PublishSection
         workflowId="wf1"
         dirty
         saveDraft={saveDraft}
@@ -337,11 +341,11 @@ describe("WorkflowPublishSection", () => {
   it("names the revision on screen, the one just saved when it had edits", async () => {
     publishWorkflow.mockResolvedValue({ toolName: "wf_demo", workflowInterface: {} })
     const section = (dirty: boolean) => (
-      <WorkflowPublishSection
+      <PublishSection
         workflowId="wf1"
         dirty={dirty}
         savedAt={7}
-        saveDraft={async () => ({ editedDuringSave: false, updatedAt: 9 })}
+        saveDraft={async () => ({ editedDuringSave: false, workflow: saved(9) })}
         onPublicationChange={() => undefined}
       />
     )
@@ -374,7 +378,7 @@ describe("WorkflowPublishSection", () => {
     publishWorkflow.mockRejectedValue(new WorkflowSaveConflictError("wf1", 7, 8, latest))
     const onReload = jest.fn()
     wrap(
-      <WorkflowPublishSection
+      <PublishSection
         workflowId="wf1"
         savedAt={7}
         onReload={onReload}
@@ -412,18 +416,18 @@ describe("WorkflowPublishSection", () => {
     expect(publishWorkflow).toHaveBeenCalledTimes(1)
   })
 
-  it("leaves publishing to the paired Host that owns the workflow", () => {
+  it("publishes through the paired Host that owns the workflow", () => {
     writeAuthority = "host"
     wrap(<ControlledPublishSection initialPublished={{ at: 1, toolName: "wf_demo" }} />)
-    expect(screen.getByTestId("workflow-publish-on-host")).toHaveTextContent("publish on the Host")
-    expect(screen.getByText("wf_demo")).toBeInTheDocument()
-    expect(screen.queryByRole("button")).not.toBeInTheDocument()
+    expect(screen.getByTestId("workflow-publish-on-host")).toHaveTextContent("wf_demo")
+    expect(screen.getByRole("button", { name: "Re-publish" })).toBeInTheDocument()
+    expect(screen.queryByText("Unpublish")).not.toBeInTheDocument()
   })
 
   it("publishes nothing when the editor changed while the save was writing", async () => {
-    const saveDraft = jest.fn(async () => ({ editedDuringSave: true, updatedAt: 2 }))
+    const saveDraft = jest.fn(async () => ({ editedDuringSave: true, workflow: saved(2) }))
     wrap(
-      <WorkflowPublishSection
+      <PublishSection
         workflowId="wf1"
         dirty
         saveDraft={saveDraft}
@@ -440,7 +444,7 @@ describe("WorkflowPublishSection", () => {
   })
 
   it("does not save a clean editor before publishing", async () => {
-    const saveDraft = jest.fn(async () => ({ editedDuringSave: false, updatedAt: 2 }))
+    const saveDraft = jest.fn(async () => ({ editedDuringSave: false, workflow: saved(2) }))
     publishWorkflow.mockResolvedValue({
       toolName: "wf_demo",
       workflowInterface: {},
@@ -448,7 +452,7 @@ describe("WorkflowPublishSection", () => {
       skillId: "s1",
     })
     wrap(
-      <WorkflowPublishSection
+      <PublishSection
         workflowId="wf1"
         saveDraft={saveDraft}
         onPublicationChange={() => undefined}
@@ -468,7 +472,7 @@ describe("WorkflowPublishSection", () => {
     )
     const onPublishBlocked = jest.fn()
     wrap(
-      <WorkflowPublishSection
+      <PublishSection
         workflowId="wf1"
         onPublicationChange={() => undefined}
         onPublishBlocked={onPublishBlocked}
@@ -509,7 +513,7 @@ describe("WorkflowPublishSection", () => {
     Object.assign(URL, { createObjectURL, revokeObjectURL })
     const onDraftRestored = jest.fn()
     wrap(
-      <WorkflowPublishSection
+      <PublishSection
         workflowId="wf1"
         onPublicationChange={() => undefined}
         onDraftRestored={onDraftRestored}
@@ -541,7 +545,7 @@ describe("WorkflowPublishSection", () => {
     ])
     const onDraftRestored = jest.fn()
     wrap(
-      <WorkflowPublishSection
+      <PublishSection
         workflowId="wf1"
         dirty
         onPublicationChange={() => undefined}
@@ -585,7 +589,7 @@ it("starts an evaluation bound to the current staging version and policy dataset
     revision: 1,
   })
   wrap(
-    <WorkflowPublishSection
+    <PublishSection
       workflowId="wf1"
       onPublicationChange={jest.fn()}
       promotionGate={{ requireEval: true, evalDatasetId: "data", evalSplit: "test" }}
@@ -626,7 +630,7 @@ it("renders translated recovery instructions for an interrupted evaluation impor
     zhMessages.evalRepair.workflow
   )
   try {
-    wrap(<WorkflowPublishSection workflowId="wf1" onPublicationChange={jest.fn()} />)
+    wrap(<PublishSection workflowId="wf1" onPublicationChange={jest.fn()} />)
     expect(await screen.findByText(/导入尚未完成/)).toBeInTheDocument()
     expect(screen.queryByText(reason)).not.toBeInTheDocument()
   } finally {

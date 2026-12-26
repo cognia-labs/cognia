@@ -14,7 +14,7 @@ import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { pendingWorkflowHostWriteIds } from "../remote/host-writes"
 
 /**
- * Write pulled workflow rows, deferring any the client is still sending.
+ * Write pulled rows, deferring any the client is still sending.
  *
  * A paired client saves into its mirror at once and ships the save to the
  * Host through the durable queue (`lib/workflow/remote/host-writes.ts`). Until
@@ -24,21 +24,25 @@ import { pendingWorkflowHostWriteIds } from "../remote/host-writes"
  * reports it deferred, the cursor stays below it, and the first pull after
  * the write settles brings the Host's row (now the saved one) whole.
  */
-export async function applyWorkflowRows(
-  rows: WorkflowRow[],
-  assertCurrent: () => void = () => {}
-): Promise<SyncApplyHold | undefined> {
-  if (rows.length === 0) return undefined
-  const pending = await pendingWorkflowHostWriteIds()
-  assertCurrent()
-  const deferred = rows.filter((row) => pending.has(row.id))
-  const writable = deferred.length === 0 ? rows : rows.filter((row) => !pending.has(row.id))
-  if (writable.length > 0) await getDb().workflows.bulkPut(writable)
-  if (deferred.length === 0) return undefined
-  // `updatedAt` is this table's cursor watermark on the Host (`readWorkflowsDelta`).
-  return {
-    deferred: deferred.length,
-    deferredFrom: Math.min(...deferred.map((row) => row.updatedAt)),
+export function applyWithoutUnsentWrites<Row extends { id: string; updatedAt: number }>(
+  write: (rows: Row[]) => PromiseLike<unknown>
+) {
+  return async (
+    rows: Row[],
+    assertCurrent: () => void = () => {}
+  ): Promise<SyncApplyHold | undefined> => {
+    if (rows.length === 0) return undefined
+    const pending = await pendingWorkflowHostWriteIds()
+    assertCurrent()
+    const deferred = rows.filter((row) => pending.has(row.id))
+    const writable = deferred.length === 0 ? rows : rows.filter((row) => !pending.has(row.id))
+    if (writable.length > 0) await write(writable)
+    if (deferred.length === 0) return undefined
+    // `updatedAt` is these tables' cursor watermark on the Host.
+    return {
+      deferred: deferred.length,
+      deferredFrom: Math.min(...deferred.map((row) => row.updatedAt)),
+    }
   }
 }
 
@@ -54,7 +58,7 @@ export function syncWorkflows(transport: Transport, cursor: SyncCursor): Promise
       table: "workflows",
       getTable: () => getDb().workflows,
       rowFilter: (row) => !row.isBuiltIn,
-      applyRows: applyWorkflowRows,
+      applyRows: applyWithoutUnsentWrites((rows) => getDb().workflows.bulkPut(rows)),
     },
     transport,
     cursor

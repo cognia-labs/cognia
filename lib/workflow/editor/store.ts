@@ -160,6 +160,8 @@ export interface EditorState extends EditorStateSnapshot {
    */
   editRevision: number
   savedAt: number | null
+  /** The stored row the editor was loaded from, or that its last save wrote. */
+  savedWorkflow: VisualWorkflow
   /** Per-stepId live execution status, keyed by node id. */
   runStatusByStepId: Record<string, NodeRunStatus>
   /**
@@ -894,6 +896,7 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
         dirty: false,
         editRevision: 0,
         savedAt: initial.updatedAt > 0 ? initial.updatedAt : null,
+        savedWorkflow: initial,
         runStatusByStepId: {},
         validationByStepId: validateAllNodes(converted.nodes),
         diagnostics: EMPTY_DIAGNOSTICS,
@@ -1443,6 +1446,7 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
             selectedEdgeIds: [],
             dirty: false,
             savedAt: nextWf.updatedAt > 0 ? nextWf.updatedAt : null,
+            savedWorkflow: nextWf,
           })
           // Reset history so the freshly loaded graph doesn't show "undo"
           // back to a prior workflow.
@@ -1490,6 +1494,7 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
             selectedEdgeIds: [],
             dirty: false,
             savedAt: nextWorkflow.updatedAt > 0 ? nextWorkflow.updatedAt : null,
+            savedWorkflow: wf,
             editRevision: current.editRevision + 1,
           })
         },
@@ -1533,6 +1538,7 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
               ...(unchangedSinceSnapshot ? { dirty: false } : {}),
               baseWorkflow: nextBase,
               savedAt: workflow?.updatedAt ?? Date.now(),
+              savedWorkflow: workflow ?? state.savedWorkflow,
             }
           })
           temporalState.resume()

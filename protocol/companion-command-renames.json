@@ -4361,6 +4361,12 @@
     "workflow_delete": {
       "to": "workflow.delete"
     },
+    "workflow_folder_delete": {
+      "to": "workflow.folder.delete"
+    },
+    "workflow_folder_upsert": {
+      "to": "workflow.folder.upsert"
+    },
     "workflow_get_webhook_url": {
       "to": "workflow.webhook_url.get"
     },
@@ -4387,6 +4393,9 @@
     },
     "workflow_preview_run": {
       "to": "workflow.run.preview"
+    },
+    "workflow_publish": {
+      "to": "workflow.publish"
     },
     "workflow_register_trigger": {
       "to": "workflow.trigger.register"

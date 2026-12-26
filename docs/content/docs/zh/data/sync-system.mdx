@@ -36,7 +36,7 @@ description: 桌面 ↔ 手机的 sync-down 协议。Host 的 Dexie 是权威数
 | 处理收件箱 | `connectorDrafts`、`outboundQueue`、`connectorHeartbeats`、`projects`、`botInstallations`、`botEventDeliveries` | `interactive` |
 | 浏览议题 | `labels`、`issueProjects`、`issues`、`issueEvents`、`issueRuns`、`issueCycles` | `background` |
 | 孪生、角色与模板 | `twinProfile`、`twins`、`twinDrafts`、`chatTemplates`、`templateDefinitions`、`templatePackages`、`templateInstances` | `background` |
-| 能力与连接器 | `skills`、`plugins`、`mcpServers`、`memories`、`workflows`、`adapterInstances`、`platformIdentities`、`connectorCallbackBindings`、`workflowDeployments`、`terminalHistory` | `background` |
+| 能力与连接器 | `skills`、`plugins`、`mcpServers`、`memories`、`workflowFolders`、`workflows`、`adapterInstances`、`platformIdentities`、`connectorCallbackBindings`、`workflowDeployments`、`terminalHistory` | `background` |
 | Agent 团队与机器人 | `agentTeams`、`agentTeammates`、`agentTeamTasks`、`botDefinitions` | `background` |
 | 在客户端上修改 | 无：写入走 `mobileOutboundQueue`，下一次拉取带回 Host 的结果 | 不适用 |
 
@@ -206,7 +206,7 @@ sequenceDiagram
 | --- | --- | --- |
 | `critical`（6） | settings、characters、sessions、conversationOverrides、sessionState、sessionFolders | sessions → characters |
 | `interactive`（16） | messages、agentTasks、agentTaskAttempts、plans、goals、goalEvents、agentTeamBoard、executionRuns、workflowRuns、connectorDrafts、outboundQueue、projects、botInstallations、botEventDeliveries、executionRunBindings、connectorHeartbeats | agentTaskAttempts → agentTasks；goalEvents → goals；botEventDeliveries → botInstallations；executionRunBindings → executionRuns |
-| `background`（27） | skills、workflows、twinProfile、twins、twinDrafts、labels、issueProjects、issues、issueEvents、issueRuns、issueCycles、plugins、adapterInstances、platformIdentities、connectorCallbackBindings、workflowDeployments、memories、mcpServers、terminalHistory、chatTemplates、templateDefinitions、templatePackages、templateInstances、agentTeams、agentTeammates、agentTeamTasks、botDefinitions | twins → twinProfile；twinDrafts → twins；issueProjects → labels；issues → issueProjects；issueEvents、issueRuns、issueCycles → issues；platformIdentities、connectorCallbackBindings、workflowDeployments → adapterInstances；templateInstances → templateDefinitions + templatePackages；agentTeammates、agentTeamTasks → agentTeams |
+| `background`（28） | skills、workflowFolders、workflows、twinProfile、twins、twinDrafts、labels、issueProjects、issues、issueEvents、issueRuns、issueCycles、plugins、adapterInstances、platformIdentities、connectorCallbackBindings、workflowDeployments、memories、mcpServers、terminalHistory、chatTemplates、templateDefinitions、templatePackages、templateInstances、agentTeams、agentTeammates、agentTeamTasks、botDefinitions | twins → twinProfile；twinDrafts → twins；issueProjects → labels；issues → issueProjects；issueEvents、issueRuns、issueCycles → issues；platformIdentities、connectorCallbackBindings、workflowDeployments → adapterInstances；templateInstances → templateDefinitions + templatePackages；agentTeammates、agentTeamTasks → agentTeams |
 
 `runHandlerGraph` 在一张表 `after` 中列出的表都完成后才启动它，每个传输与 Host 同时最多 `SYNC_MAX_CONCURRENT_PULLS = 6` 个拉取（`withPullBudget`）。指向本次运行之外的表的边会被忽略，环会在最早注册的 handler 处断开。结果按注册顺序返回。
 

@@ -1,16 +1,15 @@
 /**
- * Workflow library folder CRUD (ADR-0011 library upgrade). Mirrors the
- * `lib/db/workflows.ts` API shape (`list / get / create / rename / update /
- * move / delete`) plus tree helpers (`getFolderPath`,
- * `getDescendantFolderIds`).
+ * Workflow library folder CRUD (ADR-0011 library upgrade), and the path of a
+ * folder for the breadcrumb.
  *
  * Root is the sentinel `ROOT_FOLDER_ID` ("root"), never `null` — see
  * `types/workflow/folder.ts` for why (IndexedDB can't index null keys).
  */
 
-import type { WorkflowFolder, WorkflowFolderPatch } from "@/types/workflow/folder"
+import type { WorkflowFolder } from "@/types/workflow/folder"
 import { ROOT_FOLDER_ID } from "@/types/workflow/folder"
 import { getDb } from "./schema"
+import { recordTombstones } from "./tombstones"
 
 /** Guard against a corrupt `parentFolderId` cycle when walking up to root. */
 const MAX_DEPTH = 64
@@ -27,9 +26,16 @@ export async function listFolders(): Promise<WorkflowFolder[]> {
   return getDb().workflowFolders.orderBy("name").toArray()
 }
 
-/** Direct children of `parentFolderId`, sorted by name (uses the index). */
+/**
+ * Direct children of `parentFolderId`, sorted by name. The root also holds the
+ * folders whose parent is not here, as `listWorkflowsInFolder` does workflows.
+ */
 export async function listChildFolders(parentFolderId: string): Promise<WorkflowFolder[]> {
-  return getDb().workflowFolders.where("parentFolderId").equals(parentFolderId).sortBy("name")
+  const { workflowFolders } = getDb()
+  const children = workflowFolders.where("parentFolderId")
+  return parentFolderId === ROOT_FOLDER_ID
+    ? children.noneOf(await workflowFolders.toCollection().primaryKeys()).sortBy("name")
+    : children.equals(parentFolderId).sortBy("name")
 }
 
 export async function getFolder(id: string): Promise<WorkflowFolder | undefined> {
@@ -43,102 +49,62 @@ export interface FolderDraft {
   icon?: string
 }
 
-export async function createFolder(draft: FolderDraft): Promise<WorkflowFolder> {
+/** What a folder is, apart from its timestamps. */
+export type FolderDefinition = Pick<
+  WorkflowFolder,
+  "id" | "name" | "parentFolderId" | "color" | "icon"
+>
+
+/** Create a folder under its id, or bring the one that has it up to date. */
+export async function saveFolder(definition: FolderDefinition): Promise<WorkflowFolder> {
+  const { workflowFolders } = getDb()
+  const stored = await workflowFolders.get(definition.id)
   const now = nowMs()
   const folder: WorkflowFolder = {
-    id: newFolderId(),
-    name: draft.name.trim() || "Untitled folder",
-    parentFolderId: draft.parentFolderId ?? ROOT_FOLDER_ID,
-    createdAt: now,
+    ...definition,
+    name: definition.name.trim() || "Untitled folder",
+    createdAt: stored?.createdAt ?? now,
     updatedAt: now,
-    color: draft.color,
-    icon: draft.icon,
   }
-  await getDb().workflowFolders.put(folder)
+  await workflowFolders.put(folder)
   return folder
 }
 
-export async function renameFolder(id: string, name: string): Promise<void> {
-  await getDb().workflowFolders.update(id, {
-    name: name.trim() || "Untitled folder",
-    updatedAt: nowMs(),
+export async function createFolder(draft: FolderDraft): Promise<WorkflowFolder> {
+  return saveFolder({
+    ...draft,
+    id: newFolderId(),
+    parentFolderId: draft.parentFolderId ?? ROOT_FOLDER_ID,
   })
 }
 
-export async function updateFolder(id: string, patch: WorkflowFolderPatch): Promise<void> {
-  await getDb().workflowFolders.update(id, { ...patch, updatedAt: nowMs() })
+/** Undefined when the folder is gone. */
+export async function renameFolder(id: string, name: string): Promise<WorkflowFolder | undefined> {
+  const stored = await getFolder(id)
+  return stored && saveFolder({ ...stored, name })
 }
 
 /**
- * Re-parent a folder. Rejects moves that would create a cycle (into itself or
- * any of its own descendants) — that would orphan a subtree and hang the
- * `getFolderPath` walk.
+ * Delete a folder and never what it holds: its direct child folders and
+ * workflows move up to its parent. Answers with the folder it deleted.
  */
-export async function moveFolder(id: string, newParentFolderId: string): Promise<void> {
-  if (id === newParentFolderId) {
-    throw new Error("A folder cannot be moved into itself.")
-  }
-  if (newParentFolderId !== ROOT_FOLDER_ID) {
-    const descendants = await getDescendantFolderIds(id)
-    if (descendants.has(newParentFolderId)) {
-      throw new Error("A folder cannot be moved into one of its own subfolders.")
-    }
-  }
-  await getDb().workflowFolders.update(id, {
-    parentFolderId: newParentFolderId,
-    updatedAt: nowMs(),
-  })
-}
-
-export type DeleteFolderMode = "reparent" | "cascade"
-
-/**
- * Delete a folder.
- *   • "reparent" (default UX) — never destroys content: every direct child
- *     folder and workflow is moved up to the deleted folder's parent, then
- *     the folder row is removed.
- *   • "cascade" — removes the whole subtree: descendant folders and their
- *     non-built-in workflows are deleted; built-in workflows are protected
- *     (reparented to root) rather than failing the whole transaction.
- * Runs in one transaction over both tables so a crash can't half-apply it.
- */
-export async function deleteFolder(id: string, mode: DeleteFolderMode = "reparent"): Promise<void> {
+export async function deleteFolder(id: string): Promise<WorkflowFolder | undefined> {
   const db = getDb()
-  await db.transaction("rw", db.workflows, db.workflowFolders, async () => {
+  return db.transaction("rw", db.workflows, db.workflowFolders, db.syncTombstones, async () => {
     const folder = await db.workflowFolders.get(id)
-    if (!folder) return
-
-    if (mode === "reparent") {
-      const target = folder.parentFolderId
-      await db.workflowFolders
-        .where("parentFolderId")
-        .equals(id)
-        .modify({ parentFolderId: target, updatedAt: nowMs() })
-      await db.workflows
-        .where("folderId")
-        .equals(id)
-        .modify({ folderId: target, updatedAt: nowMs() })
-      await db.workflowFolders.delete(id)
-      return
-    }
-
-    // Cascade — collect the whole subtree (the folder itself + descendants).
-    const subtree = await getDescendantFolderIds(id)
-    subtree.add(id)
-    for (const folderId of subtree) {
-      const rows = await db.workflows.where("folderId").equals(folderId).toArray()
-      const toDelete = rows.filter((w) => !w.isBuiltIn).map((w) => w.id)
-      const builtInIds = rows.filter((w) => w.isBuiltIn).map((w) => w.id)
-      if (toDelete.length > 0) await db.workflows.bulkDelete(toDelete)
-      // Built-in workflows are protected from deletion — lift them to root.
-      for (const builtInId of builtInIds) {
-        await db.workflows.update(builtInId, {
-          folderId: ROOT_FOLDER_ID,
-          updatedAt: nowMs(),
-        })
-      }
-      await db.workflowFolders.delete(folderId)
-    }
+    if (!folder) return undefined
+    const updatedAt = nowMs()
+    await db.workflowFolders
+      .where("parentFolderId")
+      .equals(id)
+      .modify({ parentFolderId: folder.parentFolderId, updatedAt })
+    await db.workflows
+      .where("folderId")
+      .equals(id)
+      .modify({ folderId: folder.parentFolderId, updatedAt })
+    await recordTombstones("workflowFolders", [id])
+    await db.workflowFolders.delete(id)
+    return folder
   })
 }
 
@@ -161,25 +127,4 @@ export async function getFolderPath(id: string): Promise<WorkflowFolder[]> {
     depth += 1
   }
   return chain
-}
-
-/** All folder ids strictly below `id` (BFS over the children index). */
-export async function getDescendantFolderIds(id: string): Promise<Set<string>> {
-  const db = getDb()
-  const out = new Set<string>()
-  let frontier = [id]
-  let depth = 0
-  while (frontier.length > 0 && depth < MAX_DEPTH) {
-    const children = await db.workflowFolders.where("parentFolderId").anyOf(frontier).toArray()
-    const next: string[] = []
-    for (const child of children) {
-      if (!out.has(child.id)) {
-        out.add(child.id)
-        next.push(child.id)
-      }
-    }
-    frontier = next
-    depth += 1
-  }
-  return out
 }

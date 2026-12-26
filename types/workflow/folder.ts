@@ -1,7 +1,8 @@
 /**
  * Workflow library folders — the organizational layer over the flat
  * `workflows` table (ADR-0011 library upgrade). Folders are a pure frontend /
- * Dexie concern: the Rust cron daemon and run-mirror never read them.
+ * Dexie concern: the Rust cron daemon and run-mirror never read them. A paired
+ * client mirrors the Host's folders with the workflows they hold.
  *
  * Root is a sentinel string, never `null`/`undefined`. IndexedDB key ranges
  * cannot match null keys, so a workflow at the library root carries
@@ -26,6 +27,3 @@ export interface WorkflowFolder {
   /** Optional emoji or lucide icon name (UI-only, not indexed). */
   icon?: string
 }
-
-/** Patch shape for `updateFolder` — id/createdAt are immutable. */
-export type WorkflowFolderPatch = Partial<Omit<WorkflowFolder, "id" | "createdAt">>

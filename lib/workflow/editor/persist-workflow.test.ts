@@ -73,7 +73,7 @@ describe("persistEditorWorkflow", () => {
     expect(store.getState().dirty).toBe(false)
     expect(store.getState().baseWorkflow.updatedAt).toBe(99)
     expect(result).toEqual({
-      updatedAt: 99,
+      workflow: expect.objectContaining({ name: "Edited", updatedAt: 99 }),
       issueCount: 0,
       publicationInvalidated: false,
       editedDuringSave: false,
@@ -85,21 +85,30 @@ describe("persistEditorWorkflow", () => {
 
   it("saves through the paired Host that owns the workflow", async () => {
     writeAuthority = "host"
-    const store = createEditorStore(buildWorkflow("trigger.manual"))
+    const loaded = buildWorkflow("trigger.manual")
+    const store = createEditorStore(loaded)
     store.getState().setName("Edited on the phone")
 
     const result = await persistEditorWorkflow(store)
 
     expect(result.hostWrite).toBe(true)
-    expect(result.updatedAt).toBe(99)
+    expect(result.workflow.updatedAt).toBe(99)
     expect(saveWorkflowThroughHost.mock.calls).toEqual([
       [
         expect.objectContaining({ id: "wf_persist", name: "Edited on the phone" }),
-        { expectedUpdatedAt: 1 },
+        { base: loaded },
       ],
     ])
     expect(replaceWorkflow).not.toHaveBeenCalled()
     expect(store.getState().dirty).toBe(false)
+
+    // The next save starts from what this one wrote.
+    store.getState().setName("Edited again")
+    await persistEditorWorkflow(store)
+    expect(saveWorkflowThroughHost.mock.calls[1][1]).toEqual({ base: result.workflow })
+    // An overwrite the person asked for compares with nothing.
+    await persistEditorWorkflow(store, { force: true })
+    expect(saveWorkflowThroughHost.mock.calls[2][1]).toEqual({})
   })
 
   it("leaves the editor dirty when the Host write cannot be queued", async () => {

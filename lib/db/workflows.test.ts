@@ -2,7 +2,6 @@
 // delete plus duplicate and seed.
 
 import {
-  addTagToWorkflows,
   createWorkflow,
   deleteWorkflow,
   ActiveWorkflowRunDeleteError,
@@ -27,10 +26,8 @@ import {
   listWorkflowsByUpdated,
   listWorkflowsInFolder,
   listWorkflowRuns,
-  moveWorkflowsToFolder,
-  moveWorkflowToFolder,
+  organizeWorkflows,
   putDerivedWorkflow,
-  setWorkflowTags,
   replaceWorkflow,
   seedBuiltInWorkflows,
   updateWorkflow,
@@ -563,7 +560,7 @@ describe("putDerivedWorkflow", () => {
 
   it("keeps creation time and folder across a recompile", async () => {
     await putDerivedWorkflow(derived())
-    await moveWorkflowToFolder("wf_playbook_review", "folder-a")
+    await organizeWorkflows(["wf_playbook_review"], { folderId: "folder-a" })
     const recompiled = await putDerivedWorkflow(
       derived({
         name: "Review v2",
@@ -583,7 +580,7 @@ describe("putDerivedWorkflow", () => {
 
   it("keeps the tags a person added, and lets them be changed", async () => {
     await putDerivedWorkflow(derived({ tags: ["playbook"] }))
-    await setWorkflowTags("wf_playbook_review", ["playbook", "release"])
+    await organizeWorkflows(["wf_playbook_review"], { tags: ["playbook", "release"] })
     expect((await getWorkflow("wf_playbook_review"))?.tags).toEqual(["playbook", "release"])
     const recompiled = await putDerivedWorkflow(derived({ tags: ["playbook"] }))
     expect(recompiled.tags).toEqual(["playbook", "release"])
@@ -638,46 +635,30 @@ describe("folder organization", () => {
     expect(wf.folderId).toBe("wff_x")
   })
 
-  it("moveWorkflowToFolder updates folderId and listWorkflowsInFolder finds it", async () => {
-    const wf = await createWorkflow({ name: "A" })
-    await moveWorkflowToFolder(wf.id, "wff_target")
-    expect((await getWorkflow(wf.id))?.folderId).toBe("wff_target")
-    const inFolder = await listWorkflowsInFolder("wff_target")
-    expect(inFolder.map((w) => w.id)).toEqual([wf.id])
-  })
-
-  it("moveWorkflowToFolder coerces a falsy folder to root", async () => {
-    const wf = await createWorkflow({ name: "A", folderId: "wff_x" })
-    await moveWorkflowToFolder(wf.id, "")
-    expect((await getWorkflow(wf.id))?.folderId).toBe(ROOT_FOLDER_ID)
-  })
-
-  it("moveWorkflowsToFolder batch-moves and is a no-op on empty input", async () => {
+  it("files and tags the workflows named, and answers with the rows it changed", async () => {
     const a = await createWorkflow({ name: "A" })
     const b = await createWorkflow({ name: "B" })
-    await moveWorkflowsToFolder([a.id, b.id], "wff_bulk")
+    const changed = await organizeWorkflows([a.id, b.id, "wf_missing"], {
+      folderId: "wff_bulk",
+      tags: ["x"],
+    })
+    expect(changed.map(({ row }) => row.id)).toEqual([a.id, b.id])
     expect((await listWorkflowsInFolder("wff_bulk")).map((w) => w.id).sort()).toEqual(
       [a.id, b.id].sort()
     )
-    await expect(moveWorkflowsToFolder([], "wff_bulk")).resolves.toBeUndefined()
+    expect(await getWorkflow(a.id)).toMatchObject({ folderId: "wff_bulk", tags: ["x"] })
   })
-})
 
-describe("addTagToWorkflows", () => {
-  it("adds a tag to each row without duplicating", async () => {
+  it("lets the caller decide per row, and leaves alone what it decides nothing for", async () => {
     const a = await createWorkflow({ name: "A", tags: ["x"] })
-    const b = await createWorkflow({ name: "B" })
-    await addTagToWorkflows([a.id, b.id], "shared")
-    await addTagToWorkflows([a.id], "shared") // idempotent
-    expect((await getWorkflow(a.id))?.tags).toEqual(["x", "shared"])
-    expect((await getWorkflow(b.id))?.tags).toEqual(["shared"])
-  })
-
-  it("ignores empty ids or blank tag", async () => {
-    const a = await createWorkflow({ name: "A" })
-    await addTagToWorkflows([], "t")
-    await addTagToWorkflows([a.id], "   ")
-    expect((await getWorkflow(a.id))?.tags).toEqual([])
+    const b = await createWorkflow({ name: "B", tags: ["shared"] })
+    const changed = await organizeWorkflows([a.id, b.id], ({ tags = [] }) =>
+      tags.includes("shared") ? undefined : { tags: [...tags, "shared"] }
+    )
+    expect(changed).toEqual([
+      { row: await getWorkflow(a.id), placement: { tags: ["x", "shared"] } },
+    ])
+    expect(await getWorkflow(b.id)).toEqual(b)
   })
 })
 

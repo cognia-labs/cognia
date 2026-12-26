@@ -395,59 +395,48 @@ function cloneSettings(s: WorkflowSettings): WorkflowSettings {
 
 // ── Library organization (ADR-0011 library upgrade) ──────────────────────────
 
-/** Workflows directly in a folder. Unsorted — the library store applies the
- * user's chosen sort so the DB read stays index-only. */
+/**
+ * Workflows directly in a folder, the root also holding those whose folder is
+ * not here: a paired client's folder and what it files in it reach the Host
+ * separately, and a folder can be deleted on one side while the other files
+ * into it. Unsorted: the library store applies the user's chosen sort.
+ */
 export async function listWorkflowsInFolder(folderId: string): Promise<WorkflowRow[]> {
-  return getDb().workflows.where("folderId").equals(folderId).toArray()
+  const { workflows, workflowFolders } = getDb()
+  const filed = workflows.where("folderId")
+  return folderId === ROOT_FOLDER_ID
+    ? filed.noneOf(await workflowFolders.toCollection().primaryKeys()).toArray()
+    : filed.equals(folderId).toArray()
 }
 
 /**
- * Move a single workflow into a folder (root = `ROOT_FOLDER_ID`). Filing is
- * library organisation, not an edit to the graph, so it goes through the same
- * metadata write as the batch move and also files a read-only derived row.
+ * Where a workflow sits in the library. It organises the library and is not
+ * part of the graph, so it can be changed on a read-only derived row too
+ * (ADR-0254); such a row's compiled tags come back on the next compile.
  */
-export async function moveWorkflowToFolder(id: string, folderId: string): Promise<void> {
-  await moveWorkflowsToFolder([id], folderId)
-}
-
-/** Batch-move workflows into one folder. Single transaction so the library's
- * `useLiveQuery` re-renders once, not per row. */
-export async function moveWorkflowsToFolder(ids: string[], folderId: string): Promise<void> {
-  if (ids.length === 0) return
-  const db = getDb()
-  const target = folderId || ROOT_FOLDER_ID
-  await db.transaction("rw", db.workflows, async () => {
-    const now = nowMs()
-    for (const id of ids) {
-      await db.workflows.update(id, { folderId: target, updatedAt: now })
-    }
-  })
-}
+export type WorkflowPlacement = Pick<WorkflowPatch, "folderId" | "tags">
 
 /**
- * Replace a workflow's tags. Tags organise the library, they are not part of
- * the graph, so this is a metadata write that also applies to a read-only
- * derived row (ADR-0254); its compiled tags come back on the next compile.
+ * File or tag workflows in one transaction, so a live query re-renders once.
+ * A function decides per row; undefined leaves that row alone. Answers with
+ * the rows it changed.
  */
-export async function setWorkflowTags(id: string, tags: string[]): Promise<void> {
-  await getDb().workflows.update(id, { tags, updatedAt: nowMs() })
-}
-
-/** Add a tag to every workflow in `ids` (idempotent per row). Read-modify-
- * write in one transaction; bumps `updatedAt`. */
-export async function addTagToWorkflows(ids: string[], tag: string): Promise<void> {
-  const clean = tag.trim()
-  if (ids.length === 0 || !clean) return
+export async function organizeWorkflows(
+  ids: readonly string[],
+  change: WorkflowPlacement | ((row: WorkflowRow) => WorkflowPlacement | undefined)
+): Promise<{ row: WorkflowRow; placement: WorkflowPlacement }[]> {
   const db = getDb()
-  await db.transaction("rw", db.workflows, async () => {
-    const now = nowMs()
-    for (const id of ids) {
-      const row = await db.workflows.get(id)
-      if (!row) continue
-      const tags = row.tags ?? []
-      if (tags.includes(clean)) continue
-      await db.workflows.update(id, { tags: [...tags, clean], updatedAt: now })
+  return db.transaction("rw", db.workflows, async () => {
+    const updatedAt = nowMs()
+    const changed: { row: WorkflowRow; placement: WorkflowPlacement }[] = []
+    for (const stored of await db.workflows.bulkGet([...ids])) {
+      const placement = stored && (typeof change === "function" ? change(stored) : change)
+      if (!placement) continue
+      const row = { ...stored, ...placement, updatedAt }
+      await db.workflows.put(row)
+      changed.push({ row, placement })
     }
+    return changed
   })
 }
 

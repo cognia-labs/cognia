@@ -767,6 +767,11 @@ export const COMPANION_SYNC_TABLES = new Set<CoreTableName>([
   // filed rows into folders the Host did not have. Writes travel back as
   // `folder.*` HostState intents, never as sync writes.
   "sessionFolders",
+  // Workflow library folders. A mirrored workflow names the folder it is filed
+  // in, and the library shows it only there, so a paired client without the
+  // folders could not reach the workflows in them. Writes travel back as
+  // `workflow_folder_*` commands.
+  "workflowFolders",
   // Per-turn usage. An org member's turns run on the Host, which writes the
   // only record of their spend into the member's partition; the member's
   // welcome dashboard (streaks, heatmap, per-model breakdown) reads it from
@@ -845,6 +850,7 @@ export const COMPANION_SYNC_PROTOCOL_TABLE_NAMES = [
   "workflowDeployments",
   "executionRunBindings",
   "sessionFolders",
+  "workflowFolders",
   "sessionUsage",
   "siteProjects",
   "siteVersions",
@@ -927,6 +933,7 @@ export const SYNC_TABLE_SOURCES: Readonly<Record<CompanionSyncProtocolTableName,
     connectorCallbackBindings: "connectorCallbackBindings",
     workflowDeployments: "workflowDeployments",
     sessionFolders: "sessionFolders",
+    workflowFolders: "workflowFolders",
     executionRunBindings: "executionRunBindings",
     sessionUsage: "sessionUsage",
     siteProjects: "siteProjects",
@@ -1027,6 +1034,7 @@ export const COMPANION_SYNC_DELETE_STRATEGY: Readonly<
   workflowDeployments: "never-deleted",
   executionRunBindings: "tombstoned",
   sessionFolders: "tombstoned",
+  workflowFolders: "tombstoned",
   // The 90-day prune runs on both sides, but deleting a conversation deletes
   // its usage rows at any age, so that path tombstones them.
   sessionUsage: "tombstoned",

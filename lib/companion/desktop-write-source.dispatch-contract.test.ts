@@ -26,8 +26,18 @@ jest.mock("@/lib/db/workflows", () => ({
   updateWorkflow: jest.fn(async (id: string, patch: Record<string, unknown>) =>
     id === "wf1" ? { id, ...patch } : undefined
   ),
+  organizeWorkflows: jest.fn(async (ids: string[], placement: Record<string, unknown>) =>
+    ids.filter((id) => id === "wf1").map((id) => ({ row: { id, ...placement }, placement }))
+  ),
   deleteWorkflow: jest.fn(async () => undefined),
   listWorkflowRuns: jest.fn(async () => [{ id: "run1", workflowId: "wf1" }]),
+}))
+jest.mock("@/lib/db/workflow-folders", () => ({
+  saveFolder: jest.fn(async (folder: Record<string, unknown>) => folder),
+  deleteFolder: jest.fn(async () => undefined),
+}))
+jest.mock("@/lib/workflow/remote/host-commands", () => ({
+  publishWorkflowDraft: jest.fn(async () => ({ published: { at: 1 }, interface: {} })),
 }))
 jest.mock("@/lib/scheduler/sources/workflow-source", () => {
   const pause = jest.fn(async () => undefined)
@@ -140,6 +150,11 @@ import { dispatchCommand } from "./desktop-write-source"
 import { registerRun, unregisterRun } from "@/lib/workflow/runtime/run-cancel-registry"
 
 const workflows = jest.requireMock("@/lib/db/workflows") as Record<string, jest.Mock>
+const workflowFolders = jest.requireMock("@/lib/db/workflow-folders") as Record<string, jest.Mock>
+const hostCommands = jest.requireMock("@/lib/workflow/remote/host-commands") as Record<
+  string,
+  jest.Mock
+>
 const workflowSource = jest.requireMock("@/lib/scheduler/sources/workflow-source") as Record<
   string,
   jest.Mock
@@ -302,6 +317,50 @@ describe("dispatchCommand: workflow CRUD", () => {
     })
     // An object, as the closed `LegacyRecord` output contract requires.
     expect(res).toEqual({ workflow: { id: "wf1", name: "New", pinData: undefined } })
+  })
+
+  it("workflow_update files and tags without a definition write, so a read-only row takes it", async () => {
+    const patch = { folderId: "wff_a", tags: ["x"] }
+    await expect(dispatchCommand("workflow_update", { id: "wf1", patch })).resolves.toEqual({
+      workflow: { id: "wf1", ...patch },
+    })
+    expect(workflows.organizeWorkflows).toHaveBeenCalledWith(["wf1"], patch)
+    expect(workflows.updateWorkflow).not.toHaveBeenCalled()
+    await expect(
+      dispatchCommand("workflow_update", { id: "wf_gone", patch: { folderId: "wff_a" } })
+    ).rejects.toThrow(/workflow wf_gone not found/)
+  })
+
+  it("workflow_publish passes on what names the draft and labels the version", async () => {
+    const definitionDigest = `wfv1:${"0".repeat(32)}`
+    await expect(
+      dispatchCommand("workflow_publish", {
+        id: "wf1",
+        definitionDigest,
+        versionName: "Baseline",
+        adminLease: "l",
+      })
+    ).resolves.toEqual({ published: { at: 1 }, interface: {} })
+    expect(hostCommands.publishWorkflowDraft).toHaveBeenCalledWith({
+      id: "wf1",
+      definitionDigest,
+      versionName: "Baseline",
+    })
+    await expect(dispatchCommand("workflow_publish", { id: "wf1" })).rejects.toThrow(
+      "requires id and definitionDigest"
+    )
+  })
+
+  it("workflow_folder_upsert and workflow_folder_delete change a folder and answer nothing", async () => {
+    const folder = { id: "wff_a", name: "Reports", parentFolderId: "root", color: "blue" }
+    await expect(dispatchCommand("workflow_folder_upsert", folder)).resolves.toBeNull()
+    expect(workflowFolders.saveFolder).toHaveBeenCalledWith(folder)
+    await expect(dispatchCommand("workflow_folder_upsert", { id: "wff_a" })).rejects.toThrow(
+      "requires id, name and parentFolderId"
+    )
+    await expect(dispatchCommand("workflow_folder_delete", { id: "wff_a" })).resolves.toBeNull()
+    expect(workflowFolders.deleteFolder).toHaveBeenCalledWith("wff_a")
+    await expect(dispatchCommand("workflow_folder_delete", {})).rejects.toThrow("id is required")
   })
 
   it("workflow_update refuses a workflow this Host does not have", async () => {

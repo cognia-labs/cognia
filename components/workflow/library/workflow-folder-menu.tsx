@@ -27,7 +27,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
-import { deleteFolder } from "@/lib/db/workflow-folders"
+import { deleteAuthoredFolder } from "@/lib/workflow/remote/host-writes"
 import type { WorkflowFolder } from "@/types/workflow/folder"
 import { useWorkflowLibraryStore } from "@/stores/workflow"
 
@@ -42,7 +42,7 @@ export function WorkflowFolderMenu({ folder }: WorkflowFolderMenuProps) {
 
   const handleDelete = async () => {
     try {
-      await deleteFolder(folder.id, "reparent")
+      await deleteAuthoredFolder(folder.id)
       toast.success(t("deleted"))
       setConfirmDelete(false)
     } catch {

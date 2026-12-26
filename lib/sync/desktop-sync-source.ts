@@ -283,6 +283,7 @@ export async function readDexieDelta(
     case "adapterInstances":
     case "botDefinitions":
     case "workflowDeployments":
+    case "workflowFolders":
     case "goals":
     case "plans":
       return readUpdatedDelta(table, since)

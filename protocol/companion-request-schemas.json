@@ -21572,6 +21572,7 @@
             "platformIdentities",
             "connectorCallbackBindings",
             "workflowDeployments",
+            "workflowFolders",
             "executionRunBindings",
             "botDefinitions",
             "botInstallations",
@@ -24326,6 +24327,54 @@
       },
       "additionalProperties": false
     },
+    "workflow_folder_delete": {
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "additionalProperties": false
+    },
+    "workflow_folder_upsert": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "parentFolderId"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^wff_[A-Za-z0-9_-]{1,96}$",
+          "description": "The id a paired client already holds in its mirror."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "parentFolderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "color": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "icon": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "additionalProperties": false
+    },
     "workflow_get_webhook_url": {
       "type": "object",
       "required": [
@@ -24568,6 +24617,33 @@
           "type": "object",
           "additionalProperties": true,
           "description": "Step outputs by step id, used in place of running those steps, for this run only."
+        }
+      },
+      "additionalProperties": false
+    },
+    "workflow_publish": {
+      "type": "object",
+      "required": [
+        "id",
+        "definitionDigest"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "definitionDigest": {
+          "type": "string",
+          "pattern": "^wfv1:[0-9a-f]{32}$",
+          "description": "The definition the caller has on screen. The Host refuses to publish any other."
+        },
+        "versionName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "releaseNotes": {
+          "type": "string",
+          "maxLength": 10000
         }
       },
       "additionalProperties": false

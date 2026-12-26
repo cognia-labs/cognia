@@ -22,7 +22,8 @@ import {
   DecisionDialogHeader,
 } from "@/components/shared/decision-dialog-shell"
 import { cn } from "@/lib/utils"
-import { deleteWorkflow, getWorkflow } from "@/lib/db/workflows"
+import { getWorkflow } from "@/lib/db/workflows"
+import { deleteAuthoredWorkflows } from "@/lib/workflow/remote/host-writes"
 import { useWorkflowLibraryStore } from "@/stores/workflow"
 
 export function WorkflowDeleteDialog() {
@@ -40,7 +41,7 @@ export function WorkflowDeleteDialog() {
       const rows = await Promise.all(ids.map((id) => getWorkflow(id)))
       const deletable = rows.filter((r): r is NonNullable<typeof r> => !!r && !r.isBuiltIn)
       const skipped = rows.filter((r) => r?.isBuiltIn).length
-      await Promise.all(deletable.map((r) => deleteWorkflow(r.id)))
+      await deleteAuthoredWorkflows(deletable)
       if (deletable.length > 0) toast.success(t("deleted", { count: deletable.length }))
       if (skipped > 0) toast.message(t("builtinSkipped", { count: skipped }))
       close()

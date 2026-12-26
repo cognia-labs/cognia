@@ -1,7 +1,8 @@
 /**
- * Host-side RPC handlers for workflow runs initiated by a paired mobile or web client.
+ * Host-side RPC handlers for workflow runs and publications initiated by a
+ * paired mobile or web client.
  *
- * Exposes three operations called by `lib/companion/desktop-write-source.ts`:
+ * Exposes four operations called by `lib/companion/desktop-write-source.ts`:
  *
  * - {@link startWorkflowPreviewRun} — Runs a draft preview of the host's saved
  *   workflow for editor actions ("Run", "Run from here", and "Run only this node"),
@@ -14,10 +15,12 @@
  * - {@link listWorkflowRunEventsPage} — Returns a paginated slice of step events
  *   for a run. Step events remain on the host rather than syncing eagerly, so
  *   paired clients fetch them on demand here.
+ * - {@link publishWorkflowDraft} — Publishes the Host's saved draft to
+ *   production, when it is the definition the client has on screen.
  *
  * Rejections throw {@link WorkflowRunRejectedError} (`./run-rejection.ts`),
  * which companion RPC maps to HTTP 422 `workflow_run_rejected` so clients stop
- * retrying invalid runs and display the reason.
+ * retrying what cannot happen and display the reason.
  */
 
 import { nanoid } from "nanoid"
@@ -26,6 +29,9 @@ import { getDb } from "@/lib/db/schema"
 import { getWorkflow } from "@/lib/db/workflows"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import { validateWorkflow } from "@/lib/workflow/definition/validate"
+import { isWorkflowPublishBlockedError } from "@/lib/workflow/publish/publish-validation"
+import { publishWorkflow } from "@/lib/workflow/publish/publish-workflow"
+import { WorkflowSaveConflictError } from "@/lib/workflow/publish/save-conflict-error"
 import { WorkflowAdmissionError } from "@/lib/workflow/runtime/execution-authority"
 import { runWorkflow, type RunWorkflowResult } from "@/lib/workflow/runtime/orchestrator"
 import {
@@ -38,11 +44,14 @@ import type {
   RunStatus,
   TriggerEvent,
   VisualWorkflow,
+  WorkflowInterface,
+  WorkflowPublication,
   WorkflowRunEventRow,
   WorkflowRunRow,
   WorkflowTriggeredFrom,
 } from "@cognia/plugin-contract/types/workflow/visual"
 
+import { workflowDefinitionDigest } from "./definition"
 import { WorkflowRunRejectedError } from "./run-rejection"
 
 export type WorkflowPreviewMode = "full" | "from-step" | "single-step"
@@ -295,4 +304,66 @@ export async function listWorkflowRunEventsPage(input: {
     nextSequence: typeof last === "number" ? last : afterSequence,
     terminal: TERMINAL.has(run.status) && events.length < limit,
   }
+}
+
+export interface PublishWorkflowDraftInput {
+  id: string
+  /** `workflowDefinitionDigest` of the definition the caller has on screen. */
+  definitionDigest: string
+  versionName?: string
+  releaseNotes?: string
+}
+
+export interface PublishedWorkflowDraft {
+  published: WorkflowPublication
+  interface: WorkflowInterface
+  /** The version is live, and this is why some of its triggers are not armed. */
+  triggerError?: string
+}
+
+/**
+ * Publish the saved draft to production, when it is the one the caller means.
+ * The digest names the draft: a client's timestamp comes from its own clock.
+ */
+export async function publishWorkflowDraft({
+  id,
+  definitionDigest,
+  versionName,
+  releaseNotes,
+}: PublishWorkflowDraftInput): Promise<PublishedWorkflowDraft> {
+  const draft = await getWorkflow(id)
+  if (!draft) {
+    throw new WorkflowRunRejectedError("workflow_not_found", `Workflow ${id} is not on this Host`)
+  }
+  if (workflowDefinitionDigest(draft) !== definitionDigest) throw draftChanged(id)
+  const at = Date.now()
+  try {
+    const result = await publishWorkflow(id, at, {
+      versionName,
+      releaseNotes,
+      expectedUpdatedAt: draft.updatedAt,
+    })
+    const { toolName, versionId, deploymentId, deploymentRevision, triggerRegistration } = result
+    return {
+      published: { at, toolName, versionId, deploymentId, deploymentRevision },
+      interface: result.workflowInterface,
+      ...(triggerRegistration?.ok === false ? { triggerError: triggerRegistration.error } : {}),
+    }
+  } catch (error) {
+    if (error instanceof WorkflowSaveConflictError) throw draftChanged(id)
+    if (isWorkflowPublishBlockedError(error)) {
+      throw new WorkflowRunRejectedError(
+        "publish_blocked",
+        error.problems.map((problem) => problem.message).join("; ")
+      )
+    }
+    throw error
+  }
+}
+
+function draftChanged(id: string): WorkflowRunRejectedError {
+  return new WorkflowRunRejectedError(
+    "draft_changed",
+    `Workflow ${id} on this Host is not the definition the caller has`
+  )
 }

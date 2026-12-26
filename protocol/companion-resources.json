@@ -1409,6 +1409,7 @@
     "workflow": {
       "children": {
         "approval": {},
+        "folder": {},
         "handoff": {},
         "human_input": {},
         "placement": {},

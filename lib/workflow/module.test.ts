@@ -24,9 +24,9 @@ describe("the workflow manifest", () => {
   })
 
   it("owns the companion pull of the workflow definitions a paired client mirrors", async () => {
-    expect(workflow.syncHandlers?.tables).toEqual(["workflows"])
+    expect(workflow.syncHandlers?.tables).toEqual(["workflows", "workflowFolders"])
     const { syncHandlers } = await workflow.syncHandlers!.load()
-    expect(Object.keys(syncHandlers)).toEqual(["workflows"])
+    expect(Object.keys(syncHandlers)).toEqual(["workflows", "workflowFolders"])
   })
 
   it("contributes its prompts lazily", async () => {

@@ -125,6 +125,7 @@ import {
   createWorkflow,
   deleteWorkflow,
   listWorkflowRuns,
+  organizeWorkflows,
   updateWorkflow,
   type WorkflowDraft,
   type WorkflowPatch,
@@ -891,6 +892,12 @@ export async function dispatchCommand(
       return workflowUpdate(payload)
     case "workflow_delete":
       return workflowDelete(payload)
+    case "workflow_publish":
+      return workflowPublish(payload)
+    case "workflow_folder_upsert":
+      return workflowFolderUpsert(payload)
+    case "workflow_folder_delete":
+      return workflowFolderDelete(payload)
     case "workflow_run_list":
       return workflowRunList(payload)
     case "workflow_cancel_run":
@@ -3259,7 +3266,12 @@ async function workflowUpdate(payload: Record<string, unknown>): Promise<{ workf
   if (!patch || typeof patch !== "object") {
     throw new Error("workflow_update.patch is required")
   }
-  const workflow = await updateWorkflow(id, withClearedFields(patch))
+  const changes = withClearedFields(patch)
+  // Filing and tagging also apply to a read-only row, which a definition write refuses.
+  const placementOnly = Object.keys(changes).every((key) => key === "folderId" || key === "tags")
+  const workflow = placementOnly
+    ? (await organizeWorkflows([id], changes))[0]?.row
+    : await updateWorkflow(id, changes)
   // Throw on a missing row so the device queue does not treat a no-op save as delivered.
   if (!workflow) throw new Error(`workflow_update: workflow ${id} not found`)
   return { workflow }
@@ -3269,6 +3281,43 @@ async function workflowDelete(payload: Record<string, unknown>): Promise<null> {
   const id = payload.id as string | undefined
   if (!id) throw new Error("workflow_delete.id is required")
   await deleteWorkflow(id)
+  return null
+}
+
+async function workflowPublish(payload: Record<string, unknown>): Promise<unknown> {
+  const { id, definitionDigest, versionName, releaseNotes } = payload
+  if (typeof id !== "string" || typeof definitionDigest !== "string") {
+    throw new Error("workflow_publish requires id and definitionDigest")
+  }
+  const { publishWorkflowDraft } = await import("@/lib/workflow/remote/host-commands")
+  return publishWorkflowDraft({
+    id,
+    definitionDigest,
+    ...(typeof versionName === "string" ? { versionName } : {}),
+    ...(typeof releaseNotes === "string" ? { releaseNotes } : {}),
+  })
+}
+
+async function workflowFolderUpsert(payload: Record<string, unknown>): Promise<null> {
+  const { id, name, parentFolderId, color, icon } = payload
+  if (typeof id !== "string" || typeof name !== "string" || typeof parentFolderId !== "string") {
+    throw new Error("workflow_folder_upsert requires id, name and parentFolderId")
+  }
+  const { saveFolder } = await import("@/lib/db/workflow-folders")
+  await saveFolder({
+    id,
+    name,
+    parentFolderId,
+    ...(typeof color === "string" ? { color } : {}),
+    ...(typeof icon === "string" ? { icon } : {}),
+  })
+  return null
+}
+
+async function workflowFolderDelete(payload: Record<string, unknown>): Promise<null> {
+  if (typeof payload.id !== "string") throw new Error("workflow_folder_delete.id is required")
+  const { deleteFolder } = await import("@/lib/db/workflow-folders")
+  await deleteFolder(payload.id)
   return null
 }
 

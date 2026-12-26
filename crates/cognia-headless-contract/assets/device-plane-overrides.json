@@ -12058,6 +12058,41 @@
         "additionalProperties": false
       }
     },
+    "workflow_publish": {
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "id",
+          "definitionDigest",
+          "adminLease"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "definitionDigest": {
+            "type": "string",
+            "pattern": "^wfv1:[0-9a-f]{32}$",
+            "description": "The definition the caller has on screen. The Host refuses to publish any other."
+          },
+          "versionName": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "releaseNotes": {
+            "type": "string",
+            "maxLength": 10000
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
     "write_text_file": {
       "inputSchemaSource": "contract",
       "inputSchema": {

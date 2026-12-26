@@ -74957,9 +74957,17 @@
         "filter": "Filter versions",
         "filterPlaceholder": "Filter by name, notes, author, or ID",
         "hint": "Publish this workflow as a typed callable unit — an agent tool, a typed sub-workflow target, and a skill. Unsaved edits are saved first, and the saved workflow is what gets published. Declare its interface with the Manual trigger's input schema and an Output node.",
+        "host": {
+          "blocked": "The Host found problems that block publishing: {detail}",
+          "changed": "The Host has a different version of this workflow, so nothing was published. Once this device has synced, reload the latest version and review it.",
+          "consent": "Someone has to approve this on the Host first (code {code}). Then publish again.",
+          "hint": "The paired Host runs this workflow and publishes it. Unsaved edits are saved and sent to the Host first. Staging, version history, roll back and unpublish are on the Host.",
+          "pending": "The Host has not received the latest changes yet, so nothing was published. They stay queued. Publish again once they arrive.",
+          "refused": "Nothing was published: {detail}",
+          "saveRefused": "The Host did not accept the latest changes, so nothing was published: {detail}"
+        },
         "noVersions": "No versions match this filter.",
         "notPublished": "Not published. Earlier versions stay available below.",
-        "onHost": "This workflow runs on the paired Host. Save your changes here, then publish on the Host.",
         "preflight": {
           "credentials": "Credentials",
           "eval": "Eval",

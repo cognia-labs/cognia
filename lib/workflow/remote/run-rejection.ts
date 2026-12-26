@@ -1,7 +1,8 @@
 /**
- * How a Host says "this run will not happen", and how a client reads it back.
+ * How a Host says "this run (or publication) will not happen", and how a client
+ * reads it back.
  *
- * The Host's workflow run commands (`./host-commands.ts`) throw a
+ * The Host's workflow commands (`./host-commands.ts`) throw a
  * {@link WorkflowRunRejectedError}, whose message starts with
  * {@link WORKFLOW_RUN_REJECTED_SENTINEL}. The companion RPC maps that onto a
  * 422 `workflow_run_rejected` with the sentinel stripped
@@ -18,13 +19,15 @@ export const WORKFLOW_RUN_REJECTED_SENTINEL = "[WORKFLOW_RUN_REJECTED]"
 /** The RPC error code a refused workflow run arrives under. */
 export const WORKFLOW_RUN_REJECTED_CODE = "workflow_run_rejected"
 
-/** Why a run was not started. Admission codes pass through verbatim. */
+/** Why the Host did not do it. Admission codes pass through verbatim. */
 export type WorkflowRunRejectionReason =
   | "workflow_not_found"
   | "workflow_invalid"
   | "step_not_found"
   | "run_not_started"
   | "invalid_request"
+  | "draft_changed"
+  | "publish_blocked"
   | (string & {})
 
 export class WorkflowRunRejectedError extends Error {

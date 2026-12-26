@@ -80,6 +80,7 @@ export function SettingsTab({ useStore }: { useStore: EditorStore }) {
     published,
     dirty,
     savedAt,
+    savedWorkflow,
     syncPublication,
     applyRestoredDraft,
     loadWorkflow,
@@ -96,6 +97,7 @@ export function SettingsTab({ useStore }: { useStore: EditorStore }) {
       published: s.baseWorkflow.published,
       dirty: s.dirty,
       savedAt: s.savedAt,
+      savedWorkflow: s.savedWorkflow,
       syncPublication: s.syncPublication,
       applyRestoredDraft: s.applyRestoredDraft,
       loadWorkflow: s.loadWorkflow,
@@ -565,6 +567,7 @@ export function SettingsTab({ useStore }: { useStore: EditorStore }) {
             published={published}
             dirty={dirty}
             savedAt={savedAt}
+            savedWorkflow={savedWorkflow}
             promotionGate={settings.promotionGate}
             onPromotionGateChange={(promotionGate) => setSettings({ promotionGate })}
             saveDraft={() => persistEditorWorkflow(useStore)}

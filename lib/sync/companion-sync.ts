@@ -245,8 +245,9 @@ const DEFAULT_HANDLERS: RegisteredHandler[] = [
   // ADR-0026 — the workflow viewer, twin profile, plugin toggles and
   // connector policy: settings-shaped surfaces, served from Dexie when the
   // server is unreachable, and none of them on the first screen.
-  // The workflow module's pull (`lib/workflow/sync/`): it holds back a row a
+  // The workflow module's pulls (`lib/workflow/sync/`): they hold back a row a
   // paired client's queued edit has not reached the Host with yet.
+  { table: "workflowFolders", stage: "background", run: moduleSyncPull("workflowFolders") },
   { table: "workflows", stage: "background", run: moduleSyncPull("workflows") },
   { table: "twinProfile", stage: "background", run: syncTwinProfile },
   // The Twin registry, and the drafts awaiting review. Background because
@@ -450,6 +451,7 @@ export const COMPANION_SYNC_DOMAINS: Readonly<
   agentTaskAttempts: syncDomain("append-only"),
   messages: syncDomain("tombstone"),
   workflows: syncDomain("tombstone"),
+  workflowFolders: syncDomain("tombstone", "internal"),
   twinProfile: syncDomain("tombstone"),
   twins: syncDomain("tombstone"),
   // A draft is created, reviewed once, and then deleted with its twin or its

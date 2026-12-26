@@ -91582,6 +91582,7 @@
               "platformIdentities",
               "connectorCallbackBindings",
               "workflowDeployments",
+              "workflowFolders",
               "executionRunBindings",
               "botDefinitions",
               "botInstallations",
@@ -120881,6 +120882,92 @@
       "outputTyped": true
     },
     {
+      "name": "workflow_folder_delete",
+      "category": "automation",
+      "resource": "workflow",
+      "target": "execution",
+      "operation": "write",
+      "capability": "workflow.run",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "required",
+      "summary": "workflow_folder_delete (workflow.run)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "null"
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "workflow_folder_upsert",
+      "category": "automation",
+      "resource": "workflow",
+      "target": "execution",
+      "operation": "write",
+      "capability": "workflow.run",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "required",
+      "summary": "workflow_folder_upsert (workflow.run)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "parentFolderId"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^wff_[A-Za-z0-9_-]{1,96}$",
+            "description": "The id a paired client already holds in its mirror."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "parentFolderId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "color": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "icon": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "null"
+      },
+      "outputTyped": true
+    },
+    {
       "name": "workflow_get_webhook_url",
       "category": "automation",
       "resource": "workflow",
@@ -121711,6 +121798,96 @@
         "properties": {
           "runId": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "workflow_publish",
+      "category": "automation",
+      "resource": "workflow",
+      "target": "execution",
+      "operation": "write",
+      "capability": "workflow.run",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "summary": "workflow_publish (workflow.run)",
+      "description": "Loopback service-token command. Target: execution; risk: high.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "id",
+          "definitionDigest"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "definitionDigest": {
+            "type": "string",
+            "pattern": "^wfv1:[0-9a-f]{32}$",
+            "description": "The definition the caller has on screen. The Host refuses to publish any other."
+          },
+          "versionName": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "releaseNotes": {
+            "type": "string",
+            "maxLength": 10000
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "x-cognia-wire-source": "lib/workflow/remote/host-commands.ts publishWorkflowDraft",
+        "required": [
+          "published",
+          "interface"
+        ],
+        "properties": {
+          "published": {
+            "type": "object",
+            "required": [
+              "at",
+              "toolName",
+              "versionId",
+              "deploymentId",
+              "deploymentRevision"
+            ],
+            "properties": {
+              "at": {
+                "type": "number"
+              },
+              "toolName": {
+                "type": "string"
+              },
+              "versionId": {
+                "type": "string"
+              },
+              "deploymentId": {
+                "type": "string"
+              },
+              "deploymentRevision": {
+                "type": "integer"
+              }
+            },
+            "additionalProperties": false
+          },
+          "interface": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "triggerError": {
+            "type": "string",
+            "description": "The version is live, and this is why some of its triggers are not armed."
           }
         },
         "additionalProperties": false
@@ -123322,5 +123499,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "6f382c8b08e4914a170f995c4fe77847a0736f14b5908352c121e05c66c5a62f"
+  "catalogHash": "a84055126269d92a89805245300e161e758aab63c1bb3cf1118fa00641a7e9f9"
 }

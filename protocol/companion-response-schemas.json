@@ -23901,6 +23901,12 @@
     "workflow_delete": {
       "$ref": "#/$defs/LegacyResult"
     },
+    "workflow_folder_delete": {
+      "$ref": "#/$defs/NullResult"
+    },
+    "workflow_folder_upsert": {
+      "$ref": "#/$defs/NullResult"
+    },
     "workflow_handoff_create": {
       "type": "object",
       "required": ["runId", "status"],
@@ -24079,6 +24085,31 @@
       "properties": {
         "runId": {
           "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "workflow_publish": {
+      "type": "object",
+      "x-cognia-wire-source": "lib/workflow/remote/host-commands.ts publishWorkflowDraft",
+      "required": ["published", "interface"],
+      "properties": {
+        "published": {
+          "type": "object",
+          "required": ["at", "toolName", "versionId", "deploymentId", "deploymentRevision"],
+          "properties": {
+            "at": { "type": "number" },
+            "toolName": { "type": "string" },
+            "versionId": { "type": "string" },
+            "deploymentId": { "type": "string" },
+            "deploymentRevision": { "type": "integer" }
+          },
+          "additionalProperties": false
+        },
+        "interface": { "type": "object", "additionalProperties": true },
+        "triggerError": {
+          "type": "string",
+          "description": "The version is live, and this is why some of its triggers are not armed."
         }
       },
       "additionalProperties": false

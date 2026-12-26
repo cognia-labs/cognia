@@ -59,7 +59,7 @@ function deps(overrides: Partial<EditorPreviewDeps> = {}) {
       revision: store.getState().editRevision,
     })
     return {
-      updatedAt: 2,
+      workflow: store.getState().toWorkflow(),
       issueCount: 0,
       publicationInvalidated: false,
       editedDuringSave: false,
@@ -209,7 +209,7 @@ describe("startEditorPreviewRun", () => {
       s.getState().setName("two")
       s.getState().markSaved(s.getState().toWorkflow(), { revision })
       return {
-        updatedAt: 2,
+        workflow: s.getState().toWorkflow(),
         issueCount: 0,
         publicationInvalidated: false,
         editedDuringSave: true,

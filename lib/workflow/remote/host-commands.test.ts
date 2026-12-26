@@ -14,8 +14,10 @@ import {
   WorkflowRunRejectedError,
   parseWorkflowRunRejection,
 } from "./run-rejection"
+import { workflowDefinitionDigest } from "./definition"
 import {
   listWorkflowRunEventsPage,
+  publishWorkflowDraft,
   startWorkflowPreviewRun,
   triggerPublishedWorkflowRun,
   type PublishedWorkflowRunDeps,
@@ -350,5 +352,54 @@ describe("listWorkflowRunEventsPage", () => {
     expect((await rejection(listWorkflowRunEventsPage({ runId: "" }))).reason).toBe(
       "invalid_request"
     )
+  })
+})
+
+describe("publishWorkflowDraft", () => {
+  const draft = workflow()
+  const digest = workflowDefinitionDigest(draft)
+  const publish = (input: Partial<Parameters<typeof publishWorkflowDraft>[0]> = {}) =>
+    publishWorkflowDraft({ id: draft.id, definitionDigest: digest, ...input })
+
+  beforeEach(async () => {
+    await getDb().workflows.put({ ...draft, folderId: "root" })
+  })
+
+  it("publishes the draft the caller has, and answers what the workflow is published as", async () => {
+    // The client's copy differs in nothing the author writes.
+    const stored = (await getDb().workflows.get(draft.id))!
+    const answer = await publish({
+      definitionDigest: workflowDefinitionDigest({ ...stored, updatedAt: 12, createdAt: 3 }),
+      versionName: "Baseline",
+      releaseNotes: "First",
+    })
+    const row = (await getDb().workflows.get(draft.id))!
+    expect(answer).toEqual({ published: row.published, interface: row.interface })
+    const version = await getDb().workflowVersions.get(answer.published.versionId!)
+    expect(version).toMatchObject({ versionName: "Baseline", releaseNotes: "First" })
+  })
+
+  it.each([
+    ["a workflow this Host does not have", { id: "wf_gone" }, "workflow_not_found"],
+    ["a draft other than the caller's", {}, "draft_changed"],
+  ])("refuses %s", async (_, input, reason) => {
+    await getDb().workflows.update(draft.id, { name: "Saved on the Host" })
+    await expect(publish(input)).rejects.toMatchObject({
+      name: "WorkflowRunRejectedError",
+      reason,
+    })
+    expect(await getDb().workflowVersions.count()).toBe(0)
+  })
+
+  it("refuses a graph with errors, and says which", async () => {
+    const broken = workflow({ edges: [{ id: "e1", source: "n_start", target: "n_gone" }] })
+    await getDb().workflows.put({ ...broken, folderId: "root" })
+    const stored = (await getDb().workflows.get(draft.id))!
+    await expect(
+      publish({ definitionDigest: workflowDefinitionDigest(stored) })
+    ).rejects.toMatchObject({
+      reason: "publish_blocked",
+      detail: expect.stringContaining("n_gone"),
+    })
   })
 })

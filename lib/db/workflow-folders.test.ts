@@ -1,20 +1,17 @@
-// CRUD + tree-helper coverage for workflow library folders: create/list/
-// rename/update/move (with cycle guards) / delete (reparent + cascade) and
-// the getFolderPath / getDescendantFolderIds walkers.
+// Workflow library folders: create, save under an id, list, rename, delete
+// (what the folder holds moves up) and the getFolderPath walker.
 
 import {
   createFolder,
   deleteFolder,
-  getDescendantFolderIds,
   getFolder,
   getFolderPath,
   listChildFolders,
   listFolders,
-  moveFolder,
   renameFolder,
-  updateFolder,
+  saveFolder,
 } from "./workflow-folders"
-import { createWorkflow, listWorkflowsInFolder, moveWorkflowToFolder } from "./workflows"
+import { createWorkflow, listWorkflowsInFolder } from "./workflows"
 import { getDb } from "./schema"
 import { createDbTestFixture } from "./test-fixture"
 import { ROOT_FOLDER_ID } from "@/types/workflow/folder"
@@ -26,6 +23,7 @@ beforeEach(async () => {
   await dbFixture.restore()
   await getDb().workflows.clear()
   await getDb().workflowFolders.clear()
+  await getDb().syncTombstones.clear()
 })
 afterAll(dbFixture.dispose)
 
@@ -74,105 +72,67 @@ describe("listFolders / listChildFolders", () => {
   })
 })
 
-describe("renameFolder / updateFolder", () => {
-  it("renameFolder trims and bumps updatedAt", async () => {
-    const f = await createFolder({ name: "Old" })
-    const before = f.updatedAt
-    await new Promise((r) => setTimeout(r, 5))
-    await renameFolder(f.id, "  New  ")
-    const fresh = await getFolder(f.id)
-    expect(fresh?.name).toBe("New")
-    expect(fresh?.updatedAt).toBeGreaterThan(before)
-  })
-
-  it("updateFolder merges a patch", async () => {
-    const f = await createFolder({ name: "F" })
-    await updateFolder(f.id, { color: "green" })
-    expect((await getFolder(f.id))?.color).toBe("green")
+describe("saveFolder", () => {
+  it("creates a folder under the id it is given, then brings that one up to date", async () => {
+    const created = await saveFolder({ id: "wff_phone", name: "Phone", parentFolderId: "root" })
+    expect(created).toMatchObject({ id: "wff_phone", name: "Phone", parentFolderId: "root" })
+    const saved = await saveFolder({ id: "wff_phone", name: "Renamed", parentFolderId: "root" })
+    expect(saved.createdAt).toBe(created.createdAt)
+    expect(await listFolders()).toEqual([saved])
   })
 })
 
-describe("moveFolder", () => {
-  it("re-parents a folder", async () => {
-    const a = await createFolder({ name: "A" })
-    const b = await createFolder({ name: "B" })
-    await moveFolder(b.id, a.id)
-    expect((await getFolder(b.id))?.parentFolderId).toBe(a.id)
+describe("renameFolder", () => {
+  it("trims, bumps updatedAt and keeps the rest", async () => {
+    const f = await createFolder({ name: "Old", color: "blue" })
+    await new Promise((r) => setTimeout(r, 5))
+    const renamed = await renameFolder(f.id, "  New  ")
+    expect(renamed).toMatchObject({ id: f.id, name: "New", color: "blue" })
+    expect(renamed!.updatedAt).toBeGreaterThan(f.updatedAt)
+    expect(await getFolder(f.id)).toEqual(renamed)
   })
 
-  it("rejects moving a folder into itself", async () => {
-    const a = await createFolder({ name: "A" })
-    await expect(moveFolder(a.id, a.id)).rejects.toThrow(/itself/)
-  })
-
-  it("rejects moving a folder into one of its own descendants", async () => {
-    const a = await createFolder({ name: "A" })
-    const b = await createFolder({ name: "B", parentFolderId: a.id })
-    const c = await createFolder({ name: "C", parentFolderId: b.id })
-    await expect(moveFolder(a.id, c.id)).rejects.toThrow(/subfolder/)
-  })
-
-  it("allows moving back to root", async () => {
-    const a = await createFolder({ name: "A" })
-    const b = await createFolder({ name: "B", parentFolderId: a.id })
-    await moveFolder(b.id, ROOT_FOLDER_ID)
-    expect((await getFolder(b.id))?.parentFolderId).toBe(ROOT_FOLDER_ID)
+  it("answers undefined for a folder that is gone", async () => {
+    await expect(renameFolder("wff_missing", "New")).resolves.toBeUndefined()
+    expect(await listFolders()).toEqual([])
   })
 })
 
 describe("deleteFolder", () => {
-  it("reparent mode lifts child folders and workflows up to the parent", async () => {
+  it("lifts child folders and workflows up to the parent, and leaves a tombstone", async () => {
     const parent = await createFolder({ name: "Parent" })
     const mid = await createFolder({ name: "Mid", parentFolderId: parent.id })
     const child = await createFolder({ name: "Child", parentFolderId: mid.id })
-    const wf = await createWorkflow({ name: "WF" })
-    await moveWorkflowToFolder(wf.id, mid.id)
+    const wf = await createWorkflow({ name: "WF", folderId: mid.id })
 
-    await deleteFolder(mid.id, "reparent")
+    await expect(deleteFolder(mid.id)).resolves.toMatchObject({ id: mid.id, name: "Mid" })
 
     expect(await getFolder(mid.id)).toBeUndefined()
     expect((await getFolder(child.id))?.parentFolderId).toBe(parent.id)
-    const inParent = await listWorkflowsInFolder(parent.id)
-    expect(inParent.map((w) => w.id)).toContain(wf.id)
-  })
-
-  it("reparent mode defaults to lifting content to root", async () => {
-    const top = await createFolder({ name: "Top" })
-    const wf = await createWorkflow({ name: "WF" })
-    await moveWorkflowToFolder(wf.id, top.id)
-    await deleteFolder(top.id) // default mode === "reparent"
-    const atRoot = await listWorkflowsInFolder(ROOT_FOLDER_ID)
-    expect(atRoot.map((w) => w.id)).toContain(wf.id)
-  })
-
-  it("cascade mode deletes the subtree and its non-built-in workflows", async () => {
-    const a = await createFolder({ name: "A" })
-    const b = await createFolder({ name: "B", parentFolderId: a.id })
-    const wf = await createWorkflow({ name: "Doomed" })
-    await moveWorkflowToFolder(wf.id, b.id)
-
-    await deleteFolder(a.id, "cascade")
-
-    expect(await getFolder(a.id)).toBeUndefined()
-    expect(await getFolder(b.id)).toBeUndefined()
-    expect(await getDb().workflows.get(wf.id)).toBeUndefined()
-  })
-
-  it("cascade mode protects built-in workflows by lifting them to root", async () => {
-    const a = await createFolder({ name: "A" })
-    const wf = await createWorkflow({ name: "Builtin" })
-    await moveWorkflowToFolder(wf.id, a.id)
-    await getDb().workflows.update(wf.id, { isBuiltIn: true })
-
-    await deleteFolder(a.id, "cascade")
-
-    const fresh = await getDb().workflows.get(wf.id)
-    expect(fresh).toBeDefined()
-    expect(fresh?.folderId).toBe(ROOT_FOLDER_ID)
+    expect((await listWorkflowsInFolder(parent.id)).map((w) => w.id)).toEqual([wf.id])
+    expect(await getDb().syncTombstones.toArray()).toEqual([
+      expect.objectContaining({ table: "workflowFolders", id: mid.id }),
+    ])
   })
 
   it("is a no-op on a missing folder", async () => {
     await expect(deleteFolder("wff_missing")).resolves.toBeUndefined()
+    expect(await getDb().syncTombstones.count()).toBe(0)
+  })
+})
+
+// A client's folder and what it files in it reach the Host separately.
+describe("what is filed in a folder that is not here", () => {
+  it("is in the root until the folder arrives", async () => {
+    const lost = await createWorkflow({ name: "Lost", folderId: "wff_late" })
+    await createFolder({ name: "Inner", parentFolderId: "wff_late" })
+    expect((await listWorkflowsInFolder(ROOT_FOLDER_ID)).map((w) => w.id)).toEqual([lost.id])
+    expect((await listChildFolders(ROOT_FOLDER_ID)).map((f) => f.name)).toEqual(["Inner"])
+
+    await saveFolder({ id: "wff_late", name: "Late", parentFolderId: ROOT_FOLDER_ID })
+    expect(await listWorkflowsInFolder(ROOT_FOLDER_ID)).toEqual([])
+    expect((await listChildFolders(ROOT_FOLDER_ID)).map((f) => f.name)).toEqual(["Late"])
+    expect((await listWorkflowsInFolder("wff_late")).map((w) => w.id)).toEqual([lost.id])
   })
 })
 
@@ -188,19 +148,5 @@ describe("getFolderPath", () => {
   it("returns an empty array for the root sentinel and for a missing folder", async () => {
     expect(await getFolderPath(ROOT_FOLDER_ID)).toEqual([])
     expect(await getFolderPath("wff_missing")).toEqual([])
-  })
-})
-
-describe("getDescendantFolderIds", () => {
-  it("collects every folder strictly below the given one", async () => {
-    const a = await createFolder({ name: "A" })
-    const b = await createFolder({ name: "B", parentFolderId: a.id })
-    const c = await createFolder({ name: "C", parentFolderId: b.id })
-    const sibling = await createFolder({ name: "Sibling" })
-    const ids = await getDescendantFolderIds(a.id)
-    expect(ids.has(b.id)).toBe(true)
-    expect(ids.has(c.id)).toBe(true)
-    expect(ids.has(sibling.id)).toBe(false)
-    expect(ids.has(a.id)).toBe(false)
   })
 })

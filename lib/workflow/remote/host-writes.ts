@@ -1,13 +1,12 @@
 /**
- * A paired client's workflow writes, shipped to the Host that owns them.
+ * What the user authors in the workflow library and the editor, written where
+ * the workflows belong.
  *
- * On a paired phone the editor used to save into the local Dexie mirror and
- * stop there: the Host never learned of the edit, its next sync pull put the
- * old row back, and pressing Run executed whatever the Host had. Now every
- * create and save the client makes keeps its optimistic mirror write AND goes
- * to the Host through the durable outbound queue (`workflow_create` /
- * `workflow_update`), so it survives a reload, retries with one idempotency
- * key, and is visible in the queue UI when it fails.
+ * A process that owns its workflows writes its tables. A paired client writes
+ * its mirror, which the screen shows at once, AND queues the same change to the
+ * Host, in one transaction: a mirror-only write is undone by the next sync pull,
+ * and the Host would go on running what it had. The durable outbound queue
+ * survives a reload, retries with one idempotency key, and shows a failed row.
  *
  * Every write for one workflow rides the channel `workflow:<id>`. The queue
  * dispatches only a channel's lowest outstanding sequence, so a create always
@@ -23,25 +22,42 @@ import { getDb } from "@/lib/db/schema"
 import { enqueueOnChannel } from "@/lib/db/mobile-outbound-queue"
 import type { MobileOutboundJobRow, MobileOutboundStatus } from "@/lib/db/mobile-outbound-types"
 import {
+  createFolder,
+  deleteFolder,
+  renameFolder,
+  type FolderDraft,
+} from "@/lib/db/workflow-folders"
+import {
   buildWorkflowRow,
+  deleteWorkflow,
   getWorkflow,
+  organizeWorkflows,
   projectPersistedWorkflowTriggers,
+  updateWorkflow,
+  WorkflowSaveConflictError,
   type WorkflowDraft,
+  type WorkflowPatch,
+  type WorkflowPlacement,
 } from "@/lib/db/workflows"
 import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
+import type { WorkflowMutationResult } from "@/lib/workflow/publish/publication-lifecycle"
+import type { WorkflowFolder } from "@/types/workflow/folder"
 import type { VisualWorkflow, WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
-import type {
-  WorkflowMutationOptions,
-  WorkflowMutationResult,
-} from "@/lib/workflow/publish/publication-lifecycle"
-
+import { workflowDefinitionDigest, workflowDefinitionPayload } from "./definition"
 import { workflowWriteAuthority } from "./write-authority"
 
-/** The queued commands that carry a workflow definition to the Host. */
-export const WORKFLOW_HOST_WRITE_COMMANDS = ["workflow_create", "workflow_update"] as const
+/** The queued commands that change a workflow or a folder on the Host. */
+const WRITE_COMMANDS: ReadonlySet<string> = new Set([
+  "workflow_create",
+  "workflow_update",
+  "workflow_delete",
+  "workflow_folder_upsert",
+  "workflow_folder_delete",
+])
 
-const WRITE_COMMANDS: ReadonlySet<string> = new Set(WORKFLOW_HOST_WRITE_COMMANDS)
+/** Folder writes share one channel: a folder is made before what it contains. */
+const FOLDER_CHANNEL = "workflow-folders"
 
 /** Rows the Host may still apply. `failed` is never written, kept for old rows. */
 const IN_FLIGHT: ReadonlySet<MobileOutboundStatus> = new Set(["pending", "sending", "failed"])
@@ -57,51 +73,13 @@ export function workflowHostChannel(workflowId: string): string {
   return `workflow:${workflowId}`
 }
 
-/**
- * The definition fields an editor owns. Identity, timestamps, the publication
- * projection and derivation markers are the Host's, and its writers ignore
- * them anyway.
- */
-const DEFINITION_FIELDS = [
-  "name",
-  "description",
-  "icon",
-  "tags",
-  "nodes",
-  "edges",
-  "settings",
-  "credentials",
-  "viewport",
-  "isTemplate",
-  "folderId",
-  "complexity",
-  "variables",
-  "pinData",
-  "staticData",
-] as const satisfies ReadonlyArray<keyof VisualWorkflow>
-
-/**
- * The definition as the wire carries it. A field the editor cleared is sent as
- * `null` rather than left out: JSON drops `undefined`, and a missing key in a
- * patch means "keep the Host's value", which would resurrect a cleared
- * description or pin set on the Host.
- */
-export function workflowDefinitionPayload(workflow: VisualWorkflow): Record<string, unknown> {
-  const out: Record<string, unknown> = {}
-  for (const field of DEFINITION_FIELDS) {
-    const value = workflow[field]
-    out[field] = value === undefined ? null : value
-  }
-  return out
-}
-
 /** Rows queued for the Host this client is routed to now; another target's rows are not its. */
 function inActiveScope(row: MobileOutboundJobRow): boolean {
   const scope = getActiveRuntimeTargetContext()
   return !scope || (row.accountId === scope.accountId && row.targetId === scope.targetId)
 }
 
-function workflowIdOf(row: MobileOutboundJobRow): string | undefined {
+function writtenIdOf(row: MobileOutboundJobRow): string | undefined {
   if (!WRITE_COMMANDS.has(row.command)) return undefined
   const id = (row.payload as { id?: unknown } | undefined)?.id
   return typeof id === "string" && id ? id : undefined
@@ -186,23 +164,175 @@ async function copyAuthoredWorkflow(
  * to the Host that owns the workflow, in one transaction. A mirror that moved
  * on without its Host write would make the editor's retry of the same save a
  * conflict with itself. The Host registers the triggers; this client never does.
+ *
+ * `base` is the row the editor started from. The mirror's timestamp cannot say
+ * whether somebody else saved since: the Host confirms the client's own save
+ * under its own clock, and the next pull writes that row. Its content can.
  */
 export async function saveWorkflowThroughHost(
   workflow: VisualWorkflow,
-  options: Pick<WorkflowMutationOptions, "expectedUpdatedAt"> = {}
+  { base }: { base?: VisualWorkflow } = {}
 ): Promise<WorkflowMutationResult> {
   // Resolved first: a transaction ends while an import is pending.
   const { replaceWorkflowWithPublication } =
     await import("@/lib/workflow/publish/publication-lifecycle")
   const db = getDb()
   return db.transaction("rw", db.workflows, db.skills, db.mobileOutboundQueue, async () => {
-    const saved = await replaceWorkflowWithPublication(workflow, Date.now(), {
-      ...options,
-      monotonic: true,
-    })
+    const mirrored = await db.workflows.get(workflow.id)
+    if (base && mirrored && workflowDefinitionDigest(mirrored) !== workflowDefinitionDigest(base)) {
+      throw new WorkflowSaveConflictError(workflow.id, base.updatedAt, mirrored.updatedAt, mirrored)
+    }
+    const saved = await replaceWorkflowWithPublication(workflow, Date.now(), { monotonic: true })
     if (!saved) throw new Error(`Workflow ${workflow.id} not found`)
     await queueWorkflowSaveOnHost(saved.workflow, saved.workflow.name)
     return saved
+  })
+}
+
+/** Change some of a workflow's authored fields. Undefined when there is no such workflow. */
+export async function updateAuthoredWorkflow(
+  id: string,
+  patch: WorkflowPatch
+): Promise<VisualWorkflow | undefined> {
+  if (workflowWriteAuthority() === "local") return updateWorkflow(id, patch)
+  const { updateWorkflowWithPublication } =
+    await import("@/lib/workflow/publish/publication-lifecycle")
+  const db = getDb()
+  return db.transaction("rw", db.workflows, db.skills, db.mobileOutboundQueue, async () => {
+    const saved = await updateWorkflowWithPublication(id, patch, Date.now(), { monotonic: true })
+    if (saved) await queueWorkflowPatchOnHost(saved.workflow, patch)
+    return saved?.workflow
+  })
+}
+
+/** File or tag workflows; a function decides per row, and undefined leaves it alone. */
+export async function organizeAuthoredWorkflows(
+  ids: readonly string[],
+  change: WorkflowPlacement | ((row: WorkflowRow) => WorkflowPlacement | undefined)
+): Promise<void> {
+  if (workflowWriteAuthority() === "local") {
+    await organizeWorkflows(ids, change)
+    return
+  }
+  const db = getDb()
+  await db.transaction("rw", db.workflows, db.mobileOutboundQueue, async () => {
+    for (const { row, placement } of await organizeWorkflows(ids, change)) {
+      // Each device has its own copy of a built-in; the two are not synced.
+      if (!row.isBuiltIn) await queueWorkflowPatchOnHost(row, placement)
+    }
+  })
+}
+
+/** Delete workflows; all of them, or none. */
+export async function deleteAuthoredWorkflows(
+  workflows: readonly Pick<WorkflowRow, "id" | "name">[],
+  label: (name: string) => string = (name) => name
+): Promise<void> {
+  if (workflowWriteAuthority() === "local") {
+    await Promise.all(workflows.map(({ id }) => deleteWorkflow(id)))
+    return
+  }
+  const { deleteWorkflowWithPublication } =
+    await import("@/lib/workflow/publish/publication-lifecycle")
+  const db = getDb()
+  await db.transaction(
+    "rw",
+    [db.workflows, db.skills, db.workflowDeployments, db.syncTombstones, db.mobileOutboundQueue],
+    async () => {
+      for (const { id, name } of workflows) {
+        await deleteWorkflowWithPublication(id)
+        await dropUnappliedSaves(id)
+        await enqueueOnChannel({
+          command: "workflow_delete",
+          payload: { id },
+          channel: workflowHostChannel(id),
+          label: label(name),
+        })
+      }
+    }
+  )
+}
+
+/** Create a library folder. */
+export async function createAuthoredFolder(draft: FolderDraft): Promise<WorkflowFolder> {
+  return changeFolder(async () => {
+    const folder = await createFolder(draft)
+    return { result: folder, queued: folder }
+  })
+}
+
+/** Rename a library folder. */
+export async function renameAuthoredFolder(id: string, name: string): Promise<void> {
+  await changeFolder(async () => {
+    const folder = await renameFolder(id, name)
+    return { result: undefined, queued: folder }
+  })
+}
+
+/** Delete a library folder; what it holds moves up to its parent, on the Host too. */
+export async function deleteAuthoredFolder(id: string): Promise<void> {
+  await changeFolder(async () => {
+    const folder = await deleteFolder(id)
+    return { result: undefined, queued: folder, deleted: true }
+  })
+}
+
+/** Write a folder change, and queue the folder as it now is (or its deletion) to the Host. */
+async function changeFolder<T>(
+  write: () => Promise<{ result: T; queued?: WorkflowFolder; deleted?: boolean }>
+): Promise<T> {
+  if (workflowWriteAuthority() === "local") return (await write()).result
+  const db = getDb()
+  return db.transaction(
+    "rw",
+    db.workflows,
+    db.workflowFolders,
+    db.syncTombstones,
+    db.mobileOutboundQueue,
+    async () => {
+      const { result, queued, deleted } = await write()
+      if (queued) {
+        const { id, name, parentFolderId, color, icon } = queued
+        await enqueueOnChannel({
+          ...(deleted
+            ? { command: "workflow_folder_delete", payload: { id } }
+            : {
+                command: "workflow_folder_upsert",
+                payload: {
+                  id,
+                  name,
+                  parentFolderId,
+                  ...(color ? { color } : {}),
+                  ...(icon ? { icon } : {}),
+                },
+              }),
+          channel: FOLDER_CHANNEL,
+          label: name,
+        })
+      }
+      return result
+    }
+  )
+}
+
+/**
+ * Queue a change to some fields. It joins the saves queued before it instead of
+ * replacing them, because it does not carry what they do.
+ */
+async function queueWorkflowPatchOnHost(
+  workflow: VisualWorkflow,
+  patch: WorkflowPatch
+): Promise<void> {
+  await enqueueOnChannel({
+    command: "workflow_update",
+    payload: {
+      id: workflow.id,
+      patch: Object.fromEntries(
+        Object.entries(patch).map(([field, value]) => [field, value === undefined ? null : value])
+      ),
+    },
+    channel: workflowHostChannel(workflow.id),
+    label: workflow.name,
   })
 }
 
@@ -211,32 +341,39 @@ export async function queueWorkflowSaveOnHost(
   workflow: VisualWorkflow,
   label?: string
 ): Promise<MobileOutboundJobRow> {
-  const channel = workflowHostChannel(workflow.id)
-  const db = getDb()
-  // Earlier saves this one makes moot: those still waiting (a retried
-  // `pending` row may already be applied, which is still fine — this save
-  // carries everything it did) and those the queue gave up on, whose failure
-  // this save now answers for. A `sending` row is on the wire and stays.
-  const superseded = await db.mobileOutboundQueue
+  // This save carries everything they did.
+  await dropUnappliedSaves(workflow.id)
+  return enqueueOnChannel({
+    command: "workflow_update",
+    payload: { id: workflow.id, patch: workflowDefinitionPayload(workflow) },
+    channel: workflowHostChannel(workflow.id),
+    ...(label ? { label } : {}),
+  })
+}
+
+/**
+ * Drop the queued saves a later write makes moot: those still waiting (a
+ * retried `pending` row may already be applied, which is still fine) and those
+ * the queue gave up on, whose failure the later write now answers for. A
+ * `sending` row is on the wire and stays.
+ */
+async function dropUnappliedSaves(workflowId: string): Promise<void> {
+  const channel = workflowHostChannel(workflowId)
+  const { mobileOutboundQueue } = getDb()
+  const superseded = await mobileOutboundQueue
     .where("status")
     .anyOf(["pending", ...REFUSED])
     .filter(
       (row) => row.command === "workflow_update" && row.channel === channel && inActiveScope(row)
     )
     .primaryKeys()
-  if (superseded.length > 0) await db.mobileOutboundQueue.bulkDelete(superseded as string[])
-  return enqueueOnChannel({
-    command: "workflow_update",
-    payload: { id: workflow.id, patch: workflowDefinitionPayload(workflow) },
-    channel,
-    ...(label ? { label } : {}),
-  })
+  if (superseded.length > 0) await mobileOutboundQueue.bulkDelete(superseded)
 }
 
 /**
- * Every workflow id with a create or save the Host has not applied yet. The
- * mirror pull defers those rows (see `lib/workflow/sync/workflows.ts`) so a
- * delta that predates the write cannot undo the edit on screen.
+ * Every workflow and folder id with a write the Host has not applied yet. The
+ * mirror pull defers those rows (see `lib/workflow/sync/`) so a delta that
+ * predates the write cannot undo the edit on screen.
  *
  * Never throws: a Dexie failure degrades to "nothing pending", which costs a
  * flicker, where a throw would stop the table from syncing at all.
@@ -250,7 +387,7 @@ export async function pendingWorkflowHostWriteIds(): Promise<Set<string>> {
       .toArray()
     for (const row of rows) {
       if (!inActiveScope(row)) continue
-      const id = workflowIdOf(row)
+      const id = writtenIdOf(row)
       if (id) ids.add(id)
     }
   } catch {

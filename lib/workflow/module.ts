@@ -135,9 +135,12 @@ export default defineHostModule({
     // "Use" on a plugin's template; without it the template library opens.
     "workflow-from-template?",
   ],
-  // The companion pull of the definitions a paired client mirrors, which
-  // holds back a row the client's queued Host write has not landed for yet.
-  syncHandlers: { tables: ["workflows"], load: () => import("./sync/sync-handlers") },
+  // The companion pulls of the definitions and folders a paired client mirrors,
+  // which hold back a row the client's queued Host write has not landed for yet.
+  syncHandlers: {
+    tables: ["workflows", "workflowFolders"],
+    load: () => import("./sync/sync-handlers"),
+  },
   // The built-in workflow templates the data layer seeds at boot, and the
   // publication reconciliation it runs after every seeding pass (ADR-0250 §14
   // `builtinSeeds`).

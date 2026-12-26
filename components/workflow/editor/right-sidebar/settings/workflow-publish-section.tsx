@@ -30,7 +30,6 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
-import { Textarea } from "@/components/ui/textarea"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -80,6 +79,13 @@ import type {
   WorkflowPublication,
 } from "@cognia/plugin-contract/types/workflow/visual"
 
+import { HostPublishSection } from "./host-publish-section"
+import {
+  EMPTY_VERSION_LABEL,
+  PublishVersionFields,
+  versionLabelOptions,
+} from "./publish-version-fields"
+
 const EvalDialog = lazy(async () => ({
   default: await (await workflowEvaluation()).loadDialog(),
 }))
@@ -93,23 +99,13 @@ function preflightBadgeVariant(
 }
 
 export function WorkflowPublishSection(props: WorkflowPublishSectionProps) {
-  const t = useTranslations("workflowEditor.settings.publish")
   // The Host owns the workflow and its deployments; what this client holds is
   // a copy of the draft, and a version minted from it would run nowhere.
-  if (workflowWriteAuthority() === "host") {
-    return (
-      <div className="space-y-2" data-testid="workflow-publish-on-host">
-        {props.published ? (
-          <p className="text-xs">
-            {t("publishedAs")}{" "}
-            <code className="rounded bg-muted px-1 py-0.5">{props.published.toolName}</code>
-          </p>
-        ) : null}
-        <p className="text-[11px] text-muted-foreground">{t("onHost")}</p>
-      </div>
-    )
-  }
-  return <LocalPublishSection {...props} />
+  return workflowWriteAuthority() === "host" ? (
+    <HostPublishSection {...props} />
+  ) : (
+    <LocalPublishSection {...props} />
+  )
 }
 
 interface WorkflowPublishSectionProps {
@@ -117,12 +113,14 @@ interface WorkflowPublishSectionProps {
   published?: WorkflowPublication
   /** The editor holds edits the saved row does not have. */
   dirty?: boolean
+  /** The definition the editor last loaded or saved. */
+  savedWorkflow: VisualWorkflow
   /** The saved revision the editor holds. */
   savedAt?: number | null
   promotionGate?: WorkflowPromotionGatePolicy
   onPromotionGateChange?: (next: WorkflowPromotionGatePolicy) => void
-  /** Persist the editor; reports whether an edit landed during the write. */
-  saveDraft?: () => Promise<{ editedDuringSave: boolean; updatedAt: number }>
+  /** Persist the editor; reports the row written, and whether an edit landed during the write. */
+  saveDraft?: () => Promise<{ editedDuringSave: boolean; workflow: VisualWorkflow }>
   onPublicationChange: (
     published: WorkflowPublication | undefined,
     workflowInterface: WorkflowInterface | undefined,
@@ -163,8 +161,7 @@ function LocalPublishSection({
   const [error, setError] = useState<string | null>(null)
   const [conflict, setConflict] = useState<VisualWorkflow | null>(null)
   const [triggerFailure, setTriggerFailure] = useState<string | null>(null)
-  const [versionName, setVersionName] = useState("")
-  const [releaseNotes, setReleaseNotes] = useState("")
+  const [label, setLabel] = useState(EMPTY_VERSION_LABEL)
   const [filter, setFilter] = useState("")
   const [details, setDetails] = useState<WorkflowVersionDetails | null>(null)
   const [preflight, setPreflight] = useState<WorkflowPromotionPreflightReport | null>(null)
@@ -278,15 +275,13 @@ function LocalPublishSection({
           setError(t("changedWhileSaving"))
           return
         }
-        expectedUpdatedAt = saved.updatedAt
+        expectedUpdatedAt = saved.workflow.updatedAt
       }
       await publish(Date.now(), {
-        ...(versionName.trim() ? { versionName: versionName.trim() } : {}),
-        ...(releaseNotes.trim() ? { releaseNotes: releaseNotes.trim() } : {}),
+        ...versionLabelOptions(label),
         ...(expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt }),
       })
-      setVersionName("")
-      setReleaseNotes("")
+      setLabel(EMPTY_VERSION_LABEL)
     })
 
   const onPublishStaging = () =>
@@ -379,21 +374,7 @@ function LocalPublishSection({
   return (
     <div className="space-y-2" data-testid="workflow-publish-section">
       <p className="text-[11px] text-muted-foreground">{t("hint")}</p>
-      <div className="space-y-1.5">
-        <Input
-          value={versionName}
-          onChange={(event) => setVersionName(event.target.value)}
-          placeholder={t("versionNamePlaceholder")}
-          aria-label={t("versionName")}
-        />
-        <Textarea
-          value={releaseNotes}
-          onChange={(event) => setReleaseNotes(event.target.value)}
-          placeholder={t("releaseNotesPlaceholder")}
-          aria-label={t("releaseNotes")}
-          rows={3}
-        />
-      </div>
+      <PublishVersionFields value={label} onChange={setLabel} />
       {published ? (
         <div className="space-y-2">
           <p className="text-xs">

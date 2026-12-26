@@ -16,7 +16,7 @@ import {
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { addTagToWorkflows } from "@/lib/db/workflows"
+import { organizeAuthoredWorkflows } from "@/lib/workflow/remote/host-writes"
 import { useWorkflowLibraryStore } from "@/stores/workflow"
 import { isImeComposing } from "@/lib/ui/ime"
 
@@ -58,7 +58,9 @@ function TagBody({ ids, onDone }: { ids: string[]; onDone: () => void }) {
     if (busy || !trimmed) return
     setBusy(true)
     try {
-      await addTagToWorkflows(ids, trimmed)
+      await organizeAuthoredWorkflows(ids, ({ tags = [] }) =>
+        tags.includes(trimmed) ? undefined : { tags: [...tags, trimmed] }
+      )
       toast.success(t("added"))
       onDone()
     } catch {

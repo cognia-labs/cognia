@@ -21,7 +21,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { listFolders } from "@/lib/db/workflow-folders"
-import { moveWorkflowsToFolder } from "@/lib/db/workflows"
+import { organizeAuthoredWorkflows } from "@/lib/workflow/remote/host-writes"
 import { ROOT_FOLDER_ID, type WorkflowFolder } from "@/types/workflow/folder"
 import { useWorkflowLibraryStore } from "@/stores/workflow"
 
@@ -89,7 +89,7 @@ function MoveDialogBody({ ids, onDone }: { ids: string[]; onDone: () => void }) 
     if (busy) return
     setBusy(true)
     try {
-      await moveWorkflowsToFolder(ids, destination)
+      await organizeAuthoredWorkflows(ids, { folderId: destination })
       toast.success(t("moved", { count: ids.length }))
       onDone()
     } catch {

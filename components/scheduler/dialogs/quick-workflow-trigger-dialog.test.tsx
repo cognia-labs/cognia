@@ -9,8 +9,8 @@
 
 jest.mock("dexie-react-hooks", () => ({ useLiveQuery: () => [] }))
 jest.mock("@/lib/db/schema", () => ({ getDb: () => ({}) }))
-jest.mock("@/lib/db/workflows", () => ({
-  updateWorkflow: jest.fn().mockResolvedValue(undefined),
+jest.mock("@/lib/workflow/remote/host-writes", () => ({
+  updateAuthoredWorkflow: jest.fn().mockResolvedValue(undefined),
 }))
 jest.mock("sonner", () => ({ toast: { success: jest.fn() } }))
 jest.mock("../timezone-select", () => ({

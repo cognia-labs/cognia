@@ -129,11 +129,11 @@ describe("DataTableCatalog", () => {
     })
   })
 
-  it("maps all 59 companion tables and makes governed other tables discoverable", () => {
+  it("maps all 60 companion tables and makes governed other tables discoverable", () => {
     // ADR-0273 dropped the pet's remote-care companion mirror (5 tables):
     // the pet now runs only on the desktop and syncs nothing to a paired
     // device.
-    expect(COMPANION_SYNC_TABLES.size).toBe(59)
+    expect(COMPANION_SYNC_TABLES.size).toBe(60)
     // Cognia Sites (ADR-0084): a paired client reads the Host's Sites
     // read-only. Build output and archive bytes stay on the Host, and a
     // deleted Site's rows leave with their tombstones.
@@ -179,6 +179,7 @@ describe("DataTableCatalog", () => {
     // Conversation folders, so a paired device files its list into the Host's
     // sections. Writes travel back as `folder.*` HostState intents.
     expect(policyForTable("sessionFolders")?.syncPolicy.mode).toBe("companion-readonly")
+    expect(policyForTable("workflowFolders")?.syncPolicy.mode).toBe("companion-readonly")
     // Saved chat templates. The mobile composer's `/` menu reads the local
     // Dexie, so before this the phone offered nothing there.
     expect(COMPANION_SYNC_TABLES.has("chatTemplates")).toBe(true)

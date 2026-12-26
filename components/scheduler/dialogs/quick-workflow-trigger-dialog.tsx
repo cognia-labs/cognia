@@ -41,7 +41,7 @@ import {
 } from "@/components/ui/select"
 import { TimezoneSelect } from "../timezone-select"
 import { getDb } from "@/lib/db/schema"
-import { updateWorkflow } from "@/lib/db/workflows"
+import { updateAuthoredWorkflow } from "@/lib/workflow/remote/host-writes"
 import { isWorkflowReadOnly } from "@/lib/workflow/definition/read-only"
 import type { VisualWorkflow, WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
 
@@ -107,7 +107,7 @@ export function QuickWorkflowTriggerDialog({
   const t = useTranslations("scheduler")
   const save =
     saveDraft ??
-    ((workflowId: string, nodes: WorkflowNode[]) => updateWorkflow(workflowId, { nodes }))
+    ((workflowId: string, nodes: WorkflowNode[]) => updateAuthoredWorkflow(workflowId, { nodes }))
   const idGen =
     newNodeId ??
     (() => "trigger_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6))

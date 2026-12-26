@@ -372,6 +372,11 @@ fn default_tables() -> Vec<SyncTableDescriptor> {
             description: "Conversation folders (cursored on updatedAt; a deleted folder tombstones; writes travel back as folder.* HostState intents)".to_string(),
             has_tombstones: true,
         },
+        SyncTableDescriptor {
+            name: "workflowFolders".to_string(),
+            description: "Workflow library folders (cursored on updatedAt; a deleted folder tombstones; writes travel back as workflow_folder_* commands)".to_string(),
+            has_tombstones: true,
+        },
         // The Bot control plane. No `bot_*` read command exists, so sync is the
         // only way `/bots` renders anything at all on a paired device.
         SyncTableDescriptor {
@@ -478,6 +483,7 @@ mod tests {
         assert!(r.contains("workflowDeployments"));
         assert!(r.contains("executionRunBindings"));
         assert!(r.contains("sessionFolders"));
+        assert!(r.contains("workflowFolders"));
         assert!(r.contains("botDefinitions"));
         assert!(r.contains("botInstallations"));
         assert!(r.contains("botEventDeliveries"));

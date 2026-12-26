@@ -40,7 +40,7 @@ That stage determines how soon the client receives a table after pairing or resu
 | Triage the inbox | `connectorDrafts`, `outboundQueue`, `connectorHeartbeats`, `projects`, `botInstallations`, `botEventDeliveries` | `interactive` |
 | Browse issues | `labels`, `issueProjects`, `issues`, `issueEvents`, `issueRuns`, `issueCycles` | `background` |
 | Twins, characters and templates | `twinProfile`, `twins`, `twinDrafts`, `chatTemplates`, `templateDefinitions`, `templatePackages`, `templateInstances` | `background` |
-| Capabilities and connectors | `skills`, `plugins`, `mcpServers`, `memories`, `workflows`, `adapterInstances`, `platformIdentities`, `connectorCallbackBindings`, `workflowDeployments`, `terminalHistory` | `background` |
+| Capabilities and connectors | `skills`, `plugins`, `mcpServers`, `memories`, `workflowFolders`, `workflows`, `adapterInstances`, `platformIdentities`, `connectorCallbackBindings`, `workflowDeployments`, `terminalHistory` | `background` |
 | Agent teams and bots | `agentTeams`, `agentTeammates`, `agentTeamTasks`, `botDefinitions` | `background` |
 | Change something from the client | none: writes go through `mobileOutboundQueue`, and the next pull brings the Host's result back | n/a |
 
@@ -226,7 +226,7 @@ table: `goals` is `chatGoals`, `goalEvents` is `chatGoalEvents`, `plans` is `age
 | --- | --- | --- |
 | `critical` (6) | settings, characters, sessions, conversationOverrides, sessionState, sessionFolders | sessions → characters |
 | `interactive` (16) | messages, agentTasks, agentTaskAttempts, plans, goals, goalEvents, agentTeamBoard, executionRuns, workflowRuns, connectorDrafts, outboundQueue, projects, botInstallations, botEventDeliveries, executionRunBindings, connectorHeartbeats | agentTaskAttempts → agentTasks; goalEvents → goals; botEventDeliveries → botInstallations; executionRunBindings → executionRuns |
-| `background` (27) | skills, workflows, twinProfile, twins, twinDrafts, labels, issueProjects, issues, issueEvents, issueRuns, issueCycles, plugins, adapterInstances, platformIdentities, connectorCallbackBindings, workflowDeployments, memories, mcpServers, terminalHistory, chatTemplates, templateDefinitions, templatePackages, templateInstances, agentTeams, agentTeammates, agentTeamTasks, botDefinitions | twins → twinProfile; twinDrafts → twins; issueProjects → labels; issues → issueProjects; issueEvents, issueRuns, issueCycles → issues; platformIdentities, connectorCallbackBindings, workflowDeployments → adapterInstances; templateInstances → templateDefinitions + templatePackages; agentTeammates, agentTeamTasks → agentTeams |
+| `background` (28) | skills, workflowFolders, workflows, twinProfile, twins, twinDrafts, labels, issueProjects, issues, issueEvents, issueRuns, issueCycles, plugins, adapterInstances, platformIdentities, connectorCallbackBindings, workflowDeployments, memories, mcpServers, terminalHistory, chatTemplates, templateDefinitions, templatePackages, templateInstances, agentTeams, agentTeammates, agentTeamTasks, botDefinitions | twins → twinProfile; twinDrafts → twins; issueProjects → labels; issues → issueProjects; issueEvents, issueRuns, issueCycles → issues; platformIdentities, connectorCallbackBindings, workflowDeployments → adapterInstances; templateInstances → templateDefinitions + templatePackages; agentTeammates, agentTeamTasks → agentTeams |
 
 `runHandlerGraph` starts a table once the tables it names in `after` have finished, with at most
 `SYNC_MAX_CONCURRENT_PULLS = 6` pulls in flight per transport and Host (`withPullBudget`). An edge

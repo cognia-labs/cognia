@@ -17,7 +17,7 @@ import {
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { createFolder, renameFolder } from "@/lib/db/workflow-folders"
+import { createAuthoredFolder, renameAuthoredFolder } from "@/lib/workflow/remote/host-writes"
 import { useWorkflowLibraryStore } from "@/stores/workflow"
 import { isImeComposing } from "@/lib/ui/ime"
 
@@ -83,10 +83,10 @@ function FolderDialogBody({
     setBusy(true)
     try {
       if (isRename && renameId) {
-        await renameFolder(renameId, trimmed)
+        await renameAuthoredFolder(renameId, trimmed)
         toast.success(t("renamed"))
       } else if (parentId !== null) {
-        await createFolder({ name: trimmed, parentFolderId: parentId })
+        await createAuthoredFolder({ name: trimmed, parentFolderId: parentId })
         toast.success(t("created"))
       }
       onClose()

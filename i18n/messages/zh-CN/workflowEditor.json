@@ -254,7 +254,15 @@
       "publishVersion": "发布此版本",
       "stagingBadge": "Staging",
       "stagingSummary": "Staging 版本 v{sequence} · 修订 {revision}",
-      "onHost": "该工作流在已配对的 Host 上运行。请在此保存修改，然后到 Host 上发布。",
+      "host": {
+        "hint": "该工作流由已配对的 Host 运行并发布。未保存的修改会先保存并发送到 Host。Staging、版本历史、回滚和取消发布请在 Host 上操作。",
+        "pending": "Host 尚未收到最新修改，因此没有发布任何内容。修改仍在队列中，送达后请再次发布。",
+        "saveRefused": "Host 未接受最新修改，因此没有发布任何内容：{detail}",
+        "refused": "没有发布任何内容：{detail}",
+        "blocked": "Host 发现以下问题，无法发布：{detail}",
+        "changed": "Host 上的该工作流与此处不同，因此没有发布任何内容。等本设备同步完成后，请重新加载最新版本并确认。",
+        "consent": "需要先有人在 Host 上批准（代码 {code}），然后再点一次发布。"
+      },
       "savedElsewhere": "打开之后，该工作流又在其他地方保存过，因此没有发布任何内容。请先重新加载最新版本并确认。",
       "reloadLatest": "重新加载最新版本",
       "triggersNotRegistered": "变更已生效，但触发器未能更新：{error}",

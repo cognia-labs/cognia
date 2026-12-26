@@ -18,7 +18,7 @@ import {
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { setWorkflowTags } from "@/lib/db/workflows"
+import { organizeAuthoredWorkflows } from "@/lib/workflow/remote/host-writes"
 import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { isImeComposing } from "@/lib/ui/ime"
 
@@ -55,7 +55,7 @@ function TagsBody({ workflow, onClose }: { workflow: WorkflowRow; onClose: () =>
     if (busy) return
     setBusy(true)
     try {
-      await setWorkflowTags(workflow.id, parseTags(text))
+      await organizeAuthoredWorkflows([workflow.id], { tags: parseTags(text) })
       toast.success(t("tagsSaved"))
       onClose()
     } catch {

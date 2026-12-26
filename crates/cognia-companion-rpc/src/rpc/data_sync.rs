@@ -186,6 +186,9 @@ pub(super) const COMMANDS: &[&str] = &[
     "workflow_create",
     "workflow_update",
     "workflow_delete",
+    "workflow_publish",
+    "workflow_folder_upsert",
+    "workflow_folder_delete",
     "workflow_run_list",
     "workflow_preview_run",
     "workflow_run_events_list",
@@ -1131,6 +1134,9 @@ pub(super) async fn dispatch(
         | "workflow_create"
         | "workflow_update"
         | "workflow_delete"
+        | "workflow_publish"
+        | "workflow_folder_upsert"
+        | "workflow_folder_delete"
         | "workflow_run_list"
         // A paired editor's draft preview of this Host's saved copy (WF-10,
         // WF-15) and a paired run detail's step events, paged by the TS arm

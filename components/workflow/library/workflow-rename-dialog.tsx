@@ -16,7 +16,7 @@ import {
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { updateWorkflow } from "@/lib/db/workflows"
+import { updateAuthoredWorkflow } from "@/lib/workflow/remote/host-writes"
 import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { isImeComposing } from "@/lib/ui/ime"
 
@@ -48,7 +48,7 @@ function RenameBody({ workflow, onClose }: { workflow: WorkflowRow; onClose: () 
     if (busy || !trimmed) return
     setBusy(true)
     try {
-      await updateWorkflow(workflow.id, { name: trimmed })
+      await updateAuthoredWorkflow(workflow.id, { name: trimmed })
       toast.success(t("renamed"))
       onClose()
     } catch {

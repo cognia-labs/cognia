@@ -60,6 +60,8 @@ export const MOBILE_OUTBOUND_COMMANDS = [
   "workflow_create",
   "workflow_update",
   "workflow_delete",
+  "workflow_folder_upsert",
+  "workflow_folder_delete",
   "workflow_schedule_pause",
   "workflow_schedule_resume",
   // Durable result chunks for Host-issued interactive mobile steps. The same
