@@ -12,7 +12,7 @@ import { useHostApproval, type HostApproval } from "@/hooks/plugins/use-host-app
 import { openUrl } from "@/lib/native/opener"
 import {
   changeSignIn,
-  DiscoveryRequestError,
+  discoveryProblemOf,
   readDiscovery,
   type DiscoveryHostRef,
 } from "@/lib/plugin/discovery/client"
@@ -37,6 +37,7 @@ export type SignInProblem =
   /** The endpoint or its plugin is gone. */
   | "gone"
   | "failed"
+  | "unanswered"
 
 export type SignInStep =
   | { step: "ready" }
@@ -63,9 +64,6 @@ interface Attempt {
   stopped: boolean
   attemptId?: string
 }
-
-const problemOf = (error: unknown): SignInProblem =>
-  error instanceof DiscoveryRequestError ? error.code : "failed"
 
 export function useEndpointSignIn(
   host: DiscoveryHostRef,
@@ -110,7 +108,7 @@ export function useEndpointSignIn(
         if (attempt.stopped) return
         // The code is used up either way.
         attempt.stopped = true
-        setState({ step: "problem", problem: problemOf(error) })
+        setState({ step: "problem", problem: discoveryProblemOf(error) })
       }
     )
   }
@@ -199,7 +197,7 @@ export function useEndpointSignIn(
   }
 
   const start = () =>
-    void approval.run(begin, (error) => setState({ step: "problem", problem: problemOf(error) }))
+    void approval.run(begin, (error) => setState({ step: "problem", problem: discoveryProblemOf(error) }))
 
   return {
     state,

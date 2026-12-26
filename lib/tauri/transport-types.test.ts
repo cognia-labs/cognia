@@ -110,7 +110,13 @@ it("waits for a program or a server that a plugin endpoint may use for two minut
   expect(
     transportCommandTimeoutMs("plugin_api_invoke", { request: { api: "endpoint:list" } })
   ).toBe(30_000)
-  expect(transportCommandTimeoutMs("discovery_read", {})).toBe(150_000)
-  expect(transportCommandTimeoutMs("discovery_mutate", {})).toBe(150_000)
-  expect(transportCommandTimeoutMs("mcp_sign_in", {})).toBe(150_000)
+  for (const [command, slow, quick] of [
+    ["discovery_read", ["records", "worktree_sources"], ["overview", "cancel", "sign_in_status"]],
+    ["discovery_mutate", ["action_run", "remove"], ["add_prepare", "add_confirm"]],
+    ["mcp_sign_in", ["start", "complete"], ["cancel"]],
+  ] as const) {
+    for (const op of slow) expect(transportCommandTimeoutMs(command, { op })).toBe(150_000)
+    // A person waits in a dialog for these, also when the connection is lost.
+    for (const op of quick) expect(transportCommandTimeoutMs(command, { op })).toBe(30_000)
+  }
 })

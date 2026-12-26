@@ -69,9 +69,19 @@ import { registerDiscoverySource, unregisterDiscoverySourcesByPlugin } from "./r
 const manifest = {
   id: "demo",
   name: "Demo",
-  i18n: { locales: { "zh-CN": { trees: "工作树" } } },
+  i18n: {
+    locales: {
+      "zh-CN": { trees: "工作树", "tool.name": "小工具", saved: "已保存", other: "其他" },
+    },
+  },
   endpoints: [
-    { id: "cli", kind: "program", label: "Tool", program: { macos: "tool" } },
+    {
+      id: "cli",
+      kind: "program",
+      label: "Tool",
+      labelKey: "tool.name",
+      program: { macos: "tool" },
+    },
     { id: "service", kind: "mcp", label: "Service", tools: [] },
     { id: "unused", kind: "mcp", label: "Unused", tools: [] },
   ],
@@ -118,7 +128,7 @@ const target = (endpointId = "one", readId = "trees") => ({
 })
 const never = () => new AbortController().signal
 const read = (options = {}, endpointId = "one", readId = "trees") =>
-  readDiscoveryRecords(target(endpointId, readId), { signal: never(), ...options })
+  readDiscoveryRecords(target(endpointId, readId), { signal: never(), locale: "en", ...options })
 
 type Read = PluginDiscoveryAdapter["read"]
 const adapterRead = jest.fn<ReturnType<Read>, Parameters<Read>>()
@@ -366,6 +376,45 @@ describe("what the page lists", () => {
     await expect(discoveryOverview("en")).resolves.toMatchObject({ kinds: [], sources: [] })
   })
 
+  it("shows the plugin's own texts to each reader in their language, from one read", async () => {
+    mockGrants = [grant("one", { label: "Tool" }), grant("two", { label: "My tool" })]
+    adapterRead.mockResolvedValue(
+      answers(
+        tree("a", { detail: "saved", detailKey: "saved" }),
+        tree("b", { name: "Other", nameKey: "other", detail: "from the tool", detailKey: "gone" })
+      )
+    )
+    const shown = async (locale: string) =>
+      (await read({ locale })).records.map(({ name, detail }) => [name, detail])
+    await expect(shown("zh-CN")).resolves.toEqual([
+      ["a", "已保存"],
+      ["其他", "from the tool"],
+    ])
+    await expect(shown("en")).resolves.toEqual([
+      ["a", "saved"],
+      ["Other", "from the tool"],
+    ])
+    expect(adapterRead).toHaveBeenCalledTimes(1)
+    expect((await read()).records[0]).not.toHaveProperty("detailKey")
+
+    const names = async (locale: string) =>
+      (await discoveryOverview(locale)).sources.map(({ label }) => label)
+    await expect(names("zh-CN")).resolves.toEqual(["小工具", "My tool"])
+    await expect(names("en")).resolves.toEqual(["Tool", "My tool"])
+    await expect(
+      discoveryWorktreeSources(["/repo/a"], { signal: never(), locale: "zh-CN" })
+    ).resolves.toEqual([{ path: "/repo/a", labels: ["小工具", "My tool"] }])
+    await expect(
+      previewDiscoveryAction({
+        ...target(),
+        actionId: "forget",
+        recordId: "b",
+        deviceId: "phone",
+        locale: "zh-CN",
+      })
+    ).resolves.toMatchObject({ sourceLabel: "小工具", recordName: "其他" })
+  })
+
   it("names the tools that know a folder, without the reads that go further", async () => {
     mockGrants = [grant("one"), grant("two"), grant("away", { isThisHost: false })]
     adapterRead.mockImplementation(async ({ endpointId }) => {
@@ -373,12 +422,17 @@ describe("what the page lists", () => {
       return answers(tree("a"), tree("lost", { path: "/gone/x" }))
     })
     await expect(
-      discoveryWorktreeSources(["/link/a", "/repo/b", "/gone/x"], { signal: never() })
+      discoveryWorktreeSources(["/link/a", "/repo/b", "/gone/x"], {
+        signal: never(),
+        locale: "en",
+      })
     ).resolves.toEqual([{ path: "/link/a", labels: ["Tool one"] }])
     expect(adapterRead.mock.calls.map(([request]) => request.readId)).toEqual(["trees", "trees"])
     adapterRead.mockClear()
     mockPlatform = "windows"
-    await expect(discoveryWorktreeSources(["/repo/a"], { signal: never() })).resolves.toEqual([])
+    await expect(
+      discoveryWorktreeSources(["/repo/a"], { signal: never(), locale: "en" })
+    ).resolves.toEqual([])
     expect(adapterRead).not.toHaveBeenCalled()
   })
 })

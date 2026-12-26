@@ -42,7 +42,7 @@ beforeEach(() => {
 
 it("says where the sign-in is kept before the browser opens", async () => {
   show({ step: "ready" })
-  expect(screen.getByText(/kept on Studio. Demo never sees it/)).toBeInTheDocument()
+  expect(screen.getByText(/kept on Studio. The Demo plugin never sees it/)).toBeInTheDocument()
   await press("Open the browser")
   expect(mockSignIn.start).toHaveBeenCalled()
   await press("Later")
@@ -74,7 +74,8 @@ it.each([
   ["refused", /refused in the browser/],
   ["expired", /not finished in time/],
   ["gone", /no longer there/],
-  ["failed", /T3 Code did not accept/],
+  ["failed", /The log of Studio has the reason/],
+  ["unanswered", /did not answer/],
 ] as const)("says why it did not work: %s", async (problem, text) => {
   show({ step: "problem", problem })
   expect(screen.getByRole("alert")).toHaveTextContent(text)

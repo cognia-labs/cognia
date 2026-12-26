@@ -56,6 +56,13 @@ export class DiscoveryRequestError extends Error {
   }
 }
 
+/** `unanswered`: no result came back, so the Host may have no log of it either. */
+export type DiscoveryProblem = DiscoveryErrorCode | "unanswered"
+
+export function discoveryProblemOf(error: unknown): DiscoveryProblem {
+  return error instanceof DiscoveryRequestError ? error.code : "unanswered"
+}
+
 function unwrap<T>(answer: unknown): T {
   const result = answer as DiscoveryWireResult<T> | null | undefined
   if (result?.ok === true) return result.value
@@ -138,12 +145,13 @@ async function cancellableRead<T>(
 export function readDiscoveryRecordsOf(
   host: DiscoveryHostRef,
   target: { pluginId: string; endpointId: string; sourceId: string; readId: string },
-  options: { refresh?: boolean; signal?: AbortSignal } = {}
+  options: { locale: string; refresh?: boolean; signal?: AbortSignal }
 ): Promise<DiscoveryRecords> {
   return cancellableRead(host, options.signal, (requestId) =>
     readDiscovery(host, {
       op: "records",
       requestId,
+      locale: options.locale,
       ...target,
       ...(options.refresh ? { refresh: true } : {}),
     })
@@ -154,10 +162,11 @@ export function readDiscoveryRecordsOf(
 export async function readWorktreeSources(
   host: DiscoveryHostRef,
   paths: string[],
+  locale: string,
   signal?: AbortSignal
 ): Promise<Map<string, string[]>> {
   const known = await cancellableRead(host, signal, (requestId) =>
-    readDiscovery(host, { op: "worktree_sources", requestId, paths })
+    readDiscovery(host, { op: "worktree_sources", requestId, locale, paths })
   )
   return new Map(known.map(({ path, labels }) => [path, labels]))
 }

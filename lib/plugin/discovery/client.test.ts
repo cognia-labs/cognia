@@ -22,6 +22,7 @@ jest.mock("./host-rpc", () => ({
 import {
   changeDiscovery,
   changeSignIn,
+  discoveryProblemOf,
   forgetDiscoveryLeases,
   readDiscovery,
   readDiscoveryRecordsOf,
@@ -98,6 +99,15 @@ it("rejects with the code of the Host, and with `failed` for anything else", asy
   })
 })
 
+it("knows a problem that the Host reported from no answer at all", async () => {
+  mockCall.mockResolvedValue({ ok: false, error: { code: "gone" } })
+  const reported = await readDiscovery("host", { op: "overview", locale: "en" }).catch((e) => e)
+  expect(discoveryProblemOf(reported)).toBe("gone")
+  mockCall.mockRejectedValue(new Error("offline"))
+  const lost = await readDiscovery("host", { op: "overview", locale: "en" }).catch((e) => e)
+  expect(discoveryProblemOf(lost)).toBe("unanswered")
+})
+
 it("stops the read on the Host when the page goes", async () => {
   const page = new AbortController()
   mockCall.mockImplementation(async (_command, request) => {
@@ -105,19 +115,28 @@ it("stops the read on the Host when the page goes", async () => {
     return ok({ records: [], complete: true })
   })
   await expect(
-    readDiscoveryRecordsOf("host", target, { refresh: true, signal: page.signal })
+    readDiscoveryRecordsOf("host", target, { locale: "en", refresh: true, signal: page.signal })
   ).rejects.toThrow()
   const [read, cancel] = mockCall.mock.calls.map(([, request]) => request)
-  expect(read).toEqual({ op: "records", requestId: expect.any(String), refresh: true, ...target })
+  expect(read).toEqual({
+    op: "records",
+    requestId: expect.any(String),
+    locale: "en",
+    refresh: true,
+    ...target,
+  })
   expect(cancel).toEqual({ op: "cancel", requestId: read.requestId })
   mockCall.mockClear()
-  await expect(readDiscoveryRecordsOf("host", target, { signal: page.signal })).rejects.toThrow()
+  await expect(
+    readDiscoveryRecordsOf("host", target, { locale: "en", signal: page.signal })
+  ).rejects.toThrow()
   expect(mockCall).not.toHaveBeenCalled()
 })
 
 it("maps folders to the tools that know them", async () => {
   mockCall.mockResolvedValue(ok([{ path: "/a", labels: ["Tool"] }]))
-  await expect(readWorktreeSources("host", ["/a", "/b"])).resolves.toEqual(
+  await expect(readWorktreeSources("host", ["/a", "/b"], "en")).resolves.toEqual(
     new Map([["/a", ["Tool"]]])
   )
+  expect(mockCall.mock.calls[0][1]).toMatchObject({ paths: ["/a", "/b"], locale: "en" })
 })

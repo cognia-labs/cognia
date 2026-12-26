@@ -5,6 +5,7 @@
  * real paths, so a badge means the same folder and not just the same name.
  */
 
+import { useLocale } from "next-intl"
 import { useEffect, useMemo, useState } from "react"
 
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
@@ -38,6 +39,7 @@ const NONE: ReadonlyMap<string, string[]> = new Map()
 /** The names of the tools by path. Empty until, and unless, the Host answers. */
 export function useWorktreeSources(paths: readonly string[] | null): ReadonlyMap<string, string[]> {
   const host = useActiveDiscoveryHost()
+  const locale = useLocale()
   // The list makes a new array for each render of the same rows.
   const key = useMemo(
     () => (paths?.length ? JSON.stringify(paths.slice(0, MAX_WORKTREE_PATHS)) : null),
@@ -48,13 +50,13 @@ export function useWorktreeSources(paths: readonly string[] | null): ReadonlyMap
   useEffect(() => {
     if (host === undefined || key === null) return
     const page = new AbortController()
-    readWorktreeSources(host, JSON.parse(key) as string[], page.signal).then(
+    readWorktreeSources(host, JSON.parse(key) as string[], locale, page.signal).then(
       (labels) => !page.signal.aborted && setFound({ key, labels }),
       // A badge that is missing takes nothing away from the list.
       () => undefined
     )
     return () => page.abort()
-  }, [host, key])
+  }, [host, key, locale])
 
   return host !== undefined && found?.key === key ? found.labels : NONE
 }

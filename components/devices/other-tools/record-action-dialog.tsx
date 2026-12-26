@@ -33,7 +33,7 @@ import { useHostApproval } from "@/hooks/plugins/use-host-approval"
 import type { FoundOrigin } from "@/lib/devices/discovery-view"
 import {
   changeDiscovery,
-  DiscoveryRequestError,
+  discoveryProblemOf,
   readDiscovery,
   type DiscoveryHostRef,
 } from "@/lib/plugin/discovery/client"
@@ -61,9 +61,9 @@ export function RecordActionDialog({
   const [preview, setPreview] = useState<DiscoveryActionPreview | null>(null)
 
   const onError = (error: unknown) => {
-    const code = error instanceof DiscoveryRequestError ? error.code : "failed"
+    const code = discoveryProblemOf(error)
     toast.error(t(code, { action: action.label, host: hostName }))
-    onClose(code === "failed" && preview !== null)
+    onClose((code === "failed" || code === "unanswered") && preview !== null)
   }
 
   const run = (token: string) =>

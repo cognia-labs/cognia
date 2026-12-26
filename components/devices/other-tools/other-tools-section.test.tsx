@@ -14,7 +14,7 @@ jest.mock("next/dynamic", () => () => {
 const mockRecords = jest.fn()
 const mockChange = jest.fn()
 jest.mock("@/lib/plugin/discovery/client", () => ({
-  DiscoveryRequestError: class extends Error {},
+  ...jest.requireActual("@/lib/plugin/discovery/client"),
   readDiscoveryRecordsOf: (...args: unknown[]) => mockRecords(...args),
   changeDiscovery: (...args: unknown[]) => mockChange(...args),
 }))
@@ -224,6 +224,18 @@ it("removes a source after a question that says what stays", async () => {
     endpointId: "t3-1",
   })
   await waitFor(() => expect(mockToast.success).toHaveBeenCalledWith("T3 Code was removed."))
+  expect(reload).toHaveBeenCalled()
+})
+
+it("says that a source may still be there when the Host did not answer", async () => {
+  mockChange.mockRejectedValueOnce(new Error("offline"))
+  await show()
+  await press(/^T3 Code, sign-in needed/)
+  await userEvent.click(screen.getByRole("menuitem", { name: "Remove…" }))
+  await press("Remove")
+  await waitFor(() =>
+    expect(mockToast.error).toHaveBeenCalledWith(expect.stringContaining("did not answer"))
+  )
   expect(reload).toHaveBeenCalled()
 })
 

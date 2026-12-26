@@ -87,14 +87,17 @@ export function handleDiscoveryRead(
       case "overview":
         return discoveryOverview(request.locale)
       case "records": {
-        const { pluginId, endpointId, sourceId, readId, refresh } = request
+        const { pluginId, endpointId, sourceId, readId, locale, refresh } = request
         return cancellable(deviceId, request.requestId, (signal) =>
-          readDiscoveryRecords({ pluginId, endpointId, sourceId, readId }, { signal, refresh })
+          readDiscoveryRecords(
+            { pluginId, endpointId, sourceId, readId },
+            { signal, locale, refresh }
+          )
         )
       }
       case "worktree_sources":
         return cancellable(deviceId, request.requestId, (signal) =>
-          discoveryWorktreeSources(request.paths, { signal })
+          discoveryWorktreeSources(request.paths, { signal, locale: request.locale })
         )
       case "cancel":
         open.get(JSON.stringify([deviceId, request.requestId]))?.abort()

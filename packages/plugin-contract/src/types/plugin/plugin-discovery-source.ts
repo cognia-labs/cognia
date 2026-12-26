@@ -63,8 +63,15 @@ interface DiscoveryRecordBase {
   /** Stable within the source. Not shown. */
   id: string
   name: string
+  /**
+   * A key of the manifest's `i18n`, for a name or a detail that the plugin wrote
+   * itself. The Host keeps one answer for readers of every language, so
+   * `ctx.i18n.t` would put the language of the Host in it.
+   */
+  nameKey?: string
   /** One short line, such as "saved, not connected". */
   detail?: string
+  detailKey?: string
 }
 
 export type DiscoveryRecord = DiscoveryRecordBase &

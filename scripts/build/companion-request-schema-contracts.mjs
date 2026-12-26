@@ -929,12 +929,14 @@ const schemas = {
     z.object({
       op: z.literal("records"),
       requestId: discoveryId,
+      locale: discoveryLocale,
       refresh: z.boolean().optional(),
       ...discoveryReadTarget,
     }),
     z.object({
       op: z.literal("worktree_sources"),
       requestId: discoveryId,
+      locale: discoveryLocale,
       paths: z.array(z.string().min(1).max(4096)).max(500),
     }),
     z.object({ op: z.literal("cancel"), requestId: discoveryId }),

@@ -762,11 +762,16 @@ export class McpRuntimeGateway {
         lastError = new Error("MCP connect aborted")
         break
       }
+      // `open` ends the connection with its signal. Later callers share this
+      // connection, so the signal of the first one ends only the connecting.
+      const connecting = new AbortController()
+      const stopConnecting = () => connecting.abort(input.signal?.reason)
+      input.signal?.addEventListener("abort", stopConnecting, { once: true })
       try {
         const opened = await this.semaphore.run(() =>
           withTimeout(
             this.open(input.server, {
-              signal: input.signal,
+              signal: connecting.signal,
               authProvider: input.authProvider,
               clientInfo: input.clientInfo,
               surface: input.surface,
@@ -792,6 +797,8 @@ export class McpRuntimeGateway {
       } catch (error) {
         lastError = error
         if (input.signal?.aborted || isExplicitUnauthorized(error)) break
+      } finally {
+        input.signal?.removeEventListener("abort", stopConnecting)
       }
     }
     const errorCode = classifyMcpError(lastError)

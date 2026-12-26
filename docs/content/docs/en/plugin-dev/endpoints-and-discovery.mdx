@@ -208,6 +208,10 @@ for it.
   `localai`, `jan`, `textgenwebui`, `koboldcpp` or `tabbyapi`, adding the service
   takes one click. Without it, Cognia opens its form with the address filled in.
 - Do not say that a host is online because a tool has saved it.
+- For a `name` or `detail` that you wrote yourself, add `nameKey` or `detailKey`
+  with a key of the manifest's `i18n`, and keep the English text beside it. One
+  answer serves readers of every language, so do not use `ctx.i18n.t` here: it
+  gives the language of the Host.
 
 Cognia treats records as text of a stranger. It takes at most 500, drops rows
 without what their kind needs, and removes control characters.

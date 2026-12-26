@@ -141,7 +141,7 @@ impl CommandDescriptor {
     pub fn receipt_policy(&self) -> CommandReceiptPolicy {
         if (matches!(
             self.resource.as_str(),
-            "sandbox.managed_desktop.result" | "connector.lark.auth"
+            "sandbox.managed_desktop.result" | "connector.lark.auth" | "plugin.endpoint.sign_in"
         ) || matches!(
             self.arm.as_str(),
             "connectors_matrix_crypto_backup" | "connectors_matrix_crypto_verification"
@@ -408,6 +408,13 @@ mod tests {
             descriptor("agent_send").unwrap().receipt_policy(),
             CommandReceiptPolicy::Replay
         );
+    }
+
+    #[test]
+    fn access_tokens_of_plugin_endpoints_never_enter_generic_receipts() {
+        let command = descriptor("plugin_endpoint_sign_in").unwrap();
+        assert_eq!(command.receipt_policy(), CommandReceiptPolicy::HostSemantic);
+        assert_eq!(command.transports, vec![CommandTransport::Internal]);
     }
 
     #[test]

@@ -9,6 +9,7 @@
 import type { McpServer } from "@cognia/agent-config-types"
 import type { PluginEndpointCallOptions } from "@cognia/plugin-contract/types/plugin/plugin-endpoint"
 import type { PersonalEgressContext } from "@/lib/execution/personal-egress"
+import { loggers } from "@/lib/plugin/core/logger"
 import { invokePluginApi } from "@/lib/plugin/core/transport"
 
 import { endpointError } from "./errors"
@@ -17,9 +18,36 @@ import { endpointAccessToken, noteSignInNeeded } from "./sign-in"
 const API = "endpoint:callTool"
 const DEFAULT_TIMEOUT_MS = 20_000
 const MAX_TIMEOUT_MS = 120_000
+export const IDLE_CLOSE_MS = 60_000
 
 export function endpointServerId(endpointId: string): string {
   return `endpoint:${endpointId}`
+}
+
+const calls = new Map<string, number>()
+const idle = new Map<string, ReturnType<typeof setTimeout>>()
+
+/**
+ * Counts a call. The connection closes a minute after the last one, or at once
+ * when that one failed: a service that started again does not know the session.
+ */
+function beginCall(endpointId: string, close: () => Promise<void>) {
+  clearTimeout(idle.get(endpointId))
+  idle.delete(endpointId)
+  calls.set(endpointId, (calls.get(endpointId) ?? 0) + 1)
+  return async (failed: boolean) => {
+    const others = (calls.get(endpointId) ?? 1) - 1
+    if (others > 0) return void calls.set(endpointId, others)
+    calls.delete(endpointId)
+    if (failed) return close().catch(() => undefined)
+    const timer = setTimeout(() => {
+      idle.delete(endpointId)
+      void close().catch(() => undefined)
+    }, IDLE_CLOSE_MS)
+    // A Host that stops does not wait for this.
+    ;(timer as { unref?: () => void }).unref?.()
+    idle.set(endpointId, timer)
+  }
 }
 
 interface AuthorizedTool {
@@ -72,6 +100,10 @@ export async function callEndpointTool(
     await import("@/lib/mcp/runtime-gateway")
   const token = await endpointAccessToken(pluginId, endpointId)
   const deadlineMs = Math.min(options.timeoutMs ?? DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS)
+  const endCall = beginCall(endpointId, () =>
+    defaultMcpRuntimeGateway.closeServer(endpointServerId(endpointId))
+  )
+  let failed = false
   let result: Awaited<ReturnType<typeof defaultMcpRuntimeGateway.invoke>>
   try {
     result = await defaultMcpRuntimeGateway.invoke({
@@ -115,9 +147,15 @@ export async function callEndpointTool(
     if (code === "blocked") {
       throw endpointError(pluginId, API, "PERMISSION_DENIED", "the call was refused")
     }
+    failed = true
     // The text of a connection error can hold the address, which the plugin
-    // must not learn.
+    // must not learn. The log of the Host has it.
+    loggers.manager.warn(
+      `[endpoints] ${pluginId} could not call ${tool}: ${String(error).slice(0, 300)}`
+    )
     throw endpointError(pluginId, API, "UNAVAILABLE", "the service did not answer")
+  } finally {
+    await endCall(failed)
   }
   noteSignInNeeded(endpointId, false)
   const text = textOf(result.content)

@@ -13,6 +13,7 @@ describe("what an adapter returned", () => {
       { kind: "project", id: "c", name: "p", path: "C:\\repo", place: "another-host" },
       { kind: "host", id: "d", name: "h", sshAlias: "box", platform: "linux", detail: "saved" },
       { kind: "environment", id: "e", name: "e", toolVersion: "1.2.3" },
+      { kind: "host", id: "f", name: "o", nameKey: "other", detail: "saved", detailKey: "saved" },
     ]
     expect(check(records)).toEqual({ records, complete: true })
   })

@@ -64,7 +64,15 @@ function checkRecord(
   const row = raw as Record<string, unknown>
   const name = plainLine(row.name)
   if (typeof row.id !== "string" || !row.id || row.id.length > MAX_ID || !name) return null
-  const base = { id: row.id, name, ...defined({ detail: plainLine(row.detail) }) }
+  const base = {
+    id: row.id,
+    name,
+    ...defined({
+      nameKey: plainLine(row.nameKey),
+      detail: plainLine(row.detail),
+      detailKey: plainLine(row.detailKey),
+    }),
+  }
   switch (row.kind as DiscoveryRecordKind) {
     case "service": {
       const given = Array.isArray(row.models) ? row.models : []

@@ -160,6 +160,75 @@
         "additionalProperties": false
       }
     },
+    "agent_task_comment": {
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "agentId",
+          "taskId",
+          "text",
+          "adminLease"
+        ],
+        "properties": {
+          "agentId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "taskId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "agent_task_move": {
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "agentId",
+          "taskId",
+          "to",
+          "adminLease"
+        ],
+        "properties": {
+          "agentId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "taskId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "to": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "paused",
+              "completed",
+              "failed",
+              "cancelled"
+            ]
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
     "agent_task_pause": {
       "inputSchemaSource": "contract",
       "inputSchema": {
@@ -610,6 +679,676 @@
           }
         },
         "additionalProperties": false
+      }
+    },
+    "bot_installation_mutate": {
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "operationId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "operation": {
+                "type": "string",
+                "const": "install"
+              },
+              "definitionId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "version": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "scope": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "account",
+                      "workspace",
+                      "project"
+                    ]
+                  },
+                  "workspaceId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "projectId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "additionalProperties": false
+              },
+              "config": {
+                "type": "object",
+                "additionalProperties": {},
+                "example": {}
+              },
+              "credentialBindings": {
+                "type": "object",
+                "additionalProperties": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "integrationAccountId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256
+                        }
+                      },
+                      "required": [
+                        "integrationAccountId"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "adapterId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256
+                        }
+                      },
+                      "required": [
+                        "adapterId"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "example": {}
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "triggerOverrides": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "boolean"
+                },
+                "example": {}
+              },
+              "policyGrant": {
+                "type": "object",
+                "properties": {
+                  "maxAuthority": {
+                    "type": "string",
+                    "enum": [
+                      "acceptEdits",
+                      "bypassPermissions"
+                    ]
+                  },
+                  "maxAutonomy": {
+                    "type": "string",
+                    "enum": [
+                      "confirm",
+                      "autopilot"
+                    ]
+                  },
+                  "requireApprovalForWrites": {
+                    "type": "boolean"
+                  },
+                  "permissionProfile": {
+                    "type": "object",
+                    "properties": {
+                      "workspace": {
+                        "type": "string",
+                        "enum": [
+                          "sandbox",
+                          "ask",
+                          "deny"
+                        ]
+                      },
+                      "outbound": {
+                        "type": "string",
+                        "enum": [
+                          "ask",
+                          "deny"
+                        ]
+                      },
+                      "secrets": {
+                        "type": "string",
+                        "enum": [
+                          "ask",
+                          "deny"
+                        ]
+                      },
+                      "hostConfig": {
+                        "type": "string",
+                        "enum": [
+                          "ask",
+                          "deny"
+                        ]
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "maxAuthority",
+                  "maxAutonomy",
+                  "requireApprovalForWrites"
+                ],
+                "additionalProperties": false
+              },
+              "paused": {
+                "type": "boolean"
+              },
+              "triggerInputSlots": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "example": {}
+              },
+              "adminLease": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "operationId",
+              "operation",
+              "definitionId",
+              "version",
+              "scope",
+              "adminLease"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "operationId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "operation": {
+                "type": "string",
+                "const": "config"
+              },
+              "installationId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "config": {
+                "type": "object",
+                "additionalProperties": {},
+                "example": {}
+              },
+              "policyGrant": {
+                "type": "object",
+                "properties": {
+                  "maxAuthority": {
+                    "type": "string",
+                    "enum": [
+                      "acceptEdits",
+                      "bypassPermissions"
+                    ]
+                  },
+                  "maxAutonomy": {
+                    "type": "string",
+                    "enum": [
+                      "confirm",
+                      "autopilot"
+                    ]
+                  },
+                  "requireApprovalForWrites": {
+                    "type": "boolean"
+                  },
+                  "permissionProfile": {
+                    "type": "object",
+                    "properties": {
+                      "workspace": {
+                        "type": "string",
+                        "enum": [
+                          "sandbox",
+                          "ask",
+                          "deny"
+                        ]
+                      },
+                      "outbound": {
+                        "type": "string",
+                        "enum": [
+                          "ask",
+                          "deny"
+                        ]
+                      },
+                      "secrets": {
+                        "type": "string",
+                        "enum": [
+                          "ask",
+                          "deny"
+                        ]
+                      },
+                      "hostConfig": {
+                        "type": "string",
+                        "enum": [
+                          "ask",
+                          "deny"
+                        ]
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "maxAuthority",
+                  "maxAutonomy",
+                  "requireApprovalForWrites"
+                ],
+                "additionalProperties": false
+              },
+              "adminLease": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "operationId",
+              "operation",
+              "installationId",
+              "config",
+              "adminLease"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "operationId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "operation": {
+                "type": "string",
+                "const": "bind"
+              },
+              "installationId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "slotId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "binding": {
+                "anyOf": [
+                  {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "integrationAccountId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256
+                          }
+                        },
+                        "required": [
+                          "integrationAccountId"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "adapterId": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256
+                          }
+                        },
+                        "required": [
+                          "adapterId"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "adminLease": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "operationId",
+              "operation",
+              "installationId",
+              "slotId",
+              "binding",
+              "adminLease"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "operationId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "operation": {
+                "type": "string",
+                "const": "set_enabled"
+              },
+              "installationId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "adminLease": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "operationId",
+              "operation",
+              "installationId",
+              "enabled",
+              "adminLease"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "operationId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "operation": {
+                "type": "string",
+                "const": "uninstall"
+              },
+              "installationId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "adminLease": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "operationId",
+              "operation",
+              "installationId",
+              "adminLease"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "operationId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "operation": {
+                "type": "string",
+                "const": "execution_route"
+              },
+              "installationId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "route": {
+                "description": "How the installation's external agents reach a model; null restores the default.",
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "mode": {
+                        "type": "string",
+                        "const": "gateway"
+                      },
+                      "providerId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256
+                      },
+                      "modelId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256
+                      },
+                      "accountId": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "minLength": 1,
+                        "maxLength": 256
+                      }
+                    },
+                    "required": [
+                      "mode",
+                      "providerId",
+                      "modelId"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "mode": {
+                        "type": "string",
+                        "const": "native"
+                      }
+                    },
+                    "required": [
+                      "mode"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "adminLease": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "operationId",
+              "operation",
+              "installationId",
+              "route",
+              "adminLease"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "operationId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "operation": {
+                "type": "string",
+                "const": "outbound_recipients"
+              },
+              "installationId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "recipients": {
+                "description": "Recipients the installation may deliver to with nobody watching (ADR-0239), written by a person; an empty list clears it.",
+                "type": "array",
+                "maxItems": 500,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "recipient": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "conversation",
+                            "person",
+                            "mail",
+                            "repository",
+                            "site"
+                          ]
+                        },
+                        "channel": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 512
+                        },
+                        "recipient": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 512
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "channel",
+                        "recipient"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "addedAt": {
+                      "type": "number"
+                    },
+                    "addedBy": {
+                      "type": "string",
+                      "const": "local-user"
+                    }
+                  },
+                  "required": [
+                    "recipient",
+                    "addedAt",
+                    "addedBy"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "adminLease": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "operationId",
+              "operation",
+              "installationId",
+              "recipients",
+              "adminLease"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "operation": {
+                "const": "automation"
+              },
+              "operationId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "installationId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "action": {
+                "enum": [
+                  "pause",
+                  "resume",
+                  "cancel"
+                ]
+              },
+              "deliveryId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "adminLease": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "operation",
+              "operationId",
+              "installationId",
+              "action"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "operation": {
+                "const": "input_slot"
+              },
+              "operationId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "installationId": {
+                "type": "string"
+              },
+              "triggerId": {
+                "type": "string"
+              },
+              "slotId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "adminLease": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "operation",
+              "operationId",
+              "installationId",
+              "triggerId",
+              "slotId"
+            ],
+            "additionalProperties": false
+          }
+        ]
       }
     },
     "bot_trigger_set_armed": {
@@ -2891,6 +3630,140 @@
                 ]
               }
             ]
+          }
+        ]
+      }
+    },
+    "discovery_mutate": {
+      "inputSchemaSource": "zod-contract",
+      "inputSchema": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "op": {
+                "type": "string",
+                "const": "add_prepare"
+              },
+              "pluginId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "declarationId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "value": {
+                "type": "string",
+                "maxLength": 4096
+              },
+              "replaces": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "locale": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 35
+              },
+              "adminLease": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "op",
+              "pluginId",
+              "declarationId",
+              "locale",
+              "adminLease"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "op": {
+                "type": "string",
+                "const": "add_confirm"
+              },
+              "token": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "label": {
+                "type": "string",
+                "maxLength": 200
+              },
+              "adminLease": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "op",
+              "token",
+              "adminLease"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "op": {
+                "type": "string",
+                "const": "remove"
+              },
+              "pluginId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "endpointId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "adminLease": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "op",
+              "pluginId",
+              "endpointId",
+              "adminLease"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "op": {
+                "type": "string",
+                "const": "action_run"
+              },
+              "token": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "adminLease": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "op",
+              "token",
+              "adminLease"
+            ],
+            "additionalProperties": false
           }
         ]
       }
@@ -7229,6 +8102,144 @@
           }
         },
         "additionalProperties": false
+      }
+    },
+    "mcp_sign_in": {
+      "inputSchemaSource": "zod-contract",
+      "inputSchema": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "op": {
+                "type": "string",
+                "const": "start"
+              },
+              "pluginId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "endpointId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "callback": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "loopback"
+                      },
+                      "url": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "url"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "public"
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "adminLease": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "op",
+              "pluginId",
+              "endpointId",
+              "callback",
+              "adminLease"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "op": {
+                "type": "string",
+                "const": "complete"
+              },
+              "attemptId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "code": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8192
+              },
+              "state": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "iss": {
+                "type": "string",
+                "maxLength": 2048
+              },
+              "adminLease": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "op",
+              "attemptId",
+              "code",
+              "state",
+              "adminLease"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "op": {
+                "type": "string",
+                "const": "cancel"
+              },
+              "attemptId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "adminLease": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "op",
+              "attemptId",
+              "adminLease"
+            ],
+            "additionalProperties": false
+          }
+        ]
       }
     },
     "memory_forget": {
@@ -11930,6 +12941,768 @@
           }
         },
         "additionalProperties": false
+      }
+    },
+    "twin_profile_update": {
+      "inputSchemaSource": "zod-contract",
+      "inputSchema": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "twinId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "op": {
+                "type": "string",
+                "const": "setVoiceSummary"
+              },
+              "voiceSummary": {
+                "type": "string"
+              },
+              "adminLease": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "twinId",
+              "op",
+              "voiceSummary",
+              "adminLease"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "twinId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "op": {
+                "type": "string",
+                "const": "reset"
+              },
+              "adminLease": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "twinId",
+              "op",
+              "adminLease"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "twinId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "op": {
+                "type": "string",
+                "const": "addEntity"
+              },
+              "entity": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "aliases": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": [
+                      "person",
+                      "team",
+                      "project",
+                      "system",
+                      "concept"
+                    ]
+                  },
+                  "relation": {
+                    "type": "string"
+                  },
+                  "firstSeenChunkId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "pinned": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "name",
+                  "aliases",
+                  "role",
+                  "firstSeenChunkId"
+                ],
+                "additionalProperties": false
+              },
+              "adminLease": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "twinId",
+              "op",
+              "entity",
+              "adminLease"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "twinId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "op": {
+                "type": "string",
+                "const": "updateEntity"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "entity": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "aliases": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": [
+                      "person",
+                      "team",
+                      "project",
+                      "system",
+                      "concept"
+                    ]
+                  },
+                  "relation": {
+                    "type": "string"
+                  },
+                  "firstSeenChunkId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "pinned": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "name",
+                  "aliases",
+                  "role",
+                  "firstSeenChunkId"
+                ],
+                "additionalProperties": false
+              },
+              "adminLease": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "twinId",
+              "op",
+              "name",
+              "entity",
+              "adminLease"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "twinId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "op": {
+                "type": "string",
+                "const": "removeEntity"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "adminLease": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "twinId",
+              "op",
+              "name",
+              "adminLease"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "twinId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "op": {
+                "type": "string",
+                "const": "setEntityPinned"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "pinned": {
+                "type": "boolean"
+              },
+              "adminLease": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "twinId",
+              "op",
+              "name",
+              "pinned",
+              "adminLease"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "twinId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "op": {
+                "type": "string",
+                "const": "addPlaybook"
+              },
+              "playbook": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "trigger": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "steps": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "order": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "action": {
+                          "type": "string"
+                        },
+                        "rationale": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "order",
+                        "action"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "examples": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "sourceChunkIds": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "outcome": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "sourceChunkIds",
+                        "outcome"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "confidence": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "promotedToSkillId": {
+                    "type": "string"
+                  },
+                  "pinned": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "id",
+                  "title",
+                  "trigger",
+                  "steps",
+                  "examples",
+                  "confidence"
+                ],
+                "additionalProperties": false
+              },
+              "adminLease": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "twinId",
+              "op",
+              "playbook",
+              "adminLease"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "twinId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "op": {
+                "type": "string",
+                "const": "updatePlaybook"
+              },
+              "playbookId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "playbook": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "trigger": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "steps": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "order": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "action": {
+                          "type": "string"
+                        },
+                        "rationale": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "order",
+                        "action"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "examples": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "sourceChunkIds": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "outcome": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "sourceChunkIds",
+                        "outcome"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "confidence": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "promotedToSkillId": {
+                    "type": "string"
+                  },
+                  "pinned": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "id",
+                  "title",
+                  "trigger",
+                  "steps",
+                  "examples",
+                  "confidence"
+                ],
+                "additionalProperties": false
+              },
+              "adminLease": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "twinId",
+              "op",
+              "playbookId",
+              "playbook",
+              "adminLease"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "twinId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "op": {
+                "type": "string",
+                "const": "removePlaybook"
+              },
+              "playbookId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "adminLease": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "twinId",
+              "op",
+              "playbookId",
+              "adminLease"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "twinId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "op": {
+                "type": "string",
+                "const": "setPlaybookPinned"
+              },
+              "playbookId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "pinned": {
+                "type": "boolean"
+              },
+              "adminLease": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "twinId",
+              "op",
+              "playbookId",
+              "pinned",
+              "adminLease"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "twinId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "op": {
+                "type": "string",
+                "const": "addStyleSample"
+              },
+              "sample": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "contextLabel": {
+                    "type": "string"
+                  },
+                  "original": {
+                    "type": "string"
+                  },
+                  "summary": {
+                    "type": "string"
+                  },
+                  "sourceChunkId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "tone": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "addedAt": {
+                    "type": "number"
+                  },
+                  "addedBy": {
+                    "type": "string",
+                    "enum": [
+                      "distill",
+                      "manual"
+                    ]
+                  },
+                  "embedding": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    }
+                  },
+                  "pinned": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "id",
+                  "contextLabel",
+                  "original",
+                  "summary",
+                  "sourceChunkId",
+                  "tone",
+                  "addedAt",
+                  "addedBy"
+                ],
+                "additionalProperties": false
+              },
+              "adminLease": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "twinId",
+              "op",
+              "sample",
+              "adminLease"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "twinId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "op": {
+                "type": "string",
+                "const": "updateStyleSample"
+              },
+              "sampleId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "sample": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "contextLabel": {
+                    "type": "string"
+                  },
+                  "original": {
+                    "type": "string"
+                  },
+                  "summary": {
+                    "type": "string"
+                  },
+                  "sourceChunkId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "tone": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "addedAt": {
+                    "type": "number"
+                  },
+                  "addedBy": {
+                    "type": "string",
+                    "enum": [
+                      "distill",
+                      "manual"
+                    ]
+                  },
+                  "embedding": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    }
+                  },
+                  "pinned": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "id",
+                  "contextLabel",
+                  "original",
+                  "summary",
+                  "sourceChunkId",
+                  "tone",
+                  "addedAt",
+                  "addedBy"
+                ],
+                "additionalProperties": false
+              },
+              "adminLease": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "twinId",
+              "op",
+              "sampleId",
+              "sample",
+              "adminLease"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "twinId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "op": {
+                "type": "string",
+                "const": "removeStyleSample"
+              },
+              "sampleId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "adminLease": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "twinId",
+              "op",
+              "sampleId",
+              "adminLease"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "twinId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "op": {
+                "type": "string",
+                "const": "setStyleSamplePinned"
+              },
+              "sampleId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "pinned": {
+                "type": "boolean"
+              },
+              "adminLease": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "twinId",
+              "op",
+              "sampleId",
+              "pinned",
+              "adminLease"
+            ],
+            "additionalProperties": false
+          }
+        ]
       }
     },
     "twin_source_delete": {

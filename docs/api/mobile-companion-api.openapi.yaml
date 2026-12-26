@@ -4886,6 +4886,7 @@ paths:
                 - agentId
                 - taskId
                 - text
+                - adminLease
               properties:
                 agentId:
                   type: string
@@ -4897,6 +4898,9 @@ paths:
                   type: string
                   minLength: 1
                   maxLength: 4000
+                adminLease:
+                  type: string
+                  minLength: 1
               additionalProperties: false
       responses:
         "200":
@@ -5079,6 +5083,7 @@ paths:
                 - agentId
                 - taskId
                 - to
+                - adminLease
               properties:
                 agentId:
                   type: string
@@ -5094,6 +5099,9 @@ paths:
                     - completed
                     - failed
                     - cancelled
+                adminLease:
+                  type: string
+                  minLength: 1
               additionalProperties: false
       responses:
         "200":
@@ -10541,12 +10549,16 @@ paths:
                       additionalProperties:
                         type: string
                       example: {}
+                    adminLease:
+                      type: string
+                      minLength: 1
                   required:
                     - operationId
                     - operation
                     - definitionId
                     - version
                     - scope
+                    - adminLease
                   additionalProperties: false
                 - type: object
                   properties:
@@ -10609,11 +10621,15 @@ paths:
                         - maxAutonomy
                         - requireApprovalForWrites
                       additionalProperties: false
+                    adminLease:
+                      type: string
+                      minLength: 1
                   required:
                     - operationId
                     - operation
                     - installationId
                     - config
+                    - adminLease
                   additionalProperties: false
                 - type: object
                   properties:
@@ -10653,12 +10669,16 @@ paths:
                                 - adapterId
                               additionalProperties: false
                         - type: "null"
+                    adminLease:
+                      type: string
+                      minLength: 1
                   required:
                     - operationId
                     - operation
                     - installationId
                     - slotId
                     - binding
+                    - adminLease
                   additionalProperties: false
                 - type: object
                   properties:
@@ -10674,11 +10694,15 @@ paths:
                       maxLength: 256
                     enabled:
                       type: boolean
+                    adminLease:
+                      type: string
+                      minLength: 1
                   required:
                     - operationId
                     - operation
                     - installationId
                     - enabled
+                    - adminLease
                   additionalProperties: false
                 - type: object
                   properties:
@@ -10692,10 +10716,14 @@ paths:
                       type: string
                       minLength: 1
                       maxLength: 256
+                    adminLease:
+                      type: string
+                      minLength: 1
                   required:
                     - operationId
                     - operation
                     - installationId
+                    - adminLease
                   additionalProperties: false
                 - type: object
                   properties:
@@ -10745,11 +10773,15 @@ paths:
                             - mode
                           additionalProperties: false
                         - type: "null"
+                    adminLease:
+                      type: string
+                      minLength: 1
                   required:
                     - operationId
                     - operation
                     - installationId
                     - route
+                    - adminLease
                   additionalProperties: false
                 - type: object
                   properties:
@@ -10805,11 +10837,15 @@ paths:
                           - addedAt
                           - addedBy
                         additionalProperties: false
+                    adminLease:
+                      type: string
+                      minLength: 1
                   required:
                     - operationId
                     - operation
                     - installationId
                     - recipients
+                    - adminLease
                   additionalProperties: false
                 - type: object
                   properties:
@@ -40597,11 +40633,15 @@ paths:
                       type: string
                       minLength: 1
                       maxLength: 35
+                    adminLease:
+                      type: string
+                      minLength: 1
                   required:
                     - op
                     - pluginId
                     - declarationId
                     - locale
+                    - adminLease
                   additionalProperties: false
                 - type: object
                   properties:
@@ -40615,9 +40655,13 @@ paths:
                     label:
                       type: string
                       maxLength: 200
+                    adminLease:
+                      type: string
+                      minLength: 1
                   required:
                     - op
                     - token
+                    - adminLease
                   additionalProperties: false
                 - type: object
                   properties:
@@ -40632,10 +40676,14 @@ paths:
                       type: string
                       minLength: 1
                       maxLength: 256
+                    adminLease:
+                      type: string
+                      minLength: 1
                   required:
                     - op
                     - pluginId
                     - endpointId
+                    - adminLease
                   additionalProperties: false
                 - type: object
                   properties:
@@ -40646,9 +40694,13 @@ paths:
                       type: string
                       minLength: 1
                       maxLength: 256
+                    adminLease:
+                      type: string
+                      minLength: 1
                   required:
                     - op
                     - token
+                    - adminLease
                   additionalProperties: false
       responses:
         "200":
@@ -40846,6 +40898,10 @@ paths:
                       type: string
                       minLength: 1
                       maxLength: 256
+                    locale:
+                      type: string
+                      minLength: 1
+                      maxLength: 35
                     refresh:
                       type: boolean
                     pluginId:
@@ -40867,6 +40923,7 @@ paths:
                   required:
                     - op
                     - requestId
+                    - locale
                     - pluginId
                     - endpointId
                     - sourceId
@@ -40881,6 +40938,10 @@ paths:
                       type: string
                       minLength: 1
                       maxLength: 256
+                    locale:
+                      type: string
+                      minLength: 1
+                      maxLength: 35
                     paths:
                       maxItems: 500
                       type: array
@@ -40891,6 +40952,7 @@ paths:
                   required:
                     - op
                     - requestId
+                    - locale
                     - paths
                   additionalProperties: false
                 - type: object
@@ -105290,11 +105352,15 @@ paths:
                           required:
                             - kind
                           additionalProperties: false
+                    adminLease:
+                      type: string
+                      minLength: 1
                   required:
                     - op
                     - pluginId
                     - endpointId
                     - callback
+                    - adminLease
                   additionalProperties: false
                 - type: object
                   properties:
@@ -105316,11 +105382,15 @@ paths:
                     iss:
                       type: string
                       maxLength: 2048
+                    adminLease:
+                      type: string
+                      minLength: 1
                   required:
                     - op
                     - attemptId
                     - code
                     - state
+                    - adminLease
                   additionalProperties: false
                 - type: object
                   properties:
@@ -105331,9 +105401,13 @@ paths:
                       type: string
                       minLength: 1
                       maxLength: 256
+                    adminLease:
+                      type: string
+                      minLength: 1
                   required:
                     - op
                     - attemptId
+                    - adminLease
                   additionalProperties: false
       responses:
         "200":
@@ -166576,10 +166650,14 @@ paths:
                       const: setVoiceSummary
                     voiceSummary:
                       type: string
+                    adminLease:
+                      type: string
+                      minLength: 1
                   required:
                     - twinId
                     - op
                     - voiceSummary
+                    - adminLease
                   additionalProperties: false
                 - type: object
                   properties:
@@ -166589,9 +166667,13 @@ paths:
                     op:
                       type: string
                       const: reset
+                    adminLease:
+                      type: string
+                      minLength: 1
                   required:
                     - twinId
                     - op
+                    - adminLease
                   additionalProperties: false
                 - type: object
                   properties:
@@ -166632,10 +166714,14 @@ paths:
                         - role
                         - firstSeenChunkId
                       additionalProperties: false
+                    adminLease:
+                      type: string
+                      minLength: 1
                   required:
                     - twinId
                     - op
                     - entity
+                    - adminLease
                   additionalProperties: false
                 - type: object
                   properties:
@@ -166679,11 +166765,15 @@ paths:
                         - role
                         - firstSeenChunkId
                       additionalProperties: false
+                    adminLease:
+                      type: string
+                      minLength: 1
                   required:
                     - twinId
                     - op
                     - name
                     - entity
+                    - adminLease
                   additionalProperties: false
                 - type: object
                   properties:
@@ -166696,10 +166786,14 @@ paths:
                     name:
                       type: string
                       minLength: 1
+                    adminLease:
+                      type: string
+                      minLength: 1
                   required:
                     - twinId
                     - op
                     - name
+                    - adminLease
                   additionalProperties: false
                 - type: object
                   properties:
@@ -166714,11 +166808,15 @@ paths:
                       minLength: 1
                     pinned:
                       type: boolean
+                    adminLease:
+                      type: string
+                      minLength: 1
                   required:
                     - twinId
                     - op
                     - name
                     - pinned
+                    - adminLease
                   additionalProperties: false
                 - type: object
                   properties:
@@ -166788,10 +166886,14 @@ paths:
                         - examples
                         - confidence
                       additionalProperties: false
+                    adminLease:
+                      type: string
+                      minLength: 1
                   required:
                     - twinId
                     - op
                     - playbook
+                    - adminLease
                   additionalProperties: false
                 - type: object
                   properties:
@@ -166864,11 +166966,15 @@ paths:
                         - examples
                         - confidence
                       additionalProperties: false
+                    adminLease:
+                      type: string
+                      minLength: 1
                   required:
                     - twinId
                     - op
                     - playbookId
                     - playbook
+                    - adminLease
                   additionalProperties: false
                 - type: object
                   properties:
@@ -166881,10 +166987,14 @@ paths:
                     playbookId:
                       type: string
                       minLength: 1
+                    adminLease:
+                      type: string
+                      minLength: 1
                   required:
                     - twinId
                     - op
                     - playbookId
+                    - adminLease
                   additionalProperties: false
                 - type: object
                   properties:
@@ -166899,11 +167009,15 @@ paths:
                       minLength: 1
                     pinned:
                       type: boolean
+                    adminLease:
+                      type: string
+                      minLength: 1
                   required:
                     - twinId
                     - op
                     - playbookId
                     - pinned
+                    - adminLease
                   additionalProperties: false
                 - type: object
                   properties:
@@ -166955,10 +167069,14 @@ paths:
                         - addedAt
                         - addedBy
                       additionalProperties: false
+                    adminLease:
+                      type: string
+                      minLength: 1
                   required:
                     - twinId
                     - op
                     - sample
+                    - adminLease
                   additionalProperties: false
                 - type: object
                   properties:
@@ -167013,11 +167131,15 @@ paths:
                         - addedAt
                         - addedBy
                       additionalProperties: false
+                    adminLease:
+                      type: string
+                      minLength: 1
                   required:
                     - twinId
                     - op
                     - sampleId
                     - sample
+                    - adminLease
                   additionalProperties: false
                 - type: object
                   properties:
@@ -167030,10 +167152,14 @@ paths:
                     sampleId:
                       type: string
                       minLength: 1
+                    adminLease:
+                      type: string
+                      minLength: 1
                   required:
                     - twinId
                     - op
                     - sampleId
+                    - adminLease
                   additionalProperties: false
                 - type: object
                   properties:
@@ -167048,11 +167174,15 @@ paths:
                       minLength: 1
                     pinned:
                       type: boolean
+                    adminLease:
+                      type: string
+                      minLength: 1
                   required:
                     - twinId
                     - op
                     - sampleId
                     - pinned
+                    - adminLease
                   additionalProperties: false
       responses:
         "200":

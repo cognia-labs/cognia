@@ -416,14 +416,32 @@ const ADMIN_LEASE_MINTING_COMMANDS = new Set(["host_admin_lease_issue"])
 function admitAdminLease(name, schema, descriptor) {
   if (descriptor?.approval !== "interactive") return schema
   if (ADMIN_LEASE_MINTING_COMMANDS.has(name)) return schema
+  return withAdminLease(schema)
+}
+
+function withAdminLease(schema) {
+  if (!schema) return schema
+  if (schema.type === "object") {
+    if (schema.properties?.adminLease !== undefined) return schema
+    const next = clone(schema)
+    next.properties = { ...(next.properties ?? {}), adminLease: { type: "string", minLength: 1 } }
+    next.required = [...(next.required ?? []), "adminLease"]
+    return next
+  }
+  // Closed branches that are merged only later, and requests that differ by an
+  // operation: the lease belongs to every branch, or none of them can match.
+  if (Array.isArray(schema.allOf)) {
+    const merged = mergeClosedObjectAllOf(schema)
+    return merged === schema ? schema : withAdminLease(merged)
+  }
+  for (const union of ["oneOf", "anyOf"]) {
+    if (Array.isArray(schema[union])) {
+      return { ...schema, [union]: schema[union].map(withAdminLease) }
+    }
+  }
   // A `$ref` or a non-object schema has no property bag to extend, and the
   // generic `RpcArgs` fallback already accepts arbitrary members.
-  if (!schema || schema.type !== "object") return schema
-  if (schema.properties?.adminLease !== undefined) return schema
-  const next = clone(schema)
-  next.properties = { ...(next.properties ?? {}), adminLease: { type: "string", minLength: 1 } }
-  next.required = [...(next.required ?? []), "adminLease"]
-  return next
+  return schema
 }
 
 function rewriteRemoteGitRequestSchema(name, schema, descriptor) {

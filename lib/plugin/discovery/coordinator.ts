@@ -356,11 +356,12 @@ async function withWorkspaces(records: DiscoveryRecord[]): Promise<DiscoveryReco
 
 export async function readDiscoveryRecords(
   target: ReadTarget,
-  options: { signal: AbortSignal; refresh?: boolean }
+  options: { signal: AbortSignal; locale: string; refresh?: boolean }
 ): Promise<DiscoveryRecords> {
-  const { last, failure } = await read(target, options)
+  const { found, last, failure } = await read(target, options)
+  const texts = recordTexts(found.manifest, options.locale)
   return {
-    records: last ? await withWorkspaces(last.records) : [],
+    records: last ? await withWorkspaces(last.records.map(texts)) : [],
     complete: last?.complete ?? false,
     ...(last ? { readAt: last.readAt } : {}),
     ...(last?.toolVersion ? { toolVersion: last.toolVersion } : {}),
@@ -399,6 +400,24 @@ function text(manifest: Pick<PluginManifest, "i18n">, locale: string) {
     resolvePluginI18nText(def.label, def.labelKey, manifest.i18n, locale)
 }
 
+/** A record as its reader sees it: the plugin's own texts in their language. */
+function recordTexts(manifest: Pick<PluginManifest, "i18n">, locale: string) {
+  const own = (literal: string, key: string | undefined) =>
+    plainLine(resolvePluginI18nText(literal, key, manifest.i18n, locale)) ?? literal
+  return ({ nameKey, detailKey, ...record }: DiscoveryRecord): DiscoveryRecord => ({
+    ...record,
+    name: own(record.name, nameKey),
+    ...(record.detail === undefined ? {} : { detail: own(record.detail, detailKey) }),
+  })
+}
+
+/** What the user called the endpoint, or the plugin's own name for it. */
+function endpointLabel(manifest: PluginManifest, grant: EndpointGrant, locale: string): string {
+  const def = manifest.endpoints?.find(({ id }) => id === grant.declarationId)
+  // The Host stores the untranslated name when the user gave none.
+  return def && grant.label === def.label ? text(manifest, locale)(def) : grant.label
+}
+
 async function describeSource(
   manifest: PluginManifest,
   grant: EndpointGrant,
@@ -418,7 +437,7 @@ async function describeSource(
     declarationId: grant.declarationId,
     endpointId: grant.id,
     kind: grant.target.kind,
-    label: grant.label,
+    label: endpointLabel(manifest, grant, locale),
     target: endpointTargetText(grant.target),
     state: grant.state === "ready" && needsSignIn(grant.id) ? "sign-in-required" : grant.state,
     isThisHost: grant.isThisHost,
@@ -480,7 +499,7 @@ export async function discoveryOverview(locale: string): Promise<DiscoveryOvervi
  */
 export async function discoveryWorktreeSources(
   paths: readonly string[],
-  options: { signal: AbortSignal }
+  options: { signal: AbortSignal; locale: string }
 ): Promise<{ path: string; labels: string[] }[]> {
   if (paths.length === 0 || (await endpointHostPlatform()) === "windows") return []
   const targets = (await pluginsWithSources()).flatMap(({ manifest, grants }) =>
@@ -497,7 +516,7 @@ export async function discoveryWorktreeSources(
                   (records.includes("worktree") || records.includes("project"))
               )
               .map((def) => ({
-                label: grant.label,
+                label: endpointLabel(manifest, grant, options.locale),
                 target: {
                   pluginId: manifest.id,
                   endpointId: grant.id,
@@ -557,10 +576,10 @@ export async function previewDiscoveryAction(
   return {
     token,
     pluginName: localizedPluginName(manifest, locale),
-    sourceLabel: grant.label,
+    sourceLabel: endpointLabel(manifest, grant, locale),
     actionLabel: text(manifest, locale)(action),
     risk: action.risk,
-    recordName: record.name,
+    recordName: recordTexts(manifest, locale)(record).name,
     ...("path" in record ? { recordPath: record.path } : {}),
   }
 }

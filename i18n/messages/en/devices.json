@@ -1586,7 +1586,8 @@
       "done": "{action}: done.",
       "gone": "It is no longer there. Read the source again.",
       "expired": "This question is too old. Ask again.",
-      "failed": "{action} did not work. The log of {host} has the reason."
+      "failed": "{action} did not work. The log of {host} has the reason.",
+      "unanswered": "{host} did not answer. Check whether this was done before you try again: {action}."
     }
   }
 }

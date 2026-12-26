@@ -52529,6 +52529,10 @@ paths:
                       type: string
                       minLength: 1
                       maxLength: 256
+                    locale:
+                      type: string
+                      minLength: 1
+                      maxLength: 35
                     refresh:
                       type: boolean
                     pluginId:
@@ -52550,6 +52554,7 @@ paths:
                   required:
                     - op
                     - requestId
+                    - locale
                     - pluginId
                     - endpointId
                     - sourceId
@@ -52564,6 +52569,10 @@ paths:
                       type: string
                       minLength: 1
                       maxLength: 256
+                    locale:
+                      type: string
+                      minLength: 1
+                      maxLength: 35
                     paths:
                       maxItems: 500
                       type: array
@@ -52574,6 +52583,7 @@ paths:
                   required:
                     - op
                     - requestId
+                    - locale
                     - paths
                   additionalProperties: false
                 - type: object

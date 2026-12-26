@@ -3,18 +3,11 @@ import { act, renderHook, waitFor } from "@testing-library/react"
 
 const mockSignIn = jest.fn()
 const mockRead = jest.fn()
-jest.mock("@/lib/plugin/discovery/client", () => {
-  class DiscoveryRequestError extends Error {
-    constructor(readonly code: string) {
-      super(code)
-    }
-  }
-  return {
-    DiscoveryRequestError,
-    changeSignIn: (...args: unknown[]) => mockSignIn(...args),
-    readDiscovery: (...args: unknown[]) => mockRead(...args),
-  }
-})
+jest.mock("@/lib/plugin/discovery/client", () => ({
+  ...jest.requireActual("@/lib/plugin/discovery/client"),
+  changeSignIn: (...args: unknown[]) => mockSignIn(...args),
+  readDiscovery: (...args: unknown[]) => mockRead(...args),
+}))
 const mockOpen = jest.fn(async (..._args: unknown[]) => undefined)
 jest.mock("@/lib/native/opener", () => ({ openUrl: (...args: unknown[]) => mockOpen(...args) }))
 let mockDesktop = true

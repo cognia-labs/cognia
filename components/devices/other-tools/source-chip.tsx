@@ -76,7 +76,12 @@ export function SourceChip({
     t("source.from", { plugin: source.pluginName }),
     status.toolVersion ? t("source.version", { version: status.toolVersion }) : null,
     source.isThisHost ? null : t("source.elsewhere", { host: hostName }),
-    status.readAt ? t("source.readAt", { when: format.relativeTime(status.readAt, now) }) : null,
+    status.readAt
+      ? // `now` moves once a minute, and the clock of the Host may be ahead.
+        t("source.readAt", {
+          when: format.relativeTime(status.readAt, Math.max(now.getTime(), status.readAt)),
+        })
+      : null,
     source.signInExpiresAtMs
       ? t("source.signInUntil", {
           when: format.dateTime(source.signInExpiresAtMs, { dateStyle: "medium" }),

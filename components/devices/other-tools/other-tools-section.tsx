@@ -42,7 +42,7 @@ import {
 import type { DeviceRow } from "@/lib/devices/types"
 import {
   changeDiscovery,
-  DiscoveryRequestError,
+  discoveryProblemOf,
   type DiscoveryHostRef,
 } from "@/lib/plugin/discovery/client"
 import type {
@@ -184,8 +184,7 @@ export function OtherToolsSection({
         reload()
       },
       (error) => {
-        const code = error instanceof DiscoveryRequestError ? error.code : "failed"
-        toast.error(tEndpoints(`error.${code}`, { host: hostName }))
+        toast.error(tEndpoints(`error.${discoveryProblemOf(error)}`, { host: hostName }))
         reload()
       }
     )

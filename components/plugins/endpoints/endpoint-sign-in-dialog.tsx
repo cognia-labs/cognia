@@ -127,7 +127,7 @@ export function EndpointSignInDialog({
       ) : null}
       {state.step === "problem" ? (
         <DecisionCallout tone="danger" role="alert">
-          {t(`signIn.problem.${state.problem}`, { label })}
+          {t(`signIn.problem.${state.problem}`, { label, host: hostName })}
         </DecisionCallout>
       ) : null}
       {done ? (

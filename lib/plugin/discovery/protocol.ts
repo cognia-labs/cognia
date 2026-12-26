@@ -117,8 +117,8 @@ interface ReadTarget {
 
 export type DiscoveryReadRequest =
   | { op: "overview"; locale: string }
-  | ({ op: "records"; requestId: string; refresh?: boolean } & ReadTarget)
-  | { op: "worktree_sources"; requestId: string; paths: string[] }
+  | ({ op: "records"; requestId: string; locale: string; refresh?: boolean } & ReadTarget)
+  | { op: "worktree_sources"; requestId: string; locale: string; paths: string[] }
   | { op: "cancel"; requestId: string }
   | ({ op: "action_preview"; actionId: string; recordId: string; locale: string } & ReadTarget)
   | { op: "sign_in_status"; pluginId: string; endpointId: string }

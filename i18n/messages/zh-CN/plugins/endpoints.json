@@ -1,9 +1,9 @@
 {
   "access": {
-    "http": "{plugin} 只能向它发送这些请求：",
-    "label": "{plugin} 将得到什么",
-    "mcp": "{plugin} 只能调用这些工具：",
-    "program": "{plugin} 可以用任何参数、以你的身份运行这个程序，但看不到程序的位置。",
+    "http": "这个插件只能向它发送这些请求：",
+    "label": "允许后，{plugin} 插件可以做什么",
+    "mcp": "这个插件只能调用这些工具：",
+    "program": "这个插件可以用任何参数、以你的身份运行这个程序，但看不到程序的位置。",
     "scopes": "登录时申请的权限：{scopes}"
   },
   "add": {
@@ -38,7 +38,7 @@
       "program": "/usr/local/bin/tool"
     },
     "previous": "你之前允许的是 {target}。",
-    "previousSame": "{plugin} 现在要的权限比你允许过的多。",
+    "previousSame": "{plugin} 插件现在要的权限比你允许过的多。",
     "refused": {
       "credentials-in-url": "地址里不要带用户名和密码。",
       "https-required": "互联网上的地址必须以 https 开头。",
@@ -52,7 +52,8 @@
   "error": {
     "expired": "等待时间过长，请重试。",
     "failed": "{host} 没有完成这个操作，原因在它的日志里。",
-    "gone": "它已经不在了。"
+    "gone": "它已经不在了。",
+    "unanswered": "没有得到 {host} 的结果，请检查连接后重试。"
   },
   "localHost": "本机",
   "risk": {
@@ -64,7 +65,7 @@
     "browser": "请在浏览器里完成登录，完成后这里会自动继续。",
     "cancel": "取消",
     "close": "关闭",
-    "description": "浏览器会打开 {label} 的登录页面。登录信息保存在 {host} 上，{plugin} 看不到。",
+    "description": "浏览器会打开 {label} 的登录页面。登录信息保存在 {host} 上，{plugin} 插件看不到。",
     "done": "已登录 {label}。",
     "finish": "完成登录",
     "finishing": "正在完成登录…",
@@ -79,9 +80,10 @@
     "pasteLabel": "最后那个页面的地址",
     "problem": {
       "expired": "没有在规定时间内完成登录。",
-      "failed": "{label} 没有接受这次登录。",
+      "failed": "登录没有完成，原因在 {host} 的日志里。",
       "gone": "这个来源已经不在了。",
-      "refused": "登录在浏览器里被拒绝了。"
+      "refused": "登录在浏览器里被拒绝了。",
+      "unanswered": "没有得到 {host} 的结果，请检查连接后重试。"
     },
     "reopen": "重新打开浏览器",
     "retry": "重试",

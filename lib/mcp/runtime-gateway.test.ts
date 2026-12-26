@@ -108,6 +108,48 @@ describe("MCP Runtime Gateway", () => {
     expect(fixture.close).toHaveBeenCalledTimes(1)
   })
 
+  it("keeps a shared connection when the caller that opened it goes away", async () => {
+    const fixture = fixtureOpen()
+    // Like the real one: the connection ends with the signal it was opened with.
+    const open = jest.fn(async (_server: unknown, options: { signal?: AbortSignal }) => {
+      options.signal?.addEventListener("abort", () =>
+        fixture.callTool.mockRejectedValue(new Error("Connection closed"))
+      )
+      return (fixture.open as unknown as () => Promise<unknown>)()
+    })
+    const gateway = new McpRuntimeGateway({ open: open as never, retryDelayMs: 0 })
+    const input = { scopeId: "run-1", server: server(), surface: "workflow" as const }
+    const first = new AbortController()
+    await gateway.invoke({ ...input, toolName: "do", signal: first.signal })
+    first.abort()
+    await expect(gateway.invoke({ ...input, toolName: "do" })).resolves.toMatchObject({
+      isError: false,
+    })
+    expect(open).toHaveBeenCalledTimes(1)
+  })
+
+  it("stops connecting when its caller goes away", async () => {
+    let signal: AbortSignal | undefined
+    const open = jest.fn((_server: unknown, options: { signal?: AbortSignal }) => {
+      signal = options.signal
+      return new Promise(() => undefined)
+    })
+    const gateway = new McpRuntimeGateway({ open: open as never, retryDelayMs: 0 })
+    const caller = new AbortController()
+    const call = gateway.invoke({
+      scopeId: "run-1",
+      server: server(),
+      surface: "workflow",
+      toolName: "do",
+      signal: caller.signal,
+    })
+    while (!signal) await new Promise((resolve) => setTimeout(resolve))
+    caller.abort()
+    await expect(call).rejects.toThrow("aborted")
+    expect(signal.aborted).toBe(true)
+    expect(open).toHaveBeenCalledTimes(1)
+  })
+
   it("never exceeds four simultaneous cold connections", async () => {
     const fixture = fixtureOpen(10)
     const gateway = new McpRuntimeGateway({ open: fixture.open, maxConcurrentConnects: 4 })

@@ -6,9 +6,13 @@ jest.mock("@/lib/plugin/core/transport", () => ({
   invokePluginApi: (...args: unknown[]) => mockInvokeApi(...args),
 }))
 const mockGateway = jest.fn<Promise<unknown>, [RuntimeInvokeInput]>()
+const mockClose = jest.fn(async (..._args: unknown[]) => undefined)
 jest.mock("@/lib/mcp/runtime-gateway", () => ({
   ...jest.requireActual("@/lib/mcp/runtime-gateway"),
-  defaultMcpRuntimeGateway: { invoke: (input: RuntimeInvokeInput) => mockGateway(input) },
+  defaultMcpRuntimeGateway: {
+    invoke: (input: RuntimeInvokeInput) => mockGateway(input),
+    closeServer: (...args: unknown[]) => mockClose(...args),
+  },
 }))
 const mockToken = jest.fn<Promise<string | null>, [string, string, boolean?]>()
 jest.mock("./sign-in", () => ({
@@ -16,7 +20,9 @@ jest.mock("./sign-in", () => ({
   endpointAccessToken: (...args: [string, string, boolean?]) => mockToken(...args),
 }))
 
-import { callEndpointTool } from "./call-tool"
+import { loggers } from "@/lib/plugin/core/logger"
+
+import { callEndpointTool, IDLE_CLOSE_MS } from "./call-tool"
 import { needsSignIn, noteSignInNeeded } from "./sign-in"
 
 const call = (options = {}) =>
@@ -123,6 +129,37 @@ describe("calling a tool of an endpoint", () => {
     }
     stop.abort()
     await expect(call({ signal: stop.signal })).rejects.toMatchObject({ code: "CANCELLED" })
+  })
+
+  it("connects again after a failure, and tells only the log what went wrong", async () => {
+    const warn = jest.spyOn(loggers.manager, "warn").mockImplementation(() => undefined)
+    mockClose.mockClear()
+    mockGateway.mockRejectedValue(new Error("session not found at http://127.0.0.1:7001"))
+    await expect(call()).rejects.toMatchObject({ code: "UNAVAILABLE" })
+    expect(mockClose.mock.calls).toEqual([["endpoint:one"]])
+    expect(warn.mock.calls[0][0]).toContain("session not found at http://127.0.0.1:7001")
+    warn.mockRestore()
+  })
+
+  it("closes the connection when nobody has used it for a minute", async () => {
+    jest.useFakeTimers()
+    try {
+      mockClose.mockClear()
+      await call()
+      await jest.advanceTimersByTimeAsync(IDLE_CLOSE_MS - 1)
+      let answer: (value: unknown) => void = () => undefined
+      mockGateway.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+      const slow = call()
+      await call()
+      await jest.advanceTimersByTimeAsync(IDLE_CLOSE_MS * 2)
+      expect(mockClose).not.toHaveBeenCalled()
+      answer({ isError: false, content: [] })
+      await slow
+      await jest.advanceTimersByTimeAsync(IDLE_CLOSE_MS)
+      expect(mockClose.mock.calls).toEqual([["endpoint:one"]])
+    } finally {
+      jest.useRealTimers()
+    }
   })
 
   it("rejects with the text of a tool that failed", async () => {

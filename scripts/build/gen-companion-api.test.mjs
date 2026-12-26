@@ -124,6 +124,44 @@ test("SSH profile writes use the same fields on both planes and add the lease on
   }
 })
 
+test("a device can send the approval that an interactive command needs", () => {
+  const read = (file) => JSON.parse(readFileSync(new URL(`../../${file}`, import.meta.url), "utf8"))
+  const interactive = read("protocol/companion-commands.json").commands.filter(
+    ({ approval }) => approval === "interactive",
+  )
+  const base = new Map(
+    read("crates/cognia-cli/assets/host-command-catalog.json").commands.map((entry) => [entry.name, entry]),
+  )
+  const device = read("crates/cognia-headless-contract/assets/device-plane-overrides.json").commands
+  const admits = (schema) => {
+    const branches = schema.oneOf ?? schema.anyOf ?? schema.allOf
+    if (branches) return branches.every(admits)
+    return schema.properties?.adminLease !== undefined || schema.additionalProperties !== false
+  }
+  assert.deepEqual(
+    interactive.flatMap(({ name }) => {
+      const schema = (device[name] ?? base.get(name))?.inputSchema
+      return !schema || admits(schema) ? [] : [name]
+    }),
+    // It issues the approval, so it cannot ask for one.
+    ["host_admin_lease_issue"],
+  )
+
+  const validate = (name) => new Ajv2020({ strict: false }).compile(device[name].inputSchema)
+  const change = validate("discovery_mutate")
+  const adding = { op: "add_prepare", pluginId: "acme", declarationId: "cli", locale: "en" }
+  assert.ok(change({ ...adding, adminLease: "lease" }))
+  assert.equal(change(adding), false)
+  assert.equal(change({ ...adding, adminLease: "lease", path: "/bin/sh" }), false)
+  assert.ok(change({ op: "remove", pluginId: "acme", endpointId: "one", adminLease: "lease" }))
+  assert.ok(
+    validate("mcp_sign_in")({ op: "cancel", attemptId: "attempt", adminLease: "lease" }),
+  )
+  const move = { agentId: "agent", taskId: "task", to: "paused" }
+  assert.ok(validate("agent_task_move")({ ...move, adminLease: "lease" }))
+  assert.equal(validate("agent_task_move")(move), false)
+})
+
 test("Bot mutation results distinguish a projected installation from a removal receipt", () => {
   const { commands } = JSON.parse(
     readFileSync(new URL("../../crates/cognia-cli/assets/host-command-catalog.json", import.meta.url), "utf8"),
@@ -1785,7 +1823,11 @@ test("Bot configuration admits explicit bounded authority grants on both API pla
   for (const [spec, prefix] of [[inspected.desiredPublicSpec, "/api/_rpc/"], [inspected.desiredHeadlessSpec, "/internal/_rpc/"]]) {
     const operation = spec.paths[`${prefix}bot_installation_mutate`].post
     const validate = new Ajv2020({ strict: false }).compile(operation.requestBody.content["application/json"].schema)
-    const input = { operation: "config", operationId: "123e4567-e89b-42d3-a456-426614174000", installationId: "bot-1", config: {} }
+    const input = {
+      operation: "config", operationId: "123e4567-e89b-42d3-a456-426614174000", installationId: "bot-1", config: {},
+      // A device sends its approval along. The Host takes it off again.
+      ...(prefix.startsWith("/api/") ? { adminLease: "lease" } : {}),
+    }
     const grant = { maxAuthority: "bypassPermissions", maxAutonomy: "autopilot", requireApprovalForWrites: false }
     assert.equal(validate(input), true)
     assert.equal(validate({ ...input, policyGrant: grant }), true, JSON.stringify(validate.errors))

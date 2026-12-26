@@ -3,18 +3,11 @@ import userEvent from "@testing-library/user-event"
 
 const mockRead = jest.fn()
 const mockChange = jest.fn()
-jest.mock("@/lib/plugin/discovery/client", () => {
-  class DiscoveryRequestError extends Error {
-    constructor(readonly code: string) {
-      super(code)
-    }
-  }
-  return {
-    DiscoveryRequestError,
-    readDiscovery: (...args: unknown[]) => mockRead(...args),
-    changeDiscovery: (...args: unknown[]) => mockChange(...args),
-  }
-})
+jest.mock("@/lib/plugin/discovery/client", () => ({
+  ...jest.requireActual("@/lib/plugin/discovery/client"),
+  readDiscovery: (...args: unknown[]) => mockRead(...args),
+  changeDiscovery: (...args: unknown[]) => mockChange(...args),
+}))
 const mockToast = { success: jest.fn(), error: jest.fn() }
 jest.mock("sonner", () => ({
   toast: {
@@ -123,5 +116,15 @@ it("says when the thing is gone, and reads again when the tool may have changed 
   await waitFor(() => expect(onClose).toHaveBeenLastCalledWith(true))
   expect(mockToast.error).toHaveBeenLastCalledWith(
     "Archive did not work. The log of Studio has the reason."
+  )
+})
+
+it("does not say that nothing happened when the Host did not answer", async () => {
+  mockChange.mockRejectedValueOnce(new Error("offline"))
+  show()
+  await userEvent.click(await screen.findByRole("button", { name: "Continue" }))
+  await waitFor(() => expect(onClose).toHaveBeenLastCalledWith(true))
+  expect(mockToast.error).toHaveBeenLastCalledWith(
+    "Studio did not answer. Check whether this was done before you try again: Archive."
   )
 })

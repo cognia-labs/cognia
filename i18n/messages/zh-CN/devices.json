@@ -1586,7 +1586,8 @@
       "done": "{action}：已完成。",
       "gone": "它已经不在了，请重新读取来源。",
       "expired": "这次确认已经过期，请重新操作。",
-      "failed": "{action} 没有成功，原因在 {host} 的日志里。"
+      "failed": "{action} 没有成功，原因在 {host} 的日志里。",
+      "unanswered": "没有得到 {host} 的结果，请先确认「{action}」有没有执行。"
     }
   }
 }

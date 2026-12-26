@@ -192,6 +192,9 @@ export function createAcmeAdapter(ctx: PluginContext): PluginDiscoveryAdapter {
 - `engine` 是 `ollama`、`lmstudio`、`llamacpp`、`llamafile`、`vllm`、`localai`、`jan`、
   `textgenwebui`、`koboldcpp`、`tabbyapi` 之一时，点一下就能添加。没有它时，Cognia 会打开已经填好地址的表单。
 - 工具保存过一台主机，不代表它在线，不要这样写。
+- `name` 或 `detail` 是你自己写的文字时，用 `nameKey` 或 `detailKey` 指出清单 `i18n` 里的键，
+  旁边保留英文原文。一次读取的结果会给使用不同语言的人看，所以这里不要用 `ctx.i18n.t`，
+  它返回的是 Host 的语言。
 
 Cognia 把记录当作陌生人写的文字：最多接收 500 条，丢掉缺少必要字段的行，并去掉控制字符。
 

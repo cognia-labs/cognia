@@ -19,7 +19,7 @@ jest.mock("@/hooks/use-runtime-snapshot", () => ({ useRuntimeSnapshot: () => moc
 import { useWorktreeSources } from "./use-worktree-sources"
 
 const known = new Map([["/w/a", ["Orca"]]])
-const signalOf = (call: number): AbortSignal => mockRead.mock.calls[call][2]
+const signalOf = (call: number): AbortSignal => mockRead.mock.calls[call][3]
 
 beforeEach(() => {
   mockTauri = true
@@ -35,7 +35,7 @@ it("asks for the rows once, not for each render", async () => {
   await waitFor(() => expect(result.current.get("/w/a")).toEqual(["Orca"]))
   rerender({ paths: ["/w/a"] })
   expect(mockRead).toHaveBeenCalledTimes(1)
-  expect(mockRead.mock.calls[0].slice(0, 2)).toEqual([null, ["/w/a"]])
+  expect(mockRead.mock.calls[0].slice(0, 3)).toEqual([null, ["/w/a"], expect.any(String)])
   rerender({ paths: ["/w/b"] })
   expect(signalOf(0).aborted).toBe(true)
   expect(result.current.size).toBe(0)

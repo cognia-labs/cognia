@@ -4,14 +4,10 @@ import userEvent from "@testing-library/user-event"
 import type { PreparedEndpoint } from "@/lib/plugin/endpoints/adding"
 
 const mockChange = jest.fn()
-jest.mock("@/lib/plugin/discovery/client", () => {
-  class DiscoveryRequestError extends Error {
-    constructor(readonly code: string) {
-      super(code)
-    }
-  }
-  return { DiscoveryRequestError, changeDiscovery: (...args: unknown[]) => mockChange(...args) }
-})
+jest.mock("@/lib/plugin/discovery/client", () => ({
+  ...jest.requireActual("@/lib/plugin/discovery/client"),
+  changeDiscovery: (...args: unknown[]) => mockChange(...args),
+}))
 
 import { DiscoveryRequestError } from "@/lib/plugin/discovery/client"
 import { HostConsentRequiredError } from "@/lib/tauri/admin-lease"
@@ -60,7 +56,9 @@ it("offers what the Host found and sends back only the token", async () => {
   expect(allow()).toBeDisabled()
   await screen.findByText("/opt/tool")
   expect(screen.getByText("Add Tool")).toBeInTheDocument()
-  expect(screen.getByText(/can run this program with any arguments/)).toBeInTheDocument()
+  // A plugin can have the name of the tool that it reads, so the text says "plugin".
+  expect(screen.getByText(/^What the Demo plugin can do/)).toBeInTheDocument()
+  expect(screen.getByText(/^The plugin can run this program with any arguments/)).toBeInTheDocument()
   await userEvent.click(screen.getByRole("radio", { name: "/usr/bin/tool" }))
   await userEvent.type(screen.getByLabelText("Name"), "Second")
   await userEvent.click(allow())
@@ -165,6 +163,16 @@ it("looks again after a question that got too old", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Try again" }))
   await waitFor(() => expect(allow()).toBeEnabled())
   expect(onAdded).not.toHaveBeenCalled()
+})
+
+it("sends the person to the log only when the Host has one", async () => {
+  mockChange.mockRejectedValueOnce(new DiscoveryRequestError("failed"))
+  const { unmount } = show()
+  expect(await screen.findByRole("alert")).toHaveTextContent("Its log has the reason")
+  unmount()
+  mockChange.mockRejectedValueOnce(new Error("offline"))
+  show()
+  expect(await screen.findByRole("alert")).toHaveTextContent("this device did not answer")
 })
 
 it("says when the plugin is gone and when nothing was found", async () => {

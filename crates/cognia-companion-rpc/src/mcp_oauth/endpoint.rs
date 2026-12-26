@@ -143,6 +143,26 @@ fn issuer_matches(entry: Option<&McpAuthEntry>, iss: Option<&str>) -> bool {
     }
 }
 
+/// The public callback route of this Host. A Host that is only reachable from
+/// its own machine has none: the compose files name `https://127.0.0.1` as the
+/// public address unless the operator sets one.
+fn public_callback(redirect_url: Result<String, String>) -> Result<String, String> {
+    let redirect_url = redirect_url?;
+    let host = url::Url::parse(&redirect_url)
+        .ok()
+        .and_then(|url| url.host().map(|host| host.to_owned()));
+    let only_here = match host {
+        Some(url::Host::Domain(name)) => name == "localhost" || name.ends_with(".localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        None => true,
+    };
+    if only_here {
+        return Err("the public address of this Host is a local one".into());
+    }
+    Ok(redirect_url)
+}
+
 /// Answer one [`EndpointSignInRequest`]. `helper_path` is the desktop's helper;
 /// a headless Host finds its own.
 pub async fn endpoint_sign_in(
@@ -161,7 +181,7 @@ pub async fn endpoint_sign_in(
             let target = Target::of(plugins, &plugin_id, &endpoint_id)?;
             let (redirect_url, device_id) = match callback {
                 Callback::Loopback { url } => (checked_loopback(&url)?, Some(device_id)),
-                Callback::Public => match headless_redirect_url() {
+                Callback::Public => match public_callback(headless_redirect_url()) {
                     Ok(url) => (url, None),
                     // The client then asks the person to paste the address.
                     Err(message) => {
@@ -516,6 +536,23 @@ process.stdin.on("data", (chunk) => {
         assert_eq!(started["ok"], false);
         assert_eq!(started["status"], "no-public-address");
         assert!(started.get("authorization_url").is_none());
+    }
+
+    #[test]
+    fn a_public_address_that_only_this_machine_reaches_is_none() {
+        for local in [
+            "https://127.0.0.1:27890/cb",
+            "https://localhost/cb",
+            "https://cognia.localhost/cb",
+            "https://[::1]:27890/cb",
+            "https://0.0.0.0/cb",
+        ] {
+            assert!(public_callback(Ok(local.into())).is_err(), "{local}");
+        }
+        for reachable in ["https://brain.example/cb", "https://192.168.1.2:27890/cb"] {
+            assert_eq!(public_callback(Ok(reachable.into())).unwrap(), reachable);
+        }
+        assert!(public_callback(Err("not set".into())).is_err());
     }
 
     #[tokio::test]

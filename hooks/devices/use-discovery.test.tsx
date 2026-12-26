@@ -121,7 +121,7 @@ describe("useDiscoveryReads", () => {
     expect(mockRecords.mock.calls[0]).toEqual([
       "a",
       { pluginId: "demo", endpointId: "one", sourceId: "s", readId: "all" },
-      { refresh: false, signal: expect.any(AbortSignal) },
+      { locale: "en", refresh: false, signal: expect.any(AbortSignal) },
     ])
     await act(async () => result.current.start(own, own.reads[1]))
     expect(result.current.states.get(far)?.answer).toBeDefined()

@@ -85,6 +85,17 @@ it("keeps everything else behind the chip", async () => {
   expect(steps.onRemove).toHaveBeenCalled()
 })
 
+it("never says that a read is still to come", () => {
+  const relativeTime = jest.fn((_at: number, _now: number) => "now")
+  const formatter = jest
+    .spyOn(jest.requireMock("next-intl"), "useFormatter")
+    .mockReturnValue({ relativeTime })
+  const ahead = Date.now() + 90_000
+  show({ code: "read", readAt: ahead })
+  expect(relativeTime).toHaveBeenCalledWith(ahead, ahead)
+  formatter.mockRestore()
+})
+
 it("does not offer to read a source that cannot be read", async () => {
   show(
     { code: "sign-in-required", remedy: "sign-in" },

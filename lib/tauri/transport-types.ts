@@ -79,6 +79,16 @@ export const HOST_PACKAGE_CHANGE_COMMANDS: ReadonlySet<string> = new Set([
   "plugin_backup_restore",
 ])
 
+/** The steps of "Other tools" (ADR-0279) that wait for a program or a server. */
+const SLOW_DISCOVERY_STEPS = new Set([
+  "discovery_read:records",
+  "discovery_read:worktree_sources",
+  "discovery_mutate:action_run",
+  "discovery_mutate:remove",
+  "mcp_sign_in:start",
+  "mcp_sign_in:complete",
+])
+
 export function transportCommandTimeoutMs(
   command: string,
   params?: Record<string, unknown>
@@ -117,10 +127,9 @@ export function transportCommandTimeoutMs(
   // A package change a device asks for runs through the Host's plugin manager,
   // which may download a tree and restart the plugin; the Host allows 300s.
   if (HOST_PACKAGE_CHANGE_COMMANDS.has(command)) return 330_000
-  // "Other tools" start programs and wait for servers: reads queue behind each
-  // other for 20s each, an action may take 120s (ADR-0279). The Host waits 140s.
-  if (command === "discovery_read" || command === "discovery_mutate" || command === "mcp_sign_in")
-    return 150_000
+  // Reads queue behind each other for 20s each, an action may take 120s. The
+  // Host waits 140s.
+  if (SLOW_DISCOVERY_STEPS.has(`${command}:${String(params?.op)}`)) return 150_000
   return 30_000
 }
 

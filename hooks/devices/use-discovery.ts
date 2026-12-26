@@ -88,6 +88,7 @@ export function useDiscoveryReads(
   overview: DiscoveryOverview | null,
   load = readDiscoveryRecordsOf
 ): DiscoveryReads {
+  const locale = useLocale()
   const [states, setStates] = useState<ReadonlyMap<string, ReadState>>(() => new Map())
   const page = useRef<AbortController | null>(null)
   /** Only the newest read of a key may land. */
@@ -112,14 +113,14 @@ export function useDiscoveryReads(
             sourceId: read.sourceId,
             readId: read.readId,
           },
-          { refresh, signal }
+          { locale, refresh, signal }
         )
         put(() => ({ loading: false, answer }))
       } catch {
         put((held) => ({ ...held, loading: false, failed: !signal.aborted }))
       }
     },
-    [host, load]
+    [host, load, locale]
   )
 
   useEffect(() => {

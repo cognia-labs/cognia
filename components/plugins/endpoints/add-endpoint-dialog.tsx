@@ -25,7 +25,8 @@ import { Spinner } from "@/components/ui/spinner"
 import { useHostApproval } from "@/hooks/plugins/use-host-approval"
 import {
   changeDiscovery,
-  DiscoveryRequestError,
+  discoveryProblemOf,
+  type DiscoveryProblem,
   type DiscoveryHostRef,
 } from "@/lib/plugin/discovery/client"
 import type { DiscoveryMutateResults } from "@/lib/plugin/discovery/protocol"
@@ -52,8 +53,6 @@ export interface AddEndpointDialogProps {
   onClose: () => void
 }
 
-type Problem = "gone" | "expired" | "failed"
-
 export function AddEndpointDialog({
   host,
   hostLabel,
@@ -74,10 +73,10 @@ export function AddEndpointDialog({
   const [typed, setTyped] = useState("")
   const [name, setName] = useState("")
   const [doing, setDoing] = useState<"look" | "check" | "allow">("look")
-  const [problem, setProblem] = useState<Problem | null>(null)
+  const [problem, setProblem] = useState<DiscoveryProblem | null>(null)
 
   const onError = (error: unknown) =>
-    setProblem(error instanceof DiscoveryRequestError ? error.code : "failed")
+    setProblem(discoveryProblemOf(error))
 
   const prepare = (value?: string) => {
     setProblem(null)
@@ -297,7 +296,7 @@ function Access({ access, plugin }: { access: EndpointAccess; plugin: string }) 
   return (
     <DecisionSurfaceBox label={t("access.label", { plugin })} data-testid="endpoint-access">
       <div className="space-y-2 px-3 py-2 text-xs">
-        <p>{t(`access.${access.kind}`, { plugin })}</p>
+        <p>{t(`access.${access.kind}`)}</p>
         {rows.length > 0 ? (
           <ul className="space-y-1">
             {rows.map(({ name, risk }) => (

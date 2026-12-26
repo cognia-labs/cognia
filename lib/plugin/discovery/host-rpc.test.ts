@@ -115,8 +115,17 @@ it("lets a device stop its own read only", async () => {
     signal = options.signal
     return new Promise((resolve) => (finish = resolve))
   })
-  const reading = handleDiscoveryRead({ op: "records", requestId: "r", ...target, ...phone })
-  expect(mockCoordinator.readDiscoveryRecords.mock.calls[0][0]).toEqual(target)
+  const reading = handleDiscoveryRead({
+    op: "records",
+    requestId: "r",
+    locale: "zh-CN",
+    ...target,
+    ...phone,
+  })
+  expect(mockCoordinator.readDiscoveryRecords.mock.calls[0]).toEqual([
+    target,
+    expect.objectContaining({ locale: "zh-CN" }),
+  ])
   await handleDiscoveryRead({ op: "cancel", requestId: "r", callerDeviceId: "laptop" })
   expect(signal.aborted).toBe(false)
   await expect(handleDiscoveryRead({ op: "cancel", requestId: "r", ...phone })).resolves.toEqual({
