@@ -66,7 +66,7 @@ jest.mock("./project-secrets", () => ({
 import {
   executeProjectEnvironment,
   resolveEnvironmentScript,
-  SETUP_STEP_TIMEOUT_SECS,
+  SCRIPT_TIMEOUT_SECS,
 } from "./executor"
 import { createHash } from "node:crypto"
 import { MISE_STEP_FALLBACK, miseStepId, readMiseFiles } from "@/lib/workspace/mise-step"
@@ -123,7 +123,7 @@ beforeEach(() => {
   restrictedMock = false
 })
 
-it("keeps a caller's own limit, and the Host's short one for an action", async () => {
+it("gives an action the time of a setup, unless the caller names a limit", async () => {
   const input = {
     environment,
     executionRoot: "/worktree",
@@ -133,7 +133,7 @@ it("keeps a caller's own limit, and the Host's short one for an action", async (
   await executeProjectEnvironment({ ...input, timeoutSecs: 45 })
   expect(callMock.mock.lastCall?.[1].timeoutSecs).toBe(45)
   await executeProjectEnvironment({ ...input, actionId: "test" })
-  expect(callMock.mock.lastCall?.[1].timeoutSecs).toBeUndefined()
+  expect(callMock.mock.lastCall?.[1].timeoutSecs).toBe(SCRIPT_TIMEOUT_SECS)
 })
 
 it("keeps host script selection and keyring values inside the execution host", async () => {
@@ -158,10 +158,10 @@ it("keeps host script selection and keyring values inside the execution host", a
     variables: { NODE_ENV: "development" },
     keyringReferences: [{ variable: "API_TOKEN", keyringRef: "project:token" }],
     policy: { network: "on", requireSandbox: false },
-    timeoutSecs: SETUP_STEP_TIMEOUT_SECS,
+    timeoutSecs: SCRIPT_TIMEOUT_SECS,
   })
   // Far more than the Host's 30 seconds, which a dependency install exceeds.
-  expect(SETUP_STEP_TIMEOUT_SECS).toBe(1_800)
+  expect(SCRIPT_TIMEOUT_SECS).toBe(1_800)
   expect(updateInitializationMock).toHaveBeenLastCalledWith(
     "env-1",
     expect.objectContaining({ status: "succeeded", executionRoot: "/worktree" }),
@@ -616,7 +616,7 @@ describe("bootstrap Agent initialization", () => {
       script: environment.setupScript,
       variables: environment.variables,
     })
-    expect(callMock.mock.calls[0][1].timeoutSecs).toBe(SETUP_STEP_TIMEOUT_SECS)
+    expect(callMock.mock.calls[0][1].timeoutSecs).toBe(SCRIPT_TIMEOUT_SECS)
   })
 
   it.each([
@@ -837,7 +837,7 @@ describe("mise install (ADR-0147, 2026-11-08 amendment)", () => {
       variables: {},
       keyringReferences: [],
       policy: { network: "on", requireSandbox: false },
-      timeoutSecs: SETUP_STEP_TIMEOUT_SECS,
+      timeoutSecs: SCRIPT_TIMEOUT_SECS,
     })
     expect(scripts()[1]).toEqual(environment.setupScript)
     expect(callMock.mock.calls[1][1]).toEqual(expect.objectContaining({ variables }))

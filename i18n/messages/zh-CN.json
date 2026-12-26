@@ -72789,8 +72789,14 @@
       "keyword": "运行",
       "menuLabel": "运行项目动作",
       "meta": "项目动作",
+      "running": "{name} 正在运行",
       "startFailed": "{name} 无法启动",
-      "succeeded": "{name} 已完成"
+      "stop": "停止 {name}",
+      "stopLabel": "停止",
+      "stopped": "{name} 已停止",
+      "stopping": "正在停止 {name}…",
+      "succeeded": "{name} 已完成",
+      "timedOut": "{name} 运行时间过长，已被停止"
     },
     "quickFix": {
       "createPr": "创建 Pull Request",

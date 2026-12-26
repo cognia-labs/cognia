@@ -1,10 +1,14 @@
-import { render, renderHook, screen, waitFor } from "@testing-library/react"
+import { act, render, renderHook, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import type { ChatSession } from "@cognia/agent-config-types"
 
 import terminalMessages from "@/i18n/messages/en/terminal.json"
-import type { ProjectAction } from "@/lib/terminal/project-actions"
+import {
+  projectActionRunId,
+  runningProjectActions,
+  type ProjectAction,
+} from "@/lib/terminal/project-actions"
 import { ProjectActionsControl, useThreadProjectActions } from "./project-actions-control"
 
 const mockList = jest.fn(async (_projectId: string): Promise<ProjectAction[]> => [])
@@ -60,5 +64,26 @@ describe("ProjectActionsControl", () => {
     await waitFor(() =>
       expect(mockRunAndReport).toHaveBeenCalledWith(actions[1], target, expect.any(Function))
     )
+  })
+
+  it("offers to stop an action that runs, even while a turn holds back new ones", async () => {
+    const user = userEvent.setup()
+    const controller = new AbortController()
+    runningProjectActions.setState({
+      runs: { [projectActionRunId(actions[1]!, target)]: controller },
+    })
+    render(
+      <NextIntlClientProvider locale="en" messages={{ terminal: terminalMessages }}>
+        <ProjectActionsControl actions={actions} target={target} disabled />
+      </NextIntlClientProvider>
+    )
+    await user.click(screen.getByRole("button", { name: "Run a project action" }))
+    expect(await screen.findByTestId("project-action-dev")).toHaveAttribute("data-disabled")
+    await user.click(screen.getByRole("menuitem", { name: /Stop Run tests/ }))
+    expect(controller.signal.aborted).toBe(true)
+    expect(mockRunAndReport).not.toHaveBeenCalled()
+
+    act(() => runningProjectActions.setState({ runs: {} }))
+    expect(screen.getByRole("button", { name: "Run a project action" })).toBeDisabled()
   })
 })

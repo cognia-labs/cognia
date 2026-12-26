@@ -244,8 +244,14 @@ unavailable".
 
 A setup also gets more time, on every path. Each of its steps, the accepted
 `mise install` and the script, may run for half an hour
-(`SETUP_STEP_TIMEOUT_SECS` in `lib/project-environment/executor.ts`). Before, the
-Host's default of 30 seconds ended an ordinary dependency install. An action keeps
-that default, and a bootstrap agent keeps its own budget. Because a setup can now
-run for long, a Stop ends it in a chat, in a scheduled task and in a Squad's task.
-The time a setup takes does not count towards a scheduled task's own limit.
+(`SCRIPT_TIMEOUT_SECS` in `lib/project-environment/executor.ts`). Before, the
+Host's default of 30 seconds ended an ordinary dependency install. A bootstrap
+agent keeps its own budget. Because a setup can now run for long, a Stop ends it in
+a chat, in a scheduled task and in a Squad's task. The time a setup takes does not
+count towards a scheduled task's own limit.
+
+An action that uses secrets gets the same half hour. The Host runs it out of sight,
+so a message names it while it runs and offers to stop it, and so does the actions
+menu of every conversation in that working copy (`lib/terminal/project-actions.ts`).
+Scripts in one working copy still run one at a time: a setup waits for such an
+action to end.

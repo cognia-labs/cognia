@@ -111,4 +111,6 @@ description: "用 `.cognia/workspace.json` 声明随仓库分发的初始化脚�
 
 - **设备在 Host 上发起的每一轮都会运行它。** 这包括在 Host 上运行的外部 agent（`lib/ai/agent/external/runtimes/remote/remote-run-service.ts`），以及 Host 从自己的 HostState 队列里取出的消息（`lib/sync/host-state-service.ts`）。队列在后台运行初始化。这段时间里消息显示为等待中，其他对话照常进行。
 
-初始化的时间上限也放宽了，对所有路径都生效。它的每一步，即已批准的 `mise install` 和脚本，各自最多可以运行半小时（`lib/project-environment/executor.ts` 中的 `SETUP_STEP_TIMEOUT_SECS`）。以前 Host 默认的 30 秒会中断一次普通的依赖安装。操作（action）仍用这个默认值，初始化 agent 仍用它自己的预算。初始化现在可能运行很久，所以在对话、定时任务和 Squad 的任务里，按下停止都会结束它。初始化花的时间不计入定时任务自己的时限。
+初始化的时间上限也放宽了，对所有路径都生效。它的每一步，即已批准的 `mise install` 和脚本，各自最多可以运行半小时（`lib/project-environment/executor.ts` 中的 `SCRIPT_TIMEOUT_SECS`）。以前 Host 默认的 30 秒会中断一次普通的依赖安装。初始化 agent 仍用它自己的预算。初始化现在可能运行很久，所以在对话、定时任务和 Squad 的任务里，按下停止都会结束它。初始化花的时间不计入定时任务自己的时限。
+
+用到密钥的动作同样有半小时。Host 在看不见的地方运行它，所以运行期间会有一条提示写明它的名字，并可以停止它；同一工作副本里每个对话的动作菜单也可以停止它（`lib/terminal/project-actions.ts`）。同一工作副本里的脚本仍然一次只运行一个：初始化会等这样的动作结束。

@@ -9,7 +9,8 @@
 
 import { useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
-import { ChevronDownIcon, PlayIcon } from "lucide-react"
+import { ChevronDownIcon, PlayIcon, SquareIcon } from "lucide-react"
+import { useStore } from "zustand"
 import type { ChatSession } from "@cognia/agent-config-types"
 
 import { Button } from "@/components/ui/button"
@@ -22,6 +23,8 @@ import {
 import {
   conversationActionTarget,
   listProjectActions,
+  projectActionRunId,
+  runningProjectActions,
   runProjectActionAndReport,
   type ProjectAction,
   type ProjectActionTarget,
@@ -71,16 +74,14 @@ export function ProjectActionsControl({
   triggerClassName?: string
 }) {
   const t = useTranslations()
-  const [running, setRunning] = useState<string | null>(null)
+  const runs = useStore(runningProjectActions, (state) => state.runs)
+  // A turn under way holds back a new run, never the way to stop one.
+  const anyRunning = actions.some((entry) => runs[projectActionRunId(entry, target)])
   const run = async (entry: ProjectAction) => {
-    const key = `${entry.environment.id}:${entry.action.id}`
-    setRunning(key)
     try {
       await runProjectActionAndReport(entry, target, t)
     } catch {
       // Reported to the person by `runProjectActionAndReport`.
-    } finally {
-      setRunning((current) => (current === key ? null : current))
     }
   }
   return (
@@ -89,7 +90,7 @@ export function ProjectActionsControl({
         <Button
           variant="ghost"
           size="sm"
-          disabled={disabled}
+          disabled={disabled && !anyRunning}
           aria-label={t("terminal.projectActions.menuLabel")}
           className={cn("gap-1", triggerClassName)}
           data-testid="project-actions-trigger"
@@ -100,17 +101,21 @@ export function ProjectActionsControl({
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-56">
         {actions.map((entry) => {
-          const key = `${entry.environment.id}:${entry.action.id}`
+          const { name } = entry.action
+          const running = runs[projectActionRunId(entry, target)]
+          const Icon = running ? SquareIcon : PlayIcon
           return (
             <DropdownMenuItem
-              key={key}
-              disabled={running === key}
-              onSelect={() => void run(entry)}
+              key={`${entry.environment.id}:${entry.action.id}`}
+              disabled={running ? running.signal.aborted : disabled}
+              onSelect={() => (running ? running.abort() : void run(entry))}
               data-testid={`project-action-${entry.action.id}`}
             >
-              <PlayIcon aria-hidden className="size-3.5" />
+              <Icon aria-hidden className="size-3.5" />
               <span className="flex min-w-0 flex-col">
-                <span className="truncate">{entry.action.name}</span>
+                <span className="truncate">
+                  {running ? t("terminal.projectActions.stop", { name }) : name}
+                </span>
                 <span className="truncate text-[11px] text-muted-foreground">
                   {entry.environment.name}
                 </span>

@@ -5,11 +5,19 @@ import type { ProjectEnvironment } from "@cognia/plugin-contract/types/project-e
 import {
   conversationActionTarget,
   listProjectActions,
+  projectActionRunId,
+  runningProjectActions,
   runProjectAction,
   runProjectActionAndReport,
   workspaceActionTarget,
   type ProjectAction,
+  type ProjectActionOutcome,
 } from "./project-actions"
+import type { ProjectEnvironmentExecutionResult } from "@/lib/project-environment/executor"
+
+jest.mock("sonner", () => ({
+  toast: { loading: jest.fn(), success: jest.fn(), error: jest.fn(), info: jest.fn() },
+}))
 
 jest.mock("@/lib/project-environment/executor", () => ({
   resolveEnvironmentScript: (
@@ -144,6 +152,10 @@ describe("runProjectAction", () => {
       credentialContext: { sessionId: "s1" },
     })
     expect(runInTerminal).not.toHaveBeenCalled()
+
+    const { signal } = new AbortController()
+    await runProjectAction(entry(secretive), target, { execute }, signal)
+    expect(execute).toHaveBeenLastCalledWith(expect.objectContaining({ signal }))
   })
 
   it("refuses an action with nothing to run on this Host", async () => {
@@ -182,7 +194,8 @@ describe("runProjectActionAndReport", () => {
     expect(notify).toHaveBeenLastCalledWith(
       "success",
       "terminal.projectActions.succeeded:Dev server",
-      "a\nb"
+      "a\nb",
+      undefined
     )
 
     await runProjectActionAndReport(entry(), target, t, {
@@ -195,7 +208,8 @@ describe("runProjectActionAndReport", () => {
     expect(notify).toHaveBeenLastCalledWith(
       "error",
       "terminal.projectActions.failed:Dev server",
-      "boom"
+      "boom",
+      undefined
     )
   })
 
@@ -212,7 +226,141 @@ describe("runProjectActionAndReport", () => {
     expect(notify).toHaveBeenCalledWith(
       "error",
       "terminal.projectActions.startFailed:Dev server",
-      "spawn denied"
+      "spawn denied",
+      undefined
     )
+  })
+
+  describe("an action the Host runs out of sight", () => {
+    const secretive = entry(
+      environment({ keyringReferences: [{ variable: "TOKEN", keyringRef: "k" }] })
+    )
+    const runId = projectActionRunId(secretive, target)
+    const isRunning = () => runId in runningProjectActions.getState().runs
+
+    /** A run that ends when the test says so, or when it is stopped. */
+    function start() {
+      const notify = jest.fn()
+      const progress = jest.fn()
+      let end: (result: ProjectEnvironmentExecutionResult) => void = () => {}
+      const run = jest.fn(
+        (_entry: unknown, _target: unknown, signal?: AbortSignal) =>
+          new Promise<ProjectActionOutcome>((resolve) => {
+            end = (result) => resolve({ kind: "completed", result })
+            signal?.addEventListener("abort", () =>
+              end({ success: false, bypassed: false, cancelled: true })
+            )
+          })
+      )
+      const report = () =>
+        runProjectActionAndReport(secretive, target, t, { run, notify, progress })
+      return { notify, progress, run, report, end: (r: Parameters<typeof end>[0]) => end(r) }
+    }
+
+    it("shows that it runs, and can be stopped from its message", async () => {
+      const { notify, progress, report } = start()
+      const reported = report()
+      expect(isRunning()).toBe(true)
+      expect(progress).toHaveBeenCalledWith(runId, "terminal.projectActions.running:Dev server", {
+        label: "terminal.projectActions.stopLabel:undefined",
+        run: expect.any(Function),
+      })
+
+      progress.mock.calls[0]![2].run()
+      expect(progress).toHaveBeenLastCalledWith(
+        runId,
+        "terminal.projectActions.stopping:Dev server"
+      )
+      await reported
+      expect(isRunning()).toBe(false)
+      expect(notify.mock.calls).toEqual([
+        ["info", "terminal.projectActions.stopped:Dev server", undefined, runId],
+      ])
+    })
+
+    it("is not started twice in one working copy", async () => {
+      const first = start()
+      const reported = first.report()
+      const second = start()
+      await second.report()
+      expect(second.run).not.toHaveBeenCalled()
+      first.end({ success: true, bypassed: false, stdout: "ok" })
+      await reported
+      expect(first.notify).toHaveBeenCalledWith(
+        "success",
+        "terminal.projectActions.succeeded:Dev server",
+        "ok",
+        runId
+      )
+    })
+
+    it("says that it took too long, with the end of its output", async () => {
+      const { notify, report, end } = start()
+      const reported = report()
+      end({
+        success: false,
+        bypassed: false,
+        timedOut: true,
+        error: "Project environment action timed out",
+        stdout: "still building",
+      })
+      await reported
+      expect(notify).toHaveBeenCalledWith(
+        "error",
+        "terminal.projectActions.timedOut:Dev server",
+        "still building",
+        runId
+      )
+    })
+
+    it("is forgotten when it could not start", async () => {
+      const notify = jest.fn()
+      await expect(
+        runProjectActionAndReport(secretive, target, t, {
+          run: async () => {
+            throw new Error("offline")
+          },
+          notify,
+          progress: jest.fn(),
+        })
+      ).rejects.toThrow("offline")
+      expect(isRunning()).toBe(false)
+      expect(notify).toHaveBeenCalledWith(
+        "error",
+        "terminal.projectActions.startFailed:Dev server",
+        "offline",
+        runId
+      )
+    })
+  })
+
+  it("puts the result in place of the progress message, whose button keeps it open", async () => {
+    const { toast } = await import("sonner")
+    const secretive = entry(
+      environment({ keyringReferences: [{ variable: "TOKEN", keyringRef: "k" }] })
+    )
+    const id = projectActionRunId(secretive, target)
+    const preventDefault = jest.fn()
+    await runProjectActionAndReport(secretive, target, t, {
+      run: async (_entry, _target, signal) => {
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        const { action } = jest.mocked(toast.loading).mock.calls[0]![1] as unknown as {
+          action: { onClick: (event: { preventDefault: () => void }) => void }
+        }
+        action.onClick({ preventDefault })
+        expect(signal?.aborted).toBe(true)
+        return { kind: "completed", result: { success: false, bypassed: false, cancelled: true } }
+      },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(preventDefault).toHaveBeenCalled()
+    expect(toast.loading).toHaveBeenLastCalledWith("terminal.projectActions.stopping:Dev server", {
+      id,
+      action: undefined,
+    })
+    expect(toast.info).toHaveBeenCalledWith("terminal.projectActions.stopped:Dev server", {
+      id,
+      action: undefined,
+    })
   })
 })

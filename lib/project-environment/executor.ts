@@ -59,11 +59,11 @@ import {
 } from "./setup-reuse"
 
 /**
- * How long each step of a setup may run (an accepted `mise install`, then the
- * script) when the caller names no limit. The Host's own default is 30 seconds,
- * which an ordinary dependency install exceeds. An action keeps that default.
+ * How long an action or one step of a setup (an accepted `mise install`, then
+ * the script) may run when the caller names no limit. The Host's own default is
+ * 30 seconds, which an ordinary dependency install or test run exceeds.
  */
-export const SETUP_STEP_TIMEOUT_SECS = 30 * 60
+export const SCRIPT_TIMEOUT_SECS = 30 * 60
 
 export interface ProjectEnvironmentExecutionResult {
   success: boolean
@@ -629,8 +629,7 @@ async function runScript(
 ): Promise<ProjectEnvironmentExecutionResult> {
   const startedAt = Date.now()
   const attemptId = createUniqueId()
-  const timeoutSecs =
-    input.timeoutSecs ?? (options.recordInitialization ? SETUP_STEP_TIMEOUT_SECS : undefined)
+  const timeoutSecs = input.timeoutSecs ?? SCRIPT_TIMEOUT_SECS
   if (options.recordInitialization) {
     await updateProjectEnvironmentInitialization(
       input.environment.id,

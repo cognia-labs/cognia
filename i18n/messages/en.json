@@ -72789,8 +72789,14 @@
       "keyword": "run",
       "menuLabel": "Run a project action",
       "meta": "Project action",
+      "running": "{name} is running",
       "startFailed": "{name} could not start",
-      "succeeded": "{name} finished"
+      "stop": "Stop {name}",
+      "stopLabel": "Stop",
+      "stopped": "{name} was stopped",
+      "stopping": "Stopping {name}…",
+      "succeeded": "{name} finished",
+      "timedOut": "{name} took too long and was stopped"
     },
     "quickFix": {
       "createPr": "Create pull request",

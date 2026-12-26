@@ -92,7 +92,11 @@ describe("project actions provider", () => {
     })
     if (item?.action.type !== "callback") throw new Error("expected a callback")
     await item.action.run()
-    expect(run).toHaveBeenCalledWith(actions[1], { cwd: "/repo", scope: "local", projectId: "p1" })
+    expect(run).toHaveBeenCalledWith(
+      actions[1],
+      { cwd: "/repo", scope: "local", projectId: "p1" },
+      expect.any(AbortSignal)
+    )
   })
 
   it("offers nothing without an active workspace", async () => {
