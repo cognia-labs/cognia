@@ -857,6 +857,22 @@ jobs:
           # Artifacts do not keep the executable bit.
           chmod -R a+x cli/dist/native
           node scripts/build/check-published-native-hosts.mjs
+      # Tools run in the OS sandbox, which on Linux is bwrap. Match the test
+      # workflow: allow only bwrap to create user namespaces.
+      - if: steps.release.outputs.publish == 'true'
+        name: Install the package outside the repository and run a turn
+        shell: bash
+        run: |
+          sudo apt-get update && sudo apt-get install -y bubblewrap apparmor
+          sudo tee /etc/apparmor.d/cognia-ci-bwrap >/dev/null <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          sudo apparmor_parser -r /etc/apparmor.d/cognia-ci-bwrap
+          node scripts/smoke/cli-npm-package.mjs
       - if: steps.release.outputs.publish == 'true'
         shell: bash
         env:

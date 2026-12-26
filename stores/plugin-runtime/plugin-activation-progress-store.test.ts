@@ -252,3 +252,21 @@ describe("isolation", () => {
     })
   })
 })
+
+describe("on a Node host", () => {
+  it("does not keep a finished process alive to dismiss a progress entry", () => {
+    const unref = jest.fn()
+    const timer = jest.spyOn(globalThis, "setTimeout").mockReturnValue({ unref } as never)
+    try {
+      beginPluginActivationProgress("p")
+      failPluginActivationProgress("p", new Error("no screen"))
+      expect(timer).toHaveBeenCalledWith(
+        expect.any(Function),
+        ACTIVATION_PROGRESS_TERMINAL_RETENTION_MS
+      )
+      expect(unref).toHaveBeenCalledTimes(1)
+    } finally {
+      timer.mockRestore()
+    }
+  })
+})

@@ -542,8 +542,8 @@ async function main() {
   const version = JSON.parse(readFileSync(join(projectRoot, "package.json"), "utf8")).version
   if (!options.skipBuild) {
     run("cargo", serverBuildArgs(options.target))
-    // The layout copies webclone's runtime closure into the sidecar tree.
-    run(process.execPath, [join(scriptDir, "build-webclone-sidecar.mjs"), "--install-only"])
+    // The layout bundles webclone's compiled output and copies its runtime closure.
+    run(process.execPath, [join(scriptDir, "build-webclone-sidecar.mjs")])
     run(process.execPath, [join(scriptDir, "build-cli-binary.mjs"), "--layout-only"])
   }
   const serverBinary = join(projectRoot, "target", rust, "release", "cognia-server")

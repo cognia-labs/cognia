@@ -54,6 +54,7 @@ import {
 } from "./lib/stage-builtin-plugin-assets.mjs"
 import { stageBuiltinHooks } from "./lib/stage-builtin-hooks.mjs"
 
+import { stageSandboxChild, stageWebcloneRunner } from "./lib/bundle-sidecar.mjs"
 import { sidecarVersionDefines } from "./lib/sidecar-version-info.mjs"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
@@ -434,6 +435,12 @@ for (const src of SIDECAR_DATA_FILES) {
   fs.cpSync(src, path.join(sidecarOutDir, path.basename(src)))
 }
 console.log(`build-cli-binary: copied ${SIDECAR_DATA_FILES.length} sidecar data file(s) → ${path.relative(root, sidecarOutDir)}`)
+
+// The two programs the host starts as children. No import names them, so the
+// bundle does not carry them and `run_code` and web clone would fail on use.
+await stageSandboxChild({ root, outDir: sidecarOutDir })
+await stageWebcloneRunner({ root, outDir: sidecarOutDir })
+console.log(`build-cli-binary: staged the run_code child and the web clone runner → ${path.relative(root, sidecarOutDir)}`)
 
 // 2b-ii. Stage the bundled Pi extension. It cannot ride SIDECAR_DATA_FILES:
 // that loop flattens with `path.basename`, and the resolver looks for the

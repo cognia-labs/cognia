@@ -11,6 +11,7 @@ import {
   cliRuntimeDependencies,
   createCliEsbuildPlugins,
   loadEsbuild,
+  remoteCliDependencies,
   undeclaredCliRuntimeDependencies,
 } from "./esbuild-shared.mjs"
 
@@ -130,10 +131,14 @@ test("the fixture variant drops the shebang and keeps every plugin", () => {
     banner: false,
   })
   assert.equal(options.banner, undefined)
-  assert.equal(options.plugins.length, 4)
+  assert.deepEqual(
+    options.plugins.map((plugin) => plugin.name),
+    createCliEsbuildPlugins(root).map((plugin) => plugin.name)
+  )
   assert.ok(options.plugins.some((p) => p.name === "stub-next-runtime"))
   assert.ok(options.plugins.some((p) => p.name === "stub-cli-unavailable-packages"))
   assert.ok(options.plugins.some((p) => p.name === "json-default-only-messages"))
+  assert.ok(options.plugins.some((p) => p.name === "bundle-sheetjs"))
 })
 
 test("a package the CLI stubs is never one it declares", () => {
@@ -178,4 +183,25 @@ test("unavailable packages leave no external import and fail only when loaded", 
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test("the shipped CLI installs from the registry alone", async () => {
+  // npm 12 refuses a dependency that is a URL or a git repository by default.
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, "cli/package.json"), "utf8"))
+  assert.deepEqual(remoteCliDependencies(manifest), [])
+  assert.deepEqual(
+    remoteCliDependencies({
+      dependencies: { a: "^1.0.0", b: "catalog:", c: "https://example.com/c.tgz", d: "npm:e@1" },
+      optionalDependencies: { f: "git+https://example.com/f.git", g: "owner/repo" },
+    }),
+    ["c", "f", "g"]
+  )
+
+  const esbuild = await loadEsbuild()
+  const result = await esbuild.build({
+    stdin: { contents: 'export const load = () => import("xlsx")', resolveDir: root },
+    bundle: true, write: false, metafile: true, platform: "node", format: "esm",
+    packages: "external", plugins: createCliEsbuildPlugins(root), logLevel: "silent",
+  })
+  assert.deepEqual(cliRuntimeDependencies(result.metafile), [])
 })

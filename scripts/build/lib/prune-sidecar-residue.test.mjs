@@ -15,6 +15,7 @@ test("removes a leftover bundled host and its siblings but keeps what the JS lay
   const sidecar = path.join(outDir, "sidecar")
   fs.mkdirSync(path.join(sidecar, "pi-extension"), { recursive: true })
   fs.writeFileSync(path.join(sidecar, "pi-extension", "index.mjs"), "x")
+  // Built for one platform; npm installs the one that matches.
   fs.writeFileSync(path.join(sidecar, "ast-grep"), "bin")
   fs.writeFileSync(path.join(sidecar, "claude-host.mjs"), "stale")
   fs.writeFileSync(path.join(sidecar, "cognia-tool-bridge.mjs"), "stale")
@@ -22,13 +23,18 @@ test("removes a leftover bundled host and its siblings but keeps what the JS lay
   fs.writeFileSync(path.join(sidecar, "node_modules", "dep", "index.js"), "stale")
   const lines = []
   const removed = pruneSidecarResidue({ outDir, log: (l) => lines.push(l) })
-  assert.deepEqual(removed.sort(), ["claude-host.mjs", "cognia-tool-bridge.mjs", "node_modules"])
+  assert.deepEqual(removed.sort(), [
+    "ast-grep",
+    "claude-host.mjs",
+    "cognia-tool-bridge.mjs",
+    "node_modules",
+  ])
   assert.equal(fs.existsSync(path.join(sidecar, "claude-host.mjs")), false)
   assert.equal(fs.existsSync(path.join(sidecar, "node_modules")), false)
   assert.equal(fs.existsSync(path.join(sidecar, "pi-extension", "index.mjs")), true)
-  assert.equal(fs.existsSync(path.join(sidecar, "ast-grep")), true)
+  assert.equal(fs.existsSync(path.join(sidecar, "ast-grep")), false)
   assert.equal(lines.length, 1)
-  assert.match(lines[0], /removed 3 stale sidecar entries/)
+  assert.match(lines[0], /removed 4 stale sidecar entries/)
 })
 
 test("is a no-op without a sidecar directory or with only owned entries", () => {

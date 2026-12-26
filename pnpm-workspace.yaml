@@ -124,8 +124,11 @@ catalog:
 # required for correct operation (native addons, platform binaries). Deny
 # packages whose scripts are informational or unnecessary at install time.
 allowBuilds:
+  # The npm CLI depends on it; its script only links the platform binary.
+  "@ast-grep/cli": false
   "@parcel/watcher": true
   "@swc/core": true
+  better-sqlite3: true
   core-js: false
   core-js-pure: false
   esbuild: true

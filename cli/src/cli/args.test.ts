@@ -5,7 +5,6 @@ import {
   boolFlag,
   describeArgProblem,
   limitFlag,
-  numberFlag,
   parseArgv,
   parseCommandArgv,
   stringFlag,
@@ -89,12 +88,6 @@ describe("parseArgv", () => {
     const a = parseArgv(["chat", "--dev-plugins", "extra"])
     expect(boolFlag(a, "dev-plugins")).toBe(true)
     expect(a.positionals).toContain("extra")
-  })
-
-  it("numberFlag parses numeric value flags and ignores non-numeric / boolean", () => {
-    expect(numberFlag(parseArgv(["run", "x", "--max-turns", "12"]), "max-turns")).toBe(12)
-    expect(numberFlag(parseArgv(["run", "x", "--max-turns", "abc"]), "max-turns")).toBeUndefined()
-    expect(numberFlag(parseArgv(["run", "x"]), "max-turns")).toBeUndefined()
   })
 
   it("does not consume a following flag as a value", () => {

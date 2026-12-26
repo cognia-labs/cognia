@@ -2,7 +2,11 @@ import fs from "node:fs"
 import path from "node:path"
 import { npmBinaryPath } from "../../../sidecar/src/tools/builtin/ast-grep/binary.ts"
 
-/** All CLI layouts carry the same installed, platform-specific AST search binary. */
+/**
+ * The AST search binary of the one platform a layout is built for. The npm
+ * package runs on all of them, so it depends on `@ast-grep/cli` instead and npm
+ * installs the matching binary.
+ */
 export function stageAstGrep({ outDir, platform = process.platform, arch = process.arch }) {
   const source = npmBinaryPath(platform, arch)
   if (!source) throw new Error(`AST search binary for ${platform}-${arch} is missing; install the matching @ast-grep/cli optional dependency before packaging the CLI.`)

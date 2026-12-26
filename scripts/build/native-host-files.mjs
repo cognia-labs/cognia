@@ -92,3 +92,17 @@ export function nativeHostFileNames(suffix = "") {
 export function missingNativeHosts(files, exists) {
   return files.filter((file) => !exists(file.source))
 }
+
+/**
+ * Helpers the package would install without their executable bit, as paths
+ * relative to its root. `pnpm pack` keeps the bit only for `bin` and for the
+ * files `publishConfig.executableFiles` names, whatever the mode on disk.
+ */
+export function unmarkedPublishedHosts(manifest) {
+  const marked = new Set(
+    (manifest.publishConfig?.executableFiles ?? []).map((file) => path.posix.normalize(file))
+  )
+  return PUBLISHED_HOST_TARGETS.filter((target) => !target.startsWith("win32"))
+    .flatMap((target) => nativeHostFileNames().map((name) => `dist/native/${target}/${name}`))
+    .filter((file) => !marked.has(file))
+}

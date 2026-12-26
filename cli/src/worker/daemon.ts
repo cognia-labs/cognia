@@ -44,7 +44,7 @@ import {
   type WorkerActivity,
 } from "./daemon-state"
 import { installedVersion, watchVersionDrift } from "./version-drift"
-import { connectWorker, type WorkerConnectOptions, type WorkerHold } from "./worker-connect"
+import type { connectWorker, WorkerConnectOptions, WorkerHold } from "./worker-connect"
 
 /** How often a supervised daemon checks whether another CLI was installed under it. */
 const DRIFT_POLL_MS = 10 * 60 * 1000
@@ -202,7 +202,9 @@ export async function runWorkerDaemon(options: RunDaemonOptions): Promise<Daemon
         })
       )
     }
-    await (options.connect ?? connectWorker)({
+    // Loaded here: it brings the whole agent, and `status`, `stop` and `logs`
+    // need none of it.
+    await (options.connect ?? (await import("./worker-connect")).connectWorker)({
       ...options.connectOptions,
       diagnostic,
       signal,

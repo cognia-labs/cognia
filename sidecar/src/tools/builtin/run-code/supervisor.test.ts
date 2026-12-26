@@ -17,6 +17,7 @@ import {
   resolveSandboxSpawn,
   rssSampleDelay,
   runCodeProgram,
+  sandboxChildPath,
   sandboxEnv,
 } from "./supervisor.ts"
 import type { CodeModeLimits, SandboxProbe } from "./supervisor.ts"
@@ -168,6 +169,20 @@ test("compiled executables self-exec the run-code role through the strict launch
         NODE_ENV: "development",
       },
     }
+  )
+})
+
+test("a packaged sidecar runs the compiled child, a checkout the TypeScript one", () => {
+  // Node refuses to strip types below node_modules, where the npm CLI is installed.
+  const packaged = "file:///app/node_modules/@cognia/agent-cli/dist/sidecar/agent-host-core.mjs"
+  const dir = "/app/node_modules/@cognia/agent-cli/dist/sidecar"
+  assert.equal(
+    sandboxChildPath(packaged, () => true),
+    `${dir}/sandbox-child.mjs`
+  )
+  assert.equal(
+    sandboxChildPath("file:///repo/sidecar/run-code/supervisor.ts", () => false),
+    "/repo/sidecar/run-code/sandbox-child.ts"
   )
 })
 

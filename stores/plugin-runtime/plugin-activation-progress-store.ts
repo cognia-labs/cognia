@@ -57,7 +57,10 @@ export interface PluginActivationProgressDeps {
 
 const defaultDeps: PluginActivationProgressDeps = {
   scheduleClear: (fn, ms) => {
-    const handle = setTimeout(fn, ms)
+    const handle: ReturnType<typeof setTimeout> | number = setTimeout(fn, ms)
+    // Node hosts: dismissing a progress entry must not keep a finished process
+    // alive. Browsers return a number, which has nothing to unref.
+    if (typeof handle === "object") handle.unref?.()
     return () => clearTimeout(handle)
   },
   now: () => Date.now(),

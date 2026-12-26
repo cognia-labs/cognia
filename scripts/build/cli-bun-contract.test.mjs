@@ -108,13 +108,23 @@ test("both release pipelines stage verified native bridges before embedding thei
   }
 })
 
+test("the Node layouts carry the programs the host starts as children", () => {
+  const source = fs.readFileSync(path.resolve(import.meta.dirname, "build-cli-binary.mjs"), "utf8")
+  for (const stage of ["await stageSandboxChild({ root, outDir: sidecarOutDir })", "await stageWebcloneRunner({ root, outDir: sidecarOutDir })"]) {
+    const at = source.indexOf(stage)
+    assert.ok(at >= 0, stage)
+    assert.ok(at < source.indexOf("fs.cpSync(sidecarOutDir, path.join(layoutDir"), `${stage} must run before the layout is copied`)
+    assert.ok(at < source.indexOf("fs.cpSync(sidecarOutDir, path.join(distDir"), `${stage} must run before the pkg layouts are copied`)
+  }
+})
+
 test("tagged macOS host publishing fails closed before Developer ID signing", () => {
   const workflow = fs.readFileSync(
     path.resolve(import.meta.dirname, "../../.github/workflows/release.yml"),
     "utf8"
   )
   const preflight = workflow.indexOf("node scripts/ci/require-macos-release-signing.mjs")
-  const importCertificate = workflow.indexOf("apple-actions/import-codesign-certs@v7")
+  const importCertificate = workflow.indexOf("apple-actions/import-codesign-certs@")
   const build = workflow.indexOf("pnpm cli:build:binary -- --target")
 
   assert.ok(preflight >= 0, "release workflow must run the signing preflight")

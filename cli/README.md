@@ -8,6 +8,17 @@ With the default `builtin` backend, it runs the **same** agent loop and option a
 directly. Config comes from `~/.cognia/` + env + flags — never the desktop's
 IndexedDB or OS keyring — so behaviour is identical without the desktop running.
 
+## Install
+
+```bash
+npm install -g @cognia/agent-cli
+```
+
+It needs Node 26. The package carries its sidecar, and npm adds the native parts
+that fit the machine. npm 12 runs no install scripts unless a package is named,
+and `node-pty`, which opens terminals, has no prebuilt binary for Linux: install
+with `--allow-scripts=node-pty` there, on a machine with a C++ toolchain.
+
 ## Commands
 
 ```bash
@@ -582,6 +593,49 @@ has a removal row. These settings apply on the next turn; actual access depends
 on the active backend and its permissions. A failed config write is reported as
 a session-only change. **Custom limits sources** remains a read-only summary of
 `customLimitsSources` in `config.json`; the `/limits` view consumes those sources.
+
+### Several inputs in one session
+
+`run` takes one input. A script that sends more, or that needs the event stream
+beside the answers, talks to `cognia-agent rpc`: JSON-RPC 2.0, one message per
+line, over stdin and stdout.
+
+```js
+import { spawn } from "node:child_process"
+import { createInterface } from "node:readline"
+
+const rpc = spawn("cognia-agent", ["rpc"], { stdio: ["pipe", "pipe", "inherit"] })
+const waiting = new Map()
+createInterface({ input: rpc.stdout }).on("line", (line) => {
+  const message = JSON.parse(line)
+  if (!waiting.has(message.id)) return // an agent/event notification
+  const { resolve, reject } = waiting.get(message.id)
+  waiting.delete(message.id)
+  if (message.error) reject(new Error(message.error.message))
+  else resolve(message.result)
+})
+const send = (message) => rpc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`)
+let id = 0
+const call = (method, params) =>
+  new Promise((resolve, reject) => {
+    waiting.set(++id, { resolve, reject })
+    send({ id, method, params })
+  })
+
+await call("initialize", {
+  client: { name: "my-pipeline", version: "1.0.0" },
+  protocolVersions: [2],
+  capabilities: [],
+  limits: {},
+})
+send({ method: "initialized", params: {} })
+const { sessionId } = await call("session/create", {})
+for (const input of ["List the TODOs in src/", "Fix the first one"]) {
+  const turn = await call("turn/run", { sessionId, input })
+  console.log(turn.result.text)
+}
+await call("shutdown", {})
+```
 
 ### Optional verification budget
 

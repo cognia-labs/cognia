@@ -136,10 +136,34 @@ export function createBundleAgentProtocolDependenciesPlugin(root) {
   }
 }
 
+/**
+ * SheetJS is published on its own server, not on npm. npm 12 refuses to install
+ * a package from a URL unless the user allows it, so as a dependency it would
+ * make the whole CLI uninstallable; the bundle carries it instead.
+ */
+export function createBundleSheetJsPlugin(root) {
+  return {
+    name: "bundle-sheetjs",
+    setup(build) {
+      build.onResolve({ filter: /^xlsx$/ }, () => ({
+        path: path.join(root, "node_modules/xlsx/xlsx.mjs"),
+      }))
+    },
+  }
+}
+
+/** Dependencies npm 12 does not install by default: anything that is not a registry version. */
+export function remoteCliDependencies(manifest) {
+  return Object.entries({ ...manifest.dependencies, ...manifest.optionalDependencies })
+    .filter(([, range]) => /[:/]/.test(range) && !/^(catalog|workspace|npm):/.test(range))
+    .map(([name]) => name)
+}
+
 /** The plugin list, in the order the CLI bundle has always used. */
 export function createCliEsbuildPlugins(root) {
   return [
     createBundleAgentProtocolDependenciesPlugin(root),
+    createBundleSheetJsPlugin(root),
     stubNextPlugin,
     stubUnavailablePackagesPlugin,
     jsonDefaultOnlyPlugin,

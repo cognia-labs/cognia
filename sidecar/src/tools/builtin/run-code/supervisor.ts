@@ -11,6 +11,7 @@
 
 import { execFile, fork, spawn } from "node:child_process"
 import type { SpawnOptions } from "node:child_process"
+import { existsSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 
 import limits from "../../../../../lib/ai/code-mode/limits.json" with { type: "json" }
@@ -25,7 +26,19 @@ import { CHILD_MESSAGE_KINDS } from "./sandbox-child.ts"
 import { traceableToolName } from "./trace.ts"
 import type { CodeRunCall } from "./trace.ts"
 
-const CHILD_PATH = fileURLToPath(new URL("./sandbox-child.ts", import.meta.url))
+/**
+ * The program that runs beside this module. A packaged sidecar carries it
+ * compiled: Node strips no types below `node_modules`, where the npm CLI lives.
+ */
+export function sandboxChildPath(
+  moduleUrl: string = import.meta.url,
+  exists: (path: string) => boolean = existsSync
+): string {
+  const compiled = fileURLToPath(new URL("./sandbox-child.mjs", moduleUrl))
+  return exists(compiled) ? compiled : fileURLToPath(new URL("./sandbox-child.ts", moduleUrl))
+}
+
+const CHILD_PATH = sandboxChildPath()
 
 export { limits as CODE_MODE_LIMITS }
 

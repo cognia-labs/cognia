@@ -18,6 +18,12 @@ import { diagnoseWorkerDaemon } from "./daemon-diagnosis"
 import { daemonPaths, profileIsOwned, readExit, readRecord } from "./daemon-state"
 import type { WorkerConnectOptions } from "./worker-connect"
 
+// Every test brings its own connection. The real one loads the whole agent, which
+// a status query must not pay for.
+jest.mock("./worker-connect", () => {
+  throw new Error("the daemon module loaded the code that runs turns")
+})
+
 jest.setTimeout(30_000)
 
 let home: string

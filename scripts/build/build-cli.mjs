@@ -1,4 +1,3 @@
-import { stageAstGrep } from "./lib/stage-ast-grep.mjs"
 // Bundle the standalone agent CLI into a single Node ESM file.
 //
 // The CLI lives inside the main TS graph (so it reuses lib/claude/* directly),
@@ -28,12 +27,12 @@ import {
   prepareBuiltinPluginAssets,
 } from "./lib/stage-builtin-plugin-assets.mjs"
 import { pruneSidecarResidue } from "./lib/prune-sidecar-residue.mjs"
+import { prepareSidecarBuildInputs } from "./lib/sidecar-build-inputs.mjs"
 import {
   BUILTIN_HOOKS_RELATIVE,
   builtinHookScripts,
   stageBuiltinHooks,
 } from "./lib/stage-builtin-hooks.mjs"
-import { npmBinaryPath } from "../../sidecar/src/tools/builtin/ast-grep/binary.ts"
 
 const root = path.dirname(fileURLToPath(import.meta.url)) + "/../.."
 const entry = path.join(root, "cli/src/cli/entry.ts")
@@ -55,6 +54,7 @@ if (inputsIndex >= 0 && (!process.argv[inputsIndex + 1] || process.argv[inputsIn
 // builds nothing either: the pinned plugin set must already be in the cache
 // (`pnpm plugin:artifacts:fetch`), or come from COGNIA_PLUGIN_ARTIFACTS.
 const jsOnly = process.argv.includes("--js-only")
+prepareSidecarBuildInputs({ root: path.resolve(root), buildNothing: jsOnly })
 const pluginArtifacts = await prepareBuiltinPluginAssets({ root, cachedOnly: jsOnly })
 
 if (!jsOnly) stageNativeAgentBridges({ root, sidecarOutDir: path.join(outdir, "sidecar") })
@@ -81,7 +81,6 @@ if (undeclared.length) {
 // layout shadows the repo's `sidecar/` in the runtime walk-up, so every dev
 // run would keep using a host frozen at that build. Sweep it before staging.
 pruneSidecarResidue({ outDir: outdir, log: (line) => console.log(line) })
-stageAstGrep({ outDir: outdir })
 // The built-in hook scripts, next to the bundle: the installed CLI and the
 // headless brain resolve them only from `<bundle dir>/hooks/builtin/`.
 stageBuiltinHooks({ root, outDir: outdir })
@@ -111,8 +110,6 @@ if (jsOnly) {
       ...Object.keys(result.metafile.inputs).map((file) => path.resolve(file)),
       ...files(path.join(root, "scripts/build")).filter((file) => file.endsWith(".mjs") && !file.endsWith(".test.mjs")),
       path.join(root, "cli/package.json"),
-      path.join(root, "sidecar/src/tools/builtin/ast-grep/binary.ts"),
-      npmBinaryPath(),
       path.join(root, "hooks/builtin-hooks.lockstep.json"),
       ...builtinHookScripts(root).map((script) => path.join(root, BUILTIN_HOOKS_RELATIVE, script)),
       ...(fs.existsSync(assets) ? files(assets) : []),

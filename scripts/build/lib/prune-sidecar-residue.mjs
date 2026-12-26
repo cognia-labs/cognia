@@ -4,9 +4,11 @@ import path from "node:path"
 /**
  * What the JavaScript CLI layout itself puts under `cli/dist/sidecar/`. The
  * sidecar HOST is not among them: `resolveSidecarScript` walks up from the
- * bundle and is meant to reach the repo's own `sidecar/claude-host.mjs`.
+ * bundle and is meant to reach the repo's own `sidecar/claude-host.mjs`. Only
+ * the npm package carries a host there, while it is packed
+ * (`stage-npm-sidecar.mjs`).
  */
-export const JS_LAYOUT_SIDECAR_ENTRIES = new Set(["pi-extension", "native-agents", "ast-grep", "ast-grep.exe"])
+export const JS_LAYOUT_SIDECAR_ENTRIES = new Set(["pi-extension", "native-agents"])
 
 /**
  * Remove whatever an earlier packaging layout left under `<outDir>/sidecar`.

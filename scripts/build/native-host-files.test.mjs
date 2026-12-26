@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import fs from "node:fs"
 import path from "node:path"
 import test from "node:test"
 
@@ -10,6 +11,7 @@ import {
   missingPublishedHosts,
   nativeHostFileNames,
   nativeHostFiles,
+  unmarkedPublishedHosts,
 } from "./native-host-files.mjs"
 
 test("describes every helper the build table names", () => {
@@ -78,4 +80,14 @@ test("a package built on one platform alone is not publishable", () => {
   assert.equal(missing.length, NATIVE_HOSTS.length * 2)
   assert.ok(missing.includes(path.join("native", "win32-x64", "cognia-task-workspace-worker.exe")))
   assert.deepEqual(missingPublishedHosts("/dist", () => true), [])
+})
+
+test("the npm package keeps every helper executable", () => {
+  // `pnpm pack` drops the bit from any file the manifest does not name, and a
+  // helper without it is reported as missing on the machine that installed it.
+  const manifest = JSON.parse(
+    fs.readFileSync(new URL("../../cli/package.json", import.meta.url), "utf8")
+  )
+  assert.deepEqual(unmarkedPublishedHosts(manifest), [])
+  assert.equal(unmarkedPublishedHosts({}).length, NATIVE_HOSTS.length * 2)
 })

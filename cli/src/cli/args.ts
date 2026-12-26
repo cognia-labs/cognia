@@ -345,14 +345,6 @@ export function boolFlag(args: ParsedArgs, name: string): boolean {
   return args.flags[name] === true
 }
 
-/** Read a numeric flag; returns undefined when absent, boolean, or non-finite. */
-export function numberFlag(args: ParsedArgs, name: string): number | undefined {
-  const v = args.flags[name]
-  if (typeof v !== "string") return undefined
-  const n = Number(v)
-  return Number.isFinite(n) ? n : undefined
-}
-
 /**
  * Read a limit the user typed, or undefined when the flag is absent.
  *
