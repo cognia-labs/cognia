@@ -7,33 +7,34 @@ description: main.rs —— clap-derive 命令树、dispatch_plugin() 路由器�
 
 <TLDR>
   `main.rs`（`crates/cognia-cli/src/main.rs`）解析一棵 clap-derive 树 ——
-  `Cli` → `TopCommand`（`plugin`、`acp`、`release-key`、`release-verify`），其中 `plugin`
-  下挂一个 14 变体的 `PluginCommand` enum —— 解析出一个 `ColorMode`，构建一个 `RuntimeUi`
+  `Cli` → `TopCommand`（`plugin`、`pack`、`host`、`acp`、`logs`、`crash`、`release-key`、
+  `release-verify`、`status`、`open`、`completions`、`recovery`），其中 `plugin`
+  下挂一个 19 变体的 `PluginCommand` enum —— 解析出一个 `ColorMode`，构建一个 `RuntimeUi`
   （`ui/runtime.rs`），并通过 `dispatch_plugin()` 路由插件命令。
   每个交互操作都经过 **`Prompter` trait**
   （`ui/prompter.rs`），它有三个实现：TTY 上的 `DialoguerPrompter`、以可执行的 flag 提示
   拒绝的 `NoninteractivePrompter`，以及用于确定性测试的 `MockPrompter`。错误从 `anyhow` 流向
-  `eyre`（`anyhow_to_eyre`），让 color-eyre 渲染完整的错误原因链。退出码为
-  0 / 1 / 2（clap）/ 101（panic）。
+  `eyre`（`anyhow_to_eyre`），让 color-eyre 渲染完整的错误原因链。`cognia host`
+  另有自己的[退出码](#exit-code) 3 到 6。
 </TLDR>
 
 ## Crate 标识
 
-`crates/cognia-cli/Cargo.toml` —— crate `cognia-cli` 0.1.0，**二进制名 `cognia`**，edition 2021，`rust-version = "1.82"`。关键依赖：
+`crates/cognia-cli/Cargo.toml` —— crate `cognia-cli` 0.1.0，**二进制名 `cognia`**，edition 2021，`rust-version = "1.96"`（来自 workspace）。关键依赖：
 
 | Dep | 作用 |
 | --- | --- |
 | `clap 4`（`derive`、`wrap_help`） | 命令树 |
 | `eyre` + `color-eyre 0.6` | 带成因链的彩色错误报告 |
-| `dialoguer 0.11` | Confirm / Input / Select prompt（`ColorfulTheme`） |
-| `indicatif 0.17` | spinner（dev 面板用 `MultiProgress`） |
+| `dialoguer 0.12` | Confirm / Input / Select prompt（`ColorfulTheme`） |
+| `indicatif 0.18` | spinner（dev 面板用 `MultiProgress`） |
 | `owo-colors 4`（`supports-colors`） | 带全局覆写的调色板 |
 | `is-terminal 0.4` | 启动时 TTY 探测 |
 | `ed25519-dalek`、`sha2`、`base64`、`hex` | 签名表面 |
-| `zip 2`、`wasmparser 0.221` | bundle 打包 + 自定义段解析 |
-| `ureq 2`（`json`） | 到 bridge 的同步 HTTP —— CLI 里没有 tokio |
-| `notify 6`、`ctrlc 3` | dev 循环的 watcher + 双 Ctrl-C 退出 |
-| `directories` | 跨平台的 `config_dir()`，用于 endpoint 发现 |
+| `zip 9`、`wasmparser 0.261` | bundle 打包 + 自定义段解析 |
+| `ureq 3`（`json`、`rustls`）、`tungstenite 0.30` | 到 bridge 和 Headless Host 的同步 HTTP 与 WebSocket —— CLI 里没有 tokio |
+| `notify 8`、`ctrlc 3` | dev 循环的 watcher + 双 Ctrl-C 退出 |
+| `dirs` | 跨平台的配置目录与数据目录 |
 
 ## 命令树
 
@@ -86,7 +87,8 @@ let flags = UiFlags { color: color_mode, quiet: cli.quiet,
                       verbose: cli.verbose, yes: cli.yes, json: false };
 let mut ui = RuntimeUi::new(flags);
 ui.apply_color_override();          // owo_colors::set_override
-ui::error::install()?;              // idempotent color-eyre hook
+shared::stdout::set_quiet(cli.quiet);
+ui::error::install(ui.error_color())?;  // idempotent color-eyre hook
 let result = match cli.command {
     TopCommand::Plugin { command } => dispatch_plugin(command, &mut ui),
     TopCommand::Acp => { ui.verbose("running acp"); cmd_acp::run(&ui) },
@@ -163,18 +165,26 @@ non-interactive shell: prompt `<prompt>` requires input — pass `<flag_hint>` t
 
 - **`make_spinner(ui, msg)`**（`ui/progress.rs:22-38`）—— 非 TTY 或 `--quiet` 时隐藏；可见时模板为 `"{spinner:.cyan} {msg}"`，以 80 ms 节奏的 Braille 计时点。`make_spinner_in_multi` / `make_multi_progress`（`progress.rs:46-73`）用于嵌套流程 ——`dev` 状态面板直接构建在 `MultiProgress` 之上。
 - **调色板**（`ui/style.rs:15-74`）—— `ok` 加粗绿、`error` 加粗红、`warn` 加粗黄、`hint` 加粗青、`dim`、`bold`；前缀 helper `success_prefix()` "✓ "、`error_prefix()` "✗ "、`warn_prefix()` "⚠ "、`hint_prefix()` "→ try: "。每个 helper 都经过 `owo_colors::if_supports_color(Stream::Stdout, …)`，因此 `main()` 里设置的那个全局覆写统辖所有输出。
-- **`ui::error::install()`**（`ui/error.rs:21-33`）—— 幂等的 color-eyre panic + error hook；吞掉 "already installed" 错误，以便测试可反复调用。
+- **`ui::error::install(color)`**（`ui/error.rs`）—— 幂等的 color-eyre panic + error hook；吞掉 "already installed" 错误，以便测试可反复调用。报告写到 stderr，因此 `RuntimeUi::error_color()` 按该流、`--color` 和 `NO_COLOR` 决定 `color`。
+- **`shared::stdout`** —— `main.rs` 用同名宏遮蔽 `println!`、`print!` 和 `eprintln!`，统一经此模块写出。读取方提前关闭管道时（`cognia host commands | head -1`），命令以退出码 0 结束，不再 panic。其他写入错误以 1 退出。
 
 ## Exit code
 
 | Code | 含义 |
 | --- | --- |
-| 0 | 命令返回 `Ok(())` |
-| 1 | 任何 `Err` —— 由 color-eyre 带完整成因链渲染 |
-| 2 | clap 解析/用法错误 |
+| 0 | 命令返回 `Ok(())`，或其 stdout 的读取方已关闭 |
+| 1 | 其他任何 `Err` —— 由 color-eyre 带完整成因链渲染，或已作为 `--json` 失败 payload 打印 |
+| 2 | clap 解析/用法错误；在 `cognia host` 中还表示参数或本地配置无效 |
+| 3 | `cognia host`：service token 缺失、无法签发或被拒绝 |
+| 4 | `cognia host`：高风险调用被拒绝确认，或在非交互 shell 中需要 `--yes` |
+| 5 | `cognia host`：无法连接 Host、连接中断或调用超时 |
+| 6 | `cognia host`：Host 返回错误，或返回的数据不符合其契约 |
 | 101 | panic（color-eyre panic hook） |
+| 130 | 用 Ctrl+C 停止 `plugin dev` |
 
-`lint` 是唯一一个在报告含有错误时通过显式 `std::process::exit(1)` 退出 1 的命令（`cmd_lint::run`）—— 仅有 warning 则保持 exit 0。
+`cognia host` 失败时在 stderr 打印一个 JSON 文档。`error.code` 说明原因，退出码 5 背后的传输错误在 `error.details.cause` 中。
+
+`lint` 打印自己的报告，报告含有错误时退出 1。仅有 warning 则保持 exit 0。
 
 ## 集成测试
 

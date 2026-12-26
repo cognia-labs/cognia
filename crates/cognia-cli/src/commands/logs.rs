@@ -5,9 +5,10 @@ use chrono::Utc;
 use cognia_observability::{
     apply_observability_privacy, create_diagnostic_package, list_log_dir,
     log_query::query_log_dir_with_bounds, query_log_dir, redact_text, DiagnosticPackageInput,
-    NativeLogEntry, NativeLogFile, NativeLogQuery, ObservabilityEventKind, ObservabilityEventV1,
-    ObservabilityPayload, ObservabilityPrivacy, ObservabilityRuntime, ObservabilityScope,
-    ObservabilitySeverity, PrivacyApplicationOptions, CLIENT_PRIVACY_MANIFEST_V1,
+    LogFollower, NativeLogEntry, NativeLogFile, NativeLogQuery, ObservabilityEventKind,
+    ObservabilityEventV1, ObservabilityPayload, ObservabilityPrivacy, ObservabilityRuntime,
+    ObservabilityScope, ObservabilitySeverity, PrivacyApplicationOptions,
+    CLIENT_PRIVACY_MANIFEST_V1,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -21,6 +22,7 @@ use crate::{
 
 const EXPORT_MAX_LIMIT: usize = 50_000;
 const EXPORT_MAX_SCAN_BYTES: u64 = 64 * 1024 * 1024;
+const FOLLOW_INTERVAL: Duration = Duration::from_millis(500);
 
 fn to_native_log_file(kind: LogFileKind) -> NativeLogFile {
     match kind {
@@ -85,28 +87,6 @@ pub fn run(command: LogsCommand, ui: &mut RuntimeUi) -> Result<()> {
     }
 }
 
-/// Compute newly arrived entries since `last_seen`.
-///
-/// If a burst pushed `last_seen` completely out of the fetched `limit` window,
-/// return the whole slice rather than skipping everything and freezing
-/// `tail --follow` forever.
-fn compute_unseen_entries(
-    entries: Vec<NativeLogEntry>,
-    last_seen: &Option<(String, String)>,
-) -> Vec<NativeLogEntry> {
-    let Some((last_ts, last_msg)) = last_seen.as_ref() else {
-        return entries;
-    };
-    if let Some(pos) = entries
-        .iter()
-        .rposition(|entry| &entry.timestamp == last_ts && &entry.message == last_msg)
-    {
-        entries.into_iter().skip(pos + 1).collect()
-    } else {
-        entries
-    }
-}
-
 fn tail(
     dir: PathBuf,
     limit: usize,
@@ -115,10 +95,8 @@ fn tail(
     format: OutputFormat,
     ui: &RuntimeUi,
 ) -> Result<()> {
-    let mut last_seen: Option<(String, String)> = None;
-    let mut first_pass = true;
-    loop {
-        let result = query_log_dir(
+    if !follow {
+        let mut entries = query_log_dir(
             &dir,
             &NativeLogQuery {
                 file,
@@ -126,27 +104,26 @@ fn tail(
                 ..Default::default()
             },
         )
-        .map_err(anyhow::Error::msg)?;
-        let mut entries = result.entries;
+        .map_err(anyhow::Error::msg)?
+        .entries;
         entries.reverse();
-        let unseen = compute_unseen_entries(entries, &last_seen);
-        if let Some(entry) = unseen.last() {
-            last_seen = Some((entry.timestamp.clone(), entry.message.clone()));
+        return emit_entries(format, &entries);
+    }
+    let read_failed = || format!("read the logs in {}", dir.display());
+    let (mut follower, backlog) =
+        LogFollower::start(&dir, file, limit).with_context(read_failed)?;
+    emit_entries(format, &backlog)?;
+    if ui.flags.verbose > 1 {
+        ui.verbose(format!("following {}", dir.display()));
+    }
+    loop {
+        let batch = follower.poll().with_context(read_failed)?;
+        if !batch.entries.is_empty() {
+            emit_entries(format, &batch.entries)?;
         }
-        // Emit on the initial pass (even if empty) and only when new entries
-        // arrive on subsequent `--follow` polls so JSON mode does not print `[]`
-        // every 500ms while idle.
-        if first_pass || !unseen.is_empty() {
-            emit_entries(format, &unseen)?;
+        if !batch.more {
+            thread::sleep(FOLLOW_INTERVAL);
         }
-        first_pass = false;
-        if !follow {
-            return Ok(());
-        }
-        if !ui.flags.quiet && ui.flags.verbose > 1 {
-            ui.verbose(format!("following {}", dir.display()));
-        }
-        thread::sleep(Duration::from_millis(500));
     }
 }
 
@@ -395,32 +372,6 @@ mod tests {
         ] {
             query(dir.path().to_owned(), NativeLogQuery::default(), format).unwrap();
         }
-    }
-
-    #[test]
-    fn tail_cursor_recovers_when_burst_evicts_last_seen_entry() {
-        let mk = |ts: &str, msg: &str| NativeLogEntry {
-            timestamp: ts.to_owned(),
-            epoch_ms: None,
-            level: "info".to_owned(),
-            target: "test".to_owned(),
-            message: msg.to_owned(),
-            fields: None,
-        };
-        let last_seen = Some(("2026-08-01T00:00:00Z".to_owned(), "old".to_owned()));
-        let burst = vec![
-            mk("2026-08-01T00:00:05Z", "new-1"),
-            mk("2026-08-01T00:00:06Z", "new-2"),
-        ];
-        // When `last_seen` rolled out of the window, return all new entries instead of freezing.
-        let unseen = compute_unseen_entries(burst.clone(), &last_seen);
-        assert_eq!(unseen.len(), 2);
-
-        // When `last_seen` is still present, return only strictly newer entries after it.
-        let cursor = Some(("2026-08-01T00:00:05Z".to_owned(), "new-1".to_owned()));
-        let incremental = compute_unseen_entries(burst, &cursor);
-        assert_eq!(incremental.len(), 1);
-        assert_eq!(incremental[0].message, "new-2");
     }
 
     #[test]

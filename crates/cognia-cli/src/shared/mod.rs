@@ -11,6 +11,7 @@ pub(crate) mod json_path;
 pub(crate) mod manifest;
 pub(crate) mod process;
 pub(crate) mod semver;
+pub(crate) mod stdout;
 
 pub(crate) use encoding::{b64_decode, b64_encode};
 pub(crate) use exit::JsonFailureExit;

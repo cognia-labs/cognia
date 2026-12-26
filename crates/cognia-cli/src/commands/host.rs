@@ -3,7 +3,6 @@
 mod skills_installer;
 mod storage;
 
-use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::io::{self, Read};
@@ -18,17 +17,18 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use cognia_companion_contract::command_manifest::{CATALOG_HASH, CONTRACT_VERSION};
 use comfy_table::{presets::UTF8_FULL, Table};
-use native_tls::{Certificate, TlsConnector};
+use rustls::pki_types::{pem::PemObject, CertificateDer, ServerName};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use tungstenite::{client_tls_with_config, Connector, Message};
+use tungstenite::{HandshakeError, Message};
 use url::{Host, Url};
 use uuid::Uuid;
 
 use crate::cli::{
     HostCallFormat, HostCommand, HostListFormat, HostSchemaFormat, HostSkillKind, HostSkillsCommand,
 };
+use crate::shared::stdout::quiet;
 use crate::ui::RuntimeUi;
 
 const CATALOG_BYTES: &[u8] = cognia_headless_contract::EMBEDDED_CATALOG_BYTES;
@@ -469,6 +469,7 @@ fn run_categories(
             }),
             query,
         ),
+        HostListFormat::Table if quiet() => Ok(()),
         HostListFormat::Table => {
             let mut table = Table::new();
             table.load_style(UTF8_FULL).set_header([
@@ -550,6 +551,7 @@ fn run_resources(
             }),
             query,
         ),
+        HostListFormat::Table if quiet() => Ok(()),
         HostListFormat::Table => {
             let mut table = Table::new();
             table.load_style(UTF8_FULL).set_header([
@@ -651,6 +653,7 @@ fn run_commands(
             }),
             query,
         ),
+        HostListFormat::Table if quiet() => Ok(()),
         HostListFormat::Table => {
             let mut table = Table::new();
             table.load_style(UTF8_FULL).set_header([
@@ -796,6 +799,7 @@ fn run_schema(
             }),
             query,
         ),
+        HostSchemaFormat::Human if quiet() => Ok(()),
         HostSchemaFormat::Human => {
             println!("{}", command.name);
             println!("  {}", command.description);
@@ -1320,47 +1324,104 @@ struct PaginationPlan {
     list_field: String,
 }
 
+/// Request field and the result field it follows, in the order they are tried.
+const PAGE_CONVENTIONS: [(&str, &str); 2] =
+    [("pageToken", "nextPageToken"), ("cursor", "nextCursor")];
+
+/// Follow a schema's `#/$defs/<name>` reference within its own document.
+fn resolve_local<'a>(schema: &'a Value, root: &'a Value) -> &'a Value {
+    let mut current = schema;
+    for _ in 0..16 {
+        let Some(reference) = current.get("$ref").and_then(Value::as_str) else {
+            return current;
+        };
+        let definition = reference
+            .strip_prefix("#/$defs/")
+            .and_then(|name| root.get("$defs")?.get(name));
+        match definition {
+            Some(definition) => current = definition,
+            None => break,
+        }
+    }
+    &Value::Null
+}
+
+/// The result's alternative shapes: a page, and what a refusal answers instead.
+fn result_shapes<'a>(
+    schema: &'a Value,
+    root: &'a Value,
+) -> Vec<&'a serde_json::Map<String, Value>> {
+    let resolved = resolve_local(schema, root);
+    let branches = resolved
+        .get("oneOf")
+        .or_else(|| resolved.get("anyOf"))
+        .and_then(Value::as_array);
+    match branches {
+        Some(branches) => branches
+            .iter()
+            .flat_map(|branch| result_shapes(branch, root))
+            .collect(),
+        None => resolved
+            .get("properties")
+            .and_then(Value::as_object)
+            .into_iter()
+            .collect(),
+    }
+}
+
 /// Inspect the command's input/output schemas for a supported
 /// `pageToken`→`nextPageToken` or `cursor`→`nextCursor` pair. Returns
 /// `None` when the pair is absent or the output schema is unknown; errors
 /// only when the pair exists but the list field cannot be determined.
+///
+/// The same rule as `paginationPlan` in `cli/src/api/paging.ts`, which also
+/// gates the contract: a command the TypeScript CLI pages, this one pages.
 fn pagination_plan(
     command: &HostCatalogCommand,
 ) -> std::result::Result<Option<PaginationPlan>, HostFailure> {
-    let input_props = command
-        .input_schema
-        .get("properties")
-        .and_then(Value::as_object);
-    let output_props = command
-        .output_schema
-        .as_ref()
-        .and_then(|schema| schema.get("properties"))
-        .and_then(Value::as_object);
-    let (Some(input), Some(output)) = (input_props, output_props) else {
+    let Some(output) = &command.output_schema else {
         return Ok(None);
     };
-    let (request_field, continuation_field) =
-        if input.contains_key("pageToken") && output.contains_key("nextPageToken") {
-            ("pageToken", "nextPageToken")
-        } else if input.contains_key("cursor") && output.contains_key("nextCursor") {
-            ("cursor", "nextCursor")
-        } else {
-            return Ok(None);
+    let input = resolve_local(&command.input_schema, &command.input_schema).get("properties");
+    let shapes = result_shapes(output, output);
+    let mut ambiguous = None;
+    for (request_field, continuation_field) in PAGE_CONVENTIONS {
+        if input.is_none_or(|fields| fields.get(request_field).is_none()) {
+            continue;
+        }
+        let mut pages = shapes
+            .iter()
+            .filter(|shape| shape.contains_key(continuation_field));
+        let (Some(page), None) = (pages.next(), pages.next()) else {
+            continue;
         };
-    let arrays: Vec<&str> = output
-        .iter()
-        .filter(|(_, schema)| schema.get("type").and_then(Value::as_str) == Some("array"))
-        .map(|(key, _)| key.as_str())
-        .collect();
-    let list_field = if let Some(preferred) = ["items", "data", "runs"]
-        .iter()
-        .find(|name| arrays.iter().any(|array| array == *name))
-    {
-        (*preferred).to_string()
-    } else if arrays.len() == 1 {
-        arrays[0].to_string()
-    } else {
-        return Err(HostFailure::validation(
+        let arrays: Vec<&str> = page
+            .iter()
+            .filter(|(_, schema)| {
+                resolve_local(schema, output)
+                    .get("type")
+                    .and_then(Value::as_str)
+                    == Some("array")
+            })
+            .map(|(key, _)| key.as_str())
+            .collect();
+        let list_field = match arrays.as_slice() {
+            arrays if arrays.contains(&"items") => "items",
+            [only] => only,
+            _ => {
+                ambiguous.get_or_insert(arrays);
+                continue;
+            }
+        };
+        return Ok(Some(PaginationPlan {
+            request_field,
+            continuation_field,
+            list_field: list_field.to_string(),
+        }));
+    }
+    match ambiguous {
+        None => Ok(None),
+        Some(arrays) => Err(HostFailure::validation(
             "pagination_ambiguous_list",
             format!(
                 "Headless command `{name}` paginates but its list field is ambiguous; \
@@ -1372,13 +1433,8 @@ fn pagination_plan(
                 },
                 name = command.name
             ),
-        ));
-    };
-    Ok(Some(PaginationPlan {
-        request_field,
-        continuation_field,
-        list_field,
-    }))
+        )),
+    }
 }
 
 /// Merge one page into the accumulated result: the list field's array is
@@ -1769,45 +1825,62 @@ fn default_data_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-fn build_tls_connector(path: &Path) -> std::result::Result<TlsConnector, HostFailure> {
+/// Read the one certificate this client trusts: the Host's own.
+fn read_trusted_certificate(
+    path: &Path,
+) -> std::result::Result<CertificateDer<'static>, HostFailure> {
     let pem = fs::read(path).map_err(|error| {
         HostFailure::configuration(
             "ca_cert_unreadable",
             format!("cannot read Headless CA certificate: {error}"),
         )
     })?;
-    let certificate = Certificate::from_pem(&pem).map_err(|error| {
+    CertificateDer::from_pem_slice(&pem).map_err(|error| {
         HostFailure::configuration(
             "invalid_ca_cert",
             format!("Headless CA certificate is not valid PEM: {error}"),
-        )
-    })?;
-    let mut builder = TlsConnector::builder();
-    builder.add_root_certificate(certificate);
-    builder.build().map_err(|error| {
-        HostFailure::configuration(
-            "tls_configuration_failed",
-            format!("cannot construct TLS trust configuration: {error}"),
         )
     })
 }
 
+/// Trust exactly the Host's certificate, and check its host name against it.
+///
+/// Both clients in this file verify with rustls, not the platform TLS stack.
+/// The Host signs its own certificate for ten years and names no extended key
+/// usage (`cognia-companion-connectivity/src/tls.rs`). macOS refuses every such
+/// server certificate, even one named as the trust anchor.
+fn build_tls_config(path: &Path) -> std::result::Result<Arc<rustls::ClientConfig>, HostFailure> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(read_trusted_certificate(path)?)
+        .map_err(|error| {
+            HostFailure::configuration(
+                "invalid_ca_cert",
+                format!("Headless CA certificate cannot be trusted: {error}"),
+            )
+        })?;
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|error| {
+        HostFailure::configuration(
+            "tls_configuration_failed",
+            format!("cannot construct TLS trust configuration: {error}"),
+        )
+    })?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    Ok(Arc::new(config))
+}
+
 fn build_agent(resolved: &ResolvedConfig) -> std::result::Result<ureq::Agent, HostFailure> {
-    let pem = fs::read(&resolved.ca_cert).map_err(|error| {
-        HostFailure::configuration(
-            "ca_cert_unreadable",
-            format!("cannot read Headless CA certificate: {error}"),
-        )
-    })?;
-    let certificate = ureq::tls::Certificate::from_pem(&pem).map_err(|error| {
-        HostFailure::configuration(
-            "invalid_ca_cert",
-            format!("Headless CA certificate is not valid PEM: {error}"),
-        )
-    })?;
+    let certificate = read_trusted_certificate(&resolved.ca_cert)?;
     let tls_config = ureq::tls::TlsConfig::builder()
-        .provider(ureq::tls::TlsProvider::NativeTls)
-        .root_certs(ureq::tls::RootCerts::Specific(Arc::new(vec![certificate])))
+        .provider(ureq::tls::TlsProvider::Rustls)
+        .root_certs(ureq::tls::RootCerts::Specific(Arc::new(vec![
+            ureq::tls::Certificate::from_der(&certificate).to_owned(),
+        ])))
         .build();
     Ok(ureq::Agent::config_builder()
         .tls_config(tls_config)
@@ -1982,24 +2055,32 @@ impl RetryPolicy {
 /// Only failures raised before ureq writes the request head qualify: name
 /// resolution (`HostNotFound`, `Timeout::Resolve`), a connector chain that
 /// produced no connection (`ConnectionFailed`), a timeout while connecting or
-/// in the TLS handshake (`Timeout::Connect`), a native-tls handshake failure
-/// (`NativeTls`: after the handshake, TLS I/O surfaces as `Io`), and a refused
-/// TCP connect (`Io` with `ConnectionRefused`, which an established socket
-/// never reports; a peer reset there is `ConnectionReset`). `Timeout::Global`
+/// in the TLS handshake (`Timeout::Connect`), a refused server certificate
+/// (rustls checks it before any application data; ureq hands the error over
+/// inside `Io`), and a refused TCP connect (`Io` with `ConnectionRefused`,
+/// which an established socket never reports; a peer reset there is
+/// `ConnectionReset`). `Timeout::Global`
 /// and `Timeout::PerCall` name the budget, not the phase, so they may fire
 /// after the request was written; they and every other I/O, protocol or body
 /// error do not qualify.
 fn request_provably_unsent(error: &ureq::Error) -> bool {
     match error {
-        ureq::Error::HostNotFound | ureq::Error::ConnectionFailed | ureq::Error::NativeTls(_) => {
-            true
-        }
+        ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => true,
         ureq::Error::Timeout(timeout) => {
             matches!(timeout, ureq::Timeout::Resolve | ureq::Timeout::Connect)
         }
-        ureq::Error::Io(error) => error.kind() == io::ErrorKind::ConnectionRefused,
+        ureq::Error::Io(error) => {
+            error.kind() == io::ErrorKind::ConnectionRefused || is_refused_certificate(error)
+        }
         _ => false,
     }
+}
+
+fn is_refused_certificate(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+        .is_some_and(|error| matches!(error, rustls::Error::InvalidCertificate(_)))
 }
 
 const RPC_ATTEMPTS: u64 = 3;
@@ -2057,7 +2138,7 @@ fn post_rpc_with_retry(
             return Err(rpc_deadline_failure(maybe_sent, retry));
         }
         if attempt == RPC_ATTEMPTS || (retry == RetryPolicy::UnsentOnly && !unsent) {
-            return Err(rpc_transport_failure(attempt, maybe_sent, retry));
+            return Err(rpc_transport_failure(&error, attempt, maybe_sent, retry));
         }
         sleep_within(Duration::from_millis(100 * attempt), deadline);
     }
@@ -2079,7 +2160,12 @@ fn rpc_deadline_failure(maybe_sent: bool, retry: RetryPolicy) -> HostFailure {
     call_timeout(phase, maybe_sent).with_retryable(!unsafe_to_repeat(maybe_sent, retry))
 }
 
-fn rpc_transport_failure(attempts: u64, maybe_sent: bool, retry: RetryPolicy) -> HostFailure {
+fn rpc_transport_failure(
+    cause: &ureq::Error,
+    attempts: u64,
+    maybe_sent: bool,
+    retry: RetryPolicy,
+) -> HostFailure {
     let unsafe_repeat = unsafe_to_repeat(maybe_sent, retry);
     let message = if unsafe_repeat {
         "the connection to the loopback Headless server failed after the request may have \
@@ -2093,6 +2179,7 @@ fn rpc_transport_failure(attempts: u64, maybe_sent: bool, retry: RetryPolicy) ->
         .with_retryable(!unsafe_repeat)
         .with_details(json!({
             "attempts": attempts,
+            "cause": cause.to_string(),
             "requestMayHaveBeenSent": maybe_sent,
         }))
 }
@@ -2380,6 +2467,7 @@ fn run_doctor(
             }),
             query,
         ),
+        HostSchemaFormat::Human if quiet() => Ok(()),
         HostSchemaFormat::Human => {
             for check in checks {
                 println!(
@@ -2505,10 +2593,11 @@ fn probe_json(
         )
         .with_status(response.status().as_u16())
         .with_exit(6)),
-        Err(_) => Err(HostFailure::transport(
+        Err(error) => Err(HostFailure::transport(
             "probe_transport_failed",
             format!("could not reach /{path}"),
-        )),
+        )
+        .with_details(json!({ "cause": error.to_string() }))),
     }
 }
 
@@ -2559,74 +2648,82 @@ fn run_events(
             .map_err(|message| HostFailure::validation("invalid_query", message))?;
     }
     let resolved = resolve_config(config)?;
-    let connector = build_tls_connector(&resolved.ca_cert)?;
+    let tls = build_tls_config(&resolved.ca_cert)?;
     let token = resolve_service_token(&resolved, Instant::now() + UNTIMED_COMMAND_BUDGET)?;
     let stop = Arc::new(AtomicBool::new(false));
     let signal_stop = stop.clone();
     ctrlc::set_handler(move || signal_stop.store(true, Ordering::SeqCst)).map_err(|_| {
         HostFailure::configuration("signal_handler_failed", "could not install Ctrl+C handler")
     })?;
-    let filters: HashSet<&str> = event_filters.iter().map(String::as_str).collect();
-    let mut cursor = since;
-    let mut emitted = 0_u64;
+    let mut progress = EventProgress {
+        cursor: since,
+        ..EventProgress::default()
+    };
     let mut failures = 0_u8;
-    let mut last_failure: Option<HostFailure> = None;
     while !stop.load(Ordering::SeqCst) {
-        match stream_events_once(
+        let emitted_before = progress.emitted;
+        progress.ready = false;
+        let failure = match stream_events_once(
             &resolved,
             &token,
-            connector.clone(),
-            cursor,
-            &filters,
-            max_events.map(|max| max.saturating_sub(emitted)),
+            tls.clone(),
+            event_filters,
+            max_events,
             query,
             &stop,
+            &mut progress,
+            &mut |line| println!("{line}"),
         ) {
-            Ok(StreamResult::Stopped) => return Ok(()),
-            Ok(StreamResult::LimitReached { last_seq, count }) => {
-                cursor = last_seq.or(cursor);
-                emitted += count;
-                if max_events.is_some_and(|max| emitted >= max) {
-                    return Ok(());
-                }
-                failures = 0;
-            }
-            Ok(StreamResult::Disconnected { last_seq, count }) => {
-                cursor = last_seq.or(cursor);
-                emitted += count;
-                failures = if count > 0 { 1 } else { failures + 1 };
-            }
+            Ok(()) => return Ok(()),
             // Only transport failures earn a reconnect — a deterministic
             // protocol, configuration, or server error must surface
             // immediately instead of being retried and masked.
-            Err(failure) if is_retryable_stream_failure(&failure) => {
-                failures += 1;
-                last_failure = Some(failure);
-            }
+            Err(failure) if is_retryable_stream_failure(&failure) => failure,
             Err(failure) => return Err(failure),
-        }
+        };
+        // A connection the Host answered was a working one, however quiet.
+        failures = if progress.ready || progress.emitted > emitted_before {
+            1
+        } else {
+            failures + 1
+        };
         if failures >= 3 {
             return Err(HostFailure::transport(
                 "event_reconnect_exhausted",
                 "the Headless event stream failed three consecutive times",
             )
             .with_details(json!({
-                "cursor": cursor,
-                "lastError": last_failure.map(|failure| json!({
+                "cursor": progress.cursor,
+                "lastError": {
                     "code": failure.code,
                     "message": failure.message,
-                })),
+                    "details": failure.details,
+                },
             })));
         }
-        thread::sleep(Duration::from_millis(250 * u64::from(failures.max(1))));
+        thread::sleep(Duration::from_millis(250 * u64::from(failures)));
     }
     Ok(())
 }
 
-enum StreamResult {
-    Stopped,
-    LimitReached { last_seq: Option<u64>, count: u64 },
-    Disconnected { last_seq: Option<u64>, count: u64 },
+/// How far the event stream has got. It outlives a connection, so a stream
+/// that breaks after printing events resumes behind them.
+#[derive(Debug, Default)]
+struct EventProgress {
+    /// The sequence number a reconnect resumes after.
+    cursor: Option<u64>,
+    emitted: u64,
+    /// Whether the current connection reached the Host's `stream_ready`.
+    ready: bool,
+}
+
+/// The same rule as the Host's channel catalog: an exact name, or a family
+/// ending in `*`.
+fn channel_matches(pattern: &str, channel: &str) -> bool {
+    match pattern.strip_suffix('*') {
+        Some(prefix) => channel.starts_with(prefix),
+        None => pattern == channel,
+    }
 }
 
 /// Which stream failures earn a reconnect: only transport errors are
@@ -2636,22 +2733,34 @@ fn is_retryable_stream_failure(failure: &HostFailure) -> bool {
     failure.error_type == "transport"
 }
 
+/// Read one event connection until it is stopped, reaches `max_events`
+/// (`Ok`), or breaks (`Err`).
 #[allow(clippy::too_many_arguments)]
 fn stream_events_once(
     resolved: &ResolvedConfig,
     token: &str,
-    connector: TlsConnector,
-    since: Option<u64>,
-    filters: &HashSet<&str>,
-    remaining: Option<u64>,
+    tls: Arc<rustls::ClientConfig>,
+    channels: &[String],
+    max_events: Option<u64>,
     query: Option<&str>,
     stop: &AtomicBool,
-) -> std::result::Result<StreamResult, HostFailure> {
-    let host = resolved.base_url.host_str().ok_or_else(|| {
-        HostFailure::configuration("invalid_server_url", "server host is missing")
-    })?;
+    progress: &mut EventProgress,
+    emit: &mut dyn FnMut(&str),
+) -> std::result::Result<(), HostFailure> {
+    let host = match resolved.base_url.host() {
+        Some(Host::Domain(domain)) => domain.to_string(),
+        Some(Host::Ipv4(ip)) => ip.to_string(),
+        // Without the brackets the URL writes around it.
+        Some(Host::Ipv6(ip)) => ip.to_string(),
+        None => {
+            return Err(HostFailure::configuration(
+                "invalid_server_url",
+                "server host is missing",
+            ))
+        }
+    };
     let port = resolved.base_url.port_or_known_default().unwrap_or(443);
-    let stream = connect_loopback(host, port)?;
+    let mut stream = connect_loopback(&host, port)?;
     stream.set_read_timeout(Some(EVENT_READ_TIMEOUT)).ok();
     let mut ws_url = resolved.base_url.clone();
     ws_url.set_scheme("wss").ok();
@@ -2659,107 +2768,160 @@ fn stream_events_once(
     {
         let mut query = ws_url.query_pairs_mut();
         query.append_pair("token", token);
-        if let Some(cursor) = since {
+        if let Some(cursor) = progress.cursor {
             query.append_pair("since", &cursor.to_string());
         }
+        // The Host streams a default set of channels. Naming the wanted ones
+        // is the only way to receive a channel outside it.
+        if !channels.is_empty() {
+            query.append_pair("channels", &channels.join(","));
+        }
     }
-    let (mut socket, _) = client_tls_with_config(
-        ws_url.as_str(),
-        stream,
-        None,
-        Some(Connector::NativeTls(connector)),
-    )
-    .map_err(|_| {
+    let handshake_failure = |cause: String| {
         HostFailure::transport(
             "event_handshake_failed",
             "Headless event TLS/WebSocket handshake failed",
         )
-    })?;
-    let mut last_seq = since;
-    let mut count = 0_u64;
-    while !stop.load(Ordering::SeqCst) {
-        match socket.read() {
-            Ok(Message::Text(text)) => {
-                let frame: Value = serde_json::from_str(&text).map_err(|_| {
-                    HostFailure::new(
-                        "server",
-                        "invalid_event_frame",
-                        "Headless events returned invalid JSON",
-                    )
-                    .with_exit(6)
-                })?;
-                for frame in expand_event_frames(frame)? {
-                    match frame.get("type").and_then(Value::as_str) {
-                        Some("ping") => {
-                            socket
-                                .send(Message::Text(r#"{"type":"pong"}"#.into()))
-                                .map_err(|_| {
-                                    HostFailure::transport(
-                                        "event_pong_failed",
-                                        "could not reply to event heartbeat",
-                                    )
-                                })?;
-                        }
-                        Some("resync_required") => {
-                            return Err(
-                            HostFailure::new(
-                                "resync",
-                                "resync_required",
-                                "the event cursor is outside retention; refresh authoritative state through RPC",
-                            )
-                            .with_exit(6)
-                            .with_details(json!({
-                                "cursor": frame.get("cursor").cloned().unwrap_or(Value::Null),
-                                "lastSeen": last_seq,
-                            })),
-                        );
-                        }
-                        Some(event_type) => {
-                            if let Some(seq) = frame.get("seq").and_then(Value::as_u64) {
-                                last_seq = Some(seq);
-                            }
-                            if filters.is_empty() || filters.contains(event_type) {
-                                let line = match query {
-                                    None => serde_json::to_string(&frame)
-                                        .unwrap_or_else(|_| frame.to_string()),
-                                    Some(expression) => {
-                                        let selected =
-                                            crate::shared::json_path::project(&frame, expression)
-                                                .map_err(|message| {
-                                                HostFailure::new(
-                                                    "server",
-                                                    "event_projection_failed",
-                                                    message,
-                                                )
-                                                .with_exit(6)
-                                            })?;
-                                        serde_json::to_string(&selected)
-                                            .unwrap_or_else(|_| selected.to_string())
-                                    }
-                                };
-                                println!("{line}");
-                                count += 1;
-                                if remaining.is_some_and(|limit| count >= limit) {
-                                    return Ok(StreamResult::LimitReached { last_seq, count });
-                                }
-                            }
-                        }
-                        None => {}
-                    }
-                }
+        .with_details(json!({ "cause": cause }))
+    };
+    let server_name =
+        ServerName::try_from(host).map_err(|error| handshake_failure(error.to_string()))?;
+    let mut session = rustls::ClientConnection::new(tls, server_name)
+        .map_err(|error| handshake_failure(error.to_string()))?;
+    // Finish TLS first: the URL below carries the service token.
+    session
+        .complete_io(&mut stream)
+        .map_err(|error| handshake_failure(error.to_string()))?;
+    let stream = rustls::StreamOwned::new(session, stream);
+    let (mut socket, _) =
+        tungstenite::client(ws_url.as_str(), stream).map_err(|error| match error {
+            HandshakeError::Failure(tungstenite::Error::Http(response)) => {
+                refused_event_upgrade(response.status().as_u16(), response.body().as_deref())
             }
+            error => handshake_failure(error.to_string()),
+        })?;
+    while !stop.load(Ordering::SeqCst) {
+        let text = match socket.read() {
+            Ok(Message::Text(text)) => text,
             Ok(Message::Ping(data)) => {
                 socket.send(Message::Pong(data)).ok();
+                continue;
             }
             Ok(Message::Close(_)) => {
-                return Ok(StreamResult::Disconnected { last_seq, count });
+                return Err(HostFailure::transport(
+                    "event_stream_closed",
+                    "the Headless server closed the event stream",
+                ));
             }
-            Ok(_) => {}
-            Err(_) => return Ok(StreamResult::Disconnected { last_seq, count }),
+            Ok(_) => continue,
+            Err(error) => {
+                return Err(HostFailure::transport(
+                    "event_stream_closed",
+                    "the Headless event connection was lost",
+                )
+                .with_details(json!({ "cause": error.to_string() })));
+            }
+        };
+        let frame: Value = serde_json::from_str(&text).map_err(|_| {
+            HostFailure::new(
+                "server",
+                "invalid_event_frame",
+                "Headless events returned invalid JSON",
+            )
+            .with_exit(6)
+        })?;
+        for frame in expand_event_frames(frame)? {
+            let Some(event_type) = frame.get("type").and_then(Value::as_str) else {
+                continue;
+            };
+            match event_type {
+                "ping" => {
+                    socket
+                        .send(Message::Text(r#"{"type":"pong"}"#.into()))
+                        .map_err(|error| {
+                            HostFailure::transport(
+                                "event_pong_failed",
+                                "could not reply to event heartbeat",
+                            )
+                            .with_details(json!({ "cause": error.to_string() }))
+                        })?;
+                    continue;
+                }
+                "resync_required" => {
+                    return Err(HostFailure::new(
+                        "resync",
+                        "resync_required",
+                        "the event cursor is outside retention; refresh authoritative state through RPC",
+                    )
+                    .with_exit(6)
+                    .with_details(json!({
+                        "cursor": frame.get("cursor").cloned().unwrap_or(Value::Null),
+                        "lastSeen": progress.cursor,
+                    })));
+                }
+                // The end of the replay. Everything up to its cursor has
+                // already been sent, so a reconnect may start from there.
+                "stream_ready" => {
+                    progress.ready = true;
+                    progress.cursor = progress
+                        .cursor
+                        .max(frame.get("cursor").and_then(Value::as_u64));
+                    continue;
+                }
+                _ => {}
+            }
+            // Every business event is numbered; a frame that is not is a
+            // control message this client does not need.
+            let Some(seq) = frame.get("seq").and_then(Value::as_u64) else {
+                continue;
+            };
+            if progress.cursor.is_some_and(|cursor| seq <= cursor) {
+                continue;
+            }
+            let wanted = channels.is_empty()
+                || channels
+                    .iter()
+                    .any(|pattern| channel_matches(pattern, event_type));
+            if wanted {
+                emit(&render_event(&frame, query)?);
+                progress.emitted += 1;
+            }
+            progress.cursor = Some(seq);
+            if max_events.is_some_and(|max| progress.emitted >= max) {
+                return Ok(());
+            }
         }
     }
     let _ = socket.close(None);
-    Ok(StreamResult::Stopped)
+    Ok(())
+}
+
+fn render_event(frame: &Value, query: Option<&str>) -> std::result::Result<String, HostFailure> {
+    let selected = match query {
+        None => frame.clone(),
+        Some(expression) => {
+            crate::shared::json_path::project(frame, expression).map_err(|message| {
+                HostFailure::new("server", "event_projection_failed", message).with_exit(6)
+            })?
+        }
+    };
+    Ok(selected.to_string())
+}
+
+/// The Host answered the WebSocket upgrade with an HTTP error. A refusal (an
+/// unknown channel, a rejected token) will not change on a retry.
+fn refused_event_upgrade(status: u16, body: Option<&[u8]>) -> HostFailure {
+    if status >= 500 {
+        return HostFailure::transport(
+            "event_handshake_failed",
+            format!("the Headless server answered the event stream with HTTP {status}"),
+        )
+        .with_status(status);
+    }
+    let body = body
+        .and_then(|body| serde_json::from_slice::<Value>(body).ok())
+        .unwrap_or_else(|| json!({}));
+    server_failure_from_detail(status, body.get("error").unwrap_or(&body))
 }
 
 fn expand_event_frames(frame: Value) -> std::result::Result<Vec<Value>, HostFailure> {
@@ -3074,16 +3236,8 @@ mod tests {
     use super::*;
     use crate::ui::runtime::{ColorMode, UiFlags};
     use crate::ui::RuntimeUi;
-    use native_tls::{Identity, TlsAcceptor};
-    use openssl::asn1::Asn1Time;
-    use openssl::bn::{BigNum, MsbOption};
-    use openssl::hash::MessageDigest;
-    use openssl::pkey::PKey;
-    use openssl::rsa::Rsa;
-    use openssl::x509::extension::{
-        BasicConstraints, ExtendedKeyUsage, KeyUsage, SubjectAlternativeName,
-    };
-    use openssl::x509::{X509NameBuilder, X509};
+    use rcgen::{CertificateParams, DnType, KeyPair, SanType};
+    use std::collections::HashSet;
     use std::io::Write;
     use std::net::TcpListener;
     use std::sync::mpsc::{self, Receiver};
@@ -3192,9 +3346,8 @@ mod tests {
     /// two idle seconds, so a test can count requests even when the client
     /// stopped before the script ran out.
     fn spawn_scripted_tls_server(script: Vec<Scripted>) -> TlsTestServer {
-        let (cert_pem, key_pem) = localhost_certificate();
-        let identity = Identity::from_pkcs8(&cert_pem, &key_pem).expect("TLS identity");
-        let acceptor = TlsAcceptor::new(identity).expect("TLS acceptor");
+        let (cert_pem, key) = localhost_certificate();
+        let tls = server_tls(&cert_pem, &key);
         let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
         listener
             .set_nonblocking(true)
@@ -3227,7 +3380,7 @@ mod tests {
                 stream
                     .set_read_timeout(Some(Duration::from_secs(10)))
                     .expect("read timeout");
-                let Ok(mut stream) = acceptor.accept(stream) else {
+                let Ok(mut stream) = accept_tls(&tls, stream) else {
                     continue;
                 };
                 let Ok(request) = read_http_request(&mut stream) else {
@@ -3253,7 +3406,6 @@ mod tests {
                     Scripted::DropMidResponse => {
                         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Ty");
                         let _ = stream.flush();
-                        let _ = stream.shutdown();
                     }
                     Scripted::Stall => {
                         let _ = release_rx.recv_timeout(Duration::from_secs(30));
@@ -3291,72 +3443,55 @@ mod tests {
         None
     }
 
-    fn localhost_certificate() -> (Vec<u8>, Vec<u8>) {
-        let key = PKey::from_rsa(Rsa::generate(2048).expect("RSA key")).expect("private key");
-        let mut name = X509NameBuilder::new().expect("X.509 name");
-        name.append_entry_by_text("CN", "localhost")
-            .expect("common name");
-        let name = name.build();
-        let mut serial = BigNum::new().expect("serial");
-        serial
-            .rand(128, MsbOption::MAYBE_ZERO, false)
-            .expect("random serial");
-        let serial = serial.to_asn1_integer().expect("ASN.1 serial");
-        let mut certificate = X509::builder().expect("X.509 builder");
-        certificate.set_version(2).expect("X.509 version");
-        certificate
-            .set_serial_number(&serial)
-            .expect("X.509 serial");
-        certificate.set_subject_name(&name).expect("X.509 subject");
-        certificate.set_issuer_name(&name).expect("X.509 issuer");
-        certificate.set_pubkey(&key).expect("X.509 public key");
-        certificate
-            .set_not_before(&Asn1Time::days_from_now(0).expect("not before"))
-            .expect("X.509 not before");
-        certificate
-            .set_not_after(&Asn1Time::days_from_now(1).expect("not after"))
-            .expect("X.509 not after");
-        certificate
-            .append_extension(
-                BasicConstraints::new()
-                    .critical()
-                    .ca()
-                    .build()
-                    .expect("CA extension"),
-            )
-            .expect("X.509 CA extension");
-        certificate
-            .append_extension(
-                KeyUsage::new()
-                    .digital_signature()
-                    .key_encipherment()
-                    .key_cert_sign()
-                    .build()
-                    .expect("key usage extension"),
-            )
-            .expect("X.509 key usage extension");
-        certificate
-            .append_extension(
-                ExtendedKeyUsage::new()
-                    .server_auth()
-                    .build()
-                    .expect("extended key usage extension"),
-            )
-            .expect("X.509 extended key usage extension");
-        let san = SubjectAlternativeName::new()
-            .dns("localhost")
-            .build(&certificate.x509v3_context(None, None))
-            .expect("SAN extension");
-        certificate
-            .append_extension(san)
-            .expect("X.509 SAN extension");
-        certificate
-            .sign(&key, MessageDigest::sha256())
-            .expect("sign certificate");
-        (
-            certificate.build().to_pem().expect("certificate PEM"),
-            key.private_key_to_pem_pkcs8().expect("private key PEM"),
+    /// A certificate shaped like the one the Host presents
+    /// (`cognia-companion-connectivity/src/tls.rs`): self-signed, valid for
+    /// years, no extended key usage. A friendlier fixture hides the refusals
+    /// real Hosts run into.
+    fn host_certificate(names: Vec<SanType>) -> (String, KeyPair) {
+        let mut params = CertificateParams::default();
+        params.not_before = rcgen::date_time_ymd(2026, 1, 1);
+        params.not_after = rcgen::date_time_ymd(2099, 1, 1);
+        params
+            .distinguished_name
+            .push(DnType::CommonName, "cognia-companion");
+        params.subject_alt_names = names;
+        let key = KeyPair::generate().expect("key pair");
+        let certificate = params.self_signed(&key).expect("certificate");
+        (certificate.pem(), key)
+    }
+
+    fn localhost_certificate() -> (String, KeyPair) {
+        host_certificate(vec![SanType::DnsName(
+            "localhost".try_into().expect("DNS name"),
+        )])
+    }
+
+    fn server_tls(certificate: &str, key: &KeyPair) -> Arc<rustls::ServerConfig> {
+        let certificate =
+            CertificateDer::from_pem_slice(certificate.as_bytes()).expect("certificate PEM");
+        let key = rustls::pki_types::PrivateKeyDer::try_from(key.serialize_der())
+            .expect("private key DER");
+        Arc::new(
+            rustls::ServerConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .expect("protocol versions")
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate], key)
+            .expect("server certificate"),
         )
+    }
+
+    type TlsServerStream = rustls::StreamOwned<rustls::ServerConnection, TcpStream>;
+
+    fn accept_tls(
+        tls: &Arc<rustls::ServerConfig>,
+        mut stream: TcpStream,
+    ) -> io::Result<TlsServerStream> {
+        let mut session = rustls::ServerConnection::new(tls.clone()).expect("TLS session");
+        session.complete_io(&mut stream)?;
+        Ok(rustls::StreamOwned::new(session, stream))
     }
 
     fn read_http_request(stream: &mut impl Read) -> io::Result<String> {
@@ -3714,28 +3849,180 @@ mod tests {
         assert_eq!(error.code, "request_body_too_large");
     }
 
+    /// Serve one event connection per script: upgrade, send the frames, then
+    /// close. Returns the request path and query of every connection.
+    #[allow(clippy::result_large_err)] // the upgrade callback's type is tungstenite's
+    fn event_server(
+        names: Vec<SanType>,
+        connections: Vec<Vec<Value>>,
+    ) -> (ResolvedConfig, JoinHandle<Vec<String>>, TempDir) {
+        let (certificate, key) = host_certificate(names);
+        let tls = server_tls(&certificate, &key);
+        let directory = tempfile::tempdir().expect("temp dir");
+        let ca_cert = directory.path().join("tls.pem");
+        fs::write(&ca_cert, certificate).expect("write certificate");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let port = listener.local_addr().expect("address").port();
+        let handle = thread::spawn(move || {
+            let mut requests = Vec::new();
+            for frames in connections {
+                let (stream, _) = listener.accept().expect("connection");
+                let stream = accept_tls(&tls, stream).expect("TLS handshake");
+                let mut socket = tungstenite::accept_hdr(
+                    stream,
+                    |request: &tungstenite::handshake::server::Request,
+                     response: tungstenite::handshake::server::Response| {
+                        requests.push(request.uri().to_string());
+                        Ok(response)
+                    },
+                )
+                .expect("WebSocket upgrade");
+                for frame in frames {
+                    if socket
+                        .send(Message::Text(frame.to_string().into()))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                let _ = socket.close(None);
+                while socket.read().is_ok() {}
+            }
+            requests
+        });
+        let resolved = ResolvedConfig {
+            base_url: Url::parse(&format!("https://127.0.0.1:{port}/")).expect("URL"),
+            data_dir: directory.path().to_path_buf(),
+            ca_cert,
+            server_bin: None,
+        };
+        (resolved, handle, directory)
+    }
+
+    fn loopback_names() -> Vec<SanType> {
+        vec![SanType::IpAddress("127.0.0.1".parse().expect("address"))]
+    }
+
+    /// One connection of the event client, and the lines it printed.
+    fn read_events(
+        resolved: &ResolvedConfig,
+        channels: &[&str],
+        max_events: Option<u64>,
+        query: Option<&str>,
+        progress: &mut EventProgress,
+    ) -> (std::result::Result<(), HostFailure>, Vec<Value>) {
+        let channels: Vec<String> = channels.iter().map(|name| (*name).to_string()).collect();
+        let mut lines = Vec::new();
+        let result = stream_events_once(
+            resolved,
+            "service-token",
+            build_tls_config(&resolved.ca_cert).expect("TLS configuration"),
+            &channels,
+            max_events,
+            query,
+            &AtomicBool::new(false),
+            progress,
+            &mut |line| lines.push(serde_json::from_str(line).expect("JSON line")),
+        );
+        (result, lines)
+    }
+
+    fn event(kind: &str, seq: u64) -> Value {
+        json!({"type": kind, "seq": seq, "payload": {"n": seq}, "ts_ms": 1})
+    }
+
     #[test]
-    fn event_batches_expand_before_filtering_and_counting() {
-        let first =
-            json!({"type": "claude://message", "seq": 41, "payload": {"type": "assistant"}});
-        let second = json!({"type": "claude://message", "seq": 42, "payload": {"type": "result"}});
-        let frames = expand_event_frames(json!({
-            "type": "event_batch", "channel": "claude://message", "seq_from": 41, "seq_to": 42,
-            "frames": [first.clone(), second.clone()]
-        }))
-        .unwrap();
-        let filters = HashSet::from(["claude://message"]);
-        let selected: Vec<_> = frames
-            .iter()
-            .filter(|frame| {
-                frame
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .is_some_and(|kind| filters.contains(kind))
-            })
-            .collect();
-        assert_eq!(selected, vec![&first, &second]);
-        assert_eq!(selected.last().unwrap()["seq"], 42);
+    fn control_frames_are_not_events() {
+        let first = event("claude://message", 41);
+        let second = event("claude://message", 42);
+        let (resolved, server, _directory) = event_server(
+            loopback_names(),
+            vec![vec![
+                json!({"type": "stream_ready", "cursor": 40}),
+                json!({"type": "subscribed", "channels": [], "rejected": []}),
+                json!({
+                    "type": "event_batch", "channel": "claude://message",
+                    "seq_from": 41, "seq_to": 42, "frames": [first, second]
+                }),
+            ]],
+        );
+        let mut progress = EventProgress::default();
+        let (result, lines) =
+            read_events(&resolved, &[], Some(1), Some(".payload.n"), &mut progress);
+        result.expect("one event is enough");
+        assert_eq!(lines, vec![json!(41)]);
+        assert_eq!(progress.cursor, Some(41));
+        assert_eq!(progress.emitted, 1);
+        server.join().expect("event server");
+    }
+
+    #[test]
+    fn a_quiet_connection_still_leaves_a_place_to_resume_from() {
+        let (resolved, server, _directory) = event_server(
+            loopback_names(),
+            vec![
+                vec![json!({"type": "stream_ready", "cursor": 7})],
+                // The Host replays from the cursor, and may repeat it.
+                vec![event("a://x", 7), event("a://x", 8)],
+            ],
+        );
+        let mut progress = EventProgress::default();
+        let (closed, lines) = read_events(&resolved, &[], None, None, &mut progress);
+        let closed = closed.expect_err("the server closed the stream");
+        assert!(is_retryable_stream_failure(&closed));
+        assert!(lines.is_empty());
+        assert!(progress.ready, "the connection had worked");
+
+        let (_, lines) = read_events(&resolved, &[], None, None, &mut progress);
+        assert_eq!(lines, vec![event("a://x", 8)]);
+        let requests = server.join().expect("event server");
+        assert!(!requests[0].contains("since="), "{}", requests[0]);
+        assert!(requests[1].contains("since=7"), "{}", requests[1]);
+    }
+
+    #[test]
+    fn event_filters_are_subscribed_on_the_host() {
+        let (resolved, server, _directory) = event_server(
+            loopback_names(),
+            vec![vec![
+                event("fleet://update", 1),
+                event("terminal://data", 2),
+                event("claude://message", 3),
+            ]],
+        );
+        let (_, lines) = read_events(
+            &resolved,
+            &["fleet://update", "terminal://*"],
+            None,
+            None,
+            &mut EventProgress::default(),
+        );
+        assert_eq!(
+            lines,
+            vec![event("fleet://update", 1), event("terminal://data", 2)]
+        );
+        let requests = server.join().expect("event server");
+        let url = Url::parse(&format!("https://host{}", requests[0])).expect("request URL");
+        let channels = url.query_pairs().find(|(name, _)| name == "channels");
+        assert_eq!(
+            channels.expect("channels parameter").1,
+            "fleet://update,terminal://*"
+        );
+    }
+
+    #[test]
+    fn a_refused_event_upgrade_is_not_retried() {
+        let refused = refused_event_upgrade(
+            400,
+            Some(br#"{"code":"invalid_event_subscription","detail":"unknown channel"}"#),
+        );
+        assert_eq!(refused.code, "invalid_event_subscription");
+        assert_eq!(refused.message, "unknown channel");
+        assert!(!is_retryable_stream_failure(&refused));
+        assert_eq!(refused_event_upgrade(401, None).exit_code, 3);
+        assert!(is_retryable_stream_failure(&refused_event_upgrade(
+            503, None
+        )));
     }
 
     #[test]
@@ -3903,6 +4190,13 @@ mod tests {
             test_deadline(),
         )
         .expect_err("hostname mismatch");
+        assert!(
+            error.details["cause"]
+                .as_str()
+                .is_some_and(|cause| cause.contains("certificate")),
+            "{}",
+            error.details
+        );
 
         assert_eq!(error.error_type, "transport");
         assert_eq!(error.code, "rpc_transport_failed");
@@ -4116,6 +4410,50 @@ mod tests {
         let plan = pagination_plan(&cursor).expect("plan").expect("supported");
         assert_eq!(plan.request_field, "cursor");
         assert_eq!(plan.continuation_field, "nextCursor");
+    }
+
+    #[test]
+    fn pagination_plan_reads_the_page_branch_of_a_union_result() {
+        let input = json!({"type": "object", "properties": {"pageToken": {"type": "string"}}});
+        let refused = json!({"type": "object", "properties": {"ok": {"const": false}, "code": {}}});
+        let page = json!({"type": "object", "properties": {
+            "folders": {"$ref": "#/$defs/Folders"},
+            "nextPageToken": {"type": "string"},
+        }});
+        let folders = json!({"type": "array"});
+        for keyword in ["oneOf", "anyOf"] {
+            let command = command_with_schemas(
+                "files_library_folder_list",
+                input.clone(),
+                json!({
+                    keyword: [refused, {"$ref": "#/$defs/Page"}],
+                    "$defs": {"Page": page, "Folders": folders},
+                }),
+            );
+            let plan = pagination_plan(&command).expect("plan").expect(keyword);
+            assert_eq!(plan.continuation_field, "nextPageToken");
+            assert_eq!(plan.list_field, "folders");
+        }
+        // Two branches that both page leave no way to tell which answered.
+        let unclear = command_with_schemas(
+            "files_library_folder_list",
+            input,
+            json!({"oneOf": [page, page], "$defs": {"Folders": folders}}),
+        );
+        assert!(pagination_plan(&unclear).expect("plan").is_none());
+
+        let catalog = catalog();
+        for (name, list_field) in [
+            ("files_library_list", "items"),
+            ("files_library_folder_list", "folders"),
+            ("files_library_collection_list", "items"),
+            ("memory_list", "items"),
+            ("workflow_run_list", "items"),
+        ] {
+            let command = find_command(&catalog, name).expect(name);
+            let plan = pagination_plan(command).expect(name).expect(name);
+            assert_eq!(plan.list_field, list_field, "{name}");
+        }
     }
 
     #[test]
@@ -4402,6 +4740,10 @@ mod tests {
             ureq::Error::Timeout(Timeout::Resolve),
             ureq::Error::Timeout(Timeout::Connect),
             ureq::Error::Io(io::Error::from(io::ErrorKind::ConnectionRefused)),
+            ureq::Error::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer),
+            )),
         ] {
             assert!(request_provably_unsent(&error), "{error}");
         }
@@ -4415,6 +4757,10 @@ mod tests {
             ureq::Error::Io(io::Error::from(io::ErrorKind::ConnectionReset)),
             ureq::Error::Io(io::Error::from(io::ErrorKind::BrokenPipe)),
             ureq::Error::Io(io::Error::from(io::ErrorKind::UnexpectedEof)),
+            ureq::Error::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                rustls::Error::DecryptError,
+            )),
             ureq::Error::BodyExceedsLimit(1),
             ureq::Error::RedirectFailed,
         ] {

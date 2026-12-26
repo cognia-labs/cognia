@@ -112,6 +112,12 @@ impl RuntimeUi {
         owo_colors::set_override(self.color);
     }
 
+    /// Whether the error report may be colored. It goes to stderr, which can
+    /// be redirected on its own.
+    pub fn error_color(&self) -> bool {
+        compute_color(self.flags.color, std::io::stderr().is_terminal())
+    }
+
     /// Inject a custom prompter (used by tests and by callers that want
     /// the `--yes` autoresponder layered in).
     #[allow(dead_code)]
@@ -125,7 +131,7 @@ impl RuntimeUi {
         &mut *self.prompter
     }
 
-    /// Quiet mode collapses non-error output. Returns the inverse of `--quiet`.
+    /// Quiet mode collapses human-readable output that is not an error. Returns the inverse of `--quiet`.
     pub fn show_progress(&self) -> bool {
         !self.flags.quiet
     }

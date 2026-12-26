@@ -5110,3 +5110,170 @@ fn status_json_reports_bridge_and_headless_sections() {
         "token leaked: {stdout}"
     );
 }
+
+/// Run the CLI with its stdout already closed on the reading side.
+#[cfg(unix)]
+fn run_with_closed_stdout(args: &[&str]) -> (Option<i32>, String) {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(cognia_bin())
+        .args(args)
+        .env("NO_COLOR", "1")
+        .env("CI", "true")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn cognia");
+    drop(child.stdout.take());
+    let output = child.wait_with_output().expect("wait for cognia");
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn a_closed_stdout_reader_ends_the_command_quietly() {
+    for args in [
+        &["host", "commands"][..],
+        &["host", "commands", "--format", "table"],
+        &["host", "skills", "read", "cognia-host"],
+        &["completions", "bash"],
+        &["open", "--session", "abc", "--print"],
+    ] {
+        let (code, stderr) = run_with_closed_stdout(args);
+        assert_eq!(code, Some(0), "{args:?}: {stderr}");
+        assert_eq!(stderr, "", "{args:?}");
+    }
+}
+
+#[test]
+fn quiet_drops_human_reports_and_keeps_machine_output() {
+    let logs = tempfile::tempdir().unwrap();
+    std::fs::write(
+        logs.path().join("cognia-structured.log"),
+        "{\"timestamp\":\"2026-08-01T00:00:00Z\",\"level\":\"INFO\",\"target\":\"t\",\"fields\":{\"message\":\"m\"}}\n",
+    )
+    .unwrap();
+    let log_dir = logs.path().to_str().unwrap();
+    for (human, machine) in [
+        (
+            vec!["host", "commands", "--format", "table"],
+            vec!["host", "commands", "--format", "json"],
+        ),
+        (
+            vec!["host", "categories", "--format", "table"],
+            vec!["host", "categories"],
+        ),
+        (
+            vec!["host", "resources", "--format", "table"],
+            vec!["host", "resources"],
+        ),
+        (
+            vec!["host", "schema", "session_list", "--format", "human"],
+            vec!["host", "schema", "session_list"],
+        ),
+        (
+            vec!["logs", "tail", "--log-dir", log_dir],
+            vec!["logs", "tail", "--log-dir", log_dir, "--format", "ndjson"],
+        ),
+    ] {
+        let (code, stdout, stderr) = run_cognia(&[&["--quiet"][..], human.as_slice()].concat());
+        assert_eq!(code, Some(0), "{human:?}: {stderr}");
+        assert_eq!(stdout, "", "{human:?}");
+        let (code, stdout, stderr) = run_cognia(&[&["--quiet"][..], machine.as_slice()].concat());
+        assert_eq!(code, Some(0), "{machine:?}: {stderr}");
+        serde_json::from_str::<serde_json::Value>(&stdout)
+            .unwrap_or_else(|error| panic!("{machine:?}: {error}"));
+    }
+}
+
+#[test]
+fn error_reports_follow_the_color_choice() {
+    use std::process::{Command, Stdio};
+    let report = |args: &[&str], no_color: bool| {
+        let mut command = Command::new(cognia_bin());
+        command
+            .args(args)
+            .args(["plugin", "info", "./no-such-plugin"])
+            .env_remove("FORCE_COLOR")
+            .env_remove("NO_COLOR")
+            .stdin(Stdio::null());
+        if no_color {
+            command.env("NO_COLOR", "1");
+        }
+        let output = command.output().expect("run cognia");
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    // Redirected, so `auto` means none either.
+    for (args, no_color) in [
+        (&["--no-color"][..], false),
+        (&[][..], true),
+        (&[][..], false),
+    ] {
+        let stderr = report(args, no_color);
+        assert!(stderr.contains("no-such-plugin"), "{stderr}");
+        assert!(!stderr.contains('\u{1b}'), "{args:?}: {stderr:?}");
+    }
+    assert!(report(&["--color=always"], false).contains('\u{1b}'));
+}
+
+#[test]
+fn open_refuses_a_payload_its_surface_would_drop() {
+    for args in [
+        &["open", "--print", "--settings", "--text", "sample"][..],
+        &[
+            "open",
+            "--print",
+            "--settings",
+            "--url",
+            "https://example.com",
+        ],
+        &["open", "--settings", "--text", "sample"],
+    ] {
+        let (code, stdout, stderr) = run_cognia(args);
+        assert_eq!(code, Some(2), "{args:?}: {stderr}");
+        assert_eq!(stdout, "", "{args:?}");
+        assert!(stderr.contains("cannot be used with"), "{stderr}");
+    }
+}
+
+/// The numbers the docs repeat from the code, in every place that repeats them.
+#[test]
+fn docs_state_the_supported_toolchain_and_every_exit_code() {
+    let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let read = |path: &str| {
+        std::fs::read_to_string(crate_root.join(path))
+            .unwrap_or_else(|error| panic!("{path}: {error}"))
+    };
+    let msrv = env!("CARGO_PKG_RUST_VERSION");
+    let readme = read("README.md");
+    assert!(readme.contains(&format!("Rust ≥ {msrv}")), "README MSRV");
+    let mut pages = vec![("README.md".to_string(), readme)];
+    for locale in ["en", "zh"] {
+        let docs = format!("../../docs/content/docs/{locale}/subsystems/cognia-cli");
+        let index = format!("{docs}/index.mdx");
+        assert!(read(&index).contains(&format!("MSRV {msrv}")), "{index}");
+        let core = format!("{docs}/cli-core.mdx");
+        let page = read(&core);
+        assert!(
+            page.contains(&format!("`rust-version = \"{msrv}\"`")),
+            "{core}"
+        );
+        pages.push((core, page));
+    }
+    for (path, page) in pages {
+        let documented: Vec<&str> = page
+            .lines()
+            .filter_map(|line| line.strip_prefix("| "))
+            .filter_map(|row| row.split_once('|'))
+            .map(|(code, _)| code.trim())
+            .filter(|code| code.parse::<u16>().is_ok())
+            .collect();
+        for code in ["0", "1", "2", "3", "4", "5", "6", "130"] {
+            assert!(documented.contains(&code), "{path}: exit code {code}");
+        }
+    }
+}

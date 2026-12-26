@@ -44,7 +44,7 @@ cargo install --locked cognia-cli
 | `cognia host schema <command> [--format json\|human] [--query PATH]`                                                                                                                                                  | Inspect the concrete input schema and opaque-output marker for one Headless RPC.                                                                                                                                                                        |
 | `cognia host call <command> [--data JSON\|-\|@FILE] [-f KEY=VALUE] [-F KEY=JSON] [--dry-run] [--paginate] [--query PATH]`                                                                                             | Validate and invoke one named Headless RPC with durable idempotency and risk confirmation. `--paginate` follows pageToken/cursor chains into one merged list.                                                                                           |
 | `cognia host doctor [--offline] [--format json\|human] [--query PATH]`                                                                                                                                                | Diagnose Headless URL, TLS, data-directory, credential, readiness, and safe-RPC access.                                                                                                                                                                 |
-| `cognia host events [--since SEQ] [--event TYPE] [--query PATH]`                                                                                                                                                      | Stream replayable Headless events as NDJSON; `--query` projects each frame (e.g. `.payload`).                                                                                                                                                           |
+| `cognia host events [--since SEQ] [--event TYPE] [--query PATH]`                                                                                                                                                      | Stream replayable Headless events as NDJSON; `--event` takes a channel or a family such as `connectors://*`; `--query` projects each frame (e.g. `.payload`).                                                                                           |
 | `cognia host skills list\|read`                                                                                                                                                                                       | Read the agent-safe command-selection and confirmation guidance embedded in the binary.                                                                                                                                                                 |
 | `cognia host skills install --scope user\|project`                                                                                                                                                                    | Install every embedded skill into the standard `.agents/skills` discovery location with conflict-safe managed upgrades.                                                                                                                                 |
 | `cognia release-key [--json]`                                                                                                                                                                                         | Inspect the embedded public key and policy used to verify downloaded `cognia` CLI release artifacts.                                                                                                                                                    |
@@ -241,7 +241,20 @@ The VS Code-extension scaffold ships a CommonJS `activate` / `deactivate` entry 
 
 For `type: "python"`, `type: "hybrid"`, and `type: "vscode-extension"`, `cognia plugin build` is a validation + packaging step. It copies `plugin.json`, the relevant manifest entry files (`pythonMain`, `main`, `vscodeMain`, optional `styles`), and any `bundle_include[]` files into the zip. Those files must already exist on disk; missing or path-escaping entries are hard errors.
 
-Global output flags keep human and automation surfaces separate. `-v/--verbose` emits one human command diagnostic to stderr with the parsed command context. `-q/--quiet` suppresses that diagnostic and all non-error success output. Per-command `--json` also suppresses verbose stderr so stdout remains a single parseable payload.
+Global output flags keep human and automation surfaces separate. `-v/--verbose` emits one human command diagnostic to stderr with the parsed command context. `-q/--quiet` suppresses that diagnostic and every human-readable success report. JSON, NDJSON and raw output is still printed, and so is the text a command exists to print (`completions`, `open --print`, `host skills read`). `--no-color`, `--color=never` and `NO_COLOR` also apply to error reports. When the reader of stdout closes the pipe, the command ends with exit code 0. Per-command `--json` also suppresses verbose stderr so stdout remains a single parseable payload.
+
+Exit codes:
+
+| Code | Meaning                                                                                    |
+| ---- | ------------------------------------------------------------------------------------------ |
+| 0    | Success.                                                                                   |
+| 1    | The command failed.                                                                        |
+| 2    | Invalid usage. `cognia host` also uses it for invalid local configuration.                 |
+| 3    | `cognia host`: the service token is missing, could not be issued, or was rejected.         |
+| 4    | `cognia host`: a high-risk call was not confirmed.                                         |
+| 5    | `cognia host`: the Host could not be reached, the connection broke, or the call timed out. |
+| 6    | `cognia host`: the Host answered with an error, or with data that breaks its contract.     |
+| 130  | `cognia plugin dev` was stopped with Ctrl+C.                                               |
 
 `cognia plugin build --json`, `cognia plugin verify --json`, and `cognia release-verify --json` are safe for CI pipelines: success emits `{ "ok": true, "action": ... }`; expected validation, checksum, read, key, or signature failures emit `{ "ok": false, ... }` on stdout, exit non-zero, and do not duplicate human diagnostics on stderr. `build --json` failure payloads include `stage: "input" | "lint" | "toolchain" | "build" | "embed" | "pack"` so automation can distinguish missing plugin roots from manifest diagnostics and later build stages. `verify --json` failure payloads also include `stage: "bundle" | "public-key" | "signature" | "verify"` so automation can route local input failures separately from cryptographic mismatches.
 
@@ -299,7 +312,7 @@ a client trust transition before changing the signer for the stable download.
 
 ## Toolchain requirements
 
-- **All plugins:** Rust ≥ 1.82 (the MSRV for the CLI itself).
+- **All plugins:** Rust ≥ 1.96 (the MSRV for the CLI itself).
 - **WASM plugins:** `wasm32-wasip1` rustup target + `cargo-component ≥ 0.21`.
 - **Frontend plugins:** Node.js (any LTS) + a package manager (pnpm / npm / yarn) installed and on `$PATH`. The CLI invokes `npx --no-install esbuild`.
 - **Python / hybrid / VS Code-extension plugins:** no CLI-managed compiler; check or build the declared entry files with your own toolchain before running `cognia plugin build`.

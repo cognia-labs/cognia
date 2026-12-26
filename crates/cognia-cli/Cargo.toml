@@ -29,7 +29,10 @@ wasmparser = "0.261"
 # Used by status/install/uninstall/list/reload/dev to talk to a running
 # cognia desktop's CLI bridge. Plain HTTP because the bridge binds to
 # 127.0.0.1 only — see src-tauri/src/cli_bridge/.
-ureq = { version = "3", default-features = false, features = ["json", "native-tls"] }
+# `rustls`, not the platform stack: macOS refuses the Host's ten-year
+# self-signed certificate (`commands/host.rs`).
+ureq = { version = "3", default-features = false, features = ["json", "rustls"] }
+rustls = { workspace = true, features = ["ring", "std", "tls12"] }
 # `cognia acp` stdio↔WS bridge to the companion API's ACP endpoint. Sync
 # (blocking) client keeps tokio out of the binary, matching the ureq choice.
 tungstenite = { version = "0.30", features = ["native-tls"] }
@@ -73,7 +76,9 @@ url.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-openssl = "0.10"
+# Mints the certificate the Host test server presents, with the generator the
+# Host itself uses.
+rcgen.workspace = true
 # Tiny in-process mock HTTP server for cmd_install / cmd_uninstall tests.
 tiny_http = "0.12"
 

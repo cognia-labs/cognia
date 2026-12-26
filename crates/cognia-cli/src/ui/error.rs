@@ -3,26 +3,32 @@
 //! Two responsibilities:
 //!
 //! 1. Install `color-eyre` as the top-level error report hook so that
-//!    `eyre::Report` rendered at `main()` exit gets severity coloring,
-//!    proper cause chains, and (with `RUST_BACKTRACE=1`) backtraces.
+//!    `eyre::Report` rendered at `main()` exit gets severity coloring (when
+//!    `--color` / `NO_COLOR` allow it), proper cause chains, and (with
+//!    `RUST_BACKTRACE=1`) backtraces.
 //! 2. Provide a small `Suggestion` extension trait so commands can write
 //!    `.suggestion("cognia plugin lint")` for the actionable "→ try:" hint
 //!    that color-eyre renders at the end of the chain.
 
+use color_eyre::config::{HookBuilder, Theme};
 use eyre::Report;
 
 /// Install color-eyre's panic + error hooks. Idempotent — safe to call
 /// even if installed twice (returns Ok the second time after swallowing
 /// the "hooks already installed" error).
 ///
+/// color-eyre styles its report unless told otherwise, whatever the global
+/// owo-colors override says, so `color` picks the theme.
+///
 /// Note: this does NOT touch `owo_colors::set_override`. The CLI's
 /// `main()` toggles that separately via `RuntimeUi::apply_color_override`,
 /// so this function stays side-effect free for parallel tests.
-pub fn install() -> Result<(), Report> {
+pub fn install(color: bool) -> Result<(), Report> {
     // color-eyre's HookBuilder returns an error if hooks are already
     // installed — happens in tests that share the global. Swallow that
     // specific case but propagate everything else.
-    if let Err(e) = color_eyre::install() {
+    let theme = if color { Theme::dark() } else { Theme::new() };
+    if let Err(e) = HookBuilder::default().theme(theme).install() {
         let msg = e.to_string();
         if msg.contains("already") || msg.contains("set") {
             return Ok(());
@@ -52,9 +58,9 @@ mod tests {
     fn install_is_idempotent() {
         // First install should succeed (or be already installed from
         // another test in the same process).
-        let _ = install();
+        let _ = install(false);
         // Second call must not error.
-        assert!(install().is_ok());
+        assert!(install(false).is_ok());
     }
 
     #[test]

@@ -61,8 +61,8 @@ pub use event::{
     OBSERVABILITY_EVENT_V1_SCHEMA,
 };
 pub use log_query::{
-    list_log_dir, query_log_dir, NativeLogEntry, NativeLogFile, NativeLogFileInfo, NativeLogQuery,
-    NativeLogQueryResult,
+    list_log_dir, query_log_dir, LogBatch, LogFollower, NativeLogEntry, NativeLogFile,
+    NativeLogFileInfo, NativeLogQuery, NativeLogQueryResult,
 };
 pub use privacy::{
     apply_observability_privacy, create_local_debug_capture_session,

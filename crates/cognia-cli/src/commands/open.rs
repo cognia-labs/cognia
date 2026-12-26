@@ -48,11 +48,6 @@ pub fn run(args: &OpenArgs, ui: &mut RuntimeUi) -> Result<()> {
 /// before we get here. With no selector at all we open the workspace
 /// surface (the app root).
 fn build_deeplink(args: &OpenArgs) -> Result<Url> {
-    // clap's `requires = "session"` is not enforced when another surface of
-    // the exclusive group is present (`--settings --files`), so say it here.
-    if args.files && args.surface.session.is_none() {
-        bail!("--files opens a conversation's files and needs --session <ID>");
-    }
     if let Some(target) = &args.surface.target {
         // Anything carrying a scheme is a URL, not a path — `open https://x`
         // must not silently become a workspace named "https://x".
@@ -328,10 +323,6 @@ mod tests {
             build_deeplink(&file).unwrap().as_str(),
             "cognia://session/sess-1?view=files&path=%2Fworkspace%2Fsrc%2Fapp.ts&line=42"
         );
-
-        let mut no_session = with(|s| s.settings = Some(String::new()));
-        no_session.files = true;
-        assert!(build_deeplink(&no_session).is_err());
 
         for bad in ["/workspace/../etc", "/", "C:/x", "/a\\b"] {
             let mut rejected = with(|s| s.session = Some("sess-1".into()));

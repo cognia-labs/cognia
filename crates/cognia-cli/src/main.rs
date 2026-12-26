@@ -110,7 +110,7 @@
 //!
 //!   --color [auto|always|never]   Color mode (default: auto).
 //!   --no-color                    Shortcut for `--color=never`.
-//!   --quiet, -q                   Suppress non-error output.
+//!   --quiet, -q                   Suppress human-readable output that is not an error.
 //!   --verbose, -v                 Increase log verbosity (repeatable, max -vv).
 //!   --yes, -y                     Pre-confirm any prompt; required for CI.
 //!
@@ -120,6 +120,23 @@
 
 use anyhow::Result;
 use clap::Parser;
+
+// Shadow the std macros for every module below. See `shared::stdout`. Unit
+// tests keep std's, whose output the test harness captures.
+#[cfg(not(test))]
+macro_rules! println {
+    () => { $crate::shared::stdout::write_line(format_args!("")) };
+    ($($arg:tt)*) => { $crate::shared::stdout::write_line(format_args!($($arg)*)) };
+}
+#[cfg(not(test))]
+macro_rules! print {
+    ($($arg:tt)*) => { $crate::shared::stdout::write(format_args!($($arg)*)) };
+}
+#[cfg(not(test))]
+macro_rules! eprintln {
+    () => { $crate::shared::stdout::write_error_line(format_args!("")) };
+    ($($arg:tt)*) => { $crate::shared::stdout::write_error_line(format_args!($($arg)*)) };
+}
 
 mod cli;
 mod commands;
@@ -152,7 +169,8 @@ fn main() -> eyre::Result<()> {
     };
     let mut ui = RuntimeUi::new(flags);
     ui.apply_color_override();
-    ui::error::install()?;
+    shared::stdout::set_quiet(ui.flags.quiet);
+    ui::error::install(ui.error_color())?;
 
     // Run the command, converting anyhow's chain into an eyre::Report so
     // color-eyre's formatter renders it with severity colors + cause chain
@@ -259,12 +277,15 @@ fn main() -> eyre::Result<()> {
             commands::open::run(&args, &mut ui)
         }
         TopCommand::Completions { shell } => {
+            // Through a buffer: clap_complete panics when its writer fails.
+            let mut script = Vec::new();
             clap_complete::generate(
                 shell,
                 &mut <Cli as clap::CommandFactory>::command(),
                 "cognia",
-                &mut std::io::stdout(),
+                &mut script,
             );
+            print!("{}", String::from_utf8_lossy(&script));
             Ok(())
         }
     };

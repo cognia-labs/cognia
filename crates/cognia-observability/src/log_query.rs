@@ -97,10 +97,7 @@ pub fn query_log_dir_with_bounds(
     let entries = text
         .lines()
         .rev()
-        .filter_map(|line| match query.file {
-            NativeLogFile::Structured => parse_structured_line(line),
-            NativeLogFile::Plain => parse_plain_line(line),
-        })
+        .filter_map(|line| parse_line(query.file, line))
         .filter(|entry| entry_passes(entry, query))
         .take(limit)
         .collect();
@@ -161,6 +158,178 @@ fn read_tail_bounded(path: &Path, max_scan_bytes: u64) -> std::io::Result<(Strin
         }
     }
     Ok((text, file_size, scanned_bytes))
+}
+
+/// Bytes one [`LogFollower::poll`] reads at most, so a burst is handed over in
+/// parts instead of being collected in memory first.
+const FOLLOW_CHUNK_BYTES: u64 = 1024 * 1024;
+
+/// Reads a log file as it grows, by position rather than by content.
+///
+/// The follower keeps the file open, so two identical records are two records,
+/// an idle poll reads nothing, and a rotated file is read to its end before the
+/// new one is started.
+pub struct LogFollower {
+    path: PathBuf,
+    kind: NativeLogFile,
+    current: Option<FollowedFile>,
+}
+
+struct FollowedFile {
+    handle: same_file::Handle,
+    /// How far this file has been read.
+    offset: u64,
+    /// The start of a record whose line end has not been written yet.
+    partial: Vec<u8>,
+    /// Drop everything up to the next line end: the record's start was not read.
+    skip_line: bool,
+}
+
+/// What one [`LogFollower::poll`] found, oldest record first.
+#[derive(Debug)]
+pub struct LogBatch {
+    pub entries: Vec<NativeLogEntry>,
+    /// More may be waiting already, so poll again without a pause.
+    pub more: bool,
+}
+
+impl LogFollower {
+    /// Start following, and return the last `limit` records already there.
+    pub fn start(
+        dir: &Path,
+        kind: NativeLogFile,
+        limit: usize,
+    ) -> std::io::Result<(Self, Vec<NativeLogEntry>)> {
+        let path = log_file_path(kind, dir);
+        let mut follower = Self {
+            path,
+            kind,
+            current: None,
+        };
+        let Some(handle) = open_if_present(&follower.path)? else {
+            return Ok((follower, Vec::new()));
+        };
+        let size = handle.as_file().metadata()?.len();
+        let offset = size.saturating_sub(MAX_SCAN_BYTES);
+        let mut current = FollowedFile {
+            handle,
+            offset,
+            partial: Vec::new(),
+            skip_line: offset > 0,
+        };
+        current.handle.as_file_mut().seek(SeekFrom::Start(offset))?;
+        let mut backlog = Vec::new();
+        while let Some(entries) = current.read_entries(kind)? {
+            backlog.extend(entries);
+        }
+        backlog.drain(..backlog.len().saturating_sub(limit.clamp(1, MAX_LIMIT)));
+        follower.current = Some(current);
+        Ok((follower, backlog))
+    }
+
+    /// Read what was written since the last call.
+    pub fn poll(&mut self) -> std::io::Result<LogBatch> {
+        if let Some(entries) = self.read_current()? {
+            return Ok(LogBatch {
+                entries,
+                more: true,
+            });
+        }
+        let idle = LogBatch {
+            entries: Vec::new(),
+            more: false,
+        };
+        // Missing for a moment while the writer rotates it.
+        let Some(handle) = open_if_present(&self.path)? else {
+            return Ok(idle);
+        };
+        if let Some(current) = &mut self.current {
+            if current.handle == handle {
+                if handle.as_file().metadata()?.len() >= current.offset {
+                    return Ok(idle);
+                }
+                // Emptied in place: what follows is new.
+                *current = FollowedFile::from_start(handle);
+                return Ok(LogBatch { more: true, ..idle });
+            }
+            // Rotated. The writer may have added to the old file between the
+            // read above and the rotation, and never touches it afterwards.
+            if let Some(entries) = current.read_entries(self.kind)? {
+                return Ok(LogBatch {
+                    entries,
+                    more: true,
+                });
+            }
+        }
+        self.current = Some(FollowedFile::from_start(handle));
+        Ok(LogBatch { more: true, ..idle })
+    }
+
+    fn read_current(&mut self) -> std::io::Result<Option<Vec<NativeLogEntry>>> {
+        match &mut self.current {
+            Some(current) => current.read_entries(self.kind),
+            None => Ok(None),
+        }
+    }
+}
+
+impl FollowedFile {
+    fn from_start(handle: same_file::Handle) -> Self {
+        Self {
+            handle,
+            offset: 0,
+            partial: Vec::new(),
+            skip_line: false,
+        }
+    }
+
+    /// The records completed by the next chunk, or `None` at the end of file.
+    fn read_entries(
+        &mut self,
+        kind: NativeLogFile,
+    ) -> std::io::Result<Option<Vec<NativeLogEntry>>> {
+        let read = self
+            .handle
+            .as_file_mut()
+            .take(FOLLOW_CHUNK_BYTES)
+            .read_to_end(&mut self.partial)?;
+        if read == 0 {
+            return Ok(None);
+        }
+        self.offset += read as u64;
+        let Some(end) = self.partial.iter().rposition(|byte| *byte == b'\n') else {
+            // No record is this long. Give up on the line, not on the log.
+            if self.partial.len() as u64 > MAX_SCAN_BYTES {
+                self.partial.clear();
+                self.skip_line = true;
+            }
+            return Ok(Some(Vec::new()));
+        };
+        let complete: Vec<u8> = self.partial.drain(..=end).collect();
+        let skipped = usize::from(std::mem::take(&mut self.skip_line));
+        Ok(Some(
+            String::from_utf8_lossy(&complete)
+                .lines()
+                .skip(skipped)
+                .filter_map(|line| parse_line(kind, line))
+                .collect(),
+        ))
+    }
+}
+
+fn open_if_present(path: &Path) -> std::io::Result<Option<same_file::Handle>> {
+    match File::open(path) {
+        Ok(file) => same_file::Handle::from_file(file).map(Some),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn parse_line(kind: NativeLogFile, line: &str) -> Option<NativeLogEntry> {
+    match kind {
+        NativeLogFile::Structured => parse_structured_line(line),
+        NativeLogFile::Plain => parse_plain_line(line),
+    }
 }
 
 fn parse_epoch_ms(timestamp: &str) -> Option<i64> {
@@ -595,5 +764,137 @@ mod tests {
             .entries
             .is_empty());
         assert!(list_log_dir(&dir.path().join("missing")).is_empty());
+    }
+
+    fn record(target: &str) -> String {
+        format!(
+            "{{\"timestamp\":\"2026-08-01T00:00:00Z\",\"level\":\"INFO\",\"target\":\"{target}\",\"fields\":{{\"message\":\"same\"}}}}\n"
+        )
+    }
+
+    fn append(path: &Path, text: &str) {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+    }
+
+    fn targets(entries: &[NativeLogEntry]) -> Vec<&str> {
+        entries.iter().map(|entry| entry.target.as_str()).collect()
+    }
+
+    /// Everything waiting, in the order it is handed over.
+    fn drain(follower: &mut LogFollower) -> Vec<NativeLogEntry> {
+        let mut entries = Vec::new();
+        loop {
+            let batch = follower.poll().unwrap();
+            entries.extend(batch.entries);
+            if !batch.more {
+                return entries;
+            }
+        }
+    }
+
+    #[test]
+    fn follower_reports_records_that_only_differ_in_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STRUCTURED_LOG_FILE);
+        append(&path, &record("a"));
+        let (mut follower, backlog) =
+            LogFollower::start(dir.path(), NativeLogFile::Structured, 10).unwrap();
+        assert_eq!(targets(&backlog), ["a"]);
+        assert!(drain(&mut follower).is_empty());
+
+        append(&path, &record("b"));
+        append(&path, &record("b"));
+        assert_eq!(targets(&drain(&mut follower)), ["b", "b"]);
+        assert!(drain(&mut follower).is_empty());
+    }
+
+    #[test]
+    fn follower_keeps_every_record_of_a_burst_larger_than_its_backlog() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STRUCTURED_LOG_FILE);
+        append(&path, &format!("{}{}", record("old"), record("last")));
+        let (mut follower, backlog) =
+            LogFollower::start(dir.path(), NativeLogFile::Structured, 1).unwrap();
+        assert_eq!(targets(&backlog), ["last"]);
+
+        // Several chunks, and far more than the 1,000 records a query returns.
+        let burst: String = (0..20_000)
+            .map(|index| record(&format!("n{index}")))
+            .collect();
+        assert!(burst.len() as u64 > FOLLOW_CHUNK_BYTES);
+        append(&path, &burst);
+        let entries = drain(&mut follower);
+        assert_eq!(entries.len(), 20_000);
+        assert_eq!(entries[0].target, "n0");
+        assert_eq!(entries[19_999].target, "n19999");
+    }
+
+    #[test]
+    fn follower_waits_for_the_end_of_a_half_written_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STRUCTURED_LOG_FILE);
+        let whole = record("whole");
+        let (start, end) = whole.split_at(30);
+        let (mut follower, backlog) =
+            LogFollower::start(dir.path(), NativeLogFile::Structured, 10).unwrap();
+        assert!(backlog.is_empty(), "the log does not exist yet");
+        append(&path, start);
+        assert!(drain(&mut follower).is_empty());
+        append(&path, end);
+        assert_eq!(targets(&drain(&mut follower)), ["whole"]);
+    }
+
+    #[test]
+    fn follower_finishes_a_rotated_file_before_the_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STRUCTURED_LOG_FILE);
+        append(&path, &record("before"));
+        let (mut follower, _) =
+            LogFollower::start(dir.path(), NativeLogFile::Structured, 10).unwrap();
+
+        append(&path, &record("last of the old"));
+        std::fs::rename(&path, dir.path().join("cognia-structured-1.log")).unwrap();
+        assert_eq!(targets(&drain(&mut follower)), ["last of the old"]);
+        append(&path, &record("first of the new"));
+        assert_eq!(targets(&drain(&mut follower)), ["first of the new"]);
+    }
+
+    #[test]
+    fn follower_starts_over_in_a_file_emptied_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STRUCTURED_LOG_FILE);
+        append(&path, &format!("{}{}", record("a"), record("b")));
+        let (mut follower, _) =
+            LogFollower::start(dir.path(), NativeLogFile::Structured, 10).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(0)
+            .unwrap();
+        assert!(drain(&mut follower).is_empty());
+        append(&path, &record("c"));
+        assert_eq!(targets(&drain(&mut follower)), ["c"]);
+    }
+
+    #[test]
+    fn an_idle_follower_reads_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(STRUCTURED_LOG_FILE);
+        append(&path, &record("a").repeat(1_000));
+        let (mut follower, _) =
+            LogFollower::start(dir.path(), NativeLogFile::Structured, 10).unwrap();
+        let read_so_far = follower.current.as_ref().unwrap().offset;
+        assert_eq!(read_so_far, std::fs::metadata(&path).unwrap().len());
+        let batch = follower.poll().unwrap();
+        assert!(batch.entries.is_empty() && !batch.more);
+        assert_eq!(follower.current.as_ref().unwrap().offset, read_so_far);
     }
 }

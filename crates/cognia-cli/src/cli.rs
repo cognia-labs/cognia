@@ -22,7 +22,8 @@ pub(crate) struct Cli {
     /// Shortcut for `--color=never`. Higher priority than `--color`.
     #[arg(long, global = true)]
     pub(crate) no_color: bool,
-    /// Suppress non-error output (no spinners, no progress, no info chatter).
+    /// Suppress human-readable output that is not an error (reports,
+    /// spinners, progress). JSON, NDJSON and raw output is still printed.
     #[arg(long, short = 'q', global = true)]
     pub(crate) quiet: bool,
     /// Increase log verbosity (repeatable, e.g. `-vv` for debug-level).
@@ -250,18 +251,33 @@ pub(crate) struct OpenSurfaceArgs {
     pub(crate) share: bool,
 }
 
+// clap drops a `requires` whose target conflicts with something present, so
+// `--settings --text x` passed it and lost the text. Each modifier therefore
+// also names the surfaces it does not belong to.
 #[derive(Debug, clap::Args)]
 pub(crate) struct OpenArgs {
     #[command(flatten)]
     pub(crate) surface: OpenSurfaceArgs,
     /// Text payload for `--share`.
-    #[arg(long, requires = "share")]
+    #[arg(
+        long,
+        requires = "share",
+        conflicts_with_all = ["target", "session", "settings", "workflow_run", "scheduler_task", "im", "pair"]
+    )]
     pub(crate) text: Option<String>,
     /// URL payload for `--share`.
-    #[arg(long, requires = "share")]
+    #[arg(
+        long,
+        requires = "share",
+        conflicts_with_all = ["target", "session", "settings", "workflow_run", "scheduler_task", "im", "pair"]
+    )]
     pub(crate) url: Option<String>,
     /// With `--session`: open the conversation's Files panel (ADR-0222).
-    #[arg(long, requires = "session")]
+    #[arg(
+        long,
+        requires = "session",
+        conflicts_with_all = ["target", "settings", "workflow_run", "scheduler_task", "im", "pair", "share"]
+    )]
     pub(crate) files: bool,
     /// With `--files`: the FileSpace path to open, e.g. `/workspace/src/main.rs`.
     #[arg(long = "path", value_name = "FILESPACE_PATH", requires = "files")]
@@ -1994,6 +2010,39 @@ mod tests {
 
         // Payload flags require --share.
         assert!(Cli::try_parse_from(["cognia", "open", "--text", "hi"]).is_err());
+    }
+
+    #[test]
+    fn open_modifiers_are_refused_with_every_surface_they_do_not_belong_to() {
+        let surfaces = [
+            ("target", "."),
+            ("session", "--session=s1"),
+            ("settings", "--settings"),
+            ("workflow_run", "--workflow-run=w/r"),
+            ("scheduler_task", "--scheduler-task=t1"),
+            ("im", "--im"),
+            ("pair", "--pair=payload"),
+            ("share", "--share"),
+        ];
+        // A new surface has to be added above, and so to the conflict lists.
+        let command = <Cli as clap::CommandFactory>::command();
+        let open = command.find_subcommand("open").expect("open");
+        let group = open
+            .get_groups()
+            .find(|group| group.get_id() == "OpenSurfaceArgs")
+            .expect("surface group");
+        assert_eq!(group.get_args().count(), surfaces.len());
+
+        for (surface, flag) in surfaces {
+            for (modifier, owner) in [
+                ("--text=x", "share"),
+                ("--url=https://example.com", "share"),
+                ("--files", "session"),
+            ] {
+                let parsed = Cli::try_parse_from(["cognia", "open", "--print", flag, modifier]);
+                assert_eq!(parsed.is_ok(), surface == owner, "{flag} {modifier}");
+            }
+        }
     }
 
     #[test]

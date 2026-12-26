@@ -8,34 +8,34 @@ description: cli.rs — the clap-derive command tree, dispatch_plugin() router, 
 <TLDR>
   `main.rs` parses one clap-derive tree defined in `crates/cognia-cli/src/cli.rs` —
   `Cli` → `TopCommand` (`plugin`, `pack`, `host`, `acp`, `logs`, `crash`, `release-key`,
-  `release-verify`, `status`, `open`, `completions`) with a 19-variant `PluginCommand`
+  `release-verify`, `status`, `open`, `completions`, `recovery`) with a 19-variant `PluginCommand`
   enum under `plugin` — resolves a `ColorMode`, builds a `RuntimeUi`
   (`ui/runtime.rs`), and routes plugin commands through `dispatch_plugin()`.
   Every interactive operation uses the **`Prompter` trait**
   (`ui/prompter.rs`) with three implementations: `DialoguerPrompter` on a TTY,
   `NoninteractivePrompter` that refuses with an actionable flag hint, and `MockPrompter` for
   deterministic tests. Errors flow `anyhow` → `eyre` (`anyhow_to_eyre`) so
-  color-eyre renders the full cause chain. Exit codes are 0 / 1 / 2 (clap) / 101 (panic).
+  color-eyre renders the full cause chain. `cognia host` adds its own [exit codes](#exit-codes) 3 to 6.
 </TLDR>
 
 ## Crate identity
 
 `crates/cognia-cli/Cargo.toml` — crate `cognia-cli` 0.1.0, **binary name `cognia`**, edition 2021,
-`rust-version = "1.82"`. Key dependencies:
+`rust-version = "1.96"` (from the workspace). Key dependencies:
 
 | Dep | Role |
 | --- | --- |
 | `clap 4` (`derive`, `wrap_help`) | command tree |
 | `eyre` + `color-eyre 0.6` | colored error reports with cause chains |
-| `dialoguer 0.11` | Confirm / Input / Select prompts (`ColorfulTheme`) |
-| `indicatif 0.17` | spinners (`MultiProgress` for the dev panel) |
+| `dialoguer 0.12` | Confirm / Input / Select prompts (`ColorfulTheme`) |
+| `indicatif 0.18` | spinners (`MultiProgress` for the dev panel) |
 | `owo-colors 4` (`supports-colors`) | palette with global override |
 | `is-terminal 0.4` | TTY probe at startup |
 | `ed25519-dalek`, `sha2`, `base64`, `hex` | signing surface |
-| `zip 2`, `wasmparser 0.221` | bundle packing + custom-section parse |
-| `ureq 2` (`json`) | sync HTTP to the bridge — no tokio in the CLI |
-| `notify 6`, `ctrlc 3` | dev-loop watcher + double-Ctrl-C quit |
-| `directories` | cross-platform `config_dir()` for endpoint discovery |
+| `zip 9`, `wasmparser 0.261` | bundle packing + custom-section parse |
+| `ureq 3` (`json`, `rustls`), `tungstenite 0.30` | sync HTTP and WebSocket to the bridge and the Headless Host — no tokio in the CLI |
+| `notify 8`, `ctrlc 3` | dev-loop watcher + double-Ctrl-C quit |
+| `dirs` | cross-platform config and data directories |
 
 ## The command tree
 
@@ -44,7 +44,7 @@ description: cli.rs — the clap-derive command tree, dispatch_plugin() router, 
 struct Cli {
     --color <auto|always|never>   // default auto
     --no-color                    // wins over --color
-    -q, --quiet                   // suppress non-error
+    -q, --quiet                   // no human-readable reports; JSON, NDJSON and raw still print
     -v, --verbose                 // repeatable, max -vv
     -y, --yes                     // pre-confirm; CI mode
     command: TopCommand,
@@ -62,6 +62,7 @@ enum TopCommand {
     Status { json, endpoint_file, server_url, data_dir, ca_cert, server_bin },
     Open(OpenArgs),
     Completions { shell },
+    Recovery { dir, expected_revision, format, #[command(subcommand)] command: RecoveryCommand },
 }
 ```
 
@@ -95,7 +96,8 @@ let flags = UiFlags { color: color_mode, quiet: cli.quiet,
                       verbose: cli.verbose, yes: cli.yes, json: false };
 let mut ui = RuntimeUi::new(flags);
 ui.apply_color_override();          // owo_colors::set_override
-ui::error::install()?;              // idempotent color-eyre hook
+shared::stdout::set_quiet(cli.quiet);
+ui::error::install(ui.error_color())?;  // idempotent color-eyre hook
 let result = match cli.command {
     TopCommand::Plugin { command } => dispatch_plugin(command, &mut ui),
     TopCommand::Acp => { ui.verbose("running acp"); cmd_acp::run(&ui) },
@@ -190,20 +192,31 @@ runs are non-TTY, so any prompt that would block instead fails fast with the exa
   `warn_prefix()` "⚠ ", `hint_prefix()` "→ try: ". Every helper routes through
   `owo_colors::if_supports_color(Stream::Stdout, …)` so the single global override set in
   `main()` governs all output.
-- **`ui::error::install()`** (`ui/error.rs:21-33`) — idempotent color-eyre panic + error hook;
-  swallows the "already installed" error so tests can call it repeatedly.
+- **`ui::error::install(color)`** (`ui/error.rs`) — idempotent color-eyre panic + error hook;
+  swallows the "already installed" error so tests can call it repeatedly. The report goes to
+  stderr, so `RuntimeUi::error_color()` decides `color` from that stream, `--color` and `NO_COLOR`.
+- **`shared::stdout`** — `main.rs` shadows `println!`, `print!` and `eprintln!` with macros that
+  write through this module. When the reader closes the pipe (`cognia host commands | head -1`) the
+  command ends with exit code 0 instead of a panic. Any other write error exits 1.
 
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
-| 0 | command returned `Ok(())` |
-| 1 | any `Err` — rendered by color-eyre with the full cause chain |
-| 2 | clap parse/usage error |
+| 0 | command returned `Ok(())`, or the reader of its stdout went away |
+| 1 | any other `Err` — rendered by color-eyre with the full cause chain, or already printed as a `--json` failure payload |
+| 2 | clap parse/usage error; in `cognia host`, an invalid argument or local configuration |
+| 3 | `cognia host`: the service token is missing, could not be issued, or was rejected |
+| 4 | `cognia host`: a high-risk call was declined, or needs `--yes` in a non-interactive shell |
+| 5 | `cognia host`: the Host could not be reached, the connection broke, or the call timed out |
+| 6 | `cognia host`: the Host answered with an error, or with data that breaks its contract |
 | 101 | panic (color-eyre panic hook) |
+| 130 | `plugin dev` stopped with Ctrl+C |
 
-`lint` is the one command that exits 1 by explicit `std::process::exit(1)` when the report
-contains errors (`cmd_lint::run`) — warnings alone keep exit 0.
+`cognia host` failures print one JSON document on stderr. Its `error.code` names the cause, and
+`error.details.cause` carries the transport error behind exit code 5.
+
+`lint` prints its own report and exits 1 when it contains errors. Warnings alone keep exit 0.
 
 ## Integration tests
 

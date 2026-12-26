@@ -48,6 +48,7 @@ pub fn emit<T: Serialize + ?Sized>(
     human_lines: &[String],
 ) -> Result<()> {
     match format {
+        OutputFormat::Human if crate::shared::stdout::quiet() => {}
         OutputFormat::Human => {
             for line in human_lines {
                 println!("{line}");
