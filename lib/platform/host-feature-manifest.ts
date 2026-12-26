@@ -625,6 +625,8 @@ export function buildLocalHostFeatureManifest({
         // On a person partition the send and interrupt verbs belong to
         // `claude.tool-less-chat` instead, so each name is listed once.
         ...(personPartition ? [] : ["agent_send", "agent_interrupt"]),
+        // An always-on Host has no environments of its own to set up.
+        ...(platform === "tauri" ? [HOST_TURN_ENVIRONMENT_SETUP_OPERATION] : []),
         "agent_compact",
         "agent_close_session",
         "agent_resolve_permission",
@@ -1203,6 +1205,13 @@ export function buildLocalHostFeatureManifest({
 
 /** Capability marker for session.runtime and thread handoff, never a command. */
 export const HOST_STATE_AI_SDK_MINIMAL_OPERATION = "host_state_ai_sdk_minimal"
+
+/**
+ * Capability marker: this Host runs the setup of its own environment for an
+ * `agent_send` that asks for it. An older Host would start the turn without the
+ * setup, so a client asks only a Host that advertises this. Never a command.
+ */
+export const HOST_TURN_ENVIRONMENT_SETUP_OPERATION = "agent_send_environment_setup"
 
 export const EXTERNAL_AGENT_MODEL_PLAN_OPERATION = "agent_gateway_task_model_plan"
 

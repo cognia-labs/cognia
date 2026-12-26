@@ -3460,40 +3460,99 @@ describe("useAgentChat — actions", () => {
     expect(sendPromptMock).toHaveBeenCalled()
   })
 
-  it.each([
-    ["headless", true],
-    ["tauri", false],
-  ])("leaves an environment of another device to a paired %s Host: %s", async (platform, sent) => {
-    getProjectEnvironmentMock.mockResolvedValue(undefined)
-    getSessionMock.mockResolvedValue({
-      id: "sess-1",
-      title: "Paired",
-      model: "sonnet",
-      executionContext: {
-        location: "local",
-        projectId: "project-1",
-        projectRoot: "/repo",
-        environmentId: "env-of-the-phone",
-        lifecycle: { state: "ready", createdAt: 1, updatedAt: 2, pinned: false },
-      },
-    })
-    setRuntimeSnapshot({
-      target: { id: "host-1", kind: "companion", platform: "web", hostKind: "cloud" },
-      vaultState: "unlocked",
-      connectionState: "online",
-      host: { compatible: true, platform, operations: ["agent_send"] },
-    } as never)
-    try {
+  describe("an environment this device does not hold", () => {
+    const pairWith = (platform: string, operations: string[]) =>
+      setRuntimeSnapshot({
+        target: { id: "host-1", kind: "companion", platform: "web", hostKind: "cloud" },
+        vaultState: "unlocked",
+        connectionState: "online",
+        host: { compatible: true, platform, operations: ["agent_send", ...operations] },
+      } as never)
+    const send = async () => {
       const { result } = renderHook(() => useAgentChat())
       await flush()
       await act(async () => {
         await result.current.send("hello")
       })
-      expect(executeProjectEnvironmentMock).not.toHaveBeenCalled()
-      expect(sendPromptMock).toHaveBeenCalledTimes(sent ? 1 : 0)
-    } finally {
-      __resetRuntimeSnapshotForTesting()
     }
+    beforeEach(() => {
+      getProjectEnvironmentMock.mockResolvedValue(undefined)
+      getSessionMock.mockResolvedValue({
+        id: "sess-1",
+        title: "Paired",
+        model: "sonnet",
+        executionContext: {
+          location: "local",
+          projectId: "project-1",
+          projectRoot: "/repo",
+          environmentId: "env-of-the-host",
+          lifecycle: { state: "ready", createdAt: 1, updatedAt: 2, pinned: false },
+        },
+      })
+    })
+    afterEach(() => __resetRuntimeSnapshotForTesting())
+    const diagnosticCodes = () =>
+      chatState.setSessionDiagnostic.mock.calls
+        .map(([, diagnostic]: [string, { code?: string } | null]) => diagnostic?.code)
+        .filter(Boolean)
+    const hostAnswers = (code: string) =>
+      Object.assign(new Error("from the Host"), { code, retryable: false })
+
+    it("is set up by the desktop Host that says it does that", async () => {
+      pairWith("tauri", ["agent_send_environment_setup"])
+      await send()
+      expect(executeProjectEnvironmentMock).not.toHaveBeenCalled()
+      expect(sendPromptMock).toHaveBeenCalledWith(
+        "sess-1",
+        expect.anything(),
+        expect.anything(),
+        expect.objectContaining({ hostEnvironmentSetup: true })
+      )
+    })
+
+    it("is left to an always-on Host, which has nothing to set up", async () => {
+      pairWith("headless", [])
+      await send()
+      expect(executeProjectEnvironmentMock).not.toHaveBeenCalled()
+      expect(sendPromptMock).toHaveBeenCalledTimes(1)
+      expect(sendPromptMock.mock.calls[0][3]).not.toHaveProperty("hostEnvironmentSetup")
+    })
+
+    it("stops the send when the Host would start the turn without the setup", async () => {
+      pairWith("tauri", [])
+      await send()
+      expect(sendPromptMock).not.toHaveBeenCalled()
+      expect(diagnosticCodes()).toEqual(["environmentUnavailable"])
+    })
+
+    it("shows why the Host could not set it up", async () => {
+      pairWith("tauri", ["agent_send_environment_setup"])
+      sendPromptMock.mockRejectedValueOnce(hostAnswers("environment_setup_failed"))
+      await send()
+      expect(diagnosticCodes()).toEqual(["environmentSetupFailed"])
+    })
+
+    it("ends quietly when the turn was stopped on another device meanwhile", async () => {
+      pairWith("tauri", ["agent_send_environment_setup"])
+      sendPromptMock.mockRejectedValueOnce(hostAnswers("turn_stopped"))
+      await send()
+      expect(diagnosticCodes()).toEqual([])
+      expect(chatState.sessions["sess-1"].status).toBe("idle")
+      expect(settleChatTurnForSessionMock).toHaveBeenCalledWith("sess-1", { outcome: "cancelled" })
+    })
+
+    it("leaves the next turn alone when Stop here had already ended this one", async () => {
+      pairWith("tauri", ["agent_send_environment_setup"])
+      sendPromptMock.mockImplementationOnce(async () => {
+        chatState.setSessionStatus("sess-1", "idle")
+        chatState.setSessionStatus("sess-1", "streaming")
+        throw hostAnswers("turn_stopped")
+      })
+      await send()
+      expect(diagnosticCodes()).toEqual([])
+      expect(chatState.sessions["sess-1"].status).toBe("streaming")
+      expect(settleChatTurnForSessionMock).not.toHaveBeenCalled()
+    })
   })
 
   it("preserves attachment provenance on the optimistic user message", async () => {

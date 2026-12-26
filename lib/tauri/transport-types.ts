@@ -89,6 +89,13 @@ const SLOW_DISCOVERY_STEPS = new Set([
   "mcp_sign_in:complete",
 ])
 
+/**
+ * The option of an `agent_send` that asks the paired Host to run the setup of
+ * its own environment before it starts the turn. The Host takes it off again
+ * when it admits the turn (`lib/work-submission/paired-turn-adapter.ts`).
+ */
+export const HOST_ENVIRONMENT_SETUP_OPTION = "hostEnvironmentSetup"
+
 export function transportCommandTimeoutMs(
   command: string,
   params?: Record<string, unknown>
@@ -109,6 +116,14 @@ export function transportCommandTimeoutMs(
   // Native environment initialization allows 3600s plus5s child cleanup.
   // Wait for that result across every remote channel, including reply headroom.
   if (command === "project_environment_execute") return 3_620_000
+  // A send that asks for that initialization is answered only once it ended.
+  // The Host itself waits 3_660s (`crates/cognia-companion/src/paired_turn.rs`).
+  if (
+    command === "agent_send" &&
+    (params?.options as Record<string, unknown> | undefined)?.[HOST_ENVIRONMENT_SETUP_OPTION] ===
+      true
+  )
+    return 3_690_000
   // A task shell command may run an hour once started (ADR-0224), and the
   // Host first prepares its runtime (an image pull, lifecycle hooks).
   if (command === "environment_task_shell_exec") return 3_900_000

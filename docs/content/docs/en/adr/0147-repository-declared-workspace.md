@@ -207,3 +207,33 @@ Status: agreed design, not yet implemented. Plan:
   env directives, and never installs mise. If mise is missing, the step is
   skipped with a notice. The setup fingerprint covers `mise.toml` and its
   lockfile. Process Compose and West are not adopted.
+
+## Amendment — 2026-12-26: a desktop Host sets up its own environment for a paired device
+
+"Approval is per device, because trust is per device" also means that project
+environments do not sync. A project does sync, with its default environment's
+id. A chat on a paired phone or web page can therefore name an environment that
+only the Host holds. The device used to refuse such a turn as "environment
+unavailable".
+
+- **The machine that holds the environment runs its setup.** The device sends the
+  turn and asks for the setup on that send (`HOST_ENVIRONMENT_SETUP_OPTION`). A
+  desktop Host runs the setup when it admits the turn, in the turn's working
+  directory, through the same approval, policy and reuse rules as for a chat typed
+  on it (`lib/project-environment/host-turn-setup.ts`). A setup that fails refuses
+  the turn, and the device shows the Host's reason.
+- **A device asks only a Host that can.** The Host advertises
+  `agent_send_environment_setup`. With an older Host the device still refuses the
+  turn, because that Host would start it without the setup. An always-on Host does
+  not advertise it: it has no setup of its own
+  ([ADR-0224](./0224-an-always-on-host-is-a-peer-the-user-brings)).
+- **Only the Host's owner starts it.** A setup runs with the owner's secrets over
+  files that a member's turns can change. A member's turn is refused when the
+  environment has a setup to run.
+- **It can take as long as on the Host.** The send waits for the setup instead of
+  the normal 30 seconds. A Stop, or a device that goes away, ends the setup, and
+  the turn never starts (`crates/cognia-companion/src/paired_turn.rs`,
+  `lib/work-submission/paired-turn-admissions.ts`).
+
+This covers turns of the built-in agent. An external agent that runs on the Host,
+and a message that the Host takes from its queue, still start without the setup.

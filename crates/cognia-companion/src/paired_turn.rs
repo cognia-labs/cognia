@@ -11,16 +11,171 @@
 //! the prompt reaches the sidecar, and to seal it (`paired_turn_abandon`) when
 //! the handoff fails. This module holds the request and answer shapes; the
 //! arm in the app shell owns the async round trip.
+//!
+//! A device may ask the Host to run the setup of its own project environment
+//! first. That can take minutes, so such an admission waits longer, and an
+//! interrupt that arrives meanwhile ends it ([`stop_admissions`]): the sidecar
+//! does not know the turn yet and would start it after it was stopped.
+
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use axum::{http::StatusCode, Json};
+use once_cell::sync::Lazy;
+use parking_lot::Mutex;
 use serde_json::Value;
+use tokio::sync::Notify;
 
-use crate::rpc_error::RpcError;
+use crate::{
+    bridge_transport::BridgeTransport,
+    desktop_writes_bridge::{DesktopWritesBridge, DEFAULT_TIMEOUT},
+    rpc_error::RpcError,
+};
 
 /// Internal bridge command that admits a turn. No device reaches it.
 pub const ADMIT: &str = "paired_turn_admit";
 /// Internal bridge command that seals an admitted turn the runtime never got.
 pub const ABANDON: &str = "paired_turn_abandon";
+/// The error code of a turn that was stopped before it started.
+pub const TURN_STOPPED: &str = "turn_stopped";
+
+/// The send option that asks for the setup of the Host's own environment
+/// (`HOST_ENVIRONMENT_SETUP_OPTION` in `lib/tauri/transport-types.ts`).
+const ENVIRONMENT_SETUP_OPTION: &str = "hostEnvironmentSetup";
+/// A setup may run for an hour and five seconds; the rest is for the admission
+/// itself. The device waits a little longer than this.
+const SETUP_ADMISSION_TIMEOUT: Duration = Duration::from_secs(3_660);
+
+/// How long to wait for the brain's answer to these admission arguments.
+fn admission_timeout(args: &Value) -> Duration {
+    if args["options"][ENVIRONMENT_SETUP_OPTION] == Value::Bool(true) {
+        SETUP_ADMISSION_TIMEOUT
+    } else {
+        DEFAULT_TIMEOUT
+    }
+}
+
+type Stops = HashMap<String, Vec<Arc<Notify>>>;
+static ADMITTING: Lazy<Mutex<Stops>> = Lazy::new(Default::default);
+
+/// One admission under way. Dropping it forgets the admission.
+struct Admitting {
+    session_id: String,
+    stop: Arc<Notify>,
+}
+
+impl Admitting {
+    fn begin(session_id: &str) -> Self {
+        let stop = Arc::new(Notify::new());
+        ADMITTING
+            .lock()
+            .entry(session_id.to_string())
+            .or_default()
+            .push(Arc::clone(&stop));
+        Self {
+            session_id: session_id.to_string(),
+            stop,
+        }
+    }
+
+    /// Resolves once the conversation was interrupted.
+    async fn stopped(&self) {
+        self.stop.notified().await;
+    }
+}
+
+impl Drop for Admitting {
+    fn drop(&mut self) {
+        let mut admitting = ADMITTING.lock();
+        if let Some(stops) = admitting.get_mut(&self.session_id) {
+            stops.retain(|stop| !Arc::ptr_eq(stop, &self.stop));
+            if stops.is_empty() {
+                admitting.remove(&self.session_id);
+            }
+        }
+    }
+}
+
+/// Stop the admissions of a conversation. False when none is under way.
+pub fn stop_admissions(session_id: &str) -> bool {
+    let admitting = ADMITTING.lock();
+    let Some(stops) = admitting.get(session_id) else {
+        return false;
+    };
+    // `notify_one` keeps the permit for an admission that does not wait yet.
+    stops.iter().for_each(|stop| stop.notify_one());
+    true
+}
+
+/// Why an admission has no answer.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Unanswered {
+    /// The conversation was interrupted first.
+    Stopped,
+    /// The brain could not be reached, failed, or took too long.
+    Bridge(String),
+}
+
+/// Seals the turn on the brain when its answer is no longer awaited: the device
+/// went away, the wait ran out, or the person pressed Stop. The brain would
+/// otherwise admit a turn that no runtime ever gets, and keep it open.
+struct SealUnanswered {
+    turn: Option<(Arc<DesktopWritesBridge>, Arc<dyn BridgeTransport>, Value)>,
+}
+
+impl Drop for SealUnanswered {
+    fn drop(&mut self) {
+        let Some((bridge, transport, run_id)) = self.turn.take() else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        runtime.spawn(async move {
+            let turn = serde_json::json!({ "runId": run_id, "errorCode": "admission_unanswered" });
+            if let Err(error) = bridge
+                .dispatch(transport.as_ref(), ABANDON, turn, DEFAULT_TIMEOUT)
+                .await
+            {
+                tracing::warn!(%run_id, %error, "could not settle an unanswered paired turn");
+            }
+        });
+    }
+}
+
+/// Ask the brain to admit the turn of these [`admission_args`].
+pub async fn admit(
+    bridge: Arc<DesktopWritesBridge>,
+    transport: Arc<dyn BridgeTransport>,
+    args: Value,
+) -> Result<Value, Unanswered> {
+    let admitting = Admitting::begin(args["sessionId"].as_str().unwrap_or_default());
+    let mut unanswered = SealUnanswered {
+        turn: Some((
+            Arc::clone(&bridge),
+            Arc::clone(&transport),
+            args["runId"].clone(),
+        )),
+    };
+    let timeout = admission_timeout(&args);
+    let answer = tokio::select! {
+        answer = bridge.dispatch(transport.as_ref(), ADMIT, args, timeout) => answer,
+        () = admitting.stopped() => return Err(Unanswered::Stopped),
+    }
+    .map_err(Unanswered::Bridge)?;
+    unanswered.turn = None;
+    Ok(answer)
+}
+
+/// What the client sees of a turn it stopped before it started.
+pub fn stopped_error() -> (StatusCode, Json<RpcError>) {
+    (
+        StatusCode::CONFLICT,
+        Json(RpcError::new(
+            TURN_STOPPED,
+            "the turn was stopped before it started",
+        )),
+    )
+}
 
 /// The admission request for a device-originated turn, or `None` when the turn
 /// needs none.
@@ -92,6 +247,116 @@ pub fn interpret_admission(result: Value) -> Result<Option<String>, (StatusCode,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_turn_that_asks_for_a_setup_waits_for_one() {
+        let timeout =
+            |options: Value| admission_timeout(&serde_json::json!({ "options": options }));
+        assert_eq!(
+            timeout(serde_json::json!({ "hostEnvironmentSetup": true })),
+            SETUP_ADMISSION_TIMEOUT
+        );
+        for options in [
+            serde_json::json!({}),
+            serde_json::json!({ "hostEnvironmentSetup": "true" }),
+            Value::Null,
+        ] {
+            assert_eq!(timeout(options), DEFAULT_TIMEOUT);
+        }
+    }
+
+    /// Records what the brain was asked; the test answers in its place.
+    #[derive(Default)]
+    struct Brain(Mutex<Vec<Value>>);
+
+    impl BridgeTransport for Brain {
+        fn emit(&self, _channel: &str, payload: Value) -> Result<(), String> {
+            self.0.lock().push(payload);
+            Ok(())
+        }
+        fn kind(&self) -> &'static str {
+            "test"
+        }
+    }
+
+    impl Brain {
+        async fn asked(&self, count: usize) -> Value {
+            loop {
+                if let Some(request) = self.0.lock().get(count - 1) {
+                    return request.clone();
+                }
+                tokio::task::yield_now().await;
+            }
+        }
+    }
+
+    fn turn(session_id: &str, options: Value) -> Value {
+        serde_json::json!({ "sessionId": session_id, "runId": "paired:r", "options": options })
+    }
+
+    #[tokio::test]
+    async fn an_answered_admission_is_not_sealed() {
+        let (bridge, brain) = (DesktopWritesBridge::new(), Arc::new(Brain::default()));
+        let args = turn("answered", serde_json::json!({}));
+        let waiting = tokio::spawn(admit(Arc::clone(&bridge), brain.clone(), args));
+        let request = brain.asked(1).await;
+        assert_eq!(request["command"], ADMIT);
+        bridge.resolve(
+            serde_json::from_value(serde_json::json!({
+                "requestId": request["requestId"],
+                "result": { "admitted": true },
+            }))
+            .unwrap(),
+        );
+        assert_eq!(waiting.await.unwrap().unwrap()["admitted"], true);
+        tokio::task::yield_now().await;
+        assert_eq!(brain.0.lock().len(), 1);
+        assert!(!stop_admissions("answered"));
+    }
+
+    #[tokio::test]
+    async fn an_interrupt_ends_the_admissions_of_its_conversation_and_seals_them() {
+        let (bridge, brain) = (DesktopWritesBridge::new(), Arc::new(Brain::default()));
+        let args = turn("stop-me", serde_json::json!({}));
+        let waiting = tokio::spawn(admit(Arc::clone(&bridge), brain.clone(), args));
+        brain.asked(1).await;
+        assert!(!stop_admissions("another"));
+        assert!(stop_admissions("stop-me"));
+        assert_eq!(waiting.await.unwrap(), Err(Unanswered::Stopped));
+        let sealed = brain.asked(2).await;
+        assert_eq!(sealed["command"], ABANDON);
+        assert_eq!(sealed["payload"]["runId"], "paired:r");
+        assert!(!stop_admissions("stop-me"));
+    }
+
+    #[tokio::test]
+    async fn a_device_that_goes_away_leaves_no_turn_behind() {
+        let (bridge, brain) = (DesktopWritesBridge::new(), Arc::new(Brain::default()));
+        let args = turn("gone", serde_json::json!({ "hostEnvironmentSetup": true }));
+        let waiting = tokio::spawn(admit(Arc::clone(&bridge), brain.clone(), args));
+        brain.asked(1).await;
+        waiting.abort();
+        assert_eq!(brain.asked(2).await["command"], ABANDON);
+        assert!(!stop_admissions("gone"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_that_runs_out_seals_the_turn_and_a_setup_gets_longer() {
+        let (bridge, brain) = (DesktopWritesBridge::new(), Arc::new(Brain::default()));
+        let waited = |options: Value| {
+            let (bridge, brain) = (Arc::clone(&bridge), brain.clone());
+            async move {
+                let start = tokio::time::Instant::now();
+                let answer = admit(bridge, brain, turn("slow", options)).await;
+                assert!(matches!(answer, Err(Unanswered::Bridge(_))));
+                start.elapsed().as_secs()
+            }
+        };
+        assert_eq!(waited(serde_json::json!({})).await, 30);
+        assert_eq!(brain.asked(2).await["command"], ABANDON);
+        let setup = serde_json::json!({ "hostEnvironmentSetup": true });
+        assert_eq!(waited(setup).await, SETUP_ADMISSION_TIMEOUT.as_secs());
+    }
 
     #[test]
     fn a_device_turn_is_admitted_under_its_request_and_message_ids() {

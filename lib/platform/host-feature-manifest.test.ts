@@ -17,6 +17,7 @@ import {
   buildLocalHostFeatureManifest,
   isPersonAgentsManifest,
   parseHostFeatureManifest,
+  HOST_TURN_ENVIRONMENT_SETUP_OPERATION,
   supportsHostFeatureOperation,
   type HostFeatureManifest,
 } from "./host-feature-manifest"
@@ -1257,6 +1258,20 @@ it.each(["none", "tool-less"] as const)(
     }
   }
 )
+
+it("sets up its own environments for a device's turn only on a desktop Host", () => {
+  for (const [platform, offered] of [
+    ["tauri", true],
+    ["headless", false],
+  ] as const)
+    expect(
+      supportsHostFeatureOperation(
+        buildLocalHostFeatureManifest({ platform }),
+        "claude.host-tools",
+        HOST_TURN_ENVIRONMENT_SETUP_OPERATION
+      )
+    ).toBe(offered)
+})
 
 it("advertises automation control only on hosts with the Bot mutation executor", () => {
   for (const platform of ["headless", "tauri"] as const)

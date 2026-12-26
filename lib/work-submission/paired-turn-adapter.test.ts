@@ -40,6 +40,7 @@ import {
   PAIRED_TURN_LEASE_OWNER,
   type PairedTurnAdapterDeps,
 } from "./paired-turn-adapter"
+import { stopPairedTurnAdmissions } from "./paired-turn-admissions"
 
 beforeAll(() => {
   if (!globalThis.crypto?.subtle) {
@@ -700,6 +701,128 @@ describe("admitPairedChatTurn", () => {
     }, 30_000)
   })
 
+  describe("the setup of this Host's own environment", () => {
+    const executionContext = {
+      location: "local",
+      projectId: "project-1",
+      projectRoot: "/repo",
+      environmentId: "env-host",
+    }
+    const asking = (overrides: Record<string, unknown> = {}) =>
+      request({ options: { cwd: "/host/run", hostEnvironmentSetup: true }, ...overrides })
+    const setUp = (
+      run: NonNullable<PairedTurnAdapterDeps["setUpEnvironment"]> = async () => ({ ok: true })
+    ) => jest.fn(run)
+    beforeEach(async () => {
+      await getDb().sessions.update("session-1", { executionContext } as never)
+    })
+
+    it("runs before the turn starts, and the runtime never sees the request", async () => {
+      const setUpEnvironment = setUp(async () => {
+        // Still open and not started while the setup runs.
+        expect((await getWorkSubmission("work:paired:request-1"))?.dispatchState).toBe("claimed")
+        return { ok: true }
+      })
+      const result = await admitPairedChatTurn(asking(), deps({ setUpEnvironment }))
+      expect(result).toMatchObject({ admitted: true, options: { cwd: "/host/run" } })
+      expect(result).not.toHaveProperty("options.hostEnvironmentSetup")
+      expect(setUpEnvironment).toHaveBeenCalledWith({
+        session: expect.objectContaining({ id: "session-1", executionContext }),
+        executionRoot: "/host/run",
+        executionRunId: "paired:request-1",
+        owner: true,
+        signal: expect.any(AbortSignal),
+      })
+    }, 30_000)
+
+    it("runs for a turn this Host does not track", async () => {
+      clearActiveRuntimeTargetContext()
+      const setUpEnvironment = setUp()
+      const result = await admitPairedChatTurn(asking(), deps({ setUpEnvironment }))
+      expect(result).toEqual({
+        admitted: false,
+        untracked: true,
+        options: { cwd: "/host/run" },
+      })
+      expect(setUpEnvironment).toHaveBeenCalledWith(
+        expect.objectContaining({ session: { id: "session-1", executionContext }, owner: true })
+      )
+      setUpEnvironment.mockResolvedValueOnce({
+        ok: false,
+        code: "environment_setup_failed",
+        message: "exited with code 1",
+      })
+      await expect(admitPairedChatTurn(asking(), deps({ setUpEnvironment }))).resolves.toEqual({
+        admitted: false,
+        refusal: { code: "environment_setup_failed", message: "exited with code 1" },
+      })
+    })
+
+    it("is only run for a device that asks", async () => {
+      const setUpEnvironment = setUp()
+      for (const options of [{}, { hostEnvironmentSetup: "yes" }]) {
+        const result = await admitPairedChatTurn(
+          request({ runId: `paired:${JSON.stringify(options)}`, options }),
+          deps({ setUpEnvironment })
+        )
+        expect(result).toMatchObject({ admitted: true })
+        expect(result).not.toHaveProperty("options.hostEnvironmentSetup")
+      }
+      expect(setUpEnvironment).not.toHaveBeenCalled()
+    }, 30_000)
+
+    it("refuses the turn and seals its submission when it fails", async () => {
+      const setUpEnvironment = setUp(async () => ({
+        ok: false,
+        code: "environment_setup_failed",
+        message: "exited with code 1",
+      }))
+      await expect(admitPairedChatTurn(asking(), deps({ setUpEnvironment }))).resolves.toEqual({
+        admitted: false,
+        refusal: { code: "environment_setup_failed", message: "exited with code 1" },
+      })
+      await expect(getWorkSubmission("work:paired:request-1")).resolves.toMatchObject({
+        dispatchState: "settled",
+        terminalOutcome: "failed",
+        errorCode: "environment_setup_failed",
+      })
+    }, 30_000)
+
+    it("tells the setup when a member sent the turn", async () => {
+      const setUpEnvironment = setUp()
+      await admitPairedChatTurn(asking({ pairedReader: "member" }), deps({ setUpEnvironment }))
+      expect(setUpEnvironment).toHaveBeenCalledWith(expect.objectContaining({ owner: false }))
+    }, 30_000)
+
+    it.each([
+      ["a Stop", () => stopPairedTurnAdmissions({ sessionId: "session-1" })],
+      [
+        "a server that stopped waiting",
+        () => abandonPairedChatTurn({ runId: "paired:request-1" }, deps()),
+      ],
+    ])(
+      "never starts a turn that %s ended meanwhile",
+      async (_name, stop) => {
+        const setUpEnvironment = setUp(async ({ signal }) => {
+          await stop()
+          expect(signal?.aborted).toBe(true)
+          return { ok: false, code: "environment_setup_failed", message: "cancelled" }
+        })
+        await expect(
+          admitPairedChatTurn(asking(), deps({ setUpEnvironment }))
+        ).resolves.toMatchObject({ admitted: false, refusal: { code: "turn_stopped" } })
+        await expect(getWorkSubmission("work:paired:request-1")).resolves.toMatchObject({
+          dispatchState: "settled",
+          terminalOutcome: "cancelled",
+          errorCode: "turn_stopped",
+        })
+        // The admission is over, so a later Stop has nothing to end here.
+        expect(stopPairedTurnAdmissions({ sessionId: "session-1" })).toBe(false)
+      },
+      30_000
+    )
+  })
+
   it("rejects a malformed bridge request outright", async () => {
     await expect(admitPairedChatTurn(request({ runId: "" }), deps())).rejects.toThrow(
       "paired_turn_invalid_request"
@@ -730,6 +853,19 @@ describe("abandonPairedChatTurn", () => {
     )
   }, 30_000)
 })
+
+it("seals an admitted turn by its run id when the server never got the answer", async () => {
+  await admitPairedChatTurn(request(), deps())
+  await expect(
+    abandonPairedChatTurn({ runId: "paired:request-1", errorCode: "dispatch_failed" }, deps())
+  ).resolves.toEqual({ settled: true })
+  await expect(getWorkSubmission("work:paired:request-1")).resolves.toMatchObject({
+    dispatchState: "settled",
+    terminalOutcome: "failed",
+    errorCode: "dispatch_failed",
+  })
+  await expect(abandonPairedChatTurn({}, deps())).rejects.toThrow("paired_turn_invalid_request")
+}, 30_000)
 
 describe("command routing", () => {
   it("claims exactly its two internal bridge commands", () => {

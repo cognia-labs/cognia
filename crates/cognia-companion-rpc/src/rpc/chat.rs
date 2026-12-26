@@ -132,14 +132,19 @@ pub(super) async fn dispatch(
                 .check(&session_id, person.as_ref())
                 .map_err(crate::person_model::person_partition_refusal)?;
             let command_id: Option<String> = optional_aliased(&args, "command_id", "commandId")?;
-            claude_commands::claude_interrupt_impl_with_id(
+            // A turn still being admitted is not in the sidecar yet, which may
+            // not even run: the interrupt cannot stop it there and may fail.
+            let stopped = cognia_companion::paired_turn::stop_admissions(&session_id);
+            match claude_commands::claude_interrupt_impl_with_id(
                 &host.sidecar_state(),
                 session_id,
                 command_id,
             )
             .await
-            .map(|_| Value::Null)
-            .map_err(RpcError::internal)
+            {
+                Err(error) if !stopped => Err(RpcError::internal(error)),
+                _ => Ok(Value::Null),
+            }
         }
 
         // Live SDK `Query` control on a running session. Until now the manifest
@@ -722,17 +727,20 @@ async fn admit_paired_turn(
     let args = super::host_state::bind_authority(args, state, caller.tenant_id, caller.device_id)?;
     let transport = cognia_companion::ws_bridge::resolve_bridge_transport(state)
         .map_err(RpcError::service_unavailable)?;
-    let result = std::sync::Arc::clone(&state.desktop_writes_bridge)
-        .dispatch(
-            transport.as_ref(),
-            cognia_companion::paired_turn::ADMIT,
-            args,
-            cognia_companion::desktop_writes_bridge::DEFAULT_TIMEOUT,
-        )
-        .await
-        .map_err(|error| {
+    let result = cognia_companion::paired_turn::admit(
+        std::sync::Arc::clone(&state.desktop_writes_bridge),
+        transport,
+        args,
+    )
+    .await
+    .map_err(|unanswered| match unanswered {
+        cognia_companion::paired_turn::Unanswered::Stopped => {
+            cognia_companion::paired_turn::stopped_error()
+        }
+        cognia_companion::paired_turn::Unanswered::Bridge(error) => {
             map_desktop_write_bridge_error(cognia_companion::paired_turn::ADMIT, error)
-        })?;
+        }
+    })?;
     let prepared = result.get("options").cloned();
     let admission = cognia_companion::paired_turn::interpret_admission(result)?;
     if admission.is_some() && prepared.is_none() {

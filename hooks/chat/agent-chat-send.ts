@@ -93,7 +93,7 @@ import {
 } from "@/lib/chat/session-aside-context"
 import { resolveEffectiveCwdForSession } from "@/lib/chat/session-effective-cwd"
 import { isEmbeddedSession } from "@/lib/chat/session-exposure"
-import { runsOnAlwaysOnHost } from "@/lib/chat/session-host-binding"
+import { hostSetsUpEnvironments, runsOnAlwaysOnHost } from "@/lib/chat/session-host-binding"
 import { assertSessionWorkspaceLeaseFree } from "@/lib/chat/session-write-guard"
 import { type SilenceWatchdog } from "@/lib/chat/silence-watchdog"
 import {
@@ -4331,10 +4331,21 @@ export async function runChatSend(
     turnUsesWorkingCopy && executionContext?.environmentId
       ? await getProjectEnvironment(executionContext.environmentId)
       : undefined
-  // Environments do not sync, and an always-on Host has those of every device
-  // that is paired with it. One that another device set up has no setup here,
-  // and the Host itself applies how it runs.
-  const environmentOfAnotherDevice = !environment && runsOnAlwaysOnHost(session)
+  // Environments do not sync, so one this device does not hold belongs to the
+  // Host or to another of its devices. A desktop Host runs the setup of its own
+  // when it admits a turn; only a turn of the built-in agent is admitted there.
+  // An always-on Host knows its devices' environments without their scripts and
+  // applies how they run itself.
+  const environmentSetUpByHost =
+    turnUsesWorkingCopy &&
+    Boolean(executionContext?.environmentId) &&
+    !environment &&
+    !participantBinding &&
+    !manualExternal &&
+    !delegation &&
+    hostSetsUpEnvironments(session)
+  const environmentOfAnotherDevice =
+    environmentSetUpByHost || (!environment && runsOnAlwaysOnHost(session))
   if (turnUsesWorkingCopy && executionContext?.environmentId && !environmentOfAnotherDevice) {
     if (!environment || environment.projectId !== executionContext.projectId) {
       return await refuseTurn({
@@ -4919,7 +4930,10 @@ export async function runChatSend(
         // A paired host admits the turn under the id of the user row shown
         // here, so its copy of the transcript keeps the same row.
         const paired = turnsRunOnPairedHost()
-        const pairedMessage = turnMessage && paired ? { messageId: turnMessage } : {}
+        const pairedMessage = {
+          ...(turnMessage && paired ? { messageId: turnMessage } : {}),
+          ...(environmentSetUpByHost ? { hostEnvironmentSetup: true } : {}),
+        }
         if (paired) {
           const { bindToolCallEgressRun } = await import("@/lib/execution/acting-authority")
           bindToolCallEgressRun(
@@ -4998,6 +5012,21 @@ export async function runChatSend(
     const sendFailureCode = explainedSendFailure?.code ?? "send_failed"
     if (routerFusionAwaitingDispatch) {
       await abortRouterFusionSend(sessionId, sendOptions, error.message)
+    }
+    if ((err as { code?: unknown } | null)?.code === "turn_stopped") {
+      // Stopped while the Host was still preparing it: an end, not a failure.
+      // A Stop pressed here has settled the turn, and the next one may already
+      // run; a Stop pressed on another device has not.
+      stopAssemblyHeartbeat()
+      if (sendOptions.spanId) endSpan(sendOptions.spanId)
+      const current = store.getState().sessions[sessionId]
+      if (current?.runId === chatRunId && current.status !== "idle") {
+        chatTurnPerformance.finish(sessionId, "cancelled")
+        store.getState().setSessionStatus(sessionId, "idle")
+        await finishDirectChatExecutionRun(sessionId, "cancelled")
+        await settleChatTurnForSession(sessionId, { outcome: "cancelled" })
+      }
+      return true
     }
     store.getState().setSessionDiagnostic(
       sessionId,

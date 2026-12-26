@@ -1,6 +1,7 @@
 import {
   assessSessionHostBinding,
   guardSessionHostSend,
+  hostSetsUpEnvironments,
   runsOnAlwaysOnHost,
   sessionHostLiveState,
   sessionHostWorkspaceRoots,
@@ -13,6 +14,7 @@ import {
   setRuntimeSnapshot,
   __resetRuntimeSnapshotForTesting,
 } from "@/lib/runtime/runtime-snapshot-store"
+import { buildLocalHostFeatureManifest } from "@/lib/platform/host-feature-manifest"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
 import { isStandaloneChatMode } from "@/lib/runtime/standalone-mode"
 import type { ExecutionHostSwitch } from "@/hooks/devices/use-execution-host-switch"
@@ -39,6 +41,32 @@ jest.mock("@/lib/task-workspace/origin", () => ({
 const local = { kind: "local" as const }
 const a = { kind: "remote" as const, hostId: "a", accountId: "account-a" }
 const ready: SessionHostLiveState = { online: true, connectionState: "ready", capable: true }
+
+describe("hostSetsUpEnvironments", () => {
+  const operation = "agent_send_environment_setup"
+  const paired = (operations: string[]) =>
+    ({ target: { kind: "companion" }, host: { platform: "tauri", operations } }) as never
+  const driven = (id: string, platform: "tauri" | "headless") => ({
+    id,
+    featureManifest: buildLocalHostFeatureManifest({ platform }),
+  })
+  const remote = (activeHostId: string | null) =>
+    ({ activeHostId, hosts: [driven("mac", "tauri"), driven("server", "headless")] }) as never
+  const unpaired = { target: null } as never
+
+  it("asks the paired Host whether it does", () => {
+    expect(hostSetsUpEnvironments(null, paired([operation]), remote(null))).toBe(true)
+    expect(hostSetsUpEnvironments(null, paired(["agent_send"]), remote("mac"))).toBe(false)
+  })
+
+  it("asks the Host this desktop drives, or the one a chat is bound to", () => {
+    expect(hostSetsUpEnvironments(null, unpaired, remote("mac"))).toBe(true)
+    expect(hostSetsUpEnvironments(null, unpaired, remote("server"))).toBe(false)
+    expect(hostSetsUpEnvironments(null, unpaired, remote(null))).toBe(false)
+    const bound = (origin: unknown) => ({ hostBinding: { origin } }) as never
+    expect(hostSetsUpEnvironments(bound({ kind: "local" }), unpaired, remote("mac"))).toBe(false)
+  })
+})
 
 describe("runsOnAlwaysOnHost", () => {
   const nothing = { activeHostId: null, hosts: [] }

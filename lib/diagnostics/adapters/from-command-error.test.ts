@@ -36,6 +36,20 @@ describe("diagnoseCommandError", () => {
     }
   })
 
+  it("names a paired Host's refusal to prepare its environment, or a turn stopped meanwhile", () => {
+    for (const [code, expected] of [
+      ["environment_unavailable", "environmentUnavailable"],
+      ["environment_setup_failed", "environmentSetupFailed"],
+      ["environment_setup_owner_only", "environmentUnavailable"],
+      ["turn_stopped", "interrupted"],
+    ]) {
+      expect(isHostRefusalCode(code)).toBe(true)
+      expect(
+        diagnoseCommandError({ code, message: "m", retryable: false, structured: true }).code
+      ).toBe(expected)
+    }
+  })
+
   it("honours the envelope's retryable verbatim rather than re-deriving it", () => {
     // Only the command author knows whether the operation is idempotent; a
     // guess here could turn a non-repeatable backend call into a double write.

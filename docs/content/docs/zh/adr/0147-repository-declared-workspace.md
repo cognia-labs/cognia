@@ -99,3 +99,14 @@ description: "用 `.cognia/workspace.json` 声明随仓库分发的初始化脚�
   - setup 指纹覆盖 `mise.toml` 和它的锁文件。
 
   Process Compose 和 West 不采纳。
+
+## 修订 — 2026-12-26：桌面 Host 为配对设备运行自己环境的初始化
+
+「批准是按设备的，因为信任就是按设备的」也意味着项目环境不同步。项目本身会同步，并带着默认环境的 id。因此，配对的手机或网页上的对话可能指定一个只有 Host 才有的环境。以前设备会以「环境不可用」拒绝这一轮。
+
+- **谁持有环境，谁运行它的初始化。** 设备照常发送这一轮，并在这次发送里请求初始化（`HOST_ENVIRONMENT_SETUP_OPTION`）。桌面 Host 在接收这一轮时，在它的工作目录里运行初始化，审批、策略和复用规则与在 Host 上直接输入的对话相同（`lib/project-environment/host-turn-setup.ts`）。初始化失败时拒绝这一轮，设备显示 Host 给出的原因。
+- **设备只向支持的 Host 请求。** Host 声明 `agent_send_environment_setup`。遇到旧版 Host 时，设备仍然拒绝这一轮，因为旧版 Host 会跳过初始化直接开始。常驻 Host 不声明它：它没有自己的初始化（[ADR-0224](./0224-an-always-on-host-is-a-peer-the-user-brings)）。
+- **只有 Host 的所有者能启动它。** 初始化带着所有者的密钥运行，而成员的对话可以改动它处理的文件。环境有初始化要运行时，成员的这一轮会被拒绝。
+- **等待时间与在 Host 上相同。** 这次发送会等初始化结束，而不是平时的 30 秒。按下停止，或设备断开，都会结束初始化，这一轮不会开始（`crates/cognia-companion/src/paired_turn.rs`、`lib/work-submission/paired-turn-admissions.ts`）。
+
+以上适用于内置 agent 的对话。在 Host 上运行的外部 agent，以及 Host 从自己队列里取出的消息，开始前仍然不运行初始化。

@@ -1,6 +1,7 @@
 import { WebStubTransport } from "./transport-web"
 import {
   traceparentHeaderValue,
+  HOST_ENVIRONMENT_SETUP_OPTION,
   transportCommandTimeoutMs,
   type Transport,
 } from "./transport-types"
@@ -67,6 +68,11 @@ it("keeps remote bootstrap deadline beyond the native initialization and cleanup
   expect(transportCommandTimeoutMs("project_environment_execute")).toBe(3_620_000)
   expect(transportCommandTimeoutMs("project_environment_execute")).toBeGreaterThan(3_605_000)
   expect(transportCommandTimeoutMs("shell_exec")).toBe(30_000)
+  // A send waits as long only when the Host runs a setup before the turn.
+  const send = (options: unknown) => transportCommandTimeoutMs("agent_send", { options })
+  expect(send({ [HOST_ENVIRONMENT_SETUP_OPTION]: true })).toBeGreaterThan(3_660_000)
+  expect(send({ [HOST_ENVIRONMENT_SETUP_OPTION]: "yes" })).toBe(30_000)
+  expect(send(undefined)).toBe(30_000)
 })
 
 it("waits for a task shell command's whole hour plus its runtime preparation", () => {

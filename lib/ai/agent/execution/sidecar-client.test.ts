@@ -128,6 +128,7 @@ import {
   type ExecutionRoute,
 } from "./execution-route"
 import type { Transport } from "@/lib/tauri/transport-types"
+import { beginPairedTurnAdmission } from "@/lib/work-submission/paired-turn-admissions"
 
 import {
   __resetRoutingForTests,
@@ -1644,6 +1645,17 @@ describe("Claude session commands", () => {
     expect(callSpy).toHaveBeenCalledWith("agent_interrupt", { sessionId: "sess-2" })
   })
 
+  it("stops a paired device's turn that this Host is still admitting", async () => {
+    const admission = beginPairedTurnAdmission("run-1", "sess-2")
+    // The runtime does not know that turn, and may not even run.
+    callSpy.mockRejectedValueOnce(new Error("sidecar not started"))
+    await expect(interruptSession("sess-2")).resolves.toBeUndefined()
+    expect(admission.signal.aborted).toBe(true)
+    admission.end()
+    callSpy.mockRejectedValueOnce(new Error("sidecar not started"))
+    await expect(interruptSession("sess-2")).rejects.toThrow("sidecar not started")
+  })
+
   it("cancels renderer calls before session disposal even when the host close rejects", async () => {
     callSpy.mockImplementationOnce(async () => {
       expect(abortPluginToolCallsForSession).toHaveBeenCalledWith(
@@ -2283,6 +2295,19 @@ describe("remote transcript authority", () => {
     callSpy.mockResolvedValue(undefined)
   })
   afterEach(() => __resetRoutingForTests())
+
+  it("asks the Host for its environment's setup on this send alone", async () => {
+    const options = { model: "m" }
+    await sendPrompt("remote", "prompt", options, { hostEnvironmentSetup: true })
+    await sendPrompt("remote", "again", options)
+    expect(options).toEqual({ model: "m" })
+    const sent = jest
+      .mocked(getActiveRemoteTransport()!.call)
+      .mock.calls.filter(([command]) => command === "agent_send")
+      .map(([, args]) => (args as { options: Record<string, unknown> }).options)
+    expect(sent[0]).toMatchObject({ model: "m", hostEnvironmentSetup: true })
+    expect(sent[1]).not.toHaveProperty("hostEnvironmentSetup")
+  })
 
   it("preserves host-issued generation without preparing from mirror history", async () => {
     await sendPrompt("remote", "prompt", { transcriptInvalidationId: "host-generation" })

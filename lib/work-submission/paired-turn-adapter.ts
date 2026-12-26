@@ -40,6 +40,15 @@
  * that, so the rule is applied here (`lib/sandbox/container-turn.ts`), whoever
  * sent the turn and whatever the options say.
  *
+ * ## The project's environment
+ *
+ * Environments do not sync, so a device may name one that only this Host holds
+ * and ask for its setup (`lib/project-environment/host-turn-setup.ts`). It runs
+ * in the turn's final working directory before the turn is marked started, and
+ * a setup that fails refuses the turn, as it does for a chat typed here. It can
+ * take minutes, so a Stop, or a server that no longer waits for the answer,
+ * ends the admission (`paired-turn-admissions.ts`).
+ *
  * ## Personal content
  *
  * Whether a turn may reach the network is decided from run records
@@ -69,10 +78,12 @@ import {
 import { claimWorkSubmission } from "@/lib/db/work-submissions"
 import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
 import type { PairedTurnSession } from "@/lib/sandbox/paired-turn-placement"
+import { HOST_ENVIRONMENT_SETUP_OPTION } from "@/lib/tauri/transport-types"
 import type { TeamFileRunInput } from "@/types/team-files"
 
 import { chatSubmissionId } from "./chat-adapter"
 import { startWorkSubmissionLeaseHeartbeat } from "./lease-heartbeat"
+import { beginPairedTurnAdmission, stopPairedTurnAdmissions } from "./paired-turn-admissions"
 import {
   acceptWorkSubmission,
   markWorkSubmissionStarted,
@@ -104,6 +115,9 @@ export type PairedTurnAdmission =
   | { admitted: false; untracked: true; options?: SendOptions }
   /** The Host will not run this turn; the server answers the client with `code`. */
   | { admitted: false; refusal: { code: string; message: string } }
+
+type SetUpHostTurnEnvironment =
+  typeof import("@/lib/project-environment/host-turn-setup").setUpHostTurnEnvironment
 
 export interface PairedTurnAdapterDeps extends WorkSubmissionServiceDeps {
   getSession?: (
@@ -138,10 +152,19 @@ export interface PairedTurnAdapterDeps extends WorkSubmissionServiceDeps {
   startHeartbeat?: (submissionId: string) => () => void
   /** Fetch the turn's team file inputs; defaults to `lib/chat/team-file-inputs.ts`. */
   prepareTeamFileInputs?: typeof defaultPrepareTeamFileInputs
+  /** Run the setup of this Host's own environment for the turn. */
+  setUpEnvironment?: SetUpHostTurnEnvironment
 }
 
 function refusal(code: string, message: string): PairedTurnAdmission {
   return { admitted: false, refusal: { code, message } }
+}
+
+/** The turn was stopped before it started; nothing of it ran. */
+const TURN_STOPPED = "turn_stopped"
+
+function stoppedRefusal(): PairedTurnAdmission {
+  return refusal(TURN_STOPPED, "The turn was stopped before it started.")
 }
 
 function stringField(payload: Record<string, unknown>, key: string): string | undefined {
@@ -271,7 +294,43 @@ export async function admitPairedChatTurn(
   if (!sessionId || !runId || !isSendContent(prompt)) {
     throw new Error("paired_turn_invalid_request")
   }
+  const admission = beginPairedTurnAdmission(runId, sessionId)
+  try {
+    return await admitTurn({ sessionId, runId, prompt }, takeSetupRequest(payload), deps, {
+      signal: admission.signal,
+    })
+  } finally {
+    admission.end()
+  }
+}
+
+/** Read and drop the device's request for a setup; no runtime takes the option. */
+function takeSetupRequest(payload: Record<string, unknown>): {
+  payload: Record<string, unknown>
+  /** The options are no longer the ones the device sent. */
+  trimmed: boolean
+  setUpEnvironment: boolean
+} {
+  const deviceOptions = payload.options as Record<string, unknown> | undefined
+  if (!deviceOptions || !(HOST_ENVIRONMENT_SETUP_OPTION in deviceOptions))
+    return { payload, trimmed: false, setUpEnvironment: false }
+  const { [HOST_ENVIRONMENT_SETUP_OPTION]: requested, ...options } = deviceOptions
+  return { payload: { ...payload, options }, trimmed: true, setUpEnvironment: requested === true }
+}
+
+async function admitTurn(
+  turn: { sessionId: string; runId: string; prompt: SendContent },
+  request: ReturnType<typeof takeSetupRequest>,
+  deps: PairedTurnAdapterDeps,
+  { signal }: { signal: AbortSignal }
+): Promise<PairedTurnAdmission> {
+  const { sessionId, runId, prompt } = turn
+  const { payload } = request
   const messageId = stringField(payload, "messageId") ?? `${runId}:user`
+  const setUpEnvironment: SetUpHostTurnEnvironment =
+    deps.setUpEnvironment ??
+    (async (input) =>
+      (await import("@/lib/project-environment/host-turn-setup")).setUpHostTurnEnvironment(input))
 
   let teamInputs: TeamFileRunInput[]
   try {
@@ -324,14 +383,29 @@ export async function admitPairedChatTurn(
       return refusal("personal_visibility_changed", "A member turn requires Host admission.")
     const requested = (payload.options ?? {}) as SendOptions
     const getSession = deps.getSession ?? (await import("@/lib/db/sessions")).getSession
-    const session: PairedTurnSession = { ...(await getSession(sessionId)), id: sessionId }
+    const stored = await getSession(sessionId)
+    const session: PairedTurnSession = { ...stored, id: sessionId }
     const container = await runsInContainer(session)
+    if (request.setUpEnvironment) {
+      const setup = await setUpEnvironment({
+        session: { id: sessionId, executionContext: stored?.executionContext },
+        executionRoot: requested.cwd,
+        owner: true,
+        signal,
+      })
+      if (signal.aborted) return stoppedRefusal()
+      if (!setup.ok) return refusal(setup.code, setup.message)
+    }
     const hosted = await withHostTools(requested, payload.pairedReader, container)
     // Without a run record nothing here can confirm the device's answer.
     const fenced =
       hosted.personalEgressFenced === false ? { ...hosted, personalEgressFenced: true } : hosted
     const options = await withHostToolPlacement(session, fenced, container)
-    return { admitted: false, untracked: true, ...(options === requested ? {} : { options }) }
+    return {
+      admitted: false,
+      untracked: true,
+      ...(options === requested && !request.trimmed ? {} : { options }),
+    }
   }
   // The server binds the caller's account from its own session, overwriting
   // anything the client sent; a mismatch is a pairing for another account.
@@ -432,6 +506,13 @@ export async function admitPairedChatTurn(
         onError: (error) => console.error("paired turn lease renewal failed", error),
       }))
   )(submissionId)
+  const sealStopped = async (): Promise<PairedTurnAdmission> => {
+    await settleWorkSubmission(
+      { submissionId, outcome: "cancelled", errorCode: TURN_STOPPED },
+      deps
+    )
+    return stoppedRefusal()
+  }
   try {
     const container = await runsInContainer(session)
     const options = {
@@ -526,6 +607,20 @@ export async function admitPairedChatTurn(
     })
     const { enforceRunAuthorityOnSendOptions } = await import("@/lib/execution/run-authority")
     await enforceRunAuthorityOnSendOptions(runId, prepared)
+    if (request.setUpEnvironment) {
+      const setup = await setUpEnvironment({
+        session,
+        executionRoot: prepared.cwd,
+        executionRunId: runId,
+        owner: payload.pairedReader === "owner",
+        signal,
+      })
+      if (signal.aborted) return await sealStopped()
+      if (!setup.ok) {
+        await settleWorkSubmission({ submissionId, outcome: "failed", errorCode: setup.code }, deps)
+        return refusal(setup.code, setup.message)
+      }
+    }
     if (teamInputs.length > 0) {
       try {
         await (deps.prepareTeamFileInputs ?? defaultPrepareTeamFileInputs)({
@@ -550,6 +645,7 @@ export async function admitPairedChatTurn(
       container,
       runId
     )
+    if (signal.aborted) return await sealStopped()
     await markWorkSubmissionStarted(submissionId, now)
     return { admitted: true, submissionId, options: dispatched }
   } catch (error) {
@@ -565,15 +661,21 @@ export async function admitPairedChatTurn(
 }
 
 /**
- * The server could not hand an admitted turn to the runtime. Seal it as failed
- * so the session is not left with an open submission that nothing will end.
+ * The server could not hand an admitted turn to the runtime, or it stopped
+ * waiting for the admission. Seal the turn as failed so the session is not left
+ * with an open submission that nothing will end. The run id is enough: a server
+ * that never got the answer knows no submission.
  */
 export async function abandonPairedChatTurn(
   payload: Record<string, unknown>,
   deps: WorkSubmissionServiceDeps = {}
 ): Promise<{ settled: boolean }> {
-  const submissionId = stringField(payload, "submissionId")
+  const runId = stringField(payload, "runId")
+  const submissionId =
+    stringField(payload, "submissionId") ?? (runId && pairedTurnSubmissionId(runId))
   if (!submissionId) throw new Error("paired_turn_invalid_request")
+  // An admission still at work seals the turn itself once it sees the stop.
+  if (runId && stopPairedTurnAdmissions({ runId })) return { settled: false }
   const settled = await settleWorkSubmission(
     {
       submissionId,

@@ -61,6 +61,12 @@ const HOST_REFUSAL_TO_DIAGNOSTIC: Readonly<Record<string, DiagnosticCode>> = {
   member_attachment_unsupported: "memberAttachmentUnsupported",
   member_attachment_upload_failed: "memberAttachmentUploadFailed",
   host_state_channel_unavailable: "hostStateChannelUnavailable",
+  // The paired Host prepares its own project environment before it starts a
+  // device's turn (`lib/project-environment/host-turn-setup.ts`).
+  environment_unavailable: "environmentUnavailable",
+  environment_setup_failed: "environmentSetupFailed",
+  environment_setup_owner_only: "environmentUnavailable",
+  turn_stopped: "interrupted",
 }
 
 /**

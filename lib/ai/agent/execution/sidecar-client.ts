@@ -15,7 +15,8 @@ import type { UnlistenFn } from "@tauri-apps/api/event"
 import type { UIMessage } from "@cognia/plugin-contract/types/plugin/_compat"
 import { clearApprovalBackstop } from "@/lib/companion/remote-attach-registry"
 import { transport } from "@/lib/tauri"
-import type { Transport } from "@/lib/tauri/transport-types"
+import { HOST_ENVIRONMENT_SETUP_OPTION, type Transport } from "@/lib/tauri/transport-types"
+import { stopPairedTurnAdmissions } from "@/lib/work-submission/paired-turn-admissions"
 import { detectHostProfile } from "@/lib/platform/capabilities"
 import { getActiveRemoteTransport, isRemoteHostActive } from "@/lib/tauri/transport-routing"
 import {
@@ -319,6 +320,12 @@ type PromptDelivery = {
    * every other send goes out unattributed, whatever its options carry.
    */
   messageOrigin?: AgentMessageOrigin
+  /**
+   * The project's environment is one only the paired Host holds: the Host runs
+   * its setup before it starts the turn (`paired_turn_admit`). Said for this
+   * send alone, so a replay of its options never runs a setup again.
+   */
+  hostEnvironmentSetup?: boolean
 }
 
 // An AI-SDK runtime retains MCP clients across turns. A changed credential map
@@ -713,6 +720,8 @@ async function dispatchPrompt(
     wireOptions = withMessageOrigin(wireOptions, delivery?.messageOrigin)
   else if (!wireOptions && delivery?.messageOrigin)
     wireOptions = withMessageOrigin<SendOptions>({}, delivery.messageOrigin)
+  if (route.pairedHost && delivery?.hostEnvironmentSetup)
+    wireOptions = Object.assign({ ...wireOptions }, { [HOST_ENVIRONMENT_SETUP_OPTION]: true })
   const mcpConfiguration = stableHash(JSON.stringify(wireOptions?.mcpServers ?? {}))
   // ADR-0243: reserve from the run tree's ledger at dispatch, after preparation.
   const budget = await reserveTurnBudget(
@@ -892,10 +901,17 @@ export async function interruptSession(
   const context = pluginToolSessionContextsFor(target.route).get(sessionId)
   // An unknown remote identity must never fall through to local cancellation.
   if (context || !target.remote) abortPluginToolCallsForSession(sessionId, "interrupted", context)
-  await target.transport.call("agent_interrupt", {
-    sessionId,
-    ...(options?.commandId ? { commandId: options.commandId } : {}),
-  })
+  // A turn this Host is still admitting is not in the runtime yet, which may
+  // not even run: the interrupt below cannot stop it and may fail.
+  const stoppedAdmission = !target.remote && stopPairedTurnAdmissions({ sessionId })
+  try {
+    await target.transport.call("agent_interrupt", {
+      sessionId,
+      ...(options?.commandId ? { commandId: options.commandId } : {}),
+    })
+  } catch (error) {
+    if (!stoppedAdmission) throw error
+  }
 }
 
 /**

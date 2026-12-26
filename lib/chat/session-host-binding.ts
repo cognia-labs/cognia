@@ -14,6 +14,10 @@ import {
 } from "@/lib/runtime/runtime-snapshot-store"
 import { resolveOperationAvailability } from "@/lib/runtime/operation-availability"
 import {
+  HOST_TURN_ENVIRONMENT_SETUP_OPERATION,
+  supportsHostFeatureOperation,
+} from "@/lib/platform/host-feature-manifest"
+import {
   getActiveRuntimeTargetContext,
   subscribeRuntimeTargetContext,
 } from "@/lib/runtime/runtime-target-context"
@@ -35,23 +39,55 @@ export interface SessionHostLiveState {
   capable: boolean
 }
 
+type PairedHosts = Pick<ReturnType<typeof useRemoteHostStore.getState>, "activeHostId" | "hosts">
+
 /**
- * Whether a chat's turns run on an always-on Host: the one a phone or a web
- * page is paired with, or the one this desktop drives. A chat that is bound to
- * a machine runs there, whichever Host the desktop drives at the moment.
+ * The paired Host that runs a chat's turns: the one a phone or a web page is
+ * paired with, or the one this desktop drives. A chat that is bound to a
+ * machine runs there, whichever Host the desktop drives at the moment.
  */
+function pairedHostOf(
+  session: Pick<ChatSession, "hostBinding"> | null | undefined,
+  snapshot: ReturnType<typeof getRuntimeSnapshot>,
+  remote: PairedHosts
+): { platform?: string; offers: (operation: string) => boolean } | null {
+  if (snapshot.target?.kind === "companion") {
+    const { host } = snapshot
+    return {
+      platform: host?.platform,
+      offers: (operation) => host?.operations.includes(operation) === true,
+    }
+  }
+  const origin = session?.hostBinding?.origin
+  const hostId = origin ? (origin.kind === "remote" ? origin.hostId : null) : remote.activeHostId
+  const manifest = remote.hosts.find((host) => host.id === hostId)?.featureManifest
+  return manifest
+    ? {
+        platform: manifest.platform,
+        offers: (operation) =>
+          supportsHostFeatureOperation(manifest, "claude.host-tools", operation),
+      }
+    : null
+}
+
+/** Whether a chat's turns run on an always-on Host. */
 export function runsOnAlwaysOnHost(
   session: Pick<ChatSession, "hostBinding"> | null | undefined,
   snapshot = getRuntimeSnapshot(),
-  remote: Pick<
-    ReturnType<typeof useRemoteHostStore.getState>,
-    "activeHostId" | "hosts"
-  > = useRemoteHostStore.getState()
+  remote: PairedHosts = useRemoteHostStore.getState()
 ): boolean {
-  if (snapshot.target?.kind === "companion") return snapshot.host?.platform === "headless"
-  const origin = session?.hostBinding?.origin
-  const hostId = origin ? (origin.kind === "remote" ? origin.hostId : null) : remote.activeHostId
-  return remote.hosts.find((host) => host.id === hostId)?.featureManifest?.platform === "headless"
+  return pairedHostOf(session, snapshot, remote)?.platform === "headless"
+}
+
+/** Whether the Host that runs a chat's turns sets up its own environments for them. */
+export function hostSetsUpEnvironments(
+  session: Pick<ChatSession, "hostBinding"> | null | undefined,
+  snapshot = getRuntimeSnapshot(),
+  remote: PairedHosts = useRemoteHostStore.getState()
+): boolean {
+  return (
+    pairedHostOf(session, snapshot, remote)?.offers(HOST_TURN_ENVIRONMENT_SETUP_OPERATION) === true
+  )
 }
 
 /** No I/O, fallback or per-turn routing. Account identity is part of the Host. */
