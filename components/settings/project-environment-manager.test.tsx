@@ -20,6 +20,15 @@ const executeMock = jest.fn()
 jest.mock("@/lib/project-environment/executor", () => ({
   executeProjectEnvironment: (...args: unknown[]) => executeMock(...args),
 }))
+const tellHost = jest.fn(async (_undo: () => Promise<void>) => {})
+const trackHost = jest.fn(async (_projectId: string) => tellHost)
+jest.mock("@/lib/workspace/host-environment", () => ({
+  trackHostEnvironment: (projectId: string) => trackHost(projectId),
+}))
+const refusedByHost = async (undo: () => Promise<void>) => {
+  await undo()
+  throw new Error("not approved")
+}
 const updateProjectMock = jest.fn()
 let mockDefaultEnvironmentId: string | undefined
 jest.mock("@/stores/project/project-store", () => ({
@@ -733,6 +742,42 @@ describe("the environment list and the editor's guard rails", () => {
       "Could not delete the environment: disk full"
     )
     expect(screen.getByRole("button", { name: "Save environment" })).toBeEnabled()
+  })
+
+  it("puts an edit back when the connected host refuses it", async () => {
+    mockDefaultEnvironmentId = "env-1"
+    listMock.mockResolvedValue([stored()])
+    tellHost.mockImplementationOnce(refusedByHost)
+    render2()
+    await screen.findByDisplayValue("Node")
+    fireEvent.change(screen.getByLabelText("Environment name"), { target: { value: "Edited" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save environment" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("not approved")
+    expect(trackHost).toHaveBeenCalledWith("project-1")
+    expect(putMock.mock.calls[0]?.[0]).toMatchObject({ name: "Edited" })
+    expect(putMock).toHaveBeenLastCalledWith(stored())
+    expect(updateProjectMock).toHaveBeenLastCalledWith("project-1", {
+      defaultEnvironmentId: "env-1",
+    })
+  })
+
+  it("keeps an environment whose deletion the connected host refuses", async () => {
+    listMock.mockResolvedValue([stored()])
+    tellHost.mockImplementationOnce(refusedByHost)
+    render2()
+    await screen.findByDisplayValue("Node")
+    fireEvent.click(screen.getByRole("button", { name: "Delete environment" }))
+    const confirm = await screen.findByRole("alertdialog")
+    fireEvent.click(
+      Array.from(confirm.querySelectorAll("button")).find(
+        (button) => button.textContent === "Delete environment"
+      )!
+    )
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not delete the environment: not approved"
+    )
+    expect(deleteMock).toHaveBeenCalledWith("env-1")
+    expect(putMock).toHaveBeenLastCalledWith(stored())
   })
 
   it("reports a setup run that throws instead of leaving the panel disabled", async () => {

@@ -4,6 +4,7 @@ import "fake-indexeddb/auto"
 import { readFileSync } from "node:fs"
 import Ajv from "ajv/dist/2020"
 
+import { putProjectEnvironment } from "@/lib/db/project-environments"
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import type { BotInstallationRow } from "@/lib/db/bot-types"
@@ -266,6 +267,33 @@ describe("createOnHost with a workspace that travels", () => {
         repository: { remoteUrl: "https://github.com/acme/app.git", capturedAt: 1 },
       },
     })
+  })
+
+  it("takes along how the workspace's work runs", async () => {
+    await putTravellingWorkspace()
+    const runtime = { source: { kind: "auto" as const }, hostProcess: true, updatedAt: 1 }
+    await putProjectEnvironment({
+      id: "env-1",
+      projectId: "p-app",
+      name: "Tools",
+      isEnabled: true,
+      setupScript: { default: "pnpm install" },
+      actions: [],
+      variables: { TOKEN: "stays-here" },
+      keyringReferences: [],
+      runtime,
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    const call = fakeTransport({
+      project_mutate: () => ({ id: "p-app", created: true }),
+      scheduled_task_import: () => ({ imported: 1, skipped: 0, errors: [] }),
+    })
+    await createOnHost(loadedTask({ projectId: "p-app" }), context(call))
+    expect((call.mock.calls[0]![1] as { project: unknown }).project).toMatchObject({
+      environment: { id: "env-1", name: "Tools", runtime },
+    })
+    expect(JSON.stringify(call.mock.calls[0]![1])).not.toMatch(/stays-here|pnpm install/)
   })
 
   it("sends nothing for a workspace without a repository", async () => {

@@ -62,6 +62,7 @@ import {
   useProjectRuntimeEnvironment,
 } from "@/hooks/sandbox/use-project-runtime-environment"
 import { putProjectEnvironment } from "@/lib/db/project-environments"
+import { trackHostEnvironment } from "@/lib/workspace/host-environment"
 import { detectHostProfile } from "@/lib/platform/capabilities"
 import { hostProcessConflictsWithIsolation } from "@/lib/project-environment/runtime-selection"
 import {
@@ -159,15 +160,14 @@ export function ProjectEnvironmentRuntime({
       // Only `runtime` changes. `environment` is the STORED row, so this save
       // cannot publish edits the environment editor has not saved yet.
       const { runtime: _previous, ...rest } = environment
-      await putProjectEnvironment({
-        ...rest,
-        ...(stamped ? { runtime: stamped } : {}),
-        updatedAt: now,
-      })
+      const next = { ...rest, ...(stamped ? { runtime: stamped } : {}), updatedAt: now }
+      const tellHost = await trackHostEnvironment(projectId)
+      await putProjectEnvironment(next)
+      await tellHost(() => putProjectEnvironment(environment))
       onRuntimeSaved?.(stamped)
       setSaved(true)
     },
-    [environment, onRuntimeSaved]
+    [environment, onRuntimeSaved, projectId]
   )
 
   const state = useProjectRuntimeEnvironment(

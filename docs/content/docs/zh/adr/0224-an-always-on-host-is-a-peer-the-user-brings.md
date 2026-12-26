@@ -89,6 +89,10 @@ description: "用户自带的机器（VPS、NAS、家里的 Mac mini）运行 he
 ### 执行：默认每个任务一个容器
 
 - 常驻 host 上被派发的工作（手机轮次、bot、定时 agent 任务、agent team）由 host 生成沙箱放置，而不只由交互式聊天控制器生成。默认使用沙箱池里的容器，镜像取项目的镜像或 devcontainer；项目可以选择改为在 host 进程中执行。
+  - 无论轮次从哪里来，规则都一样。host 自己组装的轮次，在解析选项时应用；配对设备发来的轮次，在准入时应用，因为手机或网页解析选项时并不知道对方是常驻 host（`lib/sandbox/container-turn.ts`）。这一轮会失去所有在 host 进程里改文件或执行命令的工具，换成 host 自己的 `sandbox_*` 工具，所有者和成员都一样。替代工具跟随它所替代的工具：不允许用 `Bash` 的轮次，也不会得到 `sandbox_bash`。
+  - 没有沙箱池的 host 会拒绝这些命令，并说明怎样才能允许；它不会改为自己执行。对话照常继续。
+  - 退出容器的开关在设备上设置，因为 host 没有屏幕。项目环境不同步，所以配对设备在编辑改变了运行环境选择时，用 `project_mutate` 把项目的名称、根目录和运行环境选择发给 host；host 拒绝时，设备撤回自己的改动（`lib/workspace/host-environment.ts`）。迁移到 host 或在 host 上继续的项目，会带上自己的选择。初始化脚本、变量和密钥不会带过去，桌面 host 保留自己的设置。
+  - 读取仍用 host 自己的工具，与在 host 上、在项目里输入的对话一致。只有不属于任何项目的 IM 会话连读取工具也没有。
 - host 只能经过一个 Cognia 自有、会检查请求体的 Docker API 代理访问 Docker：只允许带 Cognia 标签的容器、只挂载 workspaces 卷、禁止 privileged、禁止宿主机网络和 PID 命名空间、只对自己的容器开放 exec。推荐 rootless Docker。
 - 远程和云端沙箱是 ADR-0221 的 provider，位于同一接缝之后。
 

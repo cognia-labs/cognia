@@ -23,7 +23,11 @@ import {
   CODE_SUPPLY_HOST_OPERATIONS,
   supportsHostFeatureOperation,
 } from "@/lib/platform/host-feature-manifest"
-import { canTransferProject, transferredProject } from "@/lib/workspace/project-transfer"
+import {
+  canTransferProject,
+  transferredEnvironment,
+  transferredProject,
+} from "@/lib/workspace/project-transfer"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { ItemMigrationCompanion, TakeBackTaskSnapshot } from "@/lib/db/item-migrations"
 import { runsHere } from "@/lib/placement/ownership"
@@ -582,7 +586,7 @@ async function sendWorkspace(
 ): Promise<void> {
   if (!projectId) return
   const project = await getDb().projects.get(projectId)
-  const copy = project ? transferredProject(project) : null
+  const copy = project ? transferredProject(project, await transferredEnvironment(project)) : null
   if (!copy) return
   await context.transport.call("project_mutate", {
     operation: "upsert",

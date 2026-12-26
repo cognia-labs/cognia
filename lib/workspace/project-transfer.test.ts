@@ -1,19 +1,32 @@
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
+const headless = jest.fn(() => true)
+jest.mock("@/lib/platform/detect", () => ({
+  ...jest.requireActual("@/lib/platform/detect"),
+  isHeadlessHost: () => headless(),
+}))
+
 import {
   applyProjectMutate,
   canTransferProject,
   handoffProject,
   loadProjectMutateStore,
   parseProjectMutate,
+  transferredEnvironment,
   transferredProject,
   type ProjectMutateStore,
   type TransferredProject,
 } from "./project-transfer"
+import { getProjectEnvironment, putProjectEnvironment } from "@/lib/db/project-environments"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { useProjectStore } from "@/stores/project/project-store"
 
+const asHostProcess = {
+  id: "env-1",
+  name: "Local tools",
+  runtime: { source: { kind: "auto" as const }, hostProcess: true, updatedAt: 5 },
+}
 const repository = { remoteUrl: "https://github.com/acme/app.git", capturedAt: 7 }
 
 function project(extra: Partial<Project> = {}): Project {
@@ -94,6 +107,18 @@ describe("parseProjectMutate", () => {
     }
   })
 
+  it("takes how the work runs, and refuses a selection it cannot store", () => {
+    const parsed = (environment: unknown) =>
+      parseProjectMutate(args({}, { environment })).project.environment
+    expect(parsed(asHostProcess)).toEqual(asHostProcess)
+    expect(parsed(null)).toBeNull()
+    expect(parseProjectMutate(args()).project).not.toHaveProperty("environment")
+    expect(() => parsed({ ...asHostProcess, runtime: { hostProcess: "yes" } })).toThrow(
+      /runtime\.hostProcess must be a boolean/
+    )
+    expect(() => parsed({ name: "no id" })).toThrow(/environment\.id/)
+  })
+
   it("accepts the copy a continued conversation takes, which may have no repository", () => {
     const parsed = parseProjectMutate(args({}, { repository: undefined }))
     expect(parsed.project.repository).toBeUndefined()
@@ -120,6 +145,7 @@ describe("applyProjectMutate", () => {
       find: (id) => (existing?.id === id ? existing : undefined),
       create: (copy) => created.push(copy),
       update: (copy) => updated.push(copy),
+      setEnvironment: () => undefined,
     }
     return { store, created, updated }
   }
@@ -149,22 +175,30 @@ describe("applyProjectMutate", () => {
   it("dedupes remote workspace creation by primary root path (ignoring trailing slashes) and returns the canonical Host id (C05)", async () => {
     const existing = project({ id: "host-canonical-id" })
     const created: TransferredProject[] = []
+    const environments: string[] = []
     const store: ProjectMutateStore = {
       find: () => undefined,
       findByPrimaryRoot: (path) => (path === "/Users/me/app" ? existing : undefined),
       create: (copy) => created.push(copy),
       update: () => undefined,
+      setEnvironment: (id) => environments.push(id),
     }
     await expect(
       applyProjectMutate(
         args(
           {},
-          { id: "client-proposed-id", roots: [{ path: "/Users/me/app/", isPrimary: true }] }
+          {
+            id: "client-proposed-id",
+            roots: [{ path: "/Users/me/app/", isPrimary: true }],
+            environment: asHostProcess,
+          }
         ),
         store
       )
     ).resolves.toEqual({ id: "host-canonical-id", created: false })
     expect(created).toHaveLength(0)
+    // The setting belongs to the workspace the host has, under the host's id.
+    expect(environments).toEqual(["host-canonical-id"])
   })
 })
 
@@ -188,6 +222,71 @@ describe("loadProjectMutateStore", () => {
       created: false,
     })
     expect(await getDb().projects.get("project-app")).toMatchObject({ name: "Renamed" })
+  })
+
+  describe("how the work runs (ADR-0224)", () => {
+    const stored = async () => (await getDb().projects.get("project-app"))?.defaultEnvironmentId
+
+    it("stores an always-on host's setting where a run looks for it, and clears it again", async () => {
+      await applyProjectMutate(args({}, { environment: asHostProcess }))
+      expect(await stored()).toBe("env-1")
+      expect(await getProjectEnvironment("env-1")).toMatchObject({
+        projectId: "project-app",
+        isEnabled: true,
+        runtime: asHostProcess.runtime,
+      })
+      // A copy that says nothing about it changes nothing.
+      await applyProjectMutate(args())
+      expect((await getProjectEnvironment("env-1"))?.runtime?.hostProcess).toBe(true)
+
+      await applyProjectMutate(args({}, { environment: null }))
+      expect(await getProjectEnvironment("env-1")).not.toHaveProperty("runtime")
+      expect(await stored()).toBe("env-1")
+    })
+
+    it("follows the device to another environment", async () => {
+      await applyProjectMutate(args({}, { environment: asHostProcess }))
+      await applyProjectMutate(args({}, { environment: { id: "env-2", name: "Container" } }))
+      expect(await stored()).toBe("env-2")
+      await expect(
+        transferredEnvironment({ id: "project-app", defaultEnvironmentId: await stored() })
+      ).resolves.toBeUndefined()
+    })
+
+    it("leaves a desktop's own settings alone", async () => {
+      headless.mockReturnValueOnce(false)
+      await applyProjectMutate(args({}, { environment: asHostProcess }))
+      expect(await getProjectEnvironment("env-1")).toBeUndefined()
+      expect(await stored()).toBeUndefined()
+    })
+
+    it("does not touch another workspace's environment", async () => {
+      await putProjectEnvironment({
+        id: "env-1",
+        projectId: "someone-else",
+        name: "Theirs",
+        isEnabled: true,
+        setupScript: { default: "" },
+        actions: [],
+        variables: {},
+        keyringReferences: [],
+        createdAt: 1,
+        updatedAt: 1,
+      })
+      await expect(
+        applyProjectMutate(args({}, { environment: asHostProcess }))
+      ).rejects.toMatchObject({ code: "invalid_argument" })
+      expect(await getProjectEnvironment("env-1")).not.toHaveProperty("runtime")
+    })
+
+    it("sends only an environment that says how work runs", async () => {
+      await applyProjectMutate(args({}, { environment: asHostProcess }))
+      const row = (await getDb().projects.get("project-app"))!
+      const environment = await transferredEnvironment(row)
+      expect(environment).toEqual(asHostProcess)
+      expect(transferredProject(row, environment)?.environment).toEqual(asHostProcess)
+      expect(transferredProject(row)).not.toHaveProperty("environment")
+    })
   })
 
   it("finds a workspace an earlier run of the Host stored", async () => {

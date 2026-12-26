@@ -120522,6 +120522,30 @@ paths:
                         - remoteUrl
                         - capturedAt
                       additionalProperties: false
+                    environment:
+                      anyOf:
+                        - type: "null"
+                        - type: object
+                          properties:
+                            id:
+                              type: string
+                              minLength: 1
+                              maxLength: 256
+                            name:
+                              type: string
+                              minLength: 1
+                              maxLength: 200
+                            runtime:
+                              type: object
+                              additionalProperties: {}
+                              example: {}
+                          required:
+                            - id
+                            - name
+                          additionalProperties: false
+                      description: "How the workspace's work runs on an always-on host: the container it asks for, or host processes instead
+                        (lib/project-environment/runtime-selection.ts). Absent leaves the host's setting alone; null
+                        clears it. A desktop ignores it."
                   required:
                     - id
                     - name

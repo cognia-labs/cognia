@@ -8,6 +8,7 @@ import {
   LEGACY_COGNIA_DB_NAME,
 } from "./schema"
 import {
+  defaultProjectEnvironment,
   deleteProjectEnvironment,
   createProjectEnvironmentVersion,
   compareProjectEnvironmentVersions,
@@ -62,6 +63,17 @@ describe("project environments persistence", () => {
       "env-1",
     ])
     expect(await getProjectEnvironment("env-1")).toEqual(environment())
+  })
+
+  it("picks the environment a run without one uses", async () => {
+    await putProjectEnvironment(environment({ isEnabled: false }))
+    expect(await defaultProjectEnvironment("project-1", undefined)).toBeUndefined()
+
+    await putProjectEnvironment(environment({ id: "env-2", name: "CI" }))
+    expect((await defaultProjectEnvironment("project-1", undefined))?.id).toBe("env-2")
+    expect((await defaultProjectEnvironment("project-1", "env-2"))?.id).toBe("env-2")
+    // A default that is switched off is not replaced by another one.
+    expect(await defaultProjectEnvironment("project-1", "env-1")).toBeUndefined()
   })
 
   it("rejects variables stored as both plain values and keyring references", async () => {

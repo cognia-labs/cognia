@@ -100,6 +100,21 @@ export async function listProjectEnvironments(projectId: string): Promise<Projec
     .sort((a, b) => b.updatedAt - a.updatedAt || a.name.localeCompare(b.name))
 }
 
+/**
+ * The environment a run of the project uses when it names none: the project's
+ * default, else the first enabled one. A disabled default is not one.
+ */
+export async function defaultProjectEnvironment(
+  projectId: string,
+  defaultEnvironmentId: string | undefined
+): Promise<ProjectEnvironment | undefined> {
+  const environments = await listProjectEnvironments(projectId)
+  const chosen =
+    environments.find((environment) => environment.id === defaultEnvironmentId) ??
+    environments.find((environment) => environment.isEnabled)
+  return chosen?.isEnabled ? chosen : undefined
+}
+
 export async function deleteProjectEnvironment(id: string): Promise<void> {
   await getDb().projectEnvironments.delete(id)
 }

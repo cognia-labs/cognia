@@ -15,6 +15,12 @@
  * and settings stay where they are. The Default workspace never moves: every
  * device has its own under the same id.
  *
+ * One setting goes along, because the host acts on it and nobody can set it
+ * there: how the workspace's work runs (`environment`). That is the container
+ * it asks for, or the choice to run as host processes instead. Setup scripts,
+ * variables and secrets stay behind. A desktop that receives a copy ignores it
+ * and keeps its own settings.
+ *
  * A conversation continued on the host takes its workspace too, with or
  * without a repository: its code travels as a snapshot, so the copy only has
  * to exist for the conversation to belong to it. Such a copy without a
@@ -24,8 +30,14 @@
 import { DEFAULT_PROJECT_ID } from "@/lib/db/project-defaults"
 import { repositoryRemoteUrl } from "@/lib/workspace/project-repository"
 import { stripTrailingSep } from "@/lib/agents/instructions/paths"
+import { isHeadlessHost } from "@/lib/platform/detect"
+import { assertRuntimeSelection } from "@/lib/project-environment/runtime-selection"
 import { primaryRootOf } from "@/lib/workspace/roots"
 import type { Project, ProjectRepository } from "@cognia/plugin-contract/types/plugin/_compat"
+import type {
+  ProjectEnvironment,
+  ProjectRuntimeSelection,
+} from "@cognia/plugin-contract/types/project-environment"
 import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 
 const MAX_ID = 256
@@ -33,6 +45,13 @@ const MAX_NAME = 200
 const MAX_DESCRIPTION = 4_000
 const MAX_ROOTS = 32
 const MAX_PATH = 4_096
+
+/** The environment a workspace's work runs in, as far as the host acts on it. */
+export interface TransferredEnvironment {
+  id: string
+  name: string
+  runtime?: ProjectRuntimeSelection
+}
 
 /** What the host is given of a workspace. */
 export interface TransferredProject {
@@ -42,6 +61,8 @@ export interface TransferredProject {
   roots: Pick<WorkspaceRoot, "path" | "label" | "isPrimary">[]
   /** Absent only on the copy a continued conversation takes along. */
   repository?: ProjectRepository
+  /** Absent: the host keeps what it has. `null`: the workspace has none any more. */
+  environment?: TransferredEnvironment | null
 }
 
 export interface ProjectMutateArgs {
@@ -64,21 +85,40 @@ export function canTransferProject(
 }
 
 /** The host's copy of `project`; `null` for one that cannot go. */
-export function transferredProject(project: Project): TransferredProject | null {
+export function transferredProject(
+  project: Project,
+  environment?: TransferredEnvironment | null
+): TransferredProject | null {
   if (!canTransferProject(project)) return null
-  return copyOf(project)
+  return copyOf(project, environment)
+}
+
+/** The environment that goes along with `project`, when it says how work runs. */
+export async function transferredEnvironment(
+  project: Pick<Project, "id" | "defaultEnvironmentId">
+): Promise<TransferredEnvironment | undefined> {
+  const { defaultProjectEnvironment } = await import("@/lib/db/project-environments")
+  const environment = await defaultProjectEnvironment(project.id, project.defaultEnvironmentId)
+  if (!environment?.runtime) return undefined
+  return { id: environment.id, name: environment.name, runtime: environment.runtime }
 }
 
 /**
  * The copy a conversation continued on the host takes along: any
  * workspace but the Default one, which every device has already.
  */
-export function handoffProject(project: Project): TransferredProject | null {
+export function handoffProject(
+  project: Project,
+  environment?: TransferredEnvironment | null
+): TransferredProject | null {
   if (project.id === DEFAULT_PROJECT_ID) return null
-  return copyOf(project)
+  return copyOf(project, environment)
 }
 
-function copyOf(project: Project): TransferredProject {
+function copyOf(
+  project: Project,
+  environment: TransferredEnvironment | null | undefined
+): TransferredProject {
   return {
     id: project.id,
     name: project.name,
@@ -89,6 +129,7 @@ function copyOf(project: Project): TransferredProject {
       isPrimary: root.isPrimary,
     })),
     ...(project.repository ? { repository: project.repository } : {}),
+    ...(environment !== undefined ? { environment } : {}),
   }
 }
 
@@ -136,6 +177,7 @@ export function parseProjectMutate(raw: unknown): ProjectMutateArgs {
     return { path, ...(label ? { label } : {}), isPrimary: root.isPrimary === true }
   })
   const repository = parseRepository(project.repository)
+  const environment = parseEnvironment(project.environment)
   return {
     operation: "upsert",
     operationId,
@@ -145,8 +187,24 @@ export function parseProjectMutate(raw: unknown): ProjectMutateArgs {
       ...(description ? { description } : {}),
       roots,
       ...(repository ? { repository } : {}),
+      ...(environment !== undefined ? { environment } : {}),
     },
   }
+}
+
+function parseEnvironment(raw: unknown): TransferredEnvironment | null | undefined {
+  if (raw === undefined || raw === null) return raw
+  const environment = raw as Record<string, unknown>
+  const id = text(environment.id, "project.environment.id", MAX_ID)!
+  const name = text(environment.name, "project.environment.name", MAX_NAME)!
+  if (environment.runtime === undefined) return { id, name }
+  const runtime: unknown = environment.runtime
+  try {
+    assertRuntimeSelection(runtime)
+  } catch (error) {
+    throw new ProjectMutateError(error instanceof Error ? error.message : String(error))
+  }
+  return { id, name, runtime }
 }
 
 function parseRepository(raw: unknown): ProjectRepository | undefined {
@@ -172,6 +230,8 @@ export interface ProjectMutateStore {
   /** Awaited, so a real store resolves once the row is written: the answer says it exists. */
   create(project: TransferredProject): unknown
   update(project: TransferredProject): unknown
+  /** Store how the workspace's work runs; `null` clears it. */
+  setEnvironment(projectId: string, environment: TransferredEnvironment | null): unknown
 }
 
 /**
@@ -184,6 +244,15 @@ export async function applyProjectMutate(
 ): Promise<ProjectMutateResult> {
   const { project } = parseProjectMutate(raw)
   const target = store ?? (await loadProjectMutateStore())
+  const result = await writeProject(project, target)
+  if (project.environment !== undefined) await target.setEnvironment(result.id, project.environment)
+  return result
+}
+
+async function writeProject(
+  project: TransferredProject,
+  target: ProjectMutateStore
+): Promise<ProjectMutateResult> {
   if (target.find(project.id)) {
     await target.update(project)
     return { id: project.id, created: false }
@@ -198,6 +267,47 @@ export async function applyProjectMutate(
   }
   await target.create(project)
   return { id: project.id, created: true }
+}
+
+/**
+ * On an always-on host the transferred environment is the workspace's default,
+ * so a run that names none uses it. Only its name and its runtime are written:
+ * anything else a row holds was made on the host's own database.
+ */
+async function storeEnvironment(
+  project: Pick<Project, "id" | "defaultEnvironmentId">,
+  environment: TransferredEnvironment | null,
+  setDefault: (environmentId: string) => Promise<unknown>
+): Promise<void> {
+  if (!isHeadlessHost()) return
+  const { getProjectEnvironment, putProjectEnvironment } =
+    await import("@/lib/db/project-environments")
+  const id = environment?.id ?? project.defaultEnvironmentId
+  const stored = id ? await getProjectEnvironment(id) : undefined
+  if (!id || (!stored && !environment)) return
+  if (stored && stored.projectId !== project.id) {
+    throw new ProjectMutateError("project.environment belongs to another workspace")
+  }
+  const now = Date.now()
+  const { runtime: _previous, ...rest }: ProjectEnvironment = stored ?? {
+    id,
+    projectId: project.id,
+    name: "",
+    isEnabled: true,
+    setupScript: { default: "" },
+    actions: [],
+    variables: {},
+    keyringReferences: [],
+    createdAt: now,
+    updatedAt: now,
+  }
+  await putProjectEnvironment({
+    ...rest,
+    ...(environment ? { name: environment.name, isEnabled: true } : {}),
+    ...(environment?.runtime ? { runtime: environment.runtime } : {}),
+    updatedAt: now,
+  })
+  if (project.defaultEnvironmentId !== id) await setDefault(id)
 }
 
 function rootsOf(project: TransferredProject): WorkspaceRoot[] {
@@ -243,5 +353,13 @@ export async function loadProjectMutateStore(): Promise<ProjectMutateStore> {
         // A copy without a repository says nothing about one: keep the host's.
         ...(project.repository ? { repository: project.repository } : {}),
       }),
+    setEnvironment: async (projectId, environment) => {
+      const { projects, updateProjectDurably } = useProjectStore.getState()
+      const project = projects.find((candidate) => candidate.id === projectId)
+      if (!project) return
+      await storeEnvironment(project, environment, (defaultEnvironmentId) =>
+        updateProjectDurably(projectId, { defaultEnvironmentId })
+      )
+    },
   }
 }

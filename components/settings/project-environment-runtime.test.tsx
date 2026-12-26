@@ -60,6 +60,11 @@ const putMock = jest.fn()
 jest.mock("@/lib/db/project-environments", () => ({
   putProjectEnvironment: (...args: unknown[]) => putMock(...args),
 }))
+const tellHost = jest.fn(async (_undo: () => Promise<void>) => {})
+const trackHost = jest.fn(async (_projectId: string) => tellHost)
+jest.mock("@/lib/workspace/host-environment", () => ({
+  trackHostEnvironment: (projectId: string) => trackHost(projectId),
+}))
 const readRepoMock = jest.fn<Promise<{ remote: string; commitSha: string } | undefined>, [string]>(
   async () => ({
     remote: "git@github.com:acme/app.git",
@@ -565,6 +570,30 @@ describe("ProjectEnvironmentRuntime", () => {
       })
 
       expect(putMock.mock.calls[0]?.[0]).not.toHaveProperty("runtime")
+    })
+
+    // An always-on host has no screen: the choice made here is what it follows.
+    it("tells the connected host, and puts the row back when the host refuses", async () => {
+      tellHost.mockImplementationOnce(async (undo) => {
+        await undo()
+        throw new Error("not approved")
+      })
+      const onRuntimeSaved = jest.fn()
+      hookState = state({
+        draft: { source: { kind: "auto" }, hostProcess: true, updatedAt: 1 },
+      })
+      renderPanel({ onRuntimeSaved })
+
+      // The hook shows what `onSave` throws.
+      await act(async () => {
+        await expect(lastInput!.onSave(hookState.draft)).rejects.toThrow("not approved")
+      })
+
+      expect(trackHost).toHaveBeenCalledWith("prj1")
+      expect(putMock.mock.calls[0]?.[0]).toMatchObject({ runtime: { hostProcess: true } })
+      expect(putMock).toHaveBeenLastCalledWith(stored)
+      expect(onRuntimeSaved).not.toHaveBeenCalled()
+      expect(screen.queryByText(en.runtime.saved)).not.toBeInTheDocument()
     })
   })
 

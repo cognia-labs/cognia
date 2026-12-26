@@ -101,6 +101,7 @@ import {
   listProjectEnvironments,
   putProjectEnvironment,
 } from "@/lib/db/project-environments"
+import { trackHostEnvironment } from "@/lib/workspace/host-environment"
 import { executeProjectEnvironment } from "@/lib/project-environment/executor"
 import {
   captureEnvironmentHostRoute,
@@ -811,6 +812,15 @@ export function ProjectEnvironmentManager({
 
   // -------------------------------------------------------------- writes
 
+  /** The Host refused an edit: put the row and the default back as they were. */
+  const putBack = async (id: string) => {
+    const stored = environments.find((row) => row.id === id)
+    if (stored) await putProjectEnvironment(stored)
+    else await deleteProjectEnvironment(id)
+    useProjectStore.getState().updateProject(projectId, { defaultEnvironmentId })
+    await load(id)
+  }
+
   const save = async () => {
     if (!draft?.name.trim()) return
     setBusy(true)
@@ -829,6 +839,7 @@ export function ProjectEnvironmentManager({
         updatedAt: stamp,
       }
       assertBootstrapEnvironment(next)
+      const tellHost = await trackHostEnvironment(projectId)
       await putProjectEnvironment(next)
       useProjectStore.getState().updateProject(projectId, {
         defaultEnvironmentId: isDefault
@@ -839,6 +850,7 @@ export function ProjectEnvironmentManager({
       })
       await onSelectedEnvironmentChange?.(next.id)
       await load(next.id)
+      await tellHost(() => putBack(next.id))
       setMessage({ kind: "success", text: t("saved") })
     } catch (cause) {
       setMessage({
@@ -862,12 +874,14 @@ export function ProjectEnvironmentManager({
     setBusy(true)
     setMessage(null)
     try {
+      const tellHost = await trackHostEnvironment(projectId)
       await deleteProjectEnvironment(draft.id)
       if (defaultEnvironmentId === draft.id) {
         useProjectStore.getState().updateProject(projectId, { defaultEnvironmentId: undefined })
       }
       if (selectedEnvironmentId === draft.id) await onSelectedEnvironmentChange?.(undefined)
       await load(undefined)
+      await tellHost(() => putBack(draft.id))
       setMessage({ kind: "success", text: t("deleted") })
     } catch (cause) {
       setMessage({

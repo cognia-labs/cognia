@@ -42,7 +42,7 @@ import type {
   CreatedCodeSnapshot,
   TransferChunk,
 } from "@/lib/task-workspace/types"
-import { handoffProject } from "@/lib/workspace/project-transfer"
+import { handoffProject, transferredEnvironment } from "@/lib/workspace/project-transfer"
 import type { RemoteHost } from "@/stores/remote-host/remote-host-store"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
@@ -216,7 +216,7 @@ export async function continueSessionOnAlwaysOnHost(
     })
     let checkout: CodeCheckout
     try {
-      const copy = project ? handoffProject(project) : null
+      const copy = project ? handoffProject(project, await transferredEnvironment(project)) : null
       if (copy) {
         progress({ step: "workspace" })
         await remote.transport.call("project_mutate", {
