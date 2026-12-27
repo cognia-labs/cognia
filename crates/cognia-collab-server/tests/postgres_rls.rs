@@ -110,6 +110,7 @@ async fn single_connection_search_and_directory_listing_reach_the_last_page() {
         }),
         cursor: None,
         since_seq: None,
+        since_access: None,
         limit: 50,
     };
     let mut paths = Vec::new();
@@ -4976,6 +4977,12 @@ async fn team_files_hold_their_rules_under_concurrency_and_rls_in_postgres() {
         ))
         .await
         .expect("migration 0025 must apply twice");
+    admin
+        .batch_execute(include_str!(
+            "../migrations/0042_team_file_request_outcomes.sql"
+        ))
+        .await
+        .expect("migration 0042 must apply twice");
 
     let store = Arc::new(
         PgStore::connect_with_options(

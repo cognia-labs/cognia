@@ -92,6 +92,7 @@ pub mod standing;
 pub mod team_files;
 pub mod team_files_acl;
 pub mod team_files_api;
+pub mod team_files_requests;
 pub mod team_files_store;
 
 pub use api::{router, AppState};

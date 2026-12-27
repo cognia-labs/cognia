@@ -1410,6 +1410,15 @@ pub trait Store: Send + Sync + crate::seat_reminders::ReminderStore + directory:
         limit: usize,
     ) -> Result<Vec<OrgMemberName>, StoreError>;
 
+    /// The members of `org_id` whose name or id contains `query` (literally, in
+    /// any case), ordered by name, at most `limit` of them.
+    async fn find_org_people(
+        &self,
+        org_id: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<OrgMemberName>, StoreError>;
+
     /// Everyone who holds standing in the org (members and guests), each
     /// with every seat, ordered by user id; at most `limit` people.
     async fn org_roster(&self, org_id: &str, after: &str, query: &str, paused_only: bool, limit: usize) -> Result<Vec<OrgRosterPerson>, StoreError>;
@@ -2802,6 +2811,22 @@ impl Store for InMemoryStore {
             })
             .collect();
         rows.sort_by(|left, right| left.user_id.cmp(&right.user_id));
+        rows.truncate(limit);
+        Ok(rows)
+    }
+
+    async fn find_org_people(
+        &self,
+        org_id: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<OrgMemberName>, StoreError> {
+        let needle = query.to_lowercase();
+        let mut rows = self.org_member_names(org_id, usize::MAX).await?;
+        rows.retain(|person| {
+            person.display_name.to_lowercase().contains(&needle) || person.user_id.to_lowercase().contains(&needle)
+        });
+        rows.sort_by_cached_key(|person| (person.display_name.to_lowercase(), person.user_id.clone()));
         rows.truncate(limit);
         Ok(rows)
     }
@@ -4625,6 +4650,9 @@ impl PgStore {
         transaction
             .batch_execute(include_str!("../migrations/0041_member_desktop_ledger.sql"))
             .await?;
+        transaction
+            .batch_execute(include_str!("../migrations/0042_team_file_request_outcomes.sql"))
+            .await?;
         if let Some((role, password)) = app_role {
             // PostgreSQL quotes both the identifier and password literal; no
             // operator-supplied text is interpolated as SQL syntax.
@@ -5741,6 +5769,34 @@ impl Store for PgStore {
                 user_id: row.get("user_id"),
                 display_name: row.get("display_name"),
             })
+            .collect())
+    }
+
+    async fn find_org_people(
+        &self,
+        org_id: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<OrgMemberName>, StoreError> {
+        let mut client = self.client().await?;
+        let transaction = self.scoped(&mut client, org_id).await?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = transaction
+            .query(
+                "SELECT o.user_id, u.display_name \
+                 FROM org_memberships o \
+                 JOIN users u ON u.id = o.user_id \
+                 WHERE o.org_id = $1 \
+                   AND ($2::text = '' OR strpos(lower(u.display_name), lower($2)) > 0 OR strpos(lower(o.user_id), lower($2)) > 0) \
+                 ORDER BY lower(u.display_name), o.user_id \
+                 LIMIT $3",
+                &[&org_id, &query, &limit],
+            )
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        Ok(rows
+            .iter()
+            .map(|row| OrgMemberName { user_id: row.get(0), display_name: row.get(1) })
             .collect())
     }
 

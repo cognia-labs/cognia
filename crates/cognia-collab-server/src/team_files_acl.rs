@@ -13,14 +13,14 @@ use crate::rollout::FeatureKey;
 use crate::store::{insert_authorization_audit, PgStore, StoreError, Tables};
 use crate::team_files::{
     ancestor_keys, conflict, conflict_body, is_inside, like_prefix, new_id, normalize_path,
-    path_key, resolve_effective_access, AccessRequestStatus, TeamFileAccessLevel,
+    path_key, resolve_access, resolve_effective_access, ResolvedAccess, TeamFileAccessLevel,
     TeamFileAccessRequest, TeamFileActorContext, TeamFileEntry, TeamFileFolder, TeamFileGrant,
     TeamFileGrantPermission, TeamFileResourceKind, TeamFileSearchHit, TeamFileSearchPage,
     TeamFileSharedItem, TeamFileSharedPage, TeamPath,
 };
 use crate::team_files_store::{
-    make_audit_event, purge_entry, AuditContext, FolderTrashed, MemoryTeamFiles, PATH_INVALID,
-    TRASHED,
+    make_audit_event, purge_entry, AuditContext, EntryRow, FolderTrashed, MemoryTeamFiles,
+    PATH_INVALID, TRASHED,
 };
 
 const CONTRACT: i32 = admission::COLLAB_PROTOCOL_VERSION as i32;
@@ -183,6 +183,50 @@ fn db(error: impl std::fmt::Display) -> StoreError {
     StoreError::Database(error.to_string())
 }
 
+pub(crate) async fn resource_is_live(
+    tx: &Transaction<'_>,
+    org_id: &str,
+    workspace_id: &str,
+    kind: TeamFileResourceKind,
+    id: &str,
+) -> Result<bool, StoreError> {
+    let table = match kind {
+        TeamFileResourceKind::Folder => "team_file_folders",
+        TeamFileResourceKind::Entry => "team_file_entries",
+    };
+    Ok(tx
+        .query_one(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM {table} \
+                 WHERE org_id = $1 AND workspace_id = $2 AND id = $3 AND trashed_at IS NULL)"
+            ),
+            &[&org_id, &workspace_id, &id],
+        )
+        .await
+        .map_err(db)?
+        .get(0))
+}
+
+/// The folders from the outermost down to `id`, whether live or in the Trash.
+/// What is in the Trash is no longer where its path says, so its restrictions
+/// are read from the folders it was in.
+pub(crate) fn folders_down_to<'a>(
+    folders: &'a HashMap<String, TeamFileFolder>,
+    id: Option<&str>,
+) -> Vec<&'a TeamFileFolder> {
+    let mut chain: Vec<&TeamFileFolder> = Vec::new();
+    let mut next = id.and_then(|id| folders.get(id));
+    while let Some(folder) = next {
+        if chain.iter().any(|seen| seen.id == folder.id) {
+            break;
+        }
+        chain.push(folder);
+        next = folder.parent_folder_id.as_deref().and_then(|parent| folders.get(parent));
+    }
+    chain.reverse();
+    chain
+}
+
 fn parent_key_of(key: &str) -> Option<&str> {
     key.rsplit_once('/').map(|(parent, _)| parent)
 }
@@ -294,6 +338,7 @@ pub(crate) fn ensure_folder_chain_memory(
                 updated_by_user_id: actor_user_id.map(str::to_owned),
                 created_at: now,
                 updated_at: now,
+                access: None,
             };
             files.folders.insert(id.clone(), folder);
             parent_id = Some(id);
@@ -343,6 +388,26 @@ pub(crate) fn active_grants_memory<'a>(
         .collect()
 }
 
+pub(crate) fn access_for_path_memory(
+    files: &MemoryTeamFiles,
+    org_id: &str,
+    workspace_id: &str,
+    target_key: &str,
+    entry_id: Option<&str>,
+    include_self_as_folder: bool,
+    actor: &TeamFileActorContext,
+) -> ResolvedAccess {
+    let chain = folder_chain_memory(
+        files,
+        org_id,
+        workspace_id,
+        target_key,
+        include_self_as_folder,
+    );
+    let grants = active_grants_memory(files, org_id, workspace_id, &actor.user_id, actor.now);
+    resolve_access(actor, &chain, entry_id, &grants)
+}
+
 pub(crate) fn effective_access_for_path_memory(
     files: &MemoryTeamFiles,
     org_id: &str,
@@ -352,15 +417,35 @@ pub(crate) fn effective_access_for_path_memory(
     include_self_as_folder: bool,
     actor: &TeamFileActorContext,
 ) -> TeamFileAccessLevel {
-    let chain = folder_chain_memory(
-        files,
-        org_id,
-        workspace_id,
-        target_key,
-        include_self_as_folder,
-    );
-    let grants = active_grants_memory(files, org_id, workspace_id, &actor.user_id, actor.now);
-    resolve_effective_access(actor, &chain, entry_id, &grants)
+    access_for_path_memory(files, org_id, workspace_id, target_key, entry_id, include_self_as_folder, actor).level
+}
+
+pub(crate) fn entry_access_memory(
+    files: &MemoryTeamFiles,
+    row: &EntryRow,
+    actor: &TeamFileActorContext,
+) -> ResolvedAccess {
+    let (org, ws) = (row.org_id.as_str(), row.workspace_id.as_str());
+    if row.trashed_at.is_none() || row.folder_id.is_none() {
+        return access_for_path_memory(files, org, ws, &row.path_key, Some(&row.id), false, actor);
+    }
+    let chain = folders_down_to(&files.folders, row.folder_id.as_deref());
+    let grants = active_grants_memory(files, org, ws, &actor.user_id, actor.now);
+    resolve_access(actor, &chain, Some(&row.id), &grants)
+}
+
+pub(crate) fn folder_access_memory(
+    files: &MemoryTeamFiles,
+    folder: &TeamFileFolder,
+    actor: &TeamFileActorContext,
+) -> ResolvedAccess {
+    let (org, ws) = (folder.org_id.as_str(), folder.workspace_id.as_str());
+    if folder.trashed_at.is_none() {
+        return access_for_path_memory(files, org, ws, &folder.path_key, None, true, actor);
+    }
+    let chain = folders_down_to(&files.folders, Some(&folder.id));
+    let grants = active_grants_memory(files, org, ws, &actor.user_id, actor.now);
+    resolve_access(actor, &chain, None, &grants)
 }
 
 pub(crate) fn mem_create_folder(
@@ -426,6 +511,7 @@ pub(crate) fn mem_create_folder(
         updated_by_user_id: Some(input.actor_user_id.clone()),
         created_at: input.now,
         updated_at: input.now,
+        access: None,
     };
     files.folders.insert(folder.id.clone(), folder.clone());
     files.bump_seq(org, ws);
@@ -942,10 +1028,7 @@ pub(crate) fn mem_purge_folder(
         purge_entry(tables, eid, i64::MIN);
     }
     for fid in &doomed_folders {
-        tables.team_files.folders.remove(fid);
-        tables.team_files.grants.retain(|_, g| {
-            !(g.resource_kind == TeamFileResourceKind::Folder && g.resource_id == *fid)
-        });
+        tables.team_files.remove_folder(fid);
     }
     tables.team_files.bump_seq(org, ws);
     if let Some(ctx) = input.audit {
@@ -996,88 +1079,87 @@ pub(crate) fn mem_list_grants(
     grants
 }
 
+pub(crate) fn resource_is_live_in_memory(
+    files: &MemoryTeamFiles,
+    org_id: &str,
+    workspace_id: &str,
+    kind: TeamFileResourceKind,
+    id: &str,
+) -> bool {
+    match kind {
+        TeamFileResourceKind::Folder => files
+            .folders
+            .get(id)
+            .is_some_and(|f| f.org_id == org_id && f.workspace_id == workspace_id && f.trashed_at.is_none()),
+        TeamFileResourceKind::Entry => files
+            .entries
+            .get(id)
+            .is_some_and(|e| e.org_id == org_id && e.workspace_id == workspace_id && e.trashed_at.is_none()),
+    }
+}
+
+/// Give the access, on the grant the person already holds there if any. A
+/// listing somebody holds shows what they may do, so it is out of date now.
+pub(crate) fn grant_in_memory(tables: &mut Tables, input: &UpsertGrant) -> TeamFileGrant {
+    let (org, ws) = (input.org_id.as_str(), input.workspace_id.as_str());
+    let files = &mut tables.team_files;
+    files.bump_seq(org, ws);
+    let held = files.grants.values_mut().find(|g| {
+        g.org_id == org
+            && g.workspace_id == ws
+            && g.resource_kind == input.resource_kind
+            && g.resource_id == input.resource_id
+            && g.grantee_user_id == input.grantee_user_id
+            && g.revoked_at.is_none()
+    });
+    if let Some(grant) = held {
+        grant.permission = input.permission;
+        grant.expires_at = input.expires_at;
+        grant.granted_by_user_id = Some(input.actor_user_id.clone());
+        grant.granted_at = input.now;
+        return grant.clone();
+    }
+    let grant = TeamFileGrant {
+        id: new_id("tfg_"),
+        org_id: org.to_owned(),
+        workspace_id: ws.to_owned(),
+        resource_kind: input.resource_kind,
+        resource_id: input.resource_id.clone(),
+        grantee_user_id: input.grantee_user_id.clone(),
+        permission: input.permission,
+        granted_by_user_id: Some(input.actor_user_id.clone()),
+        granted_at: input.now,
+        expires_at: input.expires_at,
+        revoked_at: None,
+        revoked_by_user_id: None,
+    };
+    files.grants.insert(grant.id.clone(), grant.clone());
+    grant
+}
+
+fn granted_event(grant: &TeamFileGrant) -> serde_json::Value {
+    serde_json::json!({
+        "grantId": grant.id,
+        "resourceKind": grant.resource_kind.as_str(),
+        "resourceId": grant.resource_id,
+        "granteeUserId": grant.grantee_user_id,
+        "permission": grant.permission.as_str(),
+        "expiresAt": grant.expires_at,
+    })
+}
+
 pub(crate) fn mem_upsert_grant(
     tables: &mut Tables,
     input: UpsertGrant,
 ) -> Result<TeamFileGrant, StoreError> {
     let (org, ws) = (input.org_id.as_str(), input.workspace_id.as_str());
-    // Verify target resource exists and is live.
-    match input.resource_kind {
-        TeamFileResourceKind::Folder => {
-            let exists = tables
-                .team_files
-                .folders
-                .get(&input.resource_id)
-                .is_some_and(|f| f.org_id == org && f.workspace_id == ws && f.trashed_at.is_none());
-            if !exists {
-                return Err(StoreError::NotFound);
-            }
-        }
-        TeamFileResourceKind::Entry => {
-            let exists = tables
-                .team_files
-                .entries
-                .get(&input.resource_id)
-                .is_some_and(|e| e.org_id == org && e.workspace_id == ws && e.trashed_at.is_none());
-            if !exists {
-                return Err(StoreError::NotFound);
-            }
-        }
+    if !resource_is_live_in_memory(&tables.team_files, org, ws, input.resource_kind, &input.resource_id) {
+        return Err(StoreError::NotFound);
     }
-    let existing_id = tables
-        .team_files
-        .grants
-        .values()
-        .find(|g| {
-            g.org_id == org
-                && g.workspace_id == ws
-                && g.resource_kind == input.resource_kind
-                && g.resource_id == input.resource_id
-                && g.grantee_user_id == input.grantee_user_id
-                && g.revoked_at.is_none()
-        })
-        .map(|g| g.id.clone());
-
-    let grant = if let Some(id) = existing_id {
-        let g = tables.team_files.grants.get_mut(&id).unwrap();
-        g.permission = input.permission;
-        g.expires_at = input.expires_at;
-        g.granted_by_user_id = Some(input.actor_user_id.clone());
-        g.granted_at = input.now;
-        g.clone()
-    } else {
-        let g = TeamFileGrant {
-            id: new_id("tfg_"),
-            org_id: org.to_owned(),
-            workspace_id: ws.to_owned(),
-            resource_kind: input.resource_kind,
-            resource_id: input.resource_id.clone(),
-            grantee_user_id: input.grantee_user_id.clone(),
-            permission: input.permission,
-            granted_by_user_id: Some(input.actor_user_id.clone()),
-            granted_at: input.now,
-            expires_at: input.expires_at,
-            revoked_at: None,
-            revoked_by_user_id: None,
-        };
-        tables.team_files.grants.insert(g.id.clone(), g.clone());
-        g
-    };
+    let grant = grant_in_memory(tables, &input);
     if let Some(ctx) = input.audit {
-        tables.authorization_audit.push(make_audit_event(
-            &ctx,
-            org,
-            ws,
-            "workspace.teamFiles.grant.create",
-            serde_json::json!({
-                "grantId": grant.id,
-                "resourceKind": grant.resource_kind.as_str(),
-                "resourceId": grant.resource_id,
-                "granteeUserId": grant.grantee_user_id,
-                "permission": grant.permission.as_str(),
-                "expiresAt": grant.expires_at,
-            }),
-        ));
+        let event = make_audit_event(&ctx, org, ws, "workspace.teamFiles.grant.create", granted_event(&grant));
+        tables.authorization_audit.push(event);
     }
     Ok(grant)
 }
@@ -1102,6 +1184,7 @@ pub(crate) fn mem_revoke_grant(
         grant.revoked_by_user_id = Some(actor_user_id.to_owned());
     }
     let out = grant.clone();
+    tables.team_files.bump_seq(org_id, workspace_id);
     if let Some(ctx) = audit {
         tables.authorization_audit.push(make_audit_event(
             &ctx,
@@ -1117,198 +1200,6 @@ pub(crate) fn mem_revoke_grant(
         ));
     }
     Ok(out)
-}
-
-pub(crate) fn mem_list_access_requests(
-    files: &MemoryTeamFiles,
-    org_id: &str,
-    workspace_id: &str,
-    requester_only: Option<&str>,
-    status: Option<AccessRequestStatus>,
-) -> Vec<TeamFileAccessRequest> {
-    let mut rows: Vec<TeamFileAccessRequest> = files
-        .access_requests
-        .values()
-        .filter(|r| {
-            r.org_id == org_id
-                && r.workspace_id == workspace_id
-                && requester_only.map_or(true, |u| r.requester_user_id == u)
-                && status.map_or(true, |s| r.status == s)
-        })
-        .cloned()
-        .map(|mut r| {
-            r.resource_path = match r.resource_kind {
-                TeamFileResourceKind::Folder => {
-                    files.folders.get(&r.resource_id).map(|f| f.path.clone())
-                }
-                TeamFileResourceKind::Entry => {
-                    files.entries.get(&r.resource_id).map(|e| e.path.clone())
-                }
-            };
-            r
-        })
-        .collect();
-    rows.sort_by(|a, b| {
-        b.created_at
-            .cmp(&a.created_at)
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    rows
-}
-
-pub(crate) fn mem_create_access_request(
-    tables: &mut Tables,
-    input: CreateAccessRequest,
-) -> Result<TeamFileAccessRequest, StoreError> {
-    let (org, ws) = (input.org_id.as_str(), input.workspace_id.as_str());
-    let resource_path = match input.resource_kind {
-        TeamFileResourceKind::Folder => tables
-            .team_files
-            .folders
-            .get(&input.resource_id)
-            .filter(|f| f.org_id == org && f.workspace_id == ws && f.trashed_at.is_none())
-            .map(|f| f.path.clone())
-            .ok_or(StoreError::NotFound)?,
-        TeamFileResourceKind::Entry => tables
-            .team_files
-            .entries
-            .get(&input.resource_id)
-            .filter(|e| e.org_id == org && e.workspace_id == ws && e.trashed_at.is_none())
-            .map(|e| e.path.clone())
-            .ok_or(StoreError::NotFound)?,
-    };
-    if let Some(existing) = tables.team_files.access_requests.values().find(|r| {
-        r.org_id == org
-            && r.workspace_id == ws
-            && r.resource_kind == input.resource_kind
-            && r.resource_id == input.resource_id
-            && r.requester_user_id == input.requester_user_id
-            && r.status == AccessRequestStatus::Pending
-    }) {
-        return Err(StoreError::Conflict(serde_json::json!({
-            "reason": conflict::ACCESS_REQUEST_EXISTS,
-            "request": existing,
-        })));
-    }
-    let req = TeamFileAccessRequest {
-        id: new_id("tfar_"),
-        org_id: org.to_owned(),
-        workspace_id: ws.to_owned(),
-        resource_kind: input.resource_kind,
-        resource_id: input.resource_id,
-        resource_path: Some(resource_path),
-        requester_user_id: input.requester_user_id,
-        requested_permission: input.requested_permission,
-        reason: input.reason,
-        status: AccessRequestStatus::Pending,
-        reviewed_by_user_id: None,
-        reviewed_at: None,
-        review_note: None,
-        grant_id: None,
-        created_at: input.now,
-        updated_at: input.now,
-    };
-    tables
-        .team_files
-        .access_requests
-        .insert(req.id.clone(), req.clone());
-    if let Some(ctx) = input.audit {
-        tables.authorization_audit.push(make_audit_event(
-            &ctx,
-            org,
-            ws,
-            "workspace.teamFiles.accessRequest.create",
-            serde_json::json!({
-                "requestId": req.id,
-                "resourceKind": req.resource_kind.as_str(),
-                "resourceId": req.resource_id,
-                "requestedPermission": req.requested_permission.as_str(),
-            }),
-        ));
-    }
-    Ok(req)
-}
-
-pub(crate) fn mem_review_access_request(
-    tables: &mut Tables,
-    input: ReviewAccessRequest,
-) -> Result<ReviewedAccessRequest, StoreError> {
-    let (org, ws) = (input.org_id.as_str(), input.workspace_id.as_str());
-    let req = tables
-        .team_files
-        .access_requests
-        .get(&input.request_id)
-        .filter(|r| r.org_id == org && r.workspace_id == ws)
-        .cloned()
-        .ok_or(StoreError::NotFound)?;
-    if req.status != AccessRequestStatus::Pending {
-        return Err(StoreError::Conflict(serde_json::json!({
-            "reason": conflict::REVISION_MISMATCH,
-            "request": req,
-        })));
-    }
-    let grant = if input.approve {
-        let perm = input.permission.unwrap_or(req.requested_permission);
-        Some(mem_upsert_grant(
-            tables,
-            UpsertGrant {
-                org_id: org.to_owned(),
-                workspace_id: ws.to_owned(),
-                resource_kind: req.resource_kind,
-                resource_id: req.resource_id.clone(),
-                grantee_user_id: req.requester_user_id.clone(),
-                permission: perm,
-                expires_at: input.expires_at,
-                actor_user_id: input.reviewer_user_id.clone(),
-                now: input.now,
-                audit: None,
-            },
-        )?)
-    } else {
-        None
-    };
-
-    let stored = tables
-        .team_files
-        .access_requests
-        .get_mut(&req.id)
-        .ok_or(StoreError::NotFound)?;
-    stored.status = if input.approve {
-        AccessRequestStatus::Approved
-    } else {
-        AccessRequestStatus::Denied
-    };
-    stored.reviewed_by_user_id = Some(input.reviewer_user_id);
-    stored.reviewed_at = Some(input.now);
-    stored.review_note = input.note;
-    stored.grant_id = grant.as_ref().map(|g| g.id.clone());
-    stored.updated_at = input.now;
-    let updated = stored.clone();
-
-    if let Some(ctx) = input.audit {
-        let action = if input.approve {
-            "workspace.teamFiles.accessRequest.approve"
-        } else {
-            "workspace.teamFiles.accessRequest.deny"
-        };
-        tables.authorization_audit.push(make_audit_event(
-            &ctx,
-            org,
-            ws,
-            action,
-            serde_json::json!({
-                "requestId": updated.id,
-                "resourceKind": updated.resource_kind.as_str(),
-                "resourceId": updated.resource_id,
-                "requesterUserId": updated.requester_user_id,
-                "grantId": updated.grant_id,
-            }),
-        ));
-    }
-    Ok(ReviewedAccessRequest {
-        request: updated,
-        grant,
-    })
 }
 
 pub(crate) fn mem_search_workspace(
@@ -1367,17 +1258,8 @@ pub(crate) fn mem_search_workspace(
         let Some(match_field) = search_match_field(&folder.name, &folder.path, &needle) else {
             continue;
         };
-        if !effective_access_for_path_memory(
-            files,
-            &query.org_id,
-            &query.workspace_id,
-            &folder.path_key,
-            None,
-            true,
-            &query.actor,
-        )
-        .can_read()
-        {
+        let access = folder_access_memory(files, folder, &query.actor).level;
+        if !access.can_read() {
             continue;
         }
         let sort_key = format!("f:{}:{}", query.workspace_id, folder.path_key);
@@ -1388,7 +1270,7 @@ pub(crate) fn mem_search_workspace(
                 workspace_name: query.workspace_name.clone(),
                 kind: TeamFileResourceKind::Folder,
                 entry: None,
-                folder: Some(folder.clone()),
+                folder: Some(TeamFileFolder { access: Some(access), ..folder.clone() }),
                 match_field,
             },
         ));
@@ -1404,20 +1286,12 @@ pub(crate) fn mem_search_workspace(
         let Some(match_field) = search_match_field(name, &row.path, &needle) else {
             continue;
         };
-        if !effective_access_for_path_memory(
-            files,
-            &query.org_id,
-            &query.workspace_id,
-            &row.path_key,
-            Some(&row.id),
-            false,
-            &query.actor,
-        )
-        .can_read()
-        {
+        let access = entry_access_memory(files, row, &query.actor).level;
+        if !access.can_read() {
             continue;
         }
-        let entry = files.assemble(row)?;
+        let mut entry = files.assemble(row)?;
+        entry.access = Some(access);
         let sort_key = format!("e:{}:{}", query.workspace_id, row.path_key);
         hits.push((
             sort_key,
@@ -1555,7 +1429,8 @@ pub(crate) fn mem_shared_with_me(
                 }) else {
                     continue;
                 };
-                let entry = files.assemble(entry_row)?;
+                let mut entry = files.assemble(entry_row)?;
+                entry.access = Some(grant.permission.into());
                 TeamFileSharedItem {
                     workspace_id: grant.workspace_id.clone(),
                     workspace_name: ws_name,
@@ -1577,7 +1452,7 @@ pub(crate) fn mem_shared_with_me(
                     workspace_name: ws_name,
                     grant: grant.clone(),
                     entry: None,
-                    folder: Some(folder.clone()),
+                    folder: Some(TeamFileFolder { access: Some(grant.permission.into()), ..folder.clone() }),
                 }
             }
         };
@@ -1615,11 +1490,6 @@ const GRANT_COLUMNS: &str =
     "id, org_id, workspace_id, resource_kind, resource_id, grantee_user_id, \
      permission, granted_by_user_id, granted_at, expires_at, revoked_at, revoked_by_user_id";
 
-const REQUEST_COLUMNS: &str =
-    "id, org_id, workspace_id, resource_kind, resource_id, requester_user_id, \
-     requested_permission, reason, status, reviewed_by_user_id, reviewed_at, review_note, \
-     grant_id, created_at, updated_at";
-
 pub(crate) fn folder_from_row(row: &Row) -> TeamFileFolder {
     TeamFileFolder {
         id: row.get("id"),
@@ -1638,6 +1508,7 @@ pub(crate) fn folder_from_row(row: &Row) -> TeamFileFolder {
         updated_by_user_id: row.get("updated_by_user_id"),
         created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
+        access: None,
     }
 }
 
@@ -1659,36 +1530,6 @@ fn grant_from_row(row: &Row) -> Result<TeamFileGrant, StoreError> {
         expires_at: row.get("expires_at"),
         revoked_at: row.get("revoked_at"),
         revoked_by_user_id: row.get("revoked_by_user_id"),
-    })
-}
-
-fn request_from_row(
-    row: &Row,
-    resource_path: Option<String>,
-) -> Result<TeamFileAccessRequest, StoreError> {
-    let kind: String = row.get("resource_kind");
-    let perm: String = row.get("requested_permission");
-    let status: String = row.get("status");
-    Ok(TeamFileAccessRequest {
-        id: row.get("id"),
-        org_id: row.get("org_id"),
-        workspace_id: row.get("workspace_id"),
-        resource_kind: TeamFileResourceKind::parse(&kind)
-            .ok_or_else(|| StoreError::Corrupt(format!("request resource_kind {kind:?}")))?,
-        resource_id: row.get("resource_id"),
-        resource_path,
-        requester_user_id: row.get("requester_user_id"),
-        requested_permission: TeamFileGrantPermission::parse(&perm)
-            .ok_or_else(|| StoreError::Corrupt(format!("request permission {perm:?}")))?,
-        reason: row.get("reason"),
-        status: AccessRequestStatus::parse(&status)
-            .ok_or_else(|| StoreError::Corrupt(format!("request status {status:?}")))?,
-        reviewed_by_user_id: row.get("reviewed_by_user_id"),
-        reviewed_at: row.get("reviewed_at"),
-        review_note: row.get("review_note"),
-        grant_id: row.get("grant_id"),
-        created_at: row.get("created_at"),
-        updated_at: row.get("updated_at"),
     })
 }
 
@@ -1836,6 +1677,61 @@ impl PgStore {
         rows.iter().map(grant_from_row).collect()
     }
 
+    /// Every folder `ids` are in, and themselves, live or in the Trash, by id.
+    pub(crate) async fn pg_folders_above(
+        &self,
+        tx: &Transaction<'_>,
+        org_id: &str,
+        workspace_id: &str,
+        ids: &[&str],
+    ) -> Result<HashMap<String, TeamFileFolder>, StoreError> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        // UNION drops rows already reached, so shared parents are read once
+        // and the walk always ends.
+        let rows = tx
+            .query(
+                &format!(
+                    "WITH RECURSIVE above AS ( \
+                       SELECT {FOLDER_COLUMNS} FROM team_file_folders \
+                       WHERE org_id = $1 AND workspace_id = $2 AND id = ANY($3) \
+                       UNION \
+                       SELECT p.{} FROM above \
+                       JOIN team_file_folders p ON p.org_id = $1 AND p.workspace_id = $2 AND p.id = above.parent_folder_id) \
+                     SELECT {FOLDER_COLUMNS} FROM above",
+                    FOLDER_COLUMNS.replace(", ", ", p.")
+                ),
+                &[&org_id, &workspace_id, &ids],
+            )
+            .await
+            .map_err(db)?;
+        Ok(rows.iter().map(folder_from_row).map(|folder| (folder.id.clone(), folder)).collect())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn pg_access_in_tx(
+        &self,
+        tx: &Transaction<'_>,
+        org_id: &str,
+        workspace_id: &str,
+        target_key: &str,
+        entry_id: Option<&str>,
+        include_self_as_folder: bool,
+        actor: &TeamFileActorContext,
+    ) -> Result<ResolvedAccess, StoreError> {
+        let folders = self
+            .pg_folder_chain_for_key(tx, org_id, workspace_id, target_key, include_self_as_folder)
+            .await?;
+        let grants = self
+            .pg_active_grants_for_user(tx, org_id, workspace_id, &actor.user_id, actor.now)
+            .await?;
+        let folder_refs: Vec<&TeamFileFolder> = folders.iter().collect();
+        let grant_refs: Vec<&TeamFileGrant> = grants.iter().collect();
+        Ok(resolve_access(actor, &folder_refs, entry_id, &grant_refs))
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn pg_effective_access_in_tx(
         &self,
         tx: &Transaction<'_>,
@@ -1846,20 +1742,59 @@ impl PgStore {
         include_self_as_folder: bool,
         actor: &TeamFileActorContext,
     ) -> Result<TeamFileAccessLevel, StoreError> {
-        let folders = self
-            .pg_folder_chain_for_key(tx, org_id, workspace_id, target_key, include_self_as_folder)
+        let resolved = self
+            .pg_access_in_tx(tx, org_id, workspace_id, target_key, entry_id, include_self_as_folder, actor)
             .await?;
+        Ok(resolved.level)
+    }
+
+    /// An entry's access: by its path while it is live, and by the folder it
+    /// was in once it is in the Trash.
+    pub(crate) async fn pg_entry_access_in_tx(
+        &self,
+        tx: &Transaction<'_>,
+        entry: &TeamFileEntry,
+        actor: &TeamFileActorContext,
+    ) -> Result<ResolvedAccess, StoreError> {
+        let (org, ws) = (entry.org_id.as_str(), entry.workspace_id.as_str());
+        let Some(folder_id) = entry.folder_id.as_deref().filter(|_| entry.trashed_at.is_some()) else {
+            return self.pg_access_in_tx(tx, org, ws, &entry.path_key, Some(&entry.id), false, actor).await;
+        };
+        self.pg_access_below(tx, org, ws, folder_id, Some(&entry.id), actor).await
+    }
+
+    /// A folder's access, read the way [`Self::pg_entry_access_in_tx`] reads an
+    /// entry's.
+    pub(crate) async fn pg_folder_access_in_tx(
+        &self,
+        tx: &Transaction<'_>,
+        folder: &TeamFileFolder,
+        actor: &TeamFileActorContext,
+    ) -> Result<ResolvedAccess, StoreError> {
+        let (org, ws) = (folder.org_id.as_str(), folder.workspace_id.as_str());
+        if folder.trashed_at.is_none() {
+            return self.pg_access_in_tx(tx, org, ws, &folder.path_key, None, true, actor).await;
+        }
+        self.pg_access_below(tx, org, ws, &folder.id, None, actor).await
+    }
+
+    /// Access to what is in the folder `folder_id`: the entry named, or the
+    /// folder itself.
+    async fn pg_access_below(
+        &self,
+        tx: &Transaction<'_>,
+        org_id: &str,
+        workspace_id: &str,
+        folder_id: &str,
+        entry_id: Option<&str>,
+        actor: &TeamFileActorContext,
+    ) -> Result<ResolvedAccess, StoreError> {
+        let folders = self.pg_folders_above(tx, org_id, workspace_id, &[folder_id]).await?;
         let grants = self
             .pg_active_grants_for_user(tx, org_id, workspace_id, &actor.user_id, actor.now)
             .await?;
-        let folder_refs: Vec<&TeamFileFolder> = folders.iter().collect();
         let grant_refs: Vec<&TeamFileGrant> = grants.iter().collect();
-        Ok(resolve_effective_access(
-            actor,
-            &folder_refs,
-            entry_id,
-            &grant_refs,
-        ))
+        Ok(resolve_access(actor, &folders_down_to(&folders, Some(folder_id)), entry_id, &grant_refs))
     }
 
     pub(crate) async fn pg_create_folder(
@@ -2594,16 +2529,6 @@ impl PgStore {
             .map_err(db)?;
         }
         tx.execute(
-            "DELETE FROM team_file_grants \
-             WHERE org_id = $1 AND workspace_id = $2 AND resource_kind = 'folder' \
-               AND resource_id IN (SELECT id FROM team_file_folders \
-                 WHERE org_id = $1 AND workspace_id = $2 AND trashed_at IS NOT NULL \
-                   AND (id = $3 OR path_key LIKE $4))",
-            &[&org, &ws, &folder.id, &like_prefix(&folder.path_key)],
-        )
-        .await
-        .map_err(db)?;
-        tx.execute(
             "DELETE FROM team_file_folders \
              WHERE org_id = $1 AND workspace_id = $2 AND trashed_at IS NOT NULL \
                AND (id = $3 OR path_key LIKE $4)",
@@ -2663,75 +2588,50 @@ impl PgStore {
         rows.iter().map(grant_from_row).collect()
     }
 
-    pub(crate) async fn pg_upsert_grant(
+    /// Give the access, on the grant the person already holds there if any. A
+    /// listing somebody holds shows what they may do, so it is out of date now.
+    /// The caller holds the workspace's team-files lock.
+    pub(crate) async fn pg_grant_in_tx(
         &self,
-        input: UpsertGrant,
+        tx: &Transaction<'_>,
+        input: &UpsertGrant,
     ) -> Result<TeamFileGrant, StoreError> {
-        let (org, ws) = (input.org_id.as_str(), input.workspace_id.as_str());
-        let mut client = self.client().await?;
-        let tx = self.scoped(&mut client, org).await?;
-        let exists: bool = match input.resource_kind {
-            TeamFileResourceKind::Folder => tx
-                .query_one(
-                    "SELECT EXISTS (SELECT 1 FROM team_file_folders \
-                     WHERE org_id = $1 AND workspace_id = $2 AND id = $3 AND trashed_at IS NULL)",
-                    &[&org, &ws, &input.resource_id],
-                )
-                .await
-                .map_err(db)?
-                .get(0),
-            TeamFileResourceKind::Entry => tx
-                .query_one(
-                    "SELECT EXISTS (SELECT 1 FROM team_file_entries \
-                     WHERE org_id = $1 AND workspace_id = $2 AND id = $3 AND trashed_at IS NULL)",
-                    &[&org, &ws, &input.resource_id],
-                )
-                .await
-                .map_err(db)?
-                .get(0),
-        };
-        if !exists {
-            return Err(StoreError::NotFound);
-        }
-        let kind = input.resource_kind.as_str();
+        let (org, ws, kind) = (input.org_id.as_str(), input.workspace_id.as_str(), input.resource_kind.as_str());
         let perm = input.permission.as_str();
-        let existing_id: Option<String> = tx
+        let held = tx
             .query_opt(
-                "SELECT id FROM team_file_grants \
-                 WHERE org_id = $1 AND workspace_id = $2 AND resource_kind = $3 \
-                   AND resource_id = $4 AND grantee_user_id = $5 AND revoked_at IS NULL FOR UPDATE",
-                &[&org, &ws, &kind, &input.resource_id, &input.grantee_user_id],
+                &format!(
+                    "UPDATE team_file_grants SET permission = $6, expires_at = $7, granted_by_user_id = $8, granted_at = $9 \
+                     WHERE org_id = $1 AND workspace_id = $2 AND resource_kind = $3 \
+                       AND resource_id = $4 AND grantee_user_id = $5 AND revoked_at IS NULL \
+                     RETURNING {GRANT_COLUMNS}"
+                ),
+                &[
+                    &org,
+                    &ws,
+                    &kind,
+                    &input.resource_id,
+                    &input.grantee_user_id,
+                    &perm,
+                    &input.expires_at,
+                    &input.actor_user_id,
+                    &input.now,
+                ],
             )
             .await
-            .map_err(db)?
-            .map(|r| r.get("id"));
-        let id = match existing_id {
-            Some(existing) => {
-                tx.execute(
-                    "UPDATE team_file_grants SET permission = $3, expires_at = $4, \
-                       granted_by_user_id = $5, granted_at = $6 WHERE org_id = $1 AND id = $2",
+            .map_err(db)?;
+        let row = match held {
+            Some(row) => row,
+            None => tx
+                .query_one(
+                    &format!(
+                        "INSERT INTO team_file_grants \
+                         (id, org_id, workspace_id, resource_kind, resource_id, grantee_user_id, \
+                          permission, granted_by_user_id, granted_at, expires_at) \
+                         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING {GRANT_COLUMNS}"
+                    ),
                     &[
-                        &org,
-                        &existing,
-                        &perm,
-                        &input.expires_at,
-                        &input.actor_user_id,
-                        &input.now,
-                    ],
-                )
-                .await
-                .map_err(db)?;
-                existing
-            }
-            None => {
-                let id = new_id("tfg_");
-                tx.execute(
-                    "INSERT INTO team_file_grants \
-                     (id, org_id, workspace_id, resource_kind, resource_id, grantee_user_id, \
-                      permission, granted_by_user_id, granted_at, expires_at) \
-                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
-                    &[
-                        &id,
+                        &new_id("tfg_"),
                         &org,
                         &ws,
                         &kind,
@@ -2744,35 +2644,26 @@ impl PgStore {
                     ],
                 )
                 .await
-                .map_err(db)?;
-                id
-            }
+                .map_err(db)?,
         };
-        let row = tx
-            .query_one(
-                &format!(
-                    "SELECT {GRANT_COLUMNS} FROM team_file_grants WHERE org_id = $1 AND id = $2"
-                ),
-                &[&org, &id],
-            )
-            .await
-            .map_err(db)?;
-        let grant = grant_from_row(&row)?;
-        if let Some(ctx) = input.audit {
-            let event = make_audit_event(
-                &ctx,
-                org,
-                ws,
-                "workspace.teamFiles.grant.create",
-                serde_json::json!({
-                    "grantId": grant.id,
-                    "resourceKind": grant.resource_kind.as_str(),
-                    "resourceId": grant.resource_id,
-                    "granteeUserId": grant.grantee_user_id,
-                    "permission": grant.permission.as_str(),
-                    "expiresAt": grant.expires_at,
-                }),
-            );
+        self.team_bump_seq(tx, org, ws).await?;
+        grant_from_row(&row)
+    }
+
+    pub(crate) async fn pg_upsert_grant(
+        &self,
+        input: UpsertGrant,
+    ) -> Result<TeamFileGrant, StoreError> {
+        let (org, ws) = (input.org_id.as_str(), input.workspace_id.as_str());
+        let mut client = self.client().await?;
+        let tx = self.scoped(&mut client, org).await?;
+        self.team_files_lock(&tx, org, ws).await?;
+        if !resource_is_live(&tx, org, ws, input.resource_kind, &input.resource_id).await? {
+            return Err(StoreError::NotFound);
+        }
+        let grant = self.pg_grant_in_tx(&tx, &input).await?;
+        if let Some(ctx) = &input.audit {
+            let event = make_audit_event(ctx, org, ws, "workspace.teamFiles.grant.create", granted_event(&grant));
             insert_authorization_audit(&tx, &event).await?;
         }
         tx.commit().await.map_err(db)?;
@@ -2790,6 +2681,7 @@ impl PgStore {
     ) -> Result<TeamFileGrant, StoreError> {
         let mut client = self.client().await?;
         let tx = self.scoped(&mut client, org_id).await?;
+        self.team_files_lock(&tx, org_id, workspace_id).await?;
         let row = tx
             .query_opt(
                 &format!(
@@ -2804,6 +2696,7 @@ impl PgStore {
             .await
             .map_err(db)?
             .ok_or(StoreError::NotFound)?;
+        self.team_bump_seq(&tx, org_id, workspace_id).await?;
         let grant = grant_from_row(&row)?;
         if let Some(ctx) = audit {
             let event = make_audit_event(
@@ -2822,289 +2715,6 @@ impl PgStore {
         }
         tx.commit().await.map_err(db)?;
         Ok(grant)
-    }
-
-    pub(crate) async fn pg_list_access_requests(
-        &self,
-        org_id: &str,
-        workspace_id: &str,
-        requester_only: Option<&str>,
-        status: Option<AccessRequestStatus>,
-    ) -> Result<Vec<TeamFileAccessRequest>, StoreError> {
-        let mut client = self.client().await?;
-        let tx = self.scoped(&mut client, org_id).await?;
-        let status_str = status.map(AccessRequestStatus::as_str);
-        let rows = tx
-            .query(
-                &format!(
-                    "SELECT r.{}, COALESCE(f.path, e.path) AS resolved_path \
-                     FROM team_file_access_requests r \
-                     LEFT JOIN team_file_folders f ON r.resource_kind = 'folder' AND f.id = r.resource_id AND f.org_id = r.org_id \
-                     LEFT JOIN team_file_entries e ON r.resource_kind = 'entry' AND e.id = r.resource_id AND e.org_id = r.org_id \
-                     WHERE r.org_id = $1 AND r.workspace_id = $2 \
-                       AND ($3::text IS NULL OR r.requester_user_id = $3) \
-                       AND ($4::text IS NULL OR r.status = $4) \
-                     ORDER BY r.created_at DESC, r.id ASC",
-                    REQUEST_COLUMNS.replace(", ", ", r.")
-                ),
-                &[&org_id, &workspace_id, &requester_only, &status_str],
-            )
-            .await
-            .map_err(db)?;
-        tx.commit().await.map_err(db)?;
-        rows.iter()
-            .map(|row| request_from_row(row, row.get("resolved_path")))
-            .collect()
-    }
-
-    pub(crate) async fn pg_create_access_request(
-        &self,
-        input: CreateAccessRequest,
-    ) -> Result<TeamFileAccessRequest, StoreError> {
-        let (org, ws) = (input.org_id.as_str(), input.workspace_id.as_str());
-        let mut client = self.client().await?;
-        let tx = self.scoped(&mut client, org).await?;
-        let resource_path: String = match input.resource_kind {
-            TeamFileResourceKind::Folder => tx
-                .query_opt(
-                    "SELECT path FROM team_file_folders \
-                     WHERE org_id = $1 AND workspace_id = $2 AND id = $3 AND trashed_at IS NULL",
-                    &[&org, &ws, &input.resource_id],
-                )
-                .await
-                .map_err(db)?
-                .ok_or(StoreError::NotFound)?
-                .get("path"),
-            TeamFileResourceKind::Entry => tx
-                .query_opt(
-                    "SELECT path FROM team_file_entries \
-                     WHERE org_id = $1 AND workspace_id = $2 AND id = $3 AND trashed_at IS NULL",
-                    &[&org, &ws, &input.resource_id],
-                )
-                .await
-                .map_err(db)?
-                .ok_or(StoreError::NotFound)?
-                .get("path"),
-        };
-        let kind = input.resource_kind.as_str();
-        if let Some(existing) = tx
-            .query_opt(
-                &format!(
-                    "SELECT {REQUEST_COLUMNS} FROM team_file_access_requests \
-                     WHERE org_id = $1 AND workspace_id = $2 AND resource_kind = $3 \
-                       AND resource_id = $4 AND requester_user_id = $5 AND status = 'pending'"
-                ),
-                &[
-                    &org,
-                    &ws,
-                    &kind,
-                    &input.resource_id,
-                    &input.requester_user_id,
-                ],
-            )
-            .await
-            .map_err(db)?
-        {
-            let existing_req = request_from_row(&existing, Some(resource_path))?;
-            return Err(StoreError::Conflict(serde_json::json!({
-                "reason": conflict::ACCESS_REQUEST_EXISTS,
-                "request": existing_req,
-            })));
-        }
-        let id = new_id("tfar_");
-        let perm = input.requested_permission.as_str();
-        tx.execute(
-            "INSERT INTO team_file_access_requests \
-             (id, org_id, workspace_id, resource_kind, resource_id, requester_user_id, \
-              requested_permission, reason, status, created_at, updated_at) \
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'pending',$9,$9)",
-            &[
-                &id,
-                &org,
-                &ws,
-                &kind,
-                &input.resource_id,
-                &input.requester_user_id,
-                &perm,
-                &input.reason,
-                &input.now,
-            ],
-        )
-        .await
-        .map_err(db)?;
-        let row = tx
-            .query_one(
-                &format!("SELECT {REQUEST_COLUMNS} FROM team_file_access_requests WHERE org_id = $1 AND id = $2"),
-                &[&org, &id],
-            )
-            .await
-            .map_err(db)?;
-        let req = request_from_row(&row, Some(resource_path))?;
-        if let Some(ctx) = input.audit {
-            let event = make_audit_event(
-                &ctx,
-                org,
-                ws,
-                "workspace.teamFiles.accessRequest.create",
-                serde_json::json!({
-                    "requestId": req.id,
-                    "resourceKind": req.resource_kind.as_str(),
-                    "resourceId": req.resource_id,
-                    "requestedPermission": req.requested_permission.as_str(),
-                }),
-            );
-            insert_authorization_audit(&tx, &event).await?;
-        }
-        tx.commit().await.map_err(db)?;
-        Ok(req)
-    }
-
-    pub(crate) async fn pg_review_access_request(
-        &self,
-        input: ReviewAccessRequest,
-    ) -> Result<ReviewedAccessRequest, StoreError> {
-        let (org, ws) = (input.org_id.as_str(), input.workspace_id.as_str());
-        let mut client = self.client().await?;
-        let tx = self.scoped(&mut client, org).await?;
-        let row = tx
-            .query_opt(
-                &format!(
-                    "SELECT {REQUEST_COLUMNS} FROM team_file_access_requests \
-                     WHERE org_id = $1 AND workspace_id = $2 AND id = $3 FOR UPDATE"
-                ),
-                &[&org, &ws, &input.request_id],
-            )
-            .await
-            .map_err(db)?
-            .ok_or(StoreError::NotFound)?;
-        let req = request_from_row(&row, None)?;
-        if req.status != AccessRequestStatus::Pending {
-            return Err(StoreError::Conflict(serde_json::json!({
-                "reason": conflict::REVISION_MISMATCH,
-                "request": req,
-            })));
-        }
-        let grant = if input.approve {
-            let perm = input.permission.unwrap_or(req.requested_permission);
-            let kind = req.resource_kind.as_str();
-            let perm_str = perm.as_str();
-            let existing_id: Option<String> = tx
-                .query_opt(
-                    "SELECT id FROM team_file_grants \
-                     WHERE org_id = $1 AND workspace_id = $2 AND resource_kind = $3 \
-                       AND resource_id = $4 AND grantee_user_id = $5 AND revoked_at IS NULL FOR UPDATE",
-                    &[&org, &ws, &kind, &req.resource_id, &req.requester_user_id],
-                )
-                .await
-                .map_err(db)?
-                .map(|r| r.get("id"));
-            let gid = match existing_id {
-                Some(existing) => {
-                    tx.execute(
-                        "UPDATE team_file_grants SET permission = $3, expires_at = $4, \
-                           granted_by_user_id = $5, granted_at = $6 WHERE org_id = $1 AND id = $2",
-                        &[
-                            &org,
-                            &existing,
-                            &perm_str,
-                            &input.expires_at,
-                            &input.reviewer_user_id,
-                            &input.now,
-                        ],
-                    )
-                    .await
-                    .map_err(db)?;
-                    existing
-                }
-                None => {
-                    let gid = new_id("tfg_");
-                    tx.execute(
-                        "INSERT INTO team_file_grants \
-                         (id, org_id, workspace_id, resource_kind, resource_id, grantee_user_id, \
-                          permission, granted_by_user_id, granted_at, expires_at) \
-                         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
-                        &[
-                            &gid,
-                            &org,
-                            &ws,
-                            &kind,
-                            &req.resource_id,
-                            &req.requester_user_id,
-                            &perm_str,
-                            &input.reviewer_user_id,
-                            &input.now,
-                            &input.expires_at,
-                        ],
-                    )
-                    .await
-                    .map_err(db)?;
-                    gid
-                }
-            };
-            let grow = tx
-                .query_one(
-                    &format!("SELECT {GRANT_COLUMNS} FROM team_file_grants WHERE org_id = $1 AND id = $2"),
-                    &[&org, &gid],
-                )
-                .await
-                .map_err(db)?;
-            Some(grant_from_row(&grow)?)
-        } else {
-            None
-        };
-        let status = if input.approve { "approved" } else { "denied" };
-        let gid_ref = grant.as_ref().map(|g| g.id.as_str());
-        tx.execute(
-            "UPDATE team_file_access_requests \
-             SET status = $3, reviewed_by_user_id = $4, reviewed_at = $5, review_note = $6, \
-                 grant_id = $7, updated_at = $5 \
-             WHERE org_id = $1 AND id = $2",
-            &[
-                &org,
-                &req.id,
-                &status,
-                &input.reviewer_user_id,
-                &input.now,
-                &input.note,
-                &gid_ref,
-            ],
-        )
-        .await
-        .map_err(db)?;
-        let updated_row = tx
-            .query_one(
-                &format!("SELECT {REQUEST_COLUMNS} FROM team_file_access_requests WHERE org_id = $1 AND id = $2"),
-                &[&org, &req.id],
-            )
-            .await
-            .map_err(db)?;
-        let updated = request_from_row(&updated_row, None)?;
-        if let Some(ctx) = input.audit {
-            let action = if input.approve {
-                "workspace.teamFiles.accessRequest.approve"
-            } else {
-                "workspace.teamFiles.accessRequest.deny"
-            };
-            let event = make_audit_event(
-                &ctx,
-                org,
-                ws,
-                action,
-                serde_json::json!({
-                    "requestId": updated.id,
-                    "resourceKind": updated.resource_kind.as_str(),
-                    "resourceId": updated.resource_id,
-                    "requesterUserId": updated.requester_user_id,
-                    "grantId": updated.grant_id,
-                }),
-            );
-            insert_authorization_audit(&tx, &event).await?;
-        }
-        tx.commit().await.map_err(db)?;
-        Ok(ReviewedAccessRequest {
-            request: updated,
-            grant,
-        })
     }
 
     pub(crate) async fn pg_search_workspace(
@@ -3298,14 +2908,19 @@ impl PgStore {
                         }
                     };
                     let held: Vec<&TeamFileGrant> = grants.get(workspace_id).into_iter().flatten().collect();
-                    if !resolve_effective_access(actor, &chain, entry_id, &held).can_read() {
+                    let access = resolve_effective_access(actor, &chain, entry_id, &held);
+                    if !access.can_read() {
                         continue;
                     }
                     let (name, path) = candidate.label();
                     let match_field = search_match_field(name, path, needle).unwrap_or("path");
                     let (entry, folder) = match candidate {
-                        SearchCandidate::Entry(entry) => (Some(Box::new(entry)), None),
-                        SearchCandidate::Folder(folder) => (None, Some(folder)),
+                        SearchCandidate::Entry(entry) => {
+                            (Some(Box::new(TeamFileEntry { access: Some(access), ..entry })), None)
+                        }
+                        SearchCandidate::Folder(folder) => {
+                            (None, Some(TeamFileFolder { access: Some(access), ..folder }))
+                        }
                     };
                     hits.push((
                         format!("{prefix}{after}"),
@@ -3544,8 +3159,20 @@ impl PgStore {
         for (grant, workspace_name) in grants {
             let place = (grant.workspace_id.clone(), grant.resource_id.clone());
             let (entry, folder) = match grant.resource_kind {
-                TeamFileResourceKind::Entry => (entries.get(&place).cloned().map(Box::new), None),
-                TeamFileResourceKind::Folder => (None, folders.get(&place).cloned()),
+                TeamFileResourceKind::Entry => (
+                    entries
+                        .get(&place)
+                        .cloned()
+                        .map(|entry| Box::new(TeamFileEntry { access: Some(grant.permission.into()), ..entry })),
+                    None,
+                ),
+                TeamFileResourceKind::Folder => (
+                    None,
+                    folders
+                        .get(&place)
+                        .cloned()
+                        .map(|folder| TeamFileFolder { access: Some(grant.permission.into()), ..folder }),
+                ),
             };
             if entry.is_none() && folder.is_none() {
                 // Selected in the same snapshot, so the row is always here.

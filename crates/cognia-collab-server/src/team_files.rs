@@ -326,6 +326,9 @@ pub struct TeamFileEntry {
     pub created_at: i64,
     pub updated_at: i64,
     pub current_version: TeamFileVersion,
+    /// What the caller may do with it, where the answer is for one caller.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access: Option<TeamFileAccessLevel>,
 }
 
 /// A persistent folder entity in a workspace (ADR-0262 §2 amendment, F09/F11b).
@@ -352,6 +355,9 @@ pub struct TeamFileFolder {
     pub updated_by_user_id: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// What the caller may do with it, where the answer is for one caller.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access: Option<TeamFileAccessLevel>,
 }
 
 /// A version and the holders keeping it from retention.
@@ -417,6 +423,9 @@ pub enum TeamFileListItem {
         restricted: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         can_access: Option<bool>,
+        /// What the caller may do in it; `can_access` is whether they may read.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        access: Option<TeamFileAccessLevel>,
     },
 }
 
@@ -483,6 +492,9 @@ pub struct TeamFileListPage {
     /// True when `sinceSeq` matched `snapshotSeq` and items were omitted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unchanged: bool,
+    /// What the caller may do in the listed place itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access: Option<TeamFileAccessLevel>,
 }
 
 /// ADR-0223's views inside the team-files location, decided on each entry's
@@ -572,6 +584,8 @@ pub mod conflict {
     pub const TOKEN_ALREADY_ISSUED: &str = "token_already_issued";
     /// A pending access request for this resource by the caller already exists.
     pub const ACCESS_REQUEST_EXISTS: &str = "access_request_exists";
+    /// Access was asked for something that is in the Trash or gone by now.
+    pub const RESOURCE_UNAVAILABLE: &str = "resource_unavailable";
 }
 
 // ── Grants, Access Requests, Search & Shared-with-me ─────────────
@@ -658,6 +672,8 @@ pub enum AccessRequestStatus {
     Pending,
     Approved,
     Denied,
+    /// What was asked for was deleted for good before anybody decided.
+    Closed,
 }
 
 impl AccessRequestStatus {
@@ -666,6 +682,7 @@ impl AccessRequestStatus {
             Self::Pending => "pending",
             Self::Approved => "approved",
             Self::Denied => "denied",
+            Self::Closed => "closed",
         }
     }
 
@@ -674,9 +691,21 @@ impl AccessRequestStatus {
             "pending" => Some(Self::Pending),
             "approved" => Some(Self::Approved),
             "denied" => Some(Self::Denied),
+            "closed" => Some(Self::Closed),
             _ => None,
         }
     }
+}
+
+/// What the access a request was given is now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamFileRequestGrant {
+    pub permission: TeamFileGrantPermission,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revoked_at: Option<i64>,
 }
 
 /// An organization member's request for access to a restricted folder or resource.
@@ -687,10 +716,16 @@ pub struct TeamFileAccessRequest {
     #[serde(skip_serializing)]
     pub org_id: String,
     pub workspace_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_name: Option<String>,
     pub resource_kind: TeamFileResourceKind,
     pub resource_id: String,
+    /// Absent once it is gone for good.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resource_path: Option<String>,
+    /// It is in the Trash, so nobody can be let into it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub resource_trashed: bool,
     pub requester_user_id: String,
     pub requested_permission: TeamFileGrantPermission,
     pub reason: String,
@@ -701,8 +736,16 @@ pub struct TeamFileAccessRequest {
     pub reviewed_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review_note: Option<String>,
+    /// What an approval gave, which may not be what was asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub granted_permission: Option<TeamFileGrantPermission>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub granted_expires_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grant_id: Option<String>,
+    /// The access itself as it is now: changed, ended or revoked since.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grant: Option<TeamFileRequestGrant>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -753,7 +796,8 @@ pub struct TeamFileSharedPage {
 }
 
 /// Effective permission level resolved for one actor against one resource.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TeamFileAccessLevel {
     None,
     Read,
@@ -775,6 +819,15 @@ impl TeamFileAccessLevel {
     }
 }
 
+impl From<TeamFileGrantPermission> for TeamFileAccessLevel {
+    fn from(permission: TeamFileGrantPermission) -> Self {
+        match permission {
+            TeamFileGrantPermission::Read => Self::Read,
+            TeamFileGrantPermission::Write => Self::Write,
+        }
+    }
+}
+
 /// Caller identity & workspace standing used by [`resolve_effective_access`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TeamFileActorContext {
@@ -782,6 +835,27 @@ pub struct TeamFileActorContext {
     pub workspace_capability: Option<WorkspaceCapability>,
     pub token_scope: Option<TokenScope>,
     pub now: i64,
+}
+
+/// An actor's level on a resource, and the innermost restricted folder it is
+/// in (or is).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedAccess {
+    pub level: TeamFileAccessLevel,
+    pub restricted: Option<TeamFileFolder>,
+}
+
+/// [`resolve_effective_access`], naming the restriction it judged by.
+pub fn resolve_access(
+    actor: &TeamFileActorContext,
+    folder_chain: &[&TeamFileFolder],
+    entry_id: Option<&str>,
+    grants: &[&TeamFileGrant],
+) -> ResolvedAccess {
+    ResolvedAccess {
+        level: resolve_effective_access(actor, folder_chain, entry_id, grants),
+        restricted: folder_chain.iter().rev().find(|folder| folder.restricted).map(|folder| (*folder).clone()),
+    }
 }
 
 /// Single-source-of-truth authorization check combining workspace roles,
@@ -827,13 +901,7 @@ pub fn resolve_effective_access(
                     }),
             };
             if applies {
-                let perm = match grant.permission {
-                    TeamFileGrantPermission::Read => TeamFileAccessLevel::Read,
-                    TeamFileGrantPermission::Write => TeamFileAccessLevel::Write,
-                };
-                if perm > grant_level {
-                    grant_level = perm;
-                }
+                grant_level = grant_level.max(grant.permission.into());
             }
         }
         baseline.max(grant_level)
@@ -1332,6 +1400,7 @@ mod tests {
             updated_by_user_id: None,
             created_at: 1,
             updated_at: 1,
+            access: None,
         };
         let mk_grant = |kind: TeamFileResourceKind,
                         rid: &str,

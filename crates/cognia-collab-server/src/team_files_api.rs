@@ -51,8 +51,8 @@ use crate::object_layer::{
 };
 use crate::store::StoreError;
 use crate::team_files::{
-    ancestor_keys, generate_token, is_token, new_id, normalize_path, normalize_prefix, token_hash,
-    AccessRequestStatus, ListCursor, PathError, PinHolderKind, Precondition, Retention,
+    generate_token, is_token, new_id, normalize_path, normalize_prefix, token_hash,
+    AccessRequestStatus, ListCursor, PathError, PinHolderKind, Precondition, ResolvedAccess, Retention,
     TeamFileAccessLevel, TeamFileAccessRequest, TeamFileActorContext, TeamFileEntry,
     TeamFileFolder, TeamFileGrant, TeamFileGrantPermission, TeamFileResourceKind,
     TeamFileSearchPage, TeamFileSettingsRow, TeamFileSharedPage, TeamFileToken, TeamFileVersion,
@@ -65,6 +65,7 @@ use crate::team_files_acl::{
     ReviewAccessRequest, ReviewedAccessRequest, SearchOrgQuery, SearchWorkspaceQuery,
     TrashFolderById, UpdateFolder, UpsertGrant,
 };
+use crate::team_files_requests::AccessRequestFilter;
 use crate::team_files_store::{
     AuditContext, CommitAuth, CommitUpload, FolderTrashed, ListQuery, MoveEntry, MoveFolder,
     NewPin, NewToken, PromoteVersion, PutSettings, UploadIntent, UploadSource, VersionsPage,
@@ -135,6 +136,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/v1/orgs/{org_id}/team-files/shared-with-me",
             get(shared_with_me),
+        )
+        .route(
+            "/v1/orgs/{org_id}/team-files/access-requests",
+            get(list_org_access_requests),
         )
         .route(
             "/v1/orgs/{org_id}/team-files/recipients",
@@ -215,6 +220,9 @@ pub(crate) enum TeamFailure {
         reason: &'static str,
         resource_kind: TeamFileResourceKind,
         resource_id: String,
+        /// Where it is: the folder that is restricted, which may be above what
+        /// was opened.
+        resource_path: Option<String>,
     },
     Hidden,
     BadRequest(String),
@@ -271,6 +279,7 @@ impl IntoResponse for TeamFailure {
                 reason,
                 resource_kind,
                 resource_id,
+                resource_path,
             } => (
                 StatusCode::FORBIDDEN,
                 serde_json::json!({
@@ -278,6 +287,7 @@ impl IntoResponse for TeamFailure {
                     "reason": reason,
                     "resourceKind": resource_kind.as_str(),
                     "resourceId": resource_id,
+                    "resourcePath": resource_path,
                     "canRequestAccess": true,
                 }),
             ),
@@ -650,58 +660,40 @@ async fn require_org_person(
     ))
 }
 
-async fn find_deepest_restricted_folder(
-    state: &AppState,
-    org_id: &str,
-    workspace_id: &str,
-    target_key: &str,
-    include_self: bool,
-) -> Result<Option<TeamFileFolder>> {
-    let mut keys = ancestor_keys(target_key);
-    if include_self && !target_key.is_empty() {
-        keys.push(target_key.to_owned());
-    }
-    for key in keys.into_iter().rev() {
-        if let Some(folder) = state
-            .team_file_store
-            .folder_at(org_id, workspace_id, &key)
-            .await?
-        {
-            if folder.restricted {
-                return Ok(Some(folder));
-            }
-        }
-    }
-    Ok(None)
-}
-
-async fn deny_access_for_path(
-    state: &AppState,
-    org_id: &str,
-    workspace_id: &str,
-    target_key: &str,
-    include_self_as_folder: bool,
+/// Refuse unless `resolved` reaches `needed`, saying no more than the caller
+/// may know. `entry_id` names what was asked for when it is an entry.
+fn require_level(
     actor: &ResolvedActor,
-    got: TeamFileAccessLevel,
+    resolved: ResolvedAccess,
     needed: TeamFileAccessLevel,
-) -> TeamFailure {
-    if actor.workspace_capability.is_none() && got == TeamFileAccessLevel::None {
-        return TeamFailure::Hidden;
+    entry_id: Option<&str>,
+) -> Result<TeamFileAccessLevel> {
+    if resolved.level >= needed {
+        return Ok(resolved.level);
+    }
+    if actor.workspace_capability.is_none() && resolved.level == TeamFileAccessLevel::None {
+        return Err(TeamFailure::Hidden);
     }
     if actor.token_scope == Some(TokenScope::Read) && needed.can_write() {
-        return TeamFailure::Forbidden(Some("token_scope"));
+        return Err(TeamFailure::Forbidden(Some("token_scope")));
     }
-    if let Ok(Some(restricted)) =
-        find_deepest_restricted_folder(state, org_id, workspace_id, target_key, include_self_as_folder)
-            .await
-    {
-        return TeamFailure::ResourceDenied {
+    if let Some(folder) = resolved.restricted {
+        return Err(TeamFailure::ResourceDenied {
             reason: "restricted_folder",
             resource_kind: TeamFileResourceKind::Folder,
-            resource_id: restricted.id,
-        };
+            resource_id: folder.id,
+            resource_path: Some(folder.path),
+        });
     }
-    TeamFailure::Forbidden(None)
+    match entry_id {
+        Some(entry_id) if actor.workspace_capability.is_none() => Err(TeamFailure::ResourceDenied {
+            reason: "access_denied",
+            resource_kind: TeamFileResourceKind::Entry,
+            resource_id: entry_id.to_owned(),
+            resource_path: None,
+        }),
+        _ => Err(TeamFailure::Forbidden(None)),
+    }
 }
 
 async fn require_path_access(
@@ -713,30 +705,28 @@ async fn require_path_access(
     actor: &ResolvedActor,
     needed: TeamFileAccessLevel,
 ) -> Result<TeamFileAccessLevel> {
-    let level = state
+    let resolved = state
         .team_file_store
-        .effective_access_for_path(
-            org_id,
-            workspace_id,
-            target_key,
-            include_self_as_folder,
-            &actor.context(),
-        )
+        .path_access(org_id, workspace_id, target_key, include_self_as_folder, &actor.context())
         .await?;
-    if level < needed {
-        return Err(deny_access_for_path(
-            state,
-            org_id,
-            workspace_id,
-            target_key,
-            include_self_as_folder,
-            actor,
-            level,
-            needed,
-        )
-        .await);
+    require_level(actor, resolved, needed, None)
+}
+
+/// The caller's access to an entry or a folder, live or in the Trash.
+async fn access_to(
+    state: &AppState,
+    org_id: &str,
+    workspace_id: &str,
+    kind: TeamFileResourceKind,
+    id: &str,
+    actor: &ResolvedActor,
+) -> Result<ResolvedAccess> {
+    let (files, context) = (&state.team_file_store, actor.context());
+    match kind {
+        TeamFileResourceKind::Entry => files.entry_access(org_id, workspace_id, id, &context).await?,
+        TeamFileResourceKind::Folder => files.folder_access(org_id, workspace_id, id, &context).await?,
     }
-    Ok(level)
+    .ok_or(TeamFailure::Hidden)
 }
 
 async fn require_entry_access(
@@ -747,42 +737,8 @@ async fn require_entry_access(
     actor: &ResolvedActor,
     needed: TeamFileAccessLevel,
 ) -> Result<TeamFileAccessLevel> {
-    let Some(level) = state
-        .team_file_store
-        .effective_access_for_entry(org_id, workspace_id, entry_id, &actor.context())
-        .await?
-    else {
-        return Err(TeamFailure::Hidden);
-    };
-    if level < needed {
-        if actor.workspace_capability.is_none() && level == TeamFileAccessLevel::None {
-            return Err(TeamFailure::Hidden);
-        }
-        if actor.token_scope == Some(TokenScope::Read) && needed.can_write() {
-            return Err(TeamFailure::Forbidden(Some("token_scope")));
-        }
-        if let Ok(entry) = state.team_file_store.entry(org_id, workspace_id, entry_id).await {
-            if let Ok(Some(restricted)) =
-                find_deepest_restricted_folder(state, org_id, workspace_id, &entry.path_key, false)
-                    .await
-            {
-                return Err(TeamFailure::ResourceDenied {
-                    reason: "restricted_folder",
-                    resource_kind: TeamFileResourceKind::Folder,
-                    resource_id: restricted.id,
-                });
-            }
-        }
-        if actor.workspace_capability.is_none() {
-            return Err(TeamFailure::ResourceDenied {
-                reason: "access_denied",
-                resource_kind: TeamFileResourceKind::Entry,
-                resource_id: entry_id.to_owned(),
-            });
-        }
-        return Err(TeamFailure::Forbidden(None));
-    }
-    Ok(level)
+    let resolved = access_to(state, org_id, workspace_id, TeamFileResourceKind::Entry, entry_id, actor).await?;
+    require_level(actor, resolved, needed, Some(entry_id))
 }
 
 async fn require_folder_access(
@@ -793,35 +749,8 @@ async fn require_folder_access(
     actor: &ResolvedActor,
     needed: TeamFileAccessLevel,
 ) -> Result<TeamFileAccessLevel> {
-    let Some(level) = state
-        .team_file_store
-        .effective_access_for_folder(org_id, workspace_id, folder_id, &actor.context())
-        .await?
-    else {
-        return Err(TeamFailure::Hidden);
-    };
-    if level < needed {
-        if actor.workspace_capability.is_none() && level == TeamFileAccessLevel::None {
-            return Err(TeamFailure::Hidden);
-        }
-        if actor.token_scope == Some(TokenScope::Read) && needed.can_write() {
-            return Err(TeamFailure::Forbidden(Some("token_scope")));
-        }
-        if let Ok(Some(folder)) = state.team_file_store.folder(org_id, workspace_id, folder_id).await {
-            if let Ok(Some(restricted)) =
-                find_deepest_restricted_folder(state, org_id, workspace_id, &folder.path_key, true)
-                    .await
-            {
-                return Err(TeamFailure::ResourceDenied {
-                    reason: "restricted_folder",
-                    resource_kind: TeamFileResourceKind::Folder,
-                    resource_id: restricted.id,
-                });
-            }
-        }
-        return Err(TeamFailure::Forbidden(None));
-    }
-    Ok(level)
+    let resolved = access_to(state, org_id, workspace_id, TeamFileResourceKind::Folder, folder_id, actor).await?;
+    require_level(actor, resolved, needed, None)
 }
 
 /// The org's file-sharing policy, as it governs team files.
@@ -894,6 +823,7 @@ struct ListParams {
     view: TeamFileView,
     cursor: Option<String>,
     since_seq: Option<i64>,
+    since_access: Option<TeamFileAccessLevel>,
     limit: Option<usize>,
 }
 
@@ -943,6 +873,7 @@ async fn list(
                 actor: Some(actor_ctx),
                 cursor,
                 since_seq: params.since_seq,
+                since_access: params.since_access,
                 limit,
             })
             .await?,
@@ -964,7 +895,7 @@ async fn lookup(
 ) -> Result<Json<TeamFileEntry>> {
     let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::Either).await?;
     let path = normalize_path(&params.path)?;
-    require_path_access(
+    let access = require_path_access(
         &state,
         &org_id,
         &workspace_id,
@@ -974,12 +905,11 @@ async fn lookup(
         TeamFileAccessLevel::Read,
     )
     .await?;
-    Ok(Json(
-        state
-            .team_file_store
-            .entry_at(&org_id, &workspace_id, &path.key)
-            .await?,
-    ))
+    let entry = state
+        .team_file_store
+        .entry_at(&org_id, &workspace_id, &path.key)
+        .await?;
+    Ok(Json(TeamFileEntry { access: Some(access), ..entry }))
 }
 
 async fn get_entry(
@@ -988,7 +918,7 @@ async fn get_entry(
     headers: HeaderMap,
 ) -> Result<Json<TeamFileEntry>> {
     let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::Either).await?;
-    require_entry_access(
+    let access = require_entry_access(
         &state,
         &org_id,
         &workspace_id,
@@ -997,12 +927,11 @@ async fn get_entry(
         TeamFileAccessLevel::Read,
     )
     .await?;
-    Ok(Json(
-        state
-            .team_file_store
-            .entry(&org_id, &workspace_id, &entry_id)
-            .await?,
-    ))
+    let entry = state
+        .team_file_store
+        .entry(&org_id, &workspace_id, &entry_id)
+        .await?;
+    Ok(Json(TeamFileEntry { access: Some(access), ..entry }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1891,18 +1820,21 @@ async fn restore(
     require_enabled(&state, &org_id).await?;
     let Json(body) = body.unwrap_or_default();
     let to = body.path.as_deref().map(normalize_path).transpose()?;
-    if let Some(target) = &to {
-        require_path_access(
-            &state,
-            &org_id,
-            &workspace_id,
-            &target.key,
-            false,
-            &caller,
-            TeamFileAccessLevel::Write,
-        )
-        .await?;
-    }
+    // Where it lands may be restricted by now, its own old place included.
+    let target_key = match &to {
+        Some(target) => target.key.clone(),
+        None => state.team_file_store.entry(&org_id, &workspace_id, &entry_id).await?.path_key,
+    };
+    require_path_access(
+        &state,
+        &org_id,
+        &workspace_id,
+        &target_key,
+        false,
+        &caller,
+        TeamFileAccessLevel::Write,
+    )
+    .await?;
     let entry = state
         .team_file_store
         .restore(
@@ -2014,15 +1946,10 @@ async fn trash(
     Query(params): Query<TrashParams>,
     headers: HeaderMap,
 ) -> Result<Json<crate::team_files_store::TrashPage>> {
-    principal(
-        &state,
-        &headers,
-        &org_id,
-        &workspace_id,
-        WorkspaceCapability::Read,
-        Bearer::Either,
-    )
-    .await?;
+    let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::Either).await?;
+    if caller.workspace_capability.is_none() {
+        return Err(TeamFailure::Hidden);
+    }
     let cursor = match params.cursor.as_deref() {
         None => None,
         Some(cursor) => {
@@ -2040,7 +1967,7 @@ async fn trash(
     Ok(Json(
         state
             .team_file_store
-            .trash(&org_id, &workspace_id, cursor, limit)
+            .trash(&org_id, &workspace_id, &caller.context(), cursor, limit)
             .await?,
     ))
 }
@@ -2705,18 +2632,24 @@ async fn restore_folder(
     require_enabled(&state, &org_id).await?;
     let Json(body) = body.unwrap_or_default();
     let target_path = body.path.as_deref().map(normalize_path).transpose()?;
-    if let Some(target) = &target_path {
-        require_path_access(
-            &state,
-            &org_id,
-            &workspace_id,
-            &target.key,
-            true,
-            &caller,
-            TeamFileAccessLevel::Write,
-        )
-        .await?;
-    }
+    // Where it lands may be restricted by now, its own old place included.
+    let target_key = match &target_path {
+        Some(target) => target.key.clone(),
+        None => {
+            let folder = state.team_file_store.folder(&org_id, &workspace_id, &folder_id).await?;
+            folder.ok_or(TeamFailure::Hidden)?.path_key
+        }
+    };
+    require_path_access(
+        &state,
+        &org_id,
+        &workspace_id,
+        &target_key,
+        true,
+        &caller,
+        TeamFileAccessLevel::Write,
+    )
+    .await?;
     let restored = state
         .team_file_store
         .restore_folder(RestoreFolder {
@@ -2836,8 +2769,7 @@ struct ResourceAccessParams {
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ResourceAccess {
-    /// `read`, `write` or `manage`.
-    access: &'static str,
+    access: TeamFileAccessLevel,
     /// May grant somebody access to it ([`require_share`]).
     can_share: bool,
     /// May revoke any grant on it, review requests and restrict it. Anyone may
@@ -2857,86 +2789,27 @@ async fn resource_access(
 ) -> Result<Json<ResourceAccess>> {
     let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::PersonOnly).await?;
     let (kind, id) = (params.resource_kind, params.resource_id.as_str());
-    let level = match kind {
-        TeamFileResourceKind::Entry => {
-            require_entry_access(&state, &org_id, &workspace_id, id, &caller, TeamFileAccessLevel::Read).await?
-        }
-        TeamFileResourceKind::Folder => {
-            require_folder_access(&state, &org_id, &workspace_id, id, &caller, TeamFileAccessLevel::Read).await?
-        }
-    };
-    let enabled = require_enabled(&state, &org_id).await.is_ok();
-    let can_share = enabled
-        && match require_share(&state, &org_id, &workspace_id, kind, id, &caller).await {
-            Ok(()) => true,
-            Err(TeamFailure::Forbidden(_) | TeamFailure::ResourceDenied { .. }) => false,
-            Err(error) => return Err(error),
-        };
-    let restricted = restricted_folder_of(&state, &org_id, &workspace_id, kind, id).await?;
+    let resolved = access_to(&state, &org_id, &workspace_id, kind, id, &caller).await?;
+    let entry_id = (kind == TeamFileResourceKind::Entry).then_some(id);
+    let access = require_level(&caller, resolved.clone(), TeamFileAccessLevel::Read, entry_id)?;
+    let can_share = require_enabled(&state, &org_id).await.is_ok()
+        && require_share(&caller, resolved.clone(), entry_id).is_ok();
     Ok(Json(ResourceAccess {
-        access: match level {
-            TeamFileAccessLevel::Manage => "manage",
-            TeamFileAccessLevel::Write => "write",
-            TeamFileAccessLevel::Read | TeamFileAccessLevel::None => "read",
-        },
+        access,
         can_share,
         can_manage: caller.is_maintainer(),
-        restricted_folder_id: restricted.map(|folder| folder.id),
+        restricted_folder_id: resolved.restricted.map(|folder| folder.id),
     }))
-}
-
-/// The innermost restricted folder a resource is in, or is.
-async fn restricted_folder_of(
-    state: &AppState,
-    org_id: &str,
-    workspace_id: &str,
-    kind: TeamFileResourceKind,
-    resource_id: &str,
-) -> Result<Option<TeamFileFolder>> {
-    let (path_key, include_self) = match kind {
-        TeamFileResourceKind::Folder => {
-            let folder = state
-                .team_file_store
-                .folder(org_id, workspace_id, resource_id)
-                .await?
-                .ok_or(TeamFailure::Hidden)?;
-            (folder.path_key, true)
-        }
-        TeamFileResourceKind::Entry => {
-            let entry = state.team_file_store.entry(org_id, workspace_id, resource_id).await?;
-            (entry.path_key, false)
-        }
-    };
-    find_deepest_restricted_folder(state, org_id, workspace_id, &path_key, include_self).await
 }
 
 /// May the caller give somebody access to this resource? Under a restricted
 /// folder only a Maintainer may; elsewhere anyone who can write it (a Member
 /// or a Maintainer).
-async fn require_share(
-    state: &AppState,
-    org_id: &str,
-    workspace_id: &str,
-    kind: TeamFileResourceKind,
-    resource_id: &str,
-    caller: &ResolvedActor,
-) -> Result<()> {
-    if restricted_folder_of(state, org_id, workspace_id, kind, resource_id).await?.is_some() {
-        return if caller.is_maintainer() {
-            Ok(())
-        } else {
-            Err(TeamFailure::Forbidden(Some("maintainer_required")))
-        };
+fn require_share(caller: &ResolvedActor, resolved: ResolvedAccess, entry_id: Option<&str>) -> Result<()> {
+    if resolved.restricted.is_some() && !caller.is_maintainer() && resolved.level.can_read() {
+        return Err(TeamFailure::Forbidden(Some("maintainer_required")));
     }
-    match kind {
-        TeamFileResourceKind::Folder => {
-            require_folder_access(state, org_id, workspace_id, resource_id, caller, TeamFileAccessLevel::Write).await?
-        }
-        TeamFileResourceKind::Entry => {
-            require_entry_access(state, org_id, workspace_id, resource_id, caller, TeamFileAccessLevel::Write).await?
-        }
-    };
-    Ok(())
+    require_level(caller, resolved, TeamFileAccessLevel::Write, entry_id).map(drop)
 }
 
 #[derive(Debug, Deserialize)]
@@ -2981,15 +2854,10 @@ async fn upsert_grant(
             ));
         }
     }
-    require_share(
-        &state,
-        &org_id,
-        &workspace_id,
-        body.resource_kind,
-        &body.resource_id,
-        &caller,
-    )
-    .await?;
+    let resolved =
+        access_to(&state, &org_id, &workspace_id, body.resource_kind, &body.resource_id, &caller).await?;
+    let entry_id = (body.resource_kind == TeamFileResourceKind::Entry).then_some(body.resource_id.as_str());
+    require_share(&caller, resolved, entry_id)?;
     let audit = caller.audit(&state, &headers);
     let grant = state
         .team_file_store
@@ -3056,12 +2924,67 @@ async fn list_access_requests(
     headers: HeaderMap,
 ) -> Result<Json<Vec<TeamFileAccessRequest>>> {
     let caller = resolve_actor(&state, &headers, &org_id, &workspace_id, Bearer::PersonOnly).await?;
-    let requester_only = (!caller.is_maintainer()).then_some(caller.user_id.as_str());
-    let requests = state
-        .team_file_store
-        .list_access_requests(&org_id, &workspace_id, requester_only, params.status)
-        .await?;
-    Ok(Json(requests))
+    let filter = AccessRequestFilter {
+        requester_user_id: (!caller.is_maintainer()).then_some(caller.user_id),
+        workspace_ids: Some(vec![workspace_id]),
+        status: params.status,
+        oldest_first: false,
+    };
+    Ok(Json(state.team_file_store.access_requests(&org_id, &filter).await?))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OrgAccessRequestsParams {
+    /// The caller's own requests, instead of those waiting for them.
+    #[serde(default)]
+    mine: bool,
+    status: Option<AccessRequestStatus>,
+    cursor: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OrgAccessRequests {
+    requests: Vec<TeamFileAccessRequest>,
+    total: i64,
+    next_cursor: Option<String>,
+}
+
+/// Requests across the organization: the caller's own, newest first, or those
+/// of the workspaces they maintain, longest waiting first.
+async fn list_org_access_requests(
+    State(state): State<AppState>,
+    Path(org_id): Path<String>,
+    Query(params): Query<OrgAccessRequestsParams>,
+    headers: HeaderMap,
+) -> Result<Json<OrgAccessRequests>> {
+    let (user_id, _, org_role) = require_org_person(&state, &headers, &org_id).await?;
+    let after = crate::paging::decode(params.cursor.as_deref())
+        .map_err(|_| TeamFailure::BadRequest("cursor is not one this server issued".into()))?;
+    let mut filter = AccessRequestFilter { status: params.status, ..Default::default() };
+    if params.mine {
+        filter.requester_user_id = Some(user_id);
+    } else {
+        filter.oldest_first = true;
+        let manages = |role| {
+            resolve_workspace_access(org_role, role)
+                .is_some_and(|access| access.capability == WorkspaceCapability::Manage)
+        };
+        // An organization role that maintains every workspace needs no list.
+        if !manages(None) {
+            let seats = state.store.list_workspace_memberships(&org_id, &user_id).await?;
+            filter.workspace_ids = Some(
+                seats.into_iter().filter(|seat| manages(Some(seat.role))).map(|seat| seat.workspace_id).collect(),
+            );
+        }
+    }
+    let page = state.team_file_store.access_request_page(&org_id, &filter, after.as_ref()).await?;
+    Ok(Json(OrgAccessRequests {
+        requests: page.requests,
+        total: page.total,
+        next_cursor: page.next.as_ref().map(crate::paging::encode),
+    }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -3320,21 +3243,12 @@ async fn list_recipients(
     headers: HeaderMap,
 ) -> Result<Json<Vec<RecipientView>>> {
     let _ = require_org_person(&state, &headers, &org_id).await?;
-    let people = state.store.org_member_names(&org_id, 500).await?;
-    let needle = params
-        .q
-        .as_deref()
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty());
     let limit = params.limit.unwrap_or(50).clamp(1, 200);
-    let matched: Vec<RecipientView> = people
+    let matched = state
+        .store
+        .find_org_people(&org_id, params.q.as_deref().unwrap_or_default().trim(), limit)
+        .await?
         .into_iter()
-        .filter(|p| {
-            needle.as_ref().is_none_or(|n| {
-                p.display_name.to_lowercase().contains(n) || p.user_id.to_lowercase().contains(n)
-            })
-        })
-        .take(limit)
         .map(|p| RecipientView {
             user_id: p.user_id,
             display_name: p.display_name,
