@@ -3,10 +3,11 @@
  * branch}`. They drive the same Source Control backend the panel uses
  * (`lib/git/commands`), so automation flows can commit and push the same way a
  * user would. The repo path comes from `repoPath`, else the node's or the run's
- * workspace, else the folder open in the Source Control panel.
+ * workspace.
  */
 
 import {
+  gitBranches,
   gitCheckoutBranch,
   gitCommit,
   gitCreateBranch,
@@ -14,6 +15,7 @@ import {
   gitStage,
 } from "@/lib/git/commands"
 import { registerNodeExecutor } from "../registry"
+import { nonRetryable } from "../shared/executor-support"
 import { boolParam, pathsParam, resolveRepo, strParam } from "./repo-target"
 import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
@@ -63,14 +65,16 @@ registerNodeExecutor({
     if (!name) throw new Error("action.git.branch: name is required")
     const checkout = boolParam(ctx.params, "checkout") ?? true
     const from = strParam(ctx.params, "from")
-    // Create the branch (optionally checking it out). If it already exists and
-    // we only want to switch, fall back to a plain checkout.
-    try {
-      await gitCreateBranch(repo, name, checkout, from)
-    } catch (err) {
-      if (checkout) await gitCheckoutBranch(repo, name)
-      else throw err
+    const exists = (await gitBranches(repo)).some((it) => !it.isRemote && it.name === name)
+    if (exists && from) {
+      // Switching to it would hand the flow a branch that starts elsewhere.
+      throw nonRetryable(
+        `action.git.branch: ${name} already exists, so it was not created from ${from}. ` +
+          `Leave 'from' empty to switch to the existing branch.`
+      )
     }
-    return { output: { repoPath: repo, branch: name, checkedOut: checkout } }
+    if (exists && checkout) await gitCheckoutBranch(repo, name)
+    else await gitCreateBranch(repo, name, checkout, from)
+    return { output: { repoPath: repo, branch: name, checkedOut: checkout, created: !exists } }
   },
 })

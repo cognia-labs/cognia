@@ -40,10 +40,12 @@ jest.mock("@/lib/db/twin-sources", () => ({
 jest.mock("@/lib/db/twin-jobs", () => ({
   createTwinJob: jest.fn(async () => ({ id: "tj_1" })),
 }))
-const mockWorkspacePrimaryRoot = jest.fn(async (_id: string): Promise<string | undefined> => "/ws")
+const mockFindWorkspace = jest.fn(
+  async (_id: string): Promise<{ folder?: string } | undefined> => ({ folder: "/ws" })
+)
 jest.mock("../files/root", () => ({
   ...jest.requireActual("../files/root"),
-  workspacePrimaryRoot: (id: string) => mockWorkspacePrimaryRoot(id),
+  findWorkspace: (id: string) => mockFindWorkspace(id),
 }))
 import "."
 import { listSkillsByIds } from "@/lib/db/skills"
@@ -105,9 +107,11 @@ it("runs a plugin tool in the run's workspace, never the one on screen", async (
   }
 
   await expect(run("project-1")).resolves.toMatchObject({ workspaceRoot: "/ws" })
-  expect(mockWorkspacePrimaryRoot).toHaveBeenCalledWith("project-1")
-  mockWorkspacePrimaryRoot.mockResolvedValueOnce(undefined)
+  expect(mockFindWorkspace).toHaveBeenCalledWith("project-1")
+  mockFindWorkspace.mockResolvedValueOnce({ folder: undefined })
   await expect(run("folderless")).resolves.toMatchObject({ workspaceRoot: null })
+  mockFindWorkspace.mockResolvedValueOnce(undefined)
+  await expect(run("gone")).resolves.toMatchObject({ workspaceRoot: null })
   await expect(run()).resolves.not.toHaveProperty("workspaceRoot")
 })
 

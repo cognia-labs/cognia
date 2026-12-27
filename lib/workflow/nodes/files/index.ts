@@ -26,12 +26,15 @@ import {
   copyWorkspaceEntry,
   createWorkspaceDir,
   deleteWorkspaceEntry,
+  isWorkspaceFileConflict,
   listWorkspaceDir,
   readWorkspaceFile,
+  readWorkspaceFileVersioned,
   renameWorkspaceEntry,
   searchWorkspaceContent,
   statWorkspaceFile,
   writeWorkspaceFile,
+  writeWorkspaceFileChecked,
 } from "@/lib/files/workspace-fs"
 import {
   WALK_CEILING_MAX_ENTRIES,
@@ -281,6 +284,48 @@ registerNodeExecutor({
 
 // ── Writes ──────────────────────────────────────────────────────────────────
 
+/**
+ * Add `content` to the end of a file. The Host has no append of its own, but it
+ * can refuse to replace a file that is no longer the one that was read, so
+ * whoever loses that race reads again. Every loss means another write landed,
+ * so appenders cannot hold each other up.
+ */
+async function appendToFile(
+  ctx: StepExecutionContext,
+  root: string,
+  relPath: string,
+  content: string
+): Promise<{ byteLength: number; previousBytes: number }> {
+  for (;;) {
+    ctx.signal.throwIfAborted()
+    const stat = await statWorkspaceFile(root, relPath)
+    if (stat.exists && stat.isDir) {
+      throw nonRetryable(`action.fs.write: ${relPath} is a directory`)
+    }
+    if (stat.exists && stat.size > FS_READ_CEILING_BYTES) {
+      throw nonRetryable(
+        `action.fs.write: cannot append to ${relPath}, it is ${stat.size} bytes and ` +
+          `append has to read the file first (ceiling ${FS_READ_CEILING_BYTES}).`
+      )
+    }
+    const base = stat.exists
+      ? await readWorkspaceFileVersioned(root, relPath, FS_READ_CEILING_BYTES)
+      : undefined
+    try {
+      const { size } = await writeWorkspaceFileChecked(
+        root,
+        relPath,
+        (base?.content ?? "") + content,
+        base ? { expectedSha256: base.sha256 } : { expectAbsent: true }
+      )
+      return { byteLength: size, previousBytes: base?.size ?? 0 }
+    } catch (err) {
+      if (!isWorkspaceFileConflict(err)) throw err
+      ctx.log("info", `${relPath} changed while appending to it; reading it again`)
+    }
+  }
+}
+
 registerNodeExecutor({
   kind: "action.fs.write",
   typeVersion: 1,
@@ -292,47 +337,14 @@ registerNodeExecutor({
     if (content === undefined) throw nonRetryable("action.fs.write requires 'content'")
     const writeMode = p.mode === "append" ? "append" : "overwrite"
 
-    let next = content
-    let previousBytes = 0
-    if (writeMode === "append") {
-      // There is no atomic append on this seam, so append is read-concat-write
-      // and the node says so in its description rather than implying otherwise.
-      const stat = await statWorkspaceFile(root, relPath)
-      if (stat.exists && stat.isDir) {
-        throw nonRetryable(`action.fs.write: ${relPath} is a directory`)
-      }
-      if (stat.exists) {
-        if (stat.size > FS_READ_CEILING_BYTES) {
-          throw nonRetryable(
-            `action.fs.write: cannot append to ${relPath}, it is ${stat.size} bytes and ` +
-              `append has to read the file first (ceiling ${FS_READ_CEILING_BYTES}).`
-          )
-        }
-        try {
-          const existing = await readWorkspaceFile(root, relPath, FS_READ_CEILING_BYTES)
-          previousBytes = stat.size
-          next = existing + content
-        } catch (err) {
-          translateHostRefusal(err, "action.fs.write")
-        }
-      }
-    }
-
+    let written = { byteLength: new TextEncoder().encode(content).length, previousBytes: 0 }
     try {
-      await writeWorkspaceFile(root, relPath, next)
+      if (writeMode === "append") written = await appendToFile(ctx, root, relPath, content)
+      else await writeWorkspaceFile(root, relPath, content)
     } catch (err) {
       translateHostRefusal(err, "action.fs.write")
     }
-    return {
-      output: {
-        root,
-        rootMode: mode,
-        relPath,
-        mode: writeMode,
-        byteLength: next.length,
-        previousBytes,
-      },
-    }
+    return { output: { root, rootMode: mode, relPath, mode: writeMode, ...written } }
   },
 })
 

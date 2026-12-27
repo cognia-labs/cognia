@@ -1,19 +1,13 @@
 import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 
-let mockRootDir: string | null = "/panel-folder"
-jest.mock("@/stores/git/git-store", () => ({
-  useGitStore: { getState: () => ({ rootDir: mockRootDir }) },
-}))
+let mockGit = true
+jest.mock("@/lib/git/commands", () => ({ hasGitBridge: () => mockGit }))
 
 let mockProjects: Record<string, unknown> = {}
-let projectsThrows = false
 jest.mock("@/lib/db/schema", () => ({
   getDb: () => ({
     projects: {
-      get: async (id: string) => {
-        if (projectsThrows) throw new Error("no database on this host")
-        return mockProjects[id]
-      },
+      get: async (id: string) => mockProjects[id],
     },
   }),
 }))
@@ -25,9 +19,8 @@ function ctx(params: Record<string, unknown>, projectId?: string): StepExecution
 }
 
 beforeEach(() => {
-  mockRootDir = "/panel-folder"
+  mockGit = true
   mockProjects = {}
-  projectsThrows = false
 })
 
 describe("param readers", () => {
@@ -57,9 +50,7 @@ describe("resolveRepo", () => {
     expect(await resolveRepo(ctx({ repoPath: "/explicit" }, "w1"))).toBe("/explicit")
   })
 
-  it("prefers the run's workspace over the folder open in the panel", async () => {
-    // The panel is somebody looking at something else. It is not a statement
-    // about this run, and for a scheduled run there is no panel at all.
+  it("uses the folder of the run's workspace", async () => {
     mockProjects.w1 = { roots: [{ path: "/workspace", isPrimary: true }] }
     expect(await resolveRepo(ctx({}, "w1"))).toBe("/workspace")
   })
@@ -70,36 +61,33 @@ describe("resolveRepo", () => {
     expect(await resolveRepo(ctx({ projectId: "w2" }, "w1"))).toBe("/node-workspace")
   })
 
-  it("still honours the panel for an editor run with no workspace", async () => {
-    expect(await resolveRepo(ctx({}))).toBe("/panel-folder")
+  it("fails on a workspace that is not here instead of picking another folder", async () => {
+    // The run's own workspace exists, and is still not where the node pointed.
+    mockProjects.w1 = { roots: [{ path: "/workspace", isPrimary: true }] }
+    await expect(resolveRepo(ctx({ projectId: "deleted" }, "w1"))).rejects.toMatchObject({
+      message: expect.stringMatching(/deleted is not on this Host/),
+      retryable: false,
+    })
+    await expect(resolveRepo(ctx({}, "deleted"))).rejects.toThrow(/not on this Host/)
   })
 
-  it("falls through an unknown workspace instead of failing early", async () => {
-    expect(await resolveRepo(ctx({}, "deleted"))).toBe("/panel-folder")
+  it.each([[[]], [[{ path: "   ", isPrimary: true }]]])(
+    "names the workspace when it has no folder (%j)",
+    async (roots) => {
+      mockProjects.w1 = { roots }
+      await expect(resolveRepo(ctx({}, "w1"))).rejects.toThrow(/workspace w1 has no folder/)
+    }
+  )
+
+  it("says what to set when the run has no workspace", async () => {
+    await expect(resolveRepo(ctx({}))).rejects.toThrow(/Set repoPath, or run in a workspace/)
   })
 
-  it("falls through when there is no database at all", async () => {
-    // A remote step broker or a test harness has no Dexie; that is a reason to
-    // try the next rung, not to fail the node.
-    projectsThrows = true
-    expect(await resolveRepo(ctx({}, "w1"))).toBe("/panel-folder")
-  })
-
-  it("ignores a workspace root that is only whitespace", async () => {
-    mockProjects.w1 = { roots: [{ path: "   ", isPrimary: true }] }
-    expect(await resolveRepo(ctx({}, "w1"))).toBe("/panel-folder")
-  })
-
-  it("fails with a message a headless run can act on", async () => {
-    // The previous message told the user to open a folder in Source Control,
-    // which is not something a scheduled run on a server can do.
-    mockRootDir = null
-    await expect(resolveRepo(ctx({}))).rejects.toThrow(/bind the run to a workspace/)
-  })
-
-  it("names the workspace when that is what lacks a root", async () => {
-    mockRootDir = null
-    mockProjects.w1 = { roots: [] }
-    await expect(resolveRepo(ctx({}, "w1"))).rejects.toThrow(/workspace w1 has no root directory/)
+  it("fails where git is not available, whose commands would answer as if they had run", async () => {
+    mockGit = false
+    await expect(resolveRepo(ctx({ repoPath: "/explicit" }))).rejects.toMatchObject({
+      message: expect.stringMatching(/git is not available/),
+      retryable: false,
+    })
   })
 })

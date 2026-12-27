@@ -6,9 +6,10 @@
  * nodes do — one ladder, one error message, one place to change it.
  */
 
-import { useGitStore } from "@/stores/git/git-store"
+import { hasGitBridge } from "@/lib/git/commands"
 import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
-import { workspacePrimaryRoot } from "../files/root"
+import { noFolderMessage, workspaceFolder } from "../files/root"
+import { nonRetryable } from "../shared/executor-support"
 
 export function strParam(params: Record<string, unknown>, key: string): string | undefined {
   const v = params[key]
@@ -28,37 +29,28 @@ export function pathsParam(params: Record<string, unknown>): string[] {
 }
 
 /**
- * Resolve the target repository for a git node.
+ * Resolve the target repository for a git node: an explicit `repoPath`, the
+ * workspace named on the node, or the workspace the run belongs to.
  *
- * In order: an explicit `repoPath`, the workspace named on the node, the
- * workspace the run belongs to, and only then the folder open in the Source
- * Control panel.
+ * The folder open in the Source Control panel is not among them. It says what
+ * someone is looking at, it can change while the run works, and a commit or a
+ * push must not follow it.
  *
- * That last rung used to be the only one, which made every git node depend on
- * a UI store. It reads correctly while someone is watching — the panel is open,
- * `rootDir` is set — and is empty for exactly the runs that most need it:
- * scheduled, webhook-triggered, headless, or a placed run on another device,
- * none of which have a panel at all. The node then failed with a message
- * telling the user to open a folder in an app that was not running.
+ * A Host without git answers every git command with "nothing happened" so that
+ * its panel can stay inert. For a step that would be a success it never had.
  */
 export async function resolveRepo(ctx: StepExecutionContext): Promise<string> {
+  if (!hasGitBridge()) {
+    throw nonRetryable("action.git: git is not available here. Run this on a desktop or a server.")
+  }
   const explicit = strParam(ctx.params, "repoPath")
   if (explicit) return explicit
 
   const projectId = strParam(ctx.params, "projectId") ?? ctx.projectId
-  if (projectId) {
-    const root = await workspacePrimaryRoot(projectId)
-    if (root) return root
+  if (!projectId) {
+    throw nonRetryable("action.git: no repository. Set repoPath, or run in a workspace.")
   }
-
-  // The panel's selection is a legitimate answer when a person is driving an
-  // editor run, and nothing at all otherwise.
-  const bound = useGitStore.getState().rootDir
-  if (bound) return bound
-
-  throw new Error(
-    projectId
-      ? `action.git: workspace ${projectId} has no root directory (set repoPath on the node)`
-      : "action.git: no repo (set repoPath, bind the run to a workspace, or open a folder in Source Control)"
-  )
+  const folder = await workspaceFolder(projectId, "action.git")
+  if (!folder) throw nonRetryable(noFolderMessage("action.git", projectId))
+  return folder
 }

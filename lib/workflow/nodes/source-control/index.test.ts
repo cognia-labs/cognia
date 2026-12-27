@@ -5,9 +5,11 @@ const gitCommit = jest.fn().mockResolvedValue("hash123")
 const gitPush = jest.fn().mockResolvedValue(undefined)
 const gitCreateBranch = jest.fn().mockResolvedValue(undefined)
 const gitCheckoutBranch = jest.fn().mockResolvedValue(undefined)
-let mockRootDir: string | null = "/repo"
+const gitBranches = jest.fn(async (..._args: unknown[]) => [] as unknown[])
 
 jest.mock("@/lib/git/commands", () => ({
+  hasGitBridge: () => true,
+  gitBranches: (repo: string) => gitBranches(repo),
   gitStage: (repo: string, paths: string[]) => gitStage(repo, paths),
   gitCommit: (repo: string, msg: string, amend: boolean, signoff: boolean) =>
     gitCommit(repo, msg, amend, signoff),
@@ -15,9 +17,6 @@ jest.mock("@/lib/git/commands", () => ({
   gitCreateBranch: (repo: string, name: string, checkout: boolean, from?: string) =>
     gitCreateBranch(repo, name, checkout, from),
   gitCheckoutBranch: (repo: string, name: string) => gitCheckoutBranch(repo, name),
-}))
-jest.mock("@/stores/git/git-store", () => ({
-  useGitStore: { getState: () => ({ rootDir: mockRootDir }) },
 }))
 
 let mockProjects: Record<string, unknown> = {}
@@ -29,7 +28,7 @@ jest.mock("@/lib/db/schema", () => ({
 import "."
 import { getExecutor } from "../registry"
 
-function run(kind: string, params: Record<string, unknown>, projectId?: string) {
+function run(kind: string, params: Record<string, unknown>, projectId: string | null = "ws") {
   const reg = getExecutor(kind as never, 1)
   if (!reg) throw new Error(`no executor for ${kind}`)
   return reg.execute({
@@ -40,8 +39,7 @@ function run(kind: string, params: Record<string, unknown>, projectId?: string) 
 
 beforeEach(() => {
   jest.clearAllMocks()
-  mockRootDir = "/repo"
-  mockProjects = {}
+  mockProjects = { ws: { roots: [{ path: "/repo", isPrimary: true }] } }
 })
 
 describe("action.git.* node executors", () => {
@@ -81,10 +79,38 @@ describe("action.git.* node executors", () => {
     expect(r.output).toMatchObject({ branch: "feature", checkedOut: true })
   })
 
-  it("branch: falls back to checkout when creation fails", async () => {
-    gitCreateBranch.mockRejectedValueOnce(new Error("already exists"))
-    await run("action.git.branch", { name: "existing" })
+  it("branch: switches to a branch that already exists", async () => {
+    gitBranches.mockResolvedValueOnce([{ name: "existing", isRemote: false }])
+    const r = await run("action.git.branch", { name: "existing" })
     expect(gitCheckoutBranch).toHaveBeenCalledWith("/repo", "existing")
+    expect(gitCreateBranch).not.toHaveBeenCalled()
+    expect(r.output).toMatchObject({ checkedOut: true, created: false })
+  })
+
+  it("branch: leaves an existing branch to git's refusal when it was only asked to create one", async () => {
+    gitBranches.mockResolvedValueOnce([{ name: "existing", isRemote: false }])
+    gitCreateBranch.mockRejectedValueOnce(new Error("a branch named 'existing' already exists"))
+    await expect(run("action.git.branch", { name: "existing", checkout: false })).rejects.toThrow(
+      "a branch named 'existing' already exists"
+    )
+    expect(gitCheckoutBranch).not.toHaveBeenCalled()
+  })
+
+  it("branch: keeps git's own error and stays put when creating fails", async () => {
+    gitBranches.mockResolvedValueOnce([{ name: "feature", isRemote: true }])
+    gitCreateBranch.mockRejectedValueOnce(new Error("invalid reference: nowhere"))
+    await expect(run("action.git.branch", { name: "feature", from: "nowhere" })).rejects.toThrow(
+      "invalid reference: nowhere"
+    )
+    expect(gitCheckoutBranch).not.toHaveBeenCalled()
+  })
+
+  it("branch: does not pass an old branch off as one created from a start point", async () => {
+    gitBranches.mockResolvedValueOnce([{ name: "existing", isRemote: false }])
+    await expect(run("action.git.branch", { name: "existing", from: "main" })).rejects.toThrow(
+      /already exists, so it was not created from main/
+    )
+    expect(gitCheckoutBranch).not.toHaveBeenCalled()
   })
 
   it("uses an explicit repoPath over the bound root", async () => {
@@ -93,7 +119,6 @@ describe("action.git.* node executors", () => {
   })
 
   it("throws when no repo is bound and none is given", async () => {
-    mockRootDir = null
-    await expect(run("action.git.stage", {})).rejects.toThrow(/no repo/)
+    await expect(run("action.git.stage", {}, null)).rejects.toThrow(/no repository/)
   })
 })

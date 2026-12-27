@@ -37,6 +37,8 @@ function run(kind: string, params: Record<string, unknown>) {
     workflowId: "wf1",
     runId: "run1",
     stepId: "s1",
+    signal: new AbortController().signal,
+    log: jest.fn(),
   } as unknown as StepExecutionContext)
 }
 
@@ -47,6 +49,34 @@ function routeCalls(handlers: Record<string, (args: Record<string, unknown>) => 
     if (!handler) throw new Error(`unexpected command: ${command}`)
     return handler(args)
   })
+}
+
+/** One file on a Host that replaces it only when the caller read this version. */
+function hostFile(content?: string): { content: string | undefined } {
+  const file = { content }
+  const version = () => (file.content === undefined ? null : `sha:${file.content}`)
+  const size = () => Buffer.byteLength(file.content ?? "")
+  routeCalls({
+    fs_stat_workspace_file: () => ({
+      exists: file.content !== undefined,
+      is_dir: false,
+      size: size(),
+    }),
+    fs_read_workspace_file_versioned: () => ({
+      content: file.content,
+      sha256: version(),
+      size: size(),
+      mtimeMs: 1,
+    }),
+    fs_write_workspace_file: ({ content: next, expectedSha256, expectAbsent }) => {
+      const stale =
+        (expectAbsent && version() !== null) || (expectedSha256 && expectedSha256 !== version())
+      if (stale) throw { code: "workspace_file_conflict", currentSha256: version() }
+      file.content = next as string
+      return { sha256: version(), size: size(), mtimeMs: 2 }
+    },
+  })
+  return file
 }
 
 function commandsCalled(): string[] {
@@ -134,39 +164,37 @@ describe("action.fs.read", () => {
 
 describe("action.fs.write", () => {
   it("overwrites without reading first", async () => {
-    routeCalls({ fs_write_workspace_file: () => null })
-    const out = (await run("action.fs.write", { relPath: "a.txt", content: "x" })).output as Record<
-      string,
-      unknown
-    >
+    const file = hostFile()
+    const out = (await run("action.fs.write", { relPath: "a.txt", content: "中x" })).output
     expect(commandsCalled()).toEqual(["fs_write_workspace_file"])
-    expect(out).toMatchObject({ mode: "overwrite", byteLength: 1, previousBytes: 0 })
+    expect(file.content).toBe("中x")
+    // Bytes on disk, not characters in the string.
+    expect(out).toMatchObject({ mode: "overwrite", byteLength: 4, previousBytes: 0 })
   })
 
-  it("appends by read-concat-write, because the Host has no atomic append", async () => {
-    routeCalls({
-      fs_stat_workspace_file: () => ({ exists: true, is_dir: false, size: 5 }),
-      fs_read_workspace_file: () => "old\n\n",
-      fs_write_workspace_file: () => null,
-    })
-    const out = (await run("action.fs.write", { relPath: "a.txt", content: "new", mode: "append" }))
-      .output as Record<string, unknown>
-    expect(commandsCalled()).toEqual([
-      "fs_stat_workspace_file",
-      "fs_read_workspace_file",
-      "fs_write_workspace_file",
-    ])
-    expect(call.mock.calls[2][1]).toMatchObject({ content: "old\n\nnew" })
-    expect(out).toMatchObject({ mode: "append", previousBytes: 5 })
+  it("appends to what is there and counts both sizes in bytes", async () => {
+    const file = hostFile("中\n")
+    const out = (await run("action.fs.write", { relPath: "a.txt", content: "x", mode: "append" }))
+      .output
+    expect(file.content).toBe("中\nx")
+    expect(out).toMatchObject({ mode: "append", previousBytes: 4, byteLength: 5 })
   })
 
   it("appends to a file that does not exist yet without reading it", async () => {
-    routeCalls({
-      fs_stat_workspace_file: () => ({ exists: false, is_dir: false, size: 0 }),
-      fs_write_workspace_file: () => null,
-    })
+    const file = hostFile()
     await run("action.fs.write", { relPath: "new.txt", content: "x", mode: "append" })
+    expect(file.content).toBe("x")
     expect(commandsCalled()).toEqual(["fs_stat_workspace_file", "fs_write_workspace_file"])
+  })
+
+  it.each([[undefined], ["0"]])("keeps every entry of parallel appends to %j", async (start) => {
+    const file = hostFile(start)
+    const entries = ["A", "B", "C", "D"]
+    await Promise.all(
+      entries.map((content) => run("action.fs.write", { relPath: "log", content, mode: "append" }))
+    )
+    expect(file.content!.startsWith(start ?? "")).toBe(true)
+    expect([...file.content!.slice(start?.length ?? 0)].sort()).toEqual(entries)
   })
 
   it("says where to run instead when the Host demands an interactive approval", async () => {

@@ -77212,11 +77212,11 @@
       "git": {
         "branch": {
           "checkout": {
-            "hint": "Switch the working tree to the new branch once it is created.",
-            "label": "Check out after create"
+            "hint": "Switch the working tree to the branch.",
+            "label": "Check out the branch"
           },
           "from": {
-            "hint": "Optional start point (branch, tag, or commit). Defaults to HEAD.",
+            "hint": "Optional start point (branch, tag, or commit). Defaults to HEAD. With a start point the branch must be new.",
             "label": "Create from",
             "placeholder": "main"
           },
@@ -77254,7 +77254,7 @@
           }
         },
         "repoPath": {
-          "hint": "Optional. Defaults to the active workspace root. Supports '{{ }}' expressions.",
+          "hint": "Optional. Defaults to the folder of the run's workspace. Supports '{{ }}' expressions.",
           "label": "Repository path",
           "placeholder": "D:/Projects/my-repo"
         },

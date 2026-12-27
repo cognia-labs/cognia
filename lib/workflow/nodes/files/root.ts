@@ -13,17 +13,14 @@
  * only browsable root is `COGNIA_WORKSPACES_DIR`, so baking one in would make
  * every fs node a desktop-only node by accident.
  *
- * The ladder mirrors `source-control/repo-target.ts:resolveRepo`, with one
- * rung added and one removed:
- *
- *   - added `host-default`, because a Host *declares* its roots
- *     (`fs_workspace_roots`). On a server that is an exact answer, not a guess,
- *     and it is the rung that makes a workflow portable.
- *   - no Source Control panel rung. A panel selection is a real answer while
- *     someone is watching and an empty one for exactly the runs that need it
- *     most, and the fs nodes have `host-default` to fall back on instead.
+ * A workspace that was named is the target or the step fails. Nothing stands in
+ * for one that is missing or has no folder, because the next best root is some
+ * other workspace's. Only a run whose own workspace has no folder (the Default
+ * workspace) may use the directory a server keeps for its workspaces, since that
+ * one belongs to no workspace in particular.
  */
 
+import type { WorkspaceRoot } from "@/lib/files/types"
 import { listWorkspaceRoots } from "@/lib/files/workspace-fs"
 import { nonRetryable } from "../shared/executor-support"
 import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
@@ -51,6 +48,8 @@ export function fsRootMode(params: Record<string, unknown>): FsRootMode {
 /**
  * Resolve the workspace root this step addresses.
  *
+ * `host-default` is the first root the Host declares (`fs_workspace_roots`).
+ *
  * `explicit` is passed through verbatim. This module deliberately does NOT
  * check it against `listWorkspaceRoots()`: the authoritative answer is
  * per-Host (`authorize_workspace_root` in the companion RPC layer), a remote
@@ -70,38 +69,57 @@ export async function resolveFsRoot(ctx: StepExecutionContext): Promise<Resolved
     return { root: explicit, mode }
   }
 
+  let allowed: (root: WorkspaceRoot) => boolean = () => true
   if (mode === "project") {
-    const projectId = trimmedString(params, "projectId") ?? ctx.projectId
-    if (projectId) {
-      const root = await workspacePrimaryRoot(projectId)
-      if (root) return { root, mode }
-    }
+    const named = trimmedString(params, "projectId")
+    const projectId = named ?? ctx.projectId
+    const root = projectId && (await workspaceFolder(projectId, "action.fs"))
+    if (root) return { root, mode }
+    if (named) throw nonRetryable(noFolderMessage("action.fs", named))
+    allowed = ({ source }) => source === "headless-workspaces-dir"
   }
 
-  const declared = await listWorkspaceRoots()
-  if (declared.length > 0) return { root: declared[0].path, mode: "host-default" }
+  const declared = (await listWorkspaceRoots()).find(allowed)
+  if (declared) return { root: declared.path, mode: "host-default" }
 
   throw nonRetryable(
-    "action.fs: no workspace root. Bind the run to a workspace, set rootMode to " +
-      "'explicit' with a rootPath, or open a folder this Host will browse."
+    "action.fs: no workspace root. Run in a workspace that has a folder, or set rootMode to " +
+      "'explicit' with a rootPath or to 'host-default' for the first folder this Host will browse."
   )
 }
 
-/** The primary root path of a workspace, or undefined when it has none. */
-export async function workspacePrimaryRoot(projectId: string): Promise<string | undefined> {
-  try {
-    const [{ getDb }, { primaryRootOf }] = await Promise.all([
-      import("@/lib/db/schema"),
-      import("@/lib/workspace/roots"),
-    ])
-    const project = await getDb().projects.get(projectId)
-    if (!project) return undefined
-    return primaryRootOf(project)?.path?.trim() || undefined
-  } catch {
-    // No database on this host (a test harness, a stripped runtime). Fall
-    // through to the declared-roots rung rather than failing the node here.
-    return undefined
+/** `kind` could not use the workspace because it has no folder. */
+export function noFolderMessage(kind: string, projectId: string): string {
+  return `${kind}: workspace ${projectId} has no folder. Add one to it, or name the path on the step.`
+}
+
+/** A workspace on this Host and its folder, if it has one. */
+export async function findWorkspace(
+  projectId: string
+): Promise<{ folder: string | undefined } | undefined> {
+  const [{ getDb }, { primaryRootOf }] = await Promise.all([
+    import("@/lib/db/schema"),
+    import("@/lib/workspace/roots"),
+  ])
+  const project = await getDb().projects.get(projectId)
+  return project && { folder: primaryRootOf(project)?.path?.trim() || undefined }
+}
+
+/**
+ * The folder of a workspace, or `undefined` when it has none. Throws when there
+ * is no such workspace here: the step was meant for it and for nothing else.
+ */
+export async function workspaceFolder(
+  projectId: string,
+  kind: string
+): Promise<string | undefined> {
+  const workspace = await findWorkspace(projectId)
+  if (!workspace) {
+    throw nonRetryable(
+      `${kind}: workspace ${projectId} is not on this Host. Pick another one, or name the path on the step.`
+    )
   }
+  return workspace.folder
 }
 
 /**

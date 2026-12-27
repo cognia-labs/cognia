@@ -359,7 +359,7 @@ registerNodeExecutor({
       }
       const { invokePluginTool, PluginToolInvocationError } =
         await import("@/lib/plugin/core/invoke-plugin-tool")
-      const { workspacePrimaryRoot } = await import("../files/root")
+      const { findWorkspace } = await import("../files/root")
       try {
         const { result } = await invokePluginTool(pluginId, toolName, safeArgs, {
           signal: ctx.signal,
@@ -367,7 +367,7 @@ registerNodeExecutor({
           executionRunId: `execution:workflow:${ctx.runId}`,
           // The run's workspace, not the one on screen when this step runs.
           ...(ctx.projectId
-            ? { workspaceRoot: (await workspacePrimaryRoot(ctx.projectId)) ?? null }
+            ? { workspaceRoot: (await findWorkspace(ctx.projectId))?.folder ?? null }
             : {}),
         })
         return {

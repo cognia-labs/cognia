@@ -28,6 +28,7 @@ const gitStackPush = jest.fn(
 )
 
 jest.mock("@/lib/git/commands", () => ({
+  hasGitBridge: () => true,
   gitStackParents: (repo: string) => gitStackParents(repo),
   gitStackSetParent: (repo: string, branch: string, parent: string | null) =>
     gitStackSetParent(repo, branch, parent),
@@ -37,11 +38,8 @@ jest.mock("@/lib/git/commands", () => ({
   gitStackPush: (repo: string, remote: string, branches: string[]) =>
     gitStackPush(repo, remote, branches),
 }))
-jest.mock("@/stores/git/git-store", () => ({
-  useGitStore: { getState: () => ({ rootDir: "/repo" }) },
-}))
 jest.mock("@/lib/db/schema", () => ({
-  getDb: () => ({ projects: { get: async () => undefined } }),
+  getDb: () => ({ projects: { get: async () => ({ roots: [{ path: "/repo" }] }) } }),
 }))
 
 import "./stack"
@@ -50,7 +48,7 @@ import { getExecutor } from "../registry"
 function run(kind: string, params: Record<string, unknown>) {
   const reg = getExecutor(kind as never, 1)
   if (!reg) throw new Error(`no executor for ${kind}`)
-  return reg.execute({ params } as unknown as StepExecutionContext)
+  return reg.execute({ params, projectId: "ws" } as unknown as StepExecutionContext)
 }
 
 /** `main <- me/api <- me/ui <- me/docs`, as the parent pointers record it. */

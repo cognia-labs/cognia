@@ -1836,7 +1836,7 @@ const ENTRIES: Partial<Record<WorkflowNodeKind, Omit<NodeCatalogEntry, "kind" | 
   "action.fs.write": {
     label: "Write file",
     description:
-      "Write or append a UTF-8 text file, creating parent directories. Append reads the file first, since the Host has no atomic append.",
+      "Write or append a UTF-8 text file, creating parent directories. Steps that append to the same file at once all land.",
     iconName: "FilePen",
     keywords: ["file", "write", "fs", "save", "append", "create"],
     requires: ["shell"],
@@ -2108,7 +2108,8 @@ const ENTRIES: Partial<Record<WorkflowNodeKind, Omit<NodeCatalogEntry, "kind" | 
   // ── Local Git (Source Control) ────────────────────────────────────────────
   "action.git.stage": {
     label: "Git stage",
-    description: "Stage paths in the repo (git add). Defaults to the active workspace root.",
+    description:
+      "Stage paths in the repo (git add). Defaults to the folder of the run's workspace.",
     iconName: "FilePlus2",
     keywords: ["git", "stage", "add", "index", "source control"],
     desktopOnly: true,

@@ -68,9 +68,47 @@ describe("resolveFsRoot", () => {
     expect(listWorkspaceRoots).not.toHaveBeenCalled()
   })
 
+  describe("a workspace that cannot be the target", () => {
+    beforeEach(async () => {
+      listWorkspaceRoots.mockResolvedValue([{ path: "/other/project", source: "desktop-project" }])
+      const { getDb } = await import("@/lib/db/schema")
+      await getDb().projects.put({
+        id: "no_folder",
+        name: "Default",
+        createdAt: 1,
+        updatedAt: 1,
+        roots: [],
+      } as never)
+    })
+
+    it.each([
+      ["the node names one that is gone", { projectId: "gone" }, "no_folder", /not on this Host/],
+      ["the run's own is gone", {}, "gone", /not on this Host/],
+      ["the node names one without a folder", { projectId: "no_folder" }, undefined, /no folder/],
+      ["the run's own has no folder", {}, "no_folder", /no workspace root/],
+    ])("fails when %s, and leaves another project's folder alone", async (_, params, run, why) => {
+      await expect(resolveFsRoot(ctxWith(params, run))).rejects.toMatchObject({
+        message: expect.stringMatching(why),
+        retryable: false,
+      })
+    })
+
+    it("still uses the Host's first root when the step asks for that", async () => {
+      expect(await resolveFsRoot(ctxWith({ rootMode: "host-default" }, "gone"))).toEqual({
+        root: "/other/project",
+        mode: "host-default",
+      })
+    })
+
+    it("uses a server's own workspaces directory for a run without a folder", async () => {
+      listWorkspaceRoots.mockResolvedValue([{ path: "/srv", source: "headless-workspaces-dir" }])
+      expect(await resolveFsRoot(ctxWith({}, "no_folder"))).toMatchObject({ root: "/srv" })
+    })
+  })
+
   it("names all three ways out when nothing resolves", async () => {
     await expect(resolveFsRoot(ctxWith({}))).rejects.toThrow(
-      /Bind the run to a workspace.*explicit.*rootPath.*browse/s
+      /workspace that has a folder.*explicit.*rootPath.*host-default/s
     )
   })
 
