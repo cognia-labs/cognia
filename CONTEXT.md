@@ -281,6 +281,27 @@ _Avoid_: focus mode, quiet hours
 The nightly window in which only schedule reminders may push.
 _Avoid_: do not disturb, snooze
 
+### Plugin processes _(ADR-0277)_
+
+**Persistent process**:
+A long-lived local process that the Host runs for a plugin, such as a dev server, a database or a file watcher.
+_Avoid_: service (an external service a plugin connects to), managed process (every OS process in the process list), background job (a command that finishes)
+
+**Process declaration**:
+The entry in a plugin's manifest that describes one persistent process: program, arguments, ports and when it counts as ready.
+
+**Process scope**:
+Whether every workspace directory gets its own process (`workspace`) or the whole installation shares one (`app`).
+
+**Instance**:
+One running or ended persistent process of an account, plugin, declaration, scope directory and key.
+
+**Key**:
+The value of one declared parameter that separates several instances in the same scope, for example one per device.
+
+**Handover**:
+The passage of running persistent processes from an app that restarts or is updated to the app that starts next. An ordinary quit is none: it stops them.
+
 ## Decisions
 
 - **D1 — Parity target: both modes equal, standalone (BYOK) is the main line.**

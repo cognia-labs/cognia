@@ -280,6 +280,17 @@ const eslintConfig = defineConfig([
           message:
             "Do not call a Zustand store without a selector (subscribes to the entire store). Pass a narrow selector or `useShallow(...)`.",
         },
+        {
+          selector: 'CallExpression[arguments.length=1][callee.property.name="relativeTime"]',
+          message:
+            'Pass the reference time to `relativeTime`, or use `useTimeAgo` from "@/hooks/ui/use-time-ago". Without it next-intl reports an error and the text never updates.',
+        },
+        {
+          selector:
+            'CallExpression[callee.property.name=/^(from|toString)$/] > Literal[value="base64url"]',
+          message:
+            'The `Buffer` a browser bundle gets does not know "base64url" and throws. Use `bytesToBase64Url` / `base64UrlToBytes` from "@/lib/utils/base64".',
+        },
       ],
     },
   },
@@ -317,6 +328,17 @@ const eslintConfig = defineConfig([
             'CallExpression[arguments.length=0][callee.type="Identifier"][callee.name=/^use[A-Z][A-Za-z0-9]*Store$/]',
           message:
             "Do not call a Zustand store without a selector (subscribes to the entire store). Pass a narrow selector or `useShallow(...)`.",
+        },
+        {
+          selector: 'CallExpression[arguments.length=1][callee.property.name="relativeTime"]',
+          message:
+            'Pass the reference time to `relativeTime`, or use `useTimeAgo` from "@/hooks/ui/use-time-ago". Without it next-intl reports an error and the text never updates.',
+        },
+        {
+          selector:
+            'CallExpression[callee.property.name=/^(from|toString)$/] > Literal[value="base64url"]',
+          message:
+            'The `Buffer` a browser bundle gets does not know "base64url" and throws. Use `bytesToBase64Url` / `base64UrlToBytes` from "@/lib/utils/base64".',
         },
         {
           selector:

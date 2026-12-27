@@ -42,6 +42,7 @@
     // Untouched upstream snapshot with its own strict ESM tsconfig (`.ts`
     // import suffixes, Pi peer types); see plugins/pi-latex-workbench/VENDOR.md.
     "plugins/pi-latex-workbench/vendor",
+    "plugins/pet-daily-quests",
     "**/*.stories.tsx",
     "**/*.stories.ts",
     "lib/storybook/**"
