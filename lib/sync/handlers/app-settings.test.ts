@@ -59,6 +59,26 @@ describe("syncAppSettings", () => {
     }
   })
 
+  it("takes the Host's aliases over the ones this device had", async () => {
+    const mapping = (alias: string) => ({
+      id: alias,
+      alias,
+      providers: [{ providerId: "openai", modelId: "gpt-4o-mini" }],
+      distribution: "priority" as const,
+      enabled: true,
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    await getDb().settings.put({ id: "singleton", modelMappings: [mapping("mine")] } as never)
+    const tx = makeTransport({
+      rows: [{ id: "singleton", modelMappings: [mapping("drafts")] } as never],
+      deleted_ids: [],
+      next_since: 7,
+    })
+    expect((await syncAppSettings(tx, { since: 0 })).ok).toBe(true)
+    expect((await getDb().settings.get("singleton"))?.modelMappings).toEqual([mapping("drafts")])
+  })
+
   it("keeps a fresh phone in system mode when its first settings row comes from the host", async () => {
     const languages = jest.spyOn(navigator, "languages", "get").mockReturnValue(["zh-CN"])
     try {

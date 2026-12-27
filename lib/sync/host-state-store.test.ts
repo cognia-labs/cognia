@@ -44,6 +44,7 @@ import { activateAccountDatabase, __resetDbForTesting, getDb } from "@/lib/db/sc
 import { composeTurnText } from "@/lib/chat/prompt-preamble"
 import {
   acquireHostStateLease,
+  releaseHostStateLease,
   commitHostStateAction,
   commitHostStateRuntimeProjection,
   drainHostStateAsideContextRetirement,
@@ -590,6 +591,62 @@ describe("HostState durable store", () => {
         now: 51_001,
       })
     ).rejects.toThrow("stale_host_generation")
+  })
+
+  it("hands a released lease on at once, and only the owner's own", async () => {
+    await acquireWritableLease()
+    // Neither another owner nor an older generation can give it away.
+    await releaseHostStateLease({ ownerId: "brain-b", hostGeneration: 1, now: 100 })
+    await releaseHostStateLease({ ownerId: "brain-a", hostGeneration: 0, now: 100 })
+    await expect(
+      acquireHostStateLease({ hostId: scope.hostId, ownerId: "brain-b", now: 101 })
+    ).rejects.toThrow("host_state_lease_held")
+
+    await releaseHostStateLease({ ownerId: "brain-a", hostGeneration: 1, now: 200 })
+    // Who gave it up writes no more, even before anyone else has it.
+    await expect(
+      commitHostStateAction({
+        action: draftAction(),
+        mutation: {
+          kind: "draft.replaced",
+          text: "after the stop",
+          attachments: [],
+          draftRevision: 1,
+          revision: 1,
+        },
+        now: 201,
+      })
+    ).rejects.toThrow("host_state_lease_expired")
+    await expect(
+      acquireHostStateLease({ hostId: scope.hostId, ownerId: "brain-b", now: 201 })
+    ).resolves.toMatchObject({ hostGeneration: 2, leaseOwnerId: "brain-b" })
+
+    // A late release of the old owner leaves the new one alone.
+    await releaseHostStateLease({ ownerId: "brain-a", hostGeneration: 1, now: 202 })
+    await expect(getHostStateMeta()).resolves.toMatchObject({
+      leaseOwnerId: "brain-b",
+      leaseExpiresAt: 201 + HOST_STATE_LEASE_TTL_MS,
+    })
+  })
+
+  it("takes over the lease of an owner known to be gone, and of no other", async () => {
+    await acquireHostStateLease({ hostId: scope.hostId, ownerId: "brain-a", now: 100 })
+    await expect(
+      acquireHostStateLease({
+        hostId: scope.hostId,
+        ownerId: "brain-c",
+        goneOwnerId: "brain-b",
+        now: 101,
+      })
+    ).rejects.toThrow("host_state_lease_held")
+    const takeOver = (ownerId: string, now: number) =>
+      acquireHostStateLease({ hostId: scope.hostId, ownerId, goneOwnerId: "brain-a", now })
+    await expect(takeOver("brain-b", 102)).resolves.toMatchObject({
+      hostGeneration: 2,
+      leaseOwnerId: "brain-b",
+    })
+    // Two windows saw the same owner gone: the second finds the first there.
+    await expect(takeOver("brain-c", 103)).rejects.toThrow("host_state_lease_held")
   })
 
   it("renews a lease that lapsed while the computer slept, unless another owner took over", async () => {
@@ -2630,6 +2687,47 @@ describe("session.model reset/auto and session.import continuation model persist
     row = await db.sessions.get("session-1")
     expect(row?.model).toBe("auto")
     expect(row?.providerOverride).toBeUndefined()
+  })
+
+  it("takes an alias this Host has, without a provider, and refuses one it lacks", async () => {
+    await acquireWritableLease()
+    const db = getDb()
+    await db.sessions.put({
+      id: "session-1",
+      title: "Pinned",
+      model: "gpt-5.4",
+      providerOverride: "openai",
+      accountId: "acct-openai",
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    await db.settings.put({
+      id: "singleton",
+      modelMappings: [
+        { id: "m1", alias: "Work", enabled: true, distribution: "priority", providers: [] },
+        { id: "m2", alias: "old", enabled: false, distribution: "priority", providers: [] },
+      ],
+    } as never)
+    const pick = (model: string) =>
+      draftAction({
+        actionId: `a-alias-${model}`,
+        clientSeq: 10,
+        baseRevision: undefined,
+        action: { kind: "session.model", provider: null, model },
+      })
+    for (const model of ["old", "unknown", "gpt-5.4"]) {
+      await expect(validateHostStateBusinessAction(pick(model))).resolves.toMatchObject({
+        code: "host_state_model_alias_unknown",
+      })
+    }
+    for (const model of ["auto", "work"]) {
+      await expect(validateHostStateBusinessAction(pick(model))).resolves.toBeUndefined()
+    }
+    await commitHostStateAction({ action: pick("work"), now: 1000 })
+    const row = await db.sessions.get("session-1")
+    expect(row).toMatchObject({ model: "work" })
+    expect(row?.providerOverride).toBeUndefined()
+    expect(row?.accountId).toBeUndefined()
   })
 
   it("handles same-generation timestamp retries, cross-generation retries, and validates target continuation on thread-handoff session.import (ADV07, O4)", async () => {

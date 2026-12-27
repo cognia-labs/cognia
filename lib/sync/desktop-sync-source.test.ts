@@ -1480,6 +1480,7 @@ describe("readDexieDelta", () => {
       webdavSync: { url: "https://dav.example", password: "dav-secret" },
       networkProxy: { mode: "manual", username: "u", password: "proxy-secret" },
       defaultWorkingDir: "/Users/someone/private",
+      modelMappings: [{ alias: "fast", providers: [{ providerId: "p1", modelId: "m" }] }],
     } as never)
 
     const delta = await readDexieDelta("settings", 0)
@@ -1489,6 +1490,10 @@ describe("readDexieDelta", () => {
     // needs to reach a self-hosted signaling server.
     expect(row.theme).toBe("dark")
     expect(row.signalingUrl).toBe("wss://self-hosted.example/signaling")
+    // An alias names a provider without carrying anything of it.
+    expect(row.modelMappings).toEqual([
+      { alias: "fast", providers: [{ providerId: "p1", modelId: "m" }] },
+    ])
     // Envelope fields the client keys and cursors on.
     expect(row.id).toBe("singleton")
     expect(row.updatedAt).toBe(100)

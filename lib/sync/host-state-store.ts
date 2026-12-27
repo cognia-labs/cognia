@@ -86,7 +86,8 @@ import {
   listSessionBoundAsides,
   retireAsideParentContext,
 } from "@/lib/db/resource-workbench-sessions"
-import { subscriptionAccountProviderFor } from "@/lib/ai/agent/execution/account-environment"
+import { isRoutingPlaceholderModel } from "@cognia/provider-routing/alias-resolver"
+import { buildCoherentSessionModelPatch } from "@/lib/ai/model-options"
 
 export const HOST_STATE_META_ID = "singleton" as const
 export const HOST_STATE_LEASE_TTL_MS = 30_000
@@ -298,6 +299,11 @@ export class HostSessionMoveRefusedError extends HostStateStoreError {
 export interface HostStateLeaseInput {
   hostId: string
   ownerId: string
+  /**
+   * An owner known to be gone: its lease is taken over without waiting for it to
+   * lapse. Named rather than a flag, so a lease someone else took meanwhile holds.
+   */
+  goneOwnerId?: string
   now?: number
   ttlMs?: number
 }
@@ -311,6 +317,7 @@ export async function acquireHostStateLease(input: HostStateLeaseInput): Promise
     if (
       current &&
       current.leaseExpiresAt > now &&
+      current.leaseOwnerId !== input.goneOwnerId &&
       (current.leaseOwnerId !== input.ownerId || current.hostId !== input.hostId)
     ) {
       throw new HostStateStoreError("host_state_lease_held")
@@ -561,6 +568,33 @@ export async function renewHostStateLease(input: {
     const renewed = { ...current, leaseExpiresAt: now + ttlMs, updatedAt: now }
     await db.hostStateMeta.put(renewed)
     return renewed
+  })
+}
+
+/**
+ * Give the lease up at an orderly stop, so the next owner need not wait for it
+ * to lapse: for those thirty seconds after a Host restart every paired client
+ * was refused with `host_state_lease_held` and its live connection stayed
+ * closed. The generation stays; the next owner starts a new one as usual. A
+ * lease somebody else holds by now is left alone.
+ */
+export async function releaseHostStateLease(input: {
+  ownerId: string
+  hostGeneration: number
+  now?: number
+}): Promise<void> {
+  const db = getDb()
+  const now = input.now ?? Date.now()
+  await db.transaction("rw", db.hostStateMeta, async () => {
+    const current = await db.hostStateMeta.get(HOST_STATE_META_ID)
+    if (
+      !current ||
+      current.hostGeneration !== input.hostGeneration ||
+      current.leaseOwnerId !== input.ownerId ||
+      current.leaseExpiresAt <= now
+    )
+      return
+    await db.hostStateMeta.put({ ...current, leaseExpiresAt: now, updatedAt: now })
   })
 }
 
@@ -1344,6 +1378,16 @@ export async function validateHostStateBusinessAction(
     })
     return plan.ok ? undefined : hostSessionMoveRejection(plan.reason)
   }
+  if (action.action.kind === "session.model") {
+    const { provider, model } = action.action
+    if (provider !== null || model === null) return undefined
+    // Each device keeps its own aliases, and one this Host lacks would run as a
+    // model of that name on its default provider.
+    const settings = await db.settings.get("singleton")
+    return isRoutingPlaceholderModel(model, settings?.modelMappings)
+      ? undefined
+      : { code: "host_state_model_alias_unknown", message: "This Host has no such model alias." }
+  }
   if (action.action.kind === "message.enqueue" && action.action.branch) {
     return validateBranchEnqueue(
       db,
@@ -2000,37 +2044,19 @@ async function persistBusinessProjection(
       await restampSessionOwnedRows(action.sessionId, plan.projectId, now, db)
       return
     }
-    // The write the desktop picker makes through `updateSession`
-    // (`components/chat/composer/model-picker.tsx`), field for field. The
-    // next turn reads it: `buildSendOptions` for a built-in session, the org
-    // policy resolution for a member's, which also restarts an agent process
-    // whose model changed.
+    // The write `lib/chat/session-model-choice.ts` makes on the device that
+    // picked, by the same rule. The next turn reads it: `buildSendOptions` for
+    // a built-in session, the org policy resolution for a member's, which also
+    // restarts an agent process whose model changed.
     case "session.model": {
       assertSessionWritable(session, "metadata")
-      const nextModel = action.action.model === null ? undefined : action.action.model
-      const nextProvider = action.action.provider === null ? undefined : action.action.provider
-      if (nextModel === undefined || nextModel === "auto") {
-        await db.sessions.update(action.sessionId, {
-          model: nextModel,
-          providerOverride: undefined,
-          ...(session?.accountId ? { accountId: undefined } : {}),
-          updatedAt: now,
-        })
-        return
-      }
-      const settingsRow = session?.providerOverride
-        ? undefined
-        : await db.settings.get("singleton").catch(() => undefined)
-      const prevProvider = session?.providerOverride ?? settingsRow?.defaultProvider ?? "anthropic"
-      const prevFamily = subscriptionAccountProviderFor(prevProvider)
-      const nextFamily = nextProvider ? subscriptionAccountProviderFor(nextProvider) : null
-      const clearStaleAccount = Boolean(
-        session?.accountId && (!prevFamily || prevFamily !== nextFamily)
-      )
       await db.sessions.update(action.sessionId, {
-        model: nextModel,
-        providerOverride: nextProvider,
-        ...(clearStaleAccount ? { accountId: undefined } : {}),
+        ...buildCoherentSessionModelPatch({
+          nextModel: action.action.model ?? undefined,
+          nextProvider: action.action.provider ?? undefined,
+          session: session ?? {},
+          settings: await db.settings.get("singleton").catch(() => undefined),
+        }),
         updatedAt: now,
       })
       return

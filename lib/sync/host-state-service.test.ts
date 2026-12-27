@@ -98,6 +98,7 @@ import { SessionHandoffLockedError } from "@/lib/chat/session-write-guard"
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { MobileOutboundJobRow } from "@/lib/db/mobile-outbound-types"
 import type { ContextSelectionRef } from "@cognia/plugin-contract/types/artifact/artifact"
+import type { OwnershipClaims } from "@/lib/locks/ownership-claims"
 import type { AgentEventEnvelope } from "@cognia/agent-config-types/agent-execution"
 import { computeSequenceDigest } from "@cognia/agent-config-types/canonical-session"
 import {
@@ -1292,6 +1293,81 @@ describe("HostStateService", () => {
       .filter((mutation) => mutation?.kind === "operation.changed")
       .map((mutation) => (mutation as { status?: string } | undefined)?.status)
     expect(published).toEqual(["failed", "dispatching"])
+  })
+
+  /**
+   * A stopped service kept its lease, so a Host that restarted refused every
+   * device for up to thirty seconds and their live connections stayed closed.
+   */
+  it("lets the next Host process start as soon as this one has stopped", async () => {
+    const start = async (ownerId: string, at: number) => {
+      const service = createHostStateService({ ...scope, hostId, ownerId, now: () => at })
+      return { service, status: await service.start({ now: at, heartbeat: false }) }
+    }
+    const first = await start("brain-a", 100)
+    await expect(start("brain-b", 200)).rejects.toThrow("host_state_lease_held")
+    await first.service.stop()
+    const second = await start("brain-b", 300)
+    expect(second.status).toMatchObject({ hostGeneration: first.status.hostGeneration + 1 })
+    // Stopping twice, or after somebody else took over, takes nothing away.
+    await first.service.stop()
+    await expect(start("brain-c", 400)).rejects.toThrow("host_state_lease_held")
+    await second.service.stop()
+  })
+
+  /** A desktop that quits or crashes never runs `stop()`: its window is just gone. */
+  describe("an owner that went without stopping", () => {
+    function windows() {
+      const alive = new Set<string>()
+      const claims = {
+        hold: async (id: string) => {
+          alive.add(id)
+          return () => void alive.delete(id)
+        },
+        held: async (): Promise<ReadonlySet<string> | null> => new Set(alive),
+      }
+      return { alive, claims }
+    }
+    const start = async (ownerId: string, at: number, ownerClaims?: OwnershipClaims | null) => {
+      const service = createHostStateService({
+        ...scope,
+        hostId,
+        ownerId,
+        ownerClaims,
+        now: () => at,
+      })
+      return { service, status: await service.start({ now: at, heartbeat: false }) }
+    }
+
+    it("is replaced at once when its window is gone, not while it is there", async () => {
+      const { alive, claims } = windows()
+      const first = await start("brain-a", 100, claims)
+      await expect(start("brain-b", 200, claims)).rejects.toThrow("host_state_lease_held")
+      // The refused one leaves no claim behind that would vouch for it.
+      expect([...alive]).toEqual(["brain-a"])
+
+      alive.delete("brain-a")
+      const second = await start("brain-b", 300, claims)
+      expect(second.status).toMatchObject({ hostGeneration: first.status.hostGeneration + 1 })
+      await expect(start("brain-c", 400, claims)).rejects.toThrow("host_state_lease_held")
+      await second.service.stop()
+      expect([...alive]).toEqual([])
+    })
+
+    it("is waited for on a host that cannot tell", async () => {
+      const { claims } = windows()
+      await start("brain-a", 100, null)
+      // Neither without claims, nor when they cannot be read or taken.
+      for (const unsure of [
+        null,
+        undefined,
+        { ...claims, held: async () => null },
+        { ...claims, held: () => Promise.reject(new Error("no query")) },
+        { ...claims, hold: () => Promise.reject(new Error("no lock")) },
+      ]) {
+        await expect(start("brain-b", 200, unsure)).rejects.toThrow("host_state_lease_held")
+      }
+    })
   })
 
   /**

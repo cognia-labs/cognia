@@ -1,6 +1,7 @@
 import type { ChatSession } from "@cognia/agent-config-types"
 import { markSessionRemoved } from "@/lib/chat/search/indexer"
 import { removeSessionProjections, searchProjectionStores } from "@/lib/db/chat-search-text"
+import { sessionsAwaitingHostIntent } from "@/lib/db/mobile-outbound-queue"
 import { getDb } from "@/lib/db/schema"
 import type { Transport } from "@/lib/tauri/transport-types"
 
@@ -42,6 +43,8 @@ export function syncSessions(transport: Transport, cursor: SyncCursor): Promise<
       applyRows: async (rows, assertCurrent) => {
         const db = getDb()
         const table = db.sessions
+        // These rows were read before the Host saw the model picked here.
+        const modelPicked = await sessionsAwaitingHostIntent("session.model")
         await db.transaction("rw", table, async () => {
           // Every session can have a device-local Host binding. Read and merge
           // atomically so an arriving delta cannot erase a concurrent choice.
@@ -94,6 +97,13 @@ export function syncSessions(transport: Transport, cursor: SyncCursor): Promise<
               const lane = deviceLane(incomingLane, local?.runtimeRef)
               return {
                 ...rest,
+                ...(local && modelPicked.has(row.id)
+                  ? {
+                      model: local.model,
+                      providerOverride: local.providerOverride,
+                      accountId: local.accountId,
+                    }
+                  : {}),
                 // A Host-local agent cannot become this device's runtime, but the
                 // attached viewer must not send a builtin turn into its session.
                 ...(incomingLane && incomingLane.kind !== "builtin"

@@ -71,9 +71,16 @@ import type { ChatSession, SendContent, StoredMessage } from "@cognia/agent-conf
 import type { SubmittedFile } from "@/lib/chat/attachments/dispatch"
 import { deviceLocalDraftFields, rejoinDraftAttachments } from "./chat-draft-projection"
 import { getDb } from "@/lib/db/schema"
+import {
+  hasBrowserWindow,
+  hostLockManager,
+  webLockClaims,
+  type OwnershipClaims,
+} from "@/lib/locks/ownership-claims"
 
 import {
   HOST_STATE_LEASE_HEARTBEAT_MS,
+  HOST_STATE_META_ID,
   acquireHostStateLease,
   commitHostStateAction,
   commitHostStateRuntimeProjection,
@@ -91,6 +98,7 @@ import {
   markHostStateSummary,
   pruneSettledHostStateActions,
   refreshHostStateFromRemoteSessions,
+  releaseHostStateLease,
   renewHostStateLease,
   ownedSessionSeed,
   validateHostStateBusinessAction,
@@ -1114,6 +1122,18 @@ export interface HostStateServiceOptions {
    * default; tests pass their own.
    */
   startInFlightReporter?: (observer: HostTurnObserver) => () => void
+  /**
+   * Tells whether a lease's owner is still alive, so a desktop that quit or
+   * crashed is replaced at once. `null` waits for its lease to lapse. Web Locks
+   * by default, and only in a browser window: every window that can reach this
+   * database shares them, while Node's are seen by one process.
+   */
+  ownerClaims?: OwnershipClaims | null
+}
+
+function windowOwnerClaims(): OwnershipClaims | null {
+  const locks = hasBrowserWindow() ? hostLockManager() : undefined
+  return locks ? webLockClaims(locks, "cognia:host-state-owner:") : null
 }
 
 /**
@@ -1975,6 +1995,8 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
   const startInFlightReporter =
     options.startInFlightReporter ??
     ((observer: HostTurnObserver) => startHostTurnInFlightReporter({ observer }))
+  const ownerClaims = options.ownerClaims === undefined ? windowOwnerClaims() : options.ownerClaims
+  let releaseOwnerClaim: (() => void) | null = null
   let generation: number | null = null
   let heartbeat: ReturnType<typeof setInterval> | null = null
   let heartbeatTicks = 0
@@ -1994,13 +2016,30 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
     }
   }
 
+  /** The owner the lease names, when no window of this app is that owner any more. */
+  const findGoneOwner = async (): Promise<string | undefined> => {
+    if (!ownerClaims || !releaseOwnerClaim) return undefined
+    // The row first: an owner claims before it takes the lease, so a claim
+    // missing afterwards was given up.
+    const owner = (await getDb().hostStateMeta.get(HOST_STATE_META_ID))?.leaseOwnerId
+    if (!owner || owner === options.ownerId) return undefined
+    const alive = await ownerClaims.held().catch(() => null)
+    return alive && !alive.has(owner) ? owner : undefined
+  }
+
+  const dropOwnerClaim = (): void => {
+    releaseOwnerClaim?.()
+    releaseOwnerClaim = null
+  }
+
   const service: HostStateService = {
     /**
      * Bring the Host back up, in an order that never reports state it has not
      * yet checked.
      *
-     * 1. Take the lease — winning it is what proves the previous owner is gone
-     *    — and start renewing it, so a long recovery cannot outlive it.
+     * 1. Take the lease — winning it is what proves the previous owner is gone,
+     *    and an owner whose window is gone need not be waited for — and start
+     *    renewing it, so a long recovery cannot outlive it.
      * 2. Settle turns the previous owner left in flight. Nothing is running any
      *    more — the runtime went with it — so a channel still reading `running`
      *    is lying to every replica that reads it. Queued messages survive this.
@@ -2018,10 +2057,15 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
      * as fresh.
      */
     async start(startOptions = {}) {
+      releaseOwnerClaim ??= (await ownerClaims?.hold(options.ownerId).catch(() => null)) ?? null
       const acquired = await acquireHostStateLease({
         hostId: options.hostId,
         ownerId: options.ownerId,
+        goneOwnerId: await findGoneOwner(),
         now: startOptions.now ?? now(),
+      }).catch((error: unknown) => {
+        dropOwnerClaim()
+        throw error
       })
       generation = acquired.hostGeneration
       recovery = "recovering"
@@ -2107,8 +2151,21 @@ export function createHostStateService(options: HostStateServiceOptions): HostSt
       stopInFlightReporter = null
       stopRemoteSyncListener?.()
       stopRemoteSyncListener = null
+      const held = generation
       generation = null
       recovery = "recovering"
+      if (held === null) return dropOwnerClaim()
+      // A lease that cannot be given up lapses by itself.
+      await releaseHostStateLease({
+        ownerId: options.ownerId,
+        hostGeneration: held,
+        now: now(),
+      }).catch((error: unknown) =>
+        hostStateLog.warn("releasing the Host state lease failed", {
+          error: error instanceof Error ? error.message : String(error),
+        })
+      )
+      dropOwnerClaim()
     },
 
     async snapshot(request) {

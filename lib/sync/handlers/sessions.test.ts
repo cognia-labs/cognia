@@ -20,6 +20,53 @@ describe("syncSessions managed workspace boundary", () => {
     await getDb().sessions.clear()
   })
 
+  it("keeps a model picked here until the Host has answered for it", async () => {
+    const db = getDb()
+    await db.mobileOutboundQueue.clear()
+    const row = { title: "t", kind: "direct" as const, createdAt: 1, updatedAt: 1 }
+    const picked = { model: "new", providerOverride: "anthropic", accountId: undefined }
+    await db.sessions.bulkPut([
+      { ...row, id: "picked", ...picked },
+      { ...row, id: "settled", ...picked },
+    ])
+    const intent = (sessionId: string, kind: string, status: string) =>
+      ({
+        id: `${sessionId}-${kind}`,
+        command: "host_state_submit",
+        protocol: "host-state",
+        status,
+        payload: { actions: [{ sessionId, action: { kind } }] },
+      }) as never
+    await db.mobileOutboundQueue.bulkPut([
+      intent("picked", "session.model", "pending"),
+      intent("settled", "session.model", "sent"),
+      intent("settled", "session.rename", "pending"),
+    ])
+    const hostRow = {
+      ...row,
+      title: "Renamed on the Host",
+      model: "old",
+      providerOverride: "openai",
+    }
+    await syncSessions(
+      transportFor([
+        { ...hostRow, id: "picked", accountId: "acct" },
+        { ...hostRow, id: "settled", accountId: "acct" },
+      ]),
+      { since: 0 }
+    )
+    expect(await db.sessions.get("picked")).toMatchObject({
+      title: "Renamed on the Host",
+      ...picked,
+    })
+    expect(await db.sessions.get("settled")).toMatchObject({
+      model: "old",
+      providerOverride: "openai",
+      accountId: "acct",
+    })
+    await db.mobileOutboundQueue.clear()
+  })
+
   it.each([false, true])("keeps paired-Host creator provenance (managed: %s)", async (managed) => {
     await syncSessions(
       transportFor([
