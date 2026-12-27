@@ -1,9 +1,10 @@
 /**
  * The one elkjs instance, loaded on first use.
  *
- * elkjs is ~250 KB and only a graph someone opened needs it, so it stays a
- * dynamic import. `null` when the chunk cannot be loaded; a caller keeps the
- * positions it has.
+ * elkjs is large and only a graph someone opened needs it, so it stays a
+ * dynamic import. It lays out in a worker: a dense graph of 500 nodes takes
+ * about 220 ms, which would hold up every click and frame meanwhile. `null`
+ * when it cannot be loaded; a caller keeps the positions it has.
  */
 
 export interface ElkNodeShape {
@@ -27,18 +28,43 @@ export interface ElkInstance {
   layout(graph: ElkNodeShape): Promise<ElkNodeShape>
 }
 
-let cachedElk: ElkInstance | null = null
+type ElkConstructor = new (options?: { workerFactory: () => Worker }) => ElkInstance & {
+  knownLayoutAlgorithms(): Promise<unknown>
+}
 
-export async function loadElk(): Promise<ElkInstance | null> {
-  if (cachedElk) return cachedElk
-  try {
-    const mod = await import("elkjs/lib/elk.bundled.js")
-    type ElkCtor = new () => ElkInstance
-    const ElkCtor = ((mod as unknown as { default?: ElkCtor }).default ??
-      (mod as unknown as ElkCtor)) as ElkCtor
-    cachedElk = new ElkCtor()
-    return cachedElk
-  } catch {
-    return null
+const constructorOf = (mod: unknown): ElkConstructor =>
+  (mod as { default?: ElkConstructor }).default ?? (mod as ElkConstructor)
+
+async function startElk(): Promise<ElkInstance> {
+  if (typeof Worker === "undefined") {
+    return new (constructorOf(await import("elkjs/lib/elk.bundled.js")))()
   }
+  const Elk = constructorOf(await import("elkjs/lib/elk-api.js"))
+  const worker = new Worker(new URL("./elk-worker.ts", import.meta.url), { type: "module" })
+  // elkjs never settles a request to a worker that did not load, so the first
+  // answer is awaited here, against the worker's own error.
+  const failed = new Promise<never>((_resolve, reject) => {
+    worker.addEventListener("error", (event) => {
+      reject(new Error(event.message || "The layout worker could not be loaded"))
+    })
+  })
+  const elk = new Elk({ workerFactory: () => worker })
+  try {
+    await Promise.race([elk.knownLayoutAlgorithms(), failed])
+  } catch (error) {
+    worker.terminate()
+    throw error
+  }
+  return elk
+}
+
+let cachedElk: Promise<ElkInstance | null> | null = null
+
+export function loadElk(): Promise<ElkInstance | null> {
+  // A failed load is tried again the next time someone asks.
+  cachedElk ??= startElk().catch(() => {
+    cachedElk = null
+    return null
+  })
+  return cachedElk
 }
