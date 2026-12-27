@@ -39,10 +39,8 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { ClampedNumberInput } from "@/components/settings/common/clamped-number-input"
-import {
-  ModelOverrideFields,
-  useUtilityProviderOptions,
-} from "@/components/settings/common/model-override-fields"
+import { ModelField } from "@/components/shared/model-field"
+import type { ModelSelectChoice } from "@/components/shared/model-select"
 import {
   SettingsBlock,
   SettingsField,
@@ -76,21 +74,13 @@ const VECTOR_BACKENDS: readonly VectorBackend[] = [
   "chroma",
 ]
 
-/** A pick without a provider is no pick: the key-free path runs instead. */
-function choiceAfter(
-  current: RetrievalModelChoice | undefined,
-  patch: Partial<RetrievalModelChoice>
-): RetrievalModelChoice | undefined {
-  const next = { ...current, ...patch }
-  if (!next.providerOverride) return undefined
-  return next.model ? next : { providerOverride: next.providerOverride }
-}
+const modelChoice = (choice: ModelSelectChoice | null): RetrievalModelChoice | undefined =>
+  choice ? { providerOverride: choice.providerId, model: choice.modelId } : undefined
 
 export function RetrievalSettingsSection() {
   const t = useTranslations("retrieval.settings")
   const platform = usePlatform()
   const desktop = platform === "tauri"
-  const providers = useUtilityProviderOptions()
   const live = useLiveQuery(() => observeRetrievalSettings(), [], undefined)
 
   // The form follows the live row until the user edits it; a save hands
@@ -323,17 +313,14 @@ export function RetrievalSettingsSection() {
             />
           </SettingsField>
           {settings.reranker.enabled ? (
-            <ModelOverrideFields
-              value={settings.reranker.model}
-              providers={providers}
-              onChange={(patch) => {
-                const model = choiceAfter(settings.reranker.model, patch)
+            <ModelField
+              label={t("rerank.model")}
+              provider={settings.reranker.model?.providerOverride}
+              model={settings.reranker.model?.model}
+              emptyLabel={t("rerank.none")}
+              onChange={(choice) => {
+                const model = modelChoice(choice)
                 update({ ...settings, reranker: { enabled: true, ...(model ? { model } : {}) } })
-              }}
-              labels={{
-                provider: t("rerank.provider"),
-                model: t("rerank.model"),
-                useDefault: t("rerank.none"),
               }}
             />
           ) : null}
@@ -383,21 +370,18 @@ export function RetrievalSettingsSection() {
                   </SelectContent>
                 </Select>
               </div>
-              <ModelOverrideFields
-                value={settings.queryExpansion.model}
-                providers={providers}
-                onChange={(patch) => {
-                  const model = choiceAfter(settings.queryExpansion.model, patch)
+              <ModelField
+                label={t("expansion.model")}
+                provider={settings.queryExpansion.model?.providerOverride}
+                model={settings.queryExpansion.model?.model}
+                emptyLabel={t("expansion.none")}
+                onChange={(choice) => {
+                  const model = modelChoice(choice)
                   const { model: _previous, ...rest } = settings.queryExpansion
                   update({
                     ...settings,
                     queryExpansion: { ...rest, ...(model ? { model } : {}) },
                   })
-                }}
-                labels={{
-                  provider: t("expansion.provider"),
-                  model: t("expansion.model"),
-                  useDefault: t("expansion.none"),
                 }}
               />
             </div>

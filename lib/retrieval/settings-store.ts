@@ -21,6 +21,7 @@ import { useVectorStore, type VectorSettings } from "@/stores/vector/vector-stor
 import {
   DEFAULT_RETRIEVAL_SETTINGS,
   normalizeRetrievalBudget,
+  type RetrievalModelChoice,
   type RetrievalSettings,
 } from "@/types/retrieval/settings"
 import { retrievalProfileFingerprint } from "./fingerprint"
@@ -175,6 +176,33 @@ export async function saveRetrievalSettings(
     }
   }
   return { reindexQueued }
+}
+
+/**
+ * Drop the picked reranker and expansion models that `lost` names, so each goes
+ * back to its key-free path. Neither changes what the corpora are indexed with,
+ * and the keys beside them are not read.
+ */
+export async function clearRetrievalModels(
+  lost: (choice: { providerId?: string; model?: string }) => boolean
+): Promise<void> {
+  const db = getDb()
+  await db.transaction("rw", db.settings, async () => {
+    const row = await settingsTable().get(RETRIEVAL_SETTINGS_ROW_ID)
+    if (!isRetrievalSettingsRow(row)) return
+    const without = <T extends { model?: RetrievalModelChoice }>(block: T): T =>
+      block?.model && lost({ providerId: block.model.providerOverride, model: block.model.model })
+        ? { ...block, model: undefined }
+        : block
+    const { reranker, queryExpansion } = row.payload
+    const payload = {
+      ...row.payload,
+      reranker: without(reranker),
+      queryExpansion: without(queryExpansion),
+    }
+    if (payload.reranker === reranker && payload.queryExpansion === queryExpansion) return
+    await settingsTable().put({ ...row, payload })
+  })
 }
 
 /** Point plugin `ctx.vector` (`stores/vector/vector-store.ts`) at the same backend and model. */

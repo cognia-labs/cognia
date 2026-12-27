@@ -2,16 +2,13 @@ jest.mock("@/lib/ai/generation/utility-client", () => ({
   buildUtilityLlmClient: jest.fn(),
 }))
 jest.mock("@/lib/ai/provider-consumption", () => ({
-  createProviderSettingsSnapshot: jest.fn((input: unknown) => ({ snapshot: input })),
-  resolveFeatureProvider: jest.fn(),
   createFeatureProviderModel: jest.fn((resolution: unknown) => ({ __model: resolution })),
 }))
 
 import type { AppSettings } from "@cognia/agent-config-types"
 import { buildUtilityLlmClient } from "@/lib/ai/generation/utility-client"
-import { createFeatureProviderModel, resolveFeatureProvider } from "@/lib/ai/provider-consumption"
+import { createFeatureProviderModel } from "@/lib/ai/provider-consumption"
 import {
-  RETRIEVAL_EXPANSION_FEATURE,
   RETRIEVAL_RERANK_FEATURE,
   buildRetrievalExpansionModel,
   buildRetrievalRerankClient,
@@ -19,7 +16,15 @@ import {
 
 const appSettings = {
   defaultProvider: "openai",
-  providerSettings: { openai: { apiKey: "sk" } },
+  providerSettings: {
+    openai: {
+      providerId: "openai",
+      enabled: true,
+      apiKey: "sk-relay",
+      baseURL: "https://relay.example/v1",
+      defaultModel: "gpt-4o",
+    },
+  },
   customProviders: [],
 } as unknown as AppSettings
 
@@ -56,51 +61,32 @@ describe("buildRetrievalExpansionModel", () => {
   it("is undefined without a pick or without app settings", () => {
     expect(buildRetrievalExpansionModel(undefined, appSettings)).toBeUndefined()
     expect(buildRetrievalExpansionModel({ providerOverride: "openai" }, null)).toBeUndefined()
-    expect(resolveFeatureProvider).not.toHaveBeenCalled()
+    expect(createFeatureProviderModel).not.toHaveBeenCalled()
   })
 
-  it("resolves the picked provider explicitly, without fallback", () => {
-    jest.mocked(resolveFeatureProvider).mockReturnValue({
-      kind: "resolved",
-      providerId: "openai",
-      model: "gpt-4o",
-    } as never)
+  it.each([
+    ["the picked model", "gpt-4o-mini", "gpt-4o-mini"],
+    ["the provider's default when none is picked", undefined, "gpt-4o"],
+  ])("runs %s with the key and address of the picked provider", (_label, picked, model) => {
     const built = buildRetrievalExpansionModel(
-      { providerOverride: "openai", model: "gpt-4o-mini" },
+      { providerOverride: "openai", model: picked },
       appSettings
     )
     expect(built?.providerId).toBe("openai")
-    expect(resolveFeatureProvider).toHaveBeenCalledWith(
+    expect(createFeatureProviderModel).toHaveBeenCalledWith(
       expect.objectContaining({
-        featureId: RETRIEVAL_EXPANSION_FEATURE,
-        selectionMode: "explicit-provider",
         providerId: "openai",
-        fallbackMode: "none",
+        model,
+        apiKey: "sk-relay",
+        baseURL: "https://relay.example/v1",
       }),
       expect.anything()
     )
-    // The picked model wins over the provider's default.
-    expect(createFeatureProviderModel).toHaveBeenCalledWith(
-      expect.objectContaining({ model: "gpt-4o-mini" })
-    )
   })
 
-  it("falls back to the provider's default model when none is picked", () => {
-    jest.mocked(resolveFeatureProvider).mockReturnValue({
-      kind: "resolved",
-      providerId: "openai",
-      model: "gpt-4o",
-    } as never)
-    buildRetrievalExpansionModel({ providerOverride: "openai" }, appSettings)
-    expect(createFeatureProviderModel).toHaveBeenCalledWith(
-      expect.objectContaining({ model: "gpt-4o" })
-    )
-  })
-
-  it("is undefined when the provider does not resolve", () => {
-    jest.mocked(resolveFeatureProvider).mockReturnValue({ kind: "unavailable" } as never)
+  it("never falls to another provider when the picked one cannot run", () => {
     expect(
-      buildRetrievalExpansionModel({ providerOverride: "openai" }, appSettings)
+      buildRetrievalExpansionModel({ providerOverride: "deepseek" }, appSettings)
     ).toBeUndefined()
   })
 })

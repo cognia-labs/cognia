@@ -10,13 +10,9 @@
 import type { AppSettings } from "@cognia/agent-config-types"
 import type { LanguageModel } from "ai"
 import { buildUtilityLlmClient } from "@/lib/ai/generation/utility-client"
-import {
-  createFeatureProviderModel,
-  createProviderSettingsSnapshot,
-  resolveFeatureProvider,
-  type ProviderSettingsEntry,
-  type RichCustomProviderEntry,
-} from "@/lib/ai/provider-consumption"
+import { resolveBackgroundConnection } from "@/lib/ai/background-model"
+import { createFeatureProviderModel } from "@/lib/ai/provider-consumption"
+import { browserDirectHeaders, getStreamingFetch } from "@/lib/runtime/streaming-fetch"
 import type { RetrievalModelChoice } from "@/types/retrieval/settings"
 
 export const RETRIEVAL_RERANK_FEATURE = "retrieval-rerank"
@@ -57,27 +53,18 @@ export function buildRetrievalExpansionModel(
   choice: RetrievalModelChoice | undefined,
   appSettings: AppSettings | null
 ): { model: LanguageModel; providerId: string } | undefined {
-  if (!picked(choice) || !appSettings) return undefined
-  const resolution = resolveFeatureProvider(
-    {
-      featureId: RETRIEVAL_EXPANSION_FEATURE,
-      routeProfile: "general-text",
-      selectionMode: "explicit-provider",
-      providerId: choice.providerOverride,
-      fallbackMode: "none",
-    },
-    createProviderSettingsSnapshot({
-      defaultProvider: appSettings.defaultProvider,
-      providerSettings: appSettings.providerSettings as
-        Record<string, ProviderSettingsEntry> | undefined,
-      customProviders: appSettings.customProviders as RichCustomProviderEntry[] | undefined,
-    })
-  )
-  if (resolution.kind !== "resolved") return undefined
-  const model = choice.model?.trim() || resolution.model
-  if (!model) return undefined
+  if (!picked(choice)) return undefined
+  const connection = resolveBackgroundConnection({
+    settings: appSettings,
+    override: { provider: choice.providerOverride, model: choice.model },
+    featureId: RETRIEVAL_EXPANSION_FEATURE,
+  })
+  if (connection.kind === "refused") return undefined
   return {
-    model: createFeatureProviderModel({ ...resolution, model }) as LanguageModel,
-    providerId: choice.providerOverride,
+    model: createFeatureProviderModel(connection, {
+      fetch: getStreamingFetch(),
+      headers: browserDirectHeaders(connection.protocol),
+    }) as LanguageModel,
+    providerId: connection.providerId,
   }
 }

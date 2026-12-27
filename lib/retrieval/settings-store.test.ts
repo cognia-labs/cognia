@@ -26,7 +26,7 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { useVectorStore } from "@/stores/vector/vector-store"
 import { DEFAULT_RETRIEVAL_SETTINGS, type RetrievalSettings } from "@/types/retrieval/settings"
 import { enqueueRetrievalReindex } from "./reindex"
-import { getRetrievalSettings, saveRetrievalSettings } from "./settings-store"
+import { clearRetrievalModels, getRetrievalSettings, saveRetrievalSettings } from "./settings-store"
 
 const mockedIsTauri = isTauri as jest.MockedFunction<typeof isTauri>
 const saveVectorCredentials = vectorCloudInvoke.saveCredentials as jest.MockedFunction<
@@ -150,6 +150,40 @@ describe("retrieval settings row", () => {
     await saveRetrievalSettings(settings({ embedding: { ...OPENAI, apiKey: "" } }))
     expect((await table().get("retrieval-runtime")).secretRefs).toBeUndefined()
     expect(mockSecrets.has("embedding-api-key")).toBe(false)
+  })
+})
+
+describe("clearing the models a provider edit took away", () => {
+  it("drops only the lost ones, and leaves the keys and the index alone", async () => {
+    await saveRetrievalSettings(
+      settings({
+        embedding: OPENAI,
+        reranker: { enabled: true, model: { providerOverride: "gone", model: "m" } },
+        queryExpansion: {
+          ...DEFAULT_RETRIEVAL_SETTINGS.queryExpansion,
+          model: { providerOverride: "kept", model: "m" },
+        },
+      })
+    )
+    const before = await table().get("retrieval-runtime")
+    enqueueReindex.mockClear()
+
+    await clearRetrievalModels(({ providerId }) => providerId === "gone")
+
+    const after = await table().get("retrieval-runtime")
+    expect(after.payload.reranker).toEqual({ enabled: true })
+    expect(after).toMatchObject({
+      secretRefs: before.secretRefs,
+      indexFingerprint: before.indexFingerprint,
+      payload: { queryExpansion: before.payload.queryExpansion },
+    })
+    expect(enqueueReindex).not.toHaveBeenCalled()
+    expect((await getRetrievalSettings()).embedding.apiKey).toBe("sk-embed")
+  })
+
+  it("writes no row where there was none", async () => {
+    await clearRetrievalModels(() => true)
+    expect(await table().get("retrieval-runtime")).toBeUndefined()
   })
 })
 

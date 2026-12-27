@@ -17,28 +17,30 @@ jest.mock("@/hooks/use-platform", () => ({ usePlatform: jest.fn() }))
 jest.mock("@cognia/vector/readiness", () => ({ verifyVectorBackendReadiness: jest.fn() }))
 jest.mock("@tauri-apps/api/core", () => ({ invoke: jest.fn() }))
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
-// The model pickers read the user's providers from the settings store; a
-// plain select stands in for them here.
-jest.mock("@/components/settings/common/model-override-fields", () => ({
-  useUtilityProviderOptions: () => [{ id: "openai", name: "OpenAI" }],
-  ModelOverrideFields: ({
-    value,
+jest.mock("@/components/shared/model-field", () => ({
+  ModelField: ({
+    label,
+    provider,
+    model,
+    emptyLabel,
     onChange,
-    labels,
   }: {
-    value?: { providerOverride?: string; model?: string }
-    onChange: (patch: { providerOverride?: string; model?: string }) => void
-    labels: { provider: string; useDefault: string }
+    label: string
+    provider?: string
+    model?: string
+    emptyLabel: string
+    onChange: (choice: { providerId: string; modelId: string } | null) => void
   }) => (
     <select
-      aria-label={labels.provider}
-      value={value?.providerOverride ?? ""}
-      onChange={(event) =>
-        onChange({ providerOverride: event.target.value || undefined, model: undefined })
-      }
+      aria-label={label}
+      value={provider ? `${provider}/${model}` : ""}
+      onChange={(event) => {
+        const [providerId, modelId] = event.target.value.split("/")
+        onChange(providerId ? { providerId, modelId } : null)
+      }}
     >
-      <option value="">{labels.useDefault}</option>
-      <option value="openai">OpenAI</option>
+      <option value="">{emptyLabel}</option>
+      <option value="openai/gpt-5">GPT-5</option>
     </select>
   ),
 }))
@@ -223,17 +225,17 @@ describe("RetrievalSettingsSection", () => {
     const user = userEvent.setup()
     render(<RetrievalSettingsSection />)
     await user.click(screen.getByLabelText("Rerank retrieved results"))
-    await user.selectOptions(screen.getByLabelText("Rerank model provider"), "openai")
+    await user.selectOptions(screen.getByLabelText("Rerank model"), "openai/gpt-5")
     await user.click(saveButton())
     await waitFor(() =>
       expect(mockedSave).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          reranker: { enabled: true, model: { providerOverride: "openai" } },
+          reranker: { enabled: true, model: { providerOverride: "openai", model: "gpt-5" } },
         })
       )
     )
 
-    await user.selectOptions(screen.getByLabelText("Rerank model provider"), "")
+    await user.selectOptions(screen.getByLabelText("Rerank model"), "")
     await user.click(saveButton())
     await waitFor(() =>
       expect(mockedSave).toHaveBeenLastCalledWith(
@@ -247,7 +249,7 @@ describe("RetrievalSettingsSection", () => {
     render(<RetrievalSettingsSection />)
     await user.click(screen.getByLabelText("Expand queries with a model"))
     await user.selectOptions(screen.getByLabelText("Expansion strategy"), "stepback")
-    await user.selectOptions(screen.getByLabelText("Expansion model provider"), "openai")
+    await user.selectOptions(screen.getByLabelText("Expansion model"), "openai/gpt-5")
     await user.click(saveButton())
     await waitFor(() =>
       expect(mockedSave).toHaveBeenCalledWith(
@@ -255,7 +257,7 @@ describe("RetrievalSettingsSection", () => {
           queryExpansion: {
             enabled: true,
             strategy: "stepback",
-            model: { providerOverride: "openai" },
+            model: { providerOverride: "openai", model: "gpt-5" },
           },
         })
       )

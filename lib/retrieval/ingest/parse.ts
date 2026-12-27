@@ -2,7 +2,7 @@
  * Parse stage of the shared ingest pipeline (ADR-0115 §12.4): Digital Twin
  * sources, knowledge-base documents and workspace knowledge files.
  *
- * Routes a `RawSource` to the right backend (`lib/document/document-processor`
+ * Routes a `RawSource` to the right backend (`@cognia/document/document-processor`
  * for text/binary docs, importers under `lib/retrieval/ingest/importers/` for everything
  * else) and returns a `ParsedSource` shape consumed by the downstream
  * redact / chunk / embed / persist stages.
@@ -16,8 +16,7 @@
 import { processDocumentAsync } from "@cognia/document/document-processor"
 import { buildTextDocumentStructure } from "@cognia/document/document-structure"
 import { detectDocumentTypeFromFilename } from "@cognia/document/support-matrix"
-import type { DocumentStructure } from "@cognia/document/types"
-import type { PDFParseResult } from "@/types/document"
+import type { DocumentStructure, PDFParseResult } from "@cognia/document/types"
 import type {
   TwinBoundingBox,
   TwinChunkMetadata,

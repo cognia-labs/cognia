@@ -19,7 +19,7 @@ export default defineHostModule({
   kind: "module",
   stage: "stable",
   acceptance: { realSmoke: "pending" },
-  dependsOn: ["agent-trace", "vector"],
+  dependsOn: ["ai", "agent-trace", "vector"],
   // Scanned PDFs fall back to OCR; without a provider the text layer stands.
   // A rebuild walks the retrieval domains; with none there is nothing to
   // rebuild.

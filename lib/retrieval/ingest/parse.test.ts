@@ -3,7 +3,7 @@
  *
  * `parseSource` is the boundary between the ingest job runner and the
  * format-specific parsers. The document-family (markdown / pdf / docx / …)
- * goes through `lib/document/document-processor`; the importer family
+ * goes through `@cognia/document/document-processor`; the importer family
  * (chat-export / email / git-repo) goes through `lib/retrieval/ingest/importers/*`
  * and concatenates their fan-out into one ParsedSource.
  *

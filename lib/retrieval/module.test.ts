@@ -14,7 +14,7 @@ describe("the retrieval manifest", () => {
     const provided = retrievalModule.provides ?? []
     expect(provided.map((entry) => entry.port)).toEqual(["retrieval-runtime", "retrieval-domain"])
     const { port } = (await provided[0].load()) as unknown as { port: Record<string, unknown> }
-    expect(Object.keys(port).sort()).toEqual(["embedQuery", "vectorDeps"])
+    expect(Object.keys(port).sort()).toEqual(["clearModels", "embedQuery", "vectorDeps"])
     const code = (await provided[1].load()) as unknown as { port: { domain: string } }
     expect(code.port.domain).toBe("code")
   })
