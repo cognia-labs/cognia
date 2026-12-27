@@ -14,6 +14,7 @@
 
 import { listIssueProjects } from "@/lib/db/issue-projects"
 import type { OctokitLike } from "@/lib/github/issues"
+import { isGithubImportBinding, remoteContainerId, remoteContainerOwners } from "./sync/bindings"
 import {
   syncWorkspaceRepos,
   githubMirrorSyncTarget,
@@ -36,30 +37,27 @@ export interface WorkspaceGithubBinding {
  * to sweep every workspace — that is what the background schedule does, since
  * one refresh task per install beats one per workspace.
  *
- * Deduplicated by repo, first binding wins. A mirror row's primary key is
- * `owner/repo#number`, so it can belong to exactly one container — binding the
- * same repo to two projects would have the second sync silently steal every row
- * from the first. The add-resource dialog refuses that binding up front; this
- * dedup is the backstop for rows that predate the check or arrive by import.
- *
- * Ordering is by container id so the winner is stable across runs rather than
- * dependent on Dexie's iteration order.
+ * Only the binding that owns the repo (`remoteContainerOwners`): a mirror row's
+ * primary key is `owner/repo#number`, so it can belong to exactly one
+ * container, and a second sync would silently steal every row from the first.
+ * The bind itself is refused (`RemoteContainerOwnedError`); this is the
+ * backstop for duplicates that arrive by import or device sync.
  */
 export async function resolveWorkspaceGithubBindings(
   projectId?: string
 ): Promise<WorkspaceGithubBinding[]> {
-  const containers = await listIssueProjects(projectId === undefined ? {} : { projectId })
-  const seen = new Set<string>()
+  // Ownership is install-wide, so the read is too, whatever the scope.
+  const containers = await listIssueProjects({})
+  const owners = remoteContainerOwners(containers)
   const bindings: WorkspaceGithubBinding[] = []
 
   for (const container of [...containers].sort((a, b) => a.id.localeCompare(b.id))) {
+    if (projectId !== undefined && container.projectId !== projectId) continue
     for (const resource of container.resources) {
-      if (resource.kind !== "github-repo") continue
       // Import-mode bindings belong to `lib/issues/sync/` (spec 2026-09-06
       // D1): their rows are local issues, not mirror rows.
-      if (resource.sync?.mode === "import") continue
-      if (seen.has(resource.repoFullName.toLowerCase())) continue
-      seen.add(resource.repoFullName.toLowerCase())
+      if (resource.kind !== "github-repo" || isGithubImportBinding(resource)) continue
+      if (owners.get(remoteContainerId(resource)!)?.id !== container.id) continue
       bindings.push({ repoFullName: resource.repoFullName, issueProjectId: container.id })
     }
   }

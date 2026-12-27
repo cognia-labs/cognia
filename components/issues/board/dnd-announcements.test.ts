@@ -112,6 +112,19 @@ describe("buildIssueDndAnnouncements", () => {
       expect(calls[0]?.values?.total).toBe(3)
     })
 
+    it("names only the column when the drop cannot choose a place", () => {
+      const a = item({ status: "todo" })
+      const { announcements, calls } = build([a], { status: "done", index: null }, { done: 2 })
+      const event = { active: { id: a.unifiedId }, over: { id: "col:done" } } as never
+      announcements.onDragOver?.(event)
+      announcements.onDragEnd?.(event)
+      const values = { identifier: "MERC-1", column: "col:done" }
+      expect(calls).toEqual([
+        { key: "overColumn", values },
+        { key: "droppedColumn", values },
+      ])
+    })
+
     it("announces a refusal instead of staying silent", () => {
       const a = item({ status: "todo" })
       const { announcements, calls } = build([a], null)
@@ -119,7 +132,10 @@ describe("buildIssueDndAnnouncements", () => {
         active: { id: a.unifiedId },
         over: { id: "col:done" },
       } as never)
-      expect(calls[0]).toEqual({ key: "denied", values: { identifier: "MERC-1" } })
+      expect(calls[0]).toEqual({
+        key: "denied",
+        values: { identifier: "MERC-1", column: "col:done" },
+      })
     })
 
     it("treats leaving every target as a cancel-in-progress", () => {

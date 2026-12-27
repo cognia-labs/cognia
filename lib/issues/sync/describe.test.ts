@@ -38,6 +38,7 @@ function result(over: Partial<RunWorkspaceIssueSyncResult> = {}): RunWorkspaceIs
     mirror: { repoCount: 0, results: [], failures: [] },
     outcomes: [],
     failures: [],
+    unowned: [],
     ...over,
   }
 }
@@ -45,7 +46,7 @@ function result(over: Partial<RunWorkspaceIssueSyncResult> = {}): RunWorkspaceIs
 describe("summarizeSync", () => {
   it("names the four quiet outcomes", () => {
     expect(summarizeSync(result({ bindingCount: 0 }))).toEqual({ kind: "no-bindings" })
-    expect(summarizeSync(result())).toEqual({ kind: "up-to-date" })
+    expect(summarizeSync(result({ outcomes: [outcome()] }))).toEqual({ kind: "up-to-date" })
     expect(
       summarizeSync(
         result({
@@ -60,13 +61,16 @@ describe("summarizeSync", () => {
     expect(summarizeSync(result({ failures: [{ binding, error: new Error("boom") }] }))).toEqual({
       kind: "failed",
       names: ["o/r"],
+      missingCredential: false,
       parts: [],
+      scope: { completed: 0, total: 1, held: [], unowned: [] },
     })
   })
 
   it("lists only the non-zero counts, in reading order", () => {
     const summary = summarizeSync(
       result({
+        bindingCount: 3,
         outcomes: [
           outcome({ created: 2, conflicts: 1 }),
           outcome({ pushed: 3, queued: 1, refused: 2 }),
@@ -133,9 +137,93 @@ describe("syncSummaryMessage", () => {
       level: "error",
       message: "sync.noCredential",
     })
-    expect(syncSummaryMessage({ kind: "failed", names: ["a", "b"], parts: [] }, t)).toEqual({
+    expect(
+      syncSummaryMessage(
+        {
+          kind: "failed",
+          names: ["a", "b"],
+          missingCredential: false,
+          parts: [],
+          scope: { completed: 0, total: 2, held: [], unowned: [] },
+        },
+        t
+      )
+    ).toEqual({
       level: "error",
       message: 'sync.failedBindings:{"names":"a, b"}',
     })
+  })
+})
+
+describe("a sync that did not finish", () => {
+  const t = (key: string, values?: Record<string, string | number>) =>
+    key === "sync.sentenceJoiner" ? " | " : values ? `${key}:${JSON.stringify(values)}` : key
+  const say = (over: Partial<RunWorkspaceIssueSyncResult>) =>
+    syncSummaryMessage(summarizeSync(result(over)), t)
+
+  it.each([
+    ["deferred-offline", "offline"],
+    ["busy", "busy"],
+    ["cancelled", "cancelled"],
+  ] as const)("says %s, never up to date", (status, reason) => {
+    expect(say({ outcomes: [outcome({ status })] })).toEqual({
+      level: "info",
+      message: `sync.held.${reason}:{"count":1}`,
+    })
+    const mirrored = {
+      repoFullName: "o/m",
+      status,
+      written: 0,
+      removed: 0,
+      notModified: false,
+      truncated: false,
+    }
+    expect(say({ mirror: { repoCount: 1, results: [mirrored], failures: [] } }).message).toBe(
+      `sync.held.${reason}:{"count":1}`
+    )
+  })
+
+  it("counts a binding that ended without an outcome, and one with more to read", () => {
+    expect(say({ bindingCount: 1 }).message).toBe('sync.held.cancelled:{"count":1}')
+    expect(say({ outcomes: [outcome({ truncated: true })] }).message).toBe(
+      'sync.held.unfinished:{"count":1}'
+    )
+  })
+
+  it("states how much of a mixed run was synced, and why the rest was not", () => {
+    const changes = JSON.stringify('sync.parts.updated:{"count":1}')
+    expect(
+      say({ bindingCount: 2, outcomes: [outcome({ updated: 1 }), outcome({ status: "busy" })] })
+    ).toEqual({
+      level: "info",
+      message: `sync.partialChanged:{"completed":1,"total":2,"changes":${changes}} | sync.held.busy:{"count":1}`,
+    })
+    expect(
+      say({
+        bindingCount: 2,
+        outcomes: [outcome()],
+        failures: [{ binding, error: new MissingGithubCredentialError("o/r") }],
+      })
+    ).toEqual({
+      level: "error",
+      message: 'sync.partial:{"completed":1,"total":2} | sync.noCredential',
+    })
+  })
+
+  it("names the workspace that syncs a remote bound here too", () => {
+    const unowned = {
+      label: "o/r",
+      issueProjectId: "p2",
+      projectId: "w2",
+      owner: { id: "p1", projectId: "w1", name: "Mercury" },
+      workspaceName: "Home",
+    }
+    expect(say({ bindingCount: 0, unowned: [unowned] })).toEqual({
+      level: "info",
+      message: 'sync.ownedByWorkspace:{"name":"o/r","workspace":"Home","project":"Mercury"}',
+    })
+    expect(
+      say({ bindingCount: 0, unowned: [{ ...unowned, workspaceName: undefined }] }).message
+    ).toBe('sync.ownedByProject:{"name":"o/r","project":"Mercury"}')
   })
 })

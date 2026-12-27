@@ -79,6 +79,12 @@ export function ProjectConsole({ initialSelectedId }: ProjectConsoleProps) {
   const workspaceId = useProjectStore((s) => s.activeProjectId)
   const workspaces = useProjectStore((s) => s.projects)
   const [selectedId, setSelectedId] = useState<string | undefined>(initialSelectedId)
+  // A new `?id=` while the page is open selects that project too.
+  const [linkedId, setLinkedId] = useState(initialSelectedId)
+  if (linkedId !== initialSelectedId) {
+    setLinkedId(initialSelectedId)
+    if (initialSelectedId) setSelectedId(initialSelectedId)
+  }
   const [resourceForId, setResourceForId] = useState<string | null>(null)
   const [editingResource, setEditingResource] = useState<
     Extract<IssueProjectResource, { kind: "plugin" }> | undefined
@@ -124,18 +130,6 @@ export function ProjectConsole({ initialSelectedId }: ProjectConsoleProps) {
 
   const selected = (projects ?? []).find((project) => project.id === selectedId)
 
-  /** Repos bound anywhere in this workspace — a repo may only be bound once. */
-  const boundRepos = useMemo(
-    () =>
-      new Set(
-        (projects ?? []).flatMap((project) =>
-          project.resources
-            .filter((resource) => resource.kind === "github-repo")
-            .map((resource) => resource.repoFullName)
-        )
-      ),
-    [projects]
-  )
   const resourceTarget = (projects ?? []).find((project) => project.id === resourceForId)
   /** Anything the mirror or the sync engine refreshes: repos, tasklists, Bitables. */
   const hasSyncedBinding = (projects ?? []).some((project) =>
@@ -330,7 +324,6 @@ export function ProjectConsole({ initialSelectedId }: ProjectConsoleProps) {
           }}
           issueProjectId={resourceTarget.id}
           roots={roots}
-          boundRepos={boundRepos}
           boundRootIds={
             new Set(
               resourceTarget.resources

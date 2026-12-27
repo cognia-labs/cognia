@@ -11,7 +11,7 @@
 import { useCallback } from "react"
 import { useTranslations } from "next-intl"
 
-import type { IssueGroupBy } from "@/lib/issues/board-model"
+import { actorKeyName, type IssueGroupBy } from "@/lib/issues/board-model"
 import type { IssuePriority, IssueStatus } from "@cognia/plugin-contract/types/issues/index"
 
 export interface IssueGroupLabelSources {
@@ -43,10 +43,16 @@ export function useIssueGroupLabel(
         case "project":
           return projectNamesById?.get(key) ?? key
         case "assignee":
-          if (key.startsWith("human:")) return t("actor.human")
+          if (key === "human:self") return t("actor.human")
           // The cached display name, then the actor kind — never the raw id,
           // which is what a bare `key.split(":")[1]` used to render.
-          return assigneeLabels?.get(key) ?? t(`actor.${key.split(":")[0] as "agent" | "team"}`)
+          return (
+            assigneeLabels?.get(key) ??
+            actorKeyName(key) ??
+            (key.startsWith("human:")
+              ? t("actor.member")
+              : t(`actor.${key.split(":")[0] as "agent" | "team"}`))
+          )
         default:
           return key
       }

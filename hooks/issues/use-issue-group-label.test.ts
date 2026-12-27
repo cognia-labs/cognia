@@ -39,6 +39,11 @@ describe("useIssueGroupLabel", () => {
     expect(labelFor("assignee", "human:self")).toBe("actor.human")
     expect(labelFor("assignee", "agent:a1", { assigneeLabels })).toBe("Reviewer")
     expect(labelFor("assignee", "team:t9")).toBe("actor.team")
+    expect(labelFor("assignee", "human:name:octocat")).toBe("octocat")
+    expect(
+      labelFor("assignee", "human:usr_b", { assigneeLabels: new Map([["human:usr_b", "Bob"]]) })
+    ).toBe("Bob")
+    expect(labelFor("assignee", "human:usr_b")).toBe("actor.member")
   })
 
   it("returns the key for an axis with no label of its own", () => {

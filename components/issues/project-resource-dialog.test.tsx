@@ -5,7 +5,8 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 
 jest.mock("next-intl", () => ({
   useLocale: () => "en",
-  useTranslations: () => (key: string) => key,
+  useTranslations: () => (key: string, values?: Record<string, unknown>) =>
+    key === "projects.containerOwned" ? `${key}:${JSON.stringify(values)}` : key,
 }))
 
 // The service owns the binding write and the refresh-schedule follow-up
@@ -44,6 +45,8 @@ import {
 } from "./project-resource-dialog"
 import type { WorkspaceRoot } from "@cognia/plugin-contract/types/workspace/index"
 import { registerIssueSyncProvider, resetIssueSyncRegistry } from "@/lib/issues/sync/registry"
+import { RemoteContainerOwnedError } from "@/lib/issues/sync/bindings"
+import { useProjectStore } from "@/stores/project/project-store"
 import { createGithubSyncProvider } from "@/lib/issues/sync/providers/github"
 import { createLarkTaskSyncProvider } from "@/lib/issues/sync/providers/lark-task"
 import { createLarkBitableSyncProvider } from "@/lib/issues/sync/providers/lark-bitable"
@@ -146,16 +149,23 @@ describe("binding a GitHub repo", () => {
     expect(screen.getByTestId("resource-submit")).toBeEnabled()
   })
 
-  it("refuses a repo already bound elsewhere", async () => {
+  it("names the project and workspace that already sync the repo", async () => {
     const user = userEvent.setup()
-    renderDialog({ boundRepos: new Set(["acme/one"]) })
+    useProjectStore.setState({ projects: [{ id: "w2", name: "Home" }] as never })
+    mockAddResource.mockRejectedValue(
+      new RemoteContainerOwnedError("acme/one", { id: "p9", projectId: "w2", name: "Mercury" })
+    )
+    const { props } = renderDialog()
 
-    await user.type(screen.getByTestId("resource-repo"), "acme/one")
+    await user.type(screen.getByTestId("resource-repo"), "Acme/One")
+    await user.click(screen.getByTestId("resource-submit"))
 
-    // Two containers claiming one repo would have each sync steal the other's
-    // rows, so this is refused at the point of binding rather than diagnosed later.
-    expect(screen.getByTestId("resource-repo-hint")).toHaveTextContent("projects.repoTaken")
-    expect(screen.getByTestId("resource-submit")).toBeDisabled()
+    await waitFor(() =>
+      expect(screen.getByTestId("resource-error")).toHaveTextContent(
+        'projects.containerOwned:{"name":"acme/one","project":"Mercury","workspace":"Home"}'
+      )
+    )
+    expect(props.onOpenChange).not.toHaveBeenCalledWith(false)
   })
 
   it("writes the binding and schedules the background refresh", async () => {

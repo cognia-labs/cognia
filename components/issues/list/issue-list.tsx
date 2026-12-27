@@ -28,6 +28,8 @@ import type { IssuePlanningHint } from "@/lib/issues/planning-hints"
 import { IssueRow } from "./issue-row"
 
 export interface IssueListProps {
+  /** A source has not answered yet, so no rows does not mean no issues. */
+  loading?: boolean
   groups: readonly IssueGroup[]
   groupBy: IssueGroupBy
   density?: IssueListDensity
@@ -56,6 +58,7 @@ export interface IssueListProps {
 }
 
 export function IssueList({
+  loading = false,
   groups,
   groupBy,
   density = "comfortable",
@@ -90,7 +93,7 @@ export function IssueList({
   if (total === 0) {
     return (
       <p className="py-16 text-center text-sm text-muted-foreground" data-testid="issue-list-empty">
-        {t("board.empty")}
+        {loading ? t("board.loading") : t("board.empty")}
       </p>
     )
   }

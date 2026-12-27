@@ -48,6 +48,26 @@ describe("IssueTextEditor", () => {
     expect(onCommit).toHaveBeenCalledWith("Renamed")
   })
 
+  it("does not write an untouched field back over a value that changed meanwhile", async () => {
+    const user = userEvent.setup()
+    const { props, rerender } = renderEditor()
+    await user.click(screen.getByTestId("editor"))
+    rerender(<IssueTextEditor {...props} value="Changed elsewhere" />)
+    fireEvent.blur(screen.getByTestId("editor-input"))
+    expect(props.onCommit).not.toHaveBeenCalled()
+    expect(screen.getByTestId("editor")).toHaveTextContent("Changed elsewhere")
+  })
+
+  it("names the revision the edit started from", async () => {
+    const user = userEvent.setup()
+    const { props, rerender } = renderEditor({ revision: 3 })
+    await user.click(screen.getByTestId("editor"))
+    rerender(<IssueTextEditor {...props} value="Changed elsewhere" revision={4} />)
+    fireEvent.change(screen.getByTestId("editor-input"), { target: { value: "Mine" } })
+    fireEvent.blur(screen.getByTestId("editor-input"))
+    expect(props.onCommit).toHaveBeenCalledWith("Mine", 3)
+  })
+
   it("commits on Enter for a single-line field", async () => {
     const user = userEvent.setup()
     const onCommit = jest.fn()

@@ -47,6 +47,30 @@ describe("lastLocalChangeAt", () => {
   it("treats the watermark as exclusive", () => {
     expect(lastLocalChangeAt([event("title_changed", 5)], 5).size).toBe(0)
   })
+
+  it("counts keeping the local side of a conflict, however old the conflict is", () => {
+    const conflict = {
+      ...event("sync_conflict", 2, syncActorFor("github")),
+      payload: { kind: "sync_conflict", field: "title", by: syncActorFor("github") } as never,
+    }
+    const resolved = (kept: "local" | "remote"): IssueEvent => ({
+      ...event("sync_conflict_resolved", 9),
+      payload: {
+        kind: "sync_conflict_resolved",
+        conflictEventId: conflict.id,
+        kept,
+        by: HUMAN,
+      } as never,
+    })
+    expect([...lastLocalChangeAt([conflict, resolved("local")], 5)]).toEqual([["title", 9]])
+    expect(lastLocalChangeAt([conflict, resolved("remote")], 5).size).toBe(0)
+    expect(lastLocalChangeAt([resolved("local")], 5).size).toBe(0)
+  })
+
+  it("can count only what a person did", () => {
+    const events = [event("status_changed", 5, { kind: "agent" }), event("title_changed", 6)]
+    expect([...lastLocalChangeAt(events, 0, "person").keys()]).toEqual(["title"])
+  })
 })
 
 describe("localEditorOf (ADR-0239)", () => {

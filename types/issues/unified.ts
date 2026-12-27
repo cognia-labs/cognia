@@ -145,6 +145,12 @@ export interface UnifiedIssueItem {
   updatedAt: number
   origin: UnifiedIssueOrigin
   capabilities: UnifiedIssueCapabilities
+  /**
+   * The server revision these values were read at. Only the collaboration
+   * source fills it: an edit names the revision it started from, so the server
+   * can tell when it was made on top of something else.
+   */
+  revision?: number
   /** v223 planning and relation fields. Only the local source fills them. */
   parentId?: string
   blockedBy?: readonly string[]
@@ -199,7 +205,20 @@ export interface IssueSourceAdapter {
    * Write to a federated source's own backend. Absent on read-only sources
    * and on the local source, whose writes go through `lib/issues/service.ts`.
    */
-  mutate?(sourceId: string, action: IssueSourceMutation, by: IssueActor): Promise<void>
+  mutate?(
+    sourceId: string,
+    action: IssueSourceMutation,
+    by: IssueActor,
+    options?: IssueSourceMutateOptions
+  ): Promise<void>
+}
+
+export interface IssueSourceMutateOptions {
+  /**
+   * The revision the edit was made against, for an edit that was open while the
+   * row could change. Absent means the row as it stands.
+   */
+  baseRevision?: number
 }
 
 /** Build a stable `unifiedId`. Centralized so sources can't drift. */

@@ -103,14 +103,20 @@ export interface CycleProgress {
   pointsDone: number
 }
 
-/** Counts and points for one cycle, from the rows the caller already holds. */
-export function cycleProgress(
-  cycleId: string,
+/**
+ * Counts and points for every listed cycle, in one pass over the rows the
+ * caller already holds. A cycle with no issues still gets a zeroed entry.
+ */
+export function computeCycleProgress(
+  cycleIds: readonly string[],
   issues: readonly Pick<Issue, "cycleId" | "statusCategory" | "estimate">[]
-): CycleProgress {
-  const out: CycleProgress = { total: 0, done: 0, points: 0, pointsDone: 0 }
+): Map<string, CycleProgress> {
+  const byId = new Map<string, CycleProgress>(
+    cycleIds.map((id) => [id, { total: 0, done: 0, points: 0, pointsDone: 0 }])
+  )
   for (const issue of issues) {
-    if (issue.cycleId !== cycleId) continue
+    const out = issue.cycleId ? byId.get(issue.cycleId) : undefined
+    if (!out) continue
     const points = issue.estimate ?? 0
     out.total += 1
     out.points += points
@@ -119,5 +125,5 @@ export function cycleProgress(
       out.pointsDone += points
     }
   }
-  return out
+  return byId
 }

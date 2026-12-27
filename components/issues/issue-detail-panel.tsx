@@ -13,7 +13,7 @@
  * refresh. Comments are activity entries — see `lib/db/issue-events.ts`.
  */
 
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react"
+import { useEffect, useMemo, useState } from "react"
 import {
   CircleSlashIcon,
   ExternalLinkIcon,
@@ -39,15 +39,13 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { buildSessionHref } from "@/lib/chat/message-permalink"
 import { collectFileReferences } from "@/lib/issues/editor-links"
-import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { publishRunToCollab } from "@/lib/collab/publish"
-import { getCollabRefreshState, subscribeCollabRefreshState } from "@/lib/collab/refresh-scheduler"
 import { Separator } from "@/components/ui/separator"
 import { useClientLiveQuery } from "@/hooks/data"
 import { parseGithubMirrorId } from "@/lib/db/github-issue-mirror"
 import { activityValues } from "@/lib/issues/activity-values"
 import { collapseActivity } from "@/lib/issues/activity-feed"
-import { resolveCurrentCollabContext } from "@/lib/collab/runtime-client"
+import { useSharedIssueComments } from "@/hooks/collab/use-shared-issue-comments"
 import { listIssueEvents } from "@/lib/db/issue-events"
 import { isUnboundIssueRun, listIssueRuns } from "@/lib/db/issue-runs"
 import { getCollabWorkspace } from "@/lib/db/collab-workspace-mirror"
@@ -57,7 +55,8 @@ import { useCurrentCollabOrgId } from "@/hooks/collab/use-current-collab-org"
 import { getIssue } from "@/lib/db/issues"
 import { listPublishTargets } from "@/lib/issues/publish"
 import { actorKey } from "@/lib/issues/board-model"
-import type { IssueBulkAction, IssueBulkOutcome } from "@/lib/issues/bulk-actions"
+import { githubRefOf } from "@/lib/issues/github-ref"
+import type { IssueBulkAction, IssueBulkReport } from "@/lib/issues/bulk-actions"
 import {
   assigneeOptionsForItems,
   buildIssueMenuSections,
@@ -70,10 +69,9 @@ import {
   type IssueActor,
   type IssueProject,
   type IssueRun,
-  type IssueEvent,
 } from "@cognia/plugin-contract/types/issues/index"
 import { parseUnifiedIssueId } from "@/types/issues/unified"
-import type { UnifiedIssueItem } from "@/types/issues/unified"
+import type { IssueSourceMutateOptions, UnifiedIssueItem } from "@/types/issues/unified"
 import type { LabelRow } from "@/types/labels"
 import type { AssigneeOption } from "./assignee-picker"
 import { AssigneePicker, memberAssigneeOptions } from "./assignee-picker"
@@ -132,7 +130,10 @@ export interface IssueDetailPanelProps {
    * that resolves with the outcome lets the comment box keep text whose write
    * did not land.
    */
-  onAction?: (action: IssueBulkAction) => void | Promise<IssueBulkOutcome | undefined | void>
+  onAction?: (
+    action: IssueBulkAction,
+    options?: IssueSourceMutateOptions
+  ) => void | Promise<IssueBulkReport | undefined | void>
   onRequestDelete?: () => void
   onClose?: () => void
   /** Fired after a GitHub write lands, with its repository, so the caller can read it back. */
@@ -199,58 +200,8 @@ export function IssueDetailPanel({
     []
   )
   const orgId = collabIssue?.orgId
-  const [commentRevision, setCommentRevision] = useState(0)
-  // A comment does not touch the issue itself, so its mirror row is not
-  // rewritten: that the issues were pulled again is the only news of one.
-  const issuesPulledAt = useSyncExternalStore(
-    subscribeCollabRefreshState,
-    () => getCollabRefreshState(getActiveAccountId(), { orgId, leg: "issues" }).lastSuccessAt,
-    () => null
-  )
-  const [sharedActivity, setSharedActivity] = useState<{
-    orgId: string
-    issueId: string
-    events: IssueEvent[]
-  }>()
-  useEffect(() => {
-    if (!collabIssueId || !orgId) return
-    let current = true
-    async function readComments(issueId: string, orgId: string) {
-      const context = await resolveCurrentCollabContext()
-      if (!current || context?.orgId !== orgId) return
-      const rows = await context.client.listEvents(orgId, issueId)
-      if (!current) return
-      const events: IssueEvent[] = []
-      for (const { id, kind, ts, actor, payload } of rows) {
-        if (
-          kind !== "commented" ||
-          !payload ||
-          typeof payload !== "object" ||
-          !("body" in payload) ||
-          typeof payload.body !== "string"
-        )
-          continue
-        events.push({
-          id,
-          issueId,
-          kind,
-          ts,
-          payload: { kind, commentId: id, body: payload.body, by: actor },
-        })
-      }
-      setSharedActivity({ orgId, issueId, events: events.sort((a, b) => b.ts - a.ts) })
-    }
-    // Preserve the last successful read while offline. A mirror pull retries it.
-    void readComments(collabIssueId, orgId).catch(() => undefined)
-    return () => {
-      current = false
-    }
-  }, [orgId, collabIssueId, issuesPulledAt, commentRevision])
-  const events = collabIssueId
-    ? sharedActivity?.issueId === collabIssueId && sharedActivity.orgId === orgId
-      ? sharedActivity.events
-      : []
-    : localEvents
+  const shared = useSharedIssueComments(collabIssueId, orgId)
+  const events = collabIssueId ? shared.comments : localEvents
   // Runs are issue-side rows (`issueRuns`), so the same live query covers a
   // dispatch from the IM card or a settlement from the engine watcher.
   const runs = useClientLiveQuery(
@@ -286,6 +237,12 @@ export function IssueDetailPanel({
   function handleAssign(actor: IssueActor | null) {
     if (!localId) return
     onAction?.({ kind: "assignee", to: actor })
+  }
+
+  /** A text edit, against the revision it started from when the row has one. */
+  function commitText(action: IssueBulkAction, baseRevision: number | undefined) {
+    if (baseRevision === undefined) void onAction?.(action)
+    else void onAction?.(action, { baseRevision })
   }
 
   const [takeoverReason, setTakeoverReason] = useState("")
@@ -379,19 +336,19 @@ export function IssueDetailPanel({
         : undefined
     if (!action || !onAction) return
     const outcome = await onAction(action)
-    if (outcome && outcome.applied === 0) throw new Error("The comment was not written")
-    if (writesCollabComments) setCommentRevision((value) => value + 1)
+    if (outcome && outcome.applied + outcome.queued === 0)
+      throw new Error("The comment was not written")
+    if (writesCollabComments) shared.reload()
   }
 
   // Derived, never stored: a GitHub row's mirror id IS `owner/repo#n`, so the
   // write-back target cannot drift from the row it is shown next to.
   const githubTarget = parsed?.kind === "github" ? parseGithubMirrorId(parsed.sourceId) : null
   // A local issue linked to GitHub has the same conversation to show.
+  const linkedRef = localIssue ? githubRefOf(localIssue) : undefined
   const commentsTarget =
     githubTarget ??
-    (localIssue?.githubRef
-      ? { repoFullName: localIssue.githubRef.repoFullName, number: localIssue.githubRef.number }
-      : null)
+    (linkedRef ? { repoFullName: linkedRef.repoFullName, number: linkedRef.number } : null)
   const container = projects.find((project) => project.id === item.issueProjectId)
   const publishTargets = useMemo(
     () => (localIssue ? listPublishTargets(localIssue, container) : []),
@@ -420,8 +377,10 @@ export function IssueDetailPanel({
 
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
         <IssueTextEditor
+          key={`title:${item.unifiedId}`}
           value={item.title}
-          onCommit={(title) => onAction?.({ kind: "title", to: title })}
+          revision={item.revision}
+          onCommit={(title, baseRevision) => commitText({ kind: "title", to: title }, baseRevision)}
           disabled={!onAction || !item.capabilities.canEdit}
           required
           ariaLabel={t("detail.title")}
@@ -587,10 +546,14 @@ export function IssueDetailPanel({
                 {t("detail.description")}
               </h3>
               <IssueTextEditor
+                key={`description:${item.unifiedId}`}
                 value={item.description ?? ""}
+                revision={item.revision}
                 multiline
                 linkify
-                onCommit={(description) => onAction?.({ kind: "description", to: description })}
+                onCommit={(description, baseRevision) =>
+                  commitText({ kind: "description", to: description }, baseRevision)
+                }
                 disabled={!onAction || !item.capabilities.canEdit}
                 placeholder={t("detail.descriptionPlaceholder")}
                 ariaLabel={t("detail.description")}
@@ -606,7 +569,7 @@ export function IssueDetailPanel({
         {localId ? <MentionBacklinksPanel target={entityBacklinkTarget("issue", localId)} /> : null}
 
         {/*
-          A local issue with no `githubRef` cannot be run by the GitHub loop —
+          A local issue with no GitHub link cannot be run by the GitHub loop —
           the adapter refuses with `no-github-ref` — and nothing else in the app
           could ever set one.
         */}

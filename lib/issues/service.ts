@@ -42,11 +42,7 @@ import {
   type CreateIssueProjectInput,
   type IssueProjectUpdatePatch,
 } from "@/lib/db/issue-projects"
-import {
-  acceptIssueDeliverable,
-  getIssueRun,
-  listActiveIssueRunIssueIds,
-} from "@/lib/db/issue-runs"
+import { acceptIssueDeliverable, listActiveIssueRunIssueIds } from "@/lib/db/issue-runs"
 import {
   acceptIssueCompletionHold,
   createIssue,
@@ -60,9 +56,11 @@ import {
   resetIssueCompletionHoldAcceptance,
   reorderIssues,
   type CreateIssueInput,
+  type IssueOrderChange,
 } from "@/lib/db/issues"
 import { getDb } from "@/lib/db/schema"
 import { matchesIssueText } from "./board-model"
+import { completionDenial } from "./completion-verdict"
 import { applyIssueBulkAction, type IssueBulkAction, type IssueBulkOutcome } from "./bulk-actions"
 import type { IssueMoveError } from "./state-machine"
 import { toUnifiedIssue } from "./sources/local-source"
@@ -363,84 +361,6 @@ export async function createIssueRecord(request: CreateIssueRequest): Promise<Is
 }
 
 /**
- * Re-verify an accepted completion hold right before any non-human caller
- * moves a held issue to `done` (P1-01 / R2-H1, H2, H4).
- *
- * - Reads the holding execution root directly (`getExecutionRun`, never scoped
- *   to one plugin) and fails closed if missing, terminal, or already closed.
- * - Preserves direct human deliverable acceptances (`delivery:<digest>`)
- *   recorded via `acceptIssueDeliverable` on an `IssueRun`.
- * - For `delivery_decision` acceptances bound to a changeset, re-verifies the
- *   approved decision and `changeset-acceptance.matchesRevision`; if the head
- *   moved, clears the stale `hold.accepted` and refuses.
- */
-async function verifyAcceptedCompletionHoldForAutomation(issue: Issue): Promise<boolean> {
-  const live = (await getIssue(issue.id)) ?? issue
-  const hold = live.completionHold
-  if (!hold?.accepted) return true
-
-  const [{ getExecutionRun }, { isTerminalRunStatus }] = await Promise.all([
-    import("@/lib/db/execution-runs"),
-    import("@cognia/plugin-contract/types/execution/run"),
-  ])
-  const holdingRoot = await getExecutionRun(hold.rootRunId)
-  if (
-    !holdingRoot ||
-    isTerminalRunStatus(holdingRoot.status) ||
-    Boolean(holdingRoot.completionObligation?.closed)
-  ) {
-    return false
-  }
-
-  // Human artifact deliverable acceptance (`acceptIssueDeliverable`, R2-H1).
-  if (hold.accepted.deliveryId.startsWith("delivery:")) {
-    const acceptedRun = await getIssueRun(hold.accepted.runId)
-    const valid = Boolean(
-      acceptedRun &&
-      acceptedRun.issueId === live.id &&
-      acceptedRun.artifacts.some(
-        (artifact) =>
-          artifact.delivery?.id === hold.accepted!.deliveryId &&
-          artifact.delivery.digest === hold.accepted!.digest &&
-          artifact.delivery.acceptedAt !== undefined
-      )
-    )
-    if (!valid) {
-      await resetIssueCompletionHoldAcceptance(live.id, hold.rootRunId).catch(() => undefined)
-    }
-    return valid
-  }
-
-  // Delivery-decision acceptance (`acceptIssueCompletionHold`).
-  const { listDeliveryDecisions } = await import("@/lib/execution/delivery-decision")
-  const { standingAcceptance } = await import("@/lib/execution/acceptance-scope")
-  const row = await standingAcceptance(await listDeliveryDecisions(hold.rootRunId), {
-    decisionId: hold.accepted.deliveryId,
-    subjectRevision: hold.accepted.digest,
-  })
-  const decision = row?.deliveryDecision
-  const decisionValid = decision !== undefined
-  let revisionMatches = decisionValid
-  if (decisionValid && decision?.subject.kind === "changeset") {
-    const { loadPort } = await import("@/lib/modules/ports")
-    const verifier = await loadPort("changeset-acceptance")
-    revisionMatches = Boolean(
-      verifier &&
-      (await verifier.matchesRevision({
-        changesetId: decision.subject.id,
-        rootId: hold.rootRunId,
-        expectedRevision: hold.accepted.digest,
-      }))
-    )
-  }
-  if (!revisionMatches) {
-    await resetIssueCompletionHoldAcceptance(live.id, hold.rootRunId).catch(() => undefined)
-    return false
-  }
-  return true
-}
-
-/**
  * One board action on one local issue, through the board's own gate. The
  * outcome says whether it applied, was skipped (and why) or failed, exactly
  * as a bulk selection would report it.
@@ -450,15 +370,17 @@ export async function applyIssueAction(
   action: IssueBulkAction,
   by: IssueActor
 ): Promise<IssueBulkOutcome> {
-  if (action.kind === "status" && action.to === "done" && by.kind !== "human") {
-    const valid = await verifyAcceptedCompletionHoldForAutomation(issue)
-    if (!valid) {
-      return { applied: 0, skipped: 1, failed: 0, reason: "acceptance-required" }
-    }
-  }
   const running = await listActiveIssueRunIssueIds(issue.projectId)
   const runningUnified = new Set([...running].map((id) => makeUnifiedIssueId("local", id)))
-  return applyIssueBulkAction([toUnifiedIssue(issue)], action, by, runningUnified)
+  // A stored issue is written, never queued, and the count goes over a closed
+  // RPC and plugin shape that has no such field.
+  const { applied, skipped, failed, reason } = await applyIssueBulkAction(
+    [toUnifiedIssue(issue)],
+    action,
+    by,
+    runningUnified
+  )
+  return { applied, skipped, failed, ...(reason ? { reason } : {}) }
 }
 
 /**
@@ -472,21 +394,26 @@ export async function moveIssueRecord(input: {
   by: IssueActor
   /** Why a person completes an issue held for acceptance (ADR-0264 §2). */
   overrideReason?: string
+  /** Where it goes in the new column, written with the status. */
+  placement?: readonly IssueOrderChange[]
 }): Promise<IssueMoveError | null> {
+  assertIssueOrders(input.placement ?? [])
   if (!isIssueStatus(input.to)) throw new Error(`Unknown issue status '${String(input.to)}'`)
-  return moveIssue(input)
+  return (await completionDenial(input.id, input.to, input.by)) ?? moveIssue(input)
 }
 
 /** Persist a drag within a column. Orders must be finite numbers. */
-export async function reorderIssueRecords(
-  changes: ReadonlyArray<{ sourceId: string; order: number }>
-): Promise<void> {
+export async function reorderIssueRecords(changes: readonly IssueOrderChange[]): Promise<void> {
+  assertIssueOrders(changes)
+  await reorderIssues(changes)
+}
+
+function assertIssueOrders(changes: readonly IssueOrderChange[]): void {
   for (const change of changes) {
     if (!nonEmptyString(change.sourceId) || !Number.isFinite(change.order)) {
       throw new Error("Issue reorder needs an issue id and a finite order")
     }
   }
-  await reorderIssues(changes)
 }
 
 const GITHUB_REPO_FULL_NAME = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/

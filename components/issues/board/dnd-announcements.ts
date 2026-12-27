@@ -14,7 +14,7 @@
 
 import type { Announcements } from "@dnd-kit/core"
 
-import type { IssueDropPreview } from "@/lib/issues/board-model"
+import { parseDndId, type IssueDropPreview } from "@/lib/issues/board-model"
 import type { IssueStatus } from "@cognia/plugin-contract/types/issues/index"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 
@@ -52,7 +52,19 @@ export function buildIssueDndAnnouncements(ctx: IssueDndAnnouncementContext): An
     if (!preview) {
       // The column exists but refuses this card — say so rather than going
       // quiet, which a screen-reader user would read as "nothing happened".
-      return ctx.t("denied", { identifier: item.identifier })
+      const over = parseDndId(overId)
+      const target =
+        over.kind === "column" ? over.status : ctx.itemsById.get(over.unifiedId)?.status
+      return ctx.t("denied", {
+        identifier: item.identifier,
+        column: ctx.statusLabel(target ?? item.status),
+      })
+    }
+    if (preview.index === null) {
+      return ctx.t(phase === "over" ? "overColumn" : "droppedColumn", {
+        identifier: item.identifier,
+        column: ctx.statusLabel(preview.status),
+      })
     }
 
     // `preview.index` is an insertion index into the column WITHOUT the dragged

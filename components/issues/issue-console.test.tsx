@@ -159,7 +159,7 @@ jest.mock("@/hooks/issues/use-assignee-options", () => ({
   useAssigneeOptions: () => [],
 }))
 
-const mockApplyBulk = jest.fn().mockResolvedValue({ applied: 1, skipped: 0, failed: 0 })
+const mockApplyBulk = jest.fn().mockResolvedValue({ applied: 1, queued: 0, skipped: 0, failed: 0 })
 const mockCanApplyBulk = jest.fn((..._a: unknown[]): unknown => ({ ok: true }))
 jest.mock("@/lib/issues/bulk-actions", () => ({
   applyIssueBulkAction: (...a: unknown[]) => mockApplyBulk(...a),
@@ -239,7 +239,7 @@ jest.mock("@/lib/issues/sources/registry", () => {
     subscribeAll: (query: unknown, onChange: (snapshot: unknown) => void) => {
       let live = true
       const deliver = (snapshot: unknown) => {
-        if (live) onChange(snapshot)
+        if (live) onChange({ loading: [], ...(snapshot as object) })
       }
       mockLiveBoards.add(deliver)
       void Promise.resolve(mockListAll(query)).then((snapshot) => {
@@ -265,6 +265,7 @@ const mockRunIssueSync = jest.fn(async (..._a: unknown[]) => ({
   mirror: { repoCount: 0, results: [], failures: [] },
   outcomes: [],
   failures: [],
+  unowned: [],
 }))
 jest.mock("@/lib/issues/sync/runner", () => ({
   runWorkspaceIssueSync: (...a: unknown[]) => mockRunIssueSync(...a),
@@ -297,6 +298,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 import { FULL_ISSUE_CAPABILITIES, READ_ONLY_ISSUE_CAPABILITIES } from "@/types/issues/unified"
+import { EMPTY_ISSUE_FILTER } from "@/lib/issues/board-model"
 import { useIssueViewStore } from "@/stores/issues/issue-view-store"
 import { IssueConsole } from "./issue-console"
 import { registerIssueSyncProvider, resetIssueSyncRegistry } from "@/lib/issues/sync/registry"
@@ -616,6 +618,22 @@ describe("IssueConsole", () => {
       await waitFor(() => expect((railProps.viewCounts as Record<string, number>).all).toBe(2))
     })
 
+    it("does not carry a container filter into another workspace, but does carry the layout", async () => {
+      const { rerender } = render(<IssueConsole />)
+      await screen.findByTestId("board-stub")
+      callProp(filterBarProps, "onLayoutChange", "list")
+      await screen.findByTestId("list-stub")
+      callProp(railProps, "onToggleProject", "p1")
+      expect(railProps.activeProjectIds).toEqual(["p1"])
+      activeProjectId = "w2"
+      rerender(<IssueConsole />)
+      expect(railProps.activeProjectIds).toEqual([])
+      expect(screen.getByTestId("list-stub")).toBeInTheDocument()
+      activeProjectId = "w1"
+      rerender(<IssueConsole />)
+      expect(railProps.activeProjectIds).toEqual(["p1"])
+    })
+
     it("applies the ?project= deep link once, and only once", async () => {
       mockListAll.mockResolvedValue({ items: [item()], errors: [] })
       render(<IssueConsole initialProjectId="p1" />)
@@ -679,7 +697,7 @@ describe("IssueConsole", () => {
     it("opens the issue a link names even when the saved filter hides its row", async () => {
       mockListAll.mockResolvedValue({ items: [item({ issueProjectId: "p1" })], errors: [] })
       const view = useIssueViewStore.getState()
-      view.setFilter(view.viewId, {
+      view.setFilter(view.viewId, "w1", {
         query: "",
         labelIds: [],
         priorities: [],
@@ -796,13 +814,19 @@ describe("IssueConsole", () => {
     })
 
     it("surfaces a degraded source instead of silently under-reporting", async () => {
-      mockListAll.mockResolvedValue({ items: [], errors: [new Error("boom")] })
+      mockListAll.mockResolvedValue({
+        items: [],
+        errors: [{ kind: "github", error: new Error("boom") }],
+      })
       render(<IssueConsole />)
       expect(await screen.findByTestId("issue-source-errors")).toBeInTheDocument()
     })
 
     it("draws one status chip, ranked, and moves the other states after the description", async () => {
-      mockListAll.mockResolvedValue({ items: [item()], errors: [new Error("boom")] })
+      mockListAll.mockResolvedValue({
+        items: [item()],
+        errors: [{ kind: "github", error: new Error("boom") }],
+      })
       runningIdsForTest = new Set(["i1"])
       collabStaleForTest = true
       render(<IssueConsole />)
@@ -980,6 +1004,86 @@ describe("IssueConsole", () => {
       )
     })
 
+    it("puts the card where it was dropped, in the write that moves it", async () => {
+      mockListAll.mockResolvedValue({
+        items: [
+          item({ order: 5 }),
+          item({ sourceId: "d1", status: "done", order: 0 }),
+          item({ sourceId: "d2", status: "done", order: 1 }),
+        ],
+        errors: [],
+      })
+      render(<IssueConsole />)
+      await screen.findByTestId("board-stub")
+      callProp(boardProps, "onDrop", {
+        type: "move",
+        unifiedId: "local:i1",
+        to: "done",
+        beforeUnifiedId: "local:d2",
+      })
+      await waitFor(() =>
+        expect(mockMoveIssue).toHaveBeenCalledWith({
+          id: "i1",
+          to: "done",
+          by: { kind: "human" },
+          placement: [
+            { sourceId: "i1", order: 1 },
+            { sourceId: "d2", order: 2 },
+          ],
+        })
+      )
+      expect(mockReorderIssues).not.toHaveBeenCalled()
+    })
+
+    it("keeps the rows a filter hides in their place around the dropped card", async () => {
+      mockListAll.mockResolvedValue({
+        items: [
+          item({ order: 5, priority: "high" }),
+          item({ sourceId: "d1", status: "done", order: 0, priority: "high" }),
+          item({ sourceId: "hidden", status: "done", order: 1 }),
+        ],
+        errors: [],
+      })
+      const view = useIssueViewStore.getState()
+      act(() =>
+        view.setFilter(view.viewId, "w1", {
+          ...EMPTY_ISSUE_FILTER,
+          priorities: ["high"],
+        })
+      )
+      render(<IssueConsole />)
+      await screen.findByTestId("board-stub")
+      callProp(boardProps, "onDrop", { type: "move", unifiedId: "local:i1", to: "done" })
+      await waitFor(() =>
+        expect(mockMoveIssue).toHaveBeenCalledWith(
+          expect.objectContaining({
+            placement: [
+              { sourceId: "i1", order: 1 },
+              { sourceId: "hidden", order: 2 },
+            ],
+          })
+        )
+      )
+    })
+
+    it("sends a shared card's new column to its source", async () => {
+      const shared = item({ kind: "collab", sourceId: "iss_1" })
+      mockListAll.mockResolvedValue({ items: [shared], errors: [] })
+      render(<IssueConsole />)
+      await screen.findByTestId("board-stub")
+      callProp(boardProps, "onDrop", { type: "move", unifiedId: "collab:iss_1", to: "in_review" })
+      await waitFor(() =>
+        expect(mockApplyBulk).toHaveBeenCalledWith(
+          [shared],
+          { kind: "status", to: "in_review" },
+          { kind: "human" },
+          expect.any(Set),
+          expect.anything()
+        )
+      )
+      expect(mockMoveIssue).not.toHaveBeenCalled()
+    })
+
     it("localizes a denial instead of writing", async () => {
       mockListAll.mockResolvedValue({ items: [item({ kind: "github" })], errors: [] })
       render(<IssueConsole />)
@@ -1085,7 +1189,7 @@ describe("IssueConsole", () => {
         { kind: "status", to: "done", overrideReason: "Shipped" },
         { kind: "human" },
         expect.any(Set),
-        {}
+        { cycleProjects: new Map() }
       )
     })
 
@@ -1136,23 +1240,33 @@ describe("IssueConsole", () => {
         { kind: "priority", to: "high" },
         { kind: "human" },
         expect.any(Set),
-        {}
+        { cycleProjects: new Map() }
       )
       expect(toastCalls).toContainEqual(["success", "bulk.applied:1"])
     })
 
     it("says how many were skipped rather than claiming them all", async () => {
-      mockApplyBulk.mockResolvedValueOnce({ applied: 1, skipped: 2, failed: 0 })
+      mockApplyBulk.mockResolvedValueOnce({ applied: 1, queued: 0, skipped: 2, failed: 0 })
       await selectOne()
       await act(async () => {
         ;(bulkProps.onAction as (a: unknown) => void)({ kind: "priority", to: "high" })
       })
-      expect(toastCalls).toContainEqual(["warning", "bulk.skipped:1,2"])
+      expect(toastCalls).toContainEqual(["warning", "bulk.applied:1 · bulk.skipped:2"])
+    })
+
+    it("says an edit handed to the shared queue is waiting, not written", async () => {
+      mockApplyBulk.mockResolvedValueOnce({ applied: 1, queued: 2, skipped: 0, failed: 1 })
+      await selectOne()
+      await act(async () => {
+        ;(bulkProps.onAction as (a: unknown) => void)({ kind: "priority", to: "high" })
+      })
+      expect(toastCalls).toContainEqual(["error", "bulk.applied:1 · bulk.queued:2 · bulk.failed:1"])
     })
 
     it("explains a total refusal with the guard's own reason", async () => {
       mockApplyBulk.mockResolvedValueOnce({
         applied: 0,
+        queued: 0,
         skipped: 1,
         failed: 0,
         reason: "runtime-owned",
@@ -1171,7 +1285,7 @@ describe("IssueConsole", () => {
         reason: "collab-actor",
         refusal: "anonymous-human",
       })
-      mockApplyBulk.mockResolvedValueOnce({ applied: 0, skipped: 1, failed: 0 })
+      mockApplyBulk.mockResolvedValueOnce({ applied: 0, queued: 0, skipped: 1, failed: 0 })
       await selectOne()
       await act(async () => {
         ;(bulkProps.onAction as (a: unknown) => void)({
@@ -1184,7 +1298,7 @@ describe("IssueConsole", () => {
         { kind: "assignee", to: { kind: "human", label: "Me" } },
         { kind: "human" },
         expect.any(Set),
-        { collabSelfUserId: null }
+        { collabSelfUserId: null, cycleProjects: new Map() }
       )
       expect(toastCalls).toContainEqual(["error", "assignee.sharedRefusal.anonymous-human"])
     })
@@ -1218,7 +1332,7 @@ describe("IssueConsole", () => {
     })
 
     it("reports a failure as a failure", async () => {
-      mockApplyBulk.mockResolvedValueOnce({ applied: 0, skipped: 0, failed: 2 })
+      mockApplyBulk.mockResolvedValueOnce({ applied: 0, queued: 0, skipped: 0, failed: 2 })
       await selectOne()
       await act(async () => {
         ;(bulkProps.onAction as (a: unknown) => void)({ kind: "delete" })
@@ -1276,7 +1390,7 @@ describe("IssueConsole", () => {
       mockCanApplyBulk.mockImplementation((target: unknown) => ({
         ok: (target as UnifiedIssueItem).kind === "local",
       }))
-      mockApplyBulk.mockResolvedValueOnce({ applied: 0, skipped: 0, failed: 1 })
+      mockApplyBulk.mockResolvedValueOnce({ applied: 0, queued: 0, skipped: 0, failed: 1 })
       render(<IssueConsole />)
       await screen.findByTestId("board-stub")
       callProp(filterBarProps, "onLayoutChange", "list")
@@ -1412,7 +1526,7 @@ describe("IssueConsole", () => {
         { kind: "priority", to: "low" },
         { kind: "human" },
         expect.any(Set),
-        {}
+        { cycleProjects: new Map() }
       )
       expect(toastCalls).toContainEqual(["success", "bulk.applied:1"])
     })

@@ -10,7 +10,7 @@ import {
   dueState,
   DUE_SOON_WINDOW_MS,
   openBlockers,
-  wouldCreateParentLoop,
+  issueAndDescendants,
 } from "./planning-hints"
 
 const DAY = 24 * 60 * 60 * 1000
@@ -168,17 +168,23 @@ describe("hierarchy", () => {
     expect(childIssues("b", rows)).toEqual([])
   })
 
-  it("detects a parent loop before the write refuses it", () => {
+  it("names every issue that would close a loop as the parent", () => {
     const rows = [
-      issue({ id: "a" }),
-      issue({ id: "b", parentId: "a" }),
-      issue({ id: "c", parentId: "b" }),
+      { sourceId: "a" },
+      { sourceId: "b", parentId: "a" },
+      { sourceId: "c", parentId: "b" },
+      { sourceId: "other" },
     ]
-    const map = byId(rows)
-    expect(wouldCreateParentLoop("a", "a", map)).toBe(true)
-    expect(wouldCreateParentLoop("a", "c", map)).toBe(true)
-    expect(wouldCreateParentLoop("c", "a", map)).toBe(false)
-    expect(wouldCreateParentLoop("a", "ghost", map)).toBe(false)
+    expect([...issueAndDescendants("a", rows)]).toEqual(["a", "b", "c"])
+    expect([...issueAndDescendants("c", rows)]).toEqual(["c"])
+  })
+
+  it("ends on a loop already in the data", () => {
+    const rows = [
+      { sourceId: "a", parentId: "b" },
+      { sourceId: "b", parentId: "a" },
+    ]
+    expect([...issueAndDescendants("a", rows)]).toEqual(["a", "b"])
   })
 })
 

@@ -4,7 +4,11 @@
 
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { upsertGithubIssues } from "@/lib/db/github-issue-mirror"
-import { createIssueProject } from "@/lib/db/issue-projects"
+import {
+  addIssueProjectResource,
+  createIssueProject,
+  removeIssueProjectResource,
+} from "@/lib/db/issue-projects"
 import type { GithubIssueMirrorRow } from "@/lib/db/github-issue-mirror-types"
 import type { IssueSourceAdapter, IssueSourceQuery } from "@/types/issues/unified"
 import { createIssueSourceRegistry } from "./registry"
@@ -98,8 +102,8 @@ describe("toUnifiedGithubIssue", () => {
     const unified = toUnifiedGithubIssue(
       mirrorRow({ assigneeLogins: ["bob", "carol"], authorLogin: "alice" })
     )
-    expect(unified.assignee).toEqual({ kind: "human", id: "bob", label: "bob" })
-    expect(unified.createdBy).toEqual({ kind: "human", id: "alice", label: "alice" })
+    expect(unified.assignee).toEqual({ kind: "human", id: "github:bob", label: "bob" })
+    expect(unified.createdBy).toEqual({ kind: "human", id: "github:alice", label: "alice" })
   })
 
   it("omits the assignee when GitHub has none", () => {
@@ -114,10 +118,32 @@ describe("toUnifiedGithubIssue", () => {
 })
 
 describe("githubIssueSource.list", () => {
+  const REPO = { kind: "github-repo", repoFullName: "o/r", addedAt: 1 } as const
+  const list = async (query: IssueSourceQuery) =>
+    (await githubIssueSource.list(query)).map((item) => item.identifier)
+
   it("returns the rows bound to one delivery container", async () => {
-    await upsertGithubIssues([mirrorRow({ issueProjectId: "p1" })])
-    const items = await githubIssueSource.list({ projectId: "w1", issueProjectId: "p1" })
-    expect(items.map((item) => item.identifier)).toEqual(["o/r#7"])
+    const mine = await createIssueProject({ projectId: "w1", name: "Mine", resources: [REPO] })
+    await upsertGithubIssues([mirrorRow({ issueProjectId: mine.id })])
+    expect(await list({ projectId: "w1", issueProjectId: mine.id })).toEqual(["o/r#7"])
+  })
+
+  it("follows the binding: unbound and imported repositories leave, a rebind returns", async () => {
+    const mine = await createIssueProject({ projectId: "w1", name: "Mine", resources: [REPO] })
+    await upsertGithubIssues([mirrorRow({ issueProjectId: mine.id })])
+    for (const query of [{ projectId: "w1" }, { projectId: "w1", issueProjectId: mine.id }]) {
+      expect(await list(query)).toEqual(["o/r#7"])
+      await removeIssueProjectResource(mine.id, REPO)
+      expect(await list(query)).toEqual([])
+      await addIssueProjectResource(mine.id, { ...REPO, sync: { mode: "import" } })
+      expect(await list(query)).toEqual([])
+      await removeIssueProjectResource(mine.id, REPO)
+      await addIssueProjectResource(mine.id, REPO)
+    }
+    // Handed to another project: the old container's rows are not its own.
+    await removeIssueProjectResource(mine.id, REPO)
+    await createIssueProject({ projectId: "w1", name: "Next", resources: [REPO] })
+    expect(await list({ projectId: "w1" })).toEqual([])
   })
 
   it("returns nothing for a container with no bound repo", async () => {
@@ -128,11 +154,15 @@ describe("githubIssueSource.list", () => {
   it("never leaks another workspace's issues into a workspace-wide read", async () => {
     // The mirror is keyed by repo + container, NOT by workspace, so the
     // workspace-wide read has to resolve this workspace's containers first.
-    const mine = await createIssueProject({ projectId: "w1", name: "Mine" })
-    const theirs = await createIssueProject({ projectId: "w2", name: "Theirs" })
+    const mine = await createIssueProject({ projectId: "w1", name: "Mine", resources: [REPO] })
+    const theirs = await createIssueProject({
+      projectId: "w2",
+      name: "Theirs",
+      resources: [{ ...REPO, repoFullName: "o/theirs" }],
+    })
     await upsertGithubIssues([
       mirrorRow({ number: 1, issueProjectId: mine.id }),
-      mirrorRow({ number: 2, issueProjectId: theirs.id }),
+      mirrorRow({ number: 2, repoFullName: "o/theirs", issueProjectId: theirs.id }),
     ])
 
     const items = await githubIssueSource.list({ projectId: "w1" })
@@ -168,7 +198,11 @@ async function settle() {
 
 describe("githubIssueSource.subscribe", () => {
   it("follows a refresh that writes the mirror", async () => {
-    const container = await createIssueProject({ projectId: "w1", name: "Mine" })
+    const container = await createIssueProject({
+      projectId: "w1",
+      name: "Mine",
+      resources: [{ kind: "github-repo", repoFullName: "o/r", addedAt: 1 }],
+    })
     const seen = follow(githubIssueSource, { projectId: "w1" })
     await settle()
     expect(seen.batches).toEqual([[]])

@@ -203,6 +203,10 @@ describe("reconcileGithubWritebacks", () => {
     await settle()
     expect(await writebacks(issue.id)).toHaveLength(3)
     // Idempotent on the next boot.
+    const transaction = jest.spyOn(getDb(), "transaction")
     expect(await reconcileGithubWritebacks()).toEqual({ recorded: 0, tracking: 0 })
+    // Jobs already on the trail are not opened again, however many there are.
+    expect(transaction).not.toHaveBeenCalled()
+    transaction.mockRestore()
   })
 })

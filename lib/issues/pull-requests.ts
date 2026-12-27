@@ -174,7 +174,7 @@ export interface LinkRunPullRequestsDeps {
     id: string,
     ref: { provider: string; externalId: string; url: string; label?: string },
     by: IssueActor
-  ) => Promise<void>
+  ) => Promise<unknown>
 }
 
 async function defaultDeps(): Promise<LinkRunPullRequestsDeps> {

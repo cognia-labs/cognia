@@ -8,7 +8,7 @@ jest.mock("next-intl", () => ({
 import userEvent from "@testing-library/user-event"
 import { render, screen } from "@testing-library/react"
 import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
-import type { IssueProject } from "@cognia/plugin-contract/types/issues/index"
+import type { IssueCycle, IssueProject } from "@cognia/plugin-contract/types/issues/index"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 import { FULL_ISSUE_CAPABILITIES, READ_ONLY_ISSUE_CAPABILITIES } from "@/types/issues/unified"
 import type { LabelRow } from "@/types/labels"
@@ -288,5 +288,49 @@ describe("IssueBulkToolbar", () => {
       await user.click(screen.getByTestId("issue-bulk-select-all"))
       expect(onToggleAll).toHaveBeenCalled()
     })
+  })
+})
+
+describe("cycle options", () => {
+  const cycle = (id: string, issueProjectId?: string): IssueCycle => ({
+    id,
+    projectId: "w1",
+    kind: "cycle",
+    name: id,
+    status: "active",
+    externalRefs: [],
+    externalKeys: [],
+    createdAt: 1,
+    updatedAt: 1,
+    ...(issueProjectId ? { issueProjectId } : {}),
+  })
+  const cycles = [cycle("sprint"), cycle("ours", "p1"), cycle("theirs", "p9")]
+  const bulkContext = {
+    cycleProjects: new Map(cycles.map((c) => [c.id, c.issueProjectId])),
+  }
+
+  it("offers what the selection can take, and says how much of it", async () => {
+    const user = userEvent.setup()
+    renderToolbar({
+      cycles,
+      bulkContext,
+      items: [item({ issueProjectId: "p1" }), item({ issueProjectId: "p2" })],
+    })
+    await user.click(screen.getByTestId("issue-bulk-cycle"))
+    expect(await screen.findByTestId("issue-bulk-cycle-sprint")).toHaveTextContent("sprint2")
+    expect(screen.getByTestId("issue-bulk-cycle-ours")).toHaveTextContent("ours1")
+    expect(screen.queryByTestId("issue-bulk-cycle-theirs")).not.toBeInTheDocument()
+  })
+
+  it("counts out a shared row, whose source stores no cycle", async () => {
+    const user = userEvent.setup()
+    const capabilities = { ...READ_ONLY_ISSUE_CAPABILITIES, canEdit: true }
+    renderToolbar({ cycles, bulkContext, items: [item({ kind: "collab", capabilities })] })
+    await user.click(screen.getByTestId("issue-bulk-cycle"))
+    expect(await screen.findByTestId("issue-bulk-cycle-none")).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
+    expect(screen.queryByTestId("issue-bulk-cycle-sprint")).not.toBeInTheDocument()
   })
 })

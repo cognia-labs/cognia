@@ -76,7 +76,7 @@ describe("resolveWorkspaceGithubBindings", () => {
       { repoFullName: "acme/one", issueProjectId: "a" },
       { repoFullName: "acme/two", issueProjectId: "b" },
     ])
-    expect(mockListIssueProjects).toHaveBeenCalledWith({ projectId: "ws-1" })
+    expect(mockListIssueProjects).toHaveBeenCalledWith({})
   })
 
   it("leaves import-mode repos to the sync engine", async () => {
@@ -96,7 +96,7 @@ describe("resolveWorkspaceGithubBindings", () => {
         },
       ]),
     ])
-    await expect(resolveWorkspaceGithubBindings("w1")).resolves.toEqual([
+    await expect(resolveWorkspaceGithubBindings("ws-1")).resolves.toEqual([
       { repoFullName: "acme/mirrored", issueProjectId: "p1" },
     ])
   })
@@ -122,6 +122,25 @@ describe("resolveWorkspaceGithubBindings", () => {
     await expect(resolveWorkspaceGithubBindings("ws-1")).resolves.toEqual([
       { repoFullName: "acme/one", issueProjectId: "a" },
     ])
+  })
+
+  it("leaves a repo to the workspace that bound it first, in either mode", async () => {
+    const owner = { ...project("z", [repo("Acme/One")]), projectId: "ws-2" }
+    const later = project("a", [{ ...repo("acme/one"), addedAt: 2 } as IssueProjectResource])
+    mockListIssueProjects.mockResolvedValue([later, owner])
+    await expect(resolveWorkspaceGithubBindings("ws-1")).resolves.toEqual([])
+    await expect(resolveWorkspaceGithubBindings("ws-2")).resolves.toEqual([
+      { repoFullName: "Acme/One", issueProjectId: "z" },
+    ])
+    // An import owns the repository's issues just as a mirror does.
+    const imported: IssueProjectResource = {
+      kind: "github-repo",
+      repoFullName: "acme/one",
+      addedAt: 1,
+      sync: { mode: "import" },
+    }
+    mockListIssueProjects.mockResolvedValue([later, { ...owner, resources: [imported] }])
+    await expect(resolveWorkspaceGithubBindings()).resolves.toEqual([])
   })
 
   it("returns nothing for a workspace with no containers", async () => {

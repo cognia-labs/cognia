@@ -83,13 +83,10 @@ beforeEach(() => {
 
 describe("buildAssigneeOptions / actorForValue", () => {
   it("lists me, Characters as agents and teams as squads, keyed by actorKey", () => {
-    const options = buildAssigneeOptions(
-      [{ id: "c1", name: "Ada" }],
-      [{ id: "t1", name: "Squad" }],
-      "Me"
-    )
+    const options = buildAssigneeOptions([{ id: "c1", name: "Ada" }], [{ id: "t1", name: "Squad" }])
     expect(options.map((o) => [o.key, o.group, o.actor.label])).toEqual([
-      ["human:self", "human", "Me"],
+      // No label: the reader's language names the local human.
+      ["human:self", "human", undefined],
       ["agent:c1", "agent", "Ada"],
       ["team:t1", "team", "Squad"],
     ])

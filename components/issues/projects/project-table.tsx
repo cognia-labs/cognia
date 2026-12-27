@@ -22,6 +22,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
+import { formatCalendarDate } from "@/lib/issues/calendar-date"
 import type { IssueProjectProgress } from "@/lib/issues/project-progress"
 import { cn } from "@/lib/utils"
 import type { IssueProject } from "@cognia/plugin-contract/types/issues/index"
@@ -152,7 +153,7 @@ export function ProjectTable({ projects, progressById, selectedId, onSelect }: P
                     : t("actor.noLead")}
                 </TableCell>
                 <TableCell className="hidden whitespace-nowrap px-3 tabular-nums text-muted-foreground @4xl/project-table:table-cell">
-                  {project.targetDate ? new Date(project.targetDate).toLocaleDateString() : "—"}
+                  {project.targetDate === undefined ? "—" : formatCalendarDate(project.targetDate)}
                 </TableCell>
                 <TableCell className="hidden min-w-40 px-3 @xl/project-table:table-cell">
                   <div className="flex items-center gap-2">

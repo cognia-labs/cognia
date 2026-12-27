@@ -2,7 +2,7 @@
  * GitHub issue loop — optional run mode for a GitHub-linked issue.
  *
  * When the delivery container is bound to a GitHub repository AND the issue is
- * linked to a GitHub issue (`Issue.githubRef`), the existing
+ * linked to a GitHub issue (`githubRefOf`), the existing
  * `github-delivery` integration action `runIssueLoop` (fetch → clone →
  * executeAgent → push → open PR, checkpointed and resumable —
  * `lib/integrations/github-issue-loop.ts`) can run the issue end to end. This
@@ -23,6 +23,7 @@ import type {
 } from "@cognia/plugin-contract/types/issues/index"
 import type { IntegrationActionJob } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import { getIntegrationActionJob } from "@/lib/db/integrations"
+import { githubRefOf } from "@/lib/issues/github-ref"
 import {
   approveIntegrationActionJob,
   cancelIntegrationActionJob,
@@ -175,7 +176,7 @@ function defaultDeps(): GithubLoopRunAdapterDeps {
 
 /** The bound repository, if the container is bound to the issue's linked repo. */
 export function boundRepoFor(target: IssueRunTarget): string | undefined {
-  const ref = target.issue.githubRef
+  const ref = githubRefOf(target.issue)
   if (!ref) return undefined
   const bound = target.project?.resources.some(
     (resource) => resource.kind === "github-repo" && resource.repoFullName === ref.repoFullName
@@ -202,18 +203,13 @@ export function createGithubLoopRunAdapter(
   const deps: GithubLoopRunAdapterDeps = { ...defaultDeps(), ...overrides }
 
   async function canRun(target: IssueRunTarget): Promise<IssueRunVerdict> {
-    if (!target.issue.githubRef) return { ok: false, reason: "no-github-ref" }
+    const ref = githubRefOf(target.issue)
+    if (!ref) return { ok: false, reason: "no-github-ref" }
     if (!boundRepoFor(target)) {
-      return { ok: false, reason: "no-github-repo", detail: target.issue.githubRef.repoFullName }
+      return { ok: false, reason: "no-github-repo", detail: ref.repoFullName }
     }
     if (!deps.isAvailable()) return { ok: false, reason: "desktop-only" }
-    if (
-      !(await deps.resolveAccount(
-        target.issue.githubRef.repoFullName,
-        undefined,
-        target.credentialContext
-      ))
-    ) {
+    if (!(await deps.resolveAccount(ref.repoFullName, undefined, target.credentialContext))) {
       return { ok: false, reason: "no-github-account" }
     }
     return { ok: true }
@@ -227,7 +223,7 @@ export function createGithubLoopRunAdapter(
       const verdict = await canRun(target)
       if (!verdict.ok) throw new Error(`github-loop adapter refused: ${verdict.reason}`)
       const { issue } = target
-      const ref = issue.githubRef!
+      const ref = githubRefOf(issue)!
       const account = await deps.resolveAccount(
         ref.repoFullName,
         undefined,
@@ -275,9 +271,9 @@ export function createGithubLoopRunAdapter(
         // A person who picked this run in the Run dialog or on an IM card
         // confirmed the write (ADR-0239): its human receipt is the
         // authority, and the pull request the job opens is covered by it. An
-        // agent's `issue_run` call starts from the same origins but is nobody's
-        // click, nor is a wakeup: those are planned as the plugin's own write.
-        context.origin !== "wakeup" && context.by.kind === "human"
+        // agent's `issue_run` can share those origins but names the agent, and
+        // the other origins are nobody's click: planned as the plugin's own write.
+        (context.origin === "interactive" || context.origin === "im") && context.by.kind === "human"
           ? { kind: "person", surface: context.origin === "im" ? "issue-run-im" : "issue-run" }
           : undefined,
         target.credentialContext

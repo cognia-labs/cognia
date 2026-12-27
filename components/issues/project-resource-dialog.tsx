@@ -62,6 +62,7 @@ import {
   useConfigSchemaForm,
 } from "@/components/plugins/detail/plugin-config-form"
 import { assertPortableIssueSyncConfig } from "@cognia/plugin-contract/lib/issues/sync/resources"
+import { RemoteContainerOwnedError } from "@/lib/issues/sync/bindings"
 import { pluginResourceState } from "@/lib/issues/sync/plugin-resources"
 import {
   listBitableFields,
@@ -71,6 +72,7 @@ import {
   type BitableTableSummary,
   type LarkTasklistSummary,
 } from "@/lib/issues/sync/providers/lark-api"
+import { useProjectStore } from "@/stores/project/project-store"
 import { parseLarkResourceUrl } from "@cognia/feishu-protocol"
 import type {
   IssueProjectResource,
@@ -121,8 +123,6 @@ export interface ProjectResourceDialogProps {
   issueProjectId: string
   /** Directories the workspace has already mounted, the only ones offerable. */
   roots: readonly WorkspaceRoot[]
-  /** Repos already bound anywhere, so a second binding can be refused up front. */
-  boundRepos?: ReadonlySet<string>
   /** Root ids already referenced by THIS container. */
   boundRootIds?: ReadonlySet<string>
   onAdded?: (resource: IssueProjectResource) => void
@@ -134,7 +134,6 @@ export function ProjectResourceDialog({
   onOpenChange,
   issueProjectId,
   roots,
-  boundRepos,
   boundRootIds,
   onAdded,
   initialResource,
@@ -152,6 +151,7 @@ export function ProjectResourceDialog({
   const [kind, setKind] = useState<ResourceKind>(
     (initialResource?.providerId as ResourceKind) ?? "github-repo"
   )
+  const workspaces = useProjectStore((state) => state.projects)
   const pluginSelected = kind.startsWith("plugin:")
   const pluginProvider = pluginSelected ? getIssueSyncRegistry().get(kind) : undefined
   const [repo, setRepo] = useState("")
@@ -229,7 +229,6 @@ export function ProjectResourceDialog({
 
   const trimmedRepo = repo.trim()
   const repoInvalid = trimmedRepo.length > 0 && !REPO_FULL_NAME_PATTERN.test(trimmedRepo)
-  const repoTaken = boundRepos?.has(trimmedRepo) ?? false
   const projectV2Number = projectV2.trim() ? Number(projectV2.trim()) : undefined
   const projectV2Invalid =
     projectV2Number !== undefined && (!Number.isInteger(projectV2Number) || projectV2Number <= 0)
@@ -244,7 +243,7 @@ export function ProjectResourceDialog({
     !busy &&
     !loading &&
     (kind === "github-repo"
-      ? trimmedRepo.length > 0 && !repoInvalid && !repoTaken && !projectV2Invalid
+      ? trimmedRepo.length > 0 && !repoInvalid && !projectV2Invalid
       : kind === "workspace-root"
         ? selectedRootId.length > 0
         : kind === "lark-tasklist"
@@ -395,7 +394,18 @@ export function ProjectResourceDialog({
       onAdded?.(resource)
       close()
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      if (cause instanceof RemoteContainerOwnedError) {
+        // The owner can sit in another workspace, whose board this one cannot show.
+        const { label: name, owner } = cause
+        const workspace = workspaces.find((candidate) => candidate.id === owner.projectId)
+        setError(
+          t("projects.containerOwned", {
+            name,
+            project: owner.name,
+            workspace: workspace?.name ?? owner.projectId,
+          })
+        )
+      } else setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
       setBusy(false)
     }
@@ -485,11 +495,7 @@ export function ProjectResourceDialog({
                   data-testid="resource-repo"
                 />
                 <p className="text-xs text-muted-foreground" data-testid="resource-repo-hint">
-                  {repoInvalid
-                    ? t("projects.repoInvalid")
-                    : repoTaken
-                      ? t("projects.repoTaken")
-                      : t("projects.repoHint")}
+                  {repoInvalid ? t("projects.repoInvalid") : t("projects.repoHint")}
                 </p>
               </div>
               <div className="flex flex-col gap-1.5">

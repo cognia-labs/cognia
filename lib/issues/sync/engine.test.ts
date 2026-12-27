@@ -62,7 +62,14 @@ import {
   tombstoneIssueSyncRefs,
   triageOnImport,
 } from "./engine"
+import { remoteAssigneeActor } from "./apply"
+import {
+  listWaitingRemoteChanges,
+  listWorkspaceSyncConflicts,
+  resolveSyncConflict,
+} from "./conflicts"
 import { lastLocalChangeAt } from "./field-clock"
+import { pendingInboundOf } from "./ref-meta"
 import {
   IssueSyncPushError,
   type IssueSyncBinding,
@@ -275,7 +282,8 @@ describe("reconcileBinding: import", () => {
       description: "Remote body",
       status: "todo",
       issueProjectId: container.id,
-      assignee: { kind: "human", label: "octocat" },
+      // Named by the provider, so it is neither "Me" nor a workspace member.
+      assignee: { kind: "human", id: "fake:octocat", label: "octocat" },
       createdBy: { kind: "agent", id: "sync:fake" },
     })
     const labels = await listLabels("issue")
@@ -289,7 +297,7 @@ describe("reconcileBinding: import", () => {
         label: "o/r#1",
         syncedAt: 2_000,
         remoteUpdatedAt: 1_000,
-        meta: { binding: "o/r" },
+        meta: { binding: "o/r", "observed:assignee": "octocat", "observed:cycle": "" },
       },
     ])
     expect((await getDb().externalSyncCursors.get(issueSyncTarget(binding()).key))?.cursor).toBe(
@@ -471,7 +479,7 @@ describe("reconcileBinding: field reconciliation", () => {
 
   it("hands a local assignee change to a provider that pushes assignees", async () => {
     const id = await importOne()
-    await setIssueAssignee(id, { kind: "human", label: "hubot" }, HUMAN)
+    await setIssueAssignee(id, remoteAssigneeActor("fake", "hubot"), HUMAN)
     const { provider, pushes } = fake({
       pull: { items: [], notModified: true },
       pushFields: ["title", "assignee"],
@@ -580,7 +588,7 @@ describe("reconcileBinding: field reconciliation", () => {
     })
     const ref = (await getIssue(id))!.externalRefs![0]
     expect(ref.syncedAt).toBe(2_000)
-    expect(ref.meta).toEqual({ binding: "o/r", pushRetry: 1 })
+    expect(ref.meta).toMatchObject({ binding: "o/r", pushRetry: 1 })
     // The core backs off; nothing is sent meanwhile.
     await expect(reconcileBinding(binding(), provider)).resolves.toMatchObject({
       status: "backoff",
@@ -755,6 +763,265 @@ describe("reconcileBinding: field reconciliation", () => {
     const { provider } = fake({ pull: { items: [remote()], notModified: false } })
     const outcome = await reconcileBinding(binding(), provider)
     expect(outcome).toMatchObject({ created: 0, updated: 0 })
+  })
+})
+
+describe("reconcileBinding: an edit during a push", () => {
+  it("sends the value and stamps the watermark from one read, so the later edit goes next", async () => {
+    const { provider } = fake({
+      pull: {
+        items: [remote(), remote({ externalId: "o/r#2", title: "Second" })],
+        notModified: false,
+      },
+    })
+    await reconcileBinding(binding(), provider, { now: () => 2_000 })
+    const first = (await getIssueByExternalKey("fake", "o/r#1"))!
+    const second = (await getIssueByExternalKey("fake", "o/r#2"))!
+    await updateIssue(first.id, { title: "First edit" }, HUMAN)
+    await updateIssue(second.id, { title: "Old edit" }, HUMAN)
+
+    const { provider: outbound, pushes } = fake()
+    const push = outbound.push!
+    outbound.push = async (...args) => {
+      const outcome = await push(...args)
+      if (pushes.length === 1)
+        await updateIssue(
+          pushes[0].externalId === "o/r#1" ? second.id : first.id,
+          { title: "Edited in flight" },
+          HUMAN
+        )
+      return outcome
+    }
+    await reconcileBinding(binding(), outbound)
+    await reconcileBinding(binding(), outbound)
+    const other = pushes[0].externalId === "o/r#1" ? "o/r#2" : "o/r#1"
+    expect(pushes.filter((entry) => entry.externalId === other).at(-1)?.patch.title).toBe(
+      "Edited in flight"
+    )
+    // And everything is sent: a third pass is quiet.
+    const sent = pushes.length
+    await reconcileBinding(binding(), outbound)
+    expect(pushes).toHaveLength(sent)
+  })
+
+  it("opens no issue when nothing changed on either side", async () => {
+    const { provider } = fake({ pull: { items: [remote()], notModified: false } })
+    await reconcileBinding(binding(), provider)
+    const quiet = fake()
+    const reads = jest.spyOn(getDb().issues, "get")
+    try {
+      await reconcileBinding(binding(), quiet.provider)
+      expect(reads).not.toHaveBeenCalled()
+    } finally {
+      reads.mockRestore()
+    }
+    expect(quiet.pushes).toEqual([])
+  })
+})
+
+describe("reconcileBinding: values only this board has", () => {
+  const BOT: IssueActor = { kind: "agent", id: "bot", label: "Bot" }
+  const milestone = (n: number) => ({
+    externalId: `m/${n}`,
+    kind: "milestone" as const,
+    name: `M${n}`,
+  })
+  /** The remote item, planned and assigned as `over` says, with both sides writable. */
+  const pass = (over: Partial<RemoteIssue>) =>
+    fake({
+      pull: { items: [remote(over)], cycles: [milestone(1), milestone(2)], notModified: false },
+      pushFields: ["title", "assignee", "cycle"],
+    })
+  const imported = async (over: Partial<RemoteIssue> = {}) => {
+    await reconcileBinding(binding(), pass(over).provider)
+    return (await getIssueByExternalKey("fake", "o/r#1"))!.id
+  }
+  const later = () => Date.now() + 60_000
+
+  it("keeps an agent while the remote assignee stays the same, and never sends it", async () => {
+    const id = await imported()
+    await setIssueAssignee(id, BOT, HUMAN)
+    const first = pass({})
+    await reconcileBinding(binding(), first.provider)
+    // Another field moving on the remote does not make the assignee new.
+    const second = pass({ title: "Renamed", remoteUpdatedAt: later() })
+    const outcome = await reconcileBinding(binding(), second.provider)
+    expect(outcome).toMatchObject({ updated: 1, conflicts: 0 })
+    expect(await getIssue(id)).toMatchObject({ title: "Renamed", assignee: BOT })
+    expect([...first.pushes, ...second.pushes]).toEqual([])
+  })
+
+  it.each([
+    ["Me", { kind: "human", label: "Me" }],
+    ["an agent with no label", { kind: "agent", id: "bot" }],
+    ["a workspace member", { kind: "human", id: "usr_1", label: "octocat" }],
+  ] as Array<[string, IssueActor]>)(
+    "leaves the remote assignee alone for %s",
+    async (_n, actor) => {
+      const id = await imported()
+      await setIssueAssignee(id, actor, HUMAN)
+      const { provider, pushes } = fake({ pushFields: ["assignee"] })
+      await reconcileBinding(binding(), provider)
+      expect(pushes).toEqual([])
+      expect((await getIssue(id))?.assignee).toEqual(actor)
+    }
+  )
+
+  it("records a remote reassignment over an agent, and restores the agent on demand", async () => {
+    const id = await imported()
+    await setIssueAssignee(id, BOT, HUMAN)
+    const moved = { assigneeLabel: "hubot", remoteUpdatedAt: later() }
+    expect((await reconcileBinding(binding(), pass(moved).provider)).conflicts).toBe(1)
+    expect((await getIssue(id))?.assignee).toEqual(remoteAssigneeActor("fake", "hubot"))
+    const [conflict] = await listWorkspaceSyncConflicts("w1")
+    expect(conflict).toMatchObject({ field: "assignee", winner: "remote", localValue: BOT })
+    expect(await resolveSyncConflict(conflict, "local", HUMAN)).toEqual({ status: "resolved" })
+    expect((await getIssue(id))?.assignee).toEqual(BOT)
+    const after = pass(moved)
+    await reconcileBinding(binding(), after.provider)
+    expect((await getIssue(id))?.assignee).toEqual(BOT)
+    expect(after.pushes).toEqual([])
+  })
+
+  it("tells a local cycle, an explicit clear and a mapped milestone apart", async () => {
+    const id = await imported({ cycleExternalId: "m/1" })
+    const local = await createIssueCycle({ projectId: "w1", kind: "cycle", name: "Sprint" })
+    await setIssueCycle(id, local.id, HUMAN)
+    const kept = pass({ cycleExternalId: "m/1", title: "Renamed", remoteUpdatedAt: later() })
+    await reconcileBinding(binding(), kept.provider)
+    expect(kept.pushes).toEqual([])
+    expect((await getIssue(id))?.cycleId).toBe(local.id)
+
+    await setIssueCycle(id, null, HUMAN)
+    const cleared = fake({ pushFields: ["cycle"] })
+    await reconcileBinding(binding(), cleared.provider)
+    expect(cleared.pushes.map((entry) => entry.patch)).toEqual([{ cycleExternalId: null }])
+
+    const second = (await listIssueCycles({ projectId: "w1" })).find((row) => row.name === "M2")!
+    await setIssueCycle(id, second.id, HUMAN)
+    const mapped = fake({ pushFields: ["cycle"] })
+    await reconcileBinding(binding(), mapped.provider)
+    expect(mapped.pushes.map((entry) => entry.patch)).toEqual([{ cycleExternalId: "m/2" }])
+  })
+
+  it("puts a local milestone back when a person keeps it, and sends it", async () => {
+    const id = await imported({ cycleExternalId: null })
+    const cycles = await listIssueCycles({ projectId: "w1" })
+    const m1 = cycles.find((row) => row.name === "M1")!
+    await setIssueCycle(id, m1.id, HUMAN)
+    const moved = { cycleExternalId: "m/2", remoteUpdatedAt: later() }
+    await reconcileBinding(binding(), pass(moved).provider)
+    const [conflict] = await listWorkspaceSyncConflicts("w1")
+    expect(await resolveSyncConflict(conflict, "local", HUMAN)).toEqual({ status: "resolved" })
+    expect((await getIssue(id))?.cycleId).toBe(m1.id)
+    const after = pass(moved)
+    await reconcileBinding(binding(), after.provider)
+    expect(after.pushes.map((entry) => entry.patch)).toEqual([{ cycleExternalId: "m/1" }])
+  })
+
+  it("holds a milestone it has no row for instead of clearing, and takes it once known", async () => {
+    const id = await imported({ cycleExternalId: "m/1" })
+    const before = (await getIssue(id))!.cycleId
+    const moved = { cycleExternalId: "m/9", remoteUpdatedAt: later() }
+    await reconcileBinding(binding(), pass(moved).provider)
+    expect((await getIssue(id))?.cycleId).toBe(before)
+    expect(await listWaitingRemoteChanges("w1")).toMatchObject([
+      { issueId: id, field: "cycle", value: "m/9", reason: "cycle-not-found" },
+    ])
+    const known = fake({
+      pull: { items: [remote(moved)], cycles: [milestone(9)], notModified: false },
+    })
+    await reconcileBinding(binding(), known.provider)
+    const m9 = (await listIssueCycles({ projectId: "w1" })).find((row) => row.name === "M9")!
+    expect((await getIssue(id))?.cycleId).toBe(m9.id)
+    expect(await listWaitingRemoteChanges("w1")).toEqual([])
+  })
+})
+
+describe("reconcileBinding: a remote Done the board refuses", () => {
+  const closed = () =>
+    remote({ status: "done", coarseStatus: true, remoteUpdatedAt: Date.now() - 1 })
+  async function heldIssue() {
+    const { provider } = fake({
+      pull: { items: [remote({ coarseStatus: true })], notModified: false },
+    })
+    await reconcileBinding(binding(), provider)
+    const id = (await getIssueByExternalKey("fake", "o/r#1"))!.id
+    const { holdIssueCompletion } = await import("@/lib/db/issues")
+    await holdIssueCompletion(id, { rootRunId: "root-1", profile: "code" })
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    await reconcileBinding(
+      binding(),
+      fake({ pull: { items: [closed()], notModified: false } }).provider
+    )
+    return id
+  }
+  const release = async (id: string) =>
+    (await import("@/lib/db/issues")).releaseIssueCompletionHold(id, "root-1")
+
+  it("lists it, keeps a run's own column moves off the remote, and applies it once allowed", async () => {
+    const id = await heldIssue()
+    expect((await getIssue(id))?.status).toBe("todo")
+    expect(await listWaitingRemoteChanges("w1")).toMatchObject([
+      {
+        issueId: id,
+        provider: "fake",
+        field: "status",
+        value: "done",
+        reason: "acceptance-required",
+      },
+    ])
+    const { moveIssue } = await import("@/lib/db/issues")
+    await moveIssue({ id, to: "in_review", by: { kind: "agent", id: "a" } })
+
+    const readItems = jest.fn(async () => [closed()])
+    const quiet = () => ({ ...fake().provider, readItems })
+    const { provider, pushes } = fake()
+    await reconcileBinding(binding(), { ...provider, readItems: async () => [] })
+    expect(pushes).toEqual([])
+    await reconcileBinding(binding(), {
+      ...quiet(),
+      pull: undefined as never,
+      pullPage: async () => ({ items: [], cursor: "1" }),
+    })
+    expect(readItems).toHaveBeenCalledTimes(1)
+    expect((await getIssue(id))?.status).toBe("in_review")
+
+    await release(id)
+    await reconcileBinding(binding(), {
+      ...quiet(),
+      pullPage: async () => ({ items: [], cursor: "1" }),
+    })
+    expect((await getIssue(id))?.status).toBe("done")
+    expect(await listWaitingRemoteChanges("w1")).toEqual([])
+    // Judged on what the remote says now, once: nothing is asked for again.
+    readItems.mockClear()
+    await reconcileBinding(binding(), {
+      ...quiet(),
+      pullPage: async () => ({ items: [], cursor: "1" }),
+    })
+    expect(readItems).not.toHaveBeenCalled()
+  })
+
+  it("re-reads the container of a provider that cannot read one item", async () => {
+    const id = await heldIssue()
+    await release(id)
+    const { provider, pulls } = fake({ pull: { items: [closed()], notModified: false } })
+    await reconcileBinding(binding(), provider)
+    expect(pulls).toMatchObject([{ full: true }])
+    expect((await getIssue(id))?.status).toBe("done")
+    await reconcileBinding(binding(), provider)
+    expect(pulls[1].full).toBeUndefined()
+  })
+
+  it("lets a person's later decision stand, and sends it", async () => {
+    const id = await heldIssue()
+    const { moveIssue } = await import("@/lib/db/issues")
+    await moveIssue({ id, to: "in_progress", by: HUMAN })
+    const { provider, pushes } = fake({ pull: { items: [closed()], notModified: false } })
+    expect((await reconcileBinding(binding(), provider)).conflicts).toBe(1)
+    expect(pushes.map((entry) => entry.patch)).toEqual([{ status: "in_progress" }])
+    expect(pendingInboundOf((await getIssue(id))!.externalRefs![0])).toEqual([])
   })
 })
 
@@ -1080,6 +1347,70 @@ describe("reconcileBinding: cycles and links", () => {
       .filter((event) => event.kind === "pr_checks_changed")
       .map((event) => (event.payload as { to: string }).to)
     expect(checks).toEqual(["pending", "passing"])
+  })
+})
+
+describe("observing linked pull requests", () => {
+  const linkedIssue = async (externalId: string) => {
+    const issue = await createIssue({
+      projectId: "w1",
+      issueProjectId: container.id,
+      title: "Opened by a run",
+      createdBy: HUMAN,
+    })
+    await linkIssueExternal(issue.id, { provider: "github-pr", externalId }, HUMAN)
+    return issue.id
+  }
+
+  it("records a merge the pull never listed, once, and stops asking", async () => {
+    const id = await linkedIssue("o/r#8")
+    const read = jest.fn(async (_b: unknown, ids: readonly string[]) =>
+      ids.map((externalId) => ({
+        provider: "github-pr",
+        externalId,
+        mentionsIdentifiers: [],
+        mentionsExternalIds: [],
+        prState: "merged" as const,
+      }))
+    )
+    const provider = { ...fake().provider, observeLinks: { provider: "github-pr", read } }
+    await reconcileBinding(binding(), provider)
+    await reconcileBinding(binding(), provider)
+    expect(read.mock.calls.map(([, ids]) => ids)).toEqual([["o/r#8"]])
+    expect(
+      (await listIssueEvents({ issueId: id })).filter((event) => event.kind === "pr_state_changed")
+    ).toHaveLength(1)
+  })
+
+  it("asks only for what the pull did not read, unsettled checks first", async () => {
+    await linkedIssue("o/r#1")
+    const settled = await linkedIssue("o/r#2")
+    await linkedIssue("o/r#3")
+    const { recordIssuePullRequestChecks } = await import("@/lib/db/issues")
+    await recordIssuePullRequestChecks(settled, "o/r#2", "passing", HUMAN, "sha")
+    const read = jest.fn(async (_b: unknown, _ids: readonly string[]) => [])
+    const { provider } = fake({
+      pull: {
+        items: [],
+        notModified: false,
+        links: [
+          {
+            provider: "github-pr",
+            externalId: "o/r#1",
+            mentionsIdentifiers: [],
+            mentionsExternalIds: [],
+            prState: "open",
+            headSha: "h",
+            checksRead: true,
+          },
+        ],
+      },
+    })
+    await reconcileBinding(binding(), {
+      ...provider,
+      observeLinks: { provider: "github-pr", read },
+    })
+    expect(read.mock.calls.map(([, ids]) => ids)).toEqual([["o/r#3", "o/r#2"]])
   })
 })
 
@@ -1704,7 +2035,7 @@ it("adopts a bare GitHub link actually read by this binding and reconciles later
   })
   expect(await getIssue(local.id)).toMatchObject({
     title: "Remote linked title",
-    externalRefs: [expect.objectContaining({ meta: { binding: b.key } })],
+    externalRefs: [{ meta: { binding: b.key } }],
   })
   const updated = fake({
     pull: {
@@ -1747,7 +2078,7 @@ it("adopts and reconciles a GitHub link created concurrently with an import", as
   expect(await getDb().issues.count()).toBe(1)
   expect(await getIssue(local.id)).toMatchObject({
     title: "Concurrent remote title",
-    externalRefs: [expect.objectContaining({ meta: { binding: b.key } })],
+    externalRefs: [{ meta: { binding: b.key } }],
   })
   expect((await getDb().externalSyncCursors.get(issueSyncTarget(b).key))?.cursor).toBe("1000")
 })

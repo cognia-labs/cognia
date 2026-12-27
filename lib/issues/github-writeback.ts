@@ -441,10 +441,19 @@ export async function reconcileGithubWritebacks(): Promise<{
     .integrationActionJobs.where("[pluginId+integrationId]")
     .equals([GITHUB_DELIVERY_PLUGIN_ID, GITHUB_INTEGRATION_ID])
     .toArray()
+  // A job is recorded on every linked issue in one transaction, so one entry
+  // naming it settles the job. Read together, a boot with nothing missing
+  // opens no issue's trail.
+  const settled = new Set(
+    (await getDb().issueEvents.where("kind").equals("github_write_back").toArray()).flatMap(
+      ({ payload }) =>
+        payload.kind === "github_write_back" && payload.jobId ? [payload.jobId] : []
+    )
+  )
   let recorded = 0
   let tracking = 0
   for (const job of jobs) {
-    if (!isBoardWritebackJob(job)) continue
+    if (!isBoardWritebackJob(job) || settled.has(job.id)) continue
     if (job.status === "succeeded") {
       recorded += (await recordGithubWritebackJob(job)).length
     } else if (!isIntegrationActionJobTerminal(job.status)) {

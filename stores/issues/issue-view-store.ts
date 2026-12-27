@@ -13,6 +13,11 @@
  * assignee) — a single global override set would fight them on every switch.
  * It also means `resetView` is a delete, not a re-derivation.
  *
+ * One part of a filter is not shared between workspaces: the containers and
+ * cycles it names are rows of the workspace they were picked in, so those are
+ * kept per workspace (`entityFilters`). Carried over, they would empty every
+ * other workspace's board with nothing on screen to say why.
+ *
  * Panel split widths deliberately do NOT live here; those belong to
  * `hooks/ui/use-resizable-layout.ts`, which is what every other feature shell
  * in the repo uses and which speaks react-resizable-panels' own format.
@@ -26,6 +31,7 @@ import {
   EMPTY_COLUMN_COLLAPSE,
   resolveColumnCollapsed,
   toggleColumnCollapse,
+  type IssueEntityFilter,
   type IssueListDensity,
   type IssueSortMode,
   type IssueViewLayout,
@@ -45,11 +51,13 @@ export interface IssueViewState {
   railCollapsed: boolean
   /** viewId → the user's overrides for that view. */
   overrides: Record<string, IssueViewOverrides>
+  /** viewId → workspace id → the containers and cycles that view is narrowed to. */
+  entityFilters: Record<string, Record<string, IssueEntityFilter>>
 
   setViewId: (viewId: string) => void
   setRailCollapsed: (collapsed: boolean) => void
 
-  setFilter: (viewId: string, filter: IssueBoardFilter) => void
+  setFilter: (viewId: string, workspaceId: string, filter: IssueBoardFilter) => void
   setSort: (viewId: string, sort: IssueSortMode) => void
   setGroupBy: (viewId: string, groupBy: IssueGroupBy) => void
   setLayout: (viewId: string, layout: IssueViewLayout) => void
@@ -73,10 +81,11 @@ export interface IssueViewState {
   reset: () => void
 }
 
-const INITIAL: Pick<IssueViewState, "viewId" | "railCollapsed" | "overrides"> = {
+const INITIAL: Pick<IssueViewState, "viewId" | "railCollapsed" | "overrides" | "entityFilters"> = {
   viewId: DEFAULT_ISSUE_VIEW_ID,
   railCollapsed: false,
   overrides: {},
+  entityFilters: {},
 }
 
 export const useIssueViewStore = create<IssueViewState>()(
@@ -101,7 +110,18 @@ export const useIssueViewStore = create<IssueViewState>()(
         setViewId: (viewId) => set({ viewId }),
         setRailCollapsed: (railCollapsed) => set({ railCollapsed }),
 
-        setFilter: (viewId, filter) => patch(viewId, { filter }),
+        setFilter: (viewId, workspaceId, { issueProjectIds, cycleIds = [], ...shared }) => {
+          patch(viewId, { filter: { ...shared, issueProjectIds: [], cycleIds: [] } })
+          set((state) => ({
+            entityFilters: {
+              ...state.entityFilters,
+              [viewId]: {
+                ...state.entityFilters[viewId],
+                [workspaceId]: { issueProjectIds, cycleIds },
+              },
+            },
+          }))
+        },
         setSort: (viewId, sort) => patch(viewId, { sort }),
         setGroupBy: (viewId, groupBy) => patch(viewId, { groupBy }),
         setLayout: (viewId, layout) => patch(viewId, { layout }),
@@ -120,14 +140,16 @@ export const useIssueViewStore = create<IssueViewState>()(
 
         resetView: (viewId) => {
           set((state) => {
-            if (!(viewId in state.overrides)) return state
-            const next = { ...state.overrides }
-            delete next[viewId]
-            return { overrides: next }
+            if (!(viewId in state.overrides) && !(viewId in state.entityFilters)) return state
+            const overrides = { ...state.overrides }
+            const entityFilters = { ...state.entityFilters }
+            delete overrides[viewId]
+            delete entityFilters[viewId]
+            return { overrides, entityFilters }
           })
         },
 
-        reset: () => set({ ...INITIAL, overrides: {} }),
+        reset: () => set({ ...INITIAL, overrides: {}, entityFilters: {} }),
       }
     },
     {
@@ -138,6 +160,7 @@ export const useIssueViewStore = create<IssueViewState>()(
         viewId: state.viewId,
         railCollapsed: state.railCollapsed,
         overrides: state.overrides,
+        entityFilters: state.entityFilters,
       }),
     }
   )

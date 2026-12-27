@@ -26,13 +26,28 @@ import { canMoveIssue, type IssueMoveContext, type IssueMoveDenial } from "./sta
 /** Canonical column order — mirrors the issue lifecycle left to right. */
 export const ISSUE_BOARD_COLUMN_ORDER: readonly IssueStatus[] = ISSUE_STATUSES
 
+/** `human:name:<label>`: somebody known only by a display name. */
+const NAMED_HUMAN_PREFIX = "human:name:"
+
 /**
  * Stable key for a polymorphic actor, used for grouping and filtering.
- * The local human carries no id, so it collapses to a single well-known key.
+ * The local human carries neither an id nor a label, so it collapses to a
+ * single well-known key. A label with no id is somebody an import or a sync
+ * named (a GitHub login, a Lark member): each name is its own key, and none of
+ * them is the local human.
  */
 export function actorKey(actor: IssueActor | undefined): string | null {
   if (!actor) return null
+  if (actor.kind === "human" && !actor.id?.trim()) {
+    const name = actor.label?.trim()
+    return name ? `${NAMED_HUMAN_PREFIX}${name}` : "human:self"
+  }
   return `${actor.kind}:${actor.id ?? "self"}`
+}
+
+/** The display name an `actorKey` carries itself, when it stands for a bare name. */
+export function actorKeyName(key: string): string | undefined {
+  return key.startsWith(NAMED_HUMAN_PREFIX) ? key.slice(NAMED_HUMAN_PREFIX.length) : undefined
 }
 
 // ── filtering ───────────────────────────────────────────────────────────────
@@ -353,7 +368,11 @@ export function parseDndId(
 }
 
 export type IssueDropAction =
-  | { type: "move"; unifiedId: string; to: IssueStatus }
+  /**
+   * Another column. `beforeUnifiedId` is the card it was dropped on, which it
+   * goes in front of; absent means below the last card.
+   */
+  | { type: "move"; unifiedId: string; to: IssueStatus; beforeUnifiedId?: string }
   /**
    * Same-column reorder onto `overUnifiedId`'s place. The card, not an index:
    * a swimlane shows a slice of the column, so only the caller holding the
@@ -389,7 +408,8 @@ export function resolveIssueDrop(
     if (!item.capabilities.canMove) {
       return { type: "denied", unifiedId: item.unifiedId, reason: "federated-read-only" }
     }
-    if (!itemsById.has(over.unifiedId)) return null
+    // Only a local row's manual order is written from here.
+    if (item.kind !== "local" || !itemsById.has(over.unifiedId)) return null
     return { type: "reorder", unifiedId: item.unifiedId, overUnifiedId: over.unifiedId }
   }
 
@@ -397,7 +417,12 @@ export function resolveIssueDrop(
   if (!verdict.allowed) {
     return { type: "denied", unifiedId: item.unifiedId, reason: verdict.reason }
   }
-  return { type: "move", unifiedId: item.unifiedId, to: targetStatus }
+  return {
+    type: "move",
+    unifiedId: item.unifiedId,
+    to: targetStatus,
+    ...(over.kind === "card" ? { beforeUnifiedId: over.unifiedId } : {}),
+  }
 }
 
 /**
@@ -420,13 +445,43 @@ export function reorderIssueColumn(
   const sequence = [...column]
   const [moved] = sequence.splice(fromIndex, 1)
   sequence.splice(clamped, 0, moved)
+  return renumber(sequence)
+}
 
+function renumber(
+  sequence: readonly UnifiedIssueItem[]
+): Array<{ sourceId: string; order: number }> {
   const changes: Array<{ sourceId: string; order: number }> = []
   sequence.forEach((item, index) => {
     if (item.kind !== "local") return
     if (item.order !== index) changes.push({ sourceId: item.sourceId, order: index })
   })
   return changes
+}
+
+/**
+ * The order writes that put `item` into another column at the place it was
+ * dropped. `column` is the whole target column, rows a filter hides included,
+ * so the ones not on screen keep their place around it. `anchor` is the card
+ * it goes in front of (`before`) or behind (`after`); without one, or with one
+ * that has left the column, it goes last.
+ */
+export function placeInIssueColumn(
+  column: readonly UnifiedIssueItem[],
+  item: UnifiedIssueItem,
+  anchor?: { before: string } | { after: string }
+): Array<{ sourceId: string; order: number }> {
+  const sequence = column.filter((candidate) => candidate.unifiedId !== item.unifiedId)
+  const anchorId = anchor && ("before" in anchor ? anchor.before : anchor.after)
+  const anchorIndex = sequence.findIndex((candidate) => candidate.unifiedId === anchorId)
+  const index =
+    anchorIndex === -1
+      ? sequence.length
+      : anchor && "after" in anchor
+        ? anchorIndex + 1
+        : anchorIndex
+  sequence.splice(index, 0, item)
+  return renumber(sequence)
 }
 
 /**
@@ -442,15 +497,20 @@ export function reorderIssueColumn(
  */
 export interface IssueDropPreview {
   status: IssueStatus
-  /** Insertion index within the target column's visual sequence. */
-  index: number
+  /**
+   * Insertion index within the target column's visual sequence. Null when the
+   * drop cannot choose a place: a chosen sort decides it, or the row belongs to
+   * a source whose order is not written from here.
+   */
+  index: number | null
 }
 
 export function resolveIssueDropPreview(
   activeId: string | null,
   overId: string | null,
   itemsById: ReadonlyMap<string, UnifiedIssueItem>,
-  context: IssueMoveContext
+  context: IssueMoveContext,
+  order: IssueGroupOrder = "manual"
 ): IssueDropPreview | null {
   if (!activeId || !overId) return null
   const active = parseDndId(activeId)
@@ -466,6 +526,8 @@ export function resolveIssueDropPreview(
   // Same-column is expressed as a from===to move, which `canMoveIssue` treats
   // as a reorder and allows for any movable row.
   if (!canMoveIssue(item.capabilities, item.status, targetStatus, context).allowed) return null
+
+  if (order !== "manual" || item.kind !== "local") return { status: targetStatus, index: null }
 
   const column = sortIssueColumn(
     [...itemsById.values()].filter(

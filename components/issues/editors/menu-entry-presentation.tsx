@@ -68,6 +68,10 @@ export function useMenuEntryPresentation({
     [assigneeOptions]
   )
   const cyclesById = useMemo(() => new Map(cycles.map((cycle) => [cycle.id, cycle])), [cycles])
+  const assigneeLabel = (key: string) => {
+    const actor = assigneesByKey.get(key)?.actor
+    return actor && (actor.label ?? t(`actor.${actor.kind}`))
+  }
 
   return {
     sectionLabel: (section) => t(ISSUE_MENU_SECTION_LABEL_KEY[section]),
@@ -83,7 +87,7 @@ export function useMenuEntryPresentation({
             ? t("actor.unassigned")
             : // A Character deleted since the issue was assigned leaves a key
               // with no option; showing the key beats showing nothing.
-              (assigneesByKey.get(entry.id)?.actor.label ?? entry.id)
+              (assigneeLabel(entry.id) ?? entry.id)
         case "labels":
           return labelsById.get(entry.id)?.name ?? entry.id
         case "project":

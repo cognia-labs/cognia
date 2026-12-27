@@ -11,6 +11,11 @@
  *       only remote                               = apply remote
  *       only local                                = push (below)
  *       first reconciliation (no syncedAt)        = remote is authoritative
+ *       a local value the remote has no word for  = stays, and is never pushed,
+ *         (an agent, a local cycle)                 until the remote's own value moves
+ *       remote value the board refuses            = kept on the ref as pending
+ *                                                   (`./ref-meta.ts`), read again and
+ *                                                   judged again on every later pass
  *
  * Then, for every local issue with a ref on this binding, the fields a person
  * changed since the last sync and that the remote did not overwrite go to the
@@ -22,7 +27,8 @@
  * pass and retries the edit under a new key after the core's backoff.
  *
  * Cycles come first so `cycleIdOf` can resolve while items are applied.
- * Links (pull requests) come last and only add refs.
+ * Links (pull requests) come last and only add refs; the ones already on the
+ * board are then observed by their exact id.
  */
 
 import {
@@ -45,13 +51,14 @@ import {
   adoptIssueExternalRefBinding,
 } from "@/lib/db/issues"
 import { createIssueCycle, listIssueCycles, updateIssueCycle } from "@/lib/db/issue-cycles"
-import { listIssueEvents } from "@/lib/db/issue-events"
 import { listLabels } from "@/lib/db/labels"
 import { getDb } from "@/lib/db/schema"
 import { getIntegrationAccount } from "@/lib/db/integrations"
-import { appendIssueEvent } from "@/lib/db/issue-events"
+import { appendIssueEvent, listIssueEventsSince } from "@/lib/db/issue-events"
 import type {
   Issue,
+  IssueCycle,
+  IssueEvent,
   IssueExternalRef,
   IssueStatus,
   IssueSyncField,
@@ -59,6 +66,7 @@ import type {
 import {
   externalKeyOf,
   ISSUE_SYNC_FIELDS,
+  isSyncActor,
   statusCategoryOf,
   syncActorFor,
 } from "@cognia/plugin-contract/types/issues/index"
@@ -71,10 +79,21 @@ import {
   ensureIssueLabels,
   fieldValuesDiffer,
   localFieldValue,
+  remoteAssigneeActor,
   remoteFieldValue,
   type RemoteFieldValue,
 } from "./apply"
+import { recordLocalValue, recordRemoteValue } from "./conflicts"
 import { lastLocalChangeAt, localEditorOf } from "./field-clock"
+import {
+  isObservedField,
+  observedMeta,
+  observedRemote,
+  PENDING_INBOUND_META,
+  pendingInboundOf,
+  withPendingInbound,
+  type PendingInbound,
+} from "./ref-meta"
 import {
   IssueSyncPushError,
   type IssueSyncBinding,
@@ -257,6 +276,22 @@ async function importRemote(
   const labels = remote.labels?.length ? await ensureIssueLabels(remote.labels, signal) : []
   const cycleId = remote.cycleExternalId ? cycleIdOf(remote.cycleExternalId) : undefined
   signal?.throwIfAborted()
+  const observed = observedMeta({
+    ...(remote.assigneeLabel !== undefined ? { assignee: remote.assigneeLabel || null } : {}),
+    ...(remote.cycleExternalId !== undefined ? { cycle: remote.cycleExternalId || null } : {}),
+  })
+  // A milestone this board has no row for yet is a gap, not "no milestone".
+  const pending: PendingInbound[] =
+    remote.cycleExternalId && !cycleId
+      ? [
+          {
+            field: "cycle",
+            value: remote.cycleExternalId,
+            reason: "cycle-not-found",
+            since: now,
+          },
+        ]
+      : []
   return createIssueWithResult({
     projectId: binding.projectId,
     issueProjectId: binding.issueProjectId,
@@ -264,7 +299,9 @@ async function importRemote(
     ...(remote.description ? { description: remote.description } : {}),
     status: remote.status,
     ...(remote.priority ? { priority: remote.priority } : {}),
-    ...(remote.assigneeLabel ? { assignee: { kind: "human", label: remote.assigneeLabel } } : {}),
+    ...(remote.assigneeLabel
+      ? { assignee: remoteAssigneeActor(binding.providerId, remote.assigneeLabel) }
+      : {}),
     createdBy: by,
     labelIds: labels.map((row) => row.id),
     ...(typeof remote.dueDate === "number" ? { dueDate: remote.dueDate } : {}),
@@ -279,13 +316,18 @@ async function importRemote(
         ...(remote.label ? { label: remote.label } : {}),
         syncedAt: now,
         remoteUpdatedAt: remote.remoteUpdatedAt,
-        meta: { ...(remote.meta ?? {}), binding: binding.key },
+        meta: withPendingInbound(
+          { ...(remote.meta ?? {}), ...observed, binding: binding.key },
+          pending
+        ),
       },
     ],
   })
 }
 
 interface FieldContext {
+  providerId: string
+  cycleOf: (cycleId: string) => IssueCycle | undefined
   labelsById: Map<string, LabelRow>
   cycleExternalIdOf: (cycleId: string) => string | undefined
   cycleIdOf: (externalId: string) => string | undefined
@@ -298,14 +340,19 @@ async function buildFieldContext(binding: IssueSyncBinding): Promise<FieldContex
   const cycleIdByExternal = new Map<string, string>()
   for (const cycle of cycles) {
     for (const ref of cycle.externalRefs) {
-      if (ref.provider !== binding.providerId) continue
+      // Another repository's milestone is as unknown to this one as a cycle
+      // that lives only here.
+      if (ref.provider !== binding.providerId || ref.meta?.binding !== binding.key) continue
       externalByCycleId.set(cycle.id, ref.externalId)
-      if (cycle.issueProjectId === binding.issueProjectId && ref.meta?.binding === binding.key) {
+      if (cycle.issueProjectId === binding.issueProjectId) {
         cycleIdByExternal.set(ref.externalId, cycle.id)
       }
     }
   }
+  const cyclesById = new Map(cycles.map((cycle) => [cycle.id, cycle]))
   return {
+    providerId: binding.providerId,
+    cycleOf: (id) => cyclesById.get(id),
     labelsById: new Map(labels.map((row) => [row.id, row])),
     cycleExternalIdOf: (id) => externalByCycleId.get(id),
     cycleIdOf: (externalId) => cycleIdByExternal.get(externalId),
@@ -317,61 +364,126 @@ async function fresh(issueId: string): Promise<Issue | undefined> {
   return getDb().issues.get(issueId)
 }
 
+/** One read of a linked issue: its fields, its ref, and what changed since. */
+interface SyncSnapshot {
+  issue: Issue
+  ref: IssueExternalRef
+  /** Entries since the ref's `syncedAt`, plus the conflicts any of them answers. */
+  events: IssueEvent[]
+}
+
+/**
+ * Read an issue and its trail in one transaction. A value sent and the
+ * watermark that says it was sent have to come from the same read: an edit
+ * between two reads would be stamped as sent without ever being.
+ */
+async function readSnapshot(
+  binding: IssueSyncBinding,
+  issueId: string,
+  externalId: string
+): Promise<SyncSnapshot | undefined> {
+  const db = getDb()
+  return db.transaction("r", db.issues, db.issueEvents, async () => {
+    const issue = await db.issues.get(issueId)
+    const ref = issue && refOf(issue, binding, externalId)
+    if (!issue || !ref) return undefined
+    const events = await listIssueEventsSince(new Map([[issueId, ref.syncedAt ?? 0]]))
+    const known = new Set(events.map((event) => event.id))
+    const answered = events.flatMap(({ payload }) =>
+      payload.kind === "sync_conflict_resolved" && !known.has(payload.conflictEventId)
+        ? [payload.conflictEventId]
+        : []
+    )
+    const conflicts = answered.length > 0 ? await db.issueEvents.bulkGet(answered) : []
+    return {
+      issue,
+      ref,
+      events: [...conflicts.filter((event): event is IssueEvent => event !== undefined), ...events],
+    }
+  })
+}
+
+/**
+ * The time a snapshot may be stamped as synced. The trail's clock is
+ * monotonic and may run a millisecond ahead of the wall clock, so an edit made
+ * just before this pass can carry a ts later than `stamp`: it must be covered,
+ * or it looks new again next time and is pushed twice. `stamp` must have been
+ * taken before the snapshot was read, so an edit after it stays uncovered.
+ */
+function watermarkOf(snapshot: SyncSnapshot, stamp: number): number {
+  return snapshot.events.reduce((max, event) => Math.max(max, event.ts), stamp)
+}
+
 async function reconcileItem(
   binding: IssueSyncBinding,
   provider: IssueSyncProvider,
-  local: Issue,
+  snapshot: SyncSnapshot,
   remote: RemoteIssue,
   context: FieldContext,
   now: number,
   tally: ReconcileOutcome,
   signal?: AbortSignal
-): Promise<{ patch: RemotePatch; pushFields: IssueSyncField[]; watermark: number }> {
+): Promise<{ patch: RemotePatch; meta: NonNullable<IssueExternalRef["meta"]> }> {
   const by = syncActorFor(binding.providerId, provider.label)
-  const ref = refOf(local, binding, remote.externalId)
-  const syncedAt = ref?.syncedAt
-  const firstTime = syncedAt === undefined
-  const remoteChanged = firstTime || remote.remoteUpdatedAt > syncedAt
-  const events = await listIssueEvents({ issueId: local.id })
-  const localClock = lastLocalChangeAt(events, syncedAt ?? 0)
-  // The trail's clock is monotonic and may run a millisecond ahead of the
-  // wall clock, so an edit made just before this pass can carry a ts later
-  // than `now`. The ref must be stamped no earlier than the newest event it
-  // examined, or that edit looks new again next time and is pushed twice.
-  const watermark = events.reduce((max, event) => Math.max(max, event.ts), now)
+  const { ref } = snapshot
+  const syncedAt = ref.syncedAt
+  const itemChanged = syncedAt === undefined || remote.remoteUpdatedAt > syncedAt
   signal?.throwIfAborted()
 
   const patch: RemotePatch = {}
-  const pushFields: IssueSyncField[] = []
+  const waitingBefore = new Map(pendingInboundOf(ref).map((entry) => [entry.field, entry]))
+  const waiting: PendingInbound[] = []
+  const observed: Parameters<typeof observedMeta>[0] = {}
   let touched = false
 
   for (const field of ISSUE_SYNC_FIELDS) {
     const remoteValue = remoteFieldValue(remote, field)
     if (remoteValue === undefined || !provider.pullFields.includes(field)) continue
-    const current = (await fresh(local.id)) ?? local
-    signal?.throwIfAborted()
-    const localValue = localFieldValue(current, field, context)
-    if (!fieldValuesDiffer(localValue, remoteValue)) continue
-    if (
-      field === "status" &&
-      remote.coarseStatus &&
-      typeof localValue === "string" &&
-      typeof remoteValue === "string" &&
-      coarseStatusBucket(localValue as IssueStatus) ===
-        coarseStatusBucket(remoteValue as IssueStatus)
-    ) {
-      continue
-    }
+    const lastSeen = isObservedField(field) ? observedRemote(ref, field) : undefined
+    if (isObservedField(field)) observed[field] = (remoteValue as string | null) || null
 
-    const localChangedAt = localClock.get(field)
-    const canPush = provider.pushFields.includes(field) && Boolean(provider.push)
+    const equal = (value: RemoteFieldValue | undefined) =>
+      value !== undefined &&
+      (!fieldValuesDiffer(value, remoteValue) ||
+        (field === "status" &&
+          remote.coarseStatus === true &&
+          coarseStatusBucket(value as IssueStatus) ===
+            coarseStatusBucket(remoteValue as IssueStatus)))
+    if (equal(localFieldValue(snapshot.issue, field, context))) continue
+
+    // The sides differ, so decide on the row as it is now: an earlier field's
+    // write, or an edit made meanwhile, is newer than the snapshot.
+    const current = await readSnapshot(binding, snapshot.issue.id, ref.externalId)
+    signal?.throwIfAborted()
+    if (!current) continue
+    const localValue = localFieldValue(current.issue, field, context)
+    if (equal(localValue)) continue
+
+    const held = waitingBefore.get(field)
+    // A refused remote change is overruled by a person's later edit only. The
+    // run it waited for hands its column back when it ends, which decides
+    // nothing about the change.
+    const localChangedAt = lastLocalChangeAt(
+      current.events,
+      syncedAt ?? 0,
+      held ? "person" : undefined
+    ).get(field)
+    const remoteMoved =
+      held !== undefined ||
+      (lastSeen === undefined ? itemChanged : lastSeen !== ((remoteValue as string | null) || null))
+    const localOnly = localValue === undefined
+    // Nothing on the remote asks for a change, and it has no word for ours.
+    if (localOnly && !(lastSeen !== undefined && remoteMoved)) continue
 
     let winner: "local" | "remote"
     let conflict = false
     if (localChangedAt === undefined) {
-      // Only the remote moved (or nothing did and this is the first pass).
+      // Only the remote moved (or nothing did and this is the first pass). A
+      // local-only value was somebody's choice all the same, so replacing it
+      // is recorded for a person to undo.
       winner = "remote"
-    } else if (!remoteChanged) {
+      conflict = localOnly
+    } else if (!remoteMoved) {
       winner = "local"
     } else {
       conflict = true
@@ -381,15 +493,25 @@ async function reconcileItem(
     let refused = false
     if (winner === "remote") {
       signal?.throwIfAborted()
-      const refusal = await applyRemoteField(current, field, remoteValue, by, {
+      const refusal = await applyRemoteField(current.issue, field, remoteValue, by, {
         provider: binding.providerId,
         cycleIdOf: context.cycleIdOf,
         signal,
       })
       if (refusal === null) touched = true
-      else refused = true
-    } else if (canPush) {
-      pushFields.push(field)
+      else {
+        refused = true
+        // A value the field can never hold is not waiting for anything.
+        if (refusal !== "invalid-value") {
+          waiting.push({
+            field,
+            value: Array.isArray(remoteValue) ? remoteValue.join(", ") : printable(remoteValue),
+            reason: refusal,
+            since: held?.since ?? now,
+          })
+        }
+      }
+    } else if (localValue !== undefined && provider.pushFields.includes(field) && provider.push) {
       addToPatch(patch, field, localValue)
     }
     if (conflict) {
@@ -397,35 +519,47 @@ async function reconcileItem(
       // the board refused (a run owns the status, an acceptance hold) left
       // the local one in place; recording "remote" would let a person's
       // "keep remote" close the conflict without writing anything.
-      await appendIssueEvent({
-        issueId: local.id,
-        payload: {
-          kind: "sync_conflict",
-          provider: binding.providerId,
-          field,
-          winner: refused ? "local" : winner,
-          localValue,
-          remoteValue,
-          by,
-        },
-      })
-      tally.conflicts += 1
+      const payload = {
+        kind: "sync_conflict" as const,
+        provider: binding.providerId,
+        field,
+        winner: refused ? ("local" as const) : winner,
+        localValue: recordLocalValue(current.issue, field, context),
+        remoteValue: recordRemoteValue(remoteValue, field, context),
+        by,
+      }
+      // A push still waiting for approval leaves the watermark behind, so the
+      // same two values meet again on every pass until it lands.
+      const known = current.events.some(
+        (event) =>
+          event.payload.kind === "sync_conflict" &&
+          JSON.stringify(event.payload) === JSON.stringify(payload)
+      )
+      if (!known) {
+        await appendIssueEvent({ issueId: current.issue.id, payload })
+        tally.conflicts += 1
+      }
     }
   }
 
   // Fields the remote item did not carry (a provider that only reports what
   // it stores) but a person changed locally still go out.
-  for (const [field] of localClock) {
-    if (pushFields.includes(field)) continue
+  for (const [field] of lastLocalChangeAt(snapshot.events, syncedAt ?? 0)) {
     if (remoteFieldValue(remote, field) !== undefined) continue
     if (!provider.pushFields.includes(field) || !provider.push) continue
-    const current = (await fresh(local.id)) ?? local
-    pushFields.push(field)
-    addToPatch(patch, field, localFieldValue(current, field, context))
+    const value = localFieldValue(snapshot.issue, field, context)
+    if (value !== undefined) addToPatch(patch, field, value)
   }
 
   if (touched) tally.updated += 1
-  return { patch, pushFields, watermark }
+  return {
+    patch,
+    meta: withPendingInbound({ ...(remote.meta ?? {}), ...observedMeta(observed) }, waiting),
+  }
+}
+
+function printable(value: RemoteFieldValue): string | null {
+  return value === null ? null : String(value)
 }
 
 function addToPatch(patch: RemotePatch, field: IssueSyncField, value: RemoteFieldValue): void {
@@ -472,8 +606,8 @@ function patchFields(patch: RemotePatch): Set<IssueSyncField> {
 async function pushPatch(
   binding: IssueSyncBinding,
   provider: IssueSyncProvider,
-  issue: Issue,
-  ref: IssueExternalRef,
+  /** The read `patch` was built from: it names the edit and its author. */
+  { issue, ref, events }: SyncSnapshot,
   patch: RemotePatch,
   syncedAt: number,
   tally: ReconcileOutcome,
@@ -482,7 +616,6 @@ async function pushPatch(
 ): Promise<void> {
   if (!provider.push || ref.departedAt !== undefined || Object.keys(patch).length === 0) return
   const by = syncActorFor(binding.providerId, provider.label)
-  const events = await listIssueEvents({ issueId: issue.id })
   const since = ref.syncedAt ?? 0
   // A person's own edits go out as that person's write; anything an agent
   // or a team changed is left to the outbound policy (ADR-0239).
@@ -541,7 +674,11 @@ async function pushPatch(
         : ref.remoteUpdatedAt !== undefined
           ? { remoteUpdatedAt: ref.remoteUpdatedAt }
           : {}),
-      meta: { ...(ref.meta ?? {}), binding: binding.key },
+      // The remote now holds what was sent.
+      meta: observedMeta({
+        ...(patch.assignee !== undefined ? { assignee: patch.assignee } : {}),
+        ...(patch.cycleExternalId !== undefined ? { cycle: patch.cycleExternalId } : {}),
+      }),
     },
     [PUSH_RETRY_META]
   )
@@ -557,12 +694,43 @@ async function linkRemote(
   const db = getDb()
   const byIdentifier = new Map<string, Issue>()
   const byExternalKey = new Map<string, Issue[]>()
-  for (const issue of await db.issues.where("projectId").equals(binding.projectId).toArray()) {
-    byIdentifier.set(issue.identifier.toUpperCase(), issue)
-    for (const key of issue.externalKeys ?? []) {
+  // Only what the links name, and only this binding's workspace.
+  const identifiers = new Set(
+    links.flatMap((link) => link.mentionsIdentifiers.map((identifier) => identifier.toUpperCase()))
+  )
+  const keys = new Set(
+    links.flatMap((link) => [
+      externalKeyOf(link),
+      ...link.mentionsExternalIds.map((externalId) =>
+        externalKeyOf({ provider: binding.providerId, externalId })
+      ),
+    ])
+  )
+  const inWorkspace = (issue: Issue) => issue.projectId === binding.projectId
+  const [named, keyed] = await Promise.all([
+    db.issues
+      .where("identifier")
+      .anyOf([...identifiers])
+      .filter(inWorkspace)
+      .toArray(),
+    db.issues
+      .where("externalKeys")
+      .anyOf([...keys])
+      .distinct()
+      .filter(inWorkspace)
+      .toArray(),
+  ])
+  // One object per issue, whichever index found it: the loop below keeps its
+  // `externalKeys` current as it links.
+  const found = new Map<string, Issue>()
+  for (const row of [...named, ...keyed]) {
+    if (found.has(row.id)) continue
+    found.set(row.id, row)
+    byIdentifier.set(row.identifier.toUpperCase(), row)
+    for (const key of row.externalKeys ?? []) {
       const list = byExternalKey.get(key)
-      if (list) list.push(issue)
-      else byExternalKey.set(key, [issue])
+      if (list) list.push(row)
+      else byExternalKey.set(key, [row])
     }
   }
   const by = syncActorFor(binding.providerId)
@@ -572,8 +740,6 @@ async function linkRemote(
       const issue = byIdentifier.get(identifier.toUpperCase())
       if (issue) targets.set(issue.id, issue)
     }
-    // Only this binding's workspace: `byExternalKey` is already scoped to
-    // `binding.projectId`, avoiding N×M per-link IndexedDB queries.
     for (const externalId of link.mentionsExternalIds) {
       const key = externalKeyOf({ provider: binding.providerId, externalId })
       for (const issue of byExternalKey.get(key) ?? []) {
@@ -582,7 +748,7 @@ async function linkRemote(
     }
     // A pull request already linked to other issues (by an earlier pass, or
     // by the run that opened it) still gets its state recorded there.
-    if (link.prState || link.ciState) {
+    if (link.prState || link.ciState || link.headSha) {
       for (const issue of byExternalKey.get(externalKeyOf(link)) ?? []) {
         targets.set(issue.id, issue)
       }
@@ -615,9 +781,15 @@ async function linkRemote(
         signal?.throwIfAborted()
         await recordIssuePullRequestState(issue.id, link.externalId, link.prState, by)
       }
-      if (link.ciState) {
+      if (link.ciState || link.headSha) {
         signal?.throwIfAborted()
-        await recordIssuePullRequestChecks(issue.id, link.externalId, link.ciState, by)
+        await recordIssuePullRequestChecks(
+          issue.id,
+          link.externalId,
+          link.ciState,
+          by,
+          link.headSha
+        )
       }
     }
   }
@@ -880,9 +1052,28 @@ export async function prepareIssueSync(
   }
   const mentioned = new Set<string>()
   const ownedIssues = async () =>
-    (await getDb().issues.where("projectId").equals(binding.projectId).toArray()).filter(
-      (issue) => issue.issueProjectId === binding.issueProjectId
+    (await getDb().issues.where("issueProjectId").equals(binding.issueProjectId).toArray()).filter(
+      (issue) => issue.projectId === binding.projectId
     )
+  const ownsRef = (ref: IssueExternalRef) =>
+    ref.provider === binding.providerId &&
+    ref.meta?.binding === binding.key &&
+    ref.departedAt === undefined
+  // Which refs exist and what they were last stamped with, read once per run.
+  // A decision about one of them always takes its own snapshot.
+  let linkedRefs: Promise<Array<{ issueId: string; ref: IssueExternalRef }>> | undefined
+  const linked = () =>
+    (linkedRefs ??= ownedIssues().then((issues) =>
+      issues.flatMap((issue) =>
+        (issue.externalRefs ?? []).filter(ownsRef).map((ref) => ({ issueId: issue.id, ref }))
+      )
+    ))
+  const waitingIds = async () =>
+    (await linked()).flatMap(({ ref }) =>
+      pendingInboundOf(ref).length > 0 ? [ref.externalId] : []
+    )
+  // Links the pull already read completely, by external key.
+  const observedLinks = new Set<string>()
   let departureChecksRemaining = 50
   const tombstone = async (ids: string[], signal: AbortSignal) => {
     if (ids.length === 0) return
@@ -893,13 +1084,7 @@ export async function prepareIssueSync(
       const candidates = new Set<string>()
       for (const issue of issues)
         for (const ref of issue.externalRefs ?? [])
-          if (
-            ref.provider === binding.providerId &&
-            ref.meta?.binding === binding.key &&
-            ref.departedAt === undefined &&
-            requested.has(ref.externalId)
-          )
-            candidates.add(ref.externalId)
+          if (ownsRef(ref) && requested.has(ref.externalId)) candidates.add(ref.externalId)
       const checking = [...candidates].slice(0, departureChecksRemaining)
       if (checking.length === 0) return
       departureChecksRemaining -= checking.length
@@ -921,9 +1106,84 @@ export async function prepareIssueSync(
       label: provider.label,
     })
   }
+  /** Send local edits on linked issues this run's pull did not mention. */
+  const pushUnmentioned = async (signal: AbortSignal) => {
+    const stamp = now()
+    const quiet = (await linked()).filter(
+      ({ ref }) => ref.syncedAt !== undefined && !mentioned.has(ref.externalId)
+    )
+    const since = new Map<string, number>()
+    for (const { issueId, ref } of quiet)
+      since.set(issueId, Math.min(since.get(issueId) ?? Infinity, ref.syncedAt!))
+    // One range query finds the few edited since; a quiet issue costs nothing more.
+    const edited = new Set(
+      (await listIssueEventsSince(since))
+        .filter((event) => !isSyncActor((event.payload as { by?: Issue["createdBy"] }).by))
+        .map((event) => event.issueId)
+    )
+    if (edited.size === 0) return
+    const context = await buildFieldContext(binding)
+    for (const { issueId, ref } of quiet) {
+      if (!edited.has(issueId)) continue
+      signal.throwIfAborted()
+      const snapshot = await readSnapshot(binding, issueId, ref.externalId)
+      if (!snapshot || snapshot.ref.departedAt !== undefined || snapshot.ref.syncedAt === undefined)
+        continue
+      const fields = lastLocalChangeAt(snapshot.events, snapshot.ref.syncedAt)
+      // The remote holds a change the board refused. Sending ours unread would
+      // undo it, so the edits wait for a pass that reads the item.
+      if (pendingInboundOf(snapshot.ref).some((entry) => fields.has(entry.field))) continue
+      const patch: RemotePatch = {}
+      for (const field of fields.keys()) {
+        if (!provider.pushFields.includes(field)) continue
+        const value = localFieldValue(snapshot.issue, field, context)
+        if (value !== undefined) addToPatch(patch, field, value)
+      }
+      await pushPatch(
+        binding,
+        provider,
+        snapshot,
+        patch,
+        watermarkOf(snapshot, stamp),
+        tally,
+        credentialContext,
+        signal
+      )
+    }
+  }
+  /** Read every linked pull request the pull did not, by its exact id. */
+  const observeLinked = async (
+    links: NonNullable<IssueSyncProvider["observeLinks"]>,
+    signal: AbortSignal
+  ) => {
+    const issues = await getDb()
+      .issues.where("externalKeys")
+      .startsWith(`${links.provider}:`)
+      .distinct()
+      .filter((issue) => issue.projectId === binding.projectId)
+      .toArray()
+    // Merged is final. Unsettled checks go first: a provider that bounds its
+    // check reads spends them where an answer is still awaited.
+    const wanted = new Map<string, boolean>()
+    for (const ref of issues.flatMap((issue) => issue.externalRefs ?? [])) {
+      if (ref.provider !== links.provider || ref.departedAt !== undefined) continue
+      if (ref.meta?.prState === "merged" || observedLinks.has(externalKeyOf(ref))) continue
+      const settled = ref.meta?.ciState === "passing" || ref.meta?.ciState === "failing"
+      wanted.set(ref.externalId, (wanted.get(ref.externalId) ?? true) && settled)
+    }
+    if (wanted.size === 0) return
+    const ids = [...wanted].sort(([, a], [, b]) => Number(a) - Number(b)).map(([id]) => id)
+    signal.throwIfAborted()
+    const read = await links.read(binding, ids, { credentialContext, signal })
+    await linkRemote(binding, read, tally, signal)
+  }
   let fetched: PullPage = { items: [] }
   const driver: ExternalSyncDriver<RemoteIssue> = {
-    fullScanOnly: provider.fullScanOnly,
+    // A refused remote change is never reported again by a change feed. Without
+    // a way to read one item, the only honest re-read is the whole container.
+    fullScanOnly:
+      provider.fullScanOnly ||
+      (!provider.readItems && !isSyncOffline() && (await waitingIds()).length > 0),
     itemId: (item: RemoteIssue) => item.externalId,
     fetchPage: async (input) => {
       const currentSource = await resolveIssueSyncSource(binding)
@@ -941,6 +1201,17 @@ export async function prepareIssueSync(
             ...(previous !== undefined ? { cursor: previous } : {}),
           })
           tally.notModified &&= fetched.items.length === 0
+          if (provider.readItems && input.mode === "incremental" && !fetched.nextPage) {
+            const read = new Set([...mentioned, ...fetched.items.map((item) => item.externalId)])
+            const waiting = (await waitingIds()).filter((id) => !read.has(id))
+            if (waiting.length > 0) {
+              const again = await provider.readItems(binding, waiting, {
+                credentialContext,
+                signal: input.signal,
+              })
+              fetched = { ...fetched, items: [...fetched.items, ...again] }
+            }
+          }
         } else {
           // The legacy adapter uses only the committed cursor, never ref timestamps.
           const previous = (await getDb().externalSyncCursors.get(target.key))?.cursor
@@ -978,8 +1249,7 @@ export async function prepareIssueSync(
       const context = await buildFieldContext(binding)
       signal.throwIfAborted()
       const pending: Array<{
-        issue: Issue
-        ref: IssueExternalRef
+        snapshot: SyncSnapshot
         patch: RemotePatch
         syncedAt: number
       }> = []
@@ -1069,46 +1339,43 @@ export async function prepareIssueSync(
           ))
         )
           continue
-        local = (await fresh(local.id)) ?? local
-        const { patch, watermark } = await reconcileItem(
+        const snapshot = await readSnapshot(binding, local.id, remote.externalId)
+        if (!snapshot) continue
+        const syncedAt = watermarkOf(snapshot, stamp)
+        const { patch, meta } = await reconcileItem(
           binding,
           provider,
-          local,
+          snapshot,
           remote,
           context,
           stamp,
           tally,
           signal
         )
-        const current = (await fresh(local.id)) ?? local
         signal.throwIfAborted()
-        const ref = refOf(current, binding, remote.externalId)
-        if (!ref || ref.departedAt !== undefined) continue
-        if (Object.keys(patch).length > 0)
-          pending.push({ issue: current, ref, patch, syncedAt: watermark })
-        else
+        // What was observed stands whether or not the edits below get out.
+        const dropped = meta[PENDING_INBOUND_META] === undefined ? [PENDING_INBOUND_META] : []
+        if (Object.keys(patch).length > 0) {
+          await touchSyncRef(binding, local.id, remote.externalId, { meta }, dropped)
+          pending.push({ snapshot, patch, syncedAt })
+        } else
           // Nothing left to send: a failed delivery's retry generation is moot.
           await touchSyncRef(
             binding,
-            current.id,
-            ref.externalId,
-            {
-              syncedAt: watermark,
-              remoteUpdatedAt: remote.remoteUpdatedAt,
-              meta: { ...(ref.meta ?? {}), ...(remote.meta ?? {}), binding: binding.key },
-            },
-            [PUSH_RETRY_META]
+            local.id,
+            remote.externalId,
+            { syncedAt, remoteUpdatedAt: remote.remoteUpdatedAt, meta },
+            [PUSH_RETRY_META, ...dropped]
           )
       }
       await tombstone(deleted, signal)
-      for (const { issue, ref, patch, syncedAt } of pending) {
-        if (deleted.includes(ref.externalId)) continue
+      for (const { snapshot, patch, syncedAt } of pending) {
+        if (deleted.includes(snapshot.ref.externalId)) continue
         signal.throwIfAborted()
         await pushPatch(
           binding,
           provider,
-          issue,
-          ref,
+          snapshot,
           patch,
           syncedAt,
           tally,
@@ -1116,7 +1383,11 @@ export async function prepareIssueSync(
           signal
         )
       }
-      if (fetched.links?.length) await linkRemote(binding, fetched.links, tally, signal)
+      if (fetched.links?.length) {
+        await linkRemote(binding, fetched.links, tally, signal)
+        for (const link of fetched.links)
+          if (link.checksRead || link.prState !== "open") observedLinks.add(externalKeyOf(link))
+      }
       signal.throwIfAborted()
     },
     ...(provider.pullPage && provider.completeFullScan
@@ -1125,13 +1396,7 @@ export async function prepareIssueSync(
             const ids: string[] = []
             for (const issue of await ownedIssues()) {
               signal.throwIfAborted()
-              for (const ref of issue.externalRefs ?? [])
-                if (
-                  ref.provider === binding.providerId &&
-                  ref.meta?.binding === binding.key &&
-                  ref.departedAt === undefined
-                )
-                  ids.push(ref.externalId)
+              for (const ref of issue.externalRefs ?? []) if (ownsRef(ref)) ids.push(ref.externalId)
             }
             return ids
           },
@@ -1142,40 +1407,8 @@ export async function prepareIssueSync(
     // Busy/offline/backoff/failed/cancelled runs must never issue these writes.
     // A push failure retains the terminal checkpoint and receives core backoff.
     complete: async ({ signal }) => {
-      if (!provider.push || provider.pushFields.length === 0) return
-      const context = await buildFieldContext(binding)
-      for (const issue of await ownedIssues()) {
-        for (const ref of issue.externalRefs ?? []) {
-          if (
-            ref.provider !== binding.providerId ||
-            ref.meta?.binding !== binding.key ||
-            ref.departedAt !== undefined ||
-            ref.syncedAt === undefined ||
-            mentioned.has(ref.externalId)
-          )
-            continue
-          signal.throwIfAborted()
-          const events = await listIssueEvents({ issueId: issue.id })
-          const clock = lastLocalChangeAt(events, ref.syncedAt)
-          const patch: RemotePatch = {}
-          for (const field of clock.keys()) {
-            if (provider.pushFields.includes(field))
-              addToPatch(patch, field, localFieldValue(issue, field, context))
-          }
-          const watermark = events.reduce((max, event) => Math.max(max, event.ts), now())
-          await pushPatch(
-            binding,
-            provider,
-            issue,
-            ref,
-            patch,
-            watermark,
-            tally,
-            credentialContext,
-            signal
-          )
-        }
-      }
+      if (provider.push && provider.pushFields.length > 0) await pushUnmentioned(signal)
+      if (provider.observeLinks) await observeLinked(provider.observeLinks, signal)
     },
   }
   return { target, driver, tally }

@@ -20,6 +20,7 @@ import {
   ISSUE_BOARD_COLUMN_ORDER,
   issueRunHint,
   parseDndId,
+  placeInIssueColumn,
   reorderIssueColumn,
   resolveIssueDrop,
   resolveIssueDropPreview,
@@ -357,6 +358,7 @@ describe("resolveIssueDrop", () => {
       type: "move",
       unifiedId: a.unifiedId,
       to: "done",
+      beforeUnifiedId: b.unifiedId,
     })
   })
 
@@ -368,6 +370,12 @@ describe("resolveIssueDrop", () => {
       unifiedId: a.unifiedId,
       overUnifiedId: b.unifiedId,
     })
+  })
+
+  it("offers no reorder for a movable row whose order is not written from here", () => {
+    const a = item({ kind: "collab", status: "todo", capabilities: FULL_ISSUE_CAPABILITIES })
+    const b = item({ status: "todo" })
+    expect(resolveIssueDrop(a.unifiedId, b.unifiedId, indexOf([a, b]), AT_REST)).toBeNull()
   })
 
   it("ignores a drop on a card the board does not hold", () => {
@@ -441,6 +449,38 @@ describe("reorderIssueColumn", () => {
   })
 })
 
+describe("placeInIssueColumn", () => {
+  const moved = () => item({ sourceId: "m", status: "todo", order: 40 })
+  const column = () => [
+    item({ sourceId: "a", status: "done", order: 0 }),
+    item({ sourceId: "hidden", status: "done", order: 1 }),
+    item({ sourceId: "b", status: "done", order: 2 }),
+  ]
+
+  it("puts the card in front of the one it was dropped on", () => {
+    expect(placeInIssueColumn(column(), moved(), { before: "local:a" })[0]).toEqual({
+      sourceId: "m",
+      order: 0,
+    })
+    expect(placeInIssueColumn(column(), moved(), { before: "local:b" })).toEqual([
+      { sourceId: "m", order: 2 },
+      { sourceId: "b", order: 3 },
+    ])
+  })
+
+  it("puts the card behind an anchor, and last without one", () => {
+    expect(placeInIssueColumn(column(), moved(), { after: "local:a" })).toEqual([
+      { sourceId: "m", order: 1 },
+      { sourceId: "hidden", order: 2 },
+      { sourceId: "b", order: 3 },
+    ])
+    expect(placeInIssueColumn(column(), moved())).toEqual([{ sourceId: "m", order: 3 }])
+    expect(placeInIssueColumn(column(), moved(), { before: "local:gone" })).toEqual([
+      { sourceId: "m", order: 3 },
+    ])
+  })
+})
+
 describe("resolveIssueDropPreview", () => {
   function indexOf(items: UnifiedIssueItem[]) {
     return new Map(items.map((i) => [i.unifiedId, i]))
@@ -510,6 +550,24 @@ describe("resolveIssueDropPreview", () => {
     expect(resolveIssueDropPreview(c.unifiedId, a.unifiedId, indexOf([a, b, c]), AT_REST)).toEqual({
       status: "todo",
       index: 0,
+    })
+  })
+
+  it("names the column but no place when the drop cannot choose one", () => {
+    const local = item({ status: "todo" })
+    const shared = item({
+      kind: "collab",
+      status: "todo",
+      capabilities: { ...FULL_ISSUE_CAPABILITIES, canMoveProject: false },
+    })
+    const done = item({ status: "done" })
+    const map = indexOf([local, shared, done])
+    expect(resolveIssueDropPreview(local.unifiedId, done.unifiedId, map, AT_REST, "given")).toEqual(
+      { status: "done", index: null }
+    )
+    expect(resolveIssueDropPreview(shared.unifiedId, done.unifiedId, map, AT_REST)).toEqual({
+      status: "done",
+      index: null,
     })
   })
 

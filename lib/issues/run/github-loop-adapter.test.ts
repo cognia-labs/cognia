@@ -140,6 +140,12 @@ describe("helpers", () => {
     expect(githubLoopHeadBranch("MERC-3")).toBe("issue/merc-3")
     expect(boundRepoFor(target())).toBe("octo/repo")
     expect(boundRepoFor(target({ issue: issue({ githubRef: undefined }) }))).toBeUndefined()
+    // An imported issue carries only the external link.
+    const imported = issue({
+      githubRef: undefined,
+      externalRefs: [{ provider: "github", externalId: "octo/repo#12" }],
+    })
+    expect(boundRepoFor(target({ issue: imported }))).toBe("octo/repo")
     expect(boundRepoFor(target({ project: project({ resources: [] }) }))).toBeUndefined()
     expect(boundRepoFor(target({ project: undefined }))).toBeUndefined()
     expect(githubLoopArtifacts(undefined)).toEqual([])

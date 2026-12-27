@@ -9,6 +9,7 @@
  */
 
 import type {
+  IssueActor,
   IssueEvent,
   IssueEventKind,
   IssueSyncField,
@@ -31,20 +32,42 @@ const EVENT_FIELD: Partial<Record<IssueEventKind, IssueSyncField>> = {
 }
 
 /**
+ * The field a local decision touched, or `undefined` for anything else. A
+ * person keeping the local side of a conflict is one: it changes no value, but
+ * it must reach the remote like an edit. The resolution names only its
+ * conflict, so `events` has to include that conflict, however old.
+ */
+function localDecisionField(
+  event: IssueEvent,
+  events: readonly IssueEvent[]
+): IssueSyncField | undefined {
+  const payload = event.payload
+  if (payload.kind === "sync_conflict_resolved") {
+    if (payload.kept !== "local") return undefined
+    const conflict = events.find((candidate) => candidate.id === payload.conflictEventId)?.payload
+    return conflict?.kind === "sync_conflict" ? conflict.field : undefined
+  }
+  const field = EVENT_FIELD[event.kind]
+  if (!field) return undefined
+  return isSyncActor((payload as { by?: IssueActor }).by) ? undefined : field
+}
+
+/**
  * Latest LOCAL change per field strictly after `since`. A `created` event is
  * not a field change: a fresh local issue has nothing to argue with yet.
+ * `editor: "person"` counts only what a human actor did.
  */
 export function lastLocalChangeAt(
   events: readonly IssueEvent[],
-  since: number
+  since: number,
+  editor?: "person"
 ): Map<IssueSyncField, number> {
   const out = new Map<IssueSyncField, number>()
   for (const event of events) {
     if (event.ts <= since) continue
-    const field = EVENT_FIELD[event.kind]
+    if (editor && (event.payload as { by?: IssueActor }).by?.kind !== "human") continue
+    const field = localDecisionField(event, events)
     if (!field) continue
-    const by = (event.payload as { by?: Parameters<typeof isSyncActor>[0] }).by
-    if (isSyncActor(by)) continue
     const previous = out.get(field) ?? 0
     if (event.ts > previous) out.set(field, event.ts)
   }
@@ -64,10 +87,9 @@ export function localEditorOf(
   let edited = false
   for (const event of events) {
     if (event.ts <= since) continue
-    const field = EVENT_FIELD[event.kind]
+    const field = localDecisionField(event, events)
     if (!field || !fields.has(field)) continue
-    const by = (event.payload as { by?: Parameters<typeof isSyncActor>[0] }).by
-    if (isSyncActor(by)) continue
+    const by = (event.payload as { by?: IssueActor }).by
     if (by?.kind !== "human") return "automation"
     edited = true
   }

@@ -13,7 +13,7 @@
 import { readFileText } from "@/lib/utils/common-helpers"
 import { UploadIcon } from "lucide-react"
 import { useMemo, useRef, useState } from "react"
-import { useTranslations } from "next-intl"
+import { useFormatter, useTranslations } from "next-intl"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
@@ -52,6 +52,7 @@ import type {
 import { ISSUE_STATUSES } from "@cognia/plugin-contract/types/issues/index"
 
 const PREVIEW_ROWS = 8
+const NOTED_ROWS = 5
 
 /** `Select` cannot hold an empty string. */
 const NO_CYCLE = "__none__"
@@ -78,6 +79,7 @@ export function ImportIssuesDialog({
   onImported,
 }: ImportIssuesDialogProps) {
   const t = useTranslations("issues")
+  const formatter = useFormatter()
   const inputRef = useRef<HTMLInputElement>(null)
   const [text, setText] = useState("")
   const [fileName, setFileName] = useState<string | null>(null)
@@ -101,6 +103,8 @@ export function ImportIssuesDialog({
   }, [text, resolvedFormat])
 
   const rows = parsed.result?.rows ?? []
+  const skippedFor = (reason: IssueImportParse["skipped"][number]["reason"]) =>
+    parsed.result?.skipped.filter((row) => row.reason === reason).length ?? 0
   const canSubmit = !busy && rows.length > 0 && Boolean(selectedProjectId)
 
   function close() {
@@ -141,6 +145,22 @@ export function ImportIssuesDialog({
         )
       } else {
         toast.success(t("import.done", { created: outcome.created, skipped: outcome.skipped }))
+      }
+      const notes = [
+        ...outcome.renamed.map(({ title, existing }) => t("import.renamed", { title, existing })),
+        ...outcome.unassigned.map((note) => t("import.unassigned", note)),
+        ...outcome.detached.map(({ title }) => t("import.detached", { title })),
+      ]
+      if (notes.length > 0) {
+        toast.warning(t("import.notes", { count: notes.length }), {
+          description: [
+            ...notes.slice(0, NOTED_ROWS),
+            ...(notes.length > NOTED_ROWS
+              ? [t("import.more", { count: notes.length - NOTED_ROWS })]
+              : []),
+          ].join(" "),
+          duration: 15_000,
+        })
       }
       onImported?.(outcome)
       close()
@@ -303,9 +323,24 @@ export function ImportIssuesDialog({
               <p className="text-xs text-muted-foreground">
                 {t("import.preview", {
                   count: rows.length,
-                  skipped: parsed.result.skipped.length,
+                  skipped: skippedFor("no-title"),
                 })}
               </p>
+              {skippedFor("duplicate-id") > 0 ? (
+                <p className="text-xs text-warning" data-testid="import-issues-duplicates">
+                  {t("import.duplicateIds", { count: skippedFor("duplicate-id") })}
+                </p>
+              ) : null}
+              {parsed.result.loops.length > 0 ? (
+                <p className="text-xs text-warning" data-testid="import-issues-loops">
+                  {t("import.loops", {
+                    count: parsed.result.loops.length,
+                    titles: formatter.list(
+                      parsed.result.loops.slice(0, NOTED_ROWS).map((row) => row.title)
+                    ),
+                  })}
+                </p>
+              ) : null}
               {rows.length > 0 ? (
                 <ul className="flex flex-col divide-y rounded-md border text-xs">
                   {rows.slice(0, PREVIEW_ROWS).map((row) => (

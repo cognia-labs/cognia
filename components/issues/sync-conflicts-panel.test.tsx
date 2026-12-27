@@ -8,9 +8,11 @@ jest.mock("next-intl", () => ({
 }))
 
 const mockList = jest.fn(async (): Promise<unknown[]> => [])
-const mockResolve = jest.fn(async (..._a: unknown[]): Promise<string | null> => null)
+const mockResolve = jest.fn(async (..._a: unknown[]): Promise<unknown> => ({ status: "resolved" }))
+const mockWaiting = jest.fn(async (): Promise<unknown[]> => [])
 jest.mock("@/lib/issues/sync/conflicts", () => ({
   listWorkspaceSyncConflicts: (...a: unknown[]) => mockList(...(a as [])),
+  listWaitingRemoteChanges: () => mockWaiting(),
   resolveSyncConflict: (...a: unknown[]) => mockResolve(...a),
 }))
 jest.mock("@/hooks/data", () => ({
@@ -43,6 +45,8 @@ describe("SyncConflictsPanel", () => {
   beforeEach(() => {
     mockList.mockReset()
     mockResolve.mockClear()
+    mockWaiting.mockReset()
+    mockWaiting.mockResolvedValue([])
   })
 
   it("renders nothing without a workspace or without conflicts", async () => {
@@ -73,16 +77,16 @@ describe("SyncConflictsPanel", () => {
     await act(async () => {
       fireEvent.click(screen.getByTestId("sync-conflict-keep-local-e1"))
     })
-    expect(mockResolve).toHaveBeenCalledWith(conflict, "local", { kind: "human" })
+    expect(mockResolve).toHaveBeenCalledWith(conflict, "local", { kind: "human" }, undefined)
     await act(async () => {
       fireEvent.click(screen.getByTestId("sync-conflict-keep-remote-e1"))
     })
-    expect(mockResolve).toHaveBeenLastCalledWith(conflict, "remote", { kind: "human" })
+    expect(mockResolve).toHaveBeenLastCalledWith(conflict, "remote", { kind: "human" }, undefined)
   })
 
   it("keeps a refused resolution listed and says why", async () => {
     mockList.mockResolvedValue([conflict])
-    mockResolve.mockResolvedValueOnce("runtime-owned")
+    mockResolve.mockResolvedValueOnce({ status: "refused", reason: "runtime-owned" })
     render(<SyncConflictsPanel projectId="w1" />)
     await screen.findByTestId("sync-conflict-e1")
     await act(async () => {
@@ -93,6 +97,84 @@ describe("SyncConflictsPanel", () => {
     )
     expect(screen.getByTestId("sync-conflict-e1")).toBeInTheDocument()
     expect(screen.getByTestId("sync-conflict-keep-local-e1")).toBeEnabled()
+  })
+
+  it("shows what the field holds now when it was edited since, and asks again", async () => {
+    mockList.mockResolvedValue([conflict])
+    mockResolve.mockResolvedValueOnce({ status: "changed", currentValue: "Edited later" })
+    render(<SyncConflictsPanel projectId="w1" />)
+    await screen.findByTestId("sync-conflict-e1")
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("sync-conflict-keep-local-e1"))
+    })
+    expect(screen.getByTestId("sync-conflict-changed-e1")).toHaveTextContent("changedSince")
+    expect(screen.getByTestId("sync-conflict-changed-e1")).toHaveTextContent("Edited later")
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("sync-conflict-keep-current-e1"))
+    })
+    expect(mockResolve).toHaveBeenLastCalledWith(
+      conflict,
+      "current",
+      { kind: "human" },
+      { currentValue: "Edited later" }
+    )
+    expect(screen.queryByTestId("sync-conflict-changed-e1")).toBeNull()
+  })
+
+  it("says so when another window answered first", async () => {
+    mockList.mockResolvedValue([conflict])
+    mockResolve.mockResolvedValueOnce({ status: "already-resolved" })
+    render(<SyncConflictsPanel projectId="w1" />)
+    await screen.findByTestId("sync-conflict-e1")
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("sync-conflict-keep-remote-e1"))
+    })
+    expect(screen.getByRole("status")).toHaveTextContent("alreadyResolved")
+  })
+
+  it("reads an assignee by its label", async () => {
+    mockList.mockResolvedValue([
+      {
+        ...conflict,
+        field: "assignee",
+        localValue: { kind: "agent", id: "c1", label: "Bot" },
+        remoteValue: { kind: "human", id: "github:octocat", label: "octocat" },
+      },
+    ])
+    render(<SyncConflictsPanel projectId="w1" />)
+    const row = await screen.findByTestId("sync-conflict-e1")
+    expect(row).toHaveTextContent("Bot")
+    expect(row).toHaveTextContent("octocat")
+    expect(row).not.toHaveTextContent("github:octocat")
+  })
+
+  it("lists remote changes the board refused, once, beside any open conflict", async () => {
+    const waiting = {
+      issueId: "iss_2",
+      provider: "github",
+      label: "o/r#2",
+      field: "status",
+      value: "done",
+      reason: "acceptance-required",
+      since: 1,
+    }
+    mockList.mockResolvedValue([])
+    mockWaiting.mockResolvedValue([waiting])
+    const { unmount } = render(
+      <SyncConflictsPanel projectId="w1" identifiersById={new Map([["iss_2", "MERC-5"]])} />
+    )
+    const section = await screen.findByTestId("sync-waiting-changes")
+    expect(section).toHaveTextContent("MERC-5")
+    expect(section).toHaveTextContent(
+      'waitingChange:{"field":"field.status","value":"done","source":"o/r#2"}'
+    )
+    expect(section).toHaveTextContent("refused.acceptance-required")
+    unmount()
+    // The conflict on the same field already asks about it.
+    mockList.mockResolvedValue([{ ...conflict, issueId: "iss_2", field: "status" }])
+    render(<SyncConflictsPanel projectId="w1" />)
+    await screen.findByTestId("sync-conflict-e1")
+    expect(screen.queryByTestId("sync-waiting-changes")).toBeNull()
   })
 
   it("surfaces a failed resolution", async () => {

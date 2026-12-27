@@ -1,3 +1,4 @@
+import { EMPTY_ISSUE_FILTER } from "./board-model"
 import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
 import type { IssueActor } from "@cognia/plugin-contract/types/issues/index"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
@@ -100,6 +101,28 @@ describe("matchesViewScope", () => {
     expect(matchesViewScope(item(), "assigned-to-me", VIEWER)).toBe(false)
   })
 
+  it("resolves me by the source a row came from", () => {
+    const viewer = { ...VIEWER, collabUserId: "usr_me", githubLogins: ["Me-On-GitHub"] }
+    const mine = (over: Partial<UnifiedIssueItem>) =>
+      matchesViewScope(item(over), "assigned-to-me", viewer)
+
+    expect(mine({ kind: "collab", assignee: { kind: "human", id: "usr_me" } })).toBe(true)
+    expect(mine({ kind: "collab", assignee: { kind: "human", id: "usr_bob" } })).toBe(false)
+    expect(mine({ kind: "collab", assignee: { kind: "human" } })).toBe(false)
+    const me = { kind: "human" as const, id: "github:me-on-github", label: "me-on-github" }
+    const octocat = { kind: "human" as const, id: "github:octocat", label: "octocat" }
+    expect(mine({ kind: "github", assignee: me })).toBe(true)
+    expect(mine({ kind: "github", assignee: octocat })).toBe(false)
+    // The same logins on an issue imported into the local tracker.
+    expect(mine({ assignee: me })).toBe(true)
+    expect(mine({ assignee: octocat })).toBe(false)
+  })
+
+  it("never takes an imported display name for me", () => {
+    const named = item({ assignee: { kind: "human", label: "octocat" } })
+    expect(matchesViewScope(named, "assigned-to-me", VIEWER)).toBe(false)
+  })
+
   it("`created-by-me` reads createdBy, not the assignee", () => {
     expect(
       matchesViewScope(item({ createdBy: HUMAN, assignee: OTHER_AGENT }), "created-by-me", VIEWER)
@@ -199,7 +222,21 @@ describe("resolveIssueViewPreferences", () => {
     expect(resolved.layout).toBe("list")
     expect(resolved.sort).toBe("created")
     expect(resolved.groupBy).toBe("status")
-    expect(resolved.filter).toBe(view.filter)
+    expect(resolved.filter).toEqual({ ...view.filter, cycleIds: view.filter.cycleIds ?? [] })
+  })
+
+  it("takes containers and cycles from the open workspace only", () => {
+    const shared = {
+      filter: { ...EMPTY_ISSUE_FILTER, query: "auth", issueProjectIds: ["elsewhere"] },
+    }
+    expect(resolveIssueViewPreferences(view, shared).filter).toMatchObject({
+      query: "auth",
+      issueProjectIds: [],
+    })
+    expect(
+      resolveIssueViewPreferences(view, shared, { issueProjectIds: ["p1"], cycleIds: ["c1"] })
+        .filter
+    ).toMatchObject({ query: "auth", issueProjectIds: ["p1"], cycleIds: ["c1"] })
   })
 
   it("defaults the two display-only fields the definition has no opinion about", () => {
@@ -304,8 +341,14 @@ describe("countIssuesPerView", () => {
 
   it("counts federated rows too, so the rail cannot contradict the board", () => {
     const counts = countIssuesPerView(
-      [item({ kind: "github", sourceId: "o/r#1", assignee: mine })],
-      viewer
+      [
+        item({
+          kind: "github",
+          sourceId: "o/r#1",
+          assignee: { kind: "human", id: "github:ada", label: "ada" },
+        }),
+      ],
+      { ...viewer, githubLogins: ["Ada"] }
     )
     expect(counts.assigned).toBe(1)
   })

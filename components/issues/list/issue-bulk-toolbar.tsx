@@ -60,6 +60,11 @@ export interface IssueBulkToolbarProps {
   onClear: () => void
 }
 
+/** How many of the selected rows an option would reach. */
+function ReachCount({ count }: { count: number }) {
+  return <span className="text-xs tabular-nums text-muted-foreground">{count}</span>
+}
+
 export function IssueBulkToolbar({
   items,
   runningIds,
@@ -91,6 +96,10 @@ export function IssueBulkToolbar({
     countApplicableItems(items, action, runningIds, bulkContext)
 
   const deletable = applicable({ kind: "delete" })
+  /** A cycle none of the selected rows can go into is not an option here. */
+  const offeredCycles = cycles
+    .map((cycle) => ({ cycle, count: applicable({ kind: "cycle", cycleId: cycle.id }) }))
+    .filter(({ count }) => count > 0)
 
   return (
     <div
@@ -138,7 +147,7 @@ export function IssueBulkToolbar({
               >
                 <IssueStatusIcon status={status} />
                 <span className="flex-1">{t(`status.${status}`)}</span>
-                <span className="text-xs tabular-nums text-muted-foreground">{count}</span>
+                <ReachCount count={count} />
               </DropdownMenuItem>
             )
           })}
@@ -163,7 +172,7 @@ export function IssueBulkToolbar({
               >
                 <IssuePriorityIcon priority={priority} />
                 <span className="flex-1">{t(`priority.${priority}`)}</span>
-                <span className="text-xs tabular-nums text-muted-foreground">{count}</span>
+                <ReachCount count={count} />
               </DropdownMenuItem>
             )
           })}
@@ -191,7 +200,8 @@ export function IssueBulkToolbar({
             onSelect={() => onAction({ kind: "assignee", to: null })}
             data-testid="issue-bulk-assignee-none"
           >
-            <span className="italic">{t("actor.unassigned")}</span>
+            <span className="flex-1 italic">{t("actor.unassigned")}</span>
+            <ReachCount count={applicable({ kind: "assignee", to: null })} />
           </DropdownMenuItem>
           {assigneeOptions.map((option) => (
             <DropdownMenuItem
@@ -200,7 +210,10 @@ export function IssueBulkToolbar({
               onSelect={() => onAction({ kind: "assignee", to: option.actor })}
               data-testid={`issue-bulk-assignee-${option.key}`}
             >
-              <span className="truncate">{option.actor.label}</span>
+              <span className="min-w-0 flex-1 truncate">
+                {option.actor.label ?? t(`actor.${option.actor.kind}`)}
+              </span>
+              <ReachCount count={applicable({ kind: "assignee", to: option.actor })} />
             </DropdownMenuItem>
           ))}
         </DropdownMenuContent>
@@ -228,7 +241,8 @@ export function IssueBulkToolbar({
                   className="size-2.5 shrink-0 rounded-full"
                   style={{ backgroundColor: label.color ?? defaultLabelColor(label.name) }}
                 />
-                <span className="truncate">{label.name}</span>
+                <span className="min-w-0 flex-1 truncate">{label.name}</span>
+                <ReachCount count={applicable({ kind: "addLabel", labelId: label.id })} />
               </DropdownMenuItem>
             ))}
             <DropdownMenuSeparator />
@@ -240,7 +254,8 @@ export function IssueBulkToolbar({
                 onSelect={() => onAction({ kind: "removeLabel", labelId: label.id })}
                 data-testid={`issue-bulk-remove-label-${label.id}`}
               >
-                <span className="truncate">{label.name}</span>
+                <span className="min-w-0 flex-1 truncate">{label.name}</span>
+                <ReachCount count={applicable({ kind: "removeLabel", labelId: label.id })} />
               </DropdownMenuItem>
             ))}
           </DropdownMenuContent>
@@ -263,7 +278,8 @@ export function IssueBulkToolbar({
                 data-testid={`issue-bulk-project-${project.id}`}
               >
                 <span aria-hidden>{project.icon ?? "📁"}</span>
-                <span className="truncate">{project.name}</span>
+                <span className="min-w-0 flex-1 truncate">{project.name}</span>
+                <ReachCount count={applicable({ kind: "project", issueProjectId: project.id })} />
               </DropdownMenuItem>
             ))}
           </DropdownMenuContent>
@@ -283,16 +299,17 @@ export function IssueBulkToolbar({
               onSelect={() => onAction({ kind: "cycle", cycleId: null })}
               data-testid="issue-bulk-cycle-none"
             >
-              <span className="truncate italic">{t("planning.noCycle")}</span>
+              <span className="min-w-0 flex-1 truncate italic">{t("planning.noCycle")}</span>
+              <ReachCount count={applicable({ kind: "cycle", cycleId: null })} />
             </DropdownMenuItem>
-            {cycles.map((cycle) => (
+            {offeredCycles.map(({ cycle, count }) => (
               <DropdownMenuItem
                 key={cycle.id}
-                disabled={applicable({ kind: "cycle", cycleId: cycle.id }) === 0}
                 onSelect={() => onAction({ kind: "cycle", cycleId: cycle.id })}
                 data-testid={`issue-bulk-cycle-${cycle.id}`}
               >
-                <span className="truncate">{cycle.name}</span>
+                <span className="min-w-0 flex-1 truncate">{cycle.name}</span>
+                <ReachCount count={count} />
               </DropdownMenuItem>
             ))}
           </DropdownMenuContent>

@@ -24,6 +24,7 @@ import {
 } from "@/lib/db/issues"
 import { appendIssueEvent } from "@/lib/db/issue-events"
 import { createLabel, listLabels } from "@/lib/db/labels"
+import { completionDenial } from "@/lib/issues/completion-verdict"
 import type { IssueMoveError } from "@/lib/issues/state-machine"
 import type {
   Issue,
@@ -69,18 +70,49 @@ export function remoteFieldValue(
   }
 }
 
+/**
+ * A remote assignee as a board actor. The id names the provider, so it never
+ * reads as "Me" (a human with no id) or as a workspace member, and it is what
+ * lets the same person be sent back.
+ */
+export function remoteAssigneeActor(providerId: string, assignee: string): IssueActor {
+  return { kind: "human", id: `${providerId}:${assignee}`, label: assignee }
+}
+
+/**
+ * The provider's own name for an assignee: `null` for nobody, `undefined` for
+ * someone the provider does not know (an agent, a team, "Me", a member, a
+ * person of another system). A display name is never taken for a login.
+ */
+export function remoteAssigneeOf(
+  actor: IssueActor | null | undefined,
+  providerId: string
+): string | null | undefined {
+  if (!actor) return null
+  const prefix = `${providerId}:`
+  return actor.kind === "human" && actor.id !== undefined && actor.id.startsWith(prefix)
+    ? actor.id.slice(prefix.length) || undefined
+    : undefined
+}
+
 export interface LocalFieldContext {
+  providerId: string
   labelsById: ReadonlyMap<string, LabelRow>
-  /** Local cycle id to the external id it carries for THIS provider. */
+  /** Local cycle id to the external id it carries for THIS binding. */
   cycleExternalIdOf: (cycleId: string) => string | undefined
 }
 
-/** Read one field off the local row in the same shape as `remoteFieldValue`. */
+/**
+ * Read one field off the local row in the same shape as `remoteFieldValue`, or
+ * `undefined` for a value the remote has no word for: an assignee it does not
+ * know, a cycle that lives only here. Not the same as `null`, which is the
+ * person's own "nobody" or "no cycle" and is sent.
+ */
 export function localFieldValue(
   issue: Issue,
   field: IssueSyncField,
   context: LocalFieldContext
-): RemoteFieldValue {
+): RemoteFieldValue | undefined {
   switch (field) {
     case "title":
       return issue.title
@@ -91,7 +123,7 @@ export function localFieldValue(
     case "priority":
       return issue.priority
     case "assignee":
-      return issue.assignee?.label ?? null
+      return remoteAssigneeOf(issue.assignee, context.providerId)
     case "labels":
       return sortedNames(
         issue.labelIds.map((id) => context.labelsById.get(id)?.name).filter((n): n is string => !!n)
@@ -101,7 +133,7 @@ export function localFieldValue(
     case "estimate":
       return issue.estimate ?? null
     case "cycle":
-      return issue.cycleId ? (context.cycleExternalIdOf(issue.cycleId) ?? null) : null
+      return issue.cycleId ? context.cycleExternalIdOf(issue.cycleId) : null
   }
 }
 
@@ -110,7 +142,10 @@ export function fieldValuesDiffer(a: RemoteFieldValue, b: RemoteFieldValue): boo
     const left = Array.isArray(a) ? a : []
     const right = Array.isArray(b) ? b : []
     if (left.length !== right.length) return true
-    return left.some((value, index) => value !== right[index])
+    // Label names match case-insensitively on both sides (`ensureIssueLabels`).
+    const folded = (names: readonly string[]) => names.map((name) => name.toLowerCase()).sort()
+    const other = folded(right)
+    return folded(left).some((name, index) => name !== other[index])
   }
   return a !== b
 }
@@ -153,10 +188,11 @@ export interface ApplyRemoteFieldOptions {
 
 /**
  * Why a value could not be written: the board's own move refusal (a run owns
- * the status column, an acceptance hold, a vanished issue), or a value the
- * field cannot hold (an empty title, a status that is not a string).
+ * the status column, an acceptance hold, a vanished issue), a value the field
+ * cannot hold (an empty title, a status that is not a string), or a cycle this
+ * board has no row for. An unknown cycle is not "no cycle": it must not clear.
  */
-export type RemoteFieldRefusal = IssueMoveError | "invalid-value"
+export type RemoteFieldRefusal = IssueMoveError | "invalid-value" | "cycle-not-found"
 
 /**
  * Write one remote value onto the local row through the board's own writers.
@@ -181,10 +217,12 @@ export async function applyRemoteField(
       break
     case "status": {
       if (typeof value !== "string") return "invalid-value"
-      // A run holding the issue, or an open completion hold on a move to
-      // done (ADR-0264 §2), refuses this inside `moveIssue`'s own write; the
-      // field is then not applied.
-      const denial = await moveIssue({ id: issue.id, to: value as IssueStatus, by })
+      // A stale acceptance is refused first; a run holding the issue, or an
+      // open completion hold (ADR-0264 §2), inside `moveIssue`'s own write.
+      // The field is then not applied.
+      const to = value as IssueStatus
+      const denial =
+        (await completionDenial(issue.id, to, by)) ?? (await moveIssue({ id: issue.id, to, by }))
       if (denial) return denial
       break
     }
@@ -193,9 +231,10 @@ export async function applyRemoteField(
       await updateIssue(issue.id, { priority: value as IssuePriority }, by)
       break
     case "assignee":
+      if (value && (typeof value !== "string" || !options.provider)) return "invalid-value"
       await setIssueAssignee(
         issue.id,
-        typeof value === "string" && value ? { kind: "human", label: value } : null,
+        typeof value === "string" && value ? remoteAssigneeActor(options.provider!, value) : null,
         by
       )
       break
@@ -220,8 +259,8 @@ export async function applyRemoteField(
       await setIssueEstimate(issue.id, typeof value === "number" ? value : null, by)
       break
     case "cycle": {
-      const cycleId =
-        typeof value === "string" && value ? (options.cycleIdOf?.(value) ?? null) : null
+      const cycleId = typeof value === "string" && value ? options.cycleIdOf?.(value) : null
+      if (cycleId === undefined) return "cycle-not-found"
       await setIssueCycle(issue.id, cycleId, by)
       break
     }

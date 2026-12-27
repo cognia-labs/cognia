@@ -23,9 +23,15 @@ import type {
 } from "@/types/issues/unified"
 import { compareUnifiedIssues } from "@/types/issues/unified"
 
-/** What the board renders: every source's rows merged, and which sources failed. */
+/**
+ * What the board renders: every source's known rows merged, and where each
+ * source stands. A source in neither list is up to date.
+ */
 export interface IssueSourceSnapshot {
   items: UnifiedIssueItem[]
+  /** Sources that have not answered this query yet. */
+  loading: IssueSourceKind[]
+  /** Sources whose last read failed. Rows they delivered before it stay in `items`. */
   errors: Array<{ kind: IssueSourceKind; error: unknown }>
 }
 
@@ -80,27 +86,28 @@ export class IssueSourceRegistry {
   /**
    * Subscribe every registered source and hand `onChange` the merged rows.
    *
-   * The first snapshot arrives once every source has answered, so the board
-   * never flashes a partial set; after that every change to any source
-   * delivers a fresh snapshot. Sources registered later (the tracker's boot
+   * Each source stands on its own: its rows are delivered as soon as it has
+   * them, and `loading` names the ones still to answer, so one slow read never
+   * holds back the rest. Every change to any source delivers a fresh snapshot.
+   * Sources registered later (the tracker's boot
    * registers them from an initializer, which can run after the board mounts)
    * are subscribed as they arrive, and a removed source's rows leave.
    *
-   * A source that fails is left out rather than failing the whole board — a
-   * broken GitHub token must not blank out the user's local issues. Failures
-   * come back in `errors` so the toolbar can show a degraded-source badge
-   * instead of silently under-reporting. A source that recovers rejoins on
-   * its next delivery.
+   * A failing source never fails the board: a broken GitHub token must not
+   * blank out the user's local issues. It keeps the rows it last delivered and
+   * comes back in `errors`, so the toolbar can say they may be out of date. Its
+   * next delivery clears the error.
    */
   subscribeAll(
     query: IssueSourceQuery,
     onChange: (snapshot: IssueSourceSnapshot) => void
   ): () => void {
-    type Result = { items: UnifiedIssueItem[] } | { error: unknown }
     interface Subscription {
       source: IssueSourceAdapter
       stop: () => void
-      result?: Result
+      items: UnifiedIssueItem[]
+      state: "loading" | "ready" | "error"
+      error?: unknown
     }
     const subscriptions = new Map<IssueSourceKind, Subscription>()
     let closed = false
@@ -111,14 +118,14 @@ export class IssueSourceRegistry {
     const emit = () => {
       if (closed || reconciling) return
       const items: UnifiedIssueItem[] = []
+      const loading: IssueSourceKind[] = []
       const errors: IssueSourceSnapshot["errors"] = []
-      for (const [kind, subscription] of subscriptions) {
-        const result = subscription.result
-        if (!result) return
-        if ("error" in result) errors.push({ kind, error: result.error })
-        else items.push(...result.items)
+      for (const [kind, { state, error, items: known }] of subscriptions) {
+        items.push(...known)
+        if (state === "loading") loading.push(kind)
+        else if (state === "error") errors.push({ kind, error })
       }
-      onChange({ items: items.sort(compareUnifiedIssues), errors })
+      onChange({ items: items.sort(compareUnifiedIssues), loading, errors })
     }
 
     const reconcile = () => {
@@ -133,21 +140,26 @@ export class IssueSourceRegistry {
       }
       for (const [kind, source] of this.sources) {
         if (subscriptions.has(kind)) continue
-        const subscription: Subscription = { source, stop: () => {} }
+        const subscription: Subscription = {
+          source,
+          stop: () => {},
+          items: [],
+          state: "loading",
+        }
         subscriptions.set(kind, subscription)
         changed = true
-        const deliver = (result: Result) => {
+        const deliver = (change: Partial<Subscription>) => {
           if (subscriptions.get(kind) !== subscription) return
-          subscription.result = result
+          Object.assign(subscription, change)
           emit()
         }
         try {
           subscription.stop = source.subscribe(query, {
-            next: (items) => deliver({ items }),
-            error: (error) => deliver({ error }),
+            next: (items) => deliver({ items, state: "ready", error: undefined }),
+            error: (error) => deliver({ state: "error", error }),
           })
         } catch (error) {
-          deliver({ error })
+          deliver({ state: "error", error })
         }
       }
       reconciling = false

@@ -56,6 +56,7 @@ import { useIssueSyncAvailability } from "./kept-copy-source-state"
 import { useAssigneeOptions } from "@/hooks/issues/use-assignee-options"
 import { useCollabAssigneeMembers } from "@/hooks/issues/use-collab-assignee-members"
 import { collabSelfUserIdOf, useCollabSelf } from "@/hooks/issues/use-collab-self"
+import { useGithubSelfLogins } from "@/hooks/issues/use-github-self-logins"
 import { useIssueSelection } from "@/hooks/issues/use-issue-selection"
 import { useIssueShortcuts } from "@/hooks/issues/use-issue-shortcuts"
 import { useUnifiedIssues } from "@/hooks/issues/use-unified-issues"
@@ -65,7 +66,6 @@ import { followQueuedCreate } from "@/lib/issues/shared-create"
 import { listIssueProjects } from "@/lib/db/issue-projects"
 import { listIssueCycles } from "@/lib/db/issue-cycles"
 import { buildPlanningHints } from "@/lib/issues/planning-hints"
-import { cycleProgress } from "@/lib/issues/project-progress"
 import { listLabels } from "@/lib/db/labels"
 import {
   actorKey,
@@ -73,6 +73,7 @@ import {
   buildIssueColumns,
   buildIssueGroups,
   issueRunHint,
+  placeInIssueColumn,
   reorderIssueColumn,
   type IssueBoardFilter,
   type IssueDropAction,
@@ -82,10 +83,10 @@ import {
   canApplyBulkAction,
   type BulkActionContext,
   type IssueBulkAction,
-  type IssueBulkOutcome,
+  type IssueBulkReport,
 } from "@/lib/issues/bulk-actions"
 import { buildIssueLabelCatalogue } from "@/lib/issues/github-label-display"
-import { computeProgressFromIssues } from "@/lib/issues/project-progress"
+import { computeCycleProgress, computeProgressFromIssues } from "@/lib/issues/project-progress"
 import {
   listRunningIssueIds,
   listSquadRunsByIssue,
@@ -117,8 +118,12 @@ import type {
   IssueActor,
   IssueStatus,
 } from "@cognia/plugin-contract/types/issues/index"
-import type { IssueSourceKind, UnifiedIssueItem } from "@/types/issues/unified"
-import { makeUnifiedIssueId, parseUnifiedIssueId } from "@/types/issues/unified"
+import type {
+  IssueSourceKind,
+  IssueSourceMutateOptions,
+  UnifiedIssueItem,
+} from "@/types/issues/unified"
+import { makeUnifiedIssueId } from "@/types/issues/unified"
 import { DeleteIssueDialog } from "./delete-issue-dialog"
 import { CompleteHeldIssueDialog } from "./complete-held-issue-dialog"
 import { IssueContextMenu } from "./issue-context-menu"
@@ -175,6 +180,23 @@ function isHeldForAcceptance(item: UnifiedIssueItem): boolean {
   return item.kind === "local" && item.status !== "done" && isAcceptancePending(item.completionHold)
 }
 
+const SLOW_SOURCE_MS = 1_000
+
+/** The sources still loading after a second; a quick read is not worth a chip. */
+function useSlowSources(loading: readonly IssueSourceKind[]): readonly IssueSourceKind[] {
+  const [slow, setSlow] = useState(false)
+  const waiting = loading.length > 0
+  useEffect(() => {
+    if (!waiting) return
+    const timer = setTimeout(() => setSlow(true), SLOW_SOURCE_MS)
+    return () => {
+      clearTimeout(timer)
+      setSlow(false)
+    }
+  }, [waiting])
+  return slow ? loading : []
+}
+
 export function IssueConsole({
   initialSelectedId,
   initialSelectedSource,
@@ -201,6 +223,9 @@ export function IssueConsole({
   // collapsed rail would take the drawer's trigger away with it.
   const railIsColumn = useBreakpoint() === "desktop"
   const railShown = !railIsColumn || !railCollapsed
+  const entityFilter = useIssueViewStore((s) =>
+    projectId ? s.entityFilters[s.viewId]?.[projectId] : undefined
+  )
   const setFilter = useIssueViewStore((s) => s.setFilter)
   const setLayout = useIssueViewStore((s) => s.setLayout)
   const setGroupBy = useIssueViewStore((s) => s.setGroupBy)
@@ -210,7 +235,10 @@ export function IssueConsole({
   const resetView = useIssueViewStore((s) => s.resetView)
 
   const view = findIssueView(viewId) ?? BUILTIN_ISSUE_VIEWS[0]
-  const prefs = useMemo(() => resolveIssueViewPreferences(view, overrides), [view, overrides])
+  const prefs = useMemo(
+    () => resolveIssueViewPreferences(view, overrides, entityFilter),
+    [view, overrides, entityFilter]
+  )
 
   /**
    * The filter a deep link (`?project=`, `?cycle=`, `?assignee=`) opens the
@@ -315,8 +343,22 @@ export function IssueConsole({
    */
   const unified = useUnifiedIssues(projectId ?? undefined)
   const sourceErrors = unified.errors.length
+  const slowSources = useSlowSources(unified.loading)
   /** Who counts as "my agents and squads" — every local Character and AgentTeam. */
-  const [viewer, setViewer] = useState<IssueViewerContext>(INITIAL_VIEWER)
+  const [localViewer, setLocalViewer] = useState<IssueViewerContext>(INITIAL_VIEWER)
+  // Who "Me" is on a shared board; shared rows refuse an assignee the
+  // collaboration plane cannot name (ADR-0149 §10).
+  const collabSelfUserId = collabSelfUserIdOf(useCollabSelf())
+  const githubLogins = useGithubSelfLogins()
+  /** "Me" has a different name in each source, so the views get all of them. */
+  const viewer = useMemo<IssueViewerContext>(
+    () => ({
+      ...localViewer,
+      ...(collabSelfUserId ? { collabUserId: collabSelfUserId } : {}),
+      githubLogins,
+    }),
+    [localViewer, collabSelfUserId, githubLogins]
+  )
   /** Local issue ids with an active run — the "N agents working" pill. */
   const runningIds = useClientLiveQuery(
     () => (projectId ? listRunningIssueIds(projectId) : Promise.resolve(new Set<string>())),
@@ -346,7 +388,7 @@ export function IssueConsole({
     let cancelled = false
     void loadIssueViewerContext()
       .then((context) => {
-        if (!cancelled) setViewer(context)
+        if (!cancelled) setLocalViewer(context)
       })
       .catch(() => undefined)
     return () => {
@@ -430,7 +472,9 @@ export function IssueConsole({
     ...(sourceErrors > 0
       ? [
           {
-            label: t("source.degraded", { count: sourceErrors }),
+            label: t("source.degraded", {
+              sources: unified.errors.map(({ kind }) => t(`source.${kind}`)).join(", "),
+            }),
             tone: "danger" as const,
             testId: "issue-source-errors",
           },
@@ -449,6 +493,14 @@ export function IssueConsole({
         ]
       : []),
   ]
+  if (slowSources.length > 0) {
+    headerFacts.push({
+      label: t("source.loading", {
+        sources: slowSources.map((kind) => t(`source.${kind}`)).join(", "),
+      }),
+      testId: "issue-sources-loading",
+    })
+  }
   const [headerStatus, ...headerContextFacts] = headerFacts
   const headerContext =
     headerContextFacts.length > 0 ? (
@@ -528,8 +580,9 @@ export function IssueConsole({
   )
   const cycleTallies = useMemo(
     () =>
-      new Map(
-        (cycles ?? []).map((cycle) => [cycle.id, cycleProgress(cycle.id, localItems)] as const)
+      computeCycleProgress(
+        (cycles ?? []).map((cycle) => cycle.id),
+        localItems
       ),
     [cycles, localItems]
   )
@@ -641,6 +694,14 @@ export function IssueConsole({
   const [createParent, setCreateParent] = useState<
     { id: string; identifier: string; issueProjectId: string } | undefined
   >(undefined)
+  // The sheet, its column and its parent belong to the workspace they were
+  // opened in.
+  const [createWorkspace, setCreateWorkspace] = useState(projectId)
+  if (createWorkspace !== projectId) {
+    setCreateWorkspace(projectId)
+    setCreateOpen(false)
+    setCreateParent(undefined)
+  }
   const openCreate = useCallback((status: IssueStatus = "backlog") => {
     setCreateParent(undefined)
     setCreateStatus(status)
@@ -679,9 +740,9 @@ export function IssueConsole({
   const updateFilter = useCallback(
     (next: IssueBoardFilter) => {
       if (linkActive) setLink((current) => ({ ...current, edited: next }))
-      else setFilter(viewId, next)
+      else if (projectId) setFilter(viewId, projectId, next)
     },
-    [linkActive, setFilter, viewId]
+    [linkActive, setFilter, viewId, projectId]
   )
 
   /**
@@ -691,16 +752,20 @@ export function IssueConsole({
    * GitHub rows cannot all be written, and "12 updated" when four were skipped
    * is a claim the user has no way to check.
    */
-  // Who "Me" is on a shared board; shared rows refuse an assignee the
-  // collaboration plane cannot name (ADR-0149 §10).
-  const collabSelfUserId = collabSelfUserIdOf(useCollabSelf())
   const bulkContext = useMemo<BulkActionContext>(
-    () => (collabSelfUserId === undefined ? {} : { collabSelfUserId }),
-    [collabSelfUserId]
+    () => ({
+      ...(collabSelfUserId === undefined ? {} : { collabSelfUserId }),
+      cycleProjects: new Map((cycles ?? []).map((cycle) => [cycle.id, cycle.issueProjectId])),
+    }),
+    [collabSelfUserId, cycles]
   )
 
   const applyBulk = useCallback(
-    async (targets: readonly UnifiedIssueItem[], action: IssueBulkAction) => {
+    async (
+      targets: readonly UnifiedIssueItem[],
+      action: IssueBulkAction,
+      options?: IssueSourceMutateOptions
+    ) => {
       const by: IssueActor = { kind: "human" }
       // A shared-actor refusal is a skip without a state-machine reason, so
       // name it here when it is why nothing landed.
@@ -714,23 +779,36 @@ export function IssueConsole({
         action,
         by,
         runningUnifiedIds,
-        bulkContext
+        options ? { ...bulkContext, ...options } : bulkContext
       )
+      const landed = outcome.applied + outcome.queued
+      const summary = [
+        outcome.applied > 0 && t("bulk.applied", { count: outcome.applied }),
+        outcome.queued > 0 && t("bulk.queued", { count: outcome.queued }),
+        outcome.skipped > 0 && t("bulk.skipped", { count: outcome.skipped }),
+        outcome.failed > 0 && t("bulk.failed", { count: outcome.failed }),
+      ]
+        .filter(Boolean)
+        .join(" · ")
       if (outcome.failed > 0) {
-        toast.error(t("bulk.failed", { count: outcome.failed }))
-      } else if (outcome.applied === 0) {
+        toast.error(summary)
+      } else if (landed === 0) {
         // Nothing landed: explain with the guard's own reason when there is one.
         toast.error(
           outcome.reason
-            ? t(`board.denied.${outcome.reason}`, { source: t("source.local") })
+            ? t(`board.denied.${outcome.reason}`, {
+                source: t(
+                  `source.${targets.find((item) => item.kind !== "local")?.kind ?? "local"}`
+                ),
+              })
             : collabRefusal && !collabRefusal.ok && collabRefusal.reason === "collab-actor"
               ? t(`assignee.sharedRefusal.${collabRefusal.refusal}`)
               : t("bulk.nothing")
         )
       } else if (outcome.skipped > 0) {
-        toast.warning(t("bulk.skipped", { count: outcome.applied, skipped: outcome.skipped }))
+        toast.warning(summary)
       } else {
-        toast.success(t("bulk.applied", { count: outcome.applied }))
+        toast.success(summary)
       }
       return outcome
     },
@@ -768,14 +846,15 @@ export function IssueConsole({
   const runBulk = useCallback(
     async (
       targets: readonly UnifiedIssueItem[],
-      action: IssueBulkAction
-    ): Promise<IssueBulkOutcome | undefined> => {
+      action: IssueBulkAction,
+      options?: IssueSourceMutateOptions
+    ): Promise<IssueBulkReport | undefined> => {
       const held =
         action.kind === "status" && action.to === "done" && action.overrideReason === undefined
           ? targets.filter(isHeldForAcceptance)
           : []
       if (action.kind !== "status" || held.length === 0) {
-        return applyBulk(targets, action)
+        return applyBulk(targets, action, options)
       }
       setHeldCompletion({
         items: held,
@@ -855,12 +934,19 @@ export function IssueConsole({
    * made in `lib/issues/board-model.ts`, and `moveIssue` re-checks it at the
    * write boundary so an IM callback or a stale drag can't slip past.
    */
-  async function moveLocalIssue(sourceId: string, to: IssueStatus, overrideReason?: string) {
+  async function moveLocalIssue(
+    item: UnifiedIssueItem,
+    to: IssueStatus,
+    beforeUnifiedId?: string,
+    overrideReason?: string
+  ) {
     try {
+      const placement = dropPlacement(item, to, beforeUnifiedId)
       const denial = await moveIssueRecord({
-        id: sourceId,
+        id: item.sourceId,
         to,
         by: { kind: "human" },
+        ...(placement?.length ? { placement } : {}),
         ...(overrideReason ? { overrideReason } : {}),
       })
       if (denial && denial !== "issue-not-found") {
@@ -869,6 +955,24 @@ export function IssueConsole({
     } catch (cause) {
       toast.error(cause instanceof Error ? cause.message : String(cause))
     }
+  }
+
+  /**
+   * The order writes that put a card where it was dropped in another column.
+   * Placed among the whole column, rows the filter or the view hides included:
+   * below the last card means below the last one on screen. Under a chosen sort
+   * the drop picks a column, not a place.
+   */
+  function dropPlacement(item: UnifiedIssueItem, to: IssueStatus, beforeUnifiedId?: string) {
+    if (groupOrder !== "manual") return undefined
+    const columnOf = (items: readonly UnifiedIssueItem[]) =>
+      buildIssueColumns(items).find((column) => column.status === to)?.items ?? []
+    const last = columnOf(sorted).at(-1)?.unifiedId
+    return placeInIssueColumn(
+      columnOf(visibleFederated),
+      item,
+      beforeUnifiedId ? { before: beforeUnifiedId } : last ? { after: last } : undefined
+    )
   }
 
   async function handleDrop(action: IssueDropAction) {
@@ -882,21 +986,27 @@ export function IssueConsole({
       return
     }
 
-    const parsed = parseUnifiedIssueId(action.unifiedId)
-    if (parsed?.kind !== "local") return
+    const item = sorted.find((candidate) => candidate.unifiedId === action.unifiedId)
+    if (!item) return
 
     if (action.type === "move") {
-      const moved = sorted.find((candidate) => candidate.unifiedId === action.unifiedId)
-      if (action.to === "done" && moved && isHeldForAcceptance(moved)) {
+      if (item.kind !== "local") {
+        // The row belongs to its source, and so does its order: only the status
+        // is sent, through the same gate and report as its menu.
+        await runBulk([item], { kind: "status", to: action.to })
+        return
+      }
+      if (action.to === "done" && isHeldForAcceptance(item)) {
         setHeldCompletion({
-          items: [moved],
-          complete: (reason) => moveLocalIssue(parsed.sourceId, action.to, reason),
+          items: [item],
+          complete: (reason) => moveLocalIssue(item, action.to, action.beforeUnifiedId, reason),
         })
         return
       }
-      await moveLocalIssue(parsed.sourceId, action.to)
+      await moveLocalIssue(item, action.to, action.beforeUnifiedId)
       return
     }
+    if (item.kind !== "local") return
 
     // A drag within a column sets the manual order, which only the manual sort
     // shows; under any other sort the drop would be written and never seen.
@@ -904,11 +1014,12 @@ export function IssueConsole({
       toast.info(t("board.reorderNeedsManual"))
       return
     }
-    const item = sorted.find((candidate) => candidate.unifiedId === action.unifiedId)
-    if (!item) return
-    // The whole column, not the lane the drop happened in: a swimlane shows
-    // a slice of it, and the order written must place the card among all of it.
-    const column = buildIssueColumns(sorted).find((candidate) => candidate.status === item.status)
+    // The whole column, not what the drop happened in: a swimlane or a filter
+    // shows a slice of it, and the order written must place the card among all
+    // of it.
+    const column = buildIssueColumns(visibleFederated).find(
+      (candidate) => candidate.status === item.status
+    )
     if (!column) return
     const targetIndex = column.items.findIndex(
       (candidate) => candidate.unifiedId === action.overUnifiedId
@@ -1056,7 +1167,7 @@ export function IssueConsole({
                   onCreateSubIssue={() => openCreateSubIssue(selected)}
                   running={runningUnifiedIds.has(selected.unifiedId)}
                   githubRepos={selectedGithubRepos}
-                  onAction={(action) => runBulk([selected], action)}
+                  onAction={(action, options) => runBulk([selected], action, options)}
                   onRequestDelete={() => requestDelete([selected])}
                   onClose={() => setSelectedId(undefined)}
                   onWritebackCompleted={handleWritebackCompleted}
@@ -1111,6 +1222,7 @@ export function IssueConsole({
 
       {prefs.layout === "board" ? (
         <IssueBoard
+          loading={unified.loading.length > 0}
           items={sorted}
           groupBy={prefs.groupBy}
           order={groupOrder}
@@ -1132,6 +1244,7 @@ export function IssueConsole({
         />
       ) : (
         <IssueList
+          loading={unified.loading.length > 0}
           groups={groups}
           groupBy={prefs.groupBy}
           density={prefs.density}
@@ -1222,7 +1335,7 @@ export function IssueConsole({
           {...createSurfaceProps}
           labels={writableLabels}
           cycles={cycles ?? []}
-          issues={sorted}
+          issues={localItems}
         />
       ) : null}
     </FeaturePageShell>

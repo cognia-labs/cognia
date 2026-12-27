@@ -20,10 +20,11 @@ jest.mock("@dnd-kit/sortable", () => ({
   useSortable: (...args: unknown[]) => mockUseSortable(...args),
 }))
 
-import { fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 import { FULL_ISSUE_CAPABILITIES, READ_ONLY_ISSUE_CAPABILITIES } from "@/types/issues/unified"
+import { IssueContextMenu } from "../issue-context-menu"
 import { IssueCard, IssueCardVisual } from "./issue-card"
 
 function item(over: Partial<UnifiedIssueItem> = {}): UnifiedIssueItem {
@@ -59,6 +60,63 @@ beforeEach(() => {
 })
 
 describe("IssueCard", () => {
+  it("opens the context menu it is wrapped in and still starts a drag", () => {
+    const onPointerDown = jest.fn()
+    const setNodeRef = jest.fn()
+    mockUseSortable.mockReturnValue({
+      attributes: {},
+      listeners: { onPointerDown },
+      setNodeRef,
+      transform: null,
+      transition: undefined,
+      isDragging: false,
+    })
+    render(
+      <IssueContextMenu
+        item={item()}
+        labels={[]}
+        projects={[]}
+        assigneeOptions={[]}
+        onAction={jest.fn()}
+      >
+        <IssueCard item={item()} />
+      </IssueContextMenu>
+    )
+    const card = screen.getByTestId("issue-card-local:i1")
+    expect(card).toHaveAttribute("data-state", "closed")
+    expect(setNodeRef).toHaveBeenCalledWith(card)
+    fireEvent.pointerDown(card)
+    expect(onPointerDown).toHaveBeenCalledTimes(1)
+    fireEvent.contextMenu(card)
+    expect(screen.getByTestId("issue-context-status")).toBeInTheDocument()
+  })
+
+  it("opens the context menu on a long press", () => {
+    jest.useFakeTimers()
+    try {
+      render(
+        <IssueContextMenu
+          item={item()}
+          labels={[]}
+          projects={[]}
+          assigneeOptions={[]}
+          onAction={jest.fn()}
+        >
+          <IssueCard item={item()} />
+        </IssueContextMenu>
+      )
+      const press = new MouseEvent("pointerdown", { bubbles: true, cancelable: true })
+      Object.defineProperty(press, "pointerType", { value: "touch" })
+      act(() => {
+        screen.getByTestId("issue-card-local:i1").dispatchEvent(press)
+        jest.advanceTimersByTime(800)
+      })
+      expect(screen.getByTestId("issue-context-status")).toBeInTheDocument()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it("hands its plugin markers the issue's ids and labels, not in the drag clone", () => {
     const { unmount } = render(<IssueCard item={item({ status: "in_progress" })} />)
     expect(screen.getByTestId("plugin-slot-issue.card.badges")).toBeInTheDocument()

@@ -82,7 +82,7 @@ describe("resolveWorkspaceSyncBindings", () => {
     const listContainers = jest.fn(async () => [container("p1")])
     const bindings = await resolveWorkspaceSyncBindings("w1", registry, listContainers as never)
     expect(bindings).toEqual([a, b])
-    expect(listContainers).toHaveBeenCalledWith({ projectId: "w1" })
+    expect(listContainers).toHaveBeenCalledWith({})
     await resolveWorkspaceSyncBindings(undefined, registry, listContainers as never)
     expect(listContainers).toHaveBeenLastCalledWith({})
   })
@@ -285,9 +285,9 @@ describe("runWorkspaceIssueSync", () => {
       { mirror: false },
       { registry, listContainers: listContainers as never }
     )
-    // Each reconcile reads the import bindings once; nothing is bound, so no
-    // run reads them again.
-    expect(listContainers).toHaveBeenCalledTimes(1)
+    // One reconcile, plus the read that names bindings another project owns.
+    // Nothing is bound, so no run reads them again.
+    expect(listContainers).toHaveBeenCalledTimes(2)
   })
 
   it("hands the mirror phase this sweep's import side for its reconcile", async () => {
@@ -307,7 +307,7 @@ describe("runWorkspaceIssueSync", () => {
       {},
       { registry, runMirror: runMirror as never, listContainers: listContainers as never }
     )
-    expect(listContainers).toHaveBeenCalledTimes(2)
+    expect(listContainers).toHaveBeenCalledTimes(3)
   })
 
   it("can skip the mirror and narrow to one provider", async () => {
@@ -354,4 +354,44 @@ it("carries a manual Host admission to both mirror and provider reconciliation",
     credentialContext,
     signal: expect.any(AbortSignal),
   })
+})
+
+it("does not run a second binding of one remote, and names the workspace that syncs it", async () => {
+  const resource = (addedAt: number) => ({
+    kind: "github-repo" as const,
+    repoFullName: "o/r",
+    addedAt,
+    sync: { mode: "import" as const },
+  })
+  const owner = { ...container("p1", "w1"), name: "Owner", resources: [resource(1)] }
+  const second = { ...container("p2", "w2"), resources: [resource(2)] }
+  await getDb().projects.put({ id: "w1", name: "First workspace" } as never)
+  const registry = new IssueSyncRegistry()
+  registry.register({
+    ...provider("github", []),
+    resolveBindings: (containers) =>
+      containers.map((row) => ({
+        ...binding("github", row.id),
+        projectId: row.projectId,
+        resource: row.resources[0],
+      })),
+  })
+  const reconcile = jest.fn(async (b: IssueSyncBinding) => outcome(b))
+  const deps = { registry, reconcile, listContainers: async () => [second, owner] }
+  const result = await runWorkspaceIssueSync({ projectId: "w2", mirror: false }, deps)
+  expect(reconcile).not.toHaveBeenCalled()
+  expect(result).toMatchObject({
+    bindingCount: 0,
+    outcomes: [],
+    unowned: [
+      {
+        label: "o/r",
+        issueProjectId: "p2",
+        owner: { id: "p1", projectId: "w1", name: "Owner" },
+        workspaceName: "First workspace",
+      },
+    ],
+  })
+  const own = await runWorkspaceIssueSync({ projectId: "w1", mirror: false }, deps)
+  expect(own).toMatchObject({ bindingCount: 1, unowned: [] })
 })

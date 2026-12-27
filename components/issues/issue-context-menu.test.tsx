@@ -5,6 +5,11 @@ jest.mock("next-intl", () => ({
     vars ? `${key}:${Object.values(vars).join(",")}` : key,
 }))
 
+jest.mock("@/lib/issues/menu-model", () => ({
+  __esModule: true,
+  ...jest.requireActual("@/lib/issues/menu-model"),
+}))
+
 import userEvent from "@testing-library/user-event"
 import { render, screen, waitFor } from "@testing-library/react"
 import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
@@ -12,6 +17,7 @@ import type { IssueProject } from "@cognia/plugin-contract/types/issues/index"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 import { FULL_ISSUE_CAPABILITIES, READ_ONLY_ISSUE_CAPABILITIES } from "@/types/issues/unified"
 import type { LabelRow } from "@/types/labels"
+import * as menuModel from "@/lib/issues/menu-model"
 import { IssueContextMenu } from "./issue-context-menu"
 
 function item(over: Partial<UnifiedIssueItem> = {}): UnifiedIssueItem {
@@ -88,6 +94,19 @@ describe("IssueContextMenu", () => {
     renderMenu()
     expect(screen.getByTestId("anchor")).toBeInTheDocument()
     expect(screen.queryByTestId("issue-context-status")).not.toBeInTheDocument()
+  })
+
+  it("builds its entries only once opened", async () => {
+    const user = userEvent.setup()
+    const build = jest.spyOn(menuModel, "buildIssueMenuSections")
+    try {
+      renderMenu()
+      expect(build).not.toHaveBeenCalled()
+      await user.pointer({ keys: "[MouseRight]", target: screen.getByTestId("anchor") })
+      expect(build).toHaveBeenCalled()
+    } finally {
+      build.mockRestore()
+    }
   })
 
   it("opens on right-click", async () => {

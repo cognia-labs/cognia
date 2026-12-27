@@ -23,6 +23,8 @@ import { z } from "zod"
 
 import type { Issue, IssueActor, IssueProject } from "@cognia/plugin-contract/types/issues/index"
 import type { IssueBulkAction, IssueBulkOutcome } from "@/lib/issues/bulk-actions"
+import type { IssueRunOrigin } from "@/lib/issues/run/types"
+import { githubRefOf } from "@/lib/issues/github-ref"
 import type { BuiltInSkillContext } from "../types"
 
 export const issueRefSchema = z
@@ -101,6 +103,18 @@ export async function resolveIssueActor(
   }
 }
 
+/**
+ * Where a run this skill call starts was asked for. Only a confirmation of
+ * THIS call names it: a remembered session grant approves the tool, not a start
+ * on a paused project or an untriaged issue.
+ */
+export function issueRunOriginOf(
+  ctx: Pick<BuiltInSkillContext, "imBinding" | "humanConfirmed">
+): IssueRunOrigin {
+  if (ctx.imBinding) return "im"
+  return ctx.humanConfirmed === true ? "interactive" : "agent"
+}
+
 /** An issue named by identifier or id, refused when it is outside `workspaceId`. */
 export async function resolveIssue(ref: string, workspaceId: string): Promise<Issue> {
   const { getIssue, getIssueByIdentifier } = await import("@/lib/db/issues")
@@ -161,6 +175,7 @@ export function describeOutcome(outcome: IssueBulkOutcome, field: string) {
 
 /** The one issue shape every tool in this family returns. */
 export function summariseIssue(issue: Issue) {
+  const github = githubRefOf(issue)
   return {
     id: issue.id,
     identifier: issue.identifier,
@@ -174,7 +189,7 @@ export function summariseIssue(issue: Issue) {
     createdBy: issue.createdBy,
     createdAt: issue.createdAt,
     updatedAt: issue.updatedAt,
-    ...(issue.githubRef ? { github: issue.githubRef } : {}),
+    ...(github ? { github } : {}),
     ...(issue.parentId ? { parentId: issue.parentId } : {}),
     ...(issue.blockedBy?.length ? { blockedBy: issue.blockedBy } : {}),
     ...(issue.dueDate !== undefined ? { dueDate: issue.dueDate } : {}),

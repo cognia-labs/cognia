@@ -1,22 +1,23 @@
 jest.mock("@/lib/db/issues", () => ({
-  addIssueBlocker: jest.fn(async () => undefined),
-  addIssueComment: jest.fn(async () => undefined),
-  linkIssueExternal: jest.fn(async () => undefined),
-  removeIssueBlocker: jest.fn(async () => undefined),
-  setIssueCycle: jest.fn(async () => undefined),
-  setIssueDueDate: jest.fn(async () => undefined),
-  setIssueEstimate: jest.fn(async () => undefined),
-  setIssueStage: jest.fn(async () => undefined),
-  setIssueTriage: jest.fn(async () => undefined),
-  setIssueParent: jest.fn(async () => undefined),
-  unlinkIssueExternal: jest.fn(async () => undefined),
-  addIssueLabel: jest.fn(async () => undefined),
-  deleteIssue: jest.fn(async () => undefined),
+  addIssueBlocker: jest.fn(async () => true),
+  addIssueComment: jest.fn(async () => true),
+  linkIssueExternal: jest.fn(async () => true),
+  removeIssueBlocker: jest.fn(async () => true),
+  setIssueCycle: jest.fn(async () => true),
+  setIssueDueDate: jest.fn(async () => true),
+  setIssueEstimate: jest.fn(async () => true),
+  setIssueStage: jest.fn(async () => true),
+  setIssueTriage: jest.fn(async () => true),
+  setIssueParent: jest.fn(async () => true),
+  unlinkIssueExternal: jest.fn(async () => true),
+  addIssueLabel: jest.fn(async () => true),
+  deleteIssue: jest.fn(async () => true),
+  getIssue: jest.fn(async () => undefined),
   moveIssue: jest.fn(async () => null),
-  moveIssueToProject: jest.fn(async () => undefined),
-  removeIssueLabel: jest.fn(async () => undefined),
-  setIssueAssignee: jest.fn(async () => undefined),
-  updateIssue: jest.fn(async () => undefined),
+  moveIssueToProject: jest.fn(async () => true),
+  removeIssueLabel: jest.fn(async () => true),
+  setIssueAssignee: jest.fn(async () => true),
+  updateIssue: jest.fn(async () => true),
 }))
 
 import {
@@ -142,7 +143,13 @@ describe("canApplyBulkAction", () => {
       BY,
       new Set([running.unifiedId])
     )
-    expect(outcome).toEqual({ applied: 1, skipped: 1, failed: 0, reason: "runtime-owned" })
+    expect(outcome).toEqual({
+      applied: 1,
+      queued: 0,
+      skipped: 1,
+      failed: 0,
+      reason: "runtime-owned",
+    })
     expect(deleteIssue).toHaveBeenCalledTimes(1)
     expect(deleteIssue).toHaveBeenCalledWith("idle")
   })
@@ -274,7 +281,7 @@ describe("applyIssueBulkAction", () => {
       { kind: "priority", to: "low" },
       BY
     )
-    expect(outcome).toEqual({ applied: 3, skipped: 0, failed: 0 })
+    expect(outcome).toEqual({ applied: 3, queued: 0, skipped: 0, failed: 0 })
   })
 
   it("skips federated rows instead of failing the whole batch", async () => {
@@ -283,7 +290,13 @@ describe("applyIssueBulkAction", () => {
       { kind: "priority", to: "low" },
       BY
     )
-    expect(outcome).toEqual({ applied: 2, skipped: 1, failed: 0, reason: "federated-read-only" })
+    expect(outcome).toEqual({
+      applied: 2,
+      queued: 0,
+      skipped: 1,
+      failed: 0,
+      reason: "federated-read-only",
+    })
     expect(updateIssue).toHaveBeenCalledTimes(2)
   })
 
@@ -300,34 +313,35 @@ describe("applyIssueBulkAction", () => {
   })
 
   it("keeps going after a row that throws, and counts it", async () => {
-    ;(updateIssue as jest.Mock)
-      .mockRejectedValueOnce(new Error("boom"))
-      .mockResolvedValueOnce(undefined)
+    ;(updateIssue as jest.Mock).mockRejectedValueOnce(new Error("boom")).mockResolvedValueOnce(true)
     const outcome = await applyIssueBulkAction(
       [item(), item()],
       { kind: "priority", to: "low" },
       BY
     )
-    expect(outcome).toEqual({ applied: 1, skipped: 0, failed: 1 })
+    expect(outcome).toEqual({ applied: 1, queued: 0, skipped: 0, failed: 1 })
   })
 
   it("treats a late denial from moveIssue as a failure, not a silent success", async () => {
     ;(moveIssue as jest.Mock).mockResolvedValueOnce("runtime-owned")
     const outcome = await applyIssueBulkAction([item()], { kind: "status", to: "done" }, BY)
-    expect(outcome).toEqual({ applied: 0, skipped: 0, failed: 1 })
+    expect(outcome).toEqual({ applied: 0, queued: 0, skipped: 0, failed: 1 })
   })
 
-  it("treats a vanished row as applied rather than failed", async () => {
-    // `issue-not-found` means somebody else already removed it; the user's
-    // intent is satisfied either way.
+  it("counts a vanished row as skipped, since nothing was written", async () => {
+    ;(updateIssue as jest.Mock).mockResolvedValueOnce(false)
+    expect(
+      await applyIssueBulkAction([item(), item()], { kind: "title", to: "Renamed" }, BY)
+    ).toEqual({ applied: 1, queued: 0, skipped: 1, failed: 0 })
     ;(moveIssue as jest.Mock).mockResolvedValueOnce("issue-not-found")
     const outcome = await applyIssueBulkAction([item()], { kind: "status", to: "done" }, BY)
-    expect(outcome).toEqual({ applied: 1, skipped: 0, failed: 0 })
+    expect(outcome).toEqual({ applied: 0, queued: 0, skipped: 1, failed: 0 })
   })
 
   it("writes nothing for an empty selection", async () => {
     expect(await applyIssueBulkAction([], { kind: "delete" }, BY)).toEqual({
       applied: 0,
+      queued: 0,
       skipped: 0,
       failed: 0,
     })
@@ -340,6 +354,7 @@ describe("applyIssueBulkAction", () => {
       order.push(`start:${id}`)
       await Promise.resolve()
       order.push(`end:${id}`)
+      return true
     })
     await applyIssueBulkAction([item(), item()], { kind: "priority", to: "low" }, BY)
     expect(order).toEqual(["start:s1", "end:s1", "start:s2", "end:s2"])
@@ -399,7 +414,7 @@ describe("shared rows and the collaboration plane (ADR-0149 §10)", () => {
       collabSelfUserId: null,
     })
 
-    expect(outcome).toEqual({ applied: 1, skipped: 1, failed: 0 })
+    expect(outcome).toEqual({ applied: 1, queued: 0, skipped: 1, failed: 0 })
     expect(setIssueAssignee).toHaveBeenCalledTimes(1)
     expect(mutate).not.toHaveBeenCalled()
   })
@@ -417,8 +432,8 @@ describe("shared rows and the collaboration plane (ADR-0149 §10)", () => {
 
     const outcome = await applyIssueBulkAction([row], ME, BY, NONE, { collabSelfUserId: ADA })
 
-    expect(outcome).toEqual({ applied: 1, skipped: 0, failed: 0 })
-    expect(mutate).toHaveBeenCalledWith(row.sourceId, ME, BY)
+    expect(outcome).toEqual({ applied: 0, queued: 1, skipped: 0, failed: 0 })
+    expect(mutate).toHaveBeenCalledWith(row.sourceId, ME, BY, undefined)
   })
 })
 
@@ -463,7 +478,13 @@ describe("completion hold (ADR-0264 §2)", () => {
       { kind: "status", to: "done" },
       AGENT
     )
-    expect(outcome).toEqual({ applied: 1, skipped: 1, failed: 0, reason: "acceptance-required" })
+    expect(outcome).toEqual({
+      applied: 1,
+      queued: 0,
+      skipped: 1,
+      failed: 0,
+      reason: "acceptance-required",
+    })
     expect(moveIssue).toHaveBeenCalledTimes(1)
     expect(moveIssue).toHaveBeenCalledWith({ id: "s2", to: "done", by: AGENT })
   })
@@ -480,5 +501,86 @@ describe("completion hold (ADR-0264 §2)", () => {
       by: BY,
       overrideReason: "Shipped by hand",
     })
+  })
+})
+
+describe("shared rows", () => {
+  const WRITABLE = { ...READ_ONLY_ISSUE_CAPABILITIES, canEdit: true, canMove: true }
+  const shared = (over: Partial<UnifiedIssueItem> = {}) =>
+    item({ kind: "collab", capabilities: WRITABLE, ...over })
+
+  afterEach(resetIssueSourceRegistry)
+
+  it("counts a shared edit as queued, apart from what was written here", async () => {
+    const mutate = jest.fn(async () => {})
+    getIssueSourceRegistry().register({
+      kind: "collab",
+      label: "Shared",
+      list: async () => [],
+      subscribe: () => () => {},
+      mutate,
+    })
+    const outcome = await applyIssueBulkAction(
+      [item(), shared()],
+      { kind: "title", to: "Renamed" },
+      BY
+    )
+    expect(outcome).toEqual({ applied: 1, queued: 1, skipped: 0, failed: 0 })
+  })
+
+  it("hands the source the revision the edit started from", async () => {
+    const mutate = jest.fn(async () => {})
+    getIssueSourceRegistry().register({
+      kind: "collab",
+      label: "Shared",
+      list: async () => [],
+      subscribe: () => () => {},
+      mutate,
+    })
+    const row = shared({ revision: 9 })
+    const action: IssueBulkAction = { kind: "title", to: "Renamed" }
+    await applyIssueBulkAction([row], action, BY, NONE, { baseRevision: 7 })
+    expect(mutate).toHaveBeenCalledWith(row.sourceId, action, BY, { baseRevision: 7 })
+  })
+
+  it("refuses a field the source has nowhere to store before anything is sent", () => {
+    for (const action of [
+      { kind: "cycle", cycleId: null },
+      { kind: "dueDate", to: 1 },
+      { kind: "estimate", to: 1 },
+    ] as IssueBulkAction[]) {
+      expect(canApplyBulkAction(shared(), action, false)).toEqual({
+        ok: false,
+        reason: "federated-read-only",
+      })
+    }
+  })
+})
+
+describe("cycles", () => {
+  const cycleProjects = new Map([
+    ["sprint", undefined],
+    ["milestone", "p1"],
+  ])
+
+  it("counts only the rows whose container the milestone can plan", () => {
+    const rows = [item({ issueProjectId: "p1" }), item({ issueProjectId: "p2" })]
+    const count = (cycleId: string | null) =>
+      countApplicableItems(rows, { kind: "cycle", cycleId }, NONE, { cycleProjects })
+    expect(count("milestone")).toBe(1)
+    expect(count("sprint")).toBe(2)
+    expect(count(null)).toBe(2)
+  })
+
+  it("skips a row of another container instead of failing on it", async () => {
+    const outcome = await applyIssueBulkAction(
+      [item({ issueProjectId: "p2" })],
+      { kind: "cycle", cycleId: "milestone" },
+      BY,
+      NONE,
+      { cycleProjects }
+    )
+    expect(outcome).toEqual({ applied: 0, queued: 0, skipped: 1, failed: 0 })
+    expect(setIssueCycle).not.toHaveBeenCalled()
   })
 })

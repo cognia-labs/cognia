@@ -31,6 +31,7 @@ import type {
   IssueProject,
   IssueStatus,
 } from "@cognia/plugin-contract/types/issues/index"
+import { githubRefOf } from "@/lib/issues/github-ref"
 import { isAcceptancePending, type IssueCompletionHoldRef } from "@/lib/issues/state-machine"
 
 /** What one issue-card button does. Persisted as the binding payload. */
@@ -239,8 +240,9 @@ export function buildIssueCardSurface(input: IssueCardSurfaceInput): A2UISegment
   ;(components.root as { children: string[] }).children = children
 
   const linkedPr = extractLinkedPr(issue.externalRefs)
-  if (issue.githubRef) {
-    mirror.push(`GitHub: ${issue.githubRef.repoFullName}#${issue.githubRef.number}`)
+  const githubRef = githubRefOf(issue)
+  if (githubRef) {
+    mirror.push(`GitHub: ${githubRef.repoFullName}#${githubRef.number}`)
   }
   if (linkedPr) {
     mirror.push(
@@ -268,15 +270,7 @@ export function buildIssueCardSurface(input: IssueCardSurfaceInput): A2UISegment
               },
             }
           : {}),
-        ...(issue.githubRef
-          ? {
-              githubRef: {
-                repoFullName: issue.githubRef.repoFullName,
-                number: issue.githubRef.number,
-                htmlUrl: issue.githubRef.htmlUrl,
-              },
-            }
-          : {}),
+        ...(githubRef ? { githubRef } : {}),
         ...(linkedPr ? { prRef: linkedPr } : {}),
       },
       ...(input.project ? { project: { key: input.project.key, name: input.project.name } } : {}),

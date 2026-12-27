@@ -46,6 +46,7 @@ import {
   deleteIssueCycleRecord,
   updateIssueCycleRecord,
 } from "@/lib/issues/service"
+import { calendarDateOf, calendarDateToLocal, formatCalendarDate } from "@/lib/issues/calendar-date"
 import type { CycleProgress } from "@/lib/issues/project-progress"
 import { cn } from "@/lib/utils"
 import {
@@ -91,11 +92,6 @@ const STATUS_COLOR: Record<IssueCycleStatus, string> = {
   completed: "text-blue-500",
 }
 
-function formatCycleDate(value: number | null | undefined): string | null {
-  if (value == null) return null
-  return new Date(value).toLocaleDateString(undefined, { month: "short", day: "numeric" })
-}
-
 interface CycleDateButtonProps {
   label: string
   value: number | null | undefined
@@ -106,7 +102,8 @@ interface CycleDateButtonProps {
 
 /** Compact date pill: calendar popover + clear, used by both the form and rows. */
 function CycleDateButton({ label, value, onPick, testId, clearLabel }: CycleDateButtonProps) {
-  const formatted = formatCycleDate(value)
+  const formatted =
+    value == null ? null : formatCalendarDate(value, { month: "short", day: "numeric" })
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -123,8 +120,9 @@ function CycleDateButton({ label, value, onPick, testId, clearLabel }: CycleDate
       <PopoverContent align="start" className="w-auto p-0">
         <Calendar
           mode="single"
-          selected={value != null ? new Date(value) : undefined}
-          onSelect={(date) => onPick(date ? new Date(date).setHours(12, 0, 0, 0) : null)}
+          selected={value != null ? calendarDateToLocal(value) : undefined}
+          defaultMonth={value != null ? calendarDateToLocal(value) : undefined}
+          onSelect={(date) => onPick(date ? calendarDateOf(date) : null)}
         />
         <div className="flex justify-end border-t p-1.5">
           <button

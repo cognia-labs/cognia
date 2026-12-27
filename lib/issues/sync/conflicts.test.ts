@@ -4,7 +4,7 @@
 
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createIssueProject } from "@/lib/db/issue-projects"
-import { createIssue, getIssue } from "@/lib/db/issues"
+import { createIssue, getIssue, updateIssue } from "@/lib/db/issues"
 import { appendIssueEvent, listIssueEvents } from "@/lib/db/issue-events"
 import { syncActorFor, type IssueActor } from "@cognia/plugin-contract/types/issues/index"
 import { listWorkspaceSyncConflicts, resolveSyncConflict } from "./conflicts"
@@ -80,7 +80,7 @@ describe("resolveSyncConflict", () => {
   it("keeping the winner only closes the conflict", async () => {
     const { issue } = await issueWithConflict()
     const [conflict] = await listOpenSyncConflicts(issue.id)
-    expect(await resolveSyncConflict(conflict, "local", HUMAN)).toBeNull()
+    expect(await resolveSyncConflict(conflict, "local", HUMAN)).toEqual({ status: "resolved" })
     expect((await getIssue(issue.id))!.title).toBe("Local")
     expect(await listOpenSyncConflicts(issue.id)).toEqual([])
     const kinds = (await listIssueEvents({ issueId: issue.id })).map((e) => e.kind)
@@ -90,7 +90,7 @@ describe("resolveSyncConflict", () => {
   it("keeping the loser writes its value as the person's own edit, so the next sync pushes it", async () => {
     const { issue } = await issueWithConflict()
     const [conflict] = await listOpenSyncConflicts(issue.id)
-    expect(await resolveSyncConflict(conflict, "remote", HUMAN)).toBeNull()
+    expect(await resolveSyncConflict(conflict, "remote", HUMAN)).toEqual({ status: "resolved" })
     expect((await getIssue(issue.id))!.title).toBe("Remote")
     const events = await listIssueEvents({ issueId: issue.id })
     const rename = events.find((e) => e.kind === "title_changed")!
@@ -131,7 +131,10 @@ describe("resolveSyncConflict", () => {
       },
     })
     const [conflict] = await listOpenSyncConflicts(issue.id)
-    expect(await resolveSyncConflict(conflict!, "remote", HUMAN)).toBe("runtime-owned")
+    expect(await resolveSyncConflict(conflict!, "remote", HUMAN)).toEqual({
+      status: "refused",
+      reason: "runtime-owned",
+    })
     expect((await getIssue(issue.id))?.status).toBe("in_progress")
     expect((await listOpenSyncConflicts(issue.id)).map((open) => open.eventId)).toEqual([event.id])
     expect((await listIssueEvents({ issueId: issue.id })).map((e) => e.kind)).not.toContain(
@@ -160,8 +163,80 @@ describe("resolveSyncConflict", () => {
       },
     })
     const [conflict] = await listOpenSyncConflicts(issue.id)
-    expect(await resolveSyncConflict(conflict!, "remote", HUMAN)).toBe("invalid-value")
+    expect(await resolveSyncConflict(conflict!, "remote", HUMAN)).toEqual({
+      status: "refused",
+      reason: "invalid-value",
+    })
     expect((await getIssue(issue.id))?.title).toBe("Local")
     expect(await listOpenSyncConflicts(issue.id)).toHaveLength(1)
+  })
+})
+
+describe("answering from a stale page", () => {
+  it("answers once: a second answer writes nothing and says so", async () => {
+    const { issue } = await issueWithConflict()
+    const [conflict] = await listOpenSyncConflicts(issue.id)
+    await resolveSyncConflict(conflict, "remote", HUMAN)
+    await updateIssue(issue.id, { title: "Newer" }, HUMAN)
+    expect(await resolveSyncConflict(conflict, "local", HUMAN)).toEqual({
+      status: "already-resolved",
+    })
+    expect((await getIssue(issue.id))!.title).toBe("Newer")
+    const answers = (await listIssueEvents({ issueId: issue.id })).filter(
+      (event) => event.kind === "sync_conflict_resolved"
+    )
+    expect(answers).toHaveLength(1)
+  })
+
+  it.each(["local", "remote"] as const)(
+    "does not overwrite a field edited since (%s), until the person has seen it",
+    async (answer) => {
+      const { issue } = await issueWithConflict()
+      const [conflict] = await listOpenSyncConflicts(issue.id)
+      await updateIssue(issue.id, { title: "Newer" }, HUMAN)
+      expect(await resolveSyncConflict(conflict, answer, HUMAN)).toEqual({
+        status: "changed",
+        currentValue: "Newer",
+      })
+      expect((await getIssue(issue.id))!.title).toBe("Newer")
+      expect(await listOpenSyncConflicts(issue.id)).toHaveLength(1)
+      expect(await resolveSyncConflict(conflict, answer, HUMAN, { currentValue: "Newer" })).toEqual(
+        { status: "resolved" }
+      )
+      expect((await getIssue(issue.id))!.title).toBe(answer === "local" ? "Local" : "Remote")
+    }
+  )
+
+  it("can keep what the field holds now", async () => {
+    const { issue } = await issueWithConflict()
+    const [conflict] = await listOpenSyncConflicts(issue.id)
+    await updateIssue(issue.id, { title: "Newer" }, HUMAN)
+    expect(
+      await resolveSyncConflict(conflict, "current", HUMAN, { currentValue: "Newer" })
+    ).toEqual({ status: "resolved" })
+    expect((await getIssue(issue.id))!.title).toBe("Newer")
+    expect(await listOpenSyncConflicts(issue.id)).toEqual([])
+  })
+
+  it("refuses a cycle that is gone rather than clearing it", async () => {
+    const { issue } = await issueWithConflict()
+    await appendIssueEvent({
+      issueId: issue.id,
+      payload: {
+        kind: "sync_conflict",
+        provider: "github",
+        field: "cycle",
+        winner: "remote",
+        localValue: { cycleId: "gone", name: "M1" },
+        remoteValue: null,
+        by: syncActorFor("github"),
+      },
+    })
+    const conflict = (await listOpenSyncConflicts(issue.id)).find((row) => row.field === "cycle")!
+    expect(await resolveSyncConflict(conflict, "local", HUMAN)).toEqual({
+      status: "refused",
+      reason: "cycle-not-found",
+    })
+    expect(await listOpenSyncConflicts(issue.id)).toHaveLength(2)
   })
 })

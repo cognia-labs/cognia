@@ -76,24 +76,26 @@ export interface SubIssueProgress {
 }
 
 /**
- * Would setting `parentId` on `issueId` create a loop? Pure twin of the check
- * `setIssueParent` performs in its transaction, for the picker to disable the
- * entries the write would refuse.
+ * The issues that may not become `issueId`'s parent: itself and everything
+ * below it, since each would close a loop. Computed once for a whole list of
+ * candidates.
  */
-export function wouldCreateParentLoop(
+export function issueAndDescendants(
   issueId: string,
-  parentId: string,
-  byId: ReadonlyMap<string, Pick<Issue, "id" | "parentId">>
-): boolean {
-  if (issueId === parentId) return true
-  const seen = new Set<string>([issueId])
-  let cursor = byId.get(parentId)
-  while (cursor) {
-    if (seen.has(cursor.id)) return true
-    seen.add(cursor.id)
-    cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined
+  rows: readonly { sourceId: string; parentId?: string }[]
+): Set<string> {
+  const childrenOf = new Map<string, string[]>()
+  for (const { sourceId, parentId } of rows) {
+    if (!parentId) continue
+    const siblings = childrenOf.get(parentId)
+    if (siblings) siblings.push(sourceId)
+    else childrenOf.set(parentId, [sourceId])
   }
-  return false
+  const found = new Set([issueId])
+  // A Set yields what is added while it is walked, and holds each id once, so a
+  // loop already in the data ends too.
+  for (const id of found) for (const child of childrenOf.get(id) ?? []) found.add(child)
+  return found
 }
 
 export type DueState = "none" | "later" | "soon" | "today" | "overdue" | "met"

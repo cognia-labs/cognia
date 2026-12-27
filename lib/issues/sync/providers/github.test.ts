@@ -17,7 +17,6 @@ import {
   githubPushOutcome,
   resolveGithubSyncReadClient,
   extractIssueMentions,
-  githubLoginOfAssignee,
   nextGithubAssignees,
   iterationExternalId,
   milestoneExternalId,
@@ -712,22 +711,6 @@ describe("assignee push", () => {
     return { provider, request, execute }
   }
 
-  it("recognises only an assignee that came from GitHub", () => {
-    expect(githubLoginOfAssignee({ assignee: { kind: "human", label: "octo-cat" } })).toBe(
-      "octo-cat"
-    )
-    expect(githubLoginOfAssignee({ assignee: { kind: "human", id: "u1", label: "octocat" } })).toBe(
-      undefined
-    )
-    expect(githubLoginOfAssignee({ assignee: { kind: "agent", id: "a1", label: "Coder" } })).toBe(
-      undefined
-    )
-    expect(githubLoginOfAssignee({ assignee: { kind: "human", label: "Ada Lovelace" } })).toBe(
-      undefined
-    )
-    expect(githubLoginOfAssignee({})).toBe(undefined)
-  })
-
   it("replaces the first assignee and keeps the others", () => {
     expect(nextGithubAssignees(["old", "b", "c"], "new")).toEqual(["new", "b", "c"])
     expect(nextGithubAssignees(["old", "New"], "new")).toEqual(["new"])
@@ -771,13 +754,11 @@ describe("assignee push", () => {
     )
   })
 
-  it("keeps an agent assignee local and sends the rest of the patch", async () => {
+  it("never sends a name that cannot be a GitHub login", async () => {
     const { provider, request, execute } = setup(["alice"])
-    const issue = { id: "i1", assignee: { kind: "agent", id: "a1", label: "Coder" } } as never
-    await provider.push!(binding(), ref, { assignee: "Coder", title: "T" }, issue, {
-      idempotencyKey: "k",
-      by: { kind: "agent" },
-    })
+    const context = { idempotencyKey: "k", by: { kind: "agent" as const } }
+    const issue = { id: "i1" } as never
+    await provider.push!(binding(), ref, { assignee: "Ada Lovelace", title: "T" }, issue, context)
     expect(request).not.toHaveBeenCalled()
     expect(execute).toHaveBeenCalledWith(
       "github-delivery",
@@ -785,18 +766,147 @@ describe("assignee push", () => {
       undefined,
       undefined
     )
-  })
-
-  it("sends nothing when the only change was a local-only assignee", async () => {
-    const { provider, execute } = setup(["alice"])
-    const issue = { id: "i1", assignee: { kind: "agent", id: "a1", label: "Coder" } } as never
+    execute.mockClear()
     await expect(
-      provider.push!(binding(), ref, { assignee: "Coder" }, issue, {
-        idempotencyKey: "k",
-        by: { kind: "agent" },
-      })
+      provider.push!(binding(), ref, { assignee: "Ada Lovelace" }, issue, context)
     ).resolves.toEqual({ status: "applied" })
     expect(execute).not.toHaveBeenCalled()
+  })
+})
+
+describe("exact reads", () => {
+  const rawIssue = (number: number, over: Record<string, unknown> = {}) => ({
+    number,
+    title: "Issue",
+    state: "closed",
+    html_url: `https://github.com/acme/one/issues/${number}`,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-02T00:00:00Z",
+    ...over,
+  })
+
+  it("reads single issues again and leaves out what this repository no longer has", async () => {
+    const octokit = {
+      request: jest.fn(async (route: string, params: Record<string, unknown> = {}) => {
+        if (route.endsWith("/milestones")) return { status: 200, headers: {}, data: [] }
+        if (params.issue_number === 2) throw Object.assign(new Error("gone"), { status: 404 })
+        return {
+          status: 200,
+          headers: {},
+          data: rawIssue(
+            params.issue_number as number,
+            params.issue_number === 3 ? { html_url: "https://github.com/acme/moved/issues/3" } : {}
+          ),
+        }
+      }),
+    }
+    const provider = createGithubSyncProvider({ resolveOctokitOrNull: async () => octokit })
+    const items = await provider.readItems!(
+      binding(),
+      ["acme/one#1", "acme/one#2", "acme/one#3", "other/repo#4"],
+      {}
+    )
+    expect(items.map((item) => [item.externalId, item.status])).toEqual([["acme/one#1", "done"]])
+  })
+
+  it("observes linked pull requests by number, whatever their text or age", async () => {
+    const octokit = {
+      request: jest.fn(async (route: string, params: Record<string, unknown> = {}) => {
+        if (route.endsWith("/check-runs"))
+          return {
+            status: 200,
+            headers: {},
+            data: {
+              total_count: 1,
+              check_runs: [{ name: "ci", status: "completed", conclusion: "success" }],
+            },
+          }
+        if (route.endsWith("/status")) return { status: 200, headers: {}, data: { statuses: [] } }
+        const number = params.pull_number as number
+        return {
+          status: 200,
+          headers: {},
+          data: {
+            number,
+            title: "No issue named here",
+            state: number === 7 ? "closed" : "open",
+            merged_at: number === 7 ? "2026-01-02T00:00:00Z" : null,
+            head: { ref: "x", sha: `s${number}` },
+          },
+        }
+      }),
+    }
+    const provider = createGithubSyncProvider({
+      resolveOctokitOrNull: async () => octokit,
+      pullRequestCiLimit: 1,
+    })
+    const links = await provider.observeLinks!.read(
+      binding(),
+      ["Acme/One#7", "acme/one#8", "acme/one#9", "other/repo#1"],
+      {}
+    )
+    expect(links).toMatchObject([
+      { externalId: "Acme/One#7", prState: "merged", headSha: "s7" },
+      {
+        externalId: "acme/one#8",
+        prState: "open",
+        headSha: "s8",
+        ciState: "passing",
+        checksRead: true,
+      },
+      { externalId: "acme/one#9", prState: "open", headSha: "s9" },
+    ])
+    expect(links[2]).not.toHaveProperty("ciState")
+  })
+
+  it("reads every milestone page once per scan, and again for one made meanwhile", async () => {
+    const pages: Record<number, unknown[]> = {
+      1: [{ number: 1, title: "M1" }],
+      2: [{ number: 2, title: "M2" }],
+    }
+    let listed = 0
+    let milestoneOf = 2
+    const request = jest.fn(async (route: string, params: Record<string, unknown> = {}) => {
+      if (route.endsWith("/milestones")) {
+        const page = (params.page as number | undefined) ?? 1
+        return {
+          status: 200,
+          headers: page === 1 ? { link: '<https://x?page=2>; rel="next"' } : {},
+          data: pages[page],
+        }
+      }
+      if (route.endsWith("/issues")) {
+        listed += 1
+        return {
+          status: 200,
+          headers: listed < 4 ? { link: '<https://x?page=2>; rel="next"' } : {},
+          data: [
+            rawIssue(listed, {
+              updated_at: `2026-01-0${listed}T00:00:00Z`,
+              milestone: { number: milestoneOf },
+            }),
+          ],
+        }
+      }
+      return { status: 200, headers: {}, data: [] }
+    })
+    const provider = createGithubSyncProvider({ resolveOctokitOrNull: async () => ({ request }) })
+    const milestoneReads = () =>
+      request.mock.calls.filter(([route]) => route.endsWith("/milestones")).length
+    const b = { ...binding(), resource: { ...importRepo, sync: { mode: "import" as const } } }
+    const first = await provider.pullPage!(b, { mode: "full" })
+    expect(first.cycles).toHaveLength(2)
+    const second = await provider.pullPage!(b, { mode: "full", page: first.nextPage })
+    const third = await provider.pullPage!(b, { mode: "full", page: second.nextPage })
+    expect(milestoneReads()).toBe(2)
+    pages[2].push({ number: 3, title: "M3" })
+    milestoneOf = 3
+    const last = await provider.pullPage!(b, { mode: "full", page: third.nextPage })
+    expect(milestoneReads()).toBe(4)
+    expect(last.cycles).toHaveLength(3)
+    // The next scan starts over.
+    await provider.pullPage!(b, { mode: "incremental", cursor: last.cursor })
+    expect(milestoneReads()).toBe(6)
   })
 })
 

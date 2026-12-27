@@ -33,7 +33,7 @@ import {
 } from "@/components/ui/select"
 import { useClientLiveQuery } from "@/hooks/data"
 import { listCharacters } from "@/lib/db/characters"
-import { actorKey } from "@/lib/issues/board-model"
+import { actorKey, actorKeyName } from "@/lib/issues/board-model"
 import { collabActorRefusal, collabAssigneeKey } from "@/lib/issues/collab-actor"
 import { SELF_ACTOR_KEY } from "@/lib/issues/run/running"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
@@ -49,14 +49,17 @@ export interface AssigneeOption {
   group: "human" | "member" | "agent" | "team"
 }
 
-/** Build the picker's option list from Characters and AgentTeams. */
+/**
+ * Build the picker's option list from Characters and AgentTeams. "Me" is
+ * written with no label: a label without an id is how an import names somebody
+ * else, and the reader's own language names the local human.
+ */
 export function buildAssigneeOptions(
   characters: ReadonlyArray<{ id: string; name: string }>,
-  teams: ReadonlyArray<{ id: string; name: string }>,
-  meLabel: string
+  teams: ReadonlyArray<{ id: string; name: string }>
 ): AssigneeOption[] {
   const options: AssigneeOption[] = [
-    { key: SELF_ACTOR_KEY, actor: { kind: "human", label: meLabel }, group: "human" },
+    { key: SELF_ACTOR_KEY, actor: { kind: "human" }, group: "human" },
   ]
   for (const character of characters) {
     const actor: IssueActor = { kind: "agent", id: character.id, label: character.name }
@@ -133,11 +136,10 @@ export function AssigneePicker({
       .map((team) => ({ id: team.id, name: team.name }))
     const base = buildAssigneeOptions(
       (characters ?? []).map((character) => ({ id: character.id, name: character.name })),
-      teams,
-      t("actor.human")
+      teams
     )
     return shared && members?.length ? [...base, ...members] : base
-  }, [characters, teamsById, workspaceId, t, shared, members])
+  }, [characters, teamsById, workspaceId, shared, members])
 
   const currentKey =
     (shared
@@ -173,7 +175,8 @@ export function AssigneePicker({
         </SelectItem>
         {!known && value ? (
           <SelectItem value={currentKey} data-testid={`${testId}-stale`}>
-            {value.label ?? t(`actor.${value.kind}`)} · {t("assignee.missing")}
+            {value.label ?? t(`actor.${value.kind}`)}
+            {actorKeyName(currentKey) ? null : ` · ${t("assignee.missing")}`}
           </SelectItem>
         ) : null}
         {groups.map(({ group, label }) => {
@@ -191,7 +194,7 @@ export function AssigneePicker({
                     disabled={refusal !== null}
                     data-testid={`${testId}-${option.key}`}
                   >
-                    {option.actor.label}
+                    {option.actor.label ?? t(`actor.${option.actor.kind}`)}
                     {refusal ? (
                       <span
                         className="text-muted-foreground text-xs"

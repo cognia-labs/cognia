@@ -22,7 +22,7 @@ import { useClientLiveQuery } from "@/hooks/data"
 import { listIssueCycles } from "@/lib/db/issue-cycles"
 import { listIssueProjects } from "@/lib/db/issue-projects"
 import { listIssues } from "@/lib/db/issues"
-import { cycleProgress } from "@/lib/issues/project-progress"
+import { computeCycleProgress } from "@/lib/issues/project-progress"
 import { useProjectStore } from "@/stores/project/project-store"
 import type { IssueCycle, IssueProject } from "@cognia/plugin-contract/types/issues/index"
 
@@ -49,8 +49,9 @@ export function CycleConsole() {
 
   const progress = useMemo(
     () =>
-      new Map(
-        (cycles ?? []).map((cycle) => [cycle.id, cycleProgress(cycle.id, issues ?? [])] as const)
+      computeCycleProgress(
+        (cycles ?? []).map((cycle) => cycle.id),
+        issues ?? []
       ),
     [cycles, issues]
   )

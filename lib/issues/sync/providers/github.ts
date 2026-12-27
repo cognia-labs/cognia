@@ -24,6 +24,7 @@ import {
 import { HOST_BACKGROUND } from "@/lib/plugin/core/invocation-identity"
 import {
   fetchRepoIssues,
+  hasNextPage,
   toMirrorRow,
   fetchGithubIssuePage,
   rateAwareOctokit,
@@ -49,6 +50,7 @@ import type {
   Issue,
   IssueExternalRef,
   IssueProject,
+  IssueProjectResource,
   IssueStatus,
   IssueSyncField,
 } from "@cognia/plugin-contract/types/issues/index"
@@ -99,22 +101,6 @@ export const GITHUB_PUSH_FIELDS: readonly IssueSyncField[] = [
 
 /** GitHub's login grammar: 1–39 alphanumerics or single hyphens, no leading hyphen. */
 const GITHUB_LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/
-
-/**
- * The GitHub login a local issue's assignee stands for, or `undefined` when
- * the assignee is not a GitHub identity.
- *
- * Only an assignee that came FROM GitHub qualifies: import writes it as a
- * `human` actor with the login as its label and no local id. An agent or a
- * workspace member has no GitHub login here, and guessing one from a display
- * name would assign a stranger.
- */
-export function githubLoginOfAssignee(issue: Pick<Issue, "assignee">): string | undefined {
-  const assignee = issue.assignee
-  if (!assignee || assignee.kind !== "human" || assignee.id) return undefined
-  const label = assignee.label?.trim()
-  return label && GITHUB_LOGIN_RE.test(label) ? label : undefined
-}
 
 /**
  * The full assignee list to send for a local single-assignee change.
@@ -431,18 +417,26 @@ export function toUpdateIssueInput(
   return input
 }
 
+/** 10 × 100 milestones. An issue in one past that keeps its cycle as it is. */
+const MAX_MILESTONE_PAGES = 10
+
 async function fetchMilestones(
   octokit: OctokitLike,
   owner: string,
   repo: string
 ): Promise<RemoteCycle[]> {
-  const response = await octokit.request("GET /repos/{owner}/{repo}/milestones", {
-    owner,
-    repo,
-    state: "all",
-    per_page: 100,
-  })
-  const rows = Array.isArray(response.data) ? (response.data as RawMilestone[]) : []
+  const rows: RawMilestone[] = []
+  for (let page = 1; page <= MAX_MILESTONE_PAGES; page += 1) {
+    const response = await octokit.request("GET /repos/{owner}/{repo}/milestones", {
+      owner,
+      repo,
+      state: "all",
+      per_page: 100,
+      ...(page > 1 ? { page } : {}),
+    })
+    if (Array.isArray(response.data)) rows.push(...(response.data as RawMilestone[]))
+    if (!hasNextPage(response.headers?.link)) break
+  }
   return rows.map((row) => ({
     externalId: milestoneExternalId(row.number, `${owner}/${repo}`),
     legacyExternalIds: [`milestone/${row.number}`],
@@ -537,6 +531,11 @@ async function fetchProjectV2(
   return { cycles: [...cycles.values()], iterationByIssue }
 }
 
+interface Planning {
+  cycles: RemoteCycle[]
+  iterationByIssue: ReadonlyMap<number, string>
+}
+
 async function fetchPullLinks(
   octokit: OctokitLike,
   owner: string,
@@ -561,33 +560,70 @@ async function fetchPullLinks(
     const text = [pull.title ?? "", pull.body ?? "", pull.head?.ref ?? ""].join("\n")
     const mentions = extractIssueMentions(text, binding.projectKey, repoFullName)
     if (mentions.identifiers.length === 0 && mentions.externalIds.length === 0) continue
-    const prState = pullRequestStateOf(pull)
-    // Only an open pull request's CI can still move, and the newest-updated
-    // come first, so the budget goes where a wakeup is most likely waiting.
-    let ciState: RemoteLink["ciState"]
-    if (prState === "open" && pull.head?.sha && ciReads < ciLimit) {
-      ciReads += 1
-      try {
-        ciState = await fetchPullRequestCi(octokit, owner, repo, pull.head.sha)
-      } catch (error) {
-        if (error instanceof ExternalSyncRateLimited) throw error
-        // A token without checks access, or a transient error, leaves this
-        // PR's CI unread this pass; the links and states still land.
-        ciState = undefined
-      }
-    }
+    // The newest-updated come first, so the budget goes where a wakeup is most
+    // likely waiting.
+    const readChecks = ciReads < ciLimit && pullRequestStateOf(pull) === "open"
+    if (readChecks) ciReads += 1
     links.push({
-      provider: GITHUB_PR_PROVIDER_ID,
-      externalId: pullRequestExternalId(repoFullName, pull.number),
-      ...(pull.html_url ? { url: pull.html_url } : {}),
-      label: `PR #${pull.number}${pull.title ? `: ${pull.title}` : ""}`,
+      ...(await toRemoteLink(octokit, owner, repo, pull, readChecks)),
       mentionsIdentifiers: mentions.identifiers,
       mentionsExternalIds: mentions.externalIds,
-      ...(prState ? { prState } : {}),
-      ...(ciState ? { ciState } : {}),
     })
   }
   return links
+}
+
+/** One pull request as a link: its state, its head, and that head's CI when asked for. */
+async function toRemoteLink(
+  octokit: OctokitLike,
+  owner: string,
+  repo: string,
+  pull: RawPull,
+  readChecks: boolean
+): Promise<RemoteLink> {
+  const prState = pullRequestStateOf(pull)
+  const headSha = pull.head?.sha
+  let ciState: RemoteLink["ciState"]
+  let checksRead = false
+  if (readChecks && headSha) {
+    try {
+      ciState = await fetchPullRequestCi(octokit, owner, repo, headSha)
+      checksRead = true
+    } catch (error) {
+      if (error instanceof ExternalSyncRateLimited) throw error
+      // A token without checks access, or a transient error, leaves this
+      // head's CI unknown this pass; the link and its state still land.
+    }
+  }
+  return {
+    provider: GITHUB_PR_PROVIDER_ID,
+    externalId: pullRequestExternalId(`${owner}/${repo}`, pull.number),
+    ...(pull.html_url ? { url: pull.html_url } : {}),
+    label: `PR #${pull.number}${pull.title ? `: ${pull.title}` : ""}`,
+    mentionsIdentifiers: [],
+    mentionsExternalIds: [],
+    ...(prState ? { prState } : {}),
+    ...(headSha ? { headSha } : {}),
+    ...(ciState ? { ciState } : {}),
+    ...(checksRead ? { checksRead } : {}),
+  }
+}
+
+/** The number in an `owner/repo#12` id of this repository, else `undefined`. */
+function numberInRepo(externalId: string, repoFullName: string): number | undefined {
+  const match = /^(.*)#([1-9]\d*)$/.exec(externalId)
+  if (!match || match[1].toLowerCase() !== repoFullName.toLowerCase()) return undefined
+  const number = Number(match[2])
+  return Number.isSafeInteger(number) ? number : undefined
+}
+
+/**
+ * Whether a failed read of ONE item may be passed over. The rest of the pass
+ * stands on its own; a rate limit does not, and neither does a cancel.
+ */
+function skipsItem(error: unknown, signal?: AbortSignal): boolean {
+  signal?.throwIfAborted()
+  return !(error instanceof ExternalSyncRateLimited)
 }
 
 /**
@@ -631,6 +667,33 @@ export function createGithubSyncProvider(deps: GithubSyncProviderDeps = {}): Iss
   const resolveAccount = deps.resolveAccount ?? resolveGithubWritebackAccount
   const pullPageSize = deps.pullRequestPageSize ?? 50
   const pullCiLimit = deps.pullRequestCiLimit ?? 10
+
+  /**
+   * Milestones and iterations, read once per scan rather than once per page.
+   * Keyed by the first page: a scan always starts without a page token.
+   */
+  const planning = new Map<string, Planning>()
+  async function planningFor(
+    octokit: OctokitLike,
+    binding: IssueSyncBinding,
+    resource: Extract<IssueProjectResource, { kind: "github-repo" }>,
+    refresh: boolean
+  ): Promise<Planning> {
+    const key = `${binding.issueProjectId}:${resource.repoFullName}`
+    const known = refresh ? undefined : planning.get(key)
+    if (known) return known
+    const [owner, repo] = resource.repoFullName.split("/")
+    const milestones = await fetchMilestones(octokit, owner, repo)
+    const project = resource.sync?.projectV2Number
+      ? await fetchProjectV2(octokit, owner, repo, resource.sync.projectV2Number)
+      : { cycles: [], iterationByIssue: new Map<number, string>() }
+    const read: Planning = {
+      cycles: [...milestones, ...project.cycles],
+      iterationByIssue: project.iterationByIssue,
+    }
+    planning.set(key, read)
+    return read
+  }
 
   async function octokitFor(
     repoFullName: string,
@@ -721,31 +784,120 @@ export function createGithubSyncProvider(deps: GithubSyncProviderDeps = {}): Iss
         })
       )
       const raw = page.raw
-      const milestones = await fetchMilestones(octokit, owner, repo)
-      const project = resource.sync?.projectV2Number
-        ? await fetchProjectV2(octokit, owner, repo, resource.sync.projectV2Number)
-        : { cycles: [], iterationByIssue: new Map<number, string>() }
-      const items = raw
-        .filter((row) => !row.pull_request)
-        .map((row) => {
+      const rows = raw.filter((row) => !row.pull_request)
+      const toItems = (plan: Planning) =>
+        rows.map((row) => {
           if (!Number.isFinite(Date.parse(row.updated_at)))
             throw new Error("GitHub issue update time missing")
           return toRemoteIssue(
             toMirrorRow(row, { repoFullName: resource.repoFullName, syncedAt: Date.now() }),
             resource.repoFullName,
-            project.iterationByIssue
+            plan.iterationByIssue
           )
         })
+      const firstPage = options.page === undefined
+      let plan = await planningFor(octokit, binding, resource, firstPage)
+      let items = toItems(plan)
+      // A milestone made while the scan was running is not in what page one read.
+      const known = new Set(plan.cycles.map((cycle) => cycle.externalId))
+      if (
+        !firstPage &&
+        items.some((item) => item.cycleExternalId && !known.has(item.cycleExternalId))
+      ) {
+        plan = await planningFor(octokit, binding, resource, true)
+        items = toItems(plan)
+      }
       options.signal?.throwIfAborted()
       const links = page.nextPage
         ? []
         : await fetchPullLinks(octokit, owner, repo, binding, pullPageSize, pullCiLimit)
       return {
         items,
-        cycles: [...milestones, ...project.cycles],
+        cycles: plan.cycles,
         links,
         ...(page.nextPage ? { nextPage: page.nextPage } : { cursor: page.cursor }),
       }
+    },
+
+    async readItems(binding, externalIds, options): Promise<RemoteIssue[]> {
+      const resource = binding.resource
+      if (resource.kind !== "github-repo") throw new Error("not a github-repo binding")
+      const [owner, repo] = resource.repoFullName.split("/")
+      const octokit = await octokitFor(resource.repoFullName, options.credentialContext)
+      const plan = await planningFor(octokit, binding, resource, false)
+      const items: RemoteIssue[] = []
+      for (const id of externalIds) {
+        options.signal?.throwIfAborted()
+        const number = numberInRepo(id, resource.repoFullName)
+        if (number === undefined) continue
+        try {
+          const response = await octokit.request(
+            "GET /repos/{owner}/{repo}/issues/{issue_number}",
+            { owner, repo, issue_number: number, request: { signal: options.signal } }
+          )
+          const row = response.data as Parameters<typeof toMirrorRow>[0]
+          // A transferred issue answers from its new repository; departures
+          // are the full scan's and the webhook's to record.
+          const here = new URL(row.html_url).pathname
+            .toLowerCase()
+            .startsWith(`/${resource.repoFullName.toLowerCase()}/`)
+          if (!here || row.number !== number || !Number.isFinite(Date.parse(row.updated_at)))
+            continue
+          items.push(
+            toRemoteIssue(
+              toMirrorRow(row, { repoFullName: resource.repoFullName, syncedAt: Date.now() }),
+              resource.repoFullName,
+              plan.iterationByIssue
+            )
+          )
+        } catch (error) {
+          if (!skipsItem(error, options.signal)) throw error
+        }
+      }
+      return items
+    },
+
+    observeLinks: {
+      provider: GITHUB_PR_PROVIDER_ID,
+      async read(binding, externalIds, options): Promise<RemoteLink[]> {
+        const resource = binding.resource
+        if (resource.kind !== "github-repo") throw new Error("not a github-repo binding")
+        const [owner, repo] = resource.repoFullName.split("/")
+        const pulls = externalIds.flatMap((externalId) => {
+          const number = numberInRepo(externalId, resource.repoFullName)
+          return number === undefined ? [] : [{ externalId, number }]
+        })
+        if (pulls.length === 0) return []
+        const octokit = await octokitFor(resource.repoFullName, options.credentialContext)
+        const links: RemoteLink[] = []
+        let ciReads = 0
+        for (const { externalId, number } of pulls) {
+          options.signal?.throwIfAborted()
+          try {
+            const response = await octokit.request(
+              "GET /repos/{owner}/{repo}/pulls/{pull_number}",
+              {
+                owner,
+                repo,
+                pull_number: number,
+                request: { signal: options.signal },
+              }
+            )
+            const pull = response.data as RawPull | undefined
+            if (pull?.number !== number) continue
+            const readChecks = ciReads < pullCiLimit && pullRequestStateOf(pull) === "open"
+            if (readChecks) ciReads += 1
+            // The id it was asked by: a run records the URL's own casing.
+            links.push({
+              ...(await toRemoteLink(octokit, owner, repo, pull, readChecks)),
+              externalId,
+            })
+          } catch (error) {
+            if (!skipsItem(error, options.signal)) throw error
+          }
+        }
+        return links
+      },
     },
 
     async confirmDeparted(binding, ids, options) {
@@ -905,12 +1057,11 @@ export function createGithubSyncProvider(deps: GithubSyncProviderDeps = {}): Iss
         }
       }
 
-      // An assignee goes out only when it names a GitHub login (or nobody);
-      // an agent or member assignee stays local, as it always has.
+      // The engine names only people it learned from GitHub, or nobody.
       let assignees: string[] | undefined
       if (patch.assignee !== undefined) {
-        const login = patch.assignee === null ? null : githubLoginOfAssignee(issue)
-        if (login !== undefined) {
+        const login = patch.assignee
+        if (login === null || GITHUB_LOGIN_RE.test(login)) {
           const [owner, repo] = resource.repoFullName.split("/")
           const current = await (
             await readClient()
@@ -928,7 +1079,7 @@ export function createGithubSyncProvider(deps: GithubSyncProviderDeps = {}): Iss
         }
       }
       const input = toUpdateIssueInput(resource.repoFullName, issueNumber, patch, assignees)
-      // Nothing left to send (the patch was only a local-only assignee).
+      // Nothing left to send (the patch was only an assignee GitHub cannot name).
       if (Object.keys(input).length <= 2) return { status: "applied" }
 
       const account = source

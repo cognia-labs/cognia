@@ -39,6 +39,7 @@ import {
   EMPTY_ISSUE_PROJECT_PROGRESS,
   type IssueProjectProgress,
 } from "@/lib/issues/project-progress"
+import { calendarDateFromInput, calendarDateToInput } from "@/lib/issues/calendar-date"
 import { resourceKey, resourceLabel } from "@/lib/issues/sync/bindings"
 import type { IssueProjectUpdatePatch } from "@/lib/db/issue-projects"
 import {
@@ -490,16 +491,12 @@ function DateField({
   testId: string
   ariaLabel: string
 }) {
-  const asInput = value ? new Date(value).toISOString().slice(0, 10) : ""
   return (
     <Input
       type="date"
-      value={asInput}
+      value={calendarDateToInput(value)}
       aria-label={ariaLabel}
-      onChange={(event) => {
-        const next = event.target.value
-        onChange(next ? Date.parse(`${next}T00:00:00.000Z`) : null)
-      }}
+      onChange={(event) => onChange(calendarDateFromInput(event.target.value))}
       className="h-7 w-40 px-2"
       data-testid={testId}
     />

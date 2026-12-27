@@ -5,6 +5,7 @@
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, values?: Record<string, unknown>) =>
     values ? `${key}:${JSON.stringify(values)}` : key,
+  useFormatter: () => ({ list: (items: string[]) => items.join(", ") }),
 }))
 
 const mockImport = jest.fn(
@@ -16,16 +17,20 @@ const mockImport = jest.fn(
     failed: 0,
     createdIds: ["a", "b"],
     errors: [],
+    renamed: [],
+    unassigned: [],
+    detached: [],
   })
 )
 jest.mock("@/lib/issues/import/apply", () => ({
   importIssues: (...a: unknown[]) => mockImport(...a),
 }))
-const mockToast = { success: jest.fn(), error: jest.fn() }
+const mockToast = { success: jest.fn(), error: jest.fn(), warning: jest.fn() }
 jest.mock("sonner", () => ({
   toast: {
     success: (...a: unknown[]) => mockToast.success(...a),
     error: (...a: unknown[]) => mockToast.error(...a),
+    warning: (...a: unknown[]) => mockToast.warning(...a),
   },
 }))
 
@@ -122,6 +127,40 @@ describe("ImportIssuesDialog", () => {
     expect(await screen.findByTestId("import-issues-preview")).toHaveTextContent("From file")
   })
 
+  it("says before importing which rows repeat an id or lead back to themselves", () => {
+    renderDialog()
+    fireEvent.change(screen.getByTestId("import-issues-text"), {
+      target: { value: "id,title,parent\nP,Pa,C\nC,Ch,P\nC,Again," },
+    })
+    expect(screen.getByTestId("import-issues-loops")).toHaveTextContent(
+      'import.loops:{"count":2,"titles":"Pa, Ch"}'
+    )
+    expect(screen.getByTestId("import-issues-duplicates")).toHaveTextContent('"count":1')
+  })
+
+  it("names what a row lost on the way in", async () => {
+    mockImport.mockResolvedValueOnce({
+      created: 2,
+      skipped: 1,
+      failed: 0,
+      createdIds: ["a", "b"],
+      errors: [],
+      renamed: [{ title: "New", existing: "Old" }],
+      unassigned: [{ title: "A", executor: "Crew" }],
+      detached: [{ title: "B" }],
+    })
+    renderDialog()
+    fireEvent.change(screen.getByTestId("import-issues-text"), { target: { value: "title\nA\nB" } })
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("import-issues-submit"))
+    })
+    const [title, { description }] = mockToast.warning.mock.calls[0]
+    expect(title).toBe('import.notes:{"count":3}')
+    expect(description).toContain('import.renamed:{"title":"New","existing":"Old"}')
+    expect(description).toContain('import.unassigned:{"title":"A","executor":"Crew"}')
+    expect(description).toContain('import.detached:{"title":"B"}')
+  })
+
   it("says so when rows failed", async () => {
     mockImport.mockResolvedValueOnce({
       created: 1,
@@ -129,6 +168,9 @@ describe("ImportIssuesDialog", () => {
       failed: 1,
       createdIds: ["a"],
       errors: [{ externalId: "x", error: "boom" }],
+      renamed: [],
+      unassigned: [],
+      detached: [],
     })
     renderDialog()
     fireEvent.change(screen.getByTestId("import-issues-text"), { target: { value: "title\nA\nB" } })

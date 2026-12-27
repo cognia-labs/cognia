@@ -16,7 +16,7 @@
  */
 
 import { useTranslations } from "next-intl"
-import type { MouseEvent, ReactNode } from "react"
+import type { ComponentProps, MouseEvent } from "react"
 
 import { LabelChip } from "@/components/labels/label-chip"
 import { Badge } from "@/components/ui/badge"
@@ -35,7 +35,11 @@ import { IssuePriorityIcon, IssueStatusIcon } from "../issue-glyphs"
 /** How many label chips fit before the rest collapse into a "+N". */
 const MAX_VISIBLE_LABELS = 2
 
-export interface IssueRowProps {
+/**
+ * The row's own props, plus whatever a wrapper hands its root element: the
+ * context menu's trigger passes its handlers, state and ref through here.
+ */
+export interface IssueRowProps extends Omit<ComponentProps<"div">, "children"> {
   item: UnifiedIssueItem
   labels?: readonly LabelRow[]
   projectName?: string
@@ -51,8 +55,6 @@ export interface IssueRowProps {
   selectable?: boolean
   onOpen: () => void
   onToggleCheck: (event: { shiftKey: boolean }) => void
-  /** Wraps the row so the parent can attach a context menu. */
-  children?: ReactNode
 }
 
 export function IssueRow({
@@ -68,6 +70,8 @@ export function IssueRow({
   selectable = true,
   onOpen,
   onToggleCheck,
+  className,
+  ...rootProps
 }: IssueRowProps) {
   const t = useTranslations("issues")
   const compact = density === "compact"
@@ -77,6 +81,7 @@ export function IssueRow({
 
   return (
     <div
+      {...rootProps}
       data-testid={`issue-row-${item.unifiedId}`}
       data-cursored={cursored || undefined}
       data-checked={checked || undefined}
@@ -89,7 +94,8 @@ export function IssueRow({
         "hover:bg-accent/40",
         selected && "bg-accent",
         cursored && !selected && "bg-accent/50",
-        checked && "bg-primary/5"
+        checked && "bg-primary/5",
+        className
       )}
     >
       {selectable ? (

@@ -41,7 +41,15 @@ import {
   XIcon,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
@@ -74,6 +82,7 @@ import {
 import { Textarea } from "@/components/ui/textarea"
 import { listTakenProjectKeys } from "@/lib/db/issue-projects"
 import { matchesIssueText } from "@/lib/issues/board-model"
+import { cyclesForProject } from "@/lib/issues/menu-model"
 import {
   createIssueProjectWithFirstIssue,
   createIssueRecord,
@@ -222,6 +231,15 @@ function useCreateIssueForm(props: CreateIssuePageProps) {
   const [createAnother, setCreateAnother] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // False once the workspace this form was opened in is no longer on screen: a
+  // create still in flight finishes, but opens nothing on the next board.
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   // A shared create names its assignee on the collaboration plane, where "Me"
   // is the signed-in person (ADR-0149 §10). Unknown until the first read.
   const collabSelfUserId = collabSelfUserIdOf(useCollabSelf())
@@ -246,9 +264,16 @@ function useCreateIssueForm(props: CreateIssuePageProps) {
   }, [])
 
   const needsProject = props.projects.length === 0 || creatingProject
+  // What the fields hold now, for a reply that comes back after an await.
+  const latest = useRef(form)
+  useLayoutEffect(() => {
+    latest.current = form
+  }, [form])
   const patch = useCallback((next: Partial<FormState>) => {
+    latest.current = { ...latest.current, ...next }
     setForm((current) => ({ ...current, ...next }))
   }, [])
+  const readForm = useCallback(() => latest.current, [])
 
   // Every open re-seeds the entry-point fields. The sheet stays mounted, so
   // `initialForm` ran once, at mount: "+" on the Todo column still created a
@@ -310,6 +335,15 @@ function useCreateIssueForm(props: CreateIssuePageProps) {
    */
   const selectedProjectId =
     form.issueProjectId || props.parent?.issueProjectId || (props.projects[0]?.id ?? "")
+  const cycles = useMemo(
+    () => cyclesForProject(props.cycles ?? [], needsProject ? undefined : selectedProjectId),
+    [props.cycles, needsProject, selectedProjectId]
+  )
+  /**
+   * The cycle this issue can go into. A milestone picked for another container
+   * is not one, and comes back if the person picks that container again.
+   */
+  const cycleId = cycles.some((cycle) => cycle.id === form.cycleId) ? form.cycleId : ""
   const canSubmit =
     form.title.trim().length > 0 &&
     !busy &&
@@ -345,7 +379,7 @@ function useCreateIssueForm(props: CreateIssuePageProps) {
           },
           label: form.title,
         })
-        props.onSharedQueued?.(queued.id)
+        if (mounted.current) props.onSharedQueued?.(queued.id)
       } else {
         const request: Omit<CreateIssueRequest, "projectId" | "issueProjectId"> = {
           title: form.title,
@@ -358,7 +392,7 @@ function useCreateIssueForm(props: CreateIssuePageProps) {
           ...(form.parentId ? { parentId: form.parentId } : {}),
           ...(form.parentId && form.stage !== undefined ? { stage: form.stage } : {}),
           ...(form.blockedByIds.length > 0 ? { blockedBy: form.blockedByIds } : {}),
-          ...(form.cycleId ? { cycleId: form.cycleId } : {}),
+          ...(cycleId ? { cycleId } : {}),
           ...(form.dueDate !== undefined ? { dueDate: form.dueDate } : {}),
           ...(form.estimate !== undefined ? { estimate: form.estimate } : {}),
         }
@@ -380,8 +414,9 @@ function useCreateIssueForm(props: CreateIssuePageProps) {
               projectId: props.projectId,
               issueProjectId: selectedProjectId,
             })
-        props.onCreated?.(issue.id)
+        if (mounted.current) props.onCreated?.(issue.id)
       }
+      if (!mounted.current) return true
 
       if (createAnother) {
         setForm({
@@ -399,13 +434,14 @@ function useCreateIssueForm(props: CreateIssuePageProps) {
       }
       return true
     } catch (cause) {
-      setError(
+      const message =
         cause instanceof CollabActorRefusedError
           ? t(`assignee.sharedRefusal.${cause.reason}`)
           : cause instanceof Error
             ? cause.message
             : String(cause)
-      )
+      if (mounted.current) setError(message)
+      else toast.error(message)
       return false
     } finally {
       setBusy(false)
@@ -416,6 +452,9 @@ function useCreateIssueForm(props: CreateIssuePageProps) {
     t,
     form,
     patch,
+    readForm,
+    cycles,
+    cycleId,
     creatingProject,
     setCreatingProject,
     identity,
@@ -561,19 +600,11 @@ function LabelsField({
   )
 }
 
-function CycleField({
-  form,
-  cycles,
-  compact,
-}: {
-  form: Form
-  cycles: readonly IssueCycle[]
-  compact?: boolean
-}) {
+function CycleField({ form, compact }: { form: Form; compact?: boolean }) {
   const t = form.t
   return (
     <Select
-      value={form.form.cycleId || NO_CYCLE_VALUE}
+      value={form.cycleId || NO_CYCLE_VALUE}
       onValueChange={(value) => form.patch({ cycleId: value === NO_CYCLE_VALUE ? "" : value })}
     >
       <SelectTrigger
@@ -584,7 +615,7 @@ function CycleField({
       </SelectTrigger>
       <SelectContent>
         <SelectItem value={NO_CYCLE_VALUE}>{t("planning.noCycle")}</SelectItem>
-        {cycles.map((cycle) => (
+        {form.cycles.map((cycle) => (
           <SelectItem key={cycle.id} value={cycle.id}>
             {cycle.name}
           </SelectItem>
@@ -769,7 +800,7 @@ function AssignMeButton({ form }: { form: Form }) {
       <button
         type="button"
         disabled={refusal !== null}
-        onClick={() => form.patch({ assignee: { kind: "human", label: t("actor.human") } })}
+        onClick={() => form.patch({ assignee: { kind: "human" } })}
         data-testid="create-assign-me"
         className="w-fit text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline disabled:pointer-events-none disabled:opacity-50"
       >
@@ -990,13 +1021,32 @@ interface PageDraft {
   labelIds: string[]
 }
 
+/** Generated text that could not go in, because its field changed meanwhile. */
+interface AiSuggestion {
+  field: "title" | "description"
+  text: string
+  /** What adopting it makes of the field: the whole value, or an addition. */
+  mode: "replace" | "append"
+}
+
+/**
+ * The form belongs to one workspace: every field, the draft and any request in
+ * flight name its projects and issues, so another workspace gets its own.
+ */
 export function CreateIssuePage(props: CreateIssuePageProps) {
+  return <CreateIssueSheet key={props.projectId} {...props} />
+}
+
+function CreateIssueSheet(props: CreateIssuePageProps) {
   const form = useForm(props)
   const t = form.t
   const [previewing, setPreviewing] = useState(false)
   const [aiBusy, setAiBusy] = useState<string | null>(null)
   /** Issue ids the relations pass flagged as likely duplicates. */
   const [duplicateIds, setDuplicateIds] = useState<string[]>([])
+  const [suggestion, setSuggestion] = useState<AiSuggestion | null>(null)
+  /** The draft on screen. A new object per draft, so an old reply can tell. */
+  const draft = useRef<object>({})
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const extended = form.destination === "local"
   const draftKey = `${DRAFT_STORAGE_PREFIX}:${props.projectId}`
@@ -1041,9 +1091,12 @@ export function CreateIssuePage(props: CreateIssuePageProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- restore-once-per-open
   }, [props.open])
 
+  /** The autosave still waiting for its pause, bound to the workspace it was typed in. */
+  const pendingSave = useRef<(() => void) | null>(null)
   useEffect(() => {
     if (!props.open || !restoredRef.current) return
-    const handle = setTimeout(() => {
+    const save = () => {
+      pendingSave.current = null
       const { title, description, status, priority, labelIds } = form.form
       try {
         if (!title.trim() && !description.trim()) {
@@ -1055,13 +1108,34 @@ export function CreateIssuePage(props: CreateIssuePageProps) {
       } catch {
         // Quota / privacy-mode failures must not break typing.
       }
-    }, 400)
+    }
+    pendingSave.current = save
+    const handle = setTimeout(save, 400)
     return () => clearTimeout(handle)
   }, [props.open, form.form, draftKey])
+
+  /** Whatever the assistant is doing, or offered, was about the previous draft. */
+  const startNewDraft = useCallback(() => {
+    draft.current = {}
+    setAiBusy(null)
+    setSuggestion(null)
+    setDuplicateIds([])
+  }, [])
+
+  // Runs when the sheet closes and when its workspace goes away.
+  useEffect(() => {
+    if (!props.open) return
+    return () => {
+      pendingSave.current?.()
+      startNewDraft()
+    }
+  }, [props.open, startNewDraft])
 
   const submitAndClearDraft = async () => {
     const ok = await form.submit()
     if (ok) {
+      pendingSave.current = null
+      startNewDraft()
       try {
         localStorage.removeItem(draftKey)
       } catch {
@@ -1115,6 +1189,20 @@ export function CreateIssuePage(props: CreateIssuePageProps) {
     .map((id) => candidatesById.get(id))
     .filter((candidate): candidate is IssuePickerCandidate => Boolean(candidate))
 
+  /** Put `previous` back, unless the person has moved on from `applied`. */
+  const undoable = (field: AiSuggestion["field"], previous: string, applied: string) => {
+    const from = draft.current
+    return {
+      action: {
+        label: t("create.ai.undo"),
+        onClick: () => {
+          if (draft.current !== from || form.readForm()[field] !== applied) return
+          form.patch({ [field]: previous })
+        },
+      },
+    }
+  }
+
   const runAi = async (intent: "draft" | "improve" | "suggest" | "title" | "relations") => {
     if (aiBusy) return
     const client = resolveClient()
@@ -1122,99 +1210,112 @@ export function CreateIssuePage(props: CreateIssuePageProps) {
       toast.error(t("create.ai.noModel"))
       return
     }
+    const from = draft.current
+    const asked = form.form
+    /** Closed, replaced or submitted meanwhile: the reply has nothing to go into. */
+    const dropped = () => draft.current !== from
     setAiBusy(intent)
+    setSuggestion(null)
     // Customized issue-assist wording for this tracker's workspace (ADR-0236).
     const promptContext = { workspaceId: props.projectId }
     try {
       if (intent === "draft") {
-        const base = form.form.description.trim() ? `${form.form.description.trimEnd()}\n\n` : ""
-        const res = await draftIssueDescription(form.form.title, {
+        const base = asked.description.trim() ? `${asked.description.trimEnd()}\n\n` : ""
+        // What this request last left in the field. Anything else there is the
+        // person's, and is not written over.
+        let written = asked.description
+        const write = (description: string) => {
+          if (dropped() || form.readForm().description !== written) return false
+          written = description
+          form.patch({ description })
+          return true
+        }
+        const res = await draftIssueDescription(asked.title, {
           client,
           promptContext,
           projectName: props.projects.find((p) => p.id === form.selectedProjectId)?.name,
           // Live-typing effect: mirror each accumulated chunk into the
           // textarea as it streams; the settled (cleaned) text replaces it.
-          onAccumulated: (text) => form.patch({ description: base + text }),
+          onAccumulated: (text) => void write(base + text),
         })
-        if (res.kind === "text") {
-          form.patch({ description: base + res.text })
+        if (dropped()) return
+        if (res.kind !== "text") {
+          toast.info(t(`create.ai.skipped.${res.reason}`))
+        } else if (write(base + res.text)) {
           toast.success(t("create.ai.applied"))
         } else {
-          toast.info(t(`create.ai.skipped.${res.reason}`))
+          setSuggestion(
+            written === asked.description
+              ? { field: "description", text: res.text, mode: "append" }
+              : { field: "description", text: base + res.text, mode: "replace" }
+          )
         }
-      } else if (intent === "improve") {
-        const previous = form.form.description
-        const res = await improveIssueDescription(previous, { client, promptContext })
-        if (res.kind === "text") {
-          form.patch({ description: res.text })
-          toast.success(t("create.ai.applied"), {
-            action: {
-              label: t("create.ai.undo"),
-              onClick: () => form.patch({ description: previous }),
-            },
-          })
-        } else {
+      } else if (intent === "improve" || intent === "title") {
+        const field = intent === "title" ? "title" : "description"
+        const previous = asked[field]
+        const res =
+          intent === "title"
+            ? await suggestIssueTitle(asked.description, { client, promptContext })
+            : await improveIssueDescription(previous, { client, promptContext })
+        if (dropped()) return
+        if (res.kind !== "text") {
           toast.info(t(`create.ai.skipped.${res.reason}`))
+        } else if (
+          form.readForm()[field] !== previous ||
+          form.readForm().description !== asked.description
+        ) {
+          setSuggestion({ field, text: res.text, mode: "replace" })
+        } else {
+          form.patch({ [field]: res.text })
+          toast.success(
+            t("create.ai.applied"),
+            previous.trim() ? undoable(field, previous, res.text) : undefined
+          )
         }
       } else if (intent === "suggest") {
         const res = await suggestIssueMetadata(
           {
-            title: form.form.title,
-            description: form.form.description,
+            title: asked.title,
+            description: asked.description,
             labelNames: (props.labels ?? []).map((label) => label.name),
           },
           { client, promptContext }
         )
+        if (dropped()) return
         if (res.kind === "suggestion") {
-          const suggestedIds = new Set(res.suggestion.labelNames)
+          const suggestedNames = new Set(res.suggestion.labelNames)
           const labelIds = (props.labels ?? [])
-            .filter((label) => suggestedIds.has(label.name))
+            .filter((label) => suggestedNames.has(label.name))
             .map((label) => label.id)
+          const now = form.readForm()
           form.patch({
-            ...(res.suggestion.priority ? { priority: res.suggestion.priority } : {}),
-            ...(res.suggestion.estimate !== undefined ? { estimate: res.suggestion.estimate } : {}),
+            ...(res.suggestion.priority && now.priority === asked.priority
+              ? { priority: res.suggestion.priority }
+              : {}),
+            ...(res.suggestion.estimate !== undefined && now.estimate === asked.estimate
+              ? { estimate: res.suggestion.estimate }
+              : {}),
             ...(labelIds.length > 0
-              ? { labelIds: [...new Set([...form.form.labelIds, ...labelIds])] }
+              ? { labelIds: [...new Set([...now.labelIds, ...labelIds])] }
               : {}),
           })
           toast.success(t("create.ai.applied"))
         } else {
           toast.info(t(`create.ai.skipped.${res.reason}`))
         }
-      } else if (intent === "title") {
-        const previous = form.form.title
-        const res = await suggestIssueTitle(form.form.description, { client, promptContext })
-        if (res.kind === "text") {
-          form.patch({ title: res.text })
-          toast.success(
-            t("create.ai.applied"),
-            previous.trim()
-              ? {
-                  action: {
-                    label: t("create.ai.undo"),
-                    onClick: () => form.patch({ title: previous }),
-                  },
-                }
-              : undefined
-          )
-        } else {
-          toast.info(t(`create.ai.skipped.${res.reason}`))
-        }
       } else {
         const res = await suggestIssueRelations(
-          {
-            title: form.form.title,
-            description: form.form.description,
-            candidates,
-          },
+          { title: asked.title, description: asked.description, candidates },
           { client, promptContext }
         )
+        if (dropped()) return
         if (res.kind === "suggestion") {
           const { parentId, blockedByIds, duplicateIds: dupIds } = res.suggestion
+          const now = form.readForm()
           form.patch({
-            ...(parentId && !form.form.parentId ? { parentId } : {}),
+            ...(parentId && !now.parentId ? { parentId } : {}),
             ...(blockedByIds.length > 0
-              ? { blockedByIds: [...new Set([...form.form.blockedByIds, ...blockedByIds])] }
+              ? { blockedByIds: [...new Set([...now.blockedByIds, ...blockedByIds])] }
               : {}),
           })
           setDuplicateIds(dupIds)
@@ -1224,10 +1325,20 @@ export function CreateIssuePage(props: CreateIssuePageProps) {
         }
       }
     } catch {
-      toast.error(t("create.ai.failed"))
+      if (!dropped()) toast.error(t("create.ai.failed"))
     } finally {
-      setAiBusy(null)
+      if (!dropped()) setAiBusy(null)
     }
+  }
+
+  const adoptSuggestion = () => {
+    if (!suggestion) return
+    const { field, text, mode } = suggestion
+    const previous = form.form[field]
+    const next = mode === "append" && previous.trim() ? `${previous.trimEnd()}\n\n${text}` : text
+    form.patch({ [field]: next })
+    setSuggestion(null)
+    toast.success(t("create.ai.applied"), undoable(field, previous, next))
   }
 
   /** Static scaffolds — the instant, no-model counterpart of AI draft. */
@@ -1333,9 +1444,9 @@ export function CreateIssuePage(props: CreateIssuePageProps) {
       blockedBy: form.form.blockedByIds,
       dueDate: form.form.dueDate,
       estimate: form.form.estimate,
-      cycleId: form.form.cycleId || undefined,
+      cycleId: form.cycleId || undefined,
     }
-  }, [props.projects, form.selectedProjectId, form.form, t])
+  }, [props.projects, form.selectedProjectId, form.form, form.cycleId, t])
   const previewLabels = (props.labels ?? []).filter((label) =>
     form.form.labelIds.includes(label.id)
   )
@@ -1567,6 +1678,45 @@ export function CreateIssuePage(props: CreateIssuePageProps) {
             <p className="-mt-2 text-right text-[11px] text-muted-foreground">
               {t("create.markdownHint")}
             </p>
+
+            {suggestion ? (
+              <div
+                role="status"
+                className="flex flex-col gap-2 rounded-md border border-dashed p-3 text-sm"
+                data-testid="create-ai-suggestion"
+              >
+                <span className="text-xs text-muted-foreground">
+                  {t(`create.ai.suggestion.${suggestion.field}`)}
+                </span>
+                <p className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words">
+                  {suggestion.text}
+                </p>
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={adoptSuggestion}
+                    data-testid="create-ai-suggestion-adopt"
+                  >
+                    {t(
+                      suggestion.mode === "append"
+                        ? "create.ai.suggestion.append"
+                        : "create.ai.suggestion.replace"
+                    )}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setSuggestion(null)}
+                    data-testid="create-ai-suggestion-dismiss"
+                  >
+                    {t("create.ai.dismiss")}
+                  </Button>
+                </div>
+              </div>
+            ) : null}
 
             {extended && candidates.length > 0 ? (
               <div className="flex flex-col gap-2" data-testid="create-relationships">
@@ -1828,7 +1978,7 @@ export function CreateIssuePage(props: CreateIssuePageProps) {
                   )}
                 </PageFieldRow>
                 <PageFieldRow label={t("planning.cycle")}>
-                  <CycleField form={form} cycles={props.cycles ?? []} />
+                  <CycleField form={form} />
                 </PageFieldRow>
                 <PageFieldRow label={t("planning.dueDate")}>
                   <DueDateField form={form} />

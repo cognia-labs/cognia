@@ -16,7 +16,7 @@ import type { IssueRunAdapter, IssueRunVerdict } from "@/lib/issues/run/types"
 import { getSharedBuiltInSkillRegistry } from "../registry"
 import type { BuiltInSkillContext } from "../types"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import { createIssueProject } from "@/lib/db/issue-projects"
+import { createIssueProject, updateIssueProject } from "@/lib/db/issue-projects"
 import { createIssue, getIssue } from "@/lib/db/issues"
 import { listIssueRuns } from "@/lib/db/issue-runs"
 import {
@@ -173,6 +173,42 @@ describe("issue.run", () => {
     })
 
     await expect(run({ issue: "VEN-1" })).rejects.toThrow(/another workspace/)
+  })
+})
+
+describe("who asked for the run", () => {
+  const as = (over: Partial<BuiltInSkillContext>) =>
+    skill.execute({ issue: "MERC-1" } as never, { ...CTX, ...over })
+
+  it.each([
+    ["a paused project", "project-paused"],
+    ["an issue in triage", "issue-in-triage"],
+  ])("starts on %s only when a person confirmed this call", async (what, reason) => {
+    const starts: unknown[] = []
+    registerIssueRunAdapter({
+      ...fakeAdapter("engine-a", { ok: true }),
+      start: async (_target, context) => {
+        starts.push(context.origin)
+        return { targetId: "t", status: "running" }
+      },
+    })
+    await makeIssue(what === "an issue in triage" ? { triage: "pending" } : {})
+    if (what === "a paused project") await updateIssueProject(containerId, { status: "paused" })
+
+    // A remembered session grant, an unattended turn and an IM card.
+    for (const over of [{}, { humanConfirmed: false }]) {
+      await expect(as(over)).resolves.toMatchObject({
+        reason: "no-engine-accepts",
+        verdicts: [{ adapterId: "engine-a", reason }],
+      })
+    }
+    await expect(
+      as({ humanConfirmed: true, imBinding: { adapterId: "lark", conversationKey: "k" } as never })
+    ).resolves.toMatchObject({ verdicts: [{ reason }] })
+    expect(starts).toEqual([])
+
+    await expect(as({ humanConfirmed: true })).resolves.toMatchObject({ status: "started" })
+    expect(starts).toEqual(["interactive"])
   })
 })
 

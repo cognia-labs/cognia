@@ -3,7 +3,7 @@ import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
 import {
   computeProgress,
   computeProgressFromIssues,
-  cycleProgress,
+  computeCycleProgress,
   EMPTY_ISSUE_PROJECT_PROGRESS,
 } from "./project-progress"
 
@@ -101,15 +101,27 @@ function issue(over: Partial<Issue> & { id: string }): Issue {
   }
 }
 
-describe("cycleProgress", () => {
-  it("sums counts and points for one cycle only", () => {
+describe("computeCycleProgress", () => {
+  it("tallies every listed cycle in one pass, empty ones included", () => {
     const rows = [
       issue({ id: "a", cycleId: "c1", estimate: 3, status: "done" }),
       issue({ id: "b", cycleId: "c1", estimate: 5 }),
       issue({ id: "c", cycleId: "c1" }),
       issue({ id: "d", cycleId: "c2", estimate: 8 }),
     ]
-    expect(cycleProgress("c1", rows)).toEqual({ total: 3, done: 1, points: 8, pointsDone: 3 })
-    expect(cycleProgress("zzz", rows)).toEqual({ total: 0, done: 0, points: 0, pointsDone: 0 })
+    let reads = 0
+    const counted = rows.map((row) => ({
+      ...row,
+      get cycleId() {
+        reads += 1
+        return row.cycleId
+      },
+    }))
+    const byId = computeCycleProgress(["c1", "c2", "zzz"], counted)
+    expect(byId.get("c1")).toEqual({ total: 3, done: 1, points: 8, pointsDone: 3 })
+    expect(byId.get("c2")).toEqual({ total: 1, done: 0, points: 8, pointsDone: 0 })
+    expect(byId.get("zzz")).toEqual({ total: 0, done: 0, points: 0, pointsDone: 0 })
+    // Reading a row must not depend on how many cycles there are.
+    expect(reads).toBeLessThanOrEqual(rows.length * 2)
   })
 })

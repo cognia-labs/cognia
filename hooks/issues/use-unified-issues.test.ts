@@ -65,7 +65,7 @@ describe("useUnifiedIssues", () => {
     const registry = createIssueSourceRegistry()
     registry.register(local.source)
     const { result } = renderHook(() => useUnifiedIssues(undefined, undefined, registry))
-    expect(result.current).toEqual({ items: [], errors: [], ready: false })
+    expect(result.current).toEqual({ items: [], loading: [], errors: [], ready: false })
     expect(local.live.size).toBe(0)
   })
 
@@ -78,10 +78,10 @@ describe("useUnifiedIssues", () => {
     const { result } = renderHook(() => useUnifiedIssues("w1", undefined, registry))
     expect(result.current.ready).toBe(false)
 
-    act(() => {
-      local.push([item("local", "a")])
-      team.push([])
-    })
+    act(() => local.push([item("local", "a")]))
+    expect(result.current).toMatchObject({ ready: false, loading: ["agent-team"] })
+    expect(result.current.items.map((i) => i.unifiedId)).toEqual(["local:a"])
+    act(() => team.push([]))
     expect(result.current.ready).toBe(true)
     expect(result.current.items.map((i) => i.unifiedId)).toEqual(["local:a"])
 
@@ -114,7 +114,7 @@ describe("useUnifiedIssues", () => {
     expect(result.current.items).toHaveLength(1)
 
     rerender({ projectId: "w2" })
-    expect(result.current).toEqual({ items: [], errors: [], ready: false })
+    expect(result.current).toEqual({ items: [], loading: ["local"], errors: [], ready: false })
     expect(local.stops).toEqual([{ projectId: "w1", issueProjectId: "ip-1" }])
     act(() => local.push([item("local", "new")], "w2"))
     expect(result.current.items.map((i) => i.sourceId)).toEqual(["new"])

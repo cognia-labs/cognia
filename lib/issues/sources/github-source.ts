@@ -14,7 +14,8 @@
 
 import type { GithubIssueMirrorRow, GithubIssueState } from "@/lib/db/github-issue-mirror-types"
 import { listGithubIssues } from "@/lib/db/github-issue-mirror"
-import { listIssueProjects } from "@/lib/db/issue-projects"
+import { remoteAssigneeActor } from "@/lib/issues/sync/apply"
+import { resolveWorkspaceGithubBindings } from "@/lib/issues/sync-runner"
 import type { IssueStatus } from "@cognia/plugin-contract/types/issues/index"
 import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
 import type { IssueSourceAdapter, IssueSourceQuery, UnifiedIssueItem } from "@/types/issues/unified"
@@ -58,12 +59,8 @@ export function toUnifiedGithubIssue(row: GithubIssueMirrorRow): UnifiedIssueIte
     statusCategory: statusCategoryOf(status),
     // GitHub has no priority field; a fabricated one would sort wrongly.
     priority: "none",
-    ...(assigneeLogin
-      ? { assignee: { kind: "human" as const, id: assigneeLogin, label: assigneeLogin } }
-      : {}),
-    ...(row.authorLogin
-      ? { createdBy: { kind: "human" as const, id: row.authorLogin, label: row.authorLogin } }
-      : {}),
+    ...(assigneeLogin ? { assignee: remoteAssigneeActor("github", assigneeLogin) } : {}),
+    ...(row.authorLogin ? { createdBy: remoteAssigneeActor("github", row.authorLogin) } : {}),
     // Label ids are namespaced so a GitHub label can never collide with a row
     // in the local `labels` catalogue.
     labelIds: row.labels.map((label) => `github:${label.name}`),
@@ -82,23 +79,31 @@ export function toUnifiedGithubIssue(row: GithubIssueMirrorRow): UnifiedIssueIte
 }
 
 async function listGithubMirrorIssues(query: IssueSourceQuery): Promise<UnifiedIssueItem[]> {
-  if (query.issueProjectId) {
-    const rows = await listGithubIssues({ issueProjectId: query.issueProjectId })
-    return rows.map(toUnifiedGithubIssue)
-  }
-
-  // Mirror rows are keyed by repo and delivery container — NOT by workspace.
-  // So the workspace-wide read has to resolve this workspace's containers
-  // first and filter to those; listing every bound row would put another
-  // workspace's GitHub issues on this board.
-  const containers = await listIssueProjects({ projectId: query.projectId })
-  if (containers.length === 0) return []
-  const allowed = new Set(containers.map((container) => container.id))
-
-  const rows = await listGithubIssues({})
+  // A cached row outlives its binding: unbinding a repository, switching it to
+  // import mode or handing it to another project leaves the rows behind. Only
+  // the pairs that are mirrored right now reach a board, which also keeps
+  // another workspace's rows off it.
+  const bindings = (await resolveWorkspaceGithubBindings(query.projectId)).filter(
+    (binding) => !query.issueProjectId || binding.issueProjectId === query.issueProjectId
+  )
+  if (bindings.length === 0) return []
+  const mirrored = new Set(
+    bindings.map((binding) => mirrorKey(binding.issueProjectId, binding.repoFullName))
+  )
+  const rows = await listGithubIssues(
+    query.issueProjectId ? { issueProjectId: query.issueProjectId } : {}
+  )
   return rows
-    .filter((row) => row.issueProjectId !== undefined && allowed.has(row.issueProjectId))
+    .filter(
+      (row) =>
+        row.issueProjectId !== undefined &&
+        mirrored.has(mirrorKey(row.issueProjectId, row.repoFullName))
+    )
     .map(toUnifiedGithubIssue)
+}
+
+function mirrorKey(issueProjectId: string, repoFullName: string): string {
+  return `${issueProjectId}:${repoFullName.toLowerCase()}`
 }
 
 export const githubIssueSource: IssueSourceAdapter = {

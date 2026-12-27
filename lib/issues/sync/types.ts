@@ -11,7 +11,11 @@
 import type {
   IssueSyncProvider as PortableProvider,
   PullOptions as PortablePullOptions,
+  PullPage as PortablePullPage,
   PullPageOptions as PortablePullPageOptions,
+  PullResult as PortablePullResult,
+  RemoteIssue,
+  RemoteLink as PortableRemoteLink,
 } from "@cognia/plugin-contract/lib/issues/sync/types"
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 import type { IssueSyncBinding } from "@cognia/plugin-contract/lib/issues/sync/types"
@@ -21,12 +25,9 @@ export type {
   IssueSyncResourceDescriptor,
   IssueSyncResourceSchema,
   PluginIssueSyncProviderDef,
-  PullResult,
-  PullPage,
   PushOutcome,
   RemoteCycle,
   RemoteIssue,
-  RemoteLink,
   RemotePatch,
 } from "@cognia/plugin-contract/lib/issues/sync/types"
 
@@ -91,6 +92,20 @@ export interface IssueSyncFailure {
   error: unknown
 }
 
+/** A pull request with the commit its checks belong to. */
+export interface RemoteLink extends PortableRemoteLink {
+  /**
+   * The head commit this pass saw. `ciState` is that commit's; without one,
+   * checks recorded for another head no longer say anything.
+   */
+  headSha?: string
+  /** Whether the checks were read this pass, even when the commit has none. */
+  checksRead?: boolean
+}
+
+export type PullPage = Omit<PortablePullPage, "links"> & { links?: RemoteLink[] }
+export type PullResult = Omit<PortablePullResult, "links"> & { links?: RemoteLink[] }
+
 /** Invocation proof stays in Host types and never crosses plugin callbacks. */
 export interface PullOptions extends PortablePullOptions {
   credentialContext?: PersonalCredentialContext
@@ -114,10 +129,31 @@ export interface IssueSyncProvider extends Omit<
     consumerPluginId?: string
     consumerKind?: "integration"
   }>
-  pullPage?: (
+  pullPage?: (binding: IssueSyncBinding, options: PullPageOptions) => Promise<PullPage>
+  /**
+   * Read these items again, whatever the change feed says, leaving out what
+   * cannot be read. The engine asks for items holding a refused remote change;
+   * without this it re-reads the whole container while one is held.
+   */
+  readItems?: (
     binding: IssueSyncBinding,
-    options: PullPageOptions
-  ) => ReturnType<NonNullable<PortableProvider["pullPage"]>>
+    externalIds: readonly string[],
+    options: { signal?: AbortSignal; credentialContext?: PersonalCredentialContext }
+  ) => Promise<RemoteIssue[]>
+  /**
+   * Observe links already on the board by their exact id. A pull request a run
+   * opened need not name its issue, and an old one falls out of the recent
+   * list, so the pull's text matches only ever discover new links.
+   */
+  observeLinks?: {
+    /** The ref provider the links are stored under. */
+    readonly provider: string
+    read(
+      binding: IssueSyncBinding,
+      externalIds: readonly string[],
+      options: { signal?: AbortSignal; credentialContext?: PersonalCredentialContext }
+    ): Promise<RemoteLink[]>
+  }
   confirmDeparted?: (
     binding: IssueSyncBinding,
     ids: Parameters<NonNullable<PortableProvider["confirmDeparted"]>>[1],
@@ -125,7 +161,7 @@ export interface IssueSyncProvider extends Omit<
       credentialContext?: PersonalCredentialContext
     }
   ) => ReturnType<NonNullable<PortableProvider["confirmDeparted"]>>
-  pull(binding: IssueSyncBinding, options: PullOptions): ReturnType<PortableProvider["pull"]>
+  pull(binding: IssueSyncBinding, options: PullOptions): Promise<PullResult>
   push?: (
     ...args: [
       Parameters<NonNullable<PortableProvider["push"]>>[0],

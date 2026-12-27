@@ -87,8 +87,40 @@ describe("useIssueViewStore", () => {
     it("stores a filter verbatim", () => {
       const result = store()
       const filter = { ...EMPTY_ISSUE_FILTER, query: "auth", priorities: ["urgent" as const] }
-      act(() => result.current.setFilter("all", filter))
+      act(() => result.current.setFilter("all", "w1", filter))
       expect(result.current.overrides.all?.filter).toEqual(filter)
+    })
+
+    it("keeps the containers and cycles of each workspace to itself", () => {
+      const result = store()
+      act(() =>
+        result.current.setFilter("all", "w1", {
+          ...EMPTY_ISSUE_FILTER,
+          query: "auth",
+          issueProjectIds: ["p1"],
+          cycleIds: ["c1"],
+        })
+      )
+      act(() =>
+        result.current.setFilter("all", "w2", {
+          ...EMPTY_ISSUE_FILTER,
+          query: "auth",
+          issueProjectIds: ["p2"],
+        })
+      )
+      expect(result.current.entityFilters.all).toEqual({
+        w1: { issueProjectIds: ["p1"], cycleIds: ["c1"] },
+        w2: { issueProjectIds: ["p2"], cycleIds: [] },
+      })
+      expect(result.current.overrides.all?.filter).toMatchObject({
+        query: "auth",
+        issueProjectIds: [],
+        cycleIds: [],
+      })
+      expect(readPersisted()?.state).toHaveProperty("entityFilters.all.w1")
+
+      act(() => result.current.resetView("all"))
+      expect(result.current.entityFilters.all).toBeUndefined()
     })
 
     it("stores density", () => {

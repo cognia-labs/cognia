@@ -257,6 +257,25 @@ describe("collabIssueSource.mutate", () => {
   })
 })
 
+describe("the revision an edit started from", () => {
+  it("is what the patch is based on, not the row as it is when it is sent", async () => {
+    await replaceCollabIssues({ orgId: ORG }, [row({ id: "iss_open", revision: 6 })])
+    await collabIssueSource.mutate?.(
+      "iss_open",
+      { kind: "description", to: "Mine" },
+      { kind: "human", id: ADA },
+      { baseRevision: 5 }
+    )
+    const { getDb } = await import("@/lib/db/schema")
+    const queued = await getDb().mobileOutboundQueue.toArray()
+    expect(queued.at(-1)?.payload).toMatchObject({ issueId: "iss_open", baseRevision: 5 })
+  })
+
+  it("comes from the row the editor showed", () => {
+    expect(toUnifiedCollabIssue(row({ id: "iss_1", revision: 6 })).revision).toBe(6)
+  })
+})
+
 describe("collabIssueSource.mutate assignee (ADR-0149 §10)", () => {
   async function queuedPatches() {
     const { getDb } = await import("@/lib/db/schema")

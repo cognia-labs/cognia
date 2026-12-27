@@ -69,7 +69,30 @@ export interface IssueContextMenuProps {
   children: ReactNode
 }
 
-export function IssueContextMenu({
+export function IssueContextMenu({ onMenuOpen, children, ...menu }: IssueContextMenuProps) {
+  return (
+    <ContextMenu
+      {...(onMenuOpen
+        ? {
+            onOpenChange: (open: boolean) => {
+              if (open) onMenuOpen()
+            },
+          }
+        : {})}
+    >
+      <ContextMenuTrigger asChild data-testid={`issue-context-trigger-${menu.item.unifiedId}`}>
+        {children}
+      </ContextMenuTrigger>
+      {/* The entries are built by the body, which mounts only while the menu is
+          open: every row and card on the board is wrapped in one of these. */}
+      <ContextMenuContent className="w-52">
+        <IssueContextMenuBody {...menu} />
+      </ContextMenuContent>
+    </ContextMenu>
+  )
+}
+
+function IssueContextMenuBody({
   item,
   running = false,
   labels,
@@ -80,10 +103,8 @@ export function IssueContextMenu({
   collabSelfUserId,
   onAction,
   onOpen,
-  onMenuOpen,
   onRequestDelete,
-  children,
-}: IssueContextMenuProps) {
+}: Omit<IssueContextMenuProps, "onMenuOpen" | "children">) {
   const t = useTranslations("issues")
 
   const assigneeOptions = useMemo(
@@ -106,70 +127,57 @@ export function IssueContextMenu({
   const presentation = useMenuEntryPresentation({ labels, projects, assigneeOptions, cycles })
 
   return (
-    <ContextMenu
-      {...(onMenuOpen
-        ? {
-            onOpenChange: (open: boolean) => {
-              if (open) onMenuOpen()
-            },
-          }
-        : {})}
-    >
-      <ContextMenuTrigger asChild data-testid={`issue-context-trigger-${item.unifiedId}`}>
-        {children}
-      </ContextMenuTrigger>
-      <ContextMenuContent className="w-52">
-        {onOpen ? (
-          <>
-            <ContextMenuItem onSelect={onOpen} data-testid="issue-context-open">
-              {t("context.open")}
-            </ContextMenuItem>
-            <ContextMenuSeparator />
-          </>
-        ) : null}
+    <>
+      {onOpen ? (
+        <>
+          <ContextMenuItem onSelect={onOpen} data-testid="issue-context-open">
+            {t("context.open")}
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+        </>
+      ) : null}
 
-        {sections.map((section) => (
-          <ContextMenuSub key={section.id}>
-            <ContextMenuSubTrigger data-testid={`issue-context-${section.id}`}>
-              {presentation.sectionLabel(section.id)}
-            </ContextMenuSubTrigger>
-            <ContextMenuSubContent className="w-52">
-              {section.entries.map((entry) => (
-                <ContextMenuItem
-                  key={entry.id}
-                  disabled={entry.disabled}
-                  onSelect={() => onAction(entry.action)}
-                  data-testid={`issue-context-${section.id}-${entry.id}`}
-                >
-                  {presentation.entryIcon(section.id, entry)}
-                  <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate">{presentation.entryLabel(section.id, entry)}</span>
-                    <EntryHint
-                      hint={presentation.entryHint(entry)}
-                      testId={`issue-context-${section.id}-${entry.id}-hint`}
-                    />
-                  </span>
-                  {entry.checked ? <CheckIcon className="size-3.5" /> : null}
-                </ContextMenuItem>
-              ))}
-            </ContextMenuSubContent>
-          </ContextMenuSub>
-        ))}
+      {sections.map((section) => (
+        <ContextMenuSub key={section.id}>
+          <ContextMenuSubTrigger data-testid={`issue-context-${section.id}`}>
+            {presentation.sectionLabel(section.id)}
+          </ContextMenuSubTrigger>
+          <ContextMenuSubContent className="w-52">
+            {section.entries.map((entry) => (
+              <ContextMenuItem
+                key={entry.id}
+                disabled={entry.disabled}
+                onSelect={() => onAction(entry.action)}
+                data-testid={`issue-context-${section.id}-${entry.id}`}
+              >
+                {presentation.entryIcon(section.id, entry)}
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate">{presentation.entryLabel(section.id, entry)}</span>
+                  <EntryHint
+                    hint={presentation.entryHint(entry)}
+                    testId={`issue-context-${section.id}-${entry.id}-hint`}
+                  />
+                </span>
+                {entry.checked ? <CheckIcon className="size-3.5" /> : null}
+              </ContextMenuItem>
+            ))}
+          </ContextMenuSubContent>
+        </ContextMenuSub>
+      ))}
 
-        {onRequestDelete ? (
-          <>
-            <ContextMenuSeparator />
-            <ContextMenuItem
-              variant="destructive"
-              disabled={!canDeleteIssue(item, running)}
-              onSelect={onRequestDelete}
-              data-testid="issue-context-delete"
-            >
-              {t("context.delete")}
-            </ContextMenuItem>
-          </>
-        ) : null}
-      </ContextMenuContent>
-    </ContextMenu>
+      {onRequestDelete ? (
+        <>
+          <ContextMenuSeparator />
+          <ContextMenuItem
+            variant="destructive"
+            disabled={!canDeleteIssue(item, running)}
+            onSelect={onRequestDelete}
+            data-testid="issue-context-delete"
+          >
+            {t("context.delete")}
+          </ContextMenuItem>
+        </>
+      ) : null}
+    </>
   )
 }

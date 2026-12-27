@@ -12,8 +12,10 @@
  *             `#` headings are parents of the items under them, indentation
  *             nests one item under the previous less-indented one.
  *
- * Every row gets a stable `externalId` from its content, so importing the
- * same file twice creates nothing the second time (`import:<format>` refs).
+ * Every row gets a stable `externalId`: the source's own id when it names one,
+ * else a hash of what it says and which occurrence of that it is. Importing the
+ * same file twice creates nothing the second time (`import:<format>` refs), and
+ * no two rows of one file share an id.
  * The parser never touches Dexie. `apply.ts` does.
  */
 
@@ -25,17 +27,22 @@ export const ISSUE_IMPORT_FORMATS = ["csv", "json", "markdown"] as const
 export type IssueImportFormat = (typeof ISSUE_IMPORT_FORMATS)[number]
 
 export interface ImportedIssue {
-  /** Stable per row content, so a re-import dedupes. */
+  /** Stable across imports of the same source, and unique within one file. */
   externalId: string
   title: string
   description?: string
   status?: IssueStatus
   priority?: IssuePriority
   assigneeLabel?: string
+  /** The agent or team an exported issue was given to. Its id is this tracker's own. */
+  executor?: { kind: "agent" | "team"; id: string; label?: string }
   labels: string[]
   dueDate?: number
   estimate?: number
-  /** `externalId` of the parent row within the same import. */
+  /**
+   * `externalId` of the parent: a row of this file, or one a former import may
+   * have created.
+   */
   parentExternalId?: string
   /** The source's own id or identifier, kept as the ref's label. */
   sourceId?: string
@@ -44,8 +51,13 @@ export interface ImportedIssue {
 export interface IssueImportParse {
   format: IssueImportFormat
   rows: ImportedIssue[]
-  /** Rows dropped for having no title, with their line or index. */
-  skipped: Array<{ index: number; reason: "no-title" }>
+  /** Rows not taken, with their index in the file. */
+  skipped: Array<{ index: number; reason: "no-title" | "duplicate-id" }>
+  /**
+   * Rows whose parents lead back to themselves. No order of them is the right
+   * one, so each is taken without a parent.
+   */
+  loops: Array<{ index: number; title: string }>
 }
 
 /** FNV-1a over the row's identity, as 8 hex chars. Deterministic, fast, enough. */
@@ -59,10 +71,7 @@ export function stableRowId(parts: readonly (string | undefined)[]): string {
   return hash.toString(16).padStart(8, "0")
 }
 
-const COLUMN_ALIASES: Record<
-  keyof Omit<ImportedIssue, "externalId" | "labels"> | "labels",
-  string[]
-> = {
+const COLUMN_ALIASES: Record<keyof Omit<ImportedIssue, "externalId" | "executor">, string[]> = {
   title: ["title", "summary", "name", "subject", "issue"],
   description: ["description", "body", "details", "notes"],
   status: ["status", "state", "column"],
@@ -178,12 +187,27 @@ function textOf(value: unknown): string | undefined {
   return text ? text : undefined
 }
 
+/** The id of a row its source names. Its title and place may change between exports. */
+function sourceRowId(sourceId: string): string {
+  return `id:${sourceId.trim().toLowerCase()}`
+}
+
+/** Ids for the rows a source does not name: what they say, then which one of those. */
+function rowIdentity(format: IssueImportFormat) {
+  const seen = new Map<string, number>()
+  return (parts: readonly (string | undefined)[]): string => {
+    const id = stableRowId([format, ...parts])
+    const occurrence = (seen.get(id) ?? 0) + 1
+    seen.set(id, occurrence)
+    return occurrence === 1 ? id : `${id}#${occurrence}`
+  }
+}
+
 /** One generic object (a CSV record or a JSON element) to a row. */
 function rowFromObject(
   raw: Record<string, unknown>,
   columns: Map<keyof ImportedIssue, string>,
-  format: IssueImportFormat,
-  index: number
+  identify: ReturnType<typeof rowIdentity>
 ): ImportedIssue | null {
   const read = (field: keyof ImportedIssue): unknown => {
     const column = columns.get(field)
@@ -195,12 +219,7 @@ function rowFromObject(
   const description = textOf(read("description"))
   const parent = textOf(read("parentExternalId"))
   const row: ImportedIssue = {
-    externalId: stableRowId([
-      format,
-      sourceId ?? `${index}`,
-      title,
-      sourceId ? undefined : description,
-    ]),
+    externalId: sourceId ? sourceRowId(sourceId) : identify([title, description]),
     title,
     labels: parseLabels(read("labels")),
     ...(description ? { description } : {}),
@@ -220,36 +239,92 @@ function rowFromObject(
   return row
 }
 
+interface ParsedRecord {
+  index: number
+  row: ImportedIssue
+  /** Every name the file may call this row by when it is a parent. */
+  names: string[]
+}
+
 /**
- * After every row is known, a `parentExternalId` that names another row's
- * `sourceId` is rewritten to that row's `externalId`. Unknown parents are
- * dropped rather than left dangling.
+ * After every row is known, point each `parentExternalId` at the row it names.
+ * A name no row carries stays as the id a former import would have given it;
+ * `apply.ts` looks there. Links that close a loop are dropped and reported.
  */
-function linkParents(rows: ImportedIssue[]): void {
-  const bySource = new Map<string, string>()
-  for (const row of rows) {
-    if (row.sourceId) bySource.set(row.sourceId.toLowerCase(), row.externalId)
+function finishRecords(
+  format: IssueImportFormat,
+  records: readonly ParsedRecord[],
+  skipped: IssueImportParse["skipped"]
+): IssueImportParse {
+  const taken: ParsedRecord[] = []
+  const ids = new Set<string>()
+  for (const record of records) {
+    if (ids.has(record.row.externalId)) {
+      skipped.push({ index: record.index, reason: "duplicate-id" })
+      continue
+    }
+    ids.add(record.row.externalId)
+    taken.push(record)
   }
-  for (const row of rows) {
+  skipped.sort((a, b) => a.index - b.index)
+
+  const byName = new Map<string, string>()
+  for (const { row, names } of taken) {
+    for (const name of names) {
+      const key = name.toLowerCase()
+      if (!byName.has(key)) byName.set(key, row.externalId)
+    }
+  }
+  const parentOf = new Map<string, string>()
+  for (const { row } of taken) {
     if (!row.parentExternalId) continue
-    const target = bySource.get(row.parentExternalId.toLowerCase())
-    if (target && target !== row.externalId) row.parentExternalId = target
-    else delete row.parentExternalId
+    row.parentExternalId =
+      byName.get(row.parentExternalId.toLowerCase()) ?? sourceRowId(row.parentExternalId)
+    parentOf.set(row.externalId, row.parentExternalId)
   }
+
+  const looped = loopMembers(parentOf)
+  const loops: IssueImportParse["loops"] = []
+  for (const { index, row } of taken) {
+    if (!looped.has(row.externalId)) continue
+    delete row.parentExternalId
+    loops.push({ index, title: row.title })
+  }
+  return { format, rows: taken.map(({ row }) => row), skipped, loops }
+}
+
+/** The ids lying on a parent loop. A row merely under one is not on it. */
+function loopMembers(parentOf: ReadonlyMap<string, string>): Set<string> {
+  const looped = new Set<string>()
+  const settled = new Set<string>()
+  for (const start of parentOf.keys()) {
+    const path: string[] = []
+    const onPath = new Map<string, number>()
+    let cursor: string | undefined = start
+    while (cursor !== undefined && !settled.has(cursor) && !onPath.has(cursor)) {
+      onPath.set(cursor, path.length)
+      path.push(cursor)
+      cursor = parentOf.get(cursor)
+    }
+    const entry = cursor === undefined ? undefined : onPath.get(cursor)
+    if (entry !== undefined) for (const id of path.slice(entry)) looped.add(id)
+    for (const id of path) settled.add(id)
+  }
+  return looped
 }
 
 export function parseCsvIssues(text: string): IssueImportParse {
   const parsed = parseCsv(text)
   const columns = resolveColumns(parsed.columns)
-  const rows: ImportedIssue[] = []
+  const identify = rowIdentity("csv")
+  const records: ParsedRecord[] = []
   const skipped: IssueImportParse["skipped"] = []
   parsed.rows.forEach((raw, index) => {
-    const row = rowFromObject(raw, columns, "csv", index)
-    if (row) rows.push(row)
+    const row = rowFromObject(raw, columns, identify)
+    if (row) records.push({ index, row, names: row.sourceId ? [row.sourceId] : [] })
     else skipped.push({ index, reason: "no-title" })
   })
-  linkParents(rows)
-  return { format: "csv", rows, skipped }
+  return finishRecords("csv", records, skipped)
 }
 
 export function parseJsonIssues(text: string): IssueImportParse {
@@ -264,7 +339,8 @@ export function parseJsonIssues(text: string): IssueImportParse {
     : data && typeof data === "object" && Array.isArray((data as { issues?: unknown }).issues)
       ? ((data as { issues: unknown[] }).issues as unknown[])
       : []
-  const rows: ImportedIssue[] = []
+  const identify = rowIdentity("json")
+  const records: ParsedRecord[] = []
   const skipped: IssueImportParse["skipped"] = []
   list.forEach((entry, index) => {
     if (!entry || typeof entry !== "object") {
@@ -272,23 +348,34 @@ export function parseJsonIssues(text: string): IssueImportParse {
       return
     }
     const raw = entry as Record<string, unknown>
-    // The tracker's own export nests nothing, but stores `assignee` as an
-    // actor and `parentId` as an id. Flatten both onto the column vocabulary.
+    // The tracker's own rows store `assignee` as an actor and `parentId` as an
+    // id. Flatten both onto the column vocabulary.
     const flat: Record<string, unknown> = { ...raw }
+    let executor: ImportedIssue["executor"]
     if (raw.assignee && typeof raw.assignee === "object") {
-      flat.assignee = (raw.assignee as { label?: string }).label
+      const { kind, id, label } = raw.assignee as { kind?: unknown; id?: unknown; label?: unknown }
+      const name = textOf(label)
+      if (kind === "agent" || kind === "team") {
+        delete flat.assignee
+        // Never a person of the same name: the work would look claimed.
+        executor = { kind, id: textOf(id) ?? "", ...(name ? { label: name } : {}) }
+      } else flat.assignee = name
     }
     if (typeof raw.parentId === "string") flat.parent = raw.parentId
-    if (typeof raw.identifier === "string") flat.id = raw.identifier
-    else if (typeof raw.id === "string") flat.id = raw.id
+    // A row can be named by its printed identifier or by its stored id.
+    const names = [raw.identifier, raw.id].map(textOf).filter((name) => name !== undefined)
+    if (names[0]) flat.id = names[0]
     if (Array.isArray(raw.labelNames)) flat.labels = raw.labelNames
-    const columns = resolveColumns(Object.keys(flat))
-    const row = rowFromObject(flat, columns, "json", index)
-    if (row) rows.push(row)
-    else skipped.push({ index, reason: "no-title" })
+    const row = rowFromObject(flat, resolveColumns(Object.keys(flat)), identify)
+    if (!row) {
+      skipped.push({ index, reason: "no-title" })
+      return
+    }
+    if (executor) row.executor = executor
+    if (row.sourceId) names.push(row.sourceId)
+    records.push({ index, row, names })
   })
-  linkParents(rows)
-  return { format: "json", rows, skipped }
+  return finishRecords("json", records, skipped)
 }
 
 const TASK_LINE = /^(\s*)[-*+]\s+\[( |x|X)\]\s+(.+?)\s*$/
@@ -302,17 +389,17 @@ const BULLET_LINE = /^(\s*)[-*+]\s+(?!\[)(.+?)\s*$/
  */
 export function parseMarkdownIssues(text: string): IssueImportParse {
   const rows: ImportedIssue[] = []
-  const skipped: IssueImportParse["skipped"] = []
+  const identify = rowIdentity("markdown")
   let heading: ImportedIssue | null = null
   const stack: Array<{ indent: number; row: ImportedIssue }> = []
   let last: ImportedIssue | null = null
 
-  text.split(/\r?\n/).forEach((line, index) => {
+  text.split(/\r?\n/).forEach((line) => {
     const headingMatch = HEADING_LINE.exec(line)
     if (headingMatch) {
       const title = headingMatch[2].trim()
       heading = {
-        externalId: stableRowId(["markdown", "heading", title, `${index}`]),
+        externalId: identify(["heading", title]),
         title,
         labels: [],
       }
@@ -328,7 +415,7 @@ export function parseMarkdownIssues(text: string): IssueImportParse {
       while (stack.length > 0 && stack[stack.length - 1].indent >= indent) stack.pop()
       const parent = stack[stack.length - 1]?.row ?? heading
       const row: ImportedIssue = {
-        externalId: stableRowId(["markdown", parent?.externalId, title]),
+        externalId: identify([parent?.externalId, title]),
         title,
         labels: [],
         ...(task[2] !== " " ? { status: "done" as const } : {}),
@@ -351,7 +438,7 @@ export function parseMarkdownIssues(text: string): IssueImportParse {
       }
     }
   })
-  return { format: "markdown", rows, skipped }
+  return { format: "markdown", rows, skipped: [], loops: [] }
 }
 
 /** Guess the format from the file name, then from the content. */

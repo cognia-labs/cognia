@@ -402,7 +402,7 @@ describe("IssueBoard", () => {
           active: { id: card.unifiedId },
           over: { id: "col:done" },
         })
-      ).toBe("board.dnd.denied:MERC-1")
+      ).toBe("board.dnd.denied:MERC-1,status.done")
     })
 
     it("announces a cancel", () => {

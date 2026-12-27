@@ -87,7 +87,8 @@ describe("parseCsvIssues", () => {
     expect(epic.dueDate).toBe(new Date(2026, 8, 6, 12).getTime())
     expect(child.parentExternalId).toBe(epic.externalId)
     expect(child.status).toBe("in_progress")
-    expect(orphan.parentExternalId).toBeUndefined()
+    // Not in this file; a former import may have created it.
+    expect(orphan.parentExternalId).toBe("id:merc-99")
     // Same file, same ids.
     expect(parseCsvIssues(csv).rows.map((row) => row.externalId)).toEqual(
       parsed.rows.map((row) => row.externalId)
@@ -128,6 +129,91 @@ describe("parseJsonIssues", () => {
 
   it("refuses text that is not JSON", () => {
     expect(() => parseJsonIssues("{oops")).toThrow(/JSON/)
+  })
+})
+
+describe("row identity", () => {
+  const ids = (parsed: { rows: { externalId: string }[] }) => parsed.rows.map((r) => r.externalId)
+
+  it("keeps a row the source names through a new title or place", () => {
+    expect(ids(parseCsvIssues("id,title\nP,New\nQ,Other"))).toEqual(
+      ids(parseCsvIssues("id,title\nQ,Other\nP,Old")).reverse()
+    )
+  })
+
+  it("tells equal rows of one file apart, and the same ones again next time", () => {
+    const md = "- [ ] deploy\n  first\n- [x] deploy\n  second"
+    const parsed = parseMarkdownIssues(md)
+    expect(new Set(ids(parsed)).size).toBe(2)
+    expect(ids(parseMarkdownIssues(md))).toEqual(ids(parsed))
+    expect(new Set(ids(parseCsvIssues("title\nA\nA"))).size).toBe(2)
+  })
+
+  it("does not rename every row under a line added above it", () => {
+    const body = "# Later\n- [ ] Dark mode"
+    expect(ids(parseMarkdownIssues(`- [ ] New\n${body}`)).slice(1)).toEqual(
+      ids(parseMarkdownIssues(body))
+    )
+    expect(ids(parseCsvIssues("title\nNew\nA")).slice(1)).toEqual(ids(parseCsvIssues("title\nA")))
+  })
+
+  it("reports the second row under one id instead of losing it", () => {
+    const parsed = parseCsvIssues("id,title\n1,A\n1,B")
+    expect(parsed.rows.map((r) => r.title)).toEqual(["A"])
+    expect(parsed.skipped).toEqual([{ index: 1, reason: "duplicate-id" }])
+  })
+})
+
+describe("relations", () => {
+  it("finds a parent by its stored id as well as its printed one", () => {
+    const parsed = parseJsonIssues(
+      JSON.stringify({
+        issues: [
+          { id: "iss_1", identifier: "MERC-1", title: "Parent" },
+          { id: "iss_2", identifier: "MERC-2", title: "By id", parentId: "iss_1" },
+          { id: "iss_3", identifier: "MERC-3", title: "By identifier", parentId: "MERC-1" },
+        ],
+      })
+    )
+    expect(parsed.rows.map((r) => r.parentExternalId)).toEqual([
+      undefined,
+      "id:merc-1",
+      "id:merc-1",
+    ])
+  })
+
+  it("keeps an agent or team as one, never as a person of that name", () => {
+    const [agent, team, person] = parseJsonIssues(
+      JSON.stringify([
+        { title: "A", assignee: { kind: "agent", id: "char_1", label: "Coder" } },
+        { title: "B", assignee: { kind: "team", id: "team_1" } },
+        { title: "C", assignee: { kind: "human", id: "usr_1", label: "Ada" } },
+      ])
+    ).rows
+    expect(agent.executor).toEqual({ kind: "agent", id: "char_1", label: "Coder" })
+    expect(agent.assigneeLabel).toBeUndefined()
+    expect(team.executor).toEqual({ kind: "team", id: "team_1" })
+    expect(person).toMatchObject({ assigneeLabel: "Ada" })
+    expect(person.executor).toBeUndefined()
+  })
+
+  it("reports the rows on a parent loop and leaves the rest of the tree alone", () => {
+    const parsed = parseCsvIssues(
+      "id,title,parent\nP,P,C\nC,C,P\nU,Under,C\nR,Root,\nK,Kid,R\nS,Self,S"
+    )
+    expect(parsed.loops).toEqual([
+      { index: 0, title: "P" },
+      { index: 1, title: "C" },
+      { index: 5, title: "Self" },
+    ])
+    expect(parsed.rows.map((r) => r.parentExternalId)).toEqual([
+      undefined,
+      undefined,
+      "id:c",
+      undefined,
+      "id:r",
+      undefined,
+    ])
   })
 })
 

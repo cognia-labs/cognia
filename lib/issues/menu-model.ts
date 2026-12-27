@@ -75,6 +75,18 @@ export function assigneeOptionsForItems(
     : assigneeOptions
 }
 
+/**
+ * The cycles that can plan work in one container: workspace-wide ones, and the
+ * container's own milestones. A container that does not exist yet has none of
+ * its own. Matches what the write accepts (`assertCycleHolds`).
+ */
+export function cyclesForProject<C extends Pick<IssueCycle, "issueProjectId">>(
+  cycles: readonly C[],
+  issueProjectId: string | undefined
+): C[] {
+  return cycles.filter((cycle) => !cycle.issueProjectId || cycle.issueProjectId === issueProjectId)
+}
+
 function entry(
   id: string,
   action: IssueBulkAction,
@@ -188,27 +200,20 @@ export function buildIssueMenuSections({
     },
     {
       id: "cycle",
-      // Only cycles the row may join: workspace-wide ones, and those bound to
-      // the row's own container. A milestone of another repository is not an
-      // option a menu should offer and then have the write refuse.
       entries:
         cycles.length === 0
           ? []
           : [
               entry("none", { kind: "cycle", cycleId: null }, item, running, !item.cycleId),
-              ...cycles
-                .filter(
-                  (cycle) => !cycle.issueProjectId || cycle.issueProjectId === item.issueProjectId
+              ...cyclesForProject(cycles, item.issueProjectId).map((cycle) =>
+                entry(
+                  cycle.id,
+                  { kind: "cycle", cycleId: cycle.id },
+                  item,
+                  running,
+                  item.cycleId === cycle.id
                 )
-                .map((cycle) =>
-                  entry(
-                    cycle.id,
-                    { kind: "cycle", cycleId: cycle.id },
-                    item,
-                    running,
-                    item.cycleId === cycle.id
-                  )
-                ),
+              ),
             ],
     },
   ]

@@ -1025,3 +1025,130 @@ describe("CreateIssuePage v4 — deeper AI", () => {
     )
   })
 })
+
+describe("the workspace a form belongs to", () => {
+  it("saves what was still waiting to be saved into the workspace it was typed in", async () => {
+    const props = baseProps({ issues: ISSUES })
+    const { rerender } = render(<CreateIssuePage {...props} />)
+    fireEvent.change(screen.getByTestId("create-issue-title"), { target: { value: "For w1" } })
+    rerender(<CreateIssuePage {...props} projectId="w2" />)
+    expect(JSON.parse(localStorage.getItem("issue-create-draft:v1:w1")!)).toMatchObject({
+      title: "For w1",
+    })
+    expect(screen.getByTestId("create-issue-title")).toHaveValue("")
+    await act(() => new Promise((resolve) => setTimeout(resolve, 450)))
+    expect(localStorage.getItem("issue-create-draft:v1:w2")).toBeNull()
+  })
+
+  it("opens nothing on the next board when a create finishes after the switch", async () => {
+    let finish!: (issue: { id: string }) => void
+    mockCreateIssue.mockReturnValue(new Promise((resolve) => (finish = resolve)))
+    const props = baseProps({ issues: ISSUES, onCreated: jest.fn() })
+    const { rerender } = render(<CreateIssuePage {...props} />)
+    fireEvent.change(screen.getByTestId("create-issue-title"), { target: { value: "For w1" } })
+    fireEvent.click(screen.getByTestId("create-issue-submit"))
+    rerender(<CreateIssuePage {...props} projectId="w2" />)
+    await act(async () => finish({ id: "iss_1" }))
+    expect(mockCreateIssue).toHaveBeenCalledWith(expect.objectContaining({ projectId: "w1" }))
+    expect(props.onCreated).not.toHaveBeenCalled()
+    expect(props.onOpenChange).not.toHaveBeenCalled()
+    expect(localStorage.getItem("issue-create-draft:v1:w1")).toBeNull()
+  })
+})
+
+describe("a generated text that comes back late", () => {
+  let reply!: (text: string) => void
+  beforeEach(() => {
+    mockComplete.mockReturnValue(new Promise((resolve) => (reply = resolve)))
+  })
+
+  async function ask(intent: string, fields: { title?: string; description?: string }) {
+    const user = userEvent.setup()
+    if (fields.title) {
+      fireEvent.change(screen.getByTestId("create-issue-title"), {
+        target: { value: fields.title },
+      })
+    }
+    if (fields.description) type(fields.description)
+    await user.click(screen.getByTestId("create-ai"))
+    await user.click(await screen.findByTestId(`create-ai-${intent}`))
+    await waitFor(() => expect(mockComplete).toHaveBeenCalled())
+  }
+  const type = (value: string) =>
+    fireEvent.change(screen.getByTestId("create-issue-description"), { target: { value } })
+
+  it("is offered beside text typed meanwhile, and adopting it can be undone", async () => {
+    render(<CreateIssuePage {...baseProps({ issues: ISSUES })} />)
+    await ask("improve", { description: "it broke" })
+    type("it broke, and here is how")
+    await act(async () => reply("## Better"))
+    expect(screen.getByTestId("create-issue-description")).toHaveValue("it broke, and here is how")
+    expect(screen.getByTestId("create-ai-suggestion")).toHaveTextContent("## Better")
+
+    fireEvent.click(screen.getByTestId("create-ai-suggestion-adopt"))
+    expect(screen.getByTestId("create-issue-description")).toHaveValue("## Better")
+    expect(screen.queryByTestId("create-ai-suggestion")).not.toBeInTheDocument()
+    const [, options] = mockToastSuccess.mock.calls.at(-1)!
+    act(() => options.action.onClick())
+    expect(screen.getByTestId("create-issue-description")).toHaveValue("it broke, and here is how")
+  })
+
+  it("adds a drafted description to notes started meanwhile", async () => {
+    render(<CreateIssuePage {...baseProps({ issues: ISSUES })} />)
+    await ask("draft", { title: "Fix login" })
+    type("My notes")
+    await act(async () => reply("Generated"))
+    fireEvent.click(screen.getByTestId("create-ai-suggestion-adopt"))
+    expect(screen.getByTestId("create-issue-description")).toHaveValue("My notes\n\nGenerated")
+  })
+
+  it("keeps a priority picked meanwhile", async () => {
+    render(<CreateIssuePage {...baseProps({ issues: ISSUES })} />)
+    await ask("suggest", { title: "Crash" })
+    fireEvent.change(screen.getByTestId("create-field-estimate"), { target: { value: "3" } })
+    await act(async () => reply('{"priority":null,"labels":["Bug"],"estimate":8}'))
+    expect(screen.getByTestId("create-field-estimate")).toHaveValue(3)
+  })
+
+  it("is dropped with the draft it was for", async () => {
+    const props = baseProps({ issues: ISSUES })
+    const { rerender } = render(<CreateIssuePage {...props} />)
+    await ask("improve", { description: "it broke" })
+    rerender(<CreateIssuePage {...props} open={false} />)
+    rerender(<CreateIssuePage {...props} />)
+    await act(async () => reply("## Better"))
+    expect(screen.getByTestId("create-issue-description")).toHaveValue("it broke")
+    expect(screen.queryByTestId("create-ai-suggestion")).not.toBeInTheDocument()
+    expect(screen.getByTestId("create-ai")).toBeEnabled()
+    expect(mockToastSuccess).not.toHaveBeenCalled()
+  })
+})
+
+describe("the cycle of a new issue", () => {
+  const MILESTONE: IssueCycle = {
+    ...CYCLES[0]!,
+    id: "ms2",
+    name: "v2",
+    kind: "milestone",
+    issueProjectId: "p2",
+  }
+
+  it("is only one the chosen container can take", async () => {
+    render(
+      <CreateIssuePage
+        {...baseProps({
+          issues: ISSUES,
+          projects: [PROJECT, { ...PROJECT, id: "p2", key: "VEN", name: "Venus" }],
+          cycles: [...CYCLES, MILESTONE],
+          cycleId: "ms2",
+        })}
+      />
+    )
+    expect(screen.getByTestId("create-field-cycle")).toHaveTextContent("planning.noCycle")
+    fireEvent.change(screen.getByTestId("create-issue-title"), { target: { value: "New" } })
+    fireEvent.click(screen.getByTestId("create-issue-submit"))
+    await waitFor(() => expect(mockCreateIssue).toHaveBeenCalled())
+    expect(mockCreateIssue.mock.calls[0]![0]).toMatchObject({ issueProjectId: "p1" })
+    expect(mockCreateIssue.mock.calls[0]![0]).not.toHaveProperty("cycleId")
+  })
+})

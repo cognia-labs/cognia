@@ -17,11 +17,18 @@
  */
 
 import { listIssueProjects } from "@/lib/db/issue-projects"
+import { getAllProjects } from "@/lib/db/projects"
 import { runWorkspaceGithubSync, type RunWorkspaceGithubSyncResult } from "@/lib/issues/sync-runner"
 import { issueSyncTarget, type reconcileBinding } from "./engine"
 import { getIssueSyncRegistry, type IssueSyncRegistry } from "./registry"
 import type { IssueSyncBinding, IssueSyncFailure, ReconcileOutcome } from "./types"
 import { IssueSyncOutcomeError } from "./types"
+import {
+  remoteContainerId,
+  remoteContainerOwners,
+  unownedSyncBindings,
+  type UnownedSyncBinding,
+} from "./bindings"
 import { resolvePluginSyncBindings } from "./plugin-resources"
 import { reconcileIssueSyncRegistrations, runRegisteredIssueSync } from "./runtime"
 
@@ -37,12 +44,19 @@ export interface RunWorkspaceIssueSyncInput {
   full?: boolean
 }
 
+/** An unowned binding with the owner's workspace name when that is another workspace. */
+export interface ReportedUnownedBinding extends UnownedSyncBinding {
+  workspaceName?: string
+}
+
 export interface RunWorkspaceIssueSyncResult {
   /** Mirror bindings plus provider bindings considered. Zero means nothing is bound. */
   bindingCount: number
   mirror: RunWorkspaceGithubSyncResult
   outcomes: ReconcileOutcome[]
   failures: IssueSyncFailure[]
+  /** Bindings in scope that do not run: another project owns their remote container. */
+  unowned: ReportedUnownedBinding[]
 }
 
 export interface RunWorkspaceIssueSyncDeps {
@@ -52,20 +66,44 @@ export interface RunWorkspaceIssueSyncDeps {
   listContainers?: typeof listIssueProjects
 }
 
-/** Every provider binding in scope, in provider registration order. */
+/**
+ * Every provider binding in scope that owns its remote container, in provider
+ * registration order.
+ */
 export async function resolveWorkspaceSyncBindings(
   projectId?: string,
   registry: IssueSyncRegistry = getIssueSyncRegistry(),
   listContainers: typeof listIssueProjects = listIssueProjects
 ): Promise<IssueSyncBinding[]> {
-  const containers = await listContainers(projectId === undefined ? {} : { projectId })
+  // Ownership is install-wide, so the read is too, whatever the scope.
+  const containers = await listContainers({})
+  const owners = remoteContainerOwners(containers, registry)
   return [
     ...registry
       .list()
       .filter((provider) => !provider.id.startsWith("plugin:"))
       .flatMap((provider) => provider.resolveBindings(containers)),
     ...resolvePluginSyncBindings(containers, registry),
-  ]
+  ].filter((binding) => {
+    if (projectId !== undefined && binding.projectId !== projectId) return false
+    const id = remoteContainerId(binding.resource, registry)
+    const owner = id === undefined ? undefined : owners.get(id)
+    return !owner || owner.id === binding.issueProjectId
+  })
+}
+
+async function reportUnownedBindings(
+  bindings: UnownedSyncBinding[]
+): Promise<ReportedUnownedBinding[]> {
+  if (bindings.length === 0) return []
+  const names = new Map((await getAllProjects()).map((workspace) => [workspace.id, workspace.name]))
+  return bindings.map((binding) => {
+    const name =
+      binding.owner.projectId === binding.projectId
+        ? undefined
+        : (names.get(binding.owner.projectId) ?? binding.owner.projectId)
+    return name === undefined ? binding : { ...binding, workspaceName: name }
+  })
 }
 
 export async function runWorkspaceIssueSync(
@@ -74,9 +112,10 @@ export async function runWorkspaceIssueSync(
 ): Promise<RunWorkspaceIssueSyncResult> {
   const registry = deps.registry ?? getIssueSyncRegistry()
   const runMirror = deps.runMirror ?? runWorkspaceGithubSync
+  const listContainers = deps.listContainers ?? listIssueProjects
   const runtime = {
     registry,
-    importBindings: () => resolveWorkspaceSyncBindings(undefined, registry, deps.listContainers),
+    importBindings: () => resolveWorkspaceSyncBindings(undefined, registry, listContainers),
   }
 
   const mirror =
@@ -141,5 +180,10 @@ export async function runWorkspaceIssueSync(
     }
   }
 
-  return { bindingCount: mirror.repoCount + bindings.length, mirror, outcomes, failures }
+  const unowned = await reportUnownedBindings(
+    unownedSyncBindings(await listContainers({}), registry).filter(
+      (binding) => input.projectId === undefined || binding.projectId === input.projectId
+    )
+  )
+  return { bindingCount: mirror.repoCount + bindings.length, mirror, outcomes, failures, unowned }
 }

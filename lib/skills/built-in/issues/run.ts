@@ -14,7 +14,13 @@ import { registerBuiltInSkill } from "../registry"
 import { resolveBuiltInSkillRunScope } from "../context"
 import type { BuiltInSkill } from "../types"
 import { buildConfirmSurface } from "../_shared/confirm-surface"
-import { issueRefSchema, resolveIssue, resolveIssueActor, resolveWorkspaceId } from "./_core"
+import {
+  issueRefSchema,
+  issueRunOriginOf,
+  resolveIssue,
+  resolveIssueActor,
+  resolveWorkspaceId,
+} from "./_core"
 
 const schema = z.object({
   issue: issueRefSchema,
@@ -49,7 +55,7 @@ const skill: BuiltInSkill<typeof schema> = {
     const credentialContext = { sessionId: scope.sessionId, executionRunId: scope.runId ?? "" }
     const { listIssueRunOptions, startIssueRun, IssueRunRefusedError } =
       await import("@/lib/issues/run/registry")
-    const origin = ctx.imBinding ? "im" : "interactive"
+    const origin = issueRunOriginOf(ctx)
     const options = await listIssueRunOptions(issue.id, undefined, origin, credentialContext)
     const accepting = options.filter((option) => option.verdict.ok)
 

@@ -40,6 +40,7 @@ import {
 } from "@/lib/db/issues"
 import { canMoveIssue, isAcceptancePending, type IssueMoveDenial } from "./state-machine"
 import { collabActorRefusal } from "./collab-actor"
+import { completionDenial } from "./completion-verdict"
 import type { CollabActorRefusal } from "@/types/issues/collab"
 import type { IssueActor, IssueActorKind } from "@cognia/plugin-contract/types/issues/index"
 import type { IssueSourceMutation, UnifiedIssueItem } from "@/types/issues/unified"
@@ -53,6 +54,16 @@ export type {
   IssueBulkAction,
   IssueBulkOutcome,
 } from "@cognia/plugin-contract/lib/issues/bulk-actions"
+
+/**
+ * What one action did to a selection. `applied` counts rows this device wrote;
+ * `queued` counts edits handed to a source that sends them later and may still
+ * refuse them, which is not the same promise. A row that was gone by the time
+ * its transaction ran is `skipped`: nothing was written.
+ */
+export interface IssueBulkReport extends IssueBulkOutcome {
+  queued: number
+}
 
 /** Which capability bit an action needs. */
 function requiredCapability(action: IssueBulkAction): keyof UnifiedIssueItem["capabilities"] {
@@ -123,6 +134,14 @@ export interface BulkActionContext {
    * without one (a menu drawn for the person using it) reads as a person.
    */
   actorKind?: IssueActorKind
+  /**
+   * Cycle id to the container it is a milestone of, or `undefined` for a
+   * workspace-wide cycle. With it, a cycle that cannot plan a row's container
+   * is refused here instead of by the write.
+   */
+  cycleProjects?: ReadonlyMap<string, string | undefined>
+  /** The revision a text edit started from (`UnifiedIssueItem.revision`). */
+  baseRevision?: number
 }
 
 export type BulkActionVerdict =
@@ -130,6 +149,8 @@ export type BulkActionVerdict =
   | { ok: false; reason: IssueMoveDenial }
   /** A shared row's assignee the collaboration plane cannot name (ADR-0149 §10). */
   | { ok: false; reason: "collab-actor"; refusal: CollabActorRefusal }
+  /** A milestone of another container (`assertCycleHolds`). */
+  | { ok: false; reason: "cycle-project" }
 
 /**
  * May this action run on this item? Pure, and exported so the toolbar can grey
@@ -145,6 +166,17 @@ export function canApplyBulkAction(
   const capability = requiredCapability(action)
   if (!item.capabilities[capability]) {
     return { ok: false, reason: "federated-read-only" }
+  }
+  // `canEdit` says a source takes edits, not that it stores every field.
+  if (item.kind !== "local" && !toSourceMutation(action)) {
+    return { ok: false, reason: "federated-read-only" }
+  }
+
+  if (action.kind === "cycle" && action.cycleId !== null) {
+    const container = context.cycleProjects?.get(action.cycleId)
+    if (container && container !== item.issueProjectId) {
+      return { ok: false, reason: "cycle-project" }
+    }
   }
 
   if (action.kind === "status") {
@@ -187,7 +219,12 @@ export function countApplicableItems(
   )
 }
 
-async function applyOne(sourceId: string, action: IssueBulkAction, by: IssueActor): Promise<void> {
+/** Whether the write landed; `false` means the issue was gone. Throws when it failed. */
+async function applyOne(
+  sourceId: string,
+  action: IssueBulkAction,
+  by: IssueActor
+): Promise<boolean> {
   switch (action.kind) {
     case "status": {
       const denial = await moveIssue({
@@ -196,67 +233,49 @@ async function applyOne(sourceId: string, action: IssueBulkAction, by: IssueActo
         by,
         ...(action.overrideReason ? { overrideReason: action.overrideReason } : {}),
       })
+      if (denial === "issue-not-found") return false
       // The guard already passed; anything left is a genuine write failure.
-      if (denial && denial !== "issue-not-found") throw new Error(denial)
-      return
+      if (denial) throw new Error(denial)
+      return true
     }
     case "priority":
-      await updateIssue(sourceId, { priority: action.to }, by)
-      return
+      return updateIssue(sourceId, { priority: action.to }, by)
     case "title":
-      await updateIssue(sourceId, { title: action.to }, by)
-      return
+      return updateIssue(sourceId, { title: action.to }, by)
     case "description":
-      await updateIssue(sourceId, { description: action.to }, by)
-      return
+      return updateIssue(sourceId, { description: action.to }, by)
     case "assignee":
-      await setIssueAssignee(sourceId, action.to, by)
-      return
+      return setIssueAssignee(sourceId, action.to, by)
     case "addLabel":
-      await addIssueLabel(sourceId, action.labelId, by)
-      return
+      return addIssueLabel(sourceId, action.labelId, by)
     case "removeLabel":
-      await removeIssueLabel(sourceId, action.labelId, by)
-      return
+      return removeIssueLabel(sourceId, action.labelId, by)
     case "project":
-      await moveIssueToProject(sourceId, action.issueProjectId, by)
-      return
+      return moveIssueToProject(sourceId, action.issueProjectId, by)
     case "cycle":
-      await setIssueCycle(sourceId, action.cycleId, by)
-      return
+      return setIssueCycle(sourceId, action.cycleId, by)
     case "dueDate":
-      await setIssueDueDate(sourceId, action.to, by)
-      return
+      return setIssueDueDate(sourceId, action.to, by)
     case "estimate":
-      await setIssueEstimate(sourceId, action.to, by)
-      return
+      return setIssueEstimate(sourceId, action.to, by)
     case "stage":
-      await setIssueStage(sourceId, action.to, by)
-      return
+      return setIssueStage(sourceId, action.to, by)
     case "triage":
-      await setIssueTriage(sourceId, action.to, by)
-      return
+      return setIssueTriage(sourceId, action.to, by)
     case "parent":
-      await setIssueParent(sourceId, action.parentId, by)
-      return
+      return setIssueParent(sourceId, action.parentId, by)
     case "addBlocker":
-      await addIssueBlocker(sourceId, action.blockerId, by)
-      return
+      return addIssueBlocker(sourceId, action.blockerId, by)
     case "removeBlocker":
-      await removeIssueBlocker(sourceId, action.blockerId, by)
-      return
+      return removeIssueBlocker(sourceId, action.blockerId, by)
     case "linkExternal":
-      await linkIssueExternal(sourceId, action.ref, by)
-      return
+      return linkIssueExternal(sourceId, action.ref, by)
     case "unlinkExternal":
-      await unlinkIssueExternal(sourceId, action.ref, by)
-      return
+      return unlinkIssueExternal(sourceId, action.ref, by)
     case "comment":
-      await addIssueComment(sourceId, action.body, by)
-      return
+      return addIssueComment(sourceId, action.body, by)
     case "delete":
-      await deleteIssue(sourceId)
-      return
+      return deleteIssue(sourceId)
   }
 }
 
@@ -274,8 +293,9 @@ export async function applyIssueBulkAction(
   by: IssueActor,
   runningIds: ReadonlySet<string> = new Set(),
   context: BulkActionContext = {}
-): Promise<IssueBulkOutcome> {
+): Promise<IssueBulkReport> {
   let applied = 0
+  let queued = 0
   let skipped = 0
   let failed = 0
   let reason: IssueMoveDenial | undefined
@@ -285,9 +305,11 @@ export async function applyIssueBulkAction(
     const verdict = canApplyBulkAction(item, action, runningIds.has(item.unifiedId), gate)
     if (!verdict.ok) {
       skipped += 1
-      // The outcome's reason names a state-machine denial; a shared-actor
-      // refusal is counted as a skip and explained where the actor is picked.
-      if (verdict.reason !== "collab-actor") reason ??= verdict.reason
+      // The outcome's reason names a state-machine denial; the other refusals
+      // are counted as skips and explained where the value is picked.
+      if (verdict.reason !== "collab-actor" && verdict.reason !== "cycle-project") {
+        reason ??= verdict.reason
+      }
       continue
     }
     const parsed = parseUnifiedIssueId(item.unifiedId)
@@ -298,19 +320,32 @@ export async function applyIssueBulkAction(
     }
     try {
       if (parsed.kind === "local") {
-        await applyOne(parsed.sourceId, action, by)
+        const denial =
+          action.kind === "status" && (await completionDenial(parsed.sourceId, action.to, by))
+        if (denial) {
+          skipped += 1
+          reason ??= denial
+          continue
+        }
+        if (await applyOne(parsed.sourceId, action, by)) applied += 1
+        else skipped += 1
       } else {
         const source = getIssueSourceRegistry().getSource(parsed.kind)
         const mutation = toSourceMutation(action)
         if (!source?.mutate || !mutation) throw new Error("issue source is read-only")
-        await source.mutate(parsed.sourceId, mutation, by)
+        await source.mutate(
+          parsed.sourceId,
+          mutation,
+          by,
+          context.baseRevision === undefined ? undefined : { baseRevision: context.baseRevision }
+        )
+        queued += 1
       }
-      applied += 1
     } catch {
       // One bad row must not abandon the rest of the selection.
       failed += 1
     }
   }
 
-  return { applied, skipped, failed, ...(reason ? { reason } : {}) }
+  return { applied, queued, skipped, failed, ...(reason ? { reason } : {}) }
 }

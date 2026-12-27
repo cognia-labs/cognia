@@ -16,6 +16,8 @@ import {
   ensureIssueLabels,
   fieldValuesDiffer,
   localFieldValue,
+  remoteAssigneeActor,
+  remoteAssigneeOf,
   remoteFieldValue,
 } from "./apply"
 import type { RemoteIssue } from "./types"
@@ -43,7 +45,11 @@ function make(over: Partial<Parameters<typeof createIssue>[0]> = {}) {
   })
 }
 
-const noContext = { labelsById: new Map(), cycleExternalIdOf: () => undefined }
+const noContext = {
+  providerId: "github",
+  labelsById: new Map(),
+  cycleExternalIdOf: () => undefined,
+}
 
 it("does not create labels or mutate an issue for an aborted provider lifetime", async () => {
   const signal = AbortSignal.abort()
@@ -74,7 +80,11 @@ describe("remoteFieldValue / localFieldValue / fieldValuesDiffer", () => {
 
     const bug = await createLabel({ scope: "issue", name: "b" })
     const issue = await make({ labelIds: [bug.id], cycleId: undefined })
-    const context = { labelsById: new Map([[bug.id, bug]]), cycleExternalIdOf: () => "m/1" }
+    const context = {
+      providerId: "github",
+      labelsById: new Map([[bug.id, bug]]),
+      cycleExternalIdOf: () => "m/1",
+    }
     expect(localFieldValue(issue, "labels", context)).toEqual(["b"])
     expect(localFieldValue(issue, "description", context)).toBeNull()
     expect(localFieldValue(issue, "assignee", context)).toBeNull()
@@ -84,6 +94,33 @@ describe("remoteFieldValue / localFieldValue / fieldValuesDiffer", () => {
     expect(fieldValuesDiffer(["a"], ["a", "b"])).toBe(true)
     expect(fieldValuesDiffer(null, "x")).toBe(true)
     expect(fieldValuesDiffer(3, 3)).toBe(false)
+    expect(fieldValuesDiffer(["Bug", "ui"], ["UI", "bug"])).toBe(false)
+  })
+
+  it("names an assignee only by the identity its provider gave it", () => {
+    expect(remoteAssigneeOf(remoteAssigneeActor("github", "octocat"), "github")).toBe("octocat")
+    expect(remoteAssigneeOf(undefined, "github")).toBeNull()
+    for (const actor of [
+      { kind: "human" },
+      { kind: "human", label: "octocat" },
+      { kind: "human", id: "octocat", label: "octocat" },
+      { kind: "human", id: "github:" },
+      { kind: "agent", id: "github:octocat", label: "octocat" },
+      { kind: "team", id: "t1", label: "octocat" },
+      remoteAssigneeActor("lark-task", "octocat"),
+    ] satisfies IssueActor[]) {
+      expect(remoteAssigneeOf(actor, "github")).toBeUndefined()
+    }
+  })
+
+  it("tells a value only this board has from an explicit nothing", async () => {
+    const cycle = await createIssueCycle({ projectId: "w1", kind: "cycle", name: "Local" })
+    const issue = await make({ assignee: { kind: "agent", id: "c1" }, cycleId: cycle.id })
+    expect(localFieldValue(issue, "assignee", noContext)).toBeUndefined()
+    expect(localFieldValue(issue, "cycle", noContext)).toBeUndefined()
+    const cleared = await make()
+    expect(localFieldValue(cleared, "assignee", noContext)).toBeNull()
+    expect(localFieldValue(cleared, "cycle", noContext)).toBeNull()
   })
 })
 
@@ -163,11 +200,23 @@ describe("applyRemoteField", () => {
     ).toBeNull()
   })
 
+  it("refuses a cycle this board has no row for instead of clearing the one it has", async () => {
+    const cycle = await createIssueCycle({ projectId: "w1", kind: "cycle", name: "Kept" })
+    const issue = await make({ cycleId: cycle.id })
+    expect(
+      await applyRemoteField(issue, "cycle", "o/r/milestone/9", SYNC, {
+        cycleIdOf: () => undefined,
+      })
+    ).toBe("cycle-not-found")
+    expect((await getIssue(issue.id))!.cycleId).toBe(cycle.id)
+    expect(await applyRemoteField(issue, "cycle", null, SYNC)).toBeNull()
+    expect((await getIssue(issue.id))!.cycleId).toBeUndefined()
+  })
+
   it("can write without recording, for a person's conflict resolution", async () => {
     const issue = await make()
     await applyRemoteField(issue, "title", "Kept", HUMAN, { record: false })
     const kinds = (await listIssueEvents({ issueId: issue.id })).map((e) => e.kind)
     expect(kinds).toEqual(["created", "title_changed"])
-    void noContext
   })
 })

@@ -18,6 +18,7 @@ import { statusCategoryOf } from "@cognia/plugin-contract/types/issues/index"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 import { FULL_ISSUE_CAPABILITIES, READ_ONLY_ISSUE_CAPABILITIES } from "@/types/issues/unified"
 import type { LabelRow } from "@/types/labels"
+import { IssueContextMenu } from "../issue-context-menu"
 import { IssueRow } from "./issue-row"
 
 function item(over: Partial<UnifiedIssueItem> = {}): UnifiedIssueItem {
@@ -65,6 +66,30 @@ function renderRow(over: Partial<React.ComponentProps<typeof IssueRow>> = {}) {
 }
 
 describe("IssueRow", () => {
+  it("opens the context menu it is wrapped in", () => {
+    render(
+      <IssueContextMenu
+        item={item()}
+        labels={[]}
+        projects={[]}
+        assigneeOptions={[]}
+        onAction={jest.fn()}
+      >
+        <IssueRow
+          item={item()}
+          density="comfortable"
+          selected={false}
+          checked={false}
+          cursored={false}
+          onOpen={jest.fn()}
+          onToggleCheck={jest.fn()}
+        />
+      </IssueContextMenu>
+    )
+    fireEvent.contextMenu(screen.getByTestId("issue-row-local:i1"))
+    expect(screen.getByTestId("issue-context-status")).toBeInTheDocument()
+  })
+
   it("hands its plugin markers the issue's ids and labels", () => {
     renderRow({ item: item({ kind: "github", sourceId: "acme/app#4", identifier: "acme/app#4" }) })
     expect(screen.getByTestId("plugin-slot-issue.card.badges")).toBeInTheDocument()

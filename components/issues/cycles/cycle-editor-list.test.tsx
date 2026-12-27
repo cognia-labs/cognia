@@ -125,6 +125,15 @@ describe("CycleEditorList", () => {
     expect(mockUpdate).toHaveBeenCalledWith("c1", { startsAt: null })
   })
 
+  it("stores the picked day as a calendar date, and shows a synced one as its own day", async () => {
+    const user = userEvent.setup()
+    renderList({ cycles: [{ ...cycle, startsAt: Date.UTC(2026, 0, 5, 23, 59) }] })
+    expect(screen.getByTestId("manage-cycles-starts-c1")).toHaveTextContent("5")
+    await user.click(screen.getByTestId("manage-cycles-starts-c1"))
+    await user.click(await screen.findByRole("button", { name: /January 12/ }))
+    expect(mockUpdate).toHaveBeenCalledWith("c1", { startsAt: Date.UTC(2026, 0, 12) })
+  })
+
   it("changes the row scope through the select", async () => {
     const user = userEvent.setup()
     renderList({

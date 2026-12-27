@@ -133,18 +133,19 @@ describe("IssueSourceRegistry.subscribeAll", () => {
     expect(local.queries).toEqual([{ projectId: "w1", issueProjectId: "p1" }])
   })
 
-  it("waits for every source before the first snapshot, then merges sorted", () => {
+  it("delivers the rows it has while a slower source is still loading", () => {
     const registry = createIssueSourceRegistry()
     const local = stubSource("local", [item("local", "b", 1)])
     const github = stubSource("github")
     registry.register(local)
     registry.register(github)
     const seen = watch(registry)
-    expect(seen.snapshots).toEqual([])
+    expect(seen.snapshots).toHaveLength(1)
+    expect(seen.snapshots[0]).toMatchObject({ loading: ["github"], errors: [] })
+    expect(seen.ids()).toEqual(["local:b"])
 
     github.push([item("github", "a", 0)])
-    expect(seen.snapshots).toHaveLength(1)
-    expect(seen.snapshots[0]!.errors).toEqual([])
+    expect(seen.snapshots.at(-1)).toMatchObject({ loading: [], errors: [] })
     expect(seen.ids()).toEqual(["github:a", "local:b"])
   })
 
@@ -164,7 +165,7 @@ describe("IssueSourceRegistry.subscribeAll", () => {
 
   it("delivers an empty snapshot when nothing is registered", () => {
     const seen = watch(createIssueSourceRegistry())
-    expect(seen.snapshots).toEqual([{ items: [], errors: [] }])
+    expect(seen.snapshots).toEqual([{ items: [], loading: [], errors: [] }])
   })
 
   it("subscribes a source registered after the board did, and drops a removed one", () => {
@@ -206,9 +207,22 @@ describe("IssueSourceRegistry.subscribeAll", () => {
     expect(seen.ids()).toEqual(["local:kept"])
     expect(seen.snapshots.at(-1)!.errors).toEqual([{ kind: "github", error: boom }])
 
+    expect(seen.snapshots.at(-1)!.loading).toEqual([])
+
     github.push([item("github", "back")])
     expect(seen.snapshots.at(-1)!.errors).toEqual([])
     expect(seen.ids()).toEqual(["github:back", "local:kept"])
+  })
+
+  it("keeps the rows a source delivered before its read failed", () => {
+    const registry = createIssueSourceRegistry()
+    const github = stubSource("github", [item("github", "known")])
+    registry.register(github)
+    const seen = watch(registry)
+    const boom = new Error("read failed")
+    github.fail(boom)
+    expect(seen.ids()).toEqual(["github:known"])
+    expect(seen.snapshots.at(-1)!.errors).toEqual([{ kind: "github", error: boom }])
   })
 
   it("reports every failing source, including one whose subscribe throws", () => {

@@ -12,7 +12,7 @@
  */
 
 import { ExternalLinkIcon, XIcon } from "lucide-react"
-import { useMemo, useSyncExternalStore } from "react"
+import { useCallback, useMemo, useSyncExternalStore } from "react"
 import {
   getIssueSyncRegistry,
   getIssueSyncProvidersRevision,
@@ -31,7 +31,7 @@ import {
   blockedIssues,
   blockerRows,
   childIssues,
-  wouldCreateParentLoop,
+  issueAndDescendants,
 } from "@/lib/issues/planning-hints"
 import { ISSUE_STAGE_MAX, isIssueStage } from "@cognia/plugin-contract/types/issues/index"
 import type { IssueCycle, IssueExternalRef } from "@cognia/plugin-contract/types/issues/index"
@@ -93,20 +93,6 @@ export function IssuePlanningSection({
     () => new Map(locals.map((candidate) => [candidate.sourceId, candidate])),
     [locals]
   )
-  const relationRows = useMemo(
-    () =>
-      new Map(
-        locals.map((candidate) => [
-          candidate.sourceId,
-          {
-            id: candidate.sourceId,
-            ...(candidate.parentId ? { parentId: candidate.parentId } : {}),
-          },
-        ])
-      ),
-    [locals]
-  )
-
   const parent = item.parentId ? byLocalId.get(item.parentId) : undefined
   // Relations are keyed by the local id, so the reads take local rows only.
   const children = useMemo(() => (localId ? childIssues(localId, locals) : []), [locals, localId])
@@ -114,33 +100,27 @@ export function IssuePlanningSection({
   const blocks = useMemo(() => (localId ? blockedIssues(localId, locals) : []), [locals, localId])
   const cycle = item.cycleId ? cycles.find((candidate) => candidate.id === item.cycleId) : undefined
 
-  const parentCandidates: IssuePickerCandidate[] = useMemo(
-    () =>
+  /** Every other local issue, as a picker reads them when it opens. */
+  const candidatesExcept = useCallback(
+    (refused: ReadonlySet<string>): IssuePickerCandidate[] =>
       locals
         .filter((candidate) => candidate.sourceId !== localId)
-        .map((candidate) => ({
-          id: candidate.sourceId,
-          identifier: candidate.identifier,
-          title: candidate.title,
-          status: candidate.status,
-          disabled: localId
-            ? wouldCreateParentLoop(localId, candidate.sourceId, relationRows)
-            : false,
+        .map(({ sourceId, identifier, title, status }) => ({
+          id: sourceId,
+          identifier,
+          title,
+          status,
+          disabled: refused.has(sourceId),
         })),
-    [locals, localId, relationRows]
+    [locals, localId]
   )
-  const blockerCandidates: IssuePickerCandidate[] = useMemo(
-    () =>
-      locals
-        .filter((candidate) => candidate.sourceId !== localId)
-        .map((candidate) => ({
-          id: candidate.sourceId,
-          identifier: candidate.identifier,
-          title: candidate.title,
-          status: candidate.status,
-          disabled: (item.blockedBy ?? []).includes(candidate.sourceId),
-        })),
-    [locals, localId, item.blockedBy]
+  const parentCandidates = useCallback(
+    () => candidatesExcept(localId ? issueAndDescendants(localId, locals) : new Set()),
+    [candidatesExcept, localId, locals]
+  )
+  const blockerCandidates = useCallback(
+    () => candidatesExcept(new Set(item.blockedBy)),
+    [candidatesExcept, item.blockedBy]
   )
 
   const refs: readonly IssueExternalRef[] = item.externalRefs ?? []

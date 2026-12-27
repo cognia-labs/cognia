@@ -14,7 +14,7 @@
  * carries `scope: "all"` plus a concrete filter.
  */
 
-import type { UnifiedIssueItem } from "@/types/issues/unified"
+import type { IssueSourceKind, UnifiedIssueItem } from "@/types/issues/unified"
 import {
   actorKey,
   EMPTY_ISSUE_FILTER,
@@ -22,7 +22,7 @@ import {
   type IssueGroupBy,
   type IssueGroupOrder,
 } from "./board-model"
-import type { IssueStatus } from "@cognia/plugin-contract/types/issues/index"
+import type { IssueActor, IssueStatus } from "@cognia/plugin-contract/types/issues/index"
 import { priorityRank } from "@cognia/plugin-contract/types/issues/index"
 
 /** Dynamic membership rule, resolved against the viewer. */
@@ -47,10 +47,18 @@ export interface IssueViewDefinition {
   builtin: boolean
 }
 
-/** Who is looking. Built from the account + the agent/team rosters. */
+/**
+ * Who is looking. Built from the account + the agent/team rosters. The same
+ * person has a different identity in each source, so "me" is decided per row,
+ * by the source it came from.
+ */
 export interface IssueViewerContext {
   /** `actorKey` for the local human, i.e. `"human:self"`. */
   selfKey: string
+  /** The signed-in person's `usr_…`: who they are on a shared row. */
+  collabUserId?: string | null
+  /** Logins of the GitHub accounts linked on this device: who they are on a row GitHub filled in. */
+  githubLogins?: readonly string[]
   /** `actorKey`s of every agent and team the viewer owns. */
   agentKeys: readonly string[]
 }
@@ -108,6 +116,26 @@ export function findIssueView(id: string): IssueViewDefinition | undefined {
   return BUILTIN_ISSUE_VIEWS.find((view) => view.id === id)
 }
 
+/** How a GitHub login is written as an actor id (`remoteAssigneeActor`). */
+const GITHUB_ACTOR_PREFIX = "github:"
+
+/** Is this actor the person looking, on a row of this source? */
+function isViewer(
+  kind: IssueSourceKind,
+  actor: IssueActor | undefined,
+  viewer: IssueViewerContext
+): boolean {
+  if (actor?.kind !== "human") return false
+  const id = actor.id?.trim()
+  // A shared row names every person by `usr_…`; no local identity counts there.
+  if (kind === "collab") return Boolean(id) && id === viewer.collabUserId
+  if (id?.startsWith(GITHUB_ACTOR_PREFIX)) {
+    const login = id.slice(GITHUB_ACTOR_PREFIX.length).toLowerCase()
+    return (viewer.githubLogins ?? []).some((candidate) => candidate.toLowerCase() === login)
+  }
+  return actorKey(actor) === viewer.selfKey
+}
+
 /** Does this item belong to the view's dynamic scope? */
 export function matchesViewScope(
   item: UnifiedIssueItem,
@@ -118,9 +146,9 @@ export function matchesViewScope(
     case "all":
       return true
     case "assigned-to-me":
-      return actorKey(item.assignee) === viewer.selfKey
+      return isViewer(item.kind, item.assignee, viewer)
     case "created-by-me":
-      return actorKey(item.createdBy) === viewer.selfKey
+      return isViewer(item.kind, item.createdBy, viewer)
     case "my-agents": {
       const key = actorKey(item.assignee)
       return key !== null && viewer.agentKeys.includes(key)
@@ -137,6 +165,11 @@ export function applyViewScope(
   return items.filter((item) => matchesViewScope(item, scope, viewer))
 }
 
+/** How groups order their items under `sort`: the board's drag order only for `manual`. */
+export function issueGroupOrderFor(sort: IssueSortMode): IssueGroupOrder {
+  return sort === "manual" ? "manual" : "given"
+}
+
 /**
  * Sort a flat list. `manual` is a no-op here — manual order is applied per
  * column by `sortIssueColumn`, because dragging is only meaningful within a
@@ -144,11 +177,6 @@ export function applyViewScope(
  * Any other sort is kept inside each group: pass {@link issueGroupOrderFor}'s
  * answer to `buildIssueGroups` / `buildIssueColumns`.
  */
-/** How groups order their items under `sort`: the board's drag order only for `manual`. */
-export function issueGroupOrderFor(sort: IssueSortMode): IssueGroupOrder {
-  return sort === "manual" ? "manual" : "given"
-}
-
 export function applyIssueSort(
   items: readonly UnifiedIssueItem[],
   sort: IssueSortMode
@@ -193,6 +221,12 @@ export const DEFAULT_ISSUE_LIST_DENSITY: IssueListDensity = "comfortable"
  * (`created` opens as a list, `my-agents` groups by assignee), so a single
  * global override set would silently fight whichever view you switch to next.
  */
+/**
+ * The part of a view's filter that names rows of one workspace. Remembered per
+ * workspace; everything else about a view is shared between them.
+ */
+export type IssueEntityFilter = Partial<Pick<IssueBoardFilter, "issueProjectIds" | "cycleIds">>
+
 export interface IssueViewPreferences {
   filter: IssueBoardFilter
   sort: IssueSortMode
@@ -225,10 +259,17 @@ export const EMPTY_COLUMN_COLLAPSE: Readonly<Partial<Record<IssueStatus, boolean
  */
 export function resolveIssueViewPreferences(
   view: IssueViewDefinition,
-  overrides?: Partial<IssueViewPreferences>
+  overrides?: Partial<IssueViewPreferences>,
+  entities: IssueEntityFilter = {}
 ): IssueViewPreferences {
   return {
-    filter: overrides?.filter ?? view.filter,
+    // Containers and cycles come from the open workspace, never from the shared
+    // override: another workspace's ids match nothing here.
+    filter: {
+      ...(overrides?.filter ?? view.filter),
+      issueProjectIds: entities.issueProjectIds ?? view.filter.issueProjectIds,
+      cycleIds: entities.cycleIds ?? view.filter.cycleIds ?? [],
+    },
     sort: overrides?.sort ?? view.sort,
     groupBy: overrides?.groupBy ?? view.groupBy,
     layout: overrides?.layout ?? view.layout,

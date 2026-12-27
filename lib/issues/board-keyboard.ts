@@ -1,5 +1,6 @@
 /**
- * Keyboard navigation for a kanban board's drag.
+ * Drag geometry for a kanban board: keyboard movement, and which target a
+ * dragged card is over.
  *
  * dnd-kit's `sortableKeyboardCoordinates` assumes one sortable list. This board
  * is six of them side by side, with a tall column droppable wrapping each — and
@@ -94,4 +95,58 @@ export function nextBoardColumnCoordinates<K>(
     index += step
   }
   return null
+}
+
+/** How far outside every column a card may be held and still belong to the nearest one. */
+const COLUMN_GAP_TOLERANCE = 24
+
+export interface BoardDropTargetInput<K> {
+  collisionRect: BoardRect
+  /** The columns a drop may land in. A column that refuses the card is left out. */
+  columnRects: ReadonlyMap<K, BoardRect>
+  /** The cards of one column, measured. */
+  cardsOf: (column: K) => ReadonlyArray<{ id: K; rect: BoardRect }>
+  /** The column the card was picked up in. */
+  home: K | null
+}
+
+/**
+ * What the dragged card is over: a card in the column it is held above, or
+ * the column itself when it is empty or the card is held below its last one.
+ *
+ * The column is decided first, from the card's centre. Ranking cards and
+ * columns together by corner distance (`closestCorners`) puts a tall, empty
+ * column further away than the card's own old place, so a card held in the
+ * middle of it reports the column it came from.
+ *
+ * In its home column a card is always over a card, never the column: a drop
+ * there means a position, and the bottom is the last card's.
+ */
+export function boardDropTarget<K>({
+  collisionRect,
+  columnRects,
+  cardsOf,
+  home,
+}: BoardDropTargetInput<K>): K | null {
+  const column = currentBoardColumn(collisionRect, columnRects)
+  if (column === null) return null
+  const columnRect = columnRects.get(column)!
+  const x = centerX(collisionRect)
+  if (
+    x < columnRect.left - COLUMN_GAP_TOLERANCE ||
+    x > columnRect.left + columnRect.width + COLUMN_GAP_TOLERANCE
+  ) {
+    return null
+  }
+
+  const y = collisionRect.top + collisionRect.height / 2
+  let nearest: { id: K; distance: number } | null = null
+  let bottom = Number.NEGATIVE_INFINITY
+  for (const { id, rect } of cardsOf(column)) {
+    bottom = Math.max(bottom, rect.top + rect.height)
+    const distance = Math.abs(rect.top + rect.height / 2 - y)
+    if (!nearest || distance < nearest.distance) nearest = { id, distance }
+  }
+  if (!nearest || (column !== home && y > bottom)) return column
+  return nearest.id
 }

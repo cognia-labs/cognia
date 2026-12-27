@@ -8,7 +8,7 @@
  */
 
 import { CheckIcon, PlusIcon } from "lucide-react"
-import { useState, type ReactNode } from "react"
+import { useMemo, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 
 import { Button } from "@/components/ui/button"
@@ -22,7 +22,6 @@ import {
 } from "@/components/ui/command"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { IssueStatusIcon } from "@/components/issues/issue-glyphs"
-import { cn } from "@/lib/utils"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 
 export interface IssuePickerCandidate {
@@ -36,7 +35,8 @@ export interface IssuePickerCandidate {
 }
 
 export interface IssuePickerProps {
-  candidates: readonly IssuePickerCandidate[]
+  /** A function is asked each time the picker opens, and not before. */
+  candidates: readonly IssuePickerCandidate[] | (() => readonly IssuePickerCandidate[])
   /** The currently chosen id, when the picker stands for a single value. */
   value?: string
   onPick: (id: string) => void
@@ -81,29 +81,48 @@ export function IssuePicker({
           <CommandList>
             <CommandEmpty>{t("noMatch")}</CommandEmpty>
             <CommandGroup>
-              {candidates.map((candidate) => (
-                <CommandItem
-                  key={candidate.id}
-                  value={`${candidate.identifier} ${candidate.title}`}
-                  disabled={candidate.disabled}
-                  onSelect={() => {
-                    onPick(candidate.id)
-                    setOpen(false)
-                  }}
-                  data-testid={`${testId}-option-${candidate.id}`}
-                >
-                  <IssueStatusIcon status={candidate.status} />
-                  <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
-                    {candidate.identifier}
-                  </span>
-                  <span className={cn("min-w-0 flex-1 truncate")}>{candidate.title}</span>
-                  {value === candidate.id ? <CheckIcon className="size-3.5" /> : null}
-                </CommandItem>
-              ))}
+              <IssuePickerOptions
+                candidates={candidates}
+                value={value}
+                onPick={(id) => {
+                  onPick(id)
+                  setOpen(false)
+                }}
+                testId={testId}
+              />
             </CommandGroup>
           </CommandList>
         </Command>
       </PopoverContent>
     </Popover>
   )
+}
+
+/** Mounted only while the popover is open, which is when candidates are read. */
+function IssuePickerOptions({
+  candidates,
+  value,
+  onPick,
+  testId,
+}: Pick<IssuePickerProps, "candidates" | "value" | "onPick" | "testId">) {
+  const list = useMemo(
+    () => (typeof candidates === "function" ? candidates() : candidates),
+    [candidates]
+  )
+  return list.map((candidate) => (
+    <CommandItem
+      key={candidate.id}
+      value={`${candidate.identifier} ${candidate.title}`}
+      disabled={candidate.disabled}
+      onSelect={() => onPick(candidate.id)}
+      data-testid={`${testId}-option-${candidate.id}`}
+    >
+      <IssueStatusIcon status={candidate.status} />
+      <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+        {candidate.identifier}
+      </span>
+      <span className="min-w-0 flex-1 truncate">{candidate.title}</span>
+      {value === candidate.id ? <CheckIcon className="size-3.5" /> : null}
+    </CommandItem>
+  ))
 }

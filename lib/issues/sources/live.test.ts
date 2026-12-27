@@ -5,7 +5,7 @@
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import { createIssue, listIssues } from "@/lib/db/issues"
-import { createIssueProject } from "@/lib/db/issue-projects"
+import { createIssueProject, listIssueProjects } from "@/lib/db/issue-projects"
 import type { UnifiedIssueItem } from "@/types/issues/unified"
 import { observeIssueList, type IssueListTrigger } from "./live"
 import { toUnifiedIssue } from "./local-source"
@@ -50,6 +50,22 @@ describe("observeIssueList", () => {
     await settle()
     expect(seen.batches).toEqual([[]])
 
+    await createIssue({ projectId: "w1", issueProjectId, title: "First", createdBy: HUMAN })
+    await settle()
+    expect(seen.batches.at(-1)).toEqual(["First"])
+    stop()
+  })
+
+  it("still follows a table that is read after other awaited reads", async () => {
+    const containers = async () => (await listIssueProjects({})).map((row) => row.id)
+    const scope = async () => new Set(await containers())
+    const nested = async () => {
+      const allowed = await scope()
+      return (await readLocal()).filter((item) => allowed.has(item.issueProjectId!))
+    }
+    const seen = collector()
+    const stop = observeIssueList(() => nested(), seen.observer)
+    await settle()
     await createIssue({ projectId: "w1", issueProjectId, title: "First", createdBy: HUMAN })
     await settle()
     expect(seen.batches.at(-1)).toEqual(["First"])
@@ -125,6 +141,30 @@ describe("observeIssueList", () => {
     await settle()
     expect(seen.batches).toEqual([["ok"]])
     stop()
+  })
+
+  it("reads again on its own after a failure, with no trigger", async () => {
+    const seen = collector()
+    let fail = true
+    const reads = jest.fn(async () => {
+      if (fail) throw new Error("database closed")
+      return [{ title: "back" } as unknown as UnifiedIssueItem]
+    })
+    const stop = observeIssueList(reads, seen.observer)
+    await settle()
+    expect(seen.errors).toHaveLength(1)
+    fail = false
+    await new Promise((resolve) => setTimeout(resolve, 1_100))
+    expect(seen.batches).toEqual([["back"]])
+    stop()
+
+    fail = true
+    const stopFailing = observeIssueList(reads, seen.observer)
+    await settle()
+    stopFailing()
+    const before = reads.mock.calls.length
+    await new Promise((resolve) => setTimeout(resolve, 1_100))
+    expect(reads.mock.calls.length).toBe(before)
   })
 
   it("delivers nothing after it is stopped, and stops its triggers", async () => {

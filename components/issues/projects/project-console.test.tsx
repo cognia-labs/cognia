@@ -383,9 +383,10 @@ describe("ProjectConsole", () => {
       ]
       mockRunSync.mockResolvedValue({
         bindingCount: 1,
-        mirror: { repoCount: 1, results: [{ written: 4 }], failures: [] },
+        mirror: { repoCount: 1, results: [{ status: "completed", written: 4 }], failures: [] },
         outcomes: [],
         failures: [],
+        unowned: [],
       })
       render(<ProjectConsole />)
       const [sync] = headerProps.secondaryActions as Array<{ onSelect: () => void }>

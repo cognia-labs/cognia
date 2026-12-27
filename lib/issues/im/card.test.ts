@@ -64,6 +64,18 @@ describe("buildIssueCardSurface", () => {
     expect(mirror).toContain("Open on the board: https://app/issues?id=iss-1")
   })
 
+  it("names the GitHub issue of one that arrived by import", () => {
+    const surface = buildIssueCardSurface({
+      surfaceId: "s1",
+      issue: { ...issue, externalRefs: [{ provider: "github", externalId: "o/r#7" }] },
+      project: { name: "Mercury", key: "MERC" },
+      moveTargets: [],
+      openHref: "/issues?id=iss-1",
+      canRun: false,
+    })
+    expect(String(surface.widget?.fallbackText)).toContain("GitHub: o/r#7")
+  })
+
   it("explains a runtime-owned issue and omits actions when nothing is legal", () => {
     const surface = buildIssueCardSurface({
       surfaceId: "s2",

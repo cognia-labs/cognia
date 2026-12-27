@@ -1183,6 +1183,16 @@ describe("publishing and the GitHub conversation", () => {
     expect(screen.getByTestId("github-comments-stub")).toHaveTextContent("acme/app#12")
   })
 
+  it("shows it for an imported issue too, which carries only the external link", () => {
+    localIssueValue = {
+      id: "i1",
+      title: "Ship the board",
+      externalRefs: [{ provider: "github", externalId: "acme/app#12" }],
+    }
+    render(<IssueDetailPanel item={item()} />)
+    expect(screen.getByTestId("github-comments-stub")).toHaveTextContent("acme/app#12")
+  })
+
   it("has no GitHub conversation for a local issue that is not on GitHub", () => {
     localIssueValue = { id: "i1", title: "Ship the board" }
     render(<IssueDetailPanel item={item()} />)
@@ -1213,29 +1223,67 @@ describe("the comment box", () => {
 
   it("keeps the text until the write settles, and after a write that did not land (audit A14)", async () => {
     const user = userEvent.setup()
-    let finish!: (value: { applied: number; skipped: number; failed: number }) => void
+    let finish!: (value: {
+      applied: number
+      queued: number
+      skipped: number
+      failed: number
+    }) => void
     const onAction = jest.fn(
       () =>
-        new Promise<{ applied: number; skipped: number; failed: number }>((resolve) => {
-          finish = resolve
-        })
+        new Promise<{ applied: number; queued: number; skipped: number; failed: number }>(
+          (resolve) => {
+            finish = resolve
+          }
+        )
     )
     render(<IssueDetailPanel item={item()} onAction={onAction} />)
     await user.type(screen.getByTestId("issue-comment-input"), "Please retain")
     await user.click(screen.getByTestId("issue-comment-submit"))
     expect(onAction).toHaveBeenCalledWith({ kind: "comment", body: "Please retain" })
     expect(screen.getByTestId("issue-comment-input")).toHaveValue("Please retain")
-    finish({ applied: 0, skipped: 0, failed: 1 })
+    finish({ applied: 0, queued: 0, skipped: 0, failed: 1 })
     await waitFor(() => expect(screen.getByTestId("issue-comment-input")).not.toBeDisabled())
     expect(screen.getByTestId("issue-comment-input")).toHaveValue("Please retain")
   })
 
   it("clears the text once the comment was written", async () => {
     const user = userEvent.setup()
-    const onAction = jest.fn(async () => ({ applied: 1, skipped: 0, failed: 0 }))
+    const onAction = jest.fn(async () => ({ applied: 1, queued: 0, skipped: 0, failed: 0 }))
     render(<IssueDetailPanel item={item()} onAction={onAction} />)
     await user.type(screen.getByTestId("issue-comment-input"), "Done")
     await user.click(screen.getByTestId("issue-comment-submit"))
     await waitFor(() => expect(screen.getByTestId("issue-comment-input")).toHaveValue(""))
+  })
+  it("clears the text once a shared comment is queued", async () => {
+    const user = userEvent.setup()
+    const onAction = jest.fn(async () => ({ applied: 0, queued: 1, skipped: 0, failed: 0 }))
+    render(<IssueDetailPanel item={item()} onAction={onAction} />)
+    await user.type(screen.getByTestId("issue-comment-input"), "Done")
+    await user.click(screen.getByTestId("issue-comment-submit"))
+    await waitFor(() => expect(screen.getByTestId("issue-comment-input")).toHaveValue(""))
+  })
+})
+
+describe("an edit that was open while the row changed", () => {
+  it("is sent against the revision it started from, and an untouched one is not sent", async () => {
+    const user = userEvent.setup()
+    const onAction = jest.fn()
+    const open = item({ title: "Before", revision: 3 })
+    const { rerender } = render(<IssueDetailPanel item={open} onAction={onAction} />)
+    await user.click(screen.getByTestId("issue-detail-title"))
+    const moved = { ...open, title: "Somebody else's", revision: 4 }
+    rerender(<IssueDetailPanel item={moved} onAction={onAction} />)
+    fireEvent.blur(screen.getByTestId("issue-detail-title-input"))
+    expect(onAction).not.toHaveBeenCalled()
+
+    rerender(<IssueDetailPanel item={open} onAction={onAction} />)
+    await user.click(screen.getByTestId("issue-detail-title"))
+    rerender(<IssueDetailPanel item={moved} onAction={onAction} />)
+    fireEvent.change(screen.getByTestId("issue-detail-title-input"), {
+      target: { value: "Mine" },
+    })
+    fireEvent.blur(screen.getByTestId("issue-detail-title-input"))
+    expect(onAction).toHaveBeenCalledWith({ kind: "title", to: "Mine" }, { baseRevision: 3 })
   })
 })

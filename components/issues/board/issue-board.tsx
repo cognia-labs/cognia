@@ -59,6 +59,8 @@ type IssueColumn = KanbanColumnModel<IssueStatus, UnifiedIssueItem>
 type IssueDrag = KanbanDragState<UnifiedIssueItem>
 
 export interface IssueBoardProps {
+  /** A source has not answered yet, so an empty column does not mean no issues. */
+  loading?: boolean
   items: readonly UnifiedIssueItem[]
   /** Label catalogue, for resolving each card's `labelIds`. */
   labelsById?: ReadonlyMap<string, LabelRow>
@@ -99,6 +101,8 @@ export interface IssueBoardProps {
 
 const itemId = (item: UnifiedIssueItem) => item.unifiedId
 const itemLabel = (item: UnifiedIssueItem) => item.identifier
+/** Only a local row's place within its column is written. */
+const canReorder = (item: UnifiedIssueItem) => item.kind === "local"
 
 export function IssueBoard({
   groupBy = "status",
@@ -126,6 +130,7 @@ export function IssueBoard({
       <IssueLaneBoard
         {...props}
         columns={allColumns ?? []}
+        order={order}
         density={density}
         testId="issue-board"
         testIdPrefix="issue"
@@ -164,6 +169,7 @@ export function IssueBoard({
             <IssueLaneBoard
               {...props}
               columns={lane.columns}
+              order={order}
               density={density}
               testId={`issue-lane-board-${slug}`}
               testIdPrefix={`issue-lane-${slug}`}
@@ -177,10 +183,11 @@ export function IssueBoard({
 
 interface IssueLaneBoardProps extends Omit<
   IssueBoardProps,
-  "items" | "groupBy" | "density" | "assigneeLabels"
+  "items" | "groupBy" | "density" | "assigneeLabels" | "order"
 > {
   /** This lane's columns; every item a drop can name is in one of them. */
   columns: readonly IssueBoardColumn[]
+  order: IssueGroupOrder
   density: IssueListDensity
   testId: string
   testIdPrefix: string
@@ -189,7 +196,9 @@ interface IssueLaneBoardProps extends Omit<
 
 /** One row of status columns: the whole board, or one swimlane of it. */
 function IssueLaneBoard({
+  loading = false,
   columns: laneColumns,
+  order,
   density,
   testId,
   testIdPrefix,
@@ -259,12 +268,16 @@ function IssueLaneBoard({
     (column: IssueColumn, drag: IssueDrag) => {
       const active = drag.activeItem
       if (!active || active.status === column.id) return null
-      const preview = resolveIssueDropPreview(drag.activeId, drag.overId, itemsById, {
-        runActive: isRunning(active.unifiedId),
-      })
+      const preview = resolveIssueDropPreview(
+        drag.activeId,
+        drag.overId,
+        itemsById,
+        { runActive: isRunning(active.unifiedId) },
+        order
+      )
       return preview !== null && preview.status === column.id ? preview.index : null
     },
-    [itemsById, isRunning]
+    [itemsById, isRunning, order]
   )
 
   const announcements = useMemo(
@@ -274,10 +287,10 @@ function IssueLaneBoard({
         columnSize: (status) => columns.find((column) => column.id === status)?.items.length ?? 0,
         statusLabel: (status) => t(`status.${status}`),
         preview: (active, over) =>
-          resolveIssueDropPreview(active, over, itemsById, { runActive: isRunning(active) }),
+          resolveIssueDropPreview(active, over, itemsById, { runActive: isRunning(active) }, order),
         t: (key, values) => t(`board.dnd.${key}`, values),
       }),
-    [itemsById, columns, isRunning, t]
+    [itemsById, columns, isRunning, order, t]
   )
 
   const accessibility = useMemo(
@@ -352,8 +365,9 @@ function IssueLaneBoard({
       onAddItem={onAddIssue}
       isDimmed={isDimmed}
       insertionIndex={insertionIndex}
+      canReorder={canReorder}
       onDrop={handleDrop}
-      emptyText={t("board.empty")}
+      emptyText={loading ? t("board.loading") : t("board.empty")}
       accessibility={accessibility}
       testId={testId}
       testIdPrefix={testIdPrefix}

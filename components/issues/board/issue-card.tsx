@@ -22,7 +22,7 @@ import { useSortable } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
 import { FolderIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
-import type { KeyboardEvent } from "react"
+import { useCallback, type ComponentProps, type KeyboardEvent, type PointerEvent } from "react"
 
 import { LabelChip } from "@/components/labels/label-chip"
 import { Badge } from "@/components/ui/badge"
@@ -201,7 +201,11 @@ export function IssueCardVisual({
   )
 }
 
-export interface IssueCardProps {
+/**
+ * The card's own props, plus whatever a wrapper hands its root element: the
+ * context menu's trigger passes its handlers, state and ref through here.
+ */
+export interface IssueCardProps extends Omit<ComponentProps<"article">, "onSelect" | "children"> {
   item: UnifiedIssueItem
   density?: IssueListDensity
   hint?: IssuePlanningHint
@@ -225,11 +229,26 @@ export function IssueCard({
   squadRun,
   wakeupCue,
   onSelect,
+  ref,
+  style,
+  className,
+  onKeyDown,
+  onPointerDown,
+  onClick,
+  ...rootProps
 }: IssueCardProps) {
   const draggable = item.capabilities.canMove
 
   const sortable = useSortable({ id: item.unifiedId, disabled: !draggable })
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = sortable
+  const rootRef = useCallback(
+    (node: HTMLElement | null) => {
+      setNodeRef(node)
+      if (typeof ref === "function") ref(node)
+      else if (ref) ref.current = node
+    },
+    [setNodeRef, ref]
+  )
 
   /**
    * Enter opens the card; Space is dnd-kit's. The board narrows the keyboard
@@ -238,6 +257,7 @@ export function IssueCard({
    * a keyboard user able to drag a card but never to open one.
    */
   function handleKeyDown(event: KeyboardEvent<HTMLElement>) {
+    onKeyDown?.(event)
     listeners?.onKeyDown?.(event)
     if (event.defaultPrevented) return
     if (event.key === "Enter") {
@@ -246,20 +266,33 @@ export function IssueCard({
     }
   }
 
+  // Both listen for a press: the menu for a long one, dnd-kit for a drag.
+  function handlePointerDown(event: PointerEvent<HTMLElement>) {
+    onPointerDown?.(event)
+    listeners?.onPointerDown?.(event)
+  }
+
   return (
     <article
-      ref={setNodeRef}
-      style={{ transform: CSS.Translate.toString(transform), transition }}
+      {...rootProps}
+      ref={rootRef}
+      style={{ ...style, transform: CSS.Translate.toString(transform), transition }}
       {...attributes}
-      {...listeners}
       onKeyDown={handleKeyDown}
-      onClick={() => onSelect?.(item.unifiedId)}
+      onPointerDown={handlePointerDown}
+      onClick={(event) => {
+        onClick?.(event)
+        onSelect?.(item.unifiedId)
+      }}
       role="button"
       tabIndex={0}
       aria-pressed={selected}
       data-testid={`issue-card-${item.unifiedId}`}
       data-dragging={isDragging || undefined}
-      className="focus-visible:ring-ring/50 rounded-lg focus-visible:outline-none focus-visible:ring-[3px]"
+      className={cn(
+        "focus-visible:ring-ring/50 rounded-lg focus-visible:outline-none focus-visible:ring-[3px]",
+        className
+      )}
     >
       <IssueCardVisual
         item={item}

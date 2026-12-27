@@ -33,7 +33,7 @@ import { makeUnifiedIssueId, READ_ONLY_ISSUE_CAPABILITIES } from "@/types/issues
 import { readCurrentCollabOrgId } from "@/lib/collab/current-org"
 import { subscribeCollabScopeChanged } from "@/lib/collab/scope-events"
 import { narrowCollabActor, readCollabSelf, type CollabSelf } from "@/lib/issues/collab-actor"
-import { observeIssueList } from "./live"
+import { createReadRetry, observeIssueList } from "./live"
 import { getIssueSourceRegistry, type IssueSourceRegistry } from "./registry"
 
 /**
@@ -69,6 +69,7 @@ export function toUnifiedCollabIssue(row: CollabIssueMirrorRow): UnifiedIssueIte
     labelIds: [],
     issueProjectId: row.issueProjectId,
     order: row.boardOrder,
+    ...(writable ? { revision: row.revision } : {}),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     origin: {
@@ -153,29 +154,35 @@ export function createCollabIssueSource(
       let stopLive: (() => void) | null = null
       const follow = () => {
         const mine = ++generation
+        retry.cancel()
         stopLive?.()
         stopLive = null
         readOrgId().then(
           (orgId) => {
             if (closed || mine !== generation) return
+            retry.succeeded()
             stopLive = observeIssueList(() => listOrgMirrorIssues(query, orgId), observer)
           },
           (error: unknown) => {
-            if (!closed && mine === generation) observer.error(error)
+            if (closed || mine !== generation) return
+            retry.failed()
+            observer.error(error)
           }
         )
       }
+      const retry = createReadRetry(follow)
       follow()
       const stopScope = subscribeScope(follow)
       return () => {
         if (closed) return
         closed = true
+        retry.cancel()
         stopLive?.()
         stopLive = null
         stopScope()
       }
     },
-    async mutate(sourceId, action) {
+    async mutate(sourceId, action, _by, options) {
       const row = await getCollabIssue(sourceId)
       if (!row || !Number.isSafeInteger(row.revision)) {
         throw new Error("collaboration server does not support writable issue revisions")
@@ -240,7 +247,7 @@ export function createCollabIssueSource(
         entityId: row.id,
         payload: {
           issueId: row.id,
-          baseRevision: row.revision,
+          baseRevision: options?.baseRevision ?? row.revision,
           ...patch,
         },
       })

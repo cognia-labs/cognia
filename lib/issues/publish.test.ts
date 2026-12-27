@@ -146,7 +146,7 @@ describe("publishIssue", () => {
     return {
       getIssue: jest.fn(async () => issue) as never,
       linkIssueToGithub: jest.fn(async () => undefined),
-      linkIssueExternal: jest.fn(async () => undefined),
+      linkIssueExternal: jest.fn(async () => true),
       createGithubIssue: jest.fn(async () => ({
         repoFullName: "acme/api",
         number: 42,

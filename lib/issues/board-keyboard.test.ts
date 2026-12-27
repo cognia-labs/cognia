@@ -1,5 +1,10 @@
 import { ISSUE_STATUSES, type IssueStatus } from "@cognia/plugin-contract/types/issues/index"
-import { currentBoardColumn, nextBoardColumnCoordinates, type BoardRect } from "./board-keyboard"
+import {
+  boardDropTarget,
+  currentBoardColumn,
+  nextBoardColumnCoordinates,
+  type BoardRect,
+} from "./board-keyboard"
 
 const column = (left: number): BoardRect => ({ left, top: 12, width: 264, height: 600 })
 
@@ -81,5 +86,44 @@ describe("nextBoardColumnCoordinates", () => {
 
   it("returns null when the card is over nothing", () => {
     expect(nextBoardColumnCoordinates("right", card(300), new Map(), ISSUE_STATUSES)).toBeNull()
+  })
+})
+
+describe("boardDropTarget", () => {
+  const columnRects = new Map<string, BoardRect>([
+    ["col:a", { left: 0, top: 0, width: 264, height: 1000 }],
+    ["col:b", { left: 276, top: 0, width: 264, height: 1000 }],
+  ])
+  const cards: Record<string, Array<{ id: string; rect: BoardRect }>> = {
+    "col:a": [{ id: "a1", rect: card(8, 44) }],
+    "col:b": [
+      { id: "b1", rect: card(284, 44) },
+      { id: "b2", rect: card(284, 172) },
+    ],
+  }
+  const over = (rect: BoardRect, filled = cards) =>
+    boardDropTarget<string>({
+      collisionRect: rect,
+      columnRects,
+      cardsOf: (column) => filled[column] ?? [],
+      home: "col:a",
+    })
+
+  it("is the column itself when it is empty, however tall", () => {
+    expect(over(card(284, 44), { "col:a": cards["col:a"] })).toBe("col:b")
+  })
+
+  it("is the nearest card in the column it is held above", () => {
+    expect(over(card(284, 60))).toBe("b1")
+    expect(over(card(284, 160))).toBe("b2")
+  })
+
+  it("is the column below its last card, except at home, where a place is a card's", () => {
+    expect(over(card(284, 600))).toBe("col:b")
+    expect(over(card(8, 600))).toBe("a1")
+  })
+
+  it("is nothing well outside every column", () => {
+    expect(over(card(900, 44))).toBeNull()
   })
 })

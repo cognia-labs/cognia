@@ -11,8 +11,10 @@
  * `IssueSourceRegistry.subscribeAll` instead, so each source's own change
  * signal reaches the board.
  *
- * `ready` is false until every source has answered for the current query, so
- * a caller can tell "nothing here" from "not read yet". Changing the query
+ * Rows arrive as each source has them; `loading` names the ones that have not
+ * answered yet. `ready` is false until every source has answered for the
+ * current query, so a caller can tell "nothing here" from "not read yet".
+ * Changing the query
  * drops the previous rows at once rather than showing them under the new one.
  */
 
@@ -27,11 +29,17 @@ import type { UnifiedIssueItem } from "@/types/issues/unified"
 
 export interface UnifiedIssuesState {
   items: UnifiedIssueItem[]
+  loading: IssueSourceSnapshot["loading"]
   errors: IssueSourceSnapshot["errors"]
   ready: boolean
 }
 
-const EMPTY: UnifiedIssuesState = Object.freeze({ items: [], errors: [], ready: false })
+const EMPTY: UnifiedIssuesState = Object.freeze({
+  items: [],
+  loading: [],
+  errors: [],
+  ready: false,
+})
 
 /** `projectId` undefined means no workspace is open: nothing is read. */
 export function useUnifiedIssues(
@@ -56,6 +64,6 @@ export function useUnifiedIssues(
 
   return useMemo(() => {
     if (!key || !delivered || delivered.key !== key || delivered.registry !== registry) return EMPTY
-    return { items: delivered.snapshot.items, errors: delivered.snapshot.errors, ready: true }
+    return { ...delivered.snapshot, ready: delivered.snapshot.loading.length === 0 }
   }, [key, delivered, registry])
 }

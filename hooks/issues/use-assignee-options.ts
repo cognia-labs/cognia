@@ -15,7 +15,6 @@
  */
 
 import { useMemo } from "react"
-import { useTranslations } from "next-intl"
 
 import { buildAssigneeOptions, type AssigneeOption } from "@/components/issues/assignee-picker"
 import { useClientLiveQuery } from "@/hooks/data"
@@ -24,7 +23,6 @@ import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { useProjectStore } from "@/stores/project/project-store"
 
 export function useAssigneeOptions(): AssigneeOption[] {
-  const t = useTranslations("issues")
   const characters = useClientLiveQuery(() => listCharacters(), [], [])
   const teamsById = useAgentTeamStore((state) => state.teams)
   const workspaceId = useProjectStore((state) => state.activeProjectId)
@@ -37,8 +35,7 @@ export function useAssigneeOptions(): AssigneeOption[] {
       .map((team) => ({ id: team.id, name: team.name }))
     return buildAssigneeOptions(
       (characters ?? []).map((character) => ({ id: character.id, name: character.name })),
-      teams,
-      t("actor.human")
+      teams
     )
-  }, [characters, teamsById, workspaceId, t])
+  }, [characters, teamsById, workspaceId])
 }

@@ -25,7 +25,14 @@ import { cn } from "@/lib/utils"
 
 export interface IssueTextEditorProps {
   value: string
-  onCommit: (next: string) => void
+  /** The revision `value` was read at, for a source that has one. */
+  revision?: number
+  /**
+   * A changed value, with the revision the edit started from. The row may have
+   * moved on while the field was open; what was edited is what was on screen
+   * when it opened.
+   */
+  onCommit: (next: string, baseRevision?: number) => void
   multiline?: boolean
   /** Read-only rendering, for federated rows. */
   disabled?: boolean
@@ -41,6 +48,7 @@ export interface IssueTextEditorProps {
 
 export function IssueTextEditor({
   value,
+  revision,
   onCommit,
   multiline,
   disabled,
@@ -54,6 +62,7 @@ export function IssueTextEditor({
   const t = useTranslations("issues")
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(value)
+  const [start, setStart] = useState({ value, revision })
   // Tracks whether Escape already reverted, so the blur that follows does not
   // then commit the reverted draft back over the original.
   const abandoned = useRef(false)
@@ -69,6 +78,7 @@ export function IssueTextEditor({
    */
   function beginEdit() {
     setDraft(value)
+    setStart({ value, revision })
     setEditing(true)
   }
 
@@ -130,15 +140,15 @@ export function IssueTextEditor({
     setEditing(false)
     if (abandoned.current) {
       abandoned.current = false
-      setDraft(value)
       return
     }
     const next = multiline ? draft : draft.trim()
-    if (required && next.length === 0) {
-      setDraft(value)
-      return
-    }
-    if (next !== value) onCommit(next)
+    if (required && next.length === 0) return
+    // Compared with what the edit started from: an untouched field must not
+    // write its old text over a change that arrived while it was open.
+    if (next === start.value) return
+    if (start.revision === undefined) onCommit(next)
+    else onCommit(next, start.revision)
   }
 
   const shared = {
