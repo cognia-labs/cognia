@@ -23,8 +23,8 @@ use crate::request_profile::{
 use crate::route_ticket::TicketCandidate;
 use crate::snapshot::{
     AliasSnapshot, AutoRoutingPolicy, AutoRoutingThresholds, CandidateCapabilities,
-    ProviderConstraintSnapshot, ProviderSnapshot, RoutingPolicySnapshotV2, RoutingSnapshot,
-    SnapshotEntry,
+    DeploymentHealth, ProviderConstraintSnapshot, ProviderSnapshot, RoutingPolicySnapshotV2,
+    RoutingSnapshot, SnapshotEntry,
 };
 
 const MINUTE_MS: i64 = 60_000;
@@ -117,12 +117,6 @@ impl<'a> Rung<'a> {
             trusts_unknown: !alias.is_default,
             is_catalog: false,
         }
-    }
-
-    /// It shares requests out, so none of its entries is the first choice.
-    fn spreads(&self) -> bool {
-        self.alias
-            .is_some_and(|alias| matches!(alias.distribution.as_str(), "weighted" | "round-robin"))
     }
 
     fn without_auto_excluded(mut self) -> Self {
@@ -407,15 +401,17 @@ impl<'a> Planner<'a> {
     /// The first rung that can serve the request, over passes of falling
     /// strictness.
     ///
-    /// A plan that is only held up still decides who pays. While it is the
-    /// first choice, a route that may not change the payer uses only plans.
+    /// What the route would start on with every provider up decides who pays.
+    /// When that is a plan, a route that may not change the payer uses nothing
+    /// but plans, whatever its failures, a refused key or a limit say.
     fn pick(
         &self,
         rungs: &[Rung<'a>],
         passes: &[Pass],
         may_change_payer: bool,
     ) -> Vec<&'a SnapshotEntry> {
-        let mut keeps_plan = false;
+        // Settled by the first place that has a model for the request.
+        let mut keeps_plan = may_change_payer.then_some(false);
         for pass in passes {
             // A tier its own price limit left empty keeps that limit for the
             // catalog, which stands in for it. The other tiers and the user's
@@ -432,30 +428,36 @@ impl<'a> Planner<'a> {
                     (f64::INFINITY, usize::MAX)
                 };
                 let mut usable: Vec<&'a SnapshotEntry> = Vec::new();
-                // The usable ones and the ones nothing but an outage takes away.
+                // The usable ones and the ones only an outage or a slow spell
+                // takes away.
                 let mut suited: Vec<&'a SnapshotEntry> = Vec::new();
                 for entry in rung.entries.iter().copied() {
                     if usable.len() >= limit {
                         break;
                     }
-                    if self.suits(entry, allowance, at_most) {
+                    if self.suits(entry, allowance, at_most)
+                        && (keeps_plan != Some(true) || self.on_plan(entry))
+                    {
                         suited.push(entry);
-                        if !self.is_down(entry) {
+                        if !self.is_down(entry) && !self.is_slow(entry) {
                             usable.push(entry);
                         }
                     }
                 }
-                if !may_change_payer && !rung.spreads() {
-                    keeps_plan |= suited
-                        .iter()
-                        .min_by_key(|entry| self.preference(entry))
-                        .is_some_and(|first| self.is_down(first) && self.on_plan(first));
+                if keeps_plan.is_none() && !suited.is_empty() {
+                    keeps_plan = Some(self.starts_on_plan(rung.alias, &suited));
                 }
-                if keeps_plan {
-                    usable.retain(|entry| self.on_plan(entry));
+                // Keys that could serve it too. `within_billing` leaves them out
+                // unless no plan speaks the request's language.
+                let mut billed = Vec::new();
+                if keeps_plan == Some(true) {
+                    (usable, billed) = usable.into_iter().partition(|entry| self.on_plan(entry));
                 }
                 if !usable.is_empty() {
-                    return self.order(rung.alias, usable);
+                    let mut ordered = self.order(rung.alias, usable);
+                    self.rank(&mut billed);
+                    ordered.append(&mut billed);
+                    return ordered;
                 }
                 if rung.entries.iter().any(|entry| self.is_priced_out(entry)) {
                     ceiling = ceiling.min(price_ceiling(&rung.entries));
@@ -463,6 +465,35 @@ impl<'a> Planner<'a> {
             }
         }
         Vec::new()
+    }
+
+    /// Whether a plan pays for what these entries start on with every provider
+    /// up. An alias that spreads its requests starts on any it sends to.
+    fn starts_on_plan(&self, alias: Option<&AliasSnapshot>, entries: &[&'a SnapshotEntry]) -> bool {
+        let is_plan = |entry: &&SnapshotEntry| self.on_plan(entry);
+        if entries.iter().all(is_plan) {
+            return true;
+        }
+        match alias.map(|alias| alias.distribution.as_str()) {
+            Some("round-robin") => false,
+            Some("weighted") => {
+                let mut weighed = entries
+                    .iter()
+                    .filter(|entry| entry.weight != Some(0.0))
+                    .peekable();
+                weighed.peek().is_some() && weighed.all(is_plan)
+            }
+            _ => {
+                let mut ranked = entries.to_vec();
+                let cheapest_leads = self.rank(&mut ranked);
+                let first = if cheapest_leads {
+                    0
+                } else {
+                    self.choose(&ranked, true)
+                };
+                self.on_plan(ranked[first])
+            }
+        }
     }
 
     /// Whether the entry waits for its provider: an open circuit, or a
@@ -512,16 +543,21 @@ impl<'a> Planner<'a> {
             && above(entry.pricing_per_1_m, own_price_limit(entry))
     }
 
-    /// Whether the entry can serve the request once its provider answers.
-    fn suits(&self, entry: &SnapshotEntry, pass: Pass, price_ceiling: f64) -> bool {
-        let latency_limit = entry
+    /// Whether the entry's own latency limit keeps it from running for now.
+    fn is_slow(&self, entry: &SnapshotEntry) -> bool {
+        let limit = entry
             .conditions
             .as_ref()
             .and_then(|conditions| conditions.max_latency_ms);
+        above(entry.latency_ms.filter(|ms| *ms > 0.0), limit)
+    }
+
+    /// Whether the entry can serve the request once its provider answers, and
+    /// as fast as the entry asks.
+    fn suits(&self, entry: &SnapshotEntry, pass: Pass, price_ceiling: f64) -> bool {
         if !self.may_run(entry)
             || above(entry.pricing_per_1_m, Some(price_ceiling))
             || above(entry.pricing_per_1_m, own_price_limit(entry))
-            || above(entry.latency_ms.filter(|ms| *ms > 0.0), latency_limit)
         {
             return false;
         }
@@ -560,15 +596,9 @@ impl<'a> Planner<'a> {
             _ => entries,
         };
         let window_decides = self.apply_filters(&mut entries);
-        let mut cheapest_leads = false;
-        if let Some(policy) = self.policy {
-            cheapest_leads = self.apply_cost_cap(policy, &mut entries);
-            if !cheapest_leads {
-                entries.sort_by_key(|entry| self.preference(entry));
-            }
-        }
+        let cheapest_leads = self.rank(&mut entries);
         if !spreads && !window_decides && !cheapest_leads && entries.len() > 1 {
-            let chosen = entries.remove(self.choose(&entries));
+            let chosen = entries.remove(self.choose(&entries, false));
             entries.insert(0, chosen);
         }
         // An alias may list one deployment twice, for its weight. It is tried
@@ -671,18 +701,19 @@ impl<'a> Planner<'a> {
             .is_some_and(|budget| spent >= budget)
     }
 
-    /// Leave out what is known to cost more than the cap. When everything
-    /// does, the cheapest leads and the answer is true: a cap is no reason to
-    /// fail.
-    fn apply_cost_cap(
-        &self,
-        policy: &RoutingPolicySnapshotV2,
-        entries: &mut Vec<&'a SnapshotEntry>,
-    ) -> bool {
-        let Some(cap) = policy.max_cost_per_request_usd else {
-            return false;
-        };
+    /// The order the strategy picks from: preferred providers first, without
+    /// what is known to cost more than the cap. When everything costs more, the
+    /// cheapest leads and the answer is true: a cap is no reason to fail. A plan
+    /// bills nothing for a call.
+    fn rank(&self, entries: &mut Vec<&'a SnapshotEntry>) -> bool {
+        let cap = self
+            .policy
+            .and_then(|policy| policy.max_cost_per_request_usd)
+            .unwrap_or(f64::INFINITY);
         let cost = |entry: &SnapshotEntry| {
+            if self.on_plan(entry) {
+                return 0.0;
+            }
             call_cost(
                 entry,
                 self.profile.estimated_input_tokens,
@@ -692,27 +723,39 @@ impl<'a> Planner<'a> {
         };
         if entries.iter().any(|entry| cost(entry) <= cap) {
             entries.retain(|entry| cost(entry) <= cap);
+            entries.sort_by_key(|entry| self.preference(entry));
             return false;
         }
         entries.sort_by(|left, right| cost(left).total_cmp(&cost(right)));
         true
     }
 
-    /// The entry the configured strategy puts first.
-    fn choose(&self, entries: &[&SnapshotEntry]) -> usize {
+    /// What was measured of the entry. With every provider up, the failures of
+    /// a plan do not count: they would let an outage move its requests to a key
+    /// by degrees.
+    fn health(&self, entry: &SnapshotEntry, all_up: bool) -> Option<DeploymentHealth> {
+        let mut health = entry.health.clone()?;
+        if all_up && self.on_plan(entry) {
+            health.success_rate = 1.0;
+            health.last_error_at_ms = None;
+        }
+        Some(health)
+    }
+
+    /// The entry the configured strategy puts first, now or with every provider
+    /// up.
+    fn choose(&self, entries: &[&SnapshotEntry], all_up: bool) -> usize {
         let strategy = self
             .policy
             .map_or("quality", |policy| policy.auto.strategy.as_str());
         let latencies = || entries.iter().map(|entry| latency(entry));
         let prices = || entries.iter().map(|entry| entry.pricing_per_1_m);
         let success = |entry: &SnapshotEntry| {
-            entry
-                .health
-                .as_ref()
+            self.health(entry, all_up)
                 .map_or(0.5, |health| health.success_rate)
         };
         match strategy {
-            "reliability" => self.most_reliable(entries),
+            "reliability" => self.most_reliable(entries, all_up),
             "cost" => first_smallest(prices()),
             "speed" => first_smallest(latencies()),
             "balanced" => {
@@ -727,9 +770,8 @@ impl<'a> Planner<'a> {
             "adaptive" => {
                 let fastest = smallest(latencies());
                 first_largest(entries.iter().map(|entry| {
-                    let recent_error = entry
-                        .health
-                        .as_ref()
+                    let recent_error = self
+                        .health(entry, all_up)
                         .and_then(|health| health.last_error_at_ms)
                         .map_or(0.0, |at| {
                             (1.0 - (self.now_ms - at) as f64 / ERROR_MEMORY_MS).max(0.0)
@@ -753,16 +795,17 @@ impl<'a> Planner<'a> {
 
     /// Success rate, then latency, then load. An untried entry yields to a
     /// proven one and still beats one that keeps failing.
-    fn most_reliable(&self, entries: &[&SnapshotEntry]) -> usize {
+    fn most_reliable(&self, entries: &[&SnapshotEntry], all_up: bool) -> usize {
         let scored: Vec<(f64, f64, (u32, u32))> = entries
             .iter()
             .map(|entry| {
-                let tested = entry
-                    .health
-                    .as_ref()
+                let tested = self
+                    .health(entry, all_up)
                     .filter(|health| health.requests >= MIN_RELIABILITY_SAMPLE);
                 (
-                    tested.map_or(UNTESTED_SUCCESS_RATE, |health| health.success_rate),
+                    tested
+                        .as_ref()
+                        .map_or(UNTESTED_SUCCESS_RATE, |health| health.success_rate),
                     tested.and_then(|_| latency(entry)).unwrap_or(f64::INFINITY),
                     self.load(entry),
                 )
@@ -860,12 +903,43 @@ fn plan_at(
     in_flight: &InFlightTracker,
     now_ms: i64,
 ) -> Vec<Candidate> {
-    let auto = auto_policy(snapshot, model);
+    let payer = may_change_payer(snapshot, model);
+    plan_for_payer(snapshot, model, profile, state, in_flight, now_ms, payer)
+}
+
+/// Where a request for `model` looks, and how strictly. None when it names a
+/// model rather than a route.
+fn rungs_of<'a>(
+    snapshot: &'a RoutingSnapshot,
+    model: &str,
+    profile: &RequestProfile,
+) -> Option<(Vec<Rung<'a>>, &'static [Pass])> {
+    if let Some(auto) = auto_policy(snapshot, model) {
+        return Some((auto_rungs(snapshot, auto, profile), &PASSES));
+    }
+    // The user wrote this list, so a model they named is trusted to do what
+    // nobody could look up.
+    let rung = Rung {
+        trusts_unknown: true,
+        ..Rung::of_alias(snapshot.find_alias(model)?)
+    };
+    Some((vec![rung], &PASSES[1..]))
+}
+
+fn plan_for_payer(
+    snapshot: &RoutingSnapshot,
+    model: &str,
+    profile: &RequestProfile,
+    state: &RoutePlannerState,
+    in_flight: &InFlightTracker,
+    now_ms: i64,
+    may_change_payer: bool,
+) -> Vec<Candidate> {
     let planner = Planner {
         snapshot,
         policy: snapshot.routing_policy.as_ref(),
         profile,
-        output_tokens: if auto.is_some() {
+        output_tokens: if auto_policy(snapshot, model).is_some() {
             estimated_output_tokens(profile)
         } else {
             1024
@@ -874,20 +948,11 @@ fn plan_at(
         in_flight,
         now_ms,
     };
-    let entries = if let Some(auto) = auto {
-        planner.pick(&auto_rungs(snapshot, auto, profile), &PASSES, false)
-    } else if let Some(alias) = snapshot.find_alias(model) {
-        // The user wrote this list, so a model they named is trusted to do what
-        // nobody could look up.
-        let rung = Rung {
-            trusts_unknown: true,
-            ..Rung::of_alias(alias)
-        };
-        planner.pick(&[rung], &PASSES[1..], !alias.is_default)
-    } else {
+    let Some((rungs, passes)) = rungs_of(snapshot, model, profile) else {
         return named_candidates(snapshot, model, profile.local_only);
     };
-    entries
+    planner
+        .pick(&rungs, passes, may_change_payer)
         .into_iter()
         .filter_map(|entry| {
             let provider = snapshot.provider(&entry.provider_id)?;
@@ -903,6 +968,25 @@ pub fn may_change_payer(snapshot: &RoutingSnapshot, model: &str) -> bool {
         && snapshot
             .find_alias(model)
             .is_some_and(|alias| !alias.is_default)
+}
+
+/// Whether nothing serves `model` for one reason: a key would pay instead of the
+/// plan it starts on. Moves no cursor.
+pub fn keeps_to_plan(snapshot: &RoutingSnapshot, model: &str, body: &Value) -> bool {
+    let profile = RequestProfile::from_body(body);
+    let serves = |may_change_payer: bool| {
+        !plan_for_payer(
+            snapshot,
+            model,
+            &profile,
+            &RoutePlannerState::default(),
+            &InFlightTracker::default(),
+            chrono::Utc::now().timestamp_millis(),
+            may_change_payer,
+        )
+        .is_empty()
+    };
+    !may_change_payer(snapshot, model) && !serves(false) && serves(true)
 }
 
 /// Whether an alias has an entry that could run: its model and provider are on,
@@ -1067,8 +1151,8 @@ pub fn route_provider_ids(snapshot: &RoutingSnapshot, model: &str) -> HashSet<St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
     use crate::snapshot::RoutingSnapshot;
+    use serde_json::json;
 
     fn snapshot(distribution: &str) -> RoutingSnapshot {
         serde_json::from_value(serde_json::json!({
@@ -1247,13 +1331,75 @@ mod tests {
         snapshot.providers[1].billing = Some("subscription".into());
         snapshot.aliases[0].entries[1].circuit_open_until_ms = Some(2);
         assert_eq!(order(&snapshot, "fast", json!({})), ["a"]);
+        assert!(!keeps_to_plan(&snapshot, "fast", &json!({})));
         policy(&mut snapshot).preferred_providers = vec!["b".into()];
         assert!(order(&snapshot, "fast", json!({})).is_empty());
         // The plan answers again.
         assert_eq!(
-            order_with(&snapshot, "fast", json!({}), &RoutePlannerState::default(), 2),
+            order_with(
+                &snapshot,
+                "fast",
+                json!({}),
+                &RoutePlannerState::default(),
+                2
+            ),
             ["b", "a"]
         );
+    }
+
+    /// A default tier of a key and a plan, and what the app measured of both.
+    fn key_and_plan(plan: Value) -> RoutingSnapshot {
+        let mut snapshot = snapshot("priority");
+        policy(&mut snapshot).auto.strategy = "reliability".into();
+        snapshot.providers[1].billing = Some("subscription".into());
+        let alias = &mut snapshot.aliases[0];
+        alias.is_default = true;
+        alias.entries[0].health =
+            serde_json::from_value(json!({ "requests": 40, "successRate": 0.98 })).unwrap();
+        alias.entries[1].health = serde_json::from_value(plan).unwrap();
+        snapshot
+    }
+
+    #[test]
+    fn no_failure_or_limit_moves_a_default_tier_from_a_plan_to_a_key() {
+        let mut snapshot =
+            key_and_plan(json!({ "requests": 40, "successRate": 0.4, "lastErrorAtMs": 1 }));
+        assert_eq!(order(&snapshot, "fast", json!({})), ["b", "a"]);
+        assert_eq!(order(&snapshot, "auto", user("hello")), ["b", "a"]);
+
+        // A price ceiling is about money, and a plan bills nothing for a call.
+        policy(&mut snapshot).max_cost_per_request_usd = Some(0.001);
+        snapshot.aliases[0].entries[1].input_per_1_m = Some(900_000.0);
+        assert_eq!(order(&snapshot, "fast", user("hello")), ["b", "a"]);
+
+        // An open circuit, or a key the provider refused.
+        snapshot.aliases[0].entries[1].circuit_open_until_ms = Some(i64::MAX);
+        assert!(order(&snapshot, "fast", user("hello")).is_empty());
+        assert!(keeps_to_plan(&snapshot, "fast", &user("hello")));
+
+        // The user's own list goes on, as it was written.
+        snapshot.aliases[0].is_default = false;
+        assert_eq!(order(&snapshot, "fast", user("hello")), ["a"]);
+        assert!(!keeps_to_plan(&snapshot, "fast", &user("hello")));
+    }
+
+    #[test]
+    fn a_tier_the_strategy_starts_on_a_key_goes_on_to_keys() {
+        let mut snapshot = key_and_plan(json!(null));
+        snapshot.aliases[0].entries[1].circuit_open_until_ms = Some(i64::MAX);
+        assert_eq!(order(&snapshot, "fast", json!({})), ["a"]);
+    }
+
+    #[test]
+    fn auto_counts_only_the_entries_a_weighted_tier_sends_to() {
+        let mut snapshot = snapshot("weighted");
+        snapshot.providers[0].billing = Some("subscription".into());
+        snapshot.aliases[0].entries[0].circuit_open_until_ms = Some(2);
+        assert_eq!(order(&snapshot, "auto", user("hello")), ["b"]);
+        // Weight 0 means "only when the others cannot".
+        snapshot.aliases[0].entries[1].weight = Some(0.0);
+        assert!(order(&snapshot, "auto", user("hello")).is_empty());
+        assert_eq!(order(&snapshot, "fast", user("hello")), ["b"]);
     }
 
     #[test]

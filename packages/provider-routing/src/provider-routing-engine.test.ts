@@ -2094,7 +2094,8 @@ describe("who pays while the first choice is held up", () => {
     const other = entry("plan2", "sub2")
     const both = { ...down, plans: ["plan", "plan2"] }
     const sameTier = await engineOf([mapping("fast", [plan, key, other])], both).planRoute(AUTO)
-    expect(order(sameTier)).toEqual(["plan2"])
+    // The key is listed, and the turn's own billing rule keeps it from being asked.
+    expect(order(sameTier)).toEqual(["plan2", "key"])
     expect(sameTier.passedOver).toEqual({
       providerId: "plan",
       modelId: "sub",
@@ -2147,9 +2148,173 @@ describe("who pays while the first choice is held up", () => {
     expect(result.passedOver).toBeUndefined()
   })
 
-  it("does not count an alias that spreads its requests", async () => {
-    const engine = engineOf([mapping("fast", [plan, key], { distribution: "round-robin" })], down)
-    expect(order(await engine.planRoute(AUTO))).toEqual(["key"])
+  it("counts what an alias that spreads its requests sends to", async () => {
+    const spread = (entries: ModelMappingEntry[], extras: Partial<ModelMapping>) =>
+      engineOf([mapping("fast", entries, extras)], down).planRoute(AUTO)
+    const spare = { ...key, weight: 0 }
+
+    const both = await spread([plan, key], { distribution: "round-robin" })
+    expect(order(both)).toEqual(["key"])
+    expect(both.passedOver).toBeUndefined()
+    expect(order(await spread([plan, key], { distribution: "weighted" }))).toEqual(["key"])
+    // Round robin knows no weights.
+    expect(order(await spread([plan, spare], { distribution: "round-robin" }))).toEqual(["key"])
+    await expect(spread([plan, spare], { distribution: "weighted" })).rejects.toBeInstanceOf(
+      RoutingNoCandidatesError
+    )
+  })
+
+  describe("when the strategy or the conversation prefers a plan listed after a key", () => {
+    const tested = (providerId: string, successRate: number, lastErrorAt: number | null = null) =>
+      metric(providerId, { totalRequests: 40, successRate, lastErrorAt })
+    const list = [key, plan]
+    const failing: DepsState = {
+      metrics: { plan: tested("plan", 0.4, Date.now()), key: tested("key", 0.98) },
+    }
+
+    it.each([
+      ["its circuit is open", { ...failing, ...down }],
+      ["its sign-in was refused", { ...failing, refused: ["plan"] }],
+    ] as [string, DepsState][])("bills no key while %s", async (_, state) => {
+      for (const strategy of ["reliability", "adaptive"] as const) {
+        await expect(
+          engineOf([mapping("fast", list)], state, { strategy }).planRoute(AUTO)
+        ).rejects.toMatchObject({
+          rejected: expect.arrayContaining([{ reasonCode: "keeps-plan", count: 1 }]),
+        })
+      }
+    })
+
+    it("bills no key because the plan failed before", async () => {
+      const engine = engineOf([mapping("fast", list)], failing)
+      const result = await engine.planRoute(AUTO)
+      // The key stays listed, so a turn that fails can say that it kept the plan.
+      expect(order(result)).toEqual(["plan", "key"])
+      expect(result.mayChangePayer).toBeUndefined()
+    })
+
+    it("bills no key because of a limit on the plan", async () => {
+      const limits = (limit: object): Partial<RoutingConfig> => ({
+        providerConstraints: [{ providerId: "plan", enabled: true, ...limit }],
+      })
+      const tier = [mapping("fast", [plan, key])]
+      const atRate = engineOf(
+        tier,
+        { rate: { plan: { rpm: 9, tpm: 0 } } },
+        limits({ maxRequestsPerMinute: 5 })
+      )
+      expect(order(await atRate.planRoute(AUTO))).toEqual(["plan", "key"])
+      const spent = engineOf(tier, { todaySpend: { plan: 9 } }, limits({ dailyCostBudget: 5 }))
+      expect(order(await spent.planRoute(AUTO))).toEqual(["plan", "key"])
+    })
+
+    it("bills no key because the plan is slower than its entry allows", async () => {
+      const quick = { ...plan, conditions: { maxLatencyMs: 5000 } }
+      const slow: DepsState = {
+        metrics: { plan: metric("plan", { totalRequests: 40, latencyP50: 60_000 }) },
+      }
+      // The user wrote the tier, but Auto chose it.
+      await expect(
+        engineOf([mapping("fast", [quick, key], { isDefault: false })], slow).planRoute(AUTO)
+      ).rejects.toMatchObject({ keptPlan: { providerId: "plan", modelId: "sub" } })
+
+      const named = await engineOf([mapping("work", [quick, key])], slow).planRoute(
+        viaAlias("work")
+      )
+      expect(order(named)).toEqual(["key"])
+      expect(named.passedOver).toMatchObject({
+        providerId: "plan",
+        reasonCode: "entry-condition",
+        startsBilling: true,
+      })
+    })
+
+    it("counts nothing for a plan's call against the price ceiling", async () => {
+      const engine = engineOf([mapping("work", [plan, key])], {
+        pricing: { "plan:sub": 900, "key:paid": 1 },
+      })
+      const request = { maxCostPerRequestUsd: 0.05, estimatedInputTokens: 1000 }
+      const result = await engine.planRoute(viaAlias("work", request))
+      expect(result.selected.providerId).toBe("plan")
+      expect(result.costCap).toEqual({ capUsd: 0.05, estimatedUsd: 0, exceeded: false })
+    })
+
+    it("says that billing starts when the user's own alias leaves the plan", async () => {
+      const work = [mapping("work", list)]
+      const held = await engineOf(work, { ...failing, ...down }).planRoute(viaAlias("work"))
+      expect(order(held)).toEqual(["key"])
+      expect(held.passedOver).toMatchObject({ providerId: "plan", startsBilling: true })
+
+      const limited = await engineOf(
+        [mapping("work", [plan, key])],
+        { rate: { plan: { rpm: 9, tpm: 0 } } },
+        { providerConstraints: [{ providerId: "plan", enabled: true, maxRequestsPerMinute: 5 }] }
+      ).planRoute(viaAlias("work"))
+      expect(order(limited)).toEqual(["key"])
+      expect(limited.passedOver).toEqual({
+        providerId: "plan",
+        modelId: "sub",
+        reasonCode: "filter:rate-limit",
+        startsBilling: true,
+      })
+    })
+
+    it("does not say so when the strategy itself prefers the key", async () => {
+      const engine = engineOf([mapping("work", list)], failing)
+      const result = await engine.planRoute(viaAlias("work"))
+      expect(order(result)).toEqual(["key", "plan"])
+      expect(result.passedOver).toBeUndefined()
+    })
+
+    it("keeps a conversation of Auto on the plan it is pinned to, and the pin", async () => {
+      const released: string[] = []
+      const engine = engineOf([mapping("fast", list)], {
+        ...down,
+        pins: { s: "plan::sub" },
+        released,
+      })
+      await expect(engine.planRoute({ ...AUTO, sessionId: "s" })).rejects.toBeInstanceOf(
+        RoutingNoCandidatesError
+      )
+      expect(released).toEqual([])
+    })
+
+    it("lets a conversation of the user's own alias go, and brings it back", async () => {
+      const work = [mapping("work", [plan, key])]
+      const request = viaAlias("work", { sessionId: "s" })
+      const released: string[] = []
+
+      const away = await engineOf(work, {
+        ...down,
+        pins: { s: "plan::sub" },
+        released,
+      }).planRoute(request)
+      expect(order(away)).toEqual(["key"])
+      expect(away.passedOver).toMatchObject({ providerId: "plan", startsBilling: true })
+      expect(released).toEqual(["s"])
+
+      const pins: Record<string, string> = { s: "key::paid" }
+      const back = await new ProviderRoutingEngine(work, DEFAULT_ROUTING_CONFIG, {
+        ...makeDeps({ plans: ["plan"], pins }),
+        releaseSessionDeployment: (sessionId) => delete pins[sessionId],
+      }).planRoute(request)
+      expect(back.selected.providerId).toBe("plan")
+    })
+
+    it("lets a conversation stay on a key the strategy prefers", async () => {
+      const engine = engineOf([mapping("work", [key, plan])], { pins: { s: "key::paid" } })
+      const result = await engine.planRoute(viaAlias("work", { sessionId: "s" }))
+      expect(result.selected.providerId).toBe("key")
+      expect(result.reasonCodes).toContain("affinity-pin")
+    })
+  })
+
+  it("goes on to keys when the first place Auto has a model in starts on one", async () => {
+    const engine = engineOf(
+      [mapping("fast", [key]), mapping("balanced", [plan, entry("key2", "paid2")])],
+      { cb: { key: "open", plan: "open" } }
+    )
+    expect(order(await engine.planRoute(AUTO))).toEqual(["key2"])
   })
 })
 

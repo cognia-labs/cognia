@@ -88,18 +88,16 @@ describe("gatewayOutcomeToProviderOutcome", () => {
     expect(o.retryAfterMs).toBe(30_000)
   })
 
-  it("names the key only when one saved key carries every request", () => {
-    const credentialWith = (row: object) => {
-      useSettingsStore.setState({
-        settings: { providerSettings: { openai: { providerId: "openai", ...row } } } as never,
-      })
-      return gatewayOutcomeToProviderOutcome(base).credential
-    }
-    expect(credentialWith({ apiKey: "one" })).toEqual({ key: "one" })
-    expect(
-      credentialWith({ apiKey: "one", apiKeys: ["one", "two"], apiKeyRotationEnabled: true })
-    ).toBeUndefined()
-    expect(credentialWith({})).toBeUndefined()
+  it("names the saved key only when the request carried it", () => {
+    useSettingsStore.setState({
+      settings: { providerSettings: { openai: { providerId: "openai", apiKey: "sk-abcd" } } },
+    } as never)
+    const credentialOf = (used: object) =>
+      gatewayOutcomeToProviderOutcome({ ...base, ...used }).credential
+    expect(credentialOf({ keyFingerprint: "…abcd" })).toEqual({ key: "sk-abcd" })
+    // The key before this one, and an account beside it.
+    expect(credentialOf({ keyFingerprint: "…old1" })).toBeUndefined()
+    expect(credentialOf({ keyFingerprint: "…abcd", subscriptionAccountId: "work" })).toBeUndefined()
     useSettingsStore.setState({ settings: null as never })
   })
 

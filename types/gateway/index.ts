@@ -737,6 +737,8 @@ export interface GatewayRequestOutcome extends GatewayAccountScope {
   deploymentId?: string | null
   /** Redacted upstream credential identity; never contains the secret. */
   keyFingerprint?: string | null
+  /** The account of a subscription pool that sent the request. */
+  subscriptionAccountId?: string | null
   ok: boolean
   latencyMs: number
   inputTokens: number | null

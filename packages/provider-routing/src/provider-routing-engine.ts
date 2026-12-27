@@ -38,7 +38,7 @@ import type {
   RoutingDifficultySignals,
   RoutingDifficultyTier,
 } from "@cognia/provider-types/auto-router"
-import { deploymentKeyOfEntry } from "@cognia/provider-types/deployment"
+import { deploymentKeyOfEntry, parseDeploymentKey } from "@cognia/provider-types/deployment"
 import {
   entryMetricsOf,
   distributeEntries,
@@ -213,7 +213,13 @@ export class RoutingNoCandidatesError extends Error {
   /** The alias asked for, or `auto`. */
   readonly alias: string
   readonly rejected: RoutingRejections
-  constructor(alias: string, rejected: RoutingRejections = []) {
+  /** The plan the route stays on although it cannot answer: a key could, and would be billed. */
+  readonly keptPlan?: { providerId: string; modelId: string }
+  constructor(
+    alias: string,
+    rejected: RoutingRejections = [],
+    passedOver?: RoutingPlan["passedOver"]
+  ) {
     const reasons = rejected.map(({ reasonCode, count }) => `${reasonCode}: ${count}`).join(", ")
     const keepsPlan = rejected.some(({ reasonCode }) => reasonCode === "keeps-plan")
     super(
@@ -225,6 +231,9 @@ export class RoutingNoCandidatesError extends Error {
     this.name = "RoutingNoCandidatesError"
     this.alias = alias
     this.rejected = rejected
+    if (keepsPlan && passedOver) {
+      this.keptPlan = { providerId: passedOver.providerId, modelId: passedOver.modelId }
+    }
   }
 }
 
@@ -240,12 +249,23 @@ interface RoutingRung {
   isCatalog?: boolean
 }
 
+/** How a rung's entries are ranked, whatever is down at the moment. */
+interface Ranking {
+  strategy: RoutingStrategyId
+  context: RoutingDecisionContext
+  policy: RoutePolicy
+  /** What the call would cost. A plan bills nothing for it. */
+  estimate: (entry: ModelMappingEntry) => number | undefined
+}
+
 interface PickedRung {
   rung: RoutingRung
   candidates: ModelMappingEntry[]
   notes?: FilterNotes
   rejected: RoutingRejections
   passedOver?: RoutingPlan["passedOver"]
+  /** Keys that could serve it too. The turn keeps to the plan the candidates are on. */
+  billed?: ModelMappingEntry[]
 }
 
 /**
@@ -263,6 +283,7 @@ interface ConstraintPass {
 interface EntryLimits extends ConstraintPass {
   priceCeiling?: number
   isCatalog?: boolean
+  /** Judge the entry as if its provider were up and as fast as the entry asks. */
   ignoreOutage?: boolean
 }
 
@@ -335,6 +356,25 @@ export class ProviderRoutingEngine {
           })
         : undefined
     const policy: RoutePolicy = selection.kind === "manual" ? {} : request
+    const tokens = {
+      input: request.estimatedInputTokens ?? classification?.estimatedInputTokens ?? 0,
+      output: classification?.estimatedOutputTokens ?? 1024,
+    }
+    const estimate = (entry: ModelMappingEntry) =>
+      this.credentialOf(entry.providerId).plan ? 0 : this.estimateCallCost(entry, tokens)
+    const ranking: Ranking = {
+      strategy,
+      policy,
+      estimate,
+      context: {
+        estimatedInputTokens: request.estimatedInputTokens,
+        classification,
+        requirements: request.requirements,
+        surface: request.surface,
+        // Raw prompt text is reserved for the built-in deterministic selector.
+        ...(strategy === "difficulty" ? { promptText: request.promptText } : {}),
+      },
+    }
     const reasonCodes: RoutingReasonCode[] = []
 
     let difficulty: RoutingDifficultyOutcome | undefined
@@ -349,8 +389,7 @@ export class ProviderRoutingEngine {
         rung ? [{ ...(selection.forAuto ? this.autoOnly(rung) : rung), trustsUnknown: true }] : [],
         PASSES.slice(1),
         request,
-        policy,
-        classification,
+        ranking,
         { label: selection.alias, mayChangePayer }
       )
     } else {
@@ -371,7 +410,7 @@ export class ProviderRoutingEngine {
         thresholds,
         classification && policy.categoryAliases?.[classification.category]
       )
-      picked = await this.pickRung(rungs, PASSES, request, policy, classification, {
+      picked = await this.pickRung(rungs, PASSES, request, ranking, {
         label: "auto",
         mayChangePayer,
       })
@@ -379,31 +418,16 @@ export class ProviderRoutingEngine {
     reasonCodes.push(picked.rung.reasonCode)
 
     const { rung, notes } = picked
-    const tokens = {
-      input: request.estimatedInputTokens ?? classification?.estimatedInputTokens ?? 0,
-      output: classification?.estimatedOutputTokens ?? 1024,
-    }
-    const estimate = (entry: ModelMappingEntry) => this.estimateCallCost(entry, tokens)
-    const capped = this.applyCostCap(picked.candidates, policy.maxCostPerRequestUsd, estimate)
-    if (capped.exceeded) reasonCodes.push("cost-cap-exceeded")
-    const candidates = capped.exceeded
-      ? capped.candidates
-      : this.sortByPreference(capped.candidates, policy.providerPreference?.preferred)
+    const { candidates, exceeded } = this.rank(picked.candidates, ranking)
+    if (exceeded) reasonCodes.push("cost-cap-exceeded")
 
     const pinned =
-      notes?.affinityPinned && !capped.exceeded
+      notes?.affinityPinned && !exceeded
         ? candidates.find((entry) => matchesDeploymentPin(entry, notes.affinityPinned!))
         : undefined
     let selected = pinned ?? candidates[0]
-    if (!pinned && !capped.exceeded && !notes?.windowFallback && !spreadsRequests(rung.mapping)) {
-      const choice = await this.applyStrategy(candidates, strategy, {
-        estimatedInputTokens: request.estimatedInputTokens,
-        classification,
-        requirements: request.requirements,
-        surface: request.surface,
-        // Raw prompt text is reserved for the built-in deterministic selector.
-        ...(strategy === "difficulty" ? { promptText: request.promptText } : {}),
-      })
+    if (!pinned && !exceeded && !notes?.windowFallback && !spreadsRequests(rung.mapping)) {
+      const choice = await this.applyStrategy(candidates, ranking)
       selected = choice.selected
       if (choice.reasonCode) reasonCodes.push(choice.reasonCode)
       if (strategy === "reliability" && selection.kind !== "manual") {
@@ -420,7 +444,8 @@ export class ProviderRoutingEngine {
 
     // An alias may list one deployment twice, for its weight. It is tried once.
     const attempts = new Set<string>()
-    const orderedCandidates = [selected, ...candidates]
+    const billed = picked.billed?.length ? this.rank(picked.billed, ranking).candidates : []
+    const orderedCandidates = [selected, ...candidates, ...billed]
       .filter((entry) => {
         const id = deploymentId(entry)
         return !attempts.has(id) && attempts.add(id)
@@ -464,7 +489,7 @@ export class ProviderRoutingEngine {
             costCap: {
               capUsd: policy.maxCostPerRequestUsd,
               ...(estimatedUsd !== undefined ? { estimatedUsd } : {}),
-              exceeded: capped.exceeded,
+              exceeded,
             },
           }
         : {}),
@@ -559,7 +584,7 @@ export class ProviderRoutingEngine {
     if (this.deps.isProviderOffered?.(providerId) === false) throw refuse("provider-unavailable")
     if (this.missesCapability(entry, request, true)) throw refuse("capability-required")
     // The filters cannot take the pair away, but their notes (over budget) count.
-    const { notes } = await this.runFilters(rung, [entry], request, undefined)
+    const { notes } = await this.runFilters(rung, [entry], request)
     return { rung, candidates: [entry], notes, rejected: [] }
   }
 
@@ -567,22 +592,31 @@ export class ProviderRoutingEngine {
    * The first rung that can serve the request, over passes of falling
    * strictness.
    *
-   * A plan that is only held up still decides who pays. While it is the first
-   * choice, a route that may not change the payer uses nothing but plans.
+   * What the route would start on with every provider up decides who pays. When
+   * that is a plan, a route that may not change the payer uses nothing but
+   * plans, whatever its failures, a refused sign-in or a limit say.
    */
   private async pickRung(
     rungs: readonly RoutingRung[],
     passes: readonly ConstraintPass[],
     request: PlanRouteRequest,
-    policy: RoutePolicy,
-    classification: RoutingPlan["classification"],
+    ranking: Ranking,
     { label, mayChangePayer }: { label: string; mayChangePayer: boolean }
   ): Promise<PickedRung> {
     let rejected: RoutingRejections = []
     let passedOver: PickedRung["passedOver"]
-    let keepsPlan = false
+    /** Settled by the first place that has a model for the request. */
+    let keepsPlan: boolean | undefined = mayChangePayer ? false : undefined
     const { sessionId } = request
-    let pinned = sessionId && this.deps.getSessionDeployment?.(sessionId)
+    let pinned =
+      sessionId && this.filterChain.includes("affinity")
+        ? this.deps.getSessionDeployment?.(sessionId)
+        : undefined
+    const unpin = () => {
+      this.deps.releaseSessionDeployment?.(sessionId!)
+      pinned = undefined
+    }
+    const isPlan = (entry: ModelMappingEntry) => this.credentialOf(entry.providerId).plan
     for (const pass of passes) {
       const reasons = new Map<string, RoutingReasonCode>()
       // A tier its own price limit left empty keeps that limit for the catalog,
@@ -591,10 +625,10 @@ export class ProviderRoutingEngine {
       let priceCeiling = Infinity
       for (const rung of rungs) {
         let usable: ModelMappingEntry[] = []
-        /** The usable ones and the ones nothing but an outage takes away. */
+        /** The usable ones and the ones only an outage or a slow spell takes away. */
         const suited: ModelMappingEntry[] = []
         let pricedOut = false
-        const { preferred, excluded } = policy.providerPreference ?? {}
+        const { excluded } = ranking.policy.providerPreference ?? {}
         const limits: EntryLimits = {
           allowUnknown: pass.allowUnknown || rung.trustsUnknown,
           ignoreWindow: pass.ignoreWindow,
@@ -606,53 +640,71 @@ export class ProviderRoutingEngine {
           const reason = this.rejectionOf(entry, request, excluded, limits)
           pricedOut ||= reason === "entry-condition" && this.isOverPrice(entry)
           if (!reason) {
+            if (keepsPlan && !isPlan(entry)) {
+              reasons.set(deploymentId(entry), "keeps-plan")
+              continue
+            }
             usable.push(entry)
             suited.push(entry)
           } else {
             reasons.set(deploymentId(entry), reason)
-            if (
-              reason === this.outageOf(entry) &&
-              !this.rejectionOf(entry, request, excluded, { ...limits, ignoreOutage: true })
-            ) {
-              suited.push(entry)
-            }
-            // The affinity filter sees only what survives, so a pin on a
-            // deployment that cannot run is let go here.
-            if (sessionId && pinned && isOutage(reason) && matchesDeploymentPin(entry, pinned)) {
-              this.deps.releaseSessionDeployment?.(sessionId)
-              pinned = undefined
-            }
+            const whenUp = { ...limits, ignoreOutage: true }
+            if (!this.rejectionOf(entry, request, excluded, whenUp)) suited.push(entry)
           }
         }
-        // An alias that spreads its requests has no first choice.
-        const [first] = spreadsRequests(rung.mapping)
-          ? []
-          : this.sortByPreference(suited, preferred)
-        if (first && !usable.includes(first)) {
-          passedOver ??= {
-            providerId: first.providerId,
-            modelId: first.modelId,
-            reasonCode: reasons.get(deploymentId(first))!,
+        const spreads = spreadsRequests(rung.mapping)
+        const isMixed = new Set(suited.map(isPlan)).size > 1
+        /** What the route starts on with every provider up. More than one when the alias spreads its requests. */
+        let firsts: readonly ModelMappingEntry[] = suited
+        if (spreads) {
+          const isWeighted = rung.mapping?.distribution === "weighted"
+          const weighed = suited.filter(({ weight }) => !isWeighted || weight !== 0)
+          if (weighed.length > 0) firsts = weighed
+        } else if (isMixed || suited.length > usable.length) {
+          const pin = pinned
+          let first = pin && suited.find((entry) => matchesDeploymentPin(entry, pin))
+          if (!first || (mayChangePayer && isMixed && !isPlan(first))) {
+            const choice = await this.choiceOf(suited, ranking)
+            // The key only stood in for the plan, so the conversation goes back.
+            if (first && isPlan(choice)) unpin()
+            if (!first || isPlan(choice)) first = choice
           }
-          keepsPlan ||= !mayChangePayer && this.credentialOf(first.providerId).plan
+          firsts = [first]
         }
+        if (firsts.length > 0) keepsPlan ??= firsts.every(isPlan)
+        let billed: ModelMappingEntry[] = []
         if (keepsPlan) {
-          usable = usable.filter((entry) => {
-            const { plan } = this.credentialOf(entry.providerId)
-            if (!plan) reasons.set(deploymentId(entry), "keeps-plan")
-            return plan
-          })
+          billed = usable.filter((entry) => !isPlan(entry))
+          usable = usable.filter(isPlan)
+          if (usable.length === 0) {
+            for (const entry of billed) reasons.set(deploymentId(entry), "keeps-plan")
+          }
         }
+        // The affinity filter sees only what survives, so a pin on a deployment
+        // that cannot run is let go here. A route that stays on its plan comes
+        // back to the pinned one.
+        const pin = pinned
+        const held = pin && rung.entries.find((entry) => matchesDeploymentPin(entry, pin))
+        const heldBy = held && reasons.get(deploymentId(held))
+        if (held && heldBy && isOutage(heldBy) && !(keepsPlan && isPlan(held))) unpin()
+        const first = spreads || firsts.length !== 1 ? undefined : firsts[0]
+        const passOver = ({ providerId, modelId }: ModelMappingEntry, code: RoutingReasonCode) => {
+          passedOver ??= { providerId, modelId, reasonCode: code }
+        }
+        if (first && !usable.includes(first)) passOver(first, reasons.get(deploymentId(first))!)
         if (usable.length > 0) {
           const ordered = rung.mapping ? distributeEntries(rung.mapping, usable) : usable
           const { candidates, notes } = await this.runFilters(
             rung,
             ordered,
             request,
-            classification
+            ranking.context.classification
           )
           if (candidates.length > 0) {
-            return { rung, candidates, notes, rejected: countReasons(reasons), passedOver }
+            if (first && usable.includes(first) && !candidates.includes(first)) {
+              passOver(first, `filter:${notes?.prunedBy?.at(-1)}`)
+            }
+            return { rung, candidates, notes, rejected: countReasons(reasons), passedOver, billed }
           }
           for (const entry of usable) reasons.set(deploymentId(entry), "provider-unavailable")
         }
@@ -660,7 +712,7 @@ export class ProviderRoutingEngine {
       }
       rejected = countReasons(reasons)
     }
-    throw new RoutingNoCandidatesError(label, rejected)
+    throw new RoutingNoCandidatesError(label, rejected, passedOver)
   }
 
   // ---- Constraints ----------------------------------------------------------
@@ -719,6 +771,7 @@ export class ProviderRoutingEngine {
     if (outage) return outage
 
     const metrics = entryMetricsOf(entry, this.deps)
+    if (pass.ignoreOutage) metrics.latencyMs = undefined
     if (
       !meetsEntryConditions(entry, metrics) ||
       (metrics.costPer1M !== undefined && metrics.costPer1M > (pass.priceCeiling ?? Infinity))
@@ -756,14 +809,18 @@ export class ProviderRoutingEngine {
     }
   }
 
+  private get filterChain(): readonly string[] {
+    return this.config.filterChain ?? DEFAULT_FILTER_CHAIN
+  }
+
   /** Run the configured pre-call filters over one rung's survivors. */
   private async runFilters(
     rung: RoutingRung,
     candidates: readonly ModelMappingEntry[],
     request: RoutingRequest,
-    classification: RoutingPlan["classification"]
+    classification?: RoutingPlan["classification"]
   ): Promise<{ candidates: ModelMappingEntry[]; notes?: FilterNotes }> {
-    const chain = (this.config.filterChain ?? DEFAULT_FILTER_CHAIN)
+    const chain = this.filterChain
       .map((id) => getDeploymentFilter(id))
       .filter((filter) => filter !== undefined)
     const filterRequest: FilterRequest = {
@@ -795,23 +852,58 @@ export class ProviderRoutingEngine {
   }
 
   /**
-   * Drop candidates known to cost more than the cap. An unknown price stays.
-   * When every price is known to be over, the cheapest leads, whatever the
-   * strategy or the preferred providers say, and the plan tells so: a cap is no
-   * reason to fail the send.
+   * The order the strategy picks from: preferred providers first, without what
+   * is known to cost more than the cap. An unknown price stays. When every price
+   * is known to be over, the cheapest leads, whatever the strategy or the
+   * preferred providers say, and the plan tells so: a cap is no reason to fail
+   * the send.
    */
-  private applyCostCap(
+  private rank(
     candidates: ModelMappingEntry[],
-    capUsd: number | undefined,
-    estimate: (entry: ModelMappingEntry) => number | undefined
+    { policy, estimate }: Ranking
   ): { candidates: ModelMappingEntry[]; exceeded: boolean } {
-    if (capUsd === undefined) return { candidates, exceeded: false }
-    const under = candidates.filter((entry) => (estimate(entry) ?? 0) <= capUsd)
-    if (under.length > 0) return { candidates: under, exceeded: false }
-    return {
-      candidates: [...candidates].sort((left, right) => estimate(left)! - estimate(right)!),
-      exceeded: true,
+    const { maxCostPerRequestUsd: capUsd, providerPreference } = policy
+    const under =
+      capUsd === undefined
+        ? candidates
+        : candidates.filter((entry) => (estimate(entry) ?? 0) <= capUsd)
+    if (under.length === 0) {
+      return {
+        candidates: [...candidates].sort((left, right) => estimate(left)! - estimate(right)!),
+        exceeded: true,
+      }
     }
+    return {
+      candidates: this.sortByPreference(under, providerPreference?.preferred),
+      exceeded: false,
+    }
+  }
+
+  /**
+   * What the strategy picks with every provider up. The failures of a plan do
+   * not count: they would let an outage move its requests to a key by degrees.
+   */
+  private async choiceOf(
+    entries: ModelMappingEntry[],
+    ranking: Ranking
+  ): Promise<ModelMappingEntry> {
+    const { candidates, exceeded } = this.rank(entries, ranking)
+    if (exceeded) return candidates[0]
+    const telemetry = this.telemetrySnapshot()
+    const forgiven = (providerId: string, metrics: ProviderHealthMetrics | undefined) =>
+      metrics && this.credentialOf(providerId).plan
+        ? { ...metrics, successRate: 1, lastErrorAt: null }
+        : metrics
+    const { getHealthMetrics, getDeploymentHealth } = telemetry
+    const { selected } = await this.applyStrategy(candidates, ranking, {
+      ...telemetry,
+      getHealthMetrics: (providerId) => forgiven(providerId, getHealthMetrics(providerId)),
+      ...(getDeploymentHealth && {
+        getDeploymentHealth: (key) =>
+          forgiven(parseDeploymentKey(key)?.providerId ?? "", getDeploymentHealth(key)),
+      }),
+    })
+    return selected
   }
 
   /** Preferred providers lead in their listed order; the rest keep theirs. */
@@ -931,8 +1023,8 @@ export class ProviderRoutingEngine {
    */
   private async applyStrategy(
     entries: ModelMappingEntry[],
-    strategy: RoutingStrategyId,
-    ctx?: RoutingDecisionContext
+    { strategy, context }: Ranking,
+    telemetry = this.telemetrySnapshot()
   ): Promise<{
     selected: ModelMappingEntry
     reasonCode?: RoutingReasonCode
@@ -946,8 +1038,8 @@ export class ProviderRoutingEngine {
       const selected = await Promise.race([
         Promise.resolve(
           selector.selectAsync
-            ? selector.selectAsync(entries, this.telemetrySnapshot(), ctx)
-            : selector.select(entries, this.telemetrySnapshot(), ctx)
+            ? selector.selectAsync(entries, telemetry, context)
+            : selector.select(entries, telemetry, context)
         ),
         new Promise<never>((_, reject) => {
           timer = setTimeout(

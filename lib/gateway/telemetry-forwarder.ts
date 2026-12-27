@@ -7,7 +7,7 @@
  * `gateway-provider` component owns the Tauri event subscription lifecycle.
  */
 
-import { singleSavedKey } from "@/lib/ai/routing/provider-credential"
+import { savedGatewayKey } from "@/lib/ai/routing/provider-credential"
 import { recordProviderOutcome, type ProviderOutcome } from "@/lib/claude/provider-telemetry"
 import { activeDatabaseName } from "@/lib/db/schema"
 import { recordSurfaceUsage, swallowUsageWrite } from "@/lib/db/session-usage"
@@ -26,9 +26,7 @@ export function gatewayOutcomeToProviderOutcome(o: GatewayRequestOutcome): Provi
     o.inputTokens != null || o.outputTokens != null
       ? (o.inputTokens ?? 0) + (o.outputTokens ?? 0)
       : undefined
-  // The gateway rests each key of a pool and each account by itself, and names
-  // none of them here.
-  const key = singleSavedKey(useSettingsStore.getState().settings, o.providerId)
+  const key = savedGatewayKey(useSettingsStore.getState().settings, o)
   return {
     providerId: o.providerId,
     modelId: o.modelId,

@@ -41,7 +41,7 @@ const REFUSED_KEY_PATTERNS: ReadonlyArray<RegExp> = [
   // A rejected key worded without a status: OpenAI's "Incorrect API key
   // provided", and gateways' "API key is invalid." / "… has expired".
   /incorrect api[_ -]?key/i,
-  /\bapi[_ -]?key (?:is |was |has been |has )?(?:invalid|incorrect|expired|revoked|not valid)\b/i,
+  /\b(?:api[_ -]?key|oauth token|access token) (?:is |was |has been |has )?(?:invalid|incorrect|expired|revoked|disabled|not valid)\b/i,
 ]
 
 const AUTH_PATTERNS: ReadonlyArray<RegExp> = [
@@ -226,9 +226,10 @@ export type { ProviderErrorClass }
  * again. A 403 usually refuses one model or region and says nothing about the key.
  */
 export function isCredentialRefused(message: string, httpStatus?: number): boolean {
+  // The status is the provider's own word. The text can also name the request.
+  if (httpStatus === 401) return true
   if (classifyProviderErrorInfo(message, { httpStatus }).errorClass !== "auth") return false
   return (
-    httpStatus === 401 ||
     REFUSED_KEY_PATTERNS.some((pattern) => pattern.test(message)) ||
     (httpStatus === undefined && /\b401\b|unauthori[sz]ed/i.test(message))
   )

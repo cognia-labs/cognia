@@ -5398,6 +5398,1282 @@
       }
     },
     {
+      "name": "a subscription slower than its entry allows",
+      "providers": ["plan", "alpha", "beta"],
+      "settings": {
+        "routingConfig": {
+          "strategy": "quality",
+          "allowPerRequestOverride": true,
+          "providerConstraints": [],
+          "requestTimeoutMs": 30000,
+          "maxFallbackAttempts": 3
+        },
+        "autoRouting": {
+          "enabled": true
+        },
+        "modelMappings": [
+          {
+            "id": "m-fast",
+            "alias": "fast",
+            "providers": [
+              {
+                "providerId": "plan",
+                "modelId": "plan-small",
+                "conditions": {
+                  "maxLatencyMs": 5000
+                }
+              },
+              {
+                "providerId": "alpha",
+                "modelId": "alpha-small"
+              }
+            ],
+            "distribution": "priority",
+            "enabled": true,
+            "createdAt": 1,
+            "updatedAt": 1,
+            "isDefault": true
+          },
+          {
+            "id": "m-mine",
+            "alias": "mine",
+            "providers": [
+              {
+                "providerId": "plan",
+                "modelId": "plan-large",
+                "conditions": {
+                  "maxLatencyMs": 5000
+                }
+              },
+              {
+                "providerId": "alpha",
+                "modelId": "alpha-large"
+              },
+              {
+                "providerId": "plan",
+                "modelId": "plan-small",
+                "conditions": {
+                  "maxLatencyMs": 5000
+                }
+              }
+            ],
+            "distribution": "priority",
+            "enabled": true,
+            "createdAt": 1,
+            "updatedAt": 1
+          }
+        ]
+      },
+      "problems": [],
+      "telemetry": {
+        "health": {
+          "plan": {
+            "totalRequests": 40,
+            "successRate": 0.98,
+            "latencyP50": 9000,
+            "latencyP95": 12000,
+            "lastErrorAt": null
+          }
+        }
+      },
+      "cases": [
+        {
+          "name": "Auto goes on with the subscription where nothing limits it",
+          "body": {
+            "model": "auto",
+            "messages": [
+              {
+                "role": "user",
+                "content": "Say hello"
+              }
+            ]
+          },
+          "request": {
+            "promptText": "Say hello",
+            "estimatedInputTokens": 6,
+            "requirements": {
+              "tools": false,
+              "vision": false,
+              "audio": false,
+              "video": false,
+              "structuredOutput": false,
+              "streaming": false
+            },
+            "taskHints": {
+              "attachmentKinds": [],
+              "messageCount": 0,
+              "toolCount": 0,
+              "requestedEffort": null
+            },
+            "localOnly": false
+          },
+          "expected": ["plan:plan-small", "plan:plan-large"]
+        },
+        {
+          "name": "a default tier bills no key instead",
+          "body": {
+            "model": "fast",
+            "messages": [
+              {
+                "role": "user",
+                "content": "Say hello"
+              }
+            ]
+          },
+          "request": {
+            "promptText": "Say hello",
+            "estimatedInputTokens": 6,
+            "requirements": {
+              "tools": false,
+              "vision": false,
+              "audio": false,
+              "video": false,
+              "structuredOutput": false,
+              "streaming": false
+            },
+            "taskHints": {
+              "attachmentKinds": [],
+              "messageCount": 0,
+              "toolCount": 0,
+              "requestedEffort": null
+            },
+            "localOnly": false
+          },
+          "expected": []
+        },
+        {
+          "name": "an alias of the user's own does",
+          "body": {
+            "model": "mine",
+            "messages": [
+              {
+                "role": "user",
+                "content": "Say hello"
+              }
+            ]
+          },
+          "request": {
+            "promptText": "Say hello",
+            "estimatedInputTokens": 6,
+            "requirements": {
+              "tools": false,
+              "vision": false,
+              "audio": false,
+              "video": false,
+              "structuredOutput": false,
+              "streaming": false
+            },
+            "taskHints": {
+              "attachmentKinds": [],
+              "messageCount": 0,
+              "toolCount": 0,
+              "requestedEffort": null
+            },
+            "localOnly": false
+          },
+          "expected": ["alpha:alpha-large"]
+        }
+      ],
+      "snapshot": {
+        "providers": [
+          {
+            "id": "anthropic",
+            "protocol": "openai",
+            "baseUrl": "",
+            "enabled": false,
+            "locality": "remote",
+            "billing": "metered",
+            "models": [],
+            "credentialFallbackAllowed": false
+          },
+          {
+            "id": "plan",
+            "protocol": "openai",
+            "baseUrl": "https://plan.example.test/v1",
+            "apiKey": "not-a-key",
+            "enabled": true,
+            "locality": "remote",
+            "billing": "subscription",
+            "models": ["plan-small", "plan-large"]
+          },
+          {
+            "id": "alpha",
+            "protocol": "openai",
+            "baseUrl": "https://alpha.example.test/v1",
+            "apiKey": "not-a-key",
+            "enabled": true,
+            "locality": "remote",
+            "billing": "metered",
+            "models": ["alpha-small", "alpha-large"]
+          },
+          {
+            "id": "beta",
+            "protocol": "openai",
+            "baseUrl": "https://beta.example.test/v1",
+            "apiKey": "not-a-key",
+            "enabled": true,
+            "locality": "remote",
+            "billing": "metered",
+            "models": ["beta-small", "beta-large"]
+          }
+        ],
+        "aliases": [
+          {
+            "alias": "fast",
+            "distribution": "priority",
+            "entries": [
+              {
+                "providerId": "plan",
+                "modelId": "plan-small",
+                "available": true,
+                "capabilities": {
+                  "tools": true,
+                  "vision": false,
+                  "streaming": true,
+                  "contextTokens": 300
+                },
+                "latencyMs": 9000,
+                "health": {
+                  "requests": 40,
+                  "successRate": 0.98,
+                  "latencyMs": 12000
+                },
+                "conditions": {
+                  "maxLatencyMs": 5000
+                }
+              },
+              {
+                "providerId": "alpha",
+                "modelId": "alpha-small",
+                "available": true,
+                "capabilities": {
+                  "tools": true,
+                  "vision": false,
+                  "streaming": true,
+                  "contextTokens": 300
+                },
+                "pricingPer1M": 0.4,
+                "inputPer1M": 0.2,
+                "outputPer1M": 0.6
+              }
+            ],
+            "isDefault": true
+          },
+          {
+            "alias": "mine",
+            "distribution": "priority",
+            "entries": [
+              {
+                "providerId": "plan",
+                "modelId": "plan-large",
+                "available": true,
+                "capabilities": {
+                  "tools": true,
+                  "vision": true,
+                  "streaming": true,
+                  "contextTokens": 4000
+                },
+                "latencyMs": 9000,
+                "health": {
+                  "requests": 40,
+                  "successRate": 0.98,
+                  "latencyMs": 12000
+                },
+                "conditions": {
+                  "maxLatencyMs": 5000
+                }
+              },
+              {
+                "providerId": "alpha",
+                "modelId": "alpha-large",
+                "available": true,
+                "capabilities": {
+                  "tools": true,
+                  "vision": true,
+                  "streaming": true,
+                  "contextTokens": 4000
+                },
+                "pricingPer1M": 9,
+                "inputPer1M": 3,
+                "outputPer1M": 15
+              },
+              {
+                "providerId": "plan",
+                "modelId": "plan-small",
+                "available": true,
+                "capabilities": {
+                  "tools": true,
+                  "vision": false,
+                  "streaming": true,
+                  "contextTokens": 300
+                },
+                "latencyMs": 9000,
+                "health": {
+                  "requests": 40,
+                  "successRate": 0.98,
+                  "latencyMs": 12000
+                },
+                "conditions": {
+                  "maxLatencyMs": 5000
+                }
+              }
+            ]
+          }
+        ],
+        "generatedAtMs": 1700000000000,
+        "routingPolicy": {
+          "schemaVersion": 2,
+          "policyRevision": "1700000000000",
+          "auto": {
+            "modelId": "auto",
+            "strategy": "quality",
+            "candidateAliases": [],
+            "catalog": {
+              "entries": [
+                {
+                  "providerId": "beta",
+                  "modelId": "beta-small",
+                  "available": true,
+                  "capabilities": {
+                    "tools": false,
+                    "vision": false,
+                    "streaming": true,
+                    "contextTokens": 100
+                  },
+                  "pricingPer1M": 0.2,
+                  "inputPer1M": 0.1,
+                  "outputPer1M": 0.3
+                },
+                {
+                  "providerId": "alpha",
+                  "modelId": "alpha-small",
+                  "available": true,
+                  "capabilities": {
+                    "tools": true,
+                    "vision": false,
+                    "streaming": true,
+                    "contextTokens": 300
+                  },
+                  "pricingPer1M": 0.4,
+                  "inputPer1M": 0.2,
+                  "outputPer1M": 0.6
+                },
+                {
+                  "providerId": "beta",
+                  "modelId": "beta-large",
+                  "available": true,
+                  "capabilities": {
+                    "tools": true,
+                    "vision": false,
+                    "streaming": true,
+                    "contextTokens": 2000
+                  },
+                  "pricingPer1M": 6,
+                  "inputPer1M": 2,
+                  "outputPer1M": 10
+                },
+                {
+                  "providerId": "alpha",
+                  "modelId": "alpha-large",
+                  "available": true,
+                  "capabilities": {
+                    "tools": true,
+                    "vision": true,
+                    "streaming": true,
+                    "contextTokens": 4000
+                  },
+                  "pricingPer1M": 9,
+                  "inputPer1M": 3,
+                  "outputPer1M": 15
+                },
+                {
+                  "providerId": "plan",
+                  "modelId": "plan-small",
+                  "available": true,
+                  "capabilities": {
+                    "tools": true,
+                    "vision": false,
+                    "streaming": true,
+                    "contextTokens": 300
+                  },
+                  "latencyMs": 9000,
+                  "health": {
+                    "requests": 40,
+                    "successRate": 0.98,
+                    "latencyMs": 12000
+                  }
+                },
+                {
+                  "providerId": "plan",
+                  "modelId": "plan-large",
+                  "available": true,
+                  "capabilities": {
+                    "tools": true,
+                    "vision": true,
+                    "streaming": true,
+                    "contextTokens": 4000
+                  },
+                  "latencyMs": 9000,
+                  "health": {
+                    "requests": 40,
+                    "successRate": 0.98,
+                    "latencyMs": 12000
+                  }
+                }
+              ],
+              "fast": [0, 1, 2, 3, 4, 5],
+              "balanced": [4, 1, 0, 5, 3, 2],
+              "powerful": [4, 3, 2, 5, 1, 0]
+            },
+            "fallback": {
+              "entries": []
+            }
+          },
+          "maxFallbackAttempts": 3,
+          "dataPolicy": {
+            "locality": "any",
+            "excludedProviderIds": []
+          },
+          "providerConstraints": []
+        },
+        "routerFusion": {
+          "runsEnabled": false,
+          "passthroughLedgerEnabled": false
+        }
+      }
+    },
+    {
+      "name": "a subscription the strategy prefers to the key above it",
+      "providers": ["plan", "alpha"],
+      "settings": {
+        "routingConfig": {
+          "strategy": "reliability",
+          "allowPerRequestOverride": true,
+          "providerConstraints": [
+            {
+              "providerId": "plan",
+              "enabled": true,
+              "maxRequestsPerMinute": 10
+            }
+          ],
+          "requestTimeoutMs": 30000,
+          "maxFallbackAttempts": 3
+        },
+        "autoRouting": {
+          "enabled": true
+        },
+        "modelMappings": [
+          {
+            "id": "m-fast",
+            "alias": "fast",
+            "providers": [
+              {
+                "providerId": "alpha",
+                "modelId": "alpha-small"
+              },
+              {
+                "providerId": "plan",
+                "modelId": "plan-small"
+              }
+            ],
+            "distribution": "priority",
+            "enabled": true,
+            "createdAt": 1,
+            "updatedAt": 1,
+            "isDefault": true
+          },
+          {
+            "id": "m-mine",
+            "alias": "mine",
+            "providers": [
+              {
+                "providerId": "alpha",
+                "modelId": "alpha-large"
+              },
+              {
+                "providerId": "plan",
+                "modelId": "plan-large"
+              }
+            ],
+            "distribution": "priority",
+            "enabled": true,
+            "createdAt": 1,
+            "updatedAt": 1
+          }
+        ]
+      },
+      "telemetry": {
+        "health": {
+          "alpha": {
+            "totalRequests": 40,
+            "successRate": 0.98,
+            "latencyP50": 400,
+            "latencyP95": 800,
+            "lastErrorAt": null
+          },
+          "plan": {
+            "totalRequests": 40,
+            "successRate": 0.6,
+            "latencyP50": 400,
+            "latencyP95": 800,
+            "lastErrorAt": 1699999999000
+          }
+        },
+        "rate": {
+          "plan": {
+            "rpm": 10,
+            "tpm": 0
+          }
+        }
+      },
+      "problems": [],
+      "cases": [
+        {
+          "name": "neither its failures nor a limit bill a key",
+          "body": {
+            "model": "auto",
+            "messages": [
+              {
+                "role": "user",
+                "content": "Say hello"
+              }
+            ]
+          },
+          "request": {
+            "promptText": "Say hello",
+            "estimatedInputTokens": 6,
+            "requirements": {
+              "tools": false,
+              "vision": false,
+              "audio": false,
+              "video": false,
+              "structuredOutput": false,
+              "streaming": false
+            },
+            "taskHints": {
+              "attachmentKinds": [],
+              "messageCount": 0,
+              "toolCount": 0,
+              "requestedEffort": null
+            },
+            "localOnly": false
+          },
+          "expected": ["plan:plan-small"]
+        },
+        {
+          "name": "so does a default tier",
+          "body": {
+            "model": "fast",
+            "messages": [
+              {
+                "role": "user",
+                "content": "Say hello"
+              }
+            ]
+          },
+          "request": {
+            "promptText": "Say hello",
+            "estimatedInputTokens": 6,
+            "requirements": {
+              "tools": false,
+              "vision": false,
+              "audio": false,
+              "video": false,
+              "structuredOutput": false,
+              "streaming": false
+            },
+            "taskHints": {
+              "attachmentKinds": [],
+              "messageCount": 0,
+              "toolCount": 0,
+              "requestedEffort": null
+            },
+            "localOnly": false
+          },
+          "expected": ["plan:plan-small"]
+        },
+        {
+          "name": "an alias of the user's own takes the key",
+          "body": {
+            "model": "mine",
+            "messages": [
+              {
+                "role": "user",
+                "content": "Say hello"
+              }
+            ]
+          },
+          "request": {
+            "promptText": "Say hello",
+            "estimatedInputTokens": 6,
+            "requirements": {
+              "tools": false,
+              "vision": false,
+              "audio": false,
+              "video": false,
+              "structuredOutput": false,
+              "streaming": false
+            },
+            "taskHints": {
+              "attachmentKinds": [],
+              "messageCount": 0,
+              "toolCount": 0,
+              "requestedEffort": null
+            },
+            "localOnly": false
+          },
+          "expected": ["alpha:alpha-large"]
+        }
+      ],
+      "snapshot": {
+        "providers": [
+          {
+            "id": "anthropic",
+            "protocol": "openai",
+            "baseUrl": "",
+            "enabled": false,
+            "locality": "remote",
+            "billing": "metered",
+            "models": [],
+            "credentialFallbackAllowed": false
+          },
+          {
+            "id": "plan",
+            "protocol": "openai",
+            "baseUrl": "https://plan.example.test/v1",
+            "apiKey": "not-a-key",
+            "enabled": true,
+            "locality": "remote",
+            "billing": "subscription",
+            "models": ["plan-small", "plan-large"]
+          },
+          {
+            "id": "alpha",
+            "protocol": "openai",
+            "baseUrl": "https://alpha.example.test/v1",
+            "apiKey": "not-a-key",
+            "enabled": true,
+            "locality": "remote",
+            "billing": "metered",
+            "models": ["alpha-small", "alpha-large"]
+          }
+        ],
+        "aliases": [
+          {
+            "alias": "fast",
+            "distribution": "priority",
+            "entries": [
+              {
+                "providerId": "alpha",
+                "modelId": "alpha-small",
+                "available": true,
+                "capabilities": {
+                  "tools": true,
+                  "vision": false,
+                  "streaming": true,
+                  "contextTokens": 300
+                },
+                "pricingPer1M": 0.4,
+                "inputPer1M": 0.2,
+                "outputPer1M": 0.6,
+                "latencyMs": 400,
+                "health": {
+                  "requests": 40,
+                  "successRate": 0.98,
+                  "latencyMs": 800
+                }
+              },
+              {
+                "providerId": "plan",
+                "modelId": "plan-small",
+                "available": true,
+                "capabilities": {
+                  "tools": true,
+                  "vision": false,
+                  "streaming": true,
+                  "contextTokens": 300
+                },
+                "latencyMs": 400,
+                "health": {
+                  "requests": 40,
+                  "successRate": 0.6,
+                  "latencyMs": 800,
+                  "lastErrorAtMs": 1699999999000
+                }
+              }
+            ],
+            "isDefault": true
+          },
+          {
+            "alias": "mine",
+            "distribution": "priority",
+            "entries": [
+              {
+                "providerId": "alpha",
+                "modelId": "alpha-large",
+                "available": true,
+                "capabilities": {
+                  "tools": true,
+                  "vision": true,
+                  "streaming": true,
+                  "contextTokens": 4000
+                },
+                "pricingPer1M": 9,
+                "inputPer1M": 3,
+                "outputPer1M": 15,
+                "latencyMs": 400,
+                "health": {
+                  "requests": 40,
+                  "successRate": 0.98,
+                  "latencyMs": 800
+                }
+              },
+              {
+                "providerId": "plan",
+                "modelId": "plan-large",
+                "available": true,
+                "capabilities": {
+                  "tools": true,
+                  "vision": true,
+                  "streaming": true,
+                  "contextTokens": 4000
+                },
+                "latencyMs": 400,
+                "health": {
+                  "requests": 40,
+                  "successRate": 0.6,
+                  "latencyMs": 800,
+                  "lastErrorAtMs": 1699999999000
+                }
+              }
+            ]
+          }
+        ],
+        "generatedAtMs": 1700000000000,
+        "routingPolicy": {
+          "schemaVersion": 2,
+          "policyRevision": "1700000000000",
+          "auto": {
+            "modelId": "auto",
+            "strategy": "reliability",
+            "candidateAliases": [],
+            "catalog": {
+              "entries": [
+                {
+                  "providerId": "alpha",
+                  "modelId": "alpha-small",
+                  "available": true,
+                  "capabilities": {
+                    "tools": true,
+                    "vision": false,
+                    "streaming": true,
+                    "contextTokens": 300
+                  },
+                  "pricingPer1M": 0.4,
+                  "inputPer1M": 0.2,
+                  "outputPer1M": 0.6,
+                  "latencyMs": 400,
+                  "health": {
+                    "requests": 40,
+                    "successRate": 0.98,
+                    "latencyMs": 800
+                  }
+                },
+                {
+                  "providerId": "alpha",
+                  "modelId": "alpha-large",
+                  "available": true,
+                  "capabilities": {
+                    "tools": true,
+                    "vision": true,
+                    "streaming": true,
+                    "contextTokens": 4000
+                  },
+                  "pricingPer1M": 9,
+                  "inputPer1M": 3,
+                  "outputPer1M": 15,
+                  "latencyMs": 400,
+                  "health": {
+                    "requests": 40,
+                    "successRate": 0.98,
+                    "latencyMs": 800
+                  }
+                },
+                {
+                  "providerId": "plan",
+                  "modelId": "plan-small",
+                  "available": true,
+                  "capabilities": {
+                    "tools": true,
+                    "vision": false,
+                    "streaming": true,
+                    "contextTokens": 300
+                  },
+                  "latencyMs": 400,
+                  "health": {
+                    "requests": 40,
+                    "successRate": 0.6,
+                    "latencyMs": 800,
+                    "lastErrorAtMs": 1699999999000
+                  }
+                },
+                {
+                  "providerId": "plan",
+                  "modelId": "plan-large",
+                  "available": true,
+                  "capabilities": {
+                    "tools": true,
+                    "vision": true,
+                    "streaming": true,
+                    "contextTokens": 4000
+                  },
+                  "latencyMs": 400,
+                  "health": {
+                    "requests": 40,
+                    "successRate": 0.6,
+                    "latencyMs": 800,
+                    "lastErrorAtMs": 1699999999000
+                  }
+                }
+              ],
+              "fast": [0, 1, 2, 3],
+              "balanced": [2, 0, 3, 1],
+              "powerful": [2, 1, 3, 0]
+            },
+            "fallback": {
+              "entries": []
+            }
+          },
+          "maxFallbackAttempts": 3,
+          "dataPolicy": {
+            "locality": "any",
+            "excludedProviderIds": []
+          },
+          "providerConstraints": [
+            {
+              "providerId": "plan",
+              "enabled": true,
+              "maxRequestsPerMinute": 10,
+              "currentRequestsPerMinute": 10,
+              "currentTokensPerMinute": 0,
+              "currentDailyCost": 0,
+              "dailyCostResetsAtMs": 1700003600000
+            }
+          ]
+        },
+        "routerFusion": {
+          "runsEnabled": false,
+          "passthroughLedgerEnabled": false
+        }
+      }
+    },
+    {
+      "name": "the same subscription is held up",
+      "providers": ["plan", "alpha"],
+      "settings": {
+        "routingConfig": {
+          "strategy": "reliability",
+          "allowPerRequestOverride": true,
+          "providerConstraints": [],
+          "requestTimeoutMs": 30000,
+          "maxFallbackAttempts": 3
+        },
+        "autoRouting": {
+          "enabled": true
+        },
+        "modelMappings": [
+          {
+            "id": "m-fast",
+            "alias": "fast",
+            "providers": [
+              {
+                "providerId": "alpha",
+                "modelId": "alpha-small"
+              },
+              {
+                "providerId": "plan",
+                "modelId": "plan-small"
+              }
+            ],
+            "distribution": "priority",
+            "enabled": true,
+            "createdAt": 1,
+            "updatedAt": 1,
+            "isDefault": true
+          },
+          {
+            "id": "m-mine",
+            "alias": "mine",
+            "providers": [
+              {
+                "providerId": "alpha",
+                "modelId": "alpha-large"
+              },
+              {
+                "providerId": "plan",
+                "modelId": "plan-large"
+              }
+            ],
+            "distribution": "priority",
+            "enabled": true,
+            "createdAt": 1,
+            "updatedAt": 1
+          }
+        ]
+      },
+      "telemetry": {
+        "health": {
+          "alpha": {
+            "totalRequests": 40,
+            "successRate": 0.98,
+            "latencyP50": 400,
+            "latencyP95": 800,
+            "lastErrorAt": null
+          },
+          "plan": {
+            "totalRequests": 40,
+            "successRate": 0.6,
+            "latencyP50": 400,
+            "latencyP95": 800,
+            "lastErrorAt": 1699999999000
+          }
+        },
+        "open": ["plan:plan-small"]
+      },
+      "problems": [],
+      "cases": [
+        {
+          "name": "Auto takes another model of the subscription",
+          "body": {
+            "model": "auto",
+            "messages": [
+              {
+                "role": "user",
+                "content": "Say hello"
+              }
+            ]
+          },
+          "request": {
+            "promptText": "Say hello",
+            "estimatedInputTokens": 6,
+            "requirements": {
+              "tools": false,
+              "vision": false,
+              "audio": false,
+              "video": false,
+              "structuredOutput": false,
+              "streaming": false
+            },
+            "taskHints": {
+              "attachmentKinds": [],
+              "messageCount": 0,
+              "toolCount": 0,
+              "requestedEffort": null
+            },
+            "localOnly": false
+          },
+          "expected": ["plan:plan-large"]
+        },
+        {
+          "name": "a default tier has nothing left",
+          "body": {
+            "model": "fast",
+            "messages": [
+              {
+                "role": "user",
+                "content": "Say hello"
+              }
+            ]
+          },
+          "request": {
+            "promptText": "Say hello",
+            "estimatedInputTokens": 6,
+            "requirements": {
+              "tools": false,
+              "vision": false,
+              "audio": false,
+              "video": false,
+              "structuredOutput": false,
+              "streaming": false
+            },
+            "taskHints": {
+              "attachmentKinds": [],
+              "messageCount": 0,
+              "toolCount": 0,
+              "requestedEffort": null
+            },
+            "localOnly": false
+          },
+          "expected": []
+        },
+        {
+          "name": "an alias of the user's own goes on as before",
+          "body": {
+            "model": "mine",
+            "messages": [
+              {
+                "role": "user",
+                "content": "Say hello"
+              }
+            ]
+          },
+          "request": {
+            "promptText": "Say hello",
+            "estimatedInputTokens": 6,
+            "requirements": {
+              "tools": false,
+              "vision": false,
+              "audio": false,
+              "video": false,
+              "structuredOutput": false,
+              "streaming": false
+            },
+            "taskHints": {
+              "attachmentKinds": [],
+              "messageCount": 0,
+              "toolCount": 0,
+              "requestedEffort": null
+            },
+            "localOnly": false
+          },
+          "expected": ["alpha:alpha-large", "plan:plan-large"]
+        }
+      ],
+      "snapshot": {
+        "providers": [
+          {
+            "id": "anthropic",
+            "protocol": "openai",
+            "baseUrl": "",
+            "enabled": false,
+            "locality": "remote",
+            "billing": "metered",
+            "models": [],
+            "credentialFallbackAllowed": false
+          },
+          {
+            "id": "plan",
+            "protocol": "openai",
+            "baseUrl": "https://plan.example.test/v1",
+            "apiKey": "not-a-key",
+            "enabled": true,
+            "locality": "remote",
+            "billing": "subscription",
+            "models": ["plan-small", "plan-large"]
+          },
+          {
+            "id": "alpha",
+            "protocol": "openai",
+            "baseUrl": "https://alpha.example.test/v1",
+            "apiKey": "not-a-key",
+            "enabled": true,
+            "locality": "remote",
+            "billing": "metered",
+            "models": ["alpha-small", "alpha-large"]
+          }
+        ],
+        "aliases": [
+          {
+            "alias": "fast",
+            "distribution": "priority",
+            "entries": [
+              {
+                "providerId": "alpha",
+                "modelId": "alpha-small",
+                "available": true,
+                "capabilities": {
+                  "tools": true,
+                  "vision": false,
+                  "streaming": true,
+                  "contextTokens": 300
+                },
+                "pricingPer1M": 0.4,
+                "inputPer1M": 0.2,
+                "outputPer1M": 0.6,
+                "latencyMs": 400,
+                "health": {
+                  "requests": 40,
+                  "successRate": 0.98,
+                  "latencyMs": 800
+                }
+              },
+              {
+                "providerId": "plan",
+                "modelId": "plan-small",
+                "available": true,
+                "capabilities": {
+                  "tools": true,
+                  "vision": false,
+                  "streaming": true,
+                  "contextTokens": 300
+                },
+                "latencyMs": 400,
+                "health": {
+                  "requests": 40,
+                  "successRate": 0.6,
+                  "latencyMs": 800,
+                  "lastErrorAtMs": 1699999999000
+                },
+                "circuitOpenUntilMs": 1700000030000
+              }
+            ],
+            "isDefault": true
+          },
+          {
+            "alias": "mine",
+            "distribution": "priority",
+            "entries": [
+              {
+                "providerId": "alpha",
+                "modelId": "alpha-large",
+                "available": true,
+                "capabilities": {
+                  "tools": true,
+                  "vision": true,
+                  "streaming": true,
+                  "contextTokens": 4000
+                },
+                "pricingPer1M": 9,
+                "inputPer1M": 3,
+                "outputPer1M": 15,
+                "latencyMs": 400,
+                "health": {
+                  "requests": 40,
+                  "successRate": 0.98,
+                  "latencyMs": 800
+                }
+              },
+              {
+                "providerId": "plan",
+                "modelId": "plan-large",
+                "available": true,
+                "capabilities": {
+                  "tools": true,
+                  "vision": true,
+                  "streaming": true,
+                  "contextTokens": 4000
+                },
+                "latencyMs": 400,
+                "health": {
+                  "requests": 40,
+                  "successRate": 0.6,
+                  "latencyMs": 800,
+                  "lastErrorAtMs": 1699999999000
+                }
+              }
+            ]
+          }
+        ],
+        "generatedAtMs": 1700000000000,
+        "routingPolicy": {
+          "schemaVersion": 2,
+          "policyRevision": "1700000000000",
+          "auto": {
+            "modelId": "auto",
+            "strategy": "reliability",
+            "candidateAliases": [],
+            "catalog": {
+              "entries": [
+                {
+                  "providerId": "alpha",
+                  "modelId": "alpha-small",
+                  "available": true,
+                  "capabilities": {
+                    "tools": true,
+                    "vision": false,
+                    "streaming": true,
+                    "contextTokens": 300
+                  },
+                  "pricingPer1M": 0.4,
+                  "inputPer1M": 0.2,
+                  "outputPer1M": 0.6,
+                  "latencyMs": 400,
+                  "health": {
+                    "requests": 40,
+                    "successRate": 0.98,
+                    "latencyMs": 800
+                  }
+                },
+                {
+                  "providerId": "alpha",
+                  "modelId": "alpha-large",
+                  "available": true,
+                  "capabilities": {
+                    "tools": true,
+                    "vision": true,
+                    "streaming": true,
+                    "contextTokens": 4000
+                  },
+                  "pricingPer1M": 9,
+                  "inputPer1M": 3,
+                  "outputPer1M": 15,
+                  "latencyMs": 400,
+                  "health": {
+                    "requests": 40,
+                    "successRate": 0.98,
+                    "latencyMs": 800
+                  }
+                },
+                {
+                  "providerId": "plan",
+                  "modelId": "plan-small",
+                  "available": true,
+                  "capabilities": {
+                    "tools": true,
+                    "vision": false,
+                    "streaming": true,
+                    "contextTokens": 300
+                  },
+                  "latencyMs": 400,
+                  "health": {
+                    "requests": 40,
+                    "successRate": 0.6,
+                    "latencyMs": 800,
+                    "lastErrorAtMs": 1699999999000
+                  },
+                  "circuitOpenUntilMs": 1700000030000
+                },
+                {
+                  "providerId": "plan",
+                  "modelId": "plan-large",
+                  "available": true,
+                  "capabilities": {
+                    "tools": true,
+                    "vision": true,
+                    "streaming": true,
+                    "contextTokens": 4000
+                  },
+                  "latencyMs": 400,
+                  "health": {
+                    "requests": 40,
+                    "successRate": 0.6,
+                    "latencyMs": 800,
+                    "lastErrorAtMs": 1699999999000
+                  }
+                }
+              ],
+              "fast": [0, 1, 2, 3],
+              "balanced": [2, 0, 3, 1],
+              "powerful": [2, 1, 3, 0]
+            },
+            "fallback": {
+              "entries": []
+            }
+          },
+          "maxFallbackAttempts": 3,
+          "dataPolicy": {
+            "locality": "any",
+            "excludedProviderIds": []
+          },
+          "providerConstraints": []
+        },
+        "routerFusion": {
+          "runsEnabled": false,
+          "passthroughLedgerEnabled": false
+        }
+      }
+    },
+    {
       "name": "one model of a subscription is held up",
       "providers": ["plan", "alpha", "beta"],
       "settings": {

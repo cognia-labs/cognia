@@ -13,6 +13,10 @@ describe("isCredentialRefused", () => {
     ["Incorrect API key provided: sk-***", 403],
     ["your api key has expired", undefined],
     ["401 Unauthorized", undefined],
+    // The status outranks what the text names.
+    ["invalid_request_error: you must be a member of an organization", 401],
+    ["insufficient_quota: network account", 401],
+    ["OAuth token has been revoked. Please obtain a new token.", 403],
   ])("holds %p (%p) against the key", (message, status) => {
     expect(isCredentialRefused(message, status)).toBe(true)
   })

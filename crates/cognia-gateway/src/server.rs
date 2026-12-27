@@ -5181,6 +5181,10 @@ fn no_candidate_message(
         format!(
             "the data policy of this gateway allows no provider that serves \"{model}\". Name provider:model to choose one yourself"
         )
+    } else if crate::route_planner::keeps_to_plan(snapshot, model, body) {
+        format!(
+            "the plan \"{model}\" starts on cannot answer now, and only an alias you wrote yourself moves on to a metered key. Try again later or name provider:model"
+        )
     } else {
         fallback
     }
@@ -5741,10 +5745,18 @@ async fn handle_chat_once_inner(
         ),
     };
     if candidates.is_empty() {
-        let status = if crate::route_planner::model_is_known(&snapshot, &model) {
-            StatusCode::SERVICE_UNAVAILABLE
+        let (status, reason) = if crate::route_planner::model_is_known(&snapshot, &model) {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("no provider of \"{model}\" can serve this request now"),
+            )
         } else {
-            StatusCode::NOT_FOUND
+            (
+                StatusCode::NOT_FOUND,
+                format!(
+                    "model \"{model}\" matches no alias, provider:model, or enabled provider model"
+                ),
+            )
         };
         let response = logged_error(
             &state,
@@ -5752,14 +5764,7 @@ async fn handle_chat_once_inner(
             format,
             status,
             "invalid_request_error",
-            &no_candidate_message(
-                &snapshot,
-                &model,
-                &body,
-                format!(
-                    "model \"{model}\" matches no alias, provider:model, or enabled provider model"
-                ),
-            ),
+            &no_candidate_message(&snapshot, &model, &body, reason),
             Some(&model),
         );
         return with_retry_after(
@@ -8587,6 +8592,24 @@ mod tests {
         assert!(answer("fast").contains("data policy"));
         assert!(answer("llama-3.3-70b").contains("provider:model"));
         assert_eq!(answer("ghost"), "nothing serves it");
+    }
+
+    #[test]
+    fn a_default_tier_that_stays_on_its_plan_says_so() {
+        let snapshot: RoutingSnapshot = serde_json::from_value(serde_json::json!({
+            "aliases": [{ "alias": "fast", "isDefault": true, "entries": [
+                { "providerId": "plan", "modelId": "m", "circuitOpenUntilMs": i64::MAX },
+                { "providerId": "key", "modelId": "m" }
+            ]}],
+            "providers": [
+                { "id": "plan", "protocol": "openai", "baseUrl": "https://a/v1", "enabled": true, "billing": "subscription" },
+                { "id": "key", "protocol": "openai", "baseUrl": "https://b/v1", "enabled": true, "billing": "metered" }
+            ],
+            "generatedAtMs": 1
+        }))
+        .unwrap();
+        let answer = no_candidate_message(&snapshot, "fast", &Value::Null, "other".into());
+        assert!(answer.contains("plan \"fast\" starts on"), "{answer}");
     }
 
     #[test]
