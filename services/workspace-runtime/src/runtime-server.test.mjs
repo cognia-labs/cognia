@@ -46,6 +46,49 @@ test("document viewer policy runs before page targeting and ordinary handlers st
   assert.deepEqual(await dispatch("browser.pages", { sessionId: "viewer" }), [])
 })
 
+test("private runtime checks the Host partition on every transport and refuses payload authority", async (t) => {
+  const secret = "x".repeat(40)
+  const partitionKey = "wrt_0123456789abcdef01234567_g2"
+  const runtime = createRuntimeServer({
+    secret,
+    browserService: serviceStub(),
+    partitionKey,
+  })
+  const { port } = await runtime.listen(0, "127.0.0.1")
+  t.after(() => runtime.close())
+  const base = `http://127.0.0.1:${port}`
+  const headers = { authorization: `Bearer ${secret}` }
+  for (const route of ["/v1/health", "/v1/events", "/v1/media/example", "/v1/control"]) {
+    const response = await fetch(base + route, { headers })
+    assert.equal(response.status, 403, route)
+    const other = await fetch(base + route, {
+      headers: { ...headers, "x-cognia-partition-key": partitionKey + "1" },
+    })
+    assert.equal(other.status, 403, route)
+  }
+  headers["x-cognia-partition-key"] = partitionKey
+  assert.equal((await fetch(base + "/v1/health", { headers })).status, 200)
+  const control = (type, payload) =>
+    fetch(base + "/v1/control", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ version: 1, type, payload }),
+    })
+  assert.equal((await control("browser.pages", { sessionId: "ok" })).status, 200)
+  for (const [type, payload] of [
+    [
+      "browser.pages",
+      { partitionTicket: { partitionKey, audience: "control" }, targetPartitionKey: partitionKey },
+    ],
+    ["browser.session.create", { options: { downloadsDir: "/tmp/shared" } }],
+    ["agent.spawn", { id: "1" }],
+    ["agent.kill-all", {}],
+    ["browser.recording.control", { sessionId: "ok" }],
+  ]) {
+    assert.equal((await control(type, payload)).status, 400, type)
+  }
+})
+
 function serviceStub() {
   return {
     createSession: async ({ id }) => ({ id, pages: [], activePageId: null }),

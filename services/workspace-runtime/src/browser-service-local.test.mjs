@@ -370,6 +370,7 @@ test("cloud mode refuses every local-only session option with a typed error", as
   const samples = {
     kind: "local",
     headless: false,
+    executablePath: "/chromium/chrome",
     extensionPaths: ["/ext"],
     cdpEndpoint: "ws://127.0.0.1:9222/devtools/browser/x",
     downloadsDir: "/tmp",
@@ -663,6 +664,7 @@ test("launches local Chromium on the persistent profile with extensions and stag
   const summary = await service.createSession({
     id: "s1",
     headless: false,
+    executablePath: "/chromium/chrome",
     extensionPaths: ["/ext/one", "/ext/two"],
     downloadsDir,
     viewport: { width: 1024, height: 768 },
@@ -674,6 +676,7 @@ test("launches local Chromium on the persistent profile with extensions and stag
   assert.equal(launch.profilePath, path.join(root, "profiles", "default"))
   assert.deepEqual(launch.options, {
     channel: "chromium",
+    executablePath: "/chromium/chrome",
     headless: false,
     args: [
       "--no-first-run",
@@ -708,6 +711,11 @@ test("validates local session options", async (t) => {
   const cases = [
     [{ kind: "remote" }, "browser_session_option_invalid"],
     [{ headless: "yes" }, "browser_session_option_invalid"],
+    [{ executablePath: "chromium/chrome" }, "browser_session_option_invalid"],
+    [
+      { kind: "user-chrome", cdpEndpoint: "ws://127.0.0.1:9222/x", executablePath: "/chrome" },
+      "browser_session_option_invalid",
+    ],
     [{ extensionPaths: ["relative/ext"] }, "browser_session_option_invalid"],
     [{ extensionPaths: ["/a,b"] }, "browser_session_option_invalid"],
     [{ downloadsDir: "Downloads" }, "browser_session_option_invalid"],

@@ -258,7 +258,7 @@ const PAGE_ADDRESSABLE_OPS = new Set([
 ])
 
 /** Build the RPC method dispatcher routing requests to browser, supervisor, media, and journal handlers. */
-export function createDispatcher(browser, supervisor, media, eventJournal) {
+export function createDispatcher(browser, supervisor, media, eventJournal, partitionKey = null) {
   const operations = {
     "browser.session.create": (payload) => browser.createSession(payload),
     "browser.session.close": ({ sessionId }) => {
@@ -421,7 +421,7 @@ export function createDispatcher(browser, supervisor, media, eventJournal) {
   return async (type, payload) => {
     const safePayload = payload ?? {}
     const multiTenant =
-      Boolean(supervisor?.multiTenant) ||
+      Boolean(partitionKey || supervisor?.multiTenant) ||
       /^(multi[-_]?tenant|cloud)$/i.test(String(process.env.COGNIA_DEPLOYMENT_MODE ?? "").trim())
     if (multiTenant && type === "agent.kill-all") {
       throw Object.assign(
@@ -431,12 +431,36 @@ export function createDispatcher(browser, supervisor, media, eventJournal) {
         { code: "agent_kill_all_forbidden_in_multi_tenant" }
       )
     }
-    if (multiTenant && !safePayload.partitionTicket) {
-      throw Object.assign(new Error("Multi-tenant runtime operation requires partitionTicket"), {
-        code: "runtime_ticket_required",
-      })
-    }
-    if (safePayload.partitionTicket) {
+    if (multiTenant) {
+      // The authenticated Host channel terminates at one partition. Member
+      // input never supplies credentials, filesystem roots or a target audience.
+      const forbidden = [
+        "partition",
+        "partitionTicket",
+        "targetPartitionKey",
+        "downloadsDir",
+        "uploadRoots",
+        "extensionPaths",
+        "cdpEndpoint",
+        "allowFileUrls",
+        "userDataDir",
+        "executablePath",
+        "profileDir",
+        "profilePath",
+      ]
+      if (
+        !partitionKey ||
+        !type.startsWith("browser.") ||
+        type.startsWith("browser.recording.") ||
+        [safePayload, safePayload.options, safePayload.config].some(
+          (part) => part && forbidden.some((key) => Object.hasOwn(part, key))
+        )
+      ) {
+        throw Object.assign(new Error("private runtime scope refused"), {
+          code: "runtime_scope_forbidden",
+        })
+      }
+    } else if (safePayload.partitionTicket) {
       const verdict = authorizeRuntimeOperation({
         audience: safePayload.partitionTicket.audience,
         operation: type,
@@ -600,6 +624,7 @@ export class MediaLatestStore {
  */
 export function createRuntimeServer({
   secret,
+  partitionKey = null,
   browserService,
   supervisor = null,
   agentBundle = null,
@@ -613,10 +638,20 @@ export function createRuntimeServer({
     if (event.type === "session.closed") media.release(event.sessionId)
   })
   let closing = null
-  const dispatch = createDispatcher(browserService, supervisor, media, eventJournal)
+  const shared =
+    supervisor?.multiTenant ||
+    /^(multi[-_]?tenant|cloud)$/i.test(String(process.env.COGNIA_DEPLOYMENT_MODE ?? "").trim())
+  if ((shared || partitionKey != null) && !/^wrt_[a-f0-9]{24}_g[1-9][0-9]*$/.test(partitionKey)) {
+    throw new Error("a private runtime requires a bound member partition")
+  }
+  const dispatch = createDispatcher(browserService, supervisor, media, eventJournal, partitionKey)
   const server = http.createServer(async (request, response) => {
     if (!authorized(request, secret)) {
       json(response, 401, { code: "unauthorized" })
+      return
+    }
+    if (partitionKey && request.headers["x-cognia-partition-key"] !== partitionKey) {
+      json(response, 403, { code: "runtime_partition_mismatch" })
       return
     }
     const url = new URL(request.url, "http://runtime.invalid")

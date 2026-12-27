@@ -24,17 +24,14 @@ test("parses a valid config with defaults and a derived staging root", () => {
     profilesRoot: "/data/browser/profiles",
     stagingRoot: "/data/browser/.download-staging",
     overlayPath: "/app/overlay.injected.js",
-    browsersPath: undefined,
     maxSessions: 4,
     maxPages: 32,
   })
   const custom = parseLocalConfig({
     ...valid,
-    browsersPath: "/data/browser/chromium",
     maxSessions: 2,
     maxPages: 10,
   })
-  assert.equal(custom.browsersPath, "/data/browser/chromium")
   assert.equal(custom.maxSessions, 2)
   assert.equal(custom.maxPages, 10)
 })
@@ -48,7 +45,6 @@ test("rejects short secrets, relative paths and bad limits", () => {
     { ...valid, secret: 42 },
     { ...valid, profilesRoot: "relative/profiles" },
     { ...valid, overlayPath: undefined },
-    { ...valid, browsersPath: "chromium" },
     { ...valid, maxSessions: 0 },
     { ...valid, maxPages: 1.5 },
     { ...valid, maxSessions: 1000 },

@@ -14,14 +14,117 @@ import { RemoteChromiumService } from "./browser-service.mjs"
 import { WorkspaceFileBridge } from "./file-bridge.mjs"
 import { RuntimeEventJournal, createRuntimeServer } from "./runtime-server.mjs"
 import { AgentSupervisor } from "./supervisor.mjs"
+import { resolveMemberRuntimePartition } from "./member-partition.mjs"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
-const workspaceRoot = path.resolve(process.env.COGNIA_WORKSPACE_ROOT ?? "/workspace")
-const profilesRoot = path.resolve(process.env.COGNIA_BROWSER_PROFILES_ROOT ?? "/profiles")
+const shared = /^(multi[-_]?tenant|cloud)$/i.test((process.env.COGNIA_DEPLOYMENT_MODE ?? "").trim())
+const baseDir = process.env.COGNIA_WORKSPACE_PARTITIONS_DIR
+if (shared && (!baseDir || !path.isAbsolute(baseDir))) {
+  throw new Error("a private runtime requires an absolute partitions directory")
+}
+const partition = shared
+  ? resolveMemberRuntimePartition({
+      baseDir,
+      orgId: process.env.COGNIA_COLLAB_ORG_ID,
+      memberId: process.env.COGNIA_MEMBER_ID,
+      workspaceId: process.env.COGNIA_WORKSPACE_ID,
+      sessionGeneration: Number(process.env.COGNIA_MEMBER_GENERATION),
+    })
+  : null
+const workspaceRoot = partition
+  ? path.join(partition.rootDir, "workspace")
+  : path.resolve(process.env.COGNIA_WORKSPACE_ROOT ?? "/workspace")
+const profilesRoot =
+  partition?.profileDir ?? path.resolve(process.env.COGNIA_BROWSER_PROFILES_ROOT ?? "/profiles")
+
+// A directory, a bind of a subtree and a free-space check cannot establish
+// hard limits. Only admit a whole fixed-size filesystem with a fixed inode
+// table. The operator reserves the root and identifies this generation.
+async function requireMemberDisk(baseDir, partition) {
+  const org = await fs.lstat(path.join(baseDir, partition.orgId)).catch((err) => {
+    if (err.code !== "ENOENT") throw err
+    return null
+  })
+  if (org && !org.isDirectory()) throw new Error("unsafe member directory")
+  const missing = "dedicated member filesystem required"
+  if (process.platform !== "linux" || baseDir === "/" || /[\s\\]/.test(baseDir)) {
+    throw new Error(missing)
+  }
+  const mounts = (await fs.readFile("/proc/self/mountinfo", "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => line.split(" "))
+  const mount = mounts.find((fields) => fields[4] === baseDir)
+  if (
+    !mount ||
+    mount[3] !== "/" ||
+    mount[mount.indexOf("-") + 1] !== "ext4" ||
+    !mount[5].split(",").includes("rw") ||
+    mounts.some(
+      (other) =>
+        other !== mount &&
+        (other[2] === mount[2] || other[4] === baseDir || other[4].startsWith(baseDir + "/"))
+    )
+  )
+    throw new Error(missing)
+  const disk = await fs.statfs(baseDir, { bigint: true })
+  const bytes = BigInt(positiveInteger("COGNIA_PERSON_WORKSPACE_MAX_BYTES", 5 * 1024 ** 3))
+  const inodes = BigInt(positiveInteger("COGNIA_WORKSPACE_RUNTIME_MAX_INODES", 131072))
+  if (disk.bsize <= 0n || disk.blocks <= 0n || disk.blocks * disk.bsize > bytes) {
+    throw new Error("member disk exceeds byte limit")
+  }
+  if (disk.files <= 0n || disk.files > inodes) throw new Error("member disk exceeds inode limit")
+  const root = await fs.lstat(baseDir)
+  const marker = path.join(baseDir, ".cognia-runtime-owner")
+  const owner = await fs.lstat(marker)
+  if (
+    process.getuid() !== 10001 ||
+    root.uid !== 0 ||
+    (root.mode & 0o022) !== 0 ||
+    !owner.isFile() ||
+    owner.uid !== 0 ||
+    (owner.mode & 0o022) !== 0 ||
+    owner.nlink !== 1 ||
+    owner.size > 128 ||
+    (await fs.readFile(marker, "utf8")) !== partition.partitionKey + "\n"
+  )
+    throw new Error("member disk owner mismatch")
+  if (!org || org.uid !== process.getuid() || (org.mode & 0o777) !== 0o700) {
+    throw new Error("unsafe member directory")
+  }
+  return root.dev
+}
+
+if (partition) {
+  // Walk from the provisioned mount, never follow an existing symlink.
+  if ((await fs.realpath(baseDir)) !== baseDir) throw new Error("invalid partition base")
+  const device = await requireMemberDisk(baseDir, partition)
+  const orgRoot = path.join(baseDir, partition.orgId)
+  for (const leaf of [workspaceRoot, profilesRoot, partition.downloadsDir, partition.tmpDir]) {
+    let current = orgRoot
+    for (const item of path.relative(orgRoot, leaf).split(path.sep)) {
+      current = path.join(current, item)
+      await fs.mkdir(current, { mode: 0o700 }).catch((err) => {
+        if (err.code !== "EEXIST") throw err
+      })
+      const stat = await fs.lstat(current)
+      if (
+        !stat.isDirectory() ||
+        stat.dev !== device ||
+        stat.uid !== process.getuid() ||
+        (stat.mode & 0o777) !== 0o700
+      )
+        throw new Error("unsafe member directory")
+    }
+  }
+  process.env.TMPDIR = partition.tmpDir
+}
 const overlayPath = path.resolve(
   process.env.COGNIA_BROWSER_OVERLAY_PATH ?? path.join(here, "overlay.injected.js")
 )
 const secret = process.env.COGNIA_WORKSPACE_RUNTIME_SECRET ?? ""
+// Keep the Host bearer out of browser children and agent environments.
+delete process.env.COGNIA_WORKSPACE_RUNTIME_SECRET
 const port = Number(process.env.COGNIA_WORKSPACE_RUNTIME_PORT ?? 27910)
 const host = process.env.COGNIA_WORKSPACE_RUNTIME_HOST ?? "0.0.0.0"
 
@@ -57,6 +160,7 @@ const browserService = new RemoteChromiumService({
   automationCoreScript,
   workspaceRoot,
   profilesRoot,
+  defaultDownloadsDir: partition?.downloadsDir,
   fileBridge,
   devices,
   onEvent: (event) => eventJournal.publish(event),
@@ -70,13 +174,16 @@ const browserService = new RemoteChromiumService({
 // The agent bundle a deployment staged into /cognia, if any: its CLIs go
 // first on the agents' PATH, and health reports what it offers.
 const agentBundle = await readAgentBundle()
-const supervisor = new AgentSupervisor({
-  workspaceRoot,
-  hostEnv: { ...process.env, PATH: withBundlePath(agentBundle, process.env.PATH) },
-  onEvent: (event) => eventJournal.publish(event),
-})
+const supervisor = partition
+  ? null
+  : new AgentSupervisor({
+      workspaceRoot,
+      hostEnv: { ...process.env, PATH: withBundlePath(agentBundle, process.env.PATH) },
+      onEvent: (event) => eventJournal.publish(event),
+    })
 const runtime = createRuntimeServer({
   secret,
+  partitionKey: partition?.partitionKey,
   browserService,
   supervisor,
   agentBundle,

@@ -169,6 +169,11 @@ export class AgentSupervisor {
           "Multi-tenant agent spawn requires an audience-bound partitionTicket"
         )
       }
+      if (this.multiTenant) {
+        // Multi-tenant agents enter through the Host sandbox and its ledger.
+        // A caller-supplied ticket cannot activate local Node process execution.
+        throw supervisorError("sandbox_required", "member execution requires a Host sandbox")
+      }
       if (partitionTicket) {
         const verdict = authorizeRuntimeOperation({
           audience: partitionTicket.audience,

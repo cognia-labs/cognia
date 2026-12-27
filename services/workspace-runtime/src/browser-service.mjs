@@ -68,6 +68,7 @@ function normalizeModifiers(raw) {
 export const LOCAL_SESSION_FIELDS = Object.freeze([
   "kind",
   "headless",
+  "executablePath",
   "extensionPaths",
   "cdpEndpoint",
   "downloadsDir",
@@ -900,6 +901,14 @@ export class RemoteChromiumService {
     if (options.allowFileUrls !== undefined && typeof options.allowFileUrls !== "boolean") {
       throw invalidOption("allowFileUrls must be a boolean")
     }
+    let executablePath = null
+    if (options.executablePath !== undefined) {
+      if (kind !== "local") throw invalidOption("executablePath is only valid for local sessions")
+      if (typeof options.executablePath !== "string" || !path.isAbsolute(options.executablePath)) {
+        throw invalidOption("executablePath must be an absolute path")
+      }
+      executablePath = path.resolve(options.executablePath)
+    }
     const extensionPaths = absolutePathList(options.extensionPaths, "extensionPaths", {
       max: MAX_EXTENSIONS,
       forbidComma: true,
@@ -954,6 +963,7 @@ export class RemoteChromiumService {
       captureCredentials: options.captureCredentials ?? !viewer,
       injectOverlay: options.injectOverlay ?? !viewer,
       headless: options.headless ?? true,
+      executablePath,
       extensionPaths,
       cdpEndpoint,
       downloadsDir,
@@ -1206,6 +1216,7 @@ export class RemoteChromiumService {
       captureCredentials: local.captureCredentials,
       injectOverlay: local.injectOverlay,
       headless: local.headless,
+      executablePath: local.executablePath,
       extensionPaths: local.extensionPaths,
       downloadsDir: local.downloadsDir,
       uploadRoots: local.uploadRoots,
@@ -1271,10 +1282,11 @@ export class RemoteChromiumService {
   }
 
   /**
-   * Launch Cognia's own Chromium on the session's persistent profile. The
-   * full Chromium build (`channel: "chromium"`) runs MV3 extensions in both
-   * headed and new-headless mode; Playwright's default `--disable-extensions`
-   * is dropped so `--load-extension` takes effect.
+   * Launch Chromium on the session's persistent profile: the build the host
+   * named, or the one Playwright's own registry resolves. The full Chromium
+   * build (`channel: "chromium"`) runs MV3 extensions in both headed and
+   * new-headless mode; Playwright's default `--disable-extensions` is dropped
+   * so `--load-extension` takes effect.
    */
   async launchLocalContext(session) {
     const profilePath = path.join(this.profilesRoot, session.profileId)
@@ -1292,6 +1304,7 @@ export class RemoteChromiumService {
     }
     const context = await this.chromium.launchPersistentContext(profilePath, {
       channel: "chromium",
+      ...(session.executablePath ? { executablePath: session.executablePath } : {}),
       headless: session.headless,
       args,
       ...(session.disableExtensions ? {} : { ignoreDefaultArgs: ["--disable-extensions"] }),

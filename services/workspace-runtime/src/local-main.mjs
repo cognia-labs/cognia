@@ -1,5 +1,5 @@
 // Desktop local-mode entrypoint (ADR-0201). Protocol with the parent process:
-//   stdin  line 1: {"secret","profilesRoot","overlayPath","browsersPath"?,"maxSessions"?,"maxPages"?}
+//   stdin  line 1: {"secret","profilesRoot","overlayPath","maxSessions"?,"maxPages"?}
 //   stdout line 1: {"type":"ready","mode":"local","address":{address,family,port}}
 //                  or {"type":"error","code","message"} followed by exit 78.
 //   stdin EOF (parent died), SIGTERM or SIGINT: close every session's browser
@@ -53,9 +53,6 @@ process.on("SIGTERM", () => void shutdown())
 process.on("SIGINT", () => void shutdown())
 watchParentStdin(process.stdin, () => void shutdown())
 
-// Must be set before playwright-core loads: it resolves its browser registry
-// directory from the environment at import time.
-if (config.browsersPath) process.env.PLAYWRIGHT_BROWSERS_PATH = config.browsersPath
 const { chromium, devices } = await import("playwright-core")
 
 try {

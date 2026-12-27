@@ -42,7 +42,7 @@ export function resolveMemberRuntimePartition({
   assertSafeSegment(orgId, "orgId")
   assertSafeSegment(memberId, "memberId")
   assertSafeSegment(workspaceId, "workspaceId")
-  if (!Number.isInteger(sessionGeneration) || sessionGeneration < 1) {
+  if (!Number.isSafeInteger(sessionGeneration) || sessionGeneration < 1) {
     const err = new Error("sessionGeneration must be a positive integer")
     err.code = "invalid_session_generation"
     throw err

@@ -3,6 +3,20 @@ import test from "node:test"
 import { authorizeRuntimeOperation, resolveMemberRuntimePartition } from "./member-partition.mjs"
 import { AgentSupervisor } from "./supervisor.mjs"
 
+test("refuses rounded generations before deriving a member partition", () => {
+  assert.throws(
+    () =>
+      resolveMemberRuntimePartition({
+        baseDir: "/var/lib/cognia-runtime",
+        orgId: "org_acme",
+        memberId: "usr_a",
+        workspaceId: "ws_core",
+        sessionGeneration: Number.MAX_SAFE_INTEGER + 1,
+      }),
+    { code: "invalid_session_generation" }
+  )
+})
+
 test("isolates two members in the same org and workspace into disjoint profiles, downloads, and bearers", () => {
   const a = resolveMemberRuntimePartition({
     baseDir: "/var/lib/cognia-runtime",
@@ -124,4 +138,26 @@ test("multi-tenant AgentSupervisor refuses spawn without partitionTicket and ref
     (err) => err.code === "agent_kill_all_forbidden_in_multi_tenant"
   )
   await supervisor.close()
+})
+
+test("a matching agent ticket cannot enable local execution on a shared runtime", async (t) => {
+  const supervisor = new AgentSupervisor({ deploymentMode: "multi-tenant" })
+  t.after(() => supervisor.close())
+  const partition = {
+    orgId: "org_acme",
+    memberId: "usr_alice",
+    workspaceId: "ws_core",
+    sessionGeneration: 1,
+  }
+  const { partitionKey } = supervisor.resolveMemberPartition(partition)
+  await assert.rejects(
+    supervisor.spawn({
+      id: "blocked",
+      command: process.execPath,
+      args: ["-v"],
+      partition,
+      partitionTicket: { partitionKey, audience: "agent", expiresAtMs: Date.now() + 60_000 },
+    }),
+    { code: "sandbox_required" }
+  )
 })

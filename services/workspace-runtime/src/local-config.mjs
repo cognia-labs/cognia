@@ -16,9 +16,8 @@ export class LocalConfigError extends Error {
   }
 }
 
-function absolutePath(value, field, { optional = false } = {}) {
+function absolutePath(value, field) {
   if (value === undefined || value === null) {
-    if (optional) return undefined
     throw new LocalConfigError("config_invalid", `${field} is required`)
   }
   if (typeof value !== "string" || !path.isAbsolute(value)) {
@@ -54,7 +53,6 @@ export function parseLocalConfig(value) {
     profilesRoot,
     stagingRoot: path.join(path.dirname(profilesRoot), ".download-staging"),
     overlayPath: absolutePath(value.overlayPath, "overlayPath"),
-    browsersPath: absolutePath(value.browsersPath, "browsersPath", { optional: true }),
     maxSessions: boundedInteger(value.maxSessions, "maxSessions", 4, 32),
     maxPages: boundedInteger(value.maxPages, "maxPages", 32, 256),
   }
