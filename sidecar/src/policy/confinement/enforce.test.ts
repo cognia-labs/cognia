@@ -7,7 +7,7 @@ import os from "node:os"
 import path from "node:path"
 
 import { buildPluginAccessMap } from "./classify.ts"
-import { assertNotSecretEscape, assertToolCallWithinRoots } from "./enforce.ts"
+import { assertNotSecretEscape, assertNotSecretRead, assertToolCallWithinRoots } from "./enforce.ts"
 
 function mkRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "cognia-conf-"))
@@ -106,4 +106,29 @@ test("sandbox checks unified diff targets before native mutation", () => {
     )
   assert.doesNotThrow(() => check("ok"))
   assert.throws(() => check("../other"), /sandbox refused/)
+})
+
+test("assertNotSecretRead blocks host secret reads and assertToolCallWithinRoots honors readableRoots (SC03)", () => {
+  const root = mkRoot()
+  assert.throws(() => assertNotSecretRead(root, path.join(os.homedir(), ".ssh", "id_rsa")))
+  assert.throws(() => assertNotSecretRead(root, path.join(os.homedir(), ".aws", "credentials")))
+  assert.doesNotThrow(() => assertNotSecretRead(root, path.join(root, "README.md")))
+  assert.throws(
+    () =>
+      assertToolCallWithinRoots(
+        { writableRoots: [root], readableRoots: [root] },
+        "read",
+        { file_path: "/etc/hosts" },
+        root
+      ),
+    /sandbox refused/
+  )
+  assert.doesNotThrow(() =>
+    assertToolCallWithinRoots(
+      { writableRoots: [root], readableRoots: [root] },
+      "read",
+      { file_path: path.join(root, "ok.txt") },
+      root
+    )
+  )
 })

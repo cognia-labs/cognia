@@ -111,10 +111,18 @@ export function isLedgerStamp(ledger: unknown): ledger is LedgerStamp {
 }
 
 function firstNumber(...values: unknown[]) {
+  let sawZero = false
   for (const value of values) {
-    if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value
+    if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) {
+      if (value > 0) return value
+      sawZero = true
+    }
   }
-  return undefined
+  return sawZero ? 0 : undefined
+}
+
+function hasInvalidNumericField(...values: unknown[]): boolean {
+  return values.some((v) => typeof v === "number" && (!Number.isSafeInteger(v) || v < 0))
 }
 
 /**
@@ -123,25 +131,32 @@ function firstNumber(...values: unknown[]) {
  *
  * @returns {{ inputTokens: number, outputTokens: number, cacheReadTokens?: number, cacheWriteTokens?: number, reasoningTokens?: number } | null}
  */
-export function rawUsageFromAiSdk(value: unknown): RawUsage | null {
+export function rawUsageFromAiSdk(value: unknown, providerMetadata?: unknown): RawUsage | null {
+  if (!value || typeof value !== "object") return null
   const usage = record(value)
-  if (!usage || typeof usage !== "object") return null
-  const input = firstNumber(record(usage.inputTokens).total, usage.inputTokens, usage.promptTokens)
-  const output = firstNumber(
+  const inputCandidates = [record(usage.inputTokens).total, usage.inputTokens, usage.promptTokens]
+  const outputCandidates = [
     record(usage.outputTokens).total,
     usage.outputTokens,
-    usage.completionTokens
-  )
+    usage.completionTokens,
+  ]
+  if (hasInvalidNumericField(...inputCandidates, ...outputCandidates)) return null
+  const input = firstNumber(...inputCandidates)
+  const output = firstNumber(...outputCandidates)
   if (input === undefined && output === undefined) return null
+  const anthropicMeta = record(record(providerMetadata).anthropic)
   const cacheRead = firstNumber(
     record(usage.inputTokens).cacheRead,
-    record(usage.inputTokenDetails).cacheReadTokens,
-    usage.cachedInputTokens
+    usage.cachedInputTokens,
+    usage.cacheReadInputTokens,
+    usage.promptCacheHitTokens,
+    record(usage.inputTokenDetails).cacheReadTokens
   )
   const cacheWrite = firstNumber(
+    anthropicMeta.cacheCreationInputTokens,
     record(usage.inputTokens).cacheWrite,
-    record(usage.inputTokenDetails).cacheWriteTokens,
-    usage.cacheCreationInputTokens
+    usage.cacheCreationInputTokens,
+    record(usage.inputTokenDetails).cacheWriteTokens
   )
   const reasoning = firstNumber(
     record(usage.outputTokens).reasoning,
@@ -153,8 +168,19 @@ export function rawUsageFromAiSdk(value: unknown): RawUsage | null {
   // billed: a 1-hour write at 2x input, a web search per request.
   const provider = record(usage.raw)
   const split = record(provider.cache_creation)
-  const split5m = firstNumber(split.ephemeral_5m_input_tokens) ?? 0
-  const split1h = firstNumber(split.ephemeral_1h_input_tokens) ?? 0
+  const metaSplit = record(anthropicMeta.cacheCreation ?? anthropicMeta.cache_creation)
+  const split5m =
+    firstNumber(
+      split.ephemeral_5m_input_tokens,
+      metaSplit.ephemeral5mInputTokens,
+      metaSplit.ephemeral_5m_input_tokens
+    ) ?? 0
+  const split1h =
+    firstNumber(
+      split.ephemeral_1h_input_tokens,
+      metaSplit.ephemeral1hInputTokens,
+      metaSplit.ephemeral_1h_input_tokens
+    ) ?? 0
   const perCall: Record<string, number> = {}
   for (const [tool, count] of Object.entries(record(provider.server_tool_use))) {
     if (typeof count === "number" && Number.isFinite(count) && count > 0)
@@ -419,6 +445,7 @@ export async function runLedgeredSideCall<T>(
   send: () => Promise<{
     value: T
     usage?: unknown
+    providerMetadata?: unknown
     providerRequestId?: string | null
     error?: unknown
   }>,
@@ -458,7 +485,7 @@ export async function runLedgeredSideCall<T>(
     })
     throw error
   }
-  const usage = rawUsageFromAiSdk(outcome.usage)
+  const usage = rawUsageFromAiSdk(outcome.usage, outcome.providerMetadata)
   if (outcome.error) {
     const errorClass = classifyCallError(outcome.error, {
       aborted: options.isCancelled?.() === true,
@@ -497,13 +524,19 @@ export async function runLedgeredSideCall<T>(
  * @param {{ withBilling?: boolean, collectUsage?: boolean }} [options]
  */
 export async function drainSideCallStream(
-  run: { fullStream: AsyncIterable<unknown>; usage?: unknown; response?: unknown },
+  run: {
+    fullStream: AsyncIterable<unknown>
+    usage?: unknown
+    providerMetadata?: unknown
+    response?: unknown
+  },
   { withBilling = false, collectUsage = false } = {}
 ) {
   let text = ""
   let error: unknown = null
   let finishReason: string | null = null
   let streamedUsage: unknown = null
+  let streamedProviderMetadata: unknown = null
   for await (const event of run.fullStream) {
     const evt = record(event)
     if (evt?.type === "text-delta") text += evt.text ?? evt.textDelta ?? evt.delta ?? ""
@@ -514,6 +547,7 @@ export async function drainSideCallStream(
     ) {
       finishReason = evt.finishReason
       streamedUsage = evt.totalUsage ?? evt.usage ?? streamedUsage
+      streamedProviderMetadata = evt.providerMetadata ?? streamedProviderMetadata
     }
   }
   const outcome = {
@@ -523,7 +557,18 @@ export async function drainSideCallStream(
   // Observation must not introduce another result-getter wait after the stream
   // ends. AI SDK finish/finish-step already carries normalized usage.
   if (!withBilling)
-    return { value: text, ...(collectUsage ? { usage: streamedUsage } : {}), ...outcome }
+    return {
+      value: text,
+      ...(collectUsage
+        ? {
+            usage: streamedUsage,
+            ...(streamedProviderMetadata !== null
+              ? { providerMetadata: streamedProviderMetadata }
+              : {}),
+          }
+        : {}),
+      ...outcome,
+    }
   // Each AI SDK result getter returns a fresh promise that rejects on a failed
   // call: read each exactly once, inside the try.
   let usage: unknown = null
@@ -531,6 +576,14 @@ export async function drainSideCallStream(
     usage = await run.usage
   } catch {
     usage = null
+  }
+  let providerMetadata: unknown = streamedProviderMetadata
+  if (run.providerMetadata !== undefined) {
+    try {
+      providerMetadata = (await run.providerMetadata) ?? providerMetadata
+    } catch {
+      // Keep any streamed metadata already seen.
+    }
   }
   let providerRequestId: string | null = null
   if (!error) {
@@ -541,7 +594,7 @@ export async function drainSideCallStream(
       providerRequestId = null
     }
   }
-  return { value: text, usage, providerRequestId, ...outcome }
+  return { value: text, usage, providerMetadata, providerRequestId, ...outcome }
 }
 
 /** The sidecar's `session_ended` payload for a refused turn: explicit, never silent. */

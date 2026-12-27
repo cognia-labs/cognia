@@ -494,6 +494,16 @@ function registeredTools(server: unknown): string[] {
   )
 }
 
+test("offline Claude sessions exclude remote MCP relays and keep the built-ins", () => {
+  const { options, session } = engineRuntime({ engineMode: "enhanced", mcpSandboxNetwork: "off" })
+  try {
+    assert.equal(options.mcpServers?.mine, undefined)
+    assert.ok(options.mcpServers?.["cognia-tools"])
+  } finally {
+    session.closeInput()
+  }
+})
+
 test("enhanced Claude Code leaves out the tools its native ones duplicate", () => {
   assert.ok(NATIVE_DUPLICATE_TOOL_NAMES.includes("git_status"))
   const { options, session } = engineRuntime({ engineMode: "enhanced" })

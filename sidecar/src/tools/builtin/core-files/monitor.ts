@@ -127,8 +127,10 @@ export function buildCondition(
   {
     resolveShell = resolveShellInvocation,
     cwd,
+    builtinProcessSandbox,
   }: {
     cwd?: string | undefined
+    builtinProcessSandbox?: CoreFileToolContext["builtinProcessSandbox"]
     resolveShell?: (command: string) => {
       shell: string
       shellArgs: string[]
@@ -156,7 +158,27 @@ export function buildCondition(
     }
     case "shell": {
       if (!args.command) return { ok: false, error: "shell requires command" }
+      if (builtinProcessSandbox) {
+        return {
+          ok: false,
+          error:
+            "shell monitor predicates are blocked in sandboxed sessions because host monitor watches cannot inherit OS process confinement (SC06)",
+        }
+      }
       const { shell, shellArgs, env } = resolveShell(args.command)
+      // Scrub secret-shaped host env vars before sending the predicate env to
+      // the host monitor daemon (SC06).
+      const safeEnv: Record<string, string> = {}
+      for (const [k, v] of Object.entries(env)) {
+        if (
+          v !== undefined &&
+          !/(key|secret|token|password|credential|passwd|database_url|_auth|_cookie|_dsn|bearer|oauth|jwt)/i.test(
+            k
+          )
+        ) {
+          safeEnv[k] = v
+        }
+      }
       return {
         ok: true,
         condition: {
@@ -165,7 +187,7 @@ export function buildCondition(
           program: shell,
           args: shellArgs,
           cwd: resolveToolPath(cwd, args.cwd ?? "."),
-          env: { ...env },
+          env: safeEnv,
           ...(args.interval_ms ? { intervalMs: args.interval_ms } : {}),
         },
       }
@@ -203,6 +225,7 @@ export function createMonitorTool({
   cwd,
   processSignal,
   delivery,
+  builtinProcessSandbox,
   blockingThresholdMs = BLOCKING_THRESHOLD_MS,
   waitChunkMs = WAIT_CHUNK_MS,
 }: CoreFileToolContext & { blockingThresholdMs?: number; waitChunkMs?: number }) {
@@ -219,7 +242,7 @@ export function createMonitorTool({
         kind: "aborted",
         effects: "none",
       })
-    const built = buildCondition(args, { cwd })
+    const built = buildCondition(args, { cwd, builtinProcessSandbox })
     if (!built.ok) return toolError(built.error)
 
     const budget = Math.min(args.timeout_ms ?? BLOCKING_THRESHOLD_MS, MAX_TIMEOUT_MS)

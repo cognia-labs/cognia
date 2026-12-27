@@ -70,6 +70,32 @@ test("tool search stays disabled unless the resolved runtime policy enables it",
   assert.equal(createAiSdkToolSearchController({ tools: { read: fakeTool("Read a file") } }), null)
 })
 
+test("phase control stays resident ahead of pins even as the provider cap tightens", async () => {
+  for (const engineMode of ["minimal", "enhanced"] as const) {
+    const controller = createAiSdkToolSearchController({
+      tools: {
+        read: fakeTool("Read a file"),
+        grep: fakeTool("Find text"),
+        handoff_to_executor: fakeTool("Hand off the plan"),
+      },
+      force: true,
+      sendOptions: { engineMode, alwaysLoadTools: ["read"] },
+      phaseControl: "handoff_to_executor",
+      maxActiveTools: 3,
+    })
+    assert.ok(controller)
+    assert.ok(controller.activeToolNames().includes("handoff_to_executor"))
+    controller.setMaxActiveTools(2)
+    assert.deepEqual(controller.activeToolNames(), ["ToolSearch", "handoff_to_executor"])
+    const invoke = controller.tools.ToolSearch!.execute as (args: unknown) => Promise<unknown>
+    assert.equal(await invoke({ tool_name: "grep", arguments: {} }), "ok")
+    controller.setMaxActiveTools(1)
+    assert.deepEqual(controller.activeToolNames(), ["ToolSearch"])
+    const combined = controller.tools.ToolSearch!.execute as (args: unknown) => Promise<unknown>
+    assert.equal(await combined({ tool_name: "handoff_to_executor", arguments: {} }), "ok")
+  }
+})
+
 test("minimal pins the exact authorized L1 and defers legacy pins without listing the catalog", async () => {
   const tools = {
     read: markAiSdkToolSource(fakeTool("read a file"), { serverName: "cognia-tools" }),

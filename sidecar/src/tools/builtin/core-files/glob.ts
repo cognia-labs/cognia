@@ -12,6 +12,7 @@ import { toolError, toolText } from "../../kernel/result.ts"
 import { detectRipgrep, runRipgrep } from "./rg.ts"
 import { searchFiles } from "../../../platform/fs/gitignore.ts"
 import { resolveToolPath } from "../../../platform/fs/paths.ts"
+import { assertNotSecretRead } from "../../../policy/confinement/enforce.ts"
 import type { CoreFileToolContext } from "./context.ts"
 import { checkBashSpillAccess, getSessionBashSpillStore } from "../../state/bash-spill.ts"
 
@@ -108,6 +109,7 @@ export function createGlobTool({ cwd, sessionId, bashSpillStore }: CoreFileToolC
   async function execGlob(args: ToolArgs<typeof globShape>, extra?: unknown) {
     try {
       const root = resolveToolPath(cwd, args.path ?? ".")
+      assertNotSecretRead(cwd, root)
       const activeSpillStore = bashSpillStore ?? getSessionBashSpillStore(sessionId)
       const spillAccess = checkBashSpillAccess(root, activeSpillStore)
       if (!spillAccess.allowed) {

@@ -35,7 +35,7 @@ import {
   AUTO_COMPACT_FRACTION,
 } from "../../context/compaction.ts"
 import { capStructuredToolText, keepRecoverableRefs } from "../../shared/text/recoverable-ref.ts"
-import { planStrategy } from "../../context/strategies.ts"
+import { planStrategy, type StrategyPlan } from "../../context/strategies.ts"
 import { queryPreCompactDecision } from "../../hooks/pre-compact.ts"
 import type { AiSdkSettingsHooks } from "../../hooks/ai-sdk-lifecycle.ts"
 import { runPluginHookHandler, PLUGIN_HOOK_BROADCAST } from "../../hooks/handlers/plugin.ts"
@@ -419,7 +419,12 @@ export function createCompactor({
     creds: AdapterCredentials,
     modelParams: Record<string, unknown>,
     job: Job,
-    { force = false, focus, trigger }: { force?: boolean; focus?: string; trigger?: "auto" }
+    {
+      force = false,
+      focus,
+      trigger,
+      fromIndex,
+    }: { force?: boolean; focus?: string; trigger?: "auto"; fromIndex?: number }
   ) {
     const manual = force && trigger !== "auto"
     const conversation = job.snapshot
@@ -513,31 +518,45 @@ export function createCompactor({
     const framingTokens = state.promptOverheadTokens ?? 0
     let totalTarget = postCompactionTarget()
 
-    const plan = planStrategy({
-      strategy: comp.strategy,
-      conversation,
-      keepRecent,
-      keepRecentTokens:
-        comp.keepRecentTokens ??
-        (comp.keepRecent === undefined
-          ? Math.min(12_000, (comp.contextWindow ?? 128_000) * 0.1)
-          : undefined),
-      preserveSystemMessages: comp.preserveSystemMessages,
-      retainedFraction: comp.retainedFraction,
-      ...(totalTarget !== undefined
+    // A selected turn replaces the suffix only, even when the ordinary
+    // auto-compaction policy keeps recent messages or slides the window.
+    const plan: StrategyPlan =
+      fromIndex !== undefined
         ? {
-            retainedTokenBudget: Math.max(
-              0,
-              totalTarget - framingTokens - retainedCheckpointBudget
-            ),
-            replacesFrozen: progressFormat,
+            kind: "single",
+            systemHead: [],
+            frozen: [],
+            keep: conversation.slice(0, fromIndex),
+            middle: conversation.slice(fromIndex),
+            tail: [],
           }
-        : {}),
-      modelId: state.model,
-      // Authoritative catalog-resolved window (same source `shouldCompact`
-      // uses) so the drain-line budget doesn't fall back to the regex table.
-      ...(typeof comp.contextWindow === "number" ? { contextWindow: comp.contextWindow } : {}),
-    })
+        : planStrategy({
+            strategy: comp.strategy,
+            conversation,
+            keepRecent,
+            keepRecentTokens:
+              comp.keepRecentTokens ??
+              (comp.keepRecent === undefined
+                ? Math.min(12_000, (comp.contextWindow ?? 128_000) * 0.1)
+                : undefined),
+            preserveSystemMessages: comp.preserveSystemMessages,
+            retainedFraction: comp.retainedFraction,
+            ...(totalTarget !== undefined
+              ? {
+                  retainedTokenBudget: Math.max(
+                    0,
+                    totalTarget - framingTokens - retainedCheckpointBudget
+                  ),
+                  replacesFrozen: progressFormat,
+                }
+              : {}),
+            modelId: state.model,
+            // Authoritative catalog-resolved window (same source `shouldCompact`
+            // uses) so the drain-line budget doesn't fall back to the regex table.
+            ...(typeof comp.contextWindow === "number"
+              ? { contextWindow: comp.contextWindow }
+              : {}),
+          })
     if (plan.kind === "none") {
       // A manual `/compact` waits for an answer; say why nothing changed
       // instead of leaving the caller to time out.
@@ -1437,13 +1456,15 @@ export function createCompactor({
     }
 
     // Per-tool-result cap (independent of the summary strategy).
-    next = capToolResults(next!, {
-      maxToolResultTokens: comp.maxToolResultTokens,
-      preserveToolCallMetadata: comp.preserveToolCallMetadata,
-    })
+    if (fromIndex === undefined)
+      next = capToolResults(next!, {
+        maxToolResultTokens: comp.maxToolResultTokens,
+        preserveToolCallMetadata: comp.preserveToolCallMetadata,
+      })
 
     return {
       next,
+      fromIndex,
       retainedTarget: totalTarget,
       checkpointBudget,
       summarizedToolResultIds: useAI && summaryProduced ? [...summarizedToolResults] : [],
@@ -1451,7 +1472,10 @@ export function createCompactor({
       captureUndo: comp.captureUndoSnapshot,
       metadata: {
         trigger: trigger ?? (force ? "manual" : "auto"),
-        strategy: comp.strategy === "sliding-window" ? "sliding-window" : "hybrid",
+        strategy:
+          fromIndex === undefined && comp.strategy === "sliding-window"
+            ? "sliding-window"
+            : "hybrid",
         ...(summaryProduced ? { frozenSummaryDecision: decision } : {}),
       },
     }
@@ -1477,7 +1501,14 @@ export function createCompactor({
     // survive verbatim. Undo captures the complete history at publication.
     const preMessages = captureUndo ? structuredClone(conversation) : undefined
     const preTokens = state.lastInputTokens || estimateTokens(conversation)
-    const combined = [...next, ...conversation.slice(job.snapshot.length)]
+    // Preserve object identity for earlier checkpoints. Their associated
+    // live turn bindings remain valid after a later range was summarized.
+    const prefix = job.result.fromIndex ?? 0
+    const combined = [
+      ...conversation.slice(0, prefix),
+      ...next.slice(prefix),
+      ...conversation.slice(job.snapshot.length),
+    ]
     // The compacted history is what gets saved and later resumed, and a resume
     // refuses an orphan tool result or an unanswered call. The planner keeps
     // pairs whole; refuse to publish if a compaction would still split one
@@ -1593,7 +1624,7 @@ export function createCompactor({
   async function maybeCompact(
     creds: AdapterCredentials,
     modelParams: Record<string, unknown>,
-    options: { force?: boolean; focus?: string; trigger?: "auto" } = {}
+    options: { force?: boolean; focus?: string; trigger?: "auto"; fromIndex?: number } = {}
   ) {
     const contextKey = createHash("sha256")
       .update(
@@ -1603,6 +1634,7 @@ export function createCompactor({
           modelParams,
           sendOptions.compaction,
           options.focus,
+          options.fromIndex,
           sendOptions.effort,
           sendOptions.maxThinkingTokens,
         ])

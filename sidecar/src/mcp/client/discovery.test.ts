@@ -24,6 +24,21 @@ test("classifies only the SDK's own HTTP 401 errors as unauthorized", () => {
   assert.equal(isMcpHttpUnauthorized("401"), false)
 })
 
+test("refuses offline discovery before constructing an HTTP transport", async () => {
+  await assert.rejects(
+    discoverMcpServer(
+      { transport: "http", config: { url: "https://example.com/mcp" } },
+      {
+        sandboxPolicy: { enabled: true, network: "off" },
+        createEgressGuard() {
+          throw new Error("unexpected egress guard")
+        },
+      }
+    ),
+    /blocked by sandbox/
+  )
+})
+
 test("discovers normalized capabilities and guarantees teardown", async () => {
   const calls: string[] = []
   const guard = {

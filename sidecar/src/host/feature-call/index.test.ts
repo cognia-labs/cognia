@@ -563,6 +563,19 @@ test("code-graph-search refuses a malformed request without searching", async ()
   assert.match(String(events[0]!.error), /code-graph-search needs/)
 })
 
+test("an offline feature call cannot open a remote MCP server", async () => {
+  const events: FixtureEvent[] = []
+  const handler = createFeatureCallHandler({ emit: (event) => events.push(event as FixtureEvent) })
+  await handler.call({
+    requestId: "offline",
+    operation: "mcp-discover",
+    mcpSandboxNetwork: "off",
+    mcpServer: { transport: "http", config: { url: "https://example.test" } },
+  })
+  assert.equal(events[0]?.type, "feature_call_error")
+  assert.match(String(events[0]?.error), /blocked by sandbox/)
+})
+
 test("discovers MCP capabilities through the client-managed runtime gateway", async () => {
   const events: FixtureEvent[] = []
   let received!: { server: { id?: string }; signal?: AbortSignal }

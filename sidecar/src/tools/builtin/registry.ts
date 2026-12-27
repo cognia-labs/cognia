@@ -57,6 +57,8 @@ export interface CollectToolDefsOptions extends ToolPresentationOptions {
   bashPolicy?: BashPolicy | undefined
   bgShells?: SessionBgShellRegistry | null | undefined
   builtinProcessSandbox?: ProcessSandboxScope | undefined
+  /** Layered session runtime env forwarded from `SendOptions.env` (F13/F14). */
+  sessionEnv?: Readonly<Record<string, string>> | undefined
   hostRpc?: HostRpcCaller | null | undefined
   sessionId?: string | undefined
   delivery?: BackgroundDelivery | undefined
@@ -185,6 +187,7 @@ const CATEGORIES = [
           cwd: context.cwd,
           delivery: context.delivery,
           processSignal: context.processSignal,
+          builtinProcessSandbox: context.builtinProcessSandbox,
         })
       return createCoreTools({ ...context, readTracker, bgShells: bgShells ?? undefined })
     },

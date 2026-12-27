@@ -4,6 +4,7 @@ interface FixtureRequest {
   messages: { role: string; content?: unknown }[]
 }
 interface FixtureFrame {
+  event?: { subtype?: string; compact_outcome?: string; content?: string }
   type: string
   envelope?: { runId: string; turnId: string; attemptId: string; sequence: number }
   attemptId?: string
@@ -70,7 +71,7 @@ test(
         res.write(
           `data: ${JSON.stringify({ id: "scripted-control", object: "chat.completion.chunk", created: 1, model: "scripted", choices: [{ index: 0, delta, finish_reason }] })}\n\n`
         )
-      if (done) emit({ content: "CONTROL_TURN_DONE" }, "stop")
+      if (done || prompt.startsWith("checkpoint-")) emit({ content: "CONTROL_TURN_DONE" }, "stop")
       else
         emit(
           {
@@ -378,6 +379,45 @@ test(
       await turn("restored")
       assert.equal(await fs.readFile(path.join(workspace, "restored.txt"), "utf8"), "restored")
       assert.equal((await mode("bypassPermissions")).ok, true)
+      // Exercise the real stdio command decoder and session reuse. A local
+      // extractive summary makes this independent of a summarizer service.
+      const rangeId = "range-controls"
+      const sendCheckpoint = async (turnId: string) => {
+        const start = frames.length
+        send({
+          type: "send",
+          sessionId: rangeId,
+          prompt: "checkpoint-" + turnId,
+          options: { ...options, turnId, compaction: { useAISummarization: false } },
+        })
+        const ended = await wait((frame) => frame.type === "session_ended", start)
+        assert.equal(ended.error, undefined)
+      }
+      const compactFrom = async (fromTurnId: string) => {
+        const start = frames.length
+        send({ type: "compact", sessionId: rangeId, fromTurnId })
+        return (
+          await wait(
+            (frame) =>
+              frame.event?.subtype === "compact_boundary" || !!frame.event?.compact_outcome,
+            start
+          )
+        ).event
+      }
+      await sendCheckpoint("first")
+      await sendCheckpoint("second")
+      const boundary = await compactFrom("second")
+      assert.equal(boundary?.subtype, "compact_boundary", JSON.stringify(boundary))
+      const expired = await compactFrom("second")
+      assert.equal(expired?.compact_outcome, "failed")
+      await sendCheckpoint("third")
+      const inputs = requests
+        .at(-1)!
+        .messages.filter((m) => m.role === "user")
+        .map((m) => m.content)
+      assert.ok(inputs.includes("checkpoint-first"))
+      assert.ok(!inputs.includes("checkpoint-second"))
+      assert.match(JSON.stringify(inputs), /checkpoint-second/)
       await turn("background")
       const backgroundResult = requests
         .at(-1)!

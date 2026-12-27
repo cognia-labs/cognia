@@ -18,6 +18,7 @@ import { isSecretPath } from "../../platform/fs/secret-paths.ts"
 /** The host-owned sandbox scope a native tool body must stay inside. */
 export interface SandboxScopePolicy {
   writableRoots?: readonly string[]
+  readableRoots?: readonly string[]
 }
 
 /** Enforce the host-owned scope immediately before a native tool body runs. */
@@ -44,6 +45,9 @@ export function assertToolCallWithinRoots(
   }
   if (!isWrite && !isRead && !isBash) return
   const write = isWrite || isBash
+  const effectiveReadableRoots = policy.readableRoots?.length
+    ? Array.from(new Set([...policy.readableRoots, ...(policy.writableRoots ?? [])]))
+    : undefined
   for (const target of collectPathTargets(
     bare,
     input && typeof input === "object" ? (input as Record<string, unknown>) : {},
@@ -53,12 +57,28 @@ export function assertToolCallWithinRoots(
       cwd,
       policy.writableRoots ?? [],
       target,
-      write ? "write" : "read"
+      write ? "write" : "read",
+      effectiveReadableRoots
     )
-    if (verdict !== "allow")
+    if (verdict !== "allow") {
+      const scopeField = write ? "sandbox.policy.writableRoots" : "sandbox.policy.readableRoots"
       throw new Error(
-        `workspace sandbox refused ${toolName}: ${target} is outside sandbox.policy.writableRoots or is protected. Add the required directory to sandbox.policy.writableRoots and retry; approval cannot widen this fixed scope.`
+        `workspace sandbox refused ${toolName}: ${target} is outside ${scopeField} or is protected. Add the required directory to ${scopeField} and retry; approval cannot widen this fixed scope.`
       )
+    }
+  }
+}
+
+/**
+ * Tool-body defence-in-depth for read/search tools: throw if a read target
+ * resolves into a protected credential path (directly or via symlink). Called
+ * regardless of whether workspace confinement is active (SC03).
+ */
+export function assertNotSecretRead(cwd: string | undefined, target: string): void {
+  const abs = resolveToolPath(cwd, target)
+  const real = canonicalisePartial(abs)
+  if (isSecretPath(abs) || isSecretPath(real)) {
+    throw new Error(`refusing to read protected credential path: ${real}`)
   }
 }
 

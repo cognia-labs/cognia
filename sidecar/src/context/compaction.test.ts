@@ -297,18 +297,18 @@ test("shouldCompact fires only at/above the threshold", () => {
 })
 
 test("shouldCompact prefers an authoritative contextWindow over the regex table", () => {
-  // deepseek-v4 is really 1M, but the regex table floors `deepseek*` at 128k.
-  // Without the override it would compact at ~107k; with the real 1M window the
+  // The regex table takes `deepseek-chat` for 128k; a relay may declare 1M.
+  // Without the override it would compact at ~107k; with the declared 1M window the
   // same prompt is only ~11% full and must NOT trigger.
   assert.equal(
-    shouldCompact({ lastInputTokens: 110_000, modelId: "deepseek-v4-pro" }),
+    shouldCompact({ lastInputTokens: 110_000, modelId: "deepseek-chat" }),
     true,
     "regex-table fallback floors deepseek at 128k → fires early"
   )
   assert.equal(
     shouldCompact({
       lastInputTokens: 110_000,
-      modelId: "deepseek-v4-pro",
+      modelId: "deepseek-chat",
       contextWindow: 1_000_000,
     }),
     false,
@@ -318,7 +318,7 @@ test("shouldCompact prefers an authoritative contextWindow over the regex table"
   assert.equal(
     shouldCompact({
       lastInputTokens: 900_000,
-      modelId: "deepseek-v4-pro",
+      modelId: "deepseek-chat",
       contextWindow: 1_000_000,
     }),
     true

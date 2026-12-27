@@ -1,4 +1,5 @@
 import type { HostSession } from "../sessions/types.ts"
+import { runtimeSurfaceDigest } from "@cognia/agent-contracts/session-operations"
 import test from "node:test"
 import assert from "node:assert/strict"
 import {
@@ -186,7 +187,8 @@ test("runtimeStatus reports only the owning live AI runtime's nonsecret identity
       providerCredentials: { apiKey: "private" },
     },
   }
-  assert.deepEqual(runtimeStatus(session), {
+  const status = runtimeStatus(session)
+  assert.deepEqual(status, {
     retained: true,
     runtimeAdapter: "ai-sdk",
     sdkSessionId: "runtime-1",
@@ -194,8 +196,10 @@ test("runtimeStatus reports only the owning live AI runtime's nonsecret identity
     cwd: "/workspace",
     transcriptInvalidationId: "g1",
     personalVisibilityDigest: "personal-v1:owner",
+    surfaceDigest: runtimeSurfaceDigest(session.sendOptions),
     active: false,
   })
+  assert.equal(JSON.stringify(status).includes("private"), false)
   assert.deepEqual(runtimeStatus({ ...session, q: { closed: true } }), { retained: false })
   assert.deepEqual(runtimeStatus({ ...session, multiTurn: false }), { retained: false })
   const withSurface = runtimeStatus({

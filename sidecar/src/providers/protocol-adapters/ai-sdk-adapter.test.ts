@@ -51,6 +51,36 @@ test("context calibration opts into per-step request messages without enabling r
   assert.deepEqual(captured.include, { responseBody: false, requestMessages: true })
 })
 
+test("the chosen order of OpenRouter's providers reaches OpenRouter alone", async (t) => {
+  const provider = { order: ["azure"], allow_fallbacks: false }
+  const sent: Record<string, unknown>[] = []
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    sent.push(JSON.parse(String(init.body)))
+    return new Response("{}", { status: 400 })
+  })
+  const { streamText } = await import("ai")
+  for (const [protocol, baseURL] of [
+    ["openai", "https://openrouter.ai/api/v1"],
+    ["anthropic", "https://openrouter.ai/api"],
+    ["openai", "https://relay.example/v1"],
+  ] as const) {
+    const run = await makeAiSdkAdapter(protocol).start({
+      model: "vendor/model",
+      providerId: "openrouter",
+      messages: [{ role: "user", content: "hi" }],
+      credentials: { apiKey: "test-key", baseURL },
+      modelParams: { maxRetries: 0, providerOptions: { openrouter: { provider } } },
+      streamTextFn: (args) => streamText({ ...args, onError: () => {} } as never) as never,
+    })
+    for await (const _part of run.fullStream);
+  }
+  assert.deepEqual(
+    sent.map((body) => body.provider),
+    [provider, provider, undefined]
+  )
+  assert.equal(sent[0]?.model, "vendor/model")
+})
+
 test("CommandCode selects the model protocol for chat and auxiliary requests", async () => {
   for (const [model, expected] of [
     ["claude-sonnet-5", "anthropic.messages"],

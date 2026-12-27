@@ -199,6 +199,67 @@ export interface EngineDeps {
   }
 }
 
+/**
+ * Minimal scrubbed environment for webclone subprocesses so host secrets
+ * (`ANTHROPIC_API_KEY`, OAuth tokens, gateway credentials) never leak into
+ * spawned browser/snapshot children (SC06).
+ */
+const WEBCLONE_SAFE_ENV_EXACT = new Set([
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TZ",
+  "NODE_ENV",
+  "DISPLAY",
+  "XDG_CONFIG_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_RUNTIME_DIR",
+  "SYSTEMROOT",
+  "COMSPEC",
+  "PATHEXT",
+  "USERPROFILE",
+  "LOCALAPPDATA",
+  "APPDATA",
+])
+const WEBCLONE_SAFE_ENV_PREFIXES = [
+  "PLAYWRIGHT_",
+  "CHROME_",
+  "CHROMIUM_",
+  "PUPPETEER_",
+  "SSL_CERT_",
+  "NODE_EXTRA_CA_CERTS",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "COGNIA_NO_PROXY_EXACT",
+  "http_proxy",
+  "https_proxy",
+  "no_proxy",
+]
+
+export function sanitizeWebcloneEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(source)) {
+    if (value === undefined) continue
+    if (
+      WEBCLONE_SAFE_ENV_EXACT.has(key) ||
+      WEBCLONE_SAFE_ENV_EXACT.has(key.toUpperCase()) ||
+      WEBCLONE_SAFE_ENV_PREFIXES.some((prefix) => key.startsWith(prefix))
+    ) {
+      out[key] = value
+    }
+  }
+  return out
+}
+
 function defaultDeps(): EngineDeps {
   return {
     spawn: defaultSpawn,
@@ -207,7 +268,7 @@ function defaultDeps(): EngineDeps {
     standalone: Boolean(
       (globalThis as { Bun?: { isStandaloneExecutable?: boolean } }).Bun?.isStandaloneExecutable
     ),
-    env: process.env,
+    env: sanitizeWebcloneEnv(process.env),
     tmpDir: os.tmpdir(),
     randomId: () => randomUUID(),
     fs: {

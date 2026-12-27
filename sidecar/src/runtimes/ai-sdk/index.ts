@@ -29,6 +29,12 @@ import { createAiSdkSettingsHooks } from "../../hooks/ai-sdk-lifecycle.ts"
 import type { HooksConfig } from "../../hooks/kernel/types.ts"
 import { createWorkspaceTrustGate } from "../../policy/workspace-trust.ts"
 import { createCompactor, manualCompactOutcomeEvent } from "./compaction.ts"
+import {
+  createAdvisorCollabController,
+  createPlanExecuteController,
+  HANDBACK_TOOL_NAME,
+  HANDOFF_TOOL_NAME,
+} from "./fusion-collab.ts"
 import type { ToolSet } from "ai"
 import type { SendOptions, Prompt } from "../../shared/wire/inbound.ts"
 import type { HostRpcCaller } from "../../tools/state/host-background-shells.ts"
@@ -447,9 +453,14 @@ export function dispatchAiSdk({
   // "OpenAI API key is missing" — confusing when the user never selected OpenAI.
   // A provider with neither a key nor a base URL cannot authenticate or even
   // reach a local endpoint, so fail fast and clearly. Local engines (ollama,
-  // lmstudio, …) always carry a base URL and so pass this check.
+  // lmstudio, …) always carry a base URL and so pass this check. A plugin's own
+  // code signs its requests in, so a code adapter needs neither.
   const resolvedCreds = sendOptions.providerCredentials ?? {}
-  if (!resolvedCreds.apiKey && !resolvedCreds.baseURL) {
+  if (
+    !resolvedCreds.apiKey &&
+    !resolvedCreds.baseURL &&
+    sendOptions.protocolAdapterSpec?.kind !== "code"
+  ) {
     emit({
       type: "session_ended",
       sessionId,
@@ -500,7 +511,14 @@ export function dispatchAiSdk({
   // so Turn 2+ updates never mutate the cached leading system prefix.
   type TurnInput = { content: Prompt; dynamicPrefix?: string; options: SendOptions }
   const inputStream = makeInputStream<TurnInput>()
-  let nextTurnOptions = sendOptions
+  // A role carries its own model and credentials. Only the prompt that
+  // explicitly selected this collaboration may inherit them.
+  function withoutTurnRoles(options: SendOptions) {
+    if (!options.fusionCollaboration) return options
+    const { fusionCollaboration: _roles, ...rest } = options
+    return rest
+  }
+  let nextTurnOptions: SendOptions = withoutTurnRoles(sendOptions)
   let lastDeliveredDynamicSystemPrompt =
     typeof sendOptions.dynamicSystemPrompt === "string"
       ? sendOptions.dynamicSystemPrompt.trim()
@@ -623,6 +641,9 @@ export function dispatchAiSdk({
   // The session's tool map before ToolSearch wraps it, so a cap learned from a
   // provider rejection can rebuild the controller over the same tools.
   let baseTools: ToolSet | undefined
+  // The base map whose ordinary controller can be reused. A role controller
+  // owns one turn's callbacks and may never carry over into another turn.
+  let cachedOrdinaryBase: ToolSet | undefined
   // A stream keeps one immutable set of tools. Rebuild from the original names
   // at a leg boundary, including resident and inline tools, on every list change.
   const changedServers = new Map<string, ToolSet>()
@@ -730,9 +751,8 @@ export function dispatchAiSdk({
    * than `toolLimit` tools and large catalogs defer cleanly without busting
    * provider KV prompt caches.
    */
-  async function capToolSurface() {
-    if (!baseTools) return
-    const total = Object.keys(baseTools).length
+  async function capToolSurface(availableTools: ToolSet, phaseControl?: string) {
+    const total = Object.keys(availableTools).length
     const overLimit = toolLimit !== null && total > toolLimit
     const searchMode = resolveToolSearchMode(
       agentScopedSendOptions,
@@ -741,7 +761,7 @@ export function dispatchAiSdk({
     const forceDeferral =
       agentScopedSendOptions.engineMode === "minimal" ||
       (agentScopedSendOptions.engineMode === "enhanced" && searchMode !== "off")
-    toolsCache = baseTools
+    toolsCache = availableTools
     toolSearchController = null
     if (forceDeferral || searchMode === "on" || searchMode === "auto" || overLimit) {
       const {
@@ -756,14 +776,15 @@ export function dispatchAiSdk({
       const autoTriggered =
         !forceDeferral &&
         searchMode === "auto" &&
-        (overLimit || usedBefore || (await shouldAutoDeferTools(baseTools)))
+        (overLimit || usedBefore || (await shouldAutoDeferTools(availableTools)))
       if (forceDeferral || searchMode === "on" || autoTriggered || overLimit) {
         const nativeSelection =
-          agentScopedSendOptions.engineMode === "minimal" || overLimit || usedBefore
+          phaseControl || agentScopedSendOptions.engineMode === "minimal" || overLimit || usedBefore
             ? { strategy: "static-proxy" as const }
             : await resolveNativeToolSearch()
         const controller = createAiSdkToolSearchController({
-          tools: baseTools,
+          tools: availableTools,
+          phaseControl,
           sendOptions: agentScopedSendOptions,
           toolNameAliases,
           force: forceDeferral || overLimit || autoTriggered,
@@ -991,6 +1012,9 @@ export function dispatchAiSdk({
     )
   }
 
+  // Track only real user turns. Tool images, hook feedback and summaries
+  // can also have role=user and cannot serve as checkpoint boundaries.
+  const turnOf = new WeakMap<ConversationMessage, string>()
   function pushUserToConversation(content: Prompt, dynamicPrefix?: string) {
     const trimmedPrefix = typeof dynamicPrefix === "string" ? dynamicPrefix.trim() : ""
     if (typeof content === "string") {
@@ -1016,7 +1040,13 @@ export function dispatchAiSdk({
 
   // Real input-token count from the previous turn's usage; drives the
   // compaction trigger (same signal the Anthropic SDK auto-compacts on).
-  let lastInputTokens = 0
+  // When restoring a conversation (`initialConversation`), seed from the
+  // restored messages' estimate so pre-turn compaction/background checks and
+  // ledger reservations are not blinded on turn 1 after a reload/restart.
+  let lastInputTokens =
+    Array.isArray(sendOptions.initialConversation) && sendOptions.initialConversation.length > 0
+      ? estimateTokens(conversation)
+      : 0
   let compactionPromptOverhead = 0
   // Highest frozen-summary version spliced into `conversation` this session.
   // The summaries themselves live in `conversation` (re-detected via
@@ -1274,6 +1304,7 @@ export function dispatchAiSdk({
       changedServers.clear()
       refreshSurface = undefined
       baseTools = undefined
+      cachedOrdinaryBase = undefined
     }
     // Report the turn as running, the way the Agent SDK does. HostState starts
     // the turn on it (and counts the message that started it as delivered);
@@ -1395,6 +1426,11 @@ export function dispatchAiSdk({
     // per-leg fields these are never reset between legs.
     let turnLastStepInputTokens = 0
     let turnLastStepOutputTokens = 0
+    // Fallback for a single-step stepless leg (provider returned leg-level
+    // usage without `finish-step` frames). Strictly per-turn — never borrows
+    // Turn K-1's `lastInputTokens` onto an aborted or zero-usage Turn K.
+    let turnLastLegInputTokens = 0
+    let turnLastLegOutputTokens = 0
     const budget = options.runBudget ? createRunBudgetGuard(options.runBudget) : undefined
     // Providers can put the same charge in both a step and its leg total.
     // Prefer step counters, filling only missing tool names from the total.
@@ -1484,17 +1520,18 @@ export function dispatchAiSdk({
         },
         ...(inputTokens > 0 ? { inputTokens, promptTokens: inputTokens } : {}),
         ...(outputTokens > 0 ? { outputTokens, completionTokens: outputTokens } : {}),
-        ...(turnLastStepInputTokens > 0 || lastInputTokens > 0
-          ? { contextInputTokens: turnLastStepInputTokens || lastInputTokens }
-          : {}),
         ...(overflowThreshold ? { autoCompactThreshold: overflowThreshold } : {}),
-        // Explicit window occupancy. The summed usage above also sums the
-        // cache-read counter across steps, and AI SDK `inputTokens` already
-        // includes cached tokens, so "input + cache read" overstated the window
-        // many times over on a multi-step turn (a 60K prompt read as 100%).
-        ...(turnLastStepInputTokens > 0
-          ? { contextTokens: turnLastStepInputTokens + turnLastStepOutputTokens }
-          : {}),
+        // Explicit window occupancy from THIS turn's final model call (never
+        // from a prior turn's `lastInputTokens`). Both `contextInputTokens` and
+        // `contextTokens` are emitted together so `tokensInWindow` never falls
+        // back to double-counting cache tiers onto a cache-inclusive input.
+        ...(() => {
+          const ctxIn =
+            turnLastStepInputTokens > 0 ? turnLastStepInputTokens : turnLastLegInputTokens
+          const ctxOut =
+            turnLastStepInputTokens > 0 ? turnLastStepOutputTokens : turnLastLegOutputTokens
+          return ctxIn > 0 ? { contextInputTokens: ctxIn, contextTokens: ctxIn + ctxOut } : {}
+        })(),
       }
     }
     // Reset per-turn so identical-but-legitimate calls repeated across turns
@@ -1526,6 +1563,8 @@ export function dispatchAiSdk({
       if (idleCompaction) await idleCompaction
       abortController.signal.throwIfAborted()
       pushUserToConversation(content, dynamicPrefix)
+      if (turnTelemetry.turnId)
+        turnOf.set(conversation[conversation.length - 1]!, turnTelemetry.turnId)
       const creds = sendOptions.providerCredentials ?? {}
       // `modelParams` carries the provider's configured sampling settings
       // (temperature, maxOutputTokens, topP, topK, penalties, stopSequences,
@@ -1812,6 +1851,9 @@ export function dispatchAiSdk({
               const generation = ++mcpGeneration
               const mcp = await buildAiSdkMcpTools({
                 workerToolAdmission: workerAdmission,
+                ...(sendOptions.mcpSandboxNetwork
+                  ? { sandboxPolicy: { enabled: true, network: sendOptions.mcpSandboxNetwork } }
+                  : {}),
                 contentSafety: sendOptions.contentSafety,
                 mcpServers: sendOptions.mcpServers,
                 gate: async (...args) => record(await mcpGate(...args)),
@@ -1869,11 +1911,9 @@ export function dispatchAiSdk({
             if (capabilityChanged) {
               toolLimit = toolDefinitionLimitFor(protocol)
               warnedToolLimit = null
+              cachedOrdinaryBase = undefined
             }
-            if (baseTools && !changedServers.size) {
-              if (capabilityChanged) await capToolSurface()
-              return
-            }
+            if (baseTools && !changedServers.size) return
             if (changedServers.size) {
               const { replaceServerTools } =
                 await import("../../tools/adapters/ai-sdk-tool-search.ts")
@@ -1947,15 +1987,6 @@ export function dispatchAiSdk({
                 )
               }
             }
-
-            // Cross-provider deferred loading. The Anthropic Agent SDK handles
-            // ToolSearch/alwaysLoad natively; AI SDK providers need an explicit
-            // ToolSearch tool plus prepareStep(activeTools). Build it only after
-            // built-in, plugin, and external MCP tools have been permission-filtered
-            // and merged, so discovery can only activate tools the session already
-            // owns. The controller persists for this sidecar session, retaining
-            // discovered tools across manual-loop legs and user turns.
-            await capToolSurface()
           }
           await refreshSurface()
         }
@@ -1982,7 +2013,6 @@ export function dispatchAiSdk({
       // Non-ledger calls get the same bounded pre-output retry as reserved
       // transport attempts (opencode v1.18.17: capped retries + jitter).
       let transportRetries = 0
-      if (modeMetrics) log("info", "ai_sdk.engine_mode.resolved " + JSON.stringify(modeMetrics))
       let overflowRecoveryAttempted = false
       const recoverOverflow = async (
         modelParams: ReturnType<typeof paramsForRequest>,
@@ -2018,11 +2048,74 @@ export function dispatchAiSdk({
       let turnStartedSteps = 0
       let turnFinishedSteps = 0
 
+      // Router + Fusion in-turn collaboration (Advisor / Plan-Execute) on
+      // Cognia's own AI SDK loop. Inactive when `fusionCollaboration` is absent.
+      const collabConfig =
+        agentScopedSendOptions.toolSurface === "none" ? undefined : options.fusionCollaboration
+      const collabBaseDeps = {
+        fallbackAdapter: protocolAdapter,
+        fallbackProtocol: protocol,
+        fallbackProviderId: provider,
+        fallbackModel: model,
+        fallbackCredentials: creds,
+        sessionId,
+        emit,
+        pendingProtocolExecs,
+        hostRpc,
+      }
+      const advisorCollab =
+        collabConfig?.mode === "advisor"
+          ? createAdvisorCollabController({
+              ...collabBaseDeps,
+              config: collabConfig,
+              sdkSessionId,
+              ledgerGate,
+              abortSignal: abortController.signal,
+              streamTextOverride,
+              emitEvent: (ev) => flushAdapter([ev]),
+            })
+          : null
+      const planExecCollab =
+        collabConfig?.mode === "plan_execute"
+          ? createPlanExecuteController({
+              ...collabBaseDeps,
+              config: collabConfig,
+              sdkSessionId,
+              ...(sendOptions.cwd ? { workspaceRoot: sendOptions.cwd } : {}),
+              emitEvent: (ev) => flushAdapter([ev]),
+            })
+          : null
+      // ToolSearch captures its target map. Role filtering and scope guards
+      // must run first so a deferred call has the same authority as a direct
+      // one, even after an MCP refresh or a provider cap retry.
+      const buildLegTools = async () => {
+        if (!baseTools) return
+        cachedOrdinaryBase = undefined
+        if (planExecCollab) {
+          await capToolSurface(
+            planExecCollab.toolsForActivePhase(baseTools) as ToolSet,
+            planExecCollab.getPhase() === "plan" ? HANDOFF_TOOL_NAME : HANDBACK_TOOL_NAME
+          )
+          planExecCollab.resyncFromConversation(conversation)
+        } else if (advisorCollab) {
+          await capToolSurface(
+            { ...baseTools, [advisorCollab.toolName]: advisorCollab.tool },
+            advisorCollab.toolName
+          )
+        } else {
+          await capToolSurface(baseTools)
+          cachedOrdinaryBase = baseTools
+        }
+      }
+      if (planExecCollab || advisorCollab || baseTools !== cachedOrdinaryBase) await buildLegTools()
+      if (modeMetrics) log("info", "ai_sdk.engine_mode.resolved " + JSON.stringify(modeMetrics))
+
       while (true) {
         abortController.signal.throwIfAborted()
         if (refreshSurface && (changedServers.size > 0 || surfaceModel !== model)) {
           invalidateCompaction()
           await refreshSurface()
+          if (baseTools !== cachedOrdinaryBase) await buildLegTools()
         }
         legSteps = 0
         legServerTools.clear()
@@ -2048,7 +2141,15 @@ export function dispatchAiSdk({
           turnError = error
           break
         }
+        const convLenBeforeCompact = conversation.length
+        const convRefBeforeCompact = conversation[0]
         await maybeCompact(creds, modelParams)
+        if (
+          planExecCollab &&
+          (conversation.length !== convLenBeforeCompact || conversation[0] !== convRefBeforeCompact)
+        ) {
+          planExecCollab.resyncFromConversation(conversation)
+        }
         abortController.signal.throwIfAborted()
 
         // Enforce the tool-call ↔ tool-result pairing invariant before sending.
@@ -2059,7 +2160,14 @@ export function dispatchAiSdk({
         // must be a response to a preceding message with 'tool_calls'"). The
         // sanitizer is identity-preserving on a well-formed history, so this is a
         // no-op except on the corrupted-by-interrupt/compaction case.
-        let messagesForSend = sanitizeToolMessagePairs(conversation)
+        const planExecProjection = planExecCollab
+          ? planExecCollab.projectForActiveLeg(sendOptions.cacheOptimizationEnabled === true)
+          : null
+        let messagesForSend = planExecProjection
+          ? planExecProjection.messages
+          : sanitizeToolMessagePairs(conversation)
+        if (planExecProjection && !hasNoLeakingPiiDeep(messagesForSend))
+          throw new Error("Unsafe model projection")
         const projection = overlay?.project(messagesForSend)
         if (projection) messagesForSend = projection.messages
         const planReadyHint =
@@ -2095,7 +2203,10 @@ export function dispatchAiSdk({
           projectedInput >= inputWindow * (overflowThreshold ?? 1)
         ) {
           if (overflowOnly && !overflowRecoveryAttempted && !closing && !cancelled) {
-            if (await recoverOverflow(modelParams, legConversationEstimate)) continue
+            if (await recoverOverflow(modelParams, legConversationEstimate)) {
+              planExecCollab?.resyncFromConversation(conversation)
+              continue
+            }
             abortController.signal.throwIfAborted()
           }
           contextFull = overflowOnly
@@ -2150,22 +2261,60 @@ export function dispatchAiSdk({
         // Never exceed the remaining turn budget; always allow at least 1 step.
         // A ledgered turn runs exactly ONE model call per leg, so every call is
         // reserved before it is sent.
-        // Budgeted calls also yield here so the next request sees actual usage.
+        // Budgeted calls and Plan-Execute handoffs also yield per step so phase
+        // switches happen strictly at safe tool-settlement boundaries.
+        const activeCollabRuntime =
+          planExecCollab?.getActiveRuntime() ?? advisorCollab?.getExecutorRuntime()
+        const legAdapter = activeCollabRuntime?.adapter ?? protocolAdapter
+        const legModel = activeCollabRuntime?.model ?? model
+        const legProviderId = activeCollabRuntime?.providerId ?? provider
+        const legCreds = activeCollabRuntime?.credentials ?? creds
+        let legModelParams: Record<string, unknown> = modelParams
+        if (planExecCollab) {
+          legModelParams = {
+            ...modelParams,
+            ...(activeCollabRuntime?.modelParams ?? {}),
+            ...(planExecProjection?.providerOptions
+              ? {
+                  providerOptions: {
+                    ...record(modelParams.providerOptions),
+                    ...planExecProjection.providerOptions,
+                  },
+                }
+              : {}),
+          }
+        } else if (advisorCollab) {
+          if (activeCollabRuntime?.modelParams) {
+            legModelParams = {
+              ...modelParams,
+              ...activeCollabRuntime.modelParams,
+            }
+          }
+        }
         const perLegCap =
-          ledgerGate.active || budget || useMeter || overlay || overflowOnly
+          ledgerGate.active || budget || useMeter || overlay || overflowOnly || planExecCollab
             ? 1
             : Math.max(1, Math.min(stepChunk, maxStepsBudget - stepsUsed))
 
         if (ledgerGate.active) {
-          const logicalStepId = `leg:${ledgerLegIndex}`
+          const logicalStepId = planExecCollab
+            ? `${planExecCollab.getActiveRole()}:leg:${ledgerLegIndex}`
+            : advisorCollab
+              ? `executor:leg:${ledgerLegIndex}`
+              : `leg:${ledgerLegIndex}`
           const reservation = await ledgerGate.reserve({
             logicalStepId,
+            ...(planExecCollab || advisorCollab
+              ? { deploymentId: `${legProviderId}::${legModel}` }
+              : {}),
             estimatedInputTokens: Math.max(
               lastInputTokens,
               estimatePromptTokens(messagesForSend) + sentToolCount() * 200
             ),
             maxOutputTokens:
-              typeof modelParams.maxOutputTokens === "number" ? modelParams.maxOutputTokens : null,
+              typeof legModelParams.maxOutputTokens === "number"
+                ? legModelParams.maxOutputTokens
+                : null,
           })
           if (reservation.decision === "refused") {
             // An interrupt drains pending reservations as refused; that is the
@@ -2204,7 +2353,7 @@ export function dispatchAiSdk({
           verificationBudget.snapshot().enabled && !useMeter
             ? withVerificationFeedback(verificationBudget, toolSearchController?.prepareStep)
             : toolSearchController?.prepareStep
-        const starting = protocolAdapter.start({
+        const starting = legAdapter.start({
           sessionId,
           traceId: turnTelemetry.traceId,
           traceparent: turnTelemetry.traceparent,
@@ -2218,9 +2367,9 @@ export function dispatchAiSdk({
             ? [`agent-preset:${sendOptions.execution.composition.presetId}`]
             : undefined,
           promptFingerprint: sendOptions.execution?.composition?.compositionDigest,
-          model,
+          model: legModel,
           messages: messagesForSend.map((message) => ({ ...message, content: message.content })),
-          modelParams,
+          modelParams: legModelParams,
           // Model-reported progress can guide drafting, never revoke the tools
           // needed to correct stale evidence or answer a later user request.
           tools: toolsCache,
@@ -2247,19 +2396,23 @@ export function dispatchAiSdk({
           ),
           maxSteps: perLegCap,
           captureRequestMessages: sendOptions.compaction?.enabled !== false,
-          credentials: creds,
+          credentials: legCreds,
           // The built-in provider id (NOT the protocol): the openai endpoint
           // decision and Codex's Responses-API fields are keyed on the id, since
           // a provider's host alone can't identify it behind a relay preset.
-          providerId: provider,
+          providerId: legProviderId,
           // Enable reasoning per provider — `effort` (thinking level) and
           // `maxThinkingTokens` (budget) were dropped here, so non-Anthropic
-          // reasoning models ran with thinking off. The adapter maps these to
-          // the right providerOptions block (or no-ops when not applicable).
-          reasoning: {
-            effort: options.effort,
-            maxThinkingTokens: options.maxThinkingTokens,
-          },
+          // reasoning models ran with thinking off. For economic executor legs
+          // in Advisor / Plan-Execute mode, do not leak the strong model's high
+          // reasoning effort unless explicitly configured on the role spec.
+          reasoning:
+            (planExecCollab && planExecCollab.getActiveRole() === "executor") || advisorCollab
+              ? undefined
+              : {
+                  effort: options.effort,
+                  maxThinkingTokens: options.maxThinkingTokens,
+                },
           // Reach a safe boundary before another whole leg can outgrow the
           // summary model's input budget. The current step's usage is available
           // here; the outer loop only learns it after this leg ends. Also yield
@@ -2429,7 +2582,7 @@ export function dispatchAiSdk({
               reason: errorToMessage(streamError),
             })
             toolLimit = tighterToolLimit(toolLimit, reportedToolLimit)
-            await capToolSurface()
+            await buildLegTools()
             if (!cancelled && !closing && sentToolCount() <= reportedToolLimit) continue
           }
           const meta = extractHttpErrorMeta(streamError)
@@ -2484,7 +2637,10 @@ export function dispatchAiSdk({
             reportOpenAttempt({ status: "failed", errorClass, reason: errorToMessage(streamError) })
             // Earlier legs already committed their tool results. Retry only this
             // pre-output request with a fresh reservation after a real reduction.
-            if (await recoverOverflow(modelParams, legConversationEstimate)) continue
+            if (await recoverOverflow(modelParams, legConversationEstimate)) {
+              planExecCollab?.resyncFromConversation(conversation)
+              continue
+            }
           }
           const canRetry = openLedgerAttempt
             ? openLedgerAttempt.attemptNo < ledgerGate.transportAttempts
@@ -2562,6 +2718,7 @@ export function dispatchAiSdk({
         // the model actually gets to see it (even if it finished this leg).
         let injectedToolImages = false
         if (respMessages && respMessages.length > 0) {
+          if (planExecCollab) planExecCollab.appendSettledMessages(respMessages)
           let toPush = stripReasoningParts(respMessages)
           if (projectToolImages) {
             const { images, sanitized } = projectToolResultImages(toPush)
@@ -2569,16 +2726,20 @@ export function dispatchAiSdk({
             conversation.push(...toPush)
             if (images.length > 0) {
               injectedToolImages = true
-              conversation.push({
+              const imgMsg = {
                 role: "user",
                 content: [{ type: "text", text: TOOL_IMAGES_LEAD_TEXT }, ...images],
-              })
+              }
+              conversation.push(imgMsg)
+              if (planExecCollab) planExecCollab.appendSettledMessages([imgMsg])
             }
           } else {
             conversation.push(...toPush)
           }
         } else if (legText) {
-          conversation.push({ role: "assistant", content: legText })
+          const textMsg = { role: "assistant", content: legText }
+          conversation.push(textMsg)
+          if (planExecCollab) planExecCollab.appendSettledMessages([textMsg])
         }
         // A normally drained stream may still report usage after partial text
         // and an error part. Never wait for a broken or aborted reader to seal.
@@ -2622,8 +2783,19 @@ export function dispatchAiSdk({
             if (perLegCap === 1)
               compactionPromptOverhead = Math.max(0, lastInputTokens - legConversationEstimate)
             // A stepless leg leaves no per-call figure; drop an earlier leg's so
-            // the window is not reported from a stale call.
-            if (currentLegLastInputTokens === 0) turnLastStepInputTokens = 0
+            // the window is not reported from a stale call. Only a single-step
+            // stepless leg represents one window prompt directly.
+            if (currentLegLastInputTokens === 0) {
+              turnLastStepInputTokens = 0
+              turnLastStepOutputTokens = 0
+              if (legSteps <= 1) {
+                turnLastLegInputTokens = inTok
+                turnLastLegOutputTokens = outTok
+              } else {
+                turnLastLegInputTokens = 0
+                turnLastLegOutputTokens = 0
+              }
+            }
             accInputTokens += inTok
           }
           accOutputTokens += outTok
@@ -2657,8 +2829,14 @@ export function dispatchAiSdk({
 
         const emptyStop = finishReason === "stop" && !turnProducedOutput
         if (emptyStop && !turnError) turnError = new Error("The provider returned no content.")
+        const legProviderMeta =
+          "providerMetadata" in result &&
+          result.providerMetadata !== undefined &&
+          !attemptSignal.aborted
+            ? await Promise.resolve(result.providerMetadata).catch(() => undefined)
+            : undefined
         if (openLedgerAttempt) {
-          const rawUsage = rawUsageFromAiSdk(usage ?? currentLegStepUsage)
+          const rawUsage = rawUsageFromAiSdk(usage ?? currentLegStepUsage, legProviderMeta)
           const clean =
             !cancelled &&
             !turnError &&
@@ -2715,6 +2893,32 @@ export function dispatchAiSdk({
           legStepsRead = false
         }
         const legStepsCharged = chargeLegSteps({ legStepsRead, legStepsRun, perLegCap })
+        const settledLegRawUsage = rawUsageFromAiSdk(usage ?? currentLegStepUsage, legProviderMeta)
+        if (planExecCollab) {
+          planExecCollab.recordActiveRoleUsage(settledLegRawUsage, legStepsCharged)
+        } else if (advisorCollab) {
+          advisorCollab.recordExecutorUsage(settledLegRawUsage)
+        }
+
+        lastLegFinishReason = finishReason
+        lastLegProducedOutput = legProducedOutput
+
+        // Safe between-leg phase transition for Plan-Execute: executes ONLY
+        // after tool results have settled and the ledger attempt is reported.
+        if (planExecCollab) {
+          const legBusy = finishReason === "tool-calls" || injectedToolImages
+          const transition = planExecCollab.settleBetweenLegs(legBusy)
+          if (transition.switched) {
+            unknownFinishContinues = 0
+            stepsUsed += legStepsCharged
+            if (stepsUsed >= maxStepsBudget) {
+              cappedWhileBusy = true
+              break
+            }
+            await buildLegTools()
+            continue
+          }
+        }
 
         // Continue the agent loop when the model stopped because it hit the
         // per-leg step cap with more tool calls pending, OR when we cut the leg
@@ -2727,8 +2931,6 @@ export function dispatchAiSdk({
         // (or stuck), and continuing would just burn requests. Anything else
         // ends the turn here.
         const unknownFinish = finishReason === "unknown" || finishReason === "other"
-        lastLegFinishReason = finishReason
-        lastLegProducedOutput = legProducedOutput
         if (
           finishReason === "tool-calls" ||
           injectedToolImages ||
@@ -2760,12 +2962,20 @@ export function dispatchAiSdk({
               cappedWhileBusy = true
               break
             }
-            conversation.push({ role: "user", content: `Stop hook feedback: ${stopped.block}` })
+            const stopMsg = {
+              role: "user" as const,
+              content: `Stop hook feedback: ${stopped.block}`,
+            }
+            conversation.push(stopMsg)
+            planExecCollab?.appendExternalMessage(stopMsg)
             continue
           }
         }
         break
       }
+
+      advisorCollab?.emitTurnSummary()
+      planExecCollab?.emitTurnSummary()
 
       if (cappedWhileBusy) {
         // Never stop silently at the budget: tell the user the turn paused at the
@@ -3062,6 +3272,7 @@ export function dispatchAiSdk({
       const dynamicPrefix = pendingDynamicPrefix
       pendingDynamicPrefix = undefined
       if (!inputStream.push({ content, dynamicPrefix, options: nextTurnOptions })) return false
+      nextTurnOptions = withoutTurnRoles(nextTurnOptions)
       acceptedTurns++
       return true
     },
@@ -3112,9 +3323,26 @@ export function dispatchAiSdk({
     },
     /** Resolve a pending reservation (`call_reserve_decision` from the renderer). */
     resolveCallReserve: (message: unknown) => turnLedgerGate?.resolveDecision(message) ?? false,
-    // Manual compaction (renderer `/compact` or "Compact now"). When idle, run
-    // the summary now reusing the last turn's creds; when a turn is in flight,
-    // defer to the next turn's head so two summary calls never overlap.
+    // A checkpoint must resolve in this exact conversation before another turn
+    // can change the range. Never defer it or fall back to whole-session compaction.
+    requestCompactFrom: async (turnId: string, focus?: string) => {
+      if (closing || acceptedTurns || idleCompaction)
+        throw new Error("Wait for an idle session before compacting a checkpoint.")
+      const start = conversation.findIndex((message) => turnOf.get(message) === turnId)
+      if (start < 0) throw new Error("This checkpoint is no longer in the live conversation.")
+      const task = maybeCompact(lastCreds, lastModelParams, {
+        force: true,
+        focus,
+        fromIndex: start,
+      })
+      idleCompaction = task
+      try {
+        await task
+      } finally {
+        if (idleCompaction === task) idleCompaction = null
+      }
+    },
+    // Ordinary manual compaction can wait for the next idle turn boundary.
     requestCompact: async (focus?: string) => {
       if (closing) return
       if (acceptedTurns > 0) {

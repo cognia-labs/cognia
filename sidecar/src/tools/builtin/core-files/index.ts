@@ -98,6 +98,7 @@ export function createCoreTools({
   authorizeVerificationCommand,
   beforeVerificationCommand,
   bashSpillStore,
+  sessionEnv,
   bashPolicy,
 }: CoreFileToolContext & {
   taskStore?: SessionTaskStore | undefined
@@ -120,6 +121,7 @@ export function createCoreTools({
     authorizeVerificationCommand,
     beforeVerificationCommand,
     bashSpillStore: bashSpillStore ?? getOrCreateSessionBashSpillStore(sessionId),
+    sessionEnv,
   }
   const tools = [
     createGrepTool(ctx),

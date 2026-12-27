@@ -82,6 +82,13 @@ function runHandlerUnchecked(
     )
   }
   if (handler.type === "command" && typeof handler.command === "string") {
+    // SC05: when the session runs with sandbox confinement enabled and a
+    // sandbox launcher is provisioned, confine command hooks instead of running
+    // unsandboxed with full host process.env.
+    const sandboxLauncher =
+      deps.sandboxEnabled && process.platform !== "win32"
+        ? parseSandboxLauncher(process.env[SANDBOX_LAUNCHER_ENV])
+        : null
     if (handler.async === true) {
       // Fire-and-forget: spawn detached and resolve immediately — the child
       // may still be running when the turn ends, by design, though not past
@@ -104,9 +111,14 @@ function runHandlerUnchecked(
       payloadJson,
       signal,
       cwd,
+      ...(sandboxLauncher ? { launcher: sandboxLauncher } : {}),
     })
   }
   if ((handler.type === "http" || handler.type === "webhook") && typeof handler.url === "string") {
+    // SC05: refuse outbound HTTP/webhook hooks under sandbox `network: "off"`.
+    if (deps.sandboxNetworkOff) {
+      return Promise.resolve(fencedHookOutcome(deps.eventName, handler.type))
+    }
     return runHttpHandler(handler.url, {
       headers: handler.headers,
       allowedEnvVars: handler.allowedEnvVars,

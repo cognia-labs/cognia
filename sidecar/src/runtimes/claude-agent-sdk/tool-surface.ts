@@ -25,6 +25,7 @@ import {
   stampUserServersAlwaysLoad,
 } from "../../policy/tool-search.ts"
 
+import { sandboxMcpEntry } from "../../mcp/client/sandbox.ts"
 import { guardAnthropicRemoteMcpServers } from "../../mcp/relay/sdk-servers.ts"
 import { splitToolName } from "../../policy/tool-catalog/names.ts"
 import { toolPermissionDecision } from "../../policy/permission/ladder.ts"
@@ -224,10 +225,20 @@ export function buildToolSurface({
       })
   // Stamp `alwaysLoad` onto user-configured MCP servers per the tool-search
   // policy (the map is keyed by server name, matching alwaysLoadServers).
+  const userServers = stampUserServersAlwaysLoad(
+    pure ? {} : sendOptions.mcpServers,
+    serverAlwaysLoad
+  ) as Parameters<typeof guardAnthropicRemoteMcpServers>[0]
+  const network = sendOptions.mcpSandboxNetwork
   const baseUserServers = guardAnthropicRemoteMcpServers(
-    stampUserServersAlwaysLoad(pure ? {} : sendOptions.mcpServers, serverAlwaysLoad) as Parameters<
-      typeof guardAnthropicRemoteMcpServers
-    >[0],
+    network
+      ? Object.fromEntries(
+          Object.entries(userServers ?? {}).flatMap(([name, server]) => {
+            const entry = sandboxMcpEntry(server, { enabled: true, network })
+            return entry ? [[name, entry]] : []
+          })
+        )
+      : userServers,
     {
       permissionPromptToolName: sendOptions.claudeAgentSdk?.permissionPromptToolName,
       injectionProtection: sendOptions.contentSafety?.injectionProtection,

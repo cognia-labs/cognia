@@ -49,6 +49,7 @@ interface DiscoveryClient {
   close(): Promise<unknown>
 }
 interface DiscoveryOptions {
+  sandboxPolicy?: Parameters<typeof sandboxMcpEntry>[1]
   signal?: AbortSignal
   timeoutMs?: number
   createClient?: (config: MCPClientConfig) => Promise<DiscoveryClient>
@@ -63,6 +64,7 @@ import {
   createEgressGuard as createDefaultEgressGuard,
   validateRemoteUrl,
 } from "../../platform/net/egress-guard.ts"
+import { sandboxMcpEntry } from "./sandbox.ts"
 import { toMcpTransport } from "./tools.ts"
 
 const DEFAULT_TIMEOUT_MS = 15_000
@@ -165,12 +167,17 @@ function normalizeToolAnnotations(value: unknown): McpToolAnnotations | undefine
   return Object.keys(out).length > 0 ? out : undefined
 }
 
-function normalizeServer(server: DiscoveryServer): McpServerEntry {
+function normalizeServer(
+  server: DiscoveryServer,
+  policy: DiscoveryOptions["sandboxPolicy"]
+): McpServerEntry {
   if (!server || typeof server !== "object") throw new Error("missing MCP server definition")
   if (!server.config || typeof server.config !== "object") {
     throw new Error("missing MCP server configuration")
   }
-  return { type: server.transport, ...server.config }
+  const entry = sandboxMcpEntry({ type: server.transport, ...server.config }, policy)
+  if (!entry) throw new Error("MCP transport blocked by sandbox")
+  return entry
 }
 
 /**
@@ -202,10 +209,11 @@ export async function discoverMcpServer(
     createClient,
     createEgressGuard = createDefaultEgressGuard,
     StdioTransport,
+    sandboxPolicy,
   }: DiscoveryOptions = {}
 ) {
   const startedAt = Date.now()
-  const entry = normalizeServer(server)
+  const entry = normalizeServer(server, sandboxPolicy)
   const effectiveTimeoutMs =
     typeof entry.timeout === "number" && entry.timeout > 0 ? entry.timeout : timeoutMs
   const remote = entry.type === "http" || entry.type === "sse"
@@ -357,6 +365,7 @@ export interface OfficialMcpClientLike {
 
 /** Connection and timeout options for a one-off MCP client operation. */
 export interface McpEphemeralCallOptions {
+  sandboxPolicy?: Parameters<typeof sandboxMcpEntry>[1]
   signal?: AbortSignal
   timeoutMs?: number
   createEgressGuard?: (options: {
@@ -434,7 +443,7 @@ async function withEphemeralOfficialClient<T>(
   if (options.signal?.aborted) {
     throw new Error("MCP operation aborted")
   }
-  const entry = normalizeServer(server)
+  const entry = normalizeServer(server, options.sandboxPolicy)
   const timeoutMs =
     typeof entry.timeout === "number" && entry.timeout > 0
       ? entry.timeout

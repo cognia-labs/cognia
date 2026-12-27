@@ -24,6 +24,7 @@ import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv
 import { elicitationFormSchemaSafetyError } from "@cognia/agent-contracts/external-agent"
 import type { EgressGuard } from "../../platform/net/egress-guard.ts"
 import type { WorkerToolAdmission } from "../../policy/fence/admission.ts"
+import { sandboxMcpEntry } from "./sandbox.ts"
 import type { McpLogLevel } from "./log.ts"
 import type {
   McpCachedToolMetadata,
@@ -153,20 +154,26 @@ export function toMcpTransport(
     StdioTransport = Experimental_StdioMCPTransport,
     stderr,
     fetch,
+    sandboxPolicy,
   }: {
     StdioTransport?: StdioTransportConstructor
     stderr?: PassThrough
     fetch?: EgressGuard["fetch"]
+    /** Session sandbox ceiling: blocks remote HTTP/SSE under network:"off" and scrubs stdio env (SC05). */
+    sandboxPolicy?: McpToolsOptions["sandboxPolicy"]
   } = {}
 ): MCPClientConfig["transport"] | null {
+  if (!entry) return null
+  entry = sandboxMcpEntry(entry, sandboxPolicy)
   if (!entry) return null
   const type = entry.type
   if (type === "stdio") {
     if (typeof entry.command !== "string" || !entry.command) return null
+    const stdioEnv = entry.env && typeof entry.env === "object" ? entry.env : undefined
     const transport = new StdioTransport({
       command: entry.command,
       ...(Array.isArray(entry.args) ? { args: entry.args } : {}),
-      ...(entry.env && typeof entry.env === "object" ? { env: entry.env } : {}),
+      ...(stdioEnv ? { env: stdioEnv } : {}),
       ...(typeof entry.cwd === "string" ? { cwd: entry.cwd } : {}),
       // `StdioConfig.stderr` is handed to `child_process.spawn`'s stdio array,
       // which only accepts a Stream that owns a file descriptor: a PassThrough
@@ -437,6 +444,7 @@ async function createOfficialMcpToolClient(params: {
  * + gated AI SDK tools map plus a `close()` that disconnects all clients.
  */
 export async function buildAiSdkMcpTools({
+  sandboxPolicy,
   contentSafety,
   mcpServers,
   gate,
@@ -960,7 +968,12 @@ export async function buildAiSdkMcpTools({
   const eagerEntries: Array<[string, McpServerEntry]> = []
   const lazyResults = new Map<string, McpTools>()
 
-  for (const [server, entry] of Object.entries(mcpServers)) {
+  for (const [server, config] of Object.entries(mcpServers)) {
+    const entry = config && sandboxMcpEntry(config, sandboxPolicy)
+    if (!entry) {
+      diag(server, "warn", "MCP transport blocked by sandbox or missing configuration")
+      continue
+    }
     const cachedList = mcpCachedTools?.[server]
     const canLazyDefer =
       Boolean(lazyDeferServers?.has(server)) &&

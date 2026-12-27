@@ -18,6 +18,97 @@ import { sendExpectsStructuredOutput } from "./sdk-options.ts"
 import { normalizeClaudeResultUsage } from "./usage.ts"
 import { createProviderStreamLogger } from "../../providers/stream-log.ts"
 import { createClaudeStepSpanRecorder } from "./step-spans.ts"
+import { raceDeadline } from "../../shared/deadline.ts"
+
+const CONTEXT_SNAPSHOT_TIMEOUT_MS = 500
+
+function countOrZero(v: unknown): number {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0
+}
+
+/**
+ * Track the newest main-loop API call's single-step usage so `result.usage`
+ * carries true context-window occupancy (`context_tokens`, `context_input_tokens`)
+ * instead of forcing downstream consumers to mistake a multi-step cumulative
+ * sum for the active window. Ignores subagent/sidechain messages.
+ */
+function createMainStepContextTracker() {
+  let activeMessageId: string | undefined
+  let latestId: string | undefined
+  const byId = new Map<string, StepUsage>()
+  return {
+    observe(evt: RuntimeEvent) {
+      if (evt.parent_tool_use_id || evt.agent_id) return
+      const part = evt.type === "stream_event" ? (evt.event as RuntimeEvent) : undefined
+      const message = (evt.type === "assistant" ? evt.message : part?.message) as
+        { id?: string; usage?: StepUsage } | undefined
+      if (message?.id && (part?.type === "message_start" || evt.type === "assistant")) {
+        activeMessageId = message.id
+      }
+      if (part?.type === "message_stop") {
+        activeMessageId = undefined
+      }
+      const isDelta = part?.type === "message_delta"
+      const id = isDelta ? activeMessageId : message?.id
+      const usage = isDelta ? (part?.usage as StepUsage | undefined) : message?.usage
+      if (!usage || !id) return
+      const prev = byId.get(id)
+      const merged: StepUsage = {
+        input_tokens: Math.max(
+          prev?.input_tokens ?? 0,
+          countOrZero(usage.input_tokens ?? usage.inputTokens)
+        ),
+        output_tokens: Math.max(
+          prev?.output_tokens ?? 0,
+          countOrZero(usage.output_tokens ?? usage.outputTokens)
+        ),
+        cache_read_input_tokens: Math.max(
+          prev?.cache_read_input_tokens ?? 0,
+          countOrZero(usage.cache_read_input_tokens)
+        ),
+        cache_creation_input_tokens: Math.max(
+          prev?.cache_creation_input_tokens ?? 0,
+          countOrZero(usage.cache_creation_input_tokens)
+        ),
+      }
+      byId.set(id, merged)
+      latestId = id
+    },
+    latest(): { contextInputTokens: number; contextTokens: number } | null {
+      if (!latestId) return null
+      const u = byId.get(latestId)
+      if (!u) return null
+      const contextInputTokens =
+        (u.input_tokens ?? 0) +
+        (u.cache_read_input_tokens ?? 0) +
+        (u.cache_creation_input_tokens ?? 0)
+      const output = u.output_tokens ?? 0
+      if (contextInputTokens <= 0 && output <= 0) return null
+      return {
+        contextInputTokens,
+        contextTokens: contextInputTokens + output,
+      }
+    },
+  }
+}
+
+function extractContextWindowFromModelUsage(
+  modelUsage: unknown,
+  reportedModel: string | undefined
+): number | undefined {
+  if (!modelUsage || typeof modelUsage !== "object") return undefined
+  const entries = Object.entries(modelUsage as Record<string, unknown>)
+  const pick = (row: unknown): number | undefined => {
+    const cw = (row as { contextWindow?: unknown } | null)?.contextWindow
+    return typeof cw === "number" && Number.isFinite(cw) && cw > 0 ? cw : undefined
+  }
+  if (reportedModel) {
+    const direct = pick((modelUsage as Record<string, unknown>)[reportedModel])
+    if (direct !== undefined) return direct
+  }
+  if (entries.length === 1) return pick(entries[0]![1])
+  return undefined
+}
 
 function hasPendingSteer(state: AnthropicTurnState, result: RuntimeEvent) {
   const pending = state.pendingPromptIds
@@ -117,6 +208,7 @@ export function startAnthropicPump({
   let turnEnded = false
   let liveSdkTasks = new Set<string>()
   let lastAssistantModel: string | undefined
+  const mainStepContext = createMainStepContextTracker()
   Object.assign(session, {
     fencePersonalEgress: async (excludedToolUseIds: readonly string[] = []) => {
       await quiescePersonalEgress(sendOptions, excludedToolUseIds)
@@ -174,6 +266,7 @@ export function startAnthropicPump({
             lastAssistantModel = message.model.trim()
           }
         }
+        mainStepContext.observe(evt)
         if (budget && !state.stopCause) {
           observeUsage?.(evt)
           if (budget.spent())
@@ -209,7 +302,7 @@ export function startAnthropicPump({
           !sendOptions.includePartialMessages
         )
           continue
-        const intermediateSteerResult = isResult && hasPendingSteer(state, evt)
+        let intermediateSteerResult = isResult && hasPendingSteer(state, evt)
         const restoredEvent = restorePluginToolNamesInSdkMessage(
           pluginToolNameAliases,
           PLUGIN_TOOLS_SERVER_NAME,
@@ -218,6 +311,38 @@ export function startAnthropicPump({
         let emittedEvent: RuntimeEvent = restoredEvent
         if (evt.type === "assistant") emittedEvent = { ...restoredEvent, __cogniaClaudeBlock: true }
         if (isResult) {
+          // Capture a local, zero-network summary breakdown before closeInput()
+          // tears down the subprocess — post-turn control RPCs arrive after
+          // session_ended has already deleted this session from sessionsMap.
+          let contextSnapshot: Record<string, unknown> | null = null
+          const canCaptureSnapshot =
+            !intermediateSteerResult &&
+            !state.stopCause &&
+            restoredEvent.is_error !== true &&
+            classifyTurnResult(restoredEvent).kind === "completed" &&
+            typeof q.getContextUsage === "function"
+          if (canCaptureSnapshot) {
+            const rawSnap = await raceDeadline(
+              Promise.resolve()
+                .then(() => q.getContextUsage!({ detail: "summary" }))
+                .catch(() => null),
+              CONTEXT_SNAPSHOT_TIMEOUT_MS,
+              () => null,
+              { ref: false }
+            )
+            // A prompt can arrive while the SDK is measuring context. The current
+            // result was acknowledged above, so do not consume another prompt.
+            if (state.pendingPromptIds.size > 0 && !state.stopCause) {
+              intermediateSteerResult = true
+            } else if (
+              rawSnap &&
+              typeof rawSnap === "object" &&
+              typeof (rawSnap as { maxTokens?: unknown }).maxTokens === "number" &&
+              (rawSnap as { maxTokens: number }).maxTokens > 0
+            ) {
+              contextSnapshot = rawSnap as unknown as Record<string, unknown>
+            }
+          }
           const record = normalizeClaudeResultUsage(
             {
               ...restoredEvent,
@@ -244,6 +369,34 @@ export function startAnthropicPump({
                 model_id: reportedModel,
               },
             }
+          }
+          const lastStep = mainStepContext.latest()
+          const modelContextWindow =
+            extractContextWindowFromModelUsage(record.modelUsage, reportedModel) ??
+            (typeof contextSnapshot?.maxTokens === "number" && contextSnapshot.maxTokens > 0
+              ? contextSnapshot.maxTokens
+              : undefined)
+          if (lastStep || modelContextWindow !== undefined) {
+            const existingUsage =
+              emittedEvent.usage && typeof emittedEvent.usage === "object"
+                ? (emittedEvent.usage as Record<string, unknown>)
+                : {}
+            emittedEvent = {
+              ...emittedEvent,
+              usage: {
+                ...existingUsage,
+                ...(lastStep && lastStep.contextInputTokens > 0
+                  ? {
+                      context_input_tokens: lastStep.contextInputTokens,
+                      context_tokens: lastStep.contextTokens,
+                    }
+                  : {}),
+                ...(modelContextWindow !== undefined ? { context_window: modelContextWindow } : {}),
+              },
+            }
+          }
+          if (contextSnapshot) {
+            emittedEvent = { ...emittedEvent, context_usage: contextSnapshot }
           }
         }
         emit({ type: "event", sessionId, event: emittedEvent })

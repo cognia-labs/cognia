@@ -30,6 +30,7 @@ export interface RuntimeQuery extends AsyncIterable<RuntimeEvent> {
   waitForLeaderExit?(): Promise<void>
   reconnectMcpServer?(name: string): Promise<void>
   reloadPlugins?: Query["reloadPlugins"]
+  getContextUsage?: Query["getContextUsage"]
 }
 export interface BaseContext {
   sessionId: string

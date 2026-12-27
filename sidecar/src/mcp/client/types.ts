@@ -117,6 +117,7 @@ export interface McpCircuitState {
 }
 /** Options passed to `buildAiSdkMcpTools` when connecting session MCP servers. */
 export interface McpToolsOptions {
+  sandboxPolicy?: { enabled?: boolean; network?: "on" | "off" | "allowlist" }
   contentSafety?: { injectionProtection: boolean }
   mcpServers?: Record<string, McpServerEntry> | undefined
   gate?: McpPermissionGate

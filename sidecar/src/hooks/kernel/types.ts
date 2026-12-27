@@ -128,6 +128,10 @@ export interface HookDeps {
   log?: (level: string, message: string) => void
   /** Merged `allowedHttpHookUrls` allowlist from managed/user settings. */
   allowedHttpHookUrls?: readonly string[]
+  /** True when the session runs with sandbox confinement enabled (SC05). */
+  sandboxEnabled?: boolean
+  /** True when the session sandbox policy sets `network: "off"` (SC05). */
+  sandboxNetworkOff?: boolean
   /** Injectable HTTP fetch implementation (used in unit tests). */
   fetch?: typeof fetch
 }

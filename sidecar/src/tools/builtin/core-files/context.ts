@@ -44,4 +44,9 @@ export interface CoreFileToolContext {
   delivery?: BackgroundDelivery | undefined
   /** Session-scoped spill log store shared by `bash`, `verification_batch`, and `read`. */
   bashSpillStore?: BashSpillStore | undefined
+  /**
+   * Layered session runtime environment (`ProjectEnv < Character < Session`)
+   * forwarded from `SendOptions.env` into AI SDK bash / shell tools (F13/F14).
+   */
+  sessionEnv?: Readonly<Record<string, string>> | undefined
 }

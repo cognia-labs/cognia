@@ -35,6 +35,7 @@ export interface FeatureCallMessage {
   remoteExecutionContext?: Record<string, unknown>
   toolHost?: ToolHostInput
   mcpServer?: Parameters<typeof defaultDiscoverMcpServer>[0] & { id?: string; name?: string }
+  mcpSandboxNetwork?: "on" | "off" | "allowlist"
   mcpResourceUri?: string
   mcpPromptName?: string
   mcpPromptArgs?: Record<string, string>
@@ -412,18 +413,24 @@ export function createFeatureCallHandler({
         return
       }
 
+      const mcpOptions = {
+        signal: controller.signal,
+        ...(message.mcpSandboxNetwork
+          ? { sandboxPolicy: { enabled: true, network: message.mcpSandboxNetwork } }
+          : {}),
+      }
       if (operation === "mcp-discover") {
-        const result = await discoverMcpServer(message.mcpServer!, {
-          signal: controller.signal,
-        })
+        const result = await discoverMcpServer(message.mcpServer!, mcpOptions)
         emit({ type: "feature_call_result", requestId, result })
         return
       }
 
       if (operation === "mcp-read-resource") {
-        const result = await readMcpResource(message.mcpServer!, message.mcpResourceUri ?? "", {
-          signal: controller.signal,
-        })
+        const result = await readMcpResource(
+          message.mcpServer!,
+          message.mcpResourceUri ?? "",
+          mcpOptions
+        )
         emit({ type: "feature_call_result", requestId, result })
         return
       }
@@ -433,7 +440,7 @@ export function createFeatureCallHandler({
           message.mcpServer!,
           message.mcpPromptName ?? "",
           message.mcpPromptArgs,
-          { signal: controller.signal }
+          mcpOptions
         )
         emit({ type: "feature_call_result", requestId, result })
         return
@@ -444,7 +451,7 @@ export function createFeatureCallHandler({
           message.mcpServer!,
           message.mcpToolName ?? "",
           message.mcpToolArgs,
-          { signal: controller.signal }
+          mcpOptions
         )
         emit({ type: "feature_call_result", requestId, result })
         return

@@ -81,6 +81,7 @@ export interface HostSession {
   scheduleSteerInputClose?(): void
   resolveCallReserve?(message: unknown): unknown
   requestCompact?(focus?: unknown): unknown
+  requestCompactFrom?(turnId: string, focus?: string): Promise<void>
   pendingApprovals?: Map<
     string,
     {

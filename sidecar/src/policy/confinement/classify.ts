@@ -43,6 +43,8 @@ export type PluginAccessMap =
 export interface ConfinementPolicy {
   enabled?: boolean
   roots?: unknown
+  /** Optional explicit read ceiling (from `sandboxPolicy.readableRoots`); reads outside are denied. */
+  readableRoots?: unknown
 }
 
 /** True when the (symlink-resolved) target lives inside `root`. */
@@ -63,13 +65,19 @@ export function classifyPathForConfinement(
   cwd: string | undefined,
   roots: readonly string[],
   target: string,
-  op: "read" | "write"
+  op: "read" | "write",
+  readableRoots?: readonly string[]
 ): ConfinementVerdict {
   const abs = resolveToolPath(cwd, target)
   const real = canonicalisePartial(abs)
   // Credential paths are hard-denied for both reads and writes — including a
   // symlink escape that resolves into one from a lexically-innocent path.
   if (isSecretPath(abs) || isSecretPath(real)) return "deny"
+  // When an explicit read ceiling is configured, reads outside it are hard-denied.
+  if (op === "read" && readableRoots && readableRoots.length > 0) {
+    const insideReadable = readableRoots.some((r) => isInsideRoot(real, r))
+    return insideReadable ? "allow" : "deny"
+  }
   // Symlink-aware containment: use the canonicalised path so a link that
   // escapes the workspace is judged by where it really points.
   const inside = roots.some((r) => isInsideRoot(real, r))
@@ -374,7 +382,10 @@ export function classifyToolCallConfinement(
   const roots: string[] = Array.isArray(policy.roots)
     ? (policy.roots as unknown[]).filter((root): root is string => Boolean(root))
     : []
-  if (roots.length === 0) return null
+  const readableRoots: string[] = Array.isArray(policy.readableRoots)
+    ? (policy.readableRoots as unknown[]).filter((root): root is string => Boolean(root))
+    : []
+  if (roots.length === 0 && readableRoots.length === 0) return null
   const bare = confinementToolName(toolName, input)
   let isWrite = WRITE_TOOLS.has(bare) || BASH_TOOLS.has(bare)
   let isRead = READ_TOOLS.has(bare)
@@ -395,7 +406,7 @@ export function classifyToolCallConfinement(
   // nothing (null); only "ask" / "deny" are surfaced to compose with the ruleset.
   let worst: ConfinementVerdict | null = null
   for (const t of targets) {
-    const v = classifyPathForConfinement(cwd, roots, t, op)
+    const v = classifyPathForConfinement(cwd, roots, t, op, readableRoots)
     if (v === "deny") return "deny"
     if (v === "ask") worst = "ask"
   }

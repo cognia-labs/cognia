@@ -9,7 +9,7 @@ import path from "node:path"
 import fsp from "node:fs/promises"
 import crypto from "node:crypto"
 
-import capabilities from "../../../../../lib/ai/providers/models-dev-capabilities.json" with { type: "json" }
+import capabilities from "../../../../../packages/provider-types/src/models-dev-capabilities.json" with { type: "json" }
 
 type ModelEntry = { i?: string[] }
 const SNAPSHOT = capabilities as unknown as Record<string, Record<string, ModelEntry>>

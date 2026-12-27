@@ -543,7 +543,13 @@ export function createAgentHost({
     try {
       if (!hasNoLeakingPiiDeep(focus)) throw new Error("compact rejected by the PII gate")
       assertSafeModelInput(focus, s.sendOptions?.contentSafety?.injectionProtection === true)
-      await s.requestCompact(focus)
+      if (msg.fromTurnId !== undefined) {
+        if (typeof msg.fromTurnId !== "string" || !msg.fromTurnId.trim())
+          throw new Error("Invalid checkpoint turn")
+        if (!s.requestCompactFrom)
+          throw new Error("Checkpoint compaction requires a live AI SDK session.")
+        await s.requestCompactFrom(msg.fromTurnId, typeof focus === "string" ? focus : undefined)
+      } else await s.requestCompact(focus)
     } catch (err) {
       failed(errorMessage(err))
     }

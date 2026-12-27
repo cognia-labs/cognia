@@ -288,6 +288,7 @@ export function createBashTool({
   spawnProcess = spawn,
   builtinProcessSandbox,
   bashSpillStore,
+  sessionEnv,
   createSpillStream,
   bashPolicy,
 }: CoreFileToolContext & {
@@ -384,7 +385,7 @@ export function createBashTool({
       const env = sandboxedProcessEnv(
         shellEnv,
         builtinProcessSandbox,
-        {},
+        sessionEnv ?? {},
         await resolveProcessPortEnv(workdir)
       )
 

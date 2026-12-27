@@ -590,6 +590,36 @@ test("retained code adapters dispatch with the current turn's caller context", a
   )
 })
 
+test("a plugin provider that needs no key or address is dispatched to its plugin", async (t) => {
+  const { events, emit } = captureEmit()
+  const session = startSession({
+    provider: "acme:llm",
+    sessionId: "keyless-plugin",
+    firstPrompt: "hi",
+    sendOptions: {
+      model: "acme-1",
+      providerCredentials: { protocol: "acme:llm" },
+      protocolAdapterSpec: { kind: "code", pluginId: "acme", adapterId: "acme:llm" },
+      compaction: { enabled: false },
+    },
+    emit: (frame) => {
+      emit(frame)
+      if (frame.type === "protocol_adapter_exec") {
+        queueMicrotask(() => {
+          const channel = session.pendingProtocolExecs.get(String(frame.execId))!
+          channel.push({ type: "text-delta", text: "OK" })
+          channel.push({ type: "finish", finishReason: "stop" })
+          channel.finish({ promptTokens: 1, completionTokens: 1 })
+        })
+      }
+    },
+    log: () => {},
+  })
+  t.after(() => session.closeInput())
+  await waitForTurnsFactory(events)(1)
+  assert.equal(events.filter((frame) => frame.type === "protocol_adapter_exec").length, 1)
+})
+
 test(
   "retained sessions exclude idle gaps and include every leg in the turn clock",
   { timeout: 10000 },
@@ -941,6 +971,37 @@ test("native discovery includes helper slots in its first and retried provider r
     assert.equal(active.length, limit === 128 ? 1 : 2)
     assert.ok(active.at(-1)!.length <= limit)
     assert.ok(active.at(-1)!.includes("call_deferred_tool"))
+  }
+})
+
+test("passes the resolved offline sandbox policy to session MCP setup", async () => {
+  const { events, emit } = captureEmit()
+  const captured = capturingStream([{ type: "finish", finishReason: "stop" }])
+  let policy: unknown
+  const session = startSession({
+    provider: "openai",
+    sessionId: "offline-mcp",
+    firstPrompt: "test",
+    emit,
+    log() {},
+    sendOptions: {
+      model: "gpt-4.1",
+      providerCredentials: { apiKey: "k", protocol: "openai", apiFlavor: "responses" },
+      mcpServers: { docs: { type: "http", url: "https://example.test/mcp" } },
+      mcpSandboxNetwork: "off",
+    },
+    buildMcpTools: async (options) => {
+      policy = options.sandboxPolicy
+      return { tools: {}, close: async () => {} }
+    },
+    streamText: captured.fn,
+  })
+  try {
+    await waitForTurnsFactory(events)(1)
+    assert.deepEqual(policy, { enabled: true, network: "off" })
+  } finally {
+    session.closeInput()
+    await session.closed
   }
 })
 
@@ -1422,6 +1483,8 @@ test("maybeCompact: the summary call inherits the turn's providerId (codex relay
       },
       compaction: {
         enabled: true,
+        // Trigger the summary at 50k regardless of the model catalog's window.
+        contextWindow: 128_000,
         keepRecent: 2,
         fraction: 0.1,
         strategy: "hybrid",
@@ -1520,6 +1583,7 @@ test("maybeCompact: a DISTINCT summary provider keeps its own id, not the turn's
       },
       compaction: {
         enabled: true,
+        contextWindow: 128_000,
         keepRecent: 2,
         fraction: 0.1,
         strategy: "hybrid",
@@ -5604,7 +5668,11 @@ test("a lower tool cap named in a rejection is learned and the request is resent
     firstPrompt: "edit the ledger",
     sendOptions: {
       model: "deepseek-v4.1-flash-free",
-      providerCredentials: { apiKey: "k", protocol: "openai" },
+      providerCredentials: {
+        apiKey: "k",
+        baseURL: "http://127.0.0.1:4096/v1",
+        protocol: "openai",
+      },
       builtinTools: { coreFiles: true },
       mcpServers: { big: { command: "big-server" } },
     },

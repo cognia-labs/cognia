@@ -11,6 +11,7 @@ export interface HostMessage extends HostCommand {
   options?: SendOptions
   sendOptions?: SendOptions
   focus?: unknown
+  fromTurnId?: unknown
   execId?: string
   toolUseId?: string
   reviewId?: string

@@ -32,7 +32,8 @@ import { tool, type ToolArgs } from "../../kernel/define.ts"
 const TOOLS_STARTED_AT = new Date().toISOString()
 const RUNTIME_FINGERPRINT = `${BUILTIN_SERVER_NAME}@${BUILTIN_SERVER_VERSION}:${process.pid}:${TOOLS_STARTED_AT}`
 
-const SECRET_RE = /(key|secret|token|password|credential|passwd|api[_-]?key)/i
+const SECRET_RE =
+  /(key|secret|token|password|credential|passwd|api[_-]?key|database_url|_auth$|_auth_|_cookie|_dsn$|private_key|session_id|bearer|oauth|jwt|signing|encryption|webhook|access_key|^aws_|^openai_|^anthropic_|^github_token$)/i
 
 /** Decide whether a value should be redacted. */
 export function isSecretKey(key: unknown): boolean {

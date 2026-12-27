@@ -491,6 +491,7 @@ export function createAiSdkToolSearchController({
   force = false,
   maxActiveTools = null,
   residentTools = [],
+  phaseControl,
   strategy = "static-proxy",
   nativeToolSearch = undefined,
   onWarning,
@@ -508,6 +509,8 @@ export function createAiSdkToolSearchController({
    * cap that cannot hold every resident tool drops the end of this list first.
    */
   residentTools?: Iterable<string>
+  /** The runtime's active phase transition must precede any optional pins. */
+  phaseControl?: string | undefined
   /** Deferral strategy: defaults to cache-preserving `"static-proxy"`. */
   strategy?: AiSdkToolSearchStrategy
   /** Provider-native toolSearch tool instance when using `"native-anthropic"` or `"native-openai"`. */
@@ -560,6 +563,8 @@ export function createAiSdkToolSearchController({
   // Minimal pins are an exact list of local L1 names from the Host. Never
   // expand a pin to a similarly named external MCP tool, even if L1 is absent.
   let resident = new Set<string>()
+  const hasControl = phaseControl !== undefined && Object.hasOwn(available, phaseControl)
+  if (hasControl) resident.add(phaseControl)
   if (minimal || enhanced) {
     const requested: string[] = minimal
       ? Array.isArray(sendOptions.alwaysLoadTools)
@@ -608,7 +613,13 @@ export function createAiSdkToolSearchController({
   // Tracked discoveries (used for `active-tools` mode and introspection).
   const discovered: string[] = []
 
+  // A two-slot deployment can keep the phase tool alongside the combined
+  // discovery/invocation helper. With one slot that helper also handles it.
+  const combinedHelper = () =>
+    effectiveStrategy === "static-proxy" && (cap === 1 || (cap === 2 && hasControl))
+
   const helperSlotCount = () => {
+    if (combinedHelper()) return 1
     if (effectiveStrategy === "static-proxy") {
       return (cap !== null && resident.size + 1 > cap) || resident.size < availableNames.length
         ? 2
@@ -651,7 +662,7 @@ export function createAiSdkToolSearchController({
       (effectiveStrategy.startsWith("native-") &&
         cap !== null &&
         this.activeToolNames().length > cap) ||
-      (effectiveStrategy === "static-proxy" && cap === 1 && maxActiveTools !== 1)
+      (combinedHelper() && !singleSlot)
     ) {
       Object.assign(
         this,
@@ -662,6 +673,7 @@ export function createAiSdkToolSearchController({
           toolNameAliases: aliases,
           maxActiveTools: cap,
           residentTools: extraResident,
+          phaseControl,
           onWarning,
         })
       )
@@ -714,7 +726,7 @@ export function createAiSdkToolSearchController({
   }
 
   // ── Tier 3 (default): Static-Proxy Mode & Legacy Active-Tools Mode ────────
-  const singleSlot = effectiveStrategy === "static-proxy" && cap === 1
+  const singleSlot = combinedHelper()
   const invokeVia = singleSlot ? AI_SDK_TOOL_SEARCH_NAME : AI_SDK_CALL_DEFERRED_TOOL_NAME
   const configuredTokens =
     sendOptions.compaction?.enabled === false ? 0 : sendOptions.compaction?.maxToolResultTokens
@@ -968,7 +980,7 @@ export function createAiSdkToolSearchController({
   const activeToolNames = () => {
     if (effectiveStrategy === "static-proxy") {
       const hasDeferred = resident.size < availableNames.length
-      const includeProxy = hasDeferred && (cap === null || cap >= 2)
+      const includeProxy = hasDeferred && !singleSlot
       const keepToolSearch = cap !== 1 || resident.size === 0
       return allNames.filter(
         (name) =>

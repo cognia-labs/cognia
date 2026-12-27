@@ -154,6 +154,8 @@ export interface AiSdkToolSendOptions extends PermissionSendOptions {
   builtinTools?: Readonly<Record<string, boolean | undefined>> | null
   model?: string
   provider?: string
+  /** Layered session runtime env (`ProjectEnv < Character < Session`, F13/F14). */
+  env?: Readonly<Record<string, string | undefined>>
   planTools?: unknown
   bashMaxTimeoutMs?: unknown
   contextPruneEnabled?: unknown
@@ -820,6 +822,15 @@ export function buildAiSdkTools({
     // The send spec carries the whole launch policy, a ProcessSandboxScope.
     builtinProcessSandbox: (sendOptions.builtinProcessSandbox ?? undefined) as
       ProcessSandboxScope | undefined,
+    ...(sendOptions.env && typeof sendOptions.env === "object"
+      ? {
+          sessionEnv: Object.fromEntries(
+            Object.entries(sendOptions.env).filter(
+              (entry): entry is [string, string] => typeof entry[1] === "string"
+            )
+          ),
+        }
+      : {}),
     lspResolver,
     codeGraphResolver,
     readTracker,
@@ -911,7 +922,9 @@ export function buildAiSdkTools({
           get remoteExecutionContext() {
             return sendOptions.remoteExecutionContext
           },
-          sandboxRuntimeRef: sendOptions.sandboxRuntimeRef,
+          get sandboxRuntimeRef() {
+            return sendOptions.sandboxRuntimeRef
+          },
           turnIdentity:
             turnIdentity ??
             (() => ({

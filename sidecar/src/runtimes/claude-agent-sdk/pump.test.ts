@@ -11,6 +11,62 @@ import type { PtyExit } from "../../tools/builtin/terminal-repl/index.ts"
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve))
 
+test("a steer accepted during context capture finishes before session_ended", async () => {
+  let finish!: () => void
+  const snapshot = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  let capturing = false
+  const { session, events } = captureClaudeRuntime({}, ({ prompt }) => ({
+    async *[Symbol.asyncIterator]() {
+      for await (const input of prompt) {
+        yield {
+          type: "result",
+          subtype: "success",
+          terminal_reason: "completed",
+          user_message_uuids: [input.uuid],
+        }
+      }
+    },
+    async getContextUsage() {
+      capturing = true
+      await snapshot
+      return {
+        maxTokens: 1000,
+        rawMaxTokens: 1000,
+        apiUsage: null,
+        totalTokens: 50,
+        percentage: 5,
+        categories: [],
+        gridRows: [],
+        model: "test",
+        memoryFiles: [],
+        mcpTools: [],
+        agents: [],
+        isAutoCompactEnabled: true,
+      }
+    },
+    interrupt() {},
+  }))
+  await flush()
+  assert.equal(capturing, true)
+  assert.equal(session.pushUserMessage("steer", "now"), true)
+  finish()
+  await flush()
+  const frames = events.filter(
+    (frame) =>
+      frame.type === "session_ended" || (frame.event as { type?: string })?.type === "result"
+  )
+  assert.deepEqual(
+    frames.map((frame) => frame.type),
+    ["event", "event", "session_ended"]
+  )
+  const intermediate = frames[0]!.event as Record<string, unknown>
+  assert.equal(intermediate.__cogniaIntermediateSteerResult, true)
+  assert.equal(intermediate.context_usage, undefined)
+  assert.ok((frames[1]!.event as Record<string, unknown>).context_usage)
+})
+
 for (const [count, folded] of [
   [1, false],
   [4, false],
@@ -847,4 +903,122 @@ test("a failed private-file removal is logged and the turn still settles", async
   for (let i = 0; i < 5; i++) await flush()
   assert.ok(logs.some((message) => /runtime files not removed: Error: EBUSY/.test(message)))
   assert.equal(events.filter((event) => event.type === "turn_settled").length, 1)
+})
+
+test("pump stamps last main-loop step context_tokens/context_window and summary snapshot on result", async () => {
+  const events: Record<string, unknown>[] = []
+  let capturedDetail: unknown
+  startAnthropicPump({
+    sessionId: "s-context-step",
+    sendOptions: { provider: "anthropic", model: "claude-sonnet-4-6" },
+    emit: (event: Record<string, unknown>) => {
+      events.push(event)
+    },
+    log() {},
+    toolSession: {
+      disposeResolvers() {},
+      disposeProcesses: async () => {},
+      hasLiveProcesses: async () => false,
+      hasRunningProcesses: async () => false,
+    },
+    pluginToolNameAliases: new Map(),
+    mcpAutoReconnect: { onEvent() {} },
+    mcpStderrSink: { end() {} },
+    state: { pendingPromptIds: new Set(["first"]) },
+    waitForProcessExit: async () => {},
+    waitForLeaderExit: async () => {},
+    session: { closeInput() {}, drainPending() {} },
+    q: {
+      async *[Symbol.asyncIterator]() {
+        // Step 1 (main loop): 40K prompt + 200 output
+        yield {
+          type: "stream_event",
+          event: {
+            type: "message_start",
+            message: {
+              id: "msg_step_1",
+              usage: { input_tokens: 1_000, cache_read_input_tokens: 39_000 },
+            },
+          },
+        }
+        yield {
+          type: "stream_event",
+          event: { type: "message_delta", usage: { output_tokens: 200 } },
+        }
+        // Interleaved subagent call must NOT overwrite main-loop occupancy.
+        yield {
+          type: "assistant",
+          parent_tool_use_id: "toolu_sub",
+          message: {
+            id: "msg_sub_1",
+            usage: { input_tokens: 99_000, output_tokens: 5_000 },
+          },
+        }
+        // Step 2 (final main-loop step): 50K prompt + 400 output
+        yield {
+          type: "assistant",
+          message: {
+            id: "msg_step_2",
+            model: "claude-sonnet-4-6",
+            usage: {
+              input_tokens: 2_000,
+              cache_read_input_tokens: 45_000,
+              cache_creation_input_tokens: 3_000,
+              output_tokens: 400,
+            },
+          },
+        }
+        // Cumulative turn result (sum of step 1 + step 2 = 90K input + 600 output)
+        yield {
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          session_id: "sdk-ctx-1",
+          total_cost_usd: 0.12,
+          usage: {
+            input_tokens: 3_000,
+            cache_read_input_tokens: 84_000,
+            cache_creation_input_tokens: 3_000,
+            output_tokens: 600,
+          },
+          modelUsage: {
+            "claude-sonnet-4-6": {
+              inputTokens: 3_000,
+              outputTokens: 600,
+              cacheReadInputTokens: 84_000,
+              cacheCreationInputTokens: 3_000,
+              contextWindow: 1_000_000,
+              costUSD: 0.12,
+            },
+          },
+        }
+      },
+      async getContextUsage(opts?: { detail?: string }) {
+        capturedDetail = opts?.detail
+        return {
+          totalTokens: 50_400,
+          maxTokens: 1_000_000,
+          percentage: 5.04,
+          categories: [{ id: "messages", name: "Messages", tokens: 50_400, kind: "used" }],
+          isAutoCompactEnabled: true,
+        }
+      },
+      interrupt() {},
+      close() {},
+    },
+  } as unknown as Parameters<typeof startAnthropicPump>[0])
+  for (let i = 0; i < 8; i++) await flush()
+  const resultFrame = events.find(
+    (e) => e.type === "event" && (e.event as { type?: string } | undefined)?.type === "result"
+  )
+  assert.ok(resultFrame, "result frame emitted")
+  const result = resultFrame.event as Record<string, unknown>
+  const usage = result.usage as Record<string, unknown>
+  // Billing fields stay intact while window occupancy reflects ONLY final main step.
+  assert.equal(usage.cache_read_input_tokens, 84_000)
+  assert.equal(usage.context_input_tokens, 50_000)
+  assert.equal(usage.context_tokens, 50_400)
+  assert.equal(usage.context_window, 1_000_000)
+  assert.equal(capturedDetail, "summary")
+  assert.equal((result.context_usage as { totalTokens?: number })?.totalTokens, 50_400)
 })

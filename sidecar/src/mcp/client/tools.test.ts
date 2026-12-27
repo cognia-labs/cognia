@@ -48,6 +48,35 @@ class FakeStdio implements MCPTransport {
   }
 }
 
+test("sandbox policy filters eager and deferred servers before opening either client", async () => {
+  for (const injected of [true, false]) {
+    let opened = 0
+    const result = await buildAiSdkMcpTools({
+      sandboxPolicy: { enabled: true, network: "off" },
+      mcpServers: {
+        eager: { type: "sse", url: "https://example.com/events" },
+        lazy: { type: "http", url: "https://example.com/mcp" },
+      },
+      lazyDeferServers: new Set(["lazy"]),
+      mcpCachedTools: { lazy: [{ name: "search", inputSchema: { type: "object" } }] },
+      createEgressGuard() {
+        opened++
+        throw new Error("unexpected connection")
+      },
+      ...(injected
+        ? {
+            createClient: async () => {
+              throw new Error("unexpected client")
+            },
+          }
+        : {}),
+    })
+    await result.close()
+    assert.equal(opened, 0)
+    assert.deepEqual(Object.keys(result.tools), [])
+  }
+})
+
 /** A fake AI SDK MCP client's discovery: lists no definitions, converts to `tools`. */
 function listed(tools: McpTools) {
   return { listTools: async () => ({ tools: [] }), toolsFromDefinitions: () => tools }

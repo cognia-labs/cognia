@@ -15,6 +15,7 @@ import { detectRipgrep, runRipgrep } from "./rg.ts"
 import { jsGrep } from "./js-search.ts"
 import { decodeText } from "./text-io.ts"
 import { resolveToolPath } from "../../../platform/fs/paths.ts"
+import { assertNotSecretRead } from "../../../policy/confinement/enforce.ts"
 import type { CoreFileToolContext } from "./context.ts"
 import { checkBashSpillAccess, getSessionBashSpillStore } from "../../state/bash-spill.ts"
 
@@ -293,6 +294,7 @@ export function createGrepTool(
   async function execGrep(args: GrepArgs, extra?: unknown) {
     try {
       const resolvedPath = resolveToolPath(cwd, args.path ?? ".")
+      assertNotSecretRead(cwd, resolvedPath)
       const activeSpillStore = bashSpillStore ?? getSessionBashSpillStore(sessionId)
       const spillAccess = checkBashSpillAccess(resolvedPath, activeSpillStore)
       if (!spillAccess.allowed) {

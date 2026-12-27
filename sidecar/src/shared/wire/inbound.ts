@@ -32,6 +32,35 @@ export interface ReviewedReadRoute {
   preferred: boolean
 }
 
+/** Role model specification for in-turn Router + Fusion collaboration (Advisor / Plan-Execute). */
+export interface FusionCollaborationRoleSpec {
+  model: string
+  providerId: string
+  protocol?: string
+  credentials?: AdapterCredentials
+  modelParams?: Record<string, unknown>
+  protocolAdapterSpec?: CodeAdapterSpec | OpenAiCompatibleVariantSpec
+  maxOutputTokens?: number
+}
+
+/**
+ * In-turn multi-model coding collaboration options for Cognia's own AI SDK loop:
+ * - `advisor` (Economic / Lite): economic executor edits & tests; calls zero-tool
+ *   strong advisor on demand (bounded by `maxConsultations`).
+ * - `plan_execute` (Balanced / Max): read-only strong planner sets rules and hands
+ *   off to sole-writer economic executor; active or step-cap handback returns to
+ *   planner at safe tool-settlement boundaries with A → B → A prefix projection.
+ */
+export interface FusionCollaborationConfig {
+  mode: "advisor" | "plan_execute"
+  advisor?: FusionCollaborationRoleSpec
+  maxConsultations?: number
+  planner?: FusionCollaborationRoleSpec
+  executor?: FusionCollaborationRoleSpec
+  maxExecutorStepsPerSegment?: number
+  maxReplanCycles?: number
+}
+
 /** Host-visible fields; rail-owned options remain additive on the wire. */
 export interface SendOptions {
   /** CLI worker-dispatch sends only: mandatory, fail-closed tool admission. */
@@ -105,6 +134,8 @@ export interface SendOptions {
     requiresApproval?: unknown
   }[]
   ledger?: { runId?: string; transportAttempts?: number; deploymentId?: string }
+  /** In-turn Router + Fusion collaboration (Advisor or Plan-Execute) on Cognia's AI SDK loop. */
+  fusionCollaboration?: FusionCollaborationConfig
   claudeAgentSdk?: ClaudeAgentSdkOptionsV1
   execution?: {
     identity?: { runId?: string; attemptId?: string; parentRunId?: string }
@@ -145,6 +176,7 @@ export interface SendOptions {
   codeGraph?: { watch?: boolean }
   lsp?: Record<string, unknown>
   mcpServers?: Record<string, McpServerWireConfig>
+  mcpSandboxNetwork?: "off" | "on" | "allowlist"
   mcpDeclaredBy?: Record<string, string>
   env?: Record<string, string | undefined>
   appendHeaders?: Record<string, string>

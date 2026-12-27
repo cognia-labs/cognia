@@ -15,6 +15,7 @@ import { tool, type ToolArgs, type ToolHandlerExtra } from "../../kernel/define.
 import { toolError, toolText, toolImage } from "../../kernel/result.ts"
 import { looksBinary } from "./js-search.ts"
 import { resolveToolPath } from "../../../platform/fs/paths.ts"
+import { assertNotSecretRead } from "../../../policy/confinement/enforce.ts"
 import {
   imageMimeFor,
   modelSupportsImageInput,
@@ -207,6 +208,7 @@ export function createReadTool({
     try {
       signal?.throwIfAborted()
       const abs = resolveToolPath(cwd, args.file_path)
+      assertNotSecretRead(cwd, abs)
       const activeSpillStore = bashSpillStore ?? getSessionBashSpillStore(sessionId)
       const spillAccess = checkBashSpillAccess(abs, activeSpillStore)
       if (!spillAccess.allowed) {

@@ -356,3 +356,33 @@ test("hosts that do not advertise a compact subscriber never wait for the plugin
   assert.equal(events.filter((e) => e.type === "plugin_hook_exec").length, 0)
   await compact
 })
+
+test("checkpoint compaction sends only the suffix to summarization and retains the prefix", async (t) => {
+  const { session, wait, calls } = run(
+    { turnId: "live:t0", compaction: { enabled: true, trigger: "manual", keepRecent: 8 } },
+    (_, n) => [
+      {
+        type: "text-delta",
+        text: n === 3 ? "A useful summary of the selected suffix." : "answer" + n,
+      },
+      { type: "finish", finishReason: "stop" },
+    ]
+  )
+  t.after(() => session.closeInput())
+  await wait()
+  session.setNextTurnTelemetry({ turnId: "live:t1" })
+  session.pushUserMessage("second selected checkpoint")
+  await wait(2)
+  await session.requestCompactFrom("live:t1", "retain decisions")
+  assert.equal(calls.length, 3)
+  assert.match(JSON.stringify(calls[2]?.messages), /second selected checkpoint/)
+  assert.doesNotMatch(JSON.stringify(calls[2]?.messages), /answer1/)
+  await assert.rejects(session.requestCompactFrom("live:t1"), /checkpoint/)
+  assert.equal(calls.length, 3)
+  session.pushUserMessage("new question")
+  await wait(3)
+  const next = JSON.stringify(calls.at(-1)?.messages)
+  assert.match(next, /answer1/)
+  assert.match(next, /A useful summary/)
+  assert.doesNotMatch(next, /second selected checkpoint/)
+})

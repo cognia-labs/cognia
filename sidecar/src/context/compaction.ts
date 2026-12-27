@@ -7,12 +7,9 @@
 // turn's real input-token count, summarize the older messages, and splice the
 // summary in ahead of the recent turns.
 //
-// The sidecar can NOT import `lib/` (build boundary), so the threshold and the
-// context-window table are mirrored from `lib/usage/context-usage.ts` — keep them in
-// sync. The table only needs the families the AI SDK path actually drives
-// (OpenAI / Google / Mistral / Cohere / local OpenAI-compatible engines); the
-// Anthropic families are included for completeness since a custom provider can
-// declare the anthropic protocol.
+// The sidecar can NOT import `lib/` (build boundary), so the threshold is mirrored
+// from `lib/usage/context-usage.ts` and the context-window table from
+// `packages/provider-types/src/context-window.ts` — keep them in sync.
 
 /**
  * A conversation message as the AI SDK adapter keeps it: an AI SDK `ModelMessage`
@@ -32,25 +29,34 @@ export const AUTO_COMPACT_FRACTION = 0.835
 
 /**
  * Safe default window for an unknown / unrecognised model id (conservative).
- * Mirrors `lib/usage/context-usage.ts:DEFAULT_CONTEXT_WINDOW`; exported so the parity
+ * Mirrors `DEFAULT_CONTEXT_WINDOW` of `@cognia/provider-types/context-window`; exported so the parity
  * test (`lib/usage/context-usage.compaction-parity.test.ts`) can assert agreement.
  */
 export const DEFAULT_CONTEXT_WINDOW = 128_000
 
-// First match wins; mirrors the ordering in `lib/usage/context-usage.ts`.
+// First match wins; mirrors the ordering in `@cognia/provider-types/context-window`.
 const MODEL_CONTEXT_WINDOWS: readonly (readonly [RegExp, number])[] = [
   [/\[1m\]/i, 1_000_000],
   [/[-._]1m(\b|$)/i, 1_000_000],
-  [/claude-opus-4-(6|7|8)/i, 1_000_000],
-  [/claude-sonnet-4-(6|7|8)/i, 1_000_000],
-  [/claude-(opus|sonnet|fable)-5|claude-haiku-5-5/i, 1_000_000],
+  [/claude-opus-4[-.](6|7|8)/i, 1_000_000],
+  [/claude-sonnet-4[-.](6|7|8)/i, 1_000_000],
+  [/claude-(opus|sonnet|fable)-5|claude-haiku-5[-.]5/i, 1_000_000],
   // Matches family-first (`claude-sonnet-4-5`) and version-first 3.x
   // (`claude-3-5-sonnet`, `claude-3-opus`); 1M-tier patterns above win first.
   [/claude(-[\d.]+)*-(opus|sonnet|haiku)/i, 200_000],
+  [/gpt-5\.(?:5|6)\b/i, 1_050_000],
+  [/gpt-5\.4(?![-_](?:mini|nano))\b/i, 1_050_000],
+  [/gpt-5(?:\.(?:1|2|3|4[-_](?:mini|nano))|[-_](?:mini|nano|codex|pro))(?:\b|$)/i, 400_000],
+  [/gpt-5(?:$|[-_]\d{4})/i, 400_000],
+  [/gpt-6\b/i, 1_050_000],
+  [/gpt-3\.5/i, 16_385],
+  [/gpt-4-32k/i, 32_768],
+  [/gpt-4(?:-\d{4})?$/i, 8_192],
   [/gpt-4o/i, 128_000],
   [/gpt-4\.1/i, 1_000_000],
   [/(^|[^a-z])o[134]([^a-z]|$)/i, 200_000],
-  [/gemini-(1\.5|2\.5|3)/i, 1_000_000],
+  [/gemini-(1\.5|2\.0|2\.5|3|4)/i, 1_000_000],
+  [/deepseek-(v4|flash)/i, 1_000_000],
   // DeepSeek V3 / V3.1 (deepseek-chat, deepseek-reasoner) expose a 128k window.
   [/deepseek/i, 128_000],
 ]

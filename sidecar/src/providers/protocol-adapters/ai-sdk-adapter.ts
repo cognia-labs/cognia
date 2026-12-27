@@ -79,6 +79,8 @@ export interface ModelSettings {
   roleSessionName?: string | undefined
   /** Native-only SIWC transport. Never falls back to global fetch. */
   nativeFetch?: typeof globalThis.fetch | undefined
+  /** Extra request fields for OpenRouter (`providerOptions.openrouter`). */
+  openRouterBody?: Record<string, unknown> | undefined
 }
 
 export { isGenuineOpenAiEndpoint, isResponsesOnlyEndpoint }
@@ -407,6 +409,7 @@ export async function buildModel({
   roleArn,
   roleSessionName,
   nativeFetch,
+  openRouterBody,
 }: ModelSettings): Promise<ProviderModel> {
   const base = await buildRawModel({
     protocol: providerId === "commandcode" ? resolveProviderProtocol(providerId, model) : protocol,
@@ -425,6 +428,7 @@ export async function buildModel({
     roleArn,
     roleSessionName,
     nativeFetch,
+    openRouterBody,
   })
   return withReasoningExtraction(base, model)
 }
@@ -437,9 +441,10 @@ export async function buildModel({
 function sdkCredentialOptions(
   sdk: string,
   apiKey: string | undefined,
-  baseURL: string | undefined
+  baseURL: string | undefined,
+  fetch?: typeof globalThis.fetch
 ): { apiKey?: string; fetch?: typeof globalThis.fetch } {
-  const credential = keylessSdkCredential({ sdk, apiKey, baseURL })
+  const credential = keylessSdkCredential({ sdk, apiKey, baseURL, ...(fetch ? { fetch } : {}) })
   return {
     ...(credential.apiKey !== undefined ? { apiKey: credential.apiKey } : {}),
     ...(credential.fetch ? { fetch: credential.fetch } : {}),
@@ -463,7 +468,11 @@ async function buildRawModel({
   roleArn,
   roleSessionName,
   nativeFetch,
+  openRouterBody,
 }: ModelSettings): Promise<ProviderModel> {
+  const openRouterFetch = openRouterBody
+    ? (await import("@cognia/provider-types/openrouter-request")).withOpenRouterBody(openRouterBody)
+    : undefined
   switch (protocol) {
     case SIWC_PROTOCOL: {
       decodeSiwcReference(baseURL)
@@ -517,7 +526,7 @@ async function buildRawModel({
       // A keyless OpenAI-compatible endpoint (local engine, LAN gateway) must
       // neither fail on a missing OPENAI_API_KEY nor receive that ambient key.
       const client = createOpenAI({
-        ...sdkCredentialOptions("openai", apiKey, baseURL),
+        ...sdkCredentialOptions("openai", apiKey, baseURL, openRouterFetch),
         baseURL,
         headers,
       })
@@ -542,7 +551,7 @@ async function buildRawModel({
       // Settings carry Claude Code's `ANTHROPIC_BASE_URL` root; the SDK client
       // wants the versioned base (see `anthropicSdkBaseURL`).
       const client = createAnthropic({
-        ...sdkCredentialOptions("anthropic", apiKey, baseURL),
+        ...sdkCredentialOptions("anthropic", apiKey, baseURL, openRouterFetch),
         baseURL: anthropicSdkBaseURL(baseURL),
         headers,
       })
@@ -661,6 +670,8 @@ export function makeAiSdkAdapter(protocol: string, nativeCall?: SiwcNativeCall):
         ...(protocol === SIWC_PROTOCOL
           ? { nativeFetch: createSiwcFetch(decodeSiwcReference(creds.baseURL), nativeCall!) }
           : {}),
+        openRouterBody: (req.modelParams?.providerOptions as ProviderOptionsMap | undefined)
+          ?.openrouter,
       })
       // `streamArgs` is assembled from renderer-provided `modelParams`, so it is
       // a plain record here and the SDK validates it.
