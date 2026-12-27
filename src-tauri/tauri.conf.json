@@ -61,7 +61,7 @@
       "resources/managed-desktop/*",
       "../hooks/builtin/*.mjs",
       "../lib/ai/code-mode/limits.json",
-      "../lib/ai/providers/models-dev-capabilities.json",
+      "../packages/provider-types/src/models-dev-capabilities.json",
       "../lib/settings/builtin-tools-data.json"
     ],
     "icon": [

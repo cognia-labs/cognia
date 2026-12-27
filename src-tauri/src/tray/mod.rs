@@ -432,11 +432,7 @@ fn apply_native<R: tauri::Runtime>(app: &tauri::AppHandle<R>, action: &str) {
                 );
             }
         }
-        "quit" => {
-            // Handled by PredefinedMenuItem::quit — should never reach here
-            // because the builder routes quit-natives away from the index.
-            log::warn!("native quit slipped past PredefinedMenuItem");
-        }
+        "quit" => app.app_handle().exit(0),
         other => {
             log::warn!("native action '{other}' has no Rust handler");
         }

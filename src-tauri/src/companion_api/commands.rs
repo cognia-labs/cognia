@@ -66,7 +66,7 @@ pub async fn companion_server_start(
 
     // Build the event bus and register default Tauri event channels before
     // starting the server so no events are missed.
-    let event_bus = EventBus::new();
+    let event_bus = EventBus::for_this_boot();
     register_default_event_channels(&app_handle, Arc::clone(&event_bus));
     *state.event_bus.write() = Some(Arc::clone(&event_bus));
     let dir = data_dir(&app_handle).map_err(CompanionServerError::Tls)?;

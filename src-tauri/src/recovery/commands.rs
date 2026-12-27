@@ -375,7 +375,12 @@ pub fn restart_in_safe_mode<R: tauri::Runtime>(
                 None => Err("the recovery controller is not running".to_string()),
             };
             match prepared {
-                Ok(()) => app.request_restart(),
+                Ok(()) => {
+                    // Safe mode starts without plugins, so nobody would take
+                    // their processes over.
+                    cognia_plugin_runtime::persistent_processes::drop_handover_plans();
+                    app.request_restart()
+                }
                 Err(error) => {
                     log::error!("recovery: could not prepare the safe-mode restart: {error}");
                     use tauri_plugin_dialog::{DialogExt, MessageDialogKind};

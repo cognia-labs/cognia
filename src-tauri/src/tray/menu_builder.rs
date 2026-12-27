@@ -371,29 +371,25 @@ where
             disabled,
             checked,
         } => {
-            if is_quit_native(payload) {
-                // Tauri handles the predefined quit itself; it never enters
-                // the click index.
-                MenuItemKind::Predefined(PredefinedMenuItem::quit(handle, Some(label.as_str()))?)
-            } else {
-                index.insert(id.clone(), payload.clone());
-                match checked {
-                    Some(is_checked) => MenuItemKind::Check(build_check_item(
-                        handle,
-                        id,
-                        label,
-                        accelerator,
-                        *disabled,
-                        *is_checked,
-                    )?),
-                    None => MenuItemKind::MenuItem(build_action_item(
-                        handle,
-                        id,
-                        label,
-                        accelerator,
-                        *disabled,
-                    )?),
-                }
+            // "quit" too: the predefined item would end the event loop without
+            // the app's cleanup (see `crate::shutdown`).
+            index.insert(id.clone(), payload.clone());
+            match checked {
+                Some(is_checked) => MenuItemKind::Check(build_check_item(
+                    handle,
+                    id,
+                    label,
+                    accelerator,
+                    *disabled,
+                    *is_checked,
+                )?),
+                None => MenuItemKind::MenuItem(build_action_item(
+                    handle,
+                    id,
+                    label,
+                    accelerator,
+                    *disabled,
+                )?),
             }
         }
         TrayMenuItem::Submenu { id, label, items } => {

@@ -390,6 +390,15 @@ fn resolve_card_frame(
     }
 }
 
+fn card_logical_size(
+    (x, y): (i32, i32),
+    size: (f64, f64),
+    monitors: &[DesktopMonitor],
+) -> (f64, f64) {
+    let (_, scale) = work_area_for(Some(DesktopRect { x, y, width: 1, height: 1 }), monitors);
+    (size.0 / scale, size.1 / scale)
+}
+
 /// The card's current logical size, or the default before it exists.
 fn logical_size<R: Runtime>(window: Option<&tauri::WebviewWindow<R>>) -> (f64, f64) {
     window
@@ -551,22 +560,7 @@ fn open_card_claimed<R: Runtime>(app: &AppHandle<R>, opts: PetCardOpts) -> Resul
     let ((x, y), size, anchored) = resolve_card_frame(figure, saved, DEFAULT_SIZE, &monitors);
     let appearance = current_appearance();
     // The size resolved in desktop units, back to the logical size the builder takes.
-    let content_scale = monitors
-        .iter()
-        .find(|monitor| {
-            desktop_space::monitor_for(
-                DesktopRect {
-                    x,
-                    y,
-                    width: 1,
-                    height: 1,
-                },
-                std::slice::from_ref(*monitor),
-            )
-            .is_some()
-        })
-        .map_or(1.0, |monitor| monitor.content_scale);
-    let logical = (size.0 / content_scale, size.1 / content_scale);
+    let logical = card_logical_size((x, y), size, &monitors);
 
     let mut builder = tauri::WebviewWindowBuilder::new(
         app,
@@ -958,6 +952,22 @@ mod tests {
         assert_eq!(x, 344 + 12);
         // Its bottom on the figure's feet (the window's bottom, 866).
         assert_eq!(y + DEFAULT_SIZE.1 as i32, 866);
+    }
+
+    #[test]
+    fn opens_at_logical_size_on_a_scaled_secondary_display() {
+        let mut monitors = monitor();
+        let secondary = DesktopRect {
+            x: 1440,
+            y: 0,
+            width: 2560,
+            height: 1440,
+        };
+        monitors.push(DesktopMonitor::from_tao(secondary, secondary, 2.0, false));
+        let (position, size, _) =
+            resolve_card_frame(None, Some((1600.0, 100.0)), DEFAULT_SIZE, &monitors);
+        assert_eq!(size, (760.0, 1120.0));
+        assert_eq!(card_logical_size(position, size, &monitors), DEFAULT_SIZE);
     }
 
     #[test]

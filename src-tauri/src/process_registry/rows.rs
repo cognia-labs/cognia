@@ -169,6 +169,7 @@ pub(super) fn background_job_row(job: &cognia_jobs::JobRecord) -> ManagedProcess
         cognia_jobs::JobOwner::Session { session_id } => format!("session {session_id}"),
         cognia_jobs::JobOwner::ScheduledTask { task_id } => format!("scheduled task {task_id}"),
         cognia_jobs::JobOwner::App => "detached".to_string(),
+        cognia_jobs::JobOwner::PersistentProcess { .. } => "persistent process".to_string(),
     };
     ManagedProcess {
         subsystem: ManagedSubsystem::BackgroundJob,

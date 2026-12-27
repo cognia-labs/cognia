@@ -7,6 +7,8 @@ use tauri::{
 
 const TOGGLE_RIGHT_SIDEBAR_MENU_ID: &str = "toggle-right-sidebar";
 const TOGGLE_TERMINAL_MENU_ID: &str = "toggle-terminal";
+/// Handled here. The renderer never hears of it.
+const QUIT_MENU_ID: &str = "quit";
 
 // `MENU_IDS` lives in `crate::commands` so the `menu_action_ids` Tauri
 // command can be registered on every platform — see
@@ -126,6 +128,12 @@ pub fn install(app: &App) -> tauri::Result<()> {
         .id("open-logs")
         .accelerator("CmdOrCtrl+Shift+L")
         .build(handle)?;
+    // Not the predefined item: on macOS that one ends the event loop at once,
+    // and the app's cleanup could only run while the user waits.
+    let quit = MenuItemBuilder::new("Quit Cognia")
+        .id(QUIT_MENU_ID)
+        .accelerator("CmdOrCtrl+Q")
+        .build(handle)?;
     let file = SubmenuBuilder::new(handle, "File")
         .item(&new_chat)
         .item(&join_invite)
@@ -137,7 +145,7 @@ pub fn install(app: &App) -> tauri::Result<()> {
         .item(&open_settings)
         .item(&open_logs_file)
         .separator()
-        .item(&PredefinedMenuItem::quit(handle, None)?)
+        .item(&quit)
         .build()?;
 
     // -------------------- Edit --------------------
@@ -307,7 +315,7 @@ pub fn install(app: &App) -> tauri::Result<()> {
     app.set_menu(menu)?;
 
     // Route all custom menu items through `menu://<id>` events. Predefined
-    // items (cut/copy/paste/quit/etc.) are handled by the OS directly.
+    // items (cut/copy/paste/etc.) are handled by the OS directly.
     // `reload` and `toggle-devtools` are handled inline here because they
     // need direct webview access and there's no useful renderer-side
     // equivalent.
@@ -315,6 +323,7 @@ pub fn install(app: &App) -> tauri::Result<()> {
         let id = event.id().0.as_str();
         log::info!("menu event: {id}");
         match id {
+            QUIT_MENU_ID => app.exit(0),
             "reload" => {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.eval("window.location.reload()");

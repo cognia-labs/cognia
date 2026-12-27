@@ -200,8 +200,11 @@ pub(crate) fn jobs_supervisor(app: &App) {
             Ok(supervisor) => {
                 let handle = app.handle().clone();
                 supervisor.on_exit(std::sync::Arc::new(move |exit| {
-                    let _ = handle.emit("jobs://exited", exit);
+                    if exit.owner.is_background_work() {
+                        let _ = handle.emit("jobs://exited", exit);
+                    }
                 }));
+                crate::plugin_api::persistent_processes::commands::report_changes(app.handle());
                 if let Some(monitors) = crate::jobs::monitors() {
                     let handle = app.handle().clone();
                     monitors.on_fired(std::sync::Arc::new(move |monitor| {
@@ -255,11 +258,12 @@ pub(crate) fn remote_sandboxes(app: &App) {
         );
         match installed {
             Ok(Some(pool)) => {
-                // Reconcile delivery records and resume removal retries before
-                // this desktop accepts new remote sessions, as cognia-server does.
-                if let Err(error) = tauri::async_runtime::block_on(pool.backend.reap_orphans()) {
-                    log::warn!("remote sandboxes: recovery reconciliation failed: {error}");
-                }
+                // Install the router, snapshot service and environment pool
+                // BEFORE reconciling orphans over the network (F09): otherwise
+                // slow remote providers leave the Desktop reporting
+                // `sandbox_pool_disabled` during early startup and let early
+                // spawns bypass the sandbox router.
+                let backend = pool.backend.clone();
                 if let Err(error) = state.install_router(pool.backend) {
                     log::warn!("remote sandboxes: {error}");
                     return;
@@ -275,7 +279,16 @@ pub(crate) fn remote_sandboxes(app: &App) {
                 cognia_companion_rpc::managed_desktop_results::install_task_cleanup_backend(
                     state.exec(),
                 );
+                let _ = app.emit("sandbox-pool://ready", serde_json::json!({ "enabled": true }));
                 log::info!("remote sandboxes: on");
+                // Reconcile delivery records and orphan containers asynchronously
+                // in the background so startup readiness is never blocked on
+                // remote provider network calls.
+                tauri::async_runtime::spawn(async move {
+                    if let Err(error) = backend.reap_orphans().await {
+                        log::warn!("remote sandboxes: recovery reconciliation failed: {error}");
+                    }
+                });
             }
             Ok(None) => {
                 cognia_companion_rpc::managed_desktop_results::install_task_cleanup_backend(

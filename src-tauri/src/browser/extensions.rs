@@ -27,13 +27,13 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 
+use cognia_local_browser::chromium;
 use cognia_local_browser::extensions::{
     download_webstore_crx, parse_webstore_id,
     pending::{self, take_pending, PendingExtensionInstall, UpdateOutcome},
     BrowserExtension, ExtensionError, ExtensionErrorCode, ExtensionSource, ExtensionStore,
     ExtensionUpdate,
 };
-use cognia_local_browser::installer;
 use serde_json::json;
 use tauri::{AppHandle, Webview};
 
@@ -61,12 +61,16 @@ pub(crate) fn extension_store(app: &AppHandle) -> Result<ExtensionStore, String>
     ))
 }
 
-/// The Chromium version the staged runtime pins (the Web Store's
-/// `prodversion`); no staged runtime means no backend can load extensions.
+/// The Web Store's `prodversion`: the Chromium that will load the extension, or
+/// the one the staged runtime pins before any is installed. No staged runtime
+/// means no backend can load extensions.
 fn prodversion(app: &AppHandle) -> Result<String, String> {
+    if let Some(build) = crate::browser::local::find_chromium(app) {
+        return Ok(build.version);
+    }
     crate::browser::local::runtime_dir(app)
         .ok()
-        .and_then(|runtime| installer::expected_chromium_version(&runtime))
+        .and_then(|runtime| chromium::pinned_version(&runtime))
         .ok_or_else(unsupported_backend)
 }
 

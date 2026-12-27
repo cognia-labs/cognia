@@ -27,6 +27,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use cognia_local_browser::bridge::{self, BridgeEvent, RuntimeTransport, StopHandle};
+use cognia_local_browser::chromium::{self, ChromiumBuild, ChromiumSource};
 use cognia_local_browser::client::RuntimeClient;
 use cognia_local_browser::document_viewer::{self, EventRoute, SessionPurpose};
 use cognia_local_browser::local_files::{stage_uploads, upload_roots};
@@ -66,9 +67,21 @@ pub(crate) fn runtime_dir(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|error| format!("runtime_not_staged: {error}"))
 }
 
+/// Where Cognia's own copy of Chromium lives.
+fn own_chromium_root(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(browser_root(app)?.join("chromium"))
+}
+
+/// The Chromium local sessions launch: Cognia's own copy, or one another tool
+/// already downloaded.
+pub(crate) fn find_chromium(app: &AppHandle) -> Option<ChromiumBuild> {
+    let runtime = runtime_dir(app).ok()?;
+    let own_root = own_chromium_root(app).ok()?;
+    chromium::find(&own_root, &chromium::shared_caches(), &runtime)
+}
+
 /// Everything that needs the staged runtime and Node.
 struct LocalCore {
-    browsers_path: PathBuf,
     supervisor: Arc<Supervisor>,
     transport: bridge::SupervisedTransport,
 }
@@ -256,20 +269,20 @@ impl LocalBrowserState {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalBrowserStatus {
+    /// Some Chromium is ready to launch, Cognia's own or a shared one.
     pub installed: bool,
     pub installing: bool,
     pub chromium_version: Option<String>,
+    /// Whose copy it is; only `cognia` can be uninstalled from here.
+    pub chromium_source: Option<ChromiumSource>,
+    pub chromium_path: Option<String>,
     pub running: bool,
     pub runtime_staged: bool,
     pub error: Option<String>,
 }
 
 fn status(app: &AppHandle, state: &LocalBrowserState) -> LocalBrowserStatus {
-    let runtime = runtime_dir(app);
-    let installed = match (&runtime, browser_root(app)) {
-        (Ok(runtime), Ok(root)) => installer::installed(&root.join("chromium"), runtime),
-        _ => None,
-    };
+    let build = find_chromium(app);
     let core = state.core.lock().clone();
     let running = core
         .as_ref()
@@ -280,11 +293,15 @@ fn status(app: &AppHandle, state: &LocalBrowserState) -> LocalBrowserStatus {
         .clone()
         .or_else(|| core.as_ref().and_then(|core| core.supervisor.last_error()));
     LocalBrowserStatus {
-        installed: installed.is_some(),
+        installed: build.is_some(),
         installing: state.installing.load(Ordering::SeqCst),
-        chromium_version: installed.map(|installed| installed.version),
+        chromium_source: build.as_ref().map(|build| build.source),
+        chromium_path: build
+            .as_ref()
+            .map(|build| build.executable.to_string_lossy().into_owned()),
+        chromium_version: build.map(|build| build.version),
         running,
-        runtime_staged: runtime.is_ok(),
+        runtime_staged: runtime_dir(app).is_ok(),
         error,
     }
 }
@@ -300,13 +317,11 @@ fn core(app: &AppHandle, state: &LocalBrowserState) -> Result<Arc<LocalCore>, St
         .map_err(|error| format!("node_runtime_unavailable: {error}"))?;
     let root = browser_root(app)?;
     let config = SupervisorConfig::new(node, runtime_dir, &root);
-    let browsers_path = config.browsers_path.clone();
     let events_app = app.clone();
     let supervisor = Supervisor::new(config, move |event| on_supervisor_event(&events_app, event));
     let client = RuntimeClient::new().map_err(|error| error.to_string())?;
     let transport = bridge::SupervisedTransport::new(client, Arc::clone(&supervisor));
     let core = Arc::new(LocalCore {
-        browsers_path,
         supervisor,
         transport,
     });
@@ -677,7 +692,6 @@ pub async fn browser_local_stage_upload(
 /// Resolve the host-owned session fields.
 fn session_context(
     app: &AppHandle,
-    core: &LocalCore,
     payload: &Value,
 ) -> Result<bridge::SessionCreateContext, String> {
     let kind = bridge::session_kind(payload).map_err(|error| error.to_string())?;
@@ -687,13 +701,6 @@ fn session_context(
     let upload_roots = upload_roots(&uploads_dir(app)?)?;
     match kind {
         bridge::SessionKind::Local => {
-            let runtime = runtime_dir(app)?;
-            if installer::installed(&core.browsers_path, &runtime).is_none() {
-                return Err(
-                    "chromium_not_installed: install Chromium before opening a local session"
-                        .into(),
-                );
-            }
             let extension_paths = if document_viewer::session_purpose(payload)
                 .map_err(|error| error.to_string())?
                 == Some(SessionPurpose::DocumentViewer)
@@ -710,6 +717,8 @@ fn session_context(
             Ok(bridge::SessionCreateContext {
                 downloads_dir,
                 extension_paths,
+                chromium_executable: find_chromium(app)
+                    .map(|build| build.executable.to_string_lossy().into_owned()),
                 cdp_endpoint: None,
                 upload_roots,
             })
@@ -724,6 +733,7 @@ fn session_context(
             Ok(bridge::SessionCreateContext {
                 downloads_dir,
                 extension_paths: Vec::new(),
+                chromium_executable: None,
                 cdp_endpoint: Some(endpoint),
                 upload_roots,
             })
@@ -740,13 +750,13 @@ async fn call(
 ) -> Result<Value, String> {
     let core = ensure_started(app, state).await?;
     let (payload, kind) = if op == "browser.session.create" {
-        // Resolving the context reads the extension registry and creates the
-        // uploads directory: blocking I/O, kept off the async workers.
+        // Resolving the context reads the extension registry, looks for a
+        // Chromium and creates the uploads directory: blocking I/O, kept off
+        // the async workers.
         let context = {
             let app = app.clone();
-            let core = Arc::clone(&core);
             let payload = payload.clone();
-            tauri::async_runtime::spawn_blocking(move || session_context(&app, &core, &payload))
+            tauri::async_runtime::spawn_blocking(move || session_context(&app, &payload))
                 .await
                 .map_err(|error| error.to_string())??
         };
@@ -861,7 +871,7 @@ pub async fn browser_local_install(
         let runtime = runtime_dir(&app)?;
         let node = cognia_core::node_runtime::node_executable()
             .map_err(|error| format!("node_runtime_unavailable: {error}"))?;
-        let browsers = browser_root(&app)?.join("chromium");
+        let browsers = own_chromium_root(&app)?;
         installer::install(&node, &runtime, &browsers, |progress| {
             let _ = emit_app.emit(INSTALL_EVENT, &progress);
         })
@@ -898,7 +908,7 @@ pub async fn browser_local_uninstall(
         return Err("install_in_progress: wait for the install to finish".into());
     };
     stop_runtime(&app, state.inner()).await;
-    let browsers = browser_root(&app)?.join("chromium");
+    let browsers = own_chromium_root(&app)?;
     installer::uninstall_async(browsers)
         .await
         .map_err(|error| error.to_string())?;
@@ -1465,6 +1475,8 @@ mod tests {
             installed: true,
             installing: false,
             chromium_version: Some("153.0.8010.12".into()),
+            chromium_source: Some(ChromiumSource::AgentBrowser),
+            chromium_path: Some("/cache/chrome".into()),
             running: false,
             runtime_staged: true,
             error: None,
@@ -1476,6 +1488,8 @@ mod tests {
                 "installed": true,
                 "installing": false,
                 "chromiumVersion": "153.0.8010.12",
+                "chromiumSource": "agent-browser",
+                "chromiumPath": "/cache/chrome",
                 "running": false,
                 "runtimeStaged": true,
                 "error": null,

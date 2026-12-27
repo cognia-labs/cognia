@@ -427,17 +427,13 @@ async fn teardown_subsystem(app: &AppHandle, subsystem: ManagedSubsystem) {
         // Detaching buys survival past the CHAT SESSION, never past the app —
         // leaving orphan daemons behind is the failure mode this subsystem
         // exists to end.
-        ManagedSubsystem::BackgroundJob => {
-            if let Some(sup) = crate::jobs::supervisor() {
-                match sup.shutdown().await {
-                    Ok(ids) if !ids.is_empty() => {
-                        log::info!("jobs: killed {} background job(s) on exit", ids.len());
-                    }
-                    Ok(_) => {}
-                    Err(e) => log::warn!("jobs: shutdown failed: {e}"),
-                }
+        ManagedSubsystem::BackgroundJob => match cognia_jobs::host::shutdown().await {
+            Ok(ids) if !ids.is_empty() => {
+                log::info!("jobs: killed {} background job(s) on exit", ids.len());
             }
-        }
+            Ok(_) => {}
+            Err(e) => log::warn!("jobs: shutdown failed: {e}"),
+        },
         // Stops the Node runtime so it closes Chromium cleanly; a no-op when
         // the state is not managed or the runtime never started.
         ManagedSubsystem::LocalBrowser => {

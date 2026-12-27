@@ -7,6 +7,11 @@
 //! wiring lives in [`handle_run_event`], which defers ordinary quit until
 //! async cleanup finishes without blocking the UI event loop.
 //!
+//! macOS has a second way out: the Dock's Quit, a logout and an update of the
+//! system end the event loop at once and only report `Exit`. The cleanup then
+//! runs while the event loop waits. The app's own quit items use
+//! [`AppHandle::exit`] and not the predefined item, which takes that way too.
+//!
 //! A raw `SIGINT` (the terminal Ctrl+C under `pnpm tauri dev`) or `SIGTERM`
 //! never reaches that handler: with no handler installed the kernel applies the
 //! default "terminate" disposition and hard-kills the process first. The
@@ -24,8 +29,18 @@
 //! [`crash::sentinel::mark_clean_exit`]: crate::crash::sentinel::mark_clean_exit
 
 pub use cognia_core::shutdown_signal::{wait_for_signal, SIGNAL_EXIT_CODE};
-use std::sync::atomic::{AtomicU8, Ordering};
+use cognia_plugin_runtime::persistent_processes::{self, HandoverQuestion};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::time::{Duration, Instant};
 use tauri::Manager;
+
+/// How long a quit waits for the user's answer. No answer means stop.
+const QUESTION_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long an end of the event loop waits for a cleanup that already runs.
+const RUNNING_CLEANUP_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// A signal asked for the exit, so nobody may be there to answer.
+static SIGNALLED: AtomicBool = AtomicBool::new(false);
 
 /// Ordinary quit is two-phase: keep the event loop alive until cleanup has
 /// finished, then let the second exit request through. Repeated requests must
@@ -55,18 +70,52 @@ impl ExitState {
     fn complete(&self) {
         self.0.store(2, Ordering::Release);
     }
+
+    /// Wait for a cleanup that runs on another thread.
+    fn wait_until_complete(&self, limit: Duration) -> bool {
+        let start = Instant::now();
+        while self.0.load(Ordering::Acquire) != 2 {
+            if start.elapsed() >= limit {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        true
+    }
 }
 
 pub(crate) fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
-    let tauri::RunEvent::ExitRequested { api, code, .. } = event else {
-        return;
-    };
     let state = app.state::<ExitState>();
+    let (api, code) = match event {
+        tauri::RunEvent::ExitRequested { api, code, .. } => (api, code),
+        // The event loop is over: this is the last chance.
+        tauri::RunEvent::Exit => {
+            match state.request() {
+                ExitAction::Start => {
+                    tauri::async_runtime::block_on(cleanup(app));
+                    state.complete();
+                }
+                ExitAction::Wait => {
+                    if !state.wait_until_complete(RUNNING_CLEANUP_TIMEOUT) {
+                        log::warn!("the app ends before its cleanup has finished");
+                    }
+                }
+                ExitAction::Allow => {}
+            }
+            return;
+        }
+        _ => return,
+    };
     // Tauri ignores prevent_exit for its reserved restart code. Preserve its
     // existing synchronous restart teardown; ordinary quit can be deferred.
     if code == Some(tauri::RESTART_EXIT_CODE) {
         if state.request() == ExitAction::Start {
-            tauri::async_runtime::block_on(cleanup(app));
+            tauri::async_runtime::block_on(async {
+                if persistent_processes::restart_keeps_processes() {
+                    keep_processes().await;
+                }
+                cleanup(app).await;
+            });
             state.complete();
         }
         return;
@@ -78,12 +127,47 @@ pub(crate) fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
             api.prevent_exit();
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
+                if let Some(question) = persistent_processes::quit_question() {
+                    if !SIGNALLED.load(Ordering::Acquire) && ask(&app, question).await {
+                        keep_processes().await;
+                    }
+                }
                 cleanup(&app).await;
                 app.state::<ExitState>().complete();
                 app.exit(code.unwrap_or(0));
             });
         }
     }
+}
+
+/// Hand the persistent processes over to the next start (ADR-0277). The cleanup
+/// that follows stops the ones that cannot be handed over.
+async fn keep_processes() {
+    if let Some(processes) = cognia_jobs::host::persistent() {
+        let kept = processes.hand_over().await;
+        log::info!("{kept} persistent process(es) wait for the next start");
+    }
+}
+
+/// Whether the user wants to keep the processes for the update.
+async fn ask(app: &tauri::AppHandle, question: HandoverQuestion) -> bool {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .message(question.message)
+        .title(question.title)
+        .kind(MessageDialogKind::Info)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            question.keep,
+            question.stop,
+        ))
+        .show(move |keep| {
+            let _ = answer.send(keep);
+        });
+    matches!(
+        tokio::time::timeout(QUESTION_TIMEOUT, answered).await,
+        Ok(Ok(true))
+    )
 }
 
 async fn cleanup(app_handle: &tauri::AppHandle) {
@@ -152,6 +236,7 @@ pub fn install(app: tauri::AppHandle) {
         // First signal: ask Tauri to exit so the `RunEvent` teardown runs.
         wait_for_signal().await;
         log::info!("shutdown signal received — requesting graceful exit");
+        SIGNALLED.store(true, Ordering::Release);
         app.exit(0);
 
         // Escape hatch: if teardown wedges (a child process that refuses to
@@ -176,6 +261,20 @@ mod exit_tests {
         state.complete();
         assert_eq!(state.request(), ExitAction::Allow);
         assert_eq!(state.request(), ExitAction::Allow);
+    }
+
+    #[test]
+    fn the_end_of_the_event_loop_waits_for_a_running_cleanup() {
+        let state = std::sync::Arc::new(ExitState::default());
+        assert_eq!(state.request(), ExitAction::Start);
+        assert!(!state.wait_until_complete(Duration::from_millis(30)));
+        let cleaner = state.clone();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            cleaner.complete();
+        });
+        assert!(state.wait_until_complete(Duration::from_secs(5)));
+        thread.join().unwrap();
     }
 
     #[test]
