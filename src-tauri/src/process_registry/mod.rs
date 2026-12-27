@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 use crate::browser::local::{LocalBrowserManagedInfo, LocalBrowserManagedPhase};
-use crate::claude::sidecar::{kill_sidecar, SidecarState};
+use crate::claude::sidecar::{kill_sidecar, shutdown_sidecar, SidecarState};
 use crate::codeserver::process::{CodeServerManagedInfo, CodeServerState};
 use crate::external_agent::commands::{AcpTerminalState, ExternalAgentState};
 use crate::external_agent::process::ExternalAgentProcessState;
@@ -210,8 +210,8 @@ async fn kill_subsystem(
         }
         ManagedSubsystem::ChatSidecar => {
             let st = app.state::<SidecarState>();
-            kill_sidecar(st.inner().clone()).await;
-            Ok(())
+            // An error here is one the panel shows: the old process may still run.
+            shutdown_sidecar(st.inner().clone()).await
         }
         ManagedSubsystem::CodeServer => {
             app.state::<CodeServerState>().inner().stop(id).await;
