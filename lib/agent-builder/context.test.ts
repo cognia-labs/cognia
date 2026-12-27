@@ -20,6 +20,8 @@ const CATALOGS: DraftCatalogs = {
   pluginSkills: [],
   mcpServers: [],
   knowledgeBases: [],
+  models: [],
+  providerOf: () => undefined,
 }
 
 function state(overrides: Partial<AgentBuilderSessionState> = {}): AgentBuilderSessionState {

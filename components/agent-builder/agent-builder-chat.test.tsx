@@ -12,6 +12,10 @@ import type { ChatSession } from "@cognia/agent-config-types"
 jest.mock("sonner", () => ({ toast: { error: jest.fn(), success: jest.fn() } }))
 jest.mock("@/lib/db/messages", () => ({ listMessages: jest.fn() }))
 jest.mock("@/hooks/chat/use-agent-chat", () => ({ useAgentChat: jest.fn() }))
+const mockOpenSettings = jest.fn()
+jest.mock("@/hooks/chat/use-open-settings", () => ({
+  useOpenSettings: () => mockOpenSettings,
+}))
 jest.mock("@/stores/chat", () => {
   const state = {
     sessions: {} as Record<string, { messagesReloadNonce?: number }>,
@@ -45,7 +49,7 @@ interface PaneProps {
   onRegenerate: () => void
   onEditResend: (messageId: string, content: string) => void
   onCreate: () => unknown
-  onOpenSettings: (tab?: string) => void
+  onOpenSettings: (tab?: string, params?: Record<string, string>) => void
   showHeader: boolean
   emptyState: {
     title: string
@@ -259,15 +263,10 @@ describe("AgentBuilderChat", () => {
     await waitFor(() => expect(store.setSessionMessages).toHaveBeenCalled())
   })
 
-  it("forwards settings requests, and tolerates a host without one", async () => {
-    const onOpenSettings = jest.fn()
-    const { rerender } = render(
-      <AgentBuilderChat session={session} onOpenSettings={onOpenSettings} />
-    )
-    paneProps.onOpenSettings("providers")
-    expect(onOpenSettings).toHaveBeenCalledWith("providers")
-    rerender(<AgentBuilderChat session={session} />)
-    expect(() => paneProps.onOpenSettings("providers")).not.toThrow()
+  it("opens the app settings where the composer asks", async () => {
+    render(<AgentBuilderChat session={session} />)
+    paneProps.onOpenSettings("ai-connections", { provider: "openai" })
+    expect(mockOpenSettings).toHaveBeenCalledWith("ai-connections", { provider: "openai" })
     await waitFor(() => expect(store.setSessionMessages).toHaveBeenCalled())
   })
 })

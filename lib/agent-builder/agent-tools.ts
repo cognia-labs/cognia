@@ -106,9 +106,21 @@ const DRAFT_PATCH_SCHEMA = {
       ...stringArray,
       description: "Knowledge base ids from agent_builder_list_catalog(knowledge_bases).",
     },
-    model: { type: "string", description: "Model id for execution; empty string for the default." },
-    plan_model: { type: "string", description: "Model id for planning; empty for the default." },
-    utility_model: { type: "string", description: "Model id for small utility calls." },
+    model: {
+      type: "string",
+      description:
+        "Execution model id from agent_builder_list_catalog(models); empty string for the default.",
+    },
+    plan_model: {
+      type: "string",
+      description:
+        "Planning model id from agent_builder_list_catalog(models); empty string for the default.",
+    },
+    utility_model: {
+      type: "string",
+      description:
+        "Model id for small utility calls, from agent_builder_list_catalog(models); empty string for the default.",
+    },
     permission_mode: {
       type: "string",
       enum: [...BUILDER_PERMISSION_MODES, "inherit"],
@@ -151,7 +163,7 @@ export function buildAgentBuilderManifestEntries(): ModuleToolEntry[] {
     ),
     entry(
       T.listCatalog,
-      "List what the agent may reference: skills, plugin skills, MCP servers, knowledge bases, or model ids. Use only ids returned here.",
+      "List what the agent may reference: skills, plugin skills, MCP servers, knowledge bases, or models. Use only ids returned here.",
       {
         type: "object",
         additionalProperties: false,
@@ -205,10 +217,6 @@ async function catalogFor(
   query: string | undefined,
   deps: AgentBuilderToolDeps
 ) {
-  if (kind === "models") {
-    const models = deps.models().filter((m) => matches(query, m))
-    return { kind, items: models.slice(0, CATALOG_LIMIT), total: models.length }
-  }
   const catalogs = await deps.catalogs()
   const source =
     kind === "skills"
@@ -217,7 +225,9 @@ async function catalogFor(
         ? catalogs.pluginSkills
         : kind === "mcp_servers"
           ? catalogs.mcpServers
-          : catalogs.knowledgeBases
+          : kind === "models"
+            ? catalogs.models
+            : catalogs.knowledgeBases
   const items = source.filter((item) => matches(query, item))
   return {
     kind,

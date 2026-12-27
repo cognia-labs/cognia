@@ -31,12 +31,12 @@ const CATALOGS: DraftCatalogs = {
     { id: "mcp-off", name: "Offline", enabled: false },
   ],
   knowledgeBases: [{ id: "kb-1", name: "Handbook", description: "Team handbook" }],
+  models: [
+    { id: "fast", name: "fast", model: "fast" },
+    { id: "gw:haiku", name: "Haiku (Gateway)", model: "haiku", providerId: "gw" },
+  ],
+  providerOf: ({ providerId }) => providerId,
 }
-
-const MODELS = [
-  { id: "claude-opus", name: "Opus" },
-  { id: "claude-haiku", name: "Haiku" },
-]
 
 function builderState(overrides: Partial<AgentBuilderSessionState> = {}): AgentBuilderSessionState {
   return {
@@ -68,7 +68,6 @@ function deps(
   return {
     getSession: jest.fn(async () => row),
     catalogs: jest.fn(async () => CATALOGS),
-    models: jest.fn(() => MODELS),
     writeDraft: jest.fn(async (_sessionId: string, patch: DraftPatch, catalogs: DraftCatalogs) => {
       const current = row?.agentBuilder ?? builderState()
       const outcome = applyDraftPatch(current.draft, patch, catalogs)
@@ -317,15 +316,16 @@ describe("agent_builder_list_catalog", () => {
     })
   })
 
-  it("lists models from the model source without reading the catalogs", async () => {
-    const d = deps()
-    expect(await run(T.listCatalog, { kind: "models" }, d)).toEqual({
+  it("lists models under the one id that names their provider too", async () => {
+    expect(await run(T.listCatalog, { kind: "models" })).toEqual({
       ok: true,
       kind: "models",
-      items: MODELS,
+      items: [
+        { id: "fast", name: "fast" },
+        { id: "gw:haiku", name: "Haiku (Gateway)" },
+      ],
       total: 2,
     })
-    expect(d.catalogs).not.toHaveBeenCalled()
   })
 
   it("filters case-insensitively on name, id or description, trimming the query", async () => {
@@ -340,7 +340,7 @@ describe("agent_builder_list_catalog", () => {
       total: 1,
     })
     expect(await run(T.listCatalog, { kind: "models", query: "haiku" })).toMatchObject({
-      items: [{ id: "claude-haiku", name: "Haiku" }],
+      items: [{ id: "gw:haiku", name: "Haiku (Gateway)" }],
       total: 1,
     })
     expect(await run(T.listCatalog, { kind: "skills", query: "nothing-matches" })).toMatchObject({
@@ -355,11 +355,15 @@ describe("agent_builder_list_catalog", () => {
   })
 
   it("caps items at 200 but reports the full total", async () => {
-    const many = Array.from({ length: 250 }, (_, i) => ({ id: `m${i}`, name: `Model ${i}` }))
+    const many = Array.from({ length: 250 }, (_, i) => ({
+      id: `m${i}`,
+      name: `Model ${i}`,
+      model: `m${i}`,
+    }))
     const result = (await run(
       T.listCatalog,
       { kind: "models" },
-      deps(session(), { models: () => many })
+      deps(session(), { catalogs: async () => ({ ...CATALOGS, models: many }) })
     )) as {
       items: unknown[]
       total: number

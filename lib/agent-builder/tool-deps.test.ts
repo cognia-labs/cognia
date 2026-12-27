@@ -6,7 +6,7 @@ jest.mock("@/lib/plugin/registries/skill-registry", () => ({
   ...jest.requireActual("@/lib/plugin/registries/skill-registry"),
   listSkillEntries: jest.fn(),
 }))
-jest.mock("@/lib/ai/providers/anthropic-model-options", () => ({ modelPresetOptions: jest.fn() }))
+jest.mock("@/lib/db/settings", () => ({ getSettings: jest.fn() }))
 jest.mock("./builder-session", () => ({
   writeBuilderDraft: jest.fn(),
   createAgentFromBuilder: jest.fn(),
@@ -18,7 +18,7 @@ import { listSkills } from "@/lib/db/skills"
 import { listMcpServers } from "@/lib/db/mcp-servers"
 import { listKnowledgeBases } from "@/lib/db/knowledge-bases"
 import { listSkillEntries } from "@/lib/plugin/registries/skill-registry"
-import { modelPresetOptions } from "@/lib/ai/providers/anthropic-model-options"
+import { getSettings } from "@/lib/db/settings"
 import { createAgentFromBuilder, writeBuilderDraft } from "./builder-session"
 import type { DraftCatalogs } from "./draft-ops"
 import { resolveAgentBuilderToolDeps } from "./tool-deps"
@@ -35,14 +35,28 @@ const CATALOGS: DraftCatalogs = {
   pluginSkills: [],
   mcpServers: [],
   knowledgeBases: [],
+  models: [],
+  providerOf: () => undefined,
 }
 
 function stateWith(draft: AgentBuilderDraft): AgentBuilderSessionState {
   return { draft, revision: 2, editedBy: "agent", status: "drafting", updatedAt: 1 }
 }
 
+const gateway = (over: object) => ({
+  id: "gw",
+  name: "Gateway",
+  baseURL: "https://gw.example/v1",
+  apiKey: "k",
+  enabled: true,
+  models: ["alpha"],
+  ...over,
+})
+const settings = (over: object = {}) => jest.mocked(getSettings).mockResolvedValue(over as never)
+
 beforeEach(() => {
   jest.clearAllMocks()
+  settings()
 })
 
 describe("resolveAgentBuilderToolDeps", () => {
@@ -85,6 +99,7 @@ describe("resolveAgentBuilderToolDeps", () => {
     const catalogs = await resolveAgentBuilderToolDeps().catalogs()
 
     expect(catalogs).toEqual({
+      providerOf: expect.any(Function),
       skills: [{ id: "sk-1", name: "Review", description: "Reviews diffs" }],
       pluginSkills: [
         { id: "p:alpha", name: "p:alpha", description: undefined, pluginId: "p" },
@@ -92,6 +107,7 @@ describe("resolveAgentBuilderToolDeps", () => {
       ],
       mcpServers: [{ id: "m1", name: "GitHub", enabled: false, transport: "stdio" }],
       knowledgeBases: [{ id: "kb1", name: "Docs", description: "Handbook" }],
+      models: expect.any(Array),
     })
   })
 
@@ -103,9 +119,31 @@ describe("resolveAgentBuilderToolDeps", () => {
     await expect(resolveAgentBuilderToolDeps().catalogs()).rejects.toThrow("db closed")
   })
 
-  it("uses the model preset list as the model source", () => {
-    const deps = resolveAgentBuilderToolDeps()
-    expect(deps.models).toBe(modelPresetOptions)
+  it("offers the user's own aliases and the models that can run here", async () => {
+    listSkillsMock.mockResolvedValue([])
+    listMcpMock.mockResolvedValue([])
+    listKbMock.mockResolvedValue([])
+    listEntriesMock.mockReturnValue([])
+    settings({
+      modelMappings: [
+        { id: "m1", alias: "fast", enabled: true, providers: [] },
+        { id: "m2", alias: "old", enabled: false, providers: [] },
+      ],
+      customProviders: [
+        gateway({}),
+        gateway({ id: "keyless", name: "Keyless", apiKey: "" }),
+        gateway({ id: "off", name: "Off", enabled: false }),
+      ],
+    })
+    const { models, providerOf } = await resolveAgentBuilderToolDeps().catalogs()
+    expect(providerOf({ model: "alpha" })).toBe("gw")
+    expect(providerOf({ model: "fast", providerId: "gw" })).toBeUndefined()
+    expect(models.filter(({ providerId }) => !providerId)).toEqual([
+      { id: "fast", name: "fast", model: "fast" },
+    ])
+    expect(models.filter(({ model }) => model === "alpha")).toEqual([
+      { id: "gw:alpha", name: "alpha (Gateway)", model: "alpha", providerId: "gw" },
+    ])
   })
 
   it("creates the agent through the builder session", () => {

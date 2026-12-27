@@ -13,6 +13,13 @@
 
 import type { AgentBuilderDraft, AgentMemoryPolicy, AppSettings } from "@cognia/agent-config-types"
 import {
+  agentModelFields,
+  agentModelsOf,
+  withAgentModel,
+  type AgentRolePick,
+  type ProviderOfModel,
+} from "@cognia/agent-config-types/agent-models"
+import {
   characterToEditorState,
   validateEditorState,
   type EditorValidationIssue,
@@ -28,6 +35,12 @@ export const DRAFT_STARTER_MAX = 200
 export const BUILDER_PERMISSION_MODES = ["default", "acceptEdits", "plan", "auto"] as const
 type BuilderPermissionMode = (typeof BUILDER_PERMISSION_MODES)[number]
 
+const MODEL_FIELDS = [
+  ["model", "execute"],
+  ["plan_model", "plan"],
+  ["utility_model", "utility"],
+] as const
+
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const
 
 /** What the draft's ids may point at. */
@@ -36,6 +49,22 @@ export interface DraftCatalogs {
   pluginSkills: ReadonlyArray<{ id: string; name: string; description?: string }>
   mcpServers: ReadonlyArray<{ id: string; name: string; enabled?: boolean; transport?: string }>
   knowledgeBases: ReadonlyArray<{ id: string; name: string; description?: string }>
+  models: ReadonlyArray<DraftModel>
+  providerOf: ProviderOfModel
+}
+
+/** A model the agent may run on, or a model alias, which has no provider. */
+export interface DraftModel {
+  /** {@link draftModelId}: two providers can offer the same model. */
+  id: string
+  name: string
+  model: string
+  providerId?: string
+}
+
+/** How the builder names a provider and model in one id. */
+export function draftModelId({ model, providerId }: AgentRolePick): string {
+  return model && providerId ? `${providerId}:${model}` : (model ?? "")
 }
 
 /** The builder tool's patch, in the snake_case the model is given. */
@@ -222,19 +251,21 @@ export function applyDraftPatch(
       set("knowledge_base_ids", () => (draft.knowledgeBaseIds = ok.length > 0 ? ok : undefined))
   }
 
-  const execute = text(patch.model)
-  const plan = text(patch.plan_model)
-  const utility = text(patch.utility_model)
-  if (execute !== undefined || plan !== undefined || utility !== undefined) {
-    const routing = { ...(draft.modelRouting ?? {}) }
-    if (execute !== undefined) routing.execute = execute || undefined
-    if (plan !== undefined) routing.plan = plan || undefined
-    if (utility !== undefined) routing.utility = utility || undefined
-    const any = routing.execute || routing.plan || routing.utility
-    set("model", () => {
-      draft.modelRouting = any ? routing : undefined
-      draft.model = routing.execute
-    })
+  for (const [field, role] of MODEL_FIELDS) {
+    const id = text(patch[field])
+    if (id === undefined) continue
+    const pick = catalogs.models.find((model) => model.id === id)
+    if (id && !pick) {
+      checkIds(field, [id], catalogs.models, rejected)
+      continue
+    }
+    const models = withAgentModel(
+      agentModelsOf(draft),
+      role,
+      { model: pick?.model, providerId: pick?.providerId },
+      catalogs.providerOf
+    )
+    set(field, () => Object.assign(draft, agentModelFields(models)))
   }
 
   if (patch.permission_mode !== undefined) {
@@ -352,6 +383,7 @@ export function renderDraftForModel(draft: AgentBuilderDraft, catalogs: DraftCat
     ids: readonly string[] | undefined,
     catalog: ReadonlyArray<{ id: string; name: string }>
   ) => (ids ?? []).map((id) => ({ id, name: catalog.find((item) => item.id === id)?.name ?? null }))
+  const models = agentModelsOf(draft)
   return {
     name: draft.name ?? "",
     description: draft.description ?? "",
@@ -369,9 +401,9 @@ export function renderDraftForModel(draft: AgentBuilderDraft, catalogs: DraftCat
         ? "all-enabled"
         : named(draft.mcpServerIds, catalogs.mcpServers),
     knowledge_bases: named(draft.knowledgeBaseIds, catalogs.knowledgeBases),
-    model: draft.modelRouting?.execute ?? draft.model ?? "",
-    plan_model: draft.modelRouting?.plan ?? "",
-    utility_model: draft.modelRouting?.utility ?? "",
+    model: draftModelId(models.execute),
+    plan_model: draftModelId(models.plan),
+    utility_model: draftModelId(models.utility),
     permission_mode: draft.permissionMode ?? "inherit",
     effort: draft.executionPolicy?.effort ?? "inherit",
     max_turns: draft.executionPolicy?.maxTurns ?? null,

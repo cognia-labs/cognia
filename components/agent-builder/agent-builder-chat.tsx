@@ -19,6 +19,7 @@ import type { StarterSample } from "@/components/chat/empty-state"
 import { ChatPane } from "@/components/chat/chat-view"
 import { ChatScopeProvider } from "@/components/chat/chat-scope-provider"
 import { useAgentChat } from "@/hooks/chat/use-agent-chat"
+import { useOpenSettings } from "@/hooks/chat/use-open-settings"
 import { useChatStore } from "@/stores/chat"
 import { listMessages } from "@/lib/db/messages"
 import { turnMetadataSendOptions } from "@/lib/chat/turn-metadata"
@@ -46,15 +47,10 @@ export function buildAgentBuilderStarters(t: (key: string) => string): StarterSa
   ]
 }
 
-export function AgentBuilderChat({
-  session,
-  onOpenSettings,
-}: {
-  session: ChatSession
-  onOpenSettings?: (tab?: string) => void
-}) {
+export function AgentBuilderChat({ session }: { session: ChatSession }) {
   const t = useTranslations("agentsConsole.builder")
   const claude = useAgentChat()
+  const openSettings = useOpenSettings()
   const sessionId = session.id
   const reloadNonce = useChatStore((s) => s.sessions[sessionId]?.messagesReloadNonce ?? 0)
 
@@ -130,7 +126,7 @@ export function AgentBuilderChat({
           }}
           onEditResend={(messageId, content) => claude.editAndResend(messageId, content, sessionId)}
           onCreate={() => undefined}
-          onOpenSettings={(tab) => onOpenSettings?.(tab)}
+          onOpenSettings={openSettings}
           showHeader={false}
           emptyState={emptyState}
         />

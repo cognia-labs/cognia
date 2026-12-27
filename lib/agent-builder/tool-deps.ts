@@ -5,17 +5,30 @@
  * render the per-turn draft section.
  */
 
-import type { AgentBuilderSessionState, Character, ChatSession } from "@cognia/agent-config-types"
+import type {
+  AgentBuilderSessionState,
+  AppSettings,
+  Character,
+  ChatSession,
+} from "@cognia/agent-config-types"
+import { providerOfChoice } from "@/lib/ai/app-default-model"
 import { getDb } from "@/lib/db/schema"
 import { listSkills } from "@/lib/db/skills"
 import { listMcpServers } from "@/lib/db/mcp-servers"
 import { listKnowledgeBases } from "@/lib/db/knowledge-bases"
 import { listSkillEntries } from "@/lib/plugin/registries/skill-registry"
 import { selectPluginSkills } from "@/hooks/skills/use-plugin-skills"
-import { modelPresetOptions } from "@/lib/ai/providers/anthropic-model-options"
+import { getSettings } from "@/lib/db/settings"
+import { collectModelOptions, resolveDerivedDefault } from "@/lib/ai/model-options"
+import {
+  getProviderAvailability,
+  providerAvailabilityContext,
+} from "@/lib/ai/provider-availability"
 import {
   applyDraftPatch,
+  draftModelId,
   type DraftCatalogs,
+  type DraftModel,
   type DraftPatch,
   type DraftPatchResult,
 } from "./draft-ops"
@@ -25,7 +38,6 @@ import { createAgentFromBuilder, writeBuilderDraft } from "./builder-session"
 export interface AgentBuilderToolDeps {
   getSession: (id: string) => Promise<ChatSession | undefined>
   catalogs: () => Promise<DraftCatalogs>
-  models: () => Array<{ id: string; name: string }>
   writeDraft: (
     sessionId: string,
     patch: DraftPatch,
@@ -38,14 +50,41 @@ export interface AgentBuilderToolDeps {
   createAgent: (sessionId: string) => Promise<Character>
 }
 
+/** What the model picker offers for an agent: aliases, then the models that can run here. */
+function draftModels(settings: AppSettings): DraftModel[] {
+  const ready = new Map<string, boolean>()
+  const isReady = (providerId: string) => {
+    let answer = ready.get(providerId)
+    if (answer === undefined) {
+      answer = getProviderAvailability(providerId, settings).status !== "needs_setup"
+      ready.set(providerId, answer)
+    }
+    return answer
+  }
+  return [
+    ...(settings.modelMappings ?? [])
+      .filter(({ enabled }) => enabled !== false)
+      .map(({ alias }) => ({ id: alias, name: alias, model: alias })),
+    ...collectModelOptions(settings.providerSettings, settings.customProviders)
+      .filter(({ disabled, providerId }) => !disabled && isReady(providerId))
+      .map(({ providerId, providerName, modelId, modelName }) => ({
+        id: draftModelId({ model: modelId, providerId }),
+        name: `${modelName} (${providerName})`,
+        model: modelId,
+        providerId,
+      })),
+  ]
+}
+
 export function resolveAgentBuilderToolDeps(): AgentBuilderToolDeps {
   return {
     getSession: (id) => getDb().sessions.get(id),
     catalogs: async () => {
-      const [skills, mcpServers, knowledgeBases] = await Promise.all([
+      const [skills, mcpServers, knowledgeBases, settings] = await Promise.all([
         listSkills(),
         listMcpServers(),
         listKnowledgeBases(),
+        getSettings(),
       ])
       return {
         skills: skills.map((s) => ({ id: s.id, name: s.name, description: s.description })),
@@ -61,9 +100,14 @@ export function resolveAgentBuilderToolDeps(): AgentBuilderToolDeps {
           name: kb.name,
           description: kb.description,
         })),
+        models: draftModels(settings),
+        providerOf: (choice) =>
+          providerOfChoice(choice, {
+            appSettings: settings,
+            ...resolveDerivedDefault(providerAvailabilityContext(settings)),
+          }),
       }
     },
-    models: modelPresetOptions,
     writeDraft: async (sessionId, patch, catalogs) => {
       let outcome: DraftPatchResult | undefined
       const state = await writeBuilderDraft(

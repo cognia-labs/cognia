@@ -25,6 +25,12 @@ const catalogs: DraftCatalogs = {
     { id: "m2", name: "Server Two" },
   ],
   knowledgeBases: [{ id: "kb1", name: "Docs" }],
+  models: [
+    { id: "fast", name: "fast", model: "fast" },
+    { id: "openai:gpt", name: "GPT (OpenAI)", model: "gpt", providerId: "openai" },
+    { id: "anthropic:opus", name: "Opus (Anthropic)", model: "opus", providerId: "anthropic" },
+  ],
+  providerOf: ({ model, providerId }) => (model === "fast" ? undefined : (providerId ?? "gw")),
 }
 
 const apply = (patch: DraftPatch, current: AgentBuilderDraft = {}) =>
@@ -303,37 +309,60 @@ describe("applyDraftPatch: capability ids", () => {
 })
 
 describe("applyDraftPatch: models", () => {
-  it("sets execute, plan and utility routing and mirrors execute into model", () => {
-    const result = apply({ model: " m-exec ", plan_model: "m-plan", utility_model: "m-util" })
-    expect(result.changed).toEqual(["model"])
-    expect(result.draft.modelRouting).toEqual({
-      execute: "m-exec",
-      plan: "m-plan",
-      utility: "m-util",
+  it("stores every role's model with the provider that offers it, and an alias alone", () => {
+    const result = apply({
+      model: " openai:gpt ",
+      plan_model: "anthropic:opus",
+      utility_model: "fast",
     })
-    expect(result.draft.model).toBe("m-exec")
+    expect(result.changed).toEqual(["model", "plan_model", "utility_model"])
+    expect(result.draft).toEqual({
+      model: "gpt",
+      providerId: "openai",
+      modelRouting: {
+        plan: "opus",
+        planProviderId: "anthropic",
+        utility: "fast",
+        utilityProviderId: null,
+      },
+    })
   })
 
-  it("keeps routing members that the patch does not mention", () => {
-    const result = apply(
-      { plan_model: "p2" },
-      { model: "e", modelRouting: { execute: "e", plan: "p", utility: "u" } }
-    )
-    expect(result.draft.modelRouting).toEqual({ execute: "e", plan: "p2", utility: "u" })
+  it("refuses a model that is not offered here and keeps the rest", () => {
+    const result = apply({ model: "gpt", plan_model: "fast" }, { model: "e" })
+    expect(result.changed).toEqual(["plan_model"])
+    expect(result.rejected).toEqual([
+      { field: "model", reason: expect.stringContaining("unknown id(s): gpt") },
+    ])
     expect(result.draft.model).toBe("e")
   })
 
-  it("clears everything when all routing members end up empty", () => {
-    const result = apply({ model: "" }, { model: "e", modelRouting: { execute: "e" } })
-    expect(result.changed).toEqual(["model"])
-    expect(result.draft.modelRouting).toBeUndefined()
-    expect(result.draft.model).toBeUndefined()
+  it("keeps the roles that the patch does not mention", () => {
+    const result = apply(
+      { plan_model: "fast" },
+      { model: "e", modelRouting: { execute: "e", plan: "p", utility: "u" } }
+    )
+    expect(result.draft.modelRouting).toEqual({ plan: "fast", planProviderId: null, utility: "u" })
+    expect(result.draft.model).toBe("e")
   })
 
-  it("keeps the routing but clears model when only execute is emptied", () => {
-    const result = apply({ model: "" }, { model: "e", modelRouting: { execute: "e", plan: "p" } })
-    expect(result.draft.modelRouting).toEqual({ execute: undefined, plan: "p", utility: undefined })
-    expect(result.draft.model).toBeUndefined()
+  it("keeps a role that names no provider where it ran", () => {
+    const { draft } = apply(
+      { model: "openai:gpt" },
+      { modelRouting: { plan: "p", utility: "fast" } }
+    )
+    expect(draft).toMatchObject({
+      providerId: "openai",
+      modelRouting: { plan: "p", planProviderId: "gw", utility: "fast" },
+    })
+  })
+
+  it("clears a role with an empty id, and the routing with the last one", () => {
+    const both = { model: "e", providerId: "openai", modelRouting: { execute: "e", plan: "fast" } }
+    const withoutExecute = apply({ model: "" }, both).draft
+    expect(withoutExecute.model).toBeUndefined()
+    expect(withoutExecute.modelRouting).toMatchObject({ plan: "fast" })
+    expect(apply({ plan_model: "" }, withoutExecute).draft.modelRouting).toBeUndefined()
   })
 })
 
@@ -663,8 +692,14 @@ describe("renderDraftForModel", () => {
     })
   })
 
-  it("falls back to the plain model when no routing exists", () => {
+  it("names a model by the id the catalog lists it under", () => {
     expect(renderDraftForModel({ model: "solo" }, catalogs).model).toBe("solo")
+    const draft = apply({ model: "openai:gpt", utility_model: "fast" }).draft
+    expect(renderDraftForModel(draft, catalogs)).toMatchObject({
+      model: "openai:gpt",
+      plan_model: "",
+      utility_model: "fast",
+    })
   })
 
   it("round-trips: a patch applied then rendered shows what was written", () => {
