@@ -5,7 +5,6 @@ import {
   mergeAgentEnvBindings,
   resolveAgentEnvironment,
   resolveAgentExecutionPolicy,
-  resolveAgentModel,
 } from "./agent-profile-policy"
 
 function character(overrides: Partial<Character> = {}): Character {
@@ -19,36 +18,6 @@ function character(overrides: Partial<Character> = {}): Character {
     ...overrides,
   }
 }
-
-describe("resolveAgentModel", () => {
-  it("keeps legacy Character.model as the execute model only", () => {
-    const agent = character({ model: "legacy-model" })
-
-    expect(resolveAgentModel("execute", agent, "app-default")).toBe("legacy-model")
-    expect(resolveAgentModel("plan", agent, "app-default")).toBe("app-default")
-    expect(resolveAgentModel("utility", agent, "app-default")).toBe("app-default")
-  })
-
-  it("uses the semantic model target for the requested role", () => {
-    const agent = character({
-      model: "legacy-model",
-      modelRouting: {
-        plan: "planner-alias",
-        execute: "executor-alias",
-        utility: "fast-alias",
-      },
-    })
-
-    expect(resolveAgentModel("plan", agent, "app-default")).toBe("planner-alias")
-    expect(resolveAgentModel("execute", agent, "app-default")).toBe("executor-alias")
-    expect(resolveAgentModel("utility", agent, "app-default")).toBe("fast-alias")
-  })
-
-  it("ignores blank persisted targets", () => {
-    const agent = character({ modelRouting: { execute: "  " } })
-    expect(resolveAgentModel("execute", agent, "app-default")).toBe("app-default")
-  })
-})
 
 describe("Agent execution policy", () => {
   const agentPolicy: AgentExecutionPolicy = {
@@ -147,5 +116,48 @@ describe("Agent environment bindings", () => {
       resolveAgentEnvironment([{ name: "BAD-NAME", kind: "secret", secretRef: "ref" }], readSecret)
     ).rejects.toMatchObject({ code: "invalid_name", variableName: "BAD-NAME" })
     expect(readSecret).not.toHaveBeenCalled()
+  })
+
+  it("merges layered env in ProjectEnv < Character < Session order, strips hijack vars, and preserves opaque project secret refs (F13/F14)", async () => {
+    const { isBlockedAgentEnvName, resolveLayeredRuntimeEnv } =
+      await import("./agent-profile-policy")
+    expect(isBlockedAgentEnvName("COGNIA_ENGINE_PROFILE")).toBe(true)
+    expect(isBlockedAgentEnvName("LD_PRELOAD")).toBe(true)
+    expect(isBlockedAgentEnvName("APP_ENV")).toBe(false)
+
+    const resolved = await resolveLayeredRuntimeEnv({
+      projectEnvironment: {
+        variables: {
+          SHARED: "from-project",
+          PROJ_ONLY: "p",
+          LD_PRELOAD: "/evil.so",
+          COGNIA_ENGINE_PROFILE: "hijack",
+        },
+        keyringReferences: [
+          { variable: "DB_SECRET", keyringRef: "db_secret" },
+          { variable: "OVERRIDDEN_SECRET", keyringRef: "proj_secret" },
+          { variable: "COGNIA_GATEWAY_TOKEN", keyringRef: "blocked" },
+        ],
+      },
+      characterBindings: [
+        { name: "SHARED", kind: "plain", value: "from-character" },
+        { name: "CHAR_ONLY", kind: "plain", value: "c" },
+        { name: "OVERRIDDEN_SECRET", kind: "plain", value: "char-override" },
+      ],
+      sessionBindings: [
+        { name: "SHARED", kind: "plain", value: "from-session" },
+        { name: "SESS_SECRET", kind: "secret", secretRef: "s:key" },
+      ],
+      readSecret: async (ref) => (ref === "s:key" ? "session-secret-val" : null),
+    })
+
+    expect(resolved.env).toEqual({
+      PROJ_ONLY: "p",
+      CHAR_ONLY: "c",
+      OVERRIDDEN_SECRET: "char-override",
+      SHARED: "from-session",
+      SESS_SECRET: "session-secret-val",
+    })
+    expect(resolved.projectSecretRefs).toEqual([{ variable: "DB_SECRET", keyringRef: "db_secret" }])
   })
 })

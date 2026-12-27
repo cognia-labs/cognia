@@ -1,14 +1,119 @@
-import type {
-  AgentEnvBinding,
-  AgentExecutionPolicy,
-  AgentModelRole,
-  Character,
-} from "@cognia/agent-config-types"
+import type { AgentEnvBinding, AgentExecutionPolicy } from "@cognia/agent-config-types"
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 
+/**
+ * Host/runtime/sandbox hijack variables that user-configured or repo-declared
+ * environment bindings must never inject or override (F13/F14 security gate).
+ */
+const BLOCKED_AGENT_ENV_EXACT = new Set([
+  "COGNIA_ENGINE_PROFILE",
+  "COGNIA_GATEWAY_TOKEN",
+  "LD_PRELOAD",
+  "LD_LIBRARY_PATH",
+  "DYLD_INSERT_LIBRARIES",
+  "DYLD_LIBRARY_PATH",
+  "DYLD_FRAMEWORK_PATH",
+  "NODE_OPTIONS",
+  "BASH_ENV",
+  "ENV",
+  "PROMPT_COMMAND",
+  "IFS",
+])
+
+const BLOCKED_AGENT_ENV_PREFIXES = ["COGNIA_SANDBOX_", "COGNIA_SANDBOXD_", "BWRAP_"]
+
+export function isBlockedAgentEnvName(name: string): boolean {
+  const upper = name.toUpperCase()
+  if (BLOCKED_AGENT_ENV_EXACT.has(upper)) return true
+  return BLOCKED_AGENT_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix))
+}
+
 export function isValidAgentEnvName(name: string): boolean {
   return ENV_NAME.test(name)
+}
+
+export interface ProjectEnvSecretRef {
+  variable: string
+  keyringRef: string
+}
+
+export interface ProjectEnvSource {
+  variables?: Readonly<Record<string, string>>
+  keyringReferences?: ReadonlyArray<ProjectEnvSecretRef>
+}
+
+export interface LayeredRuntimeEnvResult {
+  /** Merged plain + agent-secret variables in `ProjectEnv < Character < Session` order. */
+  env: Record<string, string>
+  /**
+   * Opaque project keyring secret references retained for host-side
+   * dereferencing (never materialized as plaintext in renderer state). Any
+   * variable overridden by Character or Session bindings is excluded.
+   */
+  projectSecretRefs: ProjectEnvSecretRef[]
+}
+
+/**
+ * Convert plain variables from a `ProjectEnvironment` into `AgentEnvBinding[]`
+ * so the single layered merge path handles `ProjectEnv < Character < Session`.
+ */
+export function projectEnvironmentToEnvBindings(
+  source: ProjectEnvSource | null | undefined
+): AgentEnvBinding[] {
+  if (!source?.variables) return []
+  const bindings: AgentEnvBinding[] = []
+  for (const [name, value] of Object.entries(source.variables)) {
+    if (!isValidAgentEnvName(name) || isBlockedAgentEnvName(name)) continue
+    bindings.push({ name, kind: "plain", value })
+  }
+  return bindings
+}
+
+/**
+ * Merge environment bindings in strict `ProjectEnv < Character < Session` order
+ * while dropping sandbox/runtime-hijack variable names.
+ */
+export function mergeLayeredEnvBindings(input: {
+  project?: readonly AgentEnvBinding[]
+  character?: readonly AgentEnvBinding[]
+  session?: readonly AgentEnvBinding[]
+}): AgentEnvBinding[] {
+  const projectAndChar = mergeAgentEnvBindings(input.project, input.character)
+  return mergeAgentEnvBindings(projectAndChar, input.session).filter(
+    (binding) => !isBlockedAgentEnvName(binding.name)
+  )
+}
+
+/**
+ * Resolve the unified layered runtime environment (`ProjectEnv < Character < Session`)
+ * for built-in (`claude-sdk`, `ai-sdk`), `sandbox_bash`, and external agents
+ * (F13 / F14). Project keyring references remain opaque refs for host-side
+ * dereferencing unless overridden by a higher Character or Session layer.
+ */
+export async function resolveLayeredRuntimeEnv(input: {
+  projectEnvironment?: ProjectEnvSource | null
+  characterBindings?: readonly AgentEnvBinding[]
+  sessionBindings?: readonly AgentEnvBinding[]
+  readSecret: AgentSecretReader
+}): Promise<LayeredRuntimeEnvResult> {
+  const projectBindings = projectEnvironmentToEnvBindings(input.projectEnvironment)
+  const merged = mergeLayeredEnvBindings({
+    project: projectBindings,
+    character: input.characterBindings,
+    session: input.sessionBindings,
+  })
+  const env = await resolveAgentEnvironment(merged, input.readSecret)
+  const higherNames = new Set(
+    [...(input.characterBindings ?? []), ...(input.sessionBindings ?? [])].map((b) => b.name)
+  )
+  const projectSecretRefs: ProjectEnvSecretRef[] = []
+  for (const ref of input.projectEnvironment?.keyringReferences ?? []) {
+    if (!isValidAgentEnvName(ref.variable) || isBlockedAgentEnvName(ref.variable)) continue
+    if (higherNames.has(ref.variable)) continue
+    projectSecretRefs.push({ variable: ref.variable, keyringRef: ref.keyringRef })
+  }
+  return { env, projectSecretRefs }
 }
 
 export type AgentSecretReader = (secretRef: string) => Promise<string | null>
@@ -29,26 +134,6 @@ export class AgentEnvironmentError extends Error {
     this.code = code
     this.variableName = variableName
   }
-}
-
-function nonBlank(value: string | undefined): string | undefined {
-  const normalized = value?.trim()
-  return normalized ? normalized : undefined
-}
-
-/**
- * Resolve only the Agent-owned portion of the model chain. Higher-priority IM,
- * session, team-member, and mode overrides remain in `resolveSendOptions`.
- */
-export function resolveAgentModel(
-  role: AgentModelRole,
-  agent: Character | null | undefined,
-  appDefaultModel: string | undefined
-): string | undefined {
-  const semanticTarget = nonBlank(agent?.modelRouting?.[role])
-  if (semanticTarget) return semanticTarget
-  if (role === "execute") return nonBlank(agent?.model) ?? nonBlank(appDefaultModel)
-  return nonBlank(appDefaultModel)
 }
 
 /** Merge bindings in stable order; a later source replaces an earlier name. */

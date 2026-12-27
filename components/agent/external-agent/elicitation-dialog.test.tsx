@@ -84,6 +84,25 @@ describe("ExternalAgentElicitationDialog", () => {
     expect(container).toBeEmptyDOMElement()
   })
 
+  it("allows a single supplementary character in a one-character field", () => {
+    const onRespond = jest.fn()
+    const request = piRequest("input", { type: "string", minLength: 1, maxLength: 1 })
+    render(wrap(<ExternalAgentElicitationDialog request={request} onRespond={onRespond} />))
+    const field = screen.getByRole("textbox")
+    const submit = screen.getByRole("button", { name: en.externalAgent.elicitation.submit })
+
+    fireEvent.change(field, { target: { value: "😀a" } })
+    expect(submit).toBeDisabled()
+    fireEvent.change(field, { target: { value: "😀" } })
+    expect(submit).toBeEnabled()
+    fireEvent.click(submit)
+    expect(onRespond).toHaveBeenCalledWith({
+      requestId: request.id,
+      action: "accept",
+      content: { input: "😀" },
+    })
+  })
+
   it("renders a select dialog as radio choices and returns the picked value", () => {
     const onRespond = jest.fn()
     render(

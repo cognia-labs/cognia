@@ -10,35 +10,38 @@ import type { AgentModeConfig } from "@cognia/plugin-contract/types/agent/agent-
 export interface AgentModeSessionFields {
   agentModeId: string
   model?: string
+  /** The provider `model` was picked under. Absent for Auto, an alias and older modes. */
+  provider?: string
   temperature?: number
   maxTokens?: number
+}
+
+/** The overrides a custom mode adds to the public mode shape. */
+interface ModeOverrides {
+  modelOverride?: string
+  providerOverride?: string
+  temperatureOverride?: number
+  maxTokensOverride?: number
 }
 
 /**
  * Build the session-update fields for an agent mode switch.
  * Handles both built-in modes (no overrides) and custom modes
- * (which may carry modelOverride, temperatureOverride, maxTokensOverride).
+ * (which may carry a model with its provider, a temperature and an output limit).
  */
 export function buildAgentModeSessionUpdate(agentMode: AgentModeConfig): AgentModeSessionFields {
   // The mode's prompt is not a session field: the send path reads it off the
   // turn's preset and resolves a built-in one through the Prompt Center.
   const update: AgentModeSessionFields = { agentModeId: agentMode.id }
 
-  if ("modelOverride" in agentMode && agentMode.modelOverride) {
-    update.model = agentMode.modelOverride as string
+  const { modelOverride, providerOverride, temperatureOverride, maxTokensOverride } =
+    agentMode as ModeOverrides
+  if (modelOverride) {
+    update.model = modelOverride
+    if (providerOverride) update.provider = providerOverride
   }
-  if (
-    "temperatureOverride" in agentMode &&
-    (agentMode as Record<string, unknown>).temperatureOverride !== undefined
-  ) {
-    update.temperature = (agentMode as Record<string, unknown>).temperatureOverride as number
-  }
-  if (
-    "maxTokensOverride" in agentMode &&
-    (agentMode as Record<string, unknown>).maxTokensOverride !== undefined
-  ) {
-    update.maxTokens = (agentMode as Record<string, unknown>).maxTokensOverride as number
-  }
+  if (temperatureOverride !== undefined) update.temperature = temperatureOverride
+  if (maxTokensOverride !== undefined) update.maxTokens = maxTokensOverride
 
   return update
 }

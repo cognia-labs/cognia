@@ -158,11 +158,12 @@ export type BuiltInToolName =
   //   to be drawn for the user, it returns the drawn pixels to the MODEL, so
   //   it can check the result it would otherwise ship blind.
   | "artifact_capture"
-  // Desktop pet (ADR-0273): the pet module's one tool contribution
+  // Desktop pet (ADR-0273): the pet module's tool contributions
   // (`lib/pet/agent-tools.ts`, ADR-0250 §14), routed host-side through
   // `lib/plugin/bridge/agent-tool-dispatch.ts`. Offered only when the user turned it on
   // in Settings, Tools, and only in the desktop app, where the pet runs.
   | "pet_show"
+  | "pet_deliver"
   // Project-context deep path — the memory module's tool contribution
   // (`lib/memory/agent-tools.ts`, ADR-0250 §14), routed host-side through
   // `lib/plugin/bridge/agent-tool-dispatch.ts`. Offered only when the user turned project

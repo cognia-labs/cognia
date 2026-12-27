@@ -35,6 +35,8 @@ import { IssuePriorityIcon, IssueStatusIcon } from "@/components/issues/issue-gl
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import type { AgentCatalogs } from "@/hooks/agents/use-agent-catalogs"
+import { useModelLabel } from "@/hooks/ai/use-model-label"
+import { agentModelTarget } from "@cognia/agent-config-types/agent-models"
 import type { AgentActivity, AgentNowItem, AgentRecentItem } from "@/lib/agents/agent-activity"
 import type { Issue } from "@cognia/plugin-contract/types/issues/index"
 import type { AgentTask } from "@/types/agent/agent-task"
@@ -101,8 +103,8 @@ export function AgentProfile({
   ].sort((a, b) => workUpdatedAt(b) - workUpdatedAt(a))
   const visibleWork = showAllWork ? work : work.slice(0, FEED_PREVIEW)
   const stats = activity?.stats
+  const modelLabel = useModelLabel()
   const routing = agent.modelRouting
-  const executeModel = routing?.execute ?? agent.model
 
   return (
     <div className="@container/agent-profile" data-testid="agent-profile">
@@ -221,17 +223,17 @@ export function AgentProfile({
               <AgentFactRow label={t("about.runtime")}>
                 <AgentRuntimeLabel runtime={agent.runtime} />
               </AgentFactRow>
-              <AgentFactRow label={t("about.model")} mono={Boolean(executeModel)}>
-                {executeModel || t("about.modelDefault")}
+              <AgentFactRow label={t("about.model")}>
+                {modelLabel(agentModelTarget("execute", agent)) ?? t("about.modelDefault")}
               </AgentFactRow>
               {routing?.plan ? (
-                <AgentFactRow label={t("about.planModel")} mono>
-                  {routing.plan}
+                <AgentFactRow label={t("about.planModel")}>
+                  {modelLabel(agentModelTarget("plan", agent))}
                 </AgentFactRow>
               ) : null}
               {routing?.utility ? (
-                <AgentFactRow label={t("about.utilityModel")} mono>
-                  {routing.utility}
+                <AgentFactRow label={t("about.utilityModel")}>
+                  {modelLabel(agentModelTarget("utility", agent))}
                 </AgentFactRow>
               ) : null}
               <AgentFactRow label={t("about.permission")}>

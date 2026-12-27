@@ -17,6 +17,11 @@ import type {
   Character,
   CharacterRuntimeBinding,
 } from "@cognia/agent-config-types"
+import {
+  agentModelFields,
+  agentModelsOf,
+  type AgentModels,
+} from "@cognia/agent-config-types/agent-models"
 import type { SandboxShellTier } from "@cognia/plugin-contract/types/sandbox/index"
 import type {
   PluginCharacterAvatarImage,
@@ -58,9 +63,7 @@ export type EditorState = {
   avatarColor: string
   avatarEmoji: string
   systemPrompt: string
-  model: string
-  planModel: string
-  utilityModel: string
+  models: AgentModels
   executionEffort: NonNullable<Character["executionPolicy"]>["effort"] | "inherit"
   executionMaxTurns: string
   executionEnvBindings: NonNullable<Character["executionPolicy"]>["envBindings"]
@@ -131,6 +134,7 @@ export type EditorOutput = Partial<Pick<Character, AgentOverrideField>> & {
   avatarEmoji?: string
   systemPrompt: string
   model?: string
+  providerId?: string
   modelRouting?: Character["modelRouting"]
   executionPolicy?: Character["executionPolicy"]
   permissionMode?: AppSettings["permissionMode"]
@@ -180,9 +184,7 @@ export function characterToEditorState(character: AgentBuilderDraft | Character)
     avatarColor: character.avatarColor ?? AGENT_AVATAR_COLORS[0],
     avatarEmoji: character.avatarEmoji ?? "",
     systemPrompt: character.systemPrompt ?? "",
-    model: character.modelRouting?.execute ?? character.model ?? "",
-    planModel: character.modelRouting?.plan ?? "",
-    utilityModel: character.modelRouting?.utility ?? "",
+    models: agentModelsOf(character),
     executionEffort: character.executionPolicy?.effort ?? "inherit",
     executionMaxTurns: character.executionPolicy?.maxTurns?.toString() ?? "",
     executionEnvBindings: character.executionPolicy?.envBindings,
@@ -277,13 +279,6 @@ export function normalizedEnvBindings(state: EditorState): AgentEnvBinding[] {
 export function editorStateToOutput(s: EditorState): EditorOutput {
   const maxTurns = parseMaxTurns(s.executionMaxTurns)
   const envBindings = normalizedEnvBindings(s)
-  const executeModel = s.model.trim() || undefined
-  const planModel = s.planModel.trim() || undefined
-  const utilityModel = s.utilityModel.trim() || undefined
-  const modelRouting =
-    planModel || executeModel || utilityModel
-      ? { plan: planModel, execute: executeModel, utility: utilityModel }
-      : undefined
   const executionEffort = s.executionEffort === "inherit" ? undefined : s.executionEffort
   const turns = maxTurns === "invalid" ? undefined : maxTurns
   const executionPolicy =
@@ -300,10 +295,7 @@ export function editorStateToOutput(s: EditorState): EditorOutput {
     avatarColor: s.avatarColor,
     avatarEmoji: s.avatarEmoji.trim() || undefined,
     systemPrompt: s.systemPrompt,
-    // Mirrors the execute route so readers of `model` agree with it, and so
-    // clearing the execute model clears the stored one too.
-    model: executeModel,
-    modelRouting,
+    ...agentModelFields(s.models),
     executionPolicy,
     permissionMode: s.permissionMode,
     allowedTools: s.allowedTools.length > 0 ? s.allowedTools : undefined,

@@ -11,12 +11,15 @@ import {
   chooseSessionRuntimeRef,
   compositionFromModeId,
   fallbackBuiltinRuntimeRef,
+  hydratePreferredFirstEngine,
+  invalidatePreferredFirstEngine,
   newThreadRuntimeChoice,
   pendingSessionChoice,
   preferredFirstEngine,
   releaseExternalAgentChoices,
   rememberSessionRuntimeChoices,
   resetPreferredFirstEngine,
+  resolveEffectiveRuntimeRef,
   sessionComposition,
   sessionRuntimeRef,
 } from "./session-runtime-choice"
@@ -282,6 +285,76 @@ describe("preferredFirstEngine", () => {
     await expect(preferredFirstEngine()).resolves.toBe("claude-agent-sdk")
     mockGetActiveAccount.mockResolvedValue({ activeAccountId: null })
     await expect(preferredFirstEngine()).resolves.toBe("claude-agent-sdk")
+  })
+
+  it("does not latch a positive cache when probing throws, so recovery sees ai-sdk", async () => {
+    mockGetActiveAccount.mockRejectedValueOnce(new Error("account locked"))
+    await expect(preferredFirstEngine()).resolves.toBe("claude-agent-sdk")
+    mockGetActiveAccount.mockResolvedValueOnce({ activeAccountId: null })
+    await expect(preferredFirstEngine()).resolves.toBe("ai-sdk")
+  })
+
+  it("invalidates a cached positive probe on target switch or explicit invalidation", async () => {
+    mockGetActiveAccount.mockResolvedValueOnce({ activeAccountId: "acct-1" })
+    await expect(preferredFirstEngine()).resolves.toBe("claude-agent-sdk")
+
+    targetContext.setActiveRuntimeTargetContext("acct_switch", "desktop-two")
+    try {
+      mockGetActiveAccount.mockResolvedValueOnce({ activeAccountId: null })
+      await expect(preferredFirstEngine()).resolves.toBe("ai-sdk")
+    } finally {
+      targetContext.clearActiveRuntimeTargetContext()
+    }
+
+    mockGetActiveAccount.mockResolvedValueOnce({ activeAccountId: "acct-2" })
+    await expect(preferredFirstEngine()).resolves.toBe("claude-agent-sdk")
+    invalidatePreferredFirstEngine()
+    mockGetActiveAccount.mockResolvedValueOnce({ activeAccountId: null })
+    await expect(preferredFirstEngine()).resolves.toBe("ai-sdk")
+  })
+
+  it("does not overwrite a newer explicit user pick made while newThreadRuntimeChoice awaits detection", async () => {
+    let release!: (engine: "ai-sdk" | "claude-agent-sdk") => void
+    const pending = newThreadRuntimeChoice(
+      undefined,
+      () => new Promise((resolve) => (release = resolve))
+    )
+    useAgentRuntimeStore.getState().setRuntimeRef(CODEX)
+    release("ai-sdk")
+    await expect(pending).resolves.toEqual({
+      runtimeRef: CODEX,
+      composition: { presetId: "standard" },
+    })
+    expect(useAgentRuntimeStore.getState().runtimeRef).toEqual(CODEX)
+    expect(useAgentRuntimeStore.getState().runtimeRefChosen).toBe(true)
+  })
+
+  it("hydrates the derived default without marking runtimeRefChosen and yields to explicit picks", async () => {
+    mockGetActiveAccount.mockResolvedValueOnce({ activeAccountId: null })
+    await expect(hydratePreferredFirstEngine()).resolves.toBe("ai-sdk")
+    expect(useAgentRuntimeStore.getState().runtimeRef).toEqual(COGNIA_LOOP)
+    expect(useAgentRuntimeStore.getState().runtimeRefChosen).toBe(false)
+
+    // Explicit pick made mid-flight must win over delayed hydration.
+    useAgentRuntimeStore.setState({ runtimeRef: CLAUDE_CODE, runtimeRefChosen: false })
+    let release!: (engine: "ai-sdk" | "claude-agent-sdk") => void
+    const hydrating = hydratePreferredFirstEngine(
+      () => new Promise((resolve) => (release = resolve))
+    )
+    useAgentRuntimeStore.getState().setRuntimeRef(CODEX)
+    release("ai-sdk")
+    await hydrating
+    expect(useAgentRuntimeStore.getState().runtimeRef).toEqual(CODEX)
+    expect(useAgentRuntimeStore.getState().runtimeRefChosen).toBe(true)
+  })
+
+  it("projects inherited Claude Code to AI SDK in standalone webview while preserving explicit thread choices", () => {
+    mockIsStandaloneChatMode.mockReturnValue(true)
+    expect(resolveEffectiveRuntimeRef(CLAUDE_CODE)).toEqual(COGNIA_LOOP)
+    expect(resolveEffectiveRuntimeRef(CLAUDE_CODE, { explicitThreadChoice: true })).toEqual(
+      CLAUDE_CODE
+    )
+    expect(fallbackBuiltinRuntimeRef()).toEqual(COGNIA_LOOP)
   })
 })
 

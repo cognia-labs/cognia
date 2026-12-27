@@ -10,6 +10,8 @@ export const modeParameters = z.object({
 
 export const modeOverrides = z.object({
   modelOverride: modeParameters.shape.model,
+  /** Where `modelOverride` was picked. The CLI has one provider and cannot follow it. */
+  providerOverride: z.string().trim().min(1).optional(),
   temperatureOverride: modeParameters.shape.temperature,
   maxTokensOverride: modeParameters.shape.maxTokens,
 })

@@ -9,7 +9,12 @@
  * chip and the thread it starts cannot disagree.
  */
 
+import { useEffect } from "react"
 import type { AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
+import {
+  hydratePreferredFirstEngine,
+  resolveEffectiveRuntimeRef,
+} from "@/lib/agent/session-runtime-choice"
 import {
   selectNewThreadRuntimeRef,
   useAgentRuntimeStore,
@@ -18,12 +23,21 @@ import {
 import { useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
 import { newChatDraftLane } from "@/lib/chat/new-chat-draft"
 import { useProjectStore } from "@/stores/project/project-store"
+import { useSettingsStore } from "@/stores/settings/settings-store"
 
 export function useLaneRuntimeRef(sessionId: string | undefined): AgentRuntimeRef {
+  const sessionHasExplicitRef = useAgentRuntimeStore((state) =>
+    Boolean(sessionId && state.sessionRuntimeRefs[sessionId])
+  )
   const sessionRef = useRuntimeRefForSession(sessionId)
   const newThreadRef = useNewThreadDefaultRuntimeRef()
   const draftRef = useNewChatDraftStore((state) => newChatDraftLane(state.draft))
-  return sessionId ? sessionRef : (draftRef ?? newThreadRef)
+  if (sessionId) {
+    return resolveEffectiveRuntimeRef(sessionRef, {
+      explicitThreadChoice: sessionHasExplicitRef,
+    })
+  }
+  return draftRef ?? newThreadRef
 }
 
 /**
@@ -44,5 +58,29 @@ export function useNewChatBaselineRuntimeRef(): AgentRuntimeRef {
  */
 export function useNewThreadDefaultRuntimeRef(): AgentRuntimeRef {
   const projectId = useProjectStore((state) => state.activeProjectId)
-  return useAgentRuntimeStore((state) => selectNewThreadRuntimeRef(state, projectId))
+  const runtimeRefChosen = useAgentRuntimeStore((state) => state.runtimeRefChosen)
+  const hasProjectPick = useAgentRuntimeStore((state) =>
+    Boolean(projectId && state.projectRuntimeRefs[projectId])
+  )
+  const rawRef = useAgentRuntimeStore((state) => selectNewThreadRuntimeRef(state, projectId))
+  const settingsLoaded = useSettingsStore((state) => state.loaded)
+  const anthropicSettings = useSettingsStore((state) => state.settings?.providerSettings?.anthropic)
+  const mobileRuntimeMode = useSettingsStore((state) => state.settings?.mobileRuntimeMode)
+
+  useEffect(() => {
+    if (runtimeRefChosen || hasProjectPick) return
+    void hydratePreferredFirstEngine()
+  }, [
+    runtimeRefChosen,
+    hasProjectPick,
+    settingsLoaded,
+    anthropicSettings?.enabled,
+    anthropicSettings?.apiKey,
+    anthropicSettings?.baseURL,
+    mobileRuntimeMode,
+  ])
+
+  return resolveEffectiveRuntimeRef(rawRef, {
+    explicitThreadChoice: runtimeRefChosen || hasProjectPick,
+  })
 }

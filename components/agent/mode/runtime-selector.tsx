@@ -257,7 +257,11 @@ export function AgentRuntimeSelector({
   // A controlled chip names a stored default, not a live lane: a missing target
   // is shown as unavailable and left for the person to change, never rewritten.
   const missingLocalAgent = !controlled && runtimeRef.kind === "external" && !selected
-  const settledBlock = !controlled && !!selected?.blockedReason && selected.blockTransient !== true
+  const settledBlock =
+    !controlled &&
+    !!selected?.blockedReason &&
+    selected.blockTransient !== true &&
+    selected.platformRestricted !== true
   const needsFallback = missingLocalAgent || settledBlock
   // A repair this device makes on its own: not a pick, so it is neither the
   // workspace's next lane nor news for the paired Host.
@@ -329,15 +333,11 @@ export function AgentRuntimeSelector({
     // ref write below is what actually switches lanes.
     if (row.ref.kind === "external") {
       selectExternalAgent(row.ref.agentId)
-      // Eagerly connect on selection so the chosen external agent is ready to
-      // dispatch before the next send (an unconnected agent would otherwise
-      // fail on send with `Agent not found`).
-      //
-      // Not awaited, because the menu closes immediately. Failures still
-      // surface in a toast here rather than only in the Manage Agents panel;
-      // `unknown-agent` is skipped because the fallback effect above already
-      // moves the lane back to the built-in runtime.
-      void ensureExternalAgentReady(row.ref.agentId).then((readiness) => {
+      // Register and validate the selected external agent WITHOUT eagerly
+      // spawning an unplaced host process before a turn resolves the project's
+      // runtime environment (F05). The turn's `ensureExternalAgentReady(...,
+      // { environment })` connects in the exact resolved workspace/container.
+      void ensureExternalAgentReady(row.ref.agentId, { deferConnect: true }).then((readiness) => {
         if (readiness.ok || readiness.reason === "unknown-agent") return
         toast.error(tExternal("failure.connect"), { description: readiness.detail })
       })

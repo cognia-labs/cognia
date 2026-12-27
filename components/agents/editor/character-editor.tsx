@@ -16,6 +16,7 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode 
 import { useTranslations } from "next-intl"
 import { Surface } from "@/components/surface/surface"
 import { ItemMultiSelect } from "@/components/shared/item-multi-select"
+import { ModelField } from "@/components/shared/model-field"
 import { ComputerUseTargetPicker as TargetPicker } from "@/components/chat/composer/computer-use-target-picker"
 import { getCharacter } from "@/lib/db/characters"
 import { unbindManagedDesktop } from "@/lib/sandbox/managed-desktop-binding"
@@ -69,7 +70,6 @@ import { AdvancedOverridesSection } from "@/components/settings/character/advanc
 import { AgentRuntimeField } from "@/components/agents/editor/agent-runtime-field"
 import { resolveCharacterVoice } from "@/lib/plugin/character-pack/character-voice"
 import { buildVoiceProfile } from "@/lib/plugin/character-pack/editor-projection"
-import { modelPresetOptions } from "@/lib/ai/providers/anthropic-model-options"
 import { PERMISSION_MODE_VALUES } from "@/lib/ai/agent/execution/permissions/mode-options"
 import { createAgentEnvSecretRef, saveAgentEnvSecret } from "@/lib/agent/agent-env-keyring"
 import {
@@ -82,6 +82,14 @@ import {
   type EditorState,
   type EditorValidationIssue,
 } from "@/lib/agents/editor-state"
+import {
+  agentRoleModel,
+  withAgentModel,
+  type ProviderOfModel,
+} from "@cognia/agent-config-types/agent-models"
+import { useDerivedDefault } from "@/hooks/ai/use-provider-availability"
+import { providerOfChoice } from "@/lib/ai/app-default-model"
+import { useModelSelectionSettings } from "@/hooks/ai/use-model-settings"
 import { createLogger } from "@cognia/logging"
 
 export type { EditorOutput, EditorState } from "@/lib/agents/editor-state"
@@ -99,6 +107,8 @@ const VOICE_CATALOG: Partial<
     return voices ? [[provider, voices]] : []
   })
 )
+
+const MODEL_ROLES = ["plan", "execute", "utility"] as const
 
 const PLATFORM_OPTIONS: PluginRuntimeProfile[] = ["tauri", "browser", "mobile"]
 
@@ -276,6 +286,10 @@ export function CharacterEditor({
   const tTarget = useTranslations("computerUseTarget")
   const targetFailureMessage = tTarget("changeFailed")
   const [s, setS] = useState<EditorState>(value ?? initial)
+  const modelSettings = useModelSelectionSettings()
+  const derivedDefault = useDerivedDefault(true)
+  const providerOf: ProviderOfModel = (choice) =>
+    providerOfChoice(choice, { appSettings: modelSettings, ...derivedDefault })
   // Adopt a new value from outside (an `initial` swap when uncontrolled, a
   // `value` the host wrote when controlled) during render, the documented way
   // to adjust state to a prop. Our own edits come back as the same object and
@@ -584,49 +598,34 @@ export function CharacterEditor({
           <p className="text-[10px] text-muted-foreground">{tEditor("routing.description")}</p>
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div className="space-y-1">
-            <Label className="text-xs">{tEditor("routing.plan")}</Label>
-            <Input
-              value={s.planModel}
-              onChange={(e) => setS({ ...s, planModel: e.target.value })}
-              placeholder={tEditor("routing.planPlaceholder")}
-              className="font-mono text-xs"
-            />
-          </div>
-          <div className="space-y-1">
-            <Label className="text-xs">{tEditor("routing.execute")}</Label>
-            <Select
-              value={s.model || "__default__"}
-              onValueChange={(v) => setS({ ...s, model: v === "__default__" ? "" : v })}
-            >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="__default__">{tEditor("useDefault")}</SelectItem>
-                {modelPresetOptions().map((option) => (
-                  <SelectItem key={option.id} value={option.id}>
-                    {option.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <Input
-              value={s.model}
-              onChange={(e) => setS({ ...s, model: e.target.value })}
-              placeholder={tEditor("modelIdPlaceholder")}
-              className="font-mono text-xs"
-            />
-          </div>
-          <div className="space-y-1">
-            <Label className="text-xs">{tEditor("routing.utility")}</Label>
-            <Input
-              value={s.utilityModel}
-              onChange={(e) => setS({ ...s, utilityModel: e.target.value })}
-              placeholder={tEditor("routing.utilityPlaceholder")}
-              className="font-mono text-xs"
-            />
-          </div>
+          {MODEL_ROLES.map((role) => (
+            <div key={role} className="space-y-1">
+              <Label className="text-xs" htmlFor={`agent-model-${role}`}>
+                {tEditor(`routing.${role}`)}
+              </Label>
+              <ModelField
+                id={`agent-model-${role}`}
+                label={tEditor(`routing.${role}`)}
+                provider={agentRoleModel(s.models, role, providerOf).providerId ?? undefined}
+                model={s.models[role].model}
+                emptyLabel={
+                  role === "execute" ? tEditor("useDefault") : tEditor(`routing.${role}Placeholder`)
+                }
+                offersRouting
+                onChange={(choice) =>
+                  setS({
+                    ...s,
+                    models: withAgentModel(
+                      s.models,
+                      role,
+                      { model: choice?.modelId, providerId: choice?.providerId || undefined },
+                      providerOf
+                    ),
+                  })
+                }
+              />
+            </div>
+          ))}
         </div>
       </Surface>
 

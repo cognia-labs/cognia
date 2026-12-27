@@ -62,39 +62,26 @@ jest.mock("@/lib/ai/agent/external/config/cognia-model-options", () => {
       }),
   }
 })
-jest.mock("@/components/shared/responsive-picker", () => ({
-  ResponsivePicker: ({
-    trigger,
-    children,
+jest.mock("@/components/shared/model-field", () => ({
+  ModelField: ({
+    leadingGroups,
+    onChange,
   }: {
-    trigger: React.ReactNode
-    children: React.ReactNode
+    leadingGroups: Array<{ providerId: string; models: Array<{ id: string }> }>
+    onChange: (choice: { providerId: string; modelId: string }) => void
   }) => (
     <div>
-      {trigger}
-      {children}
-    </div>
-  ),
-}))
-jest.mock("@/components/settings/provider/provider-model-list", () => ({
-  ProviderModelList: ({
-    groups,
-    onSelect,
-  }: {
-    groups: Array<{ providerId: string; models: string[] }>
-    onSelect: (providerId: string, modelId: string) => void
-  }) => (
-    <ul>
-      {groups.flatMap((group) =>
-        group.models.map((model) => (
-          <li key={`${group.providerId}/${model}`}>
-            <button type="button" onClick={() => onSelect(group.providerId, model)}>
-              {`pick ${group.providerId}/${model}`}
-            </button>
-          </li>
+      {leadingGroups.flatMap(({ providerId, models }) =>
+        models.map(({ id: modelId }) => (
+          <button
+            key={`${providerId}/${modelId}`}
+            onClick={() => onChange({ providerId, modelId })}
+          >
+            {`pick ${providerId}/${modelId}`}
+          </button>
         ))
       )}
-    </ul>
+    </div>
   ),
 }))
 jest.mock("@/components/ui/select", () => {

@@ -17,14 +17,12 @@ import {
 } from "@/lib/prompts/snapshot"
 import { validatePromptBody } from "@/lib/prompts/template"
 import type { AgentModeType } from "@cognia/provider-types/agent-mode"
-import type { RoutingContext } from "@cognia/provider-types/auto-router"
 
 describe("shared agent mode contract", () => {
-  it("keeps built-in modes usable by the routing context", () => {
+  it("finds every built-in mode by its type and by its id", () => {
     for (const mode of BUILT_IN_AGENT_MODES) {
       const agentMode: AgentModeType = mode.type
-      const context: RoutingContext = { agentMode }
-      expect(getAgentModeByType(context.agentMode!)).toBe(mode)
+      expect(getAgentModeByType(agentMode)).toBe(mode)
       expect(getAgentMode(mode.id)).toBe(mode)
     }
   })

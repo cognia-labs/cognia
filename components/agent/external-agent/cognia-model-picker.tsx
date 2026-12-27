@@ -2,7 +2,6 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
-import { groupByProvider } from "@cognia/provider-routing/model-option-source"
 import { useSettingsStore } from "@/stores/settings"
 import { useAccountStore } from "@/stores/account/account-store"
 import {
@@ -15,9 +14,9 @@ import { getSubscriptionProvider } from "@/lib/subscription/core/provider-regist
 import { useAccounts, useSubscriptionProviders } from "@/lib/subscription/core/hooks"
 import { canUseCogniaModels } from "@/lib/ai/agent/external/config/gateway-task"
 import { filterCogniaGatewayModels } from "@/lib/ai/agent/external/config/cognia-model-options"
+import { groupByProvider } from "@/components/shared/model-select-rows"
 import { Surface } from "@/components/surface/surface"
-import { ProviderModelList } from "@/components/settings/provider/provider-model-list"
-import { ResponsivePicker } from "@/components/shared/responsive-picker"
+import { ModelField } from "@/components/shared/model-field"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
@@ -50,7 +49,6 @@ export function CogniaModelPicker({
 }) {
   const t = useTranslations("externalAgent.cogniaModel")
   const id = useId()
-  const [open, setOpen] = useState(false)
   const providerSettings = useSettingsStore((state) => state.settings?.providerSettings)
   const customProviders = useSettingsStore((state) => state.settings?.customProviders)
   const subscriptions = useSubscriptionProviders()
@@ -167,40 +165,26 @@ export function CogniaModelPicker({
       </p>
       {value && (
         <>
-          <ResponsivePicker
-            open={open}
-            onOpenChange={setOpen}
-            title={t("model")}
-            trigger={
-              <Button
-                type="button"
-                variant="outline"
-                className="w-full justify-start"
-                disabled={!supported}
-                aria-label={t("model")}
-              >
-                {value.modelId ? `${value.providerId} / ${value.modelId}` : t("choose")}
-              </Button>
+          <ModelField
+            label={t("model")}
+            provider={value.providerId}
+            model={value.modelId}
+            emptyLabel={t("choose")}
+            required
+            disabled={!supported}
+            leadingGroups={groups}
+            leadingNotice={groups.length === 0 ? t("empty") : null}
+            hideProviderGroups
+            onChange={(choice) =>
+              choice &&
+              onChange({
+                ...choice,
+                ...(choice.providerId === value.providerId && value.accountId !== undefined
+                  ? { accountId: value.accountId }
+                  : {}),
+              })
             }
-          >
-            <ProviderModelList
-              groups={groups}
-              activeProviderId={value.providerId}
-              activeModelId={value.modelId}
-              searchPlaceholder={t("search")}
-              emptyLabel={t("empty")}
-              onSelect={(providerId, modelId) => {
-                onChange({
-                  providerId,
-                  modelId,
-                  ...(providerId === value.providerId && value.accountId !== undefined
-                    ? { accountId: value.accountId }
-                    : {}),
-                })
-                setOpen(false)
-              }}
-            />
-          </ResponsivePicker>
+          />
           {metadata && (
             <div className="text-muted-foreground flex flex-wrap gap-x-3 gap-y-1 text-xs">
               {metadata.contextLength !== undefined && (

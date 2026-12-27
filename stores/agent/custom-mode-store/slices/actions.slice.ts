@@ -82,10 +82,12 @@ export function normalizeImportedModeRecord(
 
   const fields = importedMode.parse(source)
   const { model, temperature, maxTokens } = importedParameters.parse(source)
+  const { providerOverride } = modeOverrides.parse(source)
   return {
     ...fields,
     a2uiTemplate: fields.a2uiTemplate as CustomModeConfig["a2uiTemplate"],
     modelOverride: model,
+    providerOverride: model ? providerOverride : undefined,
     temperatureOverride: temperature,
     maxTokensOverride: maxTokens,
   }

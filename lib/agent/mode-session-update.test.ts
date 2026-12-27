@@ -52,6 +52,16 @@ describe("buildAgentModeSessionUpdate", () => {
     expect(update.maxTokens).toBeUndefined()
   })
 
+  it("brings the provider only together with the model it was picked for", () => {
+    const custom = (over: object) => ({ ...builtIn, ...over }) as unknown as AgentModeConfig
+    expect(
+      buildAgentModeSessionUpdate(custom({ modelOverride: "gpt-5.5", providerOverride: "openai" }))
+    ).toMatchObject({ model: "gpt-5.5", provider: "openai" })
+    expect(
+      buildAgentModeSessionUpdate(custom({ providerOverride: "openai" })).provider
+    ).toBeUndefined()
+  })
+
   it("ignores undefined override values", () => {
     const custom = {
       ...builtIn,

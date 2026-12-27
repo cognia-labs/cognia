@@ -54,6 +54,9 @@ import {
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { modeOverrides } from "@/lib/agent/modes/custom-mode-parameters"
 import { isTauri } from "@/lib/platform/detect"
+import type { AgentModelPick } from "@cognia/agent-config-types/agent-models"
+import { ModelField } from "@/components/shared/model-field"
+import { useModelLabel } from "@/hooks/ai/use-model-label"
 
 const MODE_PERMISSION_OPTIONS: ReadonlyArray<NonNullable<CustomModeConfig["permissionMode"]>> = [
   "default",
@@ -81,6 +84,11 @@ import { CHAT_CODE_BLOCK_THEMES } from "@/lib/shiki/chat-code-themes"
 // =============================================================================
 // Types
 // =============================================================================
+
+const modelOfMode = (mode: CustomModeConfig | undefined): AgentModelPick => ({
+  model: mode?.modelOverride,
+  providerId: mode?.providerOverride,
+})
 
 interface CustomModeEditorProps {
   open: boolean
@@ -138,7 +146,8 @@ export function CustomModeEditor({ open, onOpenChange, mode, onSave }: CustomMod
   const [permissionMode, setPermissionMode] = useState<ModePermissionValue>(
     mode?.permissionMode ?? "inherit"
   )
-  const [modelOverride, setModelOverride] = useState(mode?.modelOverride || "")
+  const modelLabel = useModelLabel()
+  const [model, setModel] = useState<AgentModelPick>(modelOfMode(mode))
   const [temperatureOverride, setTemperatureOverride] = useState(mode?.temperatureOverride)
   const [maxTokensOverride, setMaxTokensOverride] = useState(mode?.maxTokensOverride)
   const [a2uiEnabled, setA2UIEnabled] = useState(mode?.a2uiEnabled || false)
@@ -169,7 +178,7 @@ export function CustomModeEditor({ open, onOpenChange, mode, onSave }: CustomMod
     setCategory(mode?.category || "other")
     setTags(mode?.tags || [])
     setPermissionMode(mode?.permissionMode ?? "inherit")
-    setModelOverride(mode?.modelOverride || "")
+    setModel(modelOfMode(mode))
     setTemperatureOverride(mode?.temperatureOverride)
     setMaxTokensOverride(mode?.maxTokensOverride)
     setA2UIEnabled(mode?.a2uiEnabled || false)
@@ -239,7 +248,8 @@ export function CustomModeEditor({ open, onOpenChange, mode, onSave }: CustomMod
       category,
       tags,
       permissionMode: permissionMode === "inherit" ? undefined : permissionMode,
-      modelOverride: modelOverride.trim() || undefined,
+      modelOverride: model.model,
+      providerOverride: model.providerId,
       temperatureOverride,
       maxTokensOverride,
       a2uiEnabled,
@@ -532,11 +542,19 @@ export function CustomModeEditor({ open, onOpenChange, mode, onSave }: CustomMod
 
                   <div className="space-y-2">
                     <Label htmlFor="mode-model">{t("modelOverride")}</Label>
-                    <Input
+                    <ModelField
                       id="mode-model"
-                      value={modelOverride}
-                      onChange={(e) => setModelOverride(e.target.value)}
-                      placeholder={t("modelOverridePlaceholder")}
+                      label={t("modelOverride")}
+                      provider={model.providerId}
+                      model={model.model}
+                      emptyLabel={t("default")}
+                      offersRouting
+                      onChange={(choice) =>
+                        setModel({
+                          model: choice?.modelId,
+                          providerId: choice?.providerId || undefined,
+                        })
+                      }
                     />
                   </div>
 
@@ -621,7 +639,7 @@ export function CustomModeEditor({ open, onOpenChange, mode, onSave }: CustomMod
 
               {/* Mode Preview Summary */}
               <Agent className="border-dashed" data-testid="custom-mode-agent-preview">
-                <AgentHeader name={name || t("unnamedMode")} model={modelOverride || undefined} />
+                <AgentHeader name={name || t("unnamedMode")} model={modelLabel(model)} />
                 <AgentContent>
                   {description && <p className="text-sm text-muted-foreground">{description}</p>}
                   <div
@@ -633,7 +651,7 @@ export function CustomModeEditor({ open, onOpenChange, mode, onSave }: CustomMod
                       {permissionMode === "inherit" ? t("permissionInherit") : permissionMode}
                     </Badge>
                     <Badge variant="secondary" className="font-mono text-[10px]">
-                      {t("modelOverride")}: {modelOverride || t("default")}
+                      {t("modelOverride")}: {modelLabel(model) ?? t("default")}
                     </Badge>
                   </div>
                   <AgentInstructions label={t("systemPrompt")}>

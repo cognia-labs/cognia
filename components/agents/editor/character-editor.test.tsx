@@ -152,6 +152,8 @@ import {
 import { characterToEditorState, emptyEditorState } from "@/lib/agents/editor-state"
 import { bindManagedDesktop, unbindManagedDesktop } from "@/lib/sandbox/managed-desktop-binding"
 import { getCharacter } from "@/lib/db/characters"
+import { mountWindowedRows } from "@/lib/testing/windowed-rows"
+import { useSettingsStore } from "@/stores/settings"
 import targetMessages from "@/i18n/messages/en/computerUseTarget.json"
 
 afterEach(() => {
@@ -182,9 +184,7 @@ function baseInitial(overrides: Partial<EditorState> = {}): EditorState {
     avatarColor: "oklch(0.7 0 0)",
     avatarEmoji: "🐙",
     systemPrompt: "You are a tutor.",
-    model: "",
-    planModel: "",
-    utilityModel: "",
+    models: { plan: {}, execute: {}, utility: {} },
     executionEffort: "inherit",
     executionMaxTurns: "",
     executionEnvBindings: undefined,
@@ -258,6 +258,8 @@ function renderEditor(
   )
   return { onSave }
 }
+
+mountWindowedRows()
 
 describe("CharacterEditor — v2 fields", () => {
   it("delegates to the saved character before changing the target", async () => {
@@ -676,12 +678,54 @@ describe("CharacterEditor — Agent profile", () => {
     }
   })
 
+  it("saves the model picked for a role together with its provider", async () => {
+    useSettingsStore.setState({
+      settings: {
+        customProviders: [
+          {
+            id: "gw",
+            name: "Gateway",
+            baseURL: "https://gw.example/v1",
+            apiKey: "k",
+            enabled: true,
+            models: ["alpha"],
+          },
+        ],
+        modelMappings: [
+          {
+            id: "m1",
+            alias: "fast",
+            enabled: true,
+            providers: [{ providerId: "gw", modelId: "alpha" }],
+          },
+        ],
+      } as never,
+    })
+    const { onSave } = renderEditor(
+      baseInitial({ models: { plan: {}, execute: { model: "old", providerId: "x" }, utility: {} } })
+    )
+    fireEvent.click(screen.getByRole("button", { name: "routing.plan: routing.planPlaceholder" }))
+    fireEvent.click(screen.getByText("alpha"))
+    fireEvent.click(screen.getByRole("button", { name: "routing.execute: old · x" }))
+    fireEvent.click(screen.getByText("fast"))
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+    expect(onSave.mock.calls[0][0]).toMatchObject({
+      model: "fast",
+      providerId: undefined,
+      modelRouting: { plan: "alpha", planProviderId: "gw" },
+    })
+    act(() => useSettingsStore.setState({ settings: undefined as never }))
+  })
+
   it("saves semantic model targets and Agent execution defaults", async () => {
     const { onSave } = renderEditor(
       baseInitial({
-        planModel: "planner-alias",
-        model: "executor-alias",
-        utilityModel: "fast-alias",
+        models: {
+          plan: { model: "planner-alias" },
+          execute: { model: "gpt", providerId: "openai" },
+          utility: { model: "fast-alias" },
+        },
         executionEffort: "high",
         executionMaxTurns: "24",
       })
@@ -692,10 +736,10 @@ describe("CharacterEditor — Agent profile", () => {
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
     expect(onSave.mock.calls[0][0]).toEqual(
       expect.objectContaining({
-        model: "executor-alias",
+        model: "gpt",
+        providerId: "openai",
         modelRouting: {
           plan: "planner-alias",
-          execute: "executor-alias",
           utility: "fast-alias",
         },
         executionPolicy: { effort: "high", maxTurns: 24, envBindings: undefined },
@@ -781,7 +825,6 @@ describe("CharacterEditor — advanced overrides", () => {
   // default a control would seed, so a round trip that normalised anything
   // would show up as a diff.
   const everyOverride = {
-    providerId: "openrouter",
     sandboxPolicy: { maxCpuSeconds: 30, network: "allowlist", networkAllowlist: ["api.test"] },
     toolFilter: { mode: "deny", tools: ["Bash"], mcpServerIds: ["github"] },
     toolSearchRuntimeOverride: { enabled: false, alwaysLoadTools: ["read_file"] },

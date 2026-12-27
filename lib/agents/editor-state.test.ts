@@ -62,7 +62,7 @@ describe("characterToEditorState → editorStateToOutput", () => {
       avatarEmoji: "🔍",
       systemPrompt: "Review carefully.",
       model: "sonnet",
-      modelRouting: { plan: "opus", execute: "sonnet", utility: "haiku" },
+      modelRouting: { plan: "opus", utility: "haiku" },
       executionPolicy: { effort: "high", maxTurns: 12 },
       permissionMode: "acceptEdits",
       allowedTools: ["Read", "Grep"],

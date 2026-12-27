@@ -83,6 +83,33 @@ jest.mock("./mcp-tool-selector", () => ({
 // below passed for years against a fixture while `showPreview` /
 // `onTogglePreview` were silently ignored in production.
 
+jest.mock("@/hooks/ai/use-model-label", () => ({
+  useModelLabel: () => (ref: { model?: string }) => ref.model,
+}))
+
+// The field itself is covered beside it; here only what it reports matters.
+jest.mock("@/components/shared/model-field", () => ({
+  ModelField: ({
+    model,
+    provider,
+    emptyLabel,
+    onChange,
+  }: {
+    model?: string
+    provider?: string
+    emptyLabel: string
+    onChange: (choice: { modelId: string; providerId: string } | null) => void
+  }) => (
+    <div data-testid="mode-model-field">
+      {model ? `${provider ?? ""}/${model}` : emptyLabel}
+      <button onClick={() => onChange({ modelId: "gpt-5.5", providerId: "openai" })}>
+        pick model
+      </button>
+      <button onClick={() => onChange(null)}>clear model</button>
+    </div>
+  ),
+}))
+
 // LucideIcons proxy.
 jest.mock("@/lib/agent/resolve-icon", () => ({
   LucideIcons: new Proxy(
@@ -691,22 +718,16 @@ describe("CustomModeEditor — advanced tab", () => {
     expect(screen.getByTestId("a2ui-template-empty")).toBeInTheDocument()
   })
 
-  it("renders the model override input", () => {
-    renderEditor()
-    const advancedTab = screen.getByTestId("tab-content-advanced")
-    const inputs = advancedTab.querySelectorAll("input")
-    expect(inputs.length).toBeGreaterThan(0)
-  })
-
-  it("updates the model override input on change", () => {
-    renderEditor()
-    const advancedTab = screen.getByTestId("tab-content-advanced")
-    const modelInput = advancedTab.querySelector(
-      "input[placeholder='modelOverridePlaceholder']"
-    ) as HTMLInputElement
-    expect(modelInput).not.toBeNull()
-    fireEvent.change(modelInput, { target: { value: "claude-3-5-haiku" } })
-    expect(modelInput.value).toBe("claude-3-5-haiku")
+  it("saves the picked model together with its provider", () => {
+    renderEditor({ mode: SAMPLE_MODE })
+    expect(screen.getByTestId("mode-model-field")).toHaveTextContent("default")
+    fireEvent.click(screen.getByRole("button", { name: "pick model" }))
+    expect(screen.getByTestId("mode-model-field")).toHaveTextContent("openai/gpt-5.5")
+    fireEvent.click(screen.getByRole("button", { name: "save" }))
+    expect(mockCustomModeStore.updateMode).toHaveBeenCalledWith(
+      SAMPLE_MODE.id,
+      expect.objectContaining({ modelOverride: "gpt-5.5", providerOverride: "openai" })
+    )
   })
 
   it("changes outputFormat via the Select mock button in the advanced tab", () => {
@@ -801,15 +822,15 @@ describe("CustomModeEditor — advanced tab", () => {
     }
   )
 
-  it("normalizes a blank model field to inheritance", () => {
-    renderEditor({ mode: { ...SAMPLE_MODE, modelOverride: "old" } })
-    fireEvent.change(screen.getByPlaceholderText("modelOverridePlaceholder"), {
-      target: { value: "   " },
+  it("clears the model and its provider together", () => {
+    renderEditor({
+      mode: { ...SAMPLE_MODE, modelOverride: "gpt-5.5", providerOverride: "openai" },
     })
+    fireEvent.click(screen.getByRole("button", { name: "clear model" }))
     fireEvent.click(screen.getByRole("button", { name: "save" }))
     expect(mockCustomModeStore.updateMode).toHaveBeenCalledWith(
       SAMPLE_MODE.id,
-      expect.objectContaining({ modelOverride: undefined })
+      expect.objectContaining({ modelOverride: undefined, providerOverride: undefined })
     )
   })
 

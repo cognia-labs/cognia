@@ -16,6 +16,8 @@ export interface CustomModeConfig extends AgentModeConfig {
   a2uiTemplate?: CustomModeA2UITemplate
   // Advanced options
   modelOverride?: string
+  /** The provider `modelOverride` was picked under. */
+  providerOverride?: string
   temperatureOverride?: number
   maxTokensOverride?: number
   /**

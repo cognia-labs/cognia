@@ -9,9 +9,9 @@ import {
 
 describe("agent overrides", () => {
   it("carries every override key, set or not", () => {
-    const picked = pickAgentOverrides({ providerId: "openai" })
+    const picked = pickAgentOverrides({ outputStyle: "default" })
     expect(Object.keys(picked).sort()).toEqual([...AGENT_OVERRIDE_FIELDS].sort())
-    expect(picked.providerId).toBe("openai")
+    expect(picked.outputStyle).toBe("default")
     expect(picked.toolFilter).toBeUndefined()
   })
 

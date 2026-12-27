@@ -21,7 +21,6 @@
 import type { Character } from "@cognia/agent-config-types"
 
 export const AGENT_OVERRIDE_FIELDS = [
-  "providerId",
   "sandboxPolicy",
   "toolFilter",
   "toolSearchRuntimeOverride",

@@ -204,6 +204,12 @@ jest.mock("@/lib/ai/agent/external/config/presets", () => ({
   isFromPreset: () => null,
 }))
 
+const mockIsStandaloneChatMode = jest.fn(() => false)
+jest.mock("@/lib/runtime/standalone-mode", () => ({
+  isStandaloneChatMode: () => mockIsStandaloneChatMode(),
+  useMobileRuntimeMode: () => undefined,
+}))
+
 // The two writers the chip goes through: a conversation's row, or the next
 // new thread's lane on the new-chat surface.
 const mockSetRuntimeRef = jest.fn()
@@ -1420,5 +1426,22 @@ describe('AgentRuntimeSelector — variant="field"', () => {
       />
     )
     expect(screen.getByTestId("agent-runtime-trigger")).toHaveTextContent("Ghost (unavailable)")
+  })
+})
+
+describe("AgentRuntimeSelector — standalone platform restriction", () => {
+  afterEach(() => {
+    mockIsStandaloneChatMode.mockReturnValue(false)
+  })
+
+  it("disables Claude Code in standalone webview without auto-overwriting a stored thread choice", () => {
+    mockIsStandaloneChatMode.mockReturnValue(true)
+    render(<AgentRuntimeSelector sessionId="desktop-synced" />)
+    const claudeRow = screen.getByTestId("runtime-builtin:claude-agent-sdk")
+    expect(claudeRow).toHaveAttribute("aria-disabled", "true")
+    expect(claudeRow).toHaveTextContent("standaloneClaudeRequiresHost")
+    // Must not trigger deleted-agent fallback repair for platformRestricted rows.
+    expect(mockSetSessionRuntimeRef).not.toHaveBeenCalled()
+    expect(mockSetRuntimeRef).not.toHaveBeenCalled()
   })
 })

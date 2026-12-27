@@ -19,6 +19,8 @@ import { MoreHorizontal, RotateCwIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { AgentDetailHeader } from "@/components/agent/external-agent/detail/agent-detail-header"
+import { ExternalAgentSandboxPolicyField } from "@/components/settings/agent/external-agent-sandbox-policy-field"
+import type { ExternalAgentProcessSandboxPolicy } from "@cognia/agent-contracts/external-agent"
 import { AgentDetailStatus } from "@/components/agent/external-agent/detail/agent-detail-status"
 import { FieldEditorDrawer } from "@/components/agent/external-agent/detail/field-editor-drawer"
 import {
@@ -105,6 +107,7 @@ type Editor =
   | "retry"
   | "connection"
   | "model"
+  | "sandbox"
 const EDITOR_FIELDS: Partial<Record<Editor, readonly (keyof ConnectionDraft)[]>> = {
   name: ["name", "description"],
   command: ["processCommand"],
@@ -304,6 +307,7 @@ function HostEditorContent({
     retry: ts("sectionRetry"),
     connection: t("connectionOptions"),
     model: tModel("model"),
+    sandbox: tManage("sandboxPolicyTitle"),
   }
   const row = (item: Editor, value: string) => (
     <MeRow
@@ -541,6 +545,9 @@ function HostEditorContent({
           })
         )}
         {row("model", config.cogniaModel?.modelId ?? t("modelNative"))}
+        {config.transport === "stdio"
+          ? row("sandbox", config.sandboxPolicy?.network ?? t("sandboxDefault"))
+          : null}
         {preset === "codex" || config.protocol === "codex-app-server"
           ? readOnly(
               ts("codexSandboxMode"),
@@ -679,6 +686,9 @@ function HostFieldDrawer({
   const [retryOnErrors, setRetryOnErrors] = useState(() =>
     (opened.config.retryConfig?.retryOnErrors ?? []).join("\n")
   )
+  const [sandboxPolicy, setSandboxPolicy] = useState<ExternalAgentProcessSandboxPolicy | undefined>(
+    opened.config.sandboxPolicy as ExternalAgentProcessSandboxPolicy | undefined
+  )
   const [errors, setErrors] = useState<DraftErrors>({})
   const [problem, setProblem] = useState<string | null>(null)
   const [refused, setRefused] = useState(false)
@@ -711,6 +721,8 @@ function HostFieldDrawer({
       patch = { ...patch, description: null } as unknown as Partial<StoredExternalAgentConfig>
     if (item === "permission")
       patch.defaultPermissionMode = effectivePermissionMode(permission, config.protocol)
+    if (item === "sandbox" && sandboxPolicy)
+      patch.sandboxPolicy = sandboxPolicy as StoredExternalAgentConfig["sandboxPolicy"]
     if (item === "retry")
       patch.retryConfig = {
         ...config.retryConfig,
@@ -840,6 +852,7 @@ function HostFieldDrawer({
         }
       />
     ),
+    sandbox: <ExternalAgentSandboxPolicyField value={sandboxPolicy} onChange={setSandboxPolicy} />,
   }
   return (
     <FieldEditorDrawer

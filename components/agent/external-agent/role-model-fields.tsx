@@ -3,7 +3,6 @@
 import { useEffect, useId, useMemo, useState } from "react"
 import { resolvePiSubagents, piSubagentSupport } from "@/lib/ai/agent/external/config/pi-subagents"
 import { useTranslations } from "next-intl"
-import { groupByProvider } from "@cognia/provider-routing/model-option-source"
 import { useSettingsStore } from "@/stores/settings"
 import { CogniaModelAccount } from "./cognia-model-picker"
 import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
@@ -19,8 +18,8 @@ import {
 } from "@/lib/ai/agent/external/config/model-slots"
 import type { TaskModelPlanRefusal } from "@/lib/ai/agent/external/config/model-plan"
 import { Surface } from "@/components/surface/surface"
-import { ProviderModelList } from "@/components/settings/provider/provider-model-list"
-import { ResponsivePicker } from "@/components/shared/responsive-picker"
+import { ModelField } from "@/components/shared/model-field"
+import { groupByProvider, type ModelProviderGroup } from "@/components/shared/model-select-rows"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import {
@@ -139,7 +138,6 @@ export function RoleModelFields({
 }) {
   const t = useTranslations("externalAgent.roleModels")
   const headingId = useId()
-  const [candidatesOpen, setCandidatesOpen] = useState(false)
   const providerSettings = useSettingsStore((state) => state.settings?.providerSettings)
   const customProviders = useSettingsStore((state) => state.settings?.customProviders)
   const subscriptions = useSubscriptionProviders()
@@ -291,49 +289,41 @@ export function RoleModelFields({
             <p className="text-xs text-muted-foreground">{t("spawnModelsDescription")}</p>
             {spawnModelsSupported ? (
               <>
-                <ResponsivePicker
-                  open={candidatesOpen}
-                  onOpenChange={setCandidatesOpen}
-                  title={t("spawnModels")}
-                  trigger={
-                    <Button type="button" variant="outline">
-                      {t("addSpawnModel")}
-                    </Button>
-                  }
-                >
-                  <ProviderModelList
-                    groups={groups}
-                    searchPlaceholder={t("search", { provider: primary.providerId })}
-                    emptyLabel={t("empty")}
-                    onSelect={(providerId, modelId) => {
-                      const current = value?.version === 2 ? (value.allowedSpawnModels ?? []) : []
-                      const defaultModel =
-                        value?.slots["subagent.default"] ?? inherited?.slots["subagent.default"]
-                      const defaultBinding =
-                        defaultModel?.kind === "cognia" ? defaultModel.binding : primary
-                      const bindings = current.length ? [...current] : [defaultBinding]
-                      const selected = {
-                        providerId,
-                        modelId,
-                        ...(providerId === primary.providerId
-                          ? { accountId: primary.accountId }
-                          : {}),
-                      }
-                      if (
-                        !bindings.some(
-                          (binding) => JSON.stringify(binding) === JSON.stringify(selected)
-                        )
+                <ModelField
+                  label={t("spawnModels")}
+                  provider={undefined}
+                  model={undefined}
+                  emptyLabel={t("addSpawnModel")}
+                  leadingGroups={groups}
+                  leadingNotice={groups.length === 0 ? t("empty") : null}
+                  hideProviderGroups
+                  onChange={(choice) => {
+                    if (!choice) return
+                    const current = value?.version === 2 ? (value.allowedSpawnModels ?? []) : []
+                    const defaultModel =
+                      value?.slots["subagent.default"] ?? inherited?.slots["subagent.default"]
+                    const defaultBinding =
+                      defaultModel?.kind === "cognia" ? defaultModel.binding : primary
+                    const bindings = current.length ? [...current] : [defaultBinding]
+                    const selected = {
+                      ...choice,
+                      ...(choice.providerId === primary.providerId
+                        ? { accountId: primary.accountId }
+                        : {}),
+                    }
+                    if (
+                      !bindings.some(
+                        (binding) => JSON.stringify(binding) === JSON.stringify(selected)
                       )
-                        bindings.push(selected)
-                      onChange({
-                        version: 2,
-                        slots: value?.slots ?? {},
-                        allowedSpawnModels: bindings,
-                      })
-                      setCandidatesOpen(false)
-                    }}
-                  />
-                </ResponsivePicker>
+                    )
+                      bindings.push(selected)
+                    onChange({
+                      version: 2,
+                      slots: value?.slots ?? {},
+                      allowedSpawnModels: bindings,
+                    })
+                  }}
+                />
                 {value?.version === 2 &&
                   value.allowedSpawnModels?.map((binding) => (
                     <div key={JSON.stringify(binding)} className="space-y-2">
@@ -435,7 +425,7 @@ function RoleModelSlotRow({
   primary: ExternalAgentCogniaModelBinding
   selection?: AgentModelSlotSelection
   layer: RoleModelLayer
-  groups: ReturnType<typeof groupByProvider>
+  groups: ModelProviderGroup[]
   /** The efforts a model accepts; the row offers the slot ladder narrowed to these. */
   effortValues?: (providerId: string, modelId: string) => readonly string[]
   subscriptionProviderId?: string
@@ -444,7 +434,8 @@ function RoleModelSlotRow({
 }) {
   const t = useTranslations("externalAgent.roleModels")
   const id = useId()
-  const [open, setOpen] = useState(false)
+  /** "A model" was chosen as the mode, and no model yet. */
+  const [choosing, setChoosing] = useState(false)
   const label = t(SLOT_LABEL_KEYS[descriptor.id])
   const mode = !selection ? UNSET : selection.kind === "inherit-primary" ? PRIMARY : MODEL
   const model = selection?.kind === "cognia" ? selection : undefined
@@ -462,7 +453,7 @@ function RoleModelSlotRow({
       },
       ...(model?.reasoningEffort ? { reasoningEffort: model.reasoningEffort } : {}),
     })
-    setOpen(false)
+    setChoosing(false)
   }
   return (
     <div className="space-y-2" data-testid={`role-model-slot-${descriptor.id}`}>
@@ -471,17 +462,23 @@ function RoleModelSlotRow({
         <p className="text-muted-foreground text-xs">{t(KIND_HINT_KEYS[descriptor.kind])}</p>
       </div>
       <Select
-        value={mode}
+        value={choosing ? MODEL : mode}
         onValueChange={(next) => {
+          setChoosing(next === MODEL && !model)
           if (next === UNSET) onChange(undefined)
           else if (next === PRIMARY) onChange({ kind: "inherit-primary" })
-          else if (!model) setOpen(true)
         }}
       >
         <SelectTrigger id={id} aria-label={t("modeLabel", { slot: label })}>
           <SelectValue />
         </SelectTrigger>
-        <SelectContent>
+        <SelectContent
+          // The field that opens below would take the focus going back to this
+          // select as leaving it, and close.
+          onCloseAutoFocus={(event) => {
+            if (choosing) event.preventDefault()
+          }}
+        >
           <SelectItem value={UNSET}>
             {t(layer === "subagent" ? "modes.inherit" : "modes.primary")}
           </SelectItem>
@@ -489,31 +486,19 @@ function RoleModelSlotRow({
           <SelectItem value={MODEL}>{t("modes.model")}</SelectItem>
         </SelectContent>
       </Select>
-      {(mode === MODEL || open) && (
-        <ResponsivePicker
-          open={open}
-          onOpenChange={setOpen}
-          title={t("modelLabel", { slot: label })}
-          trigger={
-            <Button
-              type="button"
-              variant="outline"
-              className="w-full justify-start"
-              aria-label={t("modelLabel", { slot: label })}
-            >
-              {model ? `${model.binding.providerId} / ${model.binding.modelId}` : t("choose")}
-            </Button>
-          }
-        >
-          <ProviderModelList
-            groups={groups}
-            activeProviderId={model?.binding.providerId}
-            activeModelId={model?.binding.modelId}
-            searchPlaceholder={t("search", { provider: primary.providerId })}
-            emptyLabel={t("empty")}
-            onSelect={pick}
-          />
-        </ResponsivePicker>
+      {(model || choosing) && (
+        <ModelField
+          label={t("modelLabel", { slot: label })}
+          provider={model?.binding.providerId}
+          model={model?.binding.modelId}
+          emptyLabel={t("choose")}
+          required
+          defaultOpen={choosing}
+          leadingGroups={groups}
+          leadingNotice={groups.length === 0 ? t("empty") : null}
+          hideProviderGroups
+          onChange={(choice) => choice && pick(choice.providerId, choice.modelId)}
+        />
       )}
       {model && subscriptionProviderId && (
         <CogniaModelAccount

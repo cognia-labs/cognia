@@ -27,8 +27,14 @@ import {
   aiSdkMinimalAvailableIn,
   hostStateActionOfferedHere,
 } from "@/lib/sync/host-state-offered-actions"
-import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
-import { isCliHost, isHeadlessHost } from "@/lib/platform/detect"
+import {
+  getActiveRuntimeTargetContext,
+  getRuntimeTargetContextRevision,
+  getRuntimeTargetScopeKey,
+  subscribeRuntimeTargetContext,
+} from "@/lib/runtime/runtime-target-context"
+import { isStandaloneWebviewExecution } from "@/lib/runtime/standalone-webview"
+import { useSettingsStore } from "@/stores/settings/settings-store"
 import { appPresetIds } from "@/lib/agent/composition/app-preset-catalog"
 import { selectionFromLegacyModeId } from "@/lib/agent/composition/legacy-mode-mapping"
 
@@ -242,10 +248,35 @@ export function sessionComposition(
   return session?.composition ?? cached ?? state.defaultComposition
 }
 
-/** The builtin lane a thread falls back to: the device's builtin pick, else Claude Code. */
+/** The builtin lane a thread falls back to: the device's builtin pick, else Claude Code (or AI SDK on standalone). */
 export function fallbackBuiltinRuntimeRef(): BuiltinRuntimeRef {
+  if (isStandaloneWebviewExecution()) return builtinRuntimeRef("ai-sdk")
   const ref = useAgentRuntimeStore.getState().runtimeRef
   return ref.kind === "builtin" ? ref : builtinRuntimeRef("claude-agent-sdk")
+}
+
+/**
+ * Resolve the effective runtime ref for the current execution shell.
+ *
+ * On a standalone browser/mobile webview with no sidecar or paired Host, an
+ * inherited or legacy (unset) `claude-agent-sdk` defaults to `ai-sdk`, while
+ * an explicitly stored thread choice (`explicitThreadChoice === true`) keeps
+ * its stored intent so the UI can explain why it is unavailable and offer an
+ * explicit switch or reconnect without overwriting synced data.
+ */
+export function resolveEffectiveRuntimeRef(
+  ref: AgentRuntimeRef,
+  options?: { explicitThreadChoice?: boolean }
+): AgentRuntimeRef {
+  if (
+    !options?.explicitThreadChoice &&
+    ref.kind === "builtin" &&
+    ref.engine === "claude-agent-sdk" &&
+    isStandaloneWebviewExecution()
+  ) {
+    return builtinRuntimeRef("ai-sdk")
+  }
+  return ref
 }
 
 /**
@@ -286,11 +317,60 @@ export async function newThreadRuntimeChoice(
       composition: state.defaultComposition,
     }
   }
+  const startRevision = currentProbeRevisionKey()
   // Nobody picked yet: ask the device, and show the answer as the default
   // from now on without counting it as a pick.
   const runtimeRef = builtinRuntimeRef(await detect())
-  useAgentRuntimeStore.setState({ runtimeRef })
-  return { runtimeRef, composition: state.defaultComposition }
+  // Recheck explicit user picks and target/credential switches after await so a
+  // slow probe never overwrites a newer explicit choice or another account's state.
+  const latest = useAgentRuntimeStore.getState()
+  if (latest.runtimeRefChosen || (projectId && latest.projectRuntimeRefs[projectId])) {
+    return {
+      runtimeRef: selectNewThreadRuntimeRef(latest, projectId),
+      composition: latest.defaultComposition,
+    }
+  }
+  if (currentProbeRevisionKey() === startRevision) {
+    useAgentRuntimeStore.setState({ runtimeRef })
+  }
+  return { runtimeRef, composition: latest.defaultComposition }
+}
+
+interface PositiveProbeCache {
+  revisionKey: string
+}
+
+let positiveProbeCache: PositiveProbeCache | null = null
+let manualProbeInvalidation = 0
+let inFlightHydration: { revisionKey: string; promise: Promise<BuiltinEngine> } | null = null
+
+subscribeRuntimeTargetContext(() => {
+  positiveProbeCache = null
+})
+
+function anthropicCredentialFingerprint(): string {
+  const settings = useSettingsStore.getState().settings
+  const anthropic = settings?.providerSettings?.anthropic
+  return JSON.stringify([
+    anthropic?.enabled ?? null,
+    Boolean(anthropic?.apiKey?.trim()),
+    anthropic?.baseURL ?? null,
+    settings?.mobileRuntimeMode ?? null,
+  ])
+}
+
+function currentProbeRevisionKey(): string {
+  return `${getRuntimeTargetScopeKey()}|${getRuntimeTargetContextRevision()}|${manualProbeInvalidation}|${anthropicCredentialFingerprint()}`
+}
+
+/**
+ * Invalidate any cached positive Claude Code probe (for example on lock,
+ * sign-out, subscription change, or provider credential update).
+ */
+export function invalidatePreferredFirstEngine(): void {
+  manualProbeInvalidation += 1
+  positiveProbeCache = null
+  inFlightHydration = null
 }
 
 /**
@@ -298,52 +378,88 @@ export async function newThreadRuntimeChoice(
  * provider or a CC Switch relay, or an active Anthropic account (a reused
  * Claude Code login or one added in Settings). A device that cannot tell (a
  * paired client, whose Host runs the turn) keeps Claude Code, the primary
- * engine. A sign-in found once is remembered for the process; a missing one is
- * asked again next time, so a login made later counts.
+ * engine, without latching a positive cache entry so a transient desktop probe
+ * failure is retried rather than permanently frozen.
  *
  * A standalone webview (a plain browser with no Companion target, or a phone
- * in standalone mode) is not a device that cannot tell: it has no sidecar for
- * Claude Code to run in, and its turns run on its own Cognia loop whatever it
- * is signed in to. Naming Claude Code there would route a non-Anthropic
- * provider's turn to the desktop gateway, which a webview cannot reach.
+ * in standalone mode) has no sidecar for Claude Code to run in, and its turns
+ * run on its own Cognia loop whatever it is signed in to.
  */
 export async function preferredFirstEngine(): Promise<BuiltinEngine> {
-  if (await turnsRunInThisWebview()) return "ai-sdk"
-  if (signedIn) return "claude-agent-sdk"
-  const engine = await detectFirstEngine()
-  if (engine === "claude-agent-sdk") signedIn = true
-  return engine
+  if (isStandaloneWebviewExecution()) return "ai-sdk"
+  const revisionKey = currentProbeRevisionKey()
+  if (positiveProbeCache?.revisionKey === revisionKey) return "claude-agent-sdk"
+  const result = await detectFirstEngine()
+  if (
+    result.engine === "claude-agent-sdk" &&
+    result.confirmed &&
+    currentProbeRevisionKey() === revisionKey
+  ) {
+    positiveProbeCache = { revisionKey }
+  }
+  return result.engine
 }
 
-let signedIn = false
-
 /**
- * The standalone predicate `resolveSendOptions` uses: the CLI resolves to the
- * `web` platform but runs its turns in a sidecar, and the headless Node backend is a
- * host, so neither counts.
+ * Project the derived default built-in engine into `useAgentRuntimeStore` on
+ * app/Welcome hydration so Welcome and `startNewSession` agree before the
+ * first turn is sent. Leaves `runtimeRefChosen` untouched (false) and never
+ * overwrites a user pick or stale target revision.
  */
-async function turnsRunInThisWebview(): Promise<boolean> {
-  if (isHeadlessHost() || isCliHost()) return false
-  const { isStandaloneChatMode } = await import("@/lib/runtime/standalone-mode")
-  return isStandaloneChatMode()
+export async function hydratePreferredFirstEngine(
+  detect: () => Promise<BuiltinEngine> = preferredFirstEngine
+): Promise<BuiltinEngine | null> {
+  const initial = useAgentRuntimeStore.getState()
+  if (initial.runtimeRefChosen) return null
+  if (isStandaloneWebviewExecution()) {
+    const nextRef = builtinRuntimeRef("ai-sdk")
+    if (initial.runtimeRef.kind !== "builtin" || initial.runtimeRef.engine !== "ai-sdk") {
+      useAgentRuntimeStore.setState({ runtimeRef: nextRef })
+    }
+    return "ai-sdk"
+  }
+  const revisionKey = currentProbeRevisionKey()
+  if (inFlightHydration?.revisionKey === revisionKey && detect === preferredFirstEngine) {
+    return inFlightHydration.promise
+  }
+  const run = (async () => {
+    const engine = await detect()
+    const latest = useAgentRuntimeStore.getState()
+    if (!latest.runtimeRefChosen && currentProbeRevisionKey() === revisionKey) {
+      const nextRef = builtinRuntimeRef(engine)
+      if (latest.runtimeRef.kind !== "builtin" || latest.runtimeRef.engine !== engine) {
+        useAgentRuntimeStore.setState({ runtimeRef: nextRef })
+      }
+    }
+    return engine
+  })()
+  if (detect === preferredFirstEngine) {
+    inFlightHydration = { revisionKey, promise: run }
+    void run.finally(() => {
+      if (inFlightHydration?.promise === run) inFlightHydration = null
+    })
+  }
+  return run
 }
 
 /** Forget a remembered sign-in. For tests. */
 export function resetPreferredFirstEngine(): void {
-  signedIn = false
+  invalidatePreferredFirstEngine()
 }
 
-async function detectFirstEngine(): Promise<BuiltinEngine> {
+async function detectFirstEngine(): Promise<{ engine: BuiltinEngine; confirmed: boolean }> {
   try {
     const [{ getActiveAccount }, { hasClaudeCodeKey }] = await Promise.all([
       import("@/lib/subscription/core/transport"),
       import("@/lib/ai/agent/execution/account-environment"),
     ])
     // With no settings passed, the check reads the hydrated settings store.
-    if (hasClaudeCodeKey()) return "claude-agent-sdk"
+    if (hasClaudeCodeKey()) return { engine: "claude-agent-sdk", confirmed: true }
     const active = await getActiveAccount("anthropic")
-    return active.activeAccountId ? "claude-agent-sdk" : "ai-sdk"
+    return active.activeAccountId
+      ? { engine: "claude-agent-sdk", confirmed: true }
+      : { engine: "ai-sdk", confirmed: true }
   } catch {
-    return "claude-agent-sdk"
+    return { engine: "claude-agent-sdk", confirmed: false }
   }
 }

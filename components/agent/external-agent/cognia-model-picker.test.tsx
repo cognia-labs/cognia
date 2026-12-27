@@ -69,33 +69,22 @@ jest.mock("@/lib/subscription/core/hooks", () => ({
     return { accounts, loading: false }
   },
 }))
-jest.mock("@/components/shared/responsive-picker", () => ({
-  ResponsivePicker: ({
-    trigger,
-    children,
+jest.mock("@/components/shared/model-field", () => ({
+  ModelField: ({
+    leadingGroups,
+    onChange,
   }: {
-    trigger: React.ReactNode
-    children: React.ReactNode
+    leadingGroups: Array<{ providerId: string; models: Array<{ id: string }> }>
+    onChange: (choice: { providerId: string; modelId: string }) => void
   }) => (
     <div>
-      {trigger}
-      {children}
-    </div>
-  ),
-}))
-jest.mock("@/components/settings/provider/provider-model-list", () => ({
-  ProviderModelList: ({
-    groups,
-    onSelect,
-  }: {
-    groups: { providerId: string; models: string[] }[]
-    onSelect: (provider: string, model: string) => void
-  }) => (
-    <div>
-      {groups.flatMap((group) =>
-        group.models.map((model) => (
-          <button key={model} onClick={() => onSelect(group.providerId, model)}>
-            {model}
+      {leadingGroups.flatMap(({ providerId, models }) =>
+        models.map(({ id: modelId }) => (
+          <button
+            key={`${providerId}/${modelId}`}
+            onClick={() => onChange({ providerId, modelId })}
+          >
+            {modelId}
           </button>
         ))
       )}

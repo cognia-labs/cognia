@@ -13,7 +13,7 @@ import {
 } from "@/lib/artifacts/agent-tools"
 import type { BuiltInToolName } from "./tool"
 import { projectHistoryToolEntries } from "@/lib/memory/project-history-tool"
-import { buildPetManifestEntries } from "@/lib/pet/agent-tools"
+import { buildPetManifestEntries, PET_TOOL_NAMES } from "@/lib/pet/agent-tools"
 import { contributedToolPluginId } from "@/lib/ai/agent/execution/contributions/tool-contributions"
 import { buildMediaManifestEntries } from "@/lib/media/agent-tools"
 import retrievalModule from "@/lib/retrieval/module"
@@ -67,9 +67,7 @@ describe("declared project-history tool names", () => {
   })
 })
 
-// The pet arm, restated the same way. `pet_show` went in with an
-// implementation, and this keeps it that way.
-const DECLARED_PET_TOOLS = ["pet_show"] as const satisfies readonly BuiltInToolName[]
+const DECLARED_PET_TOOLS = PET_TOOL_NAMES satisfies readonly BuiltInToolName[]
 
 describe("declared pet tool names", () => {
   it("match the tools actually shipped in the manifest", () => {

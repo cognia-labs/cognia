@@ -275,15 +275,21 @@ describe("AgentProfile — side column", () => {
   it("lists where it came from, its models and its working directory", () => {
     renderProfile({
       agent: agent({
-        modelRouting: { execute: "exec-model", plan: "plan-model", utility: "util-model" },
+        providerId: "openai",
+        modelRouting: {
+          execute: "exec-model",
+          plan: "plan-model",
+          planProviderId: "anthropic",
+          utility: "util-model",
+        },
         workingDir: "/repo",
       }),
     })
     const facts = screen.getByTestId("agent-facts")
     expect(facts).toHaveTextContent("Created by you")
-    expect(facts).toHaveTextContent("exec-model")
-    expect(facts).toHaveTextContent("plan-model")
-    expect(facts).toHaveTextContent("util-model")
+    expect(facts).toHaveTextContent("exec-model · OpenAI")
+    expect(facts).toHaveTextContent("plan-model · Anthropic")
+    expect(facts).toHaveTextContent("util-model · OpenAI")
     expect(facts).toHaveTextContent("/repo")
     expect(facts).toHaveTextContent("Follows the app")
   })
