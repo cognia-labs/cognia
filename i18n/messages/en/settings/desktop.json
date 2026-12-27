@@ -90,7 +90,7 @@
       "unknown": "Could not check",
       "notApplicable": "Not required"
     },
-    "ocrAvailable": "OCR fallback is available. Screen Recording is opened or requested only after your action.",
+    "ocrAvailable": "When an app does not share its text, Cognia can recognize it on screen after you drag a box around it. A flat drag along a single line is not enough. For that, set a shortcut for “Capture a screen region into the conversation” under Global shortcuts. Screen Recording is opened or requested only after your action.",
     "ocrUnavailable": "OCR fallback is unavailable; accessible text selection still works.",
     "shortcutScope": "Selection shortcut scope",
     "shortcutActive": "Active",

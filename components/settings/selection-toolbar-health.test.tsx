@@ -83,6 +83,15 @@ it("lists every shortcut that could not be registered with its reason", () => {
   expect(screen.getByRole("listitem")).toHaveTextContent("Alt+Shift+1 already registered")
 })
 
+// The hint tells which drag starts recognition and what to use for one line (ST18).
+it.each([
+  [true, "ocrAvailable"],
+  [false, "ocrUnavailable"],
+])("explains screen recognition when it is available: %s", (ocrAvailable, hint) => {
+  renderHealth({ ocrAvailable })
+  expect(screen.getByText(hint)).toBeInTheDocument()
+})
+
 it("says when website rules cannot apply and offers the whole app instead", () => {
   const { onExcludeApp } = renderHealth({
     lastSource: { app: "Preview", siteAvailable: false },
