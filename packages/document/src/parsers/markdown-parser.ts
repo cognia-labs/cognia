@@ -4,56 +4,27 @@
  */
 
 import { getDocumentLogger } from "../runtime-adapters"
+import type {
+  MarkdownSection,
+  MarkdownParseResult,
+  TaskItem,
+  MathBlock,
+  Footnote,
+  AdmonitionType,
+  Admonition,
+} from "../types"
+
+export type {
+  MarkdownSection,
+  MarkdownParseResult,
+  TaskItem,
+  MathBlock,
+  Footnote,
+  AdmonitionType,
+  Admonition,
+} from "../types"
 
 const log = getDocumentLogger()
-
-export interface MarkdownSection {
-  level: number
-  title: string
-  content: string
-  startLine: number
-  endLine: number
-}
-
-export interface MarkdownParseResult {
-  title?: string
-  content: string
-  sections: MarkdownSection[]
-  frontmatter?: Record<string, unknown>
-  links: { text: string; url: string }[]
-  codeBlocks: { language: string; code: string }[]
-  images: { alt: string; url: string }[]
-  taskLists: TaskItem[]
-  mathBlocks: MathBlock[]
-  footnotes: Footnote[]
-  admonitions: Admonition[]
-}
-
-export interface TaskItem {
-  text: string
-  checked: boolean
-  line: number
-}
-
-export interface MathBlock {
-  content: string
-  displayMode: boolean
-  line: number
-}
-
-export interface Footnote {
-  id: string
-  content: string
-}
-
-export type AdmonitionType =
-  "note" | "tip" | "warning" | "caution" | "important" | "info" | "danger" | "abstract"
-
-export interface Admonition {
-  type: AdmonitionType
-  title?: string
-  content: string
-}
 
 type YamlParser = ((source: string) => unknown) | null | undefined
 let cachedYamlParser: YamlParser

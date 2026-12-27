@@ -4,28 +4,9 @@
  */
 
 import { decodeHtmlEntities, formatTitleAuthorEmbeddableContent } from "./xml-tree"
+import type { EPUBParseResult, EPUBChapter, EPUBMetadata } from "../types"
 
-export interface EPUBParseResult {
-  text: string
-  chapterCount: number
-  chapters: EPUBChapter[]
-  metadata: EPUBMetadata
-}
-
-export interface EPUBChapter {
-  id: string
-  href: string
-  title?: string
-  text: string
-}
-
-export interface EPUBMetadata {
-  title?: string
-  author?: string
-  language?: string
-  publisher?: string
-  identifier?: string
-}
+export type { EPUBParseResult, EPUBChapter, EPUBMetadata } from "../types"
 
 /**
  * Parse EPUB data from ArrayBuffer.

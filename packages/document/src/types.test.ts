@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from "node:fs"
+import { join } from "node:path"
 import {
   DOCUMENT_TYPE_VALUES,
   KNOWLEDGE_FILE_TYPE_VALUES,
@@ -8,6 +10,25 @@ import {
 } from "./types"
 
 describe("document package types", () => {
+  it("keeps parser result declarations owned by the shared document contract", () => {
+    function declarations(file: string) {
+      const source = readFileSync(join(__dirname, file), "utf8")
+      return Array.from(source.matchAll(/^export (?:interface|type) (\w+)/gm), ([, name]) => name)
+    }
+
+    const shared = new Set(declarations("types.ts"))
+    expect(shared).toContain("PDFParseResult")
+    expect(shared).not.toContain("DocumentChunk")
+    const duplicates = readdirSync(join(__dirname, "parsers"))
+      .filter((file) => file.endsWith("-parser.ts"))
+      .flatMap((file) =>
+        declarations(join("parsers", file))
+          .filter((name) => shared.has(name))
+          .map((name) => `${file}: ${name}`)
+      )
+    expect(duplicates).toEqual([])
+  })
+
   it("keeps the local document type registry complete", () => {
     expect(DOCUMENT_TYPE_VALUES).toEqual([
       "markdown",

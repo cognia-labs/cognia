@@ -5,49 +5,27 @@
  */
 
 import { isTauri } from "../runtime-adapters"
-import type { ParseDiagnostic, PdfTextItem } from "../types"
+import type {
+  ParseDiagnostic,
+  PDFParseResult,
+  PDFPage,
+  PDFMetadata,
+  PDFOutlineItem,
+  PDFAnnotation,
+} from "../types"
 
-export type { PdfTextItem }
+export type {
+  PDFParseResult,
+  PDFPage,
+  PDFMetadata,
+  PDFOutlineItem,
+  PDFAnnotation,
+  PdfTextItem,
+} from "../types"
 
 /** Below this many trimmed chars the text layer is considered sparse
  *  (mirrors the 16-char heuristic in `lib/ocr/pdf-router`). */
 const SPARSE_TEXT_THRESHOLD = 16
-
-export interface PDFParseResult {
-  text: string
-  pageCount: number
-  pages: PDFPage[]
-  metadata: PDFMetadata
-  outline?: PDFOutlineItem[]
-  annotations?: PDFAnnotation[]
-  /** Parser-level diagnostics (e.g. native-parse fallback) merged into
-   *  `ProcessedDocument.parseDiagnostics` by the document processor. */
-  diagnostics?: ParseDiagnostic[]
-  /** Which reader produced it: the native (Tauri) parser or pdf.js. */
-  engine?: "native-pdf" | "pdfjs"
-}
-
-export interface PDFPage {
-  pageNumber: number
-  text: string
-  width: number
-  height: number
-  /** Spatial text items — only present on the native (Tauri liteparse) path. */
-  items?: PdfTextItem[]
-  /** True when the per-page/document item cap dropped this page's items. */
-  itemsTruncated?: boolean
-}
-
-export interface PDFMetadata {
-  title?: string
-  author?: string
-  subject?: string
-  keywords?: string
-  creator?: string
-  producer?: string
-  creationDate?: Date
-  modificationDate?: Date
-}
 
 export interface PDFParseOptions {
   signal?: AbortSignal
@@ -56,19 +34,6 @@ export interface PDFParseOptions {
   endPage?: number
   extractOutline?: boolean
   extractAnnotations?: boolean
-}
-
-export interface PDFOutlineItem {
-  title: string
-  pageNumber?: number
-  children: PDFOutlineItem[]
-}
-
-export interface PDFAnnotation {
-  type: string
-  content: string
-  pageNumber: number
-  rect?: { x: number; y: number; width: number; height: number }
 }
 
 /** Reuse one worker configuration for bookmarks and full text extraction. */

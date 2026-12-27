@@ -6,65 +6,32 @@
 
 import { formatStoredNumber, htmlTables, sheetHasHeaderRow } from "../document-tables"
 import { DEFAULT_DOCUMENT_LIMITS, DocumentBudget } from "../limits"
-import type { DocumentTable } from "../types"
+import type {
+  WordParseResult,
+  WordMessage,
+  WordImage,
+  WordMetadata,
+  WordHeading,
+  ExcelParseResult,
+  ExcelSheet,
+  ExcelSheetStats,
+} from "../types"
 
-export interface WordParseResult {
-  text: string
-  html: string
-  messages: WordMessage[]
-  images: WordImage[]
-  metadata?: WordMetadata
-  headings?: WordHeading[]
-  /** The document's tables as typed grids, merged cells as spans. */
-  tables?: DocumentTable[]
-}
-
-export interface WordMessage {
-  type: "warning" | "error"
-  message: string
-}
-
-export interface WordImage {
-  contentType: string
-  base64: string
-}
-
-export interface WordMetadata {
-  title?: string
-  author?: string
-  lastModifiedBy?: string
-  created?: Date
-  modified?: Date
-  revision?: number
-  description?: string
-  subject?: string
-  keywords?: string
-}
-
-export interface WordHeading {
-  level: number
-  text: string
-}
+export type {
+  WordParseResult,
+  WordMessage,
+  WordImage,
+  WordMetadata,
+  WordHeading,
+  ExcelParseResult,
+  ExcelSheet,
+  ExcelSheetStats,
+} from "../types"
 
 export interface WordParseOptions {
   extractImages?: boolean
   styleMap?: string[]
   extractMetadata?: boolean
-}
-
-export interface ExcelParseResult {
-  text: string
-  sheets: ExcelSheet[]
-  sheetNames: string[]
-  sheetStats?: ExcelSheetStats[]
-}
-
-export interface ExcelSheet {
-  name: string
-  data: (string | number | boolean | null)[][]
-  rowCount: number
-  columnCount: number
-  mergedCells?: string[]
 }
 
 export interface ExcelCell {
@@ -75,15 +42,6 @@ export interface ExcelCell {
 export interface ExcelParseOptions {
   /** Cells the whole workbook may expand into (defaults to `DEFAULT_DOCUMENT_LIMITS`). */
   maxExpandedCells?: number
-}
-
-export interface ExcelSheetStats {
-  name: string
-  rowCount: number
-  columnCount: number
-  mergedCellCount: number
-  emptyRate: number
-  columnTypes: Record<number, "string" | "number" | "date" | "boolean" | "mixed">
 }
 
 /**

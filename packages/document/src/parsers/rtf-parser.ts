@@ -2,15 +2,9 @@
  * RTF Parser - Extract readable text from Rich Text Format content.
  */
 
-export interface RTFParseResult {
-  text: string
-  metadata: RTFMetadata
-}
+import type { RTFParseResult } from "../types"
 
-export interface RTFMetadata {
-  charset?: string
-  controlWordCount: number
-}
+export type { RTFParseResult, RTFMetadata } from "../types"
 
 /**
  * Parse RTF text content.

@@ -2,36 +2,9 @@
  * Code Parser - Extract structure and content from code files
  */
 
-export interface CodeFunction {
-  name: string
-  startLine: number
-  endLine: number
-  signature: string
-  docstring?: string
-}
+import type { CodeFunction, CodeClass, CodeImport, CodeParseResult } from "../types"
 
-export interface CodeClass {
-  name: string
-  startLine: number
-  endLine: number
-  methods: CodeFunction[]
-  docstring?: string
-}
-
-export interface CodeImport {
-  module: string
-  items?: string[]
-  line: number
-}
-
-export interface CodeParseResult {
-  language: string
-  imports: CodeImport[]
-  functions: CodeFunction[]
-  classes: CodeClass[]
-  comments: string[]
-  content: string
-}
+export type { CodeFunction, CodeClass, CodeImport, CodeParseResult } from "../types"
 
 /**
  * Detect programming language from file extension

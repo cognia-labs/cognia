@@ -1,3 +1,7 @@
+import type { DocumentChunk } from "@cognia/provider-embedding/chunking"
+
+export type { DocumentChunk }
+
 export const DOCUMENT_TYPE_VALUES = [
   "markdown",
   "code",
@@ -43,15 +47,6 @@ export interface DocumentMetadata {
   modifiedAt?: Date
   tags?: string[]
   [key: string]: unknown
-}
-
-export interface DocumentChunk {
-  id: string
-  content: string
-  index: number
-  startOffset: number
-  endOffset: number
-  metadata?: Record<string, unknown>
 }
 
 export interface DocumentSourceSegment {
@@ -222,6 +217,7 @@ export interface KnowledgeFile {
   size: number
   mimeType?: string
   originalSize?: number
+  /** Keep the original text in content. Use this projection only for embedding. */
   embeddableContent?: string
   structure?: DocumentStructure
   pageCount?: number
@@ -323,11 +319,14 @@ export interface PDFParseResult {
   metadata: PDFMetadata
   outline?: PDFOutlineItem[]
   annotations?: PDFAnnotation[]
+  /** Parser-level diagnostics (e.g. native-parse fallback) merged into
+   *  `ProcessedDocument.parseDiagnostics` by the document processor. */
   diagnostics?: ParseDiagnostic[]
   /** Which reader produced it: the native (Tauri) parser or pdf.js. */
   engine?: "native-pdf" | "pdfjs"
 }
 
+/** A positioned text run in PDF points and the page’s own coordinate space. */
 export interface PdfTextItem {
   text: string
   x: number
@@ -341,7 +340,9 @@ export interface PDFPage {
   text: string
   width: number
   height: number
+  /** Spatial text items — only present on the native (Tauri liteparse) path. */
   items?: PdfTextItem[]
+  /** True when the per-page/document item cap dropped this page's items. */
   itemsTruncated?: boolean
 }
 
@@ -376,6 +377,7 @@ export interface WordParseResult {
   images: WordImage[]
   metadata?: WordMetadata
   headings?: WordHeading[]
+  /** The document's tables as typed grids, merged cells as spans. */
   tables?: DocumentTable[]
 }
 

@@ -6,49 +6,21 @@
 import type { CheerioAPI } from "cheerio"
 import { htmlTable, htmlTables, tableToMarkdown } from "../document-tables"
 import { getDocumentLogger } from "../runtime-adapters"
-import type { DocumentTable } from "../types"
+import type {
+  DocumentTable,
+  HTMLParseResult,
+  HTMLHeading,
+  HTMLLink,
+  HTMLImage,
+  HTMLMetadata,
+} from "../types"
+
+export type { HTMLParseResult, HTMLHeading, HTMLLink, HTMLImage, HTMLMetadata } from "../types"
 
 const log = getDocumentLogger()
 
 interface CheerioElement {
   tagName: string
-}
-
-export interface HTMLParseResult {
-  text: string
-  title?: string
-  headings: HTMLHeading[]
-  links: HTMLLink[]
-  images: HTMLImage[]
-  metadata: HTMLMetadata
-  tables: DocumentTable[]
-}
-
-export interface HTMLHeading {
-  level: number
-  text: string
-}
-
-export interface HTMLLink {
-  text: string
-  href: string
-  isExternal: boolean
-}
-
-export interface HTMLImage {
-  src: string
-  alt: string
-  title?: string
-}
-
-export interface HTMLMetadata {
-  title?: string
-  description?: string
-  keywords?: string[]
-  author?: string
-  ogTitle?: string
-  ogDescription?: string
-  ogImage?: string
 }
 
 export interface HTMLParseOptions {

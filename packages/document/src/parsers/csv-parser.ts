@@ -3,14 +3,9 @@
  * Enhanced with type inference, column statistics, and multi-line quoted field support
  */
 
-export interface CSVParseResult {
-  text: string
-  data: string[][]
-  headers: string[]
-  rowCount: number
-  columnCount: number
-  delimiter: string
-}
+import type { CSVParseResult } from "../types"
+
+export type { CSVParseResult } from "../types"
 
 export type ColumnType = "string" | "number" | "date" | "boolean" | "mixed" | "empty"
 

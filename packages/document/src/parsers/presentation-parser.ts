@@ -15,27 +15,9 @@ import {
   textContent,
   type XmlNode,
 } from "./xml-tree"
+import type { PresentationParseResult, PresentationSlide, PresentationMetadata } from "../types"
 
-export interface PresentationParseResult {
-  text: string
-  slideCount: number
-  slides: PresentationSlide[]
-  metadata: PresentationMetadata
-}
-
-export interface PresentationSlide {
-  slideNumber: number
-  title?: string
-  text: string
-}
-
-export interface PresentationMetadata {
-  title?: string
-  author?: string
-  lastModifiedBy?: string
-  created?: Date
-  modified?: Date
-}
+export type { PresentationParseResult, PresentationSlide, PresentationMetadata } from "../types"
 
 /**
  * Parse PPTX data from ArrayBuffer.
