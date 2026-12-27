@@ -83,6 +83,17 @@ function invalidateSnapshot(): void {
   snapshot = null
 }
 
+/**
+ * A command's answer in the form the action declared: a confirmation for one
+ * that only does something, text for one whose output is shown or copied.
+ */
+function messageResult(entry: QuickActionEntry, message: string): PluginQuickActionResult {
+  const output = entry.selection?.output
+  return output === "status" || output === "none"
+    ? { kind: "status", message }
+    : { kind: "text", text: message }
+}
+
 /** Run a quick action: inline handler → command id → slash line. */
 export async function runQuickAction(
   entry: QuickActionEntry,
@@ -126,12 +137,12 @@ export async function runQuickAction(
     // own plugin's manifest commands runs it from there, under the same guard.
     const own = await getPluginHostDispatch().findManifestCommand(entry.pluginId, entry.command)
     if (own) {
-      await invokeGuardedCommand(
-        { id: own.id, pluginId: entry.pluginId, handler: () => own.execute() },
+      const answer = await invokeGuardedCommand<{ message?: string } | void>(
+        { id: own.id, pluginId: entry.pluginId, handler: () => own.execute(invocation) },
         selection ? { guardArgs: [], beforeDispatch: verify } : {},
         invocation
       )
-      return undefined
+      return answer?.message ? messageResult(entry, answer.message) : undefined
     }
     if (selection) throw new Error("Selection command is unavailable")
     return executeCommand<PluginQuickActionResult>(entry.command, invocation)
@@ -143,7 +154,7 @@ export async function runQuickAction(
     const result = selection
       ? await host.dispatchSlashCommand(line, context, { pluginId: entry.pluginId, verify })
       : await host.dispatchSlashCommand(line, context)
-    return result?.message ? { kind: "text", text: result.message } : undefined
+    return result?.message ? messageResult(entry, result.message) : undefined
   }
   loggers.plugin.warn("quick action has no dispatch target", {
     pluginId: entry.pluginId,

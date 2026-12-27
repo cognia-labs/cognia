@@ -2402,6 +2402,11 @@ export interface PluginCommandContext {
    * `$ENV:NAME` references are resolved to real values. Never persist it.
    */
   configCandidate?: Record<string, unknown>
+  /**
+   * The quick action that started this command, with the desktop selection when
+   * it came from the selection toolbar. Answer it with the result's `message`.
+   */
+  quickAction?: PluginQuickActionInvocation
 }
 
 /**

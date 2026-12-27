@@ -23,6 +23,13 @@ jest.mock("@/stores/plugin-runtime", () => ({
   },
 }))
 
+const invokePluginCommand = jest.fn()
+jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
+  getPluginLifecycleHooks: () => ({
+    invokePluginCommand: (...args: unknown[]) => invokePluginCommand(...args),
+  }),
+}))
+
 afterEach(() => installPluginHostDispatch(null))
 
 it("installs the host dispatcher into the contract seam", () => {
@@ -55,6 +62,24 @@ it("finds a plugin's own manifest command in the plugin store", async () => {
   await expect(
     hostPluginDispatch.findManifestCommand("ghost", "acme.open")
   ).resolves.toBeUndefined()
+})
+
+it("hands a selection to the owning plugin's command and returns its answer", async () => {
+  const command = await hostPluginDispatch.findManifestCommand("acme", "acme.open")
+  const invocation = { surface: "selection", selection: { candidateId: "c", text: "hi" } } as never
+  invokePluginCommand.mockResolvedValueOnce({ handled: true, message: "summary" })
+  await expect(command!.execute(invocation)).resolves.toMatchObject({ message: "summary" })
+  expect(invokePluginCommand).toHaveBeenCalledWith("acme", "open", [], { quickAction: invocation })
+  expect(execute).not.toHaveBeenCalled()
+
+  invokePluginCommand.mockResolvedValueOnce(null)
+  await expect(command!.execute(invocation)).rejects.toThrow("acme.open did not handle")
+})
+
+it("runs a manifest command started elsewhere the way the palette does", async () => {
+  const command = await hostPluginDispatch.findManifestCommand("acme", "acme.open")
+  await command!.execute()
+  expect(execute).toHaveBeenCalledTimes(1)
 })
 
 it("binds accelerators through the plugin shortcut bridge", async () => {

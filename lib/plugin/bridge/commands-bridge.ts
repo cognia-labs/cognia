@@ -33,6 +33,7 @@ import type {
   PluginCommandResult,
   PluginManifest,
   PluginManifestCommandDef,
+  PluginQuickActionInvocation,
 } from "@cognia/plugin-contract/types/plugin/plugin"
 import { isPythonBackedContribution } from "@/lib/plugin/bridge/_shared/python-backed-proxy"
 import { loggers } from "@/lib/plugin/core/logger"
@@ -54,6 +55,8 @@ export interface PythonCommandInvocation {
   characterId?: string
   /** The unsaved config under test (see `PluginCommandContext.configCandidate`). */
   configCandidate?: Record<string, unknown>
+  /** The quick action behind the command (see `PluginCommandContext.quickAction`). */
+  quickAction?: PluginQuickActionInvocation
 }
 
 /**
@@ -151,6 +154,7 @@ export function buildPythonCommandInvocation(
     ...(context?.sessionId ? { sessionId: context.sessionId } : {}),
     ...(context?.characterId ? { characterId: context.characterId } : {}),
     ...(context?.configCandidate ? { configCandidate: context.configCandidate } : {}),
+    ...(context?.quickAction ? { quickAction: context.quickAction } : {}),
   }
 }
 

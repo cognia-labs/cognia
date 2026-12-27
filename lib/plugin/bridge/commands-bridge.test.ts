@@ -115,6 +115,15 @@ describe("buildPythonCommandInvocation", () => {
     expect(
       buildPythonCommandInvocation("check", [], { configCandidate: { apiKey: "sk-1" } })
     ).toEqual({ command: "check", args: [], configCandidate: { apiKey: "sk-1" } })
+    const quickAction = {
+      surface: "selection",
+      selection: { candidateId: "c", text: "hi" },
+    } as never
+    expect(buildPythonCommandInvocation("explain", [], { quickAction })).toEqual({
+      command: "explain",
+      args: [],
+      quickAction,
+    })
   })
 
   it("carries the text as typed for commands whose argument is a body", () => {

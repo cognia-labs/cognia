@@ -23,7 +23,10 @@ it("is inert until a host installs a dispatcher", async () => {
 it("routes through the installed dispatcher, and null restores the inert default", async () => {
   const installed: PluginHostDispatch = {
     dispatchSlashCommand: jest.fn(async () => ({ message: "ran" })),
-    findManifestCommand: jest.fn(async () => ({ id: "c", execute: () => {} })),
+    findManifestCommand: jest.fn(async () => ({
+      id: "c",
+      execute: async () => ({ message: "answered" }),
+    })),
     bindPluginShortcut: jest.fn(async () => () => {}),
   }
   installPluginHostDispatch(installed)
@@ -32,6 +35,8 @@ it("routes through the installed dispatcher, and null restores the inert default
     message: "ran",
   })
   expect(installed.dispatchSlashCommand).toHaveBeenCalledWith("/x", {})
+  const command = await getPluginHostDispatch().findManifestCommand("p", "c")
+  await expect(command?.execute()).resolves.toEqual({ message: "answered" })
   installPluginHostDispatch(null)
   expect(isPluginHostDispatchInstalled()).toBe(false)
 })

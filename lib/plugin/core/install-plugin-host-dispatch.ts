@@ -19,9 +19,26 @@ export const hostPluginDispatch: PluginHostDispatch = {
   },
   async findManifestCommand(pluginId, commandId) {
     const { usePluginStore } = await import("@/stores/plugin-runtime")
-    return usePluginStore
+    const command = usePluginStore
       .getState()
-      .plugins[pluginId]?.commands?.find((command) => command.id === commandId)
+      .plugins[pluginId]?.commands?.find((candidate) => candidate.id === commandId)
+    if (!command) return undefined
+    return {
+      id: command.id,
+      async execute(invocation) {
+        if (invocation?.surface !== "selection") return void (await command.execute())
+        // Only the owner may see the selection, so no other plugin is asked.
+        const { getPluginLifecycleHooks } = await import("@/lib/plugin/messaging/hooks-system")
+        const answer = await getPluginLifecycleHooks().invokePluginCommand(
+          pluginId,
+          command.id.slice(pluginId.length + 1),
+          [],
+          { quickAction: invocation }
+        )
+        if (!answer) throw new Error(`${command.id} did not handle the selection`)
+        return answer
+      },
+    }
   },
   async bindPluginShortcut(request) {
     const { bindPluginShortcut } = await import("@/lib/plugin/shortcuts/plugin-shortcut-bridge")

@@ -8040,6 +8040,7 @@ export class PluginManager {
           ...(ctx?.characterId ? { characterId: ctx.characterId } : {}),
           ...(ctx?.signal ? { signal: ctx.signal } : {}),
           ...(ctx?.reportProgress ? { reportProgress: ctx.reportProgress } : {}),
+          ...(ctx?.quickAction ? { quickAction: ctx.quickAction } : {}),
         }
         const dispatch = () =>
           this.hooksManager.dispatchOnCommand(manifestCommand.id, argv, invocation)

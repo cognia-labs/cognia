@@ -16,13 +16,23 @@
  * Pinned by `plugin-host-dispatch.test.ts`.
  */
 
-import type { ShortcutOptions } from "../../../types/plugin"
+import type {
+  PluginCommandResult,
+  PluginQuickActionInvocation,
+  ShortcutOptions,
+} from "../../../types/plugin"
 import type { SlashCommandContext, SlashCommandResult } from "../../slash-commands/registry"
 
 /** A plugin's manifest command, as the host's plugin store holds it. */
 export interface PluginManifestCommandHandle {
   id: string
-  execute: () => void | Promise<void>
+  /**
+   * Run it. Started by a quick action, the command sees the invocation as
+   * `PluginCommandContext.quickAction` and its `message` is the answer.
+   */
+  execute: (
+    invocation?: PluginQuickActionInvocation
+  ) => Promise<Pick<PluginCommandResult, "message"> | void>
 }
 
 /** Arguments for binding an accelerator onto the host shortcut rail. */

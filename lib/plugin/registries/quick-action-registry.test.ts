@@ -200,6 +200,47 @@ describe("runQuickAction", () => {
     }
   })
 
+  it.each([
+    ["preview", { kind: "text", text: "Saved 3 notes" }],
+    ["copy", { kind: "text", text: "Saved 3 notes" }],
+    ["status", { kind: "status", message: "Saved 3 notes" }],
+    ["none", { kind: "status", message: "Saved 3 notes" }],
+  ] as const)("returns a command's message as declared %s output", async (output, expected) => {
+    const previous = getPluginHostDispatch()
+    const execute = jest.fn(async () => ({ message: "Saved 3 notes" }))
+    installPluginHostDispatch({
+      ...previous,
+      findManifestCommand: async () => ({ id: "plug-a.save", execute }),
+      dispatchSlashCommand: async () => ({ message: "Saved 3 notes" }),
+    })
+    const selection = { input: "text", output } as const
+    try {
+      registerQuickAction("plug-a", {
+        id: "manifest",
+        title: "Manifest",
+        command: "plug-a.save",
+        surfaces: ["selection"],
+        selection,
+      })
+      registerQuickAction("plug-a", {
+        id: "slash",
+        title: "Slash",
+        slash: "save",
+        surfaces: ["selection"],
+        selection,
+      })
+      await expect(
+        runQuickAction(getQuickAction("plug-a:manifest")!, selectionInvocation)
+      ).resolves.toEqual(expected)
+      expect(execute).toHaveBeenCalledWith(selectionInvocation)
+      await expect(
+        runQuickAction(getQuickAction("plug-a:slash")!, selectionInvocation)
+      ).resolves.toEqual(expected)
+    } finally {
+      installPluginHostDispatch(previous)
+    }
+  })
+
   it("counts a click once: an inline run as the action, a named target at that target (U08)", async () => {
     const records: CommandExecutionRecord[] = []
     const stop = observeCommandExecutions((record) => records.push(record))
