@@ -45,8 +45,12 @@ describe("authorityHostLiveness", () => {
     seed({ connectionState: "versionMismatch", lastConnectedAt: Date.now() })
     expect(authorityHostLiveness("host-a")).toMatchObject({ online: false })
 
-    seed({ connectionState: "degraded", lastConnectedAt: Date.now() })
-    expect(authorityHostLiveness("host-a")).toMatchObject({ online: true })
+    seed({
+      connectionState: "degraded",
+      lastConnectedAt: Date.now(),
+      lastProbe: { at: Date.now(), ok: true },
+    })
+    expect(authorityHostLiveness("host-a")).toMatchObject({ online: true, refused: false })
   })
 
   it("reports zero rather than guessing when nothing was ever exchanged", () => {

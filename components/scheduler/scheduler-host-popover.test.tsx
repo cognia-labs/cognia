@@ -127,15 +127,13 @@ describe("SchedulerHostPopover", () => {
   it("offers the timing authority when other hosts exist and persists a choice", async () => {
     const user = userEvent.setup()
     remoteState.hosts = [{ id: "h1", label: "Studio", config: { baseUrl: "https://s" } }]
-    const onConfigChange = jest.fn()
-    render(<SchedulerHostPopover onConfigChange={onConfigChange} now={() => 1_700_000_000_000} />)
+    render(<SchedulerHostPopover now={() => 1_700_000_000_000} />)
     await user.click(screen.getByTestId("scheduler-host-popover-trigger"))
     expect(await screen.findByTestId("scheduler-authority-control")).toBeInTheDocument()
     expect(screen.getByRole("combobox", { name: "Grace" })).toBeDisabled()
     await user.click(screen.getByRole("combobox", { name: "Fires on" }))
     await user.click(await screen.findByRole("option", { name: "Studio" }))
     expect(readExecutionAuthorityConfig().hostId).toBe("h1")
-    expect(onConfigChange).toHaveBeenCalledWith(expect.objectContaining({ hostId: "h1" }))
     expect(screen.getByTestId("scheduler-authority-status")).toBeInTheDocument()
   })
 })

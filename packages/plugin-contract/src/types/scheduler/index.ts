@@ -869,9 +869,16 @@ export interface ScheduledTaskPromotion {
 export type ScheduledTaskProvenance = import("../placement/item-owner").ItemProvenance
 
 export interface ScheduledTaskContactLease {
-  windowMs: number
+  /** `null` once the device turned the pause off: nothing lapses. */
+  windowMs: number | null
   /** Epoch ms on the host's own clock. */
   renewedAt: number
+  /**
+   * When the device wrote the change this answers, on the device's clock. It
+   * only orders that device's own requests: one that arrives after a newer one
+   * was applied is answered and ignored.
+   */
+  sentAt?: number
 }
 
 export interface ScheduledTask {

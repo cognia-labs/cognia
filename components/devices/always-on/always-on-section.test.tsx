@@ -19,6 +19,7 @@ jest.mock("@/lib/remote-host/migration/service", () => ({
 jest.mock("@/lib/remote-host/contact-guard", () => ({
   ...jest.requireActual("@/lib/remote-host/contact-guard"),
   setContactGuard: jest.fn(),
+  readContactGuardSafeAt: jest.fn(async () => null),
 }))
 jest.mock("@/components/ui/native-select", () => ({
   NativeSelect: ({ wrapperClassName: _w, size: _s, ...props }: Record<string, unknown>) => (
@@ -128,14 +129,13 @@ describe("AlwaysOnSection", () => {
     await waitFor(() =>
       expect(takeBack).toHaveBeenCalledWith(moved.ref, { evenIfHostUnreachable: true })
     )
-    expect(toastSuccess.mock.calls[0]?.[0]).toContain(
-      "removed the next time Mac mini can be reached"
-    )
+    // Nothing deletes it on its own: the toast has to say who does.
+    expect(toastSuccess.mock.calls[0]?.[0]).toContain("choose Finish on this page to delete it")
   })
 
   describe("pausing while out of contact", () => {
     const HOUR = 3_600_000
-    const guarded = (sentAt: number, state: "active" | "pending" = "active") => ({
+    const guarded = (sentAt: number) => ({
       ...moved,
       owner: {
         kind: "remote-host" as const,
@@ -144,7 +144,7 @@ describe("AlwaysOnSection", () => {
         remoteItemId: "t1",
         operationId: "op",
         movedAt: 1,
-        contactGuard: { windowMs: HOUR, sentAt, state },
+        contactGuard: { windowMs: HOUR, sentAt, state: "active" as const },
       },
     })
     const unreachable = async () => {
@@ -186,13 +186,44 @@ describe("AlwaysOnSection", () => {
     })
 
     it.each([
-      ["has stopped", () => guarded(Date.now() - 2 * HOUR), "will not run twice"],
-      ["is still to stop", () => guarded(Date.now()), "stops starting “Morning digest” at"],
-      ["never confirmed", () => guarded(1, "pending"), "for a while it may run in both places"],
-    ])("says what taking it back means when the copy %s", async (_case, item, text) => {
-      renderSection({ load: async () => work({ movedHere: [item()] }), requestLease: unreachable })
+      ["has stopped", () => Date.now() - 1, "will not run twice"],
+      ["is still to stop", () => Date.now() + HOUR, "stops starting “Morning digest” at"],
+      ["never confirmed", () => null, "for a while it may run in both places"],
+    ])("says what taking it back means when the copy %s", async (_case, safeAt, text) => {
+      renderSection({
+        // What the panel loaded an hour ago says it stopped long since.
+        load: async () => work({ movedHere: [guarded(Date.now() - 9 * HOUR)] }),
+        safeAt: async () => safeAt(),
+        requestLease: unreachable,
+      })
       fireEvent.click(await screen.findByTestId("always-on-take-back-t1"))
       expect(await screen.findByTestId("always-on-unreachable")).toHaveTextContent(text)
+    })
+
+    it("asks again when a renewal moved the stopping time while the dialog was open", async () => {
+      const takeBack = jest.fn(async () => ({
+        item: moved.ref,
+        operationId: "op",
+        ok: true,
+        state: "awaiting-host",
+      }))
+      let safeAt = Date.now() - 1
+      renderSection({
+        load: async () => work({ movedHere: [guarded(1)] }),
+        safeAt: async () => safeAt,
+        requestLease: unreachable,
+        takeBack,
+      })
+      fireEvent.click(await screen.findByTestId("always-on-take-back-t1"))
+      expect(await screen.findByTestId("always-on-unreachable")).toHaveTextContent("will not run")
+      safeAt = Date.now() + HOUR
+      fireEvent.click(screen.getByTestId("always-on-take-back-anyway"))
+      await waitFor(() =>
+        expect(screen.getByTestId("always-on-unreachable")).toHaveTextContent("stops starting")
+      )
+      expect(takeBack).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByTestId("always-on-take-back-anyway"))
+      await waitFor(() => expect(takeBack).toHaveBeenCalledTimes(1))
     })
   })
 

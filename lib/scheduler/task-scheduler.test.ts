@@ -113,6 +113,7 @@ jest.mock("./scheduler-db", () => ({
 // The execution cap reads the user's policy. Mocked so the suite pins the
 // ceiling instead of depending on a settings store that never resolves in a
 // node environment with no account database.
+jest.mock("@/lib/remote-host/liveness", () => ({ probeHostLiveness: jest.fn() }))
 jest.mock("./write-authority", () => ({
   loadSchedulerPolicy: jest.fn(async () => ({
     agentAutoCreate: false,
@@ -2606,6 +2607,82 @@ describe("TaskScheduler", () => {
         sched.stop()
       })
 
+      describe("following the authority on its own", () => {
+        const onceTask = () => ({
+          ...ownedTask("once"),
+          trigger: { type: "once" as const, runAt: new Date(Date.now() + 30_000) },
+          nextRunAt: new Date(Date.now() + 30_000),
+        })
+        const armed = (driver: SchedulerTimingDriver) =>
+          jest.mocked(driver.arm).mock.calls.map(([id]) => id)
+        const settle = async () => {
+          for (let i = 0; i < 50; i++) await Promise.resolve()
+        }
+
+        async function stoodDown(task: ScheduledTask) {
+          mockSchedulerDb.getTasksByStatus.mockResolvedValue([task])
+          mockSchedulerDb.getTask.mockImplementation(async (id: string) =>
+            id === task.id ? task : null
+          )
+          const restoreAuthority = await standDownToAuthority()
+          const driver = makeMockDriver()
+          const sched = createTaskScheduler(driver)
+          await sched.initialize()
+          expect(armed(driver)).toEqual([])
+          return {
+            driver,
+            async restore() {
+              sched.stop()
+              restoreAuthority()
+              mockSchedulerDb.getOverdueActiveTasks.mockResolvedValue([])
+              mockSchedulerDb.getTasksByStatus.mockResolvedValue([])
+              mockSchedulerDb.getTask.mockResolvedValue(null)
+            },
+          }
+        }
+
+        it("arms a one-time task the moment timing comes back here, whoever changed it (D03)", async () => {
+          const { driver, restore } = await stoodDown(onceTask())
+          // The device page writes the config and does nothing else.
+          const { writeExecutionAuthorityConfig } = await import("@/lib/placement/authority")
+          writeExecutionAuthorityConfig({ hostId: null, degradeAfterMs: 300_000 })
+          await settle()
+          expect(armed(driver)).toEqual(["once"])
+          await restore()
+        })
+
+        it("asks a silent authority before taking over, then arms instead of expiring (D02)", async () => {
+          const task = onceTask()
+          const { driver, restore } = await stoodDown(task)
+          const probe = jest.mocked((await import("@/lib/remote-host/liveness")).probeHostLiveness)
+          const { useRemoteHostStore, recordHostProbe } =
+            await import("@/stores/remote-host/remote-host-store")
+          let answers = true
+          probe.mockImplementation(async (hostId) => {
+            if (!answers) return recordHostProbe(hostId, { kind: "failed", error: "no route" })
+            useRemoteHostStore.setState((state) => ({
+              hosts: state.hosts.map((host) => ({ ...host, lastConnectedAt: Date.now() })),
+            }))
+            return { at: Date.now(), ok: true }
+          })
+
+          // Ten minutes with nobody asking, as after this machine slept.
+          mockSchedulerDb.getOverdueActiveTasks.mockResolvedValue([task])
+          mockSchedulerDb.advanceTaskSchedule.mockClear()
+          await jest.advanceTimersByTimeAsync(10 * 60_000)
+          expect(probe).toHaveBeenCalled()
+          expect(armed(driver)).toEqual([])
+          expect(mockSchedulerDb.advanceTaskSchedule).not.toHaveBeenCalled()
+
+          answers = false
+          await jest.advanceTimersByTimeAsync(10 * 60_000)
+          expect(armed(driver)).toContain("once")
+          expect(mockSchedulerDb.advanceTaskSchedule).not.toHaveBeenCalled()
+          probe.mockReset()
+          await restore()
+        })
+      })
+
       it("refuses a run that reaches a placeholder, and leaves a row saying where it runs", async () => {
         const executor = jest.fn().mockResolvedValue({ success: true })
         registerTaskExecutor("test", executor)
@@ -3879,7 +3956,17 @@ describe("TaskScheduler", () => {
         await expect(scheduler.setContactLease("t", "op-1", HOUR)).resolves.toBe(true)
         expect(state.row.contactLease).toEqual({ windowMs: HOUR, renewedAt: Date.now() })
         await expect(scheduler.setContactLease("t", "op-1", null)).resolves.toBe(true)
-        expect(state.row.contactLease).toBeUndefined()
+        expect(state.row.contactLease).toEqual({ windowMs: null, renewedAt: Date.now() })
+      })
+
+      it("ignores a renewal that a newer change overtook, even one that turned it off (D07)", async () => {
+        const state = stored(makePolicyTask({ id: "t", provenance }))
+        await scheduler.setContactLease("t", "op-1", 6 * HOUR, 20)
+        await expect(scheduler.setContactLease("t", "op-1", HOUR, 10)).resolves.toBe(true)
+        expect(state.row.contactLease).toMatchObject({ windowMs: 6 * HOUR, sentAt: 20 })
+        await scheduler.setContactLease("t", "op-1", null, 30)
+        await expect(scheduler.setContactLease("t", "op-1", HOUR, 25)).resolves.toBe(true)
+        expect(state.row.contactLease).toMatchObject({ windowMs: null, sentAt: 30 })
       })
 
       it("changes the guard only while the same move stands", async () => {

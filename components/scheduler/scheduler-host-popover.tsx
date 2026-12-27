@@ -13,7 +13,7 @@
  * feature header, can render the same sentence above its list.
  */
 
-import { useCallback, useSyncExternalStore } from "react"
+import { useSyncExternalStore } from "react"
 import { useTranslations } from "next-intl"
 import {
   CloudIcon,
@@ -43,7 +43,6 @@ import {
   resolveExecutionAuthority,
   subscribeExecutionAuthorityConfig,
   writeExecutionAuthorityConfig,
-  type ExecutionAuthorityConfig,
 } from "@/lib/placement/authority"
 import { cn } from "@/lib/utils"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
@@ -100,22 +99,10 @@ export function useSchedulerHostSummary(): SchedulerHostSummary {
   }
 }
 
-async function reconcileScheduler(): Promise<void> {
-  try {
-    const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
-    await getTaskScheduler().reconcileTimingAuthority()
-  } catch {
-    // The config is persisted either way; the next arm consults it. A scheduler
-    // that is not running on this host has nothing to reconcile.
-  }
-}
-
 export interface SchedulerHostPopoverProps {
   className?: string
   /** Injected in tests so a case can drive a fixed clock. */
   now?: () => number
-  /** Injected in tests; production re-arms the live scheduler. */
-  onConfigChange?: (config: ExecutionAuthorityConfig) => void | Promise<void>
 }
 
 /** The header's host status badge: suspended, only-while-open, or nothing. */
@@ -168,11 +155,7 @@ export function SchedulerHostSummaryLine({
   )
 }
 
-export function SchedulerHostPopover({
-  className,
-  now,
-  onConfigChange,
-}: SchedulerHostPopoverProps) {
+export function SchedulerHostPopover({ className, now }: SchedulerHostPopoverProps) {
   const t = useTranslations("scheduler.hostBar")
   const tAuthority = useTranslations("scheduler.authority")
   const tPopover = useTranslations("scheduler.hostPopover")
@@ -185,14 +168,6 @@ export function SchedulerHostPopover({
     subscribeExecutionAuthorityConfig,
     getExecutionAuthorityConfigSnapshot,
     getExecutionAuthorityConfigServerSnapshot
-  )
-
-  const apply = useCallback(
-    (next: ExecutionAuthorityConfig) => {
-      writeExecutionAuthorityConfig(next)
-      void (onConfigChange ? onConfigChange(next) : reconcileScheduler())
-    },
-    [onConfigChange]
   )
 
   const clock = now ?? Date.now
@@ -299,7 +274,10 @@ export function SchedulerHostPopover({
               <Select
                 value={config.hostId ?? SELF_VALUE}
                 onValueChange={(value) =>
-                  apply({ ...config, hostId: value === SELF_VALUE ? null : value })
+                  writeExecutionAuthorityConfig({
+                    ...config,
+                    hostId: value === SELF_VALUE ? null : value,
+                  })
                 }
               >
                 <SelectTrigger
@@ -331,7 +309,9 @@ export function SchedulerHostPopover({
               <Select
                 value={String(config.degradeAfterMs)}
                 disabled={config.hostId === null}
-                onValueChange={(value) => apply({ ...config, degradeAfterMs: Number(value) })}
+                onValueChange={(value) =>
+                  writeExecutionAuthorityConfig({ ...config, degradeAfterMs: Number(value) })
+                }
               >
                 <SelectTrigger
                   id="scheduler-authority-grace"

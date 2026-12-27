@@ -7,19 +7,25 @@
  * come back here without running twice. The placeholder's owner carries that:
  * the window, and the last moment a renewal may have left for the Host.
  *
- * Two orders make the answer safe rather than likely:
+ * Three rules make the answer safe rather than likely:
  *
  *   * the moment is recorded BEFORE the renewal is sent, in the same
  *     transaction that checks the task still belongs to the Host. A renewal
  *     whose answer was lost still counts, and none leaves after a take-back;
  *   * nothing is recorded until the Host has just answered a read. An
- *     unreachable Host does not push its own stopping time ahead.
+ *     unreachable Host does not push its own stopping time ahead;
+ *   * the moment is also the order. Each request carries it, the Host ignores
+ *     one that arrives after a newer one, and only the answer to the newest
+ *     counts here. A late renewal cannot put an old window back on either side.
  */
 
+import { withNamedLock } from "@/lib/locks/named-lock"
+import { isHostUnreachableError } from "@/lib/remote-host/host-unreachable"
 import {
   withManagementChannel,
   type ManagementChannelDeps,
 } from "@/lib/remote-host/management-channel"
+import { isLeaseStamp } from "@/lib/scheduler/contact-lease"
 import type { Transport } from "@/lib/tauri/transport-types"
 import type {
   ItemContactGuard,
@@ -54,26 +60,58 @@ async function scheduler() {
   return (await import("@/lib/scheduler/task-scheduler")).getTaskScheduler()
 }
 
-/** Tell the Host, and record its answer. The caller has written the intent. */
+/**
+ * The same for a task as it is stored now. A panel holds the owner it read when
+ * it opened, and every renewal since has moved the promise later.
+ */
+export async function readContactGuardSafeAt(taskId: string): Promise<number | null> {
+  return contactGuardSafeAt((await (await scheduler()).getTask(taskId))?.owner)
+}
+
+/**
+ * One writer per task, across windows: from recording an intent until the Host
+ * answered it. A renewal that started in between would read the window a change
+ * is about to replace and send it after the change.
+ */
+function withGuardLock<T>(taskId: string, work: () => Promise<T>): Promise<T> {
+  return withNamedLock(`contact-guard:${taskId}`, work, { allowInProcess: true, waitMs: 60_000 })
+}
+
+/** The stamp the Host last accepted, from its copy of the task. */
+function hostStamp(task: unknown): number {
+  const sentAt = (task as { contactLease?: { sentAt?: unknown } } | null)?.contactLease?.sentAt
+  return isLeaseStamp(sentAt) ? sentAt : 0
+}
+
+/** The next stamp: now, or just past every earlier one when a clock was set back. */
+function nextStamp(guard: ItemContactGuard | undefined, onHost: number, now: number): number {
+  return Math.max(now, (guard?.sentAt ?? 0) + 1, onHost + 1)
+}
+
+/**
+ * Tell the Host, and record its answer. The caller has written the intent,
+ * stamped `sentAt`. An answer to an intent a newer one replaced says nothing
+ * about what the Host holds now, so it changes nothing.
+ */
 async function send(
   transport: Pick<Transport, "call">,
   taskId: string,
   owner: ItemOwnerRemoteHost,
-  windowMs: number | null
+  windowMs: number | null,
+  sentAt: number
 ): Promise<void> {
   const held = await transport.call<boolean>(COMMAND, {
     taskId: owner.remoteItemId,
     operationId: owner.operationId,
     windowMs,
+    sentAt,
   })
   if (!held) throw new Error("item_not_on_host: the host no longer has this task")
   await (
     await scheduler()
   ).updateContactGuard(taskId, owner.operationId, (guard) => {
-    if (!guard) return undefined
-    if (windowMs === null) return guard.state === "clearing" ? undefined : guard
-    // A change made while this was in flight keeps its own state.
-    return guard.state === "clearing" ? guard : { ...guard, windowMs, state: "active" }
+    if (!guard || guard.sentAt !== sentAt) return guard
+    return windowMs === null ? undefined : { ...guard, windowMs, state: "active" }
   })
 }
 
@@ -95,22 +133,27 @@ export async function setContactGuard(
   if (owner?.kind !== "remote-host") throw new Error(`item_not_moved: ${taskId} runs here`)
   await withManagementChannel(
     owner.hostId,
-    async ({ transport }) => {
-      await transport.call("scheduled_task_get", { taskId: owner.remoteItemId })
-      const written = await tasks.updateContactGuard(taskId, owner.operationId, (guard) =>
-        nextIntent(guard, windowMs, now())
-      )
-      if (!written) throw new Error(`item_not_moved: ${taskId} runs here`)
-      try {
-        await send(transport, taskId, owner, windowMs)
-      } catch (error) {
-        if (isUnknownCommand(error)) {
-          await tasks.updateContactGuard(taskId, owner.operationId, () => undefined)
-          throw new Error("contact_guard_unsupported: update the host first")
+    ({ transport }) =>
+      withGuardLock(taskId, async () => {
+        const onHost = hostStamp(
+          await transport.call("scheduled_task_get", { taskId: owner.remoteItemId })
+        )
+        let sentAt = 0
+        const written = await tasks.updateContactGuard(taskId, owner.operationId, (guard) => {
+          sentAt = nextStamp(guard, onHost, now())
+          return nextIntent(guard, windowMs, sentAt)
+        })
+        if (!written) throw new Error(`item_not_moved: ${taskId} runs here`)
+        try {
+          await send(transport, taskId, owner, windowMs, sentAt)
+        } catch (error) {
+          if (isUnknownCommand(error)) {
+            await tasks.updateContactGuard(taskId, owner.operationId, () => undefined)
+            throw new Error("contact_guard_unsupported: update the host first")
+          }
+          throw error
         }
-        throw error
-      }
-    },
+      }),
     deps.channel
   )
 }
@@ -118,14 +161,14 @@ export async function setContactGuard(
 function nextIntent(
   guard: ItemContactGuard | undefined,
   windowMs: number | null,
-  now: number
+  sentAt: number
 ): ItemContactGuard | undefined {
   // From here on the Host may already have dropped its lease.
-  if (windowMs === null) return guard && { ...guard, state: "clearing" }
+  if (windowMs === null) return guard && { ...guard, sentAt, state: "clearing" }
   // Until the Host answers, either window may be the one it holds.
   if (guard?.state === "active")
-    return { windowMs: Math.max(guard.windowMs, windowMs), sentAt: now, state: "active" }
-  return { windowMs, sentAt: now, state: "pending" }
+    return { windowMs: Math.max(guard.windowMs, windowMs), sentAt, state: "active" }
+  return { windowMs, sentAt, state: "pending" }
 }
 
 function isUnknownCommand(error: unknown): boolean {
@@ -148,30 +191,44 @@ export async function renewContactGuards(deps: ContactGuardDeps = {}): Promise<v
     group.push({ task, owner: task.owner })
     byHost.set(task.owner.hostId, group)
   }
+
+  /** `false` when the Host could not be reached, so asking about the rest is pointless. */
+  const renew = async (
+    transport: Pick<Transport, "call">,
+    taskId: string,
+    owner: ItemOwnerRemoteHost
+  ): Promise<boolean> => {
+    let onHost = 0
+    try {
+      onHost = hostStamp(await transport.call("scheduled_task_get", { taskId: owner.remoteItemId }))
+    } catch (error) {
+      if (isHostUnreachableError(error)) return false
+      // The Host answered, only not about this task. That is contact enough for
+      // its lease, and says nothing about the tasks after it.
+    }
+    const current = await tasks.updateContactGuard(
+      taskId,
+      owner.operationId,
+      (guard) => guard && { ...guard, sentAt: nextStamp(guard, onHost, now()) }
+    )
+    const guard = current?.contactGuard
+    if (guard) {
+      const windowMs = guard.state === "clearing" ? null : guard.windowMs
+      await send(transport, taskId, owner, windowMs, guard.sentAt).catch(() => undefined)
+    }
+    return true
+  }
+
   await Promise.allSettled(
     [...byHost].map(([hostId, guarded]) =>
       withManagementChannel(
         hostId,
         async ({ transport }) => {
           for (const { task, owner } of guarded) {
-            try {
-              await transport.call("scheduled_task_get", { taskId: owner.remoteItemId })
-            } catch {
-              return
-            }
-            const current = await tasks.updateContactGuard(
-              task.id,
-              owner.operationId,
-              (guard) => guard && (guard.state === "clearing" ? guard : { ...guard, sentAt: now() })
-            )
-            const guard = current?.contactGuard
-            if (!guard) continue
-            await send(
-              transport,
-              task.id,
-              owner,
-              guard.state === "clearing" ? null : guard.windowMs
-            ).catch(() => undefined)
+            const answered = await withGuardLock(task.id, () =>
+              renew(transport, task.id, owner)
+            ).catch(() => true)
+            if (!answered) return
           }
         },
         deps.channel

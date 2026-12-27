@@ -117,6 +117,7 @@ import { authorityHostLiveness } from "@/lib/placement/authority-host"
 import {
   readExecutionAuthorityConfig,
   resolveExecutionAuthority,
+  subscribeExecutionAuthorityConfig,
   type AuthorityDecision as ExecutionAuthorityDecision,
 } from "@/lib/placement/authority"
 import {
@@ -895,20 +896,48 @@ class TaskSchedulerImpl {
 
   /** Cached so a per-tick authority check does not re-read storage each time. */
   private authorityAnnouncedFor: string | null = null
+  /** Whether unpinned tasks were this host's to fire when they were last armed. */
+  private armedAsHostAuthority: boolean | null = null
+  private authorityQuestion: Promise<void> | null = null
+  private stopFollowingAuthority: (() => void) | null = null
 
   private resolveHostAuthority(): ExecutionAuthorityDecision {
     try {
       const config = readExecutionAuthorityConfig()
       if (!config.hostId) return { isAuthority: true, degraded: false, authorityHostId: null }
-      return resolveExecutionAuthority({
+      const decision = resolveExecutionAuthority({
         config,
         authorityLiveness: authorityHostLiveness(config.hostId),
         now: Date.now(),
       })
+      if (decision.unconfirmed) this.askAuthority(config.hostId)
+      return decision
     } catch {
       // A broken authority config must never stop every schedule on this host.
       return { isAuthority: true, degraded: false, authorityHostId: null }
     }
+  }
+
+  /**
+   * Ask an authority nobody has heard from whether it is there, then act on
+   * the answer. The slots that came due meanwhile were left alone, so a miss
+   * arms and fires them here.
+   */
+  private askAuthority(hostId: string): void {
+    this.authorityQuestion ??= import("@/lib/remote-host/liveness")
+      .then(({ probeHostLiveness }) => probeHostLiveness(hostId))
+      .then(() => this.followHostAuthority())
+      .catch((error) => log.warn("Could not ask the timing authority:", error))
+      .finally(() => {
+        this.authorityQuestion = null
+      })
+  }
+
+  /** Rearm when who fires unpinned tasks is no longer who it was when they were armed. */
+  private async followHostAuthority(): Promise<void> {
+    if (this.armedAsHostAuthority === null) return
+    if (this.resolveHostAuthority().isAuthority === this.armedAsHostAuthority) return
+    await this.reconcileTimingAuthority()
   }
 
   private async announceDegradedAuthority(
@@ -1024,6 +1053,12 @@ class TaskSchedulerImpl {
       // Start periodic check for missed tasks (belt-and-suspenders in both
       // modes — the executeTask concurrency guard prevents double-fire).
       this.startPeriodicCheck()
+
+      this.stopFollowingAuthority ??= subscribeExecutionAuthorityConfig(() => {
+        void this.reconcileTimingAuthority().catch((error) =>
+          log.error("Error applying the timing authority:", error)
+        )
+      })
 
       // Start auto-cleanup for old executions (runs every 24 hours)
       this.startAutoCleanup()
@@ -1177,6 +1212,7 @@ class TaskSchedulerImpl {
    */
   private async scheduleAllActiveTasks(version: number = this.lifecycleVersion): Promise<void> {
     if (version !== this.lifecycleVersion) return
+    this.armedAsHostAuthority = this.resolveHostAuthority().isAuthority
     // Boot reconcile & pending-start recovery (retried on subsequent ticks if
     // a transient DB error hits during boot; see `runBootRecoveryIfNeeded`).
     await this.runBootRecoveryIfNeeded(version)
@@ -1646,8 +1682,9 @@ class TaskSchedulerImpl {
    * `scheduleTask` consults the authority when it arms, so a *new* task always
    * lands on the right host. Tasks armed before the operator handed authority
    * elsewhere were already in the driver, and nothing disarmed them — the host
-   * that just stood down would still fire the next occurrence. The Scheduled
-   * Tasks host surface calls this the moment it writes the config; the fire-time
+   * that just stood down would still fire the next occurrence. The scheduler
+   * calls this itself whenever the config changes, on any surface and in any
+   * window, and when the authority stops or starts answering; the fire-time
    * gate in `handleTaskDue` is the backstop for a driver we cannot disarm.
    */
   async reconcileTimingAuthority(): Promise<void> {
@@ -1892,6 +1929,10 @@ class TaskSchedulerImpl {
       await this.runBootRecoveryIfNeeded(version)
       if (version !== this.lifecycleVersion || !this.driverReady) return
     }
+    // Before judging anything missed: a slot this host left to the authority is
+    // armed again when it takes over, not expired for having no timer.
+    await this.followHostAuthority()
+    if (version !== this.lifecycleVersion || !this.driverReady) return
     const now = new Date()
     const tasks = await schedulerDb.getOverdueActiveTasks(now)
     for (const task of tasks) {
@@ -2256,6 +2297,10 @@ class TaskSchedulerImpl {
       document.removeEventListener("visibilitychange", this.visibilityHandler)
       this.visibilityHandler = null
     }
+
+    this.stopFollowingAuthority?.()
+    this.stopFollowingAuthority = null
+    this.armedAsHostAuthority = null
 
     // Tear down the timing driver (clears its timers / leader election /
     // event listener) and forget armed ids.
@@ -3068,17 +3113,29 @@ class TaskSchedulerImpl {
    * Set, renew or clear (`null`) the contact lease of a task a device moved
    * here (ADR-0275). Only the move that brought it may; `false` when this host
    * holds no such task. Not an edit: nothing is rearmed or announced.
+   *
+   * `sentAt` orders the device's own requests. A renewal overtaken by a change
+   * of window must not put the old one back, so it is answered as held and
+   * changes nothing.
    */
   async setContactLease(
     taskId: string,
     operationId: string,
-    windowMs: number | null
+    windowMs: number | null,
+    sentAt?: number
   ): Promise<boolean> {
     const updated = await schedulerDb.mutateTask(taskId, (current) => {
-      const { provenance } = current
+      const { provenance, contactLease } = current
       if (provenance?.kind !== "migration" || provenance.operationId !== operationId) return null
+      if (sentAt !== undefined && sentAt < (contactLease?.sentAt ?? 0)) {
+        return { updatedAt: current.updatedAt }
+      }
       return {
-        contactLease: windowMs === null ? undefined : { windowMs, renewedAt: Date.now() },
+        contactLease: {
+          windowMs,
+          renewedAt: Date.now(),
+          ...(sentAt === undefined ? {} : { sentAt }),
+        },
         updatedAt: current.updatedAt,
       }
     })

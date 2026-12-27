@@ -18584,7 +18584,7 @@
       "takeBack": {
         "action": "收回",
         "anyway": "仍然收回",
-        "awaitingHost": "“{label}”已重新在本设备运行。{host} 上的副本仍在，会在下次连上 {host} 时删除。",
+        "awaitingHost": "“{label}”已重新在本设备运行。{host} 上的副本仍在。等 {host} 重新连上后，请在本页点“完成”来删除它。",
         "keepOnHost": "留在主机上",
         "stoppedBody": "你可以不经过 {host} 直接收回“{label}”。{host} 失联已足够久，它的副本已不再启动，因此任务不会重复运行。此前已经开始的那次运行可能仍在收尾。",
         "stopsAtBody": "如果一直失联，{host} 会在 {when} 停止启动“{label}”。在那之后收回，任务不会重复运行。如果现在收回，到那时之前它可能在两边同时运行。",
@@ -75240,7 +75240,6 @@
           "requireHostReady": "要求目标主机在线兼容",
           "title": "生产晋升门禁"
         },
-        "promotionStale": "检查期间，版本、生产环境或晋升条件发生了变化，因此没有发布。请重试。",
         "publish": "发布",
         "publishStaging": "发布到 Staging",
         "publishVersion": "发布此版本",

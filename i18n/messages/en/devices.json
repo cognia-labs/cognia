@@ -710,7 +710,7 @@
     },
     "takeBack": {
       "action": "Take back",
-      "awaitingHost": "“{label}” runs on this device again. {host} still has its copy; it is removed the next time {host} can be reached.",
+      "awaitingHost": "“{label}” runs on this device again. {host} still has its copy. When {host} can be reached again, choose Finish on this page to delete it.",
       "unreachableTitle": "{host} cannot be reached",
       "unreachableBody": "You can take “{label}” back without {host}. It runs on this device from now on, but {host} keeps running its copy until it can be told to stop, so for a while it may run in both places.",
       "keepOnHost": "Leave it on the host",

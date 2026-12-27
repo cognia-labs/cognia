@@ -710,7 +710,7 @@
     },
     "takeBack": {
       "action": "收回",
-      "awaitingHost": "“{label}”已重新在本设备运行。{host} 上的副本仍在，会在下次连上 {host} 时删除。",
+      "awaitingHost": "“{label}”已重新在本设备运行。{host} 上的副本仍在。等 {host} 重新连上后，请在本页点“完成”来删除它。",
       "unreachableTitle": "无法连接 {host}",
       "unreachableBody": "可以在不经过 {host} 的情况下收回“{label}”。它会从现在起在本设备运行，但 {host} 在收到停止通知前会继续运行它的副本，因此一段时间内可能两边都在运行。",
       "keepOnHost": "留在主机上",

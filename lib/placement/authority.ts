@@ -19,9 +19,17 @@
  *   * **configured but unreachable ⇒ run locally and say so.** Silence would
  *     mean a team's cron simply stops the day the authority laptop is closed,
  *     with nothing anywhere explaining why.
+ *
+ * Unreachable means asked and unanswered. Evidence that is merely old says
+ * nothing about the authority: this machine may have been asleep, or its window
+ * hidden, while the authority ran every slot. Taking over on that would run
+ * each due task twice, so such a decision comes back `unconfirmed` and the
+ * scheduler asks the authority before it acts.
  */
 
-import { isPlaceable, type PlacementLiveness } from "./liveness"
+import type { HostEvidence } from "@/lib/remote-host/host-evidence"
+
+import { isPlaceable } from "./liveness"
 
 const STORAGE_KEY = "cognia-execution-authority-v1"
 
@@ -56,12 +64,24 @@ export interface AuthorityDecision {
   authorityHostId: string | null
   /** How long the authority has been unreachable, when degraded. */
   unreachableForMs?: number
+  /**
+   * The authority has been silent past the grace period but nobody has asked
+   * it lately. This host stands down until someone does.
+   */
+  unconfirmed?: true
 }
+
+/**
+ * How long one unanswered probe counts. Longer than the prober's longest wait
+ * between attempts (`HOST_LIVENESS_MAX_BACKOFF_MS`), so an authority that stays
+ * gone stays confirmed gone, and a miss from before this machine slept does not.
+ */
+export const AUTHORITY_MISS_TTL_MS = 15 * 60_000
 
 export interface AuthorityInput {
   config: ExecutionAuthorityConfig
   /** Liveness of the configured authority, or `null` when it is not known here. */
-  authorityLiveness: PlacementLiveness | null
+  authorityLiveness: HostEvidence | null
   now: number
 }
 
@@ -90,6 +110,11 @@ export function resolveExecutionAuthority(input: AuthorityInput): AuthorityDecis
   if (unreachableForMs < input.config.degradeAfterMs) {
     // Still inside the grace window — a sleeping laptop is not a failover.
     return { isAuthority: false, degraded: false, authorityHostId: hostId, unreachableForMs }
+  }
+  const { missedAt, refused } = input.authorityLiveness
+  const asked = missedAt !== undefined && input.now - missedAt <= AUTHORITY_MISS_TTL_MS
+  if (!asked && !refused) {
+    return { isAuthority: false, degraded: false, authorityHostId: hostId, unconfirmed: true }
   }
   return { isAuthority: true, degraded: true, authorityHostId: hostId, unreachableForMs }
 }

@@ -387,20 +387,47 @@ describe("paired browsers (ADR-0154)", () => {
 
 describe("remote host liveness", () => {
   /**
-   * The store only reports `ready` after authentication and both capability
-   * probes succeed, so the transport is demonstrably open. Judging that
-   * against `lastConnectedAt` would report a freshly-activated host as offline
-   * while it is answering calls.
+   * Activation writes `ready` once and nothing takes it back, so it cannot
+   * outrank the host's answers: the scheduler reads those, and the two must
+   * not disagree about one machine.
    */
-  it("treats a ready host as present even before it records a connection time", () => {
-    const rows = buildDeviceRows(
-      input({
-        remoteHosts: [host({ connectionState: "ready", lastConnectedAt: undefined })],
-      })
-    )
-    const row = find(rows, "host:h1")
-    expect(row.liveness.source).toBe("socket")
-    expect(row.reachability).toBe("online")
+  it("stops calling a ready host online once it no longer answers", () => {
+    const at = (overrides: Partial<RemoteHostInput>) =>
+      find(
+        buildDeviceRows(
+          input({
+            activeHostId: "h1",
+            remoteHosts: [host({ connectionState: "ready", ...overrides })],
+          })
+        ),
+        "host:h1"
+      ).reachability
+    expect(at({ lastConnectedAt: NOW - 60_000 })).toBe("online")
+    expect(at({ lastConnectedAt: NOW - 120_000 })).not.toBe("online")
+    expect(
+      at({ lastConnectedAt: NOW - 60_000, lastProbe: { at: NOW - 1_000, ok: false } })
+    ).not.toBe("online")
+  })
+
+  it("trusts a host that is asked every five minutes for longer than one asked every minute", () => {
+    const at = (alwaysOn: boolean) =>
+      find(
+        buildDeviceRows(
+          input({
+            remoteHosts: [
+              host({
+                connectionState: "disconnected",
+                alwaysOn,
+                lastConnectedAt: NOW - 290_000,
+                lastProbe: { at: NOW - 290_000, ok: true },
+              }),
+            ],
+          })
+        ),
+        "host:h1"
+      ).reachability
+    expect(at(false)).toBe("online")
+    expect(at(true)).not.toBe("online")
   })
 
   it("ages a host that is not ready against its last evidence", () => {

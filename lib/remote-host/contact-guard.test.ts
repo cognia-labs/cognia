@@ -36,6 +36,7 @@ import {
   CONTACT_GUARD_MARGIN_MS,
   CONTACT_RENEWAL_INTERVAL_MS,
   contactGuardSafeAt,
+  readContactGuardSafeAt,
   renewContactGuards,
   setContactGuard,
   startContactGuardLoop,
@@ -67,6 +68,10 @@ function host(lease: () => unknown = () => true) {
   )
 }
 
+const flush = async () => {
+  for (let i = 0; i < 20; i++) await Promise.resolve()
+}
+
 beforeEach(() => {
   rows.clear()
   call.mockReset()
@@ -83,7 +88,7 @@ describe("setContactGuard", () => {
     })
     await setContactGuard("t", HOUR, { now })
     expect(leaseCalls()).toEqual([
-      ["h", LEASE, { taskId: "t", operationId: "op-t", windowMs: HOUR }],
+      ["h", LEASE, { taskId: "t", operationId: "op-t", windowMs: HOUR, sentAt: NOW }],
     ])
     expect(guardOf()?.state).toBe("active")
     expect(contactGuardSafeAt(rows.get("t")?.owner)).toBe(NOW + HOUR + CONTACT_GUARD_MARGIN_MS)
@@ -126,8 +131,78 @@ describe("setContactGuard", () => {
   })
 })
 
+/**
+ * D07. The Host took a one-hour renewal, then the user's six hours, and the
+ * renewal's answer came last. The placeholder went back to one hour while the
+ * Host held six, so it promised the task had stopped five hours early.
+ */
+describe("a renewal and a change of window at once", () => {
+  /** A Host that applies requests in the order it gets them, as the scheduler does. */
+  function orderedHost() {
+    const held = { windowMs: null as number | null, sentAt: 0 }
+    const apply = (args: { windowMs: number | null; sentAt: number }) => {
+      if (args.sentAt >= held.sentAt) Object.assign(held, args)
+      return true
+    }
+    return { held, apply }
+  }
+
+  it("lets the change wait for the renewal, so the last word is the user's", async () => {
+    seed("t", { windowMs: HOUR, sentAt: 1, state: "active" })
+    const { held, apply } = orderedHost()
+    let answerRenewal!: () => void
+    const renewalAnswered = new Promise<void>((resolve) => (answerRenewal = resolve))
+    const sent: unknown[] = []
+    call.mockImplementation(async (_host: string, command: string, args: never) => {
+      if (command !== LEASE) return {}
+      sent.push((args as { windowMs: number }).windowMs)
+      const answer = apply(args)
+      if (sent.length === 1) await renewalAnswered
+      return answer
+    })
+    const renewal = renewContactGuards({ now })
+    await flush()
+    const change = setContactGuard("t", 6 * HOUR, { now })
+    await flush()
+    expect(sent).toEqual([HOUR])
+    answerRenewal()
+    await Promise.all([renewal, change])
+    expect(held.windowMs).toBe(6 * HOUR)
+    expect(guardOf()).toMatchObject({ windowMs: 6 * HOUR, state: "active" })
+  })
+
+  it("stamps each request past the last, even when this device's clock went back", async () => {
+    seed("t", { windowMs: HOUR, sentAt: NOW + HOUR, state: "active" })
+    await setContactGuard("t", 6 * HOUR, { now })
+    await renewContactGuards({ now })
+    expect(leaseCalls().map(([, , args]) => args.sentAt)).toEqual([NOW + HOUR + 1, NOW + HOUR + 2])
+  })
+
+  it("stamps past what the Host accepted before the guard was turned off", async () => {
+    seed("t")
+    call.mockImplementation(async (_host: string, command: string) =>
+      command === LEASE ? true : { contactLease: { windowMs: null, renewedAt: 1, sentAt: NOW + 5 } }
+    )
+    await setContactGuard("t", HOUR, { now })
+    expect(leaseCalls()[0]?.[2]).toMatchObject({ sentAt: NOW + 6 })
+  })
+})
+
 describe("renewContactGuards", () => {
   const active = { windowMs: HOUR, sentAt: 1, state: "active" as const }
+
+  it("renews the rest when the Host cannot read one of the tasks", async () => {
+    seed("broken", active)
+    seed("fine", active)
+    call.mockImplementation(async (_host: string, command: string, args: { taskId: string }) => {
+      if (command === LEASE) return true
+      if (args.taskId === "broken") throw new Error("payload could not be decoded")
+      return {}
+    })
+    await renewContactGuards({ now })
+    expect(guardOf("broken")?.sentAt).toBe(NOW)
+    expect(guardOf("fine")?.sentAt).toBe(NOW)
+  })
 
   it("does not push the stopping time ahead while the Host is unreachable", async () => {
     seed("t", active)
@@ -177,6 +252,13 @@ describe("renewContactGuards", () => {
     expect(guardOf("a")?.sentAt).toBe(1)
     expect(guardOf("b")?.sentAt).toBe(NOW)
   })
+})
+
+it("reads the promise from the task as it is stored now", async () => {
+  seed("t", { windowMs: HOUR, sentAt: 1, state: "active" })
+  await renewContactGuards({ now })
+  await expect(readContactGuardSafeAt("t")).resolves.toBe(NOW + HOUR + CONTACT_GUARD_MARGIN_MS)
+  await expect(readContactGuardSafeAt("gone")).resolves.toBeNull()
 })
 
 it("keeps renewing while the window is hidden, until stopped", async () => {

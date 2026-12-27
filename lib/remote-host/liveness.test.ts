@@ -9,9 +9,10 @@ import {
   acquireManagementChannel,
   MANAGEMENT_CHANNEL_IDLE_MS,
 } from "./management-channel"
+import { writeExecutionAuthorityConfig } from "@/lib/placement/authority"
+
+import { HOST_BACKGROUND_LIVENESS_INTERVAL_MS, HOST_LIVENESS_INTERVAL_MS } from "./host-evidence"
 import {
-  HOST_BACKGROUND_LIVENESS_INTERVAL_MS,
-  HOST_LIVENESS_INTERVAL_MS,
   HOST_LIVENESS_MAX_BACKOFF_MS,
   hostsToProbe,
   nextProbeDelay,
@@ -68,6 +69,7 @@ function channelAnswering(call: Transport["call"]) {
 beforeEach(() => {
   __resetManagementChannelsForTests()
   useRemoteHostStore.setState({ hosts: [host()], activeHostId: null })
+  writeExecutionAuthorityConfig({ hostId: null, degradeAfterMs: 300_000 })
 })
 
 describe("probeHostLiveness", () => {
@@ -135,24 +137,34 @@ describe("probeHostLiveness", () => {
 })
 
 describe("hostsToProbe", () => {
-  it("skips the routed host and revoked ones", () => {
-    const hosts = [
-      host({ id: "a" }),
-      host({ id: "b" }),
-      host({ id: "c", connectionState: "revoked" }),
-    ]
-    expect(hostsToProbe({ hosts, activeHostId: "b" }).map((h) => h.id)).toEqual(["a"])
+  const hosts = [
+    host({ id: "a" }),
+    host({ id: "b" }),
+    host({ id: "c", connectionState: "revoked" }),
+  ]
+  const ids = (options?: Parameters<typeof hostsToProbe>[1]) =>
+    hostsToProbe({ hosts }, options).map((h) => h.id)
+
+  it("skips revoked hosts only", () => {
+    expect(ids()).toEqual(["a", "b"])
+  })
+
+  it("keeps asking the timing authority while the window is hidden (D02)", () => {
+    expect(ids({ hidden: true, authorityHostId: "b" })).toEqual(["b"])
+    expect(ids({ hidden: true, authorityHostId: null })).toEqual([])
   })
 })
 
 describe("nextProbeDelay", () => {
   it("probes every minute while answered, and backs off to a ceiling when not", () => {
-    expect(nextProbeDelay(0)).toBe(HOST_LIVENESS_INTERVAL_MS)
-    expect(nextProbeDelay(1)).toBe(HOST_LIVENESS_INTERVAL_MS * 2)
-    expect(nextProbeDelay(2)).toBe(HOST_LIVENESS_INTERVAL_MS * 4)
-    expect(nextProbeDelay(20)).toBe(HOST_LIVENESS_MAX_BACKOFF_MS)
-    expect(nextProbeDelay(0, { alwaysOn: false })).toBe(HOST_BACKGROUND_LIVENESS_INTERVAL_MS)
-    expect(nextProbeDelay(0, { alwaysOn: false })).toBeGreaterThan(MANAGEMENT_CHANNEL_IDLE_MS)
+    const watched = { closelyWatched: true }
+    expect(nextProbeDelay(0, watched)).toBe(HOST_LIVENESS_INTERVAL_MS)
+    expect(nextProbeDelay(1, watched)).toBe(HOST_LIVENESS_INTERVAL_MS * 2)
+    expect(nextProbeDelay(2, watched)).toBe(HOST_LIVENESS_INTERVAL_MS * 4)
+    expect(nextProbeDelay(20, watched)).toBe(HOST_LIVENESS_MAX_BACKOFF_MS)
+    const background = nextProbeDelay(0, { closelyWatched: false })
+    expect(background).toBe(HOST_BACKGROUND_LIVENESS_INTERVAL_MS)
+    expect(background).toBeGreaterThan(MANAGEMENT_CHANNEL_IDLE_MS)
   })
 })
 
@@ -221,11 +233,31 @@ describe("startHostLivenessLoop", () => {
     expect(probe).toHaveBeenCalledTimes(1)
   })
 
-  it("does not probe the host the desktop is routing to", async () => {
-    useRemoteHostStore.setState({ hosts: [host()], activeHostId: "h1" })
-    const probe = jest.fn()
-    startHostLivenessLoop({ probe, now: () => NOW, ...manual() })
+  /** How many probes a host gets over ten minutes of 15-second ticks. */
+  async function probesInTenMinutes(state: Partial<RemoteHost>, activeHostId: string | null) {
+    useRemoteHostStore.setState({ hosts: [host(state)], activeHostId })
+    let now = NOW
+    const timer = manual()
+    const probe = jest.fn(async () => ({ at: now, ok: true }))
+    const stop = startHostLivenessLoop({ probe, now: () => now, ...timer })
     await flush()
-    expect(probe).not.toHaveBeenCalled()
+    for (; now < NOW + 600_000;) {
+      now += 15_000
+      timer.tick()
+      await flush()
+    }
+    stop()
+    return probe.mock.calls.length
+  }
+
+  it("asks a host paired without `alwaysOn` every five minutes, not every minute (D06)", async () => {
+    await expect(probesInTenMinutes({ alwaysOn: undefined }, null)).resolves.toBe(3)
+    await expect(probesInTenMinutes({ alwaysOn: true }, null)).resolves.toBe(11)
+  })
+
+  it("asks the routed host and the timing authority every minute (D02)", async () => {
+    await expect(probesInTenMinutes({ alwaysOn: undefined }, "h1")).resolves.toBe(11)
+    writeExecutionAuthorityConfig({ hostId: "h1", degradeAfterMs: 300_000 })
+    await expect(probesInTenMinutes({ alwaysOn: undefined }, null)).resolves.toBe(11)
   })
 })

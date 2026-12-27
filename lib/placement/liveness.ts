@@ -36,6 +36,11 @@ export interface PlacementLiveness {
   /** Epoch ms of the most recent evidence. */
   lastSeenAt: number
   source: LivenessSource
+  /**
+   * How long this evidence stays good, when its peer is asked less often than
+   * the default window allows for. Absent means {@link DEFAULT_LIVENESS_TTL_MS}.
+   */
+  ttlMs?: number
 }
 
 export interface LivenessPolicy {
@@ -59,7 +64,7 @@ export function isPlaceable(
   if (liveness.source === "local") return true
   if (!liveness.online) return false
   if (liveness.source === "socket") return true
-  const ttlMs = policy.ttlMs ?? DEFAULT_LIVENESS_TTL_MS
+  const ttlMs = policy.ttlMs ?? liveness.ttlMs ?? DEFAULT_LIVENESS_TTL_MS
   if (!Number.isFinite(liveness.lastSeenAt) || liveness.lastSeenAt <= 0) {
     return policy.trustUnknownTimestamps === true
   }

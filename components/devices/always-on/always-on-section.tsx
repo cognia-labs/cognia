@@ -10,7 +10,8 @@
  *  * **Stopped short.** A move or take-back that was interrupted is resumed
  *    from the step its journal recorded, under the same operation id, so
  *    nothing is created twice. A take-back that went ahead without the host
- *    finishes here once the host can be reached.
+ *    waits here until a person finishes it: deleting the host's copy needs the
+ *    same approval as any other write there.
  *  * **Move work here.** Opens the guided flow.
  *
  * Every host write needs the one admin lease `useMigrationLease` holds. When
@@ -42,7 +43,7 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { contactGuardSafeAt, setContactGuard } from "@/lib/remote-host/contact-guard"
+import { readContactGuardSafeAt, setContactGuard } from "@/lib/remote-host/contact-guard"
 import { useAlwaysOnWork } from "@/hooks/remote-host/use-always-on-work"
 import { useMigrationLease } from "@/hooks/remote-host/use-migration-lease"
 import type { ItemMigrationRow } from "@/lib/db/item-migrations"
@@ -68,6 +69,7 @@ export interface AlwaysOnSectionDeps {
   resume?: typeof resumeMove
   finish?: typeof finishPendingTakeBack
   setGuard?: typeof setContactGuard
+  safeAt?: typeof readContactGuardSafeAt
   dialog?: MoveWorkDialogDeps
 }
 
@@ -101,7 +103,7 @@ export function AlwaysOnSection({
   const [unreachable, setUnreachable] = useState<{
     item: AlwaysOnItem
     error: string
-    /** When the host's copy has certainly stopped, if it was told to; see `contactGuardSafeAt`. */
+    /** When the host's copy has certainly stopped, if it was told to; read when the dialog opens. */
     safeAt: number | null
     askedAt: number
   } | null>(null)
@@ -123,7 +125,7 @@ export function AlwaysOnSection({
   const withLease = async (
     key: string,
     act: (adminLease: string) => Promise<void>,
-    onNoHost?: (error: string) => void
+    onNoHost?: (error: string) => void | Promise<void>
   ): Promise<void> => {
     setBusyKey(key)
     try {
@@ -131,7 +133,7 @@ export function AlwaysOnSection({
       try {
         token = await lease.acquire()
       } catch (cause) {
-        if (onNoHost) onNoHost(message(cause))
+        if (onNoHost) await onNoHost(message(cause))
         else toast.error(message(cause))
         return
       }
@@ -149,20 +151,34 @@ export function AlwaysOnSection({
     }
   }
 
+  // Not the owner this panel loaded: renewals sent since have moved it later.
+  const stoppingTime = (item: AlwaysOnItem): Promise<number | null> =>
+    item.ref.kind === "scheduled-task"
+      ? (deps.safeAt ?? readContactGuardSafeAt)(item.ref.id)
+      : Promise.resolve(null)
+
   const takeBackNow = (item: AlwaysOnItem) =>
     withLease(
       `${item.ref.kind}:${item.ref.id}`,
       async (adminLease) => report(item.label, await takeBack(item.ref, { adminLease })),
-      (error) =>
+      async (error) =>
         setUnreachable({
           item,
           error,
-          safeAt: contactGuardSafeAt(item.owner),
+          safeAt: await stoppingTime(item),
           askedAt: Date.now(),
         })
     )
 
-  const takeBackWithoutHost = async (item: AlwaysOnItem) => {
+  const takeBackWithoutHost = async (asked: NonNullable<typeof unreachable>) => {
+    const { item } = asked
+    const safeAt = await stoppingTime(item)
+    if (safeAt !== asked.safeAt) {
+      // The host was reached while the dialog was open. Ask again with the
+      // time that holds now instead of acting on the one shown.
+      setUnreachable({ ...asked, safeAt, askedAt: Date.now() })
+      return
+    }
     setUnreachable(null)
     setBusyKey(`${item.ref.kind}:${item.ref.id}`)
     try {
@@ -399,7 +415,11 @@ export function AlwaysOnSection({
           <AlertDialogFooter>
             <AlertDialogCancel>{t("takeBack.keepOnHost")}</AlertDialogCancel>
             <AlertDialogAction
-              onClick={() => unreachable && void takeBackWithoutHost(unreachable.item)}
+              onClick={(event) => {
+                // Stays open until the stopping time was read again.
+                event.preventDefault()
+                if (unreachable) void takeBackWithoutHost(unreachable)
+              }}
               data-testid="always-on-take-back-anyway"
             >
               {t("takeBack.anyway")}

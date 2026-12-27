@@ -229,9 +229,23 @@ describe("scheduled_task_contact_lease", () => {
     await expect(call(3_600_000)).resolves.toBe(true)
     await expect(call(null)).resolves.toBe(true)
     expect(scheduler.setContactLease.mock.calls).toEqual([
-      ["t1", "op-1", 3_600_000],
-      ["t1", "op-1", null],
+      ["t1", "op-1", 3_600_000, undefined],
+      ["t1", "op-1", null, undefined],
     ])
+  })
+
+  it("passes the device's stamp on, and refuses one that orders nothing", async () => {
+    scheduler.setContactLease.mockResolvedValue(true)
+    const stamped = (sentAt: unknown) =>
+      dispatchScheduledTaskRpc("scheduled_task_contact_lease", {
+        taskId: "t1",
+        operationId: "op-1",
+        windowMs: 3_600_000,
+        sentAt,
+      })
+    await stamped(42)
+    expect(scheduler.setContactLease).toHaveBeenCalledWith("t1", "op-1", 3_600_000, 42)
+    await expect(stamped("42")).rejects.toThrow("sentAt")
   })
 
   it.each([undefined, 0, 1_000, Infinity, "3600000"])("refuses the window %p", async (windowMs) => {

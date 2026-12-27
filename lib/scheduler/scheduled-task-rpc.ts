@@ -5,7 +5,7 @@ import type {
   TaskFilter,
   UpdateScheduledTaskInput,
 } from "@/types/scheduler"
-import { isContactWindow } from "./contact-lease"
+import { isContactWindow, isLeaseStamp } from "./contact-lease"
 import { schedulerDb, type TaskRunCounts } from "./scheduler-db"
 import { getTaskScheduler } from "./task-scheduler"
 
@@ -187,14 +187,18 @@ export async function dispatchScheduledTaskRpc(
     case "scheduled_task_resume":
       return scheduler.resumeTask(stringField(payload, "taskId"))
     case "scheduled_task_contact_lease": {
-      const { windowMs } = payload
+      const { windowMs, sentAt } = payload
       if (windowMs !== null && !isContactWindow(windowMs)) {
         throw new Error("windowMs must be null or a supported contact window")
+      }
+      if (sentAt !== undefined && !isLeaseStamp(sentAt)) {
+        throw new Error("sentAt must be epoch milliseconds")
       }
       return scheduler.setContactLease(
         stringField(payload, "taskId"),
         stringField(payload, "operationId"),
-        windowMs
+        windowMs,
+        sentAt
       )
     }
     case "scheduled_task_run_now":

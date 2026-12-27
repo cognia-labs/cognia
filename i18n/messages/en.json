@@ -18584,7 +18584,7 @@
       "takeBack": {
         "action": "Take back",
         "anyway": "Take back anyway",
-        "awaitingHost": "“{label}” runs on this device again. {host} still has its copy; it is removed the next time {host} can be reached.",
+        "awaitingHost": "“{label}” runs on this device again. {host} still has its copy. When {host} can be reached again, choose Finish on this page to delete it.",
         "keepOnHost": "Leave it on the host",
         "stoppedBody": "You can take “{label}” back without {host}. {host} has been out of contact long enough that its copy has stopped starting, so the task will not run twice. A run that had already started may still be finishing.",
         "stopsAtBody": "{host} stops starting “{label}” at {when} if it stays out of contact. Take it back after that and it does not run twice. If you take it back now, it may run in both places until then.",
@@ -75240,7 +75240,6 @@
           "requireHostReady": "Require target Host ready",
           "title": "Production promotion gates"
         },
-        "promotionStale": "The version, production or the promotion gate changed while it was being checked. Nothing was published. Try again.",
         "publish": "Publish",
         "publishStaging": "Publish to staging",
         "publishVersion": "Publish this version",

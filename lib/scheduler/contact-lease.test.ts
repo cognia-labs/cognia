@@ -31,6 +31,9 @@ it("reads back a stored lease, and a damaged one as lapsed", () => {
   const lease = { windowMs: HOUR, renewedAt: NOW }
   expect(parseStoredContactLease(JSON.stringify(lease))).toEqual(lease)
   expect(parseStoredContactLease(undefined)).toBeUndefined()
+  const off = { windowMs: null, renewedAt: NOW, sentAt: 7 }
+  expect(parseStoredContactLease(JSON.stringify(off))).toEqual(off)
+  expect(contactLeaseLapsed(off, NOW + 1_000 * HOUR)).toBe(false)
   for (const bad of ["{", "null", '{"windowMs":1}'])
     expect(contactLeaseLapsed(parseStoredContactLease(bad), NOW)).toBe(true)
 })

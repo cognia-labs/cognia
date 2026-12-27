@@ -10,13 +10,13 @@ import {
   __resetExecutionAuthorityConfigForTests,
   type ExecutionAuthorityConfig,
 } from "./authority"
-import type { PlacementLiveness } from "./liveness"
+import type { HostEvidence } from "@/lib/remote-host/host-evidence"
 
 const NOW = 10_000_000
 
 const configured: ExecutionAuthorityConfig = { hostId: "host-a", degradeAfterMs: 300_000 }
 
-const live: PlacementLiveness = { online: true, lastSeenAt: NOW, source: "manifest" }
+const live: HostEvidence = { online: true, lastSeenAt: NOW, source: "manifest", refused: false }
 
 describe("resolveExecutionAuthority", () => {
   it("makes an unconfigured host its own authority, exactly as before", () => {
@@ -47,7 +47,7 @@ describe("resolveExecutionAuthority", () => {
   it("takes over, visibly, once the authority stays unreachable", () => {
     // Silence would mean the team's cron simply stops the day that laptop is
     // closed, with nothing anywhere explaining why.
-    const gone = { ...live, lastSeenAt: NOW - 600_000 }
+    const gone = { ...live, online: false, lastSeenAt: NOW - 600_000, missedAt: NOW - 30_000 }
     expect(
       resolveExecutionAuthority({ config: configured, authorityLiveness: gone, now: NOW })
     ).toEqual({
@@ -56,6 +56,36 @@ describe("resolveExecutionAuthority", () => {
       authorityHostId: "host-a",
       unreachableForMs: 600_000,
     })
+  })
+
+  it("does not take over on old evidence alone, because nobody has asked", () => {
+    // A laptop that woke from the night, or a window that was hidden: the
+    // authority may have run every slot while this machine was not looking.
+    const unasked = { ...live, lastSeenAt: NOW - 600_000 }
+    const expected = {
+      isAuthority: false,
+      degraded: false,
+      authorityHostId: "host-a",
+      unconfirmed: true,
+    }
+    expect(
+      resolveExecutionAuthority({ config: configured, authorityLiveness: unasked, now: NOW })
+    ).toEqual(expected)
+    const missedBeforeSleep = { ...unasked, online: false, missedAt: NOW - 1 }
+    expect(
+      resolveExecutionAuthority({
+        config: configured,
+        authorityLiveness: missedBeforeSleep,
+        now: NOW + 8 * 3_600_000,
+      })
+    ).toEqual(expected)
+  })
+
+  it("takes over from a host that refuses this device without asking again", () => {
+    const refused = { ...live, online: false, lastSeenAt: NOW - 600_000, refused: true }
+    expect(
+      resolveExecutionAuthority({ config: configured, authorityLiveness: refused, now: NOW })
+    ).toMatchObject({ isAuthority: true, degraded: true })
   })
 
   it("runs locally rather than stranding schedules on a host it has never seen", () => {

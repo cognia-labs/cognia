@@ -1,18 +1,18 @@
 /**
- * Liveness of remote hosts this desktop is not routing to (ADR-0224).
+ * Liveness of the remote hosts this desktop is paired with (ADR-0224).
  *
- * The routed host proves itself on its own connection. Every other paired host,
- * the always-on one above all, used to be judged by the timestamp of its last
- * activation, which stops moving the moment the user goes back to driving
- * locally. The device console then showed a running host as offline, and the
- * ADR-0136 timing authority took the schedule back five minutes later.
+ * A host used to be judged by the timestamp of its last activation, which
+ * nothing moves afterwards: not for a host the user stopped driving, and not
+ * for the routed one either. The device console then disagreed with the
+ * ADR-0136 timing authority, which took the schedule back five minutes later.
  *
- * So each one is asked `host_feature_manifest` over its management channel
- * about once a minute, inside the 90 s window `isPlaceable` trusts a manifest
- * for, and the answer is written to the remote-host store (`recordHostProbe`).
- * A host that does not answer is asked less often, up to every ten minutes, so
- * a laptop that is closed for the night does not cost a connection attempt a
- * minute.
+ * So each one is asked `host_feature_manifest` over its management channel and
+ * the answer is written to the remote-host store (`recordHostProbe`): every
+ * minute for the routed host, an always-on one and the timing authority, every
+ * five for the rest. How long an answer counts follows from that
+ * (`host-evidence.ts`). A host that does not answer is asked less often, up to
+ * every ten minutes, so a laptop that is closed for the night does not cost a
+ * connection attempt a minute.
  */
 
 import {
@@ -21,6 +21,12 @@ import {
   type ManagementChannelDeps,
 } from "@/lib/remote-host/management-channel"
 import {
+  HOST_BACKGROUND_LIVENESS_INTERVAL_MS,
+  HOST_LIVENESS_INTERVAL_MS,
+  isCloselyWatched,
+} from "@/lib/remote-host/host-evidence"
+import { readExecutionAuthorityConfig } from "@/lib/placement/authority"
+import {
   recordHostProbe,
   useRemoteHostStore,
   type RemoteHost,
@@ -28,14 +34,6 @@ import {
   type RemoteHostState,
 } from "@/stores/remote-host/remote-host-store"
 
-/** Inside `DEFAULT_LIVENESS_TTL_MS` (90 s), so a healthy host never lapses. */
-export const HOST_LIVENESS_INTERVAL_MS = 60_000
-/**
- * Cadence for non-`alwaysOn` paired hosts (5 min > `MANAGEMENT_CHANNEL_IDLE_MS`
- * of 150 s) so background hosts let their relay management channel idle-close
- * instead of pinning relay rooms open 24/7.
- */
-export const HOST_BACKGROUND_LIVENESS_INTERVAL_MS = 5 * 60_000
 /** Ceiling of the backoff for a host that keeps not answering. */
 export const HOST_LIVENESS_MAX_BACKOFF_MS = 10 * 60_000
 /**
@@ -94,26 +92,32 @@ export async function probeHostLiveness(
 }
 
 /**
- * The hosts the loop probes: every paired host except the one being routed to
- * (its own connection is the evidence) and revoked ones (a revoked device is
- * refused, so asking again only adds noise to the host's log).
+ * The hosts the loop probes: every paired host except revoked ones (a revoked
+ * device is refused, so asking again only adds noise to the host's log). While
+ * the window is hidden only the timing authority is asked, because the
+ * scheduler keeps deciding by its answer; the rest serve a page nobody sees.
  */
-export function hostsToProbe(state: Pick<RemoteHostState, "hosts" | "activeHostId">): RemoteHost[] {
+export function hostsToProbe(
+  state: Pick<RemoteHostState, "hosts">,
+  options: { hidden?: boolean; authorityHostId?: string | null } = {}
+): RemoteHost[] {
   return state.hosts.filter(
-    (host) => host.id !== state.activeHostId && host.connectionState !== "revoked"
+    (host) =>
+      host.connectionState !== "revoked" && (!options.hidden || host.id === options.authorityHostId)
   )
 }
 
 /**
- * When a host is next due: a minute after a good answer, then doubling after
- * each consecutive miss up to the ceiling.
+ * When a host is next due: its cadence after a good answer, then doubling
+ * after each consecutive miss up to the ceiling.
  */
 export function nextProbeDelay(
   consecutiveFailures: number,
-  options: { alwaysOn?: boolean } = {}
+  options: { closelyWatched: boolean }
 ): number {
-  const base =
-    options.alwaysOn === false ? HOST_BACKGROUND_LIVENESS_INTERVAL_MS : HOST_LIVENESS_INTERVAL_MS
+  const base = options.closelyWatched
+    ? HOST_LIVENESS_INTERVAL_MS
+    : HOST_BACKGROUND_LIVENESS_INTERVAL_MS
   if (consecutiveFailures <= 0) return base
   return Math.min(base * 2 ** consecutiveFailures, HOST_LIVENESS_MAX_BACKOFF_MS)
 }
@@ -141,29 +145,37 @@ export function startHostLivenessLoop(deps: HostLivenessLoopDeps = {}): () => vo
 
   const tick = () => {
     if (stopped) return
-    if (typeof document !== "undefined" && document.visibilityState === "hidden") return
+    const hidden = typeof document !== "undefined" && document.visibilityState === "hidden"
     closeStaleManagementChannels(deps.channel)
-    const due = hostsToProbe(useRemoteHostStore.getState())
-    const present = new Set(due.map((host) => host.id))
+    const state = useRemoteHostStore.getState()
+    const authorityHostId = readExecutionAuthorityConfig().hostId
+    const due = hostsToProbe(state, { hidden, authorityHostId })
+    const present = new Set(state.hosts.map((host) => host.id))
     for (const id of [...schedule.keys()]) if (!present.has(id)) schedule.delete(id)
     const at = now()
     for (const host of due) {
+      const closelyWatched =
+        host.id === authorityHostId || isCloselyWatched(host, state.activeHostId)
       const entry = schedule.get(host.id) ?? { dueAt: at, failures: 0 }
       schedule.set(host.id, entry)
+      // A host just made the timing authority must not wait out the slow cadence.
+      if (closelyWatched && entry.failures === 0) {
+        entry.dueAt = Math.min(entry.dueAt, at + HOST_LIVENESS_INTERVAL_MS)
+      }
       if (inFlight.has(host.id) || entry.dueAt > at) continue
       inFlight.add(host.id)
       void probe(host.id)
         .then((result) => {
           const failures = result && !result.ok ? entry.failures + 1 : 0
           schedule.set(host.id, {
-            dueAt: now() + nextProbeDelay(failures, { alwaysOn: host.alwaysOn }),
+            dueAt: now() + nextProbeDelay(failures, { closelyWatched }),
             failures,
           })
         })
         .catch(() => {
           const failures = entry.failures + 1
           schedule.set(host.id, {
-            dueAt: now() + nextProbeDelay(failures, { alwaysOn: host.alwaysOn }),
+            dueAt: now() + nextProbeDelay(failures, { closelyWatched }),
             failures,
           })
         })

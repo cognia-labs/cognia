@@ -23,6 +23,7 @@ Work that carries on while the device is away is the purpose of an always-on Hos
 4. **The promise is the send time, plus the window, plus two minutes.** The two minutes cover a renewal still on its way. After that a take-back does not run the task twice, and the dialog says so. Before that it names the time. With no confirmed lease it warns as before.
 5. **Turning it off or changing the window never promises too much.** Until the Host confirms, a longer window counts as held, and a cleared one promises nothing.
 6. The desktop renews every five minutes, also while its window is hidden.
+7. **The send time is also the order.** (Added 2026-12-27.) Each request carries it. The Host answers one that arrives after a newer one as held and changes nothing, and the device applies only the answer to its newest request. A renewal already on its way when the person changes the window can therefore not put the old window back on either side. The device runs one request per task at a time, across its windows, and stamps past the Host's last stamp, so a clock that was set back does not make it unheard. An older Host ignores the stamp; the ordering on the device still holds there.
 
 ## Consequences
 

@@ -36,12 +36,16 @@ export function isContactWindow(value: unknown): value is number {
   )
 }
 
+export function isLeaseStamp(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+}
+
 /** Whether the lease has run out. No lease never does. */
 export function contactLeaseLapsed(
   lease: ScheduledTaskContactLease | undefined,
   now: number
 ): boolean {
-  if (!lease) return false
+  if (!lease || lease.windowMs === null) return false
   const age = now - lease.renewedAt
   return age > lease.windowMs || age < -CLOCK_TOLERANCE_MS
 }
@@ -54,11 +58,15 @@ export function parseStoredContactLease(
   try {
     const raw = JSON.parse(serialized) as Partial<ScheduledTaskContactLease>
     if (
-      isContactWindow(raw.windowMs) &&
+      (raw.windowMs === null || isContactWindow(raw.windowMs)) &&
       typeof raw.renewedAt === "number" &&
       Number.isFinite(raw.renewedAt)
     ) {
-      return { windowMs: raw.windowMs, renewedAt: raw.renewedAt }
+      return {
+        windowMs: raw.windowMs,
+        renewedAt: raw.renewedAt,
+        ...(isLeaseStamp(raw.sentAt) ? { sentAt: raw.sentAt } : {}),
+      }
     }
   } catch {
     // Falls through to the lapsed lease.

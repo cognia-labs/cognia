@@ -17,6 +17,7 @@
 
 import { RECENTLY_ACTIVE_WINDOW_MS } from "@/lib/companion/device-presence-registry"
 import { isPlaceable, type PlacementLiveness } from "@/lib/placement/liveness"
+import { hostEvidence } from "@/lib/remote-host/host-evidence"
 import { isJoinableRoom } from "@/lib/signaling/crypto"
 import { isWanBlocked, isWanDormant, lastWanEvidenceAt } from "@/lib/signaling/wan-dormancy"
 import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
@@ -377,32 +378,8 @@ export function resolveHostRole(input: {
 }
 
 function buildRemoteHostRow(host: RemoteHostInput, input: BuildDeviceRowsInput): DeviceRow {
-  const lastSeenAt = host.lastConnectedAt ?? host.featureManifestAt ?? host.capabilitiesAt ?? 0
-  /**
-   * `ready` is socket-grade evidence, not a timestamp to be aged out.
-   *
-   * The remote-host store only reports `ready` after authentication AND both
-   * capability probes succeed, so the transport is demonstrably open right
-   * now — which is exactly what `LivenessSource: "socket"` means. Treating it
-   * as a `manifest` timestamp instead would judge a freshly-activated host
-   * against `lastConnectedAt`, and a host that is connected but has not yet
-   * recorded one would be reported offline while it is answering calls.
-   */
-  /*
-   * A host the desktop is not routing to has no socket to vouch for it. Its
-   * evidence is the liveness probe over the management channel (ADR-0224):
-   * a version-matched manifest, trusted for the same TTL as any manifest, so a
-   * host that stops answering ages out on its own. Before the first probe of
-   * a session (or after a miss) the persisted timestamp still says how long
-   * ago it was last seen, without claiming it is here now.
-   */
-  const probe = host.lastProbe
-  const liveness: PlacementLiveness =
-    host.connectionState === "ready"
-      ? { online: true, lastSeenAt: lastSeenAt > 0 ? lastSeenAt : input.now, source: "socket" }
-      : probe?.ok
-        ? { online: true, lastSeenAt: probe.at, source: "manifest" }
-        : { online: false, lastSeenAt, source: "manifest" }
+  const liveness = hostEvidence(host, input.activeHostId)
+  const { lastSeenAt } = liveness
   const platform = host.featureManifest?.platform
   const adminState: DeviceAdminState =
     host.connectionState === "revoked" ? "revoked" : lastSeenAt > 0 ? "active" : "unknown"
@@ -432,14 +409,14 @@ function buildRemoteHostRow(host: RemoteHostInput, input: BuildDeviceRowsInput):
     baseUrl: host.config.baseUrl,
     fingerprint: host.config.serverFingerprint,
     adminState,
-    reachability: deriveReachability(liveness, host.connectionState === "ready", input.now),
+    reachability: deriveReachability(liveness, false, input.now),
     liveness,
     lastSeenAt: lastSeenAt > 0 ? lastSeenAt : undefined,
     addedAt: host.addedAt,
     lastConnectedAt: host.lastConnectedAt,
     connectionState: host.connectionState,
     connectionError: host.connectionError,
-    lastProbe: probe,
+    lastProbe: host.lastProbe,
     ...(host.version ? { hostVersion: host.version } : {}),
     capabilities,
     capabilitiesReportedAt: host.capabilitiesAt,
