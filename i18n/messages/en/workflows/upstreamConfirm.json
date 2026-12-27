@@ -1,0 +1,8 @@
+{
+  "cancel": "Cancel",
+  "description": "They have no data yet, so they run for real before the step you chose. Pin data to a step to use a sample instead.",
+  "pinned": "Uses pinned data from: {names}",
+  "reused": "Uses data from the latest run of: {names}",
+  "run": "Run {count} steps",
+  "title": "{count, plural, one {An earlier step runs too} other {# earlier steps run too}}"
+}

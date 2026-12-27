@@ -1,4 +1,6 @@
 {
+  "changedOnHost": "Nothing ran: the workflow was changed elsewhere, so the Host no longer has the version on your screen. Reload the workflow and run it again.",
+  "editedSinceSave": "Your latest edits came after this run was saved and are not in it.",
   "failed": "Couldn't start the run: {message}",
   "hostPending": "Your desktop hasn't received the latest save yet. Try running again in a moment.",
   "refused": "Your desktop couldn't start this run: {detail}",

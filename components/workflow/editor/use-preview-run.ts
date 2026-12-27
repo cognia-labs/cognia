@@ -10,7 +10,7 @@
  * that started is up to the shell: `onStarted`.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
@@ -22,6 +22,7 @@ import {
   type EditorPreviewRequest,
 } from "@/lib/workflow/remote/editor-preview-run"
 import type { AskRunInputs } from "./run-inputs"
+import { useUpstreamConfirm } from "./upstream-confirm"
 
 export type StartedPreview = Extract<EditorPreviewOutcome, { status: "started" }>
 
@@ -37,12 +38,15 @@ export interface UsePreviewRunOptions {
 export interface PreviewRun {
   running: boolean
   run: (request: EditorPreviewRequest) => Promise<void>
+  /** What a run has to ask. The shell renders it. */
+  dialog: ReactNode
 }
 
 export function usePreviewRun(store: EditorStore, options: UsePreviewRunOptions): PreviewRun {
   const t = useTranslations("workflows.previewRun")
   const tToast = useTranslations("workflows.canvasToast")
   const tDiag = useTranslations("workflows.diagnostics")
+  const { confirm: confirmUpstream, dialog } = useUpstreamConfirm(store)
   const [running, setRunning] = useState(false)
   // The state drives the button; the ref refuses a second run started in the
   // same tick, before React has re-rendered with `running`.
@@ -60,6 +64,7 @@ export function usePreviewRun(store: EditorStore, options: UsePreviewRunOptions)
       try {
         const outcome = await startEditorPreviewRun(store, request, {
           askInputs: optionsRef.current.askInputs,
+          confirmUpstream,
           persist: async (editor) => {
             const saved = await persistEditorWorkflow(editor)
             if (saved.triggerRegistration && !saved.triggerRegistration.ok) {
@@ -85,10 +90,13 @@ export function usePreviewRun(store: EditorStore, options: UsePreviewRunOptions)
             toast.error(
               outcome.reason === "host_write_refused"
                 ? t("saveRefused", { detail: outcome.detail })
-                : t("refused", { detail: outcome.detail })
+                : outcome.reason === "draft_changed"
+                  ? t("changedOnHost")
+                  : t("refused", { detail: outcome.detail })
             )
             return
           case "started":
+            if (outcome.editedSinceSave) toast.message(t("editedSinceSave"))
             if (outcome.warningCount > 0) {
               toast.warning(tDiag("runWithWarnings", { count: outcome.warningCount }))
             }
@@ -101,7 +109,7 @@ export function usePreviewRun(store: EditorStore, options: UsePreviewRunOptions)
         setRunning(false)
       }
     },
-    [store, t, tToast, tDiag]
+    [store, confirmUpstream, t, tToast, tDiag]
   )
 
   // Each request is cleared before it runs, so the slot is free for the next
@@ -120,5 +128,5 @@ export function usePreviewRun(store: EditorStore, options: UsePreviewRunOptions)
     void run({ mode: "single-step", stepId: requestedRunSingleStepId })
   }, [requestedRunSingleStepId, store, run])
 
-  return { running, run }
+  return { running, run, dialog }
 }

@@ -11,7 +11,7 @@ jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
   })),
 }))
 
-import { runSingleNode, ancestorsOf } from "./run-single-node"
+import { ancestorsOf, planSingleNode, runSingleNode } from "./run-single-node"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { listRunEvents } from "./event-log"
 import { getDb } from "@/lib/db/schema"
@@ -81,6 +81,58 @@ describe("ancestorsOf", () => {
       ],
     }
     expect([...ancestorsOf(wf, "n_d")].sort()).toEqual(["n_a", "n_b", "n_c"])
+  })
+})
+
+describe("planSingleNode", () => {
+  it("runs only what has no data, and says where the rest comes from", async () => {
+    const wf = { ...chainWorkflow(), pinData: { n_a: { value: "pinned" } } }
+    await expect(planSingleNode(wf, "n_c", {})).resolves.toMatchObject({
+      runs: ["n_b"],
+      pinned: ["n_a"],
+      reused: [],
+      seedOutputs: { n_a: { value: "pinned" } },
+    })
+    await expect(
+      planSingleNode(wf, "n_c", { n_a: { value: "old" }, n_b: { value: "last" } })
+    ).resolves.toMatchObject({
+      runs: [],
+      pinned: ["n_a"],
+      reused: ["n_b"],
+      // A pin wins over the last run, as it does when the step runs.
+      seedOutputs: { n_a: { value: "pinned" }, n_b: { value: "last" } },
+    })
+  })
+
+  it("leaves out triggers, disabled steps and the route the data did not take", async () => {
+    const base = chainWorkflow()
+    const wf: VisualWorkflow = {
+      ...base,
+      nodes: [
+        { ...setNode("n_start", ""), type: "trigger.manual" },
+        {
+          ...setNode("n_if", ""),
+          type: "flow.branch",
+          data: { label: "If", params: { condition: "{{ true }}" } },
+        },
+        setNode("n_yes", 1),
+        setNode("n_no", 2),
+        { ...setNode("n_off", 3), data: { ...setNode("n_off", 3).data, disabled: true } },
+        setNode("n_end", 4),
+      ],
+      edges: [
+        { id: "e0", source: "n_start", target: "n_if" },
+        { id: "e1", source: "n_if", sourceHandle: "true", target: "n_yes" },
+        { id: "e2", source: "n_if", sourceHandle: "false", target: "n_no" },
+        { id: "e3", source: "n_yes", target: "n_end" },
+        { id: "e4", source: "n_no", target: "n_end" },
+        { id: "e5", source: "n_off", target: "n_end" },
+      ],
+    }
+    expect((await planSingleNode(wf, "n_end", {})).runs).toEqual(["n_if", "n_yes", "n_no"])
+    // The branch chose `true` last time, so `n_no` is skipped again.
+    const taken = { branch: "true", decision: "true", condition: true, value: true }
+    expect((await planSingleNode(wf, "n_end", { n_if: taken })).runs).toEqual(["n_yes"])
   })
 })
 

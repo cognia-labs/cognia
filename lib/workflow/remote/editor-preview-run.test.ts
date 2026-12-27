@@ -9,6 +9,8 @@ import { CompanionError } from "@/lib/tauri/transport-companion"
 import { createEditorStore } from "@/lib/workflow/editor/store"
 import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
+import { workflowDefinitionDigest } from "./definition"
+import { UpstreamUnconfirmedError } from "./run-rejection"
 import {
   HOST_WRITE_SETTLE_TIMEOUT_MS,
   startEditorPreviewRun,
@@ -71,6 +73,7 @@ function deps(overrides: Partial<EditorPreviewDeps> = {}) {
     askInputs: jest.fn(
       async (_scope: "full" | "partial"): Promise<Record<string, unknown> | undefined> => ({})
     ),
+    confirmUpstream: jest.fn(async () => false),
     persist,
     awaitHostWrites: jest.fn(
       async (_workflowId: string, _options: { timeoutMs: number; pollMs?: number }) => ({
@@ -91,6 +94,10 @@ function deps(overrides: Partial<EditorPreviewDeps> = {}) {
   return { ...base, ...overrides } as typeof base
 }
 
+const definitionDigest = workflowDefinitionDigest(
+  createEditorStore(buildWorkflow()).getState().toWorkflow()
+)
+
 describe("startEditorPreviewRun", () => {
   it("saves a dirty editor, waits for the Host to apply it, then previews the Host's copy", async () => {
     const store = createEditorStore(buildWorkflow())
@@ -109,6 +116,7 @@ describe("startEditorPreviewRun", () => {
     )
     expect(d.callHost).toHaveBeenCalledWith("workflow_preview_run", {
       workflowId: "wf_mobile",
+      definitionDigest: workflowDefinitionDigest(store.getState().toWorkflow()),
       mode: "full",
     })
     expect(outcome).toEqual({
@@ -117,8 +125,50 @@ describe("startEditorPreviewRun", () => {
       runId: "run_host",
       where: "host",
       warningCount: fixtureWarnings(),
+      editedSinceSave: false,
     })
   })
+
+  // The Host was asked for "the workflow", whatever it held by then.
+  it.each(["host", "local"] as const)(
+    "runs the copy it saved last while the editor keeps changing (%s)",
+    async (where) => {
+      const store = createEditorStore(buildWorkflow())
+      store.getState().setName("A")
+      const saves: VisualWorkflow[] = []
+      const d = deps({ authority: () => where })
+      d.persist.mockImplementation(async (s) => {
+        const revision = s.getState().editRevision
+        const workflow = s.getState().toWorkflow()
+        saves.push(workflow)
+        s.getState().setName(saves.length === 1 ? "B" : "C")
+        s.getState().markSaved(workflow, { revision })
+        return {
+          workflow,
+          issueCount: 0,
+          publicationInvalidated: false,
+          editedDuringSave: true,
+          hostWrite: where === "host",
+        }
+      })
+
+      const outcome = await startEditorPreviewRun(store, { mode: "full" }, d)
+
+      expect(saves.map(({ name }) => name)).toEqual(["A", "B"])
+      expect(outcome).toMatchObject({ status: "started", where, editedSinceSave: true })
+      if (where === "host") {
+        expect(d.callHost.mock.calls[0]![1]).toMatchObject({
+          definitionDigest: workflowDefinitionDigest(saves[1]!),
+        })
+      } else {
+        const overrides = d.startLocal.mock.calls[0]![1] as {
+          getWorkflow: (id: string) => Promise<VisualWorkflow | undefined>
+        }
+        await expect(overrides.getWorkflow("wf_mobile")).resolves.toMatchObject({ name: "B" })
+      }
+      expect(store.getState().dirty).toBe(true)
+    }
+  )
 
   it("sends the step for run-from-here and run-only-this-node", async () => {
     const d = deps()
@@ -133,8 +183,8 @@ describe("startEditorPreviewRun", () => {
       d
     )
     expect(d.callHost.mock.calls.map((call) => call[1])).toEqual([
-      { workflowId: "wf_mobile", mode: "from-step", stepId: "n_end" },
-      { workflowId: "wf_mobile", mode: "single-step", stepId: "n_end" },
+      { workflowId: "wf_mobile", definitionDigest, mode: "from-step", stepId: "n_end" },
+      { workflowId: "wf_mobile", definitionDigest, mode: "single-step", stepId: "n_end" },
     ])
     // Nothing was dirty, so nothing was saved.
     expect(d.persist).not.toHaveBeenCalled()
@@ -147,6 +197,7 @@ describe("startEditorPreviewRun", () => {
     await startEditorPreviewRun(createEditorStore(buildWorkflow()), { mode: "full" }, paired)
     expect(paired.callHost).toHaveBeenCalledWith("workflow_preview_run", {
       workflowId: "wf_mobile",
+      definitionDigest,
       mode: "full",
       inputs,
     })
@@ -248,6 +299,52 @@ describe("startEditorPreviewRun", () => {
     // The editor's copy, not some other row.
     await expect(overrides.getWorkflow("wf_mobile")).resolves.toMatchObject({ id: "wf_mobile" })
     await expect(overrides.getWorkflow("wf_other")).resolves.toBeUndefined()
+  })
+
+  describe("a step that needs earlier steps to run for real", () => {
+    const upstream = { runs: ["n_start"], pinned: [], reused: [] }
+    const request = { mode: "single-step", stepId: "n_end" } as const
+    /** Refuses until the listed steps were agreed to, as the runtime does. */
+    const guarded = async (payload: unknown) => {
+      const { confirmedUpstream = [] } = payload as { confirmedUpstream?: string[] }
+      if (!confirmedUpstream.includes("n_start")) throw new UpstreamUnconfirmedError(upstream)
+    }
+
+    it.each(["host", "local"] as const)("asks, then runs with what was agreed (%s)", async (at) => {
+      const store = createEditorStore(buildWorkflow())
+      const confirmUpstream = jest.fn(async () => true)
+      const d = deps({ authority: () => at, confirmUpstream })
+      d.callHost.mockImplementation(async (_command, payload) => {
+        await guarded(payload)
+        return { runId: "run_host" }
+      })
+      d.startLocal.mockImplementation(async (input) => {
+        await guarded(input)
+        return {
+          runId: "run_local",
+          completion: Promise.resolve({ runId: "run_local", status: "succeeded" as const }),
+        }
+      })
+      await expect(startEditorPreviewRun(store, request, d)).resolves.toMatchObject({
+        status: "started",
+        runId: `run_${at}`,
+      })
+      expect(confirmUpstream).toHaveBeenCalledTimes(1)
+      expect(confirmUpstream).toHaveBeenCalledWith(upstream)
+    })
+
+    it("starts nothing when the person does not agree", async () => {
+      const store = createEditorStore(buildWorkflow())
+      const d = deps({ confirmUpstream: async () => false })
+      d.callHost.mockImplementation(async (_command, payload) => {
+        await guarded(payload)
+        return { runId: "run_host" }
+      })
+      await expect(startEditorPreviewRun(store, request, d)).resolves.toEqual({
+        status: "cancelled",
+      })
+      expect(d.callHost).toHaveBeenCalledTimes(1)
+    })
   })
 
   it("does not start a run that blocking diagnostics would fail", async () => {

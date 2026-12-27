@@ -97,6 +97,9 @@ jest.mock("@/lib/workflow/runtime/orchestrator", () => ({
   runWorkflow: jest.fn(async (input: StartedRun) => mockStart(input)),
 }))
 jest.mock("@/lib/workflow/runtime/run-single-node", () => ({
+  ...jest.requireActual<typeof import("@/lib/workflow/runtime/run-single-node")>(
+    "@/lib/workflow/runtime/run-single-node"
+  ),
   runSingleNode: jest.fn(async (input: StartedRun) => mockStart(input)),
 }))
 // Overlay split-source translations in this suite until the orchestrator

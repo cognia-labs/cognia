@@ -82204,6 +82204,8 @@
       "tooManyBody": "It calls more than {limit} playbooks. Reduce the playbooks it calls, then open it again."
     },
     "previewRun": {
+      "changedOnHost": "Nothing ran: the workflow was changed elsewhere, so the Host no longer has the version on your screen. Reload the workflow and run it again.",
+      "editedSinceSave": "Your latest edits came after this run was saved and are not in it.",
       "failed": "Couldn't start the run: {message}",
       "hostPending": "Your desktop hasn't received the latest save yet. Try running again in a moment.",
       "refused": "Your desktop couldn't start this run: {detail}",
@@ -82643,6 +82645,14 @@
         "undo": "Undo (Ctrl+Z)"
       },
       "unsavedChanges": "Unsaved changes"
+    },
+    "upstreamConfirm": {
+      "cancel": "Cancel",
+      "description": "They have no data yet, so they run for real before the step you chose. Pin data to a step to use a sample instead.",
+      "pinned": "Uses pinned data from: {names}",
+      "reused": "Uses data from the latest run of: {names}",
+      "run": "Run {count} steps",
+      "title": "{count, plural, one {An earlier step runs too} other {# earlier steps run too}}"
     },
     "validation": {
       "aboveValue": "Must be greater than {min}",

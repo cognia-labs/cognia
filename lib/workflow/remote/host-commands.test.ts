@@ -13,6 +13,7 @@ import {
   WORKFLOW_RUN_REJECTED_SENTINEL,
   WorkflowRunRejectedError,
   parseWorkflowRunRejection,
+  unconfirmedUpstreamOf,
 } from "./run-rejection"
 import { workflowDefinitionDigest } from "./definition"
 import {
@@ -108,6 +109,69 @@ describe("startWorkflowPreviewRun", () => {
       })
     )
     expect((deps.runWorkflow as jest.Mock).mock.calls[0][0]).not.toHaveProperty("startStepId")
+  })
+
+  // "Run this step" used to run whatever had no data, without saying so.
+  it("runs earlier steps for real only when they were agreed to", async () => {
+    const deps = previewDeps({
+      getWorkflow: async () =>
+        workflow({
+          nodes: [
+            ...workflow().nodes,
+            {
+              id: "n_last",
+              type: "flow.set",
+              typeVersion: 1,
+              position: { x: 400, y: 0 },
+              data: { label: "last", params: { variable: "w", value: 2 } },
+            },
+          ],
+          edges: [...workflow().edges, { id: "e2", source: "n_set", target: "n_last" }],
+        }),
+    })
+    const request = {
+      workflowId: "wf_preview",
+      mode: "single-step" as const,
+      stepId: "n_last",
+      triggeredBy,
+    }
+    const refused = await rejection(startWorkflowPreviewRun(request, deps))
+    // The Host answers over the wire with the reason and detail alone.
+    const read = parseWorkflowRunRejection(refused.message)!
+    expect(unconfirmedUpstreamOf(read)).toEqual({ runs: ["n_set"], pinned: [], reused: [] })
+    await rejection(startWorkflowPreviewRun({ ...request, confirmedUpstream: ["n_other"] }, deps))
+    expect(deps.runSingleNode).not.toHaveBeenCalled()
+
+    await startWorkflowPreviewRun({ ...request, confirmedUpstream: ["n_set"] }, deps)
+    expect(deps.runSingleNode).toHaveBeenCalledWith(
+      expect.objectContaining({
+        nodeId: "n_last",
+        plan: expect.objectContaining({ runs: ["n_set"] }),
+      })
+    )
+    await expect(
+      startWorkflowPreviewRun({ ...request, pinData: { n_set: { value: 1 } } }, deps)
+    ).resolves.toMatchObject({ runId: "run_preview" })
+  })
+
+  it("runs the definition the client named, and no other", async () => {
+    const deps = previewDeps()
+    const request = { workflowId: "wf_preview", mode: "full" as const, triggeredBy }
+    const refused = await rejection(
+      startWorkflowPreviewRun(
+        { ...request, definitionDigest: workflowDefinitionDigest(workflow({ name: "Newer" })) },
+        deps
+      )
+    )
+    expect(refused.reason).toBe("draft_changed")
+    expect(deps.runWorkflow).not.toHaveBeenCalled()
+    await expect(
+      startWorkflowPreviewRun(
+        // Each side stamps its own clock; the content is what they agree on.
+        { ...request, definitionDigest: workflowDefinitionDigest(workflow({ updatedAt: 99 })) },
+        deps
+      )
+    ).resolves.toMatchObject({ runId: "run_preview" })
   })
 
   it("runs from a step and runs one step the way the desktop canvas does", async () => {

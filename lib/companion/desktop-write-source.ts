@@ -2688,13 +2688,13 @@ async function botRunManual(
     throw new Error("bot_run_manual.input must be an object")
   }
   const { runBotManuallyLocally } = await import("@/lib/bot/control-writes/local")
-  const result = await runBotManuallyLocally({
+  const { deliveryId, created } = await runBotManuallyLocally({
     installationId,
     ...(typeof payload.triggerId === "string" ? { triggerId: payload.triggerId } : {}),
     ...(input !== undefined ? { input: input as Record<string, unknown> } : {}),
     idempotencyKey,
   })
-  return result
+  return { deliveryId, created }
 }
 
 /**
@@ -2787,6 +2787,10 @@ async function workflowPreviewRun(payload: Record<string, unknown>): Promise<{ r
   if (mode !== "full" && mode !== "from-step" && mode !== "single-step") {
     throw new Error("workflow_preview_run.mode must be full, from-step or single-step")
   }
+  const { definitionDigest } = payload
+  if (typeof definitionDigest !== "string" || !definitionDigest) {
+    throw new Error("workflow_preview_run.definitionDigest is required")
+  }
   const stepId = typeof payload.stepId === "string" && payload.stepId ? payload.stepId : undefined
   const { inputs } = payload
   if (inputs !== undefined && (!inputs || typeof inputs !== "object" || Array.isArray(inputs))) {
@@ -2799,12 +2803,21 @@ async function workflowPreviewRun(payload: Record<string, unknown>): Promise<{ r
   ) {
     throw new Error("workflow_preview_run.pinData must be an object")
   }
+  const { confirmedUpstream } = payload
+  if (
+    confirmedUpstream !== undefined &&
+    !(Array.isArray(confirmedUpstream) && confirmedUpstream.every((id) => typeof id === "string"))
+  ) {
+    throw new Error("workflow_preview_run.confirmedUpstream must be a list of step ids")
+  }
   const deviceId = callerDeviceIdFor("workflow_preview_run", payload)
   const { startWorkflowPreviewRun } = await import("@/lib/workflow/remote/host-commands")
   const { runId } = await startWorkflowPreviewRun({
     workflowId,
+    definitionDigest,
     mode,
     ...(stepId ? { stepId } : {}),
+    ...(confirmedUpstream ? { confirmedUpstream: confirmedUpstream as string[] } : {}),
     ...(inputs ? { inputs: inputs as Record<string, unknown> } : {}),
     ...(pinData ? { pinData: pinData as Record<string, unknown> } : {}),
     triggeredBy: { source: "ui", deviceId },

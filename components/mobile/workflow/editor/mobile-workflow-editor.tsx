@@ -470,6 +470,7 @@ function MobileEditorInner({ store, onReady }: { store: EditorStore; onReady?: (
         drawer={{ open: workbenchOpen, onOpenChange: setWorkbenchOpen }}
       />
       {runInputs.dialog}
+      {previewRun.dialog}
     </div>
   )
 }

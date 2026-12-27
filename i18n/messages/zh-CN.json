@@ -82204,6 +82204,8 @@
       "tooManyBody": "它调用了超过 {limit} 个流程。请减少它调用的流程后重新打开。"
     },
     "previewRun": {
+      "changedOnHost": "没有运行：该工作流在其他地方改过，主机上的版本与你屏幕上的不同。请重新加载后再运行。",
+      "editedSinceSave": "你最新的修改晚于本次运行保存的版本，不包含在这次运行里。",
       "failed": "无法开始运行：{message}",
       "hostPending": "桌面端尚未收到最新保存，请稍后再运行。",
       "refused": "桌面端无法开始这次运行：{detail}",
@@ -82643,6 +82645,14 @@
         "undo": "撤销（Ctrl+Z）"
       },
       "unsavedChanges": "有未保存更改"
+    },
+    "upstreamConfirm": {
+      "cancel": "取消",
+      "description": "这些步骤还没有数据，因此会在你选择的步骤之前真实执行。如果只想用样本，可以先给它们固定数据。",
+      "pinned": "使用固定数据：{names}",
+      "reused": "使用最近一次运行的数据：{names}",
+      "run": "运行 {count} 个步骤",
+      "title": "{count, plural, other {还会执行 # 个上游步骤}}"
     },
     "validation": {
       "aboveValue": "必须大于 {min}",

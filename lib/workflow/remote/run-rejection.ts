@@ -28,6 +28,7 @@ export type WorkflowRunRejectionReason =
   | "run_not_started"
   | "invalid_request"
   | "draft_changed"
+  | "upstream_unconfirmed"
   | "publish_blocked"
   | (string & {})
 
@@ -71,4 +72,35 @@ export function workflowRunRefusalOf(error: unknown): { reason: string; detail: 
     return null
   }
   return parseWorkflowRunRejection(message) ?? { reason: "run_not_started", detail: message }
+}
+
+/** The steps before a step that is to run alone, by what becomes of them. */
+export interface SingleStepUpstream {
+  /** They have no data and would run for real. */
+  runs: string[]
+  /** Their pinned data is used. */
+  pinned: string[]
+  /** Their output of the latest run is used. */
+  reused: string[]
+}
+
+/**
+ * Running one step alone would run earlier steps for real, and nobody agreed to
+ * these. The refusal carries the list, so a client can ask about what the Host,
+ * which has the run history, is going to do.
+ */
+export class UpstreamUnconfirmedError extends WorkflowRunRejectedError {
+  constructor({ runs, pinned, reused }: SingleStepUpstream) {
+    super("upstream_unconfirmed", JSON.stringify({ runs, pinned, reused }))
+    this.name = "UpstreamUnconfirmedError"
+  }
+}
+
+/** The list an {@link UpstreamUnconfirmedError} carries, or undefined for any other refusal. */
+export function unconfirmedUpstreamOf(refusal: {
+  reason: string
+  detail: string
+}): SingleStepUpstream | undefined {
+  if (refusal.reason !== "upstream_unconfirmed") return undefined
+  return JSON.parse(refusal.detail) as SingleStepUpstream
 }

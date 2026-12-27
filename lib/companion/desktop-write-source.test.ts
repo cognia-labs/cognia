@@ -1201,6 +1201,7 @@ describe("dispatchCommand: workflow_preview_run", () => {
     await expect(
       dispatchCommand("workflow_preview_run", {
         workflowId: "wf1",
+        definitionDigest: "wfv1:a",
         mode: "from-step",
         stepId: "n_2",
         callerDeviceId: "dev-42",
@@ -1208,6 +1209,7 @@ describe("dispatchCommand: workflow_preview_run", () => {
     ).resolves.toEqual({ runId: "run_preview" })
     expect(startWorkflowPreviewRun).toHaveBeenCalledWith({
       workflowId: "wf1",
+      definitionDigest: "wfv1:a",
       mode: "from-step",
       stepId: "n_2",
       triggeredBy: { source: "ui", deviceId: "dev-42" },
@@ -1215,7 +1217,12 @@ describe("dispatchCommand: workflow_preview_run", () => {
   })
 
   it("passes the start inputs on and refuses any that are not an object", async () => {
-    const request = { workflowId: "wf1", mode: "full", callerDeviceId: "dev-42" }
+    const request = {
+      workflowId: "wf1",
+      definitionDigest: "wfv1:a",
+      mode: "full",
+      callerDeviceId: "dev-42",
+    }
     await dispatchCommand("workflow_preview_run", { ...request, inputs: { query: "V" } })
     expect(startWorkflowPreviewRun).toHaveBeenCalledWith(
       expect.objectContaining({ inputs: { query: "V" } })
@@ -1230,7 +1237,12 @@ describe("dispatchCommand: workflow_preview_run", () => {
   })
 
   it("passes the pins of a repro session on and refuses any that are not an object", async () => {
-    const request = { workflowId: "wf1", mode: "full", callerDeviceId: "dev-42" }
+    const request = {
+      workflowId: "wf1",
+      definitionDigest: "wfv1:a",
+      mode: "full",
+      callerDeviceId: "dev-42",
+    }
     await dispatchCommand("workflow_preview_run", { ...request, pinData: { n_1: "out" } })
     expect(startWorkflowPreviewRun).toHaveBeenCalledWith(
       expect.objectContaining({ pinData: { n_1: "out" } })
@@ -1239,6 +1251,25 @@ describe("dispatchCommand: workflow_preview_run", () => {
       await expect(
         dispatchCommand("workflow_preview_run", { ...request, pinData })
       ).rejects.toThrow(/pinData must be an object/)
+    }
+  })
+
+  it("passes the earlier steps the person agreed to on, and only a list of ids", async () => {
+    const request = {
+      workflowId: "wf1",
+      definitionDigest: "wfv1:a",
+      mode: "single-step",
+      stepId: "n_2",
+      callerDeviceId: "dev-42",
+    }
+    await dispatchCommand("workflow_preview_run", { ...request, confirmedUpstream: ["n_1"] })
+    expect(startWorkflowPreviewRun).toHaveBeenCalledWith(
+      expect.objectContaining({ confirmedUpstream: ["n_1"] })
+    )
+    for (const confirmedUpstream of ["n_1", [1], null]) {
+      await expect(
+        dispatchCommand("workflow_preview_run", { ...request, confirmedUpstream })
+      ).rejects.toThrow(/confirmedUpstream must be/)
     }
   })
 
@@ -1254,7 +1285,18 @@ describe("dispatchCommand: workflow_preview_run", () => {
       })
     ).rejects.toThrow(/mode must be/)
     await expect(
-      dispatchCommand("workflow_preview_run", { workflowId: "wf1", mode: "full" })
+      dispatchCommand("workflow_preview_run", {
+        workflowId: "wf1",
+        mode: "full",
+        callerDeviceId: "d",
+      })
+    ).rejects.toThrow(/definitionDigest is required/)
+    await expect(
+      dispatchCommand("workflow_preview_run", {
+        workflowId: "wf1",
+        definitionDigest: "wfv1:a",
+        mode: "full",
+      })
     ).rejects.toThrow(/callerDeviceId is required/)
     expect(startWorkflowPreviewRun).not.toHaveBeenCalled()
   })

@@ -40,7 +40,7 @@ import {
   type PlacedWorkflowTriggerResult,
   type WorkflowAdmissionReceipt,
 } from "@/lib/workflow/runtime/placed-trigger"
-import { runSingleNode } from "@/lib/workflow/runtime/run-single-node"
+import { planSingleNode, runSingleNode } from "@/lib/workflow/runtime/run-single-node"
 import type {
   RunStatus,
   TriggerEvent,
@@ -54,15 +54,25 @@ import type {
 
 import { workflowDefinitionDigest } from "./definition"
 import { assertRunnableAlone, StepInLoopError } from "@/lib/workflow/runtime/step-scope"
-import { WorkflowRunRejectedError } from "./run-rejection"
+import { UpstreamUnconfirmedError, WorkflowRunRejectedError } from "./run-rejection"
 
 export type WorkflowPreviewMode = "full" | "from-step" | "single-step"
 
 export interface StartWorkflowPreviewRunInput {
   workflowId: string
+  /**
+   * `workflowDefinitionDigest` of the definition a paired client saved and
+   * means to run. Left out by a caller that hands over the copy itself.
+   */
+  definitionDigest?: string
   mode: WorkflowPreviewMode
   /** Required for `from-step` and `single-step`. */
   stepId?: string
+  /**
+   * `single-step`: the earlier steps a person agreed to run for real. One that
+   * would run and is not listed refuses the run (`UpstreamUnconfirmedError`).
+   */
+  confirmedUpstream?: readonly string[]
   /** Start inputs entered in the editor. */
   inputs?: Record<string, unknown>
   /** Pins of the editor's repro session, laid over the saved copy's own for this run. */
@@ -107,6 +117,9 @@ export async function startWorkflowPreviewRun(
       `Workflow ${input.workflowId} is not on this Host`
     )
   }
+  if (input.definitionDigest && workflowDefinitionDigest(saved) !== input.definitionDigest) {
+    throw draftChanged(saved.id)
+  }
   const workflow = input.pinData
     ? { ...saved, pinData: { ...saved.pinData, ...input.pinData } }
     : saved
@@ -131,6 +144,12 @@ export async function startWorkflowPreviewRun(
     }
   }
 
+  const plan =
+    input.mode === "single-step" ? await planSingleNode(workflow, input.stepId!) : undefined
+  if (plan?.runs.some((id) => !input.confirmedUpstream?.includes(id))) {
+    throw new UpstreamUnconfirmedError(plan)
+  }
+
   const runId = deps.newRunId()
   let persisted: (id: string) => void = () => {}
   const persistedRun = new Promise<string>((resolve) => {
@@ -141,6 +160,7 @@ export async function startWorkflowPreviewRun(
       ? deps.runSingleNode({
           workflow,
           nodeId: input.stepId!,
+          plan,
           runId,
           ...(input.inputs ? { inputs: input.inputs } : {}),
           triggeredBy: input.triggeredBy,

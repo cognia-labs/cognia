@@ -66,11 +66,12 @@ const started: EditorPreviewOutcome = {
   runId: "run_1",
   where: "host",
   warningCount: 0,
+  editedSinceSave: false,
 }
 
 const askInputs = jest.fn(async () => ({}))
 const onStarted = jest.fn()
-const deps = expect.objectContaining({ askInputs })
+const deps = expect.objectContaining({ askInputs, confirmUpstream: expect.any(Function) })
 
 beforeEach(() => {
   startEditorPreviewRun.mockReset()
@@ -116,6 +117,24 @@ describe("usePreviewRun", () => {
       )
     )
     expect(store.getState().requestedRunSingleStepId).toBeNull()
+  })
+
+  it("says when the run does not have the latest edits, or the Host has another version", async () => {
+    const store = createEditorStore(buildWorkflow())
+    const { result } = renderHook(() => usePreviewRun(store, { askInputs, onStarted }))
+    startEditorPreviewRun.mockResolvedValueOnce({ ...started, editedSinceSave: true })
+    await act(() => result.current.run({ mode: "full" }))
+    expect(toast.message).toHaveBeenCalledWith("workflows.previewRun.editedSinceSave")
+    expect(onStarted).toHaveBeenCalledTimes(1)
+
+    startEditorPreviewRun.mockResolvedValueOnce({
+      status: "refused",
+      reason: "draft_changed",
+      detail: "not the definition the caller has",
+    })
+    await act(() => result.current.run({ mode: "full" }))
+    expect(toast.error).toHaveBeenCalledWith("workflows.previewRun.changedOnHost")
+    expect(onStarted).toHaveBeenCalledTimes(1)
   })
 
   it("says nothing when the start input form was closed", async () => {

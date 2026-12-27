@@ -8,14 +8,20 @@
  *  1. Blocking diagnostics stop the run before anything is saved or sent, and
  *     so does closing the form that asks for the workflow's start inputs.
  *  2. A dirty editor is saved first, so the run executes what is on screen.
- *     An edit made while that save was in flight is saved once more.
+ *     An edit made while that save was in flight is saved once more. The run is
+ *     of the last copy saved, and says so when an edit came after it.
  *  3. Where this process owns its workflows (the desktop app, a standalone
  *     phone), the preview runs here, on the copy just saved.
  *  4. On a paired client the save went to the Host through the outbound
  *     queue. The preview waits for the Host to have applied every queued
  *     write for this workflow, then asks the Host to run ITS saved copy
- *     (`workflow_preview_run`). A write the queue gave up on, or one that has
- *     not landed in time, is reported instead of running an older copy.
+ *     (`workflow_preview_run`), naming that copy by its content. A write the
+ *     queue gave up on, one that has not landed in time, or a copy that is
+ *     not the one saved here is reported instead of running something else.
+ *
+ * Running one step alone may have to run earlier steps for real. Whoever holds
+ * the run history knows which, and refuses with the list until the person has
+ * agreed to those steps (`confirmUpstream`).
  *
  * A Host refusal (not found, invalid graph, unknown step) comes back as
  * `refused` with the Host's reason; anything else is thrown.
@@ -27,9 +33,14 @@ import { transport } from "@/lib/tauri/transport-instance"
 import type { RunWorkflowResult } from "@/lib/workflow/runtime/orchestrator"
 import type { WorkflowTriggeredFrom } from "@cognia/plugin-contract/types/workflow/visual"
 
+import { workflowDefinitionDigest } from "./definition"
 import type { startWorkflowPreviewRun, WorkflowPreviewMode } from "./host-commands"
 import { awaitWorkflowHostWritesSettled } from "./host-writes"
-import { workflowRunRefusalOf } from "./run-rejection"
+import {
+  unconfirmedUpstreamOf,
+  workflowRunRefusalOf,
+  type SingleStepUpstream,
+} from "./run-rejection"
 import { workflowWriteAuthority } from "./write-authority"
 
 export type EditorPreviewRequest =
@@ -46,10 +57,12 @@ export type EditorPreviewOutcome =
       completion?: Promise<RunWorkflowResult>
       /** Non-blocking diagnostics the run started with. */
       warningCount: number
+      /** An edit made while the workflow was being saved is not in this run. */
+      editedSinceSave: boolean
     }
   /** Error-severity diagnostics; nothing was saved or started. */
   | { status: "blocked"; errorCount: number; warningCount: number }
-  /** The person closed the form that asks for start inputs. */
+  /** The person closed the start input form, or did not agree to the earlier steps. */
   | { status: "cancelled" }
   /** The Host (or its queue) refused; `reason` is a stable code, `detail` its words. */
   | { status: "refused"; reason: string; detail: string }
@@ -63,6 +76,8 @@ export interface EditorPreviewDeps {
   authority: () => "local" | "host"
   /** Start inputs for the run; undefined when the person decided against it. */
   askInputs: (scope: "full" | "partial") => Promise<Record<string, unknown> | undefined>
+  /** Whether the earlier steps may run for real before the one that was asked for. */
+  confirmUpstream: (upstream: SingleStepUpstream) => Promise<boolean>
   persist: typeof persistEditorWorkflow
   awaitHostWrites: typeof awaitWorkflowHostWritesSettled
   callHost: (command: "workflow_preview_run", payload: Record<string, unknown>) => Promise<unknown>
@@ -72,6 +87,7 @@ export interface EditorPreviewDeps {
 const defaultDeps: EditorPreviewDeps = {
   authority: workflowWriteAuthority,
   askInputs: async () => ({}),
+  confirmUpstream: async () => false,
   persist: persistEditorWorkflow,
   awaitHostWrites: awaitWorkflowHostWritesSettled,
   callHost: (command, payload) => transport.call(command, payload),
@@ -104,12 +120,14 @@ export async function startEditorPreviewRun(
   const inputs = await deps.askInputs(request.mode === "full" ? "full" : "partial")
   if (!inputs) return { status: "cancelled" }
 
+  let workflow = store.getState().toWorkflow()
+  let editedSinceSave = false
   for (let attempt = 0; attempt < MAX_SAVE_ATTEMPTS && store.getState().dirty; attempt++) {
     const saved = await deps.persist(store)
-    if (!saved.editedDuringSave) break
+    workflow = saved.workflow
+    editedSinceSave = saved.editedDuringSave
+    if (!editedSinceSave) break
   }
-
-  const workflow = store.getState().toWorkflow()
   // The pins of a repro session are laid over the saved copy for this run only.
   const pinData = store.getState().reproSession?.pinData
   const carried = {
@@ -120,16 +138,21 @@ export async function startEditorPreviewRun(
   const stepId = request.mode === "full" ? undefined : request.stepId
 
   if (deps.authority() === "local") {
-    const { runId, completion } = await deps.startLocal(
-      {
-        workflowId: workflow.id,
-        mode,
-        ...(stepId ? { stepId } : {}),
-        ...carried,
-        triggeredBy: EDITOR_ORIGIN,
-      },
-      { getWorkflow: async (id) => (id === workflow.id ? workflow : undefined) }
+    const local = await withUpstreamConfirmed(deps, (confirmed) =>
+      deps.startLocal(
+        {
+          workflowId: workflow.id,
+          mode,
+          ...(stepId ? { stepId } : {}),
+          ...confirmed,
+          ...carried,
+          triggeredBy: EDITOR_ORIGIN,
+        },
+        { getWorkflow: async (id) => (id === workflow.id ? workflow : undefined) }
+      )
     )
+    if (!local) return { status: "cancelled" }
+    const { runId, completion } = local
     return {
       status: "started",
       workflowId: workflow.id,
@@ -137,6 +160,7 @@ export async function startEditorPreviewRun(
       where: "local",
       completion,
       warningCount: diagnostics.warningCount,
+      editedSinceSave,
     }
   }
 
@@ -149,13 +173,18 @@ export async function startEditorPreviewRun(
   }
 
   try {
-    const answer = await deps.callHost("workflow_preview_run", {
-      workflowId: workflow.id,
-      mode,
-      ...(stepId ? { stepId } : {}),
-      ...carried,
-    })
-    const runId = (answer as { runId?: unknown } | null)?.runId
+    const answer = await withUpstreamConfirmed(deps, async (confirmed) => ({
+      value: await deps.callHost("workflow_preview_run", {
+        workflowId: workflow.id,
+        definitionDigest: workflowDefinitionDigest(workflow),
+        mode,
+        ...(stepId ? { stepId } : {}),
+        ...confirmed,
+        ...carried,
+      }),
+    }))
+    if (!answer) return { status: "cancelled" }
+    const runId = (answer.value as { runId?: unknown } | null)?.runId
     if (typeof runId !== "string" || !runId) {
       throw new Error("workflow_preview_run answered without a run id")
     }
@@ -165,10 +194,34 @@ export async function startEditorPreviewRun(
       runId,
       where: "host",
       warningCount: diagnostics.warningCount,
+      editedSinceSave,
     }
   } catch (error) {
     const refusal = workflowRunRefusalOf(error)
     if (refusal) return { status: "refused", ...refusal }
     throw error
+  }
+}
+
+/**
+ * Start, and when that would run earlier steps nobody agreed to, ask and start
+ * again with those. Undefined when the person did not agree. The list can grow
+ * between the two starts; then it is asked about again.
+ */
+async function withUpstreamConfirmed<T>(
+  { confirmUpstream }: Pick<EditorPreviewDeps, "confirmUpstream">,
+  start: (confirmed: { confirmedUpstream?: string[] }) => Promise<T>
+): Promise<T | undefined> {
+  let confirmed: { confirmedUpstream?: string[] } = {}
+  for (;;) {
+    try {
+      return await start(confirmed)
+    } catch (error) {
+      const refusal = workflowRunRefusalOf(error)
+      const upstream = refusal && unconfirmedUpstreamOf(refusal)
+      if (!upstream) throw error
+      if (!(await confirmUpstream(upstream))) return undefined
+      confirmed = { confirmedUpstream: upstream.runs }
+    }
   }
 }

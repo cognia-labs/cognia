@@ -553,7 +553,11 @@ function CanvasInner({ store, onReady }: CanvasInnerProps) {
 
   const router = useRouter()
   const { ask: askRunInputs, dialog: runInputsDialog } = useRunInputs(useStore)
-  const { running, run } = usePreviewRun(useStore, {
+  const {
+    running,
+    run,
+    dialog: previewDialog,
+  } = usePreviewRun(useStore, {
     askInputs: askRunInputs,
     onBlocked: () => {
       if (rightPanelRef.current?.isCollapsed()) rightPanelRef.current.expand()
@@ -1192,6 +1196,7 @@ function CanvasInner({ store, onReady }: CanvasInnerProps) {
         onPaste={ctxPaste}
       />
       {runInputsDialog}
+      {previewDialog}
     </div>
   )
 }
