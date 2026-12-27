@@ -19,12 +19,9 @@
     "cacheOptTitle": "Cache optimization (experimental)",
     "modelAgentOwned": "The app-wide default is currently a model from the external agent {agent}. The built-in engine cannot run it, so it falls back to the SDK default until you pick one here.",
     "modelAgentOwnedUnnamed": "The app-wide default is currently a model from an external agent. The built-in engine cannot run it, so it falls back to the SDK default until you pick one here.",
-    "modelClear": "Clear default",
     "modelClearAgentOwned": "Clear the external agent default",
     "modelDesc": "Used when neither the character nor the conversation pins a model.",
-    "modelEmpty": "No providers configured. Add one in Settings → Providers.",
     "modelLabel": "Default model picker",
-    "modelSearch": "Search models…",
     "modelTitle": "Default model",
     "modelUnset": "No default selected",
     "outputStyle": {

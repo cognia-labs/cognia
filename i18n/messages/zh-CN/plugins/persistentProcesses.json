@@ -1,0 +1,127 @@
+{
+  "actions": {
+    "openPreview": "在侧边浏览器中打开",
+    "restart": "重新启动",
+    "start": "启动",
+    "stop": "停止"
+  },
+  "approval": {
+    "declinesIn": "{seconds} 秒后自动拒绝",
+    "description": "{plugin} 请求在你的电脑上运行这个程序。它以你的权限运行，并会一直运行，直到你停止它、关闭插件或退出 Cognia。",
+    "dontStart": "不启动",
+    "exposed": "你所在网络中的其他设备将能访问这个进程。Cognia 每次启动都会询问，并且不会修改你的防火墙。",
+    "exposedOnly": "你之前同意过启动这个进程。因为网络中的其他设备能访问它，Cognia 会再次询问。",
+    "fields": {
+      "command": "命令",
+      "directory": "文件夹",
+      "key": "对象",
+      "passEnv": "它能读取的环境变量",
+      "ports": "端口"
+    },
+    "more": "还有 {count} 个",
+    "opensInput": "程序运行期间，{plugin} 会向它发送输入，例如命令。Cognia 不会显示发送的内容。",
+    "portAny": "{name}：由 Cognia 分配",
+    "portFixed": "{name}：{port}",
+    "portPreferred": "{name}：{port}，被占用时换一个",
+    "remembersApp": "Cognia 会记住你对这个进程的回答。你可以在插件页面收回。",
+    "remembersWorkspace": "Cognia 会记住你对这个进程在此工作区的回答。你可以在插件页面收回。",
+    "start": "启动",
+    "startExposed": "启动并允许网络访问",
+    "title": "启动 {process}？"
+  },
+  "detail": {
+    "agreed": "已允许启动",
+    "agreedOther": "某个进程的旧版本，位于 {root}",
+    "empty": "你还没有同意过任何启动。",
+    "experimental": "实验性",
+    "runs": "{count} 个正在运行",
+    "scopeApp": "这台电脑上一个",
+    "scopeWorkspace": "每个工作区一个",
+    "title": "常驻进程",
+    "unsupported": "常驻进程只能在 macOS 和 Linux 的桌面应用中运行。",
+    "withdraw": "收回",
+    "withdrawFailed": "无法收回：{error}",
+    "withdrawHint": "下次启动时会重新询问。正在运行的进程不受影响。",
+    "withdrawn": "下次启动前 Cognia 会重新询问。"
+  },
+  "errors": {
+    "outputFailed": "无法读取输出：{error}",
+    "restartFailed": "无法重新启动 {process}：{error}",
+    "startFailed": "无法启动 {process}：{error}",
+    "stopFailed": "无法停止 {process}：{error}"
+  },
+  "exposure": {
+    "hint": "你所在网络中的其他设备能访问这个进程。",
+    "network": "对网络开放"
+  },
+  "frame": {
+    "title": "{process} 的页面",
+    "refused": "这个页面无法在这里显示。",
+    "waiting": "进程就绪后会显示页面。"
+  },
+  "handover": {
+    "keep": "继续运行",
+    "message": "有插件进程正在运行。如果你现在安装更新，它们可以继续运行，直到 Cognia 再次启动。10 分钟内没有启动时，它们会被停止。",
+    "stop": "停止它们",
+    "title": "让插件进程继续运行？"
+  },
+  "list": {
+    "age": "{when}启动",
+    "ended": "{when}结束",
+    "exitCode": "退出码 {code}",
+    "port": "{name} {port}",
+    "title": "插件进程",
+    "waiting": "等待所属插件",
+    "ofApp": "这台电脑上一个"
+  },
+  "output": {
+    "earlier": "更早的输出已被清除。",
+    "empty": "还没有输出。",
+    "label": "{process} 的输出"
+  },
+  "panel": {
+    "choose": "有多个。你想看哪一个？",
+    "noKey": "未命名",
+    "notRunning": "这个进程没有在运行。"
+  },
+  "reasons": {
+    "approval_declined": "没有同意启动。",
+    "check_failed": "它不再通过检查。",
+    "directory_outside_workspace": "它的文件夹不在此插件可使用的工作区内。",
+    "exited_before_ready": "它在就绪前就结束了。",
+    "exposed_without_declaration": "它没有声明就向网络开放了端口，因此被 Cognia 停止。",
+    "handover_expired": "Cognia 没有及时再次启动，因此它被停止。",
+    "input_closed": "该进程不再接收输入。",
+    "interrupted": "Cognia 意外退出，因此它被停止。",
+    "limit_reached": "正在运行的常驻进程太多。请先停止一个。",
+    "listener_not_owned": "它的端口被一个不是由 Cognia 启动的进程占用。",
+    "listener_tool_missing": "Cognia 无法检查是谁占用了它的端口。请安装 lsof 或 ss。",
+    "not_supported": "这台电脑不能运行常驻进程。",
+    "output_flood": "它的输出过多，因此被 Cognia 停止。",
+    "owner_removed": "它所属的插件或工作区已移除。",
+    "permission_denied": "插件没有常驻进程的权限。",
+    "port_in_use": "它的端口正被另一个程序使用。",
+    "ports_exhausted": "没有找到空闲端口。",
+    "program_not_found": "没有找到这个程序。",
+    "running_with_other_options": "它已经以其他选项运行。请先停止它。",
+    "sandboxed_session": "这个对话在沙箱或另一台电脑上工作。常驻进程只在这台电脑上运行。",
+    "start_timeout": "它没有及时就绪。",
+    "stop_unconfirmed": "Cognia 无法确认它已结束。它可能仍在运行。"
+  },
+  "states": {
+    "exited": "已结束",
+    "failed": "失败",
+    "ready": "运行中",
+    "starting": "启动中",
+    "stopped": "已停止",
+    "stopping": "停止中",
+    "unhealthy": "没有响应"
+  },
+  "view": {
+    "preview": "页面",
+    "output": "输出",
+    "missing": "这个进程已不存在。",
+    "views": "显示内容",
+    "input": "由所属插件向它发送输入。Cognia 重启时，它会停止。"
+  }
+}

@@ -23,6 +23,7 @@
     "enabled": "已启用",
     "error": "异常",
     "loading": "加载中…",
+    "notRunning": "已启用，未运行",
     "onDemand": "按需运行",
     "restartRequired": "需要重启",
     "suspended": "已休眠",

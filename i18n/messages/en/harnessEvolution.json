@@ -566,9 +566,6 @@
       "reflector": "Attributes what helped and writes the lesson."
     },
     "agentModel": "The agent's model",
-    "searchModels": "Search models",
-    "noModels": "No models configured.",
-    "invalidModel": "No configured provider offers this model.",
     "probeTitle": "What probes may reach",
     "probeDescription": "MCP servers you trust to be read-only during probes. Calls to any other server are blocked.",
     "noMcpServers": "No MCP servers configured.",

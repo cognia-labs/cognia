@@ -29,6 +29,7 @@
     "viewBlame": "View Blame",
     "viewHistory": "View File History"
   },
+  "aiDataPolicy": "Not sent: your data policy allows none of your connected providers. Change it in the provider settings, or connect an allowed provider.",
   "blame": {
     "empty": "No blame information",
     "loading": "Loading blame…",

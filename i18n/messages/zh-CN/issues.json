@@ -28,7 +28,8 @@
     "human": "我",
     "agent": "Agent",
     "team": "小队",
-    "noLead": "无负责人"
+    "noLead": "无负责人",
+    "member": "成员"
   },
   "source": {
     "local": "本地",
@@ -37,10 +38,12 @@
     "agent-task": "Agent 任务",
     "collab": "共享",
     "readOnly": "只读 —— 由 {source} 管理",
-    "degraded": "{count, plural, other {# 个数据源加载失败}}"
+    "degraded": "加载失败：{sources}",
+    "loading": "正在加载：{sources}"
   },
   "board": {
     "empty": "暂无议题",
+    "loading": "正在加载议题…",
     "lane": "{name}，{count} 个议题",
     "agentsWorking": "{count, plural, =0 {0 个 Agent 在工作} other {# 个 Agent 在工作}}",
     "reorderNeedsManual": "卡片按所选排序显示。把排序切换为“手动”后才能拖动调整顺序。",
@@ -59,6 +62,8 @@
       "over": "{identifier} 将放入{column}，第 {position} 位，共 {total} 位。",
       "denied": "{column}不接受 {identifier}。",
       "dropped": "{identifier} 已放入{column}，第 {position} 位，共 {total} 位。",
+      "overColumn": "{identifier} 将放入{column}。",
+      "droppedColumn": "{identifier} 已放入{column}。",
       "cancelled": "已取消拖动，{identifier} 仍在{column}。"
     }
   },
@@ -249,6 +254,12 @@
       "undo": "撤销",
       "failed": "AI 助手失败，请重试。",
       "noModel": "没有可用的模型 —— 请先配置模型提供方。",
+      "suggestion": {
+        "title": "生成标题期间你修改了内容。",
+        "description": "生成描述期间你修改了内容。",
+        "append": "追加到描述",
+        "replace": "改用这段内容"
+      },
       "skipped": {
         "empty": "还没有可处理的内容 —— 请先写标题或描述。",
         "pii": "已跳过 —— 文本似乎包含敏感信息。",
@@ -325,7 +336,7 @@
     "repoPlaceholder": "owner/repository",
     "repoHint": "该仓库的 issue 会以只读行的形式出现在看板上。",
     "repoInvalid": "请使用 owner/repository 形式。",
-    "repoTaken": "该仓库已绑定到某个项目。",
+    "containerOwned": "{name} 已同步到工作区「{workspace}」的项目「{project}」。一个来源只能同步到一个项目。",
     "noRootsAvailable": "本工作区没有尚未绑定的已挂载目录。",
     "noResources": "尚未绑定任何资源。",
     "issueCount": "议题数",
@@ -484,7 +495,18 @@
     "joiner": "，",
     "sourceDisconnected": "来源已断开连接",
     "sourceDeleted": "来源已删除或无法访问",
-    "sourceNotOnDevice": "此设备上没有来源连接"
+    "sourceNotOnDevice": "此设备上没有来源连接",
+    "partial": "{total} 个来源中已同步 {completed} 个。",
+    "partialChanged": "{total} 个来源中已同步 {completed} 个：{changes}。",
+    "sentenceJoiner": "",
+    "held": {
+      "offline": "当前离线，{count} 个来源将在恢复联网后同步。",
+      "busy": "{count} 个来源正在同步中。",
+      "cancelled": "{count} 个来源的同步已取消。",
+      "unfinished": "{count} 个来源还没有读完，下次同步会继续。"
+    },
+    "ownedByWorkspace": "{name} 由工作区「{workspace}」的项目「{project}」同步，这里不会收到它的内容。",
+    "ownedByProject": "{name} 由项目「{project}」同步，另一个绑定它的项目不会收到内容。"
   },
   "writeback": {
     "section": "GitHub 操作",
@@ -701,7 +723,8 @@
     "addLabel": "添加标签",
     "removeLabel": "移除标签",
     "applied": "已更新 {count} 个议题",
-    "skipped": "已更新 {count} 个议题，跳过 {skipped} 个",
+    "queued": "{count} 项更改等待发送",
+    "skipped": "跳过 {count} 个",
     "failed": "{count} 个议题更新失败",
     "nothing": "没有可更改的项",
     "selectAll": "全选 {count} 项"
@@ -860,6 +883,12 @@
     "submit": "导入 {count} 个议题",
     "done": "新建 {created} 个{skipped, plural, =0 {} other {，# 个已导入过}}",
     "failed": "新建 {created} 个，失败 {failed} 个：{reason}",
+    "duplicateIds": "{count} 行与前面的行 ID 重复，未导入。",
+    "loops": "{count} 行互为上级，导入时不设父议题：{titles}",
+    "notes": "{count} 个议题需要留意",
+    "renamed": "“{title}”此前已导入为“{existing}”，保持原样。",
+    "unassigned": "“{title}”未分配：本机没有 {executor}。",
+    "detached": "“{title}”找不到父议题，已作为独立议题导入。",
     "trigger": "导入"
   },
   "syncConflicts": {
@@ -881,7 +910,8 @@
       "illegal-transition": "这个 Issue 不允许这样改状态。",
       "federated-read-only": "这个 Issue 在这里是只读的。",
       "issue-not-found": "这个 Issue 已不存在。",
-      "invalid-value": "这个值无法写入该字段。"
+      "invalid-value": "这个值无法写入该字段。",
+      "cycle-not-found": "这个看板上还没有对应的远端周期。"
     },
     "field": {
       "title": "标题",
@@ -893,7 +923,14 @@
       "dueDate": "截止日期",
       "estimate": "估点",
       "cycle": "迭代"
-    }
+    },
+    "changedSince": "冲突产生后这个字段又被修改过，因此没有覆盖。它现在的值是：",
+    "keepCurrent": "保留当前值",
+    "empty": "空",
+    "alreadyResolved": "这个冲突已经处理过了，没有做任何修改。",
+    "waitingTitle": "{count} 项远端更改等待应用",
+    "waitingDescription": "远端已经修改了这些内容，但看板暂时不能应用。每次同步都会重新检查。",
+    "waitingChange": "{source} 上的{field}为「{value}」"
   },
   "mobile": {
     "queuedHint": "更改会发送到你的主机，下次同步后在此显示。",
@@ -1122,7 +1159,15 @@
     "open": "在 GitHub 中打开",
     "truncated": "仅显示前 1,000 条评论，其余请在 GitHub 上查看。"
   },
-  "identifier": {
-    "notFound": "没有编号为 {identifier} 的 issue。"
+  "link": {
+    "switched": "已切换到“{name}”以打开此链接。",
+    "switchedShared": "已切换到此链接所在的共享工作区。",
+    "noAccess": "此链接所在的工作区无法在这里打开。",
+    "missing": {
+      "issue": "该议题已被删除，或不在此设备上。",
+      "identifier": "此设备上没有这个编号的议题，可能已被删除。",
+      "project": "该项目已被删除，或不在此设备上。",
+      "cycle": "该迭代已被删除，或不在此设备上。"
+    }
   }
 }

@@ -339,15 +339,12 @@
   },
   "judge": {
     "heading": "Judge",
-    "invalidModel": "This judge model isn't offered by any configured provider — goals will fall back to the chat model.",
     "maxTokens": "Judge max tokens",
     "maxTokensHint": "Cap on the judge's reply. The judge answers in one line — 200 is plenty.",
     "model": "Judge model",
     "modelHint": "Model that decides whether the goal is done. Leave on the chat model unless you want a cheaper/faster judge.",
-    "noModels": "No models available. Configure a provider first.",
     "promptOverride": "Judge prompt override",
     "promptOverrideHint": "Copied into each new goal and replaces the judge instructions for that goal. To change the judge for every goal without its own instructions, edit it in Settings → Prompts. Must still ask for a one-line JSON verdict.",
-    "searchPlaceholder": "Search models…",
     "temperature": "Judge temperature",
     "temperatureHint": "0 is deterministic (recommended). Higher loosens the verdict.",
     "useChatModel": "Use chat model"

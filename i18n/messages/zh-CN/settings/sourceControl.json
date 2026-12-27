@@ -6,7 +6,6 @@
     },
     "model": {
       "model": "模型",
-      "provider": "服务商",
       "useDefault": "使用对话默认"
     }
   },
@@ -23,7 +22,6 @@
     "heading": "AI 提交信息",
     "model": {
       "model": "模型",
-      "provider": "服务商",
       "useDefault": "使用对话默认"
     },
     "source": {

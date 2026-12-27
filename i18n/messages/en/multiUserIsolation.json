@@ -31,6 +31,7 @@
     "volumeValue": "{usedGib} / {limitGib} GiB · inode {inodePercent}%"
   },
   "desktop": {
+    "a12Unknown": "Local desktop integrity has not been checked.",
     "a12Tampered": "A12 Tamper Detected · Adoption Refused",
     "a12Verified": "A12 8/8 Integrity Verified",
     "cleanupPendingError": "Cleanup & settlement pending ({code}): wrong-account 404 is never treated as destroy proof; quota remains held.",

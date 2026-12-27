@@ -111,6 +111,7 @@
   "predictionStreaming": "receiving prediction…",
   "predictionQuerying": "predicting…",
   "predictionAgentPending": "asking the agent…",
+  "draftStashed": "draft stashed · {key} restore",
   "clipboardImageReady": "image in clipboard · {key} to paste",
   "imagesAttached": "{count} attached · /images to manage",
   "welcomeHint": "/settings to configure · /inspect to expand output · /help · @ files · ! shell",
@@ -381,5 +382,9 @@
     "interactiveOpened": "Interactive terminal opened · use the program's native exit key or Ctrl+C",
     "failed": "Command failed (exit {code}) · /analyze to debug with AI",
     "subshellCd": "Subshell `cd` does not change the session directory — use `/cd` with the directory to switch permanently."
+  },
+  "files": {
+    "searching": "searching files…",
+    "failed": "File search failed. Enter a direct path."
   }
 }

@@ -65,7 +65,6 @@
     "agentMode": "Agent 模式",
     "allowedTools": "允许的工具（逗号分隔）",
     "category": "分类",
-    "customModelPlaceholder": "或粘贴自定义模型 ID",
     "description": "描述",
     "descriptionPlaceholder": "（可选）一句话简介",
     "disallowedTools": "禁止的工具（逗号分隔）",

@@ -733,7 +733,7 @@
     "modeNone": "不应用模式（仅角色 + 技能）",
     "modeUseRuntime": "运行时使用当前激活模式",
     "model": "模型",
-    "modelPlaceholder": "claude-opus-4-7",
+    "modelInherit": "跟随智能体",
     "permissionMode": "权限模式",
     "plan": {
       "planId": "Agent 计划",

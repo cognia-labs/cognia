@@ -53,5 +53,8 @@
   "statusRenamed": "重命名",
   "statusRenamedFrom": "重命名自 {from}",
   "modeChange": "模式 {from} → {to}",
-  "binaryData": "{count} 行二进制数据"
+  "binaryData": "{count} 行二进制数据",
+  "previewError": "无法预览 {path} · {error}",
+  "previewPending": "正在加载补丁…",
+  "previewLimit": "{path} 的补丁超出 {limit} MiB 预览上限。可继续查看其他文件。"
 }

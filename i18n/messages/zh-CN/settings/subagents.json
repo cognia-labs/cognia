@@ -176,7 +176,7 @@
     "editorIconPlaceholder": "Search",
     "editorMaxNestingDepth": "最大嵌套深度",
     "editorMaxSteps": "最大步数",
-    "editorModelClear": "清除",
+    "editorModelInherit": "与对话相同",
     "editorName": "名称",
     "editorNamePlaceholder": "网页研究",
     "editorPriority": "优先级",

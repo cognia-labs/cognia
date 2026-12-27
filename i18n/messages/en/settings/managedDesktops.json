@@ -101,7 +101,6 @@
     "provider-and-guest-kernel": "Provider policy and guest-kernel isolation"
   },
   "errors": {
-    "memberRestricted": "Provider settings are unavailable to organization members. Contact your Host administrator to check desktop availability.",
     "adminRequired": "Only an owner device of this Host can change desktop configuration or keys.",
     "configExists": "A configuration with this ID already exists. Choose another ID or edit the existing one.",
     "configInUse": "This configuration still owns a desktop or template. Delete those first.",
@@ -135,6 +134,9 @@
     "qualificationNotAwaiting": "The run is not waiting for an approval.",
     "handoffDeliveryUnknown": "The selected delivery no longer exists on this Host.",
     "handoffScriptInvalid": "Use an npm script name: start with a letter, digit, : or _, then letters, digits, : _ . or -.",
+    "memberDisabled": "This Host has not enabled private cloud desktops for this account.",
+    "memberRestricted": "Provider settings are unavailable to organization members. Contact your Host administrator to check desktop availability.",
+    "memberProviderUnavailable": "This provider cannot verify private storage, suspension and final charges. Desktop creation is disabled.",
     "agentControlUnqualified": "Agent control is not in effect for this configuration. Turn it on after the configuration qualifies."
   },
   "guiDormant": "Desktop viewing and control stay off until manual GUI is turned on for this configuration.",

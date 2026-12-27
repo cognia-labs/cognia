@@ -65,7 +65,6 @@
     "agentMode": "Agent mode",
     "allowedTools": "Allowed tools (comma-separated)",
     "category": "Category",
-    "customModelPlaceholder": "Or paste a model id",
     "description": "Description",
     "descriptionPlaceholder": "(optional) one-line summary",
     "disallowedTools": "Disallowed tools (comma-separated)",

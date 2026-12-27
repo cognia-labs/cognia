@@ -47,8 +47,13 @@
       "permission": "授予的权限",
       "expiry": "到期时间",
       "note": "可选：给申请人的备注…",
-      "options": "选项"
-    }
+      "options": "选项",
+      "inTrash": "该内容在回收站中，恢复后才能批准。",
+      "gone": "该内容已不存在，无法授予访问权限。"
+    },
+    "listShown": "已显示 {shown} / {total}",
+    "listMore": "加载更多",
+    "moreRecipients": "还有更多匹配的人，请继续输入以缩小范围。"
   },
   "inputs": {
     "confirm": "{count, plural, =0 {添加到消息} other {添加 # 个文件到消息}}",
@@ -182,13 +187,27 @@
     "status": {
       "pending": "等待审批",
       "approved": "已批准",
-      "denied": "已拒绝"
+      "denied": "已拒绝",
+      "closed": "已关闭"
     },
     "askedOn": "提交于 {date}",
     "decidedOn": "处理于 {date}",
     "note": "审批备注：{note}",
     "viewMine": "查看我的申请",
     "denied": "你上次对此文件夹的申请已被拒绝，可以重新申请。",
-    "deniedWithNote": "你上次对此文件夹的申请已被拒绝：{note}"
+    "deniedWithNote": "你上次对此文件夹的申请已被拒绝：{note}",
+    "asked": "申请：{permission}",
+    "given": "批准：{terms}",
+    "terms": {
+      "open": "{permission}，长期有效",
+      "until": "{permission}，至 {date}"
+    },
+    "since": {
+      "revoked": "已于 {date} 撤销。",
+      "ended": "已于 {date} 到期。",
+      "changed": "之后有变更，现为：{terms}"
+    },
+    "closed": "处理之前，该内容已被彻底删除。",
+    "inTrash": "{place}（在回收站中）"
   }
 }

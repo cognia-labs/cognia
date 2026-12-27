@@ -24,5 +24,7 @@
   "confirmActions": "Enter 确认 · Esc 取消 · ↑/↓ 滚动",
   "bypassRememberFailed": "已为本次会话启用绕过权限确认，但未能保存确认偏好。",
   "denyWithFeedback": "f 附理由拒绝",
-  "denyReasonPrompt": "拒绝理由：{text}█ · Enter 发送 · Esc 返回"
+  "denyReasonPrompt": "拒绝理由：{text}█ · Enter 发送 · Esc 返回",
+  "bypassTitle": "确认启用 bypassPermissions 模式？",
+  "bypassBody": "**所有工具调用都会立即执行。** 在本次会话中，写入文件、执行命令、发出网络请求和调用 MCP 工具都无需逐次确认。\n\n**外部代理也会受到影响。** Cognia 会将该模式转发给 Codex、Claude Code 等外部代理，并在协议允许的范围内放宽其沙箱限制。\n\n请仅在信任的目录中继续。可随时通过 `/mode` 切换回其他模式。"
 }

@@ -1,4 +1,13 @@
 {
+  "resumeText": "已载入记录，未恢复原生会话。下一轮可向 {backend} 重放可用的历史文本。",
+  "resumeEmpty": "未恢复原生会话，也没有可供 {backend} 使用的历史消息。",
+  "redoEmpty": "当前会话没有可重做的回退。",
+  "redoDone": "已恢复到回退至 #{seq} 之前的状态。",
+  "redoConflict": "以下路径在回退后有改动，已停止重做并保留改动。{paths}",
+  "redoBusy": "请先停止当前操作再使用 /redo。",
+  "redoFailed": "重做失败。{detail}",
+  "redoHint": "发送下一条消息前可用 /redo 恢复回退前的状态。",
+  "redoCapture": "无法为 /redo 保存以下文件，未回退文件。{paths}",
   "picker": {
     "title": "回退到检查点",
     "scopeTitle": "回退到 #{seq} · {label}",
@@ -56,5 +65,6 @@
   "patchTitle": "恢复部分补丁",
   "patchItemOne": "{id} · 已写入 1 个文件（在 {file} 处失败）",
   "patchItemMany": "{id} · 已写入 {count} 个文件（在 {file} 处失败）",
-  "patchNone": "本会话没有可用的部分补丁恢复快照。"
+  "patchNone": "本会话没有可用的部分补丁恢复快照。",
+  "replaying": "正在向 {backend} 的新会话发送可用的历史文本。"
 }

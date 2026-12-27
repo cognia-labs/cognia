@@ -80,7 +80,6 @@
   "modeGenerationFailed": "根据描述生成模式失败",
   "modePreview": "模式预览",
   "modelOverride": "模型覆盖",
-  "modelOverridePlaceholder": "留空表示使用默认模型",
   "modelSettings": "模型",
   "name": "名称",
   "namePlaceholder": "我的自定义助手",

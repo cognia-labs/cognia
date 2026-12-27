@@ -1,4 +1,13 @@
 {
+  "resumeText": "Loaded the transcript without restoring the native session. The next turn can replay available history as text to {backend}.",
+  "resumeEmpty": "No previous messages are available for {backend} and no native session was restored.",
+  "redoEmpty": "There is no rewind to redo in this session.",
+  "redoDone": "Restored the state before rewind #{seq}.",
+  "redoConflict": "Redo stopped because these paths changed after rewind. Your changes were kept. {paths}",
+  "redoBusy": "Stop the current operation before using /redo.",
+  "redoFailed": "Could not restore the rewind. {detail}",
+  "redoHint": "Use /redo before sending a new message to restore the previous state.",
+  "redoCapture": "Could not save the current files for /redo. No files were rewound. {paths}",
   "picker": {
     "title": "Rewind to checkpoint",
     "scopeTitle": "Rewind to #{seq} · {label}",
@@ -56,5 +65,6 @@
   "patchTitle": "Recover partial patch",
   "patchItemOne": "{id} · 1 file written (failed at {file})",
   "patchItemMany": "{id} · {count} files written (failed at {file})",
-  "patchNone": "No partial patch recovery snapshots available for this session."
+  "patchNone": "No partial patch recovery snapshots available for this session.",
+  "replaying": "Sending the available history as text to {backend} in a new session."
 }

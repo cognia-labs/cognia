@@ -64,6 +64,7 @@
     "cancel": "停止",
     "errorCancelled": "已在完成前停止。",
     "errorPiiBlocked": "发送前已拦截：文档中包含疑似个人信息或密钥的内容。",
+    "errorDataPolicy": "未发送：数据策略不允许把内容交给任何已接入的提供商。请在“设置”的“提供商”中调整策略，或接入策略允许的提供商。",
     "historyHeading": "最近",
     "outputHeading": "结果",
     "promptLabel": "给助手的指令",

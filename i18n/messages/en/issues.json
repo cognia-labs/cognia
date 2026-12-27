@@ -28,7 +28,8 @@
     "human": "Me",
     "agent": "Agent",
     "team": "Squad",
-    "noLead": "No lead"
+    "noLead": "No lead",
+    "member": "Member"
   },
   "source": {
     "local": "Local",
@@ -37,10 +38,12 @@
     "agent-task": "Agent Task",
     "collab": "Shared",
     "readOnly": "Read-only — managed by {source}",
-    "degraded": "{count, plural, one {# source failed to load} other {# sources failed to load}}"
+    "degraded": "Could not load: {sources}",
+    "loading": "Loading: {sources}"
   },
   "board": {
     "empty": "No issues",
+    "loading": "Loading issues…",
     "lane": "{name}, {count, plural, one {# issue} other {# issues}}",
     "agentsWorking": "{count, plural, =0 {0 agents working} one {# agent working} other {# agents working}}",
     "reorderNeedsManual": "Cards keep the chosen sort. Switch the sort to Manual to reorder them by dragging.",
@@ -59,6 +62,8 @@
       "over": "{identifier} will land in {column}, position {position} of {total}.",
       "denied": "{column} will not accept {identifier}.",
       "dropped": "{identifier} landed in {column}, position {position} of {total}.",
+      "overColumn": "{identifier} will land in {column}.",
+      "droppedColumn": "{identifier} landed in {column}.",
       "cancelled": "Drag cancelled. {identifier} stayed in {column}."
     }
   },
@@ -249,6 +254,12 @@
       "undo": "Undo",
       "failed": "AI assist failed — try again.",
       "noModel": "No model available — configure a provider first.",
+      "suggestion": {
+        "title": "You edited the text while this title was being written.",
+        "description": "You edited the text while this description was being written.",
+        "append": "Add to description",
+        "replace": "Use this instead"
+      },
       "skipped": {
         "empty": "Nothing to work on yet — write a title or description first.",
         "pii": "Skipped — the text looks like it contains sensitive data.",
@@ -325,7 +336,7 @@
     "repoPlaceholder": "owner/repository",
     "repoHint": "Issues from this repository appear on the board as read-only rows.",
     "repoInvalid": "Use the owner/repository form.",
-    "repoTaken": "That repository is already bound to a project.",
+    "containerOwned": "{name} already syncs into project “{project}” in workspace “{workspace}”. One source can feed only one project.",
     "noRootsAvailable": "No unbound directories are mounted on this workspace.",
     "noResources": "No resources bound yet.",
     "issueCount": "Issues",
@@ -484,7 +495,18 @@
     "joiner": ", ",
     "sourceDisconnected": "Source disconnected",
     "sourceDeleted": "Source deleted or no longer accessible",
-    "sourceNotOnDevice": "Source connection is not on this device"
+    "sourceNotOnDevice": "Source connection is not on this device",
+    "partial": "{completed} of {total} sources synced.",
+    "partialChanged": "{completed} of {total} sources synced: {changes}.",
+    "sentenceJoiner": " ",
+    "held": {
+      "offline": "{count, plural, one {You are offline. # source will sync once you are back online.} other {You are offline. # sources will sync once you are back online.}}",
+      "busy": "{count, plural, one {# source is already being synced.} other {# sources are already being synced.}}",
+      "cancelled": "{count, plural, one {The sync of # source was cancelled.} other {The sync of # sources was cancelled.}}",
+      "unfinished": "{count, plural, one {# source has more to read. The next sync continues it.} other {# sources have more to read. The next sync continues them.}}"
+    },
+    "ownedByWorkspace": "{name} syncs in workspace “{workspace}”, project “{project}”, so nothing arrives here.",
+    "ownedByProject": "{name} syncs in project “{project}”, so nothing arrives in the other project bound to it."
   },
   "writeback": {
     "section": "GitHub actions",
@@ -701,7 +723,8 @@
     "addLabel": "Add label",
     "removeLabel": "Remove label",
     "applied": "{count, plural, one {# issue updated} other {# issues updated}}",
-    "skipped": "{count, plural, one {# issue updated} other {# issues updated}}, {skipped} skipped",
+    "queued": "{count, plural, one {# change waiting to be sent} other {# changes waiting to be sent}}",
+    "skipped": "{count} skipped",
     "failed": "{count, plural, one {# issue failed} other {# issues failed}}",
     "nothing": "Nothing to change",
     "selectAll": "Select all {count}"
@@ -860,6 +883,12 @@
     "submit": "{count, plural, =0 {Import} one {Import # issue} other {Import # issues}}",
     "done": "{created, plural, =0 {Nothing new} one {# issue created} other {# issues created}}{skipped, plural, =0 {} one {, # already imported} other {, # already imported}}",
     "failed": "{created} created, {failed} failed: {reason}",
+    "duplicateIds": "{count, plural, one {# row repeats an id used above it and is} other {# rows repeat an id used above them and are}} left out.",
+    "loops": "{count, plural, one {# row is its own ancestor and is} other {# rows are their own ancestors and are}} imported without a parent: {titles}",
+    "notes": "{count, plural, one {# issue needs a look} other {# issues need a look}}",
+    "renamed": "“{title}” was already imported as “{existing}” and was left as it is.",
+    "unassigned": "“{title}” is unassigned: {executor} is not set up here.",
+    "detached": "“{title}” was imported without its parent, which was not found.",
     "trigger": "Import"
   },
   "syncConflicts": {
@@ -881,7 +910,8 @@
       "illegal-transition": "That status change isn't allowed for this issue.",
       "federated-read-only": "This issue is read-only here.",
       "issue-not-found": "This issue no longer exists.",
-      "invalid-value": "That value can't be written to this field."
+      "invalid-value": "That value can't be written to this field.",
+      "cycle-not-found": "The remote cycle isn't on this board yet."
     },
     "field": {
       "title": "Title",
@@ -893,7 +923,14 @@
       "dueDate": "Due date",
       "estimate": "Estimate",
       "cycle": "Cycle"
-    }
+    },
+    "changedSince": "This field was edited after the conflict. Nothing was overwritten. It now holds:",
+    "keepCurrent": "Keep current",
+    "empty": "Nothing",
+    "alreadyResolved": "That conflict was already resolved. Nothing was changed.",
+    "waitingTitle": "{count, plural, one {# remote change waiting} other {# remote changes waiting}}",
+    "waitingDescription": "The remote changed these, but this board can't take the change yet. Every sync checks again.",
+    "waitingChange": "{field} is “{value}” on {source}"
   },
   "mobile": {
     "queuedHint": "Changes are sent to your host and appear here after the next sync.",
@@ -1122,7 +1159,15 @@
     "open": "Open on GitHub",
     "truncated": "Only the first 1,000 comments are shown. Open the issue on GitHub for the rest."
   },
-  "identifier": {
-    "notFound": "No issue is identified as {identifier}."
+  "link": {
+    "switched": "Switched to {name} to open this link.",
+    "switchedShared": "Switched to the shared workspace this link is in.",
+    "noAccess": "This link is in a workspace you can't open here.",
+    "missing": {
+      "issue": "This issue was deleted, or isn't on this device.",
+      "identifier": "No issue on this device has this identifier. It may have been deleted.",
+      "project": "This project was deleted, or isn't on this device.",
+      "cycle": "This cycle was deleted, or isn't on this device."
+    }
   }
 }

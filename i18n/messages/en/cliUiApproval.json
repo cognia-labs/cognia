@@ -24,5 +24,7 @@
   "confirmActions": "Enter confirm · Esc cancel · ↑/↓ scroll",
   "bypassRememberFailed": "Bypass enabled for this session; the confirmation preference could not be saved.",
   "denyWithFeedback": "f deny with feedback",
-  "denyReasonPrompt": "Deny reason: {text}█ · Enter send · Esc back"
+  "denyReasonPrompt": "Deny reason: {text}█ · Enter send · Esc back",
+  "bypassTitle": "Enable bypassPermissions for this session?",
+  "bypassBody": "**Every tool call runs immediately.** File writes, shell commands, network requests and MCP calls all execute without asking you first, for the rest of this session.\n\n**This applies to the external agent too.** Cognia forwards the same mode to whichever agent is hosting the session (Codex, Claude Code, …) and relaxes that agent's own sandbox as far as its protocol allows, so it will not stop to ask either.\n\nOnly continue in a directory you trust. Switch back any time with `/mode`."
 }

@@ -870,10 +870,8 @@
     "unresolved": "尚未读取到机器人的策略。"
   },
   "providerModelSwitcher": {
-    "aria": "Provider 与模型覆盖",
     "clearOverride": "使用默认（取消覆盖）",
     "default": "默认",
-    "noProvidersConfigured": "未配置任何 Provider",
     "title": "Provider · 模型"
   },
   "quietHours": {

@@ -6,8 +6,6 @@
   "assistanceModel": {
     "description": "这些辅助功能调用哪个模型。默认走对话供应商上的便宜模型——如果那个供应商没存 API key，在这里另选一个。",
     "heading": "辅助模型",
-    "model": "模型",
-    "provider": "供应商",
     "useDefault": "跟随对话默认"
   },
   "description": "用 LLM 帮你撰写消息——润色、行内补全与建议。",

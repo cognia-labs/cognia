@@ -40,5 +40,6 @@
     "saveError": "无法保存 AI SDK 设置，请重试。",
     "paired": "请在配对主机上修改默认设置。单个对话的模式可在对话菜单中选择。"
   },
-  "sshWorkspaceBuiltinOnly": "SSH 工作区中的会话只能使用内置代理，它通过 SSH 工作区工具在那台机器上工作。"
+  "sshWorkspaceBuiltinOnly": "SSH 工作区中的会话只能使用内置代理，它通过 SSH 工作区工具在那台机器上工作。",
+  "standaloneClaudeRequiresHost": "需要桌面应用或已配对的主机。"
 }

@@ -73,7 +73,6 @@
       "title": "Rerank",
       "description": "Re-scores a wider pool of hits before the best ones are kept.",
       "enabled": "Rerank retrieved results",
-      "provider": "Rerank model provider",
       "model": "Rerank model",
       "none": "None (lexical, no API key)"
     },
@@ -84,7 +83,6 @@
       "strategy": "Expansion strategy",
       "strategyHyde": "HyDE (hypothetical answer)",
       "strategyStepback": "Step-back query",
-      "provider": "Expansion model provider",
       "model": "Expansion model",
       "none": "None (heuristic only)"
     },

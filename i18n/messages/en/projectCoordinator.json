@@ -183,16 +183,16 @@
     },
     "memoryLink": "Open this workspace's memory",
     "models": {
-      "title": "Engines & models",
-      "description": "What engine, model, and effort new coordinator and thread conversations start with. Each conversation can still switch.",
+      "appDefault": "App default",
       "coordinator": "Coordinator",
-      "threads": "Threads",
+      "description": "What engine, model, and effort new coordinator and thread conversations start with. Each conversation can still switch.",
+      "effort": "{role} effort",
+      "externalManaged": "Managed by external agent",
+      "model": "{role} model",
       "runtime": "{role} engine",
       "runtimeDefault": "Workspace default",
-      "externalManaged": "Managed by external agent",
-      "effort": "{role} effort",
-      "useDefault": "Use default",
-      "appDefault": "App default"
+      "threads": "Threads",
+      "title": "Engines & models"
     }
   },
   "continue": {

@@ -23,6 +23,7 @@
     "enabled": "Enabled",
     "error": "Error",
     "loading": "Loading…",
+    "notRunning": "On, not running",
     "onDemand": "On demand",
     "restartRequired": "Restart required",
     "suspended": "Suspended",

@@ -135,8 +135,6 @@
     "description": "Control how assistant replies appear as they arrive.",
     "title": "Message stream"
   },
-  "model": "Model",
-  "provider": "Provider",
   "runStatusBar": {
     "contextPct": {
       "description": "How full the model's context window is after the latest turn.",

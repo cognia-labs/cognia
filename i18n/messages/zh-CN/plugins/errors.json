@@ -10,7 +10,6 @@
     "dependencyMissing": "它依赖尚未启用的插件：{dependencies}。",
     "dirtyRuntime": "它上次运行没有正常退出。请先在插件详情中重试清理。",
     "frontendTrust": "它会在应用中运行未经沙箱隔离的代码。请在插件的“权限”部分信任它后再加载。",
-    "hostFrontendTrust": "它会运行未经沙箱隔离的代码，而运行它的主机还没有得到信任它的许可。请从本设备重新安装一次来信任它。",
     "hostNoHost": "此操作需要 Cognia 桌面应用，或先连接一台主机。",
     "hostNotAllowed": "本设备可以使用所连接的主机，但无权管理它。",
     "hostOffline": "所连接的主机不在线，等它恢复后再试。",

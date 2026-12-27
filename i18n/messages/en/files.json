@@ -236,7 +236,7 @@
     "team_files_feature_unavailable": "Team files are paused on this server.",
     "team_files_folder_changed": "This folder changed while you were confirming. Review the updated list and try again.",
     "team_files_folder_clash": "A folder with files in it already has that name.",
-    "team_files_forbidden": "Your role in this workspace does not allow that.",
+    "team_files_forbidden": "You don’t have permission to do that here.",
     "team_files_restricted_folder": "This folder is restricted. Request access from a workspace maintainer.",
     "team_files_existing_only": "Only files that are already here can be updated for now, so this new name was not added.",
     "team_files_held_back": "Not available for team files.",
@@ -258,7 +258,8 @@
     "team_files_too_large": "The file is larger than this workspace accepts.",
     "team_files_unauthorized": "Your sign-in to the organization has expired. Sign in again.",
     "team_files_unavailable": "The collaboration server is unavailable. Try again later.",
-    "unknown": "Something went wrong. Try again."
+    "unknown": "Something went wrong. Try again.",
+    "team_files_resource_unavailable": "It is in the Trash or was deleted, so access can’t be given."
   },
   "exportFilename": "Files.zip",
   "filter": {
@@ -362,7 +363,11 @@
     "team-files-archived": "This workspace is archived",
     "team-files-read-only": "Team files are read-only now",
     "team-files-share": "Shared through the workspace",
-    "team-files-viewer": "Viewers can only read"
+    "team-files-viewer": "Viewers can only read",
+    "team-files-read-access": "You can read this but not change it",
+    "team-files-folder-access": "Needs edit access to its folder",
+    "team-files-shared-place": "Add files in a workspace instead",
+    "team-files-other-workspace": "Open its own workspace to do this"
   },
   "itemCount": "{count, plural, one {# item} other {# items}}",
   "kinds": {

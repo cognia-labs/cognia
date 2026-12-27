@@ -132,15 +132,24 @@
       "label": "并发运行数"
     },
     "credentials": {
-      "addButton": "添加凭据引用",
-      "empty": "暂无凭据引用。",
-      "hint": "运行时从操作系统密钥环解析的引用。",
-      "idPlaceholder": "keyring:ns:key",
-      "kindPlaceholder": "类型",
-      "namePlaceholder": "显示名称",
-      "refOnlyNote": "仅引用——密钥值绝不会存入工作流。",
-      "removeAria": "删除凭据引用",
-      "title": "凭据"
+      "empty": "暂无密钥。",
+      "foreign": "工作流无法读取 {ref}。请移除它，然后在使用它的步骤中填写密钥。",
+      "hint": "此工作流的步骤使用的密钥，请在对应步骤中填写或更换。密钥加密保存在工作流之外，不会随工作流导出。",
+      "key": {
+        "cancel": "取消",
+        "checking": "正在检查是否已保存密钥…",
+        "consent": "需要先有人在 Host 上批准（代码 {code}），然后再点一次删除。",
+        "delete": "删除密钥",
+        "deleteAria": "删除 {name} 的密钥",
+        "deleteDescription": "重新填写之前，所有使用此密钥的步骤都会失败，包括已发布版本和此工作流副本中的步骤。",
+        "deleteTitle": "删除 {name} 的密钥？",
+        "failed": "密钥未删除：{message}",
+        "missing": "运行此工作流的机器上没有保存。",
+        "saved": "只会发送到 {origin}。",
+        "unknown": "无法确认是否已保存密钥。"
+      },
+      "removeAria": "移除对 {name} 的引用",
+      "title": "密钥"
     },
     "errorPolicy": {
       "branch": "走错误分支",

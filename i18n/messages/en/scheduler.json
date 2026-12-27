@@ -733,7 +733,7 @@
     "modeNone": "No mode (raw character + skills)",
     "modeUseRuntime": "Use the active mode at run time",
     "model": "Model",
-    "modelPlaceholder": "claude-opus-4-7",
+    "modelInherit": "Same as the agent",
     "permissionMode": "Permission mode",
     "plan": {
       "planId": "Agent plan",

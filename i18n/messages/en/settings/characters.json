@@ -73,10 +73,6 @@
         "safety": "Sandbox & confinement",
         "platforms": "Messaging platforms"
       },
-      "provider": {
-        "label": "Provider",
-        "description": "Provider this agent sends through. A conversation's provider choice still wins."
-      },
       "thinking": {
         "label": "Extended thinking budget",
         "description": "Tokens for extended thinking (0–64000). Empty inherits the app default; 0 uses the model's own default."
@@ -276,7 +272,6 @@
       "writableScopes": "Writable scopes"
     },
     "model": "Model",
-    "modelIdPlaceholder": "Or paste a model id",
     "name": "Name",
     "namePlaceholder": "Coding Assistant",
     "permissionMode": "Permission mode",
@@ -304,13 +299,13 @@
     "pluginSkills": "Plugin skills",
     "pluginSkillsHint": "Skills contributed by enabled plugins. They join this character's turns alongside its conversation skills.",
     "routing": {
-      "description": "Choose separate targets for planning, execution, and lightweight utility work. Model aliases and Auto are supported by the existing router.",
+      "description": "Choose separate models for planning, execution and light utility work. A model alias or Auto can stand in for a model.",
       "execute": "Execute model",
       "plan": "Planning model",
-      "planPlaceholder": "App default planning model",
-      "title": "Semantic model routing",
+      "planPlaceholder": "Same as the conversation",
+      "title": "Models by purpose",
       "utility": "Utility model",
-      "utilityPlaceholder": "App default utility model"
+      "utilityPlaceholder": "The provider's cheapest model"
     },
     "sandbox": {
       "enable": {

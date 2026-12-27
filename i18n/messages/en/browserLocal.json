@@ -4,17 +4,15 @@
   },
   "backend": {
     "auto": "Automatic",
-    "chromiumHint": "Chromium (about 170 MB) is downloaded once and runs on this computer with its own profile, tabs, downloads and extensions.",
+    "chromiumHint": "No usable Chromium from Playwright, Puppeteer or agent-browser was found on this computer. Cognia can download its own copy, about 170 MB.",
     "copied": "Copied",
     "copyInspectUrl": "Copy the address",
     "embedded": "Built-in preview",
     "install": "Install Chromium",
-    "installDone": "Chromium is installed.",
     "installExtracting": "Unpacking Chromium…",
     "installFailed": "Chromium could not be installed: {message}",
     "installProgress": "Downloading Chromium… {received} of {total}",
     "installProgressUnknown": "Downloading Chromium… {received}",
-    "installing": "Installing…",
     "label": "Browser engine",
     "localChromium": "Local Chromium",
     "localChromiumMissing": "Local Chromium (not installed)",
@@ -27,7 +25,9 @@
     "userChromeDisabled": "Remote debugging is off in {browser}. Open {url} in it, turn remote debugging on, then check again.",
     "userChromeNone": "No supported browser (Chrome, Edge, Brave) was found on this computer.",
     "userChromeNotInstalled": "{browser} is not installed.",
-    "userChromeUnavailable": "Your Chrome (unavailable)"
+    "userChromeUnavailable": "Your Chrome (unavailable)",
+    "sharedHint": "Cognia uses the Chromium that {source} downloaded and never changes or removes it. Sign-ins and extensions stay in Cognia's own profile.",
+    "installOwn": "Download Cognia's own copy"
   },
   "dialog": {
     "accept": "OK",
@@ -100,8 +100,8 @@
   },
   "settings": {
     "chromium": {
-      "installed": "Installed · Chromium {version}",
-      "installedNoVersion": "Installed",
+      "installed": "Ready · Chromium {version}",
+      "installedNoVersion": "Ready",
       "notInstalled": "Not installed",
       "title": "Local Chromium",
       "uninstall": "Uninstall",
@@ -109,7 +109,7 @@
       "uninstalled": "Chromium was removed."
     },
     "defaultBackend": "Default engine",
-    "defaultBackendHint": "Automatic uses local Chromium for public sites once it is installed, and the built-in preview for localhost.",
+    "defaultBackendHint": "Automatic opens pages in local Chromium when one is available, and in the built-in preview otherwise.",
     "description": "Which engine the browser pane uses, where downloads go, and the local Chromium profile.",
     "downloads": {
       "askWhereToSave": "Ask where to save each file",

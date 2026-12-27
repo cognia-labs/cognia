@@ -352,6 +352,7 @@
   "clearAllBrowserPreview": "浏览器 Cookie 和偏好设置",
   "clearAllAppData": "AppData 和生成文件",
   "clearAllMcpSecrets": "MCP 服务器凭据",
+  "clearAllWorkflowKeys": "工作流步骤的密钥",
   "clearAllPasswordVault": "本机浏览器密码库",
   "clearAllPasswordVaultLabel": "同时清空本机浏览器密码库",
   "clearAllPasswordVaultHint": "本机密码库为设备级共享存储，默认不勾选以保留已保存的网站密码。",

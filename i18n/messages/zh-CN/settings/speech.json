@@ -119,6 +119,8 @@
     "browser": "浏览器 · 实时",
     "local": "本地 Whisper · 实时",
     "provider": "服务商转写",
+    "model": "转写模型",
+    "modelNone": "未选择转写模型",
     "browserHint": "使用系统默认输入设备。浏览器可能将音频发送给其语音服务。",
     "localHint": "首次使用需下载 Whisper Tiny，缓存后可在本机离线识别。单次录音将在 5 分钟内自动结束。",
     "liveProviderHint": "说话时会实时发送音频，可能产生费用。取消只能停止后续发送。单次录音将在 5 分钟内自动结束。",

@@ -143,8 +143,22 @@
   "home": {
     "empty": "暂无可发现的内容。",
     "emptyHint": "添加角色、技能、插件等内容后，会显示在这里。",
+    "failures": {
+      "item": "{name}：{reason}",
+      "kept": "仍显示它之前列出的内容。",
+      "retry": "重新读取这些插件源",
+      "savedSources": "已保存的插件源",
+      "title": "发现页有部分内容读取失败"
+    },
     "featured": "精选",
     "recent": "最近更新",
+    "search": {
+      "emptyIncomplete": "在能搜索到的范围内，没有匹配 \"{query}\" 的结果。",
+      "pending": "仍在搜索…",
+      "readSources": "从 GitHub 读取",
+      "showAll": "显示全部（{count}）",
+      "unread": "{count, plural, other {以下已保存的插件源尚未读取，结果中不包含它们：{sources}}}"
+    },
     "viewAll": "查看全部（{count}）"
   },
   "inspector": {

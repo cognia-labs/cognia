@@ -103,10 +103,15 @@
   "tier": {
     "availability": {
       "adapterMissing": "Enable the E2B Sandbox plugin before selecting this tier.",
+      "containerUnavailable": "Requires an active Docker or remote sandbox pool (Settings → Remote Sandboxes).",
       "probeFailed": "The active OS confinement check failed. Review the probe diagnostic above, then retry verification.",
       "probeRequired": "Run Verify confinement successfully before selecting this tier.",
       "workspaceRequired": "Execution also requires a conversation backed by an existing E2B workspace.",
       "windowsFilesystemInert": "Windows filesystem enforcement is inactive: requests carrying roots are refused. Network Off and Allowlist are also unavailable."
+    },
+    "container": {
+      "description": "Runs shell and file work in the project's container or remote sandbox runtime environment (Docker, E2B, or Kubernetes).",
+      "label": "Container / Remote sandbox"
     },
     "description": "Which sandbox layer runs Bash / Edit / Write when a conversation has sandbox enabled. Characters can override.",
     "microvm": {

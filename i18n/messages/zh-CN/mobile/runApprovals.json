@@ -25,5 +25,9 @@
     "low": "低风险",
     "medium": "中风险",
     "high": "高风险"
-  }
+  },
+  "linked": "你点的通知",
+  "linkedSettled": "通知里的审批已处理或已过期。",
+  "linkedUnread": "没有读到通知里的审批。",
+  "retry": "重试"
 }

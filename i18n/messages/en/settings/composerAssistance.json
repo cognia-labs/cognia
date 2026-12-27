@@ -6,8 +6,6 @@
   "assistanceModel": {
     "description": "Which model these helpers call. Defaults to a cheap model on your conversation provider — set one here if that provider has no API key saved.",
     "heading": "Assistance model",
-    "model": "Model",
-    "provider": "Provider",
     "useDefault": "Use conversation default"
   },
   "description": "LLM help for writing your messages — enhancement, inline completion, and suggestions.",

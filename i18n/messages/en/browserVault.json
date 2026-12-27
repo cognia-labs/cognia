@@ -300,35 +300,26 @@
     "userChromeImport": "This is your own Chrome profile, which already holds its own sign-ins. Import into the built-in preview or a local Chromium session instead."
   },
   "localContent": {
-    "devServers": "Local dev servers",
-    "devServersEmpty": "No local web servers are running.",
+    "title": "Local preview",
+    "empty": "No local web servers are running.",
+    "emptyProject": "No dev server is running. Add .claude/launch.json to this project to start one from here.",
     "devServersFailed": "Could not look for local servers.",
+    "launchFailed": "Could not read launch.json: {message}",
+    "launchInvalid": "{count, plural, one {# launch entry was skipped} other {# launch entries were skipped}} (each needs a name and a runtimeExecutable).",
     "openFile": "Open file…",
     "openFolder": "Open folder…",
     "openServer": "Open {url}",
     "port": "Port {port}",
     "portWithProcess": "Port {port} · {process}",
-    "serveFailed": "Could not open that file in the browser.",
-    "served": "Shared folders",
-    "servedDescription": "These folders are served only to this device while Cognia runs.",
-    "serving": "Opening…",
-    "stop": "Stop sharing",
-    "stopFailed": "Could not stop sharing that folder.",
-    "title": "Open local content"
-  },
-  "launch": {
-    "title": "Launch configurations",
-    "loading": "Reading launch.json…",
-    "empty": "Add .claude/launch.json to this project to start its dev servers from here.",
-    "failed": "Could not read launch.json: {message}",
-    "invalid": "{count, plural, one {# entry was skipped} other {# entries were skipped}} (each needs a name and a runtimeExecutable).",
     "start": "Start {name} and open it",
     "open": "Open {name}",
     "starting": "Starting…",
-    "running": "Running on :{port}",
-    "refresh": "Reload launch configurations",
     "started": "{name} started in a terminal tab.",
     "timeout": "{name} did not open port {port} in time. Check its terminal tab.",
-    "startFailed": "Could not start {name}: {message}"
+    "startFailed": "Could not start {name}: {message}",
+    "showMore": "Show {count} more",
+    "serveFailed": "Could not open that file in the browser.",
+    "stop": "Stop sharing {name}",
+    "stopFailed": "Could not stop sharing it."
   }
 }

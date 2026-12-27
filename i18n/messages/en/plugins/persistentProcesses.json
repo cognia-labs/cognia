@@ -1,0 +1,127 @@
+{
+  "actions": {
+    "openPreview": "Open in the side browser",
+    "restart": "Restart",
+    "start": "Start",
+    "stop": "Stop"
+  },
+  "approval": {
+    "declinesIn": "Declines in {seconds}s",
+    "description": "{plugin} asks to run this program on your computer. It runs with your rights and keeps running until you stop it, turn the plugin off or quit Cognia.",
+    "dontStart": "Don't start",
+    "exposed": "Other devices on your network will be able to reach this process. Cognia asks about this at every start. It does not change your firewall.",
+    "exposedOnly": "You agreed to this process before. Cognia asks again because other devices on your network can reach it.",
+    "fields": {
+      "command": "Command",
+      "directory": "Folder",
+      "key": "For",
+      "passEnv": "Environment variables it can read",
+      "ports": "Ports"
+    },
+    "more": "{count, plural, one {# more} other {# more}}",
+    "opensInput": "{plugin} sends this program input while it runs, for example commands. Cognia does not show you what it sends.",
+    "portAny": "{name}: assigned by Cognia",
+    "portFixed": "{name}: {port}",
+    "portPreferred": "{name}: {port}, or another one if it is taken",
+    "remembersApp": "Cognia remembers your answer for this process. You can take it back on the plugin's page.",
+    "remembersWorkspace": "Cognia remembers your answer for this process in this workspace. You can take it back on the plugin's page.",
+    "start": "Start",
+    "startExposed": "Start and allow network access",
+    "title": "Start {process}?"
+  },
+  "detail": {
+    "agreed": "Allowed to start",
+    "agreedOther": "An earlier version of a process, in {root}",
+    "empty": "You have not agreed to any start yet.",
+    "experimental": "Experimental",
+    "runs": "{count, plural, one {# running} other {# running}}",
+    "scopeApp": "One for this computer",
+    "scopeWorkspace": "One per workspace",
+    "title": "Persistent processes",
+    "unsupported": "Persistent processes run in the desktop app on macOS and Linux.",
+    "withdraw": "Withdraw",
+    "withdrawFailed": "Could not withdraw: {error}",
+    "withdrawHint": "The next start asks again. Running processes go on.",
+    "withdrawn": "Cognia asks again before the next start."
+  },
+  "errors": {
+    "outputFailed": "Could not read the output: {error}",
+    "restartFailed": "Could not restart {process}: {error}",
+    "startFailed": "Could not start {process}: {error}",
+    "stopFailed": "Could not stop {process}: {error}"
+  },
+  "exposure": {
+    "hint": "Other devices on your network can reach this process.",
+    "network": "Open to the network"
+  },
+  "frame": {
+    "title": "Page of {process}",
+    "refused": "This page cannot be shown here.",
+    "waiting": "The page appears when the process is ready."
+  },
+  "handover": {
+    "keep": "Keep running",
+    "message": "Plugin processes are running. If you install the update now, they can keep running until Cognia starts again. If it does not start within 10 minutes, they are stopped.",
+    "stop": "Stop them",
+    "title": "Keep plugin processes running?"
+  },
+  "list": {
+    "age": "Started {when}",
+    "ended": "Ended {when}",
+    "exitCode": "Exit code {code}",
+    "port": "{name} {port}",
+    "title": "Plugin processes",
+    "waiting": "Waiting for its plugin",
+    "ofApp": "One for this computer"
+  },
+  "output": {
+    "earlier": "Older output is gone.",
+    "empty": "No output yet.",
+    "label": "Output of {process}"
+  },
+  "panel": {
+    "choose": "There are several. Which one do you want to see?",
+    "noKey": "No name",
+    "notRunning": "This process is not running."
+  },
+  "reasons": {
+    "approval_declined": "The start was not allowed.",
+    "check_failed": "It no longer passes its check.",
+    "directory_outside_workspace": "Its folder is not inside a workspace that this plugin may use.",
+    "exited_before_ready": "It ended before it was ready.",
+    "exposed_without_declaration": "It opened a port to the network without saying so, so Cognia stopped it.",
+    "handover_expired": "Cognia did not start again in time, so it was stopped.",
+    "input_closed": "The process takes no more input.",
+    "interrupted": "Cognia ended unexpectedly, so it was stopped.",
+    "limit_reached": "Too many persistent processes are running. Stop one first.",
+    "listener_not_owned": "Its port is held by a process that Cognia did not start.",
+    "listener_tool_missing": "Cognia could not check who holds its port. Install lsof or ss.",
+    "not_supported": "This computer cannot run persistent processes.",
+    "output_flood": "It wrote too much output, so Cognia stopped it.",
+    "owner_removed": "Its plugin or workspace went away.",
+    "permission_denied": "The plugin does not have the permission for persistent processes.",
+    "port_in_use": "Its port is in use by another program.",
+    "ports_exhausted": "No free port was found.",
+    "program_not_found": "The program was not found.",
+    "running_with_other_options": "It already runs with other options. Stop it first.",
+    "sandboxed_session": "This conversation works in a sandbox or on another computer. Persistent processes run on this computer only.",
+    "start_timeout": "It did not become ready in time.",
+    "stop_unconfirmed": "Cognia could not confirm that it ended. It may still be running."
+  },
+  "states": {
+    "exited": "Ended",
+    "failed": "Failed",
+    "ready": "Running",
+    "starting": "Starting",
+    "stopped": "Stopped",
+    "stopping": "Stopping",
+    "unhealthy": "Not responding"
+  },
+  "view": {
+    "preview": "Page",
+    "output": "Output",
+    "missing": "This process no longer exists.",
+    "views": "What to show",
+    "input": "Its plugin sends it input. It stops when Cognia restarts."
+  }
+}

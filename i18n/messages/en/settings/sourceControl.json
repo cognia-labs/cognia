@@ -6,7 +6,6 @@
     },
     "model": {
       "model": "Model",
-      "provider": "Provider",
       "useDefault": "Use conversation default"
     }
   },
@@ -23,7 +22,6 @@
     "heading": "AI commit messages",
     "model": {
       "model": "Model",
-      "provider": "Provider",
       "useDefault": "Use conversation default"
     },
     "source": {

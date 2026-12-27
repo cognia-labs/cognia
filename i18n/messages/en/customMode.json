@@ -80,7 +80,6 @@
   "modeGenerationFailed": "Failed to generate mode from description",
   "modePreview": "Mode Preview",
   "modelOverride": "Model Override",
-  "modelOverridePlaceholder": "Leave empty to use default",
   "modelSettings": "Model",
   "name": "Name",
   "namePlaceholder": "My Custom Agent",

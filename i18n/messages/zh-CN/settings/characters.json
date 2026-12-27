@@ -73,10 +73,6 @@
         "safety": "沙箱与约束",
         "platforms": "消息平台"
       },
-      "provider": {
-        "label": "服务商",
-        "description": "此 Agent 发送请求所用的服务商。对话选择的服务商仍然优先。"
-      },
       "thinking": {
         "label": "扩展思考预算",
         "description": "扩展思考的 token 数（0–64000）。留空继承应用默认；0 使用模型自身默认值。"
@@ -276,7 +272,6 @@
       "writableScopes": "可写作用域"
     },
     "model": "模型",
-    "modelIdPlaceholder": "或粘贴模型 id",
     "name": "名称",
     "namePlaceholder": "Coding Assistant",
     "permissionMode": "权限模式",
@@ -304,13 +299,13 @@
     "pluginSkills": "插件技能",
     "pluginSkillsHint": "由已启用插件提供的技能，会与该角色的对话技能一起加入它的每次回复。",
     "routing": {
-      "description": "分别为规划、执行和轻量 utility 任务选择模型。现有路由器继续支持模型别名与 Auto。",
+      "description": "分别为规划、执行和轻量任务选择模型。也可以选择模型别名或自动。",
       "execute": "执行模型",
       "plan": "规划模型",
-      "planPlaceholder": "使用应用默认规划模型",
-      "title": "语义模型路由",
-      "utility": "Utility 模型",
-      "utilityPlaceholder": "使用应用默认 utility 模型"
+      "planPlaceholder": "与对话相同",
+      "title": "按用途选择模型",
+      "utility": "轻量任务模型",
+      "utilityPlaceholder": "使用服务商最便宜的模型"
     },
     "sandbox": {
       "enable": {

@@ -119,6 +119,8 @@
     "browser": "Browser · Live",
     "local": "On-device Whisper · Live",
     "provider": "Transcription provider",
+    "model": "Transcription model",
+    "modelNone": "No transcription model",
     "browserHint": "Your browser may send audio to its speech service and uses the default input.",
     "localHint": "The first use downloads Whisper Tiny. Recognition runs on this device after caching. Stops automatically before 5 minutes.",
     "liveProviderHint": "Audio is sent live as you speak and may incur charges. Cancel stops future audio only. Recording stops before 5 minutes.",

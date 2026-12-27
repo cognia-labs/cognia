@@ -387,6 +387,7 @@
     "pasteImage": "Paste image from clipboard",
     "attachmentsPanel": "Manage image attachments",
     "workflowInspect": "Inspect workflow step",
+    "queueSubmit": "Send on the next turn",
     "lineHome": "Move to line start",
     "lineEnd": "Move to line end",
     "deleteWord": "Delete word left",
@@ -404,6 +405,7 @@
     "sidebar": "Focus or hide sidebar",
     "selectionCycle": "Cycle drag-to-select mode",
     "clearScreen": "Clear screen",
+    "stashDraft": "Stash or restore draft",
     "composeInEditor": "Edit draft in external $EDITOR"
   },
   "values": {

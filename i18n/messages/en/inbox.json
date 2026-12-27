@@ -870,10 +870,8 @@
     "unresolved": "The bot's policy has not loaded yet."
   },
   "providerModelSwitcher": {
-    "aria": "Provider and model override",
     "clearOverride": "Use default (no override)",
     "default": "Default",
-    "noProvidersConfigured": "No providers configured",
     "title": "Provider · model"
   },
   "quietHours": {

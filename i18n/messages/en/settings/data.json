@@ -352,6 +352,7 @@
   "clearAllBrowserPreview": "browser cookies and preferences",
   "clearAllAppData": "AppData and generated files",
   "clearAllMcpSecrets": "MCP server credentials",
+  "clearAllWorkflowKeys": "keys of workflow steps",
   "clearAllPasswordVault": "local browser password vault",
   "clearAllPasswordVaultLabel": "Also clear local browser password vault",
   "clearAllPasswordVaultHint": "Device-level vault shared across accounts on this machine. Leave unchecked to keep saved website passwords.",

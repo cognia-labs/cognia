@@ -1,4 +1,9 @@
 {
+  "pluginPackageDigest": "SHA-256",
+  "pluginTrustTitle": "允许 {plugin} 在这台电脑上运行吗？",
+  "pluginTrustBody": "请仅在信任该插件时继续。插件将以你的账户权限运行本地代码，可启动进程并访问网络。本次连接的工作区为 {workspace}。写入工作流图仍需单独审批。",
+  "pluginCancel": "取消",
+  "pluginConnect": "信任并连接",
   "workflowReview": {
     "applied": "已核实写入",
     "approveApply": "批准写入",

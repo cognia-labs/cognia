@@ -92,12 +92,12 @@
         }
       },
       "fillForm": {
-        "description": "按顺序填写多个字段。字段可以引用凭据而不是写死的值；凭据取不到时会直接失败，而不是往密码框里填一个空字符串。",
+        "description": "按顺序填写多个字段。字段可以使用在此步骤中填写的密钥，而不是写死的值。密钥只会填入所属网站的页面；没有密钥时步骤会直接失败，而不是填入空字符串。",
         "label": "填写表单",
         "fields": {
           "fields": {
             "label": "字段",
-            "description": "每一项为 '{ ref, value }' 或 '{ ref, credentialRef }'。"
+            "description": "每一项为 '{ ref, value }' 或 '{ ref, credentialRef }'。credentialRef 是你为密钥取的名称，例如 password。"
           }
         }
       },

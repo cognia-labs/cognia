@@ -4,17 +4,15 @@
   },
   "backend": {
     "auto": "自动",
-    "chromiumHint": "Chromium（约 170 MB）只需下载一次，在本机运行，拥有独立的配置文件、标签页、下载和扩展。",
+    "chromiumHint": "没有在这台电脑上找到 Playwright、Puppeteer 或 agent-browser 可用的 Chromium。Cognia 可以下载自己的一份，约 170 MB。",
     "copied": "已复制",
     "copyInspectUrl": "复制地址",
     "embedded": "内置预览",
     "install": "安装 Chromium",
-    "installDone": "Chromium 已安装。",
     "installExtracting": "正在解压 Chromium…",
     "installFailed": "Chromium 安装失败：{message}",
     "installProgress": "正在下载 Chromium… {received} / {total}",
     "installProgressUnknown": "正在下载 Chromium… {received}",
-    "installing": "安装中…",
     "label": "浏览器引擎",
     "localChromium": "本地 Chromium",
     "localChromiumMissing": "本地 Chromium（未安装）",
@@ -27,7 +25,9 @@
     "userChromeDisabled": "{browser} 未开启远程调试。请在其中打开 {url}，开启远程调试后重新检测。",
     "userChromeNone": "本机未找到受支持的浏览器（Chrome、Edge、Brave）。",
     "userChromeNotInstalled": "未安装 {browser}。",
-    "userChromeUnavailable": "你的 Chrome（不可用）"
+    "userChromeUnavailable": "你的 Chrome（不可用）",
+    "sharedHint": "Cognia 正在使用 {source} 下载的 Chromium，不会修改或删除它。登录状态和扩展保存在 Cognia 自己的配置文件里。",
+    "installOwn": "下载 Cognia 自己的一份"
   },
   "dialog": {
     "accept": "确定",
@@ -100,8 +100,8 @@
   },
   "settings": {
     "chromium": {
-      "installed": "已安装 · Chromium {version}",
-      "installedNoVersion": "已安装",
+      "installed": "可用 · Chromium {version}",
+      "installedNoVersion": "可用",
       "notInstalled": "未安装",
       "title": "本地 Chromium",
       "uninstall": "卸载",
@@ -109,7 +109,7 @@
       "uninstalled": "Chromium 已移除。"
     },
     "defaultBackend": "默认引擎",
-    "defaultBackendHint": "自动：安装后公共网站使用本地 Chromium，localhost 使用内置预览。",
+    "defaultBackendHint": "自动模式会在有可用的本地 Chromium 时用它打开网页，否则使用内置预览。",
     "description": "浏览器面板使用的引擎、下载保存位置以及本地 Chromium 配置文件。",
     "downloads": {
       "askWhereToSave": "每次下载前询问保存位置",

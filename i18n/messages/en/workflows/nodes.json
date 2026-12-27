@@ -92,12 +92,12 @@
         }
       },
       "fillForm": {
-        "description": "Fill several fields in order. A field can name a credential instead of a literal, and a credential that will not resolve fails the step rather than typing an empty string into it.",
+        "description": "Fill several fields in order. A field can name a key entered in this step instead of a literal. The key is only typed into a page of its own site, and a missing key fails the step rather than typing an empty string.",
         "label": "Fill form",
         "fields": {
           "fields": {
             "label": "Fields",
-            "description": "Each entry is '{ ref, value }' or '{ ref, credentialRef }'."
+            "description": "Each entry is '{ ref, value }' or '{ ref, credentialRef }'. credentialRef is a name you choose for a key, such as password."
           }
         }
       },

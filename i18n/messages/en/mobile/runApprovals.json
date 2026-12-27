@@ -25,5 +25,9 @@
     "low": "Low risk",
     "medium": "Medium risk",
     "high": "High risk"
-  }
+  },
+  "linked": "From the notification you tapped",
+  "linkedSettled": "The approval from the notification was already answered or has expired.",
+  "linkedUnread": "Could not read the approval from the notification.",
+  "retry": "Retry"
 }

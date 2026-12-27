@@ -1,4 +1,9 @@
 {
+  "pluginPackageDigest": "SHA-256",
+  "pluginTrustTitle": "Run {plugin} on this computer?",
+  "pluginTrustBody": "Only continue if you trust this plugin. It runs local code with your account permissions and can start processes and connect to the network. This connects {workspace}. Graph writes require separate approval.",
+  "pluginCancel": "Cancel",
+  "pluginConnect": "Trust and connect",
   "workflowReview": {
     "applied": "Write verified",
     "approveApply": "Approve write",

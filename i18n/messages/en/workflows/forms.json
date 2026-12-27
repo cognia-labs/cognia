@@ -243,14 +243,6 @@
       "label": "Base URL (optional)",
       "placeholder": "https://api.openai.com/v1"
     },
-    "credentialRef": {
-      "hint": "Reads the key from the OS keyring at run time, so no secret is stored in the workflow.",
-      "inlineWins": "The key typed above wins at run time; clear it to use this credential.",
-      "label": "Credential",
-      "none": "None",
-      "noneDeclared": "No credentials declared yet — add one under Settings → Credentials, then pick it here.",
-      "placeholder": "None"
-    },
     "fallbackLabel": {
       "hint": "Optional label from the list above used only when the model output does not match any label. Leave empty to fail the step.",
       "label": "Fallback label (optional)",
@@ -296,14 +288,6 @@
       "hint": "Needed for hosted embedding providers. Leave empty for the local / deterministic hash mode.",
       "label": "API key (optional)"
     },
-    "credentialRef": {
-      "hint": "Reads the key from the OS keyring at run time, so no secret is stored in the workflow.",
-      "inlineWins": "The key typed above wins at run time; clear it to use this credential.",
-      "label": "Credential",
-      "none": "None",
-      "noneDeclared": "No credentials declared yet — add one under Settings → Credentials, then pick it here.",
-      "placeholder": "None"
-    },
     "dimension": {
       "hint": "Vector size. Used by deterministic hash mode and passed to providers that support it.",
       "label": "Dimension"
@@ -344,14 +328,6 @@
       "hint": "Override for proxies / custom OpenAI-compatible endpoints.",
       "label": "Base URL (optional)",
       "placeholder": "https://api.openai.com/v1"
-    },
-    "credentialRef": {
-      "hint": "Reads the key from the OS keyring at run time, so no secret is stored in the workflow.",
-      "inlineWins": "The key typed above wins at run time; clear it to use this credential.",
-      "label": "Credential",
-      "none": "None",
-      "noneDeclared": "No credentials declared yet — add one under Settings → Credentials, then pick it here.",
-      "placeholder": "None"
     },
     "headersJson": {
       "hint": "Static provider headers as a JSON object. Values must be strings.",
@@ -404,14 +380,6 @@
     "characterId": {
       "hint": "Optional. When the character has a twin, its retrieved context is prepended to the system prompt.",
       "label": "Twin-bound character"
-    },
-    "credentialRef": {
-      "hint": "Reads the key from the OS keyring at run time, so no secret is stored in the workflow.",
-      "inlineWins": "The key typed above wins at run time; clear it to use this credential.",
-      "label": "Credential",
-      "none": "None",
-      "noneDeclared": "No credentials declared yet — add one under Settings → Credentials, then pick it here.",
-      "placeholder": "None"
     },
     "headersJson": {
       "hint": "Static provider headers as a JSON object. Values must be strings.",
@@ -1547,6 +1515,19 @@
     }
   },
   "httpRequest": {
+    "auth": {
+      "header": {
+        "label": "Header name"
+      },
+      "type": {
+        "basic": "Username and password",
+        "bearer": "Bearer token",
+        "header": "API key in a header",
+        "hint": "The key is stored encrypted, outside the workflow. Exports and run records never contain it.",
+        "label": "Authentication",
+        "none": "None"
+      }
+    },
     "body": {
       "hint": "Sent as application/json.",
       "label": "Body"
@@ -1554,6 +1535,11 @@
     "followRedirects": {
       "hint": "If off, returns the redirect status without following.",
       "label": "Follow redirects"
+    },
+    "headersJson": {
+      "hint": "Extra headers as a JSON object of text values. Put keys under Authentication.",
+      "label": "Headers JSON (optional)",
+      "placeholder": "'{' \"Accept-Language\": \"en\" '}'"
     },
     "method": {
       "label": "Method"
@@ -1987,6 +1973,7 @@
     "tool": "Add a tool",
     "toolsUnrestricted": "No tools listed. The turn may use every tool its character or preset allows.",
     "twin": "Select a twin",
+    "modelDefault": "Default model",
     "useExpression": "Use expression",
     "usePicker": "Pick from list",
     "knowledgeBase": "Add a knowledge base"
@@ -3585,5 +3572,56 @@
   "schemaForm": {
     "editAsJson": "Edit as JSON",
     "selectPlaceholder": "Select…"
+  },
+  "stepKey": {
+    "actions": {
+      "cancel": "Cancel",
+      "enter": "Save a key for this step",
+      "replace": "Replace key",
+      "retry": "Try again",
+      "save": "Save key",
+      "saving": "Saving…",
+      "unbind": "Stop using this key"
+    },
+    "ai": {
+      "hint": "Stored encrypted, outside the workflow, and only sent to one site. Used when the API key field is empty.",
+      "inlineWins": "The API key typed above wins when the workflow runs. Clear it to use a saved key.",
+      "otherSite": "This step sends the key to {site}, not to the provider's own site {providerSite}. Only enter a key you trust that site with.",
+      "title": "Saved key"
+    },
+    "browser": {
+      "hint": "Stored encrypted, outside the workflow. Only typed into pages of its site.",
+      "title": "Key: {slot}"
+    },
+    "errors": {
+      "consent": "Someone has to approve this on the Host first (code {code}). Then save again.",
+      "failed": "The key was not saved: {message}",
+      "key": "Enter the key on one line, without characters such as Chinese or emoji.",
+      "password": "Enter the password on one line.",
+      "site": "Enter the site as https://host, or paste any address on that site.",
+      "username": "Enter a username without a colon."
+    },
+    "key": {
+      "label": "Key",
+      "password": "Password",
+      "username": "Username"
+    },
+    "reuse": {
+      "label": "Use a key saved in this workflow",
+      "placeholder": "Choose a key"
+    },
+    "site": {
+      "hint": "The key only ever goes to this site. A step or redirect that goes elsewhere fails.",
+      "label": "Allowed site",
+      "placeholder": "https://api.example.com"
+    },
+    "status": {
+      "checking": "Checking for a saved key…",
+      "foreign": "This step refers to {ref}, which is not a key of this workflow. Workflows cannot read it. Enter a key here instead.",
+      "mismatch": "This step goes to {target}, but the key may only be sent to {origin}. The step will fail.",
+      "missing": "No key is saved on the machine that runs this workflow. Enter it here.",
+      "saved": "A key is saved. It is only sent to {origin}.",
+      "unknown": "Could not check whether a key is saved."
+    }
   }
 }

@@ -566,9 +566,6 @@
       "reflector": "归因哪些修改有效并写下经验。"
     },
     "agentModel": "Agent 的模型",
-    "searchModels": "搜索模型",
-    "noModels": "未配置任何模型。",
-    "invalidModel": "没有已配置的提供商提供此模型。",
     "probeTitle": "探测可访问的内容",
     "probeDescription": "你信任在探测期间只读的 MCP 服务器。对其他服务器的调用会被拦截。",
     "noMcpServers": "未配置任何 MCP 服务器。",

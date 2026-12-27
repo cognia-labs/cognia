@@ -47,8 +47,13 @@
       "permission": "Permission to give",
       "expiry": "When it ends",
       "note": "Optional note to the requester…",
-      "options": "Options"
-    }
+      "options": "Options",
+      "inTrash": "It is in the Trash. Restore it before approving.",
+      "gone": "It is no longer there, so nobody can be given access."
+    },
+    "listShown": "Showing {shown} of {total}",
+    "listMore": "Load more",
+    "moreRecipients": "More people match. Keep typing to narrow it down."
   },
   "inputs": {
     "confirm": "{count, plural, =0 {Add to message} one {Add # file to message} other {Add # files to message}}",
@@ -182,13 +187,27 @@
     "status": {
       "pending": "Waiting",
       "approved": "Approved",
-      "denied": "Denied"
+      "denied": "Denied",
+      "closed": "Closed"
     },
     "askedOn": "Asked on {date}",
     "decidedOn": "Decided on {date}",
     "note": "Reviewer’s note: {note}",
     "viewMine": "View my requests",
     "denied": "Your last request for this folder was denied. You can ask again.",
-    "deniedWithNote": "Your last request for this folder was denied: {note}"
+    "deniedWithNote": "Your last request for this folder was denied: {note}",
+    "asked": "Asked for: {permission}",
+    "given": "Given: {terms}",
+    "terms": {
+      "open": "{permission}, no end date",
+      "until": "{permission}, until {date}"
+    },
+    "since": {
+      "revoked": "Taken back on {date}.",
+      "ended": "Ended on {date}.",
+      "changed": "Changed since. Now: {terms}"
+    },
+    "closed": "It was deleted for good before anyone decided.",
+    "inTrash": "{place} (in the Trash)"
   }
 }

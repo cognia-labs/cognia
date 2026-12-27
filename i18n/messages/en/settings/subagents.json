@@ -176,7 +176,7 @@
     "editorIconPlaceholder": "Search",
     "editorMaxNestingDepth": "Max nesting depth",
     "editorMaxSteps": "Max steps",
-    "editorModelClear": "Clear",
+    "editorModelInherit": "Same as the conversation",
     "editorName": "Name",
     "editorNamePlaceholder": "Web research",
     "editorPriority": "Priority",

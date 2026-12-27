@@ -103,10 +103,15 @@
   "tier": {
     "availability": {
       "adapterMissing": "请先启用 E2B Sandbox 插件，再选择此层级。",
+      "containerUnavailable": "需要可用的 Docker 或远程沙盒池（设置 → 远程沙盒）。",
       "probeFailed": "当前 OS 隔离检查失败。请查看上方探测诊断，然后重试验证。",
       "probeRequired": "请先成功运行“验证隔离”，再选择此层级。",
       "workspaceRequired": "执行时还需要对话已绑定到现有 E2B 工作区。",
       "windowsFilesystemInert": "Windows 文件系统强制隔离未启用：携带根目录的请求会被拒绝。网络 Off 和 Allowlist 也不可用。"
+    },
+    "container": {
+      "description": "在项目的容器或远程沙盒运行环境（Docker、E2B 或 Kubernetes）中执行 Shell 与文件操作。",
+      "label": "容器 / 远程沙盒"
     },
     "description": "当对话启用沙盒时，决定由哪一层执行 Bash / Edit / Write。角色可以覆盖。",
     "microvm": {

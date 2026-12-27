@@ -53,5 +53,8 @@
   "statusRenamed": "renamed",
   "statusRenamedFrom": "renamed from {from}",
   "modeChange": "mode {from} → {to}",
-  "binaryData": "{count} binary payload lines"
+  "binaryData": "{count} binary payload lines",
+  "previewError": "Preview unavailable for {path} · {error}",
+  "previewPending": "Loading patch…",
+  "previewLimit": "The patch for {path} exceeds the {limit} MiB preview limit. Select another file to continue."
 }

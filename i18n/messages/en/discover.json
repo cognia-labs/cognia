@@ -143,8 +143,22 @@
   "home": {
     "empty": "Nothing to discover yet.",
     "emptyHint": "Add characters, skills, plugins, and more — they'll show up here.",
+    "failures": {
+      "item": "{name}: {reason}",
+      "kept": "What it listed before is still shown.",
+      "retry": "Read these sources again",
+      "savedSources": "Saved plugin sources",
+      "title": "Some of Discover could not be read"
+    },
     "featured": "Featured",
     "recent": "Recently updated",
+    "search": {
+      "emptyIncomplete": "No matches for \"{query}\" in the parts that could be searched.",
+      "pending": "Still searching…",
+      "readSources": "Read from GitHub",
+      "showAll": "Show all ({count})",
+      "unread": "{count, plural, =1 {This saved plugin source is not in the results yet: {sources}} other {These saved plugin sources are not in the results yet: {sources}}}"
+    },
     "viewAll": "View all ({count})"
   },
   "inspector": {

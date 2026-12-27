@@ -387,6 +387,7 @@
     "pasteImage": "粘贴剪贴板图片",
     "attachmentsPanel": "管理图片附件",
     "workflowInspect": "检查工作流步骤",
+    "queueSubmit": "排到下一轮发送",
     "lineHome": "移动到行首",
     "lineEnd": "移动到行尾",
     "deleteWord": "删除左侧单词",
@@ -404,6 +405,7 @@
     "sidebar": "聚焦或收起会话侧边栏",
     "selectionCycle": "切换拖动选择模式",
     "clearScreen": "清屏",
+    "stashDraft": "暂存或恢复草稿",
     "composeInEditor": "在外部 $EDITOR 中编辑草稿"
   },
   "values": {

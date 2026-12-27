@@ -183,16 +183,16 @@
     },
     "memoryLink": "打开此工作区的记忆",
     "models": {
-      "title": "引擎与模型",
-      "description": "新建的协调者和线程对话默认使用的执行引擎、模型和思考强度。每个对话仍可自行切换。",
+      "appDefault": "应用默认",
       "coordinator": "协调者",
-      "threads": "线程",
+      "description": "新建的协调者和线程对话默认使用的执行引擎、模型和思考强度。每个对话仍可自行切换。",
+      "effort": "{role}思考强度",
+      "externalManaged": "由外部 Agent 自行管理模型",
+      "model": "{role}模型",
       "runtime": "{role}执行引擎",
       "runtimeDefault": "跟随工作区默认",
-      "externalManaged": "由外部 Agent 自行管理模型",
-      "effort": "{role}思考强度",
-      "useDefault": "使用默认",
-      "appDefault": "应用默认"
+      "threads": "线程",
+      "title": "引擎与模型"
     }
   },
   "continue": {

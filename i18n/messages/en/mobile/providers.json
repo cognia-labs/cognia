@@ -13,6 +13,7 @@
   "saveFailed": "Save failed ({message}).",
   "saveSuccess": "Saved. This device will use this provider.",
   "savedCta": "Saved",
+  "savedNotReady": "Saved. This provider still needs an API key or a base URL, so it can't be used yet.",
   "sectionDescription": "Bring your own API key so this phone can chat without a paired desktop.",
   "sectionTitle": "Model provider (BYOK)",
   "streamingBadge": "streams",

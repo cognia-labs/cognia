@@ -236,7 +236,7 @@
     "team_files_feature_unavailable": "这台服务器暂停了团队文件。",
     "team_files_folder_changed": "确认期间此文件夹的内容发生了变化，请刷新查看后重试。",
     "team_files_folder_clash": "已有同名的文件夹，且其中有文件。",
-    "team_files_forbidden": "你在这个工作区的角色不允许此操作。",
+    "team_files_forbidden": "你在这里没有执行此操作的权限。",
     "team_files_restricted_folder": "此文件夹受限，请向工作区维护者申请访问权限。",
     "team_files_existing_only": "目前只能更新这里已有的文件，因此没有添加这个新名称。",
     "team_files_held_back": "团队文件不支持此操作。",
@@ -258,7 +258,8 @@
     "team_files_too_large": "文件超过了这个工作区允许的大小。",
     "team_files_unauthorized": "组织账户的登录已过期，请重新登录。",
     "team_files_unavailable": "协作服务暂不可用，请稍后重试。",
-    "unknown": "出了点问题，请重试。"
+    "unknown": "出了点问题，请重试。",
+    "team_files_resource_unavailable": "该内容在回收站中或已删除，无法授予访问权限。"
   },
   "exportFilename": "文件.zip",
   "filter": {
@@ -362,7 +363,11 @@
     "team-files-archived": "该工作区已归档",
     "team-files-read-only": "团队文件当前只读",
     "team-files-share": "通过工作区共享",
-    "team-files-viewer": "查看者只能读取"
+    "team-files-viewer": "查看者只能读取",
+    "team-files-read-access": "你可以查看，但不能更改",
+    "team-files-folder-access": "需要所在文件夹的编辑权限",
+    "team-files-shared-place": "请在具体工作区中添加文件",
+    "team-files-other-workspace": "请在其所属工作区中操作"
   },
   "itemCount": "{count} 项",
   "kinds": {

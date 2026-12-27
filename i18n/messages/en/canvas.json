@@ -64,6 +64,7 @@
     "cancel": "Stop",
     "errorCancelled": "Stopped before it finished.",
     "errorPiiBlocked": "Blocked before sending: this document contains something that looks like personal or secret data.",
+    "errorDataPolicy": "Not sent: your data policy allows none of your connected providers. Change it in the provider settings, or connect an allowed provider.",
     "historyHeading": "Recent",
     "outputHeading": "Result",
     "promptLabel": "Instruction for the assistant",

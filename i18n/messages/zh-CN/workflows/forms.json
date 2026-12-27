@@ -243,14 +243,6 @@
       "label": "Base URL（可选）",
       "placeholder": "https://api.openai.com/v1"
     },
-    "credentialRef": {
-      "hint": "运行时从系统钥匙串读取密钥，工作流中不会保存任何明文。",
-      "inlineWins": "运行时以上方填写的密钥为准；清空后才会使用该凭据。",
-      "label": "凭据",
-      "none": "无",
-      "noneDeclared": "尚未声明任何凭据——先到「设置 → 凭据」中添加，再在此选择。",
-      "placeholder": "无"
-    },
     "fallbackLabel": {
       "hint": "可选。仅在模型输出无法匹配上述任何标签时使用的默认标签；留空则步骤失败。",
       "label": "回退标签（可选）",
@@ -296,14 +288,6 @@
       "hint": "托管嵌入提供方需要。留空则使用本地 / 确定性哈希模式。",
       "label": "API Key（可选）"
     },
-    "credentialRef": {
-      "hint": "运行时从系统钥匙串读取密钥，工作流中不会保存任何明文。",
-      "inlineWins": "运行时以上方填写的密钥为准；清空后才会使用该凭据。",
-      "label": "凭据",
-      "none": "无",
-      "noneDeclared": "尚未声明任何凭据——先到「设置 → 凭据」中添加，再在此选择。",
-      "placeholder": "无"
-    },
     "dimension": {
       "hint": "向量长度。用于确定性哈希模式，并传给支持该参数的提供方。",
       "label": "维度"
@@ -344,14 +328,6 @@
       "hint": "用于代理或自建 OpenAI 兼容端点。",
       "label": "Base URL（可选）",
       "placeholder": "https://api.openai.com/v1"
-    },
-    "credentialRef": {
-      "hint": "运行时从系统钥匙串读取密钥，工作流中不会保存任何明文。",
-      "inlineWins": "运行时以上方填写的密钥为准；清空后才会使用该凭据。",
-      "label": "凭据",
-      "none": "无",
-      "noneDeclared": "尚未声明任何凭据——先到「设置 → 凭据」中添加，再在此选择。",
-      "placeholder": "无"
     },
     "headersJson": {
       "hint": "静态 provider 请求头 JSON 对象。值必须是字符串。",
@@ -404,14 +380,6 @@
     "characterId": {
       "hint": "可选。当该角色绑定了数字分身时，其检索到的上下文会前置到系统提示中。",
       "label": "绑定分身的角色"
-    },
-    "credentialRef": {
-      "hint": "运行时从系统钥匙串读取密钥，工作流中不会保存任何明文。",
-      "inlineWins": "运行时以上方填写的密钥为准；清空后才会使用该凭据。",
-      "label": "凭据",
-      "none": "无",
-      "noneDeclared": "尚未声明任何凭据——先到「设置 → 凭据」中添加，再在此选择。",
-      "placeholder": "无"
     },
     "headersJson": {
       "hint": "静态 provider 请求头 JSON 对象。值必须是字符串。",
@@ -1547,6 +1515,19 @@
     }
   },
   "httpRequest": {
+    "auth": {
+      "header": {
+        "label": "请求头名称"
+      },
+      "type": {
+        "basic": "用户名和密码",
+        "bearer": "Bearer 令牌",
+        "header": "请求头中的 API 密钥",
+        "hint": "密钥加密保存在工作流之外，导出文件和运行记录中都不会包含它。",
+        "label": "身份验证",
+        "none": "无"
+      }
+    },
     "body": {
       "hint": "以 application/json 发送。",
       "label": "请求体"
@@ -1554,6 +1535,11 @@
     "followRedirects": {
       "hint": "关闭后只返回重定向状态码，不会跳转。",
       "label": "跟随重定向"
+    },
+    "headersJson": {
+      "hint": "附加请求头，JSON 对象，值必须是文本。密钥请填写在“身份验证”中。",
+      "label": "Headers JSON（可选）",
+      "placeholder": "'{' \"Accept-Language\": \"zh\" '}'"
     },
     "method": {
       "label": "方法"
@@ -1987,6 +1973,7 @@
     "tool": "添加工具",
     "toolsUnrestricted": "未列出工具。本轮可使用其角色或预设允许的全部工具。",
     "twin": "选择数字分身",
+    "modelDefault": "默认模型",
     "useExpression": "使用表达式",
     "usePicker": "从列表选择",
     "knowledgeBase": "添加知识库"
@@ -3585,5 +3572,56 @@
   "schemaForm": {
     "editAsJson": "以 JSON 编辑",
     "selectPlaceholder": "请选择"
+  },
+  "stepKey": {
+    "actions": {
+      "cancel": "取消",
+      "enter": "为此步骤保存密钥",
+      "replace": "更换密钥",
+      "retry": "重试",
+      "save": "保存密钥",
+      "saving": "正在保存…",
+      "unbind": "不再使用此密钥"
+    },
+    "ai": {
+      "hint": "加密保存在工作流之外，只会发送到一个网站。上方的 API 密钥为空时使用。",
+      "inlineWins": "运行时以上方填写的 API 密钥为准。清空后才会使用已保存的密钥。",
+      "otherSite": "此步骤会把密钥发送到 {site}，而不是服务商自己的网站 {providerSite}。只有信任该网站时才填写密钥。",
+      "title": "已保存的密钥"
+    },
+    "browser": {
+      "hint": "加密保存在工作流之外，只会填入所属网站的页面。",
+      "title": "密钥：{slot}"
+    },
+    "errors": {
+      "consent": "需要先有人在 Host 上批准（代码 {code}），然后再点一次保存。",
+      "failed": "密钥未保存：{message}",
+      "key": "请输入密钥，不能换行，也不能包含中文或表情符号。",
+      "password": "请输入密码，不能换行。",
+      "site": "请按 https://主机名 的格式填写网站，也可以直接粘贴该网站的地址。",
+      "username": "请输入用户名，不能包含冒号。"
+    },
+    "key": {
+      "label": "密钥",
+      "password": "密码",
+      "username": "用户名"
+    },
+    "reuse": {
+      "label": "使用此工作流中已保存的密钥",
+      "placeholder": "选择密钥"
+    },
+    "site": {
+      "hint": "密钥只会发送到这个网站。步骤或重定向指向其他网站时会失败。",
+      "label": "允许的网站",
+      "placeholder": "https://api.example.com"
+    },
+    "status": {
+      "checking": "正在检查是否已保存密钥…",
+      "foreign": "此步骤引用了 {ref}，它不是此工作流的密钥，工作流无法读取。请改为在这里填写密钥。",
+      "mismatch": "此步骤访问的是 {target}，但密钥只能发送到 {origin}，运行时会失败。",
+      "missing": "运行此工作流的机器上没有保存密钥，请在这里填写。",
+      "saved": "已保存密钥，只会发送到 {origin}。",
+      "unknown": "无法确认是否已保存密钥。"
+    }
   }
 }

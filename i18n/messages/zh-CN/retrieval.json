@@ -73,7 +73,6 @@
       "title": "重排",
       "description": "扩大候选池并重新打分，再保留最相关的结果。",
       "enabled": "对检索结果重排",
-      "provider": "重排模型提供方",
       "model": "重排模型",
       "none": "不使用模型（词法，无需 API key）"
     },
@@ -84,7 +83,6 @@
       "strategy": "扩展策略",
       "strategyHyde": "HyDE（假设性答案）",
       "strategyStepback": "回退查询",
-      "provider": "扩展模型提供方",
       "model": "扩展模型",
       "none": "不使用模型（仅启发式）"
     },

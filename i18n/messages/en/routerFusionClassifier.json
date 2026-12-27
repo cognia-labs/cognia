@@ -8,7 +8,7 @@
     "fallbackNote": "A timeout, an unusable answer, personal data in the prompt or an unavailable model falls back to the rules classifier. A call that was already sent stays billed.",
     "model": "Router model",
     "modelDesc": "A small, fast model. It only labels the request; it never answers it.",
-    "modelClear": "Clear",
+    "modelNone": "No router model",
     "modelUnset": "Pick a router model. Until then every request is labelled by the rules classifier.",
     "timeout": "Timeout (ms)",
     "timeoutDesc": "The whole classification, reservation included, must finish within this. Default 1500.",

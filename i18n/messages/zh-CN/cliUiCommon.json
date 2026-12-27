@@ -111,6 +111,7 @@
   "predictionStreaming": "正在接收预测…",
   "predictionQuerying": "正在预测…",
   "predictionAgentPending": "正在请求 Agent…",
+  "draftStashed": "已暂存草稿 · {key} 恢复",
   "clipboardImageReady": "剪贴板中有图片 · {key} 粘贴",
   "imagesAttached": "已附加 {count} 张图片 · /images 管理",
   "welcomeHint": "/settings 配置 · /inspect 展开输出 · /help 帮助 · @ 文件 · ! 命令",
@@ -381,5 +382,9 @@
     "interactiveOpened": "已打开交互式终端 · 用该程序自己的退出键或 Ctrl+C 退出",
     "failed": "命令失败（退出码 {code}）· 用 /analyze 让 AI 排查",
     "subshellCd": "子 shell 中的 `cd` 不会改变会话目录，要永久切换请用 `/cd` 加目录。"
+  },
+  "files": {
+    "searching": "正在搜索文件…",
+    "failed": "文件搜索失败，请直接输入路径。"
   }
 }

@@ -132,15 +132,24 @@
       "label": "Concurrent runs"
     },
     "credentials": {
-      "addButton": "Add credential ref",
-      "empty": "No credential references yet.",
-      "hint": "References resolved from the OS keyring at run time.",
-      "idPlaceholder": "keyring:ns:key",
-      "kindPlaceholder": "kind",
-      "namePlaceholder": "Display name",
-      "refOnlyNote": "Refs only — secret values are never stored in the workflow.",
-      "removeAria": "Remove credential ref",
-      "title": "Credentials"
+      "empty": "No keys yet.",
+      "foreign": "Workflows cannot read {ref}. Remove it, then enter a key in the step that used it.",
+      "hint": "Keys the steps of this workflow use. Enter or replace one in its step. A key is stored encrypted, outside the workflow, and never exported.",
+      "key": {
+        "cancel": "Cancel",
+        "checking": "Checking whether the key is saved…",
+        "consent": "Someone has to approve this on the Host first (code {code}). Then delete again.",
+        "delete": "Delete key",
+        "deleteAria": "Delete the key for {name}",
+        "deleteDescription": "Every step that uses this key fails until you enter a new one, including steps of the published version and of copies of this workflow.",
+        "deleteTitle": "Delete the key for {name}?",
+        "failed": "The key was not deleted: {message}",
+        "missing": "Not saved on the machine that runs this workflow.",
+        "saved": "Only sent to {origin}.",
+        "unknown": "Could not check whether the key is saved."
+      },
+      "removeAria": "Remove the reference to {name}",
+      "title": "Keys"
     },
     "errorPolicy": {
       "branch": "Route to error branch",

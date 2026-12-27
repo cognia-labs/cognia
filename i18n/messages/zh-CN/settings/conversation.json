@@ -135,8 +135,6 @@
     "description": "控制助手回复到达时的显示方式。",
     "title": "消息流"
   },
-  "model": "模型",
-  "provider": "服务商",
   "runStatusBar": {
     "contextPct": {
       "description": "最新回合后模型上下文窗口的占用比例。",

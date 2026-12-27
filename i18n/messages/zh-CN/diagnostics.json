@@ -53,6 +53,14 @@
       "hint": "外部 Agent 没有响应——请重新连接，或回退到内置 Agent。",
       "label": "Agent 不可用"
     },
+    "autoKeepsPlan": {
+      "label": "自动路由停留在你的套餐上",
+      "hint": "自动路由首选的套餐暂时无法回答，而自动路由不会自行改用付费密钥。请稍后重试、自己选择一个模型，或使用把密钥列为备用的别名。"
+    },
+    "billingStarted": {
+      "label": "已开始按量计费",
+      "hint": "{plan} 暂时无法回答。你的别名已改用 {provider}，按用量计费。"
+    },
     "brokenPipe": {
       "hint": "连接意外关闭——请重试该请求。",
       "label": "管道中断"
@@ -88,6 +96,10 @@
     "credentialDeliveryRefused": {
       "label": "运行必须使用主机托管的凭据",
       "hint": "在共享主机上，Agent 只能通过主机使用组织的模型。此次运行带有其他凭据，因此已被拒绝。"
+    },
+    "credentialRefused": {
+      "label": "密钥或登录被拒绝",
+      "hint": "{provider} 拒绝了当前的密钥或登录。在你更换密钥或重新登录之前，别名和自动路由会跳过它。"
     },
     "dbUnavailable": {
       "hint": "Cognia 无法打开本地数据库——请重新加载；若仍失败，请导出崩溃日志。",
@@ -286,7 +298,7 @@
       "label": "模型过载"
     },
     "modelRequired": {
-      "hint": "发送前请为该服务商选择一个模型。",
+      "hint": "发送前请选择模型，或在设置中指定默认模型。",
       "label": "未设置模型"
     },
     "networkUnreachable": {

@@ -300,35 +300,26 @@
     "userChromeImport": "这是你自己的 Chrome 配置文件，已保留你原有的登录态。请改用内置预览或本地 Chromium 会话进行导入。"
   },
   "localContent": {
-    "devServers": "本地开发服务器",
-    "devServersEmpty": "没有正在运行的本地 Web 服务器。",
+    "title": "本地预览",
+    "empty": "没有正在运行的本地 Web 服务器。",
+    "emptyProject": "没有正在运行的开发服务器。在此项目中添加 .claude/launch.json，即可从这里启动。",
     "devServersFailed": "无法查找本地服务器。",
+    "launchFailed": "无法读取 launch.json：{message}",
+    "launchInvalid": "已跳过 {count} 个启动项（每项都需要 name 和 runtimeExecutable）。",
     "openFile": "打开文件…",
     "openFolder": "打开文件夹…",
     "openServer": "打开 {url}",
     "port": "端口 {port}",
     "portWithProcess": "端口 {port} · {process}",
-    "serveFailed": "无法在浏览器中打开该文件。",
-    "served": "已共享的文件夹",
-    "servedDescription": "这些文件夹仅在 Cognia 运行期间向本机提供。",
-    "serving": "打开中…",
-    "stop": "停止共享",
-    "stopFailed": "无法停止共享该文件夹。",
-    "title": "打开本地内容"
-  },
-  "launch": {
-    "title": "启动配置",
-    "loading": "正在读取 launch.json…",
-    "empty": "在此项目中添加 .claude/launch.json,即可在这里启动它的开发服务器。",
-    "failed": "无法读取 launch.json:{message}",
-    "invalid": "已跳过 {count} 项(每项都需要 name 和 runtimeExecutable)。",
     "start": "启动 {name} 并打开",
     "open": "打开 {name}",
     "starting": "正在启动…",
-    "running": "运行中 :{port}",
-    "refresh": "重新加载启动配置",
     "started": "{name} 已在终端标签页中启动。",
-    "timeout": "{name} 未能及时打开端口 {port},请查看它的终端标签页。",
-    "startFailed": "无法启动 {name}:{message}"
+    "timeout": "{name} 未能及时打开端口 {port}，请查看它的终端标签页。",
+    "startFailed": "无法启动 {name}：{message}",
+    "showMore": "再显示 {count} 项",
+    "serveFailed": "无法在浏览器中打开该文件。",
+    "stop": "停止共享 {name}",
+    "stopFailed": "无法停止共享。"
   }
 }

@@ -31,6 +31,7 @@
     "volumeValue": "{usedGib} / {limitGib} GiB · inode {inodePercent}%"
   },
   "desktop": {
+    "a12Unknown": "尚未检查本地桌面的完整性。",
     "a12Tampered": "检测到 A12 属性篡改 · 拒绝接管",
     "a12Verified": "A12 八项属性校验通过",
     "cleanupPendingError": "清理与核销待确认（{code}）：错误账号 404 绝不视作销毁凭证，在途占额保持锁定。",
