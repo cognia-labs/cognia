@@ -11,7 +11,10 @@ function makeFetch(resp: { status: number; body: unknown }) {
 
 function makeCtx(overrides: Partial<OcrProviderContext> = {}): OcrProviderContext {
   return {
-    credentials: overrides.credentials ?? { secrets: { apiKey: "gem-test" } },
+    credentials: overrides.credentials ?? {
+      secrets: {},
+      getMainProviderConnection: async () => ({ apiKey: "gem-test" }),
+    },
     config: overrides.config ?? {},
     platform: overrides.platform ?? "web",
     signal: overrides.signal,
@@ -46,16 +49,6 @@ describe("geminiVisionExtract — success", () => {
     expect(result.pages[0]!.markdown).toContain("# Hello")
     expect(result.pages[0]!.markdown).toContain("world")
     expect(result.costEstimate?.unit).toBe("token")
-  })
-
-  it("forwards the API key as the ?key= query parameter", async () => {
-    let seenUrl = ""
-    const fetchImpl = jest.fn(async (url: RequestInfo | URL) => {
-      seenUrl = typeof url === "string" ? url : url.toString()
-      return new Response(JSON.stringify({ candidates: [] }), { status: 200 })
-    }) as unknown as typeof fetch
-    await geminiVisionExtract(input, makeCtx(), fetchImpl)
-    expect(seenUrl).toContain("?key=gem-test")
   })
 
   it("defaults to the latest GA gemini-3.6-flash model in the endpoint path", async () => {
@@ -102,30 +95,41 @@ describe("geminiVisionExtract — success", () => {
     }
   })
 
-  it("falls back to getMainProviderKey('gemini')", async () => {
-    const getMainProviderKey = jest.fn(async (id: string) => (id === "gemini" ? "from-main" : null))
-    const ctx: OcrProviderContext = {
-      credentials: { secrets: {}, getMainProviderKey },
-      config: {},
-      platform: "web",
-    }
+  it("sends the key only to the address it was saved for, with that row's headers", async () => {
     const fetchImpl = makeFetch({ status: 200, body: { candidates: [] } })
+    const asked: string[] = []
+    const ctx = makeCtx({
+      credentials: {
+        secrets: {},
+        getMainProviderConnection: async (id) => {
+          asked.push(id)
+          return id === "google"
+            ? {
+                apiKey: "sk-relay",
+                baseURL: "https://relay.example.com/v1beta",
+                headers: { "x-tenant": "acme" },
+              }
+            : null
+        },
+      },
+    })
     await geminiVisionExtract(input, ctx, fetchImpl)
-    expect(getMainProviderKey).toHaveBeenCalledWith("gemini")
+    expect(asked).toEqual(["gemini", "google"])
+    const [url, init] = jest.mocked(fetchImpl).mock.calls[0]!
+    expect(String(url)).toBe(
+      "https://relay.example.com/v1beta/models/gemini-3.6-flash:generateContent"
+    )
+    const headers = new Headers(init?.headers)
+    expect(headers.get("x-goog-api-key")).toBe("sk-relay")
+    expect(headers.get("x-tenant")).toBe("acme")
   })
 
-  it("falls through to getMainProviderKey('google') when gemini key is missing", async () => {
-    const getMainProviderKey = jest.fn(async (id: string) =>
-      id === "google" ? "from-google" : null
-    )
-    const ctx: OcrProviderContext = {
-      credentials: { secrets: {}, getMainProviderKey },
-      config: {},
-      platform: "web",
-    }
+  it("calls the vendor's own API when no address is saved, without the key in the URL", async () => {
     const fetchImpl = makeFetch({ status: 200, body: { candidates: [] } })
-    await geminiVisionExtract(input, ctx, fetchImpl)
-    expect(getMainProviderKey).toHaveBeenCalledWith("google")
+    await geminiVisionExtract(input, makeCtx(), fetchImpl)
+    expect(String(jest.mocked(fetchImpl).mock.calls[0]![0])).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent"
+    )
   })
 })
 

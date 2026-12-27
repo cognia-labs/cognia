@@ -141,13 +141,25 @@ export type OcrErrorCode =
  * Resolved credentials passed to provider `extract()` implementations.
  *
  * `secrets` is a map of credential key → value the provider declared in its
- * registry entry. `getMainProviderKey()` is the escape hatch for LLM-vision
- * providers that reuse keys from the main provider system.
+ * registry entry. `getMainProviderConnection()` is how LLM-vision providers
+ * reuse a provider the user already connected for chat.
  */
 export interface OcrCredentials {
   secrets: Record<string, string>
   /** Returns null when the main provider isn't configured. */
-  getMainProviderKey?: (providerId: string) => Promise<string | null>
+  getMainProviderConnection?: (providerId: string) => Promise<OcrProviderConnection | null>
+}
+
+/**
+ * One chat provider's key with the address and headers saved beside it. The key
+ * goes to that address and nowhere else; without a `baseURL` it is the vendor's
+ * own API.
+ */
+export interface OcrProviderConnection {
+  /** Absent for an endpoint that needs none. */
+  apiKey?: string
+  baseURL?: string
+  headers?: Record<string, string>
 }
 
 /**

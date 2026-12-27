@@ -1,9 +1,9 @@
 /**
  * OpenAI (GPT-5.6 family) OCR (vision) provider.
  *
- * Reuses the user's main OpenAI API key (provider settings). POSTs to
- * https://api.openai.com/v1/chat/completions with a multimodal user message
- * (image_url + transcription prompt) and returns the assistant Markdown.
+ * Reuses the OpenAI connection from the provider settings. POSTs to its
+ * `/chat/completions` with a multimodal user message (image_url + transcription
+ * prompt) and returns the assistant Markdown.
  */
 
 import { bytesToDataUrl } from "../image-prep"
@@ -14,11 +14,13 @@ import {
   DEFAULT_MAX_IMAGE_DIMENSION,
   DEFAULT_VISION_PROMPT,
   buildVisionResult,
+  endpointUnder,
   preparePromptAndImage,
+  requireMainProvider,
   type VisionConfig,
 } from "./_llm-vision"
 
-const OPENAI_ENDPOINT = "https://api.openai.com/v1/chat/completions"
+const OPENAI_BASE_URL = "https://api.openai.com/v1"
 const DEFAULT_MODEL = "gpt-5.6"
 
 export interface OpenAiVisionConfig extends VisionConfig {
@@ -60,11 +62,19 @@ export async function openAiVisionExtract(
   ctx: OcrProviderContext,
   fetchImpl?: typeof fetch
 ): Promise<OcrResult> {
-  const apiKey = await resolveOpenAiKey(ctx)
+  const {
+    apiKey,
+    baseURL,
+    headers: savedHeaders,
+  } = await requireMainProvider(
+    ctx,
+    "openai-vision",
+    ["openai"],
+    "OpenAI vision OCR needs an OpenAI API key. Configure it under Settings → Providers."
+  )
   const config = (ctx.config ?? {}) as OpenAiVisionConfig
   const model = config.model || DEFAULT_MODEL
   const maxTokens = config.maxTokens ?? 4096
-  const endpoint = config.endpoint || OPENAI_ENDPOINT
 
   const { prompt, mimeType, bytes } = await preparePromptAndImage(input, ctx, {
     model,
@@ -73,13 +83,16 @@ export async function openAiVisionExtract(
   })
   const dataUrl = bytesToDataUrl(bytes, mimeType)
 
-  const headers: Record<string, string> = { Authorization: `Bearer ${apiKey}` }
-  if (config.organization) headers["OpenAI-Organization"] = config.organization
+  const headers: Record<string, string> = {
+    ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+    ...(config.organization ? { "OpenAI-Organization": config.organization } : {}),
+    ...savedHeaders,
+  }
 
   const start = Date.now()
   const res = await cloudFetch({
     providerId: "openai-vision",
-    url: endpoint,
+    url: endpointUnder(baseURL || OPENAI_BASE_URL, "chat/completions"),
     headers,
     body: {
       model,
@@ -124,18 +137,6 @@ export async function openAiVisionExtract(
     }
   }
   return result
-}
-
-async function resolveOpenAiKey(ctx: OcrProviderContext): Promise<string> {
-  const direct = ctx.credentials.secrets["apiKey"]
-  if (direct && direct.length > 0) return direct
-  const fromMain = await ctx.credentials.getMainProviderKey?.("openai")
-  if (fromMain && fromMain.length > 0) return fromMain
-  throw new OcrError(
-    "missing_credentials",
-    "openai-vision",
-    "OpenAI vision OCR needs an OpenAI API key. Configure it under Settings → Providers."
-  )
 }
 
 export const openAiVisionProvider = buildOpenAiVisionProvider()

@@ -43,7 +43,7 @@ import {
 import type { OcrRegistry } from "./registry"
 import { isOnDeviceOcrProvider } from "./registry"
 import { listProviderCandidates, resolveProviderById } from "./auto-router"
-import type { HasCredentialsFn, LocalReadinessFn } from "./auto-router"
+import type { AutoRouterDeps, HasCredentialsFn, LocalReadinessFn } from "./auto-router"
 import type { OcrRuntimeStatusResolver } from "./runtime-status"
 
 export interface ResolvedSource {
@@ -89,6 +89,8 @@ export interface ExtractDeps {
   loadPdf?: PdfLoader
   /** Host restriction for inputs that must stay on the device. */
   onDeviceOnly?: boolean
+  /** The user's data policy: whether automatic selection may use this provider. */
+  allowsProvider?: AutoRouterDeps["allowsProvider"]
   /** Model-owned requests cannot override the saved provider enablement. */
   requireEnabledProvider?: boolean
   /** Hook for tests / observability — every extract result flows through here. */
@@ -293,7 +295,9 @@ export async function extract(input: OcrInput, deps: ExtractDeps): Promise<OcrRe
         runtimeStatus: deps.runtimeStatus,
         localReadiness: deps.localReadiness,
         hasCredentials: deps.hasCredentials,
-        allowsProvider: deps.onDeviceOnly ? isOnDeviceOcrProvider : undefined,
+        allowsProvider: async (provider) =>
+          (!deps.onDeviceOnly || isOnDeviceOcrProvider(provider)) &&
+          (await deps.allowsProvider?.(provider)) !== false,
       })
   if (candidates.length === 0) {
     throw new OcrError(

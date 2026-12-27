@@ -11,7 +11,10 @@ function makeFetch(resp: { status: number; body: unknown }) {
 
 function makeCtx(overrides: Partial<OcrProviderContext> = {}): OcrProviderContext {
   return {
-    credentials: overrides.credentials ?? { secrets: { apiKey: "sk-test" } },
+    credentials: overrides.credentials ?? {
+      secrets: {},
+      getMainProviderConnection: async () => ({ apiKey: "sk-test" }),
+    },
     config: overrides.config ?? {},
     platform: overrides.platform ?? "web",
     signal: overrides.signal,
@@ -74,16 +77,39 @@ describe("anthropicVisionExtract — success", () => {
     expect(seen?.get("anthropic-version")).toBe("2023-06-01")
   })
 
-  it("falls back to getMainProviderKey when secrets are empty", async () => {
-    const getMainProviderKey = jest.fn(async () => "from-main")
-    const ctx: OcrProviderContext = {
-      credentials: { secrets: {}, getMainProviderKey },
-      config: {},
-      platform: "web",
-    }
+  it("sends the key only to the address it was saved for, with that row's headers", async () => {
     const fetchImpl = makeFetch({ status: 200, body: { content: [] } })
+    const asked: string[] = []
+    const ctx = makeCtx({
+      credentials: {
+        secrets: {},
+        getMainProviderConnection: async (id) => {
+          asked.push(id)
+          return id === "anthropic"
+            ? {
+                apiKey: "sk-relay",
+                baseURL: "https://relay.example.com/claude",
+                headers: { "x-tenant": "acme" },
+              }
+            : null
+        },
+      },
+    })
     await anthropicVisionExtract(input, ctx, fetchImpl)
-    expect(getMainProviderKey).toHaveBeenCalledWith("anthropic")
+    expect(asked).toEqual(["anthropic"])
+    const [url, init] = jest.mocked(fetchImpl).mock.calls[0]!
+    expect(String(url)).toBe("https://relay.example.com/claude/v1/messages")
+    const headers = new Headers(init?.headers)
+    expect(headers.get("x-api-key")).toBe("sk-relay")
+    expect(headers.get("x-tenant")).toBe("acme")
+  })
+
+  it("calls the vendor's own API when no address is saved, without the key in the URL", async () => {
+    const fetchImpl = makeFetch({ status: 200, body: { content: [] } })
+    await anthropicVisionExtract(input, makeCtx(), fetchImpl)
+    expect(String(jest.mocked(fetchImpl).mock.calls[0]![0])).toBe(
+      "https://api.anthropic.com/v1/messages"
+    )
   })
 })
 

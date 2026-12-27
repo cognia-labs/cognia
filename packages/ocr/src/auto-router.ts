@@ -54,7 +54,8 @@ export interface AutoRouterDeps {
   hasCredentials?: HasCredentialsFn
   /** Preferred readiness contract. Hosts should provide this instead of the legacy split probes. */
   runtimeStatus?: OcrRuntimeStatusResolver
-  allowsProvider?: (provider: OcrProvider) => boolean
+  /** Rules a provider out of automatic selection, the saved default included. */
+  allowsProvider?: (provider: OcrProvider) => boolean | Promise<boolean>
 }
 
 /**
@@ -139,7 +140,7 @@ export async function listProviderCandidates(deps: AutoRouterDeps): Promise<OcrP
     if (!provider || seen.has(provider.id)) return
     if (!allowAdvancedOnly && ADVANCED_ONLY_LOCAL_PROVIDERS.has(provider.id)) return
     if (!isProviderUsable(provider, deps.platform, deps.settings)) return
-    if (deps.allowsProvider && !deps.allowsProvider(provider)) return
+    if (deps.allowsProvider && !(await deps.allowsProvider(provider))) return
     try {
       if (!(await isRuntimeReady(deps, provider))) return
     } catch {

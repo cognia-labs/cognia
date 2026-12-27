@@ -9,7 +9,8 @@
  */
 
 import { downscaleImage, normalizeImage } from "../image-prep"
-import type { OcrInput, OcrProviderContext, OcrResult } from "../types"
+import { OcrError } from "../errors"
+import type { OcrInput, OcrProviderConnection, OcrProviderContext, OcrResult } from "../types"
 
 export const DEFAULT_VISION_PROMPT =
   "Extract every word of text from the supplied page image and return it as well-structured Markdown. Preserve tables, lists, and reading order. Do not add commentary."
@@ -21,8 +22,26 @@ export interface VisionConfig {
   model?: string
   promptTemplate?: string
   maxImageDimension?: number
-  endpoint?: string
   fetchImpl?: typeof fetch
+}
+
+/** The first of `mainProviderIds` the user connected, or `missing_credentials`. */
+export async function requireMainProvider(
+  ctx: OcrProviderContext,
+  ocrProviderId: string,
+  mainProviderIds: readonly string[],
+  message: string
+): Promise<OcrProviderConnection> {
+  for (const id of mainProviderIds) {
+    const connection = await ctx.credentials.getMainProviderConnection?.(id)
+    if (connection) return connection
+  }
+  throw new OcrError("missing_credentials", ocrProviderId, message)
+}
+
+/** `path` under a provider's base URL. */
+export function endpointUnder(baseURL: string, path: string): string {
+  return `${baseURL.trim().replace(/\/+$/, "")}/${path}`
 }
 
 /**

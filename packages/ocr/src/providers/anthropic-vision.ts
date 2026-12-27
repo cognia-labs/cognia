@@ -1,12 +1,13 @@
 /**
  * Anthropic Claude OCR (vision) provider.
  *
- * Reuses the user's main Anthropic API key (provider settings) instead of
- * asking for a second credential. POSTs to https://api.anthropic.com/v1/messages
- * with the page rendered as a base64 image block and a transcription prompt;
- * returns the assistant's Markdown reply.
+ * Reuses the Anthropic connection from the provider settings instead of asking
+ * for a second credential. POSTs to its `/v1/messages` with the page rendered as
+ * a base64 image block and a transcription prompt; returns the assistant's
+ * Markdown reply.
  */
 
+import { anthropicSdkBaseURL } from "@cognia/provider-types/provider-protocol"
 import { bytesToBase64 } from "../image-prep"
 import { OcrError } from "../errors"
 import { type OcrInput, type OcrProvider, type OcrProviderContext, type OcrResult } from "../types"
@@ -15,11 +16,13 @@ import {
   DEFAULT_MAX_IMAGE_DIMENSION,
   DEFAULT_VISION_PROMPT,
   buildVisionResult,
+  endpointUnder,
   preparePromptAndImage,
+  requireMainProvider,
   type VisionConfig,
 } from "./_llm-vision"
 
-const ANTHROPIC_ENDPOINT = "https://api.anthropic.com/v1/messages"
+const ANTHROPIC_BASE_URL = "https://api.anthropic.com/v1"
 const DEFAULT_MODEL = "claude-sonnet-5"
 const DEFAULT_API_VERSION = "2023-06-01"
 
@@ -59,12 +62,16 @@ export async function anthropicVisionExtract(
   ctx: OcrProviderContext,
   fetchImpl?: typeof fetch
 ): Promise<OcrResult> {
-  const apiKey = await resolveAnthropicKey(ctx)
+  const { apiKey, baseURL, headers } = await requireMainProvider(
+    ctx,
+    "anthropic-vision",
+    ["anthropic"],
+    "Claude vision OCR needs an Anthropic API key. Configure it under Settings → Providers."
+  )
   const config = (ctx.config ?? {}) as AnthropicVisionConfig
   const model = config.model || DEFAULT_MODEL
   const apiVersion = config.apiVersion || DEFAULT_API_VERSION
   const maxTokens = config.maxTokens ?? 4096
-  const endpoint = config.endpoint || ANTHROPIC_ENDPOINT
 
   const { prompt, mimeType, bytes } = await preparePromptAndImage(input, ctx, {
     model,
@@ -76,10 +83,11 @@ export async function anthropicVisionExtract(
   const start = Date.now()
   const res = await cloudFetch({
     providerId: "anthropic-vision",
-    url: endpoint,
+    url: endpointUnder(anthropicSdkBaseURL(baseURL) ?? ANTHROPIC_BASE_URL, "messages"),
     headers: {
-      "x-api-key": apiKey,
+      ...(apiKey ? { "x-api-key": apiKey } : {}),
       "anthropic-version": apiVersion,
+      ...headers,
     },
     body: {
       model,
@@ -128,18 +136,6 @@ export async function anthropicVisionExtract(
     }
   }
   return result
-}
-
-async function resolveAnthropicKey(ctx: OcrProviderContext): Promise<string> {
-  const direct = ctx.credentials.secrets["apiKey"]
-  if (direct && direct.length > 0) return direct
-  const fromMain = await ctx.credentials.getMainProviderKey?.("anthropic")
-  if (fromMain && fromMain.length > 0) return fromMain
-  throw new OcrError(
-    "missing_credentials",
-    "anthropic-vision",
-    "Claude vision OCR needs an Anthropic API key. Configure it under Settings → Providers."
-  )
 }
 
 export const anthropicVisionProvider = buildAnthropicVisionProvider()

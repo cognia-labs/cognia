@@ -85,6 +85,7 @@ function makeDeps(overrides: Partial<ExtractDeps> = {}): ExtractDeps {
     attachmentResolver: overrides.attachmentResolver,
     filePathResolver: overrides.filePathResolver,
     onResult: overrides.onResult,
+    allowsProvider: overrides.allowsProvider,
   }
 }
 
@@ -146,6 +147,17 @@ describe("extract — dispatch", () => {
       settings: { ...d.settings, providerConfig: { mock: { model: "new-model" } } },
     })
     expect(next.cached).toBe(false)
+  })
+
+  it("asks the host's data policy about automatic picks, not about an explicit provider", async () => {
+    const d = makeDeps({ allowsProvider: async (provider) => provider.id !== "openai-vision" })
+    d.registry.register(makeProvider({ id: "openai-vision" }))
+    await expect(extract(sampleInput, d)).rejects.toMatchObject({ code: "provider_failed" })
+    await expect(
+      extract({ ...sampleInput, providerId: "openai-vision" }, d)
+    ).resolves.toMatchObject({ providerId: "openai-vision" })
+    d.registry.register(makeProvider({ id: "mistral-ocr" }))
+    await expect(extract(sampleInput, d)).resolves.toMatchObject({ providerId: "mistral-ocr" })
   })
 
   it("keeps an explicit local provider when confidence is low", async () => {

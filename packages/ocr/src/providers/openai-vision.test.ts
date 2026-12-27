@@ -11,7 +11,10 @@ function makeFetch(resp: { status: number; body: unknown }) {
 
 function makeCtx(overrides: Partial<OcrProviderContext> = {}): OcrProviderContext {
   return {
-    credentials: overrides.credentials ?? { secrets: { apiKey: "sk-test" } },
+    credentials: overrides.credentials ?? {
+      secrets: {},
+      getMainProviderConnection: async () => ({ apiKey: "sk-test" }),
+    },
     config: overrides.config ?? {},
     platform: overrides.platform ?? "web",
     signal: overrides.signal,
@@ -85,19 +88,39 @@ describe("openAiVisionExtract — success", () => {
     expect(seen?.get("openai-organization")).toBe("org_x")
   })
 
-  it("falls back to getMainProviderKey when secrets are empty", async () => {
-    const getMainProviderKey = jest.fn(async () => "from-main")
-    const ctx: OcrProviderContext = {
-      credentials: { secrets: {}, getMainProviderKey },
-      config: {},
-      platform: "web",
-    }
-    const fetchImpl = makeFetch({
-      status: 200,
-      body: { choices: [{ message: { content: "" } }] },
+  it("sends the key only to the address it was saved for, with that row's headers", async () => {
+    const fetchImpl = makeFetch({ status: 200, body: { choices: [] } })
+    const asked: string[] = []
+    const ctx = makeCtx({
+      credentials: {
+        secrets: {},
+        getMainProviderConnection: async (id) => {
+          asked.push(id)
+          return id === "openai"
+            ? {
+                apiKey: "sk-relay",
+                baseURL: "https://relay.example.com/v1/",
+                headers: { "x-tenant": "acme" },
+              }
+            : null
+        },
+      },
     })
     await openAiVisionExtract(input, ctx, fetchImpl)
-    expect(getMainProviderKey).toHaveBeenCalledWith("openai")
+    expect(asked).toEqual(["openai"])
+    const [url, init] = jest.mocked(fetchImpl).mock.calls[0]!
+    expect(String(url)).toBe("https://relay.example.com/v1/chat/completions")
+    const headers = new Headers(init?.headers)
+    expect(headers.get("authorization")).toBe("Bearer sk-relay")
+    expect(headers.get("x-tenant")).toBe("acme")
+  })
+
+  it("calls the vendor's own API when no address is saved, without the key in the URL", async () => {
+    const fetchImpl = makeFetch({ status: 200, body: { choices: [] } })
+    await openAiVisionExtract(input, makeCtx(), fetchImpl)
+    expect(String(jest.mocked(fetchImpl).mock.calls[0]![0])).toBe(
+      "https://api.openai.com/v1/chat/completions"
+    )
   })
 })
 

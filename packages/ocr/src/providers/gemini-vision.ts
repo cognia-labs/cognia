@@ -1,9 +1,9 @@
 /**
  * Google Gemini OCR (vision) provider.
  *
- * Reuses the user's main Gemini API key (provider settings). POSTs to
- * https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent
- * with a `parts` array containing inline image data + transcription prompt.
+ * Reuses the Google connection from the provider settings. POSTs to its
+ * `/models/<model>:generateContent` with a `parts` array containing inline image
+ * data + transcription prompt.
  */
 
 import { bytesToBase64 } from "../image-prep"
@@ -14,11 +14,13 @@ import {
   DEFAULT_MAX_IMAGE_DIMENSION,
   DEFAULT_VISION_PROMPT,
   buildVisionResult,
+  endpointUnder,
   preparePromptAndImage,
+  requireMainProvider,
   type VisionConfig,
 } from "./_llm-vision"
 
-const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 // Gemini 3.6 Flash is the current GA multimodal model and Google's recommended
 // production successor for 3.5 Flash workloads.
 const DEFAULT_MODEL = "gemini-3.6-flash"
@@ -64,11 +66,15 @@ export async function geminiVisionExtract(
   ctx: OcrProviderContext,
   fetchImpl?: typeof fetch
 ): Promise<OcrResult> {
-  const apiKey = await resolveGeminiKey(ctx)
+  const { apiKey, baseURL, headers } = await requireMainProvider(
+    ctx,
+    "gemini-vision",
+    ["gemini", "google"],
+    "Gemini vision OCR needs a Google AI API key. Configure it under Settings → Providers."
+  )
   const config = (ctx.config ?? {}) as GeminiVisionConfig
   const model = config.model || DEFAULT_MODEL
   const maxTokens = config.maxTokens ?? 4096
-  const endpoint = config.endpoint || `${GEMINI_BASE}/${encodeURIComponent(model)}:generateContent`
 
   const { prompt, mimeType, bytes } = await preparePromptAndImage(input, ctx, {
     model,
@@ -80,7 +86,12 @@ export async function geminiVisionExtract(
   const start = Date.now()
   const res = await cloudFetch({
     providerId: "gemini-vision",
-    url: `${endpoint}?key=${encodeURIComponent(apiKey)}`,
+    url: endpointUnder(
+      baseURL || GEMINI_BASE_URL,
+      `models/${encodeURIComponent(model)}:generateContent`
+    ),
+    // In a header, not the query string, so the key stays out of URL logs.
+    headers: { ...(apiKey ? { "x-goog-api-key": apiKey } : {}), ...headers },
     body: {
       contents: [
         {
@@ -135,22 +146,6 @@ function mapGeminiErrorCode(
     return "missing_credentials"
   }
   return "provider_failed"
-}
-
-async function resolveGeminiKey(ctx: OcrProviderContext): Promise<string> {
-  const direct = ctx.credentials.secrets["apiKey"]
-  if (direct && direct.length > 0) return direct
-  const fromMain = await ctx.credentials.getMainProviderKey?.("gemini")
-  if (fromMain && fromMain.length > 0) {
-    return fromMain
-  }
-  const fallback = await ctx.credentials.getMainProviderKey?.("google")
-  if (fallback && fallback.length > 0) return fallback
-  throw new OcrError(
-    "missing_credentials",
-    "gemini-vision",
-    "Gemini vision OCR needs a Google AI API key. Configure it under Settings → Providers."
-  )
 }
 
 export const geminiVisionProvider = buildGeminiVisionProvider()
