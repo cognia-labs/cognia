@@ -108,6 +108,55 @@ it("keeps hook reads inside each write and queues independent reads behind it", 
   }
 })
 
+it("v291 reads owed work by its state and keeps the events of one delivery apart", async () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(291)
+  const name = "trigger-delivery-indexes-v291"
+  const previous = new Dexie(name)
+  previous.version(290).stores({
+    ...CURRENT_SCHEMA,
+    connectorInboundJobs:
+      "&id, &[adapterId+platformMessageId], [conversationKey+status+receivedAt], adapterId, conversationKey, status, leaseExpiresAt, executionRunId, receivedAt, [status+updatedAt]",
+    integrationEvents:
+      "&id, &[accountId+deliveryId], [pluginId+integrationId], accountId, subscriptionId, eventType, occurredAt, receivedAt, [projectionState+projectionDueAt]",
+  })
+  await previous.open()
+  await previous.table("connectorInboundJobs").bulkPut([
+    { id: "10", adapterId: "a", platformMessageId: "10", createdAt: 101 },
+    { id: "9", adapterId: "a", platformMessageId: "9", createdAt: 100 },
+  ])
+  await previous.table("integrationEvents").put({ id: "e1", accountId: "acc", deliveryId: "d" })
+  previous.close()
+  const current = new CogniaDB(name)
+  try {
+    await current.open()
+    const jobs = current.table("connectorInboundJobs")
+    await jobs.update("10", { automationFanOut: { state: "pending" } })
+    await jobs.update("9", { automationFanOut: { state: "pending" } })
+    expect(
+      await jobs
+        .where("[automationFanOut.state+createdAt]")
+        .between(["pending", Dexie.minKey], ["pending", Dexie.maxKey])
+        .primaryKeys()
+    ).toEqual(["9", "10"])
+    await current.table("integrationEvents").add({
+      id: "e2",
+      accountId: "acc",
+      deliveryId: "d",
+      projectionState: "deadletter",
+    })
+    expect(
+      await current
+        .table("integrationEvents")
+        .where("[accountId+projectionState]")
+        .equals(["acc", "deadletter"])
+        .primaryKeys()
+    ).toEqual(["e2"])
+  } finally {
+    current.close()
+    await Dexie.delete(name)
+  }
+})
+
 it("v290 lists failed runs and reads run events of one type without reading the rest", async () => {
   expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(290)
   const name = "workflow-run-indexes-v290"

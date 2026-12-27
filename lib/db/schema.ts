@@ -449,7 +449,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 290
+export const CURRENT_SCHEMA_VERSION = 291
 
 /** Multi-entry index for a manifest containing several frozen prompt variants. */
 export function promptEvidenceKeys(manifest: EvalExperimentRow["manifest"]): string[] {
@@ -1253,7 +1253,9 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   gatewayRequestLog: "&id, at, status, model, keyId, sessionId, [keyId+at], [sessionId+at]",
   scheduledTasks:
     "id, name, type, status, nextRunAt, createdAt, projectId, createdBySource, failureCount, [status+nextRunAt], [status+type], [status+eventType], [projectId+status], [createdBySource+status]",
-  sessions: `${SESSION_LIST_SOURCE_SCHEMA.sessions}, [syncRevision+id]`,
+  // v291: `integrationThreadKey` finds the conversation an integration event
+  // belongs to (`lib/integrations/events.ts`).
+  sessions: `${SESSION_LIST_SOURCE_SCHEMA.sessions}, [syncRevision+id], integrationThreadKey`,
   characters: "id, name, updatedAt, isBuiltIn, [syncRevision+id]",
   skills:
     "id, name, updatedAt, isBuiltIn, category, source, status, lastUsedAt, canonicalId, [syncRevision+id]",
@@ -1329,6 +1331,13 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   // and phase it was for. Explains the run's spend and is never added to
   // `sessionUsage`, which stays the money. See `lib/db/run-model-calls.ts`.
   runModelCalls: "&id, runId, at",
+  // v291: work still owed is read by its state, in the order it was accepted,
+  // instead of filtering the whole history. One delivery may carry several
+  // events, so the delivery id is no longer unique among them.
+  connectorInboundJobs: `${SCHEMA_V240.connectorInboundJobs}, [automationFanOut.state+createdAt]`,
+  integrationEvents:
+    "&id, [accountId+deliveryId], [pluginId+integrationId], accountId, subscriptionId, eventType, occurredAt, receivedAt, [projectionState+projectionDueAt], [accountId+projectionState]",
+  integrationActionJobs: `${SCHEMA_V240.integrationActionJobs}, [status+createdAt], [status+nextAttemptAt]`,
 }
 
 // Encryption, clock allocation and capture all await work before issuing a
