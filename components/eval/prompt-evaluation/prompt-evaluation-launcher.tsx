@@ -31,6 +31,8 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog"
+import { ModelField } from "@/components/shared/model-field"
+import type { ModelSelectChoice } from "@/components/shared/model-select"
 import { Label } from "@/components/ui/label"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Progress } from "@/components/ui/progress"
@@ -44,6 +46,7 @@ import {
   type FrozenPromptVersion,
   type PromptSlotVersion,
 } from "@/lib/ai/eval/prompt-evaluation"
+import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
 import { listDatasetSummaries, type EvalDatasetSummary } from "@/lib/ai/eval/service"
 import { collectModelOptions } from "@/lib/ai/model-options"
 import { listCases } from "@/lib/db/eval-datasets"
@@ -52,17 +55,6 @@ import { useEvalSettingsView } from "@/lib/eval/settings"
 import { useEvalRunStore } from "@/stores/eval/eval-run-store"
 import type { EvalCase, EvalReport } from "@cognia/plugin-contract/types/eval/eval"
 import type { PromptEvaluationLauncherProps } from "@/types/modules/ports/prompt-evaluation"
-
-const MODEL_KEY_SEPARATOR = "\u0000"
-
-function modelKey(providerId: string, modelId: string): string {
-  return `${providerId}${MODEL_KEY_SEPARATOR}${modelId}`
-}
-
-function splitModelKey(key: string): { providerId: string; model: string } {
-  const at = key.indexOf(MODEL_KEY_SEPARATOR)
-  return { providerId: key.slice(0, at), model: key.slice(at + 1) }
-}
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -91,7 +83,7 @@ export function PromptEvaluationLauncher({
   const [datasets, setDatasets] = useState<EvalDatasetSummary[] | null>(null)
   const [datasetId, setDatasetId] = useState("")
   const [cases, setCases] = useState<{ datasetId: string; rows: EvalCase[] } | null>(null)
-  const [chosenModel, setChosenModel] = useState("")
+  const [chosenModel, setChosenModel] = useState<ModelSelectChoice | null>(null)
   const [frozen, setFrozen] = useState<FrozenPromptVersion[] | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -102,25 +94,19 @@ export function PromptEvaluationLauncher({
     keys.map((key) => t(`version.${key}`)).join(" = ")
   const targetLabel = (keys: readonly PromptSlotVersion[]) => `${title} · ${versionLabel(keys)}`
 
-  const models = useMemo(
-    () =>
-      collectModelOptions(appSettings?.providerSettings, appSettings?.customProviders).filter(
-        (option) => !option.disabled
-      ),
-    [appSettings?.providerSettings, appSettings?.customProviders]
-  )
-  const defaultModel = models.find(
-    (option) =>
-      option.providerId === appSettings?.defaultProvider &&
-      option.modelId === appSettings?.defaultModel
-  )
-  const selectedModel =
-    chosenModel ||
-    (defaultModel
-      ? modelKey(defaultModel.providerId, defaultModel.modelId)
-      : models[0]
-        ? modelKey(models[0].providerId, models[0].modelId)
-        : "")
+  const defaultModel = useMemo<ModelSelectChoice | undefined>(() => {
+    const appDefault = resolveAppDefaultModel(appSettings)
+    const models = collectModelOptions(
+      appSettings?.providerSettings,
+      appSettings?.customProviders
+    ).filter((option) => !option.disabled)
+    return (
+      models.find(
+        (option) => option.providerId === appDefault.provider && option.modelId === appDefault.model
+      ) ?? models[0]
+    )
+  }, [appSettings])
+  const selectedModel = chosenModel ?? defaultModel
 
   const caseRows = cases && cases.datasetId === datasetId ? cases.rows : null
   const coverage = useMemo(
@@ -168,20 +154,17 @@ export function PromptEvaluationLauncher({
     (frozen?.length ?? 0) > 0 &&
     (coverage?.coveredCaseIds.length ?? 0) > 0
 
-  const comparison = () => {
-    const { providerId, model } = splitModelKey(selectedModel)
-    return {
-      promptId: def.id,
-      variables: def.variables,
-      frozen: frozen ?? [],
-      providerId,
-      model,
-      label: targetLabel,
-    }
-  }
+  const comparison = (model: ModelSelectChoice) => ({
+    promptId: def.id,
+    variables: def.variables,
+    frozen: frozen ?? [],
+    providerId: model.providerId,
+    model: model.modelId,
+    label: targetLabel,
+  })
 
   const runComparison = async () => {
-    if (!ready || !coverage) return
+    if (!ready || !coverage || !selectedModel) return
     const controller = new AbortController()
     setBusy(true)
     setError(null)
@@ -191,7 +174,7 @@ export function PromptEvaluationLauncher({
       const { reports } = await run({
         datasetId,
         config: {
-          targets: promptComparisonTargets(comparison()),
+          targets: promptComparisonTargets(comparison(selectedModel)),
           scorerIds: [],
           k: 1,
           subset: { caseIds: coverage.coveredCaseIds },
@@ -209,12 +192,12 @@ export function PromptEvaluationLauncher({
   }
 
   const createProject = async () => {
-    if (!ready || !coverage) return
+    if (!ready || !coverage || !selectedModel) return
     setBusy(true)
     setError(null)
     try {
       const project = await buildPromptComparisonProject({
-        ...comparison(),
+        ...comparison(selectedModel),
         name: title,
         datasetId,
         coveredCaseIds: coverage.coveredCaseIds,
@@ -317,25 +300,16 @@ export function PromptEvaluationLauncher({
 
           <div className="space-y-1.5">
             <Label htmlFor="prompt-evaluation-model">{t("model")}</Label>
-            {models.length === 0 ? (
-              <p className="text-muted-foreground text-xs">{t("noModels")}</p>
-            ) : (
-              <NativeSelect
-                id="prompt-evaluation-model"
-                value={selectedModel}
-                disabled={busy}
-                onChange={(event) => setChosenModel(event.target.value)}
-              >
-                {models.map((option) => (
-                  <NativeSelectOption
-                    key={modelKey(option.providerId, option.modelId)}
-                    value={modelKey(option.providerId, option.modelId)}
-                  >
-                    {t("modelOption", { provider: option.providerName, model: option.modelName })}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            )}
+            <ModelField
+              id="prompt-evaluation-model"
+              label={t("model")}
+              provider={selectedModel?.providerId}
+              model={selectedModel?.modelId}
+              emptyLabel={t("noModels")}
+              required
+              disabled={busy}
+              onChange={setChosenModel}
+            />
           </div>
 
           {labEnabled ? <p className="text-muted-foreground text-xs">{t("labHint")}</p> : null}

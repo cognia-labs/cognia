@@ -198,6 +198,23 @@ describe("RunDetail", () => {
     ).not.toBeInTheDocument()
   })
 
+  it("says which provider the target and the judge ran on, when the run kept it", async () => {
+    ;(getRun as jest.Mock).mockResolvedValue({
+      ...RUN,
+      config: {
+        targetKind: "chat",
+        targetModel: "gpt-4o",
+        targetProvider: "relay",
+        judgeModel: "claude-opus-5",
+        scorerIds: [],
+        k: 1,
+      },
+    })
+    render(<RunDetail runId="r1" onBack={jest.fn()} />)
+    expect(await screen.findByText("relay / gpt-4o")).toBeVisible()
+    expect(screen.getByText('judge.using:{"model":"claude-opus-5"}')).toBeVisible()
+  })
+
   it("does not display unavailable cost and latency as measured zeros", async () => {
     ;(getRun as jest.Mock).mockResolvedValue({
       ...RUN,

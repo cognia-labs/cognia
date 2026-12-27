@@ -234,3 +234,30 @@ it("passes a workflow version and judge configuration through to the runner", as
     })
   )
 })
+
+describe("eval.run models", () => {
+  const run = async (params: Record<string, unknown>) => {
+    await getExecutor("eval.run", 1)!.execute(ctx({ datasetId: "d", ...params }))
+    return (runEvalService as jest.Mock).mock.calls[0][0]
+  }
+
+  it("runs the target and the judge on the providers saved with them", async () => {
+    const input = await run({
+      model: "m",
+      provider: "openrouter",
+      judgeModel: "j",
+      judgeProvider: "anthropic",
+    })
+    expect(input.config.targets).toEqual([
+      { kind: "chat", label: "m", providerId: "openrouter", model: "m" },
+    ])
+    expect(input).toMatchObject({ judgeModel: "j", judgeProvider: "anthropic" })
+  })
+
+  it("runs a step saved with model ids alone as before", async () => {
+    const input = await run({ model: "m", provider: "", judgeModel: "j", judgeProvider: "" })
+    expect(input.config.targets).toEqual([{ kind: "chat", label: "m", model: "m" }])
+    expect(input.judgeModel).toBe("j")
+    expect(input).not.toHaveProperty("judgeProvider")
+  })
+})

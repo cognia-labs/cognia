@@ -141,7 +141,7 @@ describe("DatasetDetail", () => {
       <DatasetDetail
         dataset={dataset}
 
-        runOptions={{ models: ["m1"], teams: [{ id: "t", name: "T" }] }}
+        runOptions={{ teams: [{ id: "t", name: "T" }] }}
       />
     )
     fireEvent.click(screen.getByText("detail.import"))

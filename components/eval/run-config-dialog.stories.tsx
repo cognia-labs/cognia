@@ -4,8 +4,9 @@ import { fn } from "storybook/test"
 import { RunConfigDialog } from "./run-config-dialog"
 
 // Build an EvalRunConfig (target matrix × scorer subset × k × case subset).
-// Defaults come from the eval configuration hook; when target option lists
-// are empty each ref field degrades to a free-text input.
+// Defaults come from the eval configuration hook. A chat target picks its model
+// from the shared picker; when target option lists are empty each ref field
+// degrades to a free-text input.
 const meta = {
   title: "Eval/RunConfigDialog",
   component: RunConfigDialog,
@@ -29,7 +30,6 @@ export const Default: Story = {}
 export const WithTargetOptions: Story = {
   args: {
     options: {
-      models: ["claude-opus-4-8", "claude-sonnet-4", "gpt-4o"],
       teams: [{ id: "team-1", name: "Research squad" }],
       workflows: [{ id: "wf-1", name: "Triage pipeline" }],
       characters: [{ id: "char-1", name: "Analyst" }],

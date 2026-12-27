@@ -3,9 +3,10 @@
 /**
  * Run configuration: build an {@link EvalRunConfig} (target matrix × scorer
  * subset × k × case subset) and launch it via the configured matrix runner.
- * Replaces the dashboard's hardcoded single-chat-run button. Target option
- * lists (models / characters / teams / workflows) are passed in by the parent;
- * each falls back to a free-text id input when its list is empty.
+ * Replaces the dashboard's hardcoded single-chat-run button. Models come from
+ * the shared picker. The other target option lists (characters / teams /
+ * workflows) are passed in by the parent; each falls back to a free-text id
+ * input when its list is empty.
  *
  * Defaults (k, scorer selection, judge model, deterministic-only) come from
  * the eval configuration hook, so the run dialog
@@ -25,6 +26,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Input } from "@/components/ui/input"
 import { Progress } from "@/components/ui/progress"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { ModelField } from "@/components/shared/model-field"
 import { useEvalRunConfiguration, type RunConfigOptions } from "@/hooks/eval/use-run-config-options"
 import { useEvalRuns, useEvalCases } from "@/hooks/eval/use-eval-data"
 import { useEvalRunStore } from "@/stores/eval/eval-run-store"
@@ -37,24 +39,38 @@ export type { RunConfigOptions } from "@/hooks/eval/use-run-config-options"
 interface TargetDraft {
   kind: TargetKind
   label: string
-  /** model (chat) | teamId (team) | workflowId (workflow). */
+  /** teamId (team) | workflowId (workflow) | twinId (twin). Chat has none. */
   ref: string
   versionId?: string
   characterId?: string
-  /** Twin targets need both a Twin registry id (`ref`) and a model. */
+  /** Chat and twin targets. An app default saved without a provider has none. */
   model?: string
+  providerId?: string
 }
 
-function draftToSpec(d: TargetDraft): TargetSpec {
-  const label = d.label.trim() || d.ref || d.kind
+const usesModel = (d: TargetDraft) => d.kind === "chat" || d.kind === "twin"
+
+/** Whether the target names everything it needs to run. Others are left out. */
+const isComplete = (d: TargetDraft) =>
+  (d.kind === "chat" || Boolean(d.ref.trim())) && (!usesModel(d) || Boolean(d.model))
+
+function draftToSpec(d: TargetDraft, _index: number, all: readonly TargetDraft[]): TargetSpec {
+  const model = d.model ?? ""
+  const provider = d.providerId ? { providerId: d.providerId } : {}
   if (d.kind === "chat") {
+    // One model on two providers would file two runs under the same name.
+    const ambiguous =
+      d.providerId &&
+      all.some((o) => o.kind === "chat" && o.model === model && o.providerId !== d.providerId)
     return {
       kind: "chat",
-      label,
-      model: d.ref,
+      label: d.label.trim() || (ambiguous ? `${d.providerId} / ${model}` : model),
+      ...provider,
+      model,
       ...(d.characterId ? { characterId: d.characterId } : {}),
     }
   }
+  const label = d.label.trim() || d.ref || d.kind
   if (d.kind === "team") return { kind: "team", label, teamId: d.ref }
   if (d.kind === "workflow")
     return {
@@ -63,7 +79,7 @@ function draftToSpec(d: TargetDraft): TargetSpec {
       workflowId: d.ref,
       ...(d.versionId?.trim() ? { versionId: d.versionId.trim() } : {}),
     }
-  return { kind: "twin", label, twinId: d.ref, model: d.model ?? "" }
+  return { kind: "twin", label, twinId: d.ref, ...provider, model }
 }
 
 export interface RunConfigDialogProps {
@@ -83,8 +99,20 @@ export function RunConfigDialog({
 }: RunConfigDialogProps) {
   const t = useTranslations("eval")
   const router = useRouter()
-  const { evalSettings, defaultModel, deterministicOnly, resolvedJudgeModel, run } =
-    useEvalRunConfiguration()
+  const {
+    evalSettings,
+    defaultModel,
+    deterministicOnly,
+    resolvedJudgeModel,
+    resolvedJudgeProvider,
+    run,
+  } = useEvalRunConfiguration()
+  const newChatTarget: TargetDraft = {
+    kind: "chat",
+    label: "",
+    ref: "",
+    ...(defaultModel.model ? { model: defaultModel.model, providerId: defaultModel.provider } : {}),
+  }
 
   const [targets, setTargets] = useState<TargetDraft[]>([
     pinnedWorkflow
@@ -94,7 +122,7 @@ export function RunConfigDialog({
           ref: pinnedWorkflow.workflowId,
           versionId: pinnedWorkflow.versionId,
         }
-      : { kind: "chat", label: "", ref: defaultModel },
+      : newChatTarget,
   ])
   const [k, setK] = useState(evalSettings.defaultK)
   // Judge scorers are dropped from the initial selection when no judge client
@@ -145,6 +173,7 @@ export function RunConfigDialog({
     judgeCount > 0 &&
     previousConfig &&
     (previousConfig.judgeModel !== resolvedJudgeModel ||
+      previousConfig.judgeProvider !== resolvedJudgeProvider ||
       SCORER_CATALOG.some(
         (e) =>
           e.requiresLlm &&
@@ -162,7 +191,7 @@ export function RunConfigDialog({
         Math.max(1, lastRun.caseCount * lastRun.k)
       : null
 
-  const targetCount = Math.max(1, targets.filter((d) => d.ref.trim()).length)
+  const targetCount = Math.max(1, targets.filter(isComplete).length)
   const estimatedCost =
     costPerUnit != null
       ? costPerUnit * Math.max(1, cases.length) * Math.max(1, k) * targetCount
@@ -175,8 +204,26 @@ export function RunConfigDialog({
   // pre-approve the $30 one you get after adding two targets and raising k.
   const configKey = useMemo(
     () =>
-      JSON.stringify([targets, k, scorerIds, collectOnly, resolvedJudgeModel, split, capabilities]),
-    [targets, k, scorerIds, collectOnly, resolvedJudgeModel, split, capabilities]
+      JSON.stringify([
+        targets,
+        k,
+        scorerIds,
+        collectOnly,
+        resolvedJudgeModel,
+        resolvedJudgeProvider,
+        split,
+        capabilities,
+      ]),
+    [
+      targets,
+      k,
+      scorerIds,
+      collectOnly,
+      resolvedJudgeModel,
+      resolvedJudgeProvider,
+      split,
+      capabilities,
+    ]
   )
   const [ackedConfig, setAckedConfig] = useState<string | null>(null)
   const costAck = ackedConfig === configKey
@@ -200,7 +247,7 @@ export function RunConfigDialog({
     setError(null)
     try {
       const config: EvalRunConfig = {
-        targets: targets.filter((d) => d.ref.trim()).map(draftToSpec),
+        targets: targets.filter(isComplete).map(draftToSpec),
         ...(collectOnly
           ? { collectOnly: true, scorerIds: [] }
           : { scorerIds: selectableScorerIds }),
@@ -274,15 +321,13 @@ export function RunConfigDialog({
                   aria-label={t("runConfig.targetKind")}
                   size="sm"
                   value={d.kind}
-                  onChange={(e) => {
-                    const kind = e.target.value as TargetKind
+                  onChange={(e) =>
                     setTarget(i, {
-                      kind,
+                      kind: e.target.value as TargetKind,
                       ref: "",
                       versionId: undefined,
-                      model: kind === "twin" ? defaultModel : undefined,
                     })
-                  }}
+                  }
                 >
                   <NativeSelectOption value="chat">{t("runConfig.kind.chat")}</NativeSelectOption>
                   <NativeSelectOption value="team">{t("runConfig.kind.team")}</NativeSelectOption>
@@ -291,13 +336,15 @@ export function RunConfigDialog({
                   </NativeSelectOption>
                   <NativeSelectOption value="twin">{t("runConfig.kind.twin")}</NativeSelectOption>
                 </NativeSelect>
-                <RefField
-                  kind={d.kind}
-                  value={d.ref}
-                  options={options}
-                  onChange={(v) => setTarget(i, { ref: v, versionId: undefined })}
-                  label={t("runConfig.targetRef")}
-                />
+                {d.kind === "chat" ? null : (
+                  <RefField
+                    kind={d.kind}
+                    value={d.ref}
+                    options={options}
+                    onChange={(v) => setTarget(i, { ref: v, versionId: undefined })}
+                    label={t("runConfig.targetRef")}
+                  />
+                )}
                 {d.kind === "workflow" && (
                   <Input
                     aria-label={t("runConfig.versionId")}
@@ -309,12 +356,17 @@ export function RunConfigDialog({
                 )}
               </>
             )}
-            {d.kind === "twin" ? (
+            {usesModel(d) ? (
               <ModelField
-                value={d.model ?? defaultModel}
-                models={options.models ?? []}
-                onChange={(model) => setTarget(i, { model })}
-                label={t("runConfig.twinModel")}
+                label={t(d.kind === "twin" ? "runConfig.twinModel" : "runConfig.model")}
+                provider={d.providerId}
+                model={d.model}
+                emptyLabel={t("runConfig.chooseModel")}
+                required
+                onChange={(choice) =>
+                  setTarget(i, { model: choice?.modelId, providerId: choice?.providerId })
+                }
+                className="h-8 w-52"
               />
             ) : null}
             {d.kind === "chat" && (options.characters?.length ?? 0) > 0 && (
@@ -355,9 +407,7 @@ export function RunConfigDialog({
           <Button
             size="sm"
             variant="ghost"
-            onClick={() =>
-              setTargets((cur) => [...cur, { kind: "chat", label: "", ref: defaultModel }])
-            }
+            onClick={() => setTargets((cur) => [...cur, newChatTarget])}
           >
             <PlusIcon className="size-4" />
             {t("runConfig.addTarget")}
@@ -554,20 +604,18 @@ function RefField({
   onChange,
   label,
 }: {
-  kind: TargetKind
+  kind: Exclude<TargetKind, "chat">
   value: string
   options: RunConfigOptions
   onChange: (v: string) => void
   label: string
 }) {
   const list =
-    kind === "chat"
-      ? (options.models ?? []).map((m) => ({ id: m, name: m }))
-      : kind === "team"
-        ? (options.teams ?? [])
-        : kind === "workflow"
-          ? (options.workflows ?? [])
-          : (options.twins ?? [])
+    kind === "team"
+      ? (options.teams ?? [])
+      : kind === "workflow"
+        ? (options.workflows ?? [])
+        : (options.twins ?? [])
   if (list.length > 0) {
     return (
       <NativeSelect
@@ -593,42 +641,5 @@ function RefField({
       onChange={(e) => onChange(e.target.value)}
       className="h-8 w-44"
     />
-  )
-}
-
-function ModelField({
-  value,
-  models,
-  onChange,
-  label,
-}: {
-  value: string
-  models: string[]
-  onChange: (value: string) => void
-  label: string
-}) {
-  if (models.length === 0) {
-    return (
-      <Input
-        aria-label={label}
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        className="h-8 w-40"
-      />
-    )
-  }
-  return (
-    <NativeSelect
-      aria-label={label}
-      size="sm"
-      value={value}
-      onChange={(event) => onChange(event.target.value)}
-    >
-      {models.map((model) => (
-        <NativeSelectOption key={model} value={model}>
-          {model}
-        </NativeSelectOption>
-      ))}
-    </NativeSelect>
   )
 }

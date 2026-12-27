@@ -1,8 +1,7 @@
 "use client"
 
 /**
- * Assembles the RunConfigDialog's target catalogs: models from the user's
- * provider settings (same source as the composer picker), characters / teams /
+ * Assembles the RunConfigDialog's target catalogs: characters / teams /
  * workflows from their Dexie CRUD modules via useLiveQuery; executable Squads
  * come from the Agent Team store used by the evaluation runtime. Closes the v69 gap
  * where the dialog's `options` prop existed but no parent ever populated it.
@@ -14,7 +13,7 @@ import { useEvalSettingsView } from "@/lib/eval/settings"
 import { buildConfiguredRunDeps } from "@/lib/ai/eval/browser-deps"
 import { runEvalService, type RunEvalServiceInput } from "@/lib/ai/eval/service"
 import { resolveEvalSettings } from "@/lib/ai/eval/settings"
-import { collectModelOptions } from "@/lib/ai/model-options"
+import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
 import { listCharacters } from "@/lib/db/characters"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { listWorkflowsByUpdated } from "@/lib/db/workflows"
@@ -25,7 +24,6 @@ interface NameId {
   name: string
 }
 export interface RunConfigOptions {
-  models?: string[]
   characters?: NameId[]
   teams?: NameId[]
   workflows?: NameId[]
@@ -35,15 +33,7 @@ export interface RunConfigOptions {
 const EMPTY: { id: string; name: string }[] = []
 
 export function useRunConfigOptions(): RunConfigOptions {
-  const providerSettings = useEvalSettingsView((s) => s?.providerSettings)
-  const customProviders = useEvalSettingsView((s) => s?.customProviders)
   const squads = useAgentTeamStore((state) => state.teams)
-  const models = useMemo(
-    () => [
-      ...new Set(collectModelOptions(providerSettings, customProviders).map((o) => o.modelId)),
-    ],
-    [providerSettings, customProviders]
-  )
   const characters = useLiveQuery(
     async () => (await listCharacters()).map((c) => ({ id: c.id, name: c.name })),
     [],
@@ -64,8 +54,8 @@ export function useRunConfigOptions(): RunConfigOptions {
     EMPTY
   )
   return useMemo(
-    () => ({ models, characters, teams, workflows, twins }),
-    [models, characters, teams, workflows, twins]
+    () => ({ characters, teams, workflows, twins }),
+    [characters, teams, workflows, twins]
   )
 }
 
@@ -73,28 +63,25 @@ export function useRunConfigOptions(): RunConfigOptions {
 export function useEvalRunConfiguration() {
   const appSettings = useEvalSettingsView((s) => s)
   const evalSettings = useMemo(() => resolveEvalSettings(appSettings), [appSettings])
-  const executionOptions = useMemo(
-    () => ({
-      appSettings,
-      ...(evalSettings.deterministicOnly ? { forceDeterministic: true } : {}),
-      ...(evalSettings.judgeModel ? { judgeModel: evalSettings.judgeModel } : {}),
-    }),
-    [appSettings, evalSettings.deterministicOnly, evalSettings.judgeModel]
-  )
+  const defaultModel = useMemo(() => resolveAppDefaultModel(appSettings), [appSettings])
+  // The saved judge is read from the settings on the other side. Naming its
+  // model here would run it as a model picked for this run, without the
+  // provider saved with it.
   const { deterministicOnly, deps } = useMemo(
-    () => buildConfiguredRunDeps(executionOptions),
-    [executionOptions]
+    () => buildConfiguredRunDeps({ appSettings }),
+    [appSettings]
   )
   const run = useCallback(
     (input: Pick<RunEvalServiceInput, "datasetId" | "config" | "signal" | "onProgress">) =>
-      runEvalService({ ...input, ...executionOptions }),
-    [executionOptions]
+      runEvalService({ ...input, appSettings }),
+    [appSettings]
   )
   return {
     evalSettings,
-    defaultModel: appSettings?.defaultModel ?? "claude-opus-4-8",
+    defaultModel,
     deterministicOnly,
     resolvedJudgeModel: deps?.judgeModel,
+    resolvedJudgeProvider: deps?.judgeProvider,
     run,
   }
 }

@@ -44,6 +44,11 @@ import type { GateThresholds } from "@cognia/eval-core/domain/gate"
 import type { EvalRunCaseRow } from "@/lib/db/eval-run-cases"
 
 /** Verdict for a row, tolerating legacy rows that only have `passAt1`. */
+/** Runs stored before the provider was kept name the model alone. */
+function modelOnProvider(model: string, provider: string | undefined): string {
+  return provider ? `${provider} / ${model}` : model
+}
+
 function rowVerdict(row: EvalRunCaseRow): "pass" | "fail" | "ungraded" {
   return row.verdict ?? (row.passAt1 ? "pass" : "fail")
 }
@@ -513,6 +518,12 @@ export function RunDetail({ runId, gate, onBack }: RunDetailProps) {
             </dd>
           </>
         )}
+        {run.config?.targetModel && (
+          <>
+            <dt>{evalT("runConfig.model")}</dt>
+            <dd>{modelOnProvider(run.config.targetModel, run.config.targetProvider)}</dd>
+          </>
+        )}
         {run.config?.targetVersionId && (
           <>
             <dt>{evalT("runConfig.versionId")}</dt>
@@ -520,7 +531,11 @@ export function RunDetail({ runId, gate, onBack }: RunDetailProps) {
           </>
         )}
         {run.config?.judgeModel && (
-          <dd>{evalT("judge.using", { model: run.config.judgeModel })}</dd>
+          <dd>
+            {evalT("judge.using", {
+              model: modelOnProvider(run.config.judgeModel, run.config.judgeProvider),
+            })}
+          </dd>
         )}
         {run.judgeUsage && run.targetCostUsd !== undefined && (
           <>

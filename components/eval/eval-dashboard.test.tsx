@@ -14,7 +14,7 @@ jest.mock("@/hooks/eval/use-eval-data", () => ({
   useEvalDatasets: () => datasets,
 }))
 jest.mock("@/hooks/eval/use-run-config-options", () => ({
-  useRunConfigOptions: () => ({ models: ["m1"], characters: [], teams: [], workflows: [] }),
+  useRunConfigOptions: () => ({ characters: [], teams: [], workflows: [] }),
 }))
 jest.mock("@/hooks/ui/use-mobile", () => ({ useIsMobile: jest.fn(() => false) }))
 const createEvalDataset = jest.fn(async () => ({ id: "new-ds" }))

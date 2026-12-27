@@ -44,13 +44,29 @@ jest.mock("@/lib/ai/eval/prompt-evaluation", () => ({
   ...jest.requireActual("@/lib/ai/eval/prompt-evaluation"),
   buildPromptComparisonProject: (input: unknown) => mockBuildProject(input),
 }))
+let mockSettings: { defaultProvider?: string; defaultModel?: string } = {}
 jest.mock("@/lib/eval/settings", () => ({
-  useEvalSettingsView: (select: (settings: unknown) => unknown) =>
-    select({ defaultProvider: "openai", defaultModel: "gpt-b" }),
+  useEvalSettingsView: (select: (settings: unknown) => unknown) => select(mockSettings),
+}))
+jest.mock("@/components/shared/model-field", () => ({
+  ModelField: (props: {
+    label: string
+    provider?: string
+    model?: string
+    onChange: (choice: { providerId: string; modelId: string }) => void
+  }) => (
+    <button
+      aria-label={props.label}
+      onClick={() => props.onChange({ providerId: "openrouter", modelId: "gpt-b" })}
+    >
+      {`${props.provider}/${props.model}`}
+    </button>
+  ),
 }))
 jest.mock("@/lib/ai/model-options", () => ({
   collectModelOptions: () => [
     { providerId: "openai", providerName: "OpenAI", modelId: "gpt-a", modelName: "GPT A" },
+    { providerId: "openrouter", providerName: "OpenRouter", modelId: "gpt-b", modelName: "GPT B" },
     { providerId: "openai", providerName: "OpenAI", modelId: "gpt-b", modelName: "GPT B" },
     {
       providerId: "openai",
@@ -104,6 +120,7 @@ async function openAndChooseDataset() {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockSettings = { defaultProvider: "openai", defaultModel: "gpt-b" }
   mockLabEnabled.mockReturnValue(false)
   mockListDatasets.mockResolvedValue([{ id: "ds", name: "Plans", caseCount: 3 }])
   mockListCases.mockResolvedValue(CASES)
@@ -127,8 +144,7 @@ it("freezes the distinct texts, skips cases without the variables, and runs one 
   expect(screen.getByTestId("prompt-evaluation-coverage")).toHaveTextContent(
     'coverage.partial {"covered":2,"total":3,"names":"goal"}'
   )
-  expect(getNativeSelect(screen.getByLabelText("model"))).toHaveValue("openai\u0000gpt-b")
-  expect(screen.queryByText(/Old/)).toBeNull()
+  expect(screen.getByLabelText("model")).toHaveTextContent("openai/gpt-b")
 
   await userEvent.click(screen.getByRole("button", { name: "run" }))
   expect(useEvalRunStore.getState().active).toMatchObject({ datasetId: "ds", label: "Plan mode" })
@@ -137,14 +153,17 @@ it("freezes the distinct texts, skips cases without the variables, and runs one 
   expect(input.config.subset).toEqual({ caseIds: ["c1", "c3"] })
   expect(input.config.k).toBe(1)
   expect(
-    input.config.targets.map((target: { label: string; template: string; model: string }) => [
-      target.label,
-      target.template,
-      target.model,
-    ])
+    input.config.targets.map(
+      (target: { label: string; template: string; providerId: string; model: string }) => [
+        target.label,
+        target.template,
+        target.providerId,
+        target.model,
+      ]
+    )
   ).toEqual([
-    ["Plan mode · version.shipped = version.published", "Shipped {{goal}}", "gpt-b"],
-    ["Plan mode · version.draft", "Draft {{goal}}", "gpt-b"],
+    ["Plan mode · version.shipped = version.published", "Shipped {{goal}}", "openai", "gpt-b"],
+    ["Plan mode · version.draft", "Draft {{goal}}", "openai", "gpt-b"],
   ])
 
   release({
@@ -195,6 +214,7 @@ it("creates an Eval Lab project over the covered cases and opens it when the bui
   renderLauncher()
   await openAndChooseDataset()
   expect(screen.getByText("labHint")).toBeInTheDocument()
+  await userEvent.click(screen.getByLabelText("model"))
   await userEvent.click(screen.getByRole("button", { name: "createProject" }))
   await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/eval?project=eval-project-1"))
   expect(mockBuildProject).toHaveBeenCalledWith(
@@ -203,10 +223,20 @@ it("creates an Eval Lab project over the covered cases and opens it when the bui
       name: "Plan mode",
       datasetId: "ds",
       coveredCaseIds: ["c1", "c3"],
-      providerId: "openai",
+      providerId: "openrouter",
       model: "gpt-b",
     })
   )
   expect(mockSaveProject).toHaveBeenCalledWith({ id: "eval-project-1" })
   expect(mockRun).not.toHaveBeenCalled()
+})
+
+it.each([
+  ["there is no app default", {}],
+  ["the app default is not usable here", { defaultProvider: "openai", defaultModel: "old" }],
+])("starts on the first usable model when %s", async (_case, settings) => {
+  mockSettings = settings
+  renderLauncher()
+  await userEvent.click(screen.getByRole("button", { name: "open" }))
+  expect(screen.getByLabelText("model")).toHaveTextContent("openai/gpt-a")
 })

@@ -26,8 +26,6 @@ import {
   PlayIcon,
   ShieldCheckIcon,
   CoinsIcon,
-  CpuIcon,
-  ChevronsUpDownIcon,
   CheckIcon,
   ExternalLinkIcon,
   Loader2Icon,
@@ -35,20 +33,9 @@ import {
   AlertTriangleIcon,
 } from "lucide-react"
 import { evalSettingsView, useEvalSettingsView } from "@/lib/eval/settings"
-import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-  CommandSeparator,
-} from "@/components/ui/command"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Switch } from "@/components/ui/switch"
-import { collectOptions, groupByProvider } from "@cognia/provider-routing/model-option-source"
+import { ModelField } from "@/components/shared/model-field"
 import { SettingsAlert } from "@/components/settings/common/settings-section"
 import { ClampedNumberInput } from "@/components/settings/common/clamped-number-input"
 import { OptionalNumberInput } from "@/components/settings/common/optional-number-input"
@@ -79,98 +66,6 @@ function parseOptionalNumber(raw: string, min: number, max: number): number | un
 
 const parseRatio = (raw: string) => parseOptionalNumber(raw, 0, 1)
 const parseUsd = (raw: string) => parseOptionalNumber(raw, 0, 1_000_000)
-
-function JudgeModelPicker({
-  value,
-  onSelect,
-  disabled,
-}: {
-  value: string | undefined
-  onSelect: (modelId: string | undefined) => void
-  disabled?: boolean
-}) {
-  const t = useTranslations("eval.settings")
-  const providerSettings = useEvalSettingsView((s) => s?.providerSettings)
-  const customProviders = useEvalSettingsView((s) => s?.customProviders)
-  const [open, setOpen] = useState(false)
-
-  const groups = useMemo(
-    () => groupByProvider(collectOptions(providerSettings, customProviders)),
-    [providerSettings, customProviders]
-  )
-
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button
-          variant="outline"
-          disabled={disabled}
-          className="w-full justify-between gap-2 font-mono text-xs sm:w-[220px]"
-          aria-label={t("judgeModelLabel")}
-        >
-          <span className="flex items-center gap-2 truncate">
-            <CpuIcon className="size-3.5 shrink-0" />
-            <span className="truncate">{value ? value : t("judgeModelAuto")}</span>
-          </span>
-          <ChevronsUpDownIcon className="size-3 shrink-0 opacity-50" />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent
-        align="end"
-        className="w-[var(--radix-popover-trigger-width)] p-0 sm:w-[320px]"
-      >
-        <Command>
-          <CommandInput placeholder={t("judgeModelSearch")} />
-          <CommandList>
-            {groups.length === 0 ? (
-              <CommandEmpty>{t("judgeModelEmpty")}</CommandEmpty>
-            ) : (
-              <>
-                <CommandGroup>
-                  <CommandItem
-                    value="__auto__"
-                    onSelect={() => {
-                      setOpen(false)
-                      onSelect(undefined)
-                    }}
-                  >
-                    <CheckIcon className={cn("mr-2 size-4", value ? "opacity-0" : "opacity-100")} />
-                    <span className="text-xs">{t("judgeModelAuto")}</span>
-                  </CommandItem>
-                </CommandGroup>
-                {groups.map((group) => (
-                  <div key={group.providerId}>
-                    <CommandSeparator />
-                    <CommandGroup heading={group.providerName}>
-                      {group.models.map((modelId) => (
-                        <CommandItem
-                          key={`${group.providerId}:${modelId}`}
-                          value={`${group.providerId} ${modelId}`}
-                          onSelect={() => {
-                            setOpen(false)
-                            onSelect(modelId)
-                          }}
-                        >
-                          <CheckIcon
-                            className={cn(
-                              "mr-2 size-4",
-                              value === modelId ? "opacity-100" : "opacity-0"
-                            )}
-                          />
-                          <span className="font-mono text-xs">{modelId}</span>
-                        </CommandItem>
-                      ))}
-                    </CommandGroup>
-                  </div>
-                ))}
-              </>
-            )}
-          </CommandList>
-        </Command>
-      </PopoverContent>
-    </Popover>
-  )
-}
 
 export function EvalSettingsSection() {
   const t = useTranslations("eval.settings")
@@ -281,10 +176,17 @@ export function EvalSettingsSection() {
             description={t("judgeModelDescription")}
             disabled={deterministicOnly}
           >
-            <JudgeModelPicker
-              value={resolved.judgeModel}
-              onSelect={(modelId) => patch({ judgeModel: modelId })}
+            <ModelField
+              label={t("judgeModelLabel")}
+              provider={resolved.judgeProvider}
+              model={resolved.judgeModel}
+              emptyLabel={t("judgeModelAuto")}
               disabled={deterministicOnly}
+              className="sm:w-[220px]"
+              align="end"
+              onChange={(choice) =>
+                patch({ judgeModel: choice?.modelId, judgeProvider: choice?.providerId })
+              }
             />
           </SettingsField>
           <SettingsField

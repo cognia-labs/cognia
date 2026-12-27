@@ -91,15 +91,15 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { Surface } from "@/components/surface/surface"
+import { ModelField } from "@/components/shared/model-field"
+import type { ModelSelectChoice } from "@/components/shared/model-select"
 import { useRunConfigOptions } from "@/hooks/eval/use-run-config-options"
 import { useEvalExecution } from "@/hooks/eval/use-eval-execution"
-import { collectModelOptions } from "@/lib/ai/model-options"
 import {
   applyEnvironmentReadiness,
   checkEvalEnvironmentCompatibility,
 } from "@/lib/ai/eval/environment-preflight"
 import {
-  listEvalProviderIds,
   loadEvalDatasetSelection,
   resolveEvalProviderLocality,
   resolveEvalVariantReadiness,
@@ -256,6 +256,40 @@ function EvidenceContent({
         <AlertTitle>{t("lab.evidence.encrypted")}</AlertTitle>
         <AlertDescription>{t("lab.evidence.encryptedHint")}</AlertDescription>
       </Alert>
+    </div>
+  )
+}
+
+function LabModelField({
+  id,
+  label,
+  provider,
+  model,
+  onChange,
+}: {
+  id: string
+  label: string
+  provider: string | undefined
+  model: string | undefined
+  onChange: (choice: ModelSelectChoice) => void
+}) {
+  const t = useTranslations("eval")
+  return (
+    <div className="grid gap-2">
+      <Label htmlFor={id}>{label}</Label>
+      <ModelField
+        id={id}
+        label={label}
+        provider={provider}
+        model={model}
+        emptyLabel={t("runConfig.chooseModel")}
+        required
+        onChange={(choice) => {
+          // Picking the current model again must not clear its typed prices.
+          if (choice && (choice.providerId !== provider || choice.modelId !== model))
+            onChange(choice)
+        }}
+      />
     </div>
   )
 }
@@ -423,11 +457,6 @@ function EvalLabWorkspaceContent({
     }
   }, [initialProjectId])
 
-  const providerIds = useMemo(() => listEvalProviderIds(appSettings), [appSettings])
-  const modelOptions = useMemo(
-    () => collectModelOptions(appSettings?.providerSettings, appSettings?.customProviders),
-    [appSettings]
-  )
   const judgeIsLocal = useMemo(
     () => resolveEvalProviderLocality(judgeProvider, appSettings),
     [appSettings, judgeProvider]
@@ -930,6 +959,7 @@ function EvalLabWorkspaceContent({
       if (!variant.modelId) return null
       return {
         model: variant.modelId,
+        providerId: variant.providerId || undefined,
         ...(typeof variant.parameters?.systemPrompt === "string"
           ? { systemPrompt: variant.parameters.systemPrompt }
           : {}),
@@ -1351,54 +1381,13 @@ function EvalLabWorkspaceContent({
                     </div>
                   ) : null}
                   {mode === "model" || variant.kind === "chat" ? (
-                    <>
-                      <div className="grid gap-2">
-                        <Label htmlFor={`${variant.id}-provider`}>
-                          {t("lab.variants.provider")}
-                        </Label>
-                        <Input
-                          id={`${variant.id}-provider`}
-                          list="eval-provider-ids"
-                          value={variant.providerId}
-                          onChange={(event) => {
-                            const providerId = event.target.value
-                            updateVariant(index, {
-                              providerId,
-                              ...(providerId === variant.providerId
-                                ? {}
-                                : { modelId: "", price: undefined }),
-                            })
-                          }}
-                          placeholder={t("lab.variants.providerPlaceholder")}
-                        />
-                      </div>
-                      <div className="grid gap-2">
-                        <Label htmlFor={`${variant.id}-model`}>{t("lab.variants.model")}</Label>
-                        <Input
-                          id={`${variant.id}-model`}
-                          list={`${variant.id}-model-ids`}
-                          value={variant.modelId}
-                          onChange={(event) =>
-                            updateVariant(index, { modelId: event.target.value, price: undefined })
-                          }
-                          placeholder={t("lab.variants.modelPlaceholder")}
-                        />
-                        <datalist id={`${variant.id}-model-ids`}>
-                          {modelOptions
-                            .filter(
-                              (option) =>
-                                !variant.providerId || option.providerId === variant.providerId
-                            )
-                            .map((option) => (
-                              <option
-                                key={`${option.providerId}:${option.modelId}`}
-                                value={option.modelId}
-                                label={option.modelName}
-                              />
-                            ))}
-                        </datalist>
-                      </div>
-                    </>
+                    <LabModelField
+                      id={`${variant.id}-model`}
+                      label={t("runConfig.model")}
+                      provider={variant.providerId}
+                      model={variant.modelId}
+                      onChange={(choice) => updateVariant(index, { ...choice, price: undefined })}
+                    />
                   ) : null}
                   {mode === "agent" ? (
                     <>
@@ -1649,11 +1638,6 @@ function EvalLabWorkspaceContent({
               </Card>
             ))}
           </div>
-          <datalist id="eval-provider-ids">
-            {providerIds.map((providerId) => (
-              <option key={providerId} value={providerId} />
-            ))}
-          </datalist>
         </div>
       )
     }
@@ -1693,49 +1677,18 @@ function EvalLabWorkspaceContent({
               </div>
               {formal ? (
                 <Surface className="grid gap-4 rounded-lg border border-transparent bg-muted/50 p-4">
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    <div className="grid gap-2">
-                      <Label htmlFor="eval-judge-provider">{t("lab.scoring.judgeProvider")}</Label>
-                      <Input
-                        id="eval-judge-provider"
-                        list="eval-provider-ids"
-                        value={judgeProvider}
-                        onChange={(event) => {
-                          const providerId = event.target.value
-                          if (providerId !== judgeProvider) {
-                            setJudgeModel("")
-                            setJudgeInputPrice(undefined)
-                            setJudgeOutputPrice(undefined)
-                          }
-                          setJudgeProvider(providerId)
-                        }}
-                      />
-                    </div>
-                    <div className="grid gap-2">
-                      <Label htmlFor="eval-judge-model">{t("lab.scoring.judgeModel")}</Label>
-                      <Input
-                        id="eval-judge-model"
-                        list="eval-judge-models"
-                        value={judgeModel}
-                        onChange={(event) => {
-                          setJudgeModel(event.target.value)
-                          setJudgeInputPrice(undefined)
-                          setJudgeOutputPrice(undefined)
-                        }}
-                      />
-                      <datalist id="eval-judge-models">
-                        {modelOptions
-                          .filter((option) => !judgeProvider || option.providerId === judgeProvider)
-                          .map((option) => (
-                            <option
-                              key={`${option.providerId}:${option.modelId}`}
-                              value={option.modelId}
-                              label={option.modelName}
-                            />
-                          ))}
-                      </datalist>
-                    </div>
-                  </div>
+                  <LabModelField
+                    id="eval-judge-model"
+                    label={t("lab.scoring.judgeModel")}
+                    provider={judgeProvider}
+                    model={judgeModel}
+                    onChange={(choice) => {
+                      setJudgeProvider(choice.providerId)
+                      setJudgeModel(choice.modelId)
+                      setJudgeInputPrice(undefined)
+                      setJudgeOutputPrice(undefined)
+                    }}
+                  />
                   <Surface className="flex items-center justify-between rounded-lg border border-transparent bg-muted/50 p-3">
                     <span className="text-sm font-medium">{t("lab.scoring.judgeLocal")}</span>
                     <Badge variant={judgeIsLocal ? "default" : "secondary"}>
@@ -1782,56 +1735,18 @@ function EvalLabWorkspaceContent({
                     </div>
                   </div>
 
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    <div className="grid gap-2">
-                      <Label htmlFor="eval-second-judge-provider">
-                        {t("lab.scoring.secondJudgeProvider")}
-                      </Label>
-                      <Input
-                        id="eval-second-judge-provider"
-                        list="eval-provider-ids"
-                        value={secondJudgeProvider}
-                        onChange={(event) => {
-                          const providerId = event.target.value
-                          if (providerId !== secondJudgeProvider) {
-                            setSecondJudgeModel("")
-                            setSecondJudgeInputPrice(undefined)
-                            setSecondJudgeOutputPrice(undefined)
-                          }
-                          setSecondJudgeProvider(providerId)
-                        }}
-                      />
-                    </div>
-                    <div className="grid gap-2">
-                      <Label htmlFor="eval-second-judge-model">
-                        {t("lab.scoring.secondJudgeModel")}
-                      </Label>
-                      <Input
-                        id="eval-second-judge-model"
-                        list="eval-second-judge-models"
-                        value={secondJudgeModel}
-                        onChange={(event) => {
-                          setSecondJudgeModel(event.target.value)
-                          setSecondJudgeInputPrice(undefined)
-                          setSecondJudgeOutputPrice(undefined)
-                        }}
-                      />
-                      <datalist id="eval-second-judge-models">
-                        {modelOptions
-                          .filter(
-                            (option) =>
-                              !secondJudgeProvider || option.providerId === secondJudgeProvider
-                          )
-                          .map((option) => (
-                            <option
-                              key={`${option.providerId}:${option.modelId}`}
-                              value={option.modelId}
-                              label={option.modelName}
-                            />
-                          ))}
-                      </datalist>
-                    </div>
-                  </div>
+                  <LabModelField
+                    id="eval-second-judge-model"
+                    label={t("lab.scoring.secondJudgeModel")}
+                    provider={secondJudgeProvider}
+                    model={secondJudgeModel}
+                    onChange={(choice) => {
+                      setSecondJudgeProvider(choice.providerId)
+                      setSecondJudgeModel(choice.modelId)
+                      setSecondJudgeInputPrice(undefined)
+                      setSecondJudgeOutputPrice(undefined)
+                    }}
+                  />
                   <Surface className="flex items-center justify-between rounded-lg border border-transparent bg-muted/50 p-3">
                     <span className="text-sm font-medium">{t("lab.scoring.secondJudgeLocal")}</span>
                     <Badge variant={secondJudgeIsLocal ? "default" : "secondary"}>

@@ -57,8 +57,15 @@ export function buildTargetSpec(params: Record<string, unknown>): TargetSpec {
   }
   const model = str(params, "model")
   if (!model) throw new Error("eval.run: model is required for a chat target")
+  const providerId = str(params, "provider")
   const characterId = str(params, "characterId")
-  return { kind: "chat", label: label ?? model, model, ...(characterId ? { characterId } : {}) }
+  return {
+    kind: "chat",
+    label: label ?? model,
+    ...(providerId ? { providerId } : {}),
+    model,
+    ...(characterId ? { characterId } : {}),
+  }
 }
 
 registerNodeExecutor({
@@ -77,9 +84,10 @@ registerNodeExecutor({
     ])
     const defaults = resolveEvalSettings(appSettings)
     const judgeModel = str(ctx.params, "judgeModel")
+    const judgeProvider = str(ctx.params, "judgeProvider")
     const result = await runEvalService({
       ...(ctx.params.forceDeterministic === true ? { forceDeterministic: true } : {}),
-      ...(judgeModel ? { judgeModel } : {}),
+      ...(judgeModel ? { judgeModel, ...(judgeProvider ? { judgeProvider } : {}) } : {}),
       datasetId,
       config: {
         targets: [target],

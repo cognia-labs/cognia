@@ -38,7 +38,6 @@ let mockSettings: Record<string, unknown> | null = null
 let mockAccountId: string | null = null
 let mockSavedApplication: Record<string, unknown> | undefined
 const mockRunOptions = {
-  models: ["model-a", "model-b"],
   characters: [{ id: "character-a", name: "Character A" }],
   teams: [{ id: "team-a", name: "Team A" }],
   workflows: [{ id: "workflow-a", name: "Workflow A" }],
@@ -68,7 +67,6 @@ jest.mock("@/lib/ai/eval/environment-preflight", () => ({
   }),
 }))
 jest.mock("@/lib/ai/eval/project-inputs", () => ({
-  listEvalProviderIds: () => ["provider-a", "provider-b"],
   resolveEvalProviderLocality: () => false,
   loadEvalDatasetSelection: (...args: unknown[]) => mockLoadDatasetSelection(...args),
   resolveEvalVariantReadiness: (variant: { providerId?: string; modelId?: string }) => ({
@@ -173,22 +171,25 @@ jest.mock("@/stores/account/account-store", () => ({
 jest.mock("@/hooks/eval/use-run-config-options", () => ({
   useRunConfigOptions: () => mockRunOptions,
 }))
-jest.mock("@/lib/ai/model-options", () => ({
-  collectModelOptions: () => [
-    {
-      providerId: "provider-a",
-      providerName: "Provider A",
-      modelId: "model-a",
-      modelName: "Model A",
-    },
-    {
-      providerId: "provider-b",
-      providerName: "Provider B",
-      modelId: "model-b",
-      modelName: "Model B",
-    },
-  ],
+const mockPick = { providerId: "provider-a", modelId: "model-a" }
+jest.mock("@/components/shared/model-field", () => ({
+  ModelField: (props: {
+    id: string
+    label: string
+    provider?: string
+    model?: string
+    emptyLabel: string
+    onChange: (choice: typeof mockPick) => void
+  }) => (
+    <button id={props.id} aria-label={props.label} onClick={() => props.onChange({ ...mockPick })}>
+      {props.model ? `${props.provider || "?"}/${props.model}` : props.emptyLabel}
+    </button>
+  ),
 }))
+async function pickModel(field: HTMLElement, providerId: string, modelId: string) {
+  Object.assign(mockPick, { providerId, modelId })
+  await userEvent.click(field)
+}
 jest.mock("./eval-dashboard", () => ({ EvalDashboard: () => <div>LEGACY_DATASETS</div> }))
 jest.mock("./runs-compare-panel", () => ({ RunsComparePanel: () => <div>LEGACY_RUNS</div> }))
 jest.mock("./trace-annotation-panel", () => ({
@@ -428,13 +429,34 @@ describe("EvalLabWorkspace", () => {
       await user.type(input, value)
     }
 
-    const judgeProvider = screen.getByLabelText("lab.scoring.judgeProvider")
-    const judgeModel = screen.getByLabelText("lab.scoring.judgeModel")
-    await user.type(judgeProvider, "provider-a")
-    await user.type(judgeModel, "model-a")
-    await user.clear(judgeProvider)
-    await user.type(judgeProvider, "provider-b")
-    expect(judgeModel).toHaveValue("")
+    for (const [field, inputPrice, outputPrice, providerId, modelId] of [
+      [
+        "lab.scoring.judgeModel",
+        "lab.scoring.judgeInputPrice",
+        "lab.scoring.judgeOutputPrice",
+        "provider-a",
+        "model-a",
+      ],
+      [
+        "lab.scoring.secondJudgeModel",
+        "lab.scoring.secondJudgeInputPrice",
+        "lab.scoring.secondJudgeOutputPrice",
+        "provider-b",
+        "model-b",
+      ],
+    ] as const) {
+      const model = screen.getByLabelText(field)
+      expect(model).toHaveTextContent("runConfig.chooseModel")
+      await pickModel(model, "provider-c", "model-c")
+      await user.type(screen.getByLabelText(inputPrice), "1")
+      await user.type(screen.getByLabelText(outputPrice), "2")
+      // The price belongs to the pair: the same pair keeps it, another clears it.
+      await pickModel(model, "provider-c", "model-c")
+      expect(screen.getByLabelText(inputPrice)).toHaveValue(1)
+      await pickModel(model, providerId, modelId)
+      expect(screen.getByLabelText(inputPrice)).toHaveValue(null)
+      expect(screen.getByLabelText(outputPrice)).toHaveValue(null)
+    }
 
     await user.click(screen.getByRole("button", { name: "lab.steps.goal" }))
     await user.click(screen.getByRole("button", { name: "lab.project.saveDraft" }))
@@ -448,6 +470,12 @@ describe("EvalLabWorkspace", () => {
             dimensions: expect.arrayContaining([
               { metric: "safety", direction: "minimize", weight: 0.4 },
             ]),
+          }),
+          judgePolicy: expect.objectContaining({
+            providerId: "provider-a",
+            modelId: "model-a",
+            secondJudgeProviderId: "provider-b",
+            secondJudgeModelId: "model-b",
           }),
         })
       )
@@ -513,29 +541,22 @@ describe("EvalLabWorkspace", () => {
     expect(mockServiceStart).not.toHaveBeenCalled()
   })
 
-  it("manages candidates and offers provider-scoped model and Agent target choices", async () => {
+  it("manages candidates and picks a provider with each model, and offers Agent targets", async () => {
     const user = userEvent.setup()
     render(<EvalLabWorkspace />)
     await user.click(screen.getByRole("button", { name: "lab.steps.variants" }))
 
     expect(screen.getAllByLabelText("lab.variants.name")).toHaveLength(2)
-    expect(document.querySelector('#variant-a-model-ids option[value="model-a"]')).toHaveAttribute(
-      "label",
-      "Model A"
-    )
     expect(screen.getAllByLabelText("lab.variants.temperature")).toHaveLength(2)
-    const firstProvider = screen.getAllByLabelText("lab.variants.provider")[0]
-    const firstModel = screen.getAllByLabelText("lab.variants.model")[0]
-    await user.type(firstProvider, "provider-a")
-    await user.type(firstModel, "model-a")
-    await user.clear(firstProvider)
-    await user.type(firstProvider, "provider-b")
-    expect(firstModel).toHaveValue("")
-    expect(document.querySelector('#variant-a-model-ids option[value="model-a"]')).toBeNull()
-    expect(document.querySelector('#variant-a-model-ids option[value="model-b"]')).toHaveAttribute(
-      "label",
-      "Model B"
-    )
+    const [firstModel, secondModel] = screen.getAllByLabelText("runConfig.model")
+    await pickModel(firstModel, "provider-a", "model-a")
+    expect(firstModel).toHaveTextContent("provider-a/model-a")
+    expect(secondModel).toHaveTextContent("runConfig.chooseModel")
+    await user.type(screen.getAllByLabelText("lab.variants.inputPrice")[0], "1.5")
+    // The same model on another provider has its own price.
+    await pickModel(firstModel, "provider-b", "model-a")
+    expect(firstModel).toHaveTextContent("provider-b/model-a")
+    expect(screen.getAllByLabelText("lab.variants.inputPrice")[0]).toHaveValue(null)
 
     await user.click(screen.getAllByRole("button", { name: "lab.variants.duplicate" })[0])
     expect(screen.getAllByLabelText("lab.variants.name")).toHaveLength(3)
@@ -736,12 +757,9 @@ describe("EvalLabWorkspace", () => {
     await user.click(screen.getByRole("button", { name: "lab.data.useStarter" }))
     await waitFor(() => expect(screen.getByText("lab.data.selected")).toBeInTheDocument())
     await user.click(screen.getByRole("button", { name: "lab.steps.variants" }))
-    const providers = screen.getAllByLabelText("lab.variants.provider")
-    const models = screen.getAllByLabelText("lab.variants.model")
-    await user.type(providers[0], "provider-a")
-    await user.type(models[0], "model-a")
-    await user.type(providers[1], "provider-b")
-    await user.type(models[1], "model-b")
+    const models = screen.getAllByLabelText("runConfig.model")
+    await pickModel(models[0], "provider-a", "model-a")
+    await pickModel(models[1], "provider-b", "model-b")
     for (const input of screen.getAllByLabelText("lab.variants.inputPrice")) {
       await user.type(input, "1")
     }

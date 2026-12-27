@@ -53,6 +53,26 @@ jest.mock("@/stores/settings/settings-store", () => ({
     selector({ settings: currentSettings }),
 }))
 
+const PICKED = { providerId: "openrouter", modelId: "claude-opus-4-8" }
+jest.mock("@/components/shared/model-field", () => ({
+  ModelField: (props: {
+    label: string
+    provider?: string
+    model?: string
+    emptyLabel: string
+    onChange: (choice: typeof PICKED) => void
+  }) => (
+    <button aria-label={props.label} onClick={() => props.onChange(PICKED)}>
+      {props.model ? `${props.provider ?? "?"}/${props.model}` : props.emptyLabel}
+    </button>
+  ),
+}))
+
+const withDefault = {
+  defaultProvider: "anthropic",
+  defaultModel: "claude-opus-4-8",
+} as unknown as AppSettings
+
 // Existing scenarios describe host settings; the production dialog receives
 // no settings prop. This fixture supplies them through the host store instead.
 function renderDialog({
@@ -78,7 +98,7 @@ beforeEach(() => {
 describe("RunConfigDialog", () => {
   it("holds the run, and says why, while the dataset has no cases", () => {
     evalCases.mockReturnValue([])
-    renderDialog({ datasetId: "d", appSettings: null, onClose: jest.fn() })
+    renderDialog({ datasetId: "d", appSettings: withDefault, onClose: jest.fn() })
     expect(screen.getByTestId("run-config-no-cases")).toHaveTextContent("runConfig.noCases")
     expect(screen.getByRole("button", { name: /runConfig\.run$/ })).toBeDisabled()
   })
@@ -88,7 +108,7 @@ describe("RunConfigDialog", () => {
     const onClose = jest.fn()
     renderDialog({
       datasetId: "d",
-      appSettings: { defaultModel: "claude-sonnet-4-6" } as never,
+      appSettings: withDefault,
       onClose: onClose,
       onComplete: onComplete,
     })
@@ -97,35 +117,78 @@ describe("RunConfigDialog", () => {
     const { datasetId, config } = runEvalService.mock.calls[0][0]
     expect(datasetId).toBe("d")
     expect(config.targets).toHaveLength(1)
-    expect(config.targets[0]).toMatchObject({ kind: "chat", model: "claude-sonnet-4-6" })
+    expect(config.targets[0]).toEqual({
+      kind: "chat",
+      label: "claude-opus-4-8",
+      providerId: "anthropic",
+      model: "claude-opus-4-8",
+    })
     expect(onComplete).toHaveBeenCalledWith(2)
     expect(onClose).toHaveBeenCalled()
   })
 
-  it("adds a second target to form a matrix", async () => {
-    renderDialog({ datasetId: "d", appSettings: null, onClose: jest.fn() })
-    fireEvent.click(screen.getByText("runConfig.addTarget"))
-    const refs = screen.getAllByLabelText("runConfig.targetRef")
-    expect(refs).toHaveLength(2)
-    await selectOption(refs[1], "claude-opus-4-8")
+  it("runs a default saved before providers were named, without inventing a provider", async () => {
+    renderDialog({
+      datasetId: "d",
+      appSettings: { defaultModel: "claude-sonnet-4-6" } as never,
+      onClose: jest.fn(),
+    })
     fireEvent.click(screen.getByText("runConfig.run"))
     await waitFor(() => expect(runEvalService).toHaveBeenCalled())
-    expect(runEvalService.mock.calls[0][0].config.targets).toHaveLength(2)
+    const [target] = runEvalService.mock.calls[0][0].config.targets
+    expect(target).toEqual({
+      kind: "chat",
+      label: "claude-sonnet-4-6",
+      model: "claude-sonnet-4-6",
+    })
   })
 
-  it("errors when every target ref is blank", async () => {
-    renderDialog({ datasetId: "d", appSettings: null, onClose: jest.fn() })
-    const ref = screen.getByLabelText("runConfig.targetRef")
-    await selectOption(ref, "")
+  it("compares one model on two providers, and names the two runs apart", async () => {
+    renderDialog({ datasetId: "d", appSettings: withDefault, onClose: jest.fn() })
+    fireEvent.click(screen.getByText("runConfig.addTarget"))
+    const models = screen.getAllByLabelText("runConfig.model")
+    expect(models).toHaveLength(2)
+    fireEvent.click(models[1])
     fireEvent.click(screen.getByText("runConfig.run"))
-    await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument())
+    await waitFor(() => expect(runEvalService).toHaveBeenCalled())
+    expect(runEvalService.mock.calls[0][0].config.targets).toEqual([
+      {
+        kind: "chat",
+        label: "anthropic / claude-opus-4-8",
+        providerId: "anthropic",
+        model: "claude-opus-4-8",
+      },
+      {
+        kind: "chat",
+        label: "openrouter / claude-opus-4-8",
+        providerId: "openrouter",
+        model: "claude-opus-4-8",
+      },
+    ])
+  })
+
+  it("starts empty without an app default, and does not run a target without a model", async () => {
+    renderDialog({ datasetId: "d", appSettings: null, onClose: jest.fn() })
+    expect(screen.getByLabelText("runConfig.model")).toHaveTextContent("runConfig.chooseModel")
+    fireEvent.click(screen.getByText("runConfig.run"))
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("runConfig.noTargets"))
     expect(runEvalService).not.toHaveBeenCalled()
+
+    // A twin needs its model as well as its id.
+    await selectOption(screen.getByLabelText("runConfig.targetKind"), "twin")
+    await selectOption(screen.getByLabelText("runConfig.targetRef"), "twin-1")
+    fireEvent.click(screen.getByText("runConfig.addTarget"))
+    fireEvent.click(screen.getByLabelText("runConfig.model"))
+    fireEvent.click(screen.getByText("runConfig.run"))
+    await waitFor(() => expect(runEvalService).toHaveBeenCalled())
+    expect(runEvalService.mock.calls[0][0].config.targets).toEqual([
+      expect.objectContaining({ kind: "chat", providerId: "openrouter" }),
+    ])
   })
 
   it("passes a scorer subset when some scorers are unchecked", async () => {
-    renderDialog({ datasetId: "d", appSettings: null, onClose: jest.fn() })
+    renderDialog({ datasetId: "d", appSettings: withDefault, onClose: jest.fn() })
     fireEvent.click(screen.getByLabelText("scorerCatalog.cost")) // uncheck one
-    await selectOption(screen.getByLabelText("runConfig.targetRef"), "m")
     fireEvent.click(screen.getByText("runConfig.run"))
     await waitFor(() => expect(runEvalService).toHaveBeenCalled())
     const config = runEvalService.mock.calls[0][0].config
@@ -133,20 +196,18 @@ describe("RunConfigDialog", () => {
     expect(config.scorerIds.length).toBeGreaterThan(0)
   })
 
-  it("renders option selects (model + character) and applies subset + k", async () => {
+  it("applies the picked model, character, subset and k", async () => {
     renderDialog({
       datasetId: "d",
-      appSettings: { defaultModel: "m1" } as never,
+      appSettings: withDefault,
       options: {
-        models: ["m1", "m2"],
         characters: [{ id: "char-1", name: "Ada" }],
         teams: [{ id: "tm", name: "Team" }],
         workflows: [{ id: "wf", name: "Flow" }],
       },
       onClose: jest.fn(),
     })
-    // RefField renders a <select> when options.models is provided
-    await selectOption(screen.getByLabelText("runConfig.targetRef"), "m2")
+    fireEvent.click(screen.getByLabelText("runConfig.model"))
     await selectOption(screen.getByLabelText("runConfig.character"), "char-1")
     fireEvent.change(screen.getByLabelText("runConfig.k"), { target: { value: "3" } })
     await selectOption(screen.getByLabelText("runConfig.split"), "test")
@@ -154,18 +215,24 @@ describe("RunConfigDialog", () => {
     fireEvent.click(screen.getByText("runConfig.run"))
     await waitFor(() => expect(runEvalService).toHaveBeenCalled())
     const config = runEvalService.mock.calls[0][0].config
-    expect(config.targets[0]).toMatchObject({ kind: "chat", model: "m2", characterId: "char-1" })
+    expect(config.targets[0]).toMatchObject({
+      kind: "chat",
+      providerId: "openrouter",
+      model: "claude-opus-4-8",
+      characterId: "char-1",
+    })
     expect(config.k).toBe(3)
     expect(config.subset).toEqual({ split: "test", capabilities: ["a", "b"] })
   })
 
   it("builds team and workflow target specs from the kind select", async () => {
-    renderDialog({ datasetId: "d", appSettings: null, onClose: jest.fn() })
+    renderDialog({ datasetId: "d", appSettings: withDefault, onClose: jest.fn() })
     await selectOption(screen.getByLabelText("runConfig.targetKind"), "team")
     await selectOption(screen.getByLabelText("runConfig.targetRef"), "tm1")
     fireEvent.click(screen.getByText("runConfig.addTarget"))
     await selectOption(screen.getAllByLabelText("runConfig.targetKind")[1], "workflow")
     await selectOption(screen.getAllByLabelText("runConfig.targetRef")[1], "wf1")
+    expect(screen.queryByLabelText("runConfig.model")).toBeNull()
     fireEvent.click(screen.getByText("runConfig.run"))
     await waitFor(() => expect(runEvalService).toHaveBeenCalled())
     const config = runEvalService.mock.calls[0][0].config
@@ -174,7 +241,7 @@ describe("RunConfigDialog", () => {
   })
 
   it("explains isolated Team capabilities before any legacy matrix launch", async () => {
-    renderDialog({ datasetId: "d", appSettings: null, onClose: jest.fn() })
+    renderDialog({ datasetId: "d", appSettings: withDefault, onClose: jest.fn() })
     expect(screen.queryByText("lab.executionProfile.teamNoticeTitle")).not.toBeInTheDocument()
     await selectOption(screen.getByLabelText("runConfig.targetKind"), "team")
     expect(screen.getByText("lab.executionProfile.teamNoticeTitle")).toBeVisible()
@@ -184,28 +251,31 @@ describe("RunConfigDialog", () => {
     expect(screen.queryByText("lab.executionProfile.teamNoticeTitle")).not.toBeInTheDocument()
   })
 
-  it("builds a Twin target with a registry id and model", async () => {
+  it("builds a Twin target with a registry id, provider and model", async () => {
     renderDialog({
       datasetId: "d",
-      appSettings: { defaultModel: "m1" } as never,
-      options: { models: ["m1", "m2"], twins: [{ id: "twin-1", name: "Alice" }] },
+      appSettings: withDefault,
+      options: { twins: [{ id: "twin-1", name: "Alice" }] },
       onClose: jest.fn(),
     })
     await selectOption(screen.getByLabelText("runConfig.targetKind"), "twin")
     await selectOption(screen.getByLabelText("runConfig.targetRef"), "twin-1")
-    await selectOption(screen.getByLabelText("runConfig.twinModel"), "m2")
+    const model = screen.getByLabelText("runConfig.twinModel")
+    expect(model).toHaveTextContent("anthropic/claude-opus-4-8")
+    fireEvent.click(model)
     fireEvent.click(screen.getByText("runConfig.run"))
     await waitFor(() => expect(runEvalService).toHaveBeenCalled())
     expect(runEvalService.mock.calls[0][0].config.targets[0]).toMatchObject({
       kind: "twin",
       twinId: "twin-1",
-      model: "m2",
+      providerId: "openrouter",
+      model: "claude-opus-4-8",
     })
   })
 
   it("surfaces a service failure as an alert", async () => {
     runEvalService.mockRejectedValueOnce(new Error("boom"))
-    renderDialog({ datasetId: "d", appSettings: null, onClose: jest.fn() })
+    renderDialog({ datasetId: "d", appSettings: withDefault, onClose: jest.fn() })
     fireEvent.click(screen.getByText("runConfig.run"))
     await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument())
   })
@@ -222,7 +292,7 @@ describe("RunConfigDialog", () => {
       })
       return { reports: [{ runId: "r1" }], deterministicOnly: false }
     })
-    renderDialog({ datasetId: "d", appSettings: null, onClose: jest.fn() })
+    renderDialog({ datasetId: "d", appSettings: withDefault, onClose: jest.fn() })
     fireEvent.click(screen.getByText("runConfig.run"))
     expect(await screen.findByTestId("run-progress")).toHaveTextContent("runConfig.starting")
     fireEvent.click(screen.getByText("runConfig.cancelRun"))
@@ -239,7 +309,11 @@ describe("RunConfigDialog", () => {
       })
       return { reports: [{ runId: "r1" }], deterministicOnly: false }
     })
-    const { unmount } = renderDialog({ datasetId: "d", appSettings: null, onClose: jest.fn() })
+    const { unmount } = renderDialog({
+      datasetId: "d",
+      appSettings: withDefault,
+      onClose: jest.fn(),
+    })
     fireEvent.click(screen.getByText("runConfig.run"))
     await waitFor(() => expect(useEvalRunStore.getState().active).not.toBeNull())
     // Closing the dialog used to drop the AbortController while the promise
@@ -262,7 +336,7 @@ describe("RunConfigDialog", () => {
       })
       return { reports: [{ runId: "r1" }], deterministicOnly: false }
     })
-    renderDialog({ datasetId: "d", appSettings: null, onClose: jest.fn() })
+    renderDialog({ datasetId: "d", appSettings: withDefault, onClose: jest.fn() })
     fireEvent.click(screen.getByText("runConfig.run"))
     expect(await screen.findByTestId("run-progress")).toBeInTheDocument()
     // The ungraded count is shown alongside `passing`: a live "1 passing" that
@@ -277,11 +351,11 @@ describe("RunConfigDialog", () => {
   })
 
   it("removes an added target row", () => {
-    renderDialog({ datasetId: "d", appSettings: null, onClose: jest.fn() })
+    renderDialog({ datasetId: "d", appSettings: withDefault, onClose: jest.fn() })
     fireEvent.click(screen.getByText("runConfig.addTarget"))
-    expect(screen.getAllByLabelText("runConfig.targetRef")).toHaveLength(2)
+    expect(screen.getAllByLabelText("runConfig.model")).toHaveLength(2)
     fireEvent.click(screen.getAllByLabelText("runConfig.removeTarget")[0])
-    expect(screen.getAllByLabelText("runConfig.targetRef")).toHaveLength(1)
+    expect(screen.getAllByLabelText("runConfig.model")).toHaveLength(1)
   })
 
   describe("cost guard", () => {
@@ -289,7 +363,7 @@ describe("RunConfigDialog", () => {
     const priorRun = { runId: "old", createdAt: 1, totalCostUsd: 2, caseCount: 10, k: 1 }
     const settings = (costWarnUsd?: number) =>
       ({
-        defaultModel: "claude-sonnet-4-6",
+        ...withDefault,
         ...(costWarnUsd !== undefined ? { evalSettings: { costWarnUsd } } : {}),
       }) as never
 
@@ -398,7 +472,7 @@ describe("RunConfigDialog", () => {
       deps: { sentinel: true },
       deterministicOnly: true,
     })
-    renderDialog({ datasetId: "d", appSettings: null, onClose: jest.fn() })
+    renderDialog({ datasetId: "d", appSettings: withDefault, onClose: jest.fn() })
     expect(screen.getByText("judge.deterministic")).toBeInTheDocument()
     expect(screen.getByText("runConfig.deterministicOnly")).toBeInTheDocument()
     buildConfiguredRunDeps.mockReturnValue({ deps: { sentinel: true }, deterministicOnly: false })
@@ -411,7 +485,7 @@ describe("RunConfigDialog", () => {
       deps: { sentinel: true },
       deterministicOnly: true,
     })
-    renderDialog({ datasetId: "d", appSettings: null, onClose: jest.fn() })
+    renderDialog({ datasetId: "d", appSettings: withDefault, onClose: jest.fn() })
     const judge = screen.getByLabelText("scorerCatalog.judge-task-completion")
     expect(judge).toBeDisabled()
     expect(judge).not.toBeChecked()
@@ -425,8 +499,8 @@ describe("RunConfigDialog", () => {
   it("selects a target's character back to the default", async () => {
     renderDialog({
       datasetId: "d",
-      appSettings: { defaultModel: "m1" } as never,
-      options: { models: ["m1"], characters: [{ id: "char-1", name: "Ada" }] },
+      appSettings: withDefault,
+      options: { characters: [{ id: "char-1", name: "Ada" }] },
       onClose: jest.fn(),
     })
     const picker = screen.getByLabelText("runConfig.character")
@@ -438,7 +512,7 @@ describe("RunConfigDialog", () => {
   })
 
   it("deep-links to the eval settings section", () => {
-    renderDialog({ datasetId: "d", appSettings: null, onClose: jest.fn() })
+    renderDialog({ datasetId: "d", appSettings: withDefault, onClose: jest.fn() })
     fireEvent.click(screen.getByText("judge.configure"))
     expect(push).toHaveBeenCalledWith("/settings?section=eval")
   })
@@ -449,6 +523,8 @@ describe("RunConfigDialog", () => {
 // `eval.judge.deterministic` / `eval.cost.estimate` in the real app. Pin the
 // keys this dialog renders that its sibling surfaces do not already cover.
 const PINNED_KEYS = [
+  "runConfig.model",
+  "runConfig.chooseModel",
   "runConfig.noCases",
   "judge.auto",
   "judge.configure",
@@ -473,7 +549,7 @@ it.each([
 })
 
 it("requires explicit collection mode after the last scorer is unchecked", async () => {
-  renderDialog({ datasetId: "d", appSettings: null, onClose: jest.fn() })
+  renderDialog({ datasetId: "d", appSettings: withDefault, onClose: jest.fn() })
   for (const button of screen.getAllByRole("button", { name: "scorerPicker.none" }))
     fireEvent.click(button)
   const run = screen.getByRole("button", { name: "runConfig.run" })
@@ -485,7 +561,7 @@ it("requires explicit collection mode after the last scorer is unchecked", async
 })
 
 it("pins the requested workflow version for deployment evidence", async () => {
-  renderDialog({ datasetId: "d", appSettings: null, onClose: jest.fn() })
+  renderDialog({ datasetId: "d", appSettings: withDefault, onClose: jest.fn() })
   await selectOption(screen.getByLabelText("runConfig.targetKind"), "workflow")
   await selectOption(screen.getByLabelText("runConfig.targetRef"), "wf")
   fireEvent.change(screen.getByLabelText("runConfig.versionId"), { target: { value: "v1" } })
@@ -509,7 +585,7 @@ it("excludes past judge spend from collection-only estimates", () => {
       judgeUsage: { calls: 1, costUsd: 2, costStatus: "estimated" },
     },
   ])
-  renderDialog({ datasetId: "d", appSettings: null, onClose: jest.fn() })
+  renderDialog({ datasetId: "d", appSettings: withDefault, onClose: jest.fn() })
   fireEvent.click(screen.getByRole("checkbox", { name: "runConfig.collectOnly" }))
   expect(screen.getByText(/cost\.estimate/)).toHaveTextContent('{"cost":"1.00"}')
 })
@@ -525,7 +601,7 @@ it("withholds a paid judge estimate inferred from a different scorer configurati
       config: { scorerIds: ["cost"] },
     },
   ])
-  renderDialog({ datasetId: "d", appSettings: null, onClose: jest.fn() })
+  renderDialog({ datasetId: "d", appSettings: withDefault, onClose: jest.fn() })
   expect(screen.queryByText(/cost\.estimate/)).not.toBeInTheDocument()
   expect(screen.getByText("lab.review.metricUnavailable")).toBeVisible()
 })

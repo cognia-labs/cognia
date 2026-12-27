@@ -20,12 +20,6 @@ let appSettings: import("@cognia/agent-config-types").AppSettings | null = null
 jest.mock("@/stores/settings/settings-store", () => ({
   useSettingsStore: (sel: (s: { settings: unknown }) => unknown) => sel({ settings: appSettings }),
 }))
-jest.mock("@/lib/ai/model-options", () => ({
-  collectModelOptions: () => [
-    { providerId: "anthropic", providerName: "anthropic", modelId: "claude-opus-4-8" },
-    { providerId: "deepseek", providerName: "deepseek", modelId: "claude-opus-4-8" },
-  ],
-}))
 jest.mock("@/lib/db/characters", () => ({
   listCharacters: async () => [{ id: "ch1", name: "Ava" }],
 }))
@@ -42,11 +36,9 @@ jest.mock("@/lib/db/workflows", () => ({
 }))
 jest.mock("@/lib/db/twins", () => ({ listTwins: async () => [{ id: "tw1", name: "Alice" }] }))
 
-it("folds models, characters, teams and workflows into RunConfigOptions", async () => {
+it("folds characters, teams and workflows into RunConfigOptions", async () => {
   const { result } = renderHook(() => useRunConfigOptions())
   await waitFor(() => expect(result.current.workflows).toEqual([{ id: "wf1", name: "Pipeline" }]))
-  // duplicate model ids across providers are de-duplicated
-  expect(result.current.models).toEqual(["claude-opus-4-8"])
   expect(result.current.characters).toEqual([{ id: "ch1", name: "Ava" }])
   expect(result.current.teams).toEqual([{ id: "squad1", name: "Core Squad" }])
   expect(result.current.twins).toEqual([{ id: "tw1", name: "Alice" }])
@@ -70,23 +62,27 @@ describe("useEvalRunConfiguration", () => {
 
   it("exposes only presentation defaults and routes execution through the configured service", async () => {
     appSettings = {
+      defaultProvider: "openai",
       defaultModel: "target-model",
-      evalSettings: { defaultK: 3, judgeModel: "judge-model", deterministicOnly: true },
+      evalSettings: {
+        defaultK: 3,
+        judgeModel: "judge-model",
+        judgeProvider: "anthropic",
+        deterministicOnly: true,
+      },
       providerSettings: { secret: { apiKey: "private" } },
     } as unknown as import("@cognia/agent-config-types").AppSettings
     const { result, rerender } = renderHook(() => useEvalRunConfiguration())
     expect(result.current).toMatchObject({
-      defaultModel: "target-model",
+      defaultModel: { provider: "openai", model: "target-model" },
       evalSettings: { defaultK: 3 },
       deterministicOnly: false,
     })
     expect(result.current).not.toHaveProperty("appSettings")
     expect(result.current).not.toHaveProperty("providerSettings")
-    expect(buildConfiguredRunDeps).toHaveBeenCalledWith({
-      appSettings,
-      judgeModel: "judge-model",
-      forceDeterministic: true,
-    })
+    // The judge goes along inside the settings, as a pair. Named beside them it
+    // would lose the provider it was saved with.
+    expect(buildConfiguredRunDeps).toHaveBeenCalledWith({ appSettings })
     const input = {
       datasetId: "d",
       config: { targets: [], scorerIds: [], k: 1 },
@@ -94,30 +90,21 @@ describe("useEvalRunConfiguration", () => {
       onProgress: jest.fn(),
     }
     await result.current.run(input)
-    expect(runEvalService).toHaveBeenLastCalledWith({
-      ...input,
-      appSettings,
-      judgeModel: "judge-model",
-      forceDeterministic: true,
-    })
+    expect(runEvalService).toHaveBeenLastCalledWith({ ...input, appSettings })
 
     appSettings = {
       defaultModel: "next-model",
       evalSettings: { judgeModel: "next-judge" },
     } as import("@cognia/agent-config-types").AppSettings
     rerender()
-    expect(result.current.defaultModel).toBe("next-model")
+    expect(result.current.defaultModel).toEqual({ provider: undefined, model: "next-model" })
     await result.current.run(input)
-    expect(runEvalService).toHaveBeenLastCalledWith({
-      ...input,
-      appSettings,
-      judgeModel: "next-judge",
-    })
+    expect(runEvalService).toHaveBeenLastCalledWith({ ...input, appSettings })
   })
 
-  it("keeps default target and sanitized settings when the host has no settings", () => {
+  it("names no default model when the host has none, and keeps sanitized settings", () => {
     const { result } = renderHook(() => useEvalRunConfiguration())
-    expect(result.current.defaultModel).toBe("claude-opus-4-8")
+    expect(result.current.defaultModel).toEqual({ provider: undefined, model: undefined })
     expect(result.current.evalSettings.defaultK).toBe(1)
   })
 })

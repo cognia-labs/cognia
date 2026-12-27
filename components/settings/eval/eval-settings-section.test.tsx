@@ -12,18 +12,26 @@ jest.mock("next-intl", () => ({
 const push = jest.fn()
 jest.mock("next/navigation", () => ({ useRouter: () => ({ push }) }))
 
-// The judge model picker reads its options through the provider-routing helper;
-// drive it from a mutable holder so one test can exercise the grouped list.
-let mockGroups: Array<{ providerId: string; providerName: string; models: string[] }> = []
-jest.mock("@cognia/provider-routing/model-option-source", () => ({
-  collectOptions: () => [],
-  groupByProvider: () => mockGroups,
+const JUDGE = { providerId: "anthropic", modelId: "claude-x" }
+jest.mock("@/components/shared/model-field", () => ({
+  ModelField: ({
+    label,
+    provider,
+    model,
+    emptyLabel,
+    onChange,
+  }: {
+    label: string
+    provider?: string
+    model?: string
+    emptyLabel: string
+    onChange: (choice: typeof JUDGE | null) => void
+  }) => (
+    <button aria-label={label} onClick={() => onChange(model ? null : JUDGE)}>
+      {model ? `${provider}/${model}` : emptyLabel}
+    </button>
+  ),
 }))
-
-// cmdk scrolls the active item into view; jsdom lacks the API.
-beforeAll(() => {
-  Element.prototype.scrollIntoView = jest.fn()
-})
 
 let mockSettings: Record<string, unknown> | null
 const mockSave = jest.fn()
@@ -39,7 +47,6 @@ beforeEach(() => {
   mockSave.mockClear()
   mockSave.mockResolvedValue(undefined)
   push.mockClear()
-  mockGroups = []
   mockSettings = { evalSettings: { defaultK: 1, defaultScorerIds: [] } }
 })
 
@@ -209,48 +216,33 @@ describe("EvalSettingsSection", () => {
     await screen.findByText("saved")
   })
 
-  it("picks a judge model from the grouped picker", async () => {
-    mockGroups = [{ providerId: "anthropic", providerName: "Anthropic", models: ["claude-x"] }]
+  it("stores the judge model with its provider", async () => {
     render(<EvalSettingsSection />)
     fireEvent.click(screen.getByLabelText("judgeModelLabel"))
-    fireEvent.click(await screen.findByText("claude-x"))
-    expect(mockSave.mock.calls.at(-1)![0].evalSettings.judgeModel).toBe("claude-x")
+    expect(mockSave.mock.calls.at(-1)![0].evalSettings).toMatchObject({
+      judgeProvider: "anthropic",
+      judgeModel: "claude-x",
+    })
     await screen.findByText("saved")
   })
 
-  it("resets the judge model back to auto", async () => {
-    mockGroups = [{ providerId: "anthropic", providerName: "Anthropic", models: ["claude-x"] }]
+  it("resets the judge provider and model back to auto together", async () => {
+    mockSettings = { evalSettings: { judgeProvider: "anthropic", judgeModel: "claude-x" } }
     render(<EvalSettingsSection />)
-    fireEvent.click(screen.getByLabelText("judgeModelLabel"))
-    // The trigger label and the "Auto" option share text; the option is the one
-    // inside a role="option" element.
-    const auto = (await screen.findAllByText("judgeModelAuto")).find((el) =>
-      el.closest('[role="option"]')
-    )
-    fireEvent.click(auto!)
-    expect(mockSave.mock.calls.at(-1)![0].evalSettings).toHaveProperty("judgeModel", undefined)
+    const field = screen.getByLabelText("judgeModelLabel")
+    expect(field).toHaveTextContent("anthropic/claude-x")
+    fireEvent.click(field)
+    const saved = mockSave.mock.calls.at(-1)![0].evalSettings
+    expect([saved.judgeProvider, saved.judgeModel]).toEqual([undefined, undefined])
     await screen.findByText("saved")
   })
 
-  it("reflects a persisted judge model and clamps an invalid k", async () => {
-    mockGroups = [{ providerId: "anthropic", providerName: "Anthropic", models: ["claude-x"] }]
+  it("keeps the stored k when a typed one is no number, and clamps one out of range", async () => {
     mockSettings = {
-      evalSettings: {
-        defaultK: 2,
-        defaultScorerIds: [],
-        judgeModel: "claude-x",
-        defaultGate: { minScorerPassRate: 0.5 },
-      },
+      evalSettings: { defaultK: 2, defaultScorerIds: [], defaultGate: { minScorerPassRate: 0.5 } },
     }
     render(<EvalSettingsSection />)
-    const trigger = screen.getByLabelText("judgeModelLabel")
-    expect(trigger).toHaveTextContent("claude-x") // truthy-value trigger branch
     expect(screen.getByLabelText("gateMinScorerPassRate")).toHaveValue(0.5)
-    // Open the picker so the selected-vs-auto opacity branches render.
-    fireEvent.click(trigger)
-    expect(await screen.findByText("Anthropic")).toBeInTheDocument()
-    // A non-numeric or emptied k reverts to the stored value instead of
-    // saving the minimum; an out-of-range one is clamped on commit.
     const k = screen.getByLabelText("defaultKLabel")
     fireEvent.change(k, { target: { value: "abc" } })
     fireEvent.blur(k)
