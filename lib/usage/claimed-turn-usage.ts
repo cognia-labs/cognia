@@ -20,6 +20,10 @@
  * released when the capture settles, because the chat runtime drains its
  * per-session queue after the capture has already resolved; the set is bounded
  * instead, oldest claim first out.
+ *
+ * The provider outcome of a turn (health, breaker, rate window) is claimed the
+ * same way, apart from its usage row: every capture of a built-in turn records
+ * that outcome itself, whoever books the row.
  */
 
 import type { CaptureStreamEvent } from "@/lib/ai/agent/execution/capture-types"
@@ -28,12 +32,12 @@ import type { UsageInfo } from "@/lib/chat/sdk-message-adapter"
 /** Far more turns than can be in flight or queued at once. */
 export const MAX_CLAIMED_TURNS = 1024
 
-const claims = new Set<string>()
+const usageClaims = new Set<string>()
+const outcomeClaims = new Set<string>()
 
 const claimKey = (sessionId: string, turnId: string) => `${sessionId}\u0000${turnId}`
 
-/** Claim one turn's usage for the caller. Call before the prompt is sent. */
-export function claimTurnUsage(sessionId: string, turnId: string): void {
+function claim(claims: Set<string>, sessionId: string, turnId: string): void {
   if (!sessionId || !turnId) return
   const key = claimKey(sessionId, turnId)
   claims.delete(key)
@@ -43,6 +47,11 @@ export function claimTurnUsage(sessionId: string, turnId: string): void {
     if (oldest === undefined) break
     claims.delete(oldest)
   }
+}
+
+/** Claim one turn's usage for the caller. Call before the prompt is sent. */
+export function claimTurnUsage(sessionId: string, turnId: string): void {
+  claim(usageClaims, sessionId, turnId)
 }
 
 /** The options of a turn the caller books itself: named, and claimed under that name. */
@@ -57,12 +66,22 @@ export function claimedTurn<T extends { turnId?: string }>(
 
 /** True when a headless caller books this turn's usage itself. */
 export function isTurnUsageClaimed(sessionId: string, turnId: string | undefined): boolean {
-  if (!sessionId || !turnId) return false
-  return claims.has(claimKey(sessionId, turnId))
+  return Boolean(turnId) && usageClaims.has(claimKey(sessionId, turnId!))
+}
+
+/** Claim the record of how this turn's provider did. Call before the prompt is sent. */
+export function claimTurnOutcome(sessionId: string, turnId: string): void {
+  claim(outcomeClaims, sessionId, turnId)
+}
+
+/** True when the capture of this turn records its provider's outcome. */
+export function isTurnOutcomeClaimed(sessionId: string, turnId: string | undefined): boolean {
+  return Boolean(turnId) && outcomeClaims.has(claimKey(sessionId, turnId!))
 }
 
 export function __resetClaimedTurnUsageForTesting(): void {
-  claims.clear()
+  usageClaims.clear()
+  outcomeClaims.clear()
 }
 
 /**

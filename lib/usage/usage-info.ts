@@ -81,6 +81,7 @@ export function usageInfoFromUsageBlock(
 
   const reasoning = num("reasoning_tokens")
   const contextInput = num("context_input_tokens")
+  const contextWindow = num("context_window")
   const threshold = num("auto_compact_threshold")
 
   // Cache-TTL split and server-tool counters, emitted by the shared usage
@@ -107,9 +108,10 @@ export function usageInfoFromUsageBlock(
     ...(raw?.incomplete === true ? { incomplete: true } : {}),
     inputTokens: num("input_tokens"),
     outputTokens: num("output_tokens"),
-    // Measured window occupancy (ai-sdk channel: last call's prompt + output).
+    // Measured window occupancy (ai-sdk / claude-agent-sdk last step).
     // `tokensInWindow` prefers it to summing the billing fields.
     contextTokens: num("context_tokens"),
+    ...(contextWindow !== undefined && contextWindow > 0 ? { contextWindow } : {}),
     ...(threshold !== undefined && threshold > 0 && threshold <= 1
       ? { autoCompactThreshold: threshold }
       : {}),

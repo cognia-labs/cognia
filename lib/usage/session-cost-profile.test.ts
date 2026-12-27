@@ -56,11 +56,13 @@ describe("buildTurnTimeline", () => {
     expect(points[2].costKnown).toBe(false)
   })
 
-  it("prefers the reported context size and otherwise sums the prompt tiers", () => {
-    const [reported, derived] = buildTurnTimeline([
+  it("prefers contextTokens, then contextInputTokens, and otherwise sums the prompt tiers", () => {
+    const [withContextTokens, reported, derived] = buildTurnTimeline([
+      row({ messageId: "x", at: 0, contextTokens: 12_500, contextInputTokens: 9_000 }),
       row({ messageId: "a", at: 1, contextInputTokens: 9_000 }),
       row({ messageId: "b", at: 2, inputTokens: 10, cacheReadTokens: 20, cacheCreationTokens: 30 }),
     ])
+    expect(withContextTokens.contextTokens).toBe(12_500)
     expect(reported.contextTokens).toBe(9_000)
     expect(derived.contextTokens).toBe(60)
   })

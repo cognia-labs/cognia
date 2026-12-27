@@ -70,7 +70,6 @@ export function usageModelLabel(
     model,
     context.providerSettings,
     context.customProviders,
-    undefined,
     // Absent: the member's partition's names, as everywhere else.
     context.orgNames
   )

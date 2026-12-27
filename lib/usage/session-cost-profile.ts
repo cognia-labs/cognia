@@ -66,9 +66,11 @@ export function buildTurnTimeline(
       costUsd: cost.cost,
       costKnown: cost.known,
       contextTokens:
-        row.contextInputTokens && row.contextInputTokens > 0
-          ? row.contextInputTokens
-          : row.inputTokens + row.cacheReadTokens + row.cacheCreationTokens,
+        row.contextTokens && row.contextTokens > 0
+          ? row.contextTokens
+          : row.contextInputTokens && row.contextInputTokens > 0
+            ? row.contextInputTokens
+            : row.inputTokens + row.cacheReadTokens + row.cacheCreationTokens,
       outputTokens: row.outputTokens,
       durationMs: row.durationMs,
       cumulativeCostUsd: running,

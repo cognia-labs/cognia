@@ -84,10 +84,12 @@ export interface ContextGroup {
 }
 
 export interface ContextBreakdown {
-  /** Occupied or inventoried groups, largest first. Never includes `free`. */
+  /** Occupied or inventoried groups, largest first. Never includes `free` or reserved buffer. */
   groups: ContextGroup[]
   /** The unused remainder, when it can be computed. */
   free: ContextGroup | null
+  /** Reserved auto-compact headroom (e.g. SDK `autocompact_buffer`), never counted as occupied. */
+  bufferTokens?: number
   usedTokens: number
   maxTokens: number
   /** `live` = SDK-reported, `estimate` = derived from the visible transcript. */
@@ -104,8 +106,30 @@ export interface ContextBreakdown {
   denominator: "window" | "attributed"
 }
 
+/** Stable SDK `category.id` → group id (preferred over English name matching). */
+const SDK_CATEGORY_ID_MAP: Record<string, ContextGroupId | "buffer"> = {
+  messages: "messages",
+  conversation: "messages",
+  system_prompt: "systemPrompt",
+  system_tools: "systemTools",
+  builtin_tools: "systemTools",
+  mcp_tools: "mcp",
+  memory_files: "memory",
+  memory: "memory",
+  custom_agents: "agents",
+  subagents: "agents",
+  agents: "agents",
+  slash_commands: "commands",
+  custom_commands: "commands",
+  skills: "skills",
+  free_space: "free",
+  free: "free",
+  autocompact_buffer: "buffer",
+  compact_buffer: "buffer",
+}
+
 /** Category names the SDK emits, normalised to `[a-z]` for matching. */
-const CATEGORY_IDS: Array<[RegExp, ContextGroupId]> = [
+const CATEGORY_IDS: Array<[RegExp, ContextGroupId | "buffer"]> = [
   [/^messages$/, "messages"],
   [/^(memoryfiles|memory)$/, "memory"],
   [/^(systemtools|builtintools|tools)$/, "systemTools"],
@@ -115,18 +139,42 @@ const CATEGORY_IDS: Array<[RegExp, ContextGroupId]> = [
   [/^(customagents|subagents|agents)$/, "agents"],
   [/^(slashcommands|customcommands|commands)$/, "commands"],
   [/^(freespace|free)$/, "free"],
+  [/^(autocompactbuffer|compactbuffer)$/, "buffer"],
 ]
 
 const DEFERRED_SUFFIX = /\(deferred\)\s*$/i
 
-/** Map an SDK category name onto a known group id (or `other`). */
-export function classifyCategory(name: string): ContextGroupId {
+type ExtendedSdkCategory = {
+  id?: string
+  kind?: "used" | "free" | "buffer" | "deferred" | string
+  name: string
+  tokens: number
+  isDeferred?: boolean
+}
+
+function classifyCategoryInternal(
+  name: string,
+  id?: string,
+  kind?: string
+): ContextGroupId | "buffer" {
+  if (kind === "buffer") return "buffer"
+  if (kind === "free") return "free"
+  if (id) {
+    const byId = SDK_CATEGORY_ID_MAP[id.toLowerCase()]
+    if (byId) return byId
+  }
   const normalized = name
     .replace(DEFERRED_SUFFIX, "")
     .toLowerCase()
     .replace(/[^a-z]/g, "")
-  for (const [pattern, id] of CATEGORY_IDS) if (pattern.test(normalized)) return id
+  for (const [pattern, groupId] of CATEGORY_IDS) if (pattern.test(normalized)) return groupId
   return "other"
+}
+
+/** Map an SDK category name onto a known group id (or `other`). */
+export function classifyCategory(name: string): ContextGroupId {
+  const result = classifyCategoryInternal(name)
+  return result === "buffer" ? "other" : result
 }
 
 const sumTokens = (rows?: Array<{ tokens?: number }>) =>
@@ -232,6 +280,7 @@ export function buildSdkContextBreakdown(usage: SdkContextUsage): ContextBreakdo
   const usedTokens = usage.totalTokens
   const groups: ContextGroup[] = []
   let free: ContextGroup | null = null
+  let bufferTokens = 0
 
   // Row keys must be unique across `groups` AND `free` — the panel renders them
   // in one list, keyed for React and for its `expanded` set.
@@ -250,10 +299,21 @@ export function buildSdkContextBreakdown(usage: SdkContextUsage): ContextBreakdo
   }
 
   if (usage.categories?.length) {
-    for (const category of usage.categories) {
+    for (const rawCategory of usage.categories) {
+      const category = rawCategory as ExtendedSdkCategory
       const tokens = category.tokens ?? 0
-      const id = classifyCategory(category.name)
-      const deferred = Boolean(category.isDeferred) || DEFERRED_SUFFIX.test(category.name)
+      const classified = classifyCategoryInternal(category.name, category.id, category.kind)
+      if (classified === "buffer") {
+        // Reserved auto-compaction headroom is NOT occupied context; keeping
+        // it out of `groups` prevents stacked bars from inflating past 100%.
+        if (tokens > 0) bufferTokens += tokens
+        continue
+      }
+      const id = classified
+      const deferred =
+        Boolean(category.isDeferred) ||
+        category.kind === "deferred" ||
+        DEFERRED_SUFFIX.test(category.name)
       const items = deferred ? deferredItemsFor(usage, id) : itemsFor(usage, id)
       const count = deferred ? null : declaredCount(usage, id)
       // Zero schema tokens do not mean an explicitly reported tool is absent.
@@ -321,7 +381,15 @@ export function buildSdkContextBreakdown(usage: SdkContextUsage): ContextBreakdo
   }
 
   groups.sort((a, b) => b.tokens - a.tokens)
-  return { groups, free, usedTokens, maxTokens, source: "live", denominator: "window" }
+  return {
+    groups,
+    free,
+    ...(bufferTokens > 0 ? { bufferTokens } : {}),
+    usedTokens,
+    maxTokens,
+    source: "live",
+    denominator: "window",
+  }
 }
 
 /**

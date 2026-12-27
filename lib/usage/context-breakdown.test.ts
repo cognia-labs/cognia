@@ -326,4 +326,23 @@ describe("resolveContextBreakdown", () => {
     expect(estimate).toMatchObject({ source: "estimate", usedTokens: 500, maxTokens: 8_000 })
     expect(resolveContextBreakdown({ ...base, maxTokens: 0 }, [], 1, 2).source).toBe("estimate")
   })
+
+  it("classifies by category.id/kind and excludes autocompact_buffer from occupied groups", () => {
+    const live = buildSdkContextBreakdown({
+      ...base,
+      totalTokens: 40_000,
+      maxTokens: 200_000,
+      categories: [
+        { id: "system_prompt", kind: "used", name: "系统提示词", tokens: 5_000 },
+        { id: "mcp_tools", kind: "used", name: "MCP 工具", tokens: 10_000 },
+        { id: "messages", kind: "used", name: "对话消息", tokens: 25_000 },
+        { id: "autocompact_buffer", kind: "buffer", name: "Autocompact buffer", tokens: 33_000 },
+        { id: "free_space", kind: "free", name: "Free space", tokens: 127_000 },
+      ] as never,
+    })
+    expect(live.groups.map((g) => g.id)).toEqual(["messages", "mcp", "systemPrompt"])
+    expect(live.groups.find((g) => g.id === "other")).toBeUndefined()
+    expect(live.bufferTokens).toBe(33_000)
+    expect(live.free?.tokens).toBe(127_000)
+  })
 })

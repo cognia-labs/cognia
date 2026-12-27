@@ -2,8 +2,8 @@
  * Cross-boundary parity guard.
  *
  * The sidecar cannot import `lib/`, so `sidecar/src/context/compaction.ts`
- * hand-mirrors the context-window table + auto-compact fraction + default
- * window from `lib/usage/context-usage.ts`. This test imports BOTH modules (it lives
+ * hand-mirrors the auto-compact fraction of `lib/usage/context-usage.ts` and the
+ * context-window table behind it. This test imports BOTH modules (it lives
  * under `lib/`, not `/sidecar/`, so Jest runs it; `compaction.ts` has zero
  * imports so it transforms cleanly) and asserts they agree across a model-id
  * matrix. If anyone edits one window table without the other, this goes red.
@@ -34,12 +34,23 @@ const MODEL_MATRIX = [
   "claude-3-5-sonnet-20241022",
   "claude-3-opus-20240229",
   "claude-3-5-haiku",
+  "gpt-6.1-sol",
+  "gpt-5.6-terra",
+  "gpt-5.4-mini",
+  "gpt-5",
+  "gpt-4",
+  "gpt-4-0613",
+  "gpt-4-32k",
+  "gpt-4-1106-preview",
+  "gpt-3.5-turbo",
   "gpt-4o",
   "gpt-4.1",
   "o3",
   "o1",
   "gemini-2.5-pro",
   "gemini-1.5-flash",
+  "deepseek-v4-pro",
+  "deepseek-flash",
   "deepseek-chat",
   "deepseek-reasoner",
   "some-unknown-local-model",

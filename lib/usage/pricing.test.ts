@@ -6,183 +6,121 @@ import {
   cacheCreationCostTokens,
   costFromTokensUsd,
   FAST_MODE_RATE_MULT,
-  mergePricingLayers,
   priceTokensForModel,
   pricingModifierMultiplier,
   unpricedUnits,
   US_INFERENCE_RATE_MULT,
-  resolveModelPricingUsd,
   tokenAllowanceForUsd,
   type CatalogPricingLookup,
-  type PricingSettings,
 } from "./pricing"
+import { buildRoutingEngineDeps } from "@cognia/provider-routing/build-preview-engine"
+import { resolveModelMetadata } from "@cognia/provider-routing/provider-model-catalog"
 import {
-  getModelPricingUSD,
-  CURRENCIES,
-  MODEL_PRICING,
-  MODEL_PRICING_CNY,
-} from "@/types/system/usage"
-import bundledCatalog from "./model-price-catalog.generated.json"
-import type { ModelPricing } from "@cognia/provider-types/provider"
+  __resetModelsDevCatalogCacheForTesting,
+  primeModelsDevCatalogCache,
+} from "@cognia/provider-core/providers/models-dev-sync"
+import {
+  PROVIDERS,
+  type ModelPricing,
+  type UserProviderSettings,
+} from "@cognia/provider-types/provider"
+import { collectModelOptions } from "@/lib/ai/model-options"
+import { buildGatewaySnapshot } from "@/lib/gateway/snapshot-publisher"
 
 // A catalog stub so tests never depend on the synced in-memory catalog.
 const emptyCatalog: CatalogPricingLookup = () => undefined
 
-describe("mergePricingLayers", () => {
-  it("takes each field from the highest-priority layer that defines it", () => {
-    const merged = mergePricingLayers([
-      { promptPer1M: 1 }, // custom: only input rate
-      { completionPer1M: 9 }, // discovered: only output rate
-      { promptPer1M: 99, completionPer1M: 99, cachedInputPer1M: 0.5, cacheCreationPer1M: 2 }, // catalog
-    ])
-    expect(merged).toMatchObject({
-      promptPer1M: 1, // from custom (wins)
-      completionPer1M: 9, // from discovered (wins over catalog)
-      cachedInputPer1M: 0.5, // only catalog has it
-      cacheCreationPer1M: 2,
-      currency: "USD",
-    })
-  })
+describe("one price for every reader", () => {
+  afterEach(() => __resetModelsDevCatalogCacheForTesting())
 
-  it("normalizes a CNY layer to USD before merging", () => {
-    const merged = mergePricingLayers([
-      { promptPer1M: 7.25, completionPer1M: 14.5, currency: "CNY" },
-    ])
-    // 7.25 CNY / 7.25 rate = 1 USD; 14.5 / 7.25 = 2 USD
-    expect(merged?.promptPer1M).toBeCloseTo(1, 6)
-    expect(merged?.completionPer1M).toBeCloseTo(2, 6)
-    expect(merged?.currency).toBe("USD")
-  })
-
-  it("returns null when no layer carries a base rate", () => {
-    expect(mergePricingLayers([undefined, {}, { cachedInputPer1M: 1 }])).toBeNull()
-  })
-
-  it("treats a cache-only layer as not providing a base rate", () => {
-    // cache-only is still null because there is no prompt/completion anchor
-    expect(mergePricingLayers([{ cachedInputPer1M: 0.3 }])).toBeNull()
-  })
-
-  it("drops non-finite rates so malformed leaves cannot NaN a cost", () => {
-    // A user-edited custom-pricing JSON can carry NaN/Infinity through
-    // settings; those must not shadow a valid lower-priority layer.
-    const merged = mergePricingLayers([
-      { promptPer1M: Number.NaN, completionPer1M: Number.POSITIVE_INFINITY },
-      { promptPer1M: 2, completionPer1M: 4, cachedInputPer1M: 1 },
-    ])
-    expect(merged).toMatchObject({
-      promptPer1M: 2,
-      completionPer1M: 4,
-      cachedInputPer1M: 1,
-    })
-  })
-
-  it("drops non-finite unit + per-request rates too", () => {
-    const merged = mergePricingLayers([
+  const pairs = Object.values(PROVIDERS).flatMap(({ id: providerId, models }) =>
+    models.map(({ id: modelId }) => ({ providerId, modelId }))
+  )
+  const providerSettings = Object.fromEntries(
+    Object.values(PROVIDERS).map(({ id, models }): [string, UserProviderSettings] => [
+      id,
       {
-        promptPer1M: 1,
-        completionPer1M: 2,
-        perContainerHourUsd: Number.NaN,
-        perRequestUsd: { web_search: Number.POSITIVE_INFINITY, code_execution: 0.05 },
+        providerId: id,
+        enabled: true,
+        defaultModel: models[0]?.id ?? "",
+        enabledModels: models.map((model) => model.id),
       },
     ])
-    expect(merged?.perContainerHourUsd).toBeUndefined()
-    expect(merged?.perRequestUsd).toEqual({ code_execution: 0.05 })
-  })
+  )
 
-  it("drops non-finite rates inside a CNY layer before conversion", () => {
-    const merged = mergePricingLayers([
-      { promptPer1M: Number.NaN, completionPer1M: 14.5, currency: "CNY" },
-    ])
-    expect(merged?.promptPer1M).toBeUndefined()
-    expect(merged?.completionPer1M).toBeCloseTo(2, 6)
-  })
-})
+  // One rate from models.dev beside the bundled entry's others: a reader that
+  // takes a price whole instead of rate by rate gives another answer.
+  const synced = {
+    id: "singleton",
+    fetchedAt: 1,
+    providers: { openai: { models: [{ id: "gpt-5.4", pricing: { promptPer1M: 4 } }] } },
+  } as never
 
-describe("resolveModelPricingUsd", () => {
-  it("returns null without a modelId", () => {
-    expect(resolveModelPricingUsd("anthropic", undefined, { catalog: emptyCatalog })).toBeNull()
-  })
-
-  it("custom metadata pricing wins over discovered and catalog", () => {
-    const settings: PricingSettings = {
-      customProviders: [
-        {
-          id: "p",
-          customModelMetadata: { m: { pricing: { promptPer1M: 1, completionPer1M: 2 } } },
-        },
-      ],
-      providerSettings: {
-        p: { discoveredModels: [{ id: "m", pricing: { promptPer1M: 10, completionPer1M: 20 } }] },
+  it.each([
+    ["the bundled catalog", null, 2.5],
+    ["a synced models.dev", synced, 4],
+  ])("holds for every model of %s", (_name, catalog, promptPer1M) => {
+    primeModelsDevCatalogCache(catalog)
+    const settings = { providerSettings }
+    const picked = new Map(
+      collectModelOptions(providerSettings, []).map((option) => [
+        `${option.providerId}/${option.modelId}`,
+        option.pricing,
+      ])
+    )
+    const router = buildRoutingEngineDeps(settings)
+    const { entries } = buildGatewaySnapshot(
+      {
+        ...settings,
+        modelMappings: [
+          { id: "all", alias: "all", enabled: true, strategy: "cost", providers: pairs } as never,
+        ],
       },
-    }
-    const catalog: CatalogPricingLookup = () => ({ promptPer1M: 100, completionPer1M: 200 })
-    const r = resolveModelPricingUsd("p", "m", { settings, catalog })
-    expect(r).toMatchObject({ promptPer1M: 1, completionPer1M: 2 })
-  })
+      10_000
+    ).aliases[0]
+    const published = new Map(
+      entries.map((entry) => [`${entry.providerId}/${entry.modelId}`, entry])
+    )
 
-  it("inherits catalog cache rates under a custom base-rate override (field merge)", () => {
-    const settings: PricingSettings = {
-      customProviders: [
-        {
-          id: "p",
-          customModelMetadata: { m: { pricing: { promptPer1M: 1, completionPer1M: 2 } } },
-        },
-      ],
-    }
-    const catalog: CatalogPricingLookup = () => ({
-      promptPer1M: 100,
-      completionPer1M: 200,
-      cachedInputPer1M: 0.1,
-      cacheCreationPer1M: 1.25,
+    const disagreeing = pairs.flatMap(({ providerId, modelId }) => {
+      const key = `${providerId}/${modelId}`
+      const million = { inputTokens: 1_000_000, outputTokens: 1_000_000 }
+      const usage = priceTokensForModel(providerId, modelId, million, { settings })
+      const used = usage.known ? usage.cost : undefined
+      const sum = (price: Partial<ModelPricing> | undefined) =>
+        price && (price.promptPer1M ?? 0) + (price.completionPer1M ?? 0)
+      const ranked = router.getPricing(providerId, modelId)
+      const entry = published.get(key)
+      const answers = {
+        picker: sum(picked.get(key)),
+        details: sum(resolveModelMetadata(providerId, modelId, settings).pricing),
+        router: ranked === undefined ? undefined : ranked * 2,
+        gateway:
+          entry?.inputPer1M === undefined ? undefined : entry.inputPer1M + entry.outputPer1M!,
+      }
+      const agree = Object.values(answers).every((answer) =>
+        answer === undefined || used === undefined
+          ? answer === used
+          : Math.abs(answer - used) < 1e-9
+      )
+      return picked.has(key) && agree ? [] : [{ key, used, ...answers }]
     })
-    const r = resolveModelPricingUsd("p", "m", { settings, catalog })
-    expect(r).toMatchObject({
-      promptPer1M: 1,
-      completionPer1M: 2,
-      cachedInputPer1M: 0.1,
-      cacheCreationPer1M: 1.25,
-    })
+    expect(disagreeing).toEqual([])
+    expect(picked.get("openai/gpt-5.4")).toMatchObject({ promptPer1M, completionPer1M: 15 })
   })
 
-  it("discovered pricing wins over catalog", () => {
-    const settings: PricingSettings = {
-      providerSettings: {
-        p: { discoveredModels: [{ id: "m", pricing: { promptPer1M: 5, completionPer1M: 6 } }] },
-      },
+  it("is the vendor's price where the bundled sources used to disagree", () => {
+    const price = (providerId: string, modelId: string) => {
+      const { promptPer1M, completionPer1M } =
+        resolveModelMetadata(providerId, modelId).pricing ?? {}
+      return [promptPer1M, completionPer1M]
     }
-    const catalog: CatalogPricingLookup = () => ({ promptPer1M: 100, completionPer1M: 200 })
-    expect(resolveModelPricingUsd("p", "m", { settings, catalog })).toMatchObject({
-      promptPer1M: 5,
-      completionPer1M: 6,
-    })
-  })
-
-  it("falls back to the static MODEL_PRICING table by model id (no provider sources)", () => {
-    const base = getModelPricingUSD("claude-sonnet-4-6", "anthropic")
-    expect(base).not.toBeNull()
-    const r = resolveModelPricingUsd("anthropic", "claude-sonnet-4-6", { catalog: emptyCatalog })
-    expect(r?.promptPer1M).toBe(base!.input)
-    expect(r?.completionPer1M).toBe(base!.output)
-  })
-
-  it("resolves static pricing even without a providerId", () => {
-    const base = getModelPricingUSD("claude-sonnet-4-6")
-    const r = resolveModelPricingUsd(undefined, "claude-sonnet-4-6", { catalog: emptyCatalog })
-    expect(r?.promptPer1M).toBe(base!.input)
-  })
-
-  it("returns null for a wholly unknown model", () => {
-    expect(
-      resolveModelPricingUsd("p", "totally-unknown-model-xyz", { catalog: emptyCatalog })
-    ).toBeNull()
-  })
-
-  it("converts a CNY-only static-table model to USD", () => {
-    // glm-4.7 lives only in MODEL_PRICING_CNY ({ input: 4, output: 16 } CNY).
-    const r = resolveModelPricingUsd(undefined, "glm-4.7", { catalog: emptyCatalog })
-    expect(r?.promptPer1M).toBeCloseTo(4 / 7.25, 4)
-    expect(r?.completionPer1M).toBeCloseTo(16 / 7.25, 4)
+    expect(price("anthropic", "claude-sonnet-5")).toEqual([2, 10])
+    expect(price("groq", "llama-3.3-70b-versatile")).toEqual([0.59, 0.79])
+    expect(price("mistral", "mistral-large-latest")).toEqual([0.7, 2.1])
+    expect(price("deepseek", "deepseek-v4-pro")).toEqual([1.32, 3.96])
+    // Qwen's list is in yuan.
+    expect(price("qwen", "qwen-plus")[0]).toBeCloseTo(0.8 / 7.25)
   })
 })
 
@@ -299,10 +237,6 @@ describe("costFromTokensUsd", () => {
   })
 
   describe("prices catalog-fallback models through the unified path", () => {
-    // Replaces the coverage that lived on the removed `calculateCost` /
-    // `calculateCostFromTokens` helpers. These models exist only in the
-    // built-in provider catalog, not the global static tables, so they are the
-    // case that proves the bottom pricing layer is still reachable.
     it("prices an OpenCode Go model from the built-in catalog", () => {
       const { cost, known } = priceTokensForModel(
         "opencode-go",
@@ -401,98 +335,6 @@ describe("non-token billing units", () => {
     expect(
       costFromTokensUsd({ requests: { web_search: 0, code_execution: Number.NaN } }, withUnits)
     ).toBe(0)
-  })
-
-  it("merges per-tool rates key-by-key across layers", () => {
-    const merged = mergePricingLayers([
-      { promptPer1M: 3, perRequestUsd: { web_search: 0.02 } },
-      { completionPer1M: 15, perRequestUsd: { web_search: 0.01, code_execution: 0.05 } },
-    ])
-    // A custom override of one tool inherits the other tool's catalog rate.
-    expect(merged?.perRequestUsd).toEqual({ web_search: 0.02, code_execution: 0.05 })
-  })
-
-  it("converts CNY unit rates but never the free-hour allowance count", () => {
-    const rate = CURRENCIES.CNY.rateFromUSD
-    const merged = mergePricingLayers([
-      {
-        currency: "CNY",
-        promptPer1M: 7.25,
-        perPageUsd: 7.25,
-        freeContainerHoursPerMonth: 100,
-      },
-    ])
-    expect(merged?.perPageUsd).toBeCloseTo(7.25 / rate, 9)
-    // An allowance is a COUNT — converting it would shrink the included quota.
-    expect(merged?.freeContainerHoursPerMonth).toBe(100)
-  })
-})
-
-describe("bundled LiteLLM-derived floor layer", () => {
-  // Derived from the artifact rather than hardcoded: the catalog is
-  // regenerated by `pnpm pricing:sync`, so naming a specific model would make
-  // these tests churn every refresh. This picks a model the floor knows and the
-  // hand-maintained tables do not — precisely the case the floor exists for.
-  const floorOnly = (() => {
-    for (const [providerId, models] of Object.entries(bundledCatalog.providers)) {
-      for (const modelId of Object.keys(models)) {
-        if (MODEL_PRICING[modelId] || MODEL_PRICING_CNY[modelId]) continue
-        if (getModelPricingUSD(modelId, providerId)) continue
-        return { providerId, modelId }
-      }
-    }
-    return null
-  })()
-
-  it("has at least one model that only the bundled floor knows", () => {
-    // If this ever fails the floor is redundant and the layer should be
-    // reconsidered — not silently kept.
-    expect(floorOnly).not.toBeNull()
-  })
-
-  it("prices a model that only the bundled catalog knows", () => {
-    // Without the floor, a model absent from the hand-maintained tables and
-    // from an unsynced models.dev catalog prices as "unknown", so a fresh
-    // offline install reports real spend as unpriced.
-    const { cost, known } = priceTokensForModel(
-      floorOnly!.providerId,
-      floorOnly!.modelId,
-      { inputTokens: 1_000_000 },
-      { catalog: emptyCatalog }
-    )
-    expect(known).toBe(true)
-    expect(cost).toBeGreaterThan(0)
-  })
-
-  it("resolves a bundled model without a providerId in scope", () => {
-    // The chat context popover has only a model id.
-    const pricing = resolveModelPricingUsd(undefined, floorOnly!.modelId, {
-      catalog: emptyCatalog,
-    })
-    expect(pricing?.promptPer1M ?? pricing?.completionPer1M).toBeGreaterThan(0)
-  })
-
-  it("stays below every higher-authority layer", () => {
-    const pricing = resolveModelPricingUsd(floorOnly!.providerId, floorOnly!.modelId, {
-      catalog: emptyCatalog,
-      settings: {
-        customProviders: [
-          {
-            id: floorOnly!.providerId,
-            customModelMetadata: {
-              [floorOnly!.modelId]: { pricing: { promptPer1M: 999 } },
-            },
-          },
-        ],
-      },
-    })
-    expect(pricing?.promptPer1M).toBe(999)
-  })
-
-  it("still reports a genuinely unknown model as unpriced", () => {
-    expect(
-      resolveModelPricingUsd("anthropic", "no-such-model-anywhere", { catalog: emptyCatalog })
-    ).toBeNull()
   })
 })
 

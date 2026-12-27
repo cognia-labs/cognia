@@ -1,8 +1,10 @@
 import {
   MAX_CLAIMED_TURNS,
   __resetClaimedTurnUsageForTesting,
+  claimTurnOutcome,
   claimTurnUsage,
   claimedTurn,
+  isTurnOutcomeClaimed,
   isTurnUsageClaimed,
   trackCaptureUsage,
 } from "./claimed-turn-usage"
@@ -44,6 +46,19 @@ describe("claimTurnUsage", () => {
     claimTurnUsage("s", "overflow")
     expect(isTurnUsageClaimed("s", "keep")).toBe(true)
     expect(isTurnUsageClaimed("s", "t0")).toBe(false)
+  })
+})
+
+describe("claimTurnOutcome", () => {
+  it("claims the outcome of one turn and leaves its usage row alone", () => {
+    claimTurnOutcome("s1", "t1")
+    expect(isTurnOutcomeClaimed("s1", "t1")).toBe(true)
+    expect(isTurnUsageClaimed("s1", "t1")).toBe(false)
+    expect(isTurnOutcomeClaimed("s1", "t2")).toBe(false)
+    expect(isTurnOutcomeClaimed("s1", undefined)).toBe(false)
+
+    claimTurnUsage("s1", "t2")
+    expect(isTurnOutcomeClaimed("s1", "t2")).toBe(false)
   })
 })
 

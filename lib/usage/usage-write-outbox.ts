@@ -307,11 +307,16 @@ export function createUsageWriteOutbox(deps: UsageWriteOutboxDeps): UsageWriteOu
 export function dexieUsageWriteOutboxStore(databaseName: string): UsageWriteOutboxStore {
   const run = async <T>(work: (db: CogniaDB) => Promise<T>) => {
     const { UsageLedgerDatabaseChangedError } = await import("./usage-ledger")
-    return withDbReopenRetry(() => {
-      const db = getDb()
-      if (db.name !== databaseName) throw new UsageLedgerDatabaseChangedError(databaseName, db.name)
-      return work(db)
-    })
+    return withDbReopenRetry(
+      () => {
+        const db = getDb()
+        if (db.name !== databaseName)
+          throw new UsageLedgerDatabaseChangedError(databaseName, db.name)
+        return work(db)
+      },
+      undefined,
+      { acrossAccounts: true }
+    )
   }
   return {
     put: (row) => run(async (db) => void (await db.usageWriteOutbox.put(row))),

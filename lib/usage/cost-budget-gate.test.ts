@@ -76,7 +76,7 @@ import {
   checkCostBudgetExhaustedReason,
   enforceCostBudget,
   enforceOfficialQuotaProtection,
-  isAnthropicApiKeyAuth,
+  isApiKeyAuth,
   isCostBudgetConfigured,
   isCostBudgetExhausted,
   resolveQuotaProtectionProvider,
@@ -718,17 +718,25 @@ describe("official quota soft-brake in enforceCostBudget", () => {
   })
 
   it("R06: detects pay-as-you-go Anthropic API-key auth and skips OAuth subscription soft-brake", async () => {
-    expect(isAnthropicApiKeyAuth({ env: { ANTHROPIC_API_KEY: "sk-ant-api03-test" } })).toBe(true)
+    expect(isApiKeyAuth({ env: { ANTHROPIC_API_KEY: "sk-ant-api03-test" } })).toBe(true)
     expect(
-      isAnthropicApiKeyAuth({
+      isApiKeyAuth({
         env: { ANTHROPIC_API_KEY: "sk-ant-api03-test", CLAUDE_CODE_OAUTH_TOKEN: "oauth-tok" },
       })
     ).toBe(false)
     expect(
-      isAnthropicApiKeyAuth({
+      isApiKeyAuth({
         providerCredentials: { apiKey: "sk-ant-api03-test", protocol: "anthropic" } as never,
       })
     ).toBe(true)
+    // Cognia's own loop cannot use a Claude sign-in: the saved key pays beside it.
+    const ownLoop = { runtimeAdapter: "ai-sdk" } as never
+    expect(
+      isApiKeyAuth({ env: { CLAUDE_CODE_OAUTH_TOKEN: "oauth-tok" }, execution: ownLoop })
+    ).toBe(true)
+    expect(
+      isApiKeyAuth({ providerCredentials: { apiKey: "chatgpt", plan: true }, execution: ownLoop })
+    ).toBe(false)
 
     const now = 1_765_000_000_000
     recordQuotaWindows(

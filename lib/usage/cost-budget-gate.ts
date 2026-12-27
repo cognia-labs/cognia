@@ -227,15 +227,16 @@ export function resolveQuotaProtectionProvider(
 }
 
 /**
- * True when an Anthropic send explicitly authenticates with a pay-as-you-go API
- * key (or relay key) rather than a Claude OAuth subscription bearer.
+ * True when a send is paid with a pay-as-you-go API key (or a relay's) rather than
+ * a plan. Cognia's own loop sends the request's credential and nothing else, while
+ * Claude Code prefers the sign-in in its environment.
  */
-export function isAnthropicApiKeyAuth(
-  options?: Pick<SendOptions, "env" | "providerCredentials"> | null
+export function isApiKeyAuth(
+  options?: Pick<SendOptions, "env" | "execution" | "providerCredentials"> | null
 ): boolean {
-  if (!options) return false
-  const hasOAuth = Boolean(options.env?.CLAUDE_CODE_OAUTH_TOKEN?.trim())
-  if (hasOAuth) return false
+  if (!options || options.providerCredentials?.plan) return false
+  if (options.execution?.runtimeAdapter === "ai-sdk") return true
+  if (options.env?.CLAUDE_CODE_OAUTH_TOKEN?.trim()) return false
   return Boolean(
     options.env?.ANTHROPIC_API_KEY?.trim() || options.providerCredentials?.apiKey?.trim()
   )
@@ -376,7 +377,10 @@ async function checkOfficialQuotaSoftBrake(
 ): Promise<QuotaProtectionDecision | null> {
   const provider = resolveQuotaProtectionProvider(input.providerId, input.externalAgentPreset)
   if (!provider) return null
-  if (provider === "anthropic" && input.usesApiKeyAuth) return null
+  // An external Codex signs in by itself, whatever key its options carry.
+  if (input.usesApiKeyAuth && (provider === "anthropic" || input.providerId === "codex")) {
+    return null
+  }
   const cfg =
     provider === "anthropic" ? settings?.subscriptionSettings : settings?.codexSubscriptionSettings
   if (!cfg?.quotaProtectionEnabled) return null

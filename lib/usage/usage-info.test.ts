@@ -154,4 +154,26 @@ describe("extractUsage", () => {
       outputTokens: 50,
     })
   })
+
+  it("extracts context_window into contextWindow when positive", () => {
+    expect(
+      usageInfoFromUsageBlock({
+        input_tokens: 100,
+        output_tokens: 50,
+        context_tokens: 45_000,
+        context_window: 1_000_000,
+      })
+    ).toMatchObject({
+      inputTokens: 100,
+      outputTokens: 50,
+      contextTokens: 45_000,
+      contextWindow: 1_000_000,
+    })
+    expect(
+      usageInfoFromUsageBlock({
+        input_tokens: 100,
+        context_window: 0,
+      })
+    ).not.toHaveProperty("contextWindow")
+  })
 })

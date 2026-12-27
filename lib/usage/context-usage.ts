@@ -6,16 +6,13 @@
  * `metadata.usage` (shape = `UsageInfo`) on the most recent assistant
  * message. The composer's bottom toolbar reads from there.
  *
- * This module is the SINGLE source of truth for context-window sizing and
- * occupancy. It deliberately keeps its own model→window table rather than
- * importing `types/provider/built-in-provider-catalog` so the provider data
- * set isn't pulled into the chat composer bundle; the table below is correct
- * for every model the Claude Agent SDK actually drives and falls back to a
- * conservative 128k for anything unknown.
+ * This module is the SINGLE source of truth for context-window occupancy. The
+ * window of a model nobody declared one for comes from
+ * `@cognia/provider-types/context-window`, which the router shares.
  *
- * IMPORTANT: this table + {@link DEFAULT_CONTEXT_WINDOW} + {@link AUTO_COMPACT_FRACTION}
- * are MIRRORED in `sidecar/src/context/compaction.ts` (the sidecar cannot import
- * `lib/`). The two are kept in lock-step by `lib/usage/context-usage.compaction-parity.test.ts`
+ * IMPORTANT: that table and {@link AUTO_COMPACT_FRACTION} are MIRRORED in
+ * `sidecar/src/context/compaction.ts` (the sidecar cannot import `lib/`). They
+ * are kept in lock-step by `lib/usage/context-usage.compaction-parity.test.ts`
  * — update both sides together or that test goes red.
  */
 
@@ -23,17 +20,12 @@ import type { UIMessage } from "ai"
 import type { SdkContextUsage } from "@cognia/agent-config-types"
 import type { UsageInfo } from "@/lib/chat/sdk-message-adapter"
 import type { ContextLevel } from "@cognia/plugin-contract/lib/claude/usage"
+import { getModelContextWindow } from "@cognia/provider-types/context-window"
 export type { ContextLevel } from "@cognia/plugin-contract/lib/claude/usage"
-
-/**
- * Default context-window size for an unknown / unrecognised model id. 128k is a
- * conservative floor: many local / OpenAI-compatible engines expose only 128k,
- * and under-reporting the window is the safe direction (the auto-compact trigger
- * fires early rather than overflowing a genuinely-128k model — `0.835 × 200k`
- * would exceed a real 128k window before compaction ever ran). Mirrored in
- * `sidecar/src/context/compaction.ts`.
- */
-export const DEFAULT_CONTEXT_WINDOW = 128_000
+export {
+  DEFAULT_CONTEXT_WINDOW,
+  getModelContextWindow,
+} from "@cognia/provider-types/context-window"
 
 /**
  * Fraction of the window at which Claude Code auto-compacts the conversation
@@ -42,57 +34,27 @@ export const DEFAULT_CONTEXT_WINDOW = 128_000
  */
 export const AUTO_COMPACT_FRACTION = 0.835
 
-/**
- * Context-window sizes keyed by model id. Order matters — the first match
- * wins, so the explicit `[1m]` / `-1m` build suffix is checked before the
- * family defaults, and the 1M-tier Claude 4.6+ families before the generic
- * Claude fallback.
- *
- * Sources: Anthropic model docs (Opus/Sonnet 4.6+ = 1M; Sonnet 4.5 / Haiku 4.5
- * / Opus 4 / 4.1 / Claude 3.x = 200k); OpenAI (GPT-4o = 128k, GPT-4.1 = 1M,
- * o-series = 200k); Google (Gemini 1.5 / 2.5 / 3 = 1M).
- */
-const MODEL_CONTEXT_WINDOWS: Array<{ pattern: RegExp; window: number }> = [
-  // Explicit 1M build markers win regardless of family — `claude-opus-4-7[1m]`,
-  // `claude-sonnet-4-6.1m`, `claude-sonnet-4-5-1m`.
-  { pattern: /\[1m\]/i, window: 1_000_000 },
-  { pattern: /[-._]1m(\b|$)/i, window: 1_000_000 },
-  // Claude 4.6+ Opus / Sonnet — 1M context tier.
-  { pattern: /claude-opus-4-(6|7|8)/i, window: 1_000_000 },
-  { pattern: /claude-sonnet-4-(6|7|8)/i, window: 1_000_000 },
-  // Claude 5 — 1M for Opus / Sonnet / Fable. This row has to come BEFORE the
-  // generic Claude fallback below, which would otherwise match `claude-sonnet-5`
-  // and answer 200k — a 5x under-report — while `claude-fable-5` matched nothing
-  // at all and fell to the 128k default. Haiku 4.5 stays 200k via the fallback.
-  { pattern: /claude-(opus|sonnet|fable)-5|claude-haiku-5-5/i, window: 1_000_000 },
-  // Every other Claude (Opus 4 / 4.1, Sonnet 4.5, Haiku 4.x, and all Claude
-  // 3.x) — 200k. The optional `(-[\d.]+)*` segment matches BOTH the family-first
-  // ids (`claude-sonnet-4-5`) and the version-first 3.x ids (`claude-3-5-sonnet`,
-  // `claude-3-opus`). The 1M-tier patterns above win first, so 4.6+ is unaffected.
-  { pattern: /claude(-[\d.]+)*-(opus|sonnet|haiku)/i, window: 200_000 },
-  // OpenAI.
-  { pattern: /gpt-4o/i, window: 128_000 },
-  { pattern: /gpt-4\.1/i, window: 1_000_000 },
-  { pattern: /(^|[^a-z])o[134]([^a-z]|$)/i, window: 200_000 },
-  // Google Gemini long-context tiers.
-  { pattern: /gemini-(1\.5|2\.5|3)/i, window: 1_000_000 },
-  // DeepSeek V3 / V3.1 (deepseek-chat, deepseek-reasoner) — 128k context.
-  { pattern: /deepseek/i, window: 128_000 },
-]
-
-export function getModelContextWindow(modelId: string | undefined): number {
-  if (!modelId) return DEFAULT_CONTEXT_WINDOW
-  for (const { pattern, window } of MODEL_CONTEXT_WINDOWS) {
-    if (pattern.test(modelId)) return window
-  }
-  return DEFAULT_CONTEXT_WINDOW
+function hasUsableUsageFields(usage: UsageInfo | undefined): usage is UsageInfo {
+  if (!usage) return false
+  return (
+    usage.inputTokens !== undefined ||
+    usage.outputTokens !== undefined ||
+    usage.cacheReadInputTokens !== undefined ||
+    usage.cacheCreationInputTokens !== undefined ||
+    usage.contextTokens !== undefined ||
+    usage.contextInputTokens !== undefined
+  )
 }
 
 /**
- * Pull the latest `UsageInfo` from the message log. Walks from the tail
- * forward so streaming-in-progress doesn't reset the indicator to zero.
+ * Pull the latest *context-window occupancy* `UsageInfo` from the message log.
+ * Walks from the tail so:
+ *  - a trailing `compact-boundary` or `context-pruned` system marker with
+ *    `metadata.projectionUsage` immediately resets the displayed occupancy;
+ *  - an in-flight streaming assistant message with live `metadata.stepUsage`
+ *    refreshes ctx% mid-turn without polluting settled turn billing totals.
  */
-export function getLatestUsage(messages: UIMessage[]): UsageInfo | null {
+export function getLatestWindowUsage(messages: UIMessage[]): UsageInfo | null {
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]
     const meta = (msg as { metadata?: Record<string, unknown> }).metadata
@@ -107,16 +69,45 @@ export function getLatestUsage(messages: UIMessage[]): UsageInfo | null {
     }
     if (msg.role !== "assistant") continue
     if (!meta) continue
-    const usage = meta.usage as UsageInfo | undefined
-    if (!usage) continue
-    if (
-      usage.inputTokens !== undefined ||
-      usage.outputTokens !== undefined ||
-      usage.cacheReadInputTokens !== undefined ||
-      usage.contextTokens !== undefined
-    ) {
-      return usage
-    }
+    const usage = (meta.usage ?? meta.stepUsage) as UsageInfo | undefined
+    if (hasUsableUsageFields(usage)) return usage
+  }
+  return null
+}
+
+/**
+ * Pull the latest *settled billed turn* `UsageInfo` from the message log.
+ * Ignores system projection markers (`compact-boundary` / `context-pruned`)
+ * and transient `stepUsage`, so "Latest turn Input / Output / Cached" readouts
+ * stay populated after pruning or compaction.
+ */
+export function getLatestBilledTurnUsage(messages: UIMessage[]): UsageInfo | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i]
+    if (msg.role !== "assistant") continue
+    const meta = (msg as { metadata?: Record<string, unknown> }).metadata
+    const usage = meta?.usage as UsageInfo | undefined
+    if (hasUsableUsageFields(usage)) return usage
+  }
+  return null
+}
+
+/** Alias of {@link getLatestWindowUsage} kept for existing callers and tests. */
+export function getLatestUsage(messages: UIMessage[]): UsageInfo | null {
+  return getLatestWindowUsage(messages)
+}
+
+/**
+ * The model id that actually served the newest assistant turn (`metadata.run.modelId`),
+ * or `null` when none is stamped. Mirrors {@link getLatestRunProviderId}.
+ */
+export function getLatestRunModelId(messages: UIMessage[]): string | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i]
+    if (msg.role !== "assistant") continue
+    const meta = (msg as { metadata?: Record<string, unknown> }).metadata
+    const run = meta?.run as { modelId?: unknown } | undefined
+    return typeof run?.modelId === "string" && run.modelId.trim() ? run.modelId : null
   }
   return null
 }
@@ -161,10 +152,13 @@ export function getLatestRunProviderId(messages: UIMessage[]): string | null {
  */
 export function tokensInWindow(usage: UsageInfo): number {
   if (usage.contextTokens !== undefined) return usage.contextTokens
-  // Prefer the explicit window-prompt size when the channel reports one (the
-  // ai-sdk agent loop sums every leg's prompt into `inputTokens` for billing,
-  // but only the last leg's prompt actually occupies the window).
-  const input = usage.contextInputTokens ?? usage.inputTokens ?? 0
+  // `contextInputTokens` is ALREADY the full last-step prompt including cache
+  // read/write tokens — never re-add `cacheReadInputTokens` or
+  // `cacheCreationInputTokens` on top of it (which double-counted cache).
+  if (usage.contextInputTokens !== undefined && usage.contextInputTokens > 0) {
+    return usage.contextInputTokens + (usage.outputTokens ?? 0)
+  }
+  const input = usage.inputTokens ?? 0
   const output = usage.outputTokens ?? 0
   const cacheRead = usage.cacheReadInputTokens ?? 0
   const cacheCreation = usage.cacheCreationInputTokens ?? 0
@@ -313,13 +307,23 @@ export function resolveContextWindowUsage(
     const max = sdkUsage.maxTokens
     const used = sdkUsage.totalTokens
     const fraction = Math.min(1, Math.max(0, used / max))
+    const autoCompactEnabled = sdkUsage.isAutoCompactEnabled ?? true
+    const rawThreshold = sdkUsage.autoCompactThreshold
+    // Handle both fraction (0..1] and absolute token count (> 1) thresholds.
+    const thresholdFraction =
+      rawThreshold === undefined || rawThreshold <= 0
+        ? (usage?.autoCompactThreshold ?? AUTO_COMPACT_FRACTION)
+        : rawThreshold > 1
+          ? Math.min(1, rawThreshold / max)
+          : rawThreshold
+    const compactThresholdTokens = autoCompactEnabled ? Math.round(max * thresholdFraction) : 0
     return {
       used,
       max,
       fraction,
       remaining: Math.max(0, max - used),
-      level: contextLevel(fraction),
-      compactThresholdTokens: Math.round(max * AUTO_COMPACT_FRACTION),
+      level: contextLevel(fraction, autoCompactEnabled ? thresholdFraction : AUTO_COMPACT_FRACTION),
+      compactThresholdTokens,
       reported: true,
       windowSource: "agent",
     }
