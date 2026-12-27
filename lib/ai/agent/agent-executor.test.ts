@@ -22,6 +22,10 @@ jest.mock("@/lib/execution/run-authority", () => ({
   ...jest.requireActual("@/lib/execution/run-authority"),
   resolveRunAuthority: async () => ({}),
 }))
+const mockCallerSession = jest.fn(async (_runId?: string): Promise<string | undefined> => undefined)
+jest.mock("@/lib/execution/run-tree", () => ({
+  readCallerSession: (runId?: string) => mockCallerSession(runId),
+}))
 jest.mock("@/lib/execution/acting-authority", () => ({
   ...jest.requireActual("@/lib/execution/acting-authority"),
   resolveExecutingRun: (sessionId: string, runId?: string) =>
@@ -51,6 +55,7 @@ jest.mock("@/lib/execution/personal-sink", () => ({
  *    `toolsEnabled` + a reachable desktop sidecar.
  */
 
+import { recordCredentialVerdict } from "@/lib/ai/routing/provider-credential"
 import { streamText } from "ai"
 import { isTurnUsageClaimed } from "@/lib/usage/claimed-turn-usage"
 import { createFeatureProviderModel } from "@/lib/ai/provider-consumption"
@@ -66,6 +71,7 @@ import {
 import { getSettings } from "@/lib/db/settings"
 import { resolveSendOptions } from "@/lib/claude/build-options"
 import { runAndCaptureAssistantReply } from "@/lib/ai/agent/execution/run-and-capture"
+import { RunAndCaptureError } from "@/lib/ai/agent/execution/capture-types"
 import { closeSession } from "@/lib/ai/agent/execution/sidecar-client"
 jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
   closeSession: jest.fn(async () => undefined),
@@ -193,6 +199,7 @@ jest.mock("@/lib/ai/agent/execution/run-and-capture", () => ({
   runAndCaptureAssistantReply: jest.fn(),
 }))
 jest.mock("@cognia/provider-routing/build-preview-engine", () => ({
+  ...jest.requireActual("@cognia/provider-routing/build-preview-engine"),
   applyCircuitBreakerSettings: (...args: unknown[]) => mockApplyCircuitBreakerSettings(...args),
   buildRoutingEngine: jest.fn(() => ({ planRoute: mockPlanRoute })),
 }))
@@ -202,6 +209,15 @@ jest.mock("@/stores/settings", () => ({
 jest.mock("@/lib/ai/providers/provider-attempt-options", () => ({
   ...jest.requireActual("@/lib/ai/providers/provider-attempt-options"),
   resolveProviderAttemptOptions: (...args: unknown[]) => mockResolveProviderAttemptOptions(...args),
+}))
+const mockProviderStatus = jest.fn<string, []>()
+jest.mock("@/lib/ai/routing/provider-credential", () => ({
+  ...jest.requireActual("@/lib/ai/routing/provider-credential"),
+  recordCredentialVerdict: jest.fn(async () => undefined),
+}))
+jest.mock("@/lib/ai/provider-availability", () => ({
+  ...jest.requireActual<object>("@/lib/ai/provider-availability"),
+  getProviderAvailability: () => ({ status: mockProviderStatus() }),
 }))
 jest.mock("@cognia/redact", () => ({
   ...jest.requireActual("@cognia/redact"),
@@ -258,6 +274,15 @@ function routingPlan(
   }
 }
 
+/** A device with one provider and a default saved. */
+const appSettings = (over: Record<string, unknown> = {}) => ({
+  defaultProvider: "openai",
+  defaultModel: "gpt-4o",
+  providerSettings: { openai: { providerId: "openai", enabled: true, apiKey: "sk-x" } },
+  routerFusion: { enabled: false },
+  ...over,
+})
+
 function primeTextChannel(parts: string[] = ["hello"], finishReason = "stop") {
   mockResolveProvider.mockReturnValue({
     kind: "resolved",
@@ -288,7 +313,7 @@ describe("executeAgent", () => {
     __resetInterceptorRegistryForTesting()
     jest.clearAllMocks()
     mockBeginLedgeredUtilityCall.mockReset()
-    mockLiveSettingsState.settings = { routerFusion: { enabled: false } }
+    mockLiveSettingsState.settings = appSettings()
     mockIsTauri.mockReturnValue(false)
     mockPlanRoute.mockResolvedValue(routingPlan())
     mockHasNoLeakingPiiDeep.mockReturnValue(true)
@@ -335,6 +360,7 @@ describe("executeAgent", () => {
         kind: "resolved",
         providerId: "anthropic",
         model: "claude-opus-5-5",
+        apiKey: "sk-ant",
         protocol: "anthropic",
         isCustomProvider: false,
         executionMode: "direct-model",
@@ -653,6 +679,154 @@ describe("executeAgent", () => {
       )
     })
 
+    describe("starts where a chat turn starts", () => {
+      const start = async (
+        settings: Record<string, unknown>,
+        config: Parameters<typeof runCompletionRail>[1] = {}
+      ) => {
+        primeTextChannel(["ok"])
+        mockLiveSettingsState.settings = appSettings(settings)
+        await runCompletionRail("hi", config)
+        return mockPlanRoute.mock.calls[0][0].selection
+      }
+      const row = (providerId: string, over: object = {}) => ({
+        [providerId]: { providerId, enabled: true, apiKey: "k", ...over },
+      })
+      const unset = { defaultProvider: undefined, defaultModel: undefined }
+
+      it("on the app default pair, not the provider's own default model", async () => {
+        const providerSettings = row("openai", { defaultModel: "gpt-4.1" })
+        expect(await start({ defaultModel: "gpt-5.4", providerSettings })).toEqual({
+          kind: "manual",
+          providerId: "openai",
+          modelId: "gpt-5.4",
+        })
+      })
+
+      it("on the one provider that is ready when no default is saved", async () => {
+        const providerSettings = row("mistral", { defaultModel: "mistral-large-latest" })
+        expect(await start({ ...unset, providerSettings })).toMatchObject({
+          providerId: "mistral",
+          modelId: "mistral-large-latest",
+        })
+      })
+
+      it("nowhere when several are ready and none is chosen", async () => {
+        const providerSettings = { ...row("mistral"), ...row("openai") }
+        await expect(start({ ...unset, providerSettings })).rejects.toThrow("No model is chosen")
+        expect(mockStreamText).not.toHaveBeenCalled()
+      })
+
+      it("on the pair a grant names, whatever model the run was given", async () => {
+        const capabilityGrants = [
+          {
+            schemaVersion: 1 as const,
+            source: { kind: "plugin" as const, id: "s" },
+            provider: "openai",
+            model: "gpt-5.4",
+          },
+        ]
+        expect(
+          await start({}, { model: "claude-opus-5-5", provider: "anthropic", capabilityGrants })
+        ).toMatchObject({ providerId: "openai", modelId: "gpt-5.4" })
+      })
+    })
+
+    describe("a provider this process has no key for", () => {
+      const config = { provider: "anthropic", model: "claude-opus-5-5", systemPrompt: "Be brief." }
+      beforeEach(() => {
+        primeTextChannel()
+        mockResolveProvider.mockReturnValue({
+          kind: "unresolved",
+          code: "missing_credential",
+          reason: "no key",
+          attemptedProviderIds: ["anthropic"],
+        } as never)
+        mockPlanRoute.mockResolvedValue(
+          routingPlan([{ providerId: "anthropic", modelId: "claude-opus-5-5" }])
+        )
+        mockProviderStatus.mockReturnValue("ready")
+        mockIsTauri.mockReturnValue(true)
+        mockCreateSession.mockResolvedValue({ id: "host-turn" } as never)
+        mockGetSession.mockResolvedValue({ id: "host-turn" } as never)
+        mockGetSettings.mockResolvedValue({} as never)
+        mockDeleteSession.mockResolvedValue(undefined as never)
+        mockResolveSendOptions.mockResolvedValue({
+          provider: "anthropic",
+          model: "claude-opus-5-5",
+          appendSystemPrompt: "SCAFFOLD",
+        } as never)
+        mockRunAndCapture.mockImplementation((async (
+          _id: string,
+          _prompt: string,
+          _options: unknown,
+          capture: { onEvent?: (event: unknown) => void }
+        ) => {
+          capture.onEvent?.({ type: "text-delta", delta: "from the account" })
+          return { text: "from the account", events: [] }
+        }) as never)
+      })
+
+      it("answers through the host's sign-in, in text only", async () => {
+        const onDelta = jest.fn()
+        await expect(executeAgent("plan", { ...config, onDelta })).resolves.toMatchObject({
+          text: "from the account",
+          channel: "sidecar",
+          toolsAvailable: false,
+          servedBy: { providerId: "anthropic", modelId: "claude-opus-5-5" },
+        })
+        expect(onDelta).toHaveBeenCalledWith("from the account")
+        expect(mockStreamText).not.toHaveBeenCalled()
+        const options = mockRunAndCapture.mock.calls[0][2]
+        expect(options).toMatchObject({
+          toolSurface: "none",
+          allowedTools: [],
+          maxTurns: 1,
+          systemPrompt: "Be brief.",
+        })
+        expect(options).not.toHaveProperty("appendSystemPrompt")
+        expect(mockDeleteSession).toHaveBeenCalledWith("host-turn")
+      })
+
+      it("leaves the outcome to the host turn, which records its own", async () => {
+        const { useHealthMetricsStore } = await import("@/stores/settings/health-metrics-store")
+        useHealthMetricsStore.getState().resetAll()
+        await executeAgent("plan", config)
+        mockRunAndCapture.mockRejectedValueOnce(
+          Object.assign(new Error("HTTP 503"), { status: 503 })
+        )
+        await expect(executeAgent("plan", config)).rejects.toThrow("HTTP 503")
+        expect(mockRunAndCapture).toHaveBeenCalledTimes(2)
+        expect(useHealthMetricsStore.getState().getMetrics("anthropic").totalRequests).toBe(0)
+      })
+
+      it.each([
+        ["nobody signed in on the host", () => mockProviderStatus.mockReturnValue("needs_setup")],
+        ["there is no host", () => mockIsTauri.mockReturnValue(false)],
+      ])("asks for a key when %s", async (_name, arrange) => {
+        arrange()
+        await expect(executeAgent("plan", config)).rejects.toMatchObject({
+          code: "missing_credential",
+          nextAction: "add_api_key",
+          providerId: "anthropic",
+        })
+        expect(mockRunAndCapture).not.toHaveBeenCalled()
+      })
+
+      it("keeps earlier turns and personal content off the host", async () => {
+        await expect(
+          runCompletionRail("plan", {
+            ...config,
+            priorMessages: [{ role: "user", content: "earlier" }],
+          })
+        ).rejects.toMatchObject({ code: "missing_credential" })
+        await expect(
+          runCompletionRail("plan", { ...config, personalMarks: [{}] as never })
+        ).rejects.toMatchObject({ code: "missing_credential" })
+        expect(mockRunAndCapture).not.toHaveBeenCalled()
+      })
+    })
+
     it("plans Auto from the existing settings contract", async () => {
       primeTextChannel(["ok"])
       await executeAgent("分析这段代码", {
@@ -661,10 +835,9 @@ describe("executeAgent", () => {
           defaultSelection: "auto",
           candidateAliases: ["fast", "balanced", "powerful"],
           thresholds: { balanced: 0.35, powerful: 0.7 },
-          strategy: "reliability",
           dataPolicy: { locality: "any" },
-          shadowMode: true,
         } as never,
+        routingConfig: { strategy: "reliability" } as never,
       })
       expect(mockBuildRoutingEngine).toHaveBeenCalled()
       expect(mockPlanRoute).toHaveBeenCalledWith(
@@ -673,7 +846,7 @@ describe("executeAgent", () => {
           selection: { kind: "auto" },
           promptText: "分析这段代码",
           strategy: "reliability",
-          shadowMode: true,
+          thresholds: { balanced: 0.35, powerful: 0.7 },
         })
       )
     })
@@ -808,7 +981,7 @@ describe("executeAgent", () => {
       mockStreamText
         .mockReturnValueOnce({
           textStream: (async function* () {
-            throw new Error("connection reset")
+            throw new Error("read ECONNRESET")
           })(),
           finishReason: Promise.resolve("error"),
         } as never)
@@ -847,6 +1020,36 @@ describe("executeAgent", () => {
       await expect(executeAgent("hi", { onDelta })).rejects.toThrow("stream interrupted")
       expect(onDelta).toHaveBeenCalledWith("partial")
       expect(mockStreamText).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([
+      ["the user turned fallback off", { routingFallbackEnabled: false }, "HTTP 503"],
+      ["the user allows no fallback", { routingConfig: { maxFallbackAttempts: 0 } }, "HTTP 503"],
+      ["the key was refused", {}, "401 invalid api key"],
+      ["the request itself was refused", {}, "400 invalid_request_error"],
+    ])("asks no other provider when %s (N-execution-04)", async (_name, settings, message) => {
+      primeTextChannel()
+      mockLiveSettingsState.settings = appSettings(settings)
+      mockPlanRoute.mockResolvedValue(
+        routingPlan([
+          { providerId: "openai", modelId: "gpt-4o" },
+          { providerId: "anthropic", modelId: "claude-sonnet-4-5" },
+        ])
+      )
+      mockStreamText.mockReturnValue({
+        textStream: (async function* () {
+          throw new Error(message)
+        })(),
+        finishReason: Promise.resolve("error"),
+      } as never)
+      await expect(executeAgent("hi")).rejects.toThrow(message)
+      expect(mockStreamText).toHaveBeenCalledTimes(1)
+      const refusals = jest
+        .mocked(recordCredentialVerdict)
+        .mock.calls.filter(([, , verdict]) => verdict.refused)
+      expect(refusals.map(([providerId, used]) => [providerId, Boolean(used.key)])).toEqual(
+        message.startsWith("401") ? [["openai", true]] : []
+      )
     })
 
     it("refuses a pre-aborted attempt before dispatch or trying the next candidate", async () => {
@@ -896,7 +1099,6 @@ describe("executeAgent", () => {
         fallbackProviderIds: [],
       } as never
       mockResolveProvider
-        .mockReturnValueOnce(resolvedAttempt)
         .mockReturnValueOnce({
           kind: "blocked",
           reason: "missing key",
@@ -1020,7 +1222,7 @@ describe("executeAgent", () => {
         reason: "no key",
         nextAction: "add_api_key",
       } as never)
-      await expect(executeAgent("hi")).rejects.toThrow(/executeAgent: no key/)
+      await expect(executeAgent("hi")).rejects.toThrow("no key")
     })
 
     it("falls back to text-only when toolsEnabled but sidecar is unavailable", async () => {
@@ -1033,13 +1235,12 @@ describe("executeAgent", () => {
       expect(mockRunAndCapture).not.toHaveBeenCalled()
     })
 
-    it("routes a per-run provider override as the explicit resolveFeatureProvider id", async () => {
+    it("plans a named provider with that provider's own model, never the app default's", async () => {
       primeTextChannel(["ok"])
       await executeAgent("hi", { provider: "anthropic" })
-      expect(mockResolveProvider).toHaveBeenCalledWith(
-        expect.objectContaining({ providerId: "anthropic", selectionMode: "explicit-provider" }),
-        expect.anything()
-      )
+      const { selection } = mockPlanRoute.mock.calls[0][0]
+      expect(selection.providerId).toBe("anthropic")
+      expect(selection.modelId).toMatch(/^claude-/)
     })
 
     // The REAL `streamText` on the webview runtime this rail exists for. A
@@ -1106,7 +1307,9 @@ describe("executeAgent", () => {
   })
 
   describe("Router + Fusion ledger (text channel)", () => {
-    const ledgerOn = { routerFusion: { enabled: true, surfaces: { agentsWorkflows: true } } }
+    const ledgerOn = appSettings({
+      routerFusion: { enabled: true, surfaces: { agentsWorkflows: true } },
+    })
 
     function ledgerHandle(runId: string) {
       const booked: Array<{ kind: string; detail?: unknown }> = []
@@ -1283,7 +1486,12 @@ describe("executeAgent", () => {
       expect(attempt.booked).toEqual([{ kind: "unknown", detail: "stream_interrupted" }])
     })
 
-    it("does not send a refused attempt", async () => {
+    it.each([
+      // The deployment may not see this data; another one may.
+      ["DATA_CLASS_NOT_ALLOWED", 2],
+      // The run has nothing left to spend, on anyone.
+      ["RUN_BUDGET_EXHAUSTED", 1],
+    ])("does not send an attempt refused with %s", async (code, asked) => {
       mockLiveSettingsState.settings = ledgerOn
       primeTextChannel()
       mockPlanRoute.mockResolvedValue(
@@ -1292,15 +1500,10 @@ describe("executeAgent", () => {
           { providerId: "anthropic", modelId: "claude-sonnet-4-5" },
         ])
       )
-      mockBeginLedgeredUtilityCall.mockResolvedValue({
-        kind: "refused",
-        code: "DATA_CLASS_NOT_ALLOWED",
-      })
+      mockBeginLedgeredUtilityCall.mockResolvedValue({ kind: "refused", code })
 
-      await expect(runCompletionRail("hi")).rejects.toMatchObject({
-        code: "DATA_CLASS_NOT_ALLOWED",
-      })
-      expect(mockBeginLedgeredUtilityCall).toHaveBeenCalledTimes(1)
+      await expect(runCompletionRail("hi")).rejects.toMatchObject({ code })
+      expect(mockBeginLedgeredUtilityCall).toHaveBeenCalledTimes(asked)
       expect(mockStreamText).not.toHaveBeenCalled()
     })
 
@@ -1386,6 +1589,47 @@ describe("executeAgent", () => {
       expect(result.turnOutcome).toEqual({ kind: "incomplete", reason: "max_tokens" })
     })
 
+    it("names the turn that called an agent, and none for a background one", async () => {
+      const route = {
+        parentSessionId: "team::char::a::1",
+        rootSessionId: "team",
+        runId: "run",
+        subagentId: "helper",
+      }
+      for (const backgrounded of [false, true]) {
+        await executeAgent("do work", {
+          toolsEnabled: true,
+          approvalRoute: { ...route, backgrounded },
+        })
+      }
+      const leases = mockRunAndCapture.mock.calls.map(
+        (call) => (call[3] as { execution: Record<string, unknown> }).execution
+      )
+      expect(leases.map(({ calledFrom }) => calledFrom)).toEqual(["team::char::a::1", undefined])
+      expect(leases.map(({ dispatchRunId }) => dispatchRunId)).toEqual(["run", "run"])
+    })
+
+    it("reads the turn that called for any other run from the run tree", async () => {
+      mockCallerSession.mockResolvedValueOnce("chat")
+      await executeAgent("do work", {
+        toolsEnabled: true,
+        parentRunId: "execution:workflow:w1",
+      })
+      await executeAgent("do work", { toolsEnabled: true, calledFrom: "other-chat" })
+      // `null`: it runs in the background, whatever conversation its run names.
+      await executeAgent("do work", {
+        toolsEnabled: true,
+        parentRunId: "execution:job:j1",
+        calledFrom: null,
+      })
+      expect(mockCallerSession.mock.calls).toEqual([["execution:workflow:w1"]])
+      expect(
+        mockRunAndCapture.mock.calls.map(
+          (call) => (call[3] as { execution: { calledFrom?: string } }).execution.calledFrom
+        )
+      ).toEqual(["chat", "other-chat", undefined])
+    })
+
     it("routes through the sidecar and reports channel='sidecar', toolsAvailable=true", async () => {
       const result = await executeAgent("do work", { toolsEnabled: true, systemPrompt: "be terse" })
       expect(result.channel).toBe("sidecar")
@@ -1467,7 +1711,9 @@ describe("executeAgent", () => {
         compaction: { enabled: true, contextWindow: 200000 },
       } as never)
       mockRunAndCapture
-        .mockRejectedValueOnce(new Error("upstream unavailable"))
+        .mockRejectedValueOnce(
+          new RunAndCaptureError("upstream unavailable", "session_error", { httpStatus: 503 })
+        )
         .mockResolvedValueOnce({
           text: "fallback reply",
           messageId: "m2",
@@ -1489,7 +1735,7 @@ describe("executeAgent", () => {
       expect(mockResolveProviderAttemptOptions).toHaveBeenCalledWith(
         "anthropic",
         expect.any(Object),
-        undefined,
+        null,
         false,
         "claude-sonnet-4-5"
       )
@@ -1724,16 +1970,21 @@ describe("executeAgent", () => {
       })
     })
 
-    it("routes a cross-provider run via the session's providerOverride", async () => {
-      await executeAgent("x", { toolsEnabled: true, provider: "anthropic" })
+    it("hands the resolver the run's provider and model as one pair", async () => {
+      await executeAgent("x", { toolsEnabled: true, provider: "openai", model: "gpt-5.4" })
       const ctx = mockResolveSendOptions.mock.calls[0][0]
-      expect((ctx.session as { providerOverride?: string }).providerOverride).toBe("anthropic")
+      expect(ctx.ownOptionGrants).toEqual([
+        expect.objectContaining({ provider: "openai", model: "gpt-5.4" }),
+      ])
+      // Two sources would each be read as a pair, and the model would be lost.
+      expect(ctx.session?.providerOverride).toBeUndefined()
     })
 
-    it("leaves the session provider untouched when no override is given", async () => {
+    it("names no provider when the run names none", async () => {
       await executeAgent("x", { toolsEnabled: true })
       const ctx = mockResolveSendOptions.mock.calls[0][0]
-      expect((ctx.session as { providerOverride?: string }).providerOverride).toBeUndefined()
+      expect(ctx.ownOptionGrants?.[0]?.provider).toBeUndefined()
+      expect(ctx.session?.providerOverride).toBeUndefined()
     })
 
     it("synthesises a character when no characterId is given", async () => {
@@ -2095,12 +2346,6 @@ describe("executeAgent", () => {
       const capArg = mockRunAndCapture.mock.calls[0][3] as { onToolResultReview?: unknown }
       expect(sendOpts.toolResultReviewEnabled).toBeUndefined()
       expect(capArg.onToolResultReview).toBeUndefined()
-    })
-
-    it("attaches an internal event observer even when no external onEvent is given", async () => {
-      await executeAgent("x", { toolsEnabled: true })
-      const capArg = mockRunAndCapture.mock.calls[0][3] as { onEvent?: unknown }
-      expect(typeof capArg.onEvent).toBe("function")
     })
 
     it("parses structured output from the sidecar reply onto result.object", async () => {

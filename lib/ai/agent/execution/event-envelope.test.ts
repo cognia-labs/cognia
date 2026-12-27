@@ -1,3 +1,4 @@
+import SDK_SURFACE from "@/protocol/agent-sdk-surface.json"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
@@ -369,4 +370,22 @@ it("reads a canonical usage block in the sidecar's snake_case shape as UsageInfo
       partial: true,
     })
   ).toEqual({ type: "usage", usage: { estimatedThinkingTokens: 5 }, partial: true })
+})
+
+describe("canonical events and the SDK surface manifest", () => {
+  it("carries a kind for every SDK message the surface manifest declares", () => {
+    // The 39-member union projects onto this vocabulary. `check:sdk-surface`
+    // verifies the manifest against the installed `sdk.d.ts`; this verifies the
+    // other end of the same claim — that every kind the manifest promises
+    // actually exists in the contract.
+    const declared = new Set(
+      Object.values(
+        SDK_SURFACE.surface.messages as Record<string, { canonical?: string[] }>
+      ).flatMap((entry) => entry.canonical ?? [])
+    )
+    expect(declared.size).toBeGreaterThan(0)
+    for (const kind of declared) {
+      expect(isKnownCanonicalAgentEventKind(kind)).toBe(true)
+    }
+  })
 })

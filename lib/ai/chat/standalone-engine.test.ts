@@ -19,8 +19,9 @@ import { makeUserMessage } from "@/lib/chat/sdk-message-adapter"
 
 import { resolveProviderAttemptOptions } from "@/lib/ai/providers/provider-attempt-options"
 import { handleRouterFusionSidecarFrame } from "@/lib/router-fusion/gate/chat-events"
+import { isTurnOutcomeClaimed } from "@/lib/usage/claimed-turn-usage"
 import { resolveStandaloneProvider } from "./resolve-standalone-provider"
-import { providerHttpMetaOf, runStandaloneTurn } from "./standalone-engine"
+import { runStandaloneTurn as runEngineTurn } from "./standalone-engine"
 import {
   registerInterceptor,
   __resetInterceptorRegistryForTesting,
@@ -30,6 +31,7 @@ import type { AgentTraceSpan } from "@cognia/agent-trace"
 import { setAgentTraceWriter } from "@cognia/agent-trace/emitter"
 
 jest.mock("@/lib/ai/providers/provider-attempt-options", () => ({
+  ...jest.requireActual("@/lib/ai/providers/provider-attempt-options"),
   resolveProviderAttemptOptions: jest.fn(),
   applyProviderAttemptLimits: jest.fn(({ modelParams, provider }) => ({
     modelParams,
@@ -75,7 +77,14 @@ jest.mock("@/lib/ai/finish-reason-retry", () => ({
 }))
 const mockRecordProviderOutcome = jest.fn()
 jest.mock("@/lib/claude/provider-telemetry", () => ({
-  recordProviderOutcome: (...args: unknown[]) => mockRecordProviderOutcome(...args),
+  beginProviderAttempt: (identity: object) => ({
+    succeeded: (usage: unknown) => mockRecordProviderOutcome({ ...identity, ok: true, usage }),
+    failed: (failure: { kind: string }) => {
+      if (failure.kind === "provider") {
+        mockRecordProviderOutcome({ ...identity, ok: false, ...failure })
+      }
+    },
+  }),
 }))
 
 /** A turn that ran to its end: its `session_ended` carries the `result`. */
@@ -95,6 +104,10 @@ jest.mock("@cognia/redact", () => ({
       ? false
       : mockPiiSafe,
 }))
+
+/** Every turn names its provider (`resolveSendOptions`). */
+const runStandaloneTurn: typeof runEngineTurn = (turn) =>
+  runEngineTurn({ ...turn, sendOptions: { provider: "anthropic", ...turn.sendOptions } })
 
 const mockResolve = resolveStandaloneProvider as jest.MockedFunction<
   typeof resolveStandaloneProvider
@@ -175,6 +188,12 @@ beforeEach(() => {
   __resetInterceptorRegistryForTesting()
   jest.clearAllMocks()
   mockResolve.mockImplementation((_settings, _provider, account) => ({ ...resolved, ...account }))
+  jest.mocked(resolveProviderAttemptOptions).mockImplementation(async (id) => ({
+    providerCredentials: {
+      apiKey: `${id}-key`,
+      protocol: id === "openai" ? "openai" : "anthropic",
+    },
+  }))
   mockPiiSafe = true
   mockPiiPrivateToken = undefined
 })
@@ -484,7 +503,7 @@ describe("runStandaloneTurn", () => {
       expect(resolveProviderAttemptOptions).toHaveBeenCalledWith(
         "openai",
         mockSettings,
-        undefined,
+        null,
         false,
         "gpt-5.6"
       )
@@ -710,7 +729,8 @@ describe("runStandaloneTurn", () => {
   })
   it("uses this attempt's selected account, generation parameters and tighter turn limit", async () => {
     const stream = jest.fn(fakeStream([{ type: "text-delta", text: "ok" }]))
-    const providerOptions = { anthropic: { effort: "low" } }
+    const openrouter = { provider: { order: ["azure"] } }
+    const providerOptions = { anthropic: { effort: "low" }, openrouter }
     await run({
       sendOptions: {
         provider: "anthropic",
@@ -740,7 +760,7 @@ describe("runStandaloneTurn", () => {
         baseURL: "https://selected.invalid",
         headers: { "X-Slot": "two" },
       }),
-      expect.anything()
+      expect.objectContaining({ openRouterBody: openrouter })
     )
   })
 
@@ -1109,6 +1129,7 @@ describe("runStandaloneTurn", () => {
       sendOptions: {
         provider: "anthropic",
         model: "claude-sonnet-4-6",
+        turnId: "t1",
         routingPlan: routingPlan(),
         traceId: "a".repeat(32),
         spanId: "b".repeat(16),
@@ -1117,23 +1138,72 @@ describe("runStandaloneTurn", () => {
     })
     await promise
 
-    // The first candidate's failure is recorded against it, with its own status.
-    expect(mockRecordProviderOutcome).toHaveBeenCalledTimes(1)
-    expect(mockRecordProviderOutcome.mock.calls[0]![0]).toMatchObject({
-      providerId: "anthropic",
-      modelId: "claude-sonnet-4-6",
-      ok: false,
-      httpStatus: 429,
-      sessionId: "s1",
-      traceId: "a".repeat(32),
-      parentSpanId: "b".repeat(16),
-    })
+    // Each candidate's outcome is recorded against it, once.
+    expect(mockRecordProviderOutcome.mock.calls).toEqual([
+      [
+        expect.objectContaining({
+          providerId: "anthropic",
+          modelId: "claude-sonnet-4-6",
+          ok: false,
+          httpStatus: 429,
+          sessionId: "s1",
+          traceId: "a".repeat(32),
+          parentSpanId: "b".repeat(16),
+        }),
+      ],
+      [expect.objectContaining({ providerId: "openai", modelId: "gpt-5.6", ok: true })],
+    ])
+    // The renderer leaves the turn's outcome to the engine.
+    expect(isTurnOutcomeClaimed("s1", "t1")).toBe(true)
     // The result names who actually served the turn.
     const result = events
       .filter((e) => e.type === "event")
       .map((e) => (e as { event: Record<string, unknown> }).event)
       .find((e) => e.type === "result")
-    expect(result?.served_by).toEqual({ provider_id: "openai", model_id: "gpt-5.6" })
+    expect(result?.served_by).toEqual({
+      provider_id: "openai",
+      model_id: "gpt-5.6",
+      fallback_attempts: 1,
+      fallback_reason: "fallback-transient:rate-limit",
+    })
+  })
+
+  it("takes a prompt that is too long to the mapping's own list for it", async () => {
+    mockResolve.mockImplementation((_settings, providerId, account) => ({
+      ...resolved,
+      providerId: providerId!,
+      ...account,
+    }))
+    const impl = jest
+      .fn()
+      .mockImplementationOnce(() => {
+        throw new Error("prompt is too long: 210000 tokens > 200000 maximum")
+      })
+      .mockImplementationOnce(fakeStream([{ type: "text-delta", text: "read it all" }]))
+    const { events, promise } = run({
+      sendOptions: {
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+        routingPlan: {
+          ...routingPlan(),
+          specialFallbacks: {
+            contextWindowExceeded: [{ providerId: "google", modelId: "long-context" }],
+          },
+        },
+      } as SendOptions,
+      streamTextImpl: impl as never,
+    })
+    await promise
+    expect(mockResolve.mock.calls.map((call) => call[1])).toEqual(["anthropic", "google"])
+    expect(events.at(-1)).toMatchObject({
+      result: {
+        served_by: {
+          provider_id: "google",
+          model_id: "long-context",
+          fallback_reason: "fallback-context",
+        },
+      },
+    })
   })
 
   it("ends a Stop mid-stream as a stop, never as a finished answer (F03)", async () => {
@@ -1962,44 +2032,6 @@ describe("runStandaloneTurn with the real AI SDK stream (webview runtime)", () =
   })
 })
 
-describe("providerHttpMetaOf", () => {
-  it("reads statusCode, then status, through RetryError.lastError and Error.cause", () => {
-    expect(providerHttpMetaOf({ statusCode: 429 })).toEqual({ httpStatus: 429 })
-    expect(providerHttpMetaOf({ status: 503 })).toEqual({ httpStatus: 503 })
-    expect(providerHttpMetaOf({ lastError: { statusCode: 401 } })).toEqual({ httpStatus: 401 })
-    expect(providerHttpMetaOf(new Error("wrapped", { cause: { statusCode: 403 } }))).toEqual({
-      httpStatus: 403,
-    })
-  })
-
-  it("parses Retry-After as seconds or an HTTP date, case-insensitively", () => {
-    const now = () => Date.parse("2026-09-30T00:00:00Z")
-    expect(
-      providerHttpMetaOf({ statusCode: 429, responseHeaders: { "retry-after": "1.5" } }, now)
-    ).toEqual({ httpStatus: 429, retryAfterMs: 1500 })
-    expect(
-      providerHttpMetaOf(
-        { statusCode: 429, responseHeaders: { "Retry-After": "Wed, 30 Sep 2026 00:00:10 GMT" } },
-        now
-      )
-    ).toEqual({ httpStatus: 429, retryAfterMs: 10_000 })
-    expect(
-      providerHttpMetaOf({ statusCode: 429, responseHeaders: { "retry-after": "soon" } }, now)
-    ).toEqual({ httpStatus: 429 })
-  })
-
-  it("returns nothing for a non-error status, a cycle, or a plain value", () => {
-    expect(providerHttpMetaOf({ statusCode: 200 })).toEqual({})
-    const cyclic: { cause?: unknown } = {}
-    cyclic.cause = cyclic
-    expect(providerHttpMetaOf(cyclic)).toEqual({})
-    expect(providerHttpMetaOf("401")).toEqual({})
-    expect(providerHttpMetaOf(undefined)).toEqual({})
-  })
-})
-
-// F05: each model call of a standalone turn is a span under the turn root,
-// naming the candidate it went to.
 describe("runStandaloneTurn model-call spans", () => {
   const TRACE = { traceId: "a".repeat(32), spanId: "b".repeat(16) }
   let spans: AgentTraceSpan[] = []
@@ -2044,7 +2076,7 @@ describe("runStandaloneTurn model-call spans", () => {
     }).promise
 
     // The failed first candidate is the provider outcome's span, not a call span too.
-    expect(mockRecordProviderOutcome).toHaveBeenCalledTimes(1)
+    expect(mockRecordProviderOutcome).toHaveBeenCalledTimes(2)
     expect(chats()).toHaveLength(2)
     for (const span of chats()) {
       expect(span).toMatchObject({

@@ -66,6 +66,17 @@ describe("refreshExpiringOAuthCredentials", () => {
     expect(refresh).not.toHaveBeenCalled()
   })
 
+  it("never puts a renewed vendor key over what the row holds for another server", async () => {
+    const refresh = jest.fn()
+    const h = harness({ openrouter: row({ baseURL: "https://relay.test/v1" }) }, refresh)
+    expect((await refreshExpiringOAuthCredentials(h.deps))[0]).toMatchObject({
+      status: "skipped",
+      reason: "other-address",
+    })
+    expect(refresh).not.toHaveBeenCalled()
+    expect(h.written).toEqual([])
+  })
+
   it("ignores a provider whose key did not come from an OAuth login", async () => {
     const refresh = jest.fn()
     const h = harness({ acme: row({ oauthConnected: false }) }, refresh)

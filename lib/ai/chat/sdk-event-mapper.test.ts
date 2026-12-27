@@ -176,6 +176,19 @@ describe("createSdkEventMapper", () => {
     ).find((msg) => msg.type === "result")
     expect(served).toMatchObject({ served_by: { provider_id: "openai", model_id: "gpt-5.6" } })
     expect(servedRouteOfResult(served)).toEqual({ providerId: "openai", modelId: "gpt-5.6" })
+    m.reset()
+    const moved = m.finish({
+      servedBy: {
+        providerId: "openai",
+        modelId: "gpt-5.6",
+        fallback: { attempts: 2, reason: "fallback-transient:network" },
+      },
+    }) as AnyMsg[]
+    expect(servedRouteOfResult(moved.find((msg) => msg.type === "result"))).toEqual({
+      providerId: "openai",
+      modelId: "gpt-5.6",
+      fallback: { attempts: 2, reason: "fallback-transient:network" },
+    })
     expect(servedRouteOfResult({ served_by: { provider_id: "", model_id: "x" } })).toBeUndefined()
     expect(servedRouteOfResult(null)).toBeUndefined()
   })
@@ -1033,6 +1046,24 @@ describe("createSdkEventMapper", () => {
       (b) => b.type === "text"
     )!
     expect(textBlock.text).toBe("turn-two")
+  })
+
+  it("extracts context_input_tokens and context_tokens from snake_case finish-step usage", () => {
+    const m = createSdkEventMapper(ctx)
+    m.handle({
+      type: "finish-step",
+      usage: {
+        input_tokens: 100,
+        output_tokens: 25,
+        cacheReadInputTokens: 400,
+      } as never,
+    })
+    const out = m.finish({ usage: { inputTokens: 500, outputTokens: 25 } }) as AnyMsg[]
+    const result = out.find((x) => x.type === "result")!
+    expect(result.usage).toMatchObject({
+      context_input_tokens: 500,
+      context_tokens: 525,
+    })
   })
 })
 

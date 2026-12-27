@@ -488,6 +488,18 @@ describe("anthropicProviderKeyEnv", () => {
     })
   })
 
+  it("rotates a pool the way a direct call does", () => {
+    const env = (row: object) =>
+      anthropicProviderKeyEnv({
+        providerSettings: { anthropic: { providerId: "anthropic", ...row } },
+      } as never)?.ANTHROPIC_API_KEY
+    const pool = { apiKey: "FAKE-1", apiKeys: ["FAKE-1", "FAKE-2"], apiKeyRotationEnabled: true }
+    expect(env({ ...pool, currentKeyIndex: 0 })).toBe("FAKE-2")
+    expect(env({ ...pool, currentKeyIndex: 1 })).toBe("FAKE-1")
+    // A pool alone is a key too, with rotation off as well.
+    expect(env({ apiKeys: ["FAKE-1", "FAKE-2"] })).toBe("FAKE-1")
+  })
+
   it("has nothing for a provider that is off or keyless", () => {
     expect(anthropicProviderKeyEnv(null)).toBeNull()
     expect(
@@ -547,8 +559,7 @@ describe("hasClaudeCodeKey", () => {
   })
 
   it("does not count a key Claude Code never receives", () => {
-    // The legacy slot without an active CC Switch relay stays in the sidecar
-    // process, whose credentials the Claude Code process does not inherit.
+    // The top-level slot is a CC Switch relay's, and none is active.
     expect(hasClaudeCodeKey({ apiKey: "sk-legacy" } as never)).toBe(false)
     expect(hasClaudeCodeKey(null)).toBe(false)
   })

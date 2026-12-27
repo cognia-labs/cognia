@@ -1359,23 +1359,37 @@ describe("Host model role persistence", () => {
     const created = await createHostExternalAgentConfig({ config: source }, ready)
     expect(created.config.process?.env).toEqual(inline("cognia"))
     expect(created.config.modelRoles).toBeUndefined()
+    const other = await createHostExternalAgentConfig(
+      { config: { ...source, process: { ...source.process!, env: inline("other") } } },
+      ready
+    )
+    expect(other.config.process?.env).toEqual(inline("other"))
+    const changed = await updateHostExternalAgentConfig(
+      {
+        configId: created.configId,
+        expectedRevision: created.revision,
+        patch: { process: { ...source.process!, env: inline("other") } },
+      },
+      ready
+    )
+    expect(changed.config.process?.env).toEqual(inline("other"))
     await expect(
       createHostExternalAgentConfig(
-        { config: { ...source, process: { ...source.process!, env: inline("other") } } },
+        { config: { ...source, process: { ...source.process!, env: inline("") } } },
         ready
       )
-    ).rejects.toThrow("cross-provider-unsupported")
+    ).rejects.toThrow("Invalid Cognia model OpenCode subagent model reference")
     await expect(
       updateHostExternalAgentConfig(
         {
           configId: created.configId,
-          expectedRevision: created.revision,
-          patch: { process: { ...source.process!, env: inline("other") } },
+          expectedRevision: changed.revision,
+          patch: { process: { ...source.process!, env: inline("") } },
         },
         ready
       )
-    ).rejects.toThrow("cross-provider-unsupported")
-    expect((await getHostExternalAgentConfig(created.configId))?.revision).toBe(created.revision)
+    ).rejects.toThrow("Invalid Cognia model OpenCode subagent model reference")
+    expect((await getHostExternalAgentConfig(created.configId))?.revision).toBe(changed.revision)
   })
   const modelRoles = {
     version: 1 as const,
@@ -1425,7 +1439,34 @@ describe("Host model role persistence", () => {
     )
     expect(native.config.modelRoles).toBeUndefined()
   })
-  it("refuses malformed, unsupported, cross-provider and cross-account selections before writing", async () => {
+  it.each([
+    { providerId: "other", modelId: "child" },
+    { providerId: "p", modelId: "child", accountId: "other" },
+  ])("persists the gateway role binding on create and patch: %j", async (binding) => {
+    const selection = {
+      version: 1 as const,
+      slots: { "subagent.default": { kind: "cognia" as const, binding } },
+    }
+    const created = await createHostExternalAgentConfig(
+      { config: { ...bound(), modelRoles: selection } },
+      ready
+    )
+    expect(created.config.modelRoles).toEqual(selection)
+    const initial = await createHostExternalAgentConfig({ config: bound() }, ready)
+    await updateHostExternalAgentConfig(
+      {
+        configId: initial.configId,
+        expectedRevision: initial.revision,
+        patch: { modelRoles: selection },
+      },
+      ready
+    )
+    expect((await getHostExternalAgentConfig(initial.configId))?.config.modelRoles).toEqual(
+      selection
+    )
+  })
+
+  it("refuses malformed and unsupported selections before writing", async () => {
     const created = await createHostExternalAgentConfig({ config: bound() }, ready)
     for (const invalid of [
       { version: 999, slots: {} },
@@ -1434,7 +1475,7 @@ describe("Host model role persistence", () => {
         version: 1,
         slots: {
           "subagent.default": {
-            kind: "cognia",
+            kind: "inherit-primary",
             binding: { providerId: "other", modelId: "child" },
           },
         },
@@ -1445,6 +1486,7 @@ describe("Host model role persistence", () => {
           "subagent.default": {
             kind: "cognia",
             binding: { providerId: "p", modelId: "child", accountId: "other" },
+            reasoningEffort: "invalid",
           },
         },
       },
@@ -1541,18 +1583,23 @@ it("rechecks Pi plugin availability and explicit models on save and rejects remo
         ready
       )
     ).rejects.toThrow(/unsupported-slot/)
+    let reviewer = "other/review"
     detect.mockImplementation(async (input) => ({
       ...input,
       metadata: {
         cogniaPiSubagents: {
           family: "nico",
           version: "0.80.0",
-          agents: { reviewer: { model: "other/review" } },
+          agents: { reviewer: { model: reviewer } },
         },
       },
     }))
+    const other = await createHostExternalAgentConfig({ config: source }, ready)
+    expect(other.config.modelRoles).toEqual(source.modelRoles)
+    expect(other.config.metadata?.cogniaPiSubagents).toBeUndefined()
+    reviewer = "other/"
     await expect(createHostExternalAgentConfig({ config: source }, ready)).rejects.toThrow(
-      /cross-provider/
+      "Invalid Pi subagent model reference"
     )
     expect((await getHostExternalAgentConfig(created.configId))?.revision).toBe(created.revision)
   } finally {

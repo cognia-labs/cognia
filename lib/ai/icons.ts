@@ -12,39 +12,6 @@ export {
 } from "@cognia/provider-types/provider-icons"
 
 // ============================================================================
-// Model → Provider Resolution
-// ============================================================================
-
-/**
- * Model ID prefix patterns mapped to provider IDs.
- * Used to infer provider from model ID when provider is unknown.
- */
-const MODEL_PROVIDER_PATTERNS: Array<{ pattern: RegExp; provider: string }> = [
-  { pattern: /^(gpt-|o1-|o3-|dall-e|text-|whisper|tts-)/i, provider: "openai" },
-  { pattern: /^(claude-)/i, provider: "anthropic" },
-  { pattern: /^(gemini-|gemma)/i, provider: "google" },
-  { pattern: /^(deepseek-)/i, provider: "deepseek" },
-  { pattern: /^(grok-)/i, provider: "xai" },
-  { pattern: /^(mistral-|mixtral|codestral|pixtral|ministral)/i, provider: "mistral" },
-  { pattern: /^(llama-|llama3|meta-llama)/i, provider: "meta" },
-  { pattern: /^(command-)/i, provider: "cohere" },
-  { pattern: /^(qwen)/i, provider: "alibaba" },
-]
-
-/**
- * Attempt to resolve the provider from a model ID string.
- * Returns the provider ID or null if unknown.
- */
-export function resolveProviderFromModel(modelId: string): string | null {
-  for (const { pattern, provider } of MODEL_PROVIDER_PATTERNS) {
-    if (pattern.test(modelId)) {
-      return provider
-    }
-  }
-  return null
-}
-
-// ============================================================================
 // Model Display Names
 // ============================================================================
 
@@ -94,5 +61,5 @@ const MODEL_DISPLAY_NAMES: Record<string, string> = {
  * Falls back to the raw model ID if no mapping exists.
  */
 export function getModelDisplayName(modelId: string): string {
-  return MODEL_DISPLAY_NAMES[modelId] || modelId
+  return Object.hasOwn(MODEL_DISPLAY_NAMES, modelId) ? MODEL_DISPLAY_NAMES[modelId] : modelId
 }

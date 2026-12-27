@@ -25,9 +25,17 @@
  * so a configured BYOK key still gets the cheap fast model.
  */
 
-import type { ChatSession, UtilityModelConfig } from "@cognia/agent-config-types"
+import type { ChatSession, SendOptions, UtilityModelConfig } from "@cognia/agent-config-types"
 import type { LlmClient, LlmClientCallOptions } from "@/lib/twin/distill/llm"
 import { capturedTurnUnfinished } from "@/lib/ai/agent/execution/capture-types"
+import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
+import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
+import { BackgroundModelUnavailableError } from "@/lib/ai/background-model"
+import { resolveDerivedDefault } from "@/lib/ai/model-options"
+import { providerAvailabilityContext } from "@/lib/ai/provider-availability"
+import { resolveRoleTierModel } from "@/lib/ai/routing/auto-model-resolution"
+import { mayCogniaPickProvider } from "@/lib/ai/routing/data-policy"
+import { getExecutionBroker } from "@/lib/execution/broker"
 import { isTauri } from "@/lib/tauri"
 import { hasWebCompanionTarget } from "@/lib/platform/web-companion"
 import { useSettingsStore } from "@/stores/settings"
@@ -48,6 +56,11 @@ export interface BuildHeadlessTurnClientArgs {
   override?: UtilityModelConfig
   /** Broker lease label, i.e. what this shows up as in the runs console. */
   label: string
+  /**
+   * A conversation whose running turn waits for the answers, which may then use
+   * its place in a full provider lane.
+   */
+  waitingSessionId?: string
 }
 
 /**
@@ -57,6 +70,20 @@ export interface BuildHeadlessTurnClientArgs {
 export function canRunHeadlessTurn(): boolean {
   return isTauri() || hasWebCompanionTarget()
 }
+
+/**
+ * The clamp that makes a turn answer in text only: no tools, no MCP, no
+ * compaction, nobody to ask. An agent that can reach for Read or Bash here
+ * would work on the request instead of answering it.
+ */
+export const TEXT_ONLY_TURN = {
+  permissionMode: "dontAsk",
+  compaction: { enabled: false },
+  toolSurface: "none",
+  allowedTools: [],
+  mcpServers: {},
+  maxTurns: 1,
+} satisfies Partial<SendOptions>
 
 function mintTurnId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -128,8 +155,56 @@ export async function* deltasFromRunningTotal(
   }
 }
 
+interface TurnTarget {
+  provider: string | undefined
+  model: string | undefined
+  /** The turn keeps the session's agent and account. */
+  ofSession: boolean
+}
+
 /**
- * Build the fallback client, or `null` when no transport can carry a turn.
+ * What the turn starts from, or `null` when the data policy leaves nothing. The
+ * policy binds the session's and the app's provider here, because neither was
+ * named for this feature.
+ */
+function turnTarget(
+  session: ChatSession | null | undefined,
+  override: UtilityModelConfig | undefined
+): TurnTarget | null {
+  const provider = override?.providerOverride?.trim() || undefined
+  const model = override?.model?.trim() || undefined
+  if (provider) {
+    // Do not pair an overridden provider with a session model from a different provider (#24).
+    const ofSession = provider === session?.providerOverride
+    return { provider, model: model ?? (ofSession ? session?.model : undefined), ofSession }
+  }
+  const settings = useSettingsStore.getState().settings
+  const inherited = {
+    provider: session?.providerOverride,
+    model: model ?? session?.model,
+    ofSession: true,
+  }
+  if (!settings) return inherited
+  const selection = resolveEffectiveBuiltInModelSelection({
+    session: { model: inherited.model, providerOverride: inherited.provider },
+    appSettings: settings,
+    ...resolveDerivedDefault(providerAvailabilityContext(settings)),
+  })
+  const agentLane = isExternalAgentProviderId(session?.providerOverride)
+  // Auto applies the policy itself when it routes the turn.
+  if (
+    (selection.autoRequested && !agentLane) ||
+    mayCogniaPickProvider(agentLane ? session!.providerOverride! : selection.provider, settings)
+  ) {
+    return inherited
+  }
+  const allowed = resolveRoleTierModel({ role: "utility", appSettings: settings })
+  return allowed ? { provider: allowed.providerId, model: allowed.modelId, ofSession: false } : null
+}
+
+/**
+ * Build the fallback client, or `null` when no transport can carry a turn or the
+ * data policy leaves no provider for it.
  *
  * `getUsageSnapshot` is intentionally not implemented: usage is already
  * attributed to the turn by the normal execution path. `stream` rides the
@@ -141,21 +216,17 @@ export function buildHeadlessTurnLlmClient({
   session,
   override,
   label,
+  waitingSessionId,
 }: BuildHeadlessTurnClientArgs): LlmClient | null {
   if (!canRunHeadlessTurn()) return null
+  const target = turnTarget(session, override)
+  if (!target) return null
 
-  const overrideProvider = override?.providerOverride?.trim() || undefined
-  const overrideModel = override?.model?.trim() || undefined
-  const sameProviderAsSession = !overrideProvider || overrideProvider === session?.providerOverride
-  const initialProvider = overrideProvider || session?.providerOverride
-  // Do not pair an overridden provider with a session model from a different provider (#24).
-  const initialModel = overrideModel || (sameProviderAsSession ? session?.model : undefined)
-  const keepSessionAccount = Boolean(session?.accountId) && sameProviderAsSession
+  const { ofSession } = target
+  let resolvedProvider = target.provider
+  let resolvedModel = target.model
 
-  let resolvedProvider = initialProvider
-  let resolvedModel = initialModel
-
-  const runTurn = async (
+  const answer = async (
     prompt: string,
     options: LlmClientCallOptions | undefined,
     onPartial?: (accumulatedText: string) => void
@@ -165,6 +236,7 @@ export function buildHeadlessTurnLlmClient({
       import("@/lib/claude/build-options"),
       import("@/lib/ai/agent/execution/run-and-capture"),
     ])
+    const appSettings = useSettingsStore.getState().settings
     // The full resolver, then a clamp — same order as every other
     // programmatic turn in the app. It is what picks the provider, the
     // runtime and the credentials; skipping it would mean re-deriving that
@@ -178,16 +250,27 @@ export function buildHeadlessTurnLlmClient({
     } = await resolveSendOptions({
       session: {
         id: turnSessionId,
-        ...(initialModel ? { model: initialModel } : {}),
-        ...(initialProvider ? { providerOverride: initialProvider } : {}),
-        ...(keepSessionAccount && session?.accountId ? { accountId: session.accountId } : {}),
-        ...(sameProviderAsSession && session?.characterId
-          ? { characterId: session.characterId }
-          : {}),
+        ...(target.model ? { model: target.model } : {}),
+        ...(target.provider ? { providerOverride: target.provider } : {}),
+        ...(ofSession && session?.accountId ? { accountId: session.accountId } : {}),
+        ...(ofSession && session?.characterId ? { characterId: session.characterId } : {}),
       } as unknown as ChatSession,
-      appSettings: useSettingsStore.getState().settings,
+      appSettings,
     })
 
+    // Only the resolver knows the provider the session's agent brings.
+    if (
+      base.provider &&
+      !override?.providerOverride?.trim() &&
+      !mayCogniaPickProvider(base.provider, appSettings)
+    ) {
+      throw new BackgroundModelUnavailableError({
+        kind: "refused",
+        reason: "data-policy",
+        providerId: base.provider,
+        message: `The data policy does not allow provider "${base.provider}" for background work.`,
+      })
+    }
     if (base.provider) resolvedProvider = base.provider
     if (base.model) resolvedModel = base.model
 
@@ -215,18 +298,14 @@ export function buildHeadlessTurnLlmClient({
         ...base,
         ...(options?.system ? { systemPrompt: options.system } : {}),
         ...(modelParams ? { modelParams } : {}),
-        // One shot, no tools, no MCP, no compaction, non-interactive permissions:
-        // the caller wants text back, and an agent that can reach for Read/Bash
-        // here would be answering the draft instead of rewriting it.
-        permissionMode: "dontAsk",
-        compaction: { enabled: false },
-        toolSurface: "none",
-        allowedTools: [],
-        mcpServers: {},
-        maxTurns: 1,
+        ...TEXT_ONLY_TURN,
       },
       {
-        execution: { kind: "subagent", label },
+        execution: {
+          kind: "subagent",
+          label,
+          ...(waitingSessionId ? { calledFrom: waitingSessionId } : {}),
+        },
         ...(options?.abortSignal ? { signal: options.abortSignal } : {}),
         ...(onPartial ? { onPartial } : {}),
       }
@@ -245,6 +324,11 @@ export function buildHeadlessTurnLlmClient({
     }
     return result.text
   }
+
+  const runTurn: typeof answer = (...args) =>
+    waitingSessionId
+      ? getExecutionBroker().waitFor(waitingSessionId, () => answer(...args))
+      : answer(...args)
 
   return {
     get provider() {

@@ -112,6 +112,38 @@ describe("customHeaders → ResolvedProvider.headers", () => {
     if (res.kind === "resolved") expect(res.headers).toEqual({ "x-tenant": "acme" })
   })
 
+  it("names the user's app to OpenRouter, and to no other address", () => {
+    const resolve = (row: Record<string, unknown>) =>
+      resolveFeatureProvider(
+        {
+          featureId: "t",
+          routeProfile: "general-text",
+          selectionMode: "explicit-provider",
+          providerId: "openrouter",
+          fallbackMode: "none",
+        },
+        createProviderSettingsSnapshot({
+          defaultProvider: undefined,
+          providerSettings: {
+            openrouter: {
+              enabled: true,
+              openRouterSettings: { siteUrl: "https://app.example", siteName: "My App" },
+              ...row,
+            } as never,
+          },
+          customProviders: undefined,
+        })
+      )
+    expect(resolve({ apiKey: "sk", customHeaders: { "X-Title": "Mine" } })).toMatchObject({
+      headers: { "HTTP-Referer": "https://app.example", "X-Title": "Mine" },
+    })
+    expect(resolve({ apiKey: "sk", baseURL: "https://relay.example/v1" })).not.toHaveProperty(
+      "headers"
+    )
+    // A name for the app is no credential.
+    expect(resolve({})).toMatchObject({ kind: "unresolved", code: "missing_credential" })
+  })
+
   it("carries a custom provider's headers and omits the field when empty", () => {
     const snap = createProviderSettingsSnapshot({
       defaultProvider: "c1",
@@ -1064,6 +1096,25 @@ describe("createFeatureProviderClient / createFeatureProviderModel", () => {
     expect(createOpenAI).toHaveBeenCalledWith(
       expect.objectContaining({ baseURL: expected, fetch: expect.any(Function) })
     )
+  })
+
+  it("sends OpenRouter's own request fields to OpenRouter", async () => {
+    const send = jest.fn(async () => new Response("{}"))
+    createFeatureProviderModel(
+      {
+        ...base,
+        providerId: "openrouter",
+        protocol: "openai",
+        model: "vendor/model",
+        apiKey: "test-key",
+        baseURL: "https://openrouter.ai/api/v1",
+      },
+      { fetch: send as never, openRouterBody: { provider: { order: ["azure"] } } }
+    )
+    const { fetch } = jest.mocked(createOpenAI).mock.calls.at(-1)![0]!
+    await fetch!("https://openrouter.ai/api/v1/chat/completions", { body: '{"model":"m"}' })
+    const [, sent] = send.mock.calls[0] as unknown as [string, RequestInit]
+    expect(JSON.parse(sent.body as string)).toEqual({ model: "m", provider: { order: ["azure"] } })
   })
 
   it("keeps an explicit DeepSeek Responses endpoint on the OpenAI adapter", () => {

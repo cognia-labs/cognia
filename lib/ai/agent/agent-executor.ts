@@ -21,7 +21,6 @@
  * available, so callers can degrade gracefully.
  */
 
-import { isPluginInterceptorRefusal } from "@cognia/agent-config-types/plugin-interception"
 import type { TurnOutcome } from "@cognia/agent-config-types/turn-outcome"
 import type { ModelMessage } from "ai"
 import { Validator } from "jsonschema"
@@ -35,7 +34,7 @@ import {
   type ProviderSettingsEntry,
   type RichCustomProviderEntry,
 } from "@/lib/ai/provider-resolution"
-import type { AppSettings, Character } from "@cognia/agent-config-types"
+import type { AppSettings, BuiltinEngine, Character } from "@cognia/agent-config-types"
 import { claude55CapabilitiesForModel } from "@cognia/provider-types/reasoning-effort-tables"
 import {
   AGENT_CAPABILITY_GRANT_SCHEMA_VERSION,
@@ -43,12 +42,13 @@ import {
   type AgentCapabilityGrantV1,
   type CapabilityGrantSourceKind,
 } from "@cognia/agent-config-types/agent-capability-grant"
-import { resolveAgentModel } from "@/lib/agent/agent-profile-policy"
 import {
   capturedTurnUnfinished,
   type CaptureStreamEvent,
 } from "@/lib/ai/agent/execution/capture-types"
 import type { UsageInfo } from "@/lib/chat/sdk-message-adapter"
+import type { ExecutionLeaseInfo } from "@/lib/execution/types"
+import { turnCostAuthority } from "@/lib/usage/turn-cost-authority"
 import type { DispatchContext } from "@/lib/ai/agent/execution/delegation/dispatch-context-registry"
 import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
 import type { SessionSshWorkspaceBinding } from "@cognia/plugin-contract/types/execution-context"
@@ -57,25 +57,40 @@ import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { EXECUTOR_FALLBACK_PROMPT } from "@/lib/agent/prompts/executor"
 import { estimateCJKTokenCount } from "@cognia/rag/cjk-tokenizer"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
+import { modelNotChosenError, ProviderResolutionError } from "@/lib/ai/provider-resolution-error"
+import {
+  resolveAppDefaultModel,
+  resolveEffectiveBuiltInModelSelection,
+} from "@/lib/ai/app-default-model"
+import { canSignIn } from "@/lib/ai/background-model"
+import { resolveDerivedDefault, resolveModelForBuiltInProvider } from "@/lib/ai/model-options"
+import {
+  ensureProviderSignIns,
+  getProviderAvailability,
+  providerAvailabilityContext,
+} from "@/lib/ai/provider-availability"
 import { claimedTurn } from "@/lib/usage/claimed-turn-usage"
 import type { CapturedModelCall } from "@/lib/ai/agent/execution/capture-types"
-import { RoutingAttemptController } from "@cognia/provider-routing"
 import {
   applyCircuitBreakerSettings,
   buildRoutingEngine,
 } from "@cognia/provider-routing/build-preview-engine"
 import type { AutoRoutingSettings } from "@cognia/provider-types/auto-router"
-import {
-  DEFAULT_ROUTING_CONFIG,
-  type ModelMapping,
-  type RoutingConfig,
-} from "@cognia/provider-types/model-mapping"
+import type { ModelMapping, RoutingConfig } from "@cognia/provider-types/model-mapping"
 import type {
   PluginAgentOutputFormat,
   PluginToolPermissionFn,
 } from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
 import type { PluginPostToolUseFn } from "@cognia/plugin-contract/types/plugin/plugin-agent-hooks"
-import { routingPlanTraceAttributes } from "@/lib/routing/plan-trace-attributes"
+import { routingAttemptPolicy } from "@/lib/ai/routing/attempt-policy"
+import { credentialState } from "@/lib/ai/routing/provider-credential"
+import { hasOwnKey } from "@/lib/host-secrets/remote-host-keys"
+import {
+  runRoutedAttempts,
+  runRoutedCapture,
+  type RoutedAttempt,
+} from "@/lib/ai/routing/run-attempts"
+import { routingPolicy } from "@/lib/ai/routing/routing-policy"
 import { decideAgentTurn, transformModelStreamPart } from "@/lib/plugin/interceptors/consumers"
 import { withholdForReaders } from "@cognia/plugin-contract/types/execution/personal-visibility"
 
@@ -133,11 +148,7 @@ export interface ExecuteAgentConfig {
   maxSteps?: number
   temperature?: number
   abortSignal?: AbortSignal
-  /**
-   * Provider snapshot inputs. When omitted, the executor falls back to
-   * the user's default provider via the snapshot helpers — but the
-   * caller must pass them in if they want a specific provider.
-   */
+  /** The caller's own copy of the provider settings; omitted, the live ones are read. */
   providerSettings?: Record<string, ProviderSettingsEntry>
   /**
    * Accepts either the lean resolver shape or the rich `AppSettings`
@@ -147,7 +158,9 @@ export interface ExecuteAgentConfig {
    * cast its settings across.
    */
   customProviders?: RichCustomProviderEntry[]
+  /** The app default pair of that copy. */
   defaultProvider?: string
+  defaultModel?: string
   /** Existing alias registry used by Auto and explicit alias selections. */
   modelMappings?: ModelMapping[]
   /** Existing reliability, fallback, filter, and plugin routing policy. */
@@ -155,12 +168,9 @@ export interface ExecuteAgentConfig {
   /** Existing Auto policy; absent or disabled preserves the manual default. */
   autoRouting?: AutoRoutingSettings
   /**
-   * Per-run provider override (cross-provider subagents). When set, this run
-   * targets THIS provider instead of the default — on the sidecar channel via
-   * the session's `providerOverride`, on the text channel as the explicit
-   * `resolveFeatureProvider` provider id. Lets a subagent run on a different
-   * provider than the dispatching session (e.g. a DeepSeek chat delegating to a
-   * Claude reviewer). Omit to inherit the default/session provider.
+   * The provider of `model`, or on its own the provider to run on with its own
+   * default model. Lets a subagent run on a different provider than the
+   * dispatching session (e.g. a DeepSeek chat delegating to a Claude reviewer).
    */
   provider?: string
   /**
@@ -330,6 +340,11 @@ export interface ExecuteAgentConfig {
    * the unopened ephemeral session. Set by the `dispatch_agent` host tool.
    */
   approvalRoute?: import("@cognia/plugin-contract/types/plugin/plugin-agent-sdk").PluginDispatchApprovalRoute
+  /**
+   * The session that waits for this run, when neither {@link approvalRoute} nor
+   * the run it belongs to names it. `null` when nobody waits: it runs in the background.
+   */
+  calledFrom?: ExecutionLeaseInfo["calledFrom"] | null
   /**
    * Router + Fusion attribution for this run's completion-rail calls (ADR-0188
    * D27). An Agent's generations sit on the `agentsWorkflows` surface: with that
@@ -507,10 +522,10 @@ function synthesizeCharacter(config: ExecuteAgentConfig, fallbackSystemPrompt: s
 
 /**
  * This config's own knobs as a capability grant, so they are applied inside
- * `resolveSendOptions` rather than patched onto its result. With a
- * `characterId` the caller's `model` heads the agent's model chain and
- * `allowedTools` narrows the agent's surface; without one both already live on
- * the synthesised character and are not repeated here.
+ * `resolveSendOptions` rather than patched onto its result. The caller's model
+ * and provider head the model chain as one pair. With a `characterId`
+ * `allowedTools` narrows the agent's surface; without one it already lives on
+ * the synthesised character and is not repeated here.
  */
 export function executeAgentConfigGrant(
   config: ExecuteAgentConfig,
@@ -523,8 +538,12 @@ export function executeAgentConfigGrant(
     },
   }
   let touched = false
-  if (hasPersona && config.model?.trim()) {
+  if (config.model?.trim()) {
     grant.model = config.model.trim()
+    touched = true
+  }
+  if (config.provider) {
+    grant.provider = config.provider
     touched = true
   }
   if (hasPersona && config.allowedTools && config.allowedTools.length > 0) {
@@ -605,7 +624,9 @@ export async function buildAgentBoundContext(
  */
 async function runToolEnabledStandalone(
   prompt: string,
-  config: ExecuteAgentConfig
+  config: ExecuteAgentConfig,
+  /** Answer in text only, under exactly this system prompt. */
+  textOnly?: { system: string | undefined }
 ): Promise<{
   text: string
   usage?: ExecuteAgentUsage
@@ -725,23 +746,55 @@ async function runToolEnabledStandalone(
     }
     const appSettings = await settingsDb.getSettings().catch(() => undefined)
     const baseSessionRow = (await sessionsDb.getSession(session.id)) ?? session
-    // Cross-provider override: route THIS run through the requested provider via
-    // the session's `providerOverride` (which `resolveSendOptions` honors over
-    // appSettings). Applied to an in-memory copy only — never persisted, so a
-    // reused persistent session keeps its own provider.
     // `effort` sits at the head of the resolver's effort chain, so the run's
     // own dial (a subagent definition's `effort`) wins over the session and
-    // character defaults. In-memory only, like the provider override.
+    // character defaults. In-memory only: a reused session keeps its own.
+    // Inherit parent resolved ceiling (including sandboxEnabled / sandboxTier /
+    // sandboxPolicy / projectId / environmentId) when running as a dispatched
+    // subagent so children can never escape parent isolation boundaries (AGT02).
+    const { getResolvedPermissionCeiling } =
+      await import("@/lib/ai/agent/execution/delegation/dispatch-context-registry")
+    const { deriveExternalSessionPermission } =
+      await import("@/lib/ai/agent/external/policy/permission-cascade")
+    const parentRecordedCeiling = config.approvalRoute?.parentSessionId
+      ? getResolvedPermissionCeiling(config.approvalRoute.parentSessionId)
+      : undefined
+    const effectiveCeiling:
+      | import("@/lib/ai/agent/external/policy/permission-cascade").ResolvedSessionCeiling
+      | undefined =
+      parentRecordedCeiling && config.permissionCeiling
+        ? deriveExternalSessionPermission(parentRecordedCeiling, config.permissionCeiling)
+        : (parentRecordedCeiling ?? config.permissionCeiling)
+
+    const inheritedProjectId = effectiveCeiling?.projectId
+    const inheritedEnvId = effectiveCeiling?.environmentId
     const sessionRow = {
       ...baseSessionRow,
-      ...(config.provider ? { providerOverride: config.provider } : {}),
       ...(config.effort ? { effort: config.effort } : {}),
+      ...(effectiveCeiling?.sandboxEnabled ? { sandboxEnabled: true } : {}),
+      ...(effectiveCeiling?.sandboxTier ? { sandboxTier: effectiveCeiling.sandboxTier } : {}),
+      ...(inheritedProjectId && !baseSessionRow.projectId ? { projectId: inheritedProjectId } : {}),
+      ...((inheritedProjectId || inheritedEnvId) && baseSessionRow.executionContext
+        ? {
+            executionContext: {
+              ...baseSessionRow.executionContext,
+              ...(inheritedProjectId && !baseSessionRow.executionContext.projectId
+                ? { projectId: inheritedProjectId }
+                : {}),
+              ...(inheritedEnvId && !baseSessionRow.executionContext.environmentId
+                ? { environmentId: inheritedEnvId }
+                : {}),
+            },
+          }
+        : {}),
     }
     // Agent-bound retrieval: the agent's own knowledge bases (plus any a grant
     // attached) and its twin. Built only when something is bound, so an
     // unbound run pays no vector-store handshake. User-level long-term memory
     // stays a chat-surface feature and is not recalled here.
-    const boundContext = await buildAgentBoundContext(prompt, character, capabilityGrants)
+    const boundContext = textOnly
+      ? {}
+      : await buildAgentBoundContext(prompt, character, capabilityGrants)
     const sendOptions = await buildOpts.resolveSendOptions({
       ...(executionIdentity ? { executionIdentity } : {}),
       session: sessionRow,
@@ -751,7 +804,7 @@ async function runToolEnabledStandalone(
       ...(config.knowledgeAccess ? { knowledgeAccess: config.knowledgeAccess } : {}),
       ...(config.dispatchContext ? { dispatchContext: config.dispatchContext } : {}),
       ...(config.isDispatchedSubagent ? { isDispatchedSubagent: true } : {}),
-      ...(config.permissionCeiling ? { permissionCeiling: config.permissionCeiling } : {}),
+      ...(effectiveCeiling ? { permissionCeiling: effectiveCeiling } : {}),
       ...(config.capabilityGrants ? { capabilityGrants: config.capabilityGrants } : {}),
       ...(typeof config.temperature === "number" && Number.isFinite(config.temperature)
         ? { temperature: config.temperature }
@@ -786,6 +839,15 @@ async function runToolEnabledStandalone(
         if (appended) sendOptions.appendSystemPrompt = appended
       }
     }
+    if (textOnly) {
+      const { TEXT_ONLY_TURN } = await import("@/lib/ai/headless-turn-llm-client")
+      Object.assign(sendOptions, TEXT_ONLY_TURN)
+      if (textOnly.system) {
+        sendOptions.systemPrompt = textOnly.system
+        delete sendOptions.appendSystemPrompt
+        delete sendOptions.dynamicSystemPrompt
+      }
+    }
     if (
       !hasNoLeakingPiiDeep({
         prompt,
@@ -810,170 +872,53 @@ async function runToolEnabledStandalone(
 
     if (config.accounting?.traceparent) sendOptions.traceparent = config.accounting.traceparent
 
-    const plan = sendOptions.routingPlan
-    const controller = plan
-      ? new RoutingAttemptController(
-          plan,
-          appSettings?.routingConfig?.maxFallbackAttempts ??
-            DEFAULT_ROUTING_CONFIG.maxFallbackAttempts
-        )
-      : undefined
-    let candidate = controller?.begin()
-    let attemptOptions = sendOptions
-    let lastError: unknown
-    let result: Awaited<ReturnType<typeof runner.runAndCaptureAssistantReply>> | undefined
-    const traceEmitter = sendOptions.spanId
-      ? await import("@cognia/agent-trace/emitter")
-      : undefined
-
-    if (plan && sendOptions.spanId && traceEmitter) {
-      traceEmitter.recordEvent(sendOptions.spanId, {
-        name: "routing.plan",
-        at: Date.now(),
-        // One shared projection: two hand-written attribute objects had already
-        // drifted, and a calibration pipeline fed two shapes silently analyses
-        // half its data. Numbers and enums only — never prompt text.
-        attributes: routingPlanTraceAttributes(plan),
-      })
-      if (plan.shadowComparison?.differs) {
-        traceEmitter.recordEvent(sendOptions.spanId, {
-          name: "routing.shadow_diff",
-          at: Date.now(),
-          attributes: {
-            decisionId: plan.decisionId,
-            selectedProviderId: plan.selected.providerId,
-            selectedModelId: plan.selected.modelId,
-            shadowProviderId: plan.shadowComparison.selected.providerId,
-            shadowModelId: plan.shadowComparison.selected.modelId,
-          },
-        })
-      }
-    }
-
-    do {
-      const attemptIndex = controller?.state.candidateIndex ?? 0
-      if (plan && sendOptions.spanId && traceEmitter && candidate) {
-        traceEmitter.recordEvent(sendOptions.spanId, {
-          name: "routing.attempt",
-          at: Date.now(),
-          attributes: {
-            decisionId: plan.decisionId,
-            attemptIndex,
-            providerId: candidate.providerId,
-            modelId: candidate.modelId,
-          },
-        })
-      }
-      let committed = false
-      try {
-        result = await runner.runAndCaptureAssistantReply(
+    const { readCallerSession } = await import("@/lib/execution/run-tree")
+    const { result, options: answeredOptions } = await runRoutedCapture({
+      sessionId: session.id,
+      options: sendOptions,
+      settings: appSettings,
+      surface: "agent-executor",
+      session: sessionRow,
+      character,
+      temperature: config.temperature,
+      capture: {
+        signal: config.abortSignal,
+        ...(config.onExecutorStarted ? { onExecutorStarted: config.onExecutorStarted } : {}),
+        preserveBudgetEvidence: config.isDispatchedSubagent === true,
+        ...(typeof config.timeoutMs === "number" || config.isDispatchedSubagent
+          ? { timeoutMs: config.timeoutMs ?? 0 }
+          : {}),
+        ...(config.onEvent ? { onEvent: config.onEvent } : {}),
+        ...(config.accounting ? { onModelCall: config.accounting.onModelCall } : {}),
+        execution: {
+          kind: "subagent",
+          label: `Subagent ${session.id.slice(0, 8)}`,
+          ...(session.projectId ? { projectId: session.projectId } : {}),
+          ...(config.approvalRoute
+            ? {
+                dispatchRunId: config.approvalRoute.runId,
+                ...(config.approvalRoute.backgrounded
+                  ? {}
+                  : { calledFrom: config.approvalRoute.parentSessionId }),
+              }
+            : {
+                calledFrom:
+                  config.calledFrom === undefined
+                    ? await readCallerSession(config.parentRunId ?? config.executionIdentity?.runId)
+                    : (config.calledFrom ?? undefined),
+              }),
+        },
+        onPermissionRequest: permissionResponderFor(config.canUseTool, config.abortSignal),
+        ...(onToolResultReview ? { onToolResultReview } : {}),
+      },
+      send: (options, capture) =>
+        runner.runAndCaptureAssistantReply(
           session.id,
           prompt,
-          config.accounting ? claimedTurn(session.id, attemptOptions) : attemptOptions,
-          {
-            signal: config.abortSignal,
-            ...(config.onExecutorStarted ? { onExecutorStarted: config.onExecutorStarted } : {}),
-            preserveBudgetEvidence: config.isDispatchedSubagent === true,
-            ...(typeof config.timeoutMs === "number" || config.isDispatchedSubagent
-              ? { timeoutMs: config.timeoutMs ?? 0 }
-              : {}),
-            onEvent: (event) => {
-              const commits =
-                (event.type === "text-delta" && event.delta.length > 0) ||
-                event.type === "tool-call"
-              if (commits && !committed) {
-                committed = true
-                controller?.commit()
-                if (plan && sendOptions.spanId && traceEmitter) {
-                  traceEmitter.recordEvent(sendOptions.spanId, {
-                    name: "routing.commit",
-                    at: Date.now(),
-                    attributes: {
-                      decisionId: plan.decisionId,
-                      attemptIndex,
-                      trigger: event.type,
-                    },
-                  })
-                }
-              }
-              config.onEvent?.(event)
-            },
-            ...(config.accounting ? { onModelCall: config.accounting.onModelCall } : {}),
-            execution: {
-              kind: "subagent",
-              label: `Subagent ${session.id.slice(0, 8)}`,
-              ...(session.projectId ? { projectId: session.projectId } : {}),
-            },
-            onPermissionRequest: permissionResponderFor(config.canUseTool, config.abortSignal),
-            ...(onToolResultReview ? { onToolResultReview } : {}),
-          }
-        )
-        controller?.complete()
-        break
-      } catch (error) {
-        lastError = error
-        if (isPluginInterceptorRefusal(error)) {
-          controller?.cancel()
-          throw error
-        }
-        if (config.abortSignal?.aborted) {
-          controller?.cancel()
-          throw error
-        }
-        const next = controller?.failAndAdvance() ?? null
-        if (!next || !appSettings) throw error
-        candidate = next
-        const { resolveProviderAttemptOptions, applyProviderAttemptLimits } =
-          await import("@/lib/ai/providers/provider-attempt-options")
-        const resolvedAttempt = await resolveProviderAttemptOptions(
-          next.providerId,
-          appSettings,
-          undefined,
-          false,
-          next.modelId
-        )
-        attemptOptions = {
-          ...sendOptions,
-          provider: next.providerId,
-          model: next.modelId,
-          providerCredentials: resolvedAttempt.providerCredentials,
-          protocolAdapterSpec: resolvedAttempt.protocolAdapterSpec,
-          modelParams: resolvedAttempt.modelParams,
-          providerConcurrencyLimit: resolvedAttempt.concurrentLimit,
-          fallbackModel: undefined,
-          aliasResolution: sendOptions.aliasResolution
-            ? {
-                ...sendOptions.aliasResolution,
-                resolvedTo: { providerId: next.providerId, modelId: next.modelId },
-              }
-            : undefined,
-        }
-        Object.assign(
-          attemptOptions,
-          applyProviderAttemptLimits(
-            attemptOptions,
-            appSettings,
-            sendOptions.modelParams?.maxOutputTokens
-          )
-        )
-        if (plan && sendOptions.spanId && traceEmitter) {
-          traceEmitter.recordEvent(sendOptions.spanId, {
-            name: "routing.fallback",
-            at: Date.now(),
-            attributes: {
-              decisionId: plan.decisionId,
-              attemptIndex: controller?.state.candidateIndex ?? attemptIndex + 1,
-              providerId: next.providerId,
-              modelId: next.modelId,
-            },
-          })
-        }
-      }
-    } while (candidate)
-
-    if (!result) {
-      throw lastError instanceof Error ? lastError : new Error("executeAgent: no routing candidate")
-    }
+          config.accounting ? claimedTurn(session.id, options) : options,
+          capture
+        ),
+    })
     // Point the persistent session at the answering rail's conversation so its
     // next send resumes it (resolveSendOptions reads it as resumeSessionId).
     if (persistent && result.sdkSessionId) {
@@ -981,7 +926,7 @@ async function runToolEnabledStandalone(
       await sessionsDb
         .recordSidecarConversation(
           session.id,
-          sidecarEngineOfOptions(attemptOptions),
+          sidecarEngineOfOptions(answeredOptions),
           result.sdkSessionId
         )
         .catch(() => undefined)
@@ -994,12 +939,12 @@ async function runToolEnabledStandalone(
       await release()
     }
     childFailed = capturedTurnUnfinished(result) !== null
-    const usage = result.usage ? sidecarUsage(result.usage) : undefined
-    // The options of the attempt that answered: a routing fallback swaps the
-    // provider and model the run started with.
+    const usage = result.usage
+      ? sidecarUsage(result.usage, turnCostAuthority(answeredOptions))
+      : undefined
     const servedBy =
-      attemptOptions.provider && attemptOptions.model
-        ? { providerId: attemptOptions.provider, modelId: attemptOptions.model }
+      answeredOptions.provider && answeredOptions.model
+        ? { providerId: answeredOptions.provider, modelId: answeredOptions.model }
         : undefined
     return {
       text: [result.text, result.budgetContinuationContext].filter(Boolean).join("\n\n"),
@@ -1170,45 +1115,42 @@ export async function runCompletionRail(
     persona = await resolveCharacterById(config.characterId)
     if (!persona) throw new Error(`executeAgent: character "${config.characterId}" not found`)
   }
+  const asked = config
   const railGrant = foldCapabilityGrants(runGrants(config, Boolean(persona)))
   config = {
     ...config,
     systemPrompt: config.systemPrompt ?? persona?.systemPrompt,
-    model:
-      railGrant?.model ??
-      config.model ??
-      (persona ? resolveAgentModel("execute", persona, undefined) : undefined),
-    provider: railGrant?.provider ?? config.provider ?? persona?.providerId,
     effort: railGrant?.effort ?? config.effort,
   }
   const railInstructions = railGrant?.instructions?.join("\n\n")
-  const providerSettings = config.providerSettings ?? liveSettings?.providerSettings
-  const customProviders = config.customProviders ?? liveSettings?.customProviders
-  const modelMappings = config.modelMappings ?? liveSettings?.modelMappings
-  const routingConfig = config.routingConfig ?? liveSettings?.routingConfig
-  const autoRouting = config.autoRouting ?? liveSettings?.autoRouting
+  const settings = {
+    ...liveSettings,
+    ...(config.defaultProvider
+      ? { defaultProvider: config.defaultProvider, defaultModel: config.defaultModel }
+      : {}),
+    providerSettings: config.providerSettings ?? liveSettings?.providerSettings,
+    customProviders: config.customProviders ?? liveSettings?.customProviders,
+    modelMappings: config.modelMappings ?? liveSettings?.modelMappings,
+    routingConfig: config.routingConfig ?? liveSettings?.routingConfig,
+    autoRouting: config.autoRouting ?? liveSettings?.autoRouting,
+  } as AppSettings
+  const { autoRouting, routingConfig } = settings
 
-  // A per-run `provider` override wins over the snapshot default so a
-  // cross-provider subagent targets its own provider on the text channel too.
-  const overrideProvider = config.provider
-  const snapshot = createProviderSettingsSnapshot({
-    defaultProvider: overrideProvider ?? config.defaultProvider ?? liveSettings?.defaultProvider,
-    providerSettings: providerSettings as ExecuteAgentConfig["providerSettings"],
-    customProviders: customProviders as ExecuteAgentConfig["customProviders"],
+  // The run starts from the same pair as a chat turn.
+  if (!resolveAppDefaultModel(settings).provider) {
+    await ensureProviderSignIns(settings.customProviders)
+  }
+  const selection = resolveEffectiveBuiltInModelSelection({
+    overrides: [{ model: railGrant?.model, provider: railGrant?.provider }],
+    character: persona,
+    appSettings: settings,
+    ...resolveDerivedDefault(providerAvailabilityContext(settings)),
   })
-  const enabledAliases = new Set(
-    (modelMappings ?? [])
-      .filter((mapping) => mapping.enabled)
-      .map((mapping) => mapping.alias.toLowerCase())
-  )
-  const autoRequested = Boolean(
-    autoRouting?.enabled &&
-    (config.model === "auto" || (!config.model && autoRouting.defaultSelection === "auto"))
-  )
-  const aliasRequested =
-    !autoRequested && config.model && enabledAliases.has(config.model.toLowerCase())
-      ? config.model
-      : undefined
+  if (selection.unconfigured) throw modelNotChosenError()
+  // The provider somebody named, as opposed to the default or one found for the model.
+  const namedProvider =
+    railGrant?.model || railGrant?.provider ? railGrant.provider : persona?.providerId
+  const { autoRequested, alias: aliasRequested } = selection
   const providerVisiblePayload: Record<string, unknown> = {}
   const system = composeSystem(
     config.systemPrompt,
@@ -1241,50 +1183,38 @@ export async function runCompletionRail(
     throw new Error("executeAgent: outbound prompt rejected by the PII gate")
   }
 
-  // A concrete provider/model is a hard manual selection. Resolve the current
-  // default once only to identify that selection; every actual attempt resolves
-  // credentials again immediately before dispatch.
+  // A concrete provider/model is a hard manual selection.
   let manualSelection: { providerId: string; modelId: string } | undefined
   if (!autoRequested && !aliasRequested) {
-    const resolution = resolveFeatureProvider(
-      {
-        featureId: "plugin-agent-executor",
-        routeProfile: "general-text",
-        selectionMode: snapshot.defaultProvider ? "explicit-provider" : "any",
-        providerId: snapshot.defaultProvider,
-        fallbackMode: snapshot.defaultProvider ? "none" : "first-eligible",
-      },
-      snapshot
+    const { provider: providerId } = selection
+    const modelId = resolveModelForBuiltInProvider(
+      providerId,
+      selection.model,
+      settings.providerSettings,
+      settings.customProviders
     )
-    if (resolution.kind !== "resolved") {
-      throw new Error(`executeAgent: ${resolution.reason}`)
-    }
-    const modelId = config.model ?? resolution.model
-    if (!modelId) {
-      throw new Error("executeAgent: resolved provider has no default model")
-    }
-    manualSelection = {
-      providerId: resolution.providerId,
-      modelId,
-    }
+    if (!modelId) throw new Error(`executeAgent: provider "${providerId}" has no model`)
+    manualSelection = { providerId, modelId }
   }
 
-  const engine = buildRoutingEngine({
-    providerSettings: providerSettings as ExecuteAgentConfig["providerSettings"],
-    customProviders: customProviders as ExecuteAgentConfig["customProviders"],
-    modelMappings,
-    routingConfig,
+  // An Anthropic key is used here directly; without one the agent host answers,
+  // on Claude Code and its sign-in.
+  const keyedHere: BuiltinEngine | undefined = hasOwnKey(settings.providerSettings?.anthropic)
+    ? "ai-sdk"
+    : undefined
+  const engine = buildRoutingEngine(settings, {
+    overrides: { getCredential: (id) => credentialState(settings, id, { engine: keyedHere }) },
   })
   if (routingConfig) applyCircuitBreakerSettings(routingConfig)
   const basePolicy = autoRouting?.dataPolicy
-  const dataPolicy = overrideProvider
+  const dataPolicy = namedProvider
     ? {
         locality: basePolicy?.locality ?? ("any" as const),
-        allowedProviderIds: basePolicy?.allowedProviderIds?.includes(overrideProvider)
-          ? [overrideProvider]
+        allowedProviderIds: basePolicy?.allowedProviderIds?.includes(namedProvider)
+          ? [namedProvider]
           : basePolicy?.allowedProviderIds
             ? []
-            : [overrideProvider],
+            : [namedProvider],
         ...(basePolicy?.excludedProviderIds
           ? { excludedProviderIds: basePolicy.excludedProviderIds }
           : {}),
@@ -1317,27 +1247,77 @@ export async function runCompletionRail(
       structuredOutput: Boolean(config.outputFormat),
     },
     sessionId: config.sessionId,
-    strategy: routingConfig?.strategy ?? autoRouting?.strategy,
-    candidateAliases: autoRouting?.candidateAliases,
-    thresholds: autoRouting?.thresholds,
+    ...routingPolicy(settings),
     dataPolicy,
-    shadowMode: autoRouting?.shadowMode,
   })
-  const controller = new RoutingAttemptController(
-    plan,
-    routingConfig?.maxFallbackAttempts ?? DEFAULT_ROUTING_CONFIG.maxFallbackAttempts
-  )
-  let candidate = controller.begin()
-  let lastError: unknown
   // Every routing attempt is its own reservation (ADR-0188 D27): the surface
   // is `agentsWorkflows`, and off — the default — no lease is taken and the
   // request below is exactly what it was.
   const { beginLedgeredGeneration, usageOfResult } = await import("@/lib/ai/ledgered-model-call")
   const operationId = `completion:${globalThis.crypto.randomUUID()}`
   const sessionId = config.sessionId ?? operationId
+  const snapshot = createProviderSettingsSnapshot({
+    defaultProvider: undefined,
+    providerSettings: settings.providerSettings as ExecuteAgentConfig["providerSettings"],
+    customProviders: settings.customProviders as ExecuteAgentConfig["customProviders"],
+  })
 
-  while (candidate) {
-    const asked = candidate
+  /**
+   * Whether the agent host can answer for a provider this process has no key
+   * for: a subscription account and a key the Host holds never leave it. A turn
+   * there takes one prompt, and its egress is not fenced per request.
+   */
+  const hostCanAnswer = async (providerId: string): Promise<boolean> => {
+    if (explicitPersonalContent || config.priorMessages?.length) return false
+    const { agentHostAvailable, resolveAgentExecutionEnvironment } =
+      await import("@/lib/ai/agent/execution/host-environment")
+    if (!agentHostAvailable(resolveAgentExecutionEnvironment())) return false
+    await ensureProviderSignIns(settings.customProviders)
+    return getProviderAvailability(providerId, settings).status !== "needs_setup"
+  }
+  const answerOnHost = async (
+    candidate: { providerId: string; modelId: string },
+    { commit, recordedElsewhere }: RoutedAttempt
+  ): Promise<ExecuteAgentResult> => {
+    recordedElsewhere()
+    const { text, usage, servedBy, finishReason, turnOutcome } = await runToolEnabledStandalone(
+      prompt,
+      {
+        ...asked,
+        // Its own conversation: this turn must not become the one a chat resumes.
+        sessionId: undefined,
+        model: candidate.modelId,
+        provider: candidate.providerId,
+        // The pair is settled, so a grant that asked for an alias asks no more.
+        capabilityGrants: asked.capabilityGrants?.map(
+          ({ model: _model, provider: _provider, ...grant }) => grant
+        ),
+        onEvent: (event) => {
+          if (event.type === "text-delta" && event.delta) {
+            commit("text-delta")
+            config.onDelta?.(event.delta)
+          }
+          config.onEvent?.(event)
+        },
+      },
+      { system }
+    )
+    return {
+      text,
+      finishReason: finishReason ?? "stop",
+      ...(turnOutcome ? { turnOutcome } : {}),
+      channel: "sidecar",
+      toolsAvailable: false,
+      ...(usage ? { usage } : {}),
+      servedBy: servedBy ?? candidate,
+      ...finalizeStructured(text, config.outputFormat),
+    }
+  }
+
+  const attempt = async (
+    candidate: { providerId: string; modelId: string },
+    routed: RoutedAttempt
+  ): Promise<ExecuteAgentResult> => {
     const attemptController = new AbortController()
     const attemptSignal = config.abortSignal
       ? AbortSignal.any([config.abortSignal, attemptController.signal])
@@ -1346,11 +1326,11 @@ export async function runCompletionRail(
     let lease: import("@/lib/ai/ledgered-model-call").LedgeredGenerationLease | null = null
     let budget: import("@/lib/execution/run-budget-rail").RailBudget | undefined
     let sent = false
-    let sentAt = 0
-    let answered = false
     let streamed = false
     let metered: import("@/lib/execution/run-budget-rail").MeteredUsage | undefined
     let billed: ReturnType<typeof usageOfResult> = null
+    let sentAt = 0
+    let answered = false
     try {
       const resolution = resolveFeatureProvider(
         {
@@ -1362,9 +1342,21 @@ export async function runCompletionRail(
         },
         snapshot
       )
-      if (resolution.kind !== "resolved") {
-        throw new Error(`executeAgent: ${resolution.reason}`)
+      if (
+        resolution.kind === "resolved"
+          ? !canSignIn(resolution)
+          : resolution.code === "missing_credential"
+      ) {
+        if (await hostCanAnswer(candidate.providerId)) return await answerOnHost(candidate, routed)
+        throw new ProviderResolutionError({
+          reason: `Provider "${candidate.providerId}" has no API key on this device.`,
+          code: "missing_credential",
+          nextAction: "add_api_key",
+          providerId: candidate.providerId,
+        })
       }
+      if (resolution.kind !== "resolved") throw new ProviderResolutionError(resolution)
+      routed.signsInWith({ key: resolution.apiKey })
       const [{ streamText }, { createFeatureProviderModel }] = await Promise.all([
         import("ai"),
         import("@/lib/ai/provider-consumption"),
@@ -1373,13 +1365,13 @@ export async function runCompletionRail(
         ...resolution,
         model: candidate.modelId,
       })
-      const { buildProviderAttemptModelParams } =
+      const { applyParameterDefaults, buildProviderAttemptModelParams } =
         await import("@/lib/ai/providers/provider-attempt-options")
-      const modelParams = buildProviderAttemptModelParams(candidate.providerId, candidate.modelId, {
-        ...liveSettings,
-        providerSettings,
-        customProviders,
-      } as AppSettings)
+      const modelParams = applyParameterDefaults(
+        buildProviderAttemptModelParams(candidate.providerId, candidate.modelId, settings),
+        plan.parameterDefaults,
+        { ...candidate, settings }
+      )
       // A ledger refusal terminates the request before any provider dispatch.
       lease = await beginLedgeredGeneration({
         binding: {
@@ -1396,9 +1388,8 @@ export async function runCompletionRail(
           typeof modelParams?.maxOutputTokens === "number"
             ? modelParams.maxOutputTokens
             : undefined,
-        // The renderer's hydrated settings when there are any; the headless
-        // brain has no settings store, and the seam reads its own host's.
-        ...(liveSettings ? { settings: liveSettings } : {}),
+        // Without a loaded settings store the seam reads its own host's row.
+        ...(liveSettings ? { settings } : {}),
       })
       const options: Record<string, unknown> = {
         model,
@@ -1427,7 +1418,7 @@ export async function runCompletionRail(
       budget = await beginRailBudget(
         config.executionIdentity?.runId,
         { providerId: candidate.providerId, modelId: candidate.modelId },
-        { signal: attemptSignal, ...(liveSettings ? { pricing: { settings: liveSettings } } : {}) }
+        { signal: attemptSignal, ...(liveSettings ? { pricing: { settings } } : {}) }
       )
       if (budget) {
         options.abortSignal = budget.signal
@@ -1473,10 +1464,10 @@ export async function runCompletionRail(
       let text = ""
       let providerText = ""
       for await (const chunk of result.textStream) {
-        if (chunk.length > 0 && controller.state.phase === "inFlight") {
-          controller.commit()
+        if (chunk.length > 0) {
+          routed.commit("text-delta")
+          streamed = true
         }
-        if (chunk.length > 0) streamed = true
         providerText += chunk
         const projected = await transformModelStreamPart(
           { type: "text-delta", text: chunk },
@@ -1503,7 +1494,6 @@ export async function runCompletionRail(
       const finishReason = await terminal.finish(result, signal)
       if (lease) await lease.succeeded(billed)
       await budget?.finish(metered, true)
-      controller.complete()
       answered = true
       return {
         text,
@@ -1527,7 +1517,6 @@ export async function runCompletionRail(
         ...finalizeStructured(providerText, config.outputFormat),
       }
     } catch (error) {
-      lastError = error
       // A terminal error may carry measured usage. Preserve it even though
       // the text is unusable. Without a measured bill keep the original hold.
       await budget?.finish(sent ? metered : { inputTokens: 0, outputTokens: 0 }, !sent || !!metered)
@@ -1536,30 +1525,14 @@ export async function runCompletionRail(
           ? lease.unknown("stream_interrupted")
           : lease.failed(error, billed))
       }
-      if (config.abortSignal?.aborted) {
-        controller.cancel()
-        throw error
-      }
-      if (
-        error instanceof Error &&
-        (error.name === "RouterFusionRefusalError" ||
-          error.name === "RunBudgetError" ||
-          error.name === "AI_InvalidPromptError" ||
-          error.name === "AI_InvalidArgumentError" ||
-          error.name === "InterceptorGuardDeniedError" ||
-          error.name === "InterceptorFailClosedError")
-      ) {
-        controller.cancel()
-        throw error
-      }
-      candidate = controller.failAndAdvance()
+      throw error
     } finally {
       attemptController.abort()
       if (sent) {
         config.accounting?.onModelCall({
           id: `text:${crypto.randomUUID()}`,
-          providerId: asked.providerId,
-          model: asked.modelId,
+          providerId: candidate.providerId,
+          model: candidate.modelId,
           startedAt: sentAt,
           endedAt: Date.now(),
           outcome: answered ? "ok" : streamed || metered ? "incomplete" : "error",
@@ -1578,15 +1551,43 @@ export async function runCompletionRail(
     }
   }
 
-  throw lastError instanceof Error ? lastError : new Error("executeAgent: no routing candidate")
+  return runRoutedAttempts({
+    plan,
+    policy: routingAttemptPolicy({
+      settings: {
+        ...settings,
+        // A provider the caller named also bounds the mapping's own fallback lists.
+        autoRouting: { ...autoRouting, dataPolicy } as AppSettings["autoRouting"],
+      },
+      plan,
+      engine: keyedHere,
+    }),
+    signal: config.abortSignal,
+    record: {
+      attemptKey: operationId,
+      surface: "chat",
+      usageOf: ({ usage }) =>
+        usage && {
+          inputTokens: usage.inputTokens,
+          outputTokens: usage.outputTokens,
+          cacheReadInputTokens: usage.cacheReadTokens ?? 0,
+          cacheCreationInputTokens: usage.cacheCreationTokens ?? 0,
+        },
+    },
+    attempt: ({ providerId, modelId }, routed) => attempt({ providerId, modelId }, routed),
+  })
 }
 
 /**
  * The sidecar result message's usage as an {@link ExecuteAgentUsage}. The SDK's
- * `total_cost_usd` rides along only when positive: the ai-sdk channel writes 0
- * when it could not price the turn.
+ * `total_cost_usd` rides along only when it prices this turn
+ * (`turnCostAuthority`) and is positive: the ai-sdk channel writes 0 when it
+ * could not price the turn.
  */
-export function sidecarUsage(usage: UsageInfo): ExecuteAgentUsage {
+export function sidecarUsage(
+  usage: UsageInfo,
+  costAuthority: boolean | undefined
+): ExecuteAgentUsage {
   const inputTokens = usage.inputTokens ?? 0
   const outputTokens = usage.outputTokens ?? 0
   return {
@@ -1597,7 +1598,7 @@ export function sidecarUsage(usage: UsageInfo): ExecuteAgentUsage {
     ...(usage.cacheCreationInputTokens
       ? { cacheCreationTokens: usage.cacheCreationInputTokens }
       : {}),
-    ...(typeof usage.totalCostUsd === "number" && usage.totalCostUsd > 0
+    ...(costAuthority !== false && typeof usage.totalCostUsd === "number" && usage.totalCostUsd > 0
       ? { costUsd: usage.totalCostUsd }
       : {}),
   }

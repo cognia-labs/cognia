@@ -5,7 +5,7 @@
  * tool's name/description) used by the custom-mode helpers to rank a
  * recommended tool subset. The ASYNC semantic layer (embedding-based
  * matching with persisted routes) lives in
- * `lib/ai/routing/semantic-tool-router.ts`; this module stays sync
+ * `packages/provider-routing/src/semantic-tool-router.ts`; this module stays sync
  * because its callers score candidates inline during render.
  */
 

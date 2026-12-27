@@ -160,4 +160,24 @@ describe("deriveExternalSessionPermission — sandboxPolicy cascade", () => {
     )
     expect(out.sandboxPolicy).toBeUndefined()
   })
+
+  it("monotonically preserves and tightens sandboxEnabled, sandboxTier and environmentId (AGT02)", () => {
+    const out = deriveExternalSessionPermission(
+      {
+        sandboxEnabled: true,
+        sandboxTier: "microvm",
+        projectId: "proj-1",
+        environmentId: "env-1",
+      },
+      {
+        sandboxEnabled: false,
+        sandboxTier: "os",
+        environmentId: "env-other",
+      }
+    )
+    expect(out.sandboxEnabled).toBe(true)
+    expect(out.sandboxTier).toBe("microvm")
+    expect(out.projectId).toBe("proj-1")
+    expect(out.environmentId).toBe("env-1")
+  })
 })

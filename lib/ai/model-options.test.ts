@@ -5,13 +5,16 @@ import {
   memberOrgModelNames,
   resolveModelDisplayName,
   resolveModelContextLength,
+  resolveModelForBuiltInProvider,
   resolveModelMeta,
   resolveModelMaxOutputTokens,
   buildCoherentSessionModelPatch,
-  resolveDefaultModelForProvider,
   resolveSyncedDefaultModelForProvider,
+  resolveDerivedDefault,
   resolveModelLifecycle,
   resolveProviderAvailability,
+  type ProviderAvailabilityContext,
+  type ProviderSignIns,
 } from "./model-options"
 import { PROVIDERS } from "@cognia/provider-types/provider"
 import {
@@ -27,6 +30,12 @@ import {
   primeModelsDevCatalogCache,
   __resetModelsDevCatalogCacheForTesting,
 } from "@cognia/provider-core/providers/models-dev-sync"
+
+import {
+  registerProviderDefinition,
+  unregisterProvider,
+} from "@cognia/provider-core/providers/provider-loader"
+import { replaceHostProviderKeys } from "@/lib/host-secrets/provider-key-store"
 
 afterEach(() => __resetOpenRouterCatalogCacheForTesting())
 afterEach(() => __resetModelsDevCatalogCacheForTesting())
@@ -54,7 +63,13 @@ describe("catalogModelIds", () => {
       source: "remote",
       models: [{ id: modelId, status: "retired" }],
     })
-    expect(resolveModelLifecycle("openrouter", modelId, "active").lifecycle).toBe("retired")
+    const saved = {
+      openrouter: {
+        providerId: "openrouter",
+        discoveredModels: [{ id: modelId, status: "active" }],
+      } as never,
+    }
+    expect(resolveModelLifecycle("openrouter", modelId, saved).lifecycle).toBe("retired")
   })
   it("returns an empty list for an unknown provider", () => {
     expect(catalogModelIds("not-a-provider")).toEqual([])
@@ -66,51 +81,71 @@ describe("catalogModelIds", () => {
   })
 })
 
-describe("resolveDefaultModelForProvider", () => {
+describe("resolveSyncedDefaultModelForProvider", () => {
   it("keeps the current default model when the new provider can serve it", () => {
-    const r = resolveDefaultModelForProvider(
+    const r = resolveSyncedDefaultModelForProvider(
       "deepseek",
-      "deepseek-chat",
-      { deepseek: { providerId: "deepseek", enabledModels: ["deepseek-chat"] } as never },
+      "deepseek-v4-pro",
+      { deepseek: { providerId: "deepseek", enabledModels: ["deepseek-v4-pro"] } as never },
       undefined
     )
-    expect(r).toBeUndefined()
+    expect(r).toEqual({ action: "keep" })
   })
 
   it("replaces a foreign default model with the provider's configured default", () => {
-    const r = resolveDefaultModelForProvider(
+    const r = resolveSyncedDefaultModelForProvider(
       "deepseek",
       "gpt-4o",
-      { deepseek: { providerId: "deepseek", defaultModel: "deepseek-reasoner" } as never },
+      { deepseek: { providerId: "deepseek", defaultModel: "deepseek-v4-pro" } as never },
       undefined
     )
     // "gpt-4o" isn't servable by deepseek; the provider's own configured
     // default must ride along with the provider switch.
-    expect(r).toBe("deepseek-reasoner")
+    expect(r).toEqual({ action: "set", model: "deepseek-v4-pro" })
+  })
+
+  it("passes over a default that is retired or was never installed", () => {
+    expect(
+      resolveSyncedDefaultModelForProvider(
+        "deepseek",
+        undefined,
+        { deepseek: { providerId: "deepseek", defaultModel: "deepseek-chat" } as never },
+        undefined
+      )
+    ).toEqual({ action: "set", model: PROVIDERS.deepseek.defaultModel })
+    // The catalog names a sample model for a local engine. This one has another.
+    expect(
+      resolveSyncedDefaultModelForProvider(
+        "ollama",
+        undefined,
+        { ollama: { providerId: "ollama", discoveredModels: [{ id: "gemma3:4b" }] } as never },
+        undefined
+      )
+    ).toEqual({ action: "set", model: "gemma3:4b" })
   })
 
   it("falls back to the catalog default when nothing is configured", () => {
-    const r = resolveDefaultModelForProvider("deepseek", "gpt-4o", undefined, undefined)
-    expect(r).toBe(PROVIDERS.deepseek?.defaultModel)
+    const r = resolveSyncedDefaultModelForProvider("deepseek", "gpt-4o", undefined, undefined)
+    expect(r).toEqual({ action: "set", model: PROVIDERS.deepseek.defaultModel })
   })
 
   it("uses the custom provider's own default model", () => {
-    const r = resolveDefaultModelForProvider("gw", "claude-sonnet-4-5", undefined, [
+    const r = resolveSyncedDefaultModelForProvider("gw", "claude-sonnet-4-5", undefined, [
       { id: "gw", name: "GW", defaultModel: "gw-model", customModels: ["gw-model"] } as never,
     ])
-    expect(r).toBe("gw-model")
+    expect(r).toEqual({ action: "set", model: "gw-model" })
   })
 
   it("keeps a custom provider's servable current model", () => {
-    const r = resolveDefaultModelForProvider("gw", "gw-model", undefined, [
+    const r = resolveSyncedDefaultModelForProvider("gw", "gw-model", undefined, [
       { id: "gw", name: "GW", customModels: ["gw-model"] } as never,
     ])
-    expect(r).toBeUndefined()
+    expect(r).toEqual({ action: "keep" })
   })
 
-  it("returns undefined for an unknown provider with no derivable default", () => {
-    const r = resolveDefaultModelForProvider("ghost", "gpt-4o", undefined, undefined)
-    expect(r).toBeUndefined()
+  it("clears a model when the provider has none to run", () => {
+    const r = resolveSyncedDefaultModelForProvider("ghost", "gpt-4o", undefined, undefined)
+    expect(r).toEqual({ action: "clear" })
   })
 })
 
@@ -186,7 +221,7 @@ describe("collectModelOptions", () => {
         name: "Local",
         enabled: true,
         defaultModel: "llama3",
-        models: [{ id: "llama3" }, { id: "qwen3" }, {}],
+        models: ["llama3", "qwen3"],
       } as never,
       { id: "off", name: "Off", enabled: false, defaultModel: "x" } as never,
     ])
@@ -195,6 +230,40 @@ describe("collectModelOptions", () => {
       expect.objectContaining({ providerId: "local", providerName: "Local", modelId: "llama3" })
     )
     expect(out.some((o) => o.providerId === "off")).toBe(false)
+  })
+
+  it("lists every model of a provider with a default, and only the enabled ones of a limited one", () => {
+    const ids = (deepseek: Partial<UserProviderSettings>) =>
+      collectModelOptions(
+        { deepseek: { providerId: "deepseek", enabled: true, ...deepseek } as never },
+        undefined
+      )
+        .filter((option) => option.providerId === "deepseek")
+        .map((option) => option.modelId)
+    expect(ids({ defaultModel: "deepseek-flash" }).sort()).toEqual(
+      catalogModelIds("deepseek").sort()
+    )
+    expect(ids({ defaultModel: "deepseek-flash", enabledModels: ["deepseek-v4-pro"] })).toEqual([
+      "deepseek-v4-pro",
+      "deepseek-flash",
+    ])
+    expect(ids({ defaultModel: "deepseek-flash", allModelsDisabled: true })).toEqual([])
+  })
+
+  it("keeps the list until an input or a catalog changes", () => {
+    const settings = { openrouter: { providerId: "openrouter", enabled: true } as never }
+    const before = collectModelOptions(settings, undefined)
+    expect(collectModelOptions(settings, undefined)).toBe(before)
+    primeOpenRouterCatalogCache({
+      id: "singleton",
+      fetchedAt: 1,
+      source: "remote",
+      models: [{ id: "vendor/new", name: "New" }],
+    })
+    const after = collectModelOptions(settings, undefined)
+    expect(after).not.toBe(before)
+    expect(after).toContainEqual(expect.objectContaining({ modelId: "vendor/new" }))
+    expect(collectModelOptions({ ...settings }, undefined)).not.toBe(after)
   })
 
   it("merges discoveredModels into the allowed set", () => {
@@ -321,16 +390,14 @@ describe("resolveModelDisplayName", () => {
   it("adr0253 d08 takes the org deployment's name first, for the provider that serves it", () => {
     const m = PROVIDERS.anthropic.models[0]
     const orgNames = { anthropic: { [m.id]: "Org Sonnet" } }
-    expect(
-      resolveModelDisplayName("anthropic", m.id, undefined, undefined, undefined, orgNames)
-    ).toBe("Org Sonnet")
-    expect(
-      resolveModelDisplayName("openrouter", m.id, undefined, undefined, undefined, orgNames)
-    ).not.toBe("Org Sonnet")
-    // Explicitly none: the catalog's own name.
-    expect(resolveModelDisplayName("anthropic", m.id, undefined, undefined, undefined, null)).toBe(
-      m.name
+    expect(resolveModelDisplayName("anthropic", m.id, undefined, undefined, orgNames)).toBe(
+      "Org Sonnet"
     )
+    expect(resolveModelDisplayName("openrouter", m.id, undefined, undefined, orgNames)).not.toBe(
+      "Org Sonnet"
+    )
+    // Explicitly none: the catalog's own name.
+    expect(resolveModelDisplayName("anthropic", m.id, undefined, undefined, null)).toBe(m.name)
   })
 
   it("adr0253 d08 reads a member's partition's names by default, and nobody else's", () => {
@@ -459,18 +526,41 @@ describe("resolveModelMeta", () => {
       supportsVision: true,
       supportsTemperature: false,
     })
-    const reviewedCatalog = {
-      "baseline-provider": {
-        models: [{ id: "model", contextLength: 524288, supportsVision: false }],
+    registerProviderDefinition(
+      {
+        id: "baseline-provider",
+        name: "Baseline",
+        type: "cloud",
+        protocol: "openai",
+        apiKeyRequired: true,
+        baseURLRequired: false,
+        defaultModel: "model",
+        defaultEnabled: false,
+        category: "specialized",
+        models: [
+          {
+            id: "model",
+            name: "Model",
+            contextLength: 524288,
+            supportsTools: true,
+            supportsVision: false,
+            supportsAudio: false,
+            supportsVideo: false,
+            supportsStreaming: true,
+          },
+        ],
       },
-    } as never
-    expect(
-      resolveModelMeta("baseline-provider", "model", undefined, undefined, reviewedCatalog)
-    ).toMatchObject({
-      contextLength: 524288,
-      supportsVision: false,
-      supportsTemperature: false,
-    })
+      "plugin"
+    )
+    try {
+      expect(resolveModelMeta("baseline-provider", "model")).toMatchObject({
+        contextLength: 524288,
+        supportsVision: false,
+        supportsTemperature: false,
+      })
+    } finally {
+      unregisterProvider("baseline-provider")
+    }
     const settings: Record<string, UserProviderSettings> = {
       "baseline-provider": {
         providerId: "baseline-provider",
@@ -546,9 +636,9 @@ describe("resolveModelMeta", () => {
       discoveredModels: [{ id: "model", maxOutputTokens: 8000, supportsReasoning: false }],
     } as unknown as CustomProviderSettings
     expect(resolveModelMaxOutputTokens("model", "custom", {}, [custom])).toBe(64000)
-    custom.subscription = {}
-    expect(resolveModelMaxOutputTokens("model", "custom", {}, [custom])).toBe(8000)
-    expect(resolveModelMeta("custom", "model", {}, [custom]).supportsReasoning).toBe(false)
+    const subscribed = { ...custom, subscription: {} }
+    expect(resolveModelMaxOutputTokens("model", "custom", {}, [subscribed])).toBe(8000)
+    expect(resolveModelMeta("custom", "model", {}, [subscribed]).supportsReasoning).toBe(false)
   })
 
   it("reads context window + capability flags from the built-in catalog", () => {
@@ -586,18 +676,11 @@ describe("resolveModelMeta", () => {
 
   it("returns an empty object for an unknown provider/model", () => {
     expect(resolveModelMeta(undefined, "x")).toEqual({})
-    expect(resolveModelMeta("anthropic", "totally-unknown")).toEqual({
-      contextLength: undefined,
-      supportsTools: undefined,
-      supportsVision: undefined,
-      supportsReasoning: undefined,
-    })
+    expect(resolveModelMeta("anthropic", "totally-unknown")).toEqual({})
   })
 })
 
-it("includes registered plugin models and removes stale configured models on unload", async () => {
-  const { registerProviderDefinition, unregisterProvider } =
-    await import("@cognia/provider-core/providers/provider-loader")
+it("includes registered plugin models and removes stale configured models on unload", () => {
   const id = "models:api"
   registerProviderDefinition(
     {
@@ -659,15 +742,38 @@ describe("compactModelLabel", () => {
   })
 })
 
+const NO_SIGN_INS: ProviderSignIns = { accounts: {}, complete: true, anthropicHost: false }
+
+const builtIn = (providerId: string, over: Partial<UserProviderSettings> = {}) =>
+  ({ providerId, enabled: true, defaultModel: "", ...over }) as UserProviderSettings
+
+const customRow = (over: Partial<CustomProviderSettings> = {}) =>
+  ({
+    id: "mine",
+    name: "Mine",
+    enabled: true,
+    apiProtocol: "openai",
+    baseURL: "https://api.example.com/v1",
+    defaultModel: "",
+    customModels: ["m1"],
+    ...over,
+  }) as CustomProviderSettings
+
+/** A device that was asked about everything and is signed in to nothing. */
+const device = (over: ProviderAvailabilityContext = {}): ProviderAvailabilityContext => ({
+  hostKeyed: new Set(),
+  signIns: NO_SIGN_INS,
+  ...over,
+})
+
 describe("resolveProviderAvailability", () => {
-  it("flags an enabled cloud provider without credentials as needs_setup with catalogFallback", () => {
-    const result = resolveProviderAvailability("openai", {
-      providerSettings: { openai: { providerId: "openai", enabled: true } as UserProviderSettings },
-      hostKeyed: new Set(),
-      subscriptionActiveProviders: new Set(),
-      desktopAnthropicReady: false,
-    })
-    expect(result).toEqual({
+  it("asks for a key where a cloud provider has none", () => {
+    expect(
+      resolveProviderAvailability(
+        "openai",
+        device({ providerSettings: { openai: builtIn("openai") } })
+      )
+    ).toEqual({
       status: "needs_setup",
       source: "catalog",
       reason: "missing_credential",
@@ -675,122 +781,222 @@ describe("resolveProviderAvailability", () => {
     })
   })
 
-  it("marks a cloud provider with an API key and discovered models as ready from account", () => {
-    const result = resolveProviderAvailability("openai", {
-      providerSettings: {
-        openai: {
-          providerId: "openai",
-          enabled: true,
-          apiKey: "sk-test",
-          discoveredModels: [{ id: "gpt-5", name: "GPT-5" }],
-        } as UserProviderSettings,
-      },
-      hostKeyed: new Set(),
-      subscriptionActiveProviders: new Set(),
-      desktopAnthropicReady: false,
-    })
-    expect(result).toEqual({
+  it("is ready with a key, and says where the model list comes from", () => {
+    const withKey = (over: Partial<UserProviderSettings>) =>
+      resolveProviderAvailability(
+        "openai",
+        device({ providerSettings: { openai: builtIn("openai", { apiKey: "sk-test", ...over }) } })
+      )
+    expect(withKey({ discoveredModels: [{ id: "gpt-5", name: "GPT-5" }] })).toEqual({
       status: "ready",
       source: "account",
       catalogFallback: false,
     })
+    expect(withKey({})).toEqual({ status: "ready", source: "catalog", catalogFallback: true })
   })
 
-  it("treats paired Host keyed providers as ready via host", () => {
-    const result = resolveProviderAvailability("openai", {
-      providerSettings: { openai: { providerId: "openai", enabled: true } as UserProviderSettings },
-      hostKeyed: new Set(["openai"]),
-      subscriptionActiveProviders: new Set(),
-      desktopAnthropicReady: false,
+  it("is ready with a key the paired Host or this Host's sealed store holds", () => {
+    const settings = { providerSettings: { openai: builtIn("openai") } }
+    expect(
+      resolveProviderAvailability("openai", device({ ...settings, hostKeyed: new Set(["openai"]) }))
+    ).toMatchObject({ status: "ready", source: "host", reason: "host_keyed" })
+    replaceHostProviderKeys([["openai", "sk-sealed"]])
+    try {
+      expect(resolveProviderAvailability("openai", device(settings)).status).toBe("ready")
+      // The sealed key goes to the vendor's own endpoint and nowhere else.
+      const elsewhere = { openai: builtIn("openai", { baseURL: "https://relay.example.com/v1" }) }
+      expect(
+        resolveProviderAvailability("openai", device({ providerSettings: elsewhere })).status
+      ).toBe("needs_setup")
+    } finally {
+      replaceHostProviderKeys([])
+    }
+  })
+
+  it("is ready without a key for a local engine", () => {
+    expect(
+      resolveProviderAvailability(
+        "ollama",
+        device({ providerSettings: { ollama: builtIn("ollama") } })
+      )
+    ).toMatchObject({ status: "ready", source: "local", reason: "local_provider" })
+    expect(
+      resolveProviderAvailability(
+        "ollama",
+        device({ providerSettings: { ollama: builtIn("ollama", { baseURL: "not a url" }) } })
+      )
+    ).toMatchObject({ status: "needs_setup", source: "local", reason: "invalid_base_url" })
+  })
+
+  describe("Anthropic", () => {
+    const anthropic = (over: ProviderAvailabilityContext) =>
+      resolveProviderAvailability("anthropic", device(over)).status
+
+    it("runs on the host's key, an account or a CC Switch relay", () => {
+      expect(anthropic({})).toBe("needs_setup")
+      expect(anthropic({ ccSwitchKeyed: true })).toBe("ready")
+      expect(anthropic({ signIns: { ...NO_SIGN_INS, anthropicHost: true } })).toBe("ready")
+      expect(anthropic({ signIns: { ...NO_SIGN_INS, accounts: { anthropic: true } } })).toBe(
+        "ready"
+      )
     })
-    expect(result).toMatchObject({
-      status: "ready",
-      source: "host",
-      reason: "host_keyed",
+
+    it("has no answer while either question is open", () => {
+      expect(anthropic({ signIns: undefined })).toBe("unknown")
+      expect(anthropic({ signIns: { accounts: {}, anthropicHost: false } })).toBe("unknown")
+      expect(anthropic({ signIns: { ...NO_SIGN_INS, anthropicHost: null } })).toBe("unknown")
+      // One yes is enough, whatever the other question says.
+      expect(anthropic({ signIns: { accounts: {}, anthropicHost: true } })).toBe("ready")
     })
   })
 
-  it("treats local providers like ollama as ready without an API key", () => {
-    const result = resolveProviderAvailability("ollama", {
-      providerSettings: { ollama: { providerId: "ollama", enabled: true } as UserProviderSettings },
-      hostKeyed: new Set(),
-      subscriptionActiveProviders: new Set(),
-      desktopAnthropicReady: false,
+  it("does not wait for sign-ins of a provider that has none", () => {
+    expect(resolveProviderAvailability("mistral", device({ signIns: undefined })).status).toBe(
+      "needs_setup"
+    )
+  })
+
+  describe("a custom provider", () => {
+    const status = (row: CustomProviderSettings, over: ProviderAvailabilityContext = {}) =>
+      resolveProviderAvailability("mine", device({ customProviders: [row], ...over }))
+
+    it("needs an address of its own as well as a key", () => {
+      expect(status(customRow({ apiKey: "sk", baseURL: "" }))).toMatchObject({
+        status: "needs_setup",
+        reason: "missing_base_url",
+      })
+      expect(status(customRow({ apiKey: "sk", baseURL: "nonsense" }))).toMatchObject({
+        status: "needs_setup",
+        reason: "invalid_base_url",
+      })
+      expect(status(customRow())).toMatchObject({
+        status: "needs_setup",
+        reason: "missing_credential",
+      })
+      expect(status(customRow({ apiKey: "sk" }))).toEqual({
+        status: "ready",
+        source: "account",
+        catalogFallback: false,
+      })
     })
-    expect(result).toMatchObject({
-      status: "ready",
-      source: "local",
-      reason: "local_provider",
+
+    it("runs a subscription on its account or on a key", () => {
+      const plan = customRow({ customName: "Mine", subscription: {} })
+      const signIns = (accounts: Record<string, boolean>, complete = false) => ({
+        signIns: { accounts, complete, anthropicHost: false },
+      })
+      expect(status(plan, signIns({})).status).toBe("unknown")
+      expect(status(plan, signIns({}, true)).status).toBe("needs_setup")
+      expect(status(plan, signIns({ mine: false })).status).toBe("needs_setup")
+      expect(status(plan, signIns({ mine: true }))).toMatchObject({
+        status: "ready",
+        reason: "subscription_account",
+      })
+      expect(status({ ...plan, apiKey: "sk" }, signIns({}))).toMatchObject({ status: "ready" })
+      expect(status({ ...plan, apiKey: "sk", baseURL: "" }, signIns({}))).toMatchObject({
+        status: "needs_setup",
+        reason: "missing_base_url",
+      })
+    })
+  })
+})
+
+describe("resolveDerivedDefault", () => {
+  const off = builtIn("anthropic", { enabled: false })
+  const openai = builtIn("openai", { apiKey: "sk-openai" })
+
+  it("knows that nothing can run", () => {
+    expect(resolveDerivedDefault(device())).toMatchObject({
+      soleEligibleDefault: null,
+      unsetDefaultRuns: false,
+      anyReady: false,
     })
   })
 
-  it("marks Anthropic ready when desktop sidecar auth or subscription vault account is active", () => {
-    const desktopReady = resolveProviderAvailability("anthropic", {
-      providerSettings: {
-        anthropic: { providerId: "anthropic", enabled: true } as UserProviderSettings,
-      },
-      hostKeyed: new Set(),
-      subscriptionActiveProviders: new Set(),
-      desktopAnthropicReady: true,
-    })
-    expect(desktopReady).toMatchObject({
-      status: "ready",
-      source: "account",
-      reason: "subscription_account",
-    })
-
-    const pending = resolveProviderAvailability("anthropic", {
-      providerSettings: {
-        anthropic: { providerId: "anthropic", enabled: true } as UserProviderSettings,
-      },
-      hostKeyed: new Set(),
-      subscriptionActiveProviders: undefined,
-      desktopAnthropicReady: null,
-    })
-    expect(pending.status).toBe("unknown")
+  it("names the only provider that can run, with a model it offers", () => {
+    const { soleEligibleDefault, unsetDefaultRuns } = resolveDerivedDefault(
+      device({ providerSettings: { openai } })
+    )
+    expect(unsetDefaultRuns).toBe(true)
+    expect(soleEligibleDefault?.provider).toBe("openai")
+    expect(catalogModelIds("openai")).toContain(soleEligibleDefault?.model)
   })
 
-  it("distinguishes missing base URL from missing credential on custom providers", () => {
-    const missingUrl = resolveProviderAvailability("custom-1", {
-      customProviders: [
-        {
-          id: "custom-1",
-          name: "Custom",
-          enabled: true,
-          apiKey: "sk-custom",
-          baseURL: "",
-          customModels: ["m1"],
-        } as CustomProviderSettings,
-      ],
-      hostKeyed: new Set(),
-      subscriptionActiveProviders: new Set(),
+  it("names none of two that can run", () => {
+    const ctx = device({
+      providerSettings: { openai, anthropic: builtIn("anthropic", { apiKey: "sk-ant" }) },
     })
-    expect(missingUrl).toEqual({
-      status: "needs_setup",
-      source: "catalog",
-      reason: "missing_base_url",
-      catalogFallback: false,
+    expect(resolveDerivedDefault(ctx)).toMatchObject({
+      soleEligibleDefault: null,
+      unsetDefaultRuns: true,
     })
+  })
 
-    const readyCustom = resolveProviderAvailability("custom-1", {
-      customProviders: [
-        {
-          id: "custom-1",
-          name: "Custom",
-          enabled: true,
-          apiKey: "sk-custom",
-          baseURL: "https://api.example.com/v1",
-          customModels: ["m1"],
-        } as CustomProviderSettings,
-      ],
-      hostKeyed: new Set(),
-      subscriptionActiveProviders: new Set(),
+  it("leaves the choice between two others to the user", () => {
+    const mistral = builtIn("mistral", { apiKey: "k" })
+    expect(resolveDerivedDefault(device({ providerSettings: { openai, mistral } }))).toMatchObject({
+      soleEligibleDefault: null,
+      unsetDefaultRuns: false,
+      anyReady: true,
     })
-    expect(readyCustom).toEqual({
-      status: "ready",
-      source: "account",
-      catalogFallback: false,
+  })
+
+  it("lists the enabled providers that are known to lack a key", () => {
+    const { needsSetup } = resolveDerivedDefault(
+      device({ providerSettings: { openai, mistral: builtIn("mistral"), anthropic: off } })
+    )
+    expect([...needsSetup]).toEqual(["mistral"])
+  })
+
+  it("waits for every other answer before it says only", () => {
+    const signIns: ProviderSignIns = { accounts: {}, anthropicHost: null }
+    expect(resolveDerivedDefault(device({ providerSettings: { openai }, signIns }))).toMatchObject({
+      soleEligibleDefault: null,
+      unsetDefaultRuns: null,
     })
+    expect(resolveDerivedDefault(device({ signIns })).unsetDefaultRuns).toBeNull()
+    // An open question about a provider that is switched off does not matter.
+    const { soleEligibleDefault } = resolveDerivedDefault(
+      device({
+        providerSettings: { mistral: builtIn("mistral", { apiKey: "k" }), anthropic: off },
+        signIns,
+      })
+    )
+    expect(soleEligibleDefault?.provider).toBe("mistral")
+  })
+
+  it("does not count a provider that offers nothing", () => {
+    const { soleEligibleDefault } = resolveDerivedDefault(
+      device({
+        providerSettings: {
+          openai,
+          groq: builtIn("groq", { apiKey: "gsk", allModelsDisabled: true }),
+        },
+      })
+    )
+    expect(soleEligibleDefault?.provider).toBe("openai")
+  })
+
+  it("counts a provider the paired Host has the key for", () => {
+    const { soleEligibleDefault } = resolveDerivedDefault(
+      device({
+        providerSettings: { groq: builtIn("groq", { enabled: false }) },
+        hostKeyed: new Set(["groq"]),
+      })
+    )
+    expect(soleEligibleDefault?.provider).toBe("groq")
+  })
+})
+
+describe("resolveModelForBuiltInProvider", () => {
+  it("never leaks Anthropic's default model onto another provider", () => {
+    const settings = { openai: builtIn("openai", { apiKey: "sk-openai" }) }
+    expect(catalogModelIds("openai")).toContain(
+      resolveModelForBuiltInProvider("openai", undefined, settings, [])
+    )
+    expect(resolveModelForBuiltInProvider("openai", " gpt-4o ", settings, [])).toBe("gpt-4o")
+    expect(resolveModelForBuiltInProvider("custom-empty", undefined, {}, [])).toBeUndefined()
+    expect(resolveModelForBuiltInProvider(undefined, undefined, {}, [])).toBeUndefined()
   })
 })
 
@@ -802,11 +1008,60 @@ describe("resolveSyncedDefaultModelForProvider & buildCoherentSessionModelPatch"
     expect(
       resolveSyncedDefaultModelForProvider(
         "deepseek",
-        "deepseek-chat",
-        { deepseek: { providerId: "deepseek", enabledModels: ["deepseek-chat"] } as never },
+        "deepseek-v4-pro",
+        { deepseek: { providerId: "deepseek", enabledModels: ["deepseek-v4-pro"] } as never },
         undefined
       )
     ).toEqual({ action: "keep" })
+  })
+
+  describe("the provider a session patch names", () => {
+    const settings = {
+      defaultProvider: "openai",
+      providerSettings: {
+        openai: builtIn("openai"),
+        groq: builtIn("groq", { enabledModels: ["shared", "groq-only"] }),
+      },
+      customProviders: [customRow({ customModels: ["shared"] })],
+      modelMappings: [{ alias: "Fast", enabled: true }] as never,
+    }
+    const patch = (
+      nextModel: string | undefined,
+      session: { providerOverride?: string; accountId?: string } = {},
+      extra: { nextProvider?: string; inheritedProvider?: string } = {}
+    ) => buildCoherentSessionModelPatch({ nextModel, session, settings, ...extra })
+
+    it("is the one the model was picked under", () => {
+      expect(patch("shared", {}, { nextProvider: "mine" })).toEqual({
+        model: "shared",
+        providerOverride: "mine",
+      })
+    })
+
+    it("stays where the conversation is when that provider offers the model", () => {
+      expect(patch("shared", { providerOverride: "mine" }).providerOverride).toBe("mine")
+      expect(patch("shared", {}, { inheritedProvider: "mine" }).providerOverride).toBe("mine")
+      expect(patch("groq-only", { providerOverride: "mine" }).providerOverride).toBe("groq")
+    })
+
+    it("is none for Auto, an alias and no model at all", () => {
+      const pinned = { providerOverride: "groq" }
+      for (const model of ["auto", "fast", undefined]) {
+        expect(patch(model, pinned)).toEqual({ model, providerOverride: undefined })
+      }
+      // Picked from a provider's own list, the same word is that provider's model.
+      expect(patch("fast", pinned, { nextProvider: "groq" }).providerOverride).toBe("groq")
+    })
+
+    it("keeps the login only while the provider uses the same one", () => {
+      const session = { providerOverride: "openai", accountId: "acct" }
+      expect(patch("gpt-4o", session)).toEqual({ model: "gpt-4o", providerOverride: "openai" })
+      expect(patch("groq-only", session)).toEqual({
+        model: "groq-only",
+        providerOverride: "groq",
+        accountId: undefined,
+      })
+    })
   })
 
   it("keeps (model, providerOverride, accountId) coherent on bare model updates", () => {

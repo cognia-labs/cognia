@@ -233,6 +233,37 @@ describe("local Tauri AgentTeam execution environment", () => {
     await expect(environment.prepare(secured, "/repo")).rejects.toThrow(/network_policy, sandbox/)
   })
 
+  it("distinguishes filesystem confinement from domain networkAllowlist support (AGT05)", async () => {
+    const environment = createLocalTauriExecutionEnvironment({
+      isTauri: () => true,
+      executeSetup: async () => ({ success: true, bypassed: false }),
+      probeConfinement: async () => ({
+        confined: true,
+        networkAllowlist: { state: "unavailable" },
+      }),
+    })
+    const offline = profile({
+      policy: {
+        requiredRuntimeCapabilities: ["filesystem", "sandbox", "network_policy"],
+        requireSandbox: true,
+        network: "off",
+      },
+    })
+    await expect(environment.prepare(offline, "/repo")).resolves.toMatchObject({
+      executionRoot: "/repo",
+    })
+
+    const allowlist = profile({
+      policy: {
+        requiredRuntimeCapabilities: ["filesystem", "sandbox", "network_policy"],
+        requireSandbox: true,
+        network: "allowlist",
+        allowedDomains: ["api.github.com"],
+      },
+    })
+    await expect(environment.prepare(allowlist, "/repo")).rejects.toThrow(/network_policy/)
+  })
+
   it("prepares an immutable environment version and exposes takeover surfaces", async () => {
     const executeSetup = jest.fn(async () => ({ success: true, bypassed: false }))
     const resources: import("@/lib/task-workspace/types").ResourceChange[] = [

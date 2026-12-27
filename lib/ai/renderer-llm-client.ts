@@ -5,33 +5,40 @@
  * Some features run a provider call straight from the renderer instead of
  * through the Claude sidecar: the `/goal` judge (`lib/goal/judge-client.ts`)
  * and the background "utility model" tasks — conversation-title + timeline
- * label (`lib/ai/generation/utility-client.ts`). They all need the SAME
- * resolution chain (snapshot → `resolveFeatureProvider` → `createLlmClient`)
- * and the same renderer-key requirement, so it lives here once. Each feature
- * wraps this with its own override shape + telemetry `featureId`.
+ * label (`lib/ai/generation/utility-client.ts`). Which model they run on, with
+ * which key and address, is `resolveBackgroundConnection`'s answer
+ * (`lib/ai/background-model.ts`); this module turns it into a client.
  *
- * Returns `null` (a signal, not an error) when no provider resolves with a
- * renderer-side API key — e.g. a legacy `ANTHROPIC_API_KEY`-env-only setup,
- * where the key lives in the sidecar and is never exposed to the renderer —
- * or when no model is determinable. Callers treat `null` as "silently skip".
+ * Returns `null` (a signal, not an error) when nothing may or can serve the
+ * call: no key in the renderer (a legacy `ANTHROPIC_API_KEY`-env-only setup
+ * keeps it in the sidecar), no model, or a data policy that leaves no provider.
+ * `backgroundCallRefusal` says which, for a feature that reports failures.
  */
 
-import type { AppSettings, ChatSession } from "@cognia/agent-config-types"
+import type {
+  AgentModelRole,
+  AppSettings,
+  Character,
+  ChatSession,
+} from "@cognia/agent-config-types"
+import { loggers } from "@cognia/logging"
 import { ledgerUtilityCalls, type UtilityRunOrigin } from "@/lib/router-fusion/gate/utility-ledger"
 import type { RouterFusionSurface } from "@cognia/router-fusion/settings/switches"
 import { createLlmClient, type LlmClient } from "@/lib/twin/distill/llm"
+import {
+  canSignIn,
+  resolveBackgroundConnection,
+  type BackgroundConnectionResult,
+  type BackgroundModelRefusal,
+} from "@/lib/ai/background-model"
 import {
   createProviderSettingsSnapshot,
   resolveFeatureProvider,
   type ProviderSettingsEntry,
   type RichCustomProviderEntry,
 } from "@/lib/ai/provider-resolution"
-import { resolveAppDefaultModel } from "./app-default-model"
-import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
-import { isRoutingPlaceholderModel } from "./routing/auto-model-resolution"
 import { sessionWorkspaceId } from "@/lib/workspace/session-workspace"
 import { createHostLlmClient, shouldUseHostLlmClient } from "./host-llm-client"
-import { allowsAmbientSdkCredential } from "@cognia/provider-types/keyless-credentials"
 
 export interface BuildRendererLlmClientArgs {
   session: ChatSession | null | undefined
@@ -40,15 +47,17 @@ export interface BuildRendererLlmClientArgs {
   featureId: string
   /** Explicit per-feature provider id override (highest priority). */
   providerOverride?: string
-  /** Explicit per-feature model id override (highest priority). */
-  modelOverride?: string
   /**
-   * Lower-priority model preference: used when no explicit `modelOverride` is
-   * given, but preferred over inheriting the session/default model. Useful for
-   * utility tasks that should use a cheap model regardless of what the user's
-   * session is configured for.
+   * Explicit per-feature model id override (highest priority). Without a
+   * provider it runs on the one that offers it.
    */
-  modelPreference?: string
+  modelOverride?: string
+  /** The conversation's agent, when the caller has it. */
+  agent?: Character | null
+  /** `utility` runs on the provider's cheapest current model. */
+  role?: AgentModelRole
+  /** The call is a step of the conversation's own turn; see `background-model`. */
+  ownTurn?: boolean
   /**
    * Which Router + Fusion surface owns this call (ADR-0188 D27/D36). Background
    * utilities — titles, labels, judges — are `utilityLedger`; a call a workflow
@@ -68,94 +77,56 @@ export interface BuildRendererLlmClientArgs {
   workspaceId?: string | null
 }
 
-/**
- * Build the `LlmClient` for a renderer-side feature call. Provider resolution
- * order: explicit override → session override → app default → anthropic. Model
- * order: explicit override → model preference → session model → resolved
- * provider default → app default model.
- */
-export function buildRendererLlmClient({
-  session,
-  appSettings,
-  featureId,
-  providerOverride,
-  modelOverride,
-  modelPreference,
-  ledgerSurface = "utilityLedger",
-  ledgerOrigin,
-  workspaceId,
-}: BuildRendererLlmClientArgs): LlmClient | null {
-  if (!appSettings) return null
-
-  // Both the session override and the app-wide default can carry the reserved
-  // external-agent marker, which names no provider. Left in, `providerId`
-  // became `cognia:external-agent:<id>`, `resolveFeatureProvider` resolved
-  // nothing, and this factory returned `null` for EVERY renderer-side feature
-  // (conversation titles, timeline labels, the /goal judge) as long as the app
-  // default pointed at an agent. These are provider calls, so they read the
-  // pair on the provider lane and fall through to anthropic like any other
-  // unset default. See `lib/ai/app-default-model.ts`.
-  const appDefault = resolveAppDefaultModel(appSettings)
-  const sessionProvider = isExternalAgentProviderId(session?.providerOverride)
-    ? undefined
-    : session?.providerOverride
-
-  const providerId = providerOverride ?? sessionProvider ?? appDefault.provider ?? "anthropic"
-
-  const snapshot = createProviderSettingsSnapshot({
-    defaultProvider: appDefault.provider,
-    providerSettings: appSettings.providerSettings as
-      Record<string, ProviderSettingsEntry> | undefined,
-    customProviders: appSettings.customProviders as RichCustomProviderEntry[] | undefined,
+function connectionFor(
+  args: BuildRendererLlmClientArgs,
+  viaPairedHost: boolean
+): BackgroundConnectionResult {
+  const { providerOverride: provider, modelOverride: model } = args
+  return resolveBackgroundConnection({
+    settings: args.appSettings,
+    session: args.session,
+    agent: args.agent,
+    override: { provider, model },
+    role: args.role,
+    ownTurn: args.ownTurn,
+    featureId: args.featureId,
+    viaPairedHost,
   })
+}
 
+/**
+ * Why `buildRendererLlmClient` returns `null` for these arguments, or `null`
+ * when it builds a client.
+ */
+export function backgroundCallRefusal(
+  args: BuildRendererLlmClientArgs
+): BackgroundModelRefusal | null {
+  const connection = connectionFor(args, shouldUseHostLlmClient())
+  if (connection.kind === "refused") return connection.reason
+  return isRendererExecutableProtocol(connection.protocol) ? null : "not-configured"
+}
+
+/** Build the `LlmClient` for a renderer-side feature call. */
+export function buildRendererLlmClient(args: BuildRendererLlmClientArgs): LlmClient | null {
+  const { session, appSettings, featureId, ledgerSurface = "utilityLedger", ledgerOrigin } = args
   const viaHost = shouldUseHostLlmClient()
-  const resolution = resolveFeatureProvider(
-    {
-      featureId,
-      routeProfile: "general-text",
-      selectionMode: "explicit-provider",
-      providerId,
-      viaPairedHost: viaHost,
-      fallbackMode: "none",
-    },
-    snapshot
-  )
-
-  if (resolution.kind !== "resolved") return null
-  // No renderer key → can't build a client when the request needs one. (The
-  // anthropic legacy env path only works inside the sidecar; these calls run
-  // in the renderer.) A paired Host fills a key it holds itself, and a
-  // keyless endpoint (local engine, unauthenticated gateway) needs none.
-  if (!viaHost && !rendererCredentialAvailable(resolution)) return null
-
-  // A session model that is really a routing request — `"auto"` or an enabled
-  // mapping alias — is not a dispatchable model id on this rail: the engine
-  // resolves placeholders on the send path; here it reads as unset and the
-  // resolution/default chain below supplies a concrete model.
-  const sessionModel = isExternalAgentProviderId(session?.providerOverride)
-    ? undefined
-    : isRoutingPlaceholderModel(session?.model, appSettings.modelMappings)
-      ? undefined
-      : session?.model
-  const model =
-    modelOverride ??
-    modelPreference ??
-    // Same reason as the provider above: a row stamped with the marker holds
-    // the agent's own model id, and no provider offers it.
-    sessionModel ??
-    resolution.model ??
-    appDefault.model
-  if (!model) return null
-
-  // Plugin-contributed protocol ids (`${pluginId}:${id}`) execute only in the
-  // sidecar's declarative variant adapter — the renderer client has no
-  // executor for them, so utility features degrade gracefully to null.
-  if (!isRendererExecutableProtocol(resolution.protocol)) return null
+  const connection = connectionFor(args, viaHost)
+  if (connection.kind === "refused") {
+    if (connection.reason === "data-policy") {
+      loggers.ai.info("Background call skipped by the data policy", {
+        featureId,
+        providerId: connection.providerId,
+      })
+    }
+    return null
+  }
+  // Protocols without a renderer executor run only in the sidecar's adapters,
+  // so utility features degrade gracefully to null.
+  if (!isRendererExecutableProtocol(connection.protocol)) return null
 
   const client = viaHost
-    ? createHostLlmClient({ ...resolution, model }, featureId)
-    : createLlmClient(llmConfigOf(resolution, model))
+    ? createHostLlmClient(connection, featureId)
+    : createLlmClient(llmConfigOf(connection, connection.model))
   // Every feature on this rail goes through one seam, so D27 ("every LLM
   // generation is reserved and settled") holds for all of them at once. Off —
   // the default — this hands `client` straight back.
@@ -166,9 +137,9 @@ export function buildRendererLlmClient({
       featureId,
       // The app's own provider id, not the SDK protocol: pricing, data policy
       // and the circuit breakers are all keyed by it.
-      providerId,
-      modelId: model,
-      workspaceId: workspaceId !== undefined ? workspaceId : sessionWorkspaceId(session),
+      providerId: connection.providerId,
+      modelId: connection.model,
+      workspaceId: args.workspaceId !== undefined ? args.workspaceId : sessionWorkspaceId(session),
     },
     settings: appSettings,
   })
@@ -204,21 +175,6 @@ function llmConfigOf(
 }
 
 /**
- * True when a renderer-side call can authenticate: it has a key, or it targets
- * an endpoint that is not the SDK vendor's own API host and so is dispatched
- * keyless (an absent key there is the configuration, not a missing secret).
- */
-function rendererCredentialAvailable(resolution: {
-  protocol: string
-  apiKey?: string
-  baseURL?: string
-}): boolean {
-  if (resolution.apiKey) return true
-  if (!resolution.baseURL) return false
-  return !allowsAmbientSdkCredential({ sdk: resolution.protocol, baseURL: resolution.baseURL })
-}
-
-/**
  * Credentials for one concrete `providerId::modelId`, with no session or
  * default chain in the way — the deployment is already decided.
  *
@@ -235,7 +191,7 @@ export function resolveDeploymentLlmConfig(
   featureId: string
 ): Parameters<typeof createLlmClient>[0] | null {
   const snapshot = createProviderSettingsSnapshot({
-    defaultProvider: resolveAppDefaultModel(appSettings).provider,
+    defaultProvider: undefined,
     providerSettings: appSettings.providerSettings as
       Record<string, ProviderSettingsEntry> | undefined,
     customProviders: appSettings.customProviders as RichCustomProviderEntry[] | undefined,
@@ -250,7 +206,7 @@ export function resolveDeploymentLlmConfig(
     },
     snapshot
   )
-  if (resolution.kind !== "resolved" || !rendererCredentialAvailable(resolution)) return null
+  if (resolution.kind !== "resolved" || !canSignIn(resolution)) return null
   if (!isRendererExecutableProtocol(resolution.protocol)) return null
   return llmConfigOf(resolution, modelId)
 }

@@ -5,14 +5,9 @@
  */
 import { transport } from "@/lib/tauri"
 
-export async function setApiKey(key: string | null): Promise<void> {
-  await transport.call("claude_set_api_key", { key })
-}
-
 /**
- * Replace the Anthropic provider env (api key + optional base URL) atomically.
- * Used by the CCSwitch provider-switch flow so the sidecar restart sees a
- * coherent (key, base-url) pair rather than a half-switched state.
+ * Replace the Anthropic provider env (api key + optional base URL) atomically,
+ * so a sidecar restart never sees one connection's key at another's address.
  *
  * Pass `null` for either field to clear it. Empty strings are treated as null
  * by the Rust side.
@@ -20,19 +15,18 @@ export async function setApiKey(key: string | null): Promise<void> {
  * `customHeaders` carries relay-required headers (e.g.
  * `{ "anthropic-beta": "context-1m-2025-08-07" }` for the 1M window), forwarded
  * as `ANTHROPIC_CUSTOM_HEADER_*` at sidecar spawn. Semantics on the Rust side:
- * `undefined` leaves the existing header set untouched (legacy callers that
- * don't manage headers); an explicit object — including `{}` — replaces it, so
- * switching to a provider without headers clears a previous relay's headers.
+ * an object, `{}` included, replaces the existing header set, so the headers of
+ * one connection never stay behind for the next.
  */
 export async function setProviderEnv(
   apiKey: string | null,
   baseUrl: string | null,
-  customHeaders?: Record<string, string>
+  customHeaders: Record<string, string>
 ): Promise<void> {
   await transport.call("claude_set_provider_env", {
     apiKey,
     baseUrl,
-    customHeaders: customHeaders ? Object.entries(customHeaders) : undefined,
+    customHeaders: Object.entries(customHeaders),
   })
 }
 

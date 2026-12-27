@@ -27,7 +27,7 @@ jest.mock("@/lib/router-fusion/gate/utility-ledger", () => {
   }
 })
 
-import { buildRendererLlmClient } from "./renderer-llm-client"
+import { backgroundCallRefusal, buildRendererLlmClient } from "./renderer-llm-client"
 import type { AppSettings, ChatSession } from "@cognia/agent-config-types"
 import { externalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 
@@ -329,7 +329,13 @@ describe("buildRendererLlmClient", () => {
   it("returns null when no model can be determined", () => {
     const client = buildRendererLlmClient({
       session: makeSession({ model: undefined }),
-      appSettings: makeSettings({ defaultModel: undefined }),
+      appSettings: makeSettings({
+        defaultModel: undefined,
+        defaultProvider: "mine",
+        customProviders: [
+          { id: "mine", name: "Mine", baseURL: "https://llm.example.com/v1", apiKey: "k" },
+        ],
+      }),
       featureId: "f",
     })
     expect(client).toBeNull()
@@ -355,6 +361,7 @@ describe("buildRendererLlmClient", () => {
   it("forwards a resolved provider apiFlavor into createLlmClient", () => {
     const settings = makeSettings({
       defaultProvider: "openai",
+      defaultModel: undefined,
       providerSettings: {
         openai: {
           apiKey: "sk-o",
@@ -386,6 +393,7 @@ describe("buildRendererLlmClient", () => {
   it("allows Azure renderer utility clients and forwards apiFlavor", () => {
     const settings = makeSettings({
       defaultProvider: "azure",
+      defaultModel: undefined,
       providerSettings: {
         azure: {
           apiKey: "sk-azure",
@@ -438,7 +446,7 @@ describe("buildRendererLlmClient", () => {
     expect(arg.model).toBe("claude-sonnet-4-6")
   })
 
-  it("treats an enabled mapping alias as a placeholder, a disabled one as a real id", () => {
+  it("sends the model an enabled mapping alias stands for, and a disabled one as a real id", () => {
     const mappings = [
       {
         id: "m1",
@@ -467,7 +475,7 @@ describe("buildRendererLlmClient", () => {
       featureId: "f",
     })
     let arg = mockCreateLlmClient.mock.calls.at(-1)?.[0] as unknown as { model?: string }
-    expect(arg.model).toBe("claude-sonnet-4-6")
+    expect(arg.model).toBe("claude-haiku-4-5")
 
     // A DISABLED alias name is not a routing placeholder: if a session carries
     // it, it is a concrete (if unusual) model id and stays verbatim.
@@ -481,6 +489,70 @@ describe("buildRendererLlmClient", () => {
   })
 })
 
+describe("the data policy", () => {
+  beforeEach(() => {
+    mockCreateLlmClient.mockClear()
+    mockPairedHost.mockReturnValue(false)
+  })
+
+  const localOnly = { autoRouting: { enabled: false, dataPolicy: { locality: "local-only" } } }
+
+  it("builds no client for a cloud default under a local-only policy, and says why", () => {
+    const args = {
+      session: makeSession(),
+      appSettings: makeSettings(localOnly),
+      featureId: "conversation-title",
+    }
+    expect(buildRendererLlmClient(args)).toBeNull()
+    expect(mockCreateLlmClient).not.toHaveBeenCalled()
+    expect(backgroundCallRefusal(args)).toBe("data-policy")
+  })
+
+  it("does not bind the provider the user named for the feature", () => {
+    const args = {
+      session: makeSession(),
+      appSettings: makeSettings(localOnly),
+      featureId: "conversation-title",
+      providerOverride: "anthropic",
+    }
+    expect(buildRendererLlmClient(args)).not.toBeNull()
+    expect(backgroundCallRefusal(args)).toBeNull()
+  })
+})
+
+it("books a substituted call to the provider it runs on", () => {
+  mockPairedHost.mockReturnValue(false)
+  buildRendererLlmClient({
+    session: makeSession(),
+    appSettings: makeSettings({
+      autoRouting: { enabled: false, dataPolicy: { locality: "local-only" } },
+      providerSettings: {
+        anthropic: { apiKey: "sk-test", enabled: true },
+        ollama: { enabled: true, defaultModel: "llama3.2" },
+      },
+      modelMappings: [
+        {
+          id: "m1",
+          alias: "fast",
+          providers: [{ providerId: "ollama", modelId: "llama3.2" }],
+          distribution: "priority",
+          enabled: true,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+    }),
+    featureId: "conversation-title",
+    role: "utility",
+  })
+  expect(mockCreateLlmClient).toHaveBeenLastCalledWith(
+    expect.objectContaining({ provider: "ollama", model: "llama3.2" })
+  )
+  expect(mockLedgerUtilityCalls.mock.calls.at(-1)?.[1]).toMatchObject({
+    binding: { providerId: "ollama", modelId: "llama3.2" },
+  })
+})
+
 it("routes paired utility calls through Host with the exact resolved credentials", () => {
   mockPairedHost.mockReturnValue(true)
   const client = buildRendererLlmClient({
@@ -488,6 +560,7 @@ it("routes paired utility calls through Host with the exact resolved credentials
     featureId: "composer-followups",
     appSettings: makeSettings({
       defaultProvider: "openai",
+      defaultModel: undefined,
       providerSettings: {
         openai: {
           enabled: true,

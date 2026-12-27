@@ -30,7 +30,7 @@ import {
   createLocalProviderService,
   LocalProviderRequestError,
 } from "@cognia/provider-core/providers/local-provider-service"
-import { isPrivateOrLinkLocalHostname } from "@cognia/provider-core/providers/catalog-runtime-resolver"
+import { isLocalEngineHostname } from "@cognia/provider-core/providers/local-hostname"
 import { probeOllamaModelCapabilities } from "@cognia/provider-core/providers/ollama"
 import { LOCAL_PROVIDER_CONFIGS } from "@cognia/provider-core/providers/local-providers"
 import type { OllamaModelCapabilities } from "@cognia/provider-types/ollama"
@@ -100,43 +100,6 @@ function parseProviderId(value: unknown): LocalProviderName {
     invalid("providerId is not a local engine")
   }
   return value as LocalProviderName
-}
-
-const IPV4_RE = /^\d{1,3}(\.\d{1,3}){3}$/
-
-/** Names private networks use for their machines (container, tailnet, home LAN). */
-const LOCAL_NAME_SUFFIXES = [".ts.net", ".lan", ".home.arpa", ".localdomain", ".docker.internal"]
-
-/**
- * Cloud instance metadata services. They sit on link-local / unique-local
- * addresses this check otherwise accepts, and answer with credentials.
- */
-function isMetadataAddress(host: string): boolean {
-  return host.startsWith("169.254.") || host === "fd00:ec2::254"
-}
-
-/** 100.64.0.0/10, the shared address space Tailscale and carrier NATs use. */
-function isSharedAddressSpace(host: string): boolean {
-  if (!IPV4_RE.test(host)) return false
-  const [first, second] = host.split(".").map(Number)
-  return first === 100 && second >= 64 && second <= 127
-}
-
-/**
- * Hosts a local inference engine can be reached on from this machine:
- * loopback, private and shared address space, mDNS and private-network names
- * (`gpu.local`, `box.tail1234.ts.net`, `host.docker.internal`), and single-label
- * names (`ollama`, `gpu-box`), which cannot name a host on the public
- * internet. Never a cloud metadata address.
- */
-export function isLocalEngineHostname(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "")
-  if (!host || isMetadataAddress(host)) return false
-  if (host === "0.0.0.0" || isPrivateOrLinkLocalHostname(host)) return true
-  if (isSharedAddressSpace(host)) return true
-  if (host.includes(":")) return false
-  if (LOCAL_NAME_SUFFIXES.some((suffix) => host.endsWith(suffix))) return true
-  return !host.includes(".") && !IPV4_RE.test(host)
 }
 
 /** Validate an engine URL; throws on anything that is not a local engine. */

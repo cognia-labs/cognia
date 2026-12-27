@@ -3,16 +3,17 @@ import type { AppSettings, Character, ChatSession } from "@cognia/agent-config-t
 const resolveCharacterById = jest.fn<Promise<Character | undefined>, [id: string]>(
   async () => undefined
 )
-const buildUtilityLlmClient = jest.fn((_args: unknown) => ({ complete: jest.fn() }))
+const createLlmClient = jest.fn((_config: unknown) => ({ complete: jest.fn() }))
 
 jest.mock("@/lib/db/characters", () => ({
   resolveCharacterById: (id: string) => resolveCharacterById(id),
 }))
-jest.mock("@/lib/ai/generation/utility-client", () => ({
-  buildUtilityLlmClient: (args: unknown) => buildUtilityLlmClient(args),
+jest.mock("@/lib/twin/distill/llm", () => ({
+  createLlmClient: (config: unknown) => createLlmClient(config),
 }))
 
 import { buildAgentRoleLlmClient } from "./agent-role-client"
+import { cheapestModelOf } from "@/lib/ai/background-model"
 import { externalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 
 beforeEach(() => jest.clearAllMocks())
@@ -29,197 +30,137 @@ function character(overrides: Partial<Character> = {}): Character {
   }
 }
 
-it("uses the bound Agent planning target and provider", async () => {
-  resolveCharacterById.mockResolvedValue(
-    character({
-      providerId: "openai",
-      modelRouting: { plan: "planner-alias" },
-    })
-  )
-  const session = { id: "session-1", characterId: "agent-1" } as ChatSession
+const settings = {
+  defaultProvider: "anthropic",
+  defaultModel: "claude-sonnet-4-6",
+  providerSettings: {
+    anthropic: { enabled: true, apiKey: "sk-ant" },
+    openai: { enabled: true, apiKey: "sk-openai", defaultModel: "gpt-4o" },
+  },
+} as unknown as AppSettings
 
+const session = { id: "session-1", characterId: "agent-1" } as ChatSession
+
+/** The provider and model the built client calls. */
+async function modelFor(args: Partial<Parameters<typeof buildAgentRoleLlmClient>[0]>) {
   await buildAgentRoleLlmClient({
     role: "plan",
     session,
-    appSettings: { defaultModel: "app-model" } as AppSettings,
+    appSettings: settings,
     featureId: "plan-decompose",
+    ...args,
   })
+  const config = createLlmClient.mock.calls.at(-1)?.[0] as { provider: string; model: string }
+  return config && `${config.provider}/${config.model}`
+}
 
-  expect(buildUtilityLlmClient).toHaveBeenCalledWith(
-    expect.objectContaining({
-      session,
-      override: { providerOverride: "openai", model: "planner-alias" },
-    })
+it("uses the bound Agent planning target and provider", async () => {
+  resolveCharacterById.mockResolvedValue(
+    character({ providerId: "openai", modelRouting: { plan: "gpt-5" } })
   )
+  expect(await modelFor({})).toBe("openai/gpt-5")
+  expect(resolveCharacterById).toHaveBeenCalledWith("agent-1")
 })
 
 it("keeps a feature override above the Agent target", async () => {
   resolveCharacterById.mockResolvedValue(
-    character({
-      providerId: "openai",
-      modelRouting: { plan: "planner-alias" },
-    })
+    character({ providerId: "openai", modelRouting: { plan: "gpt-5" } })
   )
-
-  await buildAgentRoleLlmClient({
-    role: "plan",
-    session: { id: "session-1", characterId: "agent-1" } as ChatSession,
-    appSettings: {} as AppSettings,
-    override: { providerOverride: "anthropic", model: "feature-model" },
-    featureId: "plan-refine",
-  })
-
-  expect(buildUtilityLlmClient).toHaveBeenCalledWith(
-    expect.objectContaining({
-      override: { providerOverride: "anthropic", model: "feature-model" },
-    })
-  )
+  expect(
+    await modelFor({ override: { providerOverride: "anthropic", model: "claude-opus-5-5" } })
+  ).toBe("anthropic/claude-opus-5-5")
 })
 
 it("keeps an explicit session model above the Agent semantic target", async () => {
   resolveCharacterById.mockResolvedValue(
-    character({
-      providerId: "openai",
-      modelRouting: { plan: "planner-alias" },
-    })
+    character({ providerId: "openai", modelRouting: { plan: "gpt-5" } })
   )
-
-  await buildAgentRoleLlmClient({
-    role: "plan",
-    session: {
-      id: "session-1",
-      characterId: "agent-1",
-      model: "session-model",
-    } as ChatSession,
-    appSettings: {} as AppSettings,
-    featureId: "plan-refine",
-  })
-
-  expect(buildUtilityLlmClient).toHaveBeenCalledWith(
-    expect.objectContaining({
-      override: { providerOverride: "openai", model: "session-model" },
+  expect(
+    await modelFor({
+      session: { ...session, providerOverride: "anthropic", model: "claude-opus-5-5" },
     })
-  )
+  ).toBe("anthropic/claude-opus-5-5")
 })
 
-it("retains the existing cheap utility fallback when the Agent has no utility target", async () => {
-  resolveCharacterById.mockResolvedValue(character({ providerId: "openai" }))
+it("runs utility work on the cheap model of the Agent's provider, not on its chat model", async () => {
+  resolveCharacterById.mockResolvedValue(character({ providerId: "openai", model: "gpt-5" }))
+  expect(await modelFor({ role: "utility" })).toBe(`openai/${cheapestModelOf("openai", settings)}`)
+})
 
-  await buildAgentRoleLlmClient({
-    role: "utility",
-    session: { id: "session-1", characterId: "agent-1" } as ChatSession,
-    appSettings: { defaultModel: "app-model" } as AppSettings,
-    featureId: "title",
-  })
-
-  expect(buildUtilityLlmClient).toHaveBeenCalledWith(
-    expect.objectContaining({ override: { providerOverride: "openai", model: undefined } })
+it("uses the Agent's own utility model when it has one", async () => {
+  resolveCharacterById.mockResolvedValue(
+    character({ providerId: "openai", modelRouting: { utility: "gpt-4.1" } })
   )
+  expect(
+    await modelFor({
+      role: "utility",
+      session: { ...session, providerOverride: "anthropic", model: "claude-opus-5-5" },
+    })
+  ).toBe("openai/gpt-4.1")
 })
 
 it("does not fall back to an app default owned by an external agent", async () => {
   // The app-wide pair doubles as the external lane's default. This client is a
   // BYOK provider path, so an agent's own model id is not a fallback it can use.
-  await buildAgentRoleLlmClient({
-    role: "plan",
-    session: { id: "session-1" } as ChatSession,
+  resolveCharacterById.mockResolvedValue(undefined)
+  const model = await modelFor({
     appSettings: {
+      ...settings,
       defaultModel: "commandcode/meta/muse-spark-1.3-contributor",
       defaultProvider: externalAgentProviderId("pi-rpc"),
     } as AppSettings,
-    featureId: "plan-decompose",
   })
-
-  const args = buildUtilityLlmClient.mock.calls[0][0] as {
-    override: { model?: string; providerOverride?: string }
-  }
-  expect(args.override.model).toBeUndefined()
-  expect(args.override.providerOverride).toBeUndefined()
+  expect(model).toMatch(/^anthropic\/claude-/)
 })
 
 describe("routing placeholder models", () => {
-  const mappings = [
-    {
-      id: "m-fast",
-      alias: "fast",
-      providers: [{ providerId: "groq", modelId: "llama-3.3" }],
-      distribution: "priority",
-      enabled: true,
-      createdAt: 1,
-      updatedAt: 1,
-    },
-    {
-      id: "m-powerful",
-      alias: "powerful",
-      providers: [{ providerId: "anthropic", modelId: "claude-opus-4-8" }],
-      distribution: "priority",
-      enabled: true,
-      createdAt: 1,
-      updatedAt: 1,
-    },
-  ]
-  const settingsWithLadder = {
-    modelMappings: mappings,
-    autoRouting: { enabled: false, candidateAliases: ["fast", "powerful"] },
-  } as unknown as AppSettings
+  const mapping = (alias: string, providerId: string, modelId: string) => ({
+    id: `m-${alias}`,
+    alias,
+    providers: [{ providerId, modelId }],
+    distribution: "priority",
+    enabled: true,
+    createdAt: 1,
+    updatedAt: 1,
+  })
+  const withLadder = (enabled: boolean) =>
+    ({
+      ...settings,
+      modelMappings: [
+        mapping("fast", "openai", "gpt-4.1-nano"),
+        mapping("powerful", "anthropic", "claude-opus-5-5"),
+      ],
+      autoRouting: { enabled, candidateAliases: ["fast", "powerful"] },
+    }) as unknown as AppSettings
+  const on = (model: string) => ({ id: "s1", model }) as ChatSession
 
-  it("resolves a literal 'auto' session model through the role's tier rung", async () => {
-    // utility → ladder[0] = "fast" → groq/llama-3.3; the tier supplies BOTH
-    // provider and model, ahead of the session/agent provider chain.
-    await buildAgentRoleLlmClient({
-      role: "utility",
-      session: { id: "s1", model: "auto" } as ChatSession,
-      appSettings: settingsWithLadder,
-      featureId: "title",
-    })
-    expect(buildUtilityLlmClient).toHaveBeenCalledWith(
-      expect.objectContaining({
-        override: { providerOverride: "groq", model: "llama-3.3" },
-      })
+  it("resolves an 'auto' session model through the role's tier while Auto is on", async () => {
+    const appSettings = withLadder(true)
+    expect(await modelFor({ role: "utility", session: on("auto"), appSettings })).toBe(
+      "openai/gpt-4.1-nano"
+    )
+    expect(await modelFor({ role: "plan", session: on("auto"), appSettings })).toBe(
+      "anthropic/claude-opus-5-5"
     )
   })
 
-  it("resolves an enabled alias on the effective model to the role's tier, not the alias itself", async () => {
-    // session.model = "fast" is a placeholder; the plan role's rung
-    // (ladder's last) wins over echoing the alias name as a model id.
-    await buildAgentRoleLlmClient({
-      role: "plan",
-      session: { id: "s1", model: "fast" } as ChatSession,
-      appSettings: settingsWithLadder,
-      featureId: "plan-decompose",
-    })
-    expect(buildUtilityLlmClient).toHaveBeenCalledWith(
-      expect.objectContaining({
-        override: { providerOverride: "anthropic", model: "claude-opus-4-8" },
-      })
-    )
+  it("resolves an alias to the model it stands for, not to the role's tier", async () => {
+    expect(
+      await modelFor({ role: "plan", session: on("fast"), appSettings: withLadder(false) })
+    ).toBe("openai/gpt-4.1-nano")
   })
 
-  it("drops the model when the placeholder has no resolvable alias, keeping provider precedence", async () => {
-    resolveCharacterById.mockResolvedValue(character({ providerId: "openai" }))
-    await buildAgentRoleLlmClient({
-      role: "utility",
-      session: { id: "s1", characterId: "agent-1", model: "auto" } as ChatSession,
-      appSettings: { modelMappings: [] } as unknown as AppSettings,
-      featureId: "title",
-    })
-    expect(buildUtilityLlmClient).toHaveBeenCalledWith(
-      expect.objectContaining({
-        override: { providerOverride: "openai", model: undefined },
-      })
-    )
+  it("counts 'auto' as no model while Auto is off", async () => {
+    expect(await modelFor({ session: on("auto") })).toBe("anthropic/claude-sonnet-4-6")
   })
 
   it("leaves concrete models untouched even when aliases exist", async () => {
-    await buildAgentRoleLlmClient({
-      role: "execute",
-      session: { id: "s1", model: "gpt-4o" } as ChatSession,
-      appSettings: settingsWithLadder,
-      featureId: "f",
-    })
-    const args = buildUtilityLlmClient.mock.calls.at(-1)?.[0] as {
-      override: { model?: string }
-    }
-    expect(args.override.model).toBe("gpt-4o")
+    expect(
+      await modelFor({
+        role: "execute",
+        session: { ...on("gpt-4o"), providerOverride: "openai" } as ChatSession,
+        appSettings: withLadder(false),
+      })
+    ).toBe("openai/gpt-4o")
   })
 })

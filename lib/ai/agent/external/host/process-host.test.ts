@@ -1,6 +1,6 @@
 import type { SandboxPlacement } from "@cognia/plugin-contract/types/sandbox/environment-spec"
 import type { Transport } from "@/lib/tauri/transport-types"
-import { setActiveRemoteTransport, __resetRoutingForTests } from "@/lib/tauri/transport-routing"
+import { setActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 import {
   __resetSpawnPlacementsForTests,
   clearSpawnPlacement,
@@ -180,7 +180,7 @@ describe("runtime-environment placement through the app process host", () => {
   afterEach(() => {
     __resetSpawnPlacementsForTests()
     __resetAgentProcessHostsForTests()
-    __resetRoutingForTests()
+    setActiveRemoteTransport(null)
   })
 
   function pairedHost() {
@@ -192,8 +192,8 @@ describe("runtime-environment placement through the app process host", () => {
   it.each(["agent-1", "agent-1:dsh:session-1"])(
     "carries the project's placement to the host for %s",
     async (processId) => {
-      registerSpawnPlacement("agent-1", placement)
       const { host, call } = pairedHost()
+      registerSpawnPlacement("agent-1", placement)
       await host.spawn({ id: processId, command: "node", framing: "raw" })
       expect(call).toHaveBeenCalledWith("spawn_external_agent", {
         config: expect.objectContaining({ id: processId, sandbox: placement }),
@@ -202,15 +202,26 @@ describe("runtime-environment placement through the app process host", () => {
     }
   )
 
+  it("does not carry the previous Host's placement to a new Host", async () => {
+    pairedHost()
+    registerSpawnPlacement("agent-1", placement)
+    const { host, call } = pairedHost()
+    await host.spawn({ id: "agent-1", command: "node" })
+    expect(call).toHaveBeenCalledWith("spawn_external_agent", {
+      config: { id: "agent-1", command: "node" },
+    })
+  })
+
   it("uses the current placement on reconnect and clears it when the project opts out", async () => {
+    const { host, call } = pairedHost()
     for (const current of [
       placement,
       { ...placement, spec: { ...placement.spec, specDigest: "d".repeat(64) } },
       undefined,
     ]) {
+      call.mockClear()
       if (current) registerSpawnPlacement("agent-1", current)
       else clearSpawnPlacement("agent-1")
-      const { host, call } = pairedHost()
       await host.spawn({ id: "agent-1", command: "node" })
       const spawn = call.mock.calls.find(([name]) => name === "spawn_external_agent")![1]
       expect((spawn.config as { sandbox?: SandboxPlacement }).sandbox).toEqual(current)

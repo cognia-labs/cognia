@@ -25,6 +25,7 @@
 // the user never asked us to touch. With no adopted account we inject nothing
 // and the child inherits its own config exactly as codex-cli would.
 
+import { isIsolatedLaunch } from "@cognia/agent-contracts/engine-launch-profile"
 import { getSettings } from "@/lib/db/settings"
 import {
   assertCodexAccountLifecycleReady,
@@ -58,6 +59,42 @@ export async function buildAgentEnv(
   // A managed task carries only its gateway lease. Never inject an adopted
   // upstream account into the isolated child, even for a Codex preset.
   if (config.metadata?.cogniaGatewayTask) return { ...baseEnv }
+  return withCodexAcpAddress(config, await accountEnv(config, baseEnv))
+}
+
+/**
+ * Codex takes another address only from its configuration, and its ACP adapter
+ * reads that from `CODEX_CONFIG`. Without it the key for a relay goes to
+ * OpenAI. The app-server client passes the same setting as an argument.
+ */
+function withCodexAcpAddress(
+  config: ExternalAgentConfig,
+  env: Record<string, string>
+): Record<string, string> {
+  const preset = presetIdOf(config)
+  if (!env.OPENAI_BASE_URL || (preset !== "codex" && preset !== "codex-acp")) return env
+  const own = env.CODEX_CONFIG ? JSON.parse(env.CODEX_CONFIG) : {}
+  return {
+    ...env,
+    CODEX_CONFIG: JSON.stringify({ openai_base_url: env.OPENAI_BASE_URL, ...own }),
+  }
+}
+
+async function accountEnv(
+  config: ExternalAgentConfig,
+  baseEnv: Record<string, string>
+): Promise<Record<string, string>> {
+  // Delegated / engine-profile isolated launches (ADR-0243 3C) must never
+  // inherit the host's active Codex subscription tokens.
+  if (isIsolatedLaunch(config.process?.env) || isIsolatedLaunch(baseEnv)) {
+    return { ...baseEnv }
+  }
+  // An ADR-0216 `stateIsolation: "isolated"` configuration without an explicit
+  // `subscriptionAccountId` binding must never inherit the host's ambient
+  // active Codex account; it uses its own private CODEX_HOME or explicit env.
+  if (config.stateIsolation === "isolated" && !config.subscriptionAccountId) {
+    return { ...baseEnv }
+  }
   const overlay = await codexEnvOverlay(config)
   if (!overlay) return { ...baseEnv }
   // Caller-supplied env wins. The overlay supplies fields the caller didn't

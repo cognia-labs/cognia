@@ -7090,13 +7090,14 @@ describe("isolated launches for runs that are not the owner's (ADR-0243 3C)", ()
     return adapter
   }
 
-  async function prepare() {
+  async function prepare(configure?: (adapter: MockAdapter) => void) {
     jest.mocked(checkExternalAgentCommandExists).mockReset().mockResolvedValue(true)
     restorePlane = __setProcessPlaneDepsForTests({ hasLocalProcessTable: () => true })
     const manager = freshManager()
     adapters = []
     protocolAdapterRegistry.register("acp", () => {
       const adapter = namedAdapter(`a${adapters.length}`)
+      configure?.(adapter)
       adapters.push(adapter)
       return adapter as never
     })
@@ -7126,6 +7127,101 @@ describe("isolated launches for runs that are not the owner's (ADR-0243 3C)", ()
     mockEngineLaunchProfile.mockReset().mockResolvedValue({ kind: "owner" })
     mockRemoveIsolatedStateRoot.mockClear()
     __resetSpawnPlacementsForTests()
+  })
+
+  it.each(["direct", "custom"])("resumes a cold workspace pool's %s native id", async (via) => {
+    const manager = await prepare((adapter) => {
+      adapter.resumeSessionImpl = jest.fn(async (id: string) => {
+        const session = await adapter.createSession({ metadata: { cwd: "/repo" } })
+        adapter.sessions.delete(session.id)
+        session.id = id
+        adapter.sessions.set(id, session)
+        return session
+      })
+    })
+    const result = await manager.execute("agent-1", "continue", {
+      workingDirectory: "/repo",
+      ...(via === "direct"
+        ? { sessionId: "verified-native" }
+        : { context: { custom: { sessionId: "verified-native" } } }),
+    })
+    expect(adapters[1]!.resumeSessionImpl).toHaveBeenCalledWith("verified-native")
+    expect(result.sessionId).toBe("verified-native")
+  })
+
+  it("never borrows a known sibling workspace's native id", async () => {
+    const manager = await prepare()
+    const first = await manager.execute("agent-1", "first", { workingDirectory: "/a" })
+    const resumed = jest.spyOn(MockAdapter.prototype, "resumeSession")
+    try {
+      const other = await manager.execute("agent-1", "next", {
+        workingDirectory: "/b",
+        sessionId: first.sessionId,
+      })
+      expect(other.sessionId).not.toBe(first.sessionId)
+      expect(resumed).not.toHaveBeenCalled()
+    } finally {
+      resumed.mockRestore()
+    }
+  })
+
+  it("applies each inherited sandbox policy before connecting a workspace process", async () => {
+    const launches: ExternalAgentConfig[] = []
+    const manager = await prepare((adapter) => {
+      const connect = adapter.connect.bind(adapter)
+      adapter.connect = async (config) => {
+        launches.push(config)
+        await connect(config)
+      }
+    })
+    for (const network of ["off", "allowlist"] as const) {
+      const sandboxPolicyOverride = {
+        network,
+        readableScope: "workspace",
+        ...(network === "allowlist" ? { allowedHosts: ["api.example.com"] } : {}),
+      }
+      await manager.execute("agent-1", "inspect", {
+        workingDirectory: "/repo",
+        context: { custom: { sandboxPolicyOverride } },
+      })
+      expect(launches.at(-1)).toMatchObject({
+        process: { cwd: "/repo" },
+        sandboxPolicy: sandboxPolicyOverride,
+      })
+    }
+    expect(launches).toHaveLength(2)
+    expect(adapters[0]!.isConnected()).toBe(false)
+  })
+
+  it("keeps an active workspace across a parent reconnect and disposes it on disconnect", async () => {
+    const manager = await prepare()
+    await manager.connect("agent-1")
+    const first = await manager.execute("agent-1", "first", { workingDirectory: "/a" })
+    const child = adapters[1]!
+    let finish!: () => void
+    const started = new Promise<void>((resolve) => {
+      child.executeImpl = jest.fn(
+        () =>
+          new Promise<ExternalAgentResult>((done) => {
+            finish = () => done({ ...first, finalResponse: "finished" })
+            resolve()
+          })
+      )
+    })
+    const running = manager.execute("agent-1", "slow", { workingDirectory: "/a" })
+    await started
+    try {
+      await manager.reconnect("agent-1")
+      await manager.execute("agent-1", "second", { workingDirectory: "/b" })
+      expect(child.isConnected()).toBe(true)
+      expect(manager.getSession("agent-1", first.sessionId)).toBeDefined()
+    } finally {
+      finish()
+      await expect(running).resolves.toMatchObject({ finalResponse: "finished" })
+    }
+    await manager.disconnect("agent-1")
+    expect(child.isConnected()).toBe(false)
+    expect(manager.getAllAgents().map((agent) => agent.config.id)).toEqual(["agent-1"])
   })
 
   it("keeps the owner's run on the configured instance", async () => {

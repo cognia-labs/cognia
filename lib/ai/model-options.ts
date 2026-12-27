@@ -1,66 +1,51 @@
 /**
- * Pure provider-settings → flat model list used by the composer model picker
- * and the eval run-config target picker. Extracted from
- * `components/chat/composer/model-picker.tsx` unchanged.
+ * What the app shows of the provider model catalog: rows for the pickers with
+ * names a person reads, and which providers can run on this device.
+ *
+ * Which models a provider offers and what they can do is answered by
+ * `@cognia/provider-routing/provider-model-catalog`, for these rows and for the
+ * router alike.
  */
 
-import { getAllProviders, isDecisionOnlyModel } from "@cognia/provider-types/provider"
-import type {
-  UserProviderSettings,
-  CustomProviderSettings,
-  ProviderModelDiscoveryEntry,
-} from "@cognia/provider-types/provider"
+import { liveProviderModels } from "@cognia/provider-core/providers/openrouter-catalog-sync"
+import { findModelById, getAllProviders } from "@cognia/provider-types/provider"
 import type { AppSettings } from "@cognia/agent-config-types"
 import { getModelDisplayName } from "@/lib/ai/icons"
 import { getRuntimeSnapshot, isMemberOnPartition } from "@/lib/runtime/runtime-snapshot-store"
-import { getCachedOpenRouterCatalogModels } from "@cognia/provider-core/providers/openrouter-catalog-sync"
-import {
-  getCatalogModelMetadata,
-  resolveProviderModelLifecycle,
-} from "@cognia/provider-core/providers/models-dev-sync"
 import {
   evaluateBuiltInProviderCompleteness,
   evaluateCustomProviderCompleteness,
   getProviderRequirements,
 } from "@cognia/provider-core/providers/completeness"
+import { getProviderCatalogRevision } from "@cognia/provider-core/providers/catalog-revision"
+import { isVendorEndpoint } from "@cognia/provider-core/providers/endpoint-origin"
+import type { ModelLifecycle, ModelLifecycleInfo } from "@cognia/provider-types/model-catalog"
+import { findEnabledMapping } from "@cognia/provider-routing/alias-resolver"
 import {
-  isModelLifecycleAllowed,
-  type ModelLifecycle,
-  type ModelLifecycleInfo,
-} from "@cognia/provider-types/model-catalog"
-import {
-  customProviderModelIds,
-  catalogModelIds as sharedCatalogModelIds,
-} from "@cognia/provider-routing/model-option-source"
+  catalogModelIds,
+  findProviderModel,
+  findProviderOffering,
+  listEnabledProviderIds,
+  listProviderModelGroups,
+  listProviderModels,
+  resolveModelLifecycleInfo,
+  resolveModelMetadata,
+  type ProviderModel,
+  type ProviderModelMetadata,
+  type ProviderModelSources,
+} from "@cognia/provider-routing/provider-model-catalog"
 import { isBuiltInProviderId } from "@cognia/provider-types/built-in-provider-catalog"
 import {
   remoteHostKeyedProviders,
   withRemoteHostKeyedProviders,
 } from "@/lib/host-secrets/remote-host-keys"
+import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/agent-provider-id"
 import { hostProviderKey } from "@/lib/host-secrets/provider-key-store"
-import { ccswitchApiKeyEnv } from "@/lib/ai/providers/ccswitch-relay-env"
 import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
 
-/**
- * The synced OpenRouter live-models catalog (Dexie v93), as the synchronous
- * model picker sees it. For the `openrouter` provider this stands in for the old
- * per-account `discoveredModels` list: it is the auto-synced, real-time `/models`
- * catalog shared identically across the GUI and the CLI. Returns `[]` until the
- * cache is primed (first boot, before the first network sync), so the picker then
- * degrades to the curated static `PROVIDERS.openrouter.models` subset.
- */
-function openRouterCatalogModels(): ProviderModelDiscoveryEntry[] {
-  return getCachedOpenRouterCatalogModels()
-}
+export { catalogModelIds }
 
-/** Look up a single OpenRouter catalog entry by model id (synchronous). */
-function openRouterCatalogEntry(modelId: string): ProviderModelDiscoveryEntry | undefined {
-  return openRouterCatalogModels().find((m) => m.id === modelId)
-}
-
-type ModelMetadata = Omit<ProviderModelDiscoveryEntry, "id" | "name" | "provider" | "knownFields">
-
-export interface ModelOption extends ModelMetadata {
+export interface ModelOption extends ProviderModelMetadata {
   lifecycle?: ModelLifecycle
   disabled?: boolean
   replacementModelId?: string
@@ -70,108 +55,30 @@ export interface ModelOption extends ModelMetadata {
   modelId: string
   /** Human-readable model name (e.g. "Claude Sonnet 4.5"); falls back to the id. */
   modelName: string
-  /** Context window in tokens, when synchronously known (catalog/discovered/custom). */
-  contextLength?: number
-  /** Tool-calling support, when known. */
-  supportsTools?: boolean
-  /** Vision/image-input support, when known. */
-  supportsVision?: boolean
-  /** Reasoning/thinking support, when known. */
-  supportsReasoning?: boolean
 }
 
-/** Synchronous lifecycle authority shared by the GUI and CLI model lists. */
+/** Lifecycle of one model, shared by the GUI and CLI model lists. */
 export function resolveModelLifecycle(
   providerId: string,
   modelId: string,
-  status?: string
+  providerSettings?: ProviderModelSources["providerSettings"],
+  customProviders?: ProviderModelSources["customProviders"]
 ): ModelLifecycleInfo {
-  const staticModel = getAllProviders()[providerId]?.models.find((model) => model.id === modelId)
-  return resolveProviderModelLifecycle(
-    providerId,
-    modelId,
-    status,
-    staticModel?.status,
-    providerId === "openrouter" ? openRouterCatalogEntry(modelId)?.status : undefined
-  )
+  return resolveModelLifecycleInfo(providerId, modelId, { providerSettings, customProviders })
 }
 
 /**
- * Resolve the synchronously-available display metadata for a model — context
- * window + capability flags — from the most authoritative source first: the
- * user's custom-provider metadata, then live `/v1/models` discovery, then the
- * reviewed built-in `PROVIDERS` catalog, then the primed models.dev cache. Returns an empty
- * object when nothing is known. Reading the cache is synchronous and never
- * starts a network or database request during render.
+ * What is known about a model without a request: context window, capability
+ * flags, price. Empty when nothing is known, and empty without a provider.
  */
 export function resolveModelMeta(
   providerId: string | undefined,
   modelId: string,
-  providerSettings?: Record<string, UserProviderSettings>,
-  customProviders?: CustomProviderSettings[],
-  catalog = getAllProviders()
-): ModelMetadata {
+  providerSettings?: ProviderModelSources["providerSettings"],
+  customProviders?: ProviderModelSources["customProviders"]
+): ProviderModelMetadata {
   if (!providerId) return {}
-  const custom = customProviders?.find((c) => c.id === providerId)
-  const cpm = custom?.customModelMetadata?.[modelId]
-  // OpenRouter's per-account list is the synced catalog; everyone else uses the
-  // settings-store `discoveredModels`.
-  const discovered =
-    providerId === "openrouter"
-      ? openRouterCatalogEntry(modelId)
-      : (custom?.discoveredModels ?? providerSettings?.[providerId]?.discoveredModels)?.find(
-          (m) => m.id === modelId
-        )
-  const builtin = catalog[providerId]?.models?.find((m) => m.id === modelId)
-  const baseline = getCatalogModelMetadata(providerId, modelId)
-  const curated = cpm
-    ? {
-        ...cpm,
-        supportsTools: cpm.supportsTools ?? cpm.capabilities?.functionCalling,
-        supportsVision: cpm.supportsVision ?? cpm.capabilities?.vision,
-        supportsStreaming: cpm.supportsStreaming ?? cpm.capabilities?.streaming,
-      }
-    : undefined
-  // User overrides win for ordinary custom providers; subscription declarations
-  // are fallback metadata, so account-specific discovery takes precedence.
-  // Reviewed bundled values beat an older persisted catalog revision.
-  const sources = custom?.subscription
-    ? [baseline, builtin, curated, discovered]
-    : [baseline, builtin, discovered, curated]
-  const fields = [
-    "contextLength",
-    "maxInputTokens",
-    "maxOutputTokens",
-    "supportsTools",
-    "supportsVision",
-    "supportsAudio",
-    "supportsVideo",
-    "supportsStreaming",
-    "supportsReasoning",
-    "supportsTemperature",
-    "supportsImageGeneration",
-    "supportsEmbedding",
-    "supportsStructuredOutput",
-    "supportsDecisions",
-    "supportedEndpoints",
-    "pricing",
-  ] as const
-  const result: ModelMetadata = {}
-  for (const source of sources) {
-    if (!source) continue
-    for (const field of fields) {
-      const value = source[field]
-      if (value === undefined || (source.knownFields && !source.knownFields.includes(field)))
-        continue
-      if (
-        (field === "contextLength" || field === "maxInputTokens" || field === "maxOutputTokens") &&
-        (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0)
-      )
-        continue
-      Object.assign(result, { [field]: value })
-    }
-  }
-  return result
+  return resolveModelMetadata(providerId, modelId, { providerSettings, customProviders })
 }
 
 /** An org deployment's model names, by provider then model id. */
@@ -199,35 +106,32 @@ export function memberOrgModelNames(): OrgModelNames | null {
 export function resolveModelDisplayName(
   providerId: string | undefined,
   modelId: string,
-  providerSettings?: Record<string, UserProviderSettings>,
-  customProviders?: CustomProviderSettings[],
-  catalog = getAllProviders(),
+  providerSettings?: ProviderModelSources["providerSettings"],
+  customProviders?: ProviderModelSources["customProviders"],
   orgNames: OrgModelNames | null = memberOrgModelNames()
 ): string {
+  const catalog = getAllProviders()
   const orgName = providerId ? orgNames?.[providerId]?.[modelId]?.trim() : undefined
   if (orgName) return orgName
   if (providerId) {
     const cp = customProviders?.find((c) => c.id === providerId)
-    const live = (cp?.discoveredModels ?? providerSettings?.[providerId]?.discoveredModels)?.find(
-      (m) => m.id === modelId
-    )
-    if (!isBuiltInProviderId(providerId) && (!cp || cp.subscription) && live?.name) return live.name
-    const cpName = cp?.customModelMetadata?.[modelId]?.name
-    if (cpName) return cpName
-    const builtin = catalog[providerId]?.models?.find((m) => m.id === modelId)?.name
-    if (builtin) return builtin
-    const discovered =
-      providerId === "openrouter"
-        ? openRouterCatalogEntry(modelId)?.name
-        : providerSettings?.[providerId]?.discoveredModels?.find((m) => m.id === modelId)?.name
-    if (discovered) return discovered
+    const live = findModelById(
+      liveProviderModels(providerId, cp ?? providerSettings?.[providerId]),
+      modelId
+    )?.name
+    if (!isBuiltInProviderId(providerId) && (!cp || cp.subscription) && live) return live
+    const known =
+      cp?.customModelMetadata?.[modelId]?.name ??
+      findModelById(catalog[providerId]?.models, modelId)?.name ??
+      live
+    if (known) return known
   } else {
     // No provider to scope by (a character or session that follows the global
     // default): a built-in catalog id still has exactly one friendly name, and
     // dated ids like `claude-haiku-4-5-20251001` are absent from the alias
     // table below, so without this scan the raw id reached the UI.
     for (const provider of Object.values(catalog)) {
-      const name = provider?.models?.find((m) => m.id === modelId)?.name
+      const name = findModelById(provider?.models, modelId)?.name
       if (name) return name
     }
   }
@@ -283,8 +187,8 @@ export function compactModelLabel(name: string): string {
 export function resolveModelContextLength(
   modelId: string | undefined,
   providerId: string | undefined,
-  providerSettings?: Record<string, UserProviderSettings>,
-  customProviders?: CustomProviderSettings[]
+  providerSettings?: ProviderModelSources["providerSettings"],
+  customProviders?: ProviderModelSources["customProviders"]
 ): number | undefined {
   if (!modelId || !providerId) return undefined
   return resolveModelMeta(providerId, modelId, providerSettings, customProviders).contextLength
@@ -294,331 +198,200 @@ export function resolveModelContextLength(
 export function resolveModelMaxOutputTokens(
   modelId: string | undefined,
   providerId: string | undefined,
-  providerSettings?: Record<string, UserProviderSettings>,
-  customProviders?: CustomProviderSettings[]
+  providerSettings?: ProviderModelSources["providerSettings"],
+  customProviders?: ProviderModelSources["customProviders"]
 ): number | undefined {
   if (!modelId || !providerId) return undefined
   return resolveModelMeta(providerId, modelId, providerSettings, customProviders).maxOutputTokens
 }
 
-/**
- * Curated fallback list for a provider the user enabled but never configured
- * models for. Sourced from the static built-in `PROVIDERS` registry (a short
- * hand-picked list per provider), NOT the models.dev catalog — see the
- * comment inside {@link collectModelOptions} for why the latter is unsuitable.
- */
-export function catalogModelIds(providerId: string, catalog = getAllProviders()): string[] {
-  return sharedCatalogModelIds(providerId, catalog)
+/** Whether a provider offers a model and lets a person pick it. */
+function offers(providerId: string, modelId: string | undefined, sources: ProviderModelSources) {
+  return (
+    modelId !== undefined && findProviderModel(providerId, modelId, sources)?.selectable === true
+  )
 }
 
 /**
- * Model ids a provider can plausibly serve, from the same synchronous sources
- * the picker uses: the user's whitelist/default/discovery for built-ins (plus
- * the synced OpenRouter catalog and the curated static catalog), or the custom
- * provider's own model list.
+ * The model a provider runs when nobody names one: its own default, then the
+ * catalog's, then its first model. A default that is not offered is skipped: a
+ * local engine's catalog names models nobody installed.
  */
-function servableModelIds(
-  providerId: string,
-  providerSettings: Record<string, UserProviderSettings> | undefined,
-  customProviders: CustomProviderSettings[] | undefined
-): Set<string> {
-  const ids = new Set<string>()
-  const cp = customProviders?.find((c) => c.id === providerId)
-  if (cp) {
-    if (cp.defaultModel) ids.add(cp.defaultModel)
-    for (const mid of cp.customModels ?? []) ids.add(mid)
-    for (const m of cp.models ?? []) {
-      const mid = typeof m === "string" ? m : (m as { id?: string }).id
-      if (mid) ids.add(mid)
-    }
-    return ids
-  }
-  const settings = providerSettings?.[providerId]
-  for (const mid of settings?.enabledModels ?? []) ids.add(mid)
-  if (settings?.defaultModel) ids.add(settings.defaultModel)
-  for (const m of settings?.discoveredModels ?? []) {
-    if (m?.id) ids.add(m.id)
-  }
-  if (providerId === "openrouter") {
-    for (const m of openRouterCatalogModels()) {
-      if (m?.id) ids.add(m.id)
-    }
-  }
-  for (const mid of catalogModelIds(providerId)) ids.add(mid)
-  return ids
+function defaultModelOf(providerId: string, sources: ProviderModelSources): string | undefined {
+  const row =
+    sources.customProviders?.find((provider) => provider.id === providerId) ??
+    sources.providerSettings?.[providerId]
+  return (
+    [row?.defaultModel, getAllProviders()[providerId]?.defaultModel].find((model) =>
+      offers(providerId, model, sources)
+    ) ?? listProviderModels(providerId, sources).find((candidate) => candidate.selectable)?.modelId
+  )
 }
 
 /**
- * The `defaultModel` that should accompany a `defaultProvider` switch, keeping
- * the (model, provider) pair coherent: switching the default provider while a
- * foreign `defaultModel` sticks around sends that model to the new provider's
- * base URL (or, worse, keeps routing turns to the OLD provider's endpoint).
- *
- * Returns `undefined` when the current default model is already servable by
- * the new provider (keep it — never clobber a deliberate choice), or when the
- * provider is unknown and no replacement can be derived. Otherwise returns
- * the provider's own configured default → catalog default → first known model.
+ * The model to run on a provider of Cognia's own engine, built-in or custom:
+ * the one that was named, else the provider's default.
  */
+export function resolveModelForBuiltInProvider(
+  providerId: string | undefined,
+  explicitModel: string | undefined,
+  providerSettings: ProviderModelSources["providerSettings"],
+  customProviders: ProviderModelSources["customProviders"]
+): string | undefined {
+  return (
+    explicitModel?.trim() ||
+    (providerId ? defaultModelOf(providerId, { providerSettings, customProviders }) : undefined)
+  )
+}
+
 export type SyncedDefaultModelDecision =
   { action: "keep" } | { action: "set"; model: string } | { action: "clear" }
 
 /**
- * Decide how `AppSettings.defaultModel` must change when `defaultProvider`
- * switches to `providerId`. Unlike {@link resolveDefaultModelForProvider}, this
- * distinguishes "current default is servable (keep)" from "new provider has no
- * derivable default (clear stale model from previous provider)".
+ * How `AppSettings.defaultModel` must change when `defaultProvider` becomes
+ * `providerId`, so the pair never names a model the provider does not offer.
  */
 export function resolveSyncedDefaultModelForProvider(
   providerId: string,
   currentDefaultModel: string | undefined,
-  providerSettings: Record<string, UserProviderSettings> | undefined,
-  customProviders: CustomProviderSettings[] | undefined
+  providerSettings: ProviderModelSources["providerSettings"],
+  customProviders: ProviderModelSources["customProviders"]
 ): SyncedDefaultModelDecision {
-  const servable = servableModelIds(providerId, providerSettings, customProviders)
-  if (currentDefaultModel && servable.has(currentDefaultModel)) return { action: "keep" }
-  const cp = customProviders?.find((c) => c.id === providerId)
-  if (cp) {
-    if (cp.defaultModel) return { action: "set", model: cp.defaultModel }
-    const first = servable.values().next()
-    if (!first.done) return { action: "set", model: first.value }
-    return currentDefaultModel ? { action: "clear" } : { action: "keep" }
-  }
-  const configured = providerSettings?.[providerId]?.defaultModel
-  if (configured) return { action: "set", model: configured }
-  const catalogDefault = catalogModelIds(providerId)[0]
-  if (catalogDefault) return { action: "set", model: catalogDefault }
-  const first = servable.values().next()
-  if (!first.done) return { action: "set", model: first.value }
+  const sources = { providerSettings, customProviders }
+  if (offers(providerId, currentDefaultModel, sources)) return { action: "keep" }
+  const model = defaultModelOf(providerId, sources)
+  if (model) return { action: "set", model }
   return currentDefaultModel ? { action: "clear" } : { action: "keep" }
 }
 
-export function resolveDefaultModelForProvider(
-  providerId: string,
-  currentDefaultModel: string | undefined,
-  providerSettings: Record<string, UserProviderSettings> | undefined,
-  customProviders: CustomProviderSettings[] | undefined
-): string | undefined {
-  const decision = resolveSyncedDefaultModelForProvider(
-    providerId,
-    currentDefaultModel,
-    providerSettings,
-    customProviders
-  )
-  return decision.action === "set" ? decision.model : undefined
+export interface SessionModelPatch {
+  model: string | undefined
+  providerOverride?: string
+  accountId?: string
 }
 
 /**
- * Build a coherent model / `providerOverride` / provider-login patch when a
- * writer sets a bare `model` id (prompt preset, session settings sheet, etc.).
- * Prevents stale `providerOverride` / legacy external-agent markers / a
- * wrong-family subscription login from surviving a model change.
+ * The session columns for a chosen model: the model, the provider that serves
+ * it, and the provider login only while the new provider uses the same one.
+ *
+ * `nextProvider` is the provider the user picked the model under. Without it
+ * (a prompt preset, the session settings sheet) the id is looked up. No model
+ * unpins the conversation.
  */
 export function buildCoherentSessionModelPatch(input: {
   nextModel: string | undefined
+  nextProvider?: string
   session: { providerOverride?: string; accountId?: string }
-  settings?: Pick<AppSettings, "providerSettings" | "customProviders" | "defaultProvider"> | null
-  characterProviderId?: string
-}): { model: string | undefined; providerOverride?: string; accountId?: string } {
-  const nextModel = input.nextModel?.trim() || undefined
-  const { session, settings, characterProviderId } = input
-  const patch: { model: string | undefined; providerOverride?: string; accountId?: string } = {
-    model: nextModel,
-  }
-  if (!nextModel || nextModel === "auto") {
-    patch.providerOverride = undefined
-    if (session.accountId) patch.accountId = undefined
-    return patch
-  }
-  const isExtMarker = (provider: string | undefined) =>
-    provider === "cognia:external-agent" || provider?.startsWith("cognia:external-agent:") === true
-  const currentProvider = isExtMarker(session.providerOverride)
-    ? undefined
-    : session.providerOverride
-  const modelOptions = collectModelOptions(settings?.providerSettings, settings?.customProviders)
-  const matchesCurrentProvider =
-    currentProvider !== undefined &&
-    modelOptions.some(
-      (option) => option.providerId === currentProvider && option.modelId === nextModel
-    )
-  if (matchesCurrentProvider) return patch
+  settings?: Pick<
+    AppSettings,
+    "providerSettings" | "customProviders" | "defaultProvider" | "modelMappings"
+  > | null
+  /** Provider the conversation runs on without a pick, when not the app default. */
+  inheritedProvider?: string
+  /**
+   * Leave a model nobody lists on the conversation's provider. For names an
+   * engine understands and no catalog lists, like Claude Code's `sonnet`.
+   */
+  keepsProviderOfUnlisted?: boolean
+}): SessionModelPatch {
+  const model = input.nextModel?.trim() || undefined
+  const { session, settings, nextProvider } = input
+  const account = session.accountId ? { accountId: undefined } : {}
+  const routed =
+    !model ||
+    model === "auto" ||
+    (!nextProvider && findEnabledMapping(model, settings?.modelMappings) !== undefined)
+  if (routed) return { model, providerOverride: undefined, ...account }
 
-  const matchingProviders = [
-    ...new Set(
-      modelOptions
-        .filter((option) => option.modelId === nextModel)
-        .map((option) => option.providerId)
-    ),
-  ]
-  const rawFallbackProvider =
-    currentProvider ??
-    characterProviderId ??
-    (isExtMarker(settings?.defaultProvider) ? undefined : settings?.defaultProvider) ??
-    "anthropic"
-  const prevFamily =
-    getSubscriptionProvider(rawFallbackProvider, settings?.customProviders)?.id ?? null
-
-  if (matchingProviders.length === 1) {
-    const nextProvider = matchingProviders[0]
-    patch.providerOverride = nextProvider
-    const nextFamily = getSubscriptionProvider(nextProvider, settings?.customProviders)?.id ?? null
-    if (session.accountId && prevFamily !== nextFamily) {
-      patch.accountId = undefined
-    }
-    return patch
-  }
-
-  // Ambiguous (>1 providers) or unknown (0 providers): never keep a stale
-  // providerOverride or external-agent marker that does not serve `nextModel`.
-  if (session.providerOverride !== undefined) {
-    patch.providerOverride = undefined
-    if (session.accountId) patch.accountId = undefined
-  }
-  return patch
+  const ownProvider = (provider: string | undefined) =>
+    isExternalAgentProviderId(provider) ? undefined : provider
+  const current = ownProvider(session.providerOverride)
+  const inherited = input.inheritedProvider ?? ownProvider(settings?.defaultProvider)
+  const provider =
+    nextProvider ??
+    findProviderOffering(model, [current, inherited], settings ?? {}) ??
+    (input.keepsProviderOfUnlisted ? (current ?? inherited) : undefined)
+  // Nobody lists this id. Keeping the old provider would pair it with a model
+  // that provider never offered.
+  if (!provider) return { model, providerOverride: undefined, ...account }
+  const login = (id: string) => getSubscriptionProvider(id, settings?.customProviders)?.id
+  const sameLogin = login(provider) === login(current ?? inherited ?? "anthropic")
+  return { model, providerOverride: provider, ...(sameLogin ? {} : account) }
 }
 
+function toModelOption(
+  model: ProviderModel,
+  providerName: string,
+  providerSettings: ProviderModelSources["providerSettings"],
+  customProviders: ProviderModelSources["customProviders"]
+): ModelOption {
+  const { providerId, modelId } = model
+  return {
+    providerId,
+    providerName,
+    modelId,
+    modelName: resolveModelDisplayName(providerId, modelId, providerSettings, customProviders),
+    ...model.metadata,
+    lifecycle: model.lifecycle.lifecycle,
+    disabled: !model.selectable,
+    replacementModelId: model.lifecycle.replacementModelId,
+  }
+}
+
+let collected: { key: readonly unknown[]; options: ModelOption[] } | null = null
+
 /**
- * Flatten the user's enabled providers + their model whitelists into a
- * single list the picker can render. Custom providers come last so the
- * built-ins lead the dropdown.
- *
- * Anthropic is always considered even without a `providerSettings` entry:
- * the sidecar runtime authenticates via API key or subscription OAuth
- * (ADR-0025) and needs no provider config, so subscription-reuse users must
- * still get a model list. An explicit `enabled: false` entry opts out.
+ * Every model of the switched-on providers as picker rows, built-ins first. The
+ * composer mounts several readers of this list, so the last result is kept
+ * until an input changes. Callers must not write to it.
  *
  * A provider the driven `/pair` Host holds a sealed key for (`hostKeyed`,
  * ADR-0224) is listed too when this device has no key of its own for it:
  * the Host fills its key into the turn.
  */
 export function collectModelOptions(
-  providerSettings: Record<string, UserProviderSettings> | undefined,
-  customProviders: CustomProviderSettings[] | undefined,
+  providerSettings: ProviderModelSources["providerSettings"],
+  customProviders: ProviderModelSources["customProviders"],
   hostKeyed: ReadonlySet<string> = remoteHostKeyedProviders()
 ): ModelOption[] {
-  const catalog = getAllProviders()
-  const out: ModelOption[] = []
-  providerSettings = withRemoteHostKeyedProviders(providerSettings, hostKeyed)
-  const entries = Object.entries(providerSettings ?? {})
-  if (!entries.some(([id]) => id === "anthropic")) {
-    entries.unshift(["anthropic", { providerId: "anthropic" } as UserProviderSettings])
+  const key = [
+    providerSettings,
+    customProviders,
+    hostKeyed,
+    getProviderCatalogRevision(),
+    memberOrgModelNames(),
+  ]
+  if (collected && key.every((part, index) => part === collected!.key[index])) {
+    return collected.options
   }
-  for (const [providerId, settings] of entries) {
-    if (settings.enabled === false) continue
-    if (providerId.includes(":") && !catalog[providerId]) continue
-    // Selectable models = what the user has configured (enabledModels whitelist
-    // + defaultModel) plus what live /v1/models discovery confirmed for *their*
-    // account (discoveredModels). The models.dev catalog is a global metadata
-    // registry, NOT a per-account availability source — surfacing it here would
-    // list hundreds of models the user's key/tier can't serve, which 4xx at
-    // send time. models.dev still enriches pricing/caps in the settings views.
-    const pins = new Set<string>(settings.enabledModels ?? [])
-    if (settings.defaultModel) pins.add(settings.defaultModel)
-    const allowed = new Set<string>(pins)
-    if (settings.defaultModel) allowed.add(settings.defaultModel)
-    for (const m of settings.discoveredModels ?? []) {
-      if (m?.id) allowed.add(m.id)
+  const settings = withRemoteHostKeyedProviders(providerSettings, hostKeyed)
+  const sources = { providerSettings: settings, customProviders }
+  const options = listProviderModelGroups(sources).flatMap(
+    ({ providerId, providerName, models }) => {
+      // Only retired models left: show one that works next to them. The saved
+      // choice itself is never rewritten.
+      const [recommended] =
+        models.length > 0 && !models.some((model) => model.selectable)
+          ? catalogModelIds(providerId)
+          : []
+      const rows = recommended
+        ? [
+            ...models,
+            {
+              providerId,
+              modelId: recommended,
+              metadata: resolveModelMetadata(providerId, recommended, sources),
+              lifecycle: resolveModelLifecycleInfo(providerId, recommended, sources),
+              pinned: false,
+              selectable: true,
+            },
+          ]
+        : models
+      return rows.map((model) => toModelOption(model, providerName, settings, customProviders))
     }
-    // OpenRouter's full real-time list lives in the synced catalog (Dexie v93),
-    // not `discoveredModels` — fold every catalogued id in so the picker shows
-    // the whole live `/models` catalog, auto-synced and shared with the CLI.
-    if (providerId === "openrouter") {
-      for (const m of openRouterCatalogModels()) {
-        if (m?.id) allowed.add(m.id)
-      }
-    }
-    // Nothing configured at all → fall back to the curated built-in catalog
-    // so an enabled provider never renders as an empty group.
-    const providerName = catalog[providerId]?.name ?? providerId
-    const candidates = allowed.size > 0 ? [...allowed] : catalogModelIds(providerId, catalog)
-    const modelIds = candidates.filter((modelId) => {
-      const discovered =
-        providerId === "openrouter"
-          ? openRouterCatalogEntry(modelId)
-          : settings.discoveredModels?.find((model) => model.id === modelId)
-      return (
-        pins.has(modelId) ||
-        isModelLifecycleAllowed(
-          resolveModelLifecycle(providerId, modelId, discovered?.status).lifecycle,
-          "new"
-        )
-      )
-    })
-    // A retired saved pin remains explainable, with a current alternative to
-    // choose. Never rewrite the user's settings or historical session rows.
-    if (
-      !modelIds.some((modelId) =>
-        isModelLifecycleAllowed(resolveModelLifecycle(providerId, modelId).lifecycle, "new")
-      )
-    ) {
-      const recommended = catalogModelIds(providerId, catalog)[0]
-      if (recommended && !modelIds.includes(recommended)) modelIds.push(recommended)
-    }
-    for (const modelId of modelIds) {
-      const discovered =
-        providerId === "openrouter"
-          ? openRouterCatalogEntry(modelId)
-          : settings.discoveredModels?.find((model) => model.id === modelId)
-      const metadata = resolveModelMeta(
-        providerId,
-        modelId,
-        providerSettings,
-        customProviders,
-        catalog
-      )
-      if (!pins.has(modelId) && isDecisionOnlyModel(metadata)) continue
-      const lifecycle = resolveModelLifecycle(providerId, modelId, discovered?.status)
-      out.push({
-        providerId,
-        providerName,
-        modelId,
-        modelName: resolveModelDisplayName(
-          providerId,
-          modelId,
-          providerSettings,
-          customProviders,
-          catalog
-        ),
-        ...metadata,
-        lifecycle: lifecycle.lifecycle,
-        disabled: !isModelLifecycleAllowed(lifecycle.lifecycle, "new"),
-        replacementModelId: lifecycle.replacementModelId,
-      })
-    }
-  }
-  for (const cp of customProviders ?? []) {
-    if (cp.enabled === false) continue
-    // Shared with the routing engine's candidate source. Reading `models` as
-    // `{id}` objects here (which is what this loop used to do) silently
-    // dropped every custom-provider model, because the field is `string[]`.
-    const customPins = new Set<string>(cp.customModels ?? [])
-    if (cp.defaultModel) customPins.add(cp.defaultModel)
-    for (const modelId of customProviderModelIds(cp)) {
-      const metadata = resolveModelMeta(cp.id, modelId, providerSettings, customProviders, catalog)
-      if (!customPins.has(modelId) && isDecisionOnlyModel(metadata)) continue
-      const lifecycle = resolveProviderModelLifecycle(
-        cp.id,
-        modelId,
-        cp.discoveredModels?.find((model) => model.id === modelId)?.status
-      )
-      out.push({
-        providerId: cp.id,
-        providerName: cp.name ?? cp.id,
-        modelId,
-        modelName: resolveModelDisplayName(
-          cp.id,
-          modelId,
-          providerSettings,
-          customProviders,
-          catalog
-        ),
-        ...metadata,
-        lifecycle: lifecycle.lifecycle,
-        disabled: !isModelLifecycleAllowed(lifecycle.lifecycle, "new"),
-        replacementModelId: lifecycle.replacementModelId,
-      })
-    }
-  }
-  return out
+  )
+  collected = { key, options }
+  return options
 }
 
 export type ProviderAvailabilityStatus = "ready" | "needs_setup" | "unknown"
@@ -639,16 +412,24 @@ export interface ProviderAvailability {
   catalogFallback?: boolean
 }
 
-export interface ProviderAvailabilityContext {
-  providerSettings?: Record<string, UserProviderSettings>
-  customProviders?: CustomProviderSettings[]
+/** What a device knows about accounts and keys that live outside the settings. */
+export interface ProviderSignIns {
+  /**
+   * Whether an account is active, by subscription provider id. An id without
+   * an entry has no answer yet, unless `complete` says this is every account.
+   */
+  accounts: Readonly<Record<string, boolean>>
+  complete?: boolean
+  /** Whether the agent host holds an Anthropic key or login. Null: no answer. */
+  anthropicHost: boolean | null
+}
+
+export interface ProviderAvailabilityContext extends ProviderModelSources {
   hostKeyed?: ReadonlySet<string>
-  /** Subscription providers confirmed to have an active account in the vault; `undefined` while async probe is pending. */
-  subscriptionActiveProviders?: ReadonlySet<string>
-  /** Desktop Anthropic sidecar key/OAuth readiness; `null` while pending or unavailable outside Tauri. */
-  desktopAnthropicReady?: boolean | null
-  /** Optional settings snapshot for CCSwitch Anthropic API key detection. */
-  settings?: AppSettings | null
+  /** Absent: nothing was asked, so an account may still exist. */
+  signIns?: ProviderSignIns
+  /** Whether an active CC Switch relay supplies the Anthropic key. */
+  ccSwitchKeyed?: boolean
 }
 
 function guardCodeToReason(
@@ -663,124 +444,120 @@ function guardCodeToReason(
 }
 
 /**
- * Distinguish "listed via catalog fallback" from "credentials/account ready to call"
- * for a provider group in the model picker. Reuses the shared completeness contract
- * plus paired-Host keys, subscription vault accounts, local providers, and Anthropic
- * desktop runtime auth so ready providers are never falsely flagged.
+ * Whether a request to this provider has what it needs to be sent: a key or an
+ * account, and an address. A key can come from the settings, the paired Host,
+ * this Host's sealed store or CC Switch, and an account from `signIns`.
  */
 export function resolveProviderAvailability(
   providerId: string,
   ctx: ProviderAvailabilityContext
 ): ProviderAvailability {
-  const hostKeyed = ctx.hostKeyed ?? remoteHostKeyedProviders()
-  const cp = ctx.customProviders?.find((c) => c.id === providerId)
-  if (cp) {
-    if (hostKeyed.has(providerId)) {
-      return { status: "ready", source: "host", reason: "host_keyed", catalogFallback: false }
-    }
-    const evaluated = evaluateCustomProviderCompleteness(cp, null)
-    if (cp.subscription) {
-      if (ctx.subscriptionActiveProviders?.has(providerId)) {
-        return {
-          status: "ready",
-          source: "account",
-          reason: "subscription_account",
-          catalogFallback: false,
-        }
-      }
-      if (evaluated.hasCredential || Boolean(hostProviderKey(providerId))) {
-        return { status: "ready", source: "account", catalogFallback: false }
-      }
-      if (ctx.subscriptionActiveProviders === undefined) {
-        return { status: "unknown", source: "account", catalogFallback: false }
-      }
-      return {
-        status: "needs_setup",
-        source: "catalog",
-        reason: "missing_credential",
-        catalogFallback: false,
-      }
-    }
-    if (evaluated.readiness !== "unconfigured" || Boolean(hostProviderKey(providerId))) {
-      return { status: "ready", source: "account", catalogFallback: false }
-    }
-    return {
-      status: "needs_setup",
-      source: "catalog",
-      reason: guardCodeToReason(evaluated.eligibility.enable.code),
-      catalogFallback: false,
-    }
-  }
-
-  const ps = ctx.providerSettings?.[providerId]
+  const custom = ctx.customProviders?.find((provider) => provider.id === providerId)
+  const row = custom ?? ctx.providerSettings?.[providerId]
   const hasAccountModels = Boolean(
-    ps?.enabledModels?.length ||
-    ps?.discoveredModels?.length ||
-    (providerId === "openrouter" && openRouterCatalogModels().length > 0)
+    row?.enabledModels?.length || liveProviderModels(providerId, row).length > 0
   )
-  const catalogFallback = !hasAccountModels
-  const requirements = getProviderRequirements(providerId)
-  const evaluated = evaluateBuiltInProviderCompleteness(providerId, ps, null)
+  const listing = {
+    source: hasAccountModels || custom ? ("account" as const) : ("catalog" as const),
+    catalogFallback: !custom && !hasAccountModels,
+  }
+  if ((ctx.hostKeyed ?? remoteHostKeyedProviders()).has(providerId)) {
+    return { ...listing, status: "ready", source: "host", reason: "host_keyed" }
+  }
 
-  if (hostKeyed.has(providerId)) {
-    return { status: "ready", source: "host", reason: "host_keyed", catalogFallback }
+  const sealedKey = isVendorEndpoint(providerId, row?.baseURL)
+    ? hostProviderKey(providerId)
+    : undefined
+  const keyedRow = sealedKey ? { ...row, apiKey: sealedKey } : row
+  const evaluated = custom
+    ? evaluateCustomProviderCompleteness(keyedRow, null)
+    : evaluateBuiltInProviderCompleteness(providerId, keyedRow, null)
+  const { enable } = evaluated.eligibility
+  const requirements = getProviderRequirements(providerId)
+  if (!custom && (requirements.isLocal || !requirements.requiresCredential)) {
+    return enable.allowed
+      ? { ...listing, status: "ready", source: "local", reason: "local_provider" }
+      : {
+          ...listing,
+          status: "needs_setup",
+          source: "local",
+          reason: guardCodeToReason(enable.code),
+        }
   }
-  if (requirements.isLocal || !requirements.requiresCredential) {
-    if (evaluated.eligibility.enable.allowed) {
-      return { status: "ready", source: "local", reason: "local_provider", catalogFallback }
-    }
-    return {
-      status: "needs_setup",
-      source: "local",
-      reason: guardCodeToReason(evaluated.eligibility.enable.code),
-      catalogFallback,
-    }
+
+  const ccSwitchKey = providerId === "anthropic" && ctx.ccSwitchKeyed === true
+  if (evaluated.hasCredential || ccSwitchKey) {
+    const needsAddress = custom !== undefined || requirements.requiresBaseUrl
+    return needsAddress && !enable.allowed && !ccSwitchKey
+      ? { ...listing, status: "needs_setup", reason: guardCodeToReason(enable.code) }
+      : { ...listing, status: "ready" }
   }
-  const hasDirectCredential =
-    evaluated.hasCredential ||
-    Boolean(hostProviderKey(providerId)) ||
-    (providerId === "anthropic" && Boolean(ctx.settings && ccswitchApiKeyEnv(ctx.settings)))
-  if (hasDirectCredential) {
-    if (requirements.requiresBaseUrl && !evaluated.eligibility.enable.allowed) {
-      return {
-        status: "needs_setup",
-        source: hasAccountModels ? "account" : "catalog",
-        reason: guardCodeToReason(evaluated.eligibility.enable.code),
-        catalogFallback,
-      }
-    }
-    return {
-      status: "ready",
-      source: hasAccountModels ? "account" : "catalog",
-      catalogFallback,
-    }
+
+  const definition = getSubscriptionProvider(providerId, ctx.customProviders)
+  const signedIn = definition
+    ? (ctx.signIns?.accounts[definition.id] ?? (ctx.signIns?.complete ? false : null))
+    : false
+  const anthropicHost = providerId === "anthropic" ? (ctx.signIns?.anthropicHost ?? null) : false
+  if (signedIn || anthropicHost) {
+    return { ...listing, status: "ready", source: "account", reason: "subscription_account" }
   }
-  if (
-    ctx.subscriptionActiveProviders?.has(providerId) ||
-    (providerId === "anthropic" && ctx.desktopAnthropicReady === true)
-  ) {
-    return {
-      status: "ready",
-      source: "account",
-      reason: "subscription_account",
-      catalogFallback,
-    }
+  return signedIn === null || anthropicHost === null
+    ? { ...listing, status: "unknown" }
+    : { ...listing, status: "needs_setup", reason: "missing_credential" }
+}
+
+export interface DerivedDefault {
+  /** The provider to run on when no default is saved and only this one can run. */
+  soleEligibleDefault: { provider: string; model: string | undefined } | null
+  /**
+   * Whether a turn that names nothing can run: on the only ready provider, else
+   * on Anthropic. False also when several others are ready, since choosing
+   * between them is the user's. Null while that hangs on an open sign-in question.
+   */
+  unsetDefaultRuns: boolean | null
+  /** Some provider is known to run here, so a missing default only needs a choice. */
+  anyReady: boolean
+  /** Switched-on providers known to lack a key, an account or an address. */
+  needsSetup: ReadonlySet<string>
+}
+
+/**
+ * What an unset default means on this device. The answer is never saved: the
+ * default syncs between devices and the sign-ins behind it do not.
+ */
+export function resolveDerivedDefault(ctx: ProviderAvailabilityContext): DerivedDefault {
+  const sources = {
+    providerSettings: withRemoteHostKeyedProviders(
+      ctx.providerSettings,
+      ctx.hostKeyed ?? remoteHostKeyedProviders()
+    ),
+    customProviders: ctx.customProviders,
   }
-  const hasSubscriptionDef = Boolean(getSubscriptionProvider(providerId, ctx.customProviders))
-  if (
-    (providerId === "anthropic" && ctx.desktopAnthropicReady === null) ||
-    (hasSubscriptionDef && ctx.subscriptionActiveProviders === undefined)
-  ) {
-    return {
-      status: "unknown",
-      source: hasAccountModels ? "account" : "catalog",
-      catalogFallback,
+  const ready: string[] = []
+  const unknown: string[] = []
+  const needsSetup = new Set<string>()
+  for (const providerId of listEnabledProviderIds(sources)) {
+    const { status } = resolveProviderAvailability(providerId, ctx)
+    if (status === "needs_setup") {
+      needsSetup.add(providerId)
+      continue
     }
+    if (!listProviderModels(providerId, sources).some((model) => model.selectable)) continue
+    ;(status === "unknown" ? unknown : ready).push(providerId)
   }
+  const [provider] = ready
+  const only = ready.length === 1 && unknown.length === 0
+  const open = unknown.includes("anthropic") || (ready.length <= 1 && unknown.length > 0)
   return {
-    status: "needs_setup",
-    source: hasAccountModels ? "account" : "catalog",
-    reason: "missing_credential",
-    catalogFallback,
+    // "The only one" cannot be said while another may turn out to be ready.
+    soleEligibleDefault: only
+      ? {
+          provider,
+          model: defaultModelOf(provider, sources),
+        }
+      : null,
+    unsetDefaultRuns: only || ready.includes("anthropic") ? true : open ? null : false,
+    anyReady: ready.length > 0,
+    needsSetup,
   }
 }

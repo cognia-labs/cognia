@@ -162,6 +162,14 @@ export interface AgentRuntimeDescriptor {
    */
   blockTransient?: boolean
   /**
+   * Unavailable on the current execution shell (for example, Claude Code in a
+   * standalone browser or mobile webview without a paired Host). The row
+   * renders disabled and cannot be newly picked, while a thread row that
+   * already stored this engine preserves its intent across reconnect instead
+   * of triggering a deleted-agent repair loop.
+   */
+  platformRestricted?: boolean
+  /**
    * What the last real contact found (failed connect, pending sign-in, bad
    * health probe). History, not a verdict, so it warns and never blocks.
    */

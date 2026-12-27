@@ -40,6 +40,7 @@ import { withProviderTimeouts } from "@/lib/runtime/provider-timeout-fetch"
 
 import { getBuiltInProviderDefaultModel } from "@cognia/provider-types/built-in-provider-catalog"
 import { keylessSdkCredential } from "@cognia/provider-types/keyless-credentials"
+import { withOpenRouterBody } from "@cognia/provider-types/openrouter-request"
 import { createBedrockSidecarLanguageModel } from "@/lib/ai/providers/sidecar-models"
 import { protectRawAnalysis } from "@/lib/ai/raw-analysis"
 import { createNativeSiwcFetch } from "@/lib/subscription/siwc/native-fetch"
@@ -165,6 +166,9 @@ export function createFeatureProviderClient(
   if (providerId === "perplexity" && protocol === "openai" && apiFlavor === "responses") {
     settings.fetch = withPerplexityAgentFetch(settings.fetch)
   }
+  if (config.openRouterBody) {
+    settings.fetch = withOpenRouterBody(config.openRouterBody, settings.fetch)
+  }
 
   // DeepSeek has a first-party AI SDK adapter that understands its native
   // reasoning_content stream and cache-usage metadata. Keep an explicit
@@ -257,7 +261,7 @@ export function createFeatureProviderClient(
  */
 export function createFeatureProviderModel(
   resolved: ResolvedProvider,
-  transport?: { fetch?: typeof globalThis.fetch; headers?: Record<string, string> }
+  transport?: Pick<FeatureClientConfig, "fetch" | "headers" | "openRouterBody">
 ) {
   if (resolved.providerId === "perplexity" && resolved.protocol === "openai") {
     const endpoint = resolvePerplexityEndpoint({
@@ -305,6 +309,7 @@ export function createFeatureProviderModel(
     isCustomProvider: resolved.isCustomProvider,
     useProxy: resolved.useProxy,
     fetch: transport?.fetch,
+    openRouterBody: transport?.openRouterBody,
     // Provider `customHeaders` first, transport-level headers (browser-direct
     // opt-in, relay auth) win on collision.
     headers:

@@ -6,7 +6,7 @@
  */
 
 import { renderHook, act } from "@testing-library/react"
-import { useProviderHealth, useProviderManager } from "./use-provider-manager"
+import { useProviderManager } from "./use-provider-manager"
 
 const metricsState = {
   metrics: {} as Record<
@@ -20,8 +20,6 @@ const metricsState = {
       latencyP95: number
     }
   >,
-  getMetrics: jest.fn(),
-  getDashboardData: jest.fn(),
 }
 
 jest.mock("@/stores/settings/health-metrics-store", () => ({
@@ -29,68 +27,27 @@ jest.mock("@/stores/settings/health-metrics-store", () => ({
     selector(metricsState),
 }))
 
-describe("useProviderHealth", () => {
+describe("useProviderManager", () => {
   beforeEach(() => {
     jest.clearAllMocks()
     metricsState.metrics = {}
-    metricsState.getMetrics.mockImplementation((providerId: string) => ({
-      providerId,
-      totalRequests: 0,
-      totalSuccesses: 0,
-      totalErrors: 0,
-      successRate: 1,
-      latencyP95: 0,
-    }))
   })
 
-  it("returns an unknown snapshot before the provider has telemetry", () => {
-    const { result } = renderHook(() => useProviderHealth("openai"))
-    expect(result.current.isLoading).toBe(false)
-    expect(result.current.health).toEqual({
-      status: "unknown",
-      latencyMs: 0,
-      errorRate: 0,
-      successRate: 0,
-      totalRequests: 0,
-    })
-  })
-
-  it("projects provider-specific latency and reliability metrics", () => {
-    metricsState.metrics.openai = {
-      providerId: "openai",
-      totalRequests: 10,
-      totalSuccesses: 8,
-      totalErrors: 2,
-      successRate: 0.8,
-      latencyP95: 420,
+  it("projects latency and reliability, and says nothing before the first request", () => {
+    const base = { providerId: "openai", totalRequests: 0, totalSuccesses: 0, totalErrors: 0 }
+    metricsState.metrics = {
+      openai: { ...base, totalRequests: 10, totalErrors: 2, successRate: 0.8, latencyP95: 420 },
+      groq: { ...base, successRate: 1, latencyP95: 0 },
     }
-    metricsState.getMetrics.mockReturnValue(metricsState.metrics.openai)
-
-    const { result } = renderHook(() => useProviderHealth("openai"))
-
-    expect(result.current.health).toEqual({
+    const { providers } = renderHook(() => useProviderManager()).result.current
+    expect(providers.openai).toEqual({
       status: "degraded",
       latencyMs: 420,
       errorRate: 0.2,
       successRate: 0.8,
       totalRequests: 10,
     })
-  })
-
-  it("refresh reads the current synchronous telemetry snapshot", async () => {
-    const { result } = renderHook(() => useProviderHealth("openai"))
-    await expect(
-      act(async () => {
-        await result.current.refresh()
-      })
-    ).resolves.toBeUndefined()
-  })
-})
-
-describe("useProviderManager", () => {
-  beforeEach(() => {
-    jest.clearAllMocks()
-    metricsState.metrics = {}
+    expect(providers.groq).toMatchObject({ status: "unknown", errorRate: 0, successRate: 0 })
   })
 
   it("projects every provider currently present in the metrics store", () => {

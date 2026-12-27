@@ -18,7 +18,10 @@ import type {
   ProviderModelCandidate,
   ProviderModelSource,
 } from "@cognia/provider-types"
-import { getBuiltInProviderCatalogEntry } from "@cognia/provider-types/built-in-provider-catalog"
+import {
+  getBuiltInProviderCatalogEntry,
+  SDK_DEFAULT_BASE_URLS,
+} from "@cognia/provider-types/built-in-provider-catalog"
 import { LOCAL_PROVIDER_NAMES, type LocalProviderName } from "@cognia/provider-types/local-provider"
 import { builtInProviderSurfaceFacts } from "@cognia/provider-core/operations/capability-matrix"
 import {
@@ -31,6 +34,7 @@ import {
   parseProviderModelsWire,
   type DiscoveredProviderModel,
 } from "@cognia/provider-core/providers/model-discovery"
+import { isVendorEndpoint } from "@cognia/provider-core/providers/endpoint-origin"
 import { getCatalogModelsForProvider } from "@cognia/provider-core/providers/models-dev-sync"
 import { discoverBedrockModelsViaSidecar } from "@/lib/ai/providers/sidecar-models"
 import type { ProviderSettingsSnapshot, ResolvedProvider } from "@/lib/ai/provider-consumption"
@@ -74,14 +78,18 @@ type RemoteLister = (
 ) => Promise<ProviderModelCandidate[]>
 
 function requireBaseURL(provider: ResolvedProvider): string {
-  if (!provider.baseURL) {
+  // A vendor with its own SDK has no address in the catalog: the SDK knows it.
+  const baseURL =
+    provider.baseURL ??
+    (SDK_DEFAULT_BASE_URLS as Readonly<Record<string, string>>)[provider.providerId]
+  if (!baseURL) {
     throw new ProviderOperationFailureError({
       code: "capability-unsupported",
       retryable: false,
       message: `${provider.providerId} has no base URL to list models from`,
     })
   }
-  return provider.baseURL
+  return baseURL
 }
 
 interface GoogleModelsWire {
@@ -132,8 +140,6 @@ const googleLister: RemoteLister = async (provider, signal) => {
       contextLength: model.inputTokenLimit,
       maxInputTokens: model.inputTokenLimit,
       maxOutputTokens: model.outputTokenLimit,
-      supportsTools: true,
-      supportsStreaming: true,
     }))
 }
 
@@ -141,6 +147,7 @@ const openAiCompatibleLister: RemoteLister = (provider, signal) =>
   discoverOpenAICompatibleModels({
     baseURL: requireBaseURL(provider),
     apiKey: provider.apiKey,
+    ...(provider.headers ? { customHeaders: provider.headers } : {}),
     ...(signal ? { signal } : {}),
   })
 
@@ -170,20 +177,13 @@ const bedrockLister: RemoteLister = (provider, signal) =>
       id: model.id,
       name: model.name ?? model.id,
       provider: model.provider,
-      supportsTools: true,
-      supportsVision: model.supportsVision ?? false,
-      supportsStreaming: model.supportsStreaming ?? true,
+      supportsVision: model.supportsVision,
+      supportsStreaming: model.supportsStreaming,
     }))
   )
 
-const cliProxyLister: RemoteLister = (provider) => {
-  const url = provider.baseURL ? new URL(provider.baseURL) : undefined
-  return discoverCLIProxyAPIModels({
-    apiKey: provider.apiKey ?? "",
-    ...(url ? { host: url.hostname } : {}),
-    ...(url?.port ? { port: Number(url.port) } : {}),
-  })
-}
+const cliProxyLister: RemoteLister = (provider) =>
+  discoverCLIProxyAPIModels({ apiKey: provider.apiKey ?? "", baseURL: provider.baseURL })
 
 function localLister(name: LocalProviderName): RemoteLister {
   return (provider) =>
@@ -198,7 +198,13 @@ export const REMOTE_LISTERS_BY_PROVIDER: ReadonlyMap<string, RemoteLister> = new
   string,
   RemoteLister
 >([
-  ["openrouter", (provider) => discoverOpenRouterModels(provider.apiKey)],
+  [
+    "openrouter",
+    (provider, signal) =>
+      isVendorEndpoint("openrouter", provider.baseURL)
+        ? discoverOpenRouterModels(provider.apiKey)
+        : openAiCompatibleLister(provider, signal),
+  ],
   ["cliproxyapi", cliProxyLister],
   ["bedrock", bedrockLister],
   ...LOCAL_PROVIDER_NAMES.map((name): [string, RemoteLister] => [name, localLister(name)]),
@@ -309,6 +315,19 @@ function curatedModelsOf(
   if (!provider.isCustomProvider) return undefined
   const definition = settings.customProviders.find((custom) => custom.id === provider.providerId)
   return definition?.models?.map((model) => ({ ...model }))
+}
+
+/**
+ * What the provider itself lists for this key, without the catalogs mixed in.
+ * Undefined when it publishes no list.
+ */
+export async function fetchProviderListing(input: {
+  provider: ResolvedProvider
+  settings: ProviderSettingsSnapshot
+  signal?: AbortSignal
+}): Promise<ProviderModelCandidate[] | undefined> {
+  const { provider, settings, signal } = input
+  return remoteListerFor(provider, subscriptionDefinitionOf(provider, settings))?.(provider, signal)
 }
 
 export async function listProviderModels(input: {

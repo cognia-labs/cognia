@@ -6,41 +6,58 @@ jest.mock("@/stores/settings", () => ({
   useSettingsStore: { getState: () => mockGetState() },
 }))
 
+import {
+  resetProviderRoutingRuntimeAdaptersForTesting,
+  setProviderRoutingRuntimeAdapters,
+} from "@cognia/provider-routing/runtime-adapters"
 import { cheapModelHintFromSettings } from "./cheap-model-hint"
+import { buildRoutingRuntimeAdapters } from "./runtime-deps"
 
-beforeEach(() => mockGetState.mockReset())
+beforeAll(() => setProviderRoutingRuntimeAdapters(buildRoutingRuntimeAdapters()))
+afterAll(resetProviderRoutingRuntimeAdaptersForTesting)
+
+const hintWith = (over: object) => {
+  mockGetState.mockReturnValue({
+    settings: {
+      providerSettings: { groq: { enabled: true, apiKey: "sk", enabledModels: ["llama"] } },
+      modelMappings: [
+        {
+          id: "m1",
+          alias: "fast",
+          providers: [{ providerId: "groq", modelId: "llama" }],
+          distribution: "priority",
+          enabled: true,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+      ...over,
+    } as unknown as AppSettings,
+  })
+  return cheapModelHintFromSettings()
+}
 
 describe("cheapModelHintFromSettings", () => {
-  it("returns the fast alias when the user has one", () => {
-    mockGetState.mockReturnValue({
-      settings: {
-        providerSettings: { openai: { enabled: true, enabledModels: ["gpt-4o-mini"] } },
-        modelMappings: [
-          {
-            id: "m1",
-            alias: "fast",
-            providers: [{ providerId: "openai", modelId: "gpt-4o-mini" }],
-            distribution: "priority",
-            enabled: true,
-            createdAt: 1,
-            updatedAt: 1,
-          },
-        ],
-      } as unknown as AppSettings,
-    })
-    expect(cheapModelHintFromSettings()).toBe("fast")
+  it("names the fast alias while one of its models can run", () => {
+    expect(hintWith({})).toBe("fast")
   })
 
-  it("returns undefined when no cheap lane exists, preserving today's behaviour", () => {
-    mockGetState.mockReturnValue({
-      settings: {
-        providerSettings: { openai: { enabled: true, enabledModels: ["gpt-4o-mini"] } },
-      } as unknown as AppSettings,
-    })
-    expect(cheapModelHintFromSettings()).toBeUndefined()
+  // The planner refuses a turn on an alias none of whose models can run.
+  it.each([
+    ["there is no such alias", { modelMappings: [] }],
+    [
+      "its provider has no key",
+      { providerSettings: { groq: { enabled: true, enabledModels: ["llama"] } } },
+    ],
+    [
+      "the data policy excludes its provider",
+      { autoRouting: { dataPolicy: { excludedProviderIds: ["groq"] } } },
+    ],
+  ])("leaves the run on its model when %s", (_case, over) => {
+    expect(hintWith(over)).toBeUndefined()
   })
 
-  it("returns undefined before settings have loaded", () => {
+  it("names nothing before settings have loaded", () => {
     mockGetState.mockReturnValue({ settings: null })
     expect(cheapModelHintFromSettings()).toBeUndefined()
   })

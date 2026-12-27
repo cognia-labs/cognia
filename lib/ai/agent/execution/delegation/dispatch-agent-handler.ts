@@ -34,6 +34,7 @@ import { renderDispatchOutcomeForModel } from "./dispatch-error"
 import { resolveCaller, startDispatchRun, DEFAULT_NESTING_MAX_DEPTH } from "./dispatch-run"
 import { forgetContextSessionState } from "@/lib/ai/agent/execution/contributions/context-session-state"
 import { preparePersonalDerivedHistory } from "@/lib/execution/personal-visibility"
+import { getExecutionBroker } from "@/lib/execution/broker"
 import { childJobExecutionRunId } from "@/lib/execution/launch-child-run"
 import { resolveRootSessionId } from "@/lib/ai/agent/team/root-session"
 import { activeDirectChatExecutionRunId } from "@/lib/execution/direct-chat-run"
@@ -218,14 +219,21 @@ async function collectDispatchRuns(
   timeoutMs: number | undefined
 ) {
   const startedAt = Date.now()
+  const broker = getExecutionBroker()
   const parts = await Promise.all(
     runIds.map(async (runId) => {
-      const outcome = await collectWithTimeout(
+      const outcome = await broker.waitFor(
+        req.sessionId,
         () =>
-          collectRendererBackgroundResult(runId, {
-            authorize: (target) => isDispatchRunOwnedByCaller(req, runId, target),
-          }),
-        timeoutMs
+          collectWithTimeout(
+            () =>
+              collectRendererBackgroundResult(runId, {
+                authorize: (target) => isDispatchRunOwnedByCaller(req, runId, target),
+              }),
+            timeoutMs
+          ),
+        // A bounded wait is a look: the agent would keep the place after it.
+        timeoutMs === undefined ? runId : undefined
       )
       if (!outcome.settled) return renderCollectPending(runId, Date.now() - startedAt)
       if (!outcome.value) return `No background run "${runId}" found.`

@@ -6,29 +6,25 @@
  * (`lib/ai/generation/turn-label.ts`) — need a real `LlmClient` resolvable in
  * the renderer process, exactly like the `/goal` judge
  * (`lib/goal/judge-client.ts`). Both share `buildRendererLlmClient`
- * (`lib/ai/renderer-llm-client.ts`); this wrapper just maps the
- * {@link UtilityModelConfig} override shape onto it.
+ * (`lib/ai/renderer-llm-client.ts`); this wrapper maps the
+ * {@link UtilityModelConfig} override shape onto it and asks for the utility
+ * role, which runs on the provider's cheapest current model.
  */
 
-import type { AppSettings, ChatSession, UtilityModelConfig } from "@cognia/agent-config-types"
+import type {
+  AgentModelRole,
+  AppSettings,
+  Character,
+  ChatSession,
+  UtilityModelConfig,
+} from "@cognia/agent-config-types"
 import type { LlmClient } from "@/lib/twin/distill/llm"
-import { getBuiltInProviderDefaultBaseURL } from "@cognia/provider-types/built-in-provider-catalog"
+import type { BackgroundModelRefusal } from "@/lib/ai/background-model"
 import {
+  backgroundCallRefusal,
   buildRendererLlmClient,
   type BuildRendererLlmClientArgs,
 } from "@/lib/ai/renderer-llm-client"
-import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
-
-/**
- * Default cheap models for utility tasks when no explicit override is configured.
- * Keyed by provider id. Only includes known built-in providers where we're
- * confident the cheap model exists. Custom/unknown providers fall through to
- * the session model.
- */
-export const UTILITY_CHEAP_MODELS: Record<string, string> = {
-  anthropic: "claude-haiku-4-5-20251001",
-  openai: "gpt-4o-mini",
-}
 
 export interface BuildUtilityClientArgs {
   session: ChatSession | null | undefined
@@ -37,6 +33,12 @@ export interface BuildUtilityClientArgs {
   override?: UtilityModelConfig
   /** Telemetry-only feature id forwarded to the resolver. */
   featureId: string
+  /** The conversation's agent, when the caller has it. */
+  agent?: Character | null
+  /** Defaults to `utility`. */
+  role?: AgentModelRole
+  /** The call is a step of the conversation's own turn. */
+  ownTurn?: boolean
   /** Router + Fusion surface (ADR-0188); background chores are `utilityLedger`. */
   ledgerSurface?: BuildRendererLlmClientArgs["ledgerSurface"]
   /** Where the run came from, for the run list. */
@@ -45,63 +47,29 @@ export interface BuildUtilityClientArgs {
   workspaceId?: string | null
 }
 
-/**
- * Infer a cheap model for utility tasks based on the resolved provider.
- * Only returns a preference for known built-in providers; returns undefined
- * for custom/unknown providers (letting the session model be used instead).
- */
-export function inferCheapModel(
-  session: ChatSession | null | undefined,
-  appSettings: AppSettings | null | undefined,
-  overrideProvider?: string
-): string | undefined {
-  const providerId =
-    overrideProvider ?? resolveEffectiveBuiltInModelSelection({ session, appSettings }).provider
-  const baseURL = appSettings?.providerSettings?.[providerId]?.baseURL
-  const normalize = (url: string) => url.trim().replace(/\/+$/, "")
-  // A relay can expose a restricted catalog. Public-provider cheap model ids
-  // are not evidence that this endpoint offers them; inherit its chosen model.
-  if (
-    baseURL &&
-    normalize(baseURL) !== normalize(getBuiltInProviderDefaultBaseURL(providerId) ?? "")
-  ) {
-    return undefined
+function rendererArgs({
+  override,
+  role = "utility",
+  ...args
+}: BuildUtilityClientArgs): BuildRendererLlmClientArgs {
+  return {
+    ...args,
+    role,
+    providerOverride: override?.providerOverride,
+    modelOverride: override?.model,
   }
-  return UTILITY_CHEAP_MODELS[providerId]
 }
 
 /**
- * Build the `LlmClient` a background helper uses. Resolution order for the
- * provider: explicit override → session override → app default → anthropic.
- * Model order: explicit override → cheap model preference (when no explicit
- * override) → session model → resolved provider default → app default model.
- * Returns `null` (not an error) when the provider can't be resolved with a
- * renderer-side key, or when no model is determinable.
+ * Build the `LlmClient` a background helper uses, on the model
+ * `pickBackgroundModel` answers with (`lib/ai/background-model.ts`). Returns
+ * `null` (not an error) when no provider can or may serve the call.
  */
-export function buildUtilityLlmClient({
-  session,
-  appSettings,
-  override,
-  featureId,
-  ledgerSurface,
-  ledgerOrigin,
-  workspaceId,
-}: BuildUtilityClientArgs): LlmClient | null {
-  // Only suggest a cheap model when the user hasn't explicitly configured one
-  // in the per-feature override.
-  const cheapHint = override?.model
-    ? undefined
-    : inferCheapModel(session, appSettings, override?.providerOverride)
+export function buildUtilityLlmClient(args: BuildUtilityClientArgs): LlmClient | null {
+  return buildRendererLlmClient(rendererArgs(args))
+}
 
-  return buildRendererLlmClient({
-    session,
-    appSettings,
-    featureId,
-    providerOverride: override?.providerOverride,
-    modelOverride: override?.model,
-    modelPreference: cheapHint,
-    ...(ledgerSurface ? { ledgerSurface } : {}),
-    ...(ledgerOrigin ? { ledgerOrigin } : {}),
-    ...(workspaceId !== undefined ? { workspaceId } : {}),
-  })
+/** Why {@link buildUtilityLlmClient} returns `null` for these arguments. */
+export function utilityCallRefusal(args: BuildUtilityClientArgs): BackgroundModelRefusal | null {
+  return backgroundCallRefusal(rendererArgs(args))
 }

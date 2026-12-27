@@ -95,7 +95,9 @@ interface AiSdkUsage {
   promptTokens?: number
   completionTokens?: number
   inputTokens?: number
+  input_tokens?: number
   outputTokens?: number
+  output_tokens?: number
   contextInputTokens?: number
   cacheCreationInputTokens?: number
   cacheReadInputTokens?: number
@@ -172,6 +174,8 @@ export interface SdkEventMapper {
 export interface ServedRoute {
   providerId: string
   modelId: string
+  /** The engine asked other deployments first: how many times it moved on, and what for. */
+  fallback?: { attempts: number; reason: string }
 }
 
 export interface SdkResultInfo {
@@ -202,10 +206,21 @@ export function servedRouteOfResult(result: unknown): ServedRoute | undefined {
   if (!result || typeof result !== "object") return undefined
   const served = (result as Record<string, unknown>)[SERVED_ROUTE_RESULT_FIELD]
   if (!served || typeof served !== "object") return undefined
-  const { provider_id: providerId, model_id: modelId } = served as Record<string, unknown>
+  const {
+    provider_id: providerId,
+    model_id: modelId,
+    fallback_attempts: attempts,
+    fallback_reason: reason,
+  } = served as Record<string, unknown>
   if (typeof providerId !== "string" || !providerId) return undefined
   if (typeof modelId !== "string" || !modelId) return undefined
-  return { providerId, modelId }
+  return {
+    providerId,
+    modelId,
+    ...(typeof attempts === "number" && attempts > 0 && typeof reason === "string"
+      ? { fallback: { attempts, reason } }
+      : {}),
+  }
 }
 
 /**
@@ -292,6 +307,7 @@ export function createSdkEventMapper(ctx: SdkEventMapperContext): SdkEventMapper
   let lastUsage: AiSdkUsage | null = null
   let completedUsage: AiSdkUsage | undefined
   let lastContextTokens: number | undefined
+  let lastContextInputTokens: number | undefined
   // The messageId a `stream_event` `message_start` was already emitted for — the
   // delta path seeds the renderer's in-progress preview once per assistant
   // message. Reset whenever `messageId` rotates.
@@ -762,12 +778,20 @@ export function createSdkEventMapper(ctx: SdkEventMapperContext): SdkEventMapper
                 (previous?.cacheCreationInputTokens ?? 0) + step.cache_creation_input_tokens,
               reasoningTokens: (previous?.reasoningTokens ?? 0) + step.reasoning_tokens,
             }
-            if (event.usage.inputTokens !== undefined || event.usage.promptTokens !== undefined) {
-              lastContextTokens =
-                step.input_tokens +
-                step.cache_read_input_tokens +
-                step.cache_creation_input_tokens +
-                step.output_tokens
+            const hasStepInput =
+              event.usage.inputTokens !== undefined ||
+              event.usage.promptTokens !== undefined ||
+              event.usage.input_tokens !== undefined
+            if (hasStepInput) {
+              const stepInputTotal =
+                step.input_tokens + step.cache_read_input_tokens + step.cache_creation_input_tokens
+              lastContextInputTokens = stepInputTotal
+              lastContextTokens = stepInputTotal + step.output_tokens
+            } else {
+              // Avoid carrying an earlier step's window figure onto a later step
+              // that reported no input count.
+              lastContextInputTokens = undefined
+              lastContextTokens = undefined
             }
           }
           out.push(streamEnvelope({ type: "step_finish" }))
@@ -1026,6 +1050,12 @@ export function createSdkEventMapper(ctx: SdkEventMapperContext): SdkEventMapper
               [SERVED_ROUTE_RESULT_FIELD]: {
                 provider_id: info.servedBy.providerId,
                 model_id: info.servedBy.modelId,
+                ...(info.servedBy.fallback
+                  ? {
+                      fallback_attempts: info.servedBy.fallback.attempts,
+                      fallback_reason: info.servedBy.fallback.reason,
+                    }
+                  : {}),
               },
             }
           : {}),
@@ -1036,7 +1066,13 @@ export function createSdkEventMapper(ctx: SdkEventMapperContext): SdkEventMapper
         // Shared with the sidecar's `usage-normalize.ts` mirror (pinned by
         // `usage-normalize.parity.test.ts`) so both dispatch paths surface the
         // same fields — including the cache-TTL split and server-tool counters.
-        usage: normalizeUsageBlock({ ...usage, contextTokens: lastContextTokens }),
+        usage: normalizeUsageBlock({
+          ...usage,
+          ...(lastContextInputTokens !== undefined
+            ? { contextInputTokens: lastContextInputTokens }
+            : {}),
+          contextTokens: lastContextTokens,
+        }),
       }
       out.push(result as unknown as SDKMessage)
       return out

@@ -270,7 +270,7 @@ describe("account handlers", () => {
       ctx(
         "usage.provider.read",
         { from: 1_700_000_000_000, to: 1_700_200_000_000 },
-        { ...provider, providerId: "openai", protocol: "openai" }
+        { ...provider, providerId: "openai", protocol: "openai", baseURL: undefined }
       )
     )) as { rows: unknown[] }
     expect(http.providerRequest).toHaveBeenCalledWith(
@@ -329,7 +329,7 @@ describe("account handlers", () => {
       ctx(
         "usage.provider.read",
         { from: Date.UTC(2026, 0, 1), to: Date.UTC(2026, 0, 3) },
-        { ...provider, providerId: "anthropic", protocol: "anthropic" }
+        { ...provider, providerId: "anthropic", baseURL: "https://api.anthropic.com" }
       )
     )) as { rows: unknown[] }
     expect(http.providerRequest).toHaveBeenCalledTimes(2)
@@ -340,6 +340,25 @@ describe("account handlers", () => {
       { day: "2026-01-01", inputTokens: 20, outputTokens: 7 },
       { day: "2026-01-02", inputTokens: 100, outputTokens: 1 },
     ])
+  })
+
+  it("never asks a vendor for the usage of a key that belongs to a relay", async () => {
+    const registry = new ProviderOperationHandlerRegistry()
+    for (const handler of ACCOUNT_HANDLERS) registry.register(handler)
+    http.providerRequest.mockClear()
+    for (const id of ["openai", "anthropic", "openrouter"]) {
+      const handler = registry.resolve("usage.provider.read", id, "openai")!
+      await expect(
+        handler.handler(
+          ctx("usage.provider.read", undefined, {
+            ...provider,
+            providerId: id,
+            baseURL: "https://relay.example/v1",
+          })
+        )
+      ).rejects.toMatchObject({ failure: { code: "capability-unsupported" } })
+    }
+    expect(http.providerRequest).not.toHaveBeenCalled()
   })
 
   it("refuses a usage report that never stops paging rather than answer short", async () => {
@@ -354,7 +373,7 @@ describe("account handlers", () => {
         ctx(
           "usage.provider.read",
           { from: 1_700_000_000_000, to: 1_700_200_000_000 },
-          { ...provider, providerId: "openai", protocol: "openai" }
+          { ...provider, providerId: "openai", protocol: "openai", baseURL: undefined }
         )
       )
     ).rejects.toMatchObject({ failure: { code: "invalid-response" } })

@@ -23,13 +23,18 @@ import type {
   ProviderModelDiscoveryEntry,
   CustomModelMetadata,
   CustomProviderSettings,
+  UserProviderSettings,
 } from "@cognia/provider-types"
 import { validateBedrockConnectionSettings } from "@cognia/provider-types"
+import { openRouterHeaders } from "@cognia/provider-types/openrouter-request"
+import { pooledCredential } from "@cognia/provider-types/provider-secrets"
+import { getProviderDefinition } from "@cognia/provider-core/providers/provider-loader"
 import { decodeSiwcReference, SIWC_PROTOCOL } from "../../sidecar/src/providers/siwc-fetch"
 // Single source of truth for provider→protocol (shared with the sidecar; the
 // sidecar can't import `lib/`, so the file lives under `sidecar/` and TS imports
 // it — see @cognia/provider-types/provider-protocol).
 import {
+  isBuiltInProtocol,
   resolveProviderProtocol,
   normalizeProtocol,
 } from "@cognia/provider-types/provider-protocol"
@@ -69,27 +74,6 @@ export type {
 export type { ResolverProtocol }
 
 /** Convert a rich custom-provider row to the resolver-facing shape. */
-/**
- * The active key of a row's key pool: the slot rotation last used
- * (`currentKeyIndex`) when it holds a key, otherwise the first non-blank one.
- */
-function pooledCredential(row: unknown): string | undefined {
-  if (!row || typeof row !== "object") return undefined
-  const { apiKeys, currentKeyIndex } = row as { apiKeys?: unknown; currentKeyIndex?: unknown }
-  if (!Array.isArray(apiKeys)) return undefined
-  const keys = apiKeys.filter((key): key is string => typeof key === "string")
-  if (
-    typeof currentKeyIndex === "number" &&
-    Number.isInteger(currentKeyIndex) &&
-    currentKeyIndex >= 0 &&
-    currentKeyIndex < keys.length &&
-    keys[currentKeyIndex].trim()
-  ) {
-    return keys[currentKeyIndex].trim()
-  }
-  return keys.find((key) => key.trim())?.trim()
-}
-
 function richToDefinition(rich: RichCustomProviderEntry): CustomProviderDefinition {
   // `apiProtocol` uses the renderer name 'gemini'; the resolver wants 'google'.
   // normalizeProtocol is the single gemini→google bridge (provider-protocol.ts).
@@ -202,7 +186,12 @@ export interface UnresolvedProvider {
   supportedProviderIds?: string[]
   /** Machine-readable failure code, e.g., `"missing_credential"`. */
   code?:
-    "missing_credential" | "provider_disabled" | "no_candidates" | "policy_blocked" | (string & {})
+    | "missing_credential"
+    | "missing_base_url"
+    | "provider_disabled"
+    | "no_candidates"
+    | "policy_blocked"
+    | (string & {})
 }
 
 export type ProviderResolution = ResolvedProvider | UnresolvedProvider
@@ -228,6 +217,8 @@ export interface FeatureClientConfig {
    * `anthropic-dangerous-direct-browser-access`) merged by the provider client.
    */
   headers?: Record<string, string>
+  /** Extra request fields for OpenRouter (`providerOptions.openrouter`). */
+  openRouterBody?: Record<string, unknown>
 }
 
 // =============================================================================
@@ -276,7 +267,7 @@ function resolveOne(
   if (!custom && !builtin) {
     return {
       kind: "unresolved",
-      reason: `Provider "${providerId}" is not configured.`,
+      reason: `Provider "${providerId}" is not configured. Set it up in Settings → Providers.`,
       nextAction: "open_provider_settings",
       attemptedProviderIds: [providerId],
       code: "no_candidates",
@@ -297,10 +288,6 @@ function resolveOne(
     }
   }
 
-  // When a custom definition exists it is the source of truth for its own id
-  // (the Settings UI writes custom credentials to `customProviders`); the
-  // `providerSettings` entry is only a fallback shadow. Built-ins keep the
-  // `providerSettings`-first order. Blank strings never win (see pickNonEmpty).
   // Azure's OpenAI wire compatibility still requires its SDK's auth and URL
   // handling. Other catalog entries keep their configured wire adapter (e.g.
   // Cohere's default URL is its OpenAI compatibility endpoint, not native v2).
@@ -311,32 +298,41 @@ function resolveOne(
     catalogProtocol === "openai" && sdkProtocol === "azure"
       ? sdkProtocol
       : (catalogProtocol ?? sdkProtocol ?? "openai")
+  // A plugin says how its provider is called; the row only switches it on.
+  const plugin = custom || catalogEntry ? undefined : getProviderDefinition(providerId)
   let protocol: ResolvedProvider["protocol"] = normalizeProtocol(
-    (custom ? (custom.protocol ?? builtin?.apiProtocol) : builtin?.apiProtocol) ?? defaultProtocol
+    plugin?.protocol ??
+      (custom ? (custom.protocol ?? builtin?.apiProtocol) : builtin?.apiProtocol) ??
+      defaultProtocol
   ) as ResolvedProvider["protocol"]
+  const runsInPlugin = plugin !== undefined && !isBuiltInProtocol(protocol)
 
-  // A provider configured only with a key pool (`apiKeys`) has no single
-  // `apiKey`; the gateway already serves it from the pool, so every other
-  // consumer must see the pool's active key too.
-  const apiKey = custom
-    ? pickNonEmpty(custom.apiKey, builtin?.apiKey, pooledCredential(builtin))
-    : pickNonEmpty(builtin?.apiKey, pooledCredential(builtin))
+  // A custom provider's key, address and headers come from its own row. A
+  // same-id `providerSettings` entry can hold the key when it names no other
+  // address (the CLI's token, a key sealed on this Host) but never an address:
+  // a stale one there would receive the custom row's key. Blank strings count
+  // as unset (see pickNonEmpty), and a provider configured only with a key pool
+  // (`apiKeys`) is served by the pool's active key.
+  const shadowUrl = pickNonEmpty(builtin?.baseURL)
+  const keyRow =
+    !custom || !shadowUrl || shadowUrl === pickNonEmpty(custom.baseURL) ? builtin : undefined
+  const apiKey = pickNonEmpty(custom?.apiKey, keyRow?.apiKey, pooledCredential(keyRow))
   let baseURL = custom
-    ? pickNonEmpty(custom.baseURL, builtin?.baseURL)
-    : pickNonEmpty(builtin?.baseURL)
+    ? pickNonEmpty(custom.baseURL)
+    : pickNonEmpty(builtin?.baseURL, plugin?.defaultBaseURL)
   const model = custom
     ? pickNonEmpty(custom.defaultModel, builtin?.defaultModel)
     : pickNonEmpty(builtin?.defaultModel)
   // Explicit Responses/Chat override (built-in or custom), forwarded to the
   // sidecar so the user can opt a gateway / Azure / custom URL into /responses.
-  const apiFlavor = custom ? (custom.apiFlavor ?? builtin?.apiFlavor) : builtin?.apiFlavor
+  const apiFlavor = custom
+    ? (custom.apiFlavor ?? builtin?.apiFlavor)
+    : (builtin?.apiFlavor ?? plugin?.apiFlavor)
   const bedrock = !custom ? builtin?.bedrock : undefined
   // The policy-validated static headers the settings UI persists
   // (`customHeaders`). Editable for built-in, custom and local providers, read
-  // by the connection test — and, from here on, by the chat path too.
-  const headersSource = custom
-    ? (custom.customHeaders ?? builtin?.customHeaders)
-    : builtin?.customHeaders
+  // by the connection test and by the chat path.
+  const headersSource = custom ? custom.customHeaders : builtin?.customHeaders
   const headers =
     headersSource && Object.keys(headersSource).length > 0 ? { ...headersSource } : undefined
 
@@ -405,10 +401,24 @@ function resolveOne(
       baseURL = SDK_DEFAULT_BASE_URLS[providerId]
   }
 
+  // Only a provider this app ships has an address of its own. Any other one on
+  // a vendor protocol would let the SDK fall back to that vendor's API and hand
+  // it this provider's key.
+  if (!baseURL && (custom || (apiKey && !runsInPlugin && !catalogEntry && !sdkProtocol))) {
+    return {
+      kind: "unresolved",
+      reason: `Provider "${providerId}" has no base URL.`,
+      nextAction: "configure_base_url",
+      attemptedProviderIds: [providerId],
+      code: "missing_base_url",
+    }
+  }
+
   const validBedrockCredentials =
     protocol === "bedrock" && bedrock ? validateBedrockConnectionSettings(bedrock).valid : false
 
-  if (!apiKey && !baseURL && !validBedrockCredentials && !hostCanSupplyKey) {
+  // A plugin's own code signs its requests in, so it needs neither.
+  if (!apiKey && !baseURL && !validBedrockCredentials && !hostCanSupplyKey && !runsInPlugin) {
     return {
       kind: "unresolved",
       reason: `Provider "${providerId}" is missing both an API key and a base URL.`,
@@ -417,6 +427,12 @@ function resolveOne(
       code: "missing_credential",
     }
   }
+
+  // Not among `headers` above: a header there can stand in for a missing key.
+  const attribution =
+    providerId === "openrouter" && !custom
+      ? openRouterHeaders((builtin as Partial<UserProviderSettings>)?.openRouterSettings, baseURL)
+      : {}
 
   return {
     kind: "resolved",
@@ -427,7 +443,9 @@ function resolveOne(
     baseURL,
     bedrock,
     model,
-    ...(headers ? { headers } : {}),
+    ...(headers || Object.keys(attribution).length > 0
+      ? { headers: { ...attribution, ...headers } }
+      : {}),
     isCustomProvider: Boolean(custom),
     useProxy: false,
   }

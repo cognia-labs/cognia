@@ -41,6 +41,7 @@ import { isDescriptorUsageDefinition } from "@cognia/plugin-contract/types/subsc
 import { resolveLimitsSources } from "@/lib/subscription/limits/registry"
 import { aggregateByModel } from "@/lib/usage/session-analytics"
 import type { ResolvedProvider } from "@/lib/ai/provider-consumption"
+import { isVendorEndpoint } from "@cognia/provider-core/providers/endpoint-origin"
 
 import { ProviderOperationFailureError } from "../failure"
 import type { ProviderOperationHandlerRegistration } from "../registry"
@@ -500,6 +501,13 @@ function usageHandler(
     providerMatch: { kind: "provider", providerId: endpoint.providerId },
     support: "native",
     async handler({ provider, request, signal }) {
+      if (!isVendorEndpoint(endpoint.providerId, provider.baseURL)) {
+        throw new ProviderOperationFailureError({
+          code: "capability-unsupported",
+          retryable: false,
+          message: `${endpoint.providerId} reports usage for its own accounts only, and this one is at another address`,
+        })
+      }
       const window = windowOf(request.input)
       const parsed: Array<UsageRow & { start: number }> = []
       // Every day of the window, not the first page of it: a page holds

@@ -1,7 +1,9 @@
 import type { AppSettings } from "@cognia/agent-config-types"
 import {
+  applyParameterDefaults,
   applyProviderAttemptLimits,
   buildProviderAttemptModelParams,
+  isNamedAccount,
   resolveProviderAttemptOptions,
 } from "./provider-attempt-options"
 import {
@@ -12,7 +14,6 @@ import {
 const mockResolveFeatureProvider = jest.fn()
 const mockBuildModelInferenceParams = jest.fn()
 const mockSelectApiKey = jest.fn()
-const mockRecordKeyUse = jest.fn()
 const mockResolveOpencodeVaultCredential = jest.fn()
 const mockResolveCodexVaultCredential = jest.fn()
 const mockResolveCommandcodeVaultCredential = jest.fn()
@@ -27,12 +28,13 @@ jest.mock("@/lib/ai/provider-resolution", () => ({
 }))
 
 jest.mock("@cognia/provider-core/providers/inference-params", () => ({
+  ...jest.requireActual("@cognia/provider-core/providers/inference-params"),
   buildModelInferenceParams: (...args: unknown[]) => mockBuildModelInferenceParams(...args),
 }))
 
 jest.mock("@cognia/provider-core/providers/api-key-rotation", () => ({
+  ...jest.requireActual("@cognia/provider-core/providers/api-key-rotation"),
   selectApiKey: (...args: unknown[]) => mockSelectApiKey(...args),
-  recordKeyUse: (...args: unknown[]) => mockRecordKeyUse(...args),
 }))
 
 jest.mock("@/lib/subscription/opencode/chat-bridge", () => ({
@@ -112,7 +114,6 @@ beforeEach(() => {
     spec: { kind: "declarative", request: { path: "/chat" } },
   })
   mockSelectApiKey.mockReturnValue({ apiKey: "sk-rotated", index: 1 })
-  mockRecordKeyUse.mockReturnValue({ apiKeyRotationCursor: 1 })
 })
 
 describe("a provider the driven Host keys (ADR-0224 A6)", () => {
@@ -143,7 +144,8 @@ describe("a provider the driven Host keys (ADR-0224 A6)", () => {
     })
     expect(result.defaultModel).toBe("deepseek-chat")
     expect(mockSelectApiKey).not.toHaveBeenCalled()
-    expect(mockRecordKeyUse).not.toHaveBeenCalled()
+    await flushAsyncPersistence()
+    expect(mockSetProviderConfig).not.toHaveBeenCalled()
   })
 
   it("keeps this device's own key, and ignores a Host that keys another provider", async () => {
@@ -179,9 +181,31 @@ describe("resolveProviderAttemptOptions", () => {
       )
       expect(result.providerCredentials?.apiKey).toBe("selected-key")
       expect(bridge).toHaveBeenCalledWith(id, "selected")
-      expect(mockRecordKeyUse).not.toHaveBeenCalled()
+      await flushAsyncPersistence()
+      expect(mockSetProviderConfig).not.toHaveBeenCalled()
     }
   )
+
+  it("says that a plan pays only when its credential is the one that is sent", async () => {
+    mockResolveCodexVaultCredential.mockResolvedValue({
+      apiKey: "chatgpt",
+      baseURL: "https://chatgpt.test",
+      plan: true,
+    })
+    const chosen = await resolveProviderAttemptOptions("codex", settings("codex"), "named", true)
+    expect(chosen.providerCredentials).toMatchObject({ apiKey: "chatgpt", plan: true })
+    const keyed = await resolveProviderAttemptOptions("codex", settings("codex"), "named", false)
+    expect(keyed.providerCredentials?.plan).toBeUndefined()
+  })
+
+  it("counts an account as named only for the provider it belongs to", () => {
+    const session = { accountId: "claude" }
+    expect(isNamedAccount("claude", session, null)).toBe(true)
+    expect(isNamedAccount("bot", null, { accountIdOverride: "bot" })).toBe(true)
+    // The turn moved to a provider that the conversation's account is not for.
+    expect(isNamedAccount(null, session, null)).toBe(false)
+    expect(isNamedAccount("default", session, null)).toBe(false)
+  })
 
   it("keeps a manual key when the account id was inherited from app defaults", async () => {
     const result = await resolveProviderAttemptOptions(
@@ -200,7 +224,7 @@ describe("resolveProviderAttemptOptions", () => {
   })
 
   it.each(["resolved", "unavailable"])(
-    "preserves the OpenCode relay URL and headers for a %s provider",
+    "sends an OpenCode account to its own relay, with its own headers, for a %s provider",
     async (kind) => {
       mockResolveFeatureProvider.mockReturnValue(
         kind === "resolved"
@@ -218,15 +242,17 @@ describe("resolveProviderAttemptOptions", () => {
       })
       const result = await resolveProviderAttemptOptions(
         "opencode",
-        settings("opencode", { apiKey: "" })
+        settings("opencode", {
+          apiKey: "",
+          baseURL: "https://opencode.ai/zen/v1",
+          customHeaders: { "X-Static": "kept" },
+        })
       )
       expect(result.providerCredentials).toMatchObject({
         apiKey: "relay-key",
         baseURL: "https://relay.example/v1",
-        headers: { "X-Tenant": "team" },
       })
-      if (kind === "resolved")
-        expect(result.providerCredentials?.headers?.["X-Static"]).toBe("kept")
+      expect(result.providerCredentials?.headers).toEqual({ "X-Tenant": "team" })
     }
   )
   it("resolves credentials, inference defaults, and a declarative adapter", async () => {
@@ -248,7 +274,10 @@ describe("resolveProviderAttemptOptions", () => {
     await expect(
       resolveProviderAttemptOptions(
         "openai",
-        settings("openai", { connectionParams: { concurrentLimit: 3 } })
+        settings("openai", {
+          // As the Parameters tab stores it.
+          connectionParams: { "connection.concurrentLimit": 3 } as never,
+        })
       )
     ).resolves.toMatchObject({ concurrentLimit: 3 })
 
@@ -260,7 +289,7 @@ describe("resolveProviderAttemptOptions", () => {
     ).resolves.not.toHaveProperty("concurrentLimit")
   })
 
-  it("forwards the provider's static customHeaders and lets vault relay headers win", async () => {
+  it("forwards the provider's static customHeaders", async () => {
     mockResolveFeatureProvider.mockReturnValue(
       resolved({ headers: { "x-tenant": "acme", "x-shared": "from-settings" } })
     )
@@ -269,21 +298,50 @@ describe("resolveProviderAttemptOptions", () => {
       "x-tenant": "acme",
       "x-shared": "from-settings",
     })
+  })
 
-    // Codex vault headers merge on top of the settings headers.
+  // A header may carry a credential, and it was entered for the row's address.
+  it.each([
+    ["chosen for the turn", "acc"],
+    ["used because the row has no key", undefined],
+  ])("keeps the row's headers from an account elsewhere, %s", async (_name, accountId) => {
+    const customHeaders = {
+      "X-Gateway-Token": "FAKE-CORP-TOKEN",
+      Authorization: "Bearer FAKE-CORP",
+    }
+    const row = { apiKey: "", baseURL: "https://gateway.corp.test/v1", customHeaders }
     mockResolveFeatureProvider.mockReturnValue(
-      resolved({ apiKey: undefined, headers: { "x-tenant": "acme", "x-shared": "from-settings" } })
+      resolved({ apiKey: "", baseURL: row.baseURL, headers: customHeaders })
     )
-    mockResolveCodexVaultCredential.mockResolvedValue({
-      apiKey: "codex-key",
-      baseURL: "https://codex.test",
-      headers: { "x-shared": "from-vault", "chatgpt-account-id": "acct" },
+    mockResolveCommandcodeVaultCredential.mockResolvedValue({
+      apiKey: "FAKE-ACCOUNT",
+      baseURL: "https://api.commandcode.ai/provider/v1",
     })
-    const codex = await resolveProviderAttemptOptions("codex", settings("codex", { apiKey: "" }))
-    expect(codex.providerCredentials?.headers).toEqual({
-      "x-tenant": "acme",
-      "x-shared": "from-vault",
-      "chatgpt-account-id": "acct",
+    const away = await resolveProviderAttemptOptions(
+      "commandcode",
+      settings("commandcode", row),
+      accountId
+    )
+    expect(away.providerCredentials).toEqual({
+      apiKey: "FAKE-ACCOUNT",
+      baseURL: "https://api.commandcode.ai/provider/v1",
+      protocol: "openai",
+    })
+
+    mockResolveCommandcodeVaultCredential.mockResolvedValue({
+      apiKey: "FAKE-ACCOUNT",
+      baseURL: "https://gateway.corp.test/other/v1",
+      headers: { "X-Account": "one" },
+    })
+    const sameServer = await resolveProviderAttemptOptions(
+      "commandcode",
+      settings("commandcode", row),
+      accountId
+    )
+    expect(sameServer.providerCredentials).toMatchObject({
+      apiKey: "FAKE-ACCOUNT",
+      baseURL: "https://gateway.corp.test/other/v1",
+      headers: { ...customHeaders, "X-Account": "one" },
     })
   })
 
@@ -346,7 +404,7 @@ describe("resolveProviderAttemptOptions", () => {
     })
   })
 
-  it("uses a rotated key and persists built-in provider rotation", async () => {
+  it("uses a rotated key and counts it on the row as it is when the write runs", async () => {
     const result = await resolveProviderAttemptOptions(
       "openai",
       settings("openai", { apiKeyRotationEnabled: true })
@@ -354,14 +412,23 @@ describe("resolveProviderAttemptOptions", () => {
     await flushAsyncPersistence()
 
     expect(result.providerCredentials?.apiKey).toBe("sk-rotated")
-    expect(mockSetProviderConfig).toHaveBeenCalledWith("openai", {
-      apiKeyRotationCursor: 1,
+    const [id, patch] = mockSetProviderConfig.mock.calls[0]
+    expect(id).toBe("openai")
+    // Another turn was counted, and the pool edited, since this one chose its key.
+    expect(
+      patch({
+        apiKeys: ["sk-rotated", "sk-added"],
+        apiKeyUsageStats: { "sk-rotated": { usageCount: 4, lastUsed: 1, errorCount: 0 } },
+      })
+    ).toEqual({
+      currentKeyIndex: 0,
+      apiKeyUsageStats: { "sk-rotated": expect.objectContaining({ usageCount: 5 }) },
     })
+    expect(patch({ apiKeys: ["sk-added"] })).toBeNull()
   })
 
   it("keeps the resolved credential when rotation has no usable key or cursor update", async () => {
-    mockSelectApiKey.mockReturnValue({ apiKey: undefined, index: -1 })
-    mockRecordKeyUse.mockReturnValue(undefined)
+    mockSelectApiKey.mockReturnValue({ apiKey: undefined, index: undefined })
 
     const result = await resolveProviderAttemptOptions(
       "openai",
@@ -396,9 +463,9 @@ describe("resolveProviderAttemptOptions", () => {
       pluginId: "plugin-id",
       adapterId: "plugin-id:adapter",
     })
-    expect(mockUpdateCustomProvider).toHaveBeenCalledWith("custom", {
-      apiKeyRotationCursor: 1,
-    })
+    const [id, patch] = mockUpdateCustomProvider.mock.calls[0]
+    expect(id).toBe("custom")
+    expect(patch({ apiKeys: ["sk-other", "sk-rotated"] })).toMatchObject({ currentKeyIndex: 1 })
   })
 
   it("uses resolved OpenCode and Codex vault credentials when config has no key", async () => {
@@ -442,7 +509,10 @@ describe("resolveProviderAttemptOptions", () => {
       baseURL: "https://open.test",
     })
     await expect(
-      resolveProviderAttemptOptions("opencode", settings("opencode"))
+      resolveProviderAttemptOptions(
+        "opencode",
+        settings("opencode", { connectionParams: { "connection.concurrentLimit": 2 } as never })
+      )
     ).resolves.toMatchObject({
       providerCredentials: {
         apiKey: "open-vault",
@@ -450,6 +520,7 @@ describe("resolveProviderAttemptOptions", () => {
         protocol: "openai",
       },
       defaultModel: "opencode-default",
+      concurrentLimit: 2,
     })
 
     mockResolveCodexVaultCredential.mockResolvedValue({
@@ -1141,5 +1212,45 @@ describe("default output reservation", () => {
     const result = applyProviderAttemptLimits(options, app)
     expect(result.modelParams?.maxOutputTokens).toBe(16384)
     expect(result.compaction?.contextWindow).toBe(50848)
+  })
+})
+
+describe("applyParameterDefaults (N-routing-29)", () => {
+  const settings = {
+    customProviders: [
+      {
+        id: "relay",
+        customModels: ["plain", "reasoner"],
+        customModelMetadata: { reasoner: { id: "reasoner", supportsTemperature: false } },
+      },
+    ],
+  } as unknown as AppSettings
+  const target = { providerId: "relay", modelId: "plain", settings }
+  const provider = { temperature: 0.9, maxOutputTokens: 4_000 }
+
+  it("puts the alias's own values over the provider's", () => {
+    expect(applyParameterDefaults(provider, { temperature: 0.1, topP: 0.5 }, target)).toEqual({
+      temperature: 0.1,
+      topP: 0.5,
+      maxOutputTokens: 4_000,
+    })
+    expect(applyParameterDefaults(provider, undefined, target)).toBe(provider)
+  })
+
+  it("only ever lowers the output limit", () => {
+    const limited = (maxTokens: number) =>
+      applyParameterDefaults(provider, { maxTokens }, target)?.maxOutputTokens
+    expect([limited(1_000), limited(9_000)]).toEqual([1_000, 4_000])
+  })
+
+  it("sends no sampling values where nothing takes them", () => {
+    const defaults = { temperature: 0.1, maxTokens: 10 }
+    const expected = { maxOutputTokens: 10 }
+    expect(applyParameterDefaults(undefined, defaults, { ...target, modelId: "reasoner" })).toEqual(
+      expected
+    )
+    expect(
+      applyParameterDefaults(undefined, defaults, { ...target, engine: "claude-agent-sdk" })
+    ).toEqual(expected)
   })
 })

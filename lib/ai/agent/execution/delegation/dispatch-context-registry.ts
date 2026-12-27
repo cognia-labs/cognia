@@ -17,7 +17,7 @@
  * `finally` so a re-used sessionId never inherits a stale context.
  */
 
-import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
+import type { ResolvedSessionCeiling } from "@/lib/ai/agent/external/policy/permission-cascade"
 
 export interface DispatchContext {
   /** Nesting level the agent owning this session runs at. Top-level chat = 0. */
@@ -62,12 +62,12 @@ export function clearDispatchContext(sessionId: string): void {
 // top-level chat session and a subagent's ephemeral session — both flow through
 // `resolveSendOptions`, so neither needs special-casing.
 
-const resolvedCeilings = new Map<string, AgentPermissionCeiling>()
+const resolvedCeilings = new Map<string, ResolvedSessionCeiling>()
 
 /** Record the permission ceiling a session resolved to (called by resolveSendOptions). */
 export function recordResolvedPermissionCeiling(
   sessionId: string,
-  spec: AgentPermissionCeiling
+  spec: ResolvedSessionCeiling
 ): void {
   if (!sessionId) return
   resolvedCeilings.set(sessionId, spec)
@@ -76,7 +76,7 @@ export function recordResolvedPermissionCeiling(
 /** Read a session's resolved ceiling, or `undefined` when it has none (no restriction). */
 export function getResolvedPermissionCeiling(
   sessionId: string
-): AgentPermissionCeiling | undefined {
+): ResolvedSessionCeiling | undefined {
   return resolvedCeilings.get(sessionId)
 }
 

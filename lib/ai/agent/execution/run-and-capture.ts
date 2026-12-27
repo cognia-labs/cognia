@@ -68,6 +68,13 @@ import type { ChatMiddlewareRequest } from "@cognia/plugin-contract/types/plugin
 import type { PluginMessage } from "@cognia/plugin-contract/types/plugin/plugin"
 import { runWithExecutionLease, combineAbortSignals } from "@/lib/execution/admit"
 import { ExecutionAbortError } from "@/lib/execution/broker"
+import type { ExecutionLegKind } from "@/lib/execution/types"
+import { attemptFailureOf } from "@/lib/ai/routing/attempt-failure"
+import { credentialOfSend } from "@/lib/ai/routing/provider-credential"
+import { beginProviderAttempt } from "@/lib/claude/provider-telemetry"
+import { claimTurnOutcome } from "@/lib/usage/claimed-turn-usage"
+import { turnCostAuthority } from "@/lib/usage/turn-cost-authority"
+import type { SpanSurface } from "@cognia/plugin-contract/types/agent-trace/span"
 import type { RemoteExecutionContext } from "@/lib/ai/agent/execution/remote-execution"
 import {
   assertExternalRuntimeFeatureSupport,
@@ -330,6 +337,8 @@ export async function runAndCaptureAssistantReply(
         ...(info?.taskId ? { taskId: info.taskId } : {}),
         ...(info?.projectId ? { projectId: info.projectId } : {}),
         ...(info?.weight ? { weight: info.weight } : {}),
+        ...(info?.dispatchRunId ? { dispatchRunId: info.dispatchRunId } : {}),
+        ...(info?.calledFrom ? { calledFrom: info.calledFrom } : {}),
         ...(options?.provider ? { providerId: options.provider } : {}),
         ...(options?.providerConcurrencyLimit
           ? { providerLimit: options.providerConcurrencyLimit }
@@ -425,7 +434,7 @@ async function runCaptureWithMiddleware(
   const wrapsSend = invokeEnabled && hasInterceptors("model.request.invoke")
   const preparesRequest = hasInterceptors("model.request.prepare")
   if (!wrapsSend && !preparesRequest) {
-    return captureAssistantReplyCore(sessionId, prompt, options, cap)
+    return captureRecordedReply(sessionId, prompt, options, cap)
   }
 
   const request: ChatMiddlewareRequest = {
@@ -455,7 +464,7 @@ async function runCaptureWithMiddleware(
       // so a middleware that rewrote the request changed nothing that reached
       // the model — the rewrite survived the chain and was then discarded one
       // line before the send.
-      const result = await captureAssistantReplyCore(
+      const result = await captureRecordedReply(
         sessionId,
         applyPreparedPrompt(prompt, request, prepared),
         applyPreparedOptions(options, request, prepared),
@@ -481,11 +490,20 @@ async function runCaptureWithMiddleware(
       )
 }
 
+/** The trace surface of each kind of headless leg. The others are chat work. */
+const LEG_SURFACES: Partial<Record<ExecutionLegKind, SpanSurface>> = {
+  connector: "connector",
+  team: "agent-team",
+  "workflow-step": "workflow",
+}
+
 /**
- * The actual capture implementation. See module-level docs for behavioural
- * notes. Wrapped by `runAndCaptureAssistantReply` for chat-middleware support.
+ * One request to a provider, recorded as one: in flight while it runs, then its
+ * outcome. Every headless surface sends through here, so health, breakers and
+ * rate windows hear of all of them, once. The chat runtime sees the same events
+ * and leaves a claimed turn alone.
  */
-async function captureAssistantReplyCore(
+async function captureRecordedReply(
   sessionId: string,
   prompt: SendContent,
   options?: SendOptions,
@@ -495,13 +513,46 @@ async function captureAssistantReplyCore(
     await assertExternalRuntimeFeatureSupport(options ?? {})
     return captureHostExternalReply(sessionId, prompt, options, cap)
   }
+  const turnId = options?.turnId ?? crypto.randomUUID()
+  if (!options?.provider) return captureAssistantReplyCore(sessionId, prompt, turnId, options, cap)
+  claimTurnOutcome(sessionId, turnId)
+  const attempt = beginProviderAttempt({
+    attemptKey: `${sessionId}:${turnId}`,
+    providerId: options.provider,
+    modelId: options.model,
+    sessionId,
+    traceId: options.traceId,
+    parentSpanId: options.spanId,
+    surface: LEG_SURFACES[cap?.execution?.kind ?? "subagent"] ?? "chat",
+    costAuthority: turnCostAuthority(options),
+    credential: credentialOfSend(options),
+  })
+  try {
+    const result = await captureAssistantReplyCore(sessionId, prompt, turnId, options, cap)
+    attempt.succeeded(result.usage)
+    return result
+  } catch (error) {
+    attempt.failed(attemptFailureOf(error, { aborted: cap?.signal?.aborted }))
+    throw error
+  }
+}
+
+/**
+ * The actual capture implementation. See module-level docs for behavioural
+ * notes. `turnId` identifies THIS turn on the wire: the sidecar echoes it on
+ * every session-scoped event, so `onEvent` below can drop events left over from
+ * a previous turn of the same session. See the filter for why that matters.
+ */
+async function captureAssistantReplyCore(
+  sessionId: string,
+  prompt: SendContent,
+  turnId: string,
+  options?: SendOptions,
+  cap?: RunAndCaptureOptions
+): Promise<RunAndCaptureResult> {
   const timeoutMs = cap?.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const idleTimeoutMs = cap?.idleTimeoutMs ?? 0
   const signal = cap?.signal
-  // Identifies THIS turn on the wire. The sidecar echoes it on every
-  // session-scoped event, so `onEvent` below can drop events left over from a
-  // previous turn of the same session — see the filter for why that matters.
-  const turnId = options?.turnId ?? crypto.randomUUID()
   const knownRunId =
     cap?.outboundPolicy?.executionRunId ||
     options?.execution?.identity?.runId ||
@@ -774,7 +825,7 @@ async function captureAssistantReplyCore(
         new RunAndCaptureError(
           `session ${sessionId} did not end within ${timeoutMs}ms`,
           "session_error",
-          { timedOut: true }
+          { timedOut: true, started: assembledText !== "" || toolCallsById.size > 0 }
         )
       )
     }
@@ -1041,7 +1092,7 @@ async function captureAssistantReplyCore(
           new RunAndCaptureError(
             `session ${sessionId} stream idle for ${idleTimeoutMs}ms`,
             "session_error",
-            { timedOut: true }
+            { timedOut: true, started: assembledText !== "" || toolCallsById.size > 0 }
           )
         )
       }, idleTimeoutMs)
@@ -1392,7 +1443,10 @@ async function captureAssistantReplyCore(
           return
         }
         const id = lastMessageId || evt.result?.uuid || crypto.randomUUID()
-        const usage = evt.result ? (extractUsage(evt.result) ?? undefined) : undefined
+        // The native rail streams its result frame and ends without one.
+        const usage = outcomeFrame
+          ? (extractUsage(outcomeFrame as Parameters<typeof extractUsage>[0]) ?? undefined)
+          : undefined
         finishOk({
           text,
           messageId: id,

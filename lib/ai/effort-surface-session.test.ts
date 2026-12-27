@@ -58,11 +58,13 @@ jest.mock("@/stores/agent/agent-runtime-store", () => ({
       ? { kind: "external", agentId: "pi-1" }
       : { kind: "builtin", engine: "claude-agent-sdk" },
   useAgentRuntimeStore: {
+    getState: () => ({ sessionCompositions: {}, defaultComposition: { presetId: "standard" } }),
     subscribe: (listener: () => void) => subscriber(runtimeListeners)(listener),
   },
 }))
 
 import { effortSurfaceForSession, subscribeEffortSurface } from "./effort-surface-session"
+import { useCustomModeStore } from "@/stores/agent/custom-mode-store"
 import { externalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 
 beforeEach(() => {
@@ -108,6 +110,67 @@ describe("effortSurfaceForSession", () => {
 
     expect(surface.external).toBe(false)
     expect(surface.levels).toEqual(["low", "medium", "high", "xhigh", "max", "ultracode"])
+  })
+
+  it("answers for the pair the turn runs on, not for halves of two", () => {
+    // OpenAI named without a model runs OpenAI's default, never the app default.
+    settingsState.settings = {
+      defaultModel: "claude-opus-5",
+      defaultProvider: "anthropic",
+      providerSettings: { openai: { enabled: true, defaultModel: "gpt-4o" } },
+    }
+    expect(effortSurfaceForSession({ id: "s1", providerOverride: "openai" })).toMatchObject({
+      providerId: "openai",
+      modelId: "gpt-4o",
+      levels: [],
+    })
+  })
+
+  it("answers for the model an alias starts with, as the composer does", () => {
+    const pinned = effortSurfaceForSession({
+      id: "s",
+      model: "gpt-5.2",
+      providerOverride: "openai",
+    })
+    settingsState.settings = {
+      defaultProvider: "anthropic",
+      providerSettings: { openai: { providerId: "openai", enabled: true, apiKey: "FAKE" } },
+      modelMappings: [
+        {
+          id: "work",
+          alias: "work",
+          enabled: true,
+          distribution: "priority",
+          providers: [{ providerId: "openai", modelId: "gpt-5.2" }],
+        },
+      ],
+    }
+    const aliased = effortSurfaceForSession({ id: "s", model: "work" })
+    expect(aliased.levels.length).toBeGreaterThan(0)
+    expect(aliased).toEqual(pinned)
+  })
+
+  it("answers for the model the conversation's mode brings", () => {
+    settingsState.settings = { defaultModel: "gpt-4o", defaultProvider: "openai" }
+    useCustomModeStore.setState({
+      customModes: {
+        deep: {
+          id: "deep",
+          type: "custom",
+          name: "Deep",
+          tools: [],
+          modelOverride: "claude-opus-5",
+          providerOverride: "anthropic",
+        },
+      } as never,
+    })
+    const surface = effortSurfaceForSession({
+      id: "s1",
+      kind: "team",
+      composition: { presetId: "deep" },
+    })
+    useCustomModeStore.setState({ customModes: {} })
+    expect(surface).toMatchObject({ providerId: "anthropic", modelId: "claude-opus-5" })
   })
 
   /** The lane, not the presence of a model, is what selects the external ladder. */
@@ -222,6 +285,42 @@ describe("subscribeEffortSurface", () => {
    * settings write that cannot have changed its ladder is a re-render for
    * nothing, which is why this compares a signature rather than forwarding.
    */
+  it("fires when a provider switch moves an alias to another model", () => {
+    const base = {
+      defaultModel: "work",
+      providerSettings: {
+        anthropic: { providerId: "anthropic", enabled: true, apiKey: "k" },
+        openai: { providerId: "openai", enabled: false, apiKey: "k" },
+      },
+      modelMappings: [
+        {
+          id: "m1",
+          alias: "work",
+          enabled: true,
+          providers: [
+            { providerId: "openai", modelId: "gpt-4o" },
+            { providerId: "anthropic", modelId: "claude-opus-5" },
+          ],
+        },
+      ],
+    }
+    settingsState.settings = base
+    const before = effortSurfaceForSession({ id: "s1" })
+    const listener = jest.fn()
+    subscribeEffortSurface("s1", listener)
+
+    settingsState.settings = {
+      ...base,
+      providerSettings: {
+        ...base.providerSettings,
+        openai: { ...base.providerSettings.openai, enabled: true },
+      },
+    }
+    notify(settingsListeners)
+    expect(effortSurfaceForSession({ id: "s1" })).not.toEqual(before)
+    expect(listener).toHaveBeenCalledTimes(1)
+  })
+
   it("stays quiet for a store write that cannot change the answer", () => {
     const listener = jest.fn()
     subscribeEffortSurface("s1", listener)
@@ -248,11 +347,14 @@ describe("the app default that belongs to an external agent", () => {
   it("does not derive the built-in lane's ladder from an agent-owned model", () => {
     // The composer writes an agent's own model to the app default when a chat
     // has no row yet. The built-in lane never runs it, so the ladder behind an
-    // unpinned session must come from the anthropic fallback, not from an id
-    // no provider offers.
+    // unpinned session must come from the configured built-in fallback, not
+    // from an id no provider offers.
     settingsState.settings = {
       defaultModel: "commandcode/meta/muse-spark-1.3-contributor",
       defaultProvider: externalAgentProviderId("pi-rpc"),
+      providerSettings: {
+        anthropic: { providerId: "anthropic", enabled: true, apiKey: "sk-ant" },
+      } as never,
     }
 
     const surface = effortSurfaceForSession({
@@ -263,6 +365,38 @@ describe("the app default that belongs to an external agent", () => {
 
     expect(surface.providerId).not.toContain("cognia:external-agent")
     expect(surface.modelId).not.toBe("commandcode/meta/muse-spark-1.3-contributor")
+  })
+
+  it("hides the built-in effort surface when zero providers are configured", () => {
+    settingsState.settings = {
+      providerSettings: {},
+      customProviders: [],
+    }
+
+    const surface = effortSurfaceForSession({
+      id: "s1",
+      model: undefined,
+      providerOverride: undefined,
+    })
+
+    expect(surface).toEqual({ offered: [], levels: [], external: false })
+  })
+
+  it("derives the effort ladder from the sole eligible provider when defaultProvider is unset", () => {
+    settingsState.settings = {
+      providerSettings: {
+        openai: { providerId: "openai", enabled: true, apiKey: "sk-openai" },
+      } as never,
+      customProviders: [],
+    }
+
+    const surface = effortSurfaceForSession({
+      id: "s1",
+      model: undefined,
+      providerOverride: undefined,
+    })
+
+    expect(surface.providerId).toBe("openai")
   })
 
   it("does not wake a subscriber when only the agent-owned half changes", () => {

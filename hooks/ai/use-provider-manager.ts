@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useMemo } from "react"
+import { useMemo } from "react"
 import type { ProviderHealthMetrics } from "@cognia/provider-types/health-metrics"
 import { useHealthMetricsStore } from "@/stores/settings/health-metrics-store"
 
@@ -28,28 +28,6 @@ function projectHealth(metrics: ProviderHealthMetrics): ProviderHealth {
     errorRate: metrics.totalRequests === 0 ? 0 : metrics.totalErrors / metrics.totalRequests,
     successRate: metrics.totalRequests === 0 ? 0 : metrics.successRate,
     totalRequests: metrics.totalRequests,
-  }
-}
-
-export function useProviderHealth(providerId: string): {
-  health: ProviderHealth
-  isLoading: boolean
-  refresh: () => Promise<void>
-} {
-  const metrics = useHealthMetricsStore((state) => state.metrics[providerId])
-  const getMetrics = useHealthMetricsStore((state) => state.getMetrics)
-  const health = useMemo(
-    () => projectHealth(metrics ?? getMetrics(providerId)),
-    [getMetrics, metrics, providerId]
-  )
-  const refresh = useCallback(async () => {
-    getMetrics(providerId)
-  }, [getMetrics, providerId])
-
-  return {
-    health,
-    isLoading: false,
-    refresh,
   }
 }
 

@@ -53,22 +53,41 @@ export interface AgentRuntimeCatalogInput {
   runtimeSupportsExternalAgents: ExternalAgentRuntimeReach
   /** Resolves a validity snapshot into the one-line warning. Injected for i18n. */
   describeWarning?: (validity: ExternalAgentValiditySnapshot | undefined) => string | null
+  /**
+   * True when turns execute directly in a standalone webview (plain browser or
+   * standalone mobile) with no sidecar or paired Host. Restricts
+   * `claude-agent-sdk` without erasing stored thread intent.
+   */
+  standaloneWebview?: boolean
+  /** Localized reason shown on the disabled Claude Code row in standalone mode. */
+  standaloneClaudeBlockedReason?: string
 }
 
+const DEFAULT_STANDALONE_CLAUDE_BLOCKED_REASON = "Requires the desktop app or a paired host."
+
 /**
- * The two builtin engines, always first and always selectable: Claude Code and
- * Cognia's own loop. Each is its own row because the engine is a choice the
- * thread keeps, not something a model pick derives (ADR-0268 §9).
+ * The two builtin engines, always first and always selectable when supported
+ * by the current execution target: Claude Code and Cognia's own loop.
  */
 const BUILTIN_ENGINES: readonly BuiltinEngine[] = ["claude-agent-sdk", "ai-sdk"]
 
-function builtinDescriptors(): AgentRuntimeDescriptor[] {
-  return BUILTIN_ENGINES.map((engine) => ({
-    ref: builtinRuntimeRef(engine),
-    key: runtimeRefKey(builtinRuntimeRef(engine)),
-    group: "builtin",
-    ...builtinEngineLabelKeys(engine),
-  }))
+function builtinDescriptors(input: AgentRuntimeCatalogInput): AgentRuntimeDescriptor[] {
+  return BUILTIN_ENGINES.map((engine) => {
+    const blocked = engine === "claude-agent-sdk" && input.standaloneWebview === true
+    return {
+      ref: builtinRuntimeRef(engine),
+      key: runtimeRefKey(builtinRuntimeRef(engine)),
+      group: "builtin" as const,
+      ...builtinEngineLabelKeys(engine),
+      ...(blocked
+        ? {
+            blockedReason:
+              input.standaloneClaudeBlockedReason ?? DEFAULT_STANDALONE_CLAUDE_BLOCKED_REASON,
+            platformRestricted: true,
+          }
+        : {}),
+    }
+  })
 }
 
 /** The `agentRuntime` message keys that name and describe a builtin engine. */
@@ -193,7 +212,7 @@ export function listAgentRuntimes(input: AgentRuntimeCatalogInput): AgentRuntime
   }
 
   return [
-    ...builtinDescriptors(),
+    ...builtinDescriptors(input),
     ...local.map((row) => mergedByLocalKey.get(row.key) ?? row),
     ...hostOnly.map(hostDescriptor),
   ]

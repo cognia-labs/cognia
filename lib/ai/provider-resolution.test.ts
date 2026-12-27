@@ -1,110 +1,138 @@
-import { resolveStandaloneProvider } from "./chat/resolve-standalone-provider"
-import { listConfiguredVideoProviders } from "./media/video-jobs/defaults"
-import { resolveFeatureProvider } from "./provider-resolution"
+import {
+  registerProviderDefinition,
+  unregisterProvider,
+} from "@cognia/provider-core/providers/provider-loader"
+import type { ProviderProtocol } from "@cognia/provider-core/providers/provider-loader"
+import {
+  createProviderSettingsSnapshot,
+  resolveFeatureProvider,
+  type ProviderSettingsSnapshotInput,
+} from "./provider-resolution"
 
-jest.mock("@ai-sdk/openai", () => {
-  throw new Error("Configuration checks must not initialize a provider SDK")
-})
-jest.mock("@ai-sdk/replicate", () => {
-  throw new Error("Listing video providers must not load media SDKs")
-})
-
-it("reserves Host-side key lookup for explicitly selected, enabled built-ins", () => {
-  const args = {
-    featureId: "conversation-title",
-    selectionMode: "explicit-provider",
-    providerId: "anthropic",
-    routeProfile: "general-text",
-    fallbackMode: "none",
-  } as const
-  const snapshot = {
-    defaultProvider: "anthropic",
-    providers: { anthropic: { enabled: true } },
-    customProviders: [],
-  }
-  expect(resolveFeatureProvider(args, snapshot)).toMatchObject({ code: "missing_credential" })
-  const paired = { ...args, viaPairedHost: true }
-  expect(resolveFeatureProvider(paired, snapshot)).toMatchObject({
-    kind: "resolved",
-    providerId: "anthropic",
-    apiKey: undefined,
-  })
-  expect(resolveFeatureProvider({ ...paired, selectionMode: "any" }, snapshot)).toMatchObject({
-    code: "missing_credential",
-  })
-  expect(
-    resolveFeatureProvider(paired, {
-      ...snapshot,
-      customProviders: [{ id: "anthropic", name: "Custom", enabled: true }],
+function resolve(providerId: string, settings: Partial<ProviderSettingsSnapshotInput>) {
+  return resolveFeatureProvider(
+    {
+      featureId: "chat-send",
+      routeProfile: "general-text",
+      selectionMode: "explicit-provider",
+      providerId,
+      fallbackMode: "none",
+    },
+    createProviderSettingsSnapshot({
+      defaultProvider: undefined,
+      providerSettings: undefined,
+      customProviders: undefined,
+      ...settings,
     })
-  ).toMatchObject({ code: "missing_credential" })
+  )
+}
+
+describe("a custom provider's key stays with its own address", () => {
+  const relay = { id: "relay", protocol: "openai", apiKey: "relay-key", defaultModel: "m1" }
+
+  it.each([undefined, "", "   "])("is not runnable with base URL %p", (baseURL) => {
+    expect(resolve("relay", { customProviders: [{ ...relay, baseURL }] })).toMatchObject({
+      kind: "unresolved",
+      nextAction: "configure_base_url",
+      code: "missing_base_url",
+    })
+  })
+
+  it("is not runnable without an address even under a built-in provider's id", () => {
+    expect(resolve("deepseek", { customProviders: [{ ...relay, id: "deepseek" }] })).toMatchObject({
+      kind: "unresolved",
+      code: "missing_base_url",
+    })
+  })
+
+  it("never borrows the address of a same-id settings entry", () => {
+    expect(
+      resolve("relay", {
+        customProviders: [relay],
+        providerSettings: { relay: { enabled: true, baseURL: "https://old.test/v1" } },
+      })
+    ).toMatchObject({ kind: "unresolved", code: "missing_base_url" })
+  })
+
+  it("takes a key from the settings entry only when that names no other address", () => {
+    const custom = { ...relay, apiKey: undefined, baseURL: "https://relay.test/v1" }
+    expect(
+      resolve("relay", {
+        customProviders: [custom],
+        providerSettings: { relay: { apiKey: "old", baseURL: "https://old.test/v1" } },
+      })
+    ).toMatchObject({ kind: "resolved", apiKey: undefined, baseURL: "https://relay.test/v1" })
+    // The CLI keeps a token there and writes the same address, or none.
+    for (const baseURL of [undefined, "https://relay.test/v1"]) {
+      expect(
+        resolve("relay", {
+          customProviders: [custom],
+          providerSettings: { relay: { apiKey: "token", ...(baseURL ? { baseURL } : {}) } },
+        })
+      ).toMatchObject({ kind: "resolved", apiKey: "token", baseURL: "https://relay.test/v1" })
+    }
+  })
+
+  it("does not send the key of an id nobody defines to a vendor", () => {
+    expect(
+      resolve("gone:llm", { providerSettings: { "gone:llm": { enabled: true, apiKey: "k" } } })
+    ).toMatchObject({ kind: "unresolved", code: "missing_base_url" })
+  })
 })
 
-it("resolves usable chat and video settings without loading model factories", () => {
-  expect(
-    resolveStandaloneProvider({
-      defaultProvider: "openai",
-      providerSettings: {
-        openai: {
-          providerId: "openai",
-          enabled: true,
-          apiKey: "test",
-          defaultModel: "gpt-4o-mini",
-        },
-      },
-      customProviders: [],
-    })
-  ).toMatchObject({ kind: "resolved", providerId: "openai" })
-  expect(
-    listConfiguredVideoProviders(
+describe("a provider registered by a plugin", () => {
+  const id = "acme:llm"
+  const register = (over: Record<string, unknown> = {}) =>
+    registerProviderDefinition(
       {
-        defaultProvider: undefined,
-        providers: { replicate: { enabled: true, apiKey: "test" } },
-        customProviders: [],
+        id,
+        name: "Acme",
+        type: "cloud",
+        // `ctx.ai.registerProvider` stores the plugin's own adapter id here.
+        protocol: id as ProviderProtocol,
+        apiKeyRequired: false,
+        baseURLRequired: false,
+        defaultModel: "acme-1",
+        defaultEnabled: true,
+        category: "specialized",
+        models: [],
+        ...over,
       },
-      true
+      "plugin"
     )
-  ).toEqual(expect.arrayContaining([expect.objectContaining({ providerId: "replicate" })]))
-})
+  afterEach(() => unregisterProvider(id))
 
-it.each([
-  ["openai", "https://api.openai.com/v1"],
-  ["mistral", "https://api.mistral.ai/v1"],
-])("pins a native SDK destination only for %s transcription", (providerId, baseURL) => {
-  const req = {
-    featureId: "transcription.create",
-    routeProfile: "capability-bound",
-    selectionMode: "explicit-provider",
-    fallbackMode: "none",
-    providerId,
-  } as const
-  const entry = { enabled: true, apiKey: "test" }
-  const snapshot = {
-    defaultProvider: providerId,
-    providers: { [providerId]: entry },
-    customProviders: [],
-  }
-  expect(resolveFeatureProvider(req, snapshot)).toMatchObject({
-    kind: "resolved",
-    protocol: providerId,
-    baseURL,
+  it("runs on its own protocol without a key", () => {
+    register()
+    expect(
+      resolve(id, { providerSettings: { [id]: { enabled: true, defaultModel: "" } } })
+    ).toMatchObject({ kind: "resolved", protocol: id, apiKey: undefined, baseURL: undefined })
   })
-  expect(
-    resolveFeatureProvider({ ...req, featureId: "conversation-title" }, snapshot)
-  ).toMatchObject({ kind: "resolved", protocol: "openai", baseURL: undefined })
-  const customBase = "https://gateway.example.org/v1"
-  expect(
-    resolveFeatureProvider(req, {
-      ...snapshot,
-      providers: { [providerId]: { ...entry, baseURL: customBase } },
+
+  it("keeps its own protocol when the user typed a key", () => {
+    register()
+    expect(
+      resolve(id, { providerSettings: { [id]: { enabled: true, apiKey: "typed" } } })
+    ).toMatchObject({ kind: "resolved", protocol: id, apiKey: "typed" })
+  })
+
+  it("needs an address when it speaks a vendor protocol", () => {
+    register({ protocol: "openai" })
+    const settings = { providerSettings: { [id]: { enabled: true, apiKey: "typed" } } }
+    expect(resolve(id, settings)).toMatchObject({ kind: "unresolved", code: "missing_base_url" })
+    register({ protocol: "openai", defaultBaseURL: "https://acme.test/v1" })
+    expect(resolve(id, settings)).toMatchObject({
+      kind: "resolved",
+      protocol: "openai",
+      baseURL: "https://acme.test/v1",
     })
-  ).toMatchObject({ baseURL: customBase })
-  expect(
-    resolveFeatureProvider(req, {
-      ...snapshot,
-      customProviders: [
-        { id: providerId, name: "Custom", enabled: true, protocol: "openai", baseURL: customBase },
-      ],
+  })
+
+  it("stops running once the plugin is unloaded", () => {
+    register()
+    unregisterProvider(id)
+    expect(resolve(id, { providerSettings: { [id]: { enabled: true } } })).toMatchObject({
+      kind: "unresolved",
     })
-  ).toMatchObject({ protocol: "openai", baseURL: customBase })
+  })
 })

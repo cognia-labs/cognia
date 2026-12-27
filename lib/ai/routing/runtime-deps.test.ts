@@ -18,6 +18,7 @@ import {
   __resetForTesting as resetAffinity,
 } from "@cognia/provider-routing/session-affinity-store"
 import { deploymentKeyOf } from "@cognia/provider-types/deployment"
+import { localDayString } from "@/lib/db/provider-cost-daily"
 
 jest.mock("@/lib/db/tool-routes", () => ({
   listEnabledToolRoutes: jest.fn(async () => [
@@ -86,10 +87,9 @@ describe("buildRoutingRuntimeAdapters — health telemetry", () => {
 })
 
 describe("buildRoutingRuntimeAdapters — circuit breaker", () => {
-  it("delegates state + availability reads to the store", () => {
+  it("delegates state reads to the store", () => {
     const a = buildRoutingRuntimeAdapters()
     expect(a.getCircuitBreakerState!("openai")).toBe("closed")
-    expect(a.isCircuitBreakerAvailable!("openai")).toBe(true)
     expect(a.getDeploymentCircuitBreakerState!(deployKey("openai", "gpt-4o"))).toBe("closed")
   })
 
@@ -97,17 +97,30 @@ describe("buildRoutingRuntimeAdapters — circuit breaker", () => {
     const a = buildRoutingRuntimeAdapters()
     a.setCircuitBreakerEnabled!(true)
     a.setCircuitBreakerSettings!({ failureThreshold: 7 })
-    a.updateCircuitConfig!("openai", { cooldownMs: 1234 })
     const store = useCircuitBreakerStore.getState()
     expect(store.enabled).toBe(true)
     expect(store.settings.failureThreshold).toBe(7)
-    expect(store.providerConfigs.openai).toEqual({ cooldownMs: 1234 })
+  })
+})
+
+describe("buildRoutingRuntimeAdapters — sign-in state", () => {
+  it("tells a provider with a key from one without, by the settings of the request", () => {
+    const { getProviderReadiness } = buildRoutingRuntimeAdapters()
+    const settings = {
+      providerSettings: {
+        openai: { providerId: "openai", enabled: true, defaultModel: "", apiKey: "sk" },
+        groq: { providerId: "groq", enabled: true, defaultModel: "" },
+      },
+    }
+    expect(getProviderReadiness!("openai", settings)).toBe("ready")
+    expect(getProviderReadiness!("groq", settings)).toBe("needs_setup")
+    expect(getProviderReadiness!("ollama", settings)).toBe("ready")
   })
 })
 
 describe("buildRoutingRuntimeAdapters — spend / rate / in-flight", () => {
   it("reads today-spend from the cost mirror", () => {
-    useProviderCostMirrorStore.getState().addCost("openai", 2.5)
+    useProviderCostMirrorStore.getState().reconcileProvider("openai", localDayString(), 2.5)
     expect(buildRoutingRuntimeAdapters().getTodaySpend!("openai")).toBeCloseTo(2.5)
   })
 
@@ -147,33 +160,6 @@ describe("buildRoutingRuntimeAdapters — difficulty settings", () => {
     }
     useSettingsStore.setState({ settings: { difficultyRouting } } as never)
     expect(buildRoutingRuntimeAdapters().getDifficultyRoutingSettings!()).toEqual(difficultyRouting)
-  })
-})
-
-describe("buildRoutingRuntimeAdapters — Auto policy", () => {
-  it("returns undefined when no autoRouting settings exist", () => {
-    expect(buildRoutingRuntimeAdapters().getAutoRoutingPolicy!()).toBeUndefined()
-    useSettingsStore.setState({ settings: {} } as never)
-    expect(buildRoutingRuntimeAdapters().getAutoRoutingPolicy!()).toBeUndefined()
-  })
-
-  it("maps the persisted autoRouting block, cost cap kept in cents", () => {
-    useSettingsStore.setState({
-      settings: {
-        autoRouting: {
-          preferredProviders: ["groq"],
-          excludedProviders: ["openai"],
-          maxCostPerRequest: 25,
-          categoryAliases: { coding: "code-tier" },
-        },
-      },
-    } as never)
-    expect(buildRoutingRuntimeAdapters().getAutoRoutingPolicy!()).toEqual({
-      preferredProviders: ["groq"],
-      excludedProviders: ["openai"],
-      maxCostPerRequestCents: 25,
-      categoryAliases: { coding: "code-tier" },
-    })
   })
 })
 
@@ -250,6 +236,14 @@ describe("buildRoutingRuntimeAdapters — difficulty judge wiring", () => {
   })
 
   it("skips the cloud judge when local-only dataPolicy or excludedProviders forbids it", async () => {
+    // Without a router model the utility client picks one, and the policy with it.
+    jest
+      .mocked(buildUtilityLlmClient)
+      .mockImplementationOnce(
+        jest.requireActual<typeof import("@/lib/ai/generation/utility-client")>(
+          "@/lib/ai/generation/utility-client"
+        ).buildUtilityLlmClient
+      )
     useSettingsStore.setState({
       settings: {
         defaultProvider: "anthropic",
@@ -257,10 +251,11 @@ describe("buildRoutingRuntimeAdapters — difficulty judge wiring", () => {
           judge: { enabled: true },
           dataPolicy: { locality: "local-only" },
         },
+        providerSettings: { anthropic: { enabled: true, apiKey: "sk-ant" } },
       },
     } as never)
     expect(await buildRoutingRuntimeAdapters().judgeDifficulty!(judgeInput)).toBeNull()
-    expect(buildUtilityLlmClient).not.toHaveBeenCalled()
+    expect(judgeDifficulty).not.toHaveBeenCalled()
 
     useSettingsStore.setState({
       settings: {
@@ -270,8 +265,9 @@ describe("buildRoutingRuntimeAdapters — difficulty judge wiring", () => {
         },
       },
     } as never)
+    // Naming the router model does not exempt it: the judge is Auto's own work.
     expect(await buildRoutingRuntimeAdapters().judgeDifficulty!(judgeInput)).toBeNull()
-    expect(buildUtilityLlmClient).not.toHaveBeenCalled()
+    expect(judgeDifficulty).not.toHaveBeenCalled()
   })
 })
 

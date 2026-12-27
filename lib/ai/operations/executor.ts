@@ -59,6 +59,11 @@ export interface ProviderOperationExecutorDeps {
     args: ResolveFeatureProviderArgs,
     snapshot: ProviderSettingsSnapshot
   ) => ProviderResolution
+  /**
+   * Whether a request that names no provider may run on this one: the user's
+   * data policy. Absent, every provider may.
+   */
+  mayPickProvider?: (providerId: string) => boolean
   /** Returns true when the value carries no leaking PII. */
   piiGate?: (value: unknown) => boolean
   credentialAffinity?: (provider: ResolvedProvider) => string
@@ -230,6 +235,7 @@ export function createProviderOperationExecutor(
             ? { providerId }
             : {
                 acceptsProvider: (candidate: ResolvedProvider) =>
+                  deps.mayPickProvider?.(candidate.providerId) !== false &&
                   !!registry.resolve(descriptor.id, candidate.providerId, candidate.protocol) &&
                   !unsupportedReason(candidate),
               }),

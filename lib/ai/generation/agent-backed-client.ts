@@ -57,6 +57,8 @@ export interface BuildAgentBackedClientArgs {
   featureId: string
   /** Broker lease label — what the fallback turn shows up as in the runs console. */
   label: string
+  /** A conversation whose running turn waits for the answers. */
+  waitingSessionId?: string
 }
 
 /**
@@ -70,6 +72,7 @@ export async function buildAgentBackedLlmClient({
   override,
   featureId,
   label,
+  waitingSessionId,
 }: BuildAgentBackedClientArgs): Promise<LlmClient | null> {
   const direct = await buildAgentRoleLlmClient({
     role,
@@ -83,5 +86,6 @@ export async function buildAgentBackedLlmClient({
     session: session ?? null,
     ...(override ? { override } : {}),
     label,
+    ...(waitingSessionId ? { waitingSessionId } : {}),
   })
 }

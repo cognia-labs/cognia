@@ -23,13 +23,13 @@ import { convertToModelMessages, isStepCount, streamText, type UIMessage } from 
 import { estimateCJKTokenCount } from "@cognia/rag/cjk-tokenizer"
 import { getModelContextWindow } from "@/lib/usage/context-usage"
 import type { ModelMessage } from "ai"
-import type { ProviderErrorClass } from "@cognia/provider-types/error-class"
+import type { RouteCandidate } from "@cognia/provider-types/auto-router"
 import { claude55CapabilitiesForModel } from "@cognia/provider-types/reasoning-effort-tables"
 
 import { composeSystem } from "@/lib/ai/agent/agent-executor"
 import { partitionPrompt } from "@/lib/ai/prompt-partition"
 import { createFeatureProviderModel } from "@/lib/ai/provider-consumption"
-import { ProviderResolutionError } from "@/lib/ai/provider-resolution-error"
+import { modelNotChosenError, ProviderResolutionError } from "@/lib/ai/provider-resolution-error"
 import { browserDirectHeaders, getStreamingFetch } from "@/lib/runtime/streaming-fetch"
 import type {
   ClaudeEvent,
@@ -37,20 +37,22 @@ import type {
   SendOptions,
   SessionEndedEvent,
 } from "@cognia/agent-config-types"
+import {
+  attemptFailureOf,
+  AttemptRefusedError,
+  providerHttpMetaOf,
+} from "@/lib/ai/routing/attempt-failure"
+import { routingAttemptPolicy } from "@/lib/ai/routing/attempt-policy"
+import { prepareRoutedAttempt } from "@/lib/ai/routing/prepare-attempt"
+import { runRoutedAttempts, type RoutedAttempt } from "@/lib/ai/routing/run-attempts"
+import { beginProviderAttempt } from "@/lib/claude/provider-telemetry"
 import { RouterFusionRefusalError } from "@/lib/router-fusion/gate/faults"
-import { recordProviderOutcome } from "@/lib/claude/provider-telemetry"
+import { claimTurnOutcome } from "@/lib/usage/claimed-turn-usage"
+import { extractUsage } from "@/lib/usage/usage-info"
 import {
   requestedRuntimeCapabilities,
   runtimeFeatureValidationError,
 } from "@cognia/agent-contracts/session-operations"
-import {
-  RoutingAttemptController,
-  classifyProviderErrorInfo,
-  isProviderAllowedByDataPolicy,
-  isTransientErrorClass,
-} from "@cognia/provider-routing"
-import { isLocalProviderName } from "@cognia/provider-types/local-provider"
-import { DEFAULT_ROUTING_CONFIG } from "@cognia/provider-types/model-mapping"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { decideAgentTurn, transformModelStreamPart } from "@/lib/plugin/interceptors/consumers"
@@ -156,7 +158,15 @@ async function standaloneAttachments(
     : messages
 }
 
-class StandaloneInputLimitError extends Error {}
+class StandaloneInputLimitError extends AttemptRefusedError {}
+
+/**
+ * The stream finished without an answer (network_error / unknown / other) and
+ * the same provider is asked again. It uses up no routing candidate, and only
+ * happens while nothing was committed: a retry after visible output would show
+ * it twice.
+ */
+const RETRY_SAME_CANDIDATE = Symbol("retry-same-candidate")
 
 // A native part's base64 transfer size is unrelated to context occupancy.
 // Use one full image tile (1.15 MP / 750, as in attachments/video/image-tokens)
@@ -251,70 +261,6 @@ function throwStreamPartError(part: unknown): void {
 }
 
 /**
- * The HTTP status and Retry-After a provider failure carried, when it carried
- * them.
- *
- * The sidecar threads these onto `session_ended` (`extractHttpErrorMeta`), and
- * the renderer classifies on them before it ever reads the message. This
- * engine used to send the message alone, so on the phone a provider 401 whose
- * body said only "API key is invalid." matched no auth wording and the chat
- * card called it an unexpected error, with no way to the credentials. The AI
- * SDK's `APICallError` has `statusCode` + `responseHeaders`; a `RetryError`
- * wraps the last attempt in `lastError`; and an `Error` may hold the real one
- * in `cause`. The first of those with a status wins.
- */
-export function providerHttpMetaOf(
-  error: unknown,
-  now: () => number = Date.now
-): { httpStatus?: number; retryAfterMs?: number } {
-  const seen = new Set<unknown>()
-  let current: unknown = error
-  while (current && typeof current === "object" && !seen.has(current)) {
-    seen.add(current)
-    const record = current as {
-      statusCode?: unknown
-      status?: unknown
-      responseHeaders?: unknown
-      lastError?: unknown
-      cause?: unknown
-    }
-    const status =
-      typeof record.statusCode === "number"
-        ? record.statusCode
-        : typeof record.status === "number"
-          ? record.status
-          : undefined
-    if (status !== undefined && Number.isInteger(status) && status >= 400 && status <= 599) {
-      const retryAfterMs = retryAfterMsFromHeaders(record.responseHeaders, now)
-      return {
-        httpStatus: status,
-        ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
-      }
-    }
-    current = record.lastError ?? record.cause
-  }
-  return {}
-}
-
-function retryAfterMsFromHeaders(headers: unknown, now: () => number): number | undefined {
-  if (!headers || typeof headers !== "object") return undefined
-  let raw: unknown
-  for (const [key, value] of Object.entries(headers as Record<string, unknown>)) {
-    if (key.toLowerCase() === "retry-after") raw = value
-  }
-  if (typeof raw !== "string" && typeof raw !== "number") return undefined
-  const text = String(raw).trim()
-  if (/^\d+(?:\.\d+)?$/.test(text)) {
-    const ms = Math.round(Number(text) * 1000)
-    return ms > 0 ? ms : undefined
-  }
-  const at = Date.parse(text)
-  if (!Number.isFinite(at)) return undefined
-  const delta = at - now()
-  return delta > 0 ? delta : undefined
-}
-
-/**
  * The `session_ended` a Stop ends with. `interrupted` is the wire marker both
  * sidecar rails put on a stopped turn's end (`unfinishedSessionEnd` reads it);
  * `SessionEndedEvent` does not declare the field, so it is added here rather
@@ -326,16 +272,14 @@ function stoppedSessionEnd(sessionId: string): SessionEndedEvent & { interrupted
 }
 
 /**
- * Run one standalone chat turn. A routed plan is executed locally with the same
- * pre-commit fallback invariant as the sidecar path; direct/manual sends remain
- * a single hard-selected attempt. Provider/stream failures surface as a final
- * `session_ended.error` only after safe candidates are exhausted.
+ * Run one standalone chat turn. A routed plan runs through the attempt runner
+ * every other surface uses; a turn without one is a single hard-selected
+ * attempt. Provider/stream failures surface as a final `session_ended.error`
+ * only after safe candidates are exhausted.
  *
- * Provider health is recorded HERE, once per attempt, because only this loop
- * knows which candidate each attempt went to: the renderer's turn-level view
- * holds the preferred provider, so it credited a fallback's success — and the
- * last candidate's HTTP status — to the first choice. A served turn's `result`
- * names the provider and model that answered (`servedRouteOfResult`).
+ * The turn's provider outcomes are recorded here, once per attempt, and claimed:
+ * the renderer sees one turn and knows only the provider it preferred. A served
+ * turn's `result` names the deployment that answered (`answeredDeployment`).
  */
 export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<void> {
   const { sessionId, messages, sendOptions, emit, signal: callerSignal } = params
@@ -375,42 +319,11 @@ export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<v
       throw new Error(`Standalone browser runtime does not implement "${unsupportedFeature}".`)
     }
     const settings = useSettingsStore.getState().settings
-    const fallbackEnabled = settings?.routingFallbackEnabled !== false
     // A stamped solver may only call the deployment sealed by the chat host.
     const ledger = sendOptions.ledger
       ? (await import("./standalone-ledger")).createStandaloneLedger(sessionId, sendOptions.ledger)
       : undefined
     const plan = ledger ? undefined : sendOptions.routingPlan
-    const maxFallbackAttempts = fallbackEnabled
-      ? (settings?.routingConfig?.maxFallbackAttempts ?? DEFAULT_ROUTING_CONFIG.maxFallbackAttempts)
-      : 0
-    const controller = plan ? new RoutingAttemptController(plan, maxFallbackAttempts) : undefined
-    const retryPolicy = sendOptions.aliasResolution?.retryPolicy ?? plan?.retryPolicy
-    const isFallbackCandidateAllowed = (providerId: string) =>
-      isProviderAllowedByDataPolicy(
-        providerId,
-        settings?.autoRouting?.dataPolicy,
-        settings?.autoRouting?.excludedProviders,
-        (id) => isLocalProviderName(id as Parameters<typeof isLocalProviderName>[0])
-      )
-    const advanceCandidate = () => {
-      if (!controller || !fallbackEnabled) return null
-      let next = controller.failAndAdvance()
-      while (next && !isFallbackCandidateAllowed(next.providerId)) {
-        next = controller.failAndAdvance()
-      }
-      return next
-    }
-    let candidate = controller?.begin()
-    let lastError: unknown
-    let fallbackAttempt = false
-    const retriesByClass: Partial<Record<ProviderErrorClass, number>> = {}
-    // Same-provider retries on a non-answer finish (network_error / unknown /
-    // other). Distinct from routing fallback: a retry never consumes a
-    // candidate, and it only runs while nothing was committed to the UI —
-    // a retry after committed output would duplicate visible content.
-    let finishRetries = 0
-    let retrySameCandidate = false
     // Every attempt's model calls, numbered across the turn.
     let attempt = 0
     const stepCounter = { steps: 0 }
@@ -486,44 +399,55 @@ export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<v
       )
     }
 
-    do {
+    /** Ask one candidate once, or the send's own provider when the turn was not routed. */
+    const ask = async (
+      candidate: RouteCandidate | undefined,
+      { fallbacks, reason, commit }: RoutedAttempt,
+      moved: boolean,
+      finishRetries: number
+    ): Promise<void | typeof RETRY_SAME_CANDIDATE> => {
       signal.throwIfAborted()
-      retrySameCandidate = false
       const live = useSettingsStore.getState().settings
-      const requested = candidate?.providerId ?? sendOptions.provider
-      const inferred = requested ? undefined : resolveStandaloneProvider(live)
-      const providerId =
-        requested ?? (inferred?.kind === "resolved" ? inferred.providerId : undefined)
-      const primary = !fallbackAttempt && (!candidate || sendOptions.provider === providerId)
+      const providerId = candidate?.providerId ?? sendOptions.provider
+      if (!providerId) throw modelNotChosenError()
+      const primary = !moved && (!candidate || sendOptions.provider === providerId)
       const requestedModel = candidate?.modelId ?? sendOptions.model
       // build-options has already selected (and advanced) the primary slot.
       // A missing selection is deliberate when a requested account is unavailable.
       const prepared = primary && sendOptions.provider && "providerCredentials" in sendOptions
       const configured =
-        providerId &&
-        (live?.providerSettings?.[providerId] ||
-          live?.customProviders?.some((entry) => entry.id === providerId))
+        live?.providerSettings?.[providerId] ||
+        live?.customProviders?.some((entry) => entry.id === providerId)
       const attempts =
         !prepared && configured
           ? await import("@/lib/ai/providers/provider-attempt-options")
           : undefined
       const fresh =
-        attempts && providerId && live
-          ? await attempts.resolveProviderAttemptOptions(
-              providerId,
-              live,
-              undefined,
-              false,
-              requestedModel
-            )
-          : undefined
+        moved && candidate && live
+          ? await prepareRoutedAttempt({
+              candidate,
+              // The browser runs every provider on its own loop, whatever
+              // engine a runtime was resolved for.
+              previous: { ...sendOptions, execution: undefined },
+              settings: live,
+              surface: "chat",
+              sessionId,
+            })
+          : attempts && live
+            ? await attempts.resolveProviderAttemptOptions(
+                providerId,
+                live,
+                undefined,
+                false,
+                requestedModel
+              )
+            : undefined
       const selected = fresh ?? (primary ? sendOptions : undefined)
       const account =
         fresh?.providerCredentials ?? (prepared ? sendOptions.providerCredentials : undefined)
-      const resolution =
-        account || !inferred ? resolveStandaloneProvider(live, providerId, account) : inferred
+      const resolution = resolveStandaloneProvider(live, providerId, account)
       if (resolution.kind !== "resolved" || ((prepared || fresh) && !account)) {
-        lastError = new ProviderResolutionError(
+        throw new ProviderResolutionError(
           resolution.kind !== "resolved"
             ? resolution
             : {
@@ -533,11 +457,11 @@ export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<v
                 reason: "The selected account is unavailable for standalone chat.",
               }
         )
-        candidate = advanceCandidate()
-        fallbackAttempt = Boolean(candidate)
-        continue
       }
-      const modelId = requestedModel ?? fresh?.defaultModel ?? resolution.model
+      const modelId =
+        requestedModel ??
+        (fresh && "defaultModel" in fresh ? fresh.defaultModel : undefined) ??
+        resolution.model
       const protocol = account?.protocol ?? resolution.protocol
       const sealedRoute = sendOptions.routerFusion
       if (
@@ -555,11 +479,15 @@ export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<v
       }
       const model = createFeatureProviderModel(
         { ...resolution, protocol, model: modelId },
-        { fetch: getStreamingFetch(), headers: browserDirectHeaders(protocol) }
+        {
+          fetch: getStreamingFetch(),
+          headers: browserDirectHeaders(protocol),
+          openRouterBody: selected?.modelParams?.providerOptions?.openrouter,
+        }
       )
 
-      if (fallbackAttempt && !hasNoLeakingPiiDeep(partitioned)) {
-        throw new Error(
+      if (moved && !hasNoLeakingPiiDeep(partitioned)) {
+        throw new AttemptRefusedError(
           "Provider fallback was blocked because the full conversation contains private data."
         )
       }
@@ -572,7 +500,6 @@ export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<v
         toolNameAliases: resolvedTools?.aliases,
       })
       mapper.reset()
-      const attemptStartedAt = Date.now()
       attempt += 1
       const steps = createStandaloneStepSpans(
         {
@@ -582,7 +509,7 @@ export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<v
           providerId: resolution.providerId,
           requestModel: modelId ?? "",
           attempt,
-          fallback: fallbackAttempt,
+          fallback: moved,
         },
         stepCounter
       )
@@ -590,7 +517,30 @@ export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<v
       let committedOutput = false
       let sealed = false
       let published = false
-      const servedBy = modelId ? { providerId: resolution.providerId, modelId } : undefined
+      const servedBy = modelId
+        ? {
+            providerId: resolution.providerId,
+            modelId,
+            ...(moved
+              ? {
+                  fallback: {
+                    attempts: Math.max(1, fallbacks),
+                    reason: reason ?? "fallback-transient",
+                  },
+                }
+              : {}),
+          }
+        : undefined
+      const request = beginProviderAttempt({
+        attemptKey: operationId,
+        providerId: resolution.providerId,
+        modelId,
+        sessionId,
+        traceId: sendOptions.traceId,
+        parentSpanId: sendOptions.spanId,
+        surface: "chat",
+        credential: account?.plan ? {} : { key: resolution.apiKey },
+      })
       const seal = async () => {
         if (sealed) return
         sealed = true
@@ -740,7 +690,7 @@ export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<v
           // Tool execution can precede the renderer's first frame.
           if (part.type === "tool-call") {
             committedOutput = true
-            controller?.commit()
+            commit(part.type)
           }
           const projected = await transformModelStreamPart(part, {
             sessionId,
@@ -759,7 +709,7 @@ export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<v
                   (env.event as { type: string }).type === "content_block_delta"))
             ) {
               committedOutput = true
-              controller?.commit()
+              commit(env.type)
             }
             await emit({ type: "event", sessionId, event: env })
           }
@@ -780,19 +730,19 @@ export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<v
             ? sendOptions.ledger.transportAttempts - 1
             : (generation.maxRetries ?? FINISH_RETRY_MAX_ATTEMPTS)
           if (finishRetries < maxRetries) {
-            finishRetries += 1
             await new Promise<void>((resolve) => {
               const done = () => {
                 clearTimeout(timer)
                 signal.removeEventListener("abort", done)
                 resolve()
               }
-              const timer = setTimeout(done, finishRetryDelayMs(finishRetries))
+              const timer = setTimeout(done, finishRetryDelayMs(finishRetries + 1))
               signal.addEventListener("abort", done, { once: true })
             })
             signal.throwIfAborted()
-            retrySameCandidate = true
-            continue
+            // Not an outcome yet: the same provider is asked once more.
+            request.failed({ kind: "unsent", message: "" })
+            return RETRY_SAME_CANDIDATE
           }
           throw Object.assign(
             new Error(
@@ -820,17 +770,17 @@ export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<v
           // provider's default, and that send cannot have fallen back.
           servedBy,
         })
-        published = true
-        for (const env of finished) {
-          await emit({ type: "event", sessionId, event: env })
-        }
-        controller?.complete()
-        // The turn's end carries its `result`, as both sidecar rails' do, so
-        // a ceiling (`error_max_turns`) settles as unfinished rather than as a
-        // completed turn (`unfinishedSessionEnd`).
         const resultFrame = finished.find(
           (message): message is SDKResultMessage => message.type === "result"
         )
+        published = true
+        request.succeeded((resultFrame && extractUsage(resultFrame, "accounting")) ?? undefined)
+        for (const env of finished) {
+          await emit({ type: "event", sessionId, event: env })
+        }
+        // The turn's end carries its `result`, as both sidecar rails' do, so
+        // a ceiling (`error_max_turns`) settles as unfinished rather than as a
+        // completed turn (`unfinishedSessionEnd`).
         await emit({
           type: "session_ended",
           sessionId,
@@ -841,9 +791,13 @@ export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<v
         steps.settle(
           signal.aborted ? "stopped" : isPluginInterceptorRefusal(error) ? "refused" : "failed"
         )
+        request.failed(attemptFailureOf(error, { aborted: signal.aborted }))
         if (ledger) await ledger.fail(signal.aborted, providerHttpMetaOf(error).httpStatus)
-        lastError = error
-        if (published) throw error
+        // The answer is out; what failed is the reader of it.
+        if (published)
+          throw new AttemptRefusedError(error instanceof Error ? error.message : String(error), {
+            cause: error,
+          })
         if (committedOutput || callerSignal.aborted) {
           await seal()
           for (const env of mapper.finish({
@@ -853,64 +807,41 @@ export async function runStandaloneTurn(params: StandaloneTurnParams): Promise<v
             await emit({ type: "event", sessionId, event: env })
           }
         }
-        if (signal.aborted) {
-          controller?.cancel()
-          throw signal.reason
-        }
-        // A local admission decision is not a provider outage.
-        if (error instanceof RouterFusionRefusalError || error instanceof StandaloneInputLimitError)
-          throw error
-        if (isPluginInterceptorRefusal(error)) {
-          turnController.abort(error)
-          throw error
-        }
-        const errorMessage = error instanceof Error ? error.message : String(error)
-        const httpMeta = providerHttpMetaOf(error)
-        // This attempt's provider failed — record it against the candidate it
-        // went to, before the next one is tried.
-        recordProviderOutcome({
-          providerId: resolution.providerId,
-          ok: false,
-          latencyMs: Math.max(0, Date.now() - attemptStartedAt),
-          errorMessage,
-          ...httpMeta,
-          modelId,
-          sessionId,
-          ...(sendOptions.traceId ? { traceId: sendOptions.traceId } : {}),
-          ...(sendOptions.spanId ? { parentSpanId: sendOptions.spanId } : {}),
-          surface: "chat",
-        })
-        // Enforce the same fallback policy as the desktop renderer: honor the
-        // global fallback toggle, never fail over on permanent errors (401/403/
-        // 400), and respect per-error-class retry budgets (0 disables the class).
-        const isRetryableFinish =
-          typeof error === "object" &&
-          error !== null &&
-          (error as { retryableFinishFailure?: unknown }).retryableFinishFailure === true
-        const errorClass = isRetryableFinish
-          ? ("network" as const)
-          : classifyProviderErrorInfo(errorMessage, httpMeta).errorClass
-        const classBudget = retryPolicy?.[errorClass]?.maxRetries
-        const used = retriesByClass[errorClass] ?? 0
-        const canFallback =
-          fallbackEnabled &&
-          isTransientErrorClass(errorClass) &&
-          (classBudget === undefined || used < classBudget)
-        candidate = canFallback ? advanceCandidate() : null
-        fallbackAttempt = Boolean(candidate)
-        if (fallbackAttempt) {
-          retriesByClass[errorClass] = used + 1
-          finishRetries = 0 // a fresh candidate gets a fresh budget
-        }
+        if (signal.aborted) throw signal.reason
+        if (isPluginInterceptorRefusal(error)) turnController.abort(error)
+        throw error
       }
-    } while (candidate || retrySameCandidate)
-
-    throw (
-      lastError ??
-      new Error(
-        plan ? "No routed standalone provider is configured." : "No model provider is configured."
-      )
-    )
+    }
+    let first = true
+    const attemptCandidate = async (
+      candidate: RouteCandidate | undefined,
+      routed: RoutedAttempt
+    ): Promise<void> => {
+      const moved = !first
+      first = false
+      for (let finishRetries = 0; ; finishRetries += 1) {
+        const ended = await ask(candidate, routed, moved, finishRetries)
+        if (ended !== RETRY_SAME_CANDIDATE) return
+      }
+    }
+    if (sendOptions.turnId) claimTurnOutcome(sessionId, sendOptions.turnId)
+    if (plan) {
+      await runRoutedAttempts({
+        plan,
+        policy: routingAttemptPolicy({ settings, plan, alias: sendOptions.aliasResolution }),
+        signal,
+        sessionId,
+        spanId: sendOptions.spanId,
+        attempt: attemptCandidate,
+      })
+    } else {
+      await attemptCandidate(undefined, {
+        fallbacks: 0,
+        commit: () => {},
+        signsInWith: () => {},
+        recordedElsewhere: () => {},
+      })
+    }
   } catch (err) {
     // An abort is a user Stop, not a failure — seal the partial cleanly, and
     // say it was a Stop so the turn settles as cancelled.

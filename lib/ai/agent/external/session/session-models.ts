@@ -39,6 +39,12 @@ import type {
   ExternalAgentModelCapabilities,
 } from "@cognia/plugin-contract/types/agent/external-agent"
 import { parseGatewaySessionId } from "@/lib/ai/agent/external/config/gateway-task"
+import {
+  EXTERNAL_AGENT_PROVIDER_ID,
+  externalAgentIdFromProviderId,
+  externalAgentProviderId,
+  isExternalAgentProviderId,
+} from "./agent-provider-id"
 import { findModelConfigOption, flattenValues } from "@cognia/agent-runtime-kit/config-options"
 import {
   requestedRuntimeCapabilities,
@@ -49,21 +55,12 @@ import {
 // The config-option lookup lives in the runtime kit (ADR-0217) so the ACP
 // integration reads models the same way; re-exported for app importers.
 export { findModelConfigOption, flattenValues }
-
-/**
- * The provider id an external agent's own models are grouped under.
- *
- * Reserved rather than borrowed: it has to be distinguishable from every real
- * provider so a picker can route the write to the agent instead of to a
- * session override, and it must never collide with a `customProviders` entry.
- *
- * It lives here, beside the model vocabulary itself, rather than in the picker
- * that first needed it, because a session row stamped with it is read by the
- * SEND path too. A model chosen from an agent's list is that agent's word, not
- * a provider's, and the marker is the only thing that says so once the row has
- * been persisted.
- */
-export const EXTERNAL_AGENT_PROVIDER_ID = "cognia:external-agent"
+export {
+  EXTERNAL_AGENT_PROVIDER_ID,
+  externalAgentIdFromProviderId,
+  externalAgentProviderId,
+  isExternalAgentProviderId,
+}
 
 /**
  * The group-id prefix the composer's picker gives a Cognia provider offered to
@@ -87,18 +84,6 @@ export function cogniaProviderIdFromGroupId(groupId: string | undefined): string
   }
 }
 
-/** Persisted marker for a model chosen from one specific external agent. */
-export function externalAgentProviderId(agentId: string): string {
-  return `${EXTERNAL_AGENT_PROVIDER_ID}:${encodeURIComponent(agentId)}`
-}
-
-export function isExternalAgentProviderId(providerId: string | undefined): boolean {
-  return (
-    providerId === EXTERNAL_AGENT_PROVIDER_ID ||
-    providerId?.startsWith(`${EXTERNAL_AGENT_PROVIDER_ID}:`) === true
-  )
-}
-
 /**
  * External turn payloads do not yet forward these portable feature requests.
  * A manifest cannot make a missing transport implementation safe to ignore.
@@ -113,17 +98,6 @@ export async function assertExternalRuntimeFeatureSupport(
   if (!capability) return
   const { AgentCapabilityError } = await import("@/lib/ai/agent/execution/agent-execution-handle")
   throw new AgentCapabilityError(capability, "external send")
-}
-
-/** `null` also covers the legacy unscoped marker, which is unsafe to replay. */
-export function externalAgentIdFromProviderId(providerId: string | undefined): string | null {
-  const prefix = `${EXTERNAL_AGENT_PROVIDER_ID}:`
-  if (!providerId?.startsWith(prefix)) return null
-  try {
-    return decodeURIComponent(providerId.slice(prefix.length)) || null
-  } catch {
-    return null
-  }
 }
 
 /** How many retained gateway links a conversation keeps per agent. */

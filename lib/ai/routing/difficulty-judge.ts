@@ -63,7 +63,7 @@ const PROMPT_EXCERPT = 1_500
 
 interface CacheEntry {
   at: number
-  value: DifficultyVerdict | null
+  value: DifficultyVerdict
 }
 const cache = new Map<string, CacheEntry>()
 
@@ -215,7 +215,13 @@ async function judgeDifficultyDirect(
   const guidance = await resolvePromptAsync(DIFFICULTY_JUDGE_PROMPT, { record: false })
   const promptKey = guidance.source.kind === "override" ? guidance.source.revisionId : "shipped"
   const cacheTtlMs = input.cacheTtlMs ?? CACHE_TTL_MS
-  const cacheKey = `${promptKey}|${input.deterministicTier ?? "-"}::${trimmed}`
+  const cacheKey = JSON.stringify([
+    client.provider,
+    client.model,
+    promptKey,
+    input.deterministicTier,
+    trimmed,
+  ])
   const cached = cacheTtlMs > 0 ? cache.get(cacheKey) : undefined
   if (cached && now() - cached.at < cacheTtlMs) return cached.value
 
@@ -246,12 +252,7 @@ async function judgeDifficultyDirect(
       }),
       input.timeoutMs ?? DIFFICULTY_JUDGE_TIMEOUT_MS
     )
-    if (text === null) {
-      // Timed out. Deliberately NOT cached: the next request may be answered
-      // in time, and caching a timeout would turn one slow moment into five
-      // minutes of a disabled judge.
-      return null
-    }
+    if (text === null) return null
     const raw = extractJson<{ tier?: unknown; confidence?: unknown }>(text)
     const tier = coerceTier(raw.tier)
     if (tier) {
@@ -262,7 +263,9 @@ async function judgeDifficultyDirect(
     result = null
   }
 
-  if (cacheTtlMs > 0) {
+  // Only a verdict is kept. Keeping a timeout, an error or a reply nobody could
+  // read would turn one bad moment into minutes without a judge.
+  if (result && cacheTtlMs > 0) {
     cache.set(cacheKey, { at: now(), value: result })
     evict()
   }

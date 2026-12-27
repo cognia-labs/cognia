@@ -1,4 +1,5 @@
-import { buildUtilityLlmClient, inferCheapModel } from "./utility-client"
+import { cheapestModelOf } from "@/lib/ai/background-model"
+import { buildUtilityLlmClient, utilityCallRefusal } from "./utility-client"
 import type { AppSettings, ChatSession } from "@cognia/agent-config-types"
 
 const createLlmClientMock = jest.fn((config: unknown) => ({
@@ -33,33 +34,6 @@ function appSettings(partial: Record<string, unknown> = {}): AppSettings {
 
 beforeEach(() => createLlmClientMock.mockClear())
 
-describe("inferCheapModel", () => {
-  it("returns haiku for anthropic provider", () => {
-    expect(inferCheapModel(null, appSettings({ defaultProvider: "anthropic" }))).toBe(
-      "claude-haiku-4-5-20251001"
-    )
-  })
-
-  it("returns gpt-4o-mini for openai provider", () => {
-    expect(inferCheapModel(null, appSettings({ defaultProvider: "openai" }))).toBe("gpt-4o-mini")
-  })
-
-  it("returns undefined for unknown/custom providers", () => {
-    expect(inferCheapModel(null, appSettings({ defaultProvider: "custom-llm" }))).toBeUndefined()
-  })
-
-  it("uses session providerOverride over appSettings default", () => {
-    const session = { providerOverride: "openai" } as ChatSession
-    expect(inferCheapModel(session, appSettings({ defaultProvider: "anthropic" }))).toBe(
-      "gpt-4o-mini"
-    )
-  })
-
-  it("defaults to anthropic when no provider is set", () => {
-    expect(inferCheapModel(null, appSettings({}))).toBe("claude-haiku-4-5-20251001")
-  })
-})
-
 describe("buildUtilityLlmClient", () => {
   it("returns null when appSettings is missing", () => {
     expect(
@@ -77,31 +51,50 @@ describe("buildUtilityLlmClient", () => {
     expect(createLlmClientMock).not.toHaveBeenCalled()
   })
 
-  it("returns null when resolved but no renderer API key (base-url-only)", () => {
+  it("calls a keyless endpoint the user configured, as the chat does, with no key", () => {
     const result = buildUtilityLlmClient({
       session: null,
       appSettings: appSettings({
         defaultProvider: "openai",
-        providerSettings: { openai: { baseURL: "http://local" } },
+        providerSettings: { openai: { baseURL: "http://local", defaultModel: "house-model" } },
       }),
       featureId: "title",
     })
-    expect(result).toBeNull()
+    expect(result).not.toBeNull()
+    expect(createLlmClientMock).toHaveBeenCalledWith(
+      expect.objectContaining({ baseURL: "http://local", model: "house-model" })
+    )
+    expect(createLlmClientMock.mock.calls[0][0]).not.toHaveProperty("apiKey")
   })
 
-  it("builds a client using the cheap model preference when no override", () => {
-    buildUtilityLlmClient({
-      session: null,
-      appSettings: appSettings({
-        defaultProvider: "openai",
-        providerSettings: { openai: { apiKey: "sk-1", defaultModel: "gpt-4o" } },
-      }),
-      featureId: "title",
+  it("runs on the provider's cheapest current model when nothing is set for the feature", () => {
+    const settings = appSettings({
+      defaultProvider: "openai",
+      providerSettings: { openai: { apiKey: "sk-1", defaultModel: "gpt-4o" } },
     })
-    // The cheap model preference (gpt-4o-mini) should win over the provider default.
-    expect(createLlmClientMock).toHaveBeenCalledWith(
-      expect.objectContaining({ provider: "openai", model: "gpt-4o-mini", apiKey: "sk-1" })
-    )
+    const cheap = cheapestModelOf("openai", settings)
+    expect(cheap).toBeTruthy()
+    expect(cheap).not.toBe("gpt-4o")
+    for (const session of [null, { model: "expensive", providerOverride: "openai" }]) {
+      buildUtilityLlmClient({
+        session: session as ChatSession | null,
+        appSettings: settings,
+        featureId: "title",
+      })
+      expect(createLlmClientMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ provider: "openai", model: cheap, apiKey: "sk-1" })
+      )
+    }
+  })
+
+  it("runs another role on the conversation's own model", () => {
+    buildUtilityLlmClient({
+      session: { model: "gpt-5", providerOverride: "openai" } as ChatSession,
+      appSettings: appSettings({ providerSettings: { openai: { apiKey: "sk-1" } } }),
+      role: "plan",
+      featureId: "plan-refine",
+    })
+    expect(createLlmClientMock).toHaveBeenCalledWith(expect.objectContaining({ model: "gpt-5" }))
   })
 
   it("override model beats the cheap preference", () => {
@@ -142,34 +135,82 @@ describe("buildUtilityLlmClient", () => {
     )
   })
 
-  it("cheap preference beats session model for known providers", () => {
+  it("runs a provider override without a model on that provider's default, not the session's", () => {
     buildUtilityLlmClient({
-      session: { model: "expensive-session-model" } as ChatSession,
+      session: { providerOverride: "openai", model: "gpt-4o" } as ChatSession,
       appSettings: appSettings({
-        defaultProvider: "openai",
-        providerSettings: { openai: { apiKey: "sk-1", defaultModel: "gpt-4o" } },
+        providerSettings: {
+          openai: { apiKey: "sk-1" },
+          deepseek: { apiKey: "sk-ds", defaultModel: "deepseek-v4-pro" },
+        },
       }),
-      featureId: "label",
+      override: { providerOverride: "deepseek" },
+      featureId: "title",
     })
-    // gpt-4o-mini (cheap preference) wins over expensive-session-model
     expect(createLlmClientMock).toHaveBeenCalledWith(
-      expect.objectContaining({ model: "gpt-4o-mini" })
+      expect.objectContaining({
+        provider: "deepseek",
+        model: "deepseek-v4-pro",
+        baseURL: "https://api.deepseek.com/v1",
+        apiKey: "sk-ds",
+      })
     )
   })
 
-  it("falls back to session model for unknown providers (no cheap preference)", () => {
+  it("stays on the session's model when nothing says which one is cheap", () => {
     buildUtilityLlmClient({
       session: { model: "session-model", providerOverride: "custom-llm" } as ChatSession,
       appSettings: appSettings({
-        defaultProvider: "custom-llm",
-        providerSettings: { "custom-llm": { apiKey: "sk-custom", defaultModel: "llm-v1" } },
+        customProviders: [
+          {
+            id: "custom-llm",
+            name: "Custom",
+            baseURL: "https://llm.example.com/v1",
+            apiKey: "sk-custom",
+            defaultModel: "llm-v1",
+          },
+        ],
       }),
       featureId: "label",
     })
-    // No cheap preference for custom-llm → session model used
     expect(createLlmClientMock).toHaveBeenCalledWith(
-      expect.objectContaining({ model: "session-model" })
+      expect.objectContaining({ provider: "custom-llm", model: "session-model" })
     )
+  })
+
+  it("builds nothing for a custom provider without an address", () => {
+    buildUtilityLlmClient({
+      session: null,
+      appSettings: appSettings({
+        defaultProvider: "custom-llm",
+        customProviders: [
+          { id: "custom-llm", name: "Custom", baseURL: "", apiKey: "sk-custom", defaultModel: "m" },
+        ],
+      }),
+      featureId: "label",
+    })
+    expect(createLlmClientMock).not.toHaveBeenCalled()
+  })
+
+  it("builds nothing the data policy rules out, and tells it apart from a missing key", () => {
+    const providerSettings = { openai: { apiKey: "sk-1" }, anthropic: { enabled: false } }
+    const blocked = {
+      session: null,
+      appSettings: appSettings({
+        defaultProvider: "openai",
+        providerSettings,
+        autoRouting: { enabled: false, dataPolicy: { locality: "local-only" } },
+      }),
+      featureId: "title",
+    }
+    expect(buildUtilityLlmClient(blocked)).toBeNull()
+    expect(utilityCallRefusal(blocked)).toBe("data-policy")
+    expect(
+      utilityCallRefusal({
+        ...blocked,
+        appSettings: appSettings({ defaultProvider: "openai", providerSettings: { openai: {} } }),
+      })
+    ).toBe("not-configured")
   })
 })
 
@@ -210,29 +251,8 @@ it("does not invent a cheap public model for an OpenAI-compatible relay", () => 
       },
     },
   })
-  expect(inferCheapModel(null, settings)).toBeUndefined()
   buildUtilityLlmClient({ session: null, appSettings: settings, featureId: "composer-followups" })
   expect(createLlmClientMock).toHaveBeenCalledWith(
     expect.objectContaining({ model: "gpt-5.6-luna" })
   )
-})
-
-test("inferCheapModel honors explicit override provider and strips external-agent markers", () => {
-  const session = {
-    id: "s1",
-    title: "t",
-    providerOverride: "anthropic",
-    createdAt: 1,
-    updatedAt: 1,
-  } as never
-  expect(inferCheapModel(session, null, "openai")).toBe("gpt-4o-mini")
-
-  const markedSession = {
-    id: "s2",
-    title: "t",
-    providerOverride: "cognia:external-agent:codex",
-    createdAt: 1,
-    updatedAt: 1,
-  } as never
-  expect(inferCheapModel(markedSession, { defaultProvider: "openai" } as never)).toBe("gpt-4o-mini")
 })

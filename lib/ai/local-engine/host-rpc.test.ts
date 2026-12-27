@@ -25,7 +25,6 @@ import {
   __resetLocalEnginePullJobsForTests,
   handleLocalEngineMutate,
   handleLocalEngineRead,
-  isLocalEngineHostname,
   LocalEngineRequestInvalidError,
   MAX_PULL_DURATION_MS,
   MAX_RUNNING_PULLS,
@@ -45,35 +44,6 @@ beforeEach(() => {
 })
 
 describe("the engine URL", () => {
-  it.each([
-    "localhost",
-    "127.0.0.1",
-    "[::1]",
-    "0.0.0.0",
-    "192.168.1.7",
-    "10.0.0.2",
-    "172.20.0.3",
-    "gpu-box.local",
-    "ollama",
-    "100.101.102.103",
-    "box.tail1234.ts.net",
-    "host.docker.internal",
-  ])("accepts %s as a local engine host", (host) => {
-    expect(isLocalEngineHostname(host)).toBe(true)
-  })
-
-  it.each([
-    "api.openai.com",
-    "8.8.8.8",
-    "example.com",
-    "2001:4860::1",
-    "169.254.169.254",
-    "[fd00:ec2::254]",
-    "metadata.google.internal",
-  ])("refuses the public host %s", (host) => {
-    expect(isLocalEngineHostname(host)).toBe(false)
-  })
-
   it("refuses a public engine URL before any request leaves the Host", async () => {
     await expect(
       handleLocalEngineRead({ op: "status", providerId: "ollama", baseUrl: "https://example.com" })

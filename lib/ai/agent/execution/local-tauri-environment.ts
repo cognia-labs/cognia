@@ -101,7 +101,10 @@ export interface LocalTauriEnvironmentOptions {
   isTauri?: () => boolean
   sandboxSupported?: boolean
   networkPolicySupported?: boolean
-  probeConfinement?: () => Promise<{ confined: boolean }>
+  probeConfinement?: () => Promise<{
+    confined: boolean
+    networkAllowlist?: { state?: string }
+  }>
   now?: () => number
   executeSetup?: (
     profile: ProjectEnvironmentVersion,
@@ -126,10 +129,41 @@ function asMutableEnvironment(profile: ProjectEnvironmentVersion): ProjectEnviro
     variables: profile.variables,
     keyringReferences: profile.keyringReferences,
     policy: profile.policy,
+    ...(profile.runtime ? { runtime: profile.runtime } : {}),
     ...(profile.setupReuse ? { setupReuse: profile.setupReuse } : {}),
     ...(profile.bootstrapAgent ? { bootstrapAgent: profile.bootstrapAgent } : {}),
     createdAt: profile.createdAt,
     updatedAt: profile.createdAt,
+  }
+}
+
+export interface LocalTauriProbedCapabilities {
+  sandboxSupported: boolean
+  networkOffSupported: boolean
+  networkAllowlistSupported: boolean
+}
+
+/**
+ * Probe the local desktop's active OS sandbox and network-allowlist enforcement
+ * via `codeSandboxStatus()` (cached per app session), separating filesystem
+ * confinement from domain-level egress allowlist support (AGT04 / AGT05).
+ */
+export async function probeLocalTauriEnvironmentCapabilities(
+  probeConfinement?: () => Promise<{
+    confined: boolean
+    networkAllowlist?: { state?: string }
+  }>
+): Promise<LocalTauriProbedCapabilities> {
+  const probe =
+    probeConfinement ??
+    (async () => (await import("@/lib/ai/code-mode/sandbox-status")).codeSandboxStatus())
+  const status = await probe().catch(() => ({ confined: false, networkAllowlist: undefined }))
+  const confined = status.confined === true
+  const allowlistAvailable = confined && status.networkAllowlist?.state === "available"
+  return {
+    sandboxSupported: confined,
+    networkOffSupported: confined,
+    networkAllowlistSupported: allowlistAvailable,
   }
 }
 
@@ -138,12 +172,15 @@ export function createLocalTauriExecutionEnvironment(
 ): AgentExecutionEnvironment {
   const now = options.now ?? Date.now
   let confinementProven = false
+  let networkAllowlistProven = false
   const openingChildren = new Set<string>()
   const sessions = new Map<
     string,
     AgentChildEnvironmentSession & { settle: OpenWorkspaceResult["settle"] }
   >()
-  const capabilities = (): ReadonlySet<AgentExecutionEnvironmentCapability> => {
+  const capabilities = (
+    needsAllowlist = false
+  ): ReadonlySet<AgentExecutionEnvironmentCapability> => {
     const values: AgentExecutionEnvironmentCapability[] = [
       "filesystem",
       "process",
@@ -152,19 +189,24 @@ export function createLocalTauriExecutionEnvironment(
       "browser",
     ]
     if (options.sandboxSupported ?? confinementProven) values.push("sandbox")
-    if (options.networkPolicySupported ?? confinementProven) values.push("network_policy")
+    const networkSupported =
+      options.networkPolicySupported !== undefined
+        ? options.networkPolicySupported
+        : needsAllowlist
+          ? confinementProven && networkAllowlistProven
+          : confinementProven
+    if (networkSupported) values.push("network_policy")
     return new Set(values)
   }
 
   const preflight = (profile: ProjectEnvironmentVersion): { ok: boolean; missing: string[] } => {
     const required = new Set(profile.policy.requiredRuntimeCapabilities)
-    const restrictNetwork =
-      profile.policy.network === "off" ||
-      profile.policy.network === "allowlist" ||
-      (profile.policy.allowedDomains?.length ?? 0) > 0
+    const needsAllowlist =
+      profile.policy.network === "allowlist" || (profile.policy.allowedDomains?.length ?? 0) > 0
+    const restrictNetwork = profile.policy.network === "off" || needsAllowlist
     if (profile.policy.requireSandbox || restrictNetwork) required.add("sandbox")
     if (restrictNetwork) required.add("network_policy")
-    const available = capabilities()
+    const available = capabilities(needsAllowlist)
     const missing = [...required].filter((capability) => !available.has(capability)).sort()
     return { ok: missing.length === 0, missing }
   }
@@ -257,10 +299,9 @@ export function createLocalTauriExecutionEnvironment(
             (value) => value === "sandbox" || value === "network_policy"
           ))
       ) {
-        const probe =
-          options.probeConfinement ??
-          (async () => (await import("@/lib/ai/code-mode/sandbox-status")).codeSandboxStatus())
-        confinementProven = (await probe()).confined === true
+        const probed = await probeLocalTauriEnvironmentCapabilities(options.probeConfinement)
+        confinementProven = probed.sandboxSupported
+        networkAllowlistProven = probed.networkAllowlistSupported
       }
       const check = preflight(profile)
       if (!check.ok) {

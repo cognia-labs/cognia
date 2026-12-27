@@ -59,6 +59,33 @@ describe("provider operation executor", () => {
     })
     expect(handler).toHaveBeenCalledTimes(1)
   })
+  it("lets the data policy bind the provider it picks, not the one a request names", async () => {
+    const { exec, registry } = executor({
+      getSettingsSnapshot: () => ({
+        ...snapshot,
+        providers: { ...snapshot.providers, google: { enabled: true, apiKey: "test" } },
+      }),
+      mayPickProvider: (providerId) => providerId !== "openai",
+    })
+    registry.register({
+      operationId: "embeddings.create",
+      providerMatch: { kind: "any" },
+      support: "native",
+      handler: async () => ({ vectors: [] }),
+    })
+    const req = {
+      operationId: "embeddings.create" as const,
+      ...base,
+      scopes: [...base.scopes],
+      input: { model: "e", input: ["x"] },
+    }
+    expect(await exec.execute(req)).toMatchObject({ ok: true, providerId: "google" })
+    expect(await exec.execute({ ...req, providerId: "openai" })).toMatchObject({
+      ok: true,
+      providerId: "openai",
+    })
+  })
+
   it("maps groups to route profiles", () => {
     expect(routeProfileForGroup("language")).toBe("general-text")
     expect(routeProfileForGroup("retrieval")).toBe("embedding")

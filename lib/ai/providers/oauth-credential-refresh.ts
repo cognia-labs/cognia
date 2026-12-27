@@ -14,6 +14,7 @@
 // sweep, which is the same failure this repo has already been bitten by on the
 // subscription side.
 
+import { isVendorEndpoint } from "@cognia/provider-core/providers/endpoint-origin"
 import {
   refreshOAuthCredential,
   isOAuthCredentialExpiring,
@@ -38,7 +39,12 @@ export type ProviderRefreshOutcome =
   | { providerId: string; status: "failed"; message: string }
 
 export type SkipReason =
-  "not-oauth" | "no-refresh-token" | "not-expiring" | "blocked" | "no-refresh-support"
+  | "not-oauth"
+  | "other-address"
+  | "no-refresh-token"
+  | "not-expiring"
+  | "blocked"
+  | "no-refresh-support"
 
 export interface RefreshSweepDeps {
   /** Current provider settings, keyed by provider id. */
@@ -76,6 +82,12 @@ export async function refreshExpiringOAuthCredentials(
   for (const [providerId, row] of Object.entries(settings)) {
     if (!row?.oauthConnected) {
       outcomes.push({ providerId, status: "skipped", reason: "not-oauth" })
+      continue
+    }
+    if (!isVendorEndpoint(providerId, row.baseURL)) {
+      // The row was pointed at another server since the login, and what it holds
+      // now is that server's. A renewed vendor key must not take its place.
+      outcomes.push({ providerId, status: "skipped", reason: "other-address" })
       continue
     }
     if (!isOAuthCredentialExpiring(row.oauthExpiresAt, now())) {

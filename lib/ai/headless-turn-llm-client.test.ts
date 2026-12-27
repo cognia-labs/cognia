@@ -11,14 +11,16 @@ jest.mock("@/lib/claude/build-options", () => ({
 jest.mock("@/lib/ai/agent/execution/run-and-capture", () => ({
   runAndCaptureAssistantReply: jest.fn(),
 }))
+let mockSettings: Record<string, unknown> = {}
 jest.mock("@/stores/settings", () => ({
-  useSettingsStore: { getState: () => ({ settings: { defaultProvider: "anthropic" } }) },
+  useSettingsStore: { getState: () => ({ settings: mockSettings }) },
 }))
 
 import { isTauri } from "@/lib/tauri"
 import { hasWebCompanionTarget } from "@/lib/platform/web-companion"
 import { resolveSendOptions } from "@/lib/claude/build-options"
 import { runAndCaptureAssistantReply } from "@/lib/ai/agent/execution/run-and-capture"
+import { getExecutionBroker } from "@/lib/execution/broker"
 import {
   buildHeadlessTurnLlmClient,
   canRunHeadlessTurn,
@@ -32,6 +34,7 @@ const mockRun = jest.mocked(runAndCaptureAssistantReply)
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockSettings = { defaultProvider: "anthropic" }
   mockTauri.mockReturnValue(true)
   mockCompanion.mockReturnValue(false)
   mockRun.mockResolvedValue({
@@ -84,6 +87,22 @@ describe("buildHeadlessTurnLlmClient", () => {
     const client = buildHeadlessTurnLlmClient({ session, label: "Prompt enhancement" })!
     await client.complete("rewrite this")
     expect(mockRun.mock.calls[0]![0]).not.toBe("real-session")
+  })
+
+  it("names a turn that waits for the answer only when it is told of one", async () => {
+    const waitFor = jest.spyOn(getExecutionBroker(), "waitFor")
+    const session = { id: "chat-1", model: "opus" } as never
+    await buildHeadlessTurnLlmClient({ session, label: "Title" })!.complete("name this")
+    expect(mockRun.mock.calls[0]![3]?.execution).not.toHaveProperty("calledFrom")
+    expect(waitFor).not.toHaveBeenCalled()
+
+    await buildHeadlessTurnLlmClient({
+      session,
+      label: "Handoff",
+      waitingSessionId: "chat-1",
+    })!.complete("sum this up")
+    expect(mockRun.mock.calls[1]![3]?.execution).toMatchObject({ calledFrom: "chat-1" })
+    expect(waitFor).toHaveBeenCalledWith("chat-1", expect.any(Function))
   })
 })
 
@@ -240,6 +259,74 @@ describe("streaming a headless turn", () => {
       await expect(client.complete("rewrite this")).rejects.toThrow(/Headless turn failed/)
     }
   )
+})
+
+describe("the data policy", () => {
+  const localOnly = { enabled: false, dataPolicy: { locality: "local-only" } }
+  const fast = {
+    id: "m1",
+    alias: "fast",
+    providers: [{ providerId: "ollama", modelId: "llama3.2" }],
+    distribution: "priority",
+    enabled: true,
+    createdAt: 1,
+    updatedAt: 1,
+  }
+
+  it("builds nothing when the session's or the app's provider is ruled out", () => {
+    mockSettings = { defaultProvider: "anthropic", autoRouting: localOnly }
+    for (const providerOverride of [
+      undefined,
+      "openai",
+      // An external agent sends the text to its own service.
+      "cognia:external-agent:codex",
+    ]) {
+      const session = { id: "s1", providerOverride } as never
+      expect(buildHeadlessTurnLlmClient({ session, label: "Title" })).toBeNull()
+    }
+  })
+
+  it("runs the cheapest tier model it allows, without the session's account", async () => {
+    mockSettings = {
+      defaultProvider: "anthropic",
+      autoRouting: localOnly,
+      modelMappings: [fast],
+    }
+    const client = buildHeadlessTurnLlmClient({
+      session: { id: "s1", providerOverride: "anthropic", accountId: "acct" } as never,
+      label: "Title",
+    })!
+    expect([client.provider, client.model]).toEqual(["ollama", "llama3.2"])
+    await client.complete("name this")
+    const session = mockResolve.mock.calls[0]![0].session
+    expect(session).toMatchObject({ providerOverride: "ollama", model: "llama3.2" })
+    expect(session).not.toHaveProperty("accountId")
+  })
+
+  it("does not bind a provider named for the feature", () => {
+    mockSettings = { defaultProvider: "anthropic", autoRouting: localOnly }
+    const client = buildHeadlessTurnLlmClient({
+      session: null,
+      override: { providerOverride: "openai", model: "gpt-4o-mini" },
+      label: "Title",
+    })
+    expect(client?.provider).toBe("openai")
+  })
+
+  it("sends nothing when the session's agent brings a provider it rules out", async () => {
+    mockSettings = {
+      defaultProvider: "ollama",
+      defaultModel: "llama3.2",
+      autoRouting: localOnly,
+    }
+    mockResolve.mockResolvedValueOnce({ provider: "openai", model: "gpt-4o" })
+    const client = buildHeadlessTurnLlmClient({
+      session: { id: "s1", characterId: "agent-1" } as never,
+      label: "Title",
+    })!
+    await expect(client.complete("name this")).rejects.toThrow(/data policy/)
+    expect(mockRun).not.toHaveBeenCalled()
+  })
 })
 
 describe("deltasFromRunningTotal", () => {

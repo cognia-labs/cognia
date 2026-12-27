@@ -9,7 +9,6 @@ import {
 import {
   ensureUnifiedProviderCatalog as ensureUnifiedProviderCatalogCore,
   refreshModelsDevCatalogIfStale as refreshModelsDevCatalogIfStaleCore,
-  setProviderCatalogRollout,
   setProviderCatalogRepository,
 } from "@cognia/provider-core/providers/models-dev-sync"
 import {
@@ -18,25 +17,16 @@ import {
   isModelsDevCatalogStale,
 } from "@/lib/db/models-dev-catalog"
 import { providerCatalogRepository } from "@/lib/db/provider-catalog"
-import { getProviderCatalogFeatureFlags } from "./provider-catalog-feature-flags"
-import { setPresetCatalogRepository } from "@cognia/provider-core/providers/built-in-presets"
-import { setDefaultMappingCatalogRepository } from "@cognia/provider-routing/default-mappings"
 import { loadBundledModelsDevShards } from "./models-dev-shard-loader"
 
 setModelsDevCatalogDb({ getModelsDevCatalog, saveModelsDevCatalog, isModelsDevCatalogStale })
 setModelsDevSnapshotLoader(loadBundledModelsDevShards)
 
-/** Hydrate the hot read index, seed Catalog v2, then run the weekly refresh. */
+/** Hydrate the hot read index, seed the catalog, then run the weekly refresh. */
 export async function initializeProviderCatalog(): Promise<void> {
-  const flags = getProviderCatalogFeatureFlags()
-  setProviderCatalogRepository(flags.providerCatalogV2 ? providerCatalogRepository : null)
-  setProviderCatalogRollout({ includeExperimentalProviders: flags.dynamicLongTail })
-  if (flags.providerCatalogV2) {
-    await providerCatalogRepository.hydrate()
-    await ensureUnifiedProviderCatalogCore()
-    setPresetCatalogRepository(providerCatalogRepository)
-    setDefaultMappingCatalogRepository(providerCatalogRepository)
-  }
+  setProviderCatalogRepository(providerCatalogRepository)
+  await providerCatalogRepository.hydrate()
+  await ensureUnifiedProviderCatalogCore()
   await refreshModelsDevCatalogIfStaleCore()
 }
 
@@ -51,5 +41,4 @@ export {
   refreshModelsDevCatalogIfStale,
   resolveProviderAdapter,
   syncModelsDevCatalog,
-  subscribeModelsDevCatalog,
 } from "@cognia/provider-core/providers/models-dev-sync"

@@ -9,6 +9,7 @@
 
 import { buildProviderSnapshotFromSettings } from "@cognia/provider-core/providers/provider-persistence"
 import { createProviderSettingsSnapshot } from "@/lib/ai/provider-consumption"
+import { mayCogniaPickProvider } from "@/lib/ai/routing/data-policy"
 
 import { createProviderOperationExecutor, type ProviderOperationExecutor } from "./executor"
 import { registerBuiltInProviderOperationHandlers } from "./handlers"
@@ -63,17 +64,19 @@ export function getProviderOperationExecutor(): ProviderOperationExecutor {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const videoHost = require("@/lib/ai/media/video-jobs/renderer-host") as RendererVideoHost
   videoHost.ensureRendererVideoJobHost()
+  const liveSettings = () => {
+    // Dynamic require keeps the store (and its Dexie graph) out of the
+    // module graph of callers that only need the types or the registry.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const settingsModule = require("@/stores/settings") as typeof import("@/stores/settings")
+    return settingsModule.useSettingsStore.getState().settings
+  }
   shared = createProviderOperationExecutor({
     registry: providerOperationHandlerRegistry,
     hostSurfaces: detectHostSurfaces(),
-    getSettingsSnapshot: () => {
-      // Dynamic require keeps the store (and its Dexie graph) out of the
-      // module graph of callers that only need the types or the registry.
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const settingsModule = require("@/stores/settings") as typeof import("@/stores/settings")
-      const live = settingsModule.useSettingsStore.getState().settings
-      return createProviderSettingsSnapshot(buildProviderSnapshotFromSettings(live))
-    },
+    getSettingsSnapshot: () =>
+      createProviderSettingsSnapshot(buildProviderSnapshotFromSettings(liveSettings())),
+    mayPickProvider: (providerId) => mayCogniaPickProvider(providerId, liveSettings()),
   })
   return shared
 }

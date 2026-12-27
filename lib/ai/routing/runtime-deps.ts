@@ -10,9 +10,8 @@
  * (health `undefined`, breaker `"closed"`, spend `0`, …) and the engine silently
  * degrades to priority-order routing.
  *
- * This builder returns the store-backed implementation; the boot-time
- * `RoutingRuntimeInitializer` calls `setProviderRoutingRuntimeAdapters` with it
- * exactly once. Mirrors `lib/ai/agent/agent-team-runtime-deps.ts`.
+ * This builder returns the store-backed implementation, which
+ * `installRoutingRuntime` installs on the desktop and the headless brain.
  *
  * The write side that FEEDS these stores is `lib/claude/provider-telemetry.ts`
  * (`recordProviderOutcome`, run after every turn).
@@ -27,10 +26,13 @@ import {
 import type { EmbeddingConfig } from "@cognia/provider-embedding/embedding"
 import { getEmbeddingSdkLoader } from "@cognia/provider-embedding/embedding-sdk"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
-import { isProviderAllowedByDataPolicy } from "@cognia/provider-routing/provider-routing-engine"
-import { isLocalProviderName } from "@cognia/provider-types/local-provider"
-import type { CircuitBreakerConfig } from "@cognia/provider-types/circuit-breaker"
 
+import { resolveProviderAvailability } from "@/lib/ai/model-options"
+import { getProviderSignIns } from "@/lib/ai/provider-availability"
+import { ccswitchApiKeyEnv } from "@/lib/ai/providers/ccswitch-relay-env"
+import { deploymentBreakerState, providerBreakerState } from "@/lib/ai/routing/breaker-state"
+import { mayCogniaPickProvider } from "@/lib/ai/routing/data-policy"
+import { credentialState } from "@/lib/ai/routing/provider-credential"
 import { useSettingsStore } from "@/stores/settings"
 import { useHealthMetricsStore } from "@/stores/settings/health-metrics-store"
 import { useCircuitBreakerStore } from "@/stores/settings/circuit-breaker-store"
@@ -82,6 +84,20 @@ export function watchSemanticRoutingProvider() {
  */
 export function buildRoutingRuntimeAdapters(): ProviderRoutingRuntimeAdapters {
   return {
+    // ---- Sign-in state: a switched-on provider without a key or an account
+    // is skipped; one whose account has not been asked about is still tried.
+    getProviderReadiness: (providerId, settings) =>
+      resolveProviderAvailability(providerId, {
+        providerSettings: settings.providerSettings,
+        customProviders: settings.customProviders,
+        signIns: getProviderSignIns(),
+        ccSwitchKeyed: ccswitchApiKeyEnv(useSettingsStore.getState().settings) !== null,
+      }).status,
+
+    // ---- Who pays, and whether the provider still takes the credential ----
+    getCredential: (providerId, settings) =>
+      credentialState({ ...useSettingsStore.getState().settings, ...settings }, providerId),
+
     // ---- Health telemetry (raw read preserves the no-info `undefined`) -----
     getHealthMetrics: (providerId) => useHealthMetricsStore.getState().metrics[providerId],
     getDeploymentHealth: (deploymentKey) => {
@@ -91,18 +107,11 @@ export function buildRoutingRuntimeAdapters(): ProviderRoutingRuntimeAdapters {
     },
 
     // ---- Circuit breaker (state + config sink) ----------------------------
-    getCircuitBreakerState: (providerId) => useCircuitBreakerStore.getState().getState(providerId),
-    isCircuitBreakerAvailable: (providerId) =>
-      useCircuitBreakerStore.getState().isAvailable(providerId),
-    getDeploymentCircuitBreakerState: (deploymentKey) =>
-      useCircuitBreakerStore.getState().getDeploymentState(deploymentKey),
+    getCircuitBreakerState: providerBreakerState,
+    getDeploymentCircuitBreakerState: deploymentBreakerState,
     setCircuitBreakerEnabled: (enabled) => useCircuitBreakerStore.getState().setEnabled(enabled),
     setCircuitBreakerSettings: (settings) =>
-      useCircuitBreakerStore.getState().setSettings(settings as Partial<CircuitBreakerConfig>),
-    updateCircuitConfig: (providerId, config) =>
-      useCircuitBreakerStore
-        .getState()
-        .updateConfig(providerId, config as Partial<CircuitBreakerConfig>),
+      useCircuitBreakerStore.getState().setSettings(settings),
 
     // ---- Durable today-spend mirror (dailyCostBudget) ---------------------
     getTodaySpend: (providerId) => useProviderCostMirrorStore.getState().getTodaySpend(providerId),
@@ -124,23 +133,6 @@ export function buildRoutingRuntimeAdapters(): ProviderRoutingRuntimeAdapters {
     // ---- Difficulty router settings (RouteLLM-lite; opt-in, off by default)
     getDifficultyRoutingSettings: () => useSettingsStore.getState().settings?.difficultyRouting,
 
-    getAutoRoutingJudgeSettings: () => useSettingsStore.getState().settings?.autoRouting?.judge,
-
-    // ---- Auto policy (preferred/excluded providers, cost cap, category
-    // aliases). Read per call so a settings edit takes effect on the next
-    // turn without a re-init. Cents → USD normalization happens in the
-    // engine, which owns the unit boundary.
-    getAutoRoutingPolicy: () => {
-      const autoRouting = useSettingsStore.getState().settings?.autoRouting
-      if (!autoRouting) return undefined
-      return {
-        preferredProviders: autoRouting.preferredProviders,
-        excludedProviders: autoRouting.excludedProviders,
-        maxCostPerRequestCents: autoRouting.maxCostPerRequest,
-        categoryAliases: autoRouting.categoryAliases,
-      }
-    },
-
     // ---- Difficulty judge (opt-in INSIDE opted-in Auto routing) -----------
     //
     // Installed unconditionally; the settings gate lives in the engine, which
@@ -151,21 +143,10 @@ export function buildRoutingRuntimeAdapters(): ProviderRoutingRuntimeAdapters {
     judgeDifficulty: async (input) => {
       const settings = useSettingsStore.getState().settings
       const autoRouting = settings?.autoRouting
-      // Auxiliary judge calls send prompt excerpts to an LLM and must obey the
-      // exact same hard data policy (local-only, allowlist, exclusions) as the
-      // routed turn itself.
-      const judgeProviderId =
-        autoRouting?.routerModel?.provider ?? settings?.defaultProvider ?? "anthropic"
-      if (
-        !isProviderAllowedByDataPolicy(
-          judgeProviderId,
-          autoRouting?.dataPolicy,
-          autoRouting?.excludedProviders,
-          (id) => isLocalProviderName(id as Parameters<typeof isLocalProviderName>[0])
-        )
-      ) {
-        return null
-      }
+      // The judge is Auto's own work: the data policy binds its configured model
+      // too, unlike other background calls.
+      const routerModel = autoRouting?.routerModel
+      if (routerModel && !mayCogniaPickProvider(routerModel.provider, settings)) return null
       const [{ judgeDifficulty }, { buildUtilityLlmClient }] = await Promise.all([
         import("@/lib/ai/routing/difficulty-judge"),
         import("@/lib/ai/generation/utility-client"),
@@ -176,13 +157,8 @@ export function buildRoutingRuntimeAdapters(): ProviderRoutingRuntimeAdapters {
         featureId: "routing-difficulty-judge",
         // A configured router model pins the judge to that provider:model;
         // without one the utility client's own cheap-model chain applies.
-        ...(autoRouting?.routerModel
-          ? {
-              override: {
-                providerOverride: autoRouting.routerModel.provider,
-                model: autoRouting.routerModel.model,
-              },
-            }
+        ...(routerModel
+          ? { override: { providerOverride: routerModel.provider, model: routerModel.model } }
           : {}),
       })
       if (!client) return null

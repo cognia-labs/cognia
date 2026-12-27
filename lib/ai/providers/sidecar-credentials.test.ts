@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import { transport } from "@/lib/tauri"
-import { hasApiKey, hasOauthBearer, setApiKey, setProviderEnv } from "./sidecar-credentials"
+import { hasApiKey, hasOauthBearer, setProviderEnv } from "./sidecar-credentials"
 
 const TAURI_KEY = "__TAURI_INTERNALS__"
 
@@ -22,16 +22,6 @@ afterEach(() => {
 })
 
 describe("Agent Host credential commands", () => {
-  it("setApiKey forwards the key (string or null)", async () => {
-    callSpy.mockResolvedValueOnce(undefined)
-    await setApiKey("sk-abc")
-    expect(callSpy).toHaveBeenCalledWith("claude_set_api_key", { key: "sk-abc" })
-
-    callSpy.mockResolvedValueOnce(undefined)
-    await setApiKey(null)
-    expect(callSpy).toHaveBeenCalledWith("claude_set_api_key", { key: null })
-  })
-
   it("hasApiKey returns the boolean from the command", async () => {
     callSpy.mockResolvedValueOnce(true)
     await expect(hasApiKey()).resolves.toBe(true)
@@ -40,7 +30,7 @@ describe("Agent Host credential commands", () => {
 })
 
 describe("provider env and OAuth bearer", () => {
-  it("setProviderEnv sends header pairs, and leaves headers untouched when omitted", async () => {
+  it("setProviderEnv replaces key, address and headers together", async () => {
     callSpy.mockResolvedValue(undefined)
     await setProviderEnv("sk-1", "https://relay.example", { "anthropic-beta": "context-1m" })
     expect(callSpy).toHaveBeenCalledWith("claude_set_provider_env", {
@@ -48,11 +38,11 @@ describe("provider env and OAuth bearer", () => {
       baseUrl: "https://relay.example",
       customHeaders: [["anthropic-beta", "context-1m"]],
     })
-    await setProviderEnv(null, null)
+    await setProviderEnv(null, null, {})
     expect(callSpy).toHaveBeenLastCalledWith("claude_set_provider_env", {
       apiKey: null,
       baseUrl: null,
-      customHeaders: undefined,
+      customHeaders: [],
     })
   })
 
@@ -64,9 +54,9 @@ describe("provider env and OAuth bearer", () => {
 })
 
 describe("web mode", () => {
-  it("rejects setApiKey with the WebStub error when no spy is attached", async () => {
+  it("rejects setProviderEnv with the WebStub error when no spy is attached", async () => {
     setTauri(false)
     callSpy.mockRestore()
-    await expect(setApiKey(null)).rejects.toThrow(/tauri-only command from web mode/)
+    await expect(setProviderEnv(null, null, {})).rejects.toThrow(/tauri-only command from web mode/)
   })
 })

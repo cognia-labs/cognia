@@ -7,6 +7,7 @@
 import { ProviderOperationFailureError } from "../failure"
 import { failureForStatus } from "@/lib/provider-diagnostics/probe"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
+import { sameProviderServer } from "@cognia/provider-core/providers/endpoint-origin"
 import type { ResolvedProvider } from "@/lib/ai/provider-consumption"
 
 export interface ProviderHttpRequest {
@@ -74,6 +75,22 @@ export function restBaseOf(
   return base
 }
 
+type RequestingProvider = Pick<
+  ResolvedProvider,
+  "providerId" | "protocol" | "apiKey" | "headers" | "baseURL"
+>
+
+/**
+ * The provider's key and headers for a request to `target`, and none for a
+ * server they were not entered for. A handler can name another base, and an
+ * answer can name a file on another host.
+ */
+function credentialsFor(provider: RequestingProvider, target: string): Record<string, string> {
+  return sameProviderServer(provider.providerId, restBaseOf(provider), target)
+    ? authHeaders(provider)
+    : {}
+}
+
 export interface ProviderHttpResponse<T = unknown> {
   status: number
   headers: Headers
@@ -82,7 +99,7 @@ export interface ProviderHttpResponse<T = unknown> {
 }
 
 export async function providerRequest<T = unknown>(
-  provider: Pick<ResolvedProvider, "protocol" | "apiKey" | "headers" | "baseURL">,
+  provider: RequestingProvider,
   request: ProviderHttpRequest
 ): Promise<ProviderHttpResponse<T>> {
   const baseURL = restBaseOf(provider, request.baseURL)
@@ -96,7 +113,7 @@ export async function providerRequest<T = unknown>(
   const doFetch = request.fetchImpl ?? proxyFetch
   const hasBody = request.body !== undefined || request.rawBody !== undefined
   const headers: Record<string, string> = {
-    ...authHeaders(provider),
+    ...credentialsFor(provider, baseURL),
     ...(request.rawBody
       ? { "content-type": request.rawBody.contentType }
       : request.body !== undefined
@@ -147,7 +164,7 @@ export interface ProviderUploadRequest {
 
 /** A multipart upload with the same auth, base and failure mapping as `providerRequest`. */
 export async function providerUpload<T = unknown>(
-  provider: Pick<ResolvedProvider, "protocol" | "apiKey" | "headers" | "baseURL">,
+  provider: RequestingProvider,
   request: ProviderUploadRequest
 ): Promise<ProviderHttpResponse<T>> {
   const baseURL = restBaseOf(provider, request.baseURL)
@@ -162,7 +179,7 @@ export async function providerUpload<T = unknown>(
   // No content-type here: fetch sets the multipart boundary itself.
   const response = await doFetch(joinUrl(baseURL, request.path), {
     method: "POST",
-    headers: { ...authHeaders(provider), ...(request.headers ?? {}) },
+    headers: { ...credentialsFor(provider, baseURL), ...(request.headers ?? {}) },
     body: request.form,
     ...(request.signal ? { signal: request.signal } : {}),
   })
@@ -189,7 +206,7 @@ export async function providerUpload<T = unknown>(
 
 /** A raw GET whose body is bytes, not JSON (file content, batch output). */
 export async function providerDownload(
-  provider: Pick<ResolvedProvider, "protocol" | "apiKey" | "headers" | "baseURL">,
+  provider: RequestingProvider,
   request: Omit<ProviderHttpRequest, "body" | "method">
 ): Promise<{ bytes: Uint8Array; mimeType?: string }> {
   const baseURL = restBaseOf(provider, request.baseURL)
@@ -203,7 +220,7 @@ export async function providerDownload(
   const doFetch = request.fetchImpl ?? proxyFetch
   const response = await doFetch(joinUrl(baseURL, request.path), {
     method: "GET",
-    headers: { ...authHeaders(provider), ...(request.headers ?? {}) },
+    headers: { ...credentialsFor(provider, baseURL), ...(request.headers ?? {}) },
     ...(request.signal ? { signal: request.signal } : {}),
   })
   if (!response.ok) {

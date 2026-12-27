@@ -18,6 +18,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store"
 import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
 import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 import { ccswitchApiKeyEnv } from "@/lib/ai/providers/ccswitch-relay-env"
+import { getActiveCredential } from "@cognia/provider-core/providers/completeness"
 import { claudeCodeBaseURL } from "@cognia/provider-types/provider-protocol"
 import type {
   AppSettings,
@@ -122,14 +123,15 @@ function claudeCodeKeyEnv(
 /**
  * The Anthropic key saved under Settings → Providers, for a person with an API
  * key and no Claude subscription. Taken only when no account was chosen and
- * none is active, after a CC Switch relay. `null` when the provider is off or
- * has no key of its own.
+ * none is active, after a CC Switch relay. The key is the one a direct call
+ * would use, so a pooled row rotates here too. `null` when the provider is off
+ * or has no key of its own.
  */
 export function anthropicProviderKeyEnv(
   settings: Pick<AppSettings, "providerSettings"> | null | undefined
 ): Record<string, string> | null {
   const config = settings?.providerSettings?.anthropic
-  const apiKey = config?.enabled === false ? undefined : config?.apiKey?.trim()
+  const apiKey = config?.enabled === false ? "" : getActiveCredential(config)
   if (!apiKey) return null
   return claudeCodeKeyEnv(apiKey, config?.baseURL, config?.customHeaders)
 }

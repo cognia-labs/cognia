@@ -114,6 +114,33 @@ describe("judgeDifficulty", () => {
     expect(complete).toHaveBeenCalledTimes(1)
   })
 
+  it("never answers one judge with another's verdict", async () => {
+    const from = (model: string, reply: string) => {
+      const complete = jest.fn(async () => reply)
+      return { complete, client: { ...client(complete), provider: "p", model } }
+    }
+    const first = from("a", '{"tier":"fast"}')
+    const second = from("b", '{"tier":"powerful"}')
+    expect(await judgeDifficulty(first.client, { promptText: "same" })).toEqual({ tier: "fast" })
+    expect(await judgeDifficulty(second.client, { promptText: "same" })).toEqual({
+      tier: "powerful",
+    })
+    expect(second.complete).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ["an error", async () => Promise.reject(new Error("401"))],
+    ["a reply it cannot read", async () => "it depends"],
+  ])("asks again after %s", async (_name, fail) => {
+    const complete = jest
+      .fn<Promise<string>, []>()
+      .mockImplementationOnce(fail)
+      .mockResolvedValue('{"tier":"balanced"}')
+    const judge = client(complete)
+    expect(await judgeDifficulty(judge, { promptText: "again" })).toBeNull()
+    expect(await judgeDifficulty(judge, { promptText: "again" })).toEqual({ tier: "balanced" })
+  })
+
   it("records prompt resolution only on actual model calls, not cache hits or PII aborts (T07)", async () => {
     __resetPromptResolutionsForTests()
     const complete = jest.fn(async () => '{"tier":"fast"}')

@@ -27,6 +27,7 @@ import {
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import type { approveTool } from "@/lib/ai/agent/execution/sidecar-client"
 import type { ClaudeEvent, PermissionRequestEvent } from "@cognia/agent-config-types"
+import { PLUGIN_INTERCEPTOR_REFUSED } from "@cognia/agent-config-types/plugin-interception"
 import {
   registerChatMiddleware,
   __resetChatMiddlewareRegistryForTesting,
@@ -40,6 +41,17 @@ import {
   __resetChatMiddlewareFlagForTesting,
 } from "@/lib/plugin/messaging/chat-middleware/feature-flag"
 import { getExecutionBroker, __resetExecutionBrokerForTesting } from "@/lib/execution/broker"
+import { isTurnOutcomeClaimed } from "@/lib/usage/claimed-turn-usage"
+
+const beginProviderAttemptMock = jest.fn()
+const attemptMock = { succeeded: jest.fn(), failed: jest.fn() }
+jest.mock("@/lib/claude/provider-telemetry", () => ({
+  ...jest.requireActual("@/lib/claude/provider-telemetry"),
+  beginProviderAttempt: (...args: unknown[]) => {
+    beginProviderAttemptMock(...args)
+    return attemptMock
+  },
+}))
 
 // ── Mock the IPC layer the wrapper depends on ─────────────────────────────
 // `onClaudeMessage` returns the unlistener; we capture the handler so the
@@ -111,6 +123,9 @@ beforeEach(() => {
   __resetApprovalRegistryForTesting()
   __resetCapturedTurnsForTesting()
   captured = null
+  beginProviderAttemptMock.mockClear()
+  attemptMock.succeeded.mockClear()
+  attemptMock.failed.mockClear()
   preToolUseMock.mockReset().mockResolvedValue({ action: "allow" })
   postToolUseMock.mockReset().mockResolvedValue({})
   // A cancelled pre-send case can leave a one-shot implementation unused.
@@ -203,6 +218,88 @@ const sessionEnded = (opts?: {
         session_id: SESSION,
       }
     : undefined,
+})
+
+describe("the outcome of a captured turn's provider", () => {
+  const options = {
+    provider: "openai",
+    model: "gpt-4o",
+    turnId: "turn-outcome",
+    traceId: "trace-1",
+    spanId: "span-1",
+  }
+
+  it("is recorded once under the deployment that was asked, and claimed before the send", async () => {
+    let claimedAtSend = false
+    sendPromptMock.mockImplementationOnce(async () => {
+      claimedAtSend = isTurnOutcomeClaimed(SESSION, "turn-outcome")
+    })
+    const promise = runAndCaptureAssistantReply(SESSION, "hi", options, {
+      timeoutMs: 1_000,
+      execution: { kind: "connector", label: "bot" },
+    })
+    await flushUntilSubscribed()
+    await flushMicrotasks()
+    fire(assistantEvent("done"))
+    fire(sessionEnded({ resultText: "done" }))
+    await promise
+
+    // The chat runtime sees the same events and leaves a claimed turn alone.
+    expect(claimedAtSend).toBe(true)
+    expect(beginProviderAttemptMock).toHaveBeenCalledTimes(1)
+    expect(beginProviderAttemptMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: "openai",
+        modelId: "gpt-4o",
+        sessionId: SESSION,
+        traceId: "trace-1",
+        parentSpanId: "span-1",
+        surface: "connector",
+      })
+    )
+    expect(attemptMock.succeeded).toHaveBeenCalledTimes(1)
+    expect(attemptMock.failed).not.toHaveBeenCalled()
+  })
+
+  it("says what the provider failed with", async () => {
+    const promise = runAndCaptureAssistantReply(SESSION, "hi", options, { timeoutMs: 1_000 })
+    promise.catch(() => {})
+    await flushUntilSubscribed()
+    await flushMicrotasks()
+    fire(sessionEnded({ error: "upstream unavailable", httpStatus: 503 }))
+    await expect(promise).rejects.toThrow("upstream unavailable")
+
+    expect(attemptMock.succeeded).not.toHaveBeenCalled()
+    expect(attemptMock.failed).toHaveBeenCalledTimes(1)
+    expect(attemptMock.failed).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "provider", errorClass: "server-error", httpStatus: 503 })
+    )
+  })
+
+  it("holds neither a stop nor a plugin's refusal against the provider", async () => {
+    const abort = new AbortController()
+    const stopped = runAndCaptureAssistantReply(SESSION, "hi", options, {
+      timeoutMs: 1_000,
+      signal: abort.signal,
+    })
+    stopped.catch(() => {})
+    await flushUntilSubscribed()
+    await flushMicrotasks()
+    abort.abort()
+    fire(sessionEnded({}))
+    await expect(stopped).rejects.toMatchObject({ code: "aborted" })
+    expect(attemptMock.failed).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "ended" }))
+
+    captured = null
+    const refused = runAndCaptureAssistantReply(SESSION, "hi", options, { timeoutMs: 1_000 })
+    refused.catch(() => {})
+    await flushUntilSubscribed()
+    await flushMicrotasks()
+    fire(sessionEnded({ error: "blocked", code: PLUGIN_INTERCEPTOR_REFUSED }))
+    await expect(refused).rejects.toMatchObject({ code: "policy_refused" })
+    expect(attemptMock.failed).toHaveBeenCalledTimes(2)
+    expect(attemptMock.failed).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "ended" }))
+  })
 })
 
 describe("runAndCaptureAssistantReply", () => {
@@ -4145,6 +4242,28 @@ describe("runAndCaptureAssistantReply — execution broker admission", () => {
     fire(sessionEnded())
     await promise
     expect(broker.countRunning()).toBe(0)
+  })
+
+  it("runs in the place of the chat that waits for it when the provider allows one turn", async () => {
+    const broker = getExecutionBroker()
+    const lane = { providerId: "openai", providerLimit: 1 }
+    const chat = await broker.acquire({ kind: "chat", label: "chat", sessionId: "chat", ...lane })
+    const child = broker.waitFor("chat", () =>
+      runAndCaptureAssistantReply(
+        SESSION,
+        "hi",
+        { provider: "openai", providerConcurrencyLimit: 1 },
+        { timeoutMs: 1_000, execution: { kind: "subagent", calledFrom: "chat" } }
+      )
+    )
+    await flushUntilSubscribed()
+    await flushMicrotasks()
+    expect(broker.countRunning()).toBe(2)
+    fire(assistantEvent("done"))
+    fire(sessionEnded())
+    expect((await child).text).toBe("done")
+    chat.release("ok")
+    expect(broker.providerPermitsInUse("openai")).toBe(0)
   })
 
   it("bypasses admission when execution.skip is set", async () => {

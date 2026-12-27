@@ -41,3 +41,13 @@ export class ProviderResolutionError extends Error {
     this.providerId = failure.providerId
   }
 }
+
+/** Nothing names a model, and choosing between the ready providers is the user's. */
+export function modelNotChosenError(): ProviderResolutionError {
+  return new ProviderResolutionError({
+    reason:
+      "No model is chosen. Choose one for this conversation, or set a default in Settings → Providers.",
+    code: "no_candidates",
+    nextAction: "select_default_model",
+  })
+}

@@ -1,12 +1,32 @@
 import { getAllProviders, type ModelConfig } from "@cognia/provider-types/provider"
-import type { AppSettings, SendOptions } from "@cognia/agent-config-types"
+import type { BedrockConnectionSettings } from "@cognia/provider-types/bedrock"
+import type { ModelMappingParameterDefaults } from "@cognia/provider-types/model-mapping"
+import type {
+  AppSettings,
+  BuiltinEngine,
+  Character,
+  ChatSession,
+  SendOptions,
+} from "@cognia/agent-config-types"
 import {
   createProviderSettingsSnapshot,
   resolveFeatureProvider,
 } from "@/lib/ai/provider-resolution"
-import { buildModelInferenceParams } from "@cognia/provider-core/providers/inference-params"
+import {
+  buildModelInferenceParams,
+  providerConcurrencyLimit,
+} from "@cognia/provider-core/providers/inference-params"
 import { getSchemaForProvider } from "@cognia/provider-core/providers/provider-parameter-schemas"
-import { recordKeyUse, selectApiKey } from "@cognia/provider-core/providers/api-key-rotation"
+import {
+  recordKeyUse,
+  selectApiKey,
+  type ApiKeySelection,
+} from "@cognia/provider-core/providers/api-key-rotation"
+import { resolveEffectiveBaseURL } from "@cognia/provider-core/providers/completeness"
+import {
+  isVendorEndpoint,
+  sameEndpointOrigin,
+} from "@cognia/provider-core/providers/endpoint-origin"
 import { resolveOpencodeVaultCredential } from "@/lib/subscription/opencode/chat-bridge"
 import { resolveCommandcodeVaultCredential } from "@/lib/subscription/commandcode/chat-bridge"
 import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
@@ -24,7 +44,6 @@ import {
 } from "@/lib/ai/model-options"
 import { getModelContextWindow } from "@/lib/usage/context-usage"
 import { DEFAULT_COMPRESSION_SETTINGS } from "@cognia/agent-config-types/compression"
-import { allowsHostSealedProviderEndpoint } from "@/lib/host-secrets/provider-key-store"
 import { hasOwnKey, isRemoteHostKeyedProvider } from "@/lib/host-secrets/remote-host-keys"
 import {
   EFFORT_TO_BUDGET,
@@ -281,6 +300,39 @@ export function buildProviderAttemptModelParams(
     : params
 }
 
+/**
+ * An alias's own parameters over the provider's. Claude Code takes no sampling
+ * parameters, and a model that has none is not given them.
+ */
+export function applyParameterDefaults(
+  params: SendOptions["modelParams"],
+  defaults: ModelMappingParameterDefaults | undefined,
+  target: { providerId: string; modelId: string; settings: AppSettings; engine?: BuiltinEngine }
+): SendOptions["modelParams"] {
+  if (!defaults) return params
+  const { providerId, modelId, settings, engine } = target
+  const samples =
+    engine !== "claude-agent-sdk" &&
+    claude55CapabilitiesForModel(modelId)?.supportsSampling !== false &&
+    resolveModelMeta(providerId, modelId, settings.providerSettings, settings.customProviders)
+      .supportsTemperature !== false
+  const { maxTokens, ...sampling } = defaults
+  const next = {
+    ...params,
+    ...(samples
+      ? Object.fromEntries(
+          Object.entries(sampling).filter(
+            ([, value]) => typeof value === "number" && Number.isFinite(value)
+          )
+        )
+      : {}),
+    ...(typeof maxTokens === "number" && maxTokens > 0
+      ? { maxOutputTokens: Math.min(maxTokens, params?.maxOutputTokens ?? Infinity) }
+      : {}),
+  }
+  return Object.keys(next).length > 0 ? next : params
+}
+
 async function resolveProtocolAdapterSpec(
   protocol: string
 ): Promise<SendOptions["protocolAdapterSpec"] | undefined> {
@@ -299,22 +351,35 @@ async function resolveProtocolAdapterSpec(
   return adapterDef.spec
 }
 
+/** Counted on the row as it is when the write runs: turns overlap, and the pool may be edited. */
 async function persistRotation(
   providerId: string,
   isCustomProvider: boolean,
-  persisted: NonNullable<ReturnType<typeof recordKeyUse>>
+  selection: ApiKeySelection
 ): Promise<void> {
   try {
     const { useSettingsStore } = await import("@/stores/settings")
     const store = useSettingsStore.getState()
     if (isCustomProvider) {
-      await store.updateCustomProvider(providerId, persisted)
+      await store.updateCustomProvider(providerId, (row) => recordKeyUse(row, selection))
     } else {
-      await store.setProviderConfig(providerId, persisted)
+      await store.setProviderConfig(providerId, (row) => recordKeyUse(row, selection))
     }
   } catch (error) {
     console.warn("api key rotation advance persist failed", error)
   }
+}
+
+/** Whether the conversation or its agent names this account, which then goes before a saved key. */
+export function isNamedAccount(
+  accountId: string | null,
+  session: Pick<ChatSession, "accountId"> | null | undefined,
+  character: Pick<Character, "accountIdOverride"> | null | undefined
+): boolean {
+  return (
+    Boolean(accountId) &&
+    (accountId === session?.accountId || accountId === character?.accountIdOverride)
+  )
 }
 
 /** Resolve the account-bound transport without mutating manual API settings. */
@@ -328,6 +393,7 @@ export async function resolveSubscriptionProviderCredential(
   headers?: Record<string, string>
   protocol?: string
   apiFlavor?: "chat" | "responses"
+  plan?: true
 } | null> {
   const definition = getSubscriptionProvider(providerId, appSettings.customProviders)
   const accountProvider = definition?.id
@@ -348,8 +414,16 @@ export async function resolveSubscriptionProviderCredential(
   const config =
     appSettings.providerSettings?.[providerId] ??
     appSettings.customProviders?.find((provider) => provider.id === providerId)
+  // The account's key goes to the account's address, and the row's headers,
+  // entered for the row's, only join it when that is the same server.
   const headers = {
-    ...(definition?.billingMode === "subscription" ? {} : config?.customHeaders),
+    ...(definition?.billingMode !== "subscription" &&
+    sameEndpointOrigin(
+      credential.baseURL,
+      resolveEffectiveBaseURL(providerId, config) ?? definition?.baseUrl
+    )
+      ? config?.customHeaders
+      : {}),
     ...credential.headers,
   }
   return {
@@ -360,10 +434,23 @@ export async function resolveSubscriptionProviderCredential(
     ...(definition?.protocol === "openai" && definition.apiFlavor
       ? { apiFlavor: definition.apiFlavor }
       : {}),
-    baseURL: isOpencodeChatProviderId(providerId)
-      ? config?.baseURL?.trim() || credential.baseURL
-      : credential.baseURL,
     ...(Object.keys(headers).length ? { headers } : {}),
+    ...(definition?.billingMode === "subscription" ? { plan: true as const } : {}),
+  }
+}
+
+/** The Bedrock part of a request's credentials. */
+export function bedrockCredentials(bedrock: BedrockConnectionSettings | undefined) {
+  if (!bedrock) return {}
+  return {
+    bedrockAuthMode: bedrock.authMode,
+    region: bedrock.region,
+    accessKeyId: bedrock.accessKeyId,
+    secretAccessKey: bedrock.secretAccessKey,
+    sessionToken: bedrock.sessionToken,
+    profile: bedrock.profile,
+    roleArn: bedrock.roleArn,
+    roleSessionName: bedrock.roleSessionName,
   }
 }
 
@@ -403,7 +490,7 @@ export async function resolveProviderAttemptOptions(
   const hostKeyed =
     isRemoteHostKeyedProvider(providerId) &&
     !hasOwnKey(localProviderConfig) &&
-    allowsHostSealedProviderEndpoint(providerId, localProviderConfig?.baseURL) &&
+    isVendorEndpoint(providerId, localProviderConfig?.baseURL) &&
     !appSettings.customProviders?.some((provider) => provider.id === providerId) &&
     !preferSubscriptionAccount
   const resolvableProviderSettings = hostKeyed
@@ -438,6 +525,8 @@ export async function resolveProviderAttemptOptions(
     appSettings.customProviders?.find((provider) => provider.id === providerId)
   const buildAttemptModelParams = (modelId?: string) =>
     buildProviderAttemptModelParams(providerId, selectedModelId ?? modelId, appSettings)
+  const concurrentLimit = providerConcurrencyLimit(providerConfig?.connectionParams)
+  const concurrency = concurrentLimit ? { concurrentLimit } : {}
 
   if (resolution.kind === "resolved") {
     const providerCredentials: NonNullable<SendOptions["providerCredentials"]> = {
@@ -453,25 +542,14 @@ export async function resolveProviderAttemptOptions(
         : resolution.apiFlavor
           ? { apiFlavor: resolution.apiFlavor }
           : {}),
-      ...(resolution.bedrock
-        ? {
-            bedrockAuthMode: resolution.bedrock.authMode,
-            region: resolution.bedrock.region,
-            accessKeyId: resolution.bedrock.accessKeyId,
-            secretAccessKey: resolution.bedrock.secretAccessKey,
-            sessionToken: resolution.bedrock.sessionToken,
-            profile: resolution.bedrock.profile,
-            roleArn: resolution.bedrock.roleArn,
-            roleSessionName: resolution.bedrock.roleSessionName,
-          }
-        : {}),
+      ...bedrockCredentials(resolution.bedrock),
     }
     // Parameters tab → AI SDK call options, including the provider-specific
     // knobs projected through the provider's parameter schema (`providerOptions`).
     const modelParams = buildAttemptModelParams(resolution.model)
     // Static transport headers from the settings UI (`customHeaders`) — the
-    // resolver already folded them into `resolution.headers`. Vault-issued
-    // relay headers (Codex) are merged on top below and win on collision.
+    // resolver already folded them into `resolution.headers`. An account brings
+    // its own set below.
     if (resolution.headers) providerCredentials.headers = { ...resolution.headers }
 
     if (hostKeyed) {
@@ -483,15 +561,15 @@ export async function resolveProviderAttemptOptions(
         ),
         ...(modelParams ? { modelParams } : {}),
         ...(resolution.model ? { defaultModel: resolution.model } : {}),
+        ...concurrency,
       }
     }
 
     if (providerConfig?.apiKeyRotationEnabled && !preferSubscriptionAccount) {
       const selection = selectApiKey(providerConfig)
       if (selection.apiKey) providerCredentials.apiKey = selection.apiKey
-      const persisted = recordKeyUse(providerConfig, selection)
-      if (persisted) {
-        void persistRotation(providerId, resolution.isCustomProvider, persisted)
+      if (selection.index !== undefined) {
+        void persistRotation(providerId, resolution.isCustomProvider, selection)
       }
     }
     if ((!resolution.apiKey || preferSubscriptionAccount) && hasApiSubscription) {
@@ -513,15 +591,9 @@ export async function resolveProviderAttemptOptions(
         providerCredentials.baseURL = vaultCredential.baseURL
         if (vaultCredential.protocol) providerCredentials.protocol = vaultCredential.protocol
         if (vaultCredential.apiFlavor) providerCredentials.apiFlavor = vaultCredential.apiFlavor
-        if (subscriptionDefinition?.billingMode === "subscription") {
-          delete providerCredentials.headers
-        }
-        if (vaultCredential.headers) {
-          providerCredentials.headers = {
-            ...providerCredentials.headers,
-            ...vaultCredential.headers,
-          }
-        }
+        if (vaultCredential.headers) providerCredentials.headers = vaultCredential.headers
+        else delete providerCredentials.headers
+        if (vaultCredential.plan) providerCredentials.plan = true
       }
     }
 
@@ -532,11 +604,7 @@ export async function resolveProviderAttemptOptions(
       ),
       ...(modelParams ? { modelParams } : {}),
       ...(resolution.model ? { defaultModel: resolution.model } : {}),
-      ...(typeof providerConfig?.connectionParams?.concurrentLimit === "number" &&
-      Number.isFinite(providerConfig.connectionParams.concurrentLimit) &&
-      providerConfig.connectionParams.concurrentLimit > 0
-        ? { concurrentLimit: Math.floor(providerConfig.connectionParams.concurrentLimit) }
-        : {}),
+      ...concurrency,
     }
   }
 
@@ -557,6 +625,7 @@ export async function resolveProviderAttemptOptions(
         },
         defaultModel,
         ...(modelParams ? { modelParams } : {}),
+        ...concurrency,
       }
     }
   }

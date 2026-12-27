@@ -36,6 +36,7 @@ import {
 import type { PluginSubagentDispatchResult } from "@cognia/plugin-contract/types/plugin/plugin-agent-sdk"
 import { startToolExecutionRun } from "@/lib/execution/acting-authority"
 import { getExecutionRun } from "@/lib/db/execution-runs"
+import { getExecutionBroker } from "@/lib/execution/broker"
 
 // These routing tests have no browser database. Real journal/identity/Lark
 // behavior is exercised by dispatch-run.identity.test.ts.
@@ -392,6 +393,38 @@ describe("runDispatchAgentTool — call modes", () => {
       args: { collect: runId },
     })
     expect(collected).toContain("late result")
+  })
+
+  it.each([
+    ["until it is done", {}, "late result"],
+    ["for a moment, which is only a look", { timeoutMs: 5 }, "still running"],
+  ])("lends the turn's place to an agent it collects %s", async (_wait, window, answer) => {
+    const broker = getExecutionBroker()
+    const lane = { label: "leg", providerId: "p", providerLimit: 1 }
+    const chat = await broker.acquire({ kind: "chat", sessionId: "chat-1", ...lane })
+    mockDispatch.mockImplementation(async (_target, _prompt, options) => {
+      const dispatchRunId = options?._approvalRoute?.runId
+      const lease = await broker.acquire({
+        kind: "subagent",
+        sessionId: "child-1",
+        dispatchRunId,
+        ...lane,
+      })
+      lease.release("ok")
+      return ok("late result", dispatchRunId)
+    })
+    const started = await runDispatchAgentTool({
+      sessionId: "chat-1",
+      args: { subagentId: "coder", prompt: "long", background: true },
+    })
+    await waitFor(() => broker.list().some((leg) => leg.state === "queued"))
+    const collect = started.match(/runId: ([\w-]+)/)![1]
+    const collected = await runDispatchAgentTool({
+      sessionId: "chat-1",
+      args: { collect, ...window },
+    })
+    expect(collected).toContain(answer)
+    chat.release("ok")
   })
 
   it("threads a cancellable abort signal into background dispatches", async () => {

@@ -36,19 +36,37 @@ describe("provider http helper", () => {
 
   it("returns parsed JSON and maps a non-2xx to a typed failure", async () => {
     const ok = await providerRequest(
-      { protocol: "openai", apiKey: "k", baseURL: "https://a/v1", headers: undefined },
+      {
+        providerId: "acme",
+        protocol: "openai",
+        apiKey: "k",
+        baseURL: "https://a/v1",
+        headers: undefined,
+      },
       { path: "models", fetchImpl: async () => new Response('{"data":[]}', { status: 200 }) }
     )
     expect(ok.json).toEqual({ data: [] })
     await expect(
       providerRequest(
-        { protocol: "openai", apiKey: "k", baseURL: "https://a/v1", headers: undefined },
+        {
+          providerId: "acme",
+          protocol: "openai",
+          apiKey: "k",
+          baseURL: "https://a/v1",
+          headers: undefined,
+        },
         { path: "models", fetchImpl: async () => new Response("nope", { status: 429 }) }
       )
     ).rejects.toMatchObject({ failure: { code: "rate-limited", retryable: true } })
     await expect(
       providerRequest(
-        { protocol: "openai", apiKey: "k", baseURL: undefined, headers: undefined },
+        {
+          providerId: "acme",
+          protocol: "openai",
+          apiKey: "k",
+          baseURL: undefined,
+          headers: undefined,
+        },
         { path: "models" }
       )
     ).rejects.toBeInstanceOf(ProviderOperationFailureError)
@@ -80,7 +98,7 @@ describe("provider http helper", () => {
       )
       for (const path of ["models", "messages"]) {
         await providerRequest(
-          { protocol: "anthropic", baseURL, apiKey: "test-key" },
+          { providerId: "acme", protocol: "anthropic", baseURL, apiKey: "test-key" },
           { path, fetchImpl }
         )
       }
@@ -99,6 +117,7 @@ describe("provider http helper", () => {
 
   it("uploads multipart without forcing a content type and downloads raw bytes", async () => {
     const provider = {
+      providerId: "acme",
       protocol: "openai" as const,
       apiKey: "k",
       baseURL: "https://a/v1",
@@ -142,7 +161,13 @@ describe("provider http helper", () => {
   it("sends a pre-encoded raw body with its own content type", async () => {
     const seen: RequestInit[] = []
     await providerRequest(
-      { protocol: "google", apiKey: "k", baseURL: "https://g/v1beta", headers: undefined },
+      {
+        providerId: "acme",
+        protocol: "google",
+        apiKey: "k",
+        baseURL: "https://g/v1beta",
+        headers: undefined,
+      },
       {
         baseURL: "https://g",
         path: "upload/v1beta/files",
@@ -158,5 +183,30 @@ describe("provider http helper", () => {
     expect((seen[0].headers as Record<string, string>)["content-type"]).toBe(
       "multipart/related; boundary=x"
     )
+  })
+
+  it("sends the key to the provider's own server only, wherever an answer points", async () => {
+    const keyAt = async (row: { providerId: string; baseURL?: string }, uri: string) => {
+      let headers: HeadersInit | undefined
+      await providerDownload(
+        { protocol: "google", apiKey: "k", headers: { "x-corp": "c" }, baseURL: undefined, ...row },
+        {
+          baseURL: uri,
+          path: "",
+          fetchImpl: async (_url, init) => {
+            headers = init?.headers
+            return new Response("bytes")
+          },
+        }
+      )
+      return headers
+    }
+    const google = "https://generativelanguage.googleapis.com/v1beta/files/x:download"
+    const own = { "x-goog-api-key": "k", "x-corp": "c" }
+    expect(await keyAt({ providerId: "google" }, google)).toEqual(own)
+    const relay = { providerId: "google", baseURL: "https://relay.example/v1beta" }
+    expect(await keyAt(relay, "https://relay.example/files/x")).toEqual(own)
+    expect(await keyAt(relay, google)).toEqual({})
+    expect(await keyAt({ providerId: "google" }, "https://storage.example/x")).toEqual({})
   })
 })

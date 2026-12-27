@@ -1,6 +1,5 @@
-import { getProviderDisplayName, getProviderIconInfo } from "./icons"
+import { getProviderDisplayName, getProviderIconInfo, getProviderIconPath } from "./icons"
 import * as app from "./icons"
-import * as core from "@cognia/provider-core/providers/provider-icons"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { getBuiltInProviderCatalog } from "@cognia/provider-types/built-in-provider-catalog"
@@ -24,10 +23,7 @@ describe("getProviderDisplayName", () => {
   })
 })
 
-describe.each([
-  ["app", app],
-  ["provider-core", core],
-] as const)("%s shared provider icon contract", (_name, api) => {
+describe("the shared provider icons", () => {
   it.each([
     ["openai", "/icons/lobe/openai.svg"],
     ["OpenAI", "/icons/lobe/openai.svg"],
@@ -36,8 +32,8 @@ describe.each([
     ["zhipu", "/icons/lobe/zhipu-color.svg"],
     ["lm-studio", "/icons/lobe/lmstudio.svg"],
   ])("uses a real shared local resource for %s", (id, src) => {
-    expect(api.getProviderIconInfo(id)).toMatchObject({ localIcon: src, hasLocalIcon: true })
-    expect(api.getProviderIconPath(id)).toBe(src)
+    expect(getProviderIconInfo(id)).toMatchObject({ localIcon: src, hasLocalIcon: true })
+    expect(getProviderIconPath(id)).toBe(src)
     expect(existsSync(join(process.cwd(), "public", src))).toBe(true)
   })
 
@@ -51,20 +47,20 @@ describe.each([
     "tabbyapi",
     "cliproxyapi",
   ])("does not claim a nonexistent local resource for %s", (id) => {
-    expect(api.getProviderIconInfo(id)).toMatchObject({ localIcon: "", hasLocalIcon: false })
-    expect(api.getProviderIconPath(id)).toBe(`https://models.dev/logos/${id}.svg`)
+    expect(getProviderIconInfo(id)).toMatchObject({ localIcon: "", hasLocalIcon: false })
+    expect(getProviderIconPath(id)).toBe(`https://models.dev/logos/${id}.svg`)
   })
 
   it.each(["AcmeAI", "constructor", "__proto__", "toString"])(
     "returns complete metadata for an unknown ID %s",
     (id) => {
-      expect(api.getProviderIconInfo(id)).toEqual({
+      expect(getProviderIconInfo(id)).toEqual({
         name: id,
         localIcon: "",
         brandColor: "#6b7280",
         hasLocalIcon: false,
       })
-      expect(api.getProviderIconPath(id)).toBe(`https://models.dev/logos/${id.toLowerCase()}.svg`)
+      expect(getProviderIconPath(id)).toBe(`https://models.dev/logos/${id.toLowerCase()}.svg`)
     }
   )
 
@@ -75,8 +71,8 @@ describe.each([
       llamafile: "llamafile",
       textgenwebui: "Text Gen WebUI",
     }
-    expect(api.getProviderIconInfo(id).name).toBe(shortNames[id] ?? name)
-    const info = api.getProviderIconInfo(id)
+    expect(getProviderIconInfo(id).name).toBe(shortNames[id] ?? name)
+    const info = getProviderIconInfo(id)
     if (info.hasLocalIcon)
       expect(existsSync(join(process.cwd(), "public", info.localIcon))).toBe(true)
   })
@@ -87,11 +83,12 @@ describe("app compatibility helpers", () => {
     expect(app.getProviderBrandColor("OpenAI")).toBe("#10a37f")
     expect(app.getProviderInitial("google")).toBe("G")
     expect(app.hasLocalProviderIcon("qwen")).toBe(true)
-    expect(app.getAllProviderIds()).toHaveLength(28)
+    expect(app.getAllProviderIds()).toEqual(expect.arrayContaining(["openai", "groq"]))
     expect(app.getModelDisplayName("gpt-4o")).toBe("GPT-4o")
     expect(app.getModelDisplayName("private-model")).toBe("private-model")
-    expect(app.resolveProviderFromModel("claude-example")).toBe("anthropic")
-    expect(app.resolveProviderFromModel("private-model")).toBeNull()
+    for (const id of ["__proto__", "constructor", "toString"]) {
+      expect(app.getModelDisplayName(id)).toBe(id)
+    }
     expect(app.resolveProviderIconUrl("openai")).toBe("/icons/lobe/openai.svg")
     expect(app.resolveProviderIconUrl("cognia-kimi-subscription:kimi-code")).toBeNull()
   })

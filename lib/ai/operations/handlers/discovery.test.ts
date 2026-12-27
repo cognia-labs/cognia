@@ -42,6 +42,8 @@ const persistence = (
   }
 ).providerOperationPersistence
 
+import { builtInProviderSurfaceFacts } from "@cognia/provider-core/operations/capability-matrix"
+import { getBuiltInProviderCatalog } from "@cognia/provider-types/built-in-provider-catalog"
 import { modelsGetOutput, modelsListOutput } from "@cognia/provider-types"
 import type { ResolvedProvider } from "@/lib/ai/provider-consumption"
 
@@ -51,6 +53,7 @@ import {
   DISCOVERY_HANDLERS,
   dominantSourceOf,
   listProviderModels,
+  fetchProviderListing,
   getProviderModel,
   modelsGetHandler,
 } from "./discovery"
@@ -85,13 +88,14 @@ describe("models.list", () => {
   it("layers the live openai-compatible listing over the catalog for a vendor with a models endpoint", async () => {
     discovery.discoverOpenAICompatibleModels.mockResolvedValueOnce([{ id: "live-1", name: "Live" }])
     const output = await listProviderModels({
-      provider: resolved("groq", "openai"),
+      provider: resolved("groq", "openai", { headers: { "X-Tenant": "acme" } }),
       settings,
       now: 5,
     })
     expect(discovery.discoverOpenAICompatibleModels).toHaveBeenCalledWith({
       baseURL: "https://host.example/v1",
       apiKey: "k",
+      customHeaders: { "X-Tenant": "acme" },
     })
     expect(modelsListOutput.parse(output)).toMatchObject({
       source: "remote-discovered",
@@ -117,12 +121,25 @@ describe("models.list", () => {
   it("uses the vendor lister before the protocol one", async () => {
     discovery.discoverOpenRouterModels.mockResolvedValueOnce([{ id: "or/x" }])
     const output = await listProviderModels({
-      provider: resolved("openrouter", "openai"),
+      provider: resolved("openrouter", "openai", { baseURL: "https://openrouter.ai/api/v1" }),
       settings,
     })
     expect(discovery.discoverOpenRouterModels).toHaveBeenCalledWith("k")
     expect(discovery.discoverOpenAICompatibleModels).not.toHaveBeenCalled()
     expect(output.models.map((model) => model.id)).toContain("or/x")
+  })
+
+  it("asks a relay for its own list and keeps the relay's key from OpenRouter", async () => {
+    discovery.discoverOpenAICompatibleModels.mockResolvedValueOnce([{ id: "relay/x" }])
+    const output = await listProviderModels({
+      provider: resolved("openrouter", "openai", { baseURL: "https://relay.example/v1" }),
+      settings,
+    })
+    expect(discovery.discoverOpenRouterModels).not.toHaveBeenCalled()
+    expect(discovery.discoverOpenAICompatibleModels).toHaveBeenCalledWith(
+      expect.objectContaining({ baseURL: "https://relay.example/v1", apiKey: "k" })
+    )
+    expect(output.models.map((model) => model.id)).toContain("relay/x")
   })
 
   it("lists anthropic and google over their own wires", async () => {
@@ -684,5 +701,62 @@ describe("models.list", () => {
       })
     ).rejects.toThrow("invalid model API")
     expect(http.providerRequest).not.toHaveBeenCalled()
+  })
+})
+
+describe("fetchProviderListing", () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    subscriptions.getSubscriptionProvider.mockReturnValue(undefined)
+  })
+
+  it("returns what the vendor lists and nothing from the catalogs", async () => {
+    discovery.discoverOpenAICompatibleModels.mockResolvedValue([{ id: "private-model" }])
+    await expect(
+      fetchProviderListing({ provider: resolved("openai", "openai"), settings })
+    ).resolves.toEqual([{ id: "private-model" }])
+  })
+
+  it("asks a vendor whose address only its SDK knows", async () => {
+    discovery.discoverOpenAICompatibleModels.mockResolvedValue([])
+    for (const [id, baseURL] of [
+      ["openai", "https://api.openai.com/v1"],
+      ["mistral", "https://api.mistral.ai/v1"],
+    ]) {
+      await fetchProviderListing({
+        provider: resolved(id, "openai", { baseURL: undefined }),
+        settings,
+      })
+      expect(discovery.discoverOpenAICompatibleModels).toHaveBeenLastCalledWith(
+        expect.objectContaining({ baseURL })
+      )
+    }
+  })
+
+  it("is undefined for a provider that publishes no list", async () => {
+    const unlisted = getBuiltInProviderCatalog().find(
+      (entry) =>
+        entry.protocol === "anthropic" && !builtInProviderSurfaceFacts(entry).modelsEndpoint
+    )!
+    await expect(
+      fetchProviderListing({ provider: resolved(unlisted.id, "anthropic"), settings })
+    ).resolves.toBeUndefined()
+    expect(http.providerRequest).not.toHaveBeenCalled()
+  })
+
+  it("claims no capability Google or Bedrock did not state", async () => {
+    http.providerRequest.mockResolvedValue({
+      json: { models: [{ name: "models/g", supportedGenerationMethods: ["generateContent"] }] },
+    })
+    featureCall.discoverBedrockModelsViaSidecar.mockResolvedValue([{ id: "b" }])
+    for (const [id, protocol] of [
+      ["google", "google"],
+      ["bedrock", "bedrock"],
+    ] as const) {
+      const [model] = (await fetchProviderListing({ provider: resolved(id, protocol), settings }))!
+      expect(model.supportsTools).toBeUndefined()
+      expect(model.supportsVision).toBeUndefined()
+      expect(model.supportsStreaming).toBeUndefined()
+    }
   })
 })

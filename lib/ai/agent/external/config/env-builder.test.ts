@@ -95,6 +95,27 @@ describe("buildAgentEnv — codex preset", () => {
     })
   })
 
+  it("tells the ACP adapter which address a relay account's key is for", async () => {
+    const relay = snapshot([
+      ["OPENAI_API_KEY", "sk-relay"],
+      ["OPENAI_BASE_URL", "https://relay.example/v1"],
+    ])
+    mGetActive.mockResolvedValue(relay)
+    const env = await buildAgentEnv(codexConfig())
+    expect(JSON.parse(env.CODEX_CONFIG)).toEqual({ openai_base_url: "https://relay.example/v1" })
+
+    // What the user put there stays, and wins.
+    const own = await buildAgentEnv(codexConfig(), { CODEX_CONFIG: '{"model":"gpt-x"}' })
+    expect(JSON.parse(own.CODEX_CONFIG)).toEqual({
+      openai_base_url: "https://relay.example/v1",
+      model: "gpt-x",
+    })
+
+    // The app-server client passes the address as an argument instead.
+    const appServer = await buildAgentEnv(codexConfig({ metadata: { preset: "codex-app-server" } }))
+    expect(appServer).not.toHaveProperty("CODEX_CONFIG")
+  })
+
   it("returns base env unchanged when no active codex account is registered", async () => {
     mGetActive.mockResolvedValueOnce({ activeAccountId: undefined, env: [] })
     const env = await buildAgentEnv(codexConfig(), { CUSTOM_VAR: "x" })
@@ -160,7 +181,12 @@ describe("buildAgentEnv — codex preset", () => {
       ])
     )
     const env = await buildAgentEnv(codexConfig())
-    expect(Object.keys(env)).toEqual(["OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"])
+    expect(Object.keys(env)).toEqual([
+      "OPENAI_API_KEY",
+      "CODEX_API_KEY",
+      "OPENAI_BASE_URL",
+      "CODEX_CONFIG",
+    ])
   })
 })
 
@@ -215,6 +241,38 @@ describe("buildAgentEnv — codex credentials require explicit adoption", () => 
     const env = await buildAgentEnv(codexConfig())
 
     expect(env).toEqual({})
+  })
+
+  it("never injects the host active codex token under stateIsolation:'isolated' without explicit binding (EXT02)", async () => {
+    mGetActive.mockResolvedValue(snapshot([["OPENAI_API_KEY", "sk-host-secret"]]))
+
+    const env = await buildAgentEnv(codexConfig({ stateIsolation: "isolated" }), { CUSTOM: "1" })
+
+    expect(env).toEqual({ CUSTOM: "1" })
+    expect(mGetActive).not.toHaveBeenCalled()
+  })
+
+  it("never injects the host active codex token on isolated engine-profile launches (EXT02)", async () => {
+    mGetActive.mockResolvedValue(snapshot([["OPENAI_API_KEY", "sk-host-secret"]]))
+
+    const env = await buildAgentEnv(
+      codexConfig({
+        process: {
+          command: "codex-acp",
+          args: [],
+          env: {
+            COGNIA_ENGINE_PROFILE: JSON.stringify({
+              kind: "isolated",
+              key: "k1",
+              reason: "bot",
+            }),
+          },
+        },
+      })
+    )
+
+    expect(env).toEqual({})
+    expect(mGetActive).not.toHaveBeenCalled()
   })
 })
 

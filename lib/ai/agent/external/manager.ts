@@ -596,6 +596,26 @@ export class ExternalAgentManager {
   >()
   private isolatedPreparing = new Map<string, Promise<void>>()
   /**
+   * Pooled per-`(agentId, workspaceRoot, placementDigest)` instances
+   * (`<agentId>:pool:<hash>`, fixing F04 / EXT01). Single-process runtimes
+   * (ACP, Codex App Server, OpenCode V1) freeze `--cwd` / `--writable` in their
+   * OS sandbox at spawn time; pooling by workspace root and placement digest
+   * isolates concurrent projects/worktrees so they never trigger cross-project
+   * `EPERM` or kill sibling sessions via `reconnect(agentId)`.
+   */
+  private workspacePoolInstances = new Map<
+    string,
+    {
+      parentId: string
+      cwd: string
+      placementDigest: string | null
+      executions: number
+      lastUsedAt: number
+    }
+  >()
+  private workspacePoolPreparing = new Map<string, Promise<void>>()
+  private static readonly MAX_WORKSPACE_POOL_PER_AGENT = 6
+  /**
    * Every config goes through this before an adapter sees it: the config's own
    * keyring secrets and its private state root (ADR-0216). One preparer for
    * every route into `addAgent`, which is what made startup rehydration and the
@@ -784,6 +804,238 @@ export class ExternalAgentManager {
     return child
   }
 
+  /**
+   * Route a stdio external-agent execution to a pooled `(agentId, cwd,
+   * placementDigest)` child instance whenever `workingDirectory` differs from
+   * the base instance's spawn `cwd` or carries a workspace-scoped placement
+   * (F04 / EXT01).
+   */
+  private async workspacePooledExecution(
+    agentId: string,
+    options: PermissionBoundExternalExecutionOptions | undefined
+  ): Promise<
+    | {
+        agentId: string
+        options: PermissionBoundExternalExecutionOptions | undefined
+        release: () => void
+      }
+    | undefined
+  > {
+    const source = this.instances.get(agentId)
+    if (
+      !source?.config.process?.command ||
+      this.gatewayTasks.has(agentId) ||
+      this.isolatedInstances.has(agentId) ||
+      this.workspacePoolInstances.has(agentId) ||
+      isIsolatedLaunch(source.config.process.env)
+    ) {
+      return undefined
+    }
+    const custom = options?.context?.custom as Record<string, unknown> | undefined
+    const requestedCwd =
+      options?.workingDirectory?.trim() ||
+      (typeof custom?.workingDirectory === "string" ? custom.workingDirectory.trim() : undefined) ||
+      (typeof custom?.cwd === "string" ? custom.cwd.trim() : undefined)
+    if (!requestedCwd) return undefined
+
+    const {
+      placementIdentity,
+      pooledSpawnAgentId,
+      registerSpawnPlacement,
+      clearSpawnPlacement,
+      scopedSpawnPlacementFor,
+    } = await import("@/lib/sandbox/spawn-placement-registry")
+    const scopedPlacement = scopedSpawnPlacementFor(agentId, requestedCwd)
+    const placementDigest = scopedPlacement ? placementIdentity(scopedPlacement) : null
+    const rawLayeredEnv = custom?.layeredEnv
+    const layeredEnv: Record<string, string> | undefined =
+      rawLayeredEnv && typeof rawLayeredEnv === "object"
+        ? await (async () => {
+            const { isBlockedAgentEnvName, isValidAgentEnvName } =
+              await import("@/lib/agent/agent-profile-policy")
+            const out: Record<string, string> = {}
+            for (const [k, v] of Object.entries(rawLayeredEnv as Record<string, unknown>)) {
+              if (typeof v === "string" && isValidAgentEnvName(k) && !isBlockedAgentEnvName(k)) {
+                out[k] = v
+              }
+            }
+            return Object.keys(out).length > 0 ? out : undefined
+          })()
+        : undefined
+    const envDigest = layeredEnv
+      ? Object.entries(layeredEnv)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([k, v]) => `${k}=${v}`)
+          .join("\0")
+      : null
+    const rawSandboxOverride = custom?.sandboxPolicyOverride as
+      ExternalAgentConfig["sandboxPolicy"] | undefined
+    const effectiveSandboxPolicy: ExternalAgentConfig["sandboxPolicy"] | undefined =
+      rawSandboxOverride
+        ? (() => {
+            const base = source.config.sandboxPolicy
+            const netRank = (n: string | undefined) => (n === "off" ? 0 : n === "allowlist" ? 1 : 2)
+            const baseNet = base?.network ?? "full"
+            const overNet = rawSandboxOverride.network ?? "full"
+            const network =
+              netRank(overNet) < netRank(baseNet) ? rawSandboxOverride.network : base?.network
+            const readableScope =
+              base?.readableScope === "workspace" ||
+              rawSandboxOverride.readableScope === "workspace"
+                ? ("workspace" as const)
+                : (rawSandboxOverride.readableScope ?? base?.readableScope)
+            const baseAllow = base?.allowedHosts
+            const overAllow = rawSandboxOverride.allowedHosts
+            const allowedHosts =
+              baseAllow && overAllow
+                ? baseAllow.filter((d: string) => overAllow.includes(d))
+                : (overAllow ?? baseAllow)
+            return {
+              ...base,
+              ...rawSandboxOverride,
+              ...(network ? { network } : {}),
+              ...(readableScope ? { readableScope } : {}),
+              ...(allowedHosts ? { allowedHosts } : {}),
+            }
+          })()
+        : undefined
+    const sandboxDigest = effectiveSandboxPolicy ? JSON.stringify(effectiveSandboxPolicy) : null
+    const baseCwd = source.config.process.cwd?.trim()
+    const normalize = (p: string | undefined) =>
+      (p ?? "").replace(/\\/g, "/").replace(/\/+$/, "") || ""
+    const cwdDiffers = normalize(requestedCwd) !== normalize(baseCwd)
+    const hasScopedPlacement = scopedPlacement !== undefined
+
+    // Pool when workspace cwd differs from the base instance, a scoped runtime
+    // placement exists, layered session/character/project env vars must be
+    // injected, OR an inherited sandboxPolicy override tightens confinement
+    // (F04/EXT01/F13/F14/F17).
+    if (!cwdDiffers && !hasScopedPlacement && !layeredEnv && !effectiveSandboxPolicy)
+      return undefined
+
+    const keyParts = [placementDigest ?? "host"]
+    if (envDigest) keyParts.push(`env:${envDigest}`)
+    if (sandboxDigest) keyParts.push(`sbx:${sandboxDigest}`)
+    const poolPlacementKey = keyParts.length > 1 ? keyParts.join("|") : placementDigest
+    const poolId = pooledSpawnAgentId(agentId, requestedCwd, poolPlacementKey)
+    const entry = await this.ensureWorkspacePoolInstance(
+      source.config,
+      poolId,
+      requestedCwd,
+      poolPlacementKey,
+      scopedPlacement,
+      layeredEnv,
+      effectiveSandboxPolicy,
+      registerSpawnPlacement,
+      clearSpawnPlacement
+    )
+    entry.executions += 1
+    entry.lastUsedAt = Date.now()
+    const requestedSession =
+      options?.sessionId ?? (typeof custom?.sessionId === "string" ? custom.sessionId : undefined)
+    // A cold pool has no in-memory session yet. Let resolveExecutionSession
+    // check resume support and cwd unless a sibling already owns this id.
+    const owner = requestedSession ? this.sessionOwner(agentId, requestedSession) : agentId
+    let routed = options
+    if (options && owner !== agentId && owner !== poolId) {
+      routed = {
+        ...options,
+        sessionId: undefined,
+        ...(options.context && custom
+          ? { context: { ...options.context, custom: { ...custom, sessionId: undefined } } }
+          : {}),
+      }
+      const bound = personalEgressOptionsSource(options)
+      if (bound) bindPersonalEgressOptions(routed, bound)
+    }
+    let released = false
+    return {
+      agentId: poolId,
+      options: routed,
+      release: () => {
+        if (released) return
+        released = true
+        entry.executions = Math.max(0, entry.executions - 1)
+        entry.lastUsedAt = Date.now()
+      },
+    }
+  }
+
+  private async ensureWorkspacePoolInstance(
+    config: ExternalAgentConfig,
+    poolId: string,
+    cwd: string,
+    placementDigest: string | null,
+    scopedPlacement:
+      import("@cognia/plugin-contract/types/sandbox/environment-spec").SandboxPlacement | undefined,
+    layeredEnv: Record<string, string> | undefined,
+    sandboxPolicyOverride: ExternalAgentConfig["sandboxPolicy"] | undefined,
+    registerSpawnPlacement: (
+      id: string,
+      p: import("@cognia/plugin-contract/types/sandbox/environment-spec").SandboxPlacement
+    ) => void,
+    clearSpawnPlacement: (id: string) => void
+  ) {
+    if (!this.workspacePoolInstances.has(poolId) && !this.workspacePoolPreparing.has(poolId)) {
+      const siblings = [...this.workspacePoolInstances.entries()]
+        .filter(([, meta]) => meta.parentId === config.id && meta.executions === 0)
+        .sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt)
+      while (
+        siblings.length > 0 &&
+        [...this.workspacePoolInstances.values()].filter((m) => m.parentId === config.id).length >=
+          ExternalAgentManager.MAX_WORKSPACE_POOL_PER_AGENT
+      ) {
+        const [evictId] = siblings.shift()!
+        await this.removeAgent(evictId).catch(() => undefined)
+      }
+
+      const entry = {
+        parentId: config.id,
+        cwd,
+        placementDigest,
+        executions: 0,
+        lastUsedAt: Date.now(),
+      }
+      this.workspacePoolInstances.set(poolId, entry)
+      this.workspacePoolPreparing.set(
+        poolId,
+        (async () => {
+          if (this.disposed || this.workspacePoolInstances.get(poolId) !== entry) return
+          if (scopedPlacement) registerSpawnPlacement(poolId, scopedPlacement)
+          else clearSpawnPlacement(poolId)
+          try {
+            const mergedEnv = layeredEnv
+              ? { ...(config.process?.env ?? {}), ...layeredEnv }
+              : config.process?.env
+            await this.addAgent(
+              {
+                ...config,
+                id: poolId,
+                ...(sandboxPolicyOverride ? { sandboxPolicy: sandboxPolicyOverride } : {}),
+                process: {
+                  ...config.process!,
+                  cwd,
+                  ...(mergedEnv ? { env: mergedEnv } : {}),
+                },
+              },
+              { connect: false }
+            )
+            if (this.disposed || this.workspacePoolInstances.get(poolId) !== entry) {
+              await this.removeAgent(poolId).catch(() => undefined)
+            }
+          } catch (error) {
+            await this.removeAgent(poolId).catch(() => undefined)
+            throw error
+          }
+        })().finally(() => this.workspacePoolPreparing.delete(poolId))
+      )
+    }
+    await this.workspacePoolPreparing.get(poolId)
+    const entry = this.workspacePoolInstances.get(poolId)
+    if (!entry) throw new Error("External agent was removed during workspace pool preparation")
+    return entry
+  }
+
   private async bindSandboxToolHostLeases(
     agentId: string,
     options?: ExternalAgentExecutionOptions
@@ -812,10 +1064,12 @@ export class ExternalAgentManager {
     return { agentId: childId, sessionId: parsed.nativeSessionId }
   }
 
-  /** The isolated instance of `agentId` that holds a native session, else `agentId`. */
+  /** The isolated or workspace-pooled instance of `agentId` that holds a native session, else `agentId`. */
   private sessionOwner(agentId: string, sessionId: string): string {
     for (const [childId, child] of this.isolatedInstances)
       if (child.parentId === agentId && this.holdsSession(childId, sessionId)) return childId
+    for (const [poolId, entry] of this.workspacePoolInstances)
+      if (entry.parentId === agentId && this.holdsSession(poolId, sessionId)) return poolId
     return agentId
   }
 
@@ -3605,6 +3859,8 @@ export class ExternalAgentManager {
     }
     for (const [childId, child] of [...this.isolatedInstances])
       if (child.parentId === agentId) await this.removeAgent(childId)
+    for (const [poolId, entry] of [...this.workspacePoolInstances])
+      if (entry.parentId === agentId) await this.removeAgent(poolId)
     const adapter = this.adapters.get(agentId)
     if (adapter) {
       this.intentionalProcessStops.add(agentId)
@@ -3631,7 +3887,7 @@ export class ExternalAgentManager {
     this.sessionCatalogs.get(agentId)?.clear()
     this.sessionCatalogs.delete(agentId)
     this.capabilityCommandSignatures.delete(agentId)
-    if (this.isolatedInstances.delete(agentId))
+    if (this.isolatedInstances.delete(agentId) || this.workspacePoolInstances.delete(agentId))
       (await import("@/lib/sandbox/spawn-placement-registry")).clearSpawnPlacement(agentId)
     // A transient private instance owns its private state root.
     if (profile.kind !== "owner") {
@@ -4024,6 +4280,12 @@ export class ExternalAgentManager {
    * Disconnect from an external agent
    */
   async disconnect(agentId: string): Promise<void> {
+    for (const [poolId, entry] of [...this.workspacePoolInstances])
+      if (entry.parentId === agentId) await this.removeAgent(poolId)
+    return this.disconnectInstance(agentId)
+  }
+
+  private async disconnectInstance(agentId: string): Promise<void> {
     for (const task of [...this.gatewayTasks.values()]) {
       if (task.parentId === agentId) await task.release()
     }
@@ -4091,7 +4353,9 @@ export class ExternalAgentManager {
   async reconnect(agentId: string): Promise<void> {
     const adapter = this.adapters.get(agentId)
     adapter?.clearSessionExtensionSupportCache?.()
-    await this.disconnect(agentId)
+    // A placement change restarts only this process. Independently keyed
+    // workspace processes live until explicit disconnect, removal or eviction.
+    await this.disconnectInstance(agentId)
     await this.connect(agentId)
   }
 
@@ -5212,6 +5476,15 @@ export class ExternalAgentManager {
       }
       return
     }
+    const pooled = await this.workspacePooledExecution(agentId, options)
+    if (pooled) {
+      try {
+        yield* this.executeStreamingUnbudgeted(pooled.agentId, prompt, pooled.options, evidence)
+      } finally {
+        pooled.release()
+      }
+      return
+    }
     let releasePersonal = () => {}
     try {
       const personal = await this.personalLaunch(agentId, personalContext, options)
@@ -5822,6 +6095,20 @@ export class ExternalAgentManager {
         )
       } finally {
         await isolated.release()
+      }
+    }
+    const pooled = await this.workspacePooledExecution(agentId, options)
+    if (pooled) {
+      try {
+        return await this.executeUnbudgeted(
+          pooled.agentId,
+          prompt,
+          pooled.options,
+          onExecutorStopped,
+          evidence
+        )
+      } finally {
+        pooled.release()
       }
     }
     let releasePersonal = () => {}
@@ -6945,7 +7232,7 @@ export class ExternalAgentManager {
           ? { userDeclared: instance.config.declaredCapabilities }
           : {}),
         hostFacts: hostFacts ?? this.resolveHostFacts(),
-        ceilings: this.resolveHostCeilings(),
+        ceilings: this.resolveHostCeilings(instance.config),
         liveFacts: liveCapabilityFacts({
           negotiated: {
             ...(protocolAdapterRegistry
@@ -7012,7 +7299,16 @@ export class ExternalAgentManager {
    * own fallback would answer `darwin`, so a Windows desktop would report
    * `sandboxAvailable: true` for an agent that can never be launched.
    */
-  private resolveHostCeilings(): ExternalAgentHostCeilings {
+  private resolveHostCeilings(config?: ExternalAgentConfig): ExternalAgentHostCeilings {
+    // F20: remote/network agents (HTTP/A2A/WebSocket) and container/remote
+    // placed agents do not rely on a local OS process sandbox, so never block
+    // them based on local host OS platform (e.g. Windows desktop).
+    if (
+      config &&
+      (config.transport !== "stdio" || ["a2a", "http", "websocket"].includes(config.protocol))
+    ) {
+      return { sandboxAvailable: true }
+    }
     const platform = hostPlatformId()
     // A shell that cannot name its platform has no spawn path either — nothing
     // to sandbox, and nothing to refuse.
@@ -7251,8 +7547,10 @@ export class ExternalAgentManager {
    * Emit event to listeners
    */
   private emitEvent(agentId: string, event: ExternalAgentEvent): void {
-    // An isolated instance's sessions are its configured agent's to its listeners.
-    const parentId = this.isolatedInstances.get(agentId)?.parentId
+    // An isolated or workspace-pooled instance's sessions are its configured agent's to its listeners.
+    const parentId =
+      this.isolatedInstances.get(agentId)?.parentId ??
+      this.workspacePoolInstances.get(agentId)?.parentId
     if (parentId) this.emitEvent(parentId, event)
     const listeners = this.eventListeners.get(agentId)
     if (listeners) {
@@ -7282,12 +7580,15 @@ export class ExternalAgentManager {
     }
     this.pendingRegistrations.clear()
     for (const task of [...this.gatewayTasks.values()]) await task.release()
-    for (const childId of [...this.isolatedInstances.keys()]) {
+    for (const childId of [
+      ...this.isolatedInstances.keys(),
+      ...this.workspacePoolInstances.keys(),
+    ]) {
       try {
         await this.removeAgent(childId)
       } catch (error) {
         externalAgentManagerLogger.error(
-          "Failed to remove an isolated instance during dispose",
+          "Failed to remove an isolated or pooled instance during dispose",
           error,
           {
             agentId: childId,

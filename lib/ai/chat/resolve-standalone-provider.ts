@@ -1,8 +1,8 @@
 // Resolve the provider for the standalone (BYOK) chat path from local settings.
 //
 // Shared by the credential probe (`use-credential-status`) and the standalone
-// chat engine so the "which provider + key do we use on the phone?" decision
-// lives in exactly one place. Reuses the same `createProviderSettingsSnapshot` +
+// chat engine so "can this device send to that provider itself?" is answered in
+// exactly one place. Reuses the same `createProviderSettingsSnapshot` +
 // `resolveFeatureProvider` pipeline the sidecar build-options path uses — the
 // settings store is the single source of truth for BYOK keys on mobile.
 
@@ -16,24 +16,20 @@ import {
 import type { AppSettings, SendOptions } from "@cognia/agent-config-types"
 import { SIWC_PROTOCOL } from "../../../sidecar/src/providers/siwc-fetch"
 
-type ProviderSettingsSlice = Pick<
-  AppSettings,
-  "defaultProvider" | "providerSettings" | "customProviders"
->
+type ProviderSettingsSlice = Pick<AppSettings, "providerSettings" | "customProviders">
 
 /**
- * Resolve the best provider for standalone chat from the app settings. Prefers
- * the configured default provider, otherwise the first eligible one. Returns a
- * `ProviderResolution` — `.kind === "resolved"` means a usable provider+key
- * exists; `"unresolved"` carries a `nextAction` hint for the UI.
+ * What a standalone request to `providerId` is sent with, from the app settings
+ * or from the `account` selected for it. `.kind === "resolved"` means a usable
+ * provider+key exists; `"unresolved"` carries a `nextAction` hint for the UI.
  */
 export function resolveStandaloneProvider(
   settings: ProviderSettingsSlice | null | undefined,
-  providerId?: string,
+  providerId: string,
   account?: SendOptions["providerCredentials"]
 ): ProviderResolution {
   const snapshot = createProviderSettingsSnapshot({
-    defaultProvider: settings?.defaultProvider,
+    defaultProvider: undefined,
     providerSettings: settings?.providerSettings as
       Record<string, ProviderSettingsEntry> | undefined,
     customProviders: settings?.customProviders as RichCustomProviderEntry[] | undefined,
@@ -41,7 +37,7 @@ export function resolveStandaloneProvider(
   // Validate the actual attempt, even if the only credential was selected
   // upstream. Never fill an absent endpoint/header from another account or
   // from a same-id custom provider's shadow configuration.
-  if (providerId && account) {
+  if (account) {
     const prior = snapshot.providers[providerId]
     const transport = {
       apiKey: account.apiKey,
@@ -65,9 +61,9 @@ export function resolveStandaloneProvider(
     {
       featureId: "standalone-chat",
       routeProfile: "general-text",
-      selectionMode: providerId || snapshot.defaultProvider ? "explicit-provider" : "any",
-      providerId: providerId || snapshot.defaultProvider,
-      fallbackMode: providerId ? "none" : "first-eligible",
+      selectionMode: "explicit-provider",
+      providerId,
+      fallbackMode: "none",
       acceptsProvider: (candidate) =>
         (account?.protocol ?? candidate.protocol) !== SIWC_PROTOCOL &&
         candidate.bedrock?.authMode !== "default-chain",

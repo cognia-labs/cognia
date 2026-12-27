@@ -1,84 +1,179 @@
 /**
  * Placeholder-model resolution for Auto routing (ADR-0043).
  *
- * `"auto"` and enabled `modelMappings` aliases are ROUTING REQUESTS, not
- * model ids — the send path resolves them through `planRoute`, but the
- * background rails (renderer LLM client, per-role agent client) build a
- * concrete `provider:model` pair without the engine. Left alone they would
- * hand `"auto"` or `"fast"` to a provider as a literal model id. This module
- * is the shared detector (`isRoutingPlaceholderModel`) plus the Fusion-style
- * role→tier resolution (`resolveRoleTierModel`) those rails use instead.
+ * `"auto"` and enabled `modelMappings` aliases are ROUTING REQUESTS, not model
+ * ids. The send path resolves them through `planRoute`; background calls build
+ * a concrete `provider:model` pair without the engine and come here instead
+ * (`lib/ai/background-model.ts`).
  */
 
 import type { AppSettings } from "@cognia/agent-config-types"
-import type { ModelMapping } from "@cognia/provider-types/model-mapping"
-import { createMappingRegistry, resolveModelAlias } from "@cognia/provider-routing"
+import type { RoutingDifficultyTier } from "@cognia/provider-types/auto-router"
+import type { ModelMappingEntry } from "@cognia/provider-types/model-mapping"
+import {
+  entryMetricsOf,
+  findEnabledMapping,
+  isOverPriceLimit,
+  meetsEntryConditions,
+  priceCeilingOf,
+} from "@cognia/provider-routing/alias-resolver"
+import { buildRoutingEngineDeps } from "@cognia/provider-routing/build-preview-engine"
+import { orderAutoAliases } from "@cognia/provider-routing/difficulty-router"
+import {
+  DEFAULT_AUTO_ALIASES,
+  DEFAULT_AUTO_THRESHOLDS,
+} from "@cognia/provider-routing/provider-routing-engine"
+import { isAutoCandidate, isModelTurnedOff } from "@cognia/provider-routing/provider-model-catalog"
+import { deploymentKeyOfEntry } from "@cognia/provider-types/deployment"
+import { withRemoteHostKeyedProviders } from "@/lib/host-secrets/remote-host-keys"
+import { mayCogniaPickProvider } from "./data-policy"
+import { routingPolicy } from "./routing-policy"
+
+/** A provider and the model to run on it. */
+export interface ModelPair {
+  providerId: string
+  modelId: string
+}
+
+/** The settings an alias is resolved from. */
+export type AliasSettings = Pick<
+  AppSettings,
+  | "modelMappings"
+  | "providerSettings"
+  | "customProviders"
+  | "defaultProvider"
+  | "autoRouting"
+  | "routingConfig"
+>
 
 /**
- * True when `model` is a routing placeholder rather than a dispatchable model
- * id: the literal `"auto"` (case-insensitive) or the name of an enabled alias
- * in `modelMappings`. Callers treat a placeholder as "unset" and resolve it
- * through the routing path instead of forwarding it verbatim.
+ * The first entry that could run now: its provider can sign in here and is
+ * allowed by the data policy, its model is not turned off, its breaker lets a
+ * request through and its own price and latency limits hold.
  */
-export function isRoutingPlaceholderModel(
-  model: string | undefined,
-  modelMappings: ModelMapping[] | undefined
-): boolean {
-  if (!model) return false
-  const normalized = model.toLowerCase()
-  if (normalized === "auto") return true
-  return (modelMappings ?? []).some(
-    (mapping) => mapping.enabled !== false && mapping.alias.toLowerCase() === normalized
+function usableEntries(appSettings: AliasSettings) {
+  const deps = buildRoutingEngineDeps(appSettings)
+  const costOf = (entry: ModelMappingEntry) => entryMetricsOf(entry, deps).costPer1M
+  /** What the entry itself says, whoever serves it. */
+  const modelRuns = (entry: ModelMappingEntry) => {
+    const deployment = deploymentKeyOfEntry(entry)
+    return (
+      !isModelTurnedOff(entry.providerId, entry.modelId, appSettings) &&
+      !(deployment && deps.getDeploymentCircuitBreakerState?.(deployment) === "open") &&
+      meetsEntryConditions(entry, entryMetricsOf(entry, deps))
+    )
+  }
+  const usable = (entry: ModelMappingEntry) =>
+    deps.isProviderAvailable(entry.providerId) &&
+    mayCogniaPickProvider(entry.providerId, appSettings) &&
+    modelRuns(entry)
+  const firstOf = (entries: readonly ModelMappingEntry[] | undefined): ModelPair | undefined => {
+    const entry = entries?.find(usable)
+    return entry && { providerId: entry.providerId, modelId: entry.modelId }
+  }
+  const entriesOf = (alias: string) =>
+    findEnabledMapping(alias, appSettings.modelMappings)?.providers
+  /** A tier's entries, without the models the user keeps out of Auto. */
+  const tierEntries = (alias: string) =>
+    (entriesOf(alias) ?? []).filter((entry) => isAutoCandidate(entry, appSettings))
+  return {
+    ofAlias: (alias: string) => firstOf(entriesOf(alias)),
+    ofEntries: firstOf,
+    /** The tier's model for a provider that is settled already. */
+    ofTierAt: (alias: string, providerId: string) =>
+      tierEntries(alias).find((entry) => entry.providerId === providerId && modelRuns(entry))
+        ?.modelId,
+    /**
+     * The first tier that has a usable model, then the live catalog. A tier its
+     * own price limit left empty keeps that limit for the catalog, as in the
+     * routing engine.
+     */
+    ofTiers: (aliases: readonly string[], catalogTier: RoutingDifficultyTier) => {
+      let priceCeiling = Infinity
+      for (const entries of aliases.map(tierEntries)) {
+        const pair = firstOf(entries)
+        if (pair) return pair
+        if (entries.some((entry) => isOverPriceLimit(entry, costOf(entry)))) {
+          priceCeiling = Math.min(priceCeiling, priceCeilingOf(entries))
+        }
+      }
+      return firstOf(
+        deps
+          .listCandidates?.(catalogTier)
+          ?.filter((entry) => !((costOf(entry) ?? 0) > priceCeiling))
+      )
+    },
+  }
+}
+
+/**
+ * The model an alias somebody named stands for outside the routing engine: its
+ * first entry that could run now.
+ */
+export function resolveAliasModel(
+  alias: string,
+  appSettings: AliasSettings | null | undefined
+): ModelPair | undefined {
+  return appSettings ? usableEntries(appSettings).ofAlias(alias) : undefined
+}
+
+/**
+ * What a conversation on an alias starts with, for whoever shows or prices it.
+ * A paired Host's own key counts, because the Host sends the turn.
+ */
+export function aliasStartModel(
+  alias: string,
+  settings: AliasSettings | null | undefined
+): ModelPair | undefined {
+  if (!settings) return undefined
+  const providerSettings = withRemoteHostKeyedProviders(settings.providerSettings)
+  return resolveAliasModel(alias, { ...settings, providerSettings })
+}
+
+/** Auto's tiers for a difficulty score, the matching one first. */
+function tiersFor(score: number, { autoRouting }: AppSettings): string[] {
+  return orderAutoAliases(
+    score,
+    autoRouting?.candidateAliases?.length ? autoRouting.candidateAliases : DEFAULT_AUTO_ALIASES,
+    DEFAULT_AUTO_THRESHOLDS
   )
 }
 
-/** Fallback tier ladder when `autoRouting.candidateAliases` is unconfigured. */
-const FALLBACK_LADDER = ["fast", "balanced", "powerful"] as const
+/** The model the cheapest tier names for one provider, among those Auto could run now. */
+export function cheapestTierModelOf(
+  providerId: string,
+  appSettings: AppSettings
+): string | undefined {
+  const [cheapest] = tiersFor(0, appSettings)
+  return cheapest ? usableEntries(appSettings).ofTierAt(cheapest, providerId) : undefined
+}
+
+/** Where each agent role sits on the difficulty scale Auto's tiers are cut from. */
+const ROLES = {
+  utility: { score: 0, tier: "fast" },
+  execute: { score: 0.5, tier: "balanced" },
+  plan: { score: 1, tier: "powerful" },
+} as const satisfies Record<string, { score: number; tier: RoutingDifficultyTier }>
 
 /**
- * Fusion-style role→tier resolution: each agent role lands on a rung of the
- * configured candidate-alias ladder — `plan` takes the strongest rung,
- * `utility` the cheapest, `execute` the middle — then walks like
- * `pickAutoAlias`: down toward cheaper rungs first, then up. The first rung
- * whose alias is enabled AND resolves wins; `undefined` when none does.
- *
- * Deliberately NOT gated on `autoRouting.enabled`: the aliases in
- * `modelMappings` are what make this meaningful, and a caller holding a
- * placeholder model needs it resolved whether or not Auto mode is on.
+ * The model of the tier an agent role works on: `plan` the strongest, `utility`
+ * the cheapest, `execute` the middle, falling back over the other tiers and then
+ * the live catalog the way Auto does. Only a model Auto itself could run now
+ * counts, because the caller sends to it without the routing engine.
  */
 export function resolveRoleTierModel(input: {
-  role: "plan" | "execute" | "utility"
+  role: keyof typeof ROLES
   appSettings: AppSettings | null | undefined
-}): { providerId: string; modelId: string } | undefined {
-  const { role, appSettings } = input
-  const modelMappings = appSettings?.modelMappings ?? []
-  const ladder = appSettings?.autoRouting?.candidateAliases?.length
-    ? appSettings.autoRouting.candidateAliases
-    : [...FALLBACK_LADDER]
-  if (ladder.length === 0) return undefined
-  const enabledAliases = new Set(
-    modelMappings
-      .filter((mapping) => mapping.enabled !== false)
-      .map((mapping) => mapping.alias.toLowerCase())
-  )
-  const registry = createMappingRegistry(modelMappings)
-  const target =
-    role === "plan" ? ladder.length - 1 : role === "utility" ? 0 : Math.min(1, ladder.length - 1)
+}): ModelPair | undefined {
+  const { appSettings } = input
+  if (!appSettings) return undefined
+  const { score, tier } = ROLES[input.role]
+  return usableEntries(appSettings).ofTiers(tiersFor(score, appSettings), tier)
+}
 
-  const resolveAt = (index: number): { providerId: string; modelId: string } | undefined => {
-    const alias = ladder[index]?.toLowerCase()
-    if (!alias || !enabledAliases.has(alias)) return undefined
-    const entry = resolveModelAlias(alias, registry).entries[0]
-    return entry ? { providerId: entry.providerId, modelId: entry.modelId } : undefined
-  }
-
-  for (let index = target; index >= 0; index--) {
-    const resolved = resolveAt(index)
-    if (resolved) return resolved
-  }
-  for (let index = target + 1; index < ladder.length; index++) {
-    const resolved = resolveAt(index)
-    if (resolved) return resolved
-  }
-  return undefined
+/** The configured fallback Auto ends on when no tier and no offered model can run. */
+export function resolveAutoFallbackModel(appSettings: AppSettings): ModelPair | undefined {
+  const { alias, entries } = routingPolicy(appSettings).autoFallback ?? {}
+  const usable = usableEntries(appSettings)
+  return (alias && usable.ofAlias(alias)) || usable.ofEntries(entries)
 }

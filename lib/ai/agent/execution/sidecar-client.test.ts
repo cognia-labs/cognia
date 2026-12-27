@@ -1436,6 +1436,83 @@ describe("Claude session commands", () => {
     expect(isBuiltinToolExecutionRun("ipc-authority", "external-run")).toBe(false)
   })
 
+  it.each(["prepared", "frozen"] as const)(
+    "rechecks %s history against the exact Host run after a restart",
+    async (transcriptRuntime) => {
+      const { bindToolCallRun } = await import("@/lib/execution/acting-authority")
+      const sessionId = `resumed-${transcriptRuntime}`
+      bindToolCallRun(sessionId, "turn", "current-run", "attempt")
+      mockGetSession.mockResolvedValue({
+        engineSession: { personalVisibilityDigest: "visibility-current" },
+      })
+      callSpy.mockResolvedValue(undefined)
+      await sendPrompt(
+        sessionId,
+        "resume",
+        {
+          turnId: "turn",
+          execution: { identity: { runId: "stale-provider-id", attemptId: "attempt" } },
+          personalVisibilityDigest: "visibility-current",
+        } as never,
+        { transcriptRuntime }
+      )
+      expect(mockPersonalHistory).toHaveBeenCalledTimes(2)
+      for (const call of mockPersonalHistory.mock.calls) {
+        expect(call).toEqual([
+          sessionId,
+          [],
+          expect.objectContaining({ executionRunId: "current-run" }),
+        ])
+      }
+      expect(callSpy).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it("refuses a conflicting Host binding during asynchronous admission", async () => {
+    const { bindToolCallRun } = await import("@/lib/execution/acting-authority")
+    const sessionId = "resumed-conflict"
+    callSpy.mockResolvedValue(undefined)
+    bindToolCallRun(sessionId, "turn", "admitted")
+    mockGetSession.mockResolvedValue({
+      engineSession: { personalVisibilityDigest: "visibility-current" },
+    })
+    await expect(
+      sendPrompt(
+        sessionId,
+        "resume",
+        { turnId: "turn", personalVisibilityDigest: "visibility-current" },
+        {
+          transcriptRuntime: "prepared",
+          beforeSend: async () => bindToolCallRun(sessionId, "turn", "conflict"),
+        }
+      )
+    ).rejects.toMatchObject({ code: "personal_visibility_changed" })
+    expect(callSpy).not.toHaveBeenCalled()
+  })
+
+  it("rechecks a restored turn when its binding changes during subscription", async () => {
+    const { bindToolCallRun } = await import("@/lib/execution/acting-authority")
+    const sessionId = "resumed-subscription"
+    bindToolCallRun(sessionId, "turn", "original")
+    mockGetSession.mockResolvedValue({
+      engineSession: { personalVisibilityDigest: "visibility-current" },
+    })
+    const release = jest.fn()
+    jest.spyOn(transport, "subscribe").mockImplementationOnce(() => {
+      bindToolCallRun(sessionId, "turn", "conflict")
+      return release
+    })
+    callSpy.mockResolvedValue(undefined)
+    await expect(
+      sendPrompt(sessionId, "next", {
+        turnId: "turn",
+        personalVisibilityDigest: "visibility-current",
+      })
+    ).rejects.toMatchObject({ code: "personal_visibility_changed" })
+    expect(release).toHaveBeenCalledTimes(1)
+    expect(callSpy).not.toHaveBeenCalled()
+  })
+
   it("passes durable restored messages through the outbound PII gate", async () => {
     callSpy.mockResolvedValueOnce(undefined)
     const initialConversation = [{ role: "user", content: "saved" }]
@@ -1692,6 +1769,18 @@ describe("Claude session commands", () => {
     })
   })
 
+  it("forwards the selected turn for CLI checkpoint compaction", async () => {
+    mockGetSession.mockResolvedValue({
+      engineSession: { personalVisibilityDigest: "visibility-current" },
+    })
+    callSpy.mockResolvedValue(undefined)
+    await compactSession("session", "tests", { fromTurnId: "session:t2" })
+    expect(callSpy).toHaveBeenCalledWith("agent_compact", {
+      sessionId: "session",
+      focus: "tests",
+      fromTurnId: "session:t2",
+    })
+  })
   it("compactSession forwards the session id and optional focus", async () => {
     mockGetSession.mockResolvedValue({
       engineSession: { personalVisibilityDigest: "visibility-current" },
@@ -2464,14 +2553,23 @@ it("tracks credential maps only after dispatch and forgets them on close", async
 it("threads only the exact Host-correlated consuming run to history preparation", async () => {
   const { bindToolCallRun } = await import("@/lib/execution/acting-authority")
   bindToolCallRun("personal-ipc", "known-turn", "exact-consumer", "known-attempt")
+  mockGetSession.mockResolvedValue({
+    engineSession: { personalVisibilityDigest: "visibility-current" },
+  })
   callSpy.mockResolvedValue(undefined)
   await sendPrompt("personal-ipc", "continue", {
     turnId: "known-turn",
+    personalVisibilityDigest: "visibility-current",
     execution: { identity: { runId: "wire", attemptId: "known-attempt" } },
   } as Parameters<typeof sendPrompt>[2])
   expect(mockPrepareTranscriptRuntimeSend).toHaveBeenLastCalledWith(
     "personal-ipc",
     expect.anything(),
+    expect.objectContaining({ executionRunId: "exact-consumer" })
+  )
+  expect(mockPersonalHistory).toHaveBeenLastCalledWith(
+    "personal-ipc",
+    [],
     expect.objectContaining({ executionRunId: "exact-consumer" })
   )
   await sendPrompt("personal-ipc", "unknown", { turnId: "unknown-turn" })

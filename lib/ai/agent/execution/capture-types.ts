@@ -138,6 +138,8 @@ export class RunAndCaptureError extends Error {
   readonly partial?: RunAndCapturePartial
   /** True when the turn ended on wall-clock or idle watchdog timeout (R2B-1). */
   readonly timedOut?: boolean
+  /** With `timedOut`: the turn had written text or called a tool by then. */
+  readonly started?: boolean
 
   constructor(
     message: string,
@@ -154,6 +156,7 @@ export class RunAndCaptureError extends Error {
       retryAfterMs?: number
       partial?: RunAndCapturePartial
       timedOut?: boolean
+      started?: boolean
     }
   ) {
     super(message)
@@ -162,6 +165,7 @@ export class RunAndCaptureError extends Error {
     if (typeof meta?.retryAfterMs === "number") this.retryAfterMs = meta.retryAfterMs
     if (meta?.partial) this.partial = meta.partial
     if (meta?.timedOut) this.timedOut = true
+    if (meta?.started) this.started = true
   }
 }
 

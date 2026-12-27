@@ -627,6 +627,8 @@ export interface UpdateHostConfigInput {
   patch: Omit<Partial<StoredExternalAgentConfig>, "modelRoles"> & {
     modelRoles?: StoredExternalAgentConfig["modelRoles"] | null
   }
+  /** Credential slots to delete atomically alongside this update (EXT08). */
+  clearCredentialSlots?: readonly ExternalAgentCredentialSlot[]
 }
 
 /**
@@ -726,9 +728,24 @@ export async function updateHostExternalAgentConfig(
     if (patch.credentialRefs !== undefined) {
       assertOwnCredentialRefs(patch.credentialRefs, input.configId)
     }
+    // Preserve existing `process.env` and other nested fields when patching a
+    // subset of `process` (e.g. changing only `cwd` or `args`, fixing EXT08).
+    const mergedProcess =
+      patch.process && current.config.process
+        ? {
+            ...current.config.process,
+            ...patch.process,
+            ...(patch.process.env !== undefined
+              ? { env: patch.process.env }
+              : current.config.process.env !== undefined
+                ? { env: current.config.process.env }
+                : {}),
+          }
+        : (patch.process ?? current.config.process)
     const raw = await normalizeHostModelRoles({
       ...current.config,
       ...patch,
+      ...(mergedProcess !== undefined ? { process: mergedProcess } : {}),
       modelRoles: patch.modelRoles === undefined ? current.config.modelRoles : patch.modelRoles,
       id: input.configId,
     })
@@ -737,24 +754,26 @@ export async function updateHostExternalAgentConfig(
     }
 
     const inline = extractInlineCredentials(raw as unknown as ExternalAgentConfig)
+    const clearSlots = (input.clearCredentialSlots ?? []).filter(
+      (slot) => inline[slot] === undefined
+    )
+    const hasSecretChange = occupiedSlots(inline).length > 0 || clearSlots.length > 0
     let wroteKeyring = false
     let previousSecrets: ExternalAgentSecrets = {}
     let keyring: KeyringStore | undefined
 
     let next: ExternalAgentConfigRecord
     try {
-      if (occupiedSlots(inline).length > 0) {
+      if (hasSecretChange) {
         if (current.revision !== input.expectedRevision) {
           throw new ExternalAgentConfigConflictError(current, input.expectedRevision)
         }
         keyring = await keyringOf(deps)
         previousSecrets = await readOwnSecretsLenient(current.config, input.configId, keyring)
         wroteKeyring = true
-        raw.credentialRefs = await persistCredentials(
-          input.configId,
-          mergeSecrets(previousSecrets, inline),
-          keyring
-        )
+        const mergedSecrets = mergeSecrets(previousSecrets, inline)
+        for (const slot of clearSlots) delete mergedSecrets[slot]
+        raw.credentialRefs = await persistCredentials(input.configId, mergedSecrets, keyring)
       }
       const merged = await prepare(raw, deps)
       next = await updateExternalAgentConfig({
@@ -795,7 +814,31 @@ async function applyRevocation(
   after: ExternalAgentConfigRecord
 ): Promise<void> {
   const { revocationEffect } = await import("../policy/run-admission")
-  if (revocationEffect(before, after) !== "cancel") return
+  const effect = revocationEffect(before, after)
+  // Any runtime-security change on a Host config (`sandboxPolicy`, `process`,
+  // `stateIsolation`, `credentialRefs`, `subscriptionAccountId`) must tear down
+  // the mounted live process so it cannot continue serving turns under stale
+  // policy or revoked credentials (EXT04).
+  const runtimeSecurityChanged =
+    JSON.stringify(before.config.sandboxPolicy ?? null) !==
+      JSON.stringify(after.config.sandboxPolicy ?? null) ||
+    before.config.stateIsolation !== after.config.stateIsolation ||
+    before.config.subscriptionAccountId !== after.config.subscriptionAccountId ||
+    JSON.stringify(before.config.credentialRefs ?? null) !==
+      JSON.stringify(after.config.credentialRefs ?? null) ||
+    JSON.stringify(before.config.process ?? null) !== JSON.stringify(after.config.process ?? null)
+  if (runtimeSecurityChanged || effect === "cancel") {
+    try {
+      const { getExternalAgentManager } = await import("../manager")
+      const manager = getExternalAgentManager()
+      if (manager.getAgent(after.configId)) {
+        await manager.removeAgent(after.configId)
+      }
+    } catch {
+      // Best-effort teardown when no local manager is active in this runtime.
+    }
+  }
+  if (effect !== "cancel") return
   try {
     const { activeRemoteExternalRuns, cancelRemoteExternalRun } =
       await import("../runtimes/remote/remote-run-service")

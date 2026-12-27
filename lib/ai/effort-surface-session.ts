@@ -15,13 +15,24 @@ import {
   resolveAppDefaultModel,
   resolveEffectiveBuiltInModelSelection,
 } from "@/lib/ai/app-default-model"
-import { resolveModelMeta } from "@/lib/ai/model-options"
+import {
+  resolveDerivedDefault,
+  resolveModelForBuiltInProvider,
+  resolveModelMeta,
+} from "@/lib/ai/model-options"
+import { aliasStartModel } from "@/lib/ai/routing/auto-model-resolution"
+import { createModeModelReader } from "@/lib/chat/conversation-mode-model"
+import {
+  providerAvailabilityContext,
+  subscribeProviderSignIns,
+} from "@/lib/ai/provider-availability"
 import {
   cachedConversationSurface,
   subscribeAgentModelSurface,
 } from "@/lib/ai/agent/external/capability/model-surface-cache"
 import type { AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
 import { activeAgentModelFor } from "@/lib/ai/agent/external/session/active-agent-model"
+import { useCustomModeStore } from "@/stores/agent/custom-mode-store"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 import type { EffortSessionColumns } from "@cognia/plugin-contract/lib/ai/effort-surface-session"
 export type { EffortSessionColumns } from "@cognia/plugin-contract/lib/ai/effort-surface-session"
@@ -100,25 +111,41 @@ function reasoningSignature(sessionId: string | undefined, ref: AgentRuntimeRef)
  *
  * Reads `providerOverride`, which is the field the composer's model picker
  * actually writes. `Session.provider` is a plugin-compat shim nothing populates.
+ *
+ * An agent's own model is read from the database, which this cannot wait for: a
+ * conversation that chose no model answers for its mode's or the app's default.
  */
 export function effortSurfaceForSession(
   session: EffortSessionColumns | null | undefined
 ): EffortSurface {
   const settings = useSettingsStore.getState().settings
-  const builtIn = resolveEffectiveBuiltInModelSelection({
-    session,
-    appSettings: settings,
-  })
   // The lane belongs to THIS session, so a runtime chosen in another
   // conversation must not decide whether this one shows a thinking dial.
   const runtimeRef = runtimeRefForSession(session?.id)
+  const builtIn = resolveEffectiveBuiltInModelSelection({
+    session,
+    appSettings: settings,
+    inherited: [createModeModelReader(settings)(session ?? {}, runtimeRef) ?? {}],
+    ...resolveDerivedDefault(providerAvailabilityContext(settings)),
+  })
+  if (runtimeRef.kind === "builtin" && builtIn.unconfigured) {
+    return { offered: [], levels: [], external: false }
+  }
+  const start = builtIn.alias
+    ? aliasStartModel(builtIn.alias, settings)
+    : { providerId: builtIn.provider, modelId: builtIn.model }
   const extReasoning = externalModelReasoningFor(session, runtimeRef)
   return resolveEffortSurface({
     external: runtimeRef.kind !== "builtin",
-    sessionModel: builtIn.autoRequested ? "auto" : builtIn.sessionModel,
-    sessionProvider: builtIn.sessionProviderOverride,
-    defaultModel: builtIn.appDefault.model,
-    defaultProvider: builtIn.appDefault.provider,
+    sessionModel: start
+      ? resolveModelForBuiltInProvider(
+          start.providerId,
+          start.modelId,
+          settings?.providerSettings,
+          settings?.customProviders
+        )
+      : undefined,
+    sessionProvider: start?.providerId ?? builtIn.provider,
     hiddenTiers: settings?.composerBehavior?.hiddenEffortTiers,
     externalLevels: extReasoning.isCognia ? [] : externalLevelsFor(session?.id, runtimeRef),
     externalModelReasoning: extReasoning.reasoning,
@@ -155,7 +182,12 @@ export function subscribeEffortSurface(
     return JSON.stringify([
       appDefault.model,
       appDefault.provider,
+      resolveDerivedDefault(providerAvailabilityContext(settings)),
+      createModeModelReader(settings)(sessionId ? { id: sessionId } : {}, runtimeRef),
       settings?.composerBehavior?.hiddenEffortTiers,
+      // An alias shows the levels of the model it starts on, which a provider
+      // switched on or off moves without a change to the alias.
+      settings?.modelMappings?.map(({ alias }) => [alias, aliasStartModel(alias, settings)]),
       runtimeRef.kind,
       laneAgentId(runtimeRef),
       // The agent's ladder arrives in a `config_options` reply long after the
@@ -180,9 +212,12 @@ export function subscribeEffortSurface(
   const stops = [
     useSettingsStore.subscribe(notify),
     useAgentRuntimeStore.subscribe(notify),
+    useCustomModeStore.subscribe(notify),
     // The agent's own Cognia binding decides whether its catalog applies.
     useExternalAgentStore.subscribe(notify),
     subscribeAgentModelSurface(notify),
+    // An unset default follows the only provider this device can use.
+    subscribeProviderSignIns(notify),
   ]
   return () => {
     for (const stop of stops) stop()

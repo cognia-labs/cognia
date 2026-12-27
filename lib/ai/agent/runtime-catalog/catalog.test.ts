@@ -337,4 +337,21 @@ describe("listAgentRuntimes", () => {
       ref: { kind: "host", configId: "eac_1", revision: "rev_1", lifecycleGeneration: 2 },
     })
   })
+
+  it("marks claude-agent-sdk as platform-restricted in standalone webview while keeping ai-sdk selectable", () => {
+    const rows = listAgentRuntimes({
+      ...base,
+      standaloneWebview: true,
+      standaloneClaudeBlockedReason: "Requires desktop app or paired host.",
+    })
+    expect(rows[0]).toMatchObject({
+      key: "builtin:claude-agent-sdk",
+      blockedReason: "Requires desktop app or paired host.",
+      platformRestricted: true,
+    })
+    expect(rows[1]).toMatchObject({
+      key: "builtin:ai-sdk",
+    })
+    expect(rows[1]?.blockedReason).toBeUndefined()
+  })
 })

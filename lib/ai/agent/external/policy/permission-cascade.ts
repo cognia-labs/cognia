@@ -3,9 +3,40 @@ import type {
   AcpCapabilities,
   AcpPermissionMode,
 } from "@cognia/plugin-contract/types/agent/external-agent"
+export type SandboxTier = "os" | "microvm" | "container" | "cua-desktop"
 import { clampSandboxPolicy } from "@/lib/sandbox/policy-bridge"
 import { meetPermissionMode } from "@cognia/agent-contracts/permission-lattice"
 import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
+
+/**
+ * Host-internal extension of {@link AgentPermissionCeiling} that also carries
+ * resolved sandbox isolation state (`sandboxEnabled`, `sandboxTier`,
+ * `projectId`, `environmentId`) across nested subagent / squad / aside
+ * boundaries so children can only tighten isolation, never escape it (AGT02).
+ */
+export interface ResolvedSessionCeiling extends AgentPermissionCeiling {
+  sandboxEnabled?: boolean
+  sandboxTier?: SandboxTier
+  projectId?: string
+  environmentId?: string
+}
+
+const SANDBOX_TIER_STRENGTH: Record<SandboxTier, number> = {
+  os: 1,
+  container: 2,
+  microvm: 3,
+  "cua-desktop": 4,
+}
+
+/** Monotonic sandbox tier clamp: never weaken isolation below `parent`. */
+export function clampSandboxTier(
+  parent: SandboxTier | undefined,
+  child: SandboxTier | undefined
+): SandboxTier | undefined {
+  if (!parent) return child
+  if (!child) return parent
+  return SANDBOX_TIER_STRENGTH[child] >= SANDBOX_TIER_STRENGTH[parent] ? child : parent
+}
 
 /** An unset side imposes no ceiling; otherwise the lower of the two (ADR-0268 §8). */
 function clampMode(
@@ -54,12 +85,12 @@ function intersectServers(
  * - `mcpServers` intersect by name (cannot expose a server the parent lacks).
  */
 export function deriveExternalSessionPermission(
-  parent: AgentPermissionCeiling,
-  child?: AgentPermissionCeiling
-): AgentPermissionCeiling {
+  parent: ResolvedSessionCeiling,
+  child?: ResolvedSessionCeiling
+): ResolvedSessionCeiling {
   if (!child) return { ...parent }
 
-  const result: AgentPermissionCeiling = {}
+  const result: ResolvedSessionCeiling = {}
 
   const permissionMode = clampMode(parent.permissionMode, child.permissionMode)
   if (permissionMode) result.permissionMode = permissionMode
@@ -75,6 +106,16 @@ export function deriveExternalSessionPermission(
 
   const sandboxPolicy = clampSandboxPolicy(parent.sandboxPolicy, child.sandboxPolicy)
   if (sandboxPolicy) result.sandboxPolicy = sandboxPolicy
+
+  if (parent.sandboxEnabled || child.sandboxEnabled) {
+    result.sandboxEnabled = true
+  }
+  const sandboxTier = clampSandboxTier(parent.sandboxTier, child.sandboxTier)
+  if (sandboxTier) result.sandboxTier = sandboxTier
+  const projectId = parent.projectId ?? child.projectId
+  if (projectId) result.projectId = projectId
+  const environmentId = parent.environmentId ?? child.environmentId
+  if (environmentId) result.environmentId = environmentId
 
   return result
 }

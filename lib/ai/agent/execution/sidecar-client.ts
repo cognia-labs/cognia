@@ -421,7 +421,7 @@ export async function sendPrompt(
         executionRunId: personalExecutionRunId,
       })
     }
-    return sendPromptToTransport(sessionId, prompt, options, delivery)
+    return sendPromptToTransport(sessionId, prompt, options, delivery, { personalExecutionRunId })
   }
   const { withTranscriptRuntimeLock } = await import("@/lib/chat/transcript/revision-events")
   await withTranscriptRuntimeLock(sessionId, async () => {
@@ -433,7 +433,7 @@ export async function sendPrompt(
         throw new TranscriptRuntimeRecoveryError("frozen_transcript_generation_mismatch")
       }
       await assertPersonalVisibilityDigest(sessionId, options, false, personalExecutionRunId)
-      return sendPromptToTransport(sessionId, prompt, options, delivery)
+      return sendPromptToTransport(sessionId, prompt, options, delivery, { personalExecutionRunId })
     }
     const { prepareTranscriptRuntimeSend } = await import("@/lib/chat/transcript/runtime-send")
     const prepared = await prepareTranscriptRuntimeSend(sessionId, options ?? {}, {
@@ -446,7 +446,8 @@ export async function sendPrompt(
       options || Object.values(prepared).some((value) => value !== undefined)
         ? prepared
         : undefined,
-      delivery
+      delivery,
+      { personalExecutionRunId }
     )
   })
 }
@@ -557,12 +558,14 @@ async function fencePersonalSession(
   }
 }
 
+type PromptRoute = { pairedHost: true } | { pairedHost?: false; personalExecutionRunId?: string }
+
 async function sendPromptToTransport(
   sessionId: string,
   prompt: SendContent,
-  options?: SendOptions,
-  delivery?: PromptDelivery,
-  route: { pairedHost?: boolean } = {}
+  options: SendOptions | undefined,
+  delivery: PromptDelivery | undefined,
+  route: PromptRoute
 ): Promise<void> {
   if (isSessionCapturedByOtherTurn(sessionId, options?.turnId))
     throw new TranscriptRuntimeRecoveryError("session_turn_busy")
@@ -572,7 +575,9 @@ async function sendPromptToTransport(
     delivery?.transcriptRuntime !== "host-owned" &&
     options?.personalVisibilityDigest
   ) {
-    await assertPersonalVisibilityDigest(sessionId, options)
+    // A crashed turn can still be active in this session. Recheck the same
+    // Host-admitted reader as preparation, even when another run is present.
+    await assertPersonalVisibilityDigest(sessionId, options, false, route.personalExecutionRunId)
   }
   if (isSessionCapturedByOtherTurn(sessionId, options?.turnId))
     throw new TranscriptRuntimeRecoveryError("session_turn_busy")
@@ -692,19 +697,38 @@ async function dispatchPrompt(
   prompt: SendContent,
   options: SendOptions | undefined,
   delivery: PromptDelivery | undefined,
-  route: { pairedHost?: boolean },
+  route: PromptRoute,
   pinned: ExecutionRoute,
   own: ExecutionRoute | null
 ): Promise<void> {
   if (!pinned.isCurrent()) throw new ExecutionRouteChangedError(pinned.key)
   const { toolCallExecutionRunId } = await import("@/lib/execution/acting-authority")
-  const context = {
-    sessionId,
-    executionRunId:
-      toolCallExecutionRunId(sessionId, options?.turnId, options?.execution?.identity?.attemptId) ??
-      "",
+  const currentRun = () => {
+    const run = toolCallExecutionRunId(
+      sessionId,
+      options?.turnId,
+      options?.execution?.identity?.attemptId
+    )
+    if (!route.pairedHost && route.personalExecutionRunId !== (run || undefined)) {
+      throw new TranscriptRuntimeRecoveryError("personal_visibility_changed")
+    }
+    return run ?? ""
   }
+  const context = { sessionId, executionRunId: currentRun() }
+  const earlierBindings = new Set(personalEgressSessions)
   options = await fenceTurnEgress(context, options, pinned.identity)
+  // A turn that is never dispatched has no end to release its fence listener.
+  const releasePendingListener = () => {
+    for (const binding of personalEgressSessions)
+      if (
+        binding.sessionId === sessionId &&
+        binding.transportIdentity === pinned.identity &&
+        !earlierBindings.has(binding)
+      ) {
+        personalEgressSessions.delete(binding)
+        binding.release()
+      }
+  }
   const messageId = route.pairedHost ? delivery?.messageId : undefined
   // Router + Fusion's routing inputs are renderer-only (a reseal reads them
   // from the cached or frozen options); the host never needs the prompt twice.
@@ -737,7 +761,9 @@ async function dispatchPrompt(
   try {
     delivery?.signal?.throwIfAborted()
     if (!pinned.isCurrent()) throw new ExecutionRouteChangedError(pinned.key)
+    currentRun()
   } catch (error) {
+    releasePendingListener()
     // Nothing was dispatched, so nothing can still spend this hold.
     await budget?.settle({ inputTokens: 0, outputTokens: 0 }, true)
     throw error
@@ -925,6 +951,8 @@ export async function compactSession(
   sessionId: string,
   focus?: string,
   options?: {
+    /** Only CLI's local AI SDK sidecar supports targeting a turn. */
+    fromTurnId?: string
     commandId?: string
     hostOwnedTranscriptControl?: typeof HOST_OWNED_TRANSCRIPT_CONTROL
   }
@@ -938,6 +966,7 @@ export async function compactSession(
   await sessionControlRoute(sessionId).transport.call("agent_compact", {
     sessionId,
     focus,
+    ...(options?.fromTurnId !== undefined ? { fromTurnId: options.fromTurnId } : {}),
     ...(options?.commandId ? { commandId: options.commandId } : {}),
   })
 }
@@ -1171,9 +1200,12 @@ export async function sessionControl<T = unknown>(
 }
 
 /** Live context-window usage from the SDK (authoritative window + breakdown). */
-export function getSessionContextUsage(sessionId: string): Promise<SdkContextUsage> {
+export function getSessionContextUsage(
+  sessionId: string,
+  options?: { detail?: "summary" | "full" }
+): Promise<SdkContextUsage> {
   return sessionControl<SdkContextUsage>(sessionId, "getContextUsage", {
-    options: { detail: "summary" },
+    options: { detail: options?.detail ?? "summary" },
   })
 }
 
