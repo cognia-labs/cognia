@@ -8,7 +8,7 @@ Use current repository evidence; do not copy historical counts.
 
 | Field | Value |
 |---|---|
-| Status | Draft / In review / Approved |
+| Status | Draft / In review / Approved / In progress / Implemented / Superseded |
 | Author · Date | <owner> · <YYYY-MM-DD> |
 | Scope | <layers, packages, processes> |
 | Source | <issue / PRD / request> |

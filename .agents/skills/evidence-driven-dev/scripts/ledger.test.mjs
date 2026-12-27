@@ -1,6 +1,8 @@
 // Run: node --test .agents/skills/evidence-driven-dev/scripts/ledger.test.mjs
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
@@ -209,4 +211,37 @@ test("open lists unresolved questions, obligations, residuals and pending outcom
 test("escaped pipes stay inside a cell", () => {
   const parsed = parseLedger(ledger({ risks: "| R1 | a \\| b | low | catalog | y | - |" }))
   assert.equal(parsed.tables.Risks.rows[0][1], "a | b")
+})
+
+test("open limits follow-up to the requested files and never falls back to an unrelated ledger", (t) => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "cognia-ledgers-"))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const open = (...args) =>
+    spawnSync(process.execPath, [path.join(HERE, "ledger.mjs"), "open", ...args], {
+      cwd,
+      encoding: "utf8",
+    })
+  for (const name of ["first", "second", "closed"]) {
+    writeFileSync(
+      path.join(cwd, name + ".md"),
+      ledger({
+        status: name === "closed" ? "closed" : "verifying",
+        knowledge: `| Q1 | verify ${name} | Open | - | - |`,
+      }),
+    )
+  }
+  const scoped = open("first.md", "closed.md")
+  assert.equal(scoped.status, 0, scoped.stderr)
+  assert.match(scoped.stdout, /verify first/)
+  assert.doesNotMatch(scoped.stdout, /verify second|verify closed/)
+  assert.match(open("closed.md").stdout, /Nothing open/)
+  assert.equal(open("missing.md").status, 2)
+  assert.equal(open("first.md", "--dir", cwd).status, 2)
+  assert.equal(open("--file", "first.md").status, 2)
+  writeFileSync(path.join(cwd, "notes.md"), "# Notes")
+  assert.match(open("notes.md").stderr, /no recognized ledger status/)
+  const all = open("--dir", cwd)
+  assert.equal(all.status, 0, all.stderr)
+  assert.match(all.stdout, /verify first[\s\S]*verify second/)
+  assert.doesNotMatch(all.stdout, /verify closed/)
 })

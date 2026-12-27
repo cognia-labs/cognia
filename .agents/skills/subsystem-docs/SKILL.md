@@ -5,8 +5,7 @@ description: Write or renovate implementation-accurate bilingual Fumadocs subsys
 
 # Subsystem Docs (bilingual Fumadocs canvas section)
 
-The repeatable workflow for replacing a stale single page with a multi-page,
-implementation-accurate, bilingual docs section. Pages live under
+Update the existing bilingual page for the reader's task. Pages live under
 `docs/content/docs/en/<area>/<name>/` and `docs/content/docs/zh/<area>/<name>/`
 (e.g. `subsystems/ocr/`), each side with its own `meta.json`.
 
@@ -21,8 +20,10 @@ implementation-accurate, bilingual docs section. Pages live under
    (e.g. "ADR-0024 specifies 4 commands; the implementation registers 5").
    Verify every count (tables, commands, adapters, schema version) against
    source before stating it.
-3. **Structure.** `index.mdx` (overview + mermaid of the whole subsystem) plus
-   one page per plane/topic. Add every page to `meta.json` on **both** language
+3. **Structure.** Choose a tutorial, how-to, reference or explanation for the
+   reader's question. Link shared contracts instead of copying them. Split only
+   for distinct tasks or independently maintained topics. For a new section,
+   use `index.mdx` for orientation. Add every page to `meta.json` on **both** language
    sides. Preserve existing slugs when replacing a page so inbound links
    survive; otherwise grep all of `docs/content/` for the old slug and rewire.
 4. **Translate.** zh pages are full translations, not summaries. Keep code

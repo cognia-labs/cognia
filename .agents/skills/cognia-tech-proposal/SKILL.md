@@ -1,14 +1,6 @@
 ---
 name: cognia-tech-proposal
-description: >-
-  Turn a Cognia feature, fix, migration, protocol change, or architectural decision into an implementation-accurate,
-  review-ready technical proposal. Use when asked to write or review a technical design, design doc, RFC, TRD, 系分,
-  技术方案, 评审材料, or implementation plan for Cognia across Next.js UI, shared TypeScript libraries, Tauri/Rust crates,
-  CLI/sidecars, mobile/Capacitor, plugins/SDKs, services, data/schema, deployment, or cross-layer contracts. Determine
-  light/standard/heavy depth, research current code and ADRs, tailor sections to touched layers, document alternatives and
-  rationale, cover compatibility/security/privacy/observability/migration/rollback/testing, run structural review gates,
-  create a source-controlled Markdown proposal, and optionally publish an approved copy to Lark. Use cognia-e2e for E2E
-  implementation itself and subsystem-docs for bilingual product documentation; this skill owns the proposal and review.
+description: Draft or review a Cognia technical proposal, RFC, 系分, 技术方案 or implementation plan. Use for design deliverables and review decisions across layers.
 ---
 
 # Cognia technical proposal
@@ -113,7 +105,12 @@ Read [`references/review-checklists.md`](references/review-checklists.md) comple
 
 ### 6. Save and optionally publish
 
-Save the canonical Markdown to `docs/plans/YYYY-MM-DD-<topic>.md` unless an ADR or user-specified location is more appropriate. Use ISO date and preserve the repository's current plan style.
+Find the plan for the same decision first. Update an active plan in place and
+link the relevant ADR and evidence IDs. Keep observations and raw checks in
+their owner. If the decision changed, preserve the previous decision and link
+its successor. For a new proposal use `docs/plans/YYYY-MM-DD-<topic>.md`
+unless an ADR or user-specified location fits better. State the status and
+update it when delivery changes. Routine implementation steps stay in chat.
 
 Use [`assets/proposal-template.md`](assets/proposal-template.md) as a starting point, then delete placeholders and inapplicable sections.
 

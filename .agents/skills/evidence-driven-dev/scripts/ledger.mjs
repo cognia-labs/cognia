@@ -4,13 +4,12 @@
  *
  *   node ledger.mjs new <slug> [--title "…"] [--lane standard|deep] [--request "…"] [--dir docs/evidence]
  *   node ledger.mjs check <file…> [--final]
- *   node ledger.mjs open [--dir docs/evidence]
+ *   node ledger.mjs open [<file…> | --dir docs/evidence]
  *
  * `check` validates structure and the epistemic rules (stale verification,
  * decisions resting on unverified knowledge, high risks without obligations,
  * unclosed obligations once the ledger claims to be verifying/closed).
- * `open` lists everything still unresolved across every non-closed ledger —
- * the cross-session list of pending smokes, open questions and residual risks.
+ * `open` lists unresolved items for selected files or all non-closed ledgers.
  *
  * Zero dependencies; run from the repo root.
  */
@@ -497,25 +496,33 @@ function cmdCheck(positional, flags) {
   return failed ? 1 : 0
 }
 
-function cmdOpen(flags) {
-  const dir = path.resolve(repoRoot(), flags.dir ?? "docs/evidence")
-  if (!existsSync(dir)) {
-    console.log(`No ledgers (${path.relative(process.cwd(), dir) || dir} does not exist)`)
-    return 0
+function cmdOpen(positional, flags) {
+  if (Object.keys(flags).some((key) => key !== "dir") || (positional.length && flags.dir !== undefined)) {
+    throw new Error("open takes ledger paths or --dir <directory>")
   }
-  const files = readdirSync(dir)
-    .filter((name) => name.endsWith(".md"))
-    .sort()
+  let files = positional
+  let dir = ""
+  if (!files.length) {
+    dir = path.resolve(repoRoot(), flags.dir ?? "docs/evidence")
+    if (!existsSync(dir)) {
+      console.log(`No ledgers (${path.relative(process.cwd(), dir) || dir} does not exist)`)
+      return 0
+    }
+    files = readdirSync(dir).filter((name) => name.endsWith(".md")).sort()
+  }
   let any = false
   for (const name of files) {
     const ledger = parseLedger(readFileSync(path.join(dir, name), "utf8"))
     const { status, items } = openItems(ledger)
+    if (positional.length && !LEDGER_STATUS.includes(status)) {
+      throw new Error(`${name} has no recognized ledger status`)
+    }
     if (status === "closed" || items.length === 0) continue
     any = true
     console.log(`\n${name}  [${status}]  ${ledger.title ?? ""}`)
     for (const item of items) console.log(`  - ${item}`)
   }
-  if (!any) console.log("Nothing open across ledgers.")
+  if (!any) console.log(positional.length ? "Nothing open in selected ledgers." : "Nothing open across ledgers.")
   return 0
 }
 
@@ -524,8 +531,8 @@ export function main(argv) {
   const { positional, flags } = parseFlags(rest)
   if (command === "new") return cmdNew(positional, flags)
   if (command === "check") return cmdCheck(positional, flags)
-  if (command === "open") return cmdOpen(flags)
-  console.error("usage: ledger.mjs new <slug> [--title …] [--lane standard|deep] [--request …]\n       ledger.mjs check <file…> [--final]\n       ledger.mjs open [--dir docs/evidence]")
+  if (command === "open") return cmdOpen(positional, flags)
+  console.error("usage: ledger.mjs new <slug> [--title …] [--lane standard|deep] [--request …]\n       ledger.mjs check <file…> [--final]\n       ledger.mjs open [<file…> | --dir docs/evidence]")
   return 2
 }
 

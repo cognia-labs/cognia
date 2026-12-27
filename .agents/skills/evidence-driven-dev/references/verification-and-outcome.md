@@ -101,13 +101,9 @@ still in view. For development work, typical signals are:
 - a before/after measurement (latency, completion rate, failure count) on the
   same procedure.
 
-Many outcomes can't be measured inside one session. That's normal. Leave the M
-row `pending`, set the ledger Status to `verifying`, and commit it. `node
-.agents/skills/evidence-driven-dev/scripts/ledger.mjs open` lists every pending
-outcome, blocked obligation and open residual across all ledgers. That is the
-durable, queryable home for "smoke pending" items, which otherwise end up
-scattered across memory notes. Still add a one-line memory pointer to the
-ledger so the next session finds it.
+When a measurement is pending, keep its M row `pending` and the ledger
+`verifying`. Use `node .agents/skills/evidence-driven-dev/scripts/ledger.mjs open <file>`
+for the handoff. Summarize the next check and link the ledger.
 
 If the outcome comes back `not-met`, that's a finding about the **problem frame**,
 not just the code: reopen problem discovery with the new O items.

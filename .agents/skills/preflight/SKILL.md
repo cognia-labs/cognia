@@ -1,23 +1,23 @@
 ---
 name: preflight
-description: Audit a Cognia change before commit or completion. Use for preflight, 提交前检查, or final verification; scopes the diff, runs the applicable test-gap, i18n, static-export, Tauri/Rust, PII, and wiring auditors, synthesizes findings, and executes deterministic gates.
+description: Audit a scoped Cognia change before completion or commit. Select relevant reviewers, verify their findings and run the affected gates.
 ---
 
-# Preflight (parallel audit fan-out)
-
-Orchestrates the project's six read-only auditors over the current change,
-then reports one prioritized list. Auditors report; YOU decide and fix.
+# Preflight
 
 ## 1. Scope the diff
 
-Determine what's being shipped:
+Use the task's paths with `rtk git status --short -- <paths>` and
+`rtk git diff HEAD -- <paths>`. Inspect new files separately. For a branch,
+use `rtk git diff <base>...HEAD -- <paths>` with the actual base. Exclude other
+sessions' hunks even within a shared file.
 
-- Uncommitted work: `rtk git status` + `rtk git diff --name-only HEAD`
-- A branch: identify the actual base with `rtk git merge-base HEAD <base>`,
-  then run `rtk git diff --name-only <merge-base>...HEAD`. Do not infer the base
-  from a stale branch convention.
-
-Record the file list — it decides which auditors run.
+- For changed source comments, apply [no-comments](../no-comments/SKILL.md)
+  to the hunks, including removals. Send disputed constraints to the independent
+  reviewer once, with the actual diff. Ordinary narration needs no extra agent.
+- For changed agent instructions, skills or contributor guidance, apply
+  [no-prose](../no-prose/SKILL.md) to the changed claims only. Skip experiments
+  during routine preflight.
 
 For UI behavior changes, check the applicable evidence from
 [UI verification](../../../docs/development/WORKFLOW.md#ui-verification).
@@ -31,8 +31,9 @@ should check as well as the generic rules.
 
 ## 2. Dispatch applicable auditors in parallel
 
-Pass each agent the same scope statement: the base ref to diff against and
-the file list. Skip an auditor only when its trigger set is empty:
+Supply the base, owned paths and relevant hunks. Request findings with
+locations and evidence. If delegation is unavailable or restricted, perform
+the applicable checks locally and disclose the lack of independent review.
 
 | Auditor (subagent_type)  | Run when the diff touches…                                  |
 | ------------------------ | ----------------------------------------------------------- |
@@ -43,8 +44,7 @@ the file list. Skip an auditor only when its trigger set is empty:
 | `pii-gate-auditor`       | `lib/claude/ lib/ai/ lib/connectors/ lib/twin/ lib/memory/ lib/vector/ sidecar/` or any new outbound call |
 | `wiring-auditor`         | any NEW module/component/command/plugin/initializer/setting — verifies it is reachable at runtime |
 
-When unsure whether an auditor applies, run it — a clean "no findings" is
-cheap; a missed finding is not.
+When a trigger is uncertain, inspect its boundary before skipping it.
 
 ## 3. Synthesize
 
@@ -67,17 +67,6 @@ risks; don't drop them.
 
 ## 4. Deterministic gates (after fixes, before commit)
 
-Audits don't replace the real gates. Finish with:
-
-```bash
-pnpm typecheck
-pnpm lint
-pnpm lint:i18n
-pnpm i18n:sort:check
-pnpm test -- <changed-test-files>        # narrow first
-pnpm audit:colocated-tests
-cargo test --manifest-path src-tauri/Cargo.toml # when src-tauri/ or crates/ changed
-```
-
-Coverage is opt-in: run `pnpm test:coverage` only when explicitly requested.
-Report gate output verbatim — no "should pass".
+Run the applicable [stage 8 gates](../../../docs/development/WORKFLOW.md#gates-stage-8).
+Report commands, actual results, exact relevant failures and untested boundaries.
+Reuse current results only if the checked inputs have not changed.

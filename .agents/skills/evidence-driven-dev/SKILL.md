@@ -1,32 +1,9 @@
 ---
 name: evidence-driven-dev
-description: >-
-  Uncertainty-aware, evidence-driven development for cognia-next: triage how much is unknown, then separate the user's
-  observations, cause guesses and proposed solution, discover the real complexity (unknown allowed, budgeted spikes),
-  derive verification obligations from risks, decide the next action from evidence (implement / spike / diagnose /
-  harden / escalate / stop), verify independently, and track residual risk and the real outcome in a checked ledger
-  under docs/evidence/. Use at the start of any non-trivial change, especially when the request names a fix or cause
-  rather than a problem ("加个自动重试", "加缓存就快了"), when you can't yet say how big a task is, when it touches data,
-  sync, auth, wire protocols, the three shells, or other irreversible surfaces, and again before declaring done or
-  when new evidence contradicts the plan. Triggers: 需求分析, 问题发现, 真正的问题是什么, 这个需求对不对, 复杂度评估,
-  风险分析, 该验证什么, 验证义务, 证据, 残余风险, 到底解决了没有, spike, evidence ledger. Skip for one-line or
-  purely mechanical edits.
+description: Triage non-trivial Cognia work, test suspected causes, derive checks from risk and track unresolved outcomes in an evidence ledger. Use for diagnosis, risk analysis and verification.
 ---
 
 # Evidence-driven development
-
-AI makes building fast, but it doesn't remove the two ways engineering fails:
-**building the thing wrong** (bad design or implementation) and **building the
-wrong thing** (a precise implementation of a guess). Fast building can even
-lock a wrong problem framing into architecture sooner. This skill puts a
-problem model, a complexity profile, risk-derived obligations and independent
-evidence ahead of commitment. How much of it runs scales with how much is
-unknown and how much a mistake would cost.
-
-It orchestrates what already exists in this repo (`grilling`, `doubt-driven`,
-`preflight`, the six auditors, `map-requirement-flow`, the gate registry). It
-does not replace them. The Working rules in `AGENTS.md` still govern every step,
-including asking the user in Chinese and narrating in English.
 
 ## 0. Triage (always; one minute)
 
@@ -103,18 +80,22 @@ Invalidated one.
 
 ## The ledger
 
-One Markdown file per Standard/Deep task, committed with the code, so the
-reasoning travels with the change:
+For Standard and Deep work, find the active ledger by topic or issue in
+`docs/evidence/` first. Reuse it across follow-ups. Start one only for a new
+problem. Quick work stays in the reply. Link decisions to the owning plan or
+ADR. Update the relevant rows by ID, preserving prior scope and conflicting
+evidence. Keep raw logs in `.cache/` and record the reproducer, result and
+limitations in the ledger so verification survives cache eviction.
 
 ```bash
 node .agents/skills/evidence-driven-dev/scripts/ledger.mjs new <kebab-slug> --lane standard --request "<user's exact words>"
 node .agents/skills/evidence-driven-dev/scripts/ledger.mjs check docs/evidence/<file>.md          # after each edit round
 node .agents/skills/evidence-driven-dev/scripts/ledger.mjs check docs/evidence/<file>.md --final  # before claiming done
-node .agents/skills/evidence-driven-dev/scripts/ledger.mjs open                                    # everything unresolved, all ledgers
+node .agents/skills/evidence-driven-dev/scripts/ledger.mjs open docs/evidence/<file>.md          # scoped handoff
 ```
 
-Before creating one, `ls docs/evidence/` and reuse an open ledger for the same
-problem. A follow-up belongs in the same ledger, not a new one.
+Reserve unscoped `open` for a backlog review. A clean listing does not
+establish closure. Check the outcome and residuals before changing status.
 
 **Knowledge states.** Each item is Observed, Hypothesized, Verified,
 Contested, Unknown or Invalidated (goals: Proposed/Agreed/Revised; questions:
@@ -135,7 +116,7 @@ doesn't.
 on, every non-passed obligation must appear in Residual risks. `closed`
 requires residuals accepted or closed and outcomes measured or carried. Commit
 the ledger with explicit paths (`git add docs/evidence/<file>.md …`; Rule 8).
-Any long-lived pending item gets a one-line memory pointer to the ledger.
+Give the next action and ledger path in the handoff for any pending item.
 
 ## Re-entry: when to go back
 
