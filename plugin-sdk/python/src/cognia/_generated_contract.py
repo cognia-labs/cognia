@@ -29,6 +29,7 @@ VALID_PERMISSIONS = (
     "notification",
     "shell:execute",
     "process:spawn",
+    "process:persistent",
     "endpoint:program",
     "endpoint:http",
     "endpoint:mcp",
@@ -1400,6 +1401,12 @@ PLUGIN_PATH_FIELD_CONTRACTS = [
     },
     {
         "path": "cliTools[].binary.relPath",
+        "runtime": "asset",
+        "requiredFor": [],
+        "executable": True,
+    },
+    {
+        "path": "persistentProcesses[].program.relPath",
         "runtime": "asset",
         "requiredFor": [],
         "executable": True,
@@ -16838,6 +16845,158 @@ API_NAMESPACE_CONTRACTS = [
         ],
     },
     {
+        "id": "persistentProcesses",
+        "authorPath": "ctx.persistentProcesses",
+        "type": "PluginPersistentProcessesAPI",
+        "stability": "experimental",
+        "introducedIn": "1.7.0",
+        "runtimes": [
+            "frontend",
+            "python",
+            "hybrid",
+        ],
+        "platforms": [
+            "desktop",
+        ],
+        "transport": "direct",
+        "factory": "context.persistentProcesses",
+        "enforcement": "active",
+        "dataClassification": "sensitive",
+        "timeoutMs": None,
+        "retry": "never",
+        "errorPolicy": "preserve",
+        "lifecycle": "plugin",
+        "methods": [
+            {
+                "id": "persistentProcesses.get",
+                "name": "get",
+                "requiredPermissions": [
+                    "process:persistent",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "persistentProcesses.list",
+                "name": "list",
+                "requiredPermissions": [
+                    "process:persistent",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "persistentProcesses.onChange",
+                "name": "onChange",
+                "requiredPermissions": [
+                    "process:persistent",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": False,
+                "cancellable": False,
+                "takesCallback": True,
+                "resourceEffect": {
+                    "kind": "returned-disposer",
+                },
+            },
+            {
+                "id": "persistentProcesses.openPreview",
+                "name": "openPreview",
+                "requiredPermissions": [
+                    "process:persistent",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": False,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "persistentProcesses.readOutput",
+                "name": "readOutput",
+                "requiredPermissions": [
+                    "process:persistent",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "persistentProcesses.start",
+                "name": "start",
+                "requiredPermissions": [
+                    "process:persistent",
+                ],
+                "consentTier": "policy",
+                "risk": "high",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "host-owned",
+                },
+            },
+            {
+                "id": "persistentProcesses.stop",
+                "name": "stop",
+                "requiredPermissions": [
+                    "process:persistent",
+                ],
+                "consentTier": "policy",
+                "risk": "medium",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "persistentProcesses.waitUntilReady",
+                "name": "waitUntilReady",
+                "requiredPermissions": [
+                    "process:persistent",
+                ],
+                "consentTier": "policy",
+                "risk": "low",
+                "idempotent": True,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+            {
+                "id": "persistentProcesses.write",
+                "name": "write",
+                "requiredPermissions": [
+                    "process:persistent",
+                ],
+                "consentTier": "policy",
+                "risk": "high",
+                "idempotent": False,
+                "cancellable": False,
+                "resourceEffect": {
+                    "kind": "none",
+                },
+            },
+        ],
+    },
+    {
         "id": "shell",
         "authorPath": "ctx.shell",
         "type": "PluginShellAPI",
@@ -20727,6 +20886,7 @@ PLUGIN_PATH_FIELDS = (
     "fonts[].files[].src",
     "wallpapers[].source.relPath",
     "cliTools[].binary.relPath",
+    "persistentProcesses[].program.relPath",
     "piPackages[].path",
     "piPackages[].prepare.marker",
     "piPackages[].hostedSession.extensions[]",

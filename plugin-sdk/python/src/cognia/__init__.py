@@ -121,6 +121,7 @@ from .pi_package import (
     PiPackage,
     define_pi_package,
 )
+from .persistent_process import PersistentProcess, define_persistent_process
 from .bot import (
     BOT_EVENT_SOURCES,
     BOT_EXECUTORS,
@@ -323,6 +324,9 @@ __all__ = [
     "PI_PACKAGE_ENV_PREFIX",
     "PiPackage",
     "define_pi_package",
+    # persistent process manifest mirror (ADR-0277)
+    "PersistentProcess",
+    "define_persistent_process",
     # types
     "types",
     "ToolDefinition",

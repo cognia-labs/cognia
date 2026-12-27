@@ -120,6 +120,8 @@ PYTHON_MIRRORS: dict[str, str] = {
     "composer-decoration": "define_composer_decoration",
     # pi-package (ADR-0210)
     "pi-package": "define_pi_package",
+    # long-lived local processes; ctx.persistentProcesses starts them (ADR-0277)
+    "persistent-process": "define_persistent_process",
 }
 
 

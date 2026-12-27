@@ -93,6 +93,7 @@ async def first_update():
 | `cognia.workflow`            | `define_workflow_template`, `define_scheduled_task`, `define_configuration`                                                                                                                       |
 | `cognia.appearance`          | `define_theme`, `define_theme_pack`, `define_font_contribution`, `define_wallpaper`, `define_composer_decoration`, `define_ambient_effect`                                                        |
 | `cognia.glance`              | `define_glance_module`, `glance_modules_manifest`, `validate_glance_data` (authoring + tests; publish with `ctx.glance.update`)                                                                   |
+| `cognia.persistent_process`  | `define_persistent_process` (run them with `ctx.persistentProcesses`)                                                                                                                             |
 
 ## Module-style plugin
 
