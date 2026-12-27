@@ -5,6 +5,7 @@
 // Everything else simply doesn't match → the runner returns `null` → the UI
 // shows "balance unavailable".
 
+import { sameEndpointOrigin } from "@cognia/provider-core/providers/endpoint-origin"
 import type { BalanceAdapter } from "@cognia/plugin-contract/types/subscription/index"
 
 import { listBalanceAdapterEntries } from "@/lib/plugin/registries/balance-adapter-registry"
@@ -39,6 +40,28 @@ export const BALANCE_ADAPTERS: readonly BalanceAdapter[] = [
   threeOTwoBalanceAdapter,
 ]
 
+interface AdapterQuery {
+  providerKey?: string
+  baseUrl?: string
+}
+
+/**
+ * Whether asking for the balance keeps the key where it was entered for: the
+ * address is one of the adapter's own servers, or the adapter asks that address.
+ * An adapter found by the provider's name may call the vendor while the row
+ * points at a relay. A path that merely contains the vendor's name is a relay.
+ */
+function asksItsOwnServer(adapter: BalanceAdapter, { providerKey, baseUrl }: AdapterQuery) {
+  if (!baseUrl?.trim()) return true
+  try {
+    if (adapter.matches({ baseUrl: new URL(baseUrl).origin })) return true
+    const query = { accountId: "", providerKey: providerKey ?? adapter.key, baseUrl, token: "" }
+    return sameEndpointOrigin(adapter.request(query).url, baseUrl)
+  } catch {
+    return false
+  }
+}
+
 /**
  * Resolve the adapter for a query. Plugin-contributed adapters (the
  * `balance-adapter` overlay registry) are consulted BEFORE the built-ins so a
@@ -46,21 +69,20 @@ export const BALANCE_ADAPTERS: readonly BalanceAdapter[] = [
  * an exact providerKey match first (the authoritative signal — the preset's
  * `templateId`), then falls back to host-of-baseUrl matching so a pure-custom
  * preset still resolves when its URL points at a known host. Returns
- * `undefined` when nothing matches.
+ * `undefined` when nothing matches, or when the key would leave its address.
  */
-export function findBalanceAdapter(q: {
-  providerKey?: string
-  baseUrl?: string
-}): BalanceAdapter | undefined {
+export function findBalanceAdapter(q: AdapterQuery): BalanceAdapter | undefined {
   // Plugin overlay adapters take precedence (extend / override built-ins).
   const pluginAdapters = listBalanceAdapterEntries().map((e) => e.entry)
   for (const tier of [pluginAdapters, BALANCE_ADAPTERS]) {
     if (q.providerKey) {
-      const byKey = tier.find((a) => a.matches({ providerKey: q.providerKey }))
+      const byKey = tier.find(
+        (a) => a.matches({ providerKey: q.providerKey }) && asksItsOwnServer(a, q)
+      )
       if (byKey) return byKey
     }
     if (q.baseUrl) {
-      const byUrl = tier.find((a) => a.matches({ baseUrl: q.baseUrl }))
+      const byUrl = tier.find((a) => a.matches({ baseUrl: q.baseUrl }) && asksItsOwnServer(a, q))
       if (byUrl) return byUrl
     }
   }

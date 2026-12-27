@@ -12,13 +12,14 @@
 // Import-light (no Tauri / store dependency) so it can be called from the
 // transport layer without risking an import cycle.
 
-type Listener = () => void
+/** `providerId` is the subscription provider whose account changed, when the sender knows it. */
+type Listener = (providerId?: string) => void
 
 const listeners = new Set<Listener>()
 
 /**
  * Subscribe to subscription-credential changes. Returns an unsubscribe fn.
- * The callback receives no arguments — consumers re-read whatever they need.
+ * Consumers re-read whatever they need.
  */
 export function subscribeSubscriptionChanged(listener: Listener): () => void {
   listeners.add(listener)
@@ -31,11 +32,11 @@ export function subscribeSubscriptionChanged(listener: Listener): () => void {
  * Notify every subscriber that the active subscription credential changed.
  * One throwing listener must never starve the others, so each call is guarded.
  */
-export function notifySubscriptionChanged(): void {
+export function notifySubscriptionChanged(providerId?: string): void {
   // Snapshot first: a listener may (un)subscribe during dispatch.
   for (const listener of [...listeners]) {
     try {
-      listener()
+      listener(providerId)
     } catch {
       // A consumer's re-check failing is not this bus's problem.
     }

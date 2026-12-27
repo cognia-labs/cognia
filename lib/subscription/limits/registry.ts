@@ -20,9 +20,6 @@ import type { LimitsSource } from "@cognia/plugin-contract/types/subscription/in
 
 /**
  * Built-in sources, windowed first then the generic credit-balance fallthrough.
- * `volcengine` precedes `anthropic` because a Volcengine relay account is
- * provider `anthropic`; matching on its `volces.com` host first avoids a wasted
- * `/api/oauth/usage` probe against the wrong endpoint.
  */
 export const LIMITS_SOURCES: readonly LimitsSource[] = [
   volcengineLimitsSource,

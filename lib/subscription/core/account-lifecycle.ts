@@ -1,6 +1,7 @@
 import type { AppSettings, ChatSession, Character } from "@cognia/agent-config-types"
 
-import { getDb, withDbReopenRetry } from "@/lib/db/schema"
+import { withoutCcswitchRelay } from "@/lib/ai/providers/ccswitch-relay-env"
+import { getDb, withDbReopenRetry, type CogniaDB } from "@/lib/db/schema"
 import { getSettings, saveSettings } from "@/lib/db/settings"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import type { ProviderId } from "@cognia/plugin-contract/types/subscription/index"
@@ -10,6 +11,7 @@ import {
   getActiveAccount,
   listAccounts,
   saveAccount,
+  setActiveAccount,
   type SubscriptionWriteOptions,
 } from "./transport"
 import type { Account } from "@cognia/plugin-contract/types/subscription/index"
@@ -42,7 +44,16 @@ interface ReferenceJournal {
   sessionIds: string[]
   characterIds: string[]
   previousDefaultAccountIds?: AppSettings["defaultAccountIds"]
-  settingsChanged: boolean
+  /** `updatedAt` of the settings row this rewrite stored; absent when it left the row alone. */
+  settingsUpdatedAt?: number
+}
+
+/** What a direct write of the settings row changed. */
+interface DefaultAccountsWrite {
+  defaultAccountIds: AppSettings["defaultAccountIds"]
+  updatedAt: number
+  /** `updatedAt` of the row it replaced. */
+  replaced: number | undefined
 }
 
 export async function inspectProviderAccountReferences(
@@ -64,17 +75,36 @@ export async function inspectProviderAccountReferences(
   }
 }
 
+/**
+ * Make an account the active one because the person chose it. A CC Switch relay
+ * stands before every Anthropic account, so choosing one ends the relay. Token
+ * refresh and failover move the pointer on their own and leave it alone.
+ */
+export async function activateProviderAccount(
+  provider: ProviderId,
+  accountId: string | null
+): Promise<void> {
+  await setActiveAccount(provider, accountId)
+  if (provider !== "anthropic" || !accountId) return
+  const saved = await saveSettings((current) => withoutCcswitchRelay(current))
+  if (useSettingsStore.getState().settings) useSettingsStore.setState({ settings: saved })
+}
+
 export async function setProviderDefaultAccount(
   provider: ProviderId,
   accountId: string | null
 ): Promise<AppSettings> {
-  const current = await getSettings()
-  const defaultAccountIds = { ...current.defaultAccountIds }
-  if (accountId) defaultAccountIds[provider] = accountId
-  else delete defaultAccountIds[provider]
-  const saved = await saveSettings({ defaultAccountIds })
-  publishSettings(saved)
-  notifySubscriptionChanged()
+  const saved = await saveSettings((current) => {
+    const defaultAccountIds = { ...current.defaultAccountIds }
+    if (accountId) defaultAccountIds[provider] = accountId
+    else delete defaultAccountIds[provider]
+    return {
+      ...(provider === "anthropic" && accountId ? withoutCcswitchRelay(current) : null),
+      defaultAccountIds,
+    }
+  })
+  if (useSettingsStore.getState().settings) useSettingsStore.setState({ settings: saved })
+  notifySubscriptionChanged(provider)
   return saved
 }
 
@@ -128,50 +158,52 @@ async function rewriteReferences(
   return withDbReopenRetry(async () => {
     const db = getDb()
     const transitionAt = Date.now()
-    return db.transaction("rw", db.sessions, db.characters, db.settings, async () => {
-      const sessions = await db.sessions
-        .filter((session) => session.accountId === accountId)
-        .toArray()
-      const characters = await db.characters
-        .filter((character) => character.accountIdOverride === accountId)
-        .toArray()
-      const settings = await db.settings.get("singleton")
-      const settingsChanged = settings?.defaultAccountIds?.[provider] === accountId
+    let written: DefaultAccountsWrite | undefined
+    const journal = await db.transaction(
+      "rw",
+      db.sessions,
+      db.characters,
+      db.settings,
+      async () => {
+        const sessions = await db.sessions
+          .filter((session) => session.accountId === accountId)
+          .toArray()
+        const characters = await db.characters
+          .filter((character) => character.accountIdOverride === accountId)
+          .toArray()
+        const settings = await db.settings.get("singleton")
 
-      await db.sessions
-        .filter((session) => session.accountId === accountId)
-        .modify((session: ChatSession) => {
-          session.accountId = replacementAccountId ?? undefined
-          session.updatedAt = transitionAt
-        })
-      await db.characters
-        .filter((character) => character.accountIdOverride === accountId)
-        .modify((character: Character) => {
-          character.accountIdOverride = replacementAccountId ?? undefined
-          character.updatedAt = transitionAt
-        })
+        await db.sessions
+          .filter((session) => session.accountId === accountId)
+          .modify((session: ChatSession) => {
+            session.accountId = replacementAccountId ?? undefined
+            session.updatedAt = transitionAt
+          })
+        await db.characters
+          .filter((character) => character.accountIdOverride === accountId)
+          .modify((character: Character) => {
+            character.accountIdOverride = replacementAccountId ?? undefined
+            character.updatedAt = transitionAt
+          })
 
-      if (settings && settingsChanged) {
-        const defaultAccountIds = { ...settings.defaultAccountIds }
-        if (replacementAccountId) defaultAccountIds[provider] = replacementAccountId
-        else delete defaultAccountIds[provider]
-        const nextSettings: AppSettings = {
-          ...settings,
-          defaultAccountIds,
-          updatedAt: transitionAt,
+        if (settings && settings.defaultAccountIds?.[provider] === accountId) {
+          const defaultAccountIds = { ...settings.defaultAccountIds }
+          if (replacementAccountId) defaultAccountIds[provider] = replacementAccountId
+          else delete defaultAccountIds[provider]
+          written = await writeDefaultAccounts(db, settings, defaultAccountIds)
         }
-        await db.settings.put(nextSettings)
-        publishSettings(nextSettings)
-      }
 
-      return {
-        transitionAt,
-        sessionIds: sessions.map(({ id }) => id),
-        characterIds: characters.map(({ id }) => id),
-        previousDefaultAccountIds: settings?.defaultAccountIds,
-        settingsChanged,
+        return {
+          transitionAt,
+          sessionIds: sessions.map(({ id }) => id),
+          characterIds: characters.map(({ id }) => id),
+          previousDefaultAccountIds: settings?.defaultAccountIds,
+          settingsUpdatedAt: written?.updatedAt,
+        }
       }
-    })
+    )
+    publishDefaultAccounts(written)
+    return journal
   })
 }
 
@@ -184,6 +216,7 @@ async function restoreReferences(
   await withDbReopenRetry(async () => {
     const db = getDb()
     const rollbackAt = Date.now()
+    let written: DefaultAccountsWrite | undefined
     await db.transaction("rw", db.sessions, db.characters, db.settings, async () => {
       for (const sessionId of journal.sessionIds) {
         const session = await db.sessions.get(sessionId)
@@ -206,28 +239,47 @@ async function restoreReferences(
           })
         }
       }
-      if (journal.settingsChanged) {
+      if (journal.settingsUpdatedAt !== undefined) {
         const settings = await db.settings.get("singleton")
         const expectedDefault = replacementAccountId ?? undefined
         if (
-          settings?.updatedAt === journal.transitionAt &&
+          settings?.updatedAt === journal.settingsUpdatedAt &&
           settings.defaultAccountIds?.[provider] === expectedDefault
         ) {
-          const restored: AppSettings = {
-            ...settings,
-            defaultAccountIds: journal.previousDefaultAccountIds,
-            updatedAt: rollbackAt,
-          }
-          await db.settings.put(restored)
-          publishSettings(restored)
+          written = await writeDefaultAccounts(db, settings, journal.previousDefaultAccountIds)
         }
       }
     })
+    publishDefaultAccounts(written)
   })
 }
 
-function publishSettings(settings: AppSettings): void {
+async function writeDefaultAccounts(
+  db: CogniaDB,
+  stored: AppSettings,
+  defaultAccountIds: AppSettings["defaultAccountIds"]
+): Promise<DefaultAccountsWrite> {
+  const replaced = stored.updatedAt
+  const updatedAt = Math.max(Date.now(), (replaced ?? 0) + 1)
+  await db.settings.put({ ...stored, defaultAccountIds, updatedAt })
+  return { defaultAccountIds, updatedAt, replaced }
+}
+
+/**
+ * Show a committed write. Only the fields it changed: the stored row holds no
+ * credentials (ADR-0256), and the store's next save would keep that absence.
+ */
+function publishDefaultAccounts(written: DefaultAccountsWrite | undefined): void {
   const current = useSettingsStore.getState().settings
-  if (!current) return
-  useSettingsStore.setState({ settings: { ...current, ...settings } })
+  if (!current || !written) return
+  const { defaultAccountIds, updatedAt, replaced } = written
+  useSettingsStore.setState({
+    settings: {
+      ...current,
+      defaultAccountIds,
+      // A store behind the replaced row keeps its older stamp, so the row
+      // follower still brings in what it missed.
+      ...(current.updatedAt === replaced ? { updatedAt } : {}),
+    },
+  })
 }

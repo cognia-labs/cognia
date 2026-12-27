@@ -38,9 +38,9 @@ export type {
  * Stamp the vault dirty-marker after a successful mutating command so the
  * WebDAV cloud sync (when enabled) schedules a debounced unattended upload.
  */
-function vaultMutated(): void {
+function vaultMutated(provider: ProviderId): void {
   markSubscriptionVaultChanged()
-  notifySubscriptionChanged()
+  notifySubscriptionChanged(provider)
 }
 
 /** Model discovery is account/endpoint-specific; declared/manual models remain available. */
@@ -71,7 +71,7 @@ async function vaultConnectionMutated(provider: ProviderId, localAccountId: stri
       })
     }
   } finally {
-    vaultMutated()
+    vaultMutated(provider)
   }
 }
 
@@ -239,7 +239,7 @@ export async function refreshAnthropicAccountCredential(
   })
   // A refresh is not explicit reauthentication and cannot clear a revoked-token
   // block. Avoid publishing another local account's completion after a switch.
-  if (useAccountStore.getState().unlockedAccountId === localAccountId) vaultMutated()
+  if (useAccountStore.getState().unlockedAccountId === localAccountId) vaultMutated("anthropic")
   return detail
 }
 
@@ -270,7 +270,7 @@ export async function renameAccount(
     accountId: providerAccountId,
     label,
   })
-  vaultMutated()
+  vaultMutated(provider)
 }
 
 // ---------------------------------------------------------------------------
@@ -654,7 +654,7 @@ export async function codexOauthPollDeviceCode(
     flowGeneration,
   })
   // A granted poll persists the new account Rust-side — that's a mutation.
-  if (outcome && "Granted" in outcome) vaultMutated()
+  if (outcome && "Granted" in outcome) vaultMutated("codex")
   return outcome
 }
 
@@ -675,7 +675,7 @@ export async function refreshManagedCodexAccount(
       accountId: providerAccountId,
     }
   )
-  vaultMutated()
+  vaultMutated("codex")
   return credential
 }
 
@@ -689,7 +689,7 @@ export async function reauthenticateManagedCodexAccount(
     accountId: providerAccountId,
     credential,
   })
-  vaultMutated()
+  vaultMutated("codex")
   return detail
 }
 
@@ -714,7 +714,7 @@ export async function opencodeAdoptDiscovered(
     subProvider,
     accountId: providerAccountId,
   })
-  vaultMutated()
+  vaultMutated("opencode")
   return account
 }
 

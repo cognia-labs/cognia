@@ -12,6 +12,8 @@ import { summarizeCurrentWindow } from "@/lib/subscription/anthropic/usage-analy
 import { classifyUsageError, fetchOAuthUsage } from "@/lib/subscription/anthropic/usage-endpoint"
 import type { OAuthUsageResult } from "@/lib/subscription/anthropic/usage-endpoint"
 
+import { isVendorEndpoint } from "@cognia/provider-core/providers/endpoint-origin"
+
 import { errorLimits, windowMeter } from "../meters"
 
 import type {
@@ -89,8 +91,8 @@ function metersFromProbe(outcome: ProbeOutcome, now: number): LimitsMeter[] {
 
 /**
  * Build the Anthropic limits source. Tries the free OAuth usage endpoint first,
- * then the paid probe. Matches only the `anthropic` provider — the windows are
- * reported on a Pro/Max subscription session.
+ * then the paid probe. Matches only the `anthropic` provider at Anthropic's own
+ * address: both requests go to Anthropic, and a relay's key must not.
  */
 export function createAnthropicLimitsSource(
   options: AnthropicLimitsSourceOptions = {}
@@ -101,7 +103,7 @@ export function createAnthropicLimitsSource(
   return {
     key: "anthropic",
     matches(q) {
-      return q.provider === "anthropic"
+      return q.provider === "anthropic" && isVendorEndpoint("anthropic", q.baseUrl)
     },
     async fetch(ctx: LimitsSourceContext): Promise<ProviderLimits | null> {
       if (!ctx.token) return null

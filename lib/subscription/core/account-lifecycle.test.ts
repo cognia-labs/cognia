@@ -8,12 +8,14 @@ const listAccountsMock = jest.fn()
 const getActiveAccountMock = jest.fn()
 const deleteAccountMock = jest.fn()
 const saveAccountMock = jest.fn()
+const setActiveAccountMock = jest.fn()
 
 jest.mock("./transport", () => ({
   listAccounts: (...args: unknown[]) => listAccountsMock(...args),
   getActiveAccount: (...args: unknown[]) => getActiveAccountMock(...args),
   deleteAccount: (...args: unknown[]) => deleteAccountMock(...args),
   saveAccount: (...args: unknown[]) => saveAccountMock(...args),
+  setActiveAccount: (...args: unknown[]) => setActiveAccountMock(...args),
 }))
 
 const settingsStoreState: { settings: Record<string, unknown> | null } = { settings: null }
@@ -27,6 +29,7 @@ jest.mock("@/stores/settings/settings-store", () => ({
 }))
 
 import {
+  activateProviderAccount,
   deleteProviderAccount,
   inspectProviderAccountReferences,
   persistProviderAccount,
@@ -182,6 +185,104 @@ describe("provider account lifecycle", () => {
     await setProviderDefaultAccount("anthropic", null)
     expect((await getDb().settings.get("singleton"))?.defaultAccountIds).toEqual({
       codex: "codex-account",
+    })
+  })
+
+  describe("an active CC Switch relay", () => {
+    beforeEach(async () => {
+      await getDb().settings.put({
+        id: "singleton",
+        activeProviderId: "ccswitch:claude:relay",
+        apiBaseUrl: "https://relay.example",
+      } as never)
+    })
+    const activeRelay = async () => (await getDb().settings.get("singleton"))?.activeProviderId
+
+    it("ends when the person activates an Anthropic account", async () => {
+      await activateProviderAccount("anthropic", TARGET)
+      expect(setActiveAccountMock).toHaveBeenCalledWith("anthropic", TARGET)
+      expect(await activeRelay()).toBeUndefined()
+      expect((await getDb().settings.get("singleton"))?.apiBaseUrl).toBeUndefined()
+    })
+
+    it("ends when the person makes one the default", async () => {
+      await setProviderDefaultAccount("anthropic", TARGET)
+      expect(await activeRelay()).toBeUndefined()
+    })
+
+    it("stays when an account of another provider is chosen, or none", async () => {
+      await activateProviderAccount("codex", "codex-account")
+      await setProviderDefaultAccount("codex", "codex-account")
+      await activateProviderAccount("anthropic", null)
+      await setProviderDefaultAccount("anthropic", null)
+      expect(await activeRelay()).toBe("ccswitch:claude:relay")
+    })
+  })
+
+  it("shows only the account fields of the row it wrote", async () => {
+    await seedReferences()
+    const onScreen = {
+      id: "singleton",
+      defaultAccountIds: { anthropic: TARGET },
+      providerSettings: { openai: { providerId: "openai", apiKey: "fake-key" } },
+      updatedAt: 1,
+    }
+    settingsStoreState.settings = onScreen
+
+    await deleteProviderAccount({
+      provider: "anthropic",
+      accountId: TARGET,
+      replacementAccountId: REPLACEMENT,
+    })
+
+    const stored = await getDb().settings.get("singleton")
+    expect(settingsStoreState.settings).toEqual({
+      ...onScreen,
+      defaultAccountIds: { anthropic: REPLACEMENT },
+      updatedAt: stored?.updatedAt,
+    })
+  })
+
+  it("leaves the stamp of a store that missed an earlier write, so the row is read again", async () => {
+    await seedReferences()
+    settingsStoreState.settings = { id: "singleton", updatedAt: 0 }
+
+    await deleteProviderAccount({
+      provider: "anthropic",
+      accountId: TARGET,
+      replacementAccountId: REPLACEMENT,
+    })
+
+    expect(settingsStoreState.settings).toEqual({
+      id: "singleton",
+      defaultAccountIds: { anthropic: REPLACEMENT },
+      updatedAt: 0,
+    })
+  })
+
+  it("shows the restored default after a failed deletion", async () => {
+    await seedReferences()
+    settingsStoreState.settings = {
+      id: "singleton",
+      defaultAccountIds: { anthropic: TARGET },
+      providerSettings: { openai: { providerId: "openai", apiKey: "fake-key" } },
+      updatedAt: 1,
+    }
+    deleteAccountMock.mockRejectedValueOnce(new Error("keyring delete failed"))
+
+    await expect(
+      deleteProviderAccount({
+        provider: "anthropic",
+        accountId: TARGET,
+        replacementAccountId: REPLACEMENT,
+      })
+    ).rejects.toThrow(/keyring delete failed/)
+
+    const stored = await getDb().settings.get("singleton")
+    expect(settingsStoreState.settings).toMatchObject({
+      defaultAccountIds: { anthropic: TARGET },
+      providerSettings: { openai: { apiKey: "fake-key" } },
+      updatedAt: stored?.updatedAt,
     })
   })
 })

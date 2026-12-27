@@ -47,16 +47,25 @@ describe("resolveLimitsSources", () => {
     expect(resolveLimitsSources({ provider: "opencode", providerKey: "groq" })).toEqual([])
   })
 
-  it("resolves the volcengine source (ahead of anthropic) for a volces.com relay", () => {
-    // A Volcengine relay account is provider `anthropic`; matching on its host
-    // first means volcengine runs before the anthropic OAuth-usage source.
+  it("resolves only the volcengine source for a volces.com relay", () => {
+    // A Volcengine relay account is provider `anthropic`, and its key must not
+    // be shown to Anthropic.
     expect(
       resolveLimitsSources({
         provider: "anthropic",
         providerKey: "volcengine-agentplan",
         baseUrl: "https://ark.cn-beijing.volces.com/api/coding",
       }).map((s) => s.key)
-    ).toEqual(["volcengine", "anthropic"])
+    ).toEqual(["volcengine"])
+  })
+
+  it("asks Anthropic only about a key that is used at Anthropic", () => {
+    const keysAt = (baseUrl: string) =>
+      resolveLimitsSources({ provider: "anthropic", providerKey: "anthropic", baseUrl }).map(
+        (s) => s.key
+      )
+    expect(keysAt("https://api.anthropic.com")).toEqual(["anthropic"])
+    expect(keysAt("https://relay.example/anthropic")).toEqual([])
   })
 
   // StepFun has BOTH a catalog descriptor (plan window) and a balance adapter,

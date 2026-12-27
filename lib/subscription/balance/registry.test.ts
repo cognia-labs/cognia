@@ -56,6 +56,25 @@ describe("balance registry", () => {
     expect(findBalanceAdapter({ baseUrl: "https://api.groq.com/openai/v1" })).toBeUndefined()
     expect(findBalanceAdapter({})).toBeUndefined()
   })
+
+  it.each([
+    ["a relay under a vendor's name", "https://relay.example/v1"],
+    ["a relay with the vendor's host in its path", "https://relay.example/api.novita.ai/v3"],
+  ])("sends no relay key to a vendor with one fixed address: %s", (_name, baseUrl) => {
+    expect(findBalanceAdapter({ providerKey: "novita", baseUrl })).toBeUndefined()
+    expect(findBalanceAdapter({ baseUrl })).toBeUndefined()
+    expect(
+      findBalanceAdapter({ providerKey: "novita", baseUrl: "https://api.novita.ai/v3/openai" })?.key
+    ).toBe("novita")
+  })
+
+  it("asks a relay itself where the adapter uses the row's own address", () => {
+    const query = { providerKey: "deepseek", baseUrl: "https://relay.example/v1" }
+    const adapter = findBalanceAdapter(query)
+    expect(adapter?.request({ ...query, accountId: "a", token: "k" }).url).toMatch(
+      /^https:\/\/relay\.example\//
+    )
+  })
 })
 
 describe("balance registry — plugin overlay adapters", () => {

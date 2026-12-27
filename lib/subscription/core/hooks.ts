@@ -33,10 +33,9 @@ import {
   listPresets,
   renameAccount,
   saveProviderPreset,
-  setActiveAccount,
   setDefaultPreset,
 } from "./transport"
-import { deleteProviderAccount } from "./account-lifecycle"
+import { activateProviderAccount, deleteProviderAccount } from "./account-lifecycle"
 import type {
   AccountSummary,
   ActiveSnapshot,
@@ -229,7 +228,8 @@ export function useSubscriptionAccounts() {
             pendingAction: pending[provider.id]?.action ?? null,
             pendingAccountId: pending[provider.id]?.accountId ?? null,
             reload,
-            setActive: (id) => run("activate", id ?? "", () => setActiveAccount(provider.id, id)),
+            setActive: (id) =>
+              run("activate", id ?? "", () => activateProviderAccount(provider.id, id)),
             rename: (id, label) => run("rename", id, () => renameAccount(provider.id, id, label)),
             remove: (id, replacementAccountId = null) =>
               run("delete", id, () =>
@@ -449,7 +449,7 @@ export function useAccounts(provider: ProviderId, options?: UseAccountsOptions):
   const setActive = useCallback(
     async (providerAccountId: string | null) => {
       await runAction("activate", providerAccountId ?? "", async () => {
-        await setActiveAccount(provider, providerAccountId)
+        await activateProviderAccount(provider, providerAccountId)
         setState((prev) =>
           prev.provider === provider ? { ...prev, activeAccountId: providerAccountId } : prev
         )

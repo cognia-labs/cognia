@@ -111,8 +111,22 @@ const upsertCustomProvider = jest.fn(async (provider: { id: string }) => {
     provider,
   ]
 })
+// The row the save finds, which can be newer than the one on screen.
+let savedRow: Record<string, unknown> | undefined
+const updateCustomProvider = jest.fn(
+  async (_id: string, patch: (row: unknown) => Record<string, unknown> | null) => {
+    const fields = patch(savedRow)
+    if (fields) savedRow = { ...savedRow, ...fields }
+  }
+)
 jest.mock("@/stores/settings/settings-store", () => ({
-  useSettingsStore: { getState: () => ({ settings: { customProviders }, upsertCustomProvider }) },
+  useSettingsStore: {
+    getState: () => ({
+      settings: { customProviders },
+      upsertCustomProvider,
+      updateCustomProvider,
+    }),
+  },
 }))
 
 describe("custom provider backup metadata", () => {
@@ -196,20 +210,33 @@ describe("custom provider backup metadata", () => {
     await expect(applyVaults({}, [definition])).rejects.toThrow("conflicts")
     expect(upsertCustomProvider).not.toHaveBeenCalled()
   })
-  it("merges matching custom ids while preserving a disabled connection", async () => {
-    customProviders = [
-      {
-        id: definition.id,
-        baseURL: definition.baseUrl,
-        apiProtocol: definition.protocol,
-        enabled: false,
-        apiKey: "existing-key",
-        subscription: {},
-      },
-    ]
+  it("merges a matching custom id into the row as it is when the save runs", async () => {
+    const onScreen = {
+      id: definition.id,
+      baseURL: definition.baseUrl,
+      apiProtocol: definition.protocol,
+      enabled: true,
+      apiKey: "fake-old",
+      subscription: {},
+    }
+    customProviders = [onScreen]
+    savedRow = { ...onScreen, enabled: false, apiKey: "fake-new", defaultModel: "chosen" }
     await applyVaults({}, [definition])
-    expect(upsertCustomProvider).toHaveBeenCalledWith(
-      expect.objectContaining({ enabled: false, apiKey: "existing-key" })
-    )
+    expect(upsertCustomProvider).not.toHaveBeenCalled()
+    expect(savedRow).toMatchObject({
+      enabled: false,
+      apiKey: "fake-new",
+      defaultModel: "chosen",
+      customModels: ["model"],
+    })
+
+    savedRow = { ...onScreen, baseURL: "https://moved.example/v1" }
+    await expect(applyVaults({}, [definition])).rejects.toThrow("conflicts")
+    expect(savedRow).toMatchObject({ baseURL: "https://moved.example/v1", apiKey: "fake-old" })
+
+    // Removed meanwhile: a restore does not bring half a row back.
+    savedRow = undefined
+    await applyVaults({}, [definition])
+    expect(savedRow).toBeUndefined()
   })
 })

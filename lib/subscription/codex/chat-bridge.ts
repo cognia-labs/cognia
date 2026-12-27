@@ -45,6 +45,8 @@ export interface CodexVaultCredential {
   baseURL: string
   /** Relay headers plus the required ChatGPT-login backend identity headers. */
   headers?: Record<string, string>
+  /** A ChatGPT sign-in, whose plan pays, rather than an API key. */
+  plan?: true
 }
 
 /**
@@ -128,6 +130,7 @@ export async function resolveCodexVaultCredential(
         apiKey,
         baseURL: presetBase || CODEX_CHATGPT_BASE_URL,
         headers,
+        plan: true,
       }
     }
 

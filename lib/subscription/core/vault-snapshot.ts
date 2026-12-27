@@ -6,6 +6,7 @@
 // `buildSubscriptionPackage` must never drift between the two paths.
 
 import { isBuiltInProviderId } from "@cognia/provider-types"
+import type { CustomProviderSettings } from "@cognia/provider-types/provider"
 import {
   getSubscriptionProvider,
   isSubscriptionProviderFamily,
@@ -161,45 +162,25 @@ async function restoreCustomSubscriptionProviders(
     }
     seen.add(definition.id)
     const current = existing.find((provider) => provider.id === definition.id)
-    if (
-      current &&
-      (!current.subscription ||
-        current.baseURL !== definition.baseUrl ||
-        current.apiProtocol !== definition.protocol ||
-        (current.apiFlavor ?? "chat") !== (definition.apiFlavor ?? "chat"))
-    ) {
-      throw new Error(
-        `Custom subscription provider ${definition.id} conflicts with the current connection`
-      )
-    }
+    if (current) assertSameConnection(current, definition)
     singles.push(definition)
   }
+  const { upsertCustomProvider, updateCustomProvider } = useSettingsStore.getState()
   for (const definition of singles) {
-    const current = existing.find((provider) => provider.id === definition.id)
-    await useSettingsStore.getState().upsertCustomProvider({
-      ...current,
-      id: definition.id,
-      providerId: definition.id,
-      isCustom: true,
+    const models = definition.models.map((model) => (typeof model === "string" ? model : model.id))
+    const restored = {
       name: definition.name,
       customName: definition.name,
       baseURL: definition.baseUrl,
       apiProtocol: definition.protocol,
       apiFlavor: definition.apiFlavor,
-      customModels: definition.models.map((model) =>
-        typeof model === "string" ? model : model.id
-      ),
-      models: definition.models.map((model) => (typeof model === "string" ? model : model.id)),
+      customModels: models,
+      models,
       customModelMetadata: Object.fromEntries(
-        definition.models.map((model) => {
-          if (typeof model === "string") return [model, { id: model }]
-          return [model.id, model]
-        })
+        definition.models.map((model) =>
+          typeof model === "string" ? [model, { id: model }] : [model.id, model]
+        )
       ),
-      defaultModel:
-        current?.defaultModel ??
-        (typeof definition.models[0] === "string" ? definition.models[0] : definition.models[0].id),
-      enabled: current?.enabled ?? true,
       subscription: {
         apiKeyUrl: definition.apiKeyUrl,
         usageUrl: definition.usageUrl,
@@ -207,6 +188,40 @@ async function restoreCustomSubscriptionProviders(
         description: definition.description,
         modelApi: definition.modelApi,
       },
-    })
+    }
+    if (existing.some((provider) => provider.id === definition.id)) {
+      // Merged into the row the save finds, which keeps its key and its own choices.
+      await updateCustomProvider(definition.id, (row) => {
+        if (!row) return null
+        assertSameConnection(row, definition)
+        return { ...restored, defaultModel: row.defaultModel || models[0] }
+      })
+    } else {
+      await upsertCustomProvider({
+        ...restored,
+        id: definition.id,
+        providerId: definition.id,
+        isCustom: true,
+        defaultModel: models[0],
+        enabled: true,
+      })
+    }
+  }
+}
+
+/** The stored key stays with the endpoint it was entered for. */
+function assertSameConnection(
+  row: CustomProviderSettings,
+  definition: PluginSubscriptionProviderSingleDefinition
+): void {
+  if (
+    !row.subscription ||
+    row.baseURL !== definition.baseUrl ||
+    row.apiProtocol !== definition.protocol ||
+    (row.apiFlavor ?? "chat") !== (definition.apiFlavor ?? "chat")
+  ) {
+    throw new Error(
+      `Custom subscription provider ${definition.id} conflicts with the current connection`
+    )
   }
 }

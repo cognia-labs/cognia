@@ -104,6 +104,7 @@ describe("resolveCodexVaultCredential", () => {
       "OAI-Product-Sku": "codex",
       originator: "codex_cli_rs",
     })
+    expect(cred?.plan).toBe(true)
   })
 
   it("chatgpt mode omits ChatGPT-Account-Id when the credential has none", async () => {
@@ -121,6 +122,8 @@ describe("resolveCodexVaultCredential", () => {
     listPresetsMock.mockResolvedValue([{ id: "p1", baseUrl: "https://relay.example.com/v1" }])
     const cred = await resolveCodexVaultCredential("codex")
     expect(cred?.baseURL).toBe("https://relay.example.com/v1")
+    // An API key in the vault is billed like any other.
+    expect(cred?.plan).toBeUndefined()
   })
 
   it("carries relay headers without forwarding internal preset settings", async () => {
