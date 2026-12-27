@@ -27,11 +27,15 @@ description: One outbound policy for the desktop Host — Off / Manual / Auto ov
 ## Scope: the desktop Host, and nothing else
 
 The setting says "route every outbound request" and it means every request **this desktop app**
-makes. Three things are deliberately outside it:
+makes. Four things are deliberately outside it:
 
 - **The browser build.** A page in a browser tab uses the browser's own proxy settings; a web app
   cannot override them, and pretending otherwise would be a lie in the UI.
 - **The Capacitor mobile shell.** Same reasoning — the OS owns the route.
+- **A task delegated to another device.** The runner's requests go out through this Host's gateway,
+  which dials the provider address it checked when it issued the lease. A proxy would resolve the
+  name again, past that check. On a machine that only reaches the internet through its proxy such a
+  task fails, and the error says that it connected directly.
 - **The companion transport.** `lib/tauri/pinned-fetch.ts` and its socket pin a TLS fingerprint
   against a device the user paired with directly. Re-routing that through a proxy would break the
   pin it exists to check.
@@ -71,8 +75,9 @@ installs at boot — `installDesktopNetworkRuntime()` plus the two provider init
 `proxy_http_request` returns the whole body at once. For an SSE stream that never ends, "at once"
 means never — a buffered transport delivers literally nothing. `proxy_http_stream_open` resolves on
 the response head and then pushes chunks over a `tauri::ipc::Channel`. The renderer acknowledges
-consumed bytes, so a slow reader cannot make the host buffer a whole download. It stays silent while
-less than half of the 4 MiB window is outstanding, so a token stream costs no acknowledgement calls.
+consumed bytes, so a slow reader cannot make the host buffer a whole download. It sends them in
+batches of 256 KiB, and after one second at the latest, so a token stream costs about one
+acknowledgement call a second.
 Both apply the same policy, the same reserved-header rejection, and the same optional private-host
 guard.
 
@@ -82,6 +87,19 @@ it. The reservation is what lets a cancel that overtakes the request still stop 
 A strict download (`downloadPolicy`) dials only addresses it resolved itself and checked as public.
 With a proxy active it tunnels to that address through the proxy, so the pin holds and the route is
 still the configured one.
+
+Off the desktop, `createPlatformStreamingFetch` uses the platform's `fetch`. In the Capacitor shell
+that streams a `GET` but delivers a `POST` response only when it has ended, because the native
+bridge returns the whole body. Work that streams from a `POST`, such as an external agent, runs on
+the paired Host.
+
+### Shared connections
+
+Ordinary requests share pooled clients, so keep-alive and TLS sessions survive between them. The
+clients belong to one policy revision on one network: when either changes, the pool starts over.
+When a request gets no answer at all, only its own origin moves to a client of its own. Every other
+origin keeps its connections, and an answer of any kind, an error status included, moves nothing.
+The gateway holds one client per policy revision the same way.
 
 The pre-existing dedicated streams — Ollama's `/api/pull`, the Ops Controller event feed, the TTS
 download — keep their protocol-specific framing and are not routed through the generic bridge.
@@ -101,9 +119,16 @@ rather than quietly connecting direct. A bypassed target still connects.
 
 ## Bypass, and the IPv6 detail
 
-A bypass entry is an exact host, a `.suffix` domain (the domain itself and everything under it), or a
-CIDR block. `example.com` does not cover `api.example.com`; `.example.com` covers both. The Rust
-policy, the settings page, the sidecar and the site cloner all follow
+| Entry | Skips the proxy for |
+| --- | --- |
+| `example.com`, `10.0.0.7`, `::1` | that host only |
+| `.example.com` | the domain and everything under it |
+| `*.example.com` | everything under it, not the domain itself |
+| `10.0.0.0/8` | the address range |
+| `*` | everything |
+
+A host, `.suffix` or `*.suffix` entry may end in `:port`, which then has to match too. The Rust
+policy, the settings page, the sidecar, HTTP hooks, the CLI and the site cloner all follow
 `protocol/fixtures/proxy-bypass-cases.json`.
 
 `NO_PROXY` has no such agreement: most tools read a bare name as a suffix. The host therefore sets
@@ -142,9 +167,18 @@ deny policy take precedence for the same reason. The sandbox's own filtering pro
 the Host proxy rather than dialling out itself, while keeping its SSRF pin: an allowlisted name that
 resolves to loopback, link-local, RFC1918 or `169.254.169.254` is refused before any byte flows.
 
-The headless CLI is not a child of the Host. On Node it installs one process-wide dispatcher from the
-usual proxy variables, with the same bypass rules and with loopback always direct. On Bun the runtime
-reads those variables itself.
+A headless Host reads the usual proxy variables once at startup, publishes them as its policy and
+writes its own environment back from that policy, so the processes it starts take the same route.
+It has one endpoint for both schemes and says at startup when a second variable names another one.
+
+The headless CLI is not a child of the Host. It takes its route from the same variables, on Node and
+on Bun, with the same bypass rules and with loopback always direct. `cognia-agent x` resolves its
+own route (`--proxy`, then the configuration, then the environment), applies it to its own requests
+as well as the agent's, and prints which proxy serves the agent. Model requests that go to a
+gateway leave through the gateway's proxy, and the output says so.
+
+`HTTPS_PROXY` and `HTTP_PROXY` win over `ALL_PROXY`, and an upper-case name wins over its lower-case
+form. `http`, `https` and `socks5` proxies work in each of these processes.
 
 ## When a change takes effect
 
@@ -203,15 +237,18 @@ lexer: `'static` is a lifetime, not the start of a string, which the shared Type
 wrong — it hid every call between a lifetime and the next apostrophe.
 
 Everything else is declared one file at a time in
-`scripts/gates/network-egress-allowlist.json`, with a `reason` from a fixed vocabulary — `loopback`,
+`scripts/gates/network-egress-allowlist.json`, with the number of calls it covers and a `reason` from a fixed vocabulary — `loopback`,
 `resource-read`, `browser-fallback`, `capacitor`, `companion-pinned`, `server-side`, `test`,
 `transport-impl`, `pinned-public` (dials only addresses it resolved and checked as public, which a
 forward proxy would re-resolve), `user-endpoint` — and a written note. Wildcards and directory prefixes are rejected: an exception
-that covers a tree stops being read and starts being a hole. A stale entry fails the build too,
-because it would silently re-open the next bare call written in that file.
+that covers a tree stops being read and starts being a hole. A stale entry, or a count that no
+longer matches, fails the build too, because it would silently cover the next bare call written in
+that file.
 
-The gate reads tracked files that run in the desktop renderer or the Rust host. The sidecar and the
-CLI are Node processes with their own routing and their own tests.
+The gate reads tracked files that run in the desktop renderer or the Rust host. It shows that a
+call goes through a managed transport, not that the transport takes the right route: tests that send
+requests through a real local proxy show that, in the Rust crates, the sidecar, the CLI, HTTP hooks
+and the site cloner. The sidecar and the CLI are Node processes with their own routing.
 
 ## Where it lives
 
@@ -222,6 +259,7 @@ CLI are Node processes with their own routing and their own tests.
 | Sidecar idle replacement | `retire_idle_sidecar_for_proxy` in `crates/cognia-sidecar/src/supervisor.rs` |
 | Tauri commands (`proxy_apply`, `proxy_detect`, `proxy_test`, the two bridges) | `src-tauri/src/proxy_config/` |
 | Renderer transports | `lib/network/` |
+| Bypass rules and tunnels for the Node processes | `packages/network-guard/src/proxy-bypass.ts`, `proxy-tunnel.ts` |
 | Host adapter install | `lib/network/desktop-network-runtime.ts` |
 | Settings UI | `components/settings/network/` |
 | Gate | `scripts/gates/check-network-egress.mjs` |

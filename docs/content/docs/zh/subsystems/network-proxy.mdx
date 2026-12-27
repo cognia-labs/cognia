@@ -23,10 +23,11 @@ description: 桌面 Host 的统一出站策略 —— Off / Manual / Auto，支�
 
 ## 作用范围：只管桌面 Host
 
-文案说「所有出站请求」，指的是**本桌面应用**发出的所有请求。三类流量刻意不在范围内：
+文案说「所有出站请求」，指的是**本桌面应用**发出的所有请求。四类流量刻意不在范围内：
 
 - **浏览器构建。** 浏览器标签页用的是浏览器自己的代理设置，Web 应用无法覆盖；界面上假装能覆盖就是撒谎。
 - **Capacitor 移动壳。** 同理 —— 路由由操作系统决定。
+- **委派给其他设备的任务。** 执行设备的请求经由本 Host 的网关发出，网关拨号的是签发租约时检查过的 provider 地址；改走代理会重新解析主机名，绕开这次检查。如果本机只能通过代理上网，这类任务会失败，错误信息会说明它是直接连接的。
 - **Companion 传输。** `lib/tauri/pinned-fetch.ts` 及其 socket 对用户直接配对的设备做 TLS 指纹固定，改走代理会破坏它本身要校验的那个固定。
 
 ## 为什么每个请求都要跨到 Rust
@@ -50,11 +51,17 @@ description: 桌面 Host 的统一出站策略 —— Off / Manual / Auto，支�
 
 ### 缓冲式与流式
 
-`proxy_http_request` 会一次性返回整个响应体。对一条永不结束的 SSE 流来说，「一次性」就等于「永远不」——缓冲式传输一个字节都送不出来。`proxy_http_stream_open` 在响应头就返回，随后通过 `tauri::ipc::Channel` 推送分片。渲染端会回执已消费的字节数，避免慢消费者让宿主缓冲整份下载；未回执字节低于 4 MiB 窗口的一半时不发回执，因此 token 流不产生任何回执调用。两者应用同一套策略、同一套保留头拒绝规则、同一个可选的私网地址守卫。
+`proxy_http_request` 会一次性返回整个响应体。对一条永不结束的 SSE 流来说，「一次性」就等于「永远不」——缓冲式传输一个字节都送不出来。`proxy_http_stream_open` 在响应头就返回，随后通过 `tauri::ipc::Channel` 推送分片。渲染端会回执已消费的字节数，避免慢消费者让宿主缓冲整份下载；回执按 256 KiB 合并，最迟一秒发送一次，因此 token 流每秒约产生一次回执调用。两者应用同一套策略、同一套保留头拒绝规则、同一个可选的私网地址守卫。
 
 一次缓冲式请求只有两次调用：`proxy_http_prepare` 先预留，`proxy_http_request` 再发送。有了预留，即使取消先于请求到达，也能拦下它。
 
 严格下载（`downloadPolicy`）只拨号自己解析并确认为公网的地址。代理生效时，它通过代理建立到该地址的隧道，因此地址固定仍然有效，走的也仍是用户配置的路由。
+
+在桌面之外，`createPlatformStreamingFetch` 使用平台自带的 `fetch`。在 Capacitor 壳里，`GET` 可以流式返回，而 `POST` 的响应要等结束后才一次性交付，因为原生桥返回的是完整响应体。需要从 `POST` 流式读取的工作（例如外部 Agent）在配对的 Host 上运行。
+
+### 共享连接
+
+普通请求共用连接池里的客户端，因此 keep-alive 和 TLS 会话可以跨请求复用。这些客户端只属于某个网络上的某个策略 revision，两者任一变化，连接池就重新开始。某个请求完全得不到应答时，只有它自己的 origin 会改用单独的客户端，其他 origin 保留原有连接；只要有应答（包括错误状态码），就不做任何调整。网关同样为每个策略 revision 保留一个客户端。
 
 已有的专用流 —— Ollama 的 `/api/pull`、Ops Controller 事件流、TTS 下载 —— 各自带有协议特定的分帧，保持原样，不改走通用桥。
 
@@ -66,7 +73,15 @@ description: 桌面 Host 的统一出站策略 —— Off / Manual / Auto，支�
 
 ## 绕过规则，以及 IPv6 的那个细节
 
-绕过条目有三种：精确 host、`.suffix` 域名（该域名本身及其所有子域）、CIDR 网段。`example.com` 不覆盖 `api.example.com`，`.example.com` 两者都覆盖。Rust 策略、设置页、sidecar 和站点克隆工具都以 `protocol/fixtures/proxy-bypass-cases.json` 为准。
+| 条目 | 对哪些目标不走代理 |
+| --- | --- |
+| `example.com`、`10.0.0.7`、`::1` | 仅该 host |
+| `.example.com` | 该域名及其所有子域 |
+| `*.example.com` | 所有子域，不含该域名本身 |
+| `10.0.0.0/8` | 该地址段 |
+| `*` | 全部 |
+
+host、`.suffix` 和 `*.suffix` 条目可以以 `:port` 结尾，此时端口也必须匹配。Rust 策略、设置页、sidecar、HTTP hook、CLI 和站点克隆工具都以 `protocol/fixtures/proxy-bypass-cases.json` 为准。
 
 `NO_PROXY` 没有统一约定，多数工具把裸域名当作后缀。因此 Host 把列表交给子进程时会同时设置 `COGNIA_NO_PROXY_EXACT=1`，Cognia 自己的进程据此把裸域名当作精确匹配。用户自己导出的 `NO_PROXY` 保持通常含义。
 
@@ -86,7 +101,11 @@ description: 桌面 Host 的统一出站策略 —— Off / Manual / Auto，支�
 
 权限永远优先于便利。声明了任意 `network:*` 权限的 Node 插件会被运行时直接拒绝，因此不会拿到代理凭据；网络关闭和 sandbox deny 策略同理优先。sandbox 自己的过滤代理是**链式**转发到 Host 代理，而不是自己直连出网，同时保留 SSRF 固定：解析到 loopback、link-local、RFC1918 或 `169.254.169.254` 的白名单域名，在任何字节流动前就被拒绝。
 
-headless CLI 不是 Host 的子进程。在 Node 上，它根据常用的代理变量安装一个进程级 dispatcher，绕过规则相同，loopback 始终直连。在 Bun 上，运行时自己会读取这些变量。
+headless Host 在启动时读取一次常用的代理变量，把它们发布为自己的策略，再根据该策略改写自身环境，因此它启动的进程走同一条路由。它对两种 scheme 只使用一个端点；如果另一个变量指向不同的端点，启动时会给出提示。
+
+headless CLI 不是 Host 的子进程。无论在 Node 还是 Bun 上，它都从同样的变量取得路由，绕过规则相同，loopback 始终直连。`cognia-agent x` 自行确定路由（先看 `--proxy`，再看配置，最后看环境变量），同时用于它自己的请求和 agent 的请求，并打印 agent 使用的代理。发往网关的模型请求由网关的代理转发，输出中会说明这一点。
+
+`HTTPS_PROXY` 和 `HTTP_PROXY` 优先于 `ALL_PROXY`，大写变量名优先于小写。这些进程都支持 `http`、`https` 和 `socks5` 代理。
 
 ## 变更何时生效
 
@@ -108,9 +127,9 @@ IP 页通过当前代理查询出口地址。与直连地址对比需要绕过�
 
 指向局部绑定的 `fetch` —— `fetch: PlatformFetch` 参数、解构出的依赖字段、包裹受管客户端的 `const fetch`、import —— 是调用方注入的传输，不是全局 `fetch`，通过 TypeScript 解析器判定而不再被标记。全局的别名（`const fetch = globalThis.fetch`）仍然算数，把全局当作值传出去（`options.fetchImpl ?? fetch`、`const Socket = WebSocket`）也算。Rust 源码使用理解 Rust 语法的词法器清空字符串：`'static` 是生命周期而不是字符串开头，共享的 TypeScript 清空器把它弄错了——它会隐藏生命周期到下一个撇号之间的所有调用。
 
-其余一律在 `scripts/gates/network-egress-allowlist.json` 里逐文件声明，带一个来自固定词表的 `reason`（`loopback`、`resource-read`、`browser-fallback`、`capacitor`、`companion-pinned`、`server-side`、`test`、`transport-impl`、`pinned-public`（只拨号自己解析并确认为公网的地址，正向代理会重新解析主机名）、`user-endpoint`）和一句说明。通配符和目录前缀会被拒绝：覆盖整棵树的例外没人再会去读，只会变成一个洞。失效的条目同样会让构建失败 —— 它会悄悄给该文件里下一个裸调用重新开门。
+其余一律在 `scripts/gates/network-egress-allowlist.json` 里逐文件声明，写明覆盖的调用数量，并带一个来自固定词表的 `reason`（`loopback`、`resource-read`、`browser-fallback`、`capacitor`、`companion-pinned`、`server-side`、`test`、`transport-impl`、`pinned-public`（只拨号自己解析并确认为公网的地址，正向代理会重新解析主机名）、`user-endpoint`）和一句说明。通配符和目录前缀会被拒绝：覆盖整棵树的例外没人再会去读，只会变成一个洞。失效的条目或不再吻合的数量同样会让构建失败，因为它会悄悄放行该文件里的下一个裸调用。
 
-门禁只读取会在桌面渲染端或 Rust Host 中运行、且已被 git 跟踪的文件。sidecar 和 CLI 是 Node 进程，有自己的路由和测试。
+门禁只读取会在桌面渲染端或 Rust Host 中运行、且已被 git 跟踪的文件。它只能证明调用走了受管传输，不能证明该传输选对了路由；后者由通过真实本地代理发送请求的测试证明，覆盖 Rust crate、sidecar、CLI、HTTP hook 和站点克隆工具。sidecar 和 CLI 是 Node 进程，有自己的路由。
 
 ## 代码位置
 
@@ -121,6 +140,7 @@ IP 页通过当前代理查询出口地址。与直连地址对比需要绕过�
 | sidecar 空闲替换 | `crates/cognia-sidecar/src/supervisor.rs` 中的 `retire_idle_sidecar_for_proxy` |
 | Tauri 命令（`proxy_apply`、`proxy_detect`、`proxy_test`、两座桥） | `src-tauri/src/proxy_config/` |
 | 渲染端传输 | `lib/network/` |
+| Node 进程共用的绕过规则与隧道 | `packages/network-guard/src/proxy-bypass.ts`、`proxy-tunnel.ts` |
 | Host adapter 安装 | `lib/network/desktop-network-runtime.ts` |
 | 设置界面 | `components/settings/network/` |
 | 门禁 | `scripts/gates/check-network-egress.mjs` |

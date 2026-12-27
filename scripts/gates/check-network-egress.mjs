@@ -40,10 +40,16 @@
  * ## What it does not look at
  *
  * Only tracked files under `TS_ROOTS` and `RUST_ROOTS`: code that runs in the
- * desktop renderer or the Rust host. The sidecar (its own interceptor,
- * `sidecar/src/platform/net/`) and the CLI (the process proxy environment) are
- * Node processes with their own routing and tests. An untracked file is seen
- * once it is added.
+ * desktop renderer or the Rust host. An untracked file is seen once it is added.
+ *
+ * A pass says nothing about the processes the Host starts. Node and Bun children
+ * route a bare `fetch` themselves, and tests check that they do:
+ *   - what the Host writes into their environment and what each makes of it:
+ *     `protocol/fixtures/proxy-child-env-cases.json` and
+ *     `proxy-bypass-cases.json`, read by the Rust policy, the sidecar, the hook
+ *     runner and the web page fetcher
+ *   - the CLI under Node and Bun: `cli/src/runtime/process-proxy.test.ts`
+ *   - a policy change while the gateway runs: `server.rs` in `cognia-gateway`
  *
  * ## The approved paths
  *
@@ -60,9 +66,13 @@
  * being a hole. An entry whose findings have disappeared is also an error —
  * a stale exception silently re-opens the next bare call written on that line.
  *
+ * Each entry has the `count` of sites it was reviewed for. One more bare call in
+ * a listed file fails until the count is raised, so the review sees it.
+ *
  * Usage:
  *   node scripts/gates/check-network-egress.mjs
  *   node scripts/gates/check-network-egress.mjs --write-baseline
+ *     updates the counts, drops what is gone and adds what is new as a TODO
  */
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
@@ -332,7 +342,7 @@ export function blankRustNonCode(source) {
 }
 
 /**
- * Blank every `#[cfg(test)]` item: an inline `mod … { … }`, a test-only `fn`
+ * Blank every `#[cfg(test)]` or `#[cfg(all(test, …))]` item: an inline `mod … { … }`, a test-only `fn`
  * or `impl`, or a `mod tests;` / `use` declaration.
  *
  * Rust keeps its unit tests in the source file, and those tests build bare
@@ -343,7 +353,7 @@ export function blankRustNonCode(source) {
  */
 export function blankRustTestItems(code) {
   const out = code.split("")
-  const pattern = /#\[cfg\(test\)\]/g
+  const pattern = /#\[cfg\((?:test|all\(test\b[^\]]*\))\)\]/g
   let match
   while ((match = pattern.exec(code)) !== null) {
     let depth = 0
@@ -731,7 +741,8 @@ export function collectFindings(
 
 /** `file:kind` — deliberately NOT line-scoped, so an edit above a known
  * exception does not fail the build for an unrelated reason. Line drift is
- * noise; a NEW file or a NEW kind in an existing file is the signal. */
+ * noise; a NEW file, a NEW kind in an existing file or one MORE of a kind is the
+ * signal. */
 export function keyOf(finding) {
   return `${finding.file}::${finding.kind}`
 }
@@ -756,6 +767,9 @@ export function validateAllowlist(allowlist) {
     if (!REASONS.has(entry?.reason)) {
       errors.push(`${label}: \`reason\` must be one of ${[...REASONS].sort().join(", ")}`)
     }
+    if (!Number.isInteger(entry?.count) || entry.count < 1) {
+      errors.push(`${label}: \`count\` must be the number of sites the entry covers`)
+    }
     if (typeof entry?.note !== "string" || entry.note.trim().length < 12) {
       errors.push(`${label}: \`note\` must say why, in a sentence`)
     }
@@ -767,43 +781,52 @@ export function validateAllowlist(allowlist) {
 }
 
 export function diffAgainstAllowlist(findings, allowlist) {
-  const allowed = new Set(allowlist.exceptions.map((entry) => `${entry.file}::${entry.kind}`))
-  const present = new Set(findings.map(keyOf))
+  const allowed = new Map(
+    allowlist.exceptions.map((entry) => [`${entry.file}::${entry.kind}`, entry.count])
+  )
+  const present = Map.groupBy(findings, keyOf)
   return {
     unlisted: findings.filter((finding) => !allowed.has(keyOf(finding))),
-    stale: [...allowed].filter((key) => !present.has(key)).sort(),
+    stale: [...allowed.keys()].filter((key) => !present.has(key)).sort(),
+    /** Listed, but not for this many sites. */
+    miscounted: [...present]
+      .filter(([key, sites]) => allowed.has(key) && allowed.get(key) !== sites.length)
+      .map(([key, sites]) => ({
+        key,
+        count: allowed.get(key),
+        lines: sites.map((site) => site.line),
+      })),
   }
 }
 
-function buildBaseline(findings) {
-  const byKey = new Map()
-  for (const finding of findings) {
-    const key = keyOf(finding)
-    if (!byKey.has(key)) {
-      byKey.set(key, {
-        file: finding.file,
-        kind: finding.kind,
-        reason: "TODO",
-        note: "TODO: explain why this egress cannot use a managed transport.",
-      })
-    }
+/** The list for `findings`, with the reason and note of every entry that has one. */
+export function buildBaseline(findings, allowlist) {
+  const known = new Map(allowlist.exceptions.map((entry) => [keyOf(entry), entry]))
+  return {
+    exceptions: [...Map.groupBy(findings, keyOf)].map(([key, sites]) => ({
+      file: sites[0].file,
+      kind: sites[0].kind,
+      count: sites.length,
+      reason: known.get(key)?.reason ?? "TODO",
+      note: known.get(key)?.note ?? "TODO: explain why this egress cannot use a managed transport.",
+    })),
   }
-  return { exceptions: [...byKey.values()] }
 }
 
 function main() {
   const findings = collectFindings()
+  const allowlist = JSON.parse(readFileSync(ALLOWLIST_PATH, "utf8"))
 
   if (process.argv.includes("--write-baseline")) {
-    writeFileSync(ALLOWLIST_PATH, `${JSON.stringify(buildBaseline(findings), null, 2)}\n`)
+    const baseline = buildBaseline(findings, allowlist)
+    writeFileSync(ALLOWLIST_PATH, `${JSON.stringify(baseline, null, 2)}\n`)
     console.log(
-      `[network-egress] wrote ${buildBaseline(findings).exceptions.length} entries — ` +
+      `[network-egress] wrote ${baseline.exceptions.length} entries — ` +
         `replace every TODO reason/note before committing.`
     )
     return 0
   }
 
-  const allowlist = JSON.parse(readFileSync(ALLOWLIST_PATH, "utf8"))
   const shapeErrors = validateAllowlist(allowlist)
   if (shapeErrors.length > 0) {
     console.error(`[network-egress] ${shapeErrors.length} malformed allowlist entr(ies):`)
@@ -811,7 +834,7 @@ function main() {
     return 1
   }
 
-  const { unlisted, stale } = diffAgainstAllowlist(findings, allowlist)
+  const { unlisted, stale, miscounted } = diffAgainstAllowlist(findings, allowlist)
 
   if (unlisted.length > 0) {
     console.error(`[network-egress] ${unlisted.length} unmanaged egress site(s):`)
@@ -828,6 +851,23 @@ function main() {
     console.error(
       "  If it genuinely cannot, add ONE entry per file to " +
         "scripts/gates/network-egress-allowlist.json with a reason and a note."
+    )
+    return 1
+  }
+
+  if (miscounted.length > 0) {
+    console.error(
+      `[network-egress] ${miscounted.length} exception(s) cover another number of sites:`
+    )
+    for (const { key, count, lines } of miscounted) {
+      console.error(
+        `  ${key}  listed for ${count}, found ${lines.length} (line ${lines.join(", ")})`
+      )
+    }
+    console.error("")
+    console.error(
+      "  Check that the entry's reason holds for a new site, or use a managed transport for it. " +
+        "Then set `count` (pnpm audit:network-egress:baseline)."
     )
     return 1
   }

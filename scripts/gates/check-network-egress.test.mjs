@@ -6,6 +6,7 @@ import {
   blankNonCode,
   blankRustNonCode,
   blankRustTestItems,
+  buildBaseline,
   diffAgainstAllowlist,
   findConstructorCalls,
   findFetchCalls,
@@ -147,6 +148,16 @@ test("blankRustTestItems covers test-only fns, extra attributes and out-of-line 
   assert.equal(blankRustNonCode(source).split("\n").length, 6)
 })
 
+test("blankRustTestItems covers a test module limited to a platform, not one tests share", () => {
+  const source = [
+    "#[cfg(all(test, unix))]",
+    "mod tests { fn t() { reqwest::Client::new(); } }",
+    '#[cfg(all(unix, any(target_os = "linux", test)))]',
+    "fn real() { reqwest::Client::new(); }",
+  ].join("\n")
+  assert.equal(findRustEgress(blankRustTestItems(blankRustNonCode(source))).length, 1)
+})
+
 test("blankRustNonCode keeps code after a lifetime visible", () => {
   // `'static` used to open a "string" that ran to the next apostrophe, hiding
   // every call in between and breaking the test-module brace count.
@@ -286,6 +297,7 @@ test("validateAllowlist accepts a well-formed entry", () => {
         {
           file: "lib/network/proxy-fetch.ts",
           kind: "fetch",
+          count: 1,
           reason: "transport-impl",
           note: "The browser arm of the transport itself.",
         },
@@ -317,6 +329,35 @@ test("diff reports unlisted findings and stale exceptions", () => {
   )
   // A stale exception silently re-opens the next bare call in that file.
   assert.deepEqual(stale, ["old.ts::fetch"])
+})
+
+test("one more site of a listed kind is reported, and so is one fewer", () => {
+  const entry = { file: "a.ts", kind: "fetch", reason: "loopback", note: "a long enough reason" }
+  const sites = [3, 9].map((line) => ({ file: "a.ts", line, kind: "fetch" }))
+  const diff = (count) => diffAgainstAllowlist(sites, { exceptions: [{ ...entry, count }] })
+  assert.deepEqual(diff(2), { unlisted: [], stale: [], miscounted: [] })
+  assert.deepEqual(diff(1).miscounted, [{ key: "a.ts::fetch", count: 1, lines: [3, 9] }])
+  assert.equal(diff(3).miscounted.length, 1)
+})
+
+test("a rewritten baseline keeps what was reviewed and marks what was not", () => {
+  const entry = { file: "a.ts", kind: "fetch", reason: "loopback", note: "a long enough reason" }
+  const { exceptions } = buildBaseline(
+    [
+      { file: "a.ts", line: 1, kind: "fetch" },
+      { file: "a.ts", line: 2, kind: "fetch" },
+      { file: "b.ts", line: 1, kind: "fetch" },
+    ],
+    {
+      exceptions: [
+        { ...entry, count: 1 },
+        { ...entry, file: "gone.ts", count: 1 },
+      ],
+    }
+  )
+  assert.deepEqual(exceptions[0], { ...entry, count: 2 })
+  assert.equal(exceptions.length, 2)
+  assert.match(validateAllowlist({ exceptions }).join(), /b\.ts::fetch: `reason`/)
 })
 
 test("selectScannableFiles drops a tracked file that is no longer on disk", () => {
