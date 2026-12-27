@@ -87,10 +87,25 @@ function guardChatSend(
   })
 }
 
+/**
+ * Router + Fusion chose where this turn may go. That holds for a turn on a
+ * plan's quota too, which it does not book and which carries no stamp.
+ */
+export function isRouterFusionRouted({ routerFusion, routerFusionRouting }: SendOptions): boolean {
+  return routerFusion !== undefined || routerFusionRouting !== undefined
+}
+
+/** Whether these options need {@link prepareRouterFusionSend} before they are sent. */
+export function needsRouterFusionSend(options: SendOptions, reused: boolean): boolean {
+  return reused ? isRouterFusionRouted(options) : options.routerFusion !== undefined
+}
+
 export async function prepareRouterFusionSend(
   input: PrepareRouterFusionSendInput
 ): Promise<RouterFusionSendOutcome> {
-  if (!input.options.routerFusion) return { kind: "send", options: input.options }
+  if (!needsRouterFusionSend(input.options, input.reused)) {
+    return { kind: "send", options: input.options }
+  }
   let options = input.options
   return guardChatSend(
     input.settings,
@@ -139,7 +154,7 @@ export interface RerouteRouterFusionSendInput {
 }
 
 /**
- * Route a routing-fallback retry of a ledgered turn as a new run: the
+ * Route a routing-fallback retry of a routed turn as a new run: the
  * next candidate passes the hard filters and gets its own reservation, or the
  * retry is refused. The failed turn's run was sealed when it ended. A fault
  * sends the retry on the original path with the notice, like any send.
@@ -147,7 +162,7 @@ export interface RerouteRouterFusionSendInput {
 export async function rerouteRouterFusionSend(
   input: RerouteRouterFusionSendInput
 ): Promise<RouterFusionSendOutcome> {
-  if (!input.options.routerFusion) return { kind: "send", options: input.options }
+  if (!isRouterFusionRouted(input.options)) return { kind: "send", options: input.options }
   return guardChatSend(
     input.settings,
     "chat reroute",

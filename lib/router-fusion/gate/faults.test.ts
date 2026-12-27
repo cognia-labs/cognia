@@ -1,3 +1,5 @@
+import { RoutingNoCandidatesError } from "@cognia/provider-routing"
+
 import {
   RouterFusionInfrastructureError,
   RouterFusionRefusalError,
@@ -16,6 +18,7 @@ describe("router-fusion fault classification", () => {
   it("[ACC:ISO-04] never treats a refusal as an infrastructure fault", () => {
     const refusal = new RouterFusionRefusalError("RUN_BUDGET_EXHAUSTED", "over budget")
     expect(toInfrastructureFault(refusal)).toBeNull()
+    expect(toInfrastructureFault(new RoutingNoCandidatesError("auto"))).toBeNull()
     expect(isRefusal(refusal)).toBe(true)
   })
 

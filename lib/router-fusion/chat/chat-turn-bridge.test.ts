@@ -422,7 +422,13 @@ describe("chat turn bridge", () => {
       })
       expect(outcome).toEqual({
         kind: "bypassed",
-        options: { provider: "openai", model: "gpt-5", fallbackModel: "gpt-5-mini" },
+        // It stays a routed turn: its next resend or fallback is checked again.
+        options: {
+          provider: "openai",
+          model: "gpt-5",
+          fallbackModel: "gpt-5-mini",
+          routerFusionRouting: routing,
+        },
       })
       expect(getBreakerSnapshot("chat").consecutiveFaults).toBe(0)
     })

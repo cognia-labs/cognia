@@ -37,7 +37,7 @@ import { currentFusionStore, drainAccountOutbox } from "../chat/store-provider"
 import { tenantLimitFor } from "../chat/tenant-budget"
 import { currentRouterFusionGateSettings } from "../gate/current-settings"
 import { RouterFusionInfrastructureError } from "../gate/faults"
-import type { RouteFactsHost } from "../chat/route-chat-turn"
+import { isProviderOff, type RouteFactsHost } from "../chat/route-chat-turn"
 import { utilityRouteHost } from "./ledgered-llm-client"
 import { routeUtilityCall } from "./utility-route"
 import { AI_SDK_USAGE_SEMANTICS } from "./utility-run"
@@ -180,7 +180,10 @@ export async function reservePassthroughCall(
   ) {
     return { kind: "refused", code: "OUTPUT_TOKEN_LIMIT_EXCEEDED" }
   }
-  const refusal = prepared.liveRefusal(prepared.deploymentId)
+  const refusal =
+    prepared.liveRefusal() ??
+    // No person chose this provider, so one that is off or gone takes no request.
+    (isProviderOff(routeHost, input.providerId) ? "PROVIDER_UNAVAILABLE" : null)
   if (refusal) return { kind: "refused", code: refusal }
 
   const store = await currentFusionStore()

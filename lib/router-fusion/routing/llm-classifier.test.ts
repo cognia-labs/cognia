@@ -23,7 +23,7 @@ jest.mock("@cognia/provider-routing/build-preview-engine", () => ({
   buildRoutingEngineDeps: () => engineDeps,
 }))
 jest.mock("@cognia/provider-core/providers/model-pricing", () => ({
-  resolveModelPricing: (providerId: string, modelId: string) =>
+  resolveModelPricingUsd: (providerId: string, modelId: string) =>
     `${providerId}::${modelId}` === "openai::gpt-5-mini"
       ? { promptPer1M: 0.1, completionPer1M: 0.4 }
       : null,
@@ -562,6 +562,26 @@ describe("createRouteClassifier", () => {
         })
       ).fallback
     ).toEqual({ reason: "model_unavailable" })
+    expect(await store.db.fusionRuns.count()).toBe(0)
+  })
+
+  it("sends no request to a router model the data policy bars", async () => {
+    const { client, calls } = fakeClient(async () => REPLY)
+    const buildClient = jest.fn(async () => client)
+    const settings = {
+      ...appSettings(),
+      autoRouting: { dataPolicy: { locality: "local-only" } },
+    } as unknown as AppSettings
+    const classify = createRouteClassifier(settings, { ...hostDeps(client), buildClient })!
+    const outcome = await classify({
+      snapshot: intakeSnapshot(PROMPT),
+      hints: {},
+      surface: "chat",
+      workspaceId: null,
+    })
+    expect(outcome.fallback).toEqual({ reason: "model_unavailable" })
+    expect(buildClient).not.toHaveBeenCalled()
+    expect(calls).toHaveLength(0)
     expect(await store.db.fusionRuns.count()).toBe(0)
   })
 

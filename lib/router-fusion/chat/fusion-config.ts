@@ -82,7 +82,8 @@ export interface BuildRegistryInput {
   aliases: Record<string, DeploymentRef[]>
   /** A deployment the user picked explicitly: an unknown capability is taken as supported. */
   pinned?: DeploymentRef
-  factsOf: (ref: DeploymentRef) => DeploymentFacts
+  /** `named` when the reference is the `pinned` one. */
+  factsOf: (ref: DeploymentRef, named: boolean) => DeploymentFacts
 }
 
 const DEFAULT_CONTEXT_TOKENS = 32_000
@@ -150,8 +151,8 @@ export function buildFusionRegistry(input: BuildRegistryInput): FusionRegistry {
   let usesZeroCard = false
 
   for (const [id, ref] of byId) {
-    const facts = input.factsOf(ref)
     const pinned = id === pinnedId
+    const facts = input.factsOf(ref, pinned)
     const capability = (value: boolean | undefined) => (pinned ? value !== false : value === true)
     let rateCardId: string | null = null
     if (facts.local || facts.subscription) {
@@ -169,7 +170,11 @@ export function buildFusionRegistry(input: BuildRegistryInput): FusionRegistry {
       : ["public", "internal", ...(facts.aggregator ? [] : (["restricted"] as DataClass[]))]
     const contextLimit = Math.max(
       1,
-      Math.floor(facts.contextWindow ?? facts.capabilities?.contextTokens ?? DEFAULT_CONTEXT_TOKENS)
+      Math.floor(
+        facts.contextWindow ??
+          facts.capabilities?.contextTokens ??
+          (pinned ? Number.MAX_SAFE_INTEGER : DEFAULT_CONTEXT_TOKENS)
+      )
     )
     deployments.push({
       id,

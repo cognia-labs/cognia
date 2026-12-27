@@ -33,14 +33,6 @@ jest.mock("../chat/chat-route-host", () => ({
   }),
 }))
 
-jest.mock("@cognia/provider-routing", () => ({
-  ProviderRoutingEngine: class {},
-  createMappingRegistry: () => ({}),
-}))
-jest.mock("@cognia/provider-routing/build-preview-engine", () => ({
-  buildRoutingEngineDeps: () => ({}),
-}))
-
 let store: FusionLedgerStore
 jest.mock("../chat/store-provider", () => ({
   currentFusionStore: async () => store,

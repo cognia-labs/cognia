@@ -20,18 +20,24 @@
  */
 
 import type { AppSettings } from "@cognia/agent-config-types"
-import type {
-  Message,
-  RawUsage,
-  RoleCallExecutor,
-  RoleCallRequest,
-  RoleCallResponse,
-  ToolDescriptor,
-  ToolIntent,
+import {
+  rawUsageFromAiSdk,
+  sha256Hex,
+  type Message,
+  type RawUsage,
+  type RoleCallExecutor,
+  type RoleCallRequest,
+  type RoleCallResponse,
+  type ToolDescriptor,
+  type ToolIntent,
 } from "@cognia/router-fusion"
 import type { ModelMessage } from "ai"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
-import { partitionPrompt } from "@/lib/ai/prompt-partition"
+import {
+  normalizeProtocol,
+  resolveProviderProtocol,
+} from "@cognia/provider-types/provider-protocol"
+import { partitionPrompt, type PartitionedPrompt } from "@/lib/ai/prompt-partition"
 import {
   createTextStreamTerminal,
   TextStreamFinishError,
@@ -39,7 +45,7 @@ import {
 } from "@/lib/ai/text-stream-terminal"
 import { webviewSafeTelemetry } from "@/lib/ai/webview-safe-telemetry"
 import { resolveDeploymentLlmConfig } from "@/lib/ai/renderer-llm-client"
-import { createTwinLanguageModel, readUsageDelta, type LlmConfig } from "@/lib/twin/distill/llm"
+import { createTwinLanguageModel, type LlmConfig } from "@/lib/twin/distill/llm"
 
 import { classifyUtilityFailure } from "../gate/utility-ledger"
 import { splitDeploymentId } from "../engine/engine-lane"
@@ -60,38 +66,17 @@ export function jsonSystemInstruction(schema: Record<string, unknown>): string {
   ].join("\n")
 }
 
-/** A non-negative integer from whatever the provider reported, or 0. */
-function count(value: unknown): number {
-  const number = Number(value)
-  return Number.isFinite(number) && number > 0 ? number : 0
-}
-
 /**
- * The AI SDK's usage, in the ledger's buckets. `readUsageDelta` already
- * normalizes the older provider dialects (v6 `cachedInputTokens`, Anthropic's
- * `cacheCreationInputTokens`, the OpenAI aliases); this renames its cache
- * fields to the contract's, so nothing is silently dropped.
- *
- * `ai@7` moved the cache counts into `inputTokenDetails`, which the older
- * reader does not know about, so they are read here too — otherwise every
- * cached prompt would be billed as if it were uncached. The detail is only
- * consulted when the flat reader found nothing, so a provider that still
- * reports the old field is unchanged.
+ * The AI SDK's usage, in the ledger's buckets. Delegates to the unified
+ * `rawUsageFromAiSdk` contract shared with the sidecar ledger gate so missing
+ * usage stays `null` (billed as estimated, never $0) and Anthropic 5m/1h
+ * cache-write TTL splits survive intact.
  */
 export function toRawUsage(
   usage: Record<string, unknown> | undefined,
   providerMetadata: Record<string, unknown> | undefined
-): RawUsage {
-  const delta = readUsageDelta(usage, providerMetadata)
-  const details = usage?.inputTokenDetails as Record<string, unknown> | undefined
-  const cacheRead = delta.cacheReadTokens || count(details?.cacheReadTokens)
-  const cacheWrite = delta.cacheCreationTokens || count(details?.cacheWriteTokens)
-  return {
-    inputTokens: delta.inputTokens,
-    outputTokens: delta.outputTokens,
-    ...(cacheRead > 0 ? { cacheReadTokens: cacheRead } : {}),
-    ...(cacheWrite > 0 ? { cacheWriteTokens: cacheWrite } : {}),
-  }
+): RawUsage | null {
+  return rawUsageFromAiSdk(usage, providerMetadata)
 }
 
 /** The AI SDK's finish reasons, in the three the contract distinguishes. */
@@ -222,6 +207,100 @@ export function finishReasonWithTools(
 }
 
 /**
+ * Attach provider-native prompt-cache parameters to a partitioned role call
+ * when cache optimization is enabled (`appSettings.cacheOptimizationEnabled !== false`):
+ * - Anthropic: ephemeral `cacheControl` breakpoints on the last leading system
+ *   instruction and on the last non-system message (matching the sidecar loop).
+ * - OpenAI: deterministic, run-independent `promptCacheKey` derived from role,
+ *   deployment and the stable system prompt prefix (never `runId`/`attemptId`),
+ *   so repeated runs and `A → B → A` re-entries preserve cache affinity.
+ */
+export function applyRoleCallCacheOptimization(
+  prompt: PartitionedPrompt,
+  config: Pick<LlmConfig, "provider" | "protocol" | "model">,
+  request: Pick<RoleCallRequest, "role" | "deploymentId">,
+  enabled: boolean
+): {
+  prompt: PartitionedPrompt
+  providerOptions?: Record<string, Record<string, unknown>>
+} {
+  if (!enabled) return { prompt }
+  const protocol = config.protocol
+    ? normalizeProtocol(config.protocol)
+    : resolveProviderProtocol(config.provider, config.model)
+
+  if (protocol === "anthropic") {
+    const ephemeral = { cacheControl: { type: "ephemeral" as const } }
+    const instructions =
+      prompt.instructions && prompt.instructions.length > 0
+        ? prompt.instructions.map((entry, idx) =>
+            idx === prompt.instructions!.length - 1
+              ? {
+                  ...entry,
+                  providerOptions: {
+                    ...(entry.providerOptions as Record<string, unknown> | undefined),
+                    anthropic: {
+                      ...((
+                        entry.providerOptions as Record<string, Record<string, unknown>> | undefined
+                      )?.anthropic ?? {}),
+                      ...ephemeral,
+                    },
+                  },
+                }
+              : entry
+          )
+        : prompt.instructions
+    const messages =
+      prompt.messages.length > 0
+        ? prompt.messages.map((entry, idx) =>
+            idx === prompt.messages.length - 1
+              ? ({
+                  ...entry,
+                  providerOptions: {
+                    ...((entry as { providerOptions?: Record<string, unknown> }).providerOptions ??
+                      {}),
+                    anthropic: {
+                      ...((
+                        entry as {
+                          providerOptions?: Record<string, Record<string, unknown>>
+                        }
+                      ).providerOptions?.anthropic ?? {}),
+                      ...ephemeral,
+                    },
+                  },
+                } as ModelMessage)
+              : entry
+          )
+        : prompt.messages
+    return {
+      prompt: {
+        ...prompt,
+        ...(instructions ? { instructions } : {}),
+        messages,
+      },
+    }
+  }
+
+  if (protocol === "openai") {
+    const stableSystem = (prompt.instructions ?? []).map((item) => item.content).join("\n")
+    const digest = sha256Hex(
+      `${request.deploymentId}\u0000${request.role}\u0000${stableSystem}`
+    ).slice(0, 16)
+    const safeRole = request.role.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 24)
+    return {
+      prompt,
+      providerOptions: {
+        openai: {
+          promptCacheKey: `cognia-rf-${safeRole}-${digest}`,
+        },
+      },
+    }
+  }
+
+  return { prompt }
+}
+
+/**
  * A deployment the run pinned but this host cannot call — its provider was
  * switched off, its key removed, or its protocol only runs in the sidecar. It is
  * a failure of this attempt, never a quiet switch to another model.
@@ -259,6 +338,13 @@ export function createRoleCallExecutor(deps: RoleCallExecutorDeps): RoleCallExec
       if (!prompt.ok) {
         return { outcome: "error", errorClass: "invalid_request", message: prompt.message }
       }
+      const cacheOptimizationEnabled = deps.appSettings?.cacheOptimizationEnabled !== false
+      const cached = applyRoleCallCacheOptimization(
+        prompt.options,
+        config,
+        request,
+        cacheOptimizationEnabled
+      )
 
       let published = false
       let reported: RawUsage | undefined
@@ -270,7 +356,8 @@ export function createRoleCallExecutor(deps: RoleCallExecutorDeps): RoleCallExec
             ? toSdkToolSet(request.tools, { tool: sdk.tool, jsonSchema: sdk.jsonSchema })
             : null
         const common = {
-          ...prompt.options,
+          ...cached.prompt,
+          ...(cached.providerOptions ? { providerOptions: cached.providerOptions } : {}),
           maxOutputTokens: request.maxOutputTokens,
           // Every retry is an attempt the ledger reserved, or it does not happen.
           maxRetries: 0,
@@ -301,7 +388,7 @@ export function createRoleCallExecutor(deps: RoleCallExecutorDeps): RoleCallExec
           const raw = await Promise.resolve(result.usage).catch(() => undefined)
           const metadata = await Promise.resolve(result.providerMetadata).catch(() => undefined)
           const usage = toRawUsage(raw, metadata)
-          if (raw?.inputTokens !== undefined && raw.outputTokens !== undefined) reported = usage
+          if (usage) reported = usage
           const reason = await terminal.finish(result, signal)
           const toolCalls = toToolIntents((await result.toolCalls) ?? [])
           return {
@@ -319,8 +406,7 @@ export function createRoleCallExecutor(deps: RoleCallExecutorDeps): RoleCallExec
         const result = await generateText({ ...common, model } as Parameters<GenerateText>[0])
         const toolCalls = toToolIntents(result.toolCalls ?? [])
         const usage = toRawUsage(result.usage, result.providerMetadata)
-        if (result.usage?.inputTokens !== undefined && result.usage.outputTokens !== undefined)
-          reported = usage
+        if (usage) reported = usage
         return {
           outcome: "ok",
           text: result.text,

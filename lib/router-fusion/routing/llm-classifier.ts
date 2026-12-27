@@ -61,6 +61,7 @@ import {
 import { normalizeRouterFusionSettings } from "@cognia/router-fusion/settings/settings"
 import type { RouterFusionSurface } from "@cognia/router-fusion/settings/switches"
 import { hasNoLeakingPii } from "@cognia/redact"
+import { mayCogniaPickProvider } from "@/lib/ai/routing/data-policy"
 import type { LlmClient } from "@/lib/twin/distill/llm"
 
 import {
@@ -250,7 +251,7 @@ export interface LlmClassifierDeps {
 
 const TIMED_OUT = Symbol("classifier-timeout")
 
-/** The router model has no client here: no renderer key, or a protocol only the sidecar runs. */
+/** The router model has no client here: no renderer key, a protocol only the sidecar runs, or a provider the data policy bars. */
 export class ClassifierModelUnavailableError extends Error {
   constructor(providerId: string, modelId: string) {
     super(`The classifier's router model ${providerId}::${modelId} cannot be called here.`)
@@ -450,7 +451,9 @@ export function createRouteClassifier(
     }
     // The client is prepared inside the bounded call, and only on a cache miss.
     const call = async (prompt: string, options: ClassifierCallOptions): Promise<string> => {
-      const inner = await buildClient(providerId, modelId)
+      const inner = mayCogniaPickProvider(providerId, appSettings)
+        ? await buildClient(providerId, modelId)
+        : null
       if (!inner) throw new ClassifierModelUnavailableError(providerId, modelId)
       const client = ledgeredLlmClient(
         inner,

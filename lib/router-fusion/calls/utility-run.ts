@@ -130,7 +130,7 @@ export async function beginUtilityCall(
     return { kind: "refused", code: started.code }
   }
 
-  const refusal = route.liveRefusal(route.deploymentId)
+  const refusal = route.liveRefusal()
   if (refusal) {
     await seal("failed", refusal)
     return { kind: "refused", code: refusal }

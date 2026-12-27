@@ -310,7 +310,10 @@ export async function routeRunRequest(
     let resolved: DeploymentRef[] = []
     try {
       resolved = refsOfPlan(
-        await host.planRoute({ ...baseRequest, selection: { kind: "alias", alias } })
+        await host.planRoute({
+          ...baseRequest,
+          selection: { kind: "alias", alias, forAuto: true },
+        })
       )
     } catch (error) {
       if (!(error instanceof RoutingNoCandidatesError)) throw error

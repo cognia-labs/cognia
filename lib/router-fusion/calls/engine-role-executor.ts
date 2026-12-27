@@ -38,6 +38,7 @@ import type {
   UsageSemantics,
 } from "@cognia/router-fusion"
 
+import { getExecutionBroker } from "@/lib/execution/broker"
 import type { RunAndCaptureResult } from "@/lib/ai/agent/execution/capture-types"
 import type {
   AcpPermissionRequest,
@@ -91,6 +92,8 @@ export interface ClaudeCodeRoleTurn {
   label: string
   /** The run whose caps and personal marks bound this turn. */
   executionRunId?: string
+  /** The conversation whose turn waits for this role. */
+  sessionId?: string
   signal: AbortSignal
 }
 
@@ -258,7 +261,11 @@ async function productionClaudeCodeTurn(
         : {}),
     },
     {
-      execution: { kind: "subagent", label: turn.label },
+      execution: {
+        kind: "subagent",
+        label: turn.label,
+        ...(turn.sessionId ? { calledFrom: turn.sessionId } : {}),
+      },
       ...(turn.executionRunId
         ? { outboundPolicy: { unattended: true, executionRunId: turn.executionRunId } }
         : {}),
@@ -359,16 +366,21 @@ export function createEngineRoleExecutor(deps: EngineRoleExecutorDeps): RoleCall
 
       if (engine.kind === "claude-code") {
         try {
-          const result = await runClaudeCode({
-            model: engine.modelId,
-            systemPrompt,
-            prompt: turn.prompt,
-            ...(request.jsonSchema ? { jsonSchema: request.jsonSchema } : {}),
-            cwd: deps.workspaceRoot,
-            label: `Router + Fusion ${request.role}`,
-            ...bound,
-            signal,
-          })
+          const run = () =>
+            runClaudeCode({
+              model: engine.modelId,
+              systemPrompt,
+              prompt: turn.prompt,
+              ...(request.jsonSchema ? { jsonSchema: request.jsonSchema } : {}),
+              cwd: deps.workspaceRoot,
+              label: `Router + Fusion ${request.role}`,
+              ...(deps.sessionId ? { sessionId: deps.sessionId } : {}),
+              ...bound,
+              signal,
+            })
+          const result = await (deps.sessionId
+            ? getExecutionBroker().waitFor(deps.sessionId, run)
+            : run())
           const text = claudeCodeAnswer(result, Boolean(request.jsonSchema))
           request.onDelta?.(text)
           return {

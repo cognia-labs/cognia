@@ -105,6 +105,8 @@ export function toInfrastructureFault(error: unknown): RouterFusionInfrastructur
   if (error instanceof RouterFusionInfrastructureError) return error
   if (error instanceof RouterFusionUnavailableError) return error.fault
   const name = errorName(error)
+  // Ordinary Auto's own refusal: no model may run this turn at all.
+  if (name === "RoutingNoCandidatesError") return null
   const message = error instanceof Error ? error.message : String(error)
   if (name && DB_OPEN_ERRORS.has(name)) {
     return new RouterFusionInfrastructureError("db_unavailable", message, error)

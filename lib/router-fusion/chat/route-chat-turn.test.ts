@@ -1,12 +1,13 @@
-import { RoutingNoCandidatesError } from "@cognia/provider-routing"
+import { ProviderRoutingEngine, RoutingNoCandidatesError } from "@cognia/provider-routing"
 import type { RoutingPlan, RoutingRequest } from "@cognia/provider-types/auto-router"
+import { DEFAULT_ROUTING_CONFIG, type ModelMapping } from "@cognia/provider-types/model-mapping"
 import type { ModelPricing } from "@cognia/provider-types/provider"
 import {
   DEFAULT_ROUTER_FUSION_SETTINGS,
   normalizeRouterFusionSettings,
   type RouterFusionSettings,
 } from "@cognia/router-fusion/settings/settings"
-import type { AppSettings } from "@cognia/agent-config-types"
+import type { AppSettings, SendOptions } from "@cognia/agent-config-types"
 
 import { RouteDecisionSchema } from "@cognia/router-fusion"
 import type { LlmClient } from "@/lib/twin/distill/llm"
@@ -16,7 +17,6 @@ import { createRouteClassifier } from "../routing/llm-classifier"
 import {
   chatFeatures,
   dataClassFor,
-  isSubscriptionEnv,
   liveRefusalFor,
   sealChatRoute,
   selectChatDeployment,
@@ -29,6 +29,8 @@ const GPT: Ref = { providerId: "openai", modelId: "gpt-5" }
 const GPT_BACKUP: Ref = { providerId: "azure", modelId: "gpt-5" }
 const MINI: Ref = { providerId: "openai", modelId: "gpt-5-mini" }
 const CLAUDE: Ref = { providerId: "anthropic", modelId: "claude-opus-5" }
+/** A ChatGPT sign-in: the one plan that pays on Cognia's own loop. */
+const CODEX: Ref = { providerId: "codex", modelId: "gpt-6.1-sol" }
 const PRICEY: Ref = { providerId: "openai", modelId: "o-pro" }
 
 const PRICES: Record<string, Partial<ModelPricing>> = {
@@ -36,6 +38,7 @@ const PRICES: Record<string, Partial<ModelPricing>> = {
   "azure::gpt-5": { promptPer1M: 1, completionPer1M: 2 },
   "openai::gpt-5-mini": { promptPer1M: 0.1, completionPer1M: 0.4 },
   "anthropic::claude-opus-5": { promptPer1M: 5, completionPer1M: 25 },
+  "codex::gpt-6.1-sol": { promptPer1M: 5, completionPer1M: 25 },
   "openai::o-pro": { promptPer1M: 60, completionPer1M: 240 },
 }
 
@@ -64,6 +67,9 @@ function makeHost(
   options: {
     settings?: Partial<RouterFusionSettings>
     aliases?: Record<string, Ref[]>
+    /** What ordinary Auto offers once no tier can run, and the tiers it looks in before that. */
+    auto?: Ref[]
+    autoTiers?: Record<string, Ref[]>
     open?: string[]
     current?: AppSettings | undefined
   } = {}
@@ -72,6 +78,25 @@ function makeHost(
   const requests: RoutingRequest[] = []
   let ids = 0
   const settings = normalizeRouterFusionSettings({ ...options.settings })
+  const ordinaryAuto = new ProviderRoutingEngine(
+    Object.entries(options.autoTiers ?? {}).map(([alias, providers]): ModelMapping => ({
+      id: alias,
+      alias,
+      distribution: "priority",
+      enabled: true,
+      createdAt: 0,
+      updatedAt: 0,
+      providers,
+    })),
+    { ...DEFAULT_ROUTING_CONFIG, strategy: "quality" },
+    {
+      getHealthMetrics: () => undefined,
+      getCircuitBreakerState: () => "closed",
+      isProviderAvailable: () => true,
+      getPricing: () => undefined,
+      listCandidates: () => options.auto ?? [],
+    }
+  )
   const host: ChatRouteHost = {
     settings,
     engineDeps: {
@@ -81,6 +106,7 @@ function makeHost(
       getCircuitBreakerState: () => "closed",
       getDeploymentCircuitBreakerState: (key) => (options.open?.includes(key) ? "open" : "closed"),
       isProviderAvailable: () => true,
+      isProviderOffered: () => true,
     },
     planRoute: async (request) => {
       requests.push(request)
@@ -95,10 +121,10 @@ function makeHost(
         if (!refs?.length) throw new RoutingNoCandidatesError(selection.alias)
         return planFor(refs, request)
       }
-      throw new Error("the fusion router never asks the engine for auto")
+      return ordinaryAuto.planRoute(request)
     },
     pricingOf: (providerId, modelId) => PRICES[`${providerId}::${modelId}`] ?? null,
-    subscriptionCapable: (providerId) => providerId === "anthropic",
+    subscriptionCapable: (providerId) => providerId === "codex",
     isAggregator: (providerId) => providerId === "openrouter",
     currentSettings: () =>
       "current" in options
@@ -165,13 +191,18 @@ describe("selectChatDeployment", () => {
   })
 
   it("routes Auto to the baseline action when no rule row is approved (D11)", async () => {
-    const { host } = makeHost()
+    const { host, requests } = makeHost()
     const outcome = await selected(
       host,
       selectionInput({ promptText: "Translate this to French: hello" })
     )
     expect(outcome).toMatchObject({ ...GPT, actionId: "direct_baseline", ruleId: "R6_baseline" })
     expect(outcome.aliasRefs).toEqual({ powerful: [GPT, GPT_BACKUP], fast: [MINI] })
+    // The engine leaves out the models kept from Auto only when it is told who asks.
+    expect(requests.map(({ selection }) => selection)).toEqual([
+      { kind: "alias", alias: "powerful", forAuto: true },
+      { kind: "alias", alias: "fast", forAuto: true },
+    ])
   })
 
   it("routes Auto to the economy action once the user approved that rule row", async () => {
@@ -208,6 +239,147 @@ describe("selectChatDeployment", () => {
     expect(outcome.decision?.selected_action_id).toBeNull()
   })
 
+  describe("when no tier can run", () => {
+    it("runs what ordinary Auto picks, with the turn's facts and no classification", async () => {
+      const { host } = makeHost({ aliases: {}, auto: [GPT, CLAUDE] })
+      host.classify = jest.fn()
+      const selection = await selected(host, selectionInput({ needsTools: true }))
+      expect(selection).toMatchObject({ ...GPT, ruleId: null, needsTools: true })
+      expect(host.classify).not.toHaveBeenCalled()
+      const seal = sealChatRoute(host, {
+        selection,
+        ...GPT,
+        credentials: { apiKey: "sk" },
+        sessionId: "session-1",
+        maxOutputTokens: undefined,
+      })
+      if (seal.kind !== "stamped") throw new Error(seal.kind)
+      expect(seal.decision.reason_codes).toContain("selection:auto")
+    })
+
+    it("skips a provider the project's data is not granted to", async () => {
+      const settings = {
+        defaultDataClass: "restricted" as const,
+        restrictedGrantProviderIds: ["azure"],
+      }
+      const { host } = makeHost({
+        settings,
+        aliases: {},
+        auto: [GPT, CLAUDE, GPT_BACKUP],
+        current: {
+          providerSettings: { openai: { enabled: true }, azure: { enabled: true } },
+          routerFusion: { enabled: true, surfaces: { chat: true }, ...settings },
+        } as unknown as AppSettings,
+      })
+      expect(await selected(host, selectionInput())).toMatchObject(GPT_BACKUP)
+    })
+
+    it("skips a model a strict budget has no price for, and says why when none is left", async () => {
+      const unpriced = { providerId: "openai", modelId: "unpriced" }
+      const strict = { settings: { budgetMode: "strict" as const }, aliases: {} }
+      const { host } = makeHost({ ...strict, auto: [unpriced, GPT] })
+      expect(await selected(host, selectionInput())).toMatchObject(GPT)
+
+      const none = makeHost({ ...strict, auto: [unpriced] })
+      expect(await selectChatDeployment(none.host, selectionInput())).toMatchObject({
+        kind: "refused",
+        reasons: expect.arrayContaining([
+          "NO_CANDIDATES:alias:powerful",
+          expect.stringContaining("PRICE_NOT_AUDITED"),
+        ]),
+      })
+    })
+
+    it("goes on to the next rung when nothing in the first one fits", async () => {
+      const long = selectionInput({ estimatedInputTokens: 120_000 })
+      // The tier names a dear model of the very provider whose other model fits.
+      const { host } = makeHost({
+        aliases: {},
+        autoTiers: { balanced: [PRICEY] },
+        auto: [PRICEY, MINI],
+      })
+      const { plan, ...pick } = await selected(host, long)
+      expect(pick).toMatchObject(MINI)
+      expect(plan.orderedCandidates).toHaveLength(1)
+      expect(plan.rejected).toEqual([{ reasonCode: "budget-exceeded", count: 1 }])
+    })
+
+    it("finds the one model that fits behind any number that do not", async () => {
+      const dear = Array.from({ length: 40 }, (_, i) => ({
+        providerId: "openai",
+        modelId: `d-${i}`,
+      }))
+      const { host, requests } = makeHost({
+        settings: { budgetMode: "strict" },
+        aliases: {},
+        auto: [...dear, GPT],
+      })
+      expect(await selected(host, selectionInput())).toMatchObject(GPT)
+      // One plan, so the difficulty judge is asked once.
+      expect(requests.filter(({ selection }) => selection.kind === "auto")).toHaveLength(1)
+    })
+
+    it("asks for the grant of a provider the settings have no row for", async () => {
+      const settings = {
+        defaultDataClass: "restricted" as const,
+        restrictedGrantProviderIds: ["openai"],
+      }
+      // Signing in to a plan creates no row.
+      const { host } = makeHost({ settings, aliases: {}, auto: [CODEX, GPT] })
+      const { plan, ...pick } = await selected(host, selectionInput())
+      expect(pick).toMatchObject(GPT)
+      expect(plan.orderedCandidates.map(({ providerId }) => providerId)).toEqual(["openai"])
+      expect(plan.rejected).toEqual([{ reasonCode: "data-policy", count: 1 }])
+    })
+
+    it("says what stood in the way of each provider, not only of the first", async () => {
+      const settings = {
+        defaultDataClass: "restricted" as const,
+        restrictedGrantProviderIds: ["openai"],
+      }
+      const { host } = makeHost({ settings, aliases: {}, auto: [GPT_BACKUP, PRICEY] })
+      const outcome = await selectChatDeployment(
+        host,
+        selectionInput({ estimatedInputTokens: 120_000 })
+      )
+      if (outcome.kind !== "refused") throw new Error(outcome.kind)
+      const about = (reason: string) => outcome.reasons.filter((line) => line.endsWith(reason))
+      expect(about("RESTRICTED_NOT_GRANTED")).toEqual([
+        "direct_baseline:solver:azure::gpt-5:RESTRICTED_NOT_GRANTED",
+      ])
+      expect(about("BUDGET_EXCEEDS_RUN_AVAILABLE")).toEqual([
+        "direct_baseline:solver:openai::o-pro:BUDGET_EXCEEDS_RUN_AVAILABLE",
+      ])
+    })
+
+    it("does not hold a plan's quota to the run cap, which the seal would not apply", async () => {
+      const { host } = makeHost({ aliases: {}, auto: [CODEX, MINI] })
+      const long = selectionInput({ estimatedInputTokens: 120_000 })
+      const selection = await selected(host, long)
+      expect(selection).toMatchObject(CODEX)
+      const seal = (credentials: SendOptions["providerCredentials"]) =>
+        sealChatRoute(host, {
+          selection,
+          ...CODEX,
+          credentials,
+          sessionId: "session-1",
+          maxOutputTokens: undefined,
+        })
+      expect(seal({ apiKey: "chatgpt", plan: true })).toEqual({ kind: "unledgered" })
+      expect(seal({ apiKey: "sk" })).toMatchObject({
+        kind: "refused",
+        reasons: [expect.stringContaining("BUDGET_EXCEEDS_RUN_AVAILABLE")],
+      })
+    })
+
+    it("leaves it to ordinary Auto to say that nothing can run", async () => {
+      const { host } = makeHost({ aliases: {} })
+      await expect(selectChatDeployment(host, selectionInput())).rejects.toBeInstanceOf(
+        RoutingNoCandidatesError
+      )
+    })
+  })
+
   it("does not require a tool-capable model for a turn without tools", async () => {
     const { host } = makeHost()
     const outcome = await selected(
@@ -230,7 +402,7 @@ describe("sealChatRoute", () => {
     const seal = sealChatRoute(host, {
       selection,
       ...GPT,
-      env: { OPENAI_API_KEY: "sk" },
+      credentials: { apiKey: "sk" },
       sessionId: "session-1",
       maxOutputTokens: undefined,
     })
@@ -268,26 +440,39 @@ describe("sealChatRoute", () => {
     const { host } = makeHost()
     const selection = await selected(
       host,
-      selectionInput({ selection: { kind: "manual", ...CLAUDE } })
+      selectionInput({ selection: { kind: "manual", ...CODEX } })
     )
     const seal = sealChatRoute(host, {
       selection,
-      ...CLAUDE,
-      env: { CLAUDE_CODE_OAUTH_TOKEN: "oat" },
+      ...CODEX,
+      credentials: { apiKey: "chatgpt", plan: true },
       sessionId: "session-1",
       maxOutputTokens: 4_000,
     })
     expect(seal).toEqual({ kind: "unledgered" })
-    // A Codex sign-in is a plan too.
-    expect(
-      sealChatRoute(host, {
-        selection,
-        ...CLAUDE,
-        env: { CODEX_ACCESS_TOKEN: "ct" },
+  })
+
+  it("asks for the grant of restricted data on a plan too", async () => {
+    const seal = async (restrictedGrantProviderIds: string[]) => {
+      const { host } = makeHost({
+        settings: { defaultDataClass: "restricted", restrictedGrantProviderIds },
+      })
+      return sealChatRoute(host, {
+        selection: await selected(
+          host,
+          selectionInput({ selection: { kind: "manual", ...CODEX } })
+        ),
+        ...CODEX,
+        credentials: { apiKey: "chatgpt", plan: true },
         sessionId: "session-1",
         maxOutputTokens: undefined,
       })
-    ).toEqual({ kind: "unledgered" })
+    }
+    expect(await seal([])).toMatchObject({
+      kind: "refused",
+      reasons: [expect.stringContaining("RESTRICTED_NOT_GRANTED")],
+    })
+    expect(await seal(["codex"])).toEqual({ kind: "unledgered" })
   })
 
   it("prices the same model from its API key when the account is metered", async () => {
@@ -299,8 +484,7 @@ describe("sealChatRoute", () => {
     const seal = sealChatRoute(host, {
       selection,
       ...CLAUDE,
-      // A gateway ticket blanks the OAuth token: that is a metered key.
-      env: { ANTHROPIC_API_KEY: "ticket", CLAUDE_CODE_OAUTH_TOKEN: "" },
+      credentials: { apiKey: "sk" },
       sessionId: "session-1",
       maxOutputTokens: 4_000,
     })
@@ -320,7 +504,7 @@ describe("sealChatRoute", () => {
     const seal = sealChatRoute(host, {
       selection,
       ...PRICEY,
-      env: {},
+      credentials: {},
       sessionId: "session-1",
       maxOutputTokens: undefined,
     })
@@ -340,7 +524,7 @@ describe("sealChatRoute", () => {
     const seal = sealChatRoute(host, {
       selection,
       ...unpriced,
-      env: {},
+      credentials: {},
       sessionId: "session-1",
       maxOutputTokens: undefined,
     })
@@ -349,13 +533,90 @@ describe("sealChatRoute", () => {
     expect(seal.reasons.some((r) => r.includes("PRICE_NOT_AUDITED"))).toBe(true)
   })
 
+  it("sends a conversation longer than every window, which the runtime compacts", async () => {
+    const long = { estimatedInputTokens: 250_000 }
+    for (const [selection, options] of [
+      [{ kind: "manual", ...GPT }, {}],
+      [{ kind: "auto" }, {}],
+      [{ kind: "auto" }, { aliases: {}, auto: [GPT] }],
+    ] as const) {
+      const { host } = makeHost(options as Parameters<typeof makeHost>[0])
+      const pick = await selected(host, selectionInput({ selection, ...long }))
+      const seal = sealChatRoute(host, {
+        selection: pick,
+        providerId: pick.providerId,
+        modelId: pick.modelId,
+        credentials: undefined,
+        sessionId: "s",
+        maxOutputTokens: undefined,
+      })
+      expect(seal).toMatchObject({ kind: "stamped" })
+    }
+  })
+
+  it("keeps Auto on the tier whose window holds the conversation", async () => {
+    const { host } = makeHost()
+    host.engineDeps.getContextWindow = (_provider, model) =>
+      model === GPT.modelId ? 200_000 : 32_000
+    const long = selectionInput({
+      promptText: "Translate this to French: hello",
+      estimatedInputTokens: 150_000,
+    })
+    const { plan: _plan, ...pick } = await selected(host, long)
+    expect(pick).toMatchObject(GPT)
+    // The model the row names is too small, though another one here is not.
+    const cheap = makeHost({ settings: { approvedRuleRows: ["economy_simple"] } })
+    cheap.host.engineDeps.getContextWindow = host.engineDeps.getContextWindow
+    expect(await selected(cheap.host, long)).toMatchObject(GPT)
+  })
+
+  it("compacts for the baseline tier when only a tier the turn may not use has room", async () => {
+    const { host } = makeHost()
+    host.engineDeps.getContextWindow = (_provider, model) =>
+      model === MINI.modelId ? 1_000_000 : 200_000
+    const long = selectionInput({
+      promptText: "Translate this to French: hello",
+      estimatedInputTokens: 250_000,
+    })
+    expect(await selected(host, long)).toMatchObject(GPT)
+    // A row that lets the turn use the roomy tier keeps the conversation whole.
+    const cheap = makeHost({ settings: { approvedRuleRows: ["economy_simple"] } })
+    cheap.host.engineDeps.getContextWindow = host.engineDeps.getContextWindow
+    expect(await selected(cheap.host, long)).toMatchObject(MINI)
+  })
+
+  it("never refuses a named model for a window nobody declared", async () => {
+    const long = { estimatedInputTokens: 150_000 }
+    const sealed = async (selection: ChatSelectionInput["selection"]) => {
+      const { host } = makeHost()
+      host.engineDeps.getCapabilities = () => undefined
+      host.engineDeps.getContextWindow = (_provider, _model, options) =>
+        options?.guess ? 32_000 : undefined
+      const selection_ = await selected(host, selectionInput({ selection, ...long }))
+      return sealChatRoute(host, {
+        selection: selection_,
+        providerId: selection_.providerId,
+        modelId: selection_.modelId,
+        credentials: undefined,
+        sessionId: "s",
+        maxOutputTokens: undefined,
+      })
+    }
+    for (const selection of [
+      { kind: "manual" as const, ...GPT },
+      { kind: "alias" as const, alias: "powerful" },
+    ]) {
+      expect(await sealed(selection)).toMatchObject({ kind: "stamped" })
+    }
+  })
+
   it("routes for the model a late plugin patch switched to", async () => {
     const { host } = makeHost()
     const selection = await selected(host, selectionInput())
     const seal = sealChatRoute(host, {
       selection,
       ...MINI,
-      env: {},
+      credentials: {},
       sessionId: "session-1",
       maxOutputTokens: undefined,
     })
@@ -374,6 +635,14 @@ describe("route helpers", () => {
     expect(liveRefusalFor(host, "openai::gpt-5", "internal")).toBe("PROVIDER_UNAVAILABLE")
     const off = makeHost({ current: {} as AppSettings }).host
     expect(liveRefusalFor(off, "openai::gpt-5", "internal")).toBe("ROUTER_FUSION_DISABLED")
+    // The route's own facts are a snapshot; a switch turned off since is read live.
+    const turnedOff = makeHost().host
+    const now = turnedOff.currentSettings()
+    turnedOff.currentSettings = () =>
+      ({ ...now, providerSettings: { openai: { enabled: false } } }) as unknown as AppSettings
+    expect(liveRefusalFor(turnedOff, "openai::gpt-5", "internal")).toBe("PROVIDER_UNAVAILABLE")
+    // A custom provider that was removed since: nothing in the settings names it any more.
+    expect(liveRefusalFor(turnedOff, "my-relay::gpt-5", "internal")).toBe("PROVIDER_UNAVAILABLE")
   })
 
   it("lets explicit work run with only Router + Fusion on, and ordinary traffic by its switch", () => {
@@ -410,13 +679,6 @@ describe("route helpers", () => {
   it("never pauses a chat turn for missing information", () => {
     expect(chatFeatures("", {}).missing_information).toEqual([])
     expect(chatFeatures("", {}).task).toBe("unknown")
-  })
-
-  it("reads a subscription only from a non-empty OAuth credential", () => {
-    expect(isSubscriptionEnv({ CLAUDE_CODE_OAUTH_TOKEN: "oat" })).toBe(true)
-    expect(isSubscriptionEnv({ CODEX_ACCESS_TOKEN: "ct" })).toBe(true)
-    expect(isSubscriptionEnv({ CLAUDE_CODE_OAUTH_TOKEN: "" })).toBe(false)
-    expect(isSubscriptionEnv(undefined)).toBe(false)
   })
 })
 
@@ -514,7 +776,7 @@ describe("selectChatDeployment with the LLM classifier (D18)", () => {
     const seal = sealChatRoute(host, {
       selection,
       ...MINI,
-      env: { OPENAI_API_KEY: "sk" },
+      credentials: { apiKey: "sk" },
       sessionId: "session-1",
       maxOutputTokens: undefined,
     })
@@ -568,7 +830,7 @@ describe("selectChatDeployment with the LLM classifier (D18)", () => {
     const seal = sealChatRoute(host, {
       selection,
       ...GPT,
-      env: undefined,
+      credentials: undefined,
       sessionId: "session-1",
       maxOutputTokens: undefined,
     })

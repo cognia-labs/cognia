@@ -243,6 +243,13 @@ describe("routeRunRequest", () => {
       actionId: "direct_baseline",
       ruleId: "R6_baseline",
     })
+    // The models kept from Auto are left out of a named mode too: it names no model.
+    const { host, requests } = makeHost()
+    await routeRunRequest(host, input({ request: auto }))
+    await routeRunRequest(host, input())
+    expect(
+      new Set(requests.map(({ selection }) => (selection as { forAuto?: boolean }).forAuto))
+    ).toEqual(new Set([true]))
 
     const approved = makeHost({ settings: { approvedRuleRows: ["panel_research"] } })
     const research = await routeRunRequest(approved.host, input({ request: auto }))

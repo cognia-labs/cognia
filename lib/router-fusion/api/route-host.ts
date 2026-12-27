@@ -4,10 +4,9 @@
  *
  * `POST /v1/runs`, the companion lane and the live smoke all route the same
  * way: the user's own providers, through the app's routing engine, with the
- * settings snapshot standing in for the settings store no headless Node backend
- * loads. That construction lived twice — once in `run-api-host.ts` and once in
- * `live/live-smoke-runner.ts` — and two copies of a routing host is two sets of
- * capabilities a run can be assessed against. It lives here once instead.
+ * settings the run was accepted with rather than the live settings store. Two
+ * copies of a routing host would be two sets of capabilities a run can be
+ * assessed against.
  *
  * Chat is deliberately not a caller: its send path builds a host with
  * `surface: "chat"` and the live settings store, because a chat turn is routed
@@ -15,9 +14,6 @@
  */
 
 import type { AppSettings } from "@cognia/agent-config-types"
-import { createMappingRegistry, ProviderRoutingEngine } from "@cognia/provider-routing"
-import { buildRoutingEngineDeps } from "@cognia/provider-routing/build-preview-engine"
-import { DEFAULT_ROUTING_CONFIG } from "@cognia/provider-types/model-mapping"
 
 import { liveSettingsReader } from "../calls/live-settings"
 import { createChatRouteHost } from "../chat/chat-route-host"
@@ -26,22 +22,12 @@ import type { ChatRouteHost } from "../chat/route-chat-turn"
 /**
  * Build the Run API's route host from one settings snapshot.
  *
- * The snapshot is also what the host's live check reads (`currentSettings`): a
- * headless Node backend has no settings store to ask, so the reservations of a run it
- * drives are checked against the settings the run was accepted with.
+ * The snapshot is also what the host's live check reads (`currentSettings`), so
+ * the reservations of a run are checked against the settings it was accepted with.
  */
 export function createRunApiRouteHost(appSettings: AppSettings): ChatRouteHost {
-  const engineDeps = buildRoutingEngineDeps(appSettings)
   return {
-    ...createChatRouteHost({
-      appSettings,
-      engine: new ProviderRoutingEngine(
-        createMappingRegistry(appSettings.modelMappings ?? []),
-        appSettings.routingConfig ?? DEFAULT_ROUTING_CONFIG,
-        engineDeps
-      ),
-      engineDeps,
-    }),
+    ...createChatRouteHost({ appSettings }),
     currentSettings: liveSettingsReader(appSettings),
   }
 }

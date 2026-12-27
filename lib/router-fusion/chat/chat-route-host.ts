@@ -10,12 +10,19 @@
  * its creator names (chat's send path passes `chat`).
  */
 
-import type { AppSettings } from "@cognia/agent-config-types"
-import { resolveModelPricing } from "@cognia/provider-core/providers/model-pricing"
-import type { ProviderRoutingEngine, RoutingEngineDeps } from "@cognia/provider-routing"
+import type { AppSettings, Character, ChatSession } from "@cognia/agent-config-types"
+import { resolveModelPricingUsd } from "@cognia/provider-core/providers/model-pricing"
+import type { ProviderRoutingEngine } from "@cognia/provider-routing"
+import { buildRoutingEngine } from "@cognia/provider-routing/build-preview-engine"
 import { getAllProviders } from "@cognia/provider-types/provider"
 import { normalizeRouterFusionSettings } from "@cognia/router-fusion/settings/settings"
 import type { RouterFusionSurface } from "@cognia/router-fusion/settings/switches"
+import {
+  credentialState,
+  isPlanPaid,
+  type CredentialTurn,
+} from "@/lib/ai/routing/provider-credential"
+import { routingPolicy } from "@/lib/ai/routing/routing-policy"
 import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 
@@ -34,8 +41,11 @@ export function runtimeEnvironment(): ChatRouteHost["environment"] {
 
 export function createChatRouteHost(input: {
   appSettings: AppSettings
-  engine: Pick<ProviderRoutingEngine, "planRoute">
-  engineDeps: RoutingEngineDeps
+  /** The turn's conversation and agent, each of which can name the account that pays. */
+  session?: ChatSession | null
+  character?: Character | null
+  /** The engine the send already built; without it, one over `appSettings`. */
+  engine?: Pick<ProviderRoutingEngine, "planRoute" | "deps">
   /** The surface this host routes for; chat's send path passes `chat`. */
   surface?: RouterFusionSurface
   /** Test seam for the classifier's ledger, client and cache. */
@@ -48,23 +58,32 @@ export function createChatRouteHost(input: {
    */
   engineLane?: ThreadEngineLane
 }): ChatRouteHost {
-  const { appSettings, engine, engineDeps } = input
+  const { appSettings } = input
+  // Router + Fusion runs its own turns on the Cognia loop.
+  const turn: CredentialTurn = {
+    session: input.session,
+    character: input.character,
+    engine: "ai-sdk",
+  }
+  const engine =
+    input.engine ??
+    buildRoutingEngine(appSettings, {
+      overrides: { getCredential: (id) => credentialState(appSettings, id, turn) },
+    })
   const classify = createRouteClassifier(appSettings, input.classifierDeps)
-  const subscriptionCapable = (providerId: string): boolean => {
+  // An official engine signs in with its own account, whatever key is saved here.
+  const engineLane = engineLaneOf(input.engineLane, (providerId) => {
     const definition = getSubscriptionProvider(providerId, appSettings.customProviders ?? [])
     return definition !== undefined && SUBSCRIPTION_AUTH_MODES.has(definition.authMode)
-  }
-  const engineLane = engineLaneOf(input.engineLane, subscriptionCapable)
+  })
   return {
     settings: normalizeRouterFusionSettings(appSettings.routerFusion),
-    engineDeps,
-    planRoute: (request) => engine.planRoute(request),
+    engineDeps: engine.deps,
+    // A caller that knows nothing of the user's policy still plans under it.
+    planRoute: (request) => engine.planRoute({ ...routingPolicy(appSettings), ...request }),
     pricingOf: (providerId, modelId) =>
-      resolveModelPricing(providerId, modelId, {
-        providerSettings: appSettings.providerSettings,
-        customProviders: appSettings.customProviders,
-      }),
-    subscriptionCapable,
+      resolveModelPricingUsd(providerId, modelId, { settings: appSettings }),
+    subscriptionCapable: (providerId) => isPlanPaid(appSettings, providerId, turn),
     // A user-defined endpoint's destination cannot be proven any more than an
     // aggregator's: neither may receive restricted data without a grant.
     isAggregator: (providerId) =>

@@ -1,5 +1,6 @@
 import type { AppSettings } from "@cognia/agent-config-types"
 import type { RoleCallRequest, RoleCallExecutor } from "@cognia/router-fusion"
+import { getExecutionBroker } from "@/lib/execution/broker"
 
 import {
   RunAndCaptureError,
@@ -87,6 +88,7 @@ describe("the run an engine role works for", () => {
   beforeEach(() => mockFenced.mockReset().mockResolvedValue(false))
 
   it("binds both engines to the run that asked", async () => {
+    const waitFor = jest.spyOn(getExecutionBroker(), "waitFor")
     const runClaudeCode = jest.fn(async (_turn: ClaudeCodeRoleTurn) => captured())
     const runCodex = jest.fn(async (_turn: CodexRoleTurn) => codexResult())
     const executor = createEngineRoleExecutor({
@@ -102,7 +104,11 @@ describe("the run an engine role works for", () => {
       request({ deploymentId: "cognia:external-agent:codex-1::gpt-5" }),
       new AbortController().signal
     )
-    expect(runClaudeCode.mock.calls[0]![0].executionRunId).toBe("execution:team:t-1")
+    expect(runClaudeCode.mock.calls[0]![0]).toMatchObject({
+      executionRunId: "execution:team:t-1",
+      sessionId: "conv-1",
+    })
+    expect(waitFor).toHaveBeenCalledWith("conv-1", expect.any(Function))
     expect(runCodex.mock.calls[0]![0].executionRunId).toBe("execution:team:t-1")
     expect(mockFenced).toHaveBeenCalledWith({
       personalSources: [

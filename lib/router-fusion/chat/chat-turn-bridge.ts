@@ -24,9 +24,6 @@ import type {
   RouterFusionTurnStamp,
   SendOptions,
 } from "@cognia/agent-config-types"
-import { ProviderRoutingEngine, createMappingRegistry } from "@cognia/provider-routing"
-import { buildRoutingEngineDeps } from "@cognia/provider-routing/build-preview-engine"
-import { DEFAULT_ROUTING_CONFIG } from "@cognia/provider-types/model-mapping"
 import { callReserveDecision } from "@/lib/ai/agent/execution/sidecar-client"
 import { getRuntimeTranslator } from "@/lib/i18n/runtime-translator"
 import { waitForDecision, type ApprovalKey } from "@/lib/runtime/approval-bus"
@@ -248,17 +245,7 @@ export async function resealRouterFusionOptions(input: {
     }
   }
   try {
-    const routingConfig = settings.routingConfig ?? DEFAULT_ROUTING_CONFIG
-    const engineDeps = buildRoutingEngineDeps(settings)
-    const host = createChatRouteHost({
-      appSettings: settings,
-      engine: new ProviderRoutingEngine(
-        createMappingRegistry(settings.modelMappings ?? []),
-        routingConfig,
-        engineDeps
-      ),
-      engineDeps,
-    })
+    const host = createChatRouteHost({ appSettings: settings })
     const pick = { kind: "manual" as const, providerId: options.provider, modelId: options.model }
     const selection = await selectChatDeployment(host, {
       selection: pick,
@@ -277,14 +264,18 @@ export async function resealRouterFusionOptions(input: {
       selection,
       providerId: options.provider,
       modelId: options.model,
-      env: options.env,
+      credentials: options.providerCredentials,
       sessionId: input.sessionId,
       maxOutputTokens: options.modelParams?.maxOutputTokens,
     })
     if (seal.kind === "refused") return { kind: "refused", code: seal.code, reasons: seal.reasons }
     // A plan's quota keeps its own retries: the resend goes out unledgered, no notice.
-    if (seal.kind === "unledgered")
-      return { kind: "bypassed", options: withoutFusion(options, null) }
+    if (seal.kind === "unledgered") {
+      return {
+        kind: "bypassed",
+        options: { ...withoutFusion(options, null), routerFusionRouting: inputs },
+      }
+    }
     rememberChatRoute(seal.prepared)
     const next: SendOptions = {
       ...withoutFusion(options, null),

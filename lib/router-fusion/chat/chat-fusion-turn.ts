@@ -84,6 +84,10 @@ export interface ChatFusionSelectionInput {
   promptText: string
   /** Fusion runs read text; a turn with images stays on the direct path. */
   hasImages: boolean
+  /** Non-image attachments lacking readable extracted text (e.g. audio/video or unextracted PDF). */
+  hasUnreadableAttachments?: boolean
+  /** Missing attachment labels for explicit-mode refusal diagnostics. */
+  unreadableAttachmentLabels?: readonly string[]
   /** Whether this host can run the panel's web evidence tools; detected when omitted. */
   webToolsAvailable?: boolean
   /** The conversation's project: a workspace may raise the data class. */
@@ -139,6 +143,20 @@ export async function selectChatFusionRun(
           kind: "refused",
           code: "FUSION_TEXT_ONLY",
           reasons: ["attachments:image"],
+          decision: null,
+        }
+      : { kind: "direct" }
+  }
+  if (input.hasUnreadableAttachments) {
+    const labels =
+      input.unreadableAttachmentLabels && input.unreadableAttachmentLabels.length > 0
+        ? input.unreadableAttachmentLabels.map((label) => `attachments:unreadable:${label}`)
+        : ["attachments:unreadable"]
+    return explicit
+      ? {
+          kind: "refused",
+          code: "FUSION_ATTACHMENT_UNREADABLE",
+          reasons: labels,
           decision: null,
         }
       : { kind: "direct" }

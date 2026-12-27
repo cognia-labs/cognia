@@ -79,6 +79,27 @@ describe("prepareRouterFusionSend", () => {
     )
   })
 
+  it("checks a reused turn it chose but did not book, one on a plan's quota", async () => {
+    const options = {
+      provider: "anthropic",
+      model: "claude",
+      routerFusionRouting: { promptText: "hi", estimatedInputTokens: 1, hints: {} },
+    } as SendOptions
+    const resealRouterFusionOptions = jest
+      .fn()
+      .mockResolvedValue({ kind: "refused", code: "ROUTE_NO_SOLUTION", reasons: ["no grant"] })
+    const loadHost = host({ resealRouterFusionOptions })
+    // A fresh send was sealed a moment ago and has no run to create.
+    await expect(prepareRouterFusionSend({ ...base, options, loadHost })).resolves.toEqual({
+      kind: "send",
+      options,
+    })
+    expect(resealRouterFusionOptions).not.toHaveBeenCalled()
+    await expect(
+      prepareRouterFusionSend({ ...base, reused: true, options, loadHost })
+    ).resolves.toEqual({ kind: "refused", code: "ROUTE_NO_SOLUTION", reasons: ["no grant"] })
+  })
+
   it("[ACC:ISO-04] returns a refusal or a declined grant as a refusal, not a bypass", async () => {
     const refused = await prepareRouterFusionSend({
       ...base,

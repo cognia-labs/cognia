@@ -295,6 +295,20 @@ describe("selectChatFusionRun", () => {
       reasons: ["attachments:image"],
       decision: null,
     })
+    await expect(
+      selectChatFusionRun(
+        makeHost(),
+        selection({
+          hasUnreadableAttachments: true,
+          unreadableAttachmentLabels: ["report.pdf"],
+        })
+      )
+    ).resolves.toEqual({
+      kind: "refused",
+      code: "FUSION_ATTACHMENT_UNREADABLE",
+      reasons: ["attachments:unreadable:report.pdf"],
+      decision: null,
+    })
   })
 
   it("raises the data class to what the conversation's project says", async () => {
@@ -326,6 +340,12 @@ describe("selectChatFusionRun", () => {
     })
     await expect(
       selectChatFusionRun(makeHost(), selection({ requested: "auto", hasImages: true }))
+    ).resolves.toEqual({ kind: "direct" })
+    await expect(
+      selectChatFusionRun(
+        makeHost(),
+        selection({ requested: "auto", hasUnreadableAttachments: true })
+      )
     ).resolves.toEqual({ kind: "direct" })
     const research = await selectChatFusionRun(
       makeHost({ approvedRuleRows: ["panel_research"] }),

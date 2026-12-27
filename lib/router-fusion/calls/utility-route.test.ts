@@ -20,6 +20,8 @@ function makeHost(
     local?: string[]
     aggregators?: string[]
     current?: AppSettings | undefined
+    /** No window is declared for the model, so the host can only guess one. */
+    guessedWindow?: number
   } = {}
 ) {
   let ids = 0
@@ -28,7 +30,8 @@ function makeHost(
     settings,
     engineDeps: {
       getCapabilities: () => ({ tools: true, vision: true }),
-      getContextWindow: () => 200_000,
+      getContextWindow: (_providerId, _modelId, { guess } = { guess: true }) =>
+        options.guessedWindow === undefined ? 200_000 : guess ? options.guessedWindow : undefined,
       isLocalProvider: (id) => (options.local ?? []).includes(id),
       getCircuitBreakerState: () => "closed",
       getDeploymentCircuitBreakerState: () => "closed",
@@ -99,6 +102,11 @@ describe("routeUtilityCall", () => {
     expect(route.prepared.maxOutputTokens).toBe(64)
   })
 
+  it("does not hold a guessed context window against the model the feature chose", () => {
+    const host = makeHost({ guessedWindow: 32_000 })
+    expect(routeUtilityCall(host, input({ estimatedInputTokens: 150_000 })).kind).toBe("routed")
+  })
+
   it("holds the unknown-price reserve for a deployment with no audited rate card", () => {
     const route = routeUtilityCall(makeHost(), input({ modelId: "some-local-model" }))
     if (route.kind !== "routed") throw new Error(`refused: ${route.reasons.join(",")}`)
@@ -129,7 +137,7 @@ describe("routeUtilityCall", () => {
   it("re-checks the live switch at reservation time, for its own surface", () => {
     const route = routeUtilityCall(makeHost(), input())
     if (route.kind !== "routed") throw new Error("refused")
-    expect(route.prepared.liveRefusal("openai::gpt-5-mini")).toBeNull()
+    expect(route.prepared.liveRefusal()).toBeNull()
 
     // The chat switch being on says nothing about a utility call.
     const chatOnly = routeUtilityCall(
@@ -141,13 +149,36 @@ describe("routeUtilityCall", () => {
       input()
     )
     if (chatOnly.kind !== "routed") throw new Error("refused")
-    expect(chatOnly.prepared.liveRefusal("openai::gpt-5-mini")).toBe("ROUTER_FUSION_DISABLED")
+    expect(chatOnly.prepared.liveRefusal()).toBe("ROUTER_FUSION_DISABLED")
   })
 
   it("[ACC:AUTH-07] refuses at reservation time once the provider is switched off", () => {
-    const route = routeUtilityCall(makeHost({ available: false }), input())
-    // An unavailable provider has no health, so there is nothing to route to.
-    expect(route.kind).toBe("refused")
+    const host = makeHost()
+    // Read from the settings the feature chose with; a client may keep them for many calls.
+    host.engineDeps.isProviderOffered = () => true
+    const route = routeUtilityCall(host, input())
+    if (route.kind !== "routed") throw new Error("refused")
+    expect(route.prepared.liveRefusal()).toBeNull()
+
+    const now = host.currentSettings()
+    host.currentSettings = () =>
+      ({ ...now, providerSettings: { openai: { enabled: false } } }) as unknown as AppSettings
+    expect(route.prepared.liveRefusal()).toBe("PROVIDER_UNAVAILABLE")
+    const next = routeUtilityCall(host, input())
+    expect(next.kind === "routed" && next.prepared.liveRefusal()).toBe("PROVIDER_UNAVAILABLE")
+  })
+
+  it("does not judge a provider the feature holds the key for", () => {
+    // A pasted key is tested before it is saved, and an off provider before it is turned on.
+    const host = makeHost({ available: false })
+    host.engineDeps.isProviderOffered = () => false
+    host.engineDeps.getCircuitBreakerState = () => "open"
+    const now = host.currentSettings()
+    host.currentSettings = () =>
+      ({ ...now, providerSettings: { openai: { enabled: false } } }) as unknown as AppSettings
+    const route = routeUtilityCall(host, input())
+    if (route.kind !== "routed") throw new Error(`refused: ${route.reasons.join(",")}`)
+    expect(route.prepared.liveRefusal()).toBeNull()
   })
 })
 

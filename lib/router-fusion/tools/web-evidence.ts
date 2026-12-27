@@ -24,6 +24,9 @@ import type { FetchGuardReason } from "@cognia/network-guard"
 
 import { evaluateFetchTarget, FetchTargetBlockedError } from "@/lib/web/fetch-guard"
 import { freshInstallWebReader, toReaderPolicy } from "@/lib/web/reader/reader-settings"
+import { getHeadlessPublicFetch, type FetchLike } from "../gate/headless-public-fetch"
+
+export { registerHeadlessPublicFetch } from "../gate/headless-public-fetch"
 
 export const MAX_EVIDENCE_REDIRECTS = 3
 /** Characters of page text kept as evidence. */
@@ -37,8 +40,6 @@ export interface SsrfAuditEntry {
   reason: SsrfAuditReason
   hop: number
 }
-
-type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 
 export class RedirectRefusedError extends FetchTargetBlockedError {
   constructor(
@@ -275,17 +276,6 @@ export function webEvidenceAvailable(): boolean {
   return isTauriWindow()
 }
 
-/**
- * Stateless, credential-free public-only fetch installed by headless Node hosts
- * (such as the CLI's DNS-rebinding-safe `createGuardedWebFetch({ allowPrivateHosts: false })`)
- * so `hostWebEvidence()` never depends on per-session state or bare `fetch`.
- */
-let headlessPublicFetch: FetchLike | null = null
-
-export function registerHeadlessPublicFetch(transport: FetchLike | null): void {
-  headlessPublicFetch = transport
-}
-
 /** The production evidence tools, over the host transport and the search providers chat uses. */
 export async function hostWebEvidence(): Promise<WebEvidence | null> {
   if (!webEvidenceAvailable()) return null
@@ -296,6 +286,7 @@ export async function hostWebEvidence(): Promise<WebEvidence | null> {
   const shared = await resolveWebToolDeps()
   // The user switched web tools off: a panel gets none either.
   if (shared.enabled === false) return null
+  const headlessPublicFetch = getHeadlessPublicFetch()
   let transport: FetchLike
   if (isTauriWindow()) {
     // Not the chat transport: that one honours the user's "allow private

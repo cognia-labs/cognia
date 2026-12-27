@@ -2,12 +2,12 @@
  * A synchronous settings read for code that re-checks a switch while a call is
  * in flight (ADR-0188 AUTH-07, B2).
  *
- * On the desktop window the settings store is loaded and live, so a user who
- * switches a surface off mid-call is seen by the next re-check. A headless
- * brain never loads that store (only `SettingsHydrator`, a React provider,
- * does), so there the re-check falls back to the snapshot the request read
- * when it started — the brain cannot observe a toggle during one request, and
- * reading the empty store instead would refuse every call as "switched off".
+ * A window (`SettingsHydrator`) and a brain (the `routing-runtime` entry in
+ * `lib/headless/runtimes/initializers.ts`) keep the settings store loaded and
+ * live, so a user who switches a surface off mid-call is seen by the next
+ * re-check. A process that loads neither, such as a one-off CLI command, falls
+ * back to the snapshot the request read when it started: reading the empty store
+ * instead would refuse every call as "switched off".
  */
 
 import type { AppSettings } from "@cognia/agent-config-types"

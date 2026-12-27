@@ -282,6 +282,40 @@ describe("webEvidenceAvailable", () => {
     expect(webEvidenceAvailable()).toBe(true)
   })
 
+  it("uses the pre-registered public transport for evidence even when chat allows private hosts", async () => {
+    const chatFetch = jest.fn()
+    const publicFetch = jest.fn(async () => page("Public evidence"))
+    jest.doMock("@/lib/plugin/bridge/agent-tool-dispatch", () => ({
+      resolveWebToolDeps: async () => ({
+        enabled: true,
+        fetchImpl: chatFetch,
+        allowPrivateHosts: true,
+      }),
+    }))
+    try {
+      await jest.isolateModulesAsync(async () => {
+        const gate = await import("../gate/headless-public-fetch")
+        gate.registerHeadlessPublicFetch(publicFetch)
+        const host = await import("./web-evidence")
+        const evidence = await host.hostWebEvidence()
+        const result = await evidence!.fetchPage(
+          "https://example.com/",
+          new AbortController().signal
+        )
+        expect(result).toMatchObject({ ok: true, content: "Public evidence" })
+        expect(publicFetch).toHaveBeenCalledWith(
+          "https://example.com/",
+          expect.objectContaining({ redirect: "manual" })
+        )
+        expect(chatFetch).not.toHaveBeenCalled()
+        host.registerHeadlessPublicFetch(null)
+        expect(gate.getHeadlessPublicFetch()).toBeNull()
+      })
+    } finally {
+      jest.dontMock("@/lib/plugin/bridge/agent-tool-dispatch")
+    }
+  })
+
   it("is on in the desktop window and off in a plain browser tab or the mobile shell", () => {
     scope.window = {}
     expect(webEvidenceAvailable()).toBe(false)

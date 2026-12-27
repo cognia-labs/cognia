@@ -2,13 +2,11 @@
  * The settings a Router + Fusion gate check reads, on whichever host this is
  * (ADR-0188).
  *
- * The desktop window keeps `useSettingsStore` loaded — `SettingsHydrator`
- * mounts at the root layout and loads it once. A headless Node backend never mounts
- * that provider, so its store stays empty, and a gate reading the store there
- * would find every switch "off" even after the account turned one on. That
- * matters since B2: the brain answers the gateway's Run API and passthrough
- * commands when it is the connected brain, and it runs workflows whose
- * `ai.prompt` nodes are gated too.
+ * A window (`SettingsHydrator`) and a brain (the `routing-runtime` entry in
+ * `lib/headless/runtimes/initializers.ts`) keep `useSettingsStore` loaded. Other
+ * Node processes, and a brain that is still starting, have an empty store, and a
+ * gate reading it would find every switch "off" even after the account turned
+ * one on.
  *
  * So the store wins when it is loaded (it is the live copy, including edits a
  * save has not flushed), and otherwise the account's settings row is read from

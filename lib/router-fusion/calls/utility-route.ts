@@ -5,7 +5,8 @@
  * workflow prompt node, a room member's turn — has already chosen its provider
  * and model: the feature resolved them from the user's own settings before it
  * asked for a client, and it holds the key it will call them with. So there is
- * nothing to select, and no engine to ask.
+ * nothing to select, no engine to ask, and no second opinion on whether the
+ * provider is ready: a key being tested is in no settings yet.
  *
  * What the ledger still needs is the deployment's price, an action whose caps
  * and limits bound the run, and a RouteDecision the run's trace can show. The
@@ -21,8 +22,9 @@ import {
   dataClassFor,
   exclusionsOf,
   factsFor,
-  liveRefusalFor,
   routeRequestFor,
+  wasProviderWithdrawn,
+  withdrawnRefusalFor,
   type RouteFactsHost,
 } from "../chat/route-chat-turn"
 import {
@@ -78,7 +80,7 @@ export interface PreparedUtilityCall {
   /** The output bound the reservation was priced for. */
   maxOutputTokens: number
   priceKnown: boolean
-  liveRefusal: (deploymentId: string) => string | null
+  liveRefusal: () => string | null
 }
 
 export type UtilityRoute =
@@ -100,11 +102,13 @@ export function routeUtilityCall(host: RouteFactsHost, input: UtilityRouteInput)
   const dataClass = dataClassFor(host.settings, input.workspaceId)
   // A utility call never runs on the Claude Agent SDK's internal loop: it is one
   // renderer-side AI SDK request, billed per call whatever the provider is.
-  const facts = () =>
-    factsFor(host, ref, {
-      subscription: host.subscriptionCapable(ref.providerId),
-      lane: "ai-sdk",
-    })
+  const facts = (_ref: DeploymentRef, named: boolean) =>
+    factsFor(
+      host,
+      ref,
+      { subscription: host.subscriptionCapable(ref.providerId), lane: "ai-sdk" },
+      named
+    )
   const registry = buildFusionRegistry({
     deployments: [ref],
     // Every tier alias resolves to the one deployment the feature chose: there
@@ -125,7 +129,7 @@ export function routeUtilityCall(host: RouteFactsHost, input: UtilityRouteInput)
       estimatedInputTokens: input.estimatedInputTokens,
       hasImages: false,
       dataClass,
-      refs: [ref],
+      refs: [],
       requestedActionId: UTILITY_ACTION_ID,
       solverOverride: deploymentId,
     })
@@ -176,7 +180,9 @@ export function routeUtilityCall(host: RouteFactsHost, input: UtilityRouteInput)
         deployment.maxOutputTokens
       ),
       priceKnown: estimate.priceKnown,
-      liveRefusal: (called) => liveRefusalFor(host, called, dataClass, input.surface),
+      liveRefusal: () =>
+        withdrawnRefusalFor(host, ref.providerId, dataClass, input.surface) ??
+        (wasProviderWithdrawn(host, ref.providerId) ? "PROVIDER_UNAVAILABLE" : null),
     },
   }
 }

@@ -7,7 +7,14 @@ jest.mock("./store-provider", () => ({
   currentFusionStore: async () => ({ lastSucceededSessionRun: mockLastSucceededSessionRun }),
 }))
 
-import type { AppSettings } from "@cognia/agent-config-types"
+let mockSignIns: ProviderSignIns = { accounts: {}, anthropicHost: null }
+jest.mock("@/lib/ai/provider-availability", () => ({
+  ...jest.requireActual("@/lib/ai/provider-availability"),
+  getProviderSignIns: () => mockSignIns,
+}))
+
+import type { AppSettings, Character, ChatSession } from "@cognia/agent-config-types"
+import type { ProviderSignIns } from "@/lib/ai/model-options"
 import type { RoutingEngineDeps } from "@cognia/provider-routing"
 
 import { createChatRouteHost, engineLaneOf, runtimeEnvironment } from "./chat-route-host"
@@ -38,22 +45,19 @@ describe("createChatRouteHost", () => {
   it("carries the thread's engine lane, billed as the account behind it", () => {
     const plain = createChatRouteHost({
       appSettings,
-      engine: { planRoute: jest.fn() },
-      engineDeps: deps(),
+      engine: { planRoute: jest.fn(), deps: deps() },
     })
     expect(plain.engineLane).toBeUndefined()
     const claude = createChatRouteHost({
       appSettings,
-      engine: { planRoute: jest.fn() },
-      engineDeps: deps(),
+      engine: { planRoute: jest.fn(), deps: deps() },
       engineLane: { kind: "claude-code" },
     })
     // The built-in Anthropic entry is an OAuth-capable account.
     expect(claude.engineLane).toEqual({ kind: "claude-code", subscription: true })
     const codex = createChatRouteHost({
       appSettings,
-      engine: { planRoute: jest.fn() },
-      engineDeps: deps(),
+      engine: { planRoute: jest.fn(), deps: deps() },
       engineLane: { kind: "codex", agentId: "c1", defaultModel: "gpt-5" },
     })
     expect(codex.engineLane).toEqual({
@@ -89,8 +93,7 @@ describe("createChatRouteHost", () => {
   it("reads the session's last successful run from the fusion database, for affinity", async () => {
     const host = createChatRouteHost({
       appSettings,
-      engine: { planRoute: jest.fn() },
-      engineDeps: deps(),
+      engine: { planRoute: jest.fn(), deps: deps() },
     })
     mockLastSucceededSessionRun.mockResolvedValueOnce({
       runId: "r1",
@@ -112,7 +115,7 @@ describe("createChatRouteHost", () => {
 
   it("reads settings, pricing and planning from the app", async () => {
     const planRoute = jest.fn().mockResolvedValue({ selected: {} })
-    const host = createChatRouteHost({ appSettings, engine: { planRoute }, engineDeps: deps() })
+    const host = createChatRouteHost({ appSettings, engine: { planRoute, deps: deps() } })
     expect(host.settings.enabled).toBe(true)
     expect(host.settings.budgetMode).toBe("strict")
     expect(host.pricingOf("my-gateway", "m1")).toMatchObject({ promptPer1M: 3, completionPer1M: 9 })
@@ -126,15 +129,30 @@ describe("createChatRouteHost", () => {
   it("knows which providers can be on a subscription and which cannot prove their destination", () => {
     const host = createChatRouteHost({
       appSettings,
-      engine: { planRoute: jest.fn() },
-      engineDeps: deps(),
+      engine: { planRoute: jest.fn(), deps: deps() },
     })
-    expect(host.subscriptionCapable("anthropic")).toBe(true)
+    // A Claude sign-in pays only inside Claude Code.
+    expect(host.subscriptionCapable("anthropic")).toBe(false)
     expect(host.subscriptionCapable("codex")).toBe(true)
     expect(host.subscriptionCapable("openai")).toBe(false)
     expect(host.isAggregator("openrouter")).toBe(true)
     expect(host.isAggregator("my-gateway")).toBe(true)
     expect(host.isAggregator("openai")).toBe(false)
+  })
+
+  it("asks who pays with the turn's own conversation and agent", () => {
+    mockSignIns = { accounts: { codex: false }, anthropicHost: null }
+    const capable = (input: Partial<Parameters<typeof createChatRouteHost>[0]>) =>
+      createChatRouteHost({
+        appSettings,
+        engine: { planRoute: jest.fn(), deps: deps() },
+        ...input,
+      }).subscriptionCapable("codex")
+    const session = { id: "s", providerOverride: "codex", accountId: "a" } as ChatSession
+    const character = { providerId: "codex", accountIdOverride: "a" } as Character
+    expect(capable({})).toBe(false)
+    expect(capable({ session })).toBe(true)
+    expect(capable({ character })).toBe(true)
   })
 
   it("maps the build environment", () => {
@@ -144,8 +162,7 @@ describe("createChatRouteHost", () => {
   it("carries no classifier and no surface unless the settings and the caller ask for them", () => {
     const host = createChatRouteHost({
       appSettings,
-      engine: { planRoute: jest.fn() },
-      engineDeps: deps(),
+      engine: { planRoute: jest.fn(), deps: deps() },
     })
     expect(host.classify).toBeUndefined()
     expect(host.surface).toBeUndefined()
@@ -174,8 +191,7 @@ describe("createChatRouteHost", () => {
           llmClassifier: { enabled: true, routerProviderId: "openai", routerModelId: "gpt-5-mini" },
         },
       } as unknown as AppSettings,
-      engine: { planRoute: jest.fn() },
-      engineDeps: deps(),
+      engine: { planRoute: jest.fn(), deps: deps() },
       surface: "chat",
       classifierDeps: {
         begin,

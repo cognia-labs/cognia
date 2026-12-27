@@ -25,6 +25,7 @@ jest.mock("@/lib/ai/renderer-llm-client", () => ({
 }))
 
 import {
+  applyRoleCallCacheOptimization,
   createRoleCallExecutor,
   finishReasonWithTools,
   jsonSystemInstruction,
@@ -116,7 +117,47 @@ describe("toRawUsage", () => {
         }
       )
     ).toEqual({ inputTokens: 5, outputTokens: 1, cacheWriteTokens: 7 })
-    expect(toRawUsage(undefined, undefined)).toEqual({ inputTokens: 0, outputTokens: 0 })
+    expect(toRawUsage(undefined, undefined)).toBeNull()
+    expect(toRawUsage({}, undefined)).toBeNull()
+  })
+
+  it("preserves Anthropic 1h cache-write TTL split matching the sidecar ledger gate", () => {
+    expect(
+      toRawUsage(
+        {
+          inputTokens: 1_000,
+          outputTokens: 10,
+          inputTokenDetails: { cacheReadTokens: 100, cacheWriteTokens: 400 },
+          raw: {
+            cache_creation: {
+              ephemeral_5m_input_tokens: 0,
+              ephemeral_1h_input_tokens: 400,
+            },
+          },
+        },
+        undefined
+      )
+    ).toEqual({
+      inputTokens: 1_000,
+      outputTokens: 10,
+      cacheReadTokens: 100,
+      cacheWrite5mTokens: 0,
+      cacheWrite1hTokens: 400,
+    })
+  })
+
+  it("returns usage: null on a successful response when provider omitted usage", async () => {
+    const exec = executor({
+      generate: (async () => ({
+        text: "answer without usage",
+        usage: undefined,
+        providerMetadata: undefined,
+        response: { id: "resp_no_usage" },
+        finishReason: "stop",
+      })) as never,
+    })
+    const res = await exec.call(request(), new AbortController().signal)
+    expect(res).toMatchObject({ outcome: "ok", text: "answer without usage", usage: null })
   })
 
   it("reads the cache counts ai@7 moved into the usage details", () => {
@@ -612,5 +653,97 @@ describe("createRoleCallExecutor streaming with the real AI SDK (webview runtime
     expect(response.outcome).toBe("error")
     expect(abort.signal.aborted).toBe(true)
     expect(deltas).toEqual(["partial answer"])
+  })
+})
+
+describe("applyRoleCallCacheOptimization & createRoleCallExecutor cache params", () => {
+  it("tags Anthropic system instructions and tail message with ephemeral cacheControl when enabled", async () => {
+    resolveDeploymentLlmConfigMock.mockReturnValue({
+      provider: "anthropic",
+      protocol: "anthropic",
+      model: "claude-sonnet-4-5",
+      apiKey: "sk-ant",
+    })
+    let captured: Record<string, unknown> | undefined
+    const exec = executor({
+      generate: (async (opts: Record<string, unknown>) => {
+        captured = opts
+        return OK
+      }) as never,
+    })
+    const res = await exec.call(
+      request({
+        deploymentId: "anthropic::claude-sonnet-4-5",
+        messages: [
+          { role: "system", content: "stable role prompt" },
+          { role: "user", content: "long task body" },
+        ],
+      }),
+      new AbortController().signal
+    )
+    expect(res.outcome).toBe("ok")
+    const instructions = captured?.instructions as Array<{
+      providerOptions?: { anthropic?: { cacheControl?: { type: string } } }
+    }>
+    const messages = captured?.messages as Array<{
+      providerOptions?: { anthropic?: { cacheControl?: { type: string } } }
+    }>
+    expect(instructions.at(-1)?.providerOptions?.anthropic?.cacheControl).toEqual({
+      type: "ephemeral",
+    })
+    expect(messages.at(-1)?.providerOptions?.anthropic?.cacheControl).toEqual({
+      type: "ephemeral",
+    })
+  })
+
+  it("injects a deterministic run-independent OpenAI promptCacheKey across runs", async () => {
+    const capturedKeys: string[] = []
+    const exec = executor({
+      generate: (async (opts: Record<string, unknown>) => {
+        const key = (opts.providerOptions as { openai?: { promptCacheKey?: string } } | undefined)
+          ?.openai?.promptCacheKey
+        if (key) capturedKeys.push(key)
+        return OK
+      }) as never,
+    })
+    const baseMessages = [
+      { role: "system" as const, content: "stable role prompt" },
+      { role: "user" as const, content: "same task" },
+    ]
+    await exec.call(
+      request({ runId: "run-1", attemptId: "a-1", messages: baseMessages }),
+      new AbortController().signal
+    )
+    await exec.call(
+      request({ runId: "run-2", attemptId: "a-2", messages: baseMessages }),
+      new AbortController().signal
+    )
+    expect(capturedKeys).toHaveLength(2)
+    expect(capturedKeys[0]).toBe(capturedKeys[1])
+    expect(capturedKeys[0]).toMatch(/^cognia-rf-solver-[0-9a-f]{16}$/)
+  })
+
+  it("omits cache parameters when cacheOptimizationEnabled is explicitly false", () => {
+    const parsed = sdkPrompt([
+      { role: "system", content: "stable" },
+      { role: "user", content: "task" },
+    ])
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    const disabledAnthropic = applyRoleCallCacheOptimization(
+      parsed.options,
+      { provider: "anthropic", protocol: "anthropic", model: "claude-sonnet-4-5" },
+      { role: "solver", deploymentId: "anthropic::claude-sonnet-4-5" },
+      false
+    )
+    expect(disabledAnthropic.providerOptions).toBeUndefined()
+    expect(disabledAnthropic.prompt.instructions?.[0].providerOptions).toBeUndefined()
+    const disabledOpenAi = applyRoleCallCacheOptimization(
+      parsed.options,
+      { provider: "openai", protocol: "openai", model: "gpt-5-mini" },
+      { role: "solver", deploymentId: "openai::gpt-5-mini" },
+      false
+    )
+    expect(disabledOpenAi.providerOptions).toBeUndefined()
   })
 })

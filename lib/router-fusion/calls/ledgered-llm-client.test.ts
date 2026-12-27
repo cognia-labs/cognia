@@ -13,7 +13,7 @@ const engineDeps = {
   isLocalProvider: () => false,
   getCircuitBreakerState: () => "closed" as const,
   getDeploymentCircuitBreakerState: () => "closed" as const,
-  isProviderAvailable: () => true,
+  isProviderAvailable: jest.fn(() => true),
 }
 jest.mock("@cognia/provider-routing/build-preview-engine", () => ({
   buildRoutingEngineDeps: () => engineDeps,
@@ -23,7 +23,7 @@ const PRICES: Record<string, { promptPer1M: number; completionPer1M: number }> =
   "openai::gpt-5-mini": { promptPer1M: 0.1, completionPer1M: 0.4 },
 }
 jest.mock("@cognia/provider-core/providers/model-pricing", () => ({
-  resolveModelPricing: (providerId: string, modelId: string) =>
+  resolveModelPricingUsd: (providerId: string, modelId: string) =>
     PRICES[`${providerId}::${modelId}`] ?? null,
 }))
 
@@ -33,7 +33,8 @@ jest.mock("@cognia/provider-types/provider", () => ({
 }))
 
 jest.mock("@/lib/subscription/core/provider-registry", () => ({
-  getSubscriptionProvider: () => undefined,
+  getSubscriptionProvider: (id: string) =>
+    id === "anthropic" ? { id, authMode: "anthropic-oauth" } : undefined,
 }))
 
 let store: FusionLedgerStore
@@ -102,6 +103,8 @@ describe("utilityRouteHost", () => {
     })
     expect(host.pricingOf("openai", "unknown-model")).toBeNull()
     expect(host.subscriptionCapable("openai")).toBe(false)
+    // A background call sends the saved key, whoever is signed in to Claude.
+    expect(host.subscriptionCapable("anthropic")).toBe(false)
     expect(host.isAggregator("openai")).toBe(false)
     expect(host.currentSettings()).toBe(ON)
     expect(host.newId()).not.toBe(host.newId())
@@ -125,6 +128,15 @@ describe("beginLedgeredUtilityCall", () => {
     expect(grant.handle.maxOutputTokens).toBeGreaterThan(0)
     await grant.handle.succeeded({ inputTokens: 500, outputTokens: 50 })
     expect((await store.getRun(grant.handle.runId))?.status).toBe("succeeded")
+  })
+
+  it("opens a run for a key that is tested before it is saved", async () => {
+    engineDeps.isProviderAvailable.mockReturnValue(false)
+    try {
+      expect((await beginLedgeredUtilityCall(call())).kind).toBe("granted")
+    } finally {
+      engineDeps.isProviderAvailable.mockReturnValue(true)
+    }
   })
 
   it("hashes the whole request, so two different prompts are two different steps", async () => {

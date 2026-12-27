@@ -25,7 +25,7 @@ const PRICES: Record<string, { promptPer1M?: number; completionPer1M?: number }>
   "openai::text-embedding-3-small": { promptPer1M: 0.02 },
 }
 jest.mock("@cognia/provider-core/providers/model-pricing", () => ({
-  resolveModelPricing: (providerId: string, modelId: string) =>
+  resolveModelPricingUsd: (providerId: string, modelId: string) =>
     PRICES[`${providerId}::${modelId}`] ?? null,
 }))
 
@@ -164,6 +164,27 @@ describe("reservePassthroughCall", () => {
     // An aggregator whose real destination cannot be proven never gets
     // restricted data, however the request reached this machine.
     expect(refused).toMatchObject({ kind: "refused", code: "ROUTE_NO_SOLUTION" })
+    expect(await store.db.fusionRuns.count()).toBe(0)
+  })
+
+  it("refuses a provider that was deleted since the Gateway last heard from the app", async () => {
+    expect(await reservePassthroughCall(reserve({ providerId: "my-relay" }), ON)).toEqual({
+      kind: "refused",
+      code: "PROVIDER_UNAVAILABLE",
+    })
+    expect(await store.db.fusionRuns.count()).toBe(0)
+  })
+
+  it("refuses a provider that is off, which no person chose", async () => {
+    const off = {
+      ...ON,
+      providerSettings: { openai: { providerId: "openai", enabled: false } },
+    } as unknown as AppSettings
+    settingsState.settings = off
+    expect(await reservePassthroughCall(reserve(), off)).toEqual({
+      kind: "refused",
+      code: "PROVIDER_UNAVAILABLE",
+    })
     expect(await store.db.fusionRuns.count()).toBe(0)
   })
 })

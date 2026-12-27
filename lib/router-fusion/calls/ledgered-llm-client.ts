@@ -8,12 +8,12 @@
  */
 
 import type { AppSettings } from "@cognia/agent-config-types"
-import { resolveModelPricing } from "@cognia/provider-core/providers/model-pricing"
+import { resolveModelPricingUsd } from "@cognia/provider-core/providers/model-pricing"
 import { buildRoutingEngineDeps } from "@cognia/provider-routing/build-preview-engine"
 import { getAllProviders } from "@cognia/provider-types/provider"
 import { estimateTokens } from "@cognia/router-fusion"
 import { normalizeRouterFusionSettings } from "@cognia/router-fusion/settings/settings"
-import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
+import { isPlanPaid } from "@/lib/ai/routing/provider-credential"
 
 import { runtimeEnvironment } from "../chat/chat-route-host"
 import { windowLeaseOwner } from "../chat/chat-run-deps"
@@ -25,9 +25,6 @@ import type { BeginLedgeredUtilityCallInput, UtilityGrant } from "../gate/utilit
 import { liveSettingsReader } from "./live-settings"
 import { routeUtilityCall } from "./utility-route"
 import { beginUtilityCall } from "./utility-run"
-
-/** Credential modes whose accounts can be a plan's quota rather than a metered key. */
-const SUBSCRIPTION_AUTH_MODES: ReadonlySet<string> = new Set(["anthropic-oauth", "codex-oauth"])
 
 /** Separates the parts of a request digest so no two different requests can spell the same string. */
 const DIGEST_SEPARATOR = "\u0000"
@@ -41,14 +38,8 @@ export function utilityRouteHost(appSettings: AppSettings): RouteFactsHost {
     settings: normalizeRouterFusionSettings(appSettings.routerFusion),
     engineDeps: buildRoutingEngineDeps(appSettings),
     pricingOf: (providerId, modelId) =>
-      resolveModelPricing(providerId, modelId, {
-        providerSettings: appSettings.providerSettings,
-        customProviders: appSettings.customProviders,
-      }),
-    subscriptionCapable: (providerId) => {
-      const definition = getSubscriptionProvider(providerId, appSettings.customProviders ?? [])
-      return definition !== undefined && SUBSCRIPTION_AUTH_MODES.has(definition.authMode)
-    },
+      resolveModelPricingUsd(providerId, modelId, { settings: appSettings }),
+    subscriptionCapable: (providerId) => isPlanPaid(appSettings, providerId, { engine: "ai-sdk" }),
     isAggregator: (providerId) =>
       getAllProviders()[providerId]?.category === "aggregator" ||
       (appSettings.customProviders ?? []).some((provider) => provider.id === providerId),

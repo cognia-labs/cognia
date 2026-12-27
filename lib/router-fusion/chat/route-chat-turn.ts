@@ -14,10 +14,10 @@
  *    resolves that action's tier alias to a deployment.
  *
  * 2. `sealChatRoute` — at the end of the pipeline, once the provider, model
- *    and account environment are final (a plugin can still change the model
- *    late). Only a turn of Cognia's own loop on a metered key is sealed: an
- *    OAuth subscription token means quota, not a bill, and is left to the
- *    account (`unledgered`); a Claude Code turn never reaches the seal. The
+ *    and credential are final (a plugin can still change the model late).
+ *    Only a turn of Cognia's own loop on a metered key is sealed: a plan's
+ *    credential means quota, not a bill, and is left to the account
+ *    (`unledgered`); a Claude Code turn never reaches the seal. The
  *    RouteDecision is recomputed for the deployment that will actually be
  *    called, the run cap and per-call output bound are fixed, and the turn is
  *    stamped for the sidecar and the renderer.
@@ -44,6 +44,7 @@ import {
   routeAction,
   usdToMicrousd,
   type ActionRouteResult,
+  type CompiledFusionConfig,
   type ClassifierInput,
   type ClassifierLabels,
   type DataClass,
@@ -66,11 +67,18 @@ import type {
   AppSettings,
   RouterFusionLedgerStamp,
   RouterFusionTurnStamp,
+  SendOptions,
 } from "@cognia/agent-config-types"
-import { RoutingNoCandidatesError, type RoutingEngineDeps } from "@cognia/provider-routing"
+import {
+  RoutingNoCandidatesError,
+  type PlanRouteRequest,
+  type RoutingEngineDeps,
+} from "@cognia/provider-routing"
+import { resolveProviderState } from "@cognia/provider-routing/provider-state"
 import type {
   ModelRoutingSelection,
   RoutingPlan,
+  RoutingReasonCode,
   RoutingRequest,
 } from "@cognia/provider-types/auto-router"
 import type { ModelPricing } from "@cognia/provider-types/provider"
@@ -96,8 +104,6 @@ import { underlyingProviderOf, type EngineLane } from "../engine/engine-lane"
 export const CHAT_CLASSIFIER_TOKEN_CAP = CLASSIFIER_INPUT_TOKEN_CAP
 /** The action a pinned model (manual or alias pick) runs under: its caps and limits apply. */
 export const PINNED_CHAT_ACTION_ID = "direct_baseline"
-/** Environment variables that carry a subscription (quota) credential rather than a billed key. */
-export const SUBSCRIPTION_TOKEN_ENV = ["CLAUDE_CODE_OAUTH_TOKEN", "CODEX_ACCESS_TOKEN"] as const
 
 export interface ChatRouteHost {
   settings: RouterFusionSettings
@@ -109,10 +115,11 @@ export interface ChatRouteHost {
     | "getCircuitBreakerState"
     | "getDeploymentCircuitBreakerState"
     | "isProviderAvailable"
+    | "isProviderOffered"
   >
-  planRoute: (request: RoutingRequest) => Promise<RoutingPlan>
+  planRoute: (request: PlanRouteRequest) => Promise<RoutingPlan>
   pricingOf: (providerId: string, modelId: string) => Partial<ModelPricing> | null
-  /** The provider's credentials can be a subscription (OAuth) rather than a billed key. */
+  /** Whether a plan is expected to pay this provider's turns on Cognia's own loop; the seal knows. */
   subscriptionCapable: (providerId: string) => boolean
   /** Aggregators cannot prove where restricted data ends up. */
   isAggregator: (providerId: string) => boolean
@@ -284,7 +291,9 @@ function healthOf(host: RouteFactsHost, ref: DeploymentRef): DeploymentHealth {
 export function factsFor(
   host: RouteFactsHost,
   ref: DeploymentRef,
-  billing: { subscription: boolean; lane: ChatLane }
+  billing: { subscription: boolean; lane: ChatLane },
+  /** The user picked it by name, so a guessed window is not held against it. */
+  named = false
 ): DeploymentFacts {
   const deps = host.engineDeps
   const capabilities = deps.getCapabilities?.(ref.providerId, ref.modelId)
@@ -305,7 +314,7 @@ export function factsFor(
         }
       : {}),
     ...(deps.getContextWindow
-      ? { contextWindow: deps.getContextWindow(ref.providerId, ref.modelId) }
+      ? { contextWindow: deps.getContextWindow(ref.providerId, ref.modelId, { guess: !named }) }
       : {}),
     pricing: host.pricingOf(ref.providerId, ref.modelId),
     local,
@@ -324,6 +333,7 @@ export function routeRequestFor(
     estimatedInputTokens: number
     hasImages: boolean
     dataClass: DataClass
+    /** The deployments being chosen between, judged by their readiness and breakers. */
     refs: DeploymentRef[]
     requestedActionId?: string
     solverOverride?: string
@@ -426,6 +436,34 @@ function planSelecting(plan: RoutingPlan, ref: DeploymentRef): RoutingPlan {
   }
 }
 
+/**
+ * The conversation's size as an estimate counts it: at most what the roomiest of
+ * these models takes beside its answer, since the runtime compacts a longer one.
+ */
+function compactedInputTokens(
+  config: CompiledFusionConfig,
+  refs: readonly DeploymentRef[],
+  estimatedInputTokens: number
+): number {
+  const answer = Math.max(
+    0,
+    ...Object.values(config.actions).map((action) => action.extension.role_output_tokens)
+  )
+  const room = refs.map((ref) => {
+    const deployment = config.deploymentsById[deploymentIdOf(ref)]
+    return deployment ? deployment.contextLimit - Math.min(answer, deployment.maxOutputTokens) : 0
+  })
+  return Math.min(estimatedInputTokens, Math.max(0, ...room))
+}
+
+/** A refusal in the routing engine's words, for the list of models Auto skipped. */
+function rejectionReasonOf({ reasons }: ChatRouteRefusal): RoutingReasonCode {
+  const names = (code: string) => reasons.some((reason) => reason.endsWith(`:${code}`))
+  if (names("RESTRICTED_NOT_GRANTED") || names("DATA_CLASS_NOT_ALLOWED")) return "data-policy"
+  if (names("CONTEXT_TOO_SMALL")) return "context-window"
+  return "budget-exceeded"
+}
+
 // ── 1. selection ─────────────────────────────────────────────────────────────
 
 /**
@@ -491,19 +529,6 @@ export async function selectChatDeployment(
     }
   }
 
-  // Auto: the opt-in LLM classifier labels the turn (it never throws; any
-  // failure is the rules' labels and a reason). It runs while the tier aliases
-  // are planned, so its bound is the only latency it can add.
-  const snapshot = intakeSnapshot(input.promptText)
-  const classifying: Promise<ClassificationOutcome> | null = host.classify
-    ? host.classify({
-        snapshot,
-        hints: input.hints,
-        surface: "chat",
-        workspaceId: input.workspaceId,
-      })
-    : null
-
   // Resolve every tier alias a direct action can use, then let the action
   // router choose among the actions the user's approved rule rows allow.
   const directAliases = new Set<string>()
@@ -516,7 +541,10 @@ export async function selectChatDeployment(
   const reasons: string[] = []
   for (const alias of directAliases) {
     try {
-      const plan = await host.planRoute({ ...baseRequest, selection: { kind: "alias", alias } })
+      const plan = await host.planRoute({
+        ...baseRequest,
+        selection: { kind: "alias", alias, forAuto: true },
+      })
       aliasPlans[alias] = plan
       aliasRefs[alias] = refsOfPlan(plan)
     } catch (error) {
@@ -525,6 +553,63 @@ export async function selectChatDeployment(
     }
   }
   const refs = Object.values(aliasRefs).flat()
+  // Without a tier there is no action to choose. Ordinary Auto also looks past
+  // the tiers, so the turn runs its first model that this run may use.
+  if (refs.length === 0) {
+    const picked = {
+      kind: "selected" as const,
+      actionId: PINNED_CHAT_ACTION_ID,
+      ruleId: null,
+      aliasRefs: {},
+      features: withToolFact(chatFeatures(input.promptText, input.hints)),
+      ...selectionFacts,
+    }
+    // What a provider's models have in common decides, and compiling a route is
+    // what costs: of a large catalog, only the distinct prices and sizes are routed.
+    const verdicts = new Map<string, ChatRouteRefusal | null>()
+    // Every reason that turned a model down, once for each provider it holds for.
+    const causes = new Map<string, string>()
+    const refusalOf = (ref: DeploymentRef): ChatRouteRefusal | null => {
+      const facts = factsFor(host, ref, { subscription: false, lane: "ai-sdk" }, true)
+      const key = JSON.stringify([ref.providerId, healthOf(host, ref), facts])
+      let refusal = verdicts.get(key)
+      if (refusal === undefined) {
+        const route = routeToDeployment(host, picked, ref)
+        // On a plan's quota no run cap applies, and only the seal knows the bill.
+        const onPlan =
+          host.subscriptionCapable(ref.providerId) &&
+          !lacksRestrictedGrant(host, ref.providerId, dataClass)
+        refusal = route.selected || onPlan ? null : route.refusal
+        verdicts.set(key, refusal)
+        for (const reason of refusal?.reasons ?? []) {
+          // The cap is the action's, so its reason does not say whose price exceeds it.
+          const named = reason.replace(
+            /:(BUDGET_EXCEEDS_RUN_AVAILABLE)$/,
+            `:solver:${deploymentIdOf(ref)}:$1`
+          )
+          const cause = named.replace(deploymentIdOf(ref), ref.providerId)
+          if (!causes.has(cause)) causes.set(cause, named)
+        }
+      }
+      return refusal
+    }
+    try {
+      const plan = await host.planRoute({
+        ...baseRequest,
+        selection: { kind: "auto" },
+        refuses: (ref) => {
+          const refusal = refusalOf(ref)
+          return refusal ? rejectionReasonOf(refusal) : undefined
+        },
+      })
+      const ref = { providerId: plan.selected.providerId, modelId: plan.selected.modelId }
+      return { ...picked, ...ref, plan: planSelecting(plan, ref) }
+    } catch (error) {
+      const refusal = [...verdicts.values()].find((entry) => entry !== null)
+      if (!refusal || !(error instanceof RoutingNoCandidatesError)) throw error
+      return { ...refusal, reasons: [...reasons, ...causes.values()] }
+    }
+  }
   const registry = buildFusionRegistry({
     deployments: refs,
     aliases: aliasRefs,
@@ -549,25 +634,46 @@ export async function selectChatDeployment(
   for (const omitted of omittedActions) {
     if (directIds.has(omitted.actionId)) reasons.push(`${omitted.actionId}:${omitted.reason}`)
   }
-  const outcome = classifying ? await classifying : null
+  // The opt-in LLM classifier never throws: a failure is the rules' labels and a reason.
+  const snapshot = intakeSnapshot(input.promptText)
+  const outcome: ClassificationOutcome | null = host.classify
+    ? await host.classify({
+        snapshot,
+        hints: input.hints,
+        surface: "chat",
+        workspaceId: input.workspaceId,
+      })
+    : null
   const classification = outcome ? routeClassificationOf(outcome) : undefined
   const features = withToolFact(
     outcome ? chatFeaturesFrom(snapshot, outcome) : chatFeatures(input.promptText, input.hints)
   )
-  const result = routeAction(
-    config,
-    routeRequestFor(host, {
-      runId: host.newId(),
-      decisionId: host.newId(),
-      features,
-      estimatedInputTokens: input.estimatedInputTokens,
-      hasImages: input.hasImages,
-      dataClass,
-      refs,
-      routingPolicy: input.routingRequest.dataPolicy,
-      ...(classification ? { classifierVersion: classification.classifierVersion } : {}),
-    })
-  )
+  const routeAt = (estimatedInputTokens: number) =>
+    routeAction(
+      config,
+      routeRequestFor(host, {
+        runId: host.newId(),
+        decisionId: host.newId(),
+        features,
+        estimatedInputTokens,
+        hasImages: input.hasImages,
+        dataClass,
+        refs,
+        routingPolicy: input.routingRequest.dataPolicy,
+        ...(classification ? { classifierVersion: classification.classifierVersion } : {}),
+      })
+    )
+  let result = routeAt(input.estimatedInputTokens)
+  if (!result.selected) {
+    // No model this turn may use holds the conversation: the baseline's gets it compacted.
+    const baseline = config.actions[PINNED_CHAT_ACTION_ID]?.config.roles.solver
+    const compacted = compactedInputTokens(
+      config,
+      (baseline && aliasRefs[baseline]) || refs,
+      input.estimatedInputTokens
+    )
+    if (compacted < input.estimatedInputTokens) result = routeAt(compacted)
+  }
   const decision = withClassification(result.decision, classification)
   const solverId = result.selected?.roles.solver
   const solver = solverId ? config.deploymentsById[solverId] : undefined
@@ -610,8 +716,8 @@ export interface ChatSealInput {
   /** The provider and model the send will actually use (a late plugin patch included). */
   providerId: string
   modelId: string
-  /** The turn's final environment overlay (account credentials included). */
-  env: Record<string, string> | undefined
+  /** The credential the request will carry: who pays depends on nothing else. */
+  credentials: SendOptions["providerCredentials"]
   sessionId: string
   /** The send's own output bound, when the user configured one. */
   maxOutputTokens: number | undefined
@@ -631,22 +737,12 @@ export type ChatSeal =
   | { kind: "unledgered" }
   | ChatRouteRefusal
 
-/** Quota or bill: decided by the credential the account environment actually carries. */
-export function isSubscriptionEnv(env: Record<string, string> | undefined): boolean {
-  if (!env) return false
-  return SUBSCRIPTION_TOKEN_ENV.some((key) => typeof env[key] === "string" && env[key].length > 0)
-}
-
-/**
- * Fix the route for the deployment the send will call, with definitive billing,
- * and stamp the turn. A route that is not feasible for that deployment (its
- * reserve exceeds the run cap, its data class is not allowed, strict budget and
- * no audited price) is an explicit refusal.
- */
-export function sealChatRoute(host: ChatRouteHost, input: ChatSealInput): ChatSeal {
-  if (isSubscriptionEnv(input.env)) return { kind: "unledgered" }
-  const { selection } = input
-  const ref: DeploymentRef = { providerId: input.providerId, modelId: input.modelId }
+/** The route of a selection when its solver is `ref`, or why that is not feasible. */
+function routeToDeployment(
+  host: ChatRouteHost,
+  selection: Omit<Extract<ChatSelection, { kind: "selected" }>, "providerId" | "modelId" | "plan">,
+  ref: DeploymentRef
+) {
   const deploymentId = deploymentIdOf(ref)
   const actions = listFusionActions(host.settings)
   const action = actions.find((candidate) => candidate.id === selection.actionId)
@@ -658,16 +754,22 @@ export function sealChatRoute(host: ChatRouteHost, input: ChatSealInput): ChatSe
   const registry = buildFusionRegistry({
     deployments: [ref],
     aliases,
-    // A model the user picked by name is taken at its word for capabilities it did not deny.
-    ...(selection.selectionKind === "manual" ? { pinned: ref } : {}),
-    factsOf: (candidate) =>
-      factsFor(host, candidate, {
-        subscription:
-          deploymentIdOf(candidate) === deploymentId
-            ? false
-            : host.subscriptionCapable(candidate.providerId),
-        lane: "ai-sdk",
-      }),
+    // A model no tier named, picked by the user or found by ordinary Auto, is
+    // taken at its word for what it did not declare.
+    ...(Object.keys(selection.aliasRefs).length > 0 ? {} : { pinned: ref }),
+    factsOf: (candidate, named) =>
+      factsFor(
+        host,
+        candidate,
+        {
+          subscription:
+            deploymentIdOf(candidate) === deploymentId
+              ? false
+              : host.subscriptionCapable(candidate.providerId),
+          lane: "ai-sdk",
+        },
+        named
+      ),
   })
   const { config, omittedActions } = buildFusionConfig(host.settings, registry, host.environment)
   const runId = host.newId()
@@ -677,7 +779,7 @@ export function sealChatRoute(host: ChatRouteHost, input: ChatSealInput): ChatSe
       runId,
       decisionId: host.newId(),
       features: selection.features,
-      estimatedInputTokens: selection.estimatedInputTokens,
+      estimatedInputTokens: compactedInputTokens(config, [ref], selection.estimatedInputTokens),
       hasImages: selection.hasImages,
       dataClass: selection.dataClass,
       refs: [ref, ...Object.values(selection.aliasRefs).flat()],
@@ -691,20 +793,56 @@ export function sealChatRoute(host: ChatRouteHost, input: ChatSealInput): ChatSe
   const compiled = config.actions[selection.actionId]
   if (!result.selected || !compiled || result.selected.estimate === null) {
     return {
-      kind: "refused",
-      code: "ROUTE_NO_SOLUTION",
-      reasons: [
-        ...omittedActions
-          .filter((omitted) => omitted.actionId === selection.actionId)
-          .map((omitted) => `${omitted.actionId}:${omitted.reason}`),
-        ...exclusionsOf(result, selection.actionId),
-      ],
-      decision: withClassification(result.decision, selection.classification),
+      selected: false as const,
+      refusal: {
+        kind: "refused",
+        code: "ROUTE_NO_SOLUTION",
+        reasons: [
+          ...omittedActions
+            .filter((omitted) => omitted.actionId === selection.actionId)
+            .map((omitted) => `${omitted.actionId}:${omitted.reason}`),
+          ...exclusionsOf(result, selection.actionId),
+        ],
+        decision: withClassification(result.decision, selection.classification),
+      } satisfies ChatRouteRefusal,
     }
   }
+  return {
+    selected: true as const,
+    runId,
+    config,
+    result,
+    extension: compiled.extension,
+    estimate: result.selected.estimate,
+  }
+}
+
+/**
+ * Fix the route for the deployment the send will call, with definitive billing,
+ * and stamp the turn. A route that is not feasible for that deployment (its
+ * reserve exceeds the run cap, its data class is not allowed, strict budget and
+ * no audited price) is an explicit refusal.
+ */
+export function sealChatRoute(host: ChatRouteHost, input: ChatSealInput): ChatSeal {
+  const { selection } = input
+  const ref: DeploymentRef = { providerId: input.providerId, modelId: input.modelId }
+  if (input.credentials?.plan) {
+    // A plan has no price to check, but the data goes to the same place.
+    if (!lacksRestrictedGrant(host, ref.providerId, selection.dataClass)) {
+      return { kind: "unledgered" }
+    }
+    return {
+      kind: "refused",
+      code: "ROUTE_NO_SOLUTION",
+      reasons: [`${selection.actionId}:solver:${deploymentIdOf(ref)}:RESTRICTED_NOT_GRANTED`],
+      decision: null,
+    }
+  }
+  const route = routeToDeployment(host, selection, ref)
+  if (!route.selected) return route.refusal
+  const { runId, config, result, extension, estimate } = route
+  const deploymentId = deploymentIdOf(ref)
   const deployment = config.deploymentsById[deploymentId]
-  const extension = compiled.extension
-  const estimate = result.selected.estimate
   const capMicrousd = extension.run_cap_microusd
   const maxOutputTokens =
     input.maxOutputTokens ?? Math.min(extension.role_output_tokens, deployment.maxOutputTokens)
@@ -757,10 +895,60 @@ export function sealChatRoute(host: ChatRouteHost, input: ChatSealInput): ChatSe
   return { kind: "stamped", stamp, ledger, prepared, maxOutputTokens, decision }
 }
 
+/** Whether the user has this provider switched off, or removed it. */
+export function isProviderOff(
+  host: Pick<RouteFactsHost, "currentSettings">,
+  providerId: string
+): boolean {
+  const state = resolveProviderState(providerId, host.currentSettings() ?? {}, () => "unknown")
+  return state === "disabled" || state === "missing"
+}
+
 /**
- * AUTH-07, evaluated against the settings of this moment: a provider switched
- * off, a restricted-data grant withdrawn, or Router + Fusion itself (or, for
- * ordinary traffic, the surface) switched off since the route was made. A deployment id outside the app's
+ * Whether that happened after `host` was built. A provider that was off or not
+ * saved yet when it was chosen (a connection test) is still what the user wants.
+ */
+export function wasProviderWithdrawn(host: RouteFactsHost, providerId: string): boolean {
+  return host.engineDeps.isProviderOffered?.(providerId) === true && isProviderOff(host, providerId)
+}
+
+/** Whether restricted data may not go to this provider: it is not local and the user never granted it. */
+function lacksRestrictedGrant(
+  host: RouteFactsHost,
+  providerId: string,
+  dataClass: DataClass
+): boolean {
+  return (
+    dataClass === "restricted" &&
+    !(host.engineDeps.isLocalProvider?.(providerId) ?? false) &&
+    !(host.currentSettings()?.routerFusion?.restrictedGrantProviderIds ?? []).includes(providerId)
+  )
+}
+
+/**
+ * What the settings of this moment withdraw from a call that was routed before:
+ * Router + Fusion itself (or, for ordinary traffic, the surface), or a
+ * restricted-data grant.
+ */
+export function withdrawnRefusalFor(
+  host: RouteFactsHost,
+  providerId: string,
+  dataClass: DataClass,
+  surface: RouterFusionSurface,
+  explicit = false
+): string | null {
+  const settings = host.currentSettings()
+  const switchedOn = explicit
+    ? routerFusionAvailable(settings?.routerFusion)
+    : effectiveSurface(settings?.routerFusion, surface)
+  if (!settings || !switchedOn) return "ROUTER_FUSION_DISABLED"
+  return lacksRestrictedGrant(host, providerId, dataClass) ? "RESTRICTED_NOT_GRANTED" : null
+}
+
+/**
+ * AUTH-07, evaluated against the settings of this moment: what
+ * {@link withdrawnRefusalFor} covers, and a provider that was switched off,
+ * was removed or lost its sign-in since the route was made. A deployment id outside the app's
  * `provider::model` shape (never produced here) is refused as unknown.
  */
 export function liveRefusalFor(
@@ -780,18 +968,9 @@ export function liveRefusalFor(
   // An engine lane's content reaches the provider behind it: grants and
   // availability are that provider's (ADR-0268 R3).
   const providerId = underlyingProviderOf(deploymentId.slice(0, separator))
-  const settings = host.currentSettings()
-  const switchedOn = explicit
-    ? routerFusionAvailable(settings?.routerFusion)
-    : effectiveSurface(settings?.routerFusion, surface)
-  if (!settings || !switchedOn) return "ROUTER_FUSION_DISABLED"
-  if (!host.engineDeps.isProviderAvailable(providerId)) return "PROVIDER_UNAVAILABLE"
-  if (
-    dataClass === "restricted" &&
-    !(host.engineDeps.isLocalProvider?.(providerId) ?? false) &&
-    !(settings.routerFusion?.restrictedGrantProviderIds ?? []).includes(providerId)
-  ) {
-    return "RESTRICTED_NOT_GRANTED"
-  }
-  return null
+  const withdrawn = withdrawnRefusalFor(host, providerId, dataClass, surface, explicit)
+  if (withdrawn) return withdrawn
+  return host.engineDeps.isProviderAvailable(providerId) && !wasProviderWithdrawn(host, providerId)
+    ? null
+    : "PROVIDER_UNAVAILABLE"
 }
