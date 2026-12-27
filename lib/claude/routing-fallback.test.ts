@@ -1,24 +1,36 @@
-// Unit tests for the renderer-side routing fallback retry helper.
-//
-// The helper reads from `useChatStore.lastSendBySession`, classifies the
-// error string, swaps in the next provider/model from the alias's fallback
-// chain, and re-issues the turn through the IPC. Tests drive the cache
-// directly and assert against `sendPrompt` mock calls + cache mutations.
+// The next attempt of a failed chat turn. Tests drive the cached send directly
+// and assert against `sendPrompt` calls and the cache.
 
+import { attemptFailureOf, sessionEndError } from "@/lib/ai/routing/attempt-failure"
 import { useChatStore } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
-import { attemptRoutingFallback, classifyError } from "./routing-fallback"
+import { useInFlightStore } from "@/stores/settings/in-flight-store"
+import { attemptRoutingFallback as attemptFallback } from "./routing-fallback"
 import type { SendOptions } from "@cognia/agent-config-types"
 
+/** The failure as the turn's `session_ended` carries it. */
+const attemptRoutingFallback = async (
+  sessionId: string,
+  error: string,
+  meta: { httpStatus?: number } = {}
+) => {
+  const failure = attemptFailureOf(sessionEndError({ error, ...meta }))
+  if (failure.kind !== "provider") throw new Error("the fixture is no provider failure")
+  return attemptFallback(sessionId, failure.errorClass)
+}
+
 const sendPromptMock = jest.fn<Promise<void>, unknown[]>()
+const closeSessionMock = jest.fn(async (..._args: unknown[]) => undefined)
 
 jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
   sendPrompt: (...args: unknown[]) => sendPromptMock(...args),
+  closeSession: (...args: unknown[]) => closeSessionMock(...args),
 }))
 
 const dispatchDiagnosticMock = jest.fn()
 jest.mock("@/lib/diagnostics/bus", () => ({
   dispatchDiagnostic: (...args: unknown[]) => dispatchDiagnosticMock(...args),
+  dispatchHostDiagnostic: (...args: unknown[]) => dispatchDiagnosticMock(...args),
 }))
 
 const getSessionMock = jest.fn()
@@ -50,67 +62,83 @@ jest.mock("@/lib/router-fusion/gate/chat-send", () => ({
   abortRouterFusionSend: (...args: unknown[]) => abortRouterFusionSendMock(...args),
 }))
 
-const baseOptions = (
-  fallbackEntries: Array<{ providerId: string; modelId: string }>
-): SendOptions =>
-  ({
-    provider: fallbackEntries[0]?.providerId,
-    model: fallbackEntries[0]?.modelId,
-    aliasResolution: fallbackEntries.length
-      ? {
-          alias: "fast",
-          resolvedTo: {
-            providerId: fallbackEntries[0].providerId,
-            modelId: fallbackEntries[0].modelId,
-          },
-          fallbackEntries,
-        }
-      : undefined,
-  }) as SendOptions
+type Pair = { providerId: string; modelId: string }
 
-function seedCache(
-  sessionId: string,
-  fallbackEntries: Array<{ providerId: string; modelId: string }>,
-  attemptIndex = 0
-) {
+/** The plan the send was routed by, over the same entries as its alias. */
+const planned = (options: SendOptions, orderedCandidates: Pair[]): SendOptions => ({
+  ...options,
+  routingPlan: { decisionId: "d", orderedCandidates } as unknown as SendOptions["routingPlan"],
+})
+
+/** Makes the turn one of an alias the user wrote, which may move from a plan to a key. */
+function askedByOwnAlias(sessionId: string) {
+  const entry = useChatStore.getState().lastSendBySession[sessionId]
+  const { options } = entry
+  useChatStore.getState().setLastSend(sessionId, {
+    ...entry,
+    options: { ...options, routingPlan: { ...options.routingPlan!, mayChangePayer: true } },
+  })
+}
+
+const baseOptions = (entries: Pair[]): SendOptions =>
+  planned(
+    {
+      provider: entries[0]?.providerId,
+      model: entries[0]?.modelId,
+      ...(entries.length
+        ? {
+            aliasResolution: {
+              alias: "fast",
+              resolvedTo: entries[0],
+              fallbackEntries: entries,
+            },
+          }
+        : {}),
+    },
+    entries
+  )
+
+function seedCache(sessionId: string, fallbackEntries: Pair[], attemptIndex = 0) {
   useChatStore.getState().setLastSend(sessionId, {
     content: "hello",
     options: baseOptions(fallbackEntries),
     attemptIndex,
+    ...(attemptIndex > 0
+      ? {
+          attemptCursor: {
+            chain: "main" as const,
+            positions: { main: attemptIndex },
+            retriesByClass: {},
+          },
+        }
+      : {}),
   })
 }
 
 function setRoutingEnabled(enabled: boolean) {
-  // Mutate settings directly. The real store wires through saveSettings
-  // (Dexie) but the helper only reads `routingFallbackEnabled` so the
-  // simpler path is fine for unit tests.
-  // @ts-expect-error — narrow the partial settings shape for test purposes.
-  useSettingsStore.setState({ settings: { routingFallbackEnabled: enabled } })
+  useSettingsStore.setState({
+    settings: {
+      routingFallbackEnabled: enabled,
+      providerSettings: Object.fromEntries(
+        ["openai", "anthropic", "google", "mistral", "groq"].map((providerId) => [
+          providerId,
+          { providerId, enabled: true, apiKey: `${providerId}-key` },
+        ])
+      ),
+      customProviders: [
+        {
+          id: "local",
+          customName: "local",
+          enabled: true,
+          apiKey: "local-key",
+          baseURL: "https://local.example/v1",
+          apiProtocol: "openai",
+          customModels: ["uncensored-model"],
+        },
+      ],
+    } as never,
+  })
 }
-
-describe("classifyError", () => {
-  it.each([
-    ["Request timeout after 30s", "transient"],
-    ["HTTPError 429: rate_limit_error", "transient"],
-    ["fetch failed: ECONNRESET", "transient"],
-    ["upstream returned 502", "transient"],
-    ["service_unavailable", "transient"],
-    ["overloaded", "transient"],
-    ["provider_error: bad gateway", "transient"],
-  ])("classifies %p as transient", (msg, expected) => {
-    expect(classifyError(msg)).toBe(expected)
-  })
-
-  it.each([
-    ["unauthorized: invalid api key", "permanent"],
-    ["401: missing token", "permanent"],
-    ["invalid_request: model unknown", "permanent"],
-    ["missing_credential", "permanent"],
-    ["unknown weird thing", "permanent"], // unknown → permanent (fail-safe)
-  ])("classifies %p as permanent", (msg, expected) => {
-    expect(classifyError(msg)).toBe(expected)
-  })
-})
 
 describe("attemptRoutingFallback", () => {
   beforeEach(() => {
@@ -119,17 +147,6 @@ describe("attemptRoutingFallback", () => {
     dispatchDiagnosticMock.mockClear()
     useChatStore.getState().clear()
     setRoutingEnabled(true)
-  })
-
-  it("never reroutes a structured semantic refusal even when its reason sounds transient", async () => {
-    seedCache("s1", [
-      { providerId: "openai", modelId: "gpt-4o-mini" },
-      { providerId: "anthropic", modelId: "claude-haiku-4-5" },
-    ])
-    await expect(
-      attemptRoutingFallback("s1", "network timeout", { code: "PLUGIN_INTERCEPTOR_REFUSED" })
-    ).resolves.toBe(false)
-    expect(sendPromptMock).not.toHaveBeenCalled()
   })
 
   it("discloses the provider substitution once the retry is actually in flight", async () => {
@@ -237,7 +254,7 @@ describe("attemptRoutingFallback", () => {
     expect(sendPromptMock).not.toHaveBeenCalled()
   })
 
-  it("returns false when fallbackEntries is empty", async () => {
+  it("returns false when the plan has nobody else", async () => {
     seedCache("s1", [])
     const result = await attemptRoutingFallback("s1", "503")
     expect(result).toBe(false)
@@ -353,7 +370,7 @@ describe("attemptRoutingFallback", () => {
     expect(useChatStore.getState().lastSendBySession.s1?.attemptIndex).toBe(1)
   })
 
-  it("returns false and clears cache when chain is exhausted", async () => {
+  it("returns false when the chain is exhausted", async () => {
     seedCache(
       "s1",
       [
@@ -364,7 +381,36 @@ describe("attemptRoutingFallback", () => {
     )
     const result = await attemptRoutingFallback("s1", "rate limit exceeded")
     expect(result).toBe(false)
-    expect(useChatStore.getState().lastSendBySession.s1).toBeUndefined()
+    expect(sendPromptMock).not.toHaveBeenCalled()
+  })
+
+  it("counts the retry as in flight on its deployment before it goes out", async () => {
+    seedCache("s1", [
+      { providerId: "openai", modelId: "gpt-4o-mini" },
+      { providerId: "anthropic", modelId: "claude-haiku-4-5" },
+    ])
+    let during: string | undefined
+    sendPromptMock.mockImplementationOnce(async () => {
+      during = useInFlightStore.getState().bySession.s1
+    })
+    await attemptRoutingFallback("s1", "503")
+    expect(during).toBe("anthropic::claude-haiku-4-5")
+    expect(closeSessionMock).toHaveBeenCalledWith("s1")
+  })
+
+  it("does not send a retry for a turn that ended while it was being prepared", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
+    seedCache("s1", [
+      { providerId: "openai", modelId: "gpt-4o-mini" },
+      { providerId: "anthropic", modelId: "claude-haiku-4-5" },
+    ])
+    getSessionMock.mockImplementationOnce(async () => {
+      useChatStore.getState().clearLastSend("s1")
+      return undefined
+    })
+    await expect(attemptRoutingFallback("s1", "503")).resolves.toBe(false)
+    expect(sendPromptMock).not.toHaveBeenCalled()
+    warn.mockRestore()
   })
 
   it("does not affect a different session's cache", async () => {
@@ -389,38 +435,42 @@ describe("attemptRoutingFallback", () => {
     ])
     const result = await attemptRoutingFallback("s1", "503")
     expect(result).toBe(false)
-    // Cache is still bumped so a subsequent retry attempt sees the new index.
     expect(useChatStore.getState().lastSendBySession.s1?.attemptIndex).toBe(1)
+    expect(useInFlightStore.getState().bySession?.s1).toBeUndefined()
   })
 })
 
 describe("attemptRoutingFallback — Router + Fusion ledgered turns (ADR-0188 D5)", () => {
   const stamp = { runId: "rf-1", providerId: "openai", modelId: "gpt-4o-mini" }
+  const chain = [
+    { providerId: "openai", modelId: "gpt-4o-mini" },
+    { providerId: "anthropic", modelId: "claude-haiku-4-5" },
+    { providerId: "google", modelId: "gemini-flash" },
+    { providerId: "mistral", modelId: "mistral-small" },
+  ]
   const ledgered = (): SendOptions =>
-    ({
-      provider: "openai",
-      model: "gpt-4o-mini",
-      routerFusion: stamp,
-      ledger: {
-        runId: "rf-1",
-        mode: "per_call",
-        transportAttempts: 2,
-        deploymentId: "openai::gpt-4o-mini",
-      },
-      aliasResolution: {
-        alias: "fast",
-        resolvedTo: { providerId: "openai", modelId: "gpt-4o-mini" },
-        fallbackEntries: [
-          { providerId: "openai", modelId: "gpt-4o-mini" },
-          { providerId: "anthropic", modelId: "claude-haiku-4-5" },
-          { providerId: "google", modelId: "gemini-flash" },
-          { providerId: "mistral", modelId: "mistral-small" },
-        ],
-        specialFallbacks: {
-          contentPolicy: [{ providerId: "local", modelId: "uncensored-model" }],
+    planned(
+      {
+        provider: "openai",
+        model: "gpt-4o-mini",
+        routerFusion: stamp,
+        ledger: {
+          runId: "rf-1",
+          mode: "per_call",
+          transportAttempts: 2,
+          deploymentId: "openai::gpt-4o-mini",
         },
-      },
-    }) as unknown as SendOptions
+        aliasResolution: {
+          alias: "fast",
+          resolvedTo: { providerId: "openai", modelId: "gpt-4o-mini" },
+          fallbackEntries: chain,
+          specialFallbacks: {
+            contentPolicy: [{ providerId: "local", modelId: "uncensored-model" }],
+          },
+        },
+      } as unknown as SendOptions,
+      chain
+    )
 
   const newRun = (options: SendOptions, runId: string): SendOptions =>
     ({
@@ -463,7 +513,7 @@ describe("attemptRoutingFallback — Router + Fusion ledgered turns (ADR-0188 D5
     )
     const cached = useChatStore.getState().lastSendBySession.s1
     expect(cached?.options.routerFusion?.runId).toBe("rf-anthropic")
-    expect(cached?.routerFusionReroutes).toBe(1)
+    expect(cached?.attemptIndex).toBe(1)
     expect(dispatchDiagnosticMock.mock.calls[0][0]).toMatchObject({ code: "degradedFallback" })
   })
 
@@ -472,7 +522,7 @@ describe("attemptRoutingFallback — Router + Fusion ledgered turns (ADR-0188 D5
     expect(await attemptRoutingFallback("s1", "rate limit exceeded")).toBe(true)
     expect(await attemptRoutingFallback("s1", "rate limit exceeded")).toBe(false)
     expect(sendPromptMock).toHaveBeenCalledTimes(2)
-    expect(useChatStore.getState().lastSendBySession.s1?.routerFusionReroutes).toBe(2)
+    expect(useChatStore.getState().lastSendBySession.s1?.attemptIndex).toBe(2)
   })
 
   it("[ACC:CACHE-04] never reroutes a ledgered turn once a tool call or visible output went out", async () => {
@@ -489,13 +539,27 @@ describe("attemptRoutingFallback — Router + Fusion ledgered turns (ADR-0188 D5
   })
 
   it("[ACC:ISO-04] does not send a retry Router + Fusion refused", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
     rerouteRouterFusionSendMock.mockResolvedValueOnce({
       kind: "refused",
-      code: "ROUTE_NO_SOLUTION",
+      code: "RUN_BUDGET_EXHAUSTED",
     })
     expect(await attemptRoutingFallback("s1", "rate limit exceeded")).toBe(false)
     expect(sendPromptMock).not.toHaveBeenCalled()
     expect(useChatStore.getState().lastSendBySession.s1?.options.routerFusion?.runId).toBe("rf-1")
+    warn.mockRestore()
+  })
+
+  it("passes over a deployment Router + Fusion may not use, at the cost of no reroute", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
+    rerouteRouterFusionSendMock.mockResolvedValueOnce({
+      kind: "refused",
+      code: "ROUTE_NO_SOLUTION",
+    })
+    expect(await attemptRoutingFallback("s1", "rate limit exceeded")).toBe(true)
+    expect((sendPromptMock.mock.calls[0][2] as SendOptions).provider).toBe("google")
+    expect(useChatStore.getState().lastSendBySession.s1?.attemptIndex).toBe(1)
+    warn.mockRestore()
   })
 
   it("[ACC:ISO-02] does not send a retry the fusion infrastructure could not route", async () => {
@@ -505,7 +569,7 @@ describe("attemptRoutingFallback — Router + Fusion ledgered turns (ADR-0188 D5
     expect(sendPromptMock).not.toHaveBeenCalled()
     // The cache is untouched, so the turn keeps its original run.
     expect(useChatStore.getState().lastSendBySession.s1?.options.routerFusion?.runId).toBe("rf-1")
-    expect(warn).toHaveBeenCalledWith("routing-fallback reroute failed", expect.any(Error))
+    expect(warn).toHaveBeenCalledWith("routing fallback could not be sent", expect.any(Error))
     warn.mockRestore()
   })
 
@@ -519,6 +583,21 @@ describe("attemptRoutingFallback — Router + Fusion ledgered turns (ADR-0188 D5
     )
   })
 
+  it("routes the fallback of a turn it chose but did not book, one on a plan's quota", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
+    const { routerFusion: _stamp, ledger: _ledger, ...unbooked } = ledgered()
+    const options = {
+      ...unbooked,
+      routerFusionRouting: { promptText: "hello", estimatedInputTokens: 1, hints: {} },
+    } as unknown as SendOptions
+    useChatStore.getState().setLastSend("s1", { content: "hello", options, attemptIndex: 0 })
+    rerouteRouterFusionSendMock.mockResolvedValue({ kind: "refused", code: "ROUTE_NO_SOLUTION" })
+    expect(await attemptRoutingFallback("s1", "rate limit exceeded")).toBe(false)
+    expect(rerouteRouterFusionSendMock).toHaveBeenCalled()
+    expect(sendPromptMock).not.toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
   it("[ACC:OFF-02] leaves an unledgered turn's fallback exactly as before", async () => {
     seedCache("s2", [
       { providerId: "openai", modelId: "gpt-4o-mini" },
@@ -526,32 +605,36 @@ describe("attemptRoutingFallback — Router + Fusion ledgered turns (ADR-0188 D5
     ])
     expect(await attemptRoutingFallback("s2", "rate limit exceeded")).toBe(true)
     expect(rerouteRouterFusionSendMock).not.toHaveBeenCalled()
-    expect(useChatStore.getState().lastSendBySession.s2).not.toHaveProperty("routerFusionReroutes")
   })
 })
 
 describe("attemptRoutingFallback — error-class routing (P3.3)", () => {
-  const specialOptions = (overrides: Record<string, unknown> = {}): SendOptions =>
-    ({
-      provider: "openai",
-      model: "gpt-4o-mini",
-      aliasResolution: {
-        alias: "fast",
-        resolvedTo: { providerId: "openai", modelId: "gpt-4o-mini" },
-        fallbackEntries: [
-          { providerId: "openai", modelId: "gpt-4o-mini" },
-          { providerId: "anthropic", modelId: "claude-haiku-4-5" },
-        ],
-        specialFallbacks: {
-          contextWindowExceeded: [
-            { providerId: "google", modelId: "gemini-long-context" },
-            { providerId: "anthropic", modelId: "claude-sonnet-4-6" },
-          ],
-          contentPolicy: [{ providerId: "local", modelId: "uncensored-model" }],
+  const specialOptions = (overrides: Record<string, unknown> = {}): SendOptions => {
+    const entries = (overrides.fallbackEntries as Pair[] | undefined) ?? [
+      { providerId: "openai", modelId: "gpt-4o-mini" },
+      { providerId: "anthropic", modelId: "claude-haiku-4-5" },
+    ]
+    return planned(
+      {
+        provider: "openai",
+        model: "gpt-4o-mini",
+        aliasResolution: {
+          alias: "fast",
+          resolvedTo: { providerId: "openai", modelId: "gpt-4o-mini" },
+          fallbackEntries: entries,
+          specialFallbacks: {
+            contextWindowExceeded: [
+              { providerId: "google", modelId: "gemini-long-context" },
+              { providerId: "anthropic", modelId: "claude-sonnet-4-6" },
+            ],
+            contentPolicy: [{ providerId: "local", modelId: "uncensored-model" }],
+          },
+          ...overrides,
         },
-        ...overrides,
-      },
-    }) as SendOptions
+      } as SendOptions,
+      entries
+    )
+  }
 
   beforeEach(() => {
     sendPromptMock.mockReset()
@@ -574,10 +657,11 @@ describe("attemptRoutingFallback — error-class routing (P3.3)", () => {
     const sent = sendPromptMock.mock.calls[0][2] as SendOptions
     expect(sent.provider).toBe("google")
     expect(sent.model).toBe("gemini-long-context")
-    // Main-chain cursor untouched; special cursor advanced.
-    const cached = useChatStore.getState().lastSendBySession.s1
-    expect(cached?.attemptIndex).toBe(0)
-    expect(cached?.specialAttempts?.contextWindowExceeded).toBe(1)
+    expect(useChatStore.getState().lastSendBySession.s1).toMatchObject({
+      attemptIndex: 1,
+      attemptCursor: { chain: "contextWindowExceeded", positions: { main: 0 } },
+      fallbackReason: "fallback-context",
+    })
   })
 
   it("walks the special chain on repeated failures and exhausts it", async () => {
@@ -591,10 +675,10 @@ describe("attemptRoutingFallback — error-class routing (P3.3)", () => {
     expect(second).toBe(true)
     const sent = sendPromptMock.mock.calls[1][2] as SendOptions
     expect(sent.provider).toBe("anthropic")
-    // Third failure: chain exhausted → no retry, cache cleared.
+    // Third failure: chain exhausted → no retry.
     const third = await attemptRoutingFallback("s1", "maximum context length exceeded")
     expect(third).toBe(false)
-    expect(useChatStore.getState().lastSendBySession.s1).toBeUndefined()
+    expect(sendPromptMock).toHaveBeenCalledTimes(2)
   })
 
   it("routes content-policy failures to the contentPolicy chain", async () => {
@@ -709,8 +793,9 @@ describe("subscription account identity on routing retry", () => {
       { providerId: "codex", modelId: "model-a" },
       { providerId: "opencode", modelId: "model-b" },
     ])
+    askedByOwnAlias("s1")
     expect(await attemptRoutingFallback("s1", "rate limit exceeded")).toBe(true)
-    expect(getSessionMock).not.toHaveBeenCalled()
+    expect(codexCredentialMock).not.toHaveBeenCalled()
     expect(sendPromptMock).toHaveBeenCalledWith(
       "s1",
       "hello",
@@ -737,35 +822,6 @@ describe("subscription account identity on routing retry", () => {
       "hello",
       expect.objectContaining({
         providerCredentials: expect.objectContaining({ apiKey: "other-provider-manual" }),
-      })
-    )
-  })
-
-  it("keeps the selected account on routing-plan retries as well as legacy alias retries", async () => {
-    getSessionMock.mockResolvedValue({ id: "s1", accountId: "pinned" })
-    codexCredentialMock.mockResolvedValue({
-      apiKey: "pinned-key",
-      baseURL: "https://selected.test",
-    })
-    const entries = [
-      { providerId: "codex", modelId: "model-a" },
-      { providerId: "codex", modelId: "model-b" },
-    ]
-    useChatStore.getState().setLastSend("s1", {
-      content: "hello",
-      attemptIndex: 0,
-      options: {
-        ...baseOptions(entries),
-        routingPlan: { decisionId: "decision", orderedCandidates: entries } as never,
-      },
-    })
-    expect(await attemptRoutingFallback("s1", "rate limit exceeded")).toBe(true)
-    expect(sendPromptMock).toHaveBeenCalledWith(
-      "s1",
-      "hello",
-      expect.objectContaining({
-        model: "model-b",
-        providerCredentials: expect.objectContaining({ apiKey: "pinned-key" }),
       })
     )
   })
@@ -897,6 +953,7 @@ describe("subscription billing boundary on automatic routing retry", () => {
       )
     }
     sendPromptMock.mockReset().mockResolvedValue(undefined)
+    dispatchDiagnosticMock.mockClear()
     managedCredentialMock.mockReset().mockImplementation(async (definition: { id: string }) => ({
       apiKey: `vault-${definition.id}`,
       baseURL: "https://target.subscription.example/v1",
@@ -938,6 +995,82 @@ describe("subscription billing boundary on automatic routing retry", () => {
       expect(useChatStore.getState().lastSendBySession.s1).toBe(cached)
     }
   )
+
+  const codes = () => dispatchDiagnosticMock.mock.calls.map(([diagnostic]) => diagnostic.code)
+  const seedPlanThenKey = (sessionId: string) =>
+    seedCache(sessionId, [
+      { providerId: currentId, modelId: "model-a" },
+      { providerId: "openai", modelId: "model-b" },
+    ])
+
+  it("goes on with the key an alias of the user's own lists, and says that it bills", async () => {
+    seedPlanThenKey("own-alias")
+    askedByOwnAlias("own-alias")
+    getSessionMock.mockResolvedValue({ id: "own-alias" })
+    expect(await attemptRoutingFallback("own-alias", "rate limit exceeded")).toBe(true)
+    expect(sendPromptMock).toHaveBeenCalledWith(
+      "own-alias",
+      "hello",
+      expect.objectContaining({ provider: "openai", model: "model-b" })
+    )
+    expect(dispatchDiagnosticMock.mock.calls).toEqual([
+      [
+        expect.objectContaining({
+          code: "billingStarted",
+          meta: expect.objectContaining({
+            sessionId: "own-alias",
+            providerId: "openai",
+            extra: { provider: "OpenAI", plan: expect.any(String) },
+          }),
+        }),
+      ],
+    ])
+
+    // The user knows by now; the next swap is an ordinary one.
+    seedPlanThenKey("own-alias")
+    askedByOwnAlias("own-alias")
+    expect(await attemptRoutingFallback("own-alias", "rate limit exceeded")).toBe(true)
+    expect(codes()).toEqual(["billingStarted", "degradedFallback"])
+  })
+
+  it("says why Auto went no further when a key was next", async () => {
+    seedPlanThenKey("auto-turn")
+    expect(await attemptRoutingFallback("auto-turn", "rate limit exceeded")).toBe(false)
+    expect(sendPromptMock).not.toHaveBeenCalled()
+    expect(dispatchDiagnosticMock.mock.calls).toEqual([
+      [
+        expect.objectContaining({
+          code: "autoKeepsPlan",
+          meta: { sessionId: "auto-turn", providerId: currentId },
+        }),
+      ],
+    ])
+  })
+
+  it("passes over a provider whose key was refused", async () => {
+    const { settings } = useSettingsStore.getState()
+    useSettingsStore.setState({
+      settings: {
+        ...settings,
+        providerSettings: {
+          ...settings!.providerSettings,
+          openai: {
+            providerId: "openai",
+            enabled: true,
+            apiKey: "k",
+            apiKeyUsageStats: { k: { usageCount: 1, errorCount: 1, refusedAt: 1 } },
+          },
+          groq: { providerId: "groq", enabled: true, apiKey: "groq-key" },
+        },
+      } as never,
+    })
+    seedCache("s1", [
+      { providerId: "groq", modelId: "a" },
+      { providerId: "openai", modelId: "b" },
+    ])
+    expect(await attemptRoutingFallback("s1", "rate limit exceeded")).toBe(false)
+    expect(sendPromptMock).not.toHaveBeenCalled()
+  })
 
   it("also rejects an explicitly pay-as-you-go plugin declaration", async () => {
     const targetId = registry.registerPluginSubscriptionProvider(
@@ -1079,6 +1212,10 @@ describe("subscription billing boundary on automatic routing retry", () => {
             contextWindowExceeded: [{ providerId: "ollama", modelId: "llama3-long" }],
           },
         },
+        routingPlan: {
+          decisionId: "d",
+          orderedCandidates: [{ providerId: "ollama", modelId: "llama3" }],
+        } as never,
       } as SendOptions,
     })
     expect(await attemptRoutingFallback("s-special-zero", "context_length_exceeded")).toBe(false)
@@ -1105,6 +1242,10 @@ describe("subscription billing boundary on automatic routing retry", () => {
             contextWindowExceeded: [{ providerId: "anthropic", modelId: "claude-sonnet-4-6" }],
           },
         },
+        routingPlan: {
+          decisionId: "d",
+          orderedCandidates: [{ providerId: "ollama", modelId: "llama3" }],
+        } as never,
       } as SendOptions,
     })
     expect(await attemptRoutingFallback("s-special-local", "context_length_exceeded")).toBe(false)
@@ -1149,6 +1290,13 @@ describe("subscription billing boundary on automatic routing retry", () => {
             { providerId: "anthropic", modelId: "claude-sonnet-4-6" },
           ],
         },
+        routingPlan: {
+          decisionId: "d",
+          orderedCandidates: [
+            { providerId: "openai", modelId: "gpt-4o" },
+            { providerId: "anthropic", modelId: "claude-sonnet-4-6" },
+          ],
+        } as never,
       } as SendOptions,
     })
     expect(await attemptRoutingFallback("s-xprov", "HTTP 429 rate limit")).toBe(true)
@@ -1214,6 +1362,14 @@ describe("subscription billing boundary on automatic routing retry", () => {
             { providerId: "anthropic", modelId: "claude-sonnet-4-6" },
           ],
         },
+        routingPlan: {
+          decisionId: "d",
+          orderedCandidates: [
+            { providerId: "deepseek", modelId: "deepseek-chat" },
+            { providerId: "openai", modelId: "gpt-4o" },
+            { providerId: "anthropic", modelId: "claude-sonnet-4-6" },
+          ],
+        } as never,
       } as SendOptions,
     })
     expect(await attemptRoutingFallback("s-cc", "HTTP 429 rate limit")).toBe(true)
@@ -1224,7 +1380,11 @@ describe("subscription billing boundary on automatic routing retry", () => {
     expect(sent.env?.ANTHROPIC_API_KEY).toBeUndefined()
     expect(sent.env?.ANTHROPIC_AUTH_TOKEN).toBeUndefined()
     expect(sent.env?.ANTHROPIC_CUSTOM_HEADERS).toBeUndefined()
-    expect(useChatStore.getState().lastSendBySession["s-cc"]?.attemptIndex).toBe(2)
+    // OpenAI was passed over, which costs the turn no fallback.
+    expect(useChatStore.getState().lastSendBySession["s-cc"]).toMatchObject({
+      attemptIndex: 1,
+      attemptCursor: { positions: { main: 2 } },
+    })
   })
 
   it("ends a Claude Code turn's fallback when only gateway-reached providers remain", async () => {
@@ -1261,6 +1421,13 @@ describe("subscription billing boundary on automatic routing retry", () => {
             { providerId: "openai", modelId: "gpt-4o" },
           ],
         },
+        routingPlan: {
+          decisionId: "d",
+          orderedCandidates: [
+            { providerId: "anthropic", modelId: "claude-sonnet-4-6" },
+            { providerId: "openai", modelId: "gpt-4o" },
+          ],
+        } as never,
       } as SendOptions,
     })
     expect(await attemptRoutingFallback("s-cc2", "HTTP 429 rate limit")).toBe(false)

@@ -11,6 +11,13 @@ jest.mock("@/lib/agents/instructions/load", () => ({
   loadProjectInstructions: (...args: unknown[]) => loadProjectInstructions(...args),
 }))
 
+// Only a turn outside a plain browser may run on Claude Code.
+const isStandaloneChatMode = jest.fn(() => true)
+jest.mock("@/lib/runtime/standalone-mode", () => ({
+  ...jest.requireActual("@/lib/runtime/standalone-mode"),
+  isStandaloneChatMode: () => isStandaloneChatMode(),
+}))
+
 import { resolveSendOptions } from "./build-options"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import type { Character, ChatSession } from "@cognia/agent-config-types"
@@ -23,6 +30,7 @@ const dbFixture = createDbTestFixture()
 beforeAll(dbFixture.initialize)
 beforeEach(async () => {
   await dbFixture.restore()
+  isStandaloneChatMode.mockReturnValue(true)
   loadProjectInstructions.mockReset()
   loadProjectInstructions.mockResolvedValue({
     section: "",
@@ -167,6 +175,26 @@ describe("resolveSendOptions — skills the resident prompt names", () => {
     } finally {
       releaseSkillLoadContext("skill-visual")
     }
+  })
+
+  it.each([
+    ["ai-sdk" as const, false],
+    ["claude-agent-sdk" as const, true],
+  ])("tells a team session on %s about dispatching only where it can", async (engine, told) => {
+    isStandaloneChatMode.mockReturnValue(engine === "ai-sdk")
+    const sessionId = `skill-team-${engine}`
+    const opts = await resolveSendOptions({
+      character: { ...baseCharacter, allowedTools: undefined },
+      session: { id: sessionId, characterId: baseCharacter.id, kind: "team" } as ChatSession,
+      executionIdentity: { runId: await runFor(sessionId) },
+      engine,
+      preloadedEnv: {},
+    })
+    releaseSkillLoadContext(sessionId)
+    // The declared agents alone do not say so: the AI SDK engine runs none of them.
+    expect(Object.keys(opts.agents ?? {})).not.toEqual([])
+    expect(opts.pluginTools?.map((tool) => tool.name) ?? []).not.toContain("dispatch_agent")
+    expect(JSON.stringify(opts).includes("can dispatch agents")).toBe(told)
   })
 
   it("offers no loader when the character's own tool list excludes it", async () => {

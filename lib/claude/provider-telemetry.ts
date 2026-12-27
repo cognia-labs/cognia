@@ -14,20 +14,34 @@
 
 import {
   classifyProviderErrorInfo,
+  isCredentialRefused,
   isTransientErrorClass,
+  type ProviderErrorClass,
 } from "@cognia/provider-routing/error-classifier"
 import {
   pinSessionDeployment,
   releaseSessionDeployment,
 } from "@cognia/provider-routing/session-affinity-store"
+import type { AttemptFailure } from "@/lib/ai/routing/attempt-failure"
+import { recordCredentialVerdict, type UsedCredential } from "@/lib/ai/routing/provider-credential"
+import type { UsageInfo } from "@/lib/chat/sdk-message-adapter"
 import { estimateCostFromTotals } from "@/lib/usage/session-analytics"
+import { ledgerPricingResolver } from "@/lib/usage/usage-ledger"
 import { useHealthMetricsStore } from "@/stores/settings/health-metrics-store"
 import { useCircuitBreakerStore } from "@/stores/settings/circuit-breaker-store"
+import { useInFlightStore } from "@/stores/settings/in-flight-store"
 import { useRateLimitStore } from "@/stores/settings/rate-limit-store"
 import { deploymentKeyOf, DEPLOYMENT_MODEL_WILDCARD } from "@cognia/provider-types/deployment"
 import { emitFinishedSpan } from "@cognia/agent-trace/emitter"
 import { providerNameFromId } from "@cognia/agent-trace/provider-name"
 import type { SpanSurface } from "@cognia/plugin-contract/types/agent-trace/span"
+
+/** The request's own fault. The provider would refuse it from anyone, so its health hears nothing. */
+const REQUEST_ERROR_CLASSES: ReadonlySet<ProviderErrorClass> = new Set([
+  "context-window-exceeded",
+  "content-policy",
+  "invalid-request",
+])
 
 export interface ProviderOutcome {
   providerId: string
@@ -39,6 +53,10 @@ export interface ProviderOutcome {
   /** Observation boundary; absent means the time this sink received the outcome. */
   endTime?: number
   errorMessage?: string
+  /** What the request signed in with, when the caller knows. Never stored or traced from here. */
+  credential?: UsedCredential
+  /** What the caller already took the failure for. Absent, it is classified here. */
+  errorClass?: ProviderErrorClass
   /**
    * Real HTTP status from the failing response (`session_ended.httpStatus`),
    * when the sidecar captured it. Lets the classifier rescue an otherwise
@@ -57,7 +75,10 @@ export interface ProviderOutcome {
    * estimates from the token breakdown below so the durable rollup isn't blank.
    */
   estimatedCostUsd?: number
-  /** Model that served the turn — required for the durable cost rollup. */
+  /**
+   * The model the request asked for, never the dated id a provider answers
+   * with: a success and a failure of one deployment share its key.
+   */
   modelId?: string
   /** Total tokens used by the turn (input+output) when the SDK reports usage. */
   tokensUsed?: number
@@ -136,14 +157,34 @@ export function recordProviderOutcome(outcome: ProviderOutcome): void {
               cacheCreationInputTokens: cacheCreationTokens ?? 0,
             },
             modelId,
-            providerId
+            providerId,
+            ledgerPricingResolver()
           )
         : 0
   try {
     // Trailing-minute RPM/TPM window — success, failure, and client-cancelled
     // calls all consumed a request against the deployment's rate ceiling.
     useRateLimitStore.getState().record(providerId, tokensUsed ?? 0, Date.now(), { modelId })
-    if (!cancelled) {
+    // Classified once: the breaker takes the Retry-After hint, and a failure
+    // that will repeat releases the session's pin.
+    const failure =
+      ok || cancelled
+        ? undefined
+        : {
+            ...classifyProviderErrorInfo(errorMessage ?? "", { httpStatus, retryAfterMs }),
+            ...(outcome.errorClass ? { errorClass: outcome.errorClass } : {}),
+          }
+    // A refused credential is kept as that, until it is replaced. As a bad
+    // health score it would move requests elsewhere without a word, and go on
+    // doing so after the user fixed the key.
+    const refused = failure !== undefined && isCredentialRefused(errorMessage ?? "", httpStatus)
+    if (outcome.credential && ((ok && !cancelled) || refused)) {
+      void recordCredentialVerdict(providerId, outcome.credential, {
+        refused,
+        ...(errorMessage ? { error: errorMessage } : {}),
+      }).catch((error: unknown) => console.warn("could not keep a credential verdict", error))
+    }
+    if (!cancelled && !refused && !(failure && REQUEST_ERROR_CLASSES.has(failure.errorClass))) {
       useHealthMetricsStore.getState().record({
         providerId,
         modelId,
@@ -152,27 +193,18 @@ export function recordProviderOutcome(outcome: ProviderOutcome): void {
         errorMessage: ok ? undefined : errorMessage,
         estimatedCostUsd: effectiveCostUsd > 0 ? effectiveCostUsd : undefined,
       })
-      const cb = useCircuitBreakerStore.getState()
-      if (ok) {
-        cb.recordSuccess(providerId, { modelId })
-        if (sessionId) {
-          const key = deploymentKeyOf({
-            providerId,
-            modelId: modelId ?? DEPLOYMENT_MODEL_WILDCARD,
-          })
-          if (key) pinSessionDeployment(sessionId, key)
-        }
-      } else {
-        // Classify once: the breaker gets the Retry-After hint (dynamic
-        // cooldown) and permanent failures release the session's affinity pin.
-        // The structured meta (real status + Retry-After header) takes precedence
-        // over the string-derived hint when the sidecar captured it.
-        const info = classifyProviderErrorInfo(errorMessage ?? "", { httpStatus, retryAfterMs })
-        cb.recordFailure(providerId, { modelId, retryAfterMs: info.retryAfterMs })
-        if (sessionId && !isTransientErrorClass(info.errorClass)) {
-          releaseSessionDeployment(sessionId)
-        }
-      }
+    }
+    if (ok && !cancelled) {
+      useCircuitBreakerStore.getState().recordSuccess(providerId, { modelId })
+      const key =
+        sessionId && deploymentKeyOf({ providerId, modelId: modelId ?? DEPLOYMENT_MODEL_WILDCARD })
+      if (sessionId && key) pinSessionDeployment(sessionId, key)
+    } else if (failure && isTransientErrorClass(failure.errorClass)) {
+      useCircuitBreakerStore
+        .getState()
+        .recordFailure(providerId, { modelId, retryAfterMs: failure.retryAfterMs })
+    } else if (failure && sessionId) {
+      releaseSessionDeployment(sessionId)
     }
 
     // ADR-0165: this sink NO LONGER writes `providerCostDaily`.
@@ -243,6 +275,96 @@ export function recordProviderOutcome(outcome: ProviderOutcome): void {
         sessionId,
       })
     }
+  }
+}
+
+/** The token counts and figure an attempt ended with. */
+export type AttemptUsage = Pick<
+  UsageInfo,
+  | "inputTokens"
+  | "outputTokens"
+  | "cacheReadInputTokens"
+  | "cacheCreationInputTokens"
+  | "totalCostUsd"
+  | "durationMs"
+>
+
+export interface ProviderAttemptIdentity {
+  /** One id per request in flight: the session's, or the operation's when it has none. */
+  attemptKey: string
+  providerId: string
+  /** The model that is asked for. */
+  modelId?: string
+  sessionId?: string
+  traceId?: string
+  parentSpanId?: string
+  surface?: SpanSurface
+  /** See `turnCostAuthority`. */
+  costAuthority?: boolean
+  credential?: UsedCredential
+}
+
+export interface ProviderAttempt {
+  /** For a request whose credential is resolved after it begins. */
+  signsInWith(credential: UsedCredential | undefined): void
+  succeeded(usage?: AttemptUsage): void
+  /** Only a provider's own failure is held against it; every kind ends the request. */
+  failed(failure: AttemptFailure): void
+  /** Ends without an outcome: whoever sends the request records it. */
+  handedOver(): void
+}
+
+/**
+ * One request to a provider: in flight from here until it ends, and recorded
+ * once when it does.
+ */
+export function beginProviderAttempt({
+  attemptKey,
+  costAuthority,
+  ...identity
+}: ProviderAttemptIdentity): ProviderAttempt {
+  const startedAt = Date.now()
+  let open = true
+  useInFlightStore.getState().begin(attemptKey, identity.providerId, { modelId: identity.modelId })
+  const end = (outcome?: Omit<ProviderOutcome, keyof ProviderAttemptIdentity>) => {
+    if (!open) return
+    open = false
+    useInFlightStore.getState().settle(attemptKey)
+    if (outcome)
+      recordProviderOutcome({ latencyMs: Date.now() - startedAt, ...identity, ...outcome })
+  }
+  return {
+    signsInWith: (credential) => {
+      identity.credential = credential
+    },
+    succeeded: (usage) =>
+      end({
+        ok: true,
+        ...(usage?.durationMs !== undefined ? { latencyMs: usage.durationMs } : {}),
+        ...(usage
+          ? {
+              tokensUsed: (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0),
+              inputTokens: usage.inputTokens,
+              outputTokens: usage.outputTokens,
+              cacheReadTokens: usage.cacheReadInputTokens,
+              cacheCreationTokens: usage.cacheCreationInputTokens,
+              ...(costAuthority !== false ? { estimatedCostUsd: usage.totalCostUsd } : {}),
+            }
+          : {}),
+      }),
+    failed: (failure) =>
+      end(
+        failure.kind === "provider"
+          ? {
+              ok: false,
+              errorMessage: failure.message,
+              errorClass: failure.errorClass,
+              httpStatus: failure.httpStatus,
+              retryAfterMs: failure.retryAfterMs,
+            }
+          : undefined
+      ),
+    handedOver: () => end(),
   }
 }
 

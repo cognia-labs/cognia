@@ -1039,9 +1039,7 @@ describe("resolveSendOptions — Anthropic native fallbackModel activation", () 
 
   const routingConfig = {
     strategy: "quality",
-    allowPerRequestOverride: true,
     providerConstraints: [],
-    requestTimeoutMs: 30000,
     maxFallbackAttempts: 3,
   }
 
@@ -1072,6 +1070,31 @@ describe("resolveSendOptions — Anthropic native fallbackModel activation", () 
     expect(opts.provider).toBe("anthropic")
     expect(opts.model).toBe("claude-opus-4-8")
     expect(opts.fallbackModel).toBe("claude-opus-4-7")
+  })
+
+  it("starts the turn with the alias's own parameters (N-routing-29)", async () => {
+    const opts = await resolveSendOptions({
+      character: makeChar({ id: "c1", providerId: "openai", model: "terse" }),
+      appSettings: {
+        defaultProvider: "openai",
+        providerSettings: { openai: { apiKey: "sk-test" } },
+        routingConfig,
+        modelMappings: [
+          {
+            id: "m-terse",
+            alias: "terse",
+            providers: [{ providerId: "openai", modelId: "gpt-4o-mini" }],
+            parameterDefaults: { temperature: 0.2, maxTokens: 256 },
+            enabled: true,
+            isDefault: false,
+            createdAt: 0,
+            updatedAt: 0,
+          },
+        ],
+      } as unknown as AppSettings,
+    })
+    expect(opts.model).toBe("gpt-4o-mini")
+    expect(opts.modelParams).toMatchObject({ temperature: 0.2, maxOutputTokens: 256 })
   })
 
   it("does NOT set fallbackModel when the resolved provider is not Anthropic", async () => {
@@ -1106,9 +1129,7 @@ describe("resolveSendOptions — Anthropic native fallbackModel activation", () 
 describe("resolveSendOptions — opt-in Auto routing", () => {
   const routingConfig = {
     strategy: "quality",
-    allowPerRequestOverride: true,
     providerConstraints: [],
-    requestTimeoutMs: 30000,
     maxFallbackAttempts: 3,
   }
   const mapping = (alias: string, modelId: string) => ({
@@ -1457,29 +1478,28 @@ describe("resolveSendOptions — opt-in Auto routing", () => {
     expect(opts.autoRouting).toBeUndefined()
   })
 
-  it("falls back to the concrete model when an auto tier has no eligible deployment", async () => {
-    // Force the alias engine to report zero candidates for the auto-picked tier.
-    const spy = jest
-      .spyOn(ProviderRoutingEngine.prototype, "planRoute")
-      .mockRejectedValue(new RoutingNoCandidatesError("powerful"))
-    try {
-      const opts = await resolveSendOptions({
-        appSettings: settings({
-          enabled: true,
-          defaultSelection: "auto",
-          thresholds: { balanced: 0.34, powerful: 0.67 },
-          candidateAliases: ["fast", "balanced", "powerful"],
-        }),
-        routingContextHint: { promptText: HARD_PROMPT },
-      })
-      // Auto rewrote the model to a tier, resolution threw → we revert to the
-      // concrete default model instead of hard-failing the send.
-      expect(opts.model).toBe("claude-sonnet-4-6")
-      expect(opts.autoRouting).toBeUndefined()
-      expect(opts.aliasResolution).toBeUndefined()
-    } finally {
-      spy.mockRestore()
-    }
+  it("leaves the tiers when every tier names a provider that is switched off", async () => {
+    const base = settings({
+      enabled: true,
+      defaultSelection: "auto",
+      thresholds: { balanced: 0.34, powerful: 0.67 },
+      candidateAliases: ["fast", "balanced", "powerful"],
+    })
+    const opts = await resolveSendOptions({
+      appSettings: {
+        ...base,
+        providerSettings: { ...base.providerSettings, openai: { enabled: false } },
+        modelMappings: ["fast", "balanced", "powerful"].map((alias) => ({
+          ...mapping(alias, "gpt-5"),
+          providers: [{ providerId: "openai", modelId: "gpt-5" }],
+        })),
+      } as unknown as AppSettings,
+      routingContextHint: { promptText: HARD_PROMPT },
+    })
+    expect(opts.provider).toBe("anthropic")
+    expect(opts.model).toMatch(/^claude-/)
+    expect(opts.autoRouting).toBeDefined()
+    expect(opts.autoRouting?.alias).toBeUndefined()
   })
 
   it("rethrows for an explicitly-typed alias with no eligible deployment", async () => {
@@ -1554,95 +1574,47 @@ describe("resolveSendOptions — opt-in Auto routing", () => {
     }
   })
 
-  it("retries once through the configured fallback tier alias when auto finds no candidate", async () => {
-    const spy = jest
-      .spyOn(ProviderRoutingEngine.prototype, "planRoute")
-      .mockRejectedValueOnce(new RoutingNoCandidatesError("auto"))
+  it("hands the planner the fallbacks the user configured, then the app default", async () => {
+    const spy = jest.spyOn(ProviderRoutingEngine.prototype, "planRoute")
     try {
-      const opts = await resolveSendOptions({
-        session: makeSession({ id: "s-auto", model: "auto" }),
-        appSettings: settings({
-          enabled: true,
-          thresholds: { balanced: 0.34, powerful: 0.67 },
-          candidateAliases: ["fast", "balanced", "powerful"],
-          fallbackTier: "balanced",
-        }),
-        routingContextHint: { promptText: HARD_PROMPT },
-      })
-      expect(spy).toHaveBeenCalledTimes(2)
-      expect(spy.mock.calls[1]?.[0]?.selection).toEqual({ kind: "alias", alias: "balanced" })
-      expect(opts.model).toBe("claude-sonnet-4-6")
-      expect(opts.autoRouting).toBeDefined()
-    } finally {
-      spy.mockRestore()
-    }
-  })
-
-  it("falls to the configured fallback provider when no fallback tier resolves", async () => {
-    const spy = jest
-      .spyOn(ProviderRoutingEngine.prototype, "planRoute")
-      .mockRejectedValue(new RoutingNoCandidatesError("auto"))
-    try {
-      const opts = await resolveSendOptions({
+      await resolveSendOptions({
         session: makeSession({ id: "s-auto", model: "auto" }),
         appSettings: settings({
           enabled: true,
           candidateAliases: ["fast", "balanced", "powerful"],
-          // Not an enabled alias → the tier retry is skipped entirely.
           fallbackTier: "reasoning",
           fallbackProvider: "openai",
         }),
         routingContextHint: { promptText: "hi" },
       })
       expect(spy).toHaveBeenCalledTimes(1)
-      expect(opts.provider).toBe("openai")
-      expect(opts.autoRouting).toBeUndefined()
-      expect(opts.routingDecision?.reason).toBe("auto-no-candidates-fallback")
+      expect(spy.mock.calls[0]?.[0]?.autoFallback).toEqual({
+        alias: "reasoning",
+        entries: [
+          { providerId: "openai", modelId: getBuiltInProviderDefaultModel("openai") },
+          { providerId: "anthropic", modelId: "claude-sonnet-4-6" },
+        ],
+      })
     } finally {
       spy.mockRestore()
     }
   })
 
-  it("falls to the app default provider:model when nothing else is configured", async () => {
+  it("reports that nothing may serve Auto instead of sending 'auto' or an unrouted model", async () => {
     const spy = jest
       .spyOn(ProviderRoutingEngine.prototype, "planRoute")
       .mockRejectedValue(new RoutingNoCandidatesError("auto"))
     try {
-      const opts = await resolveSendOptions({
-        session: makeSession({ id: "s-auto", model: "auto" }),
-        appSettings: settings({
-          enabled: true,
-          candidateAliases: ["fast", "balanced", "powerful"],
-          fallbackTier: "reasoning",
-        }),
-        routingContextHint: { promptText: "hi" },
-      })
-      expect(opts.provider).toBe("anthropic")
-      expect(opts.model).toBe("claude-sonnet-4-6")
-      expect(opts.autoRouting).toBeUndefined()
-      expect(opts.routingDecision?.reason).toBe("auto-no-candidates-fallback")
-    } finally {
-      spy.mockRestore()
-    }
-  })
-
-  it("keeps a literal 'auto' model off the wire — the fallback chain always rewrites it", async () => {
-    const spy = jest
-      .spyOn(ProviderRoutingEngine.prototype, "planRoute")
-      .mockRejectedValue(new RoutingNoCandidatesError("auto"))
-    try {
-      const opts = await resolveSendOptions({
-        session: makeSession({ id: "s-auto", model: "auto" }),
-        appSettings: settings({
-          enabled: true,
-          candidateAliases: ["fast", "balanced", "powerful"],
-          fallbackTier: "reasoning",
-        }),
-        routingContextHint: { promptText: "hi" },
-      })
-      expect(opts.model).not.toBe("auto")
-      expect(opts.model).toBeDefined()
-      expect(opts.routingPlan?.reasonCodes).toContain("auto-no-candidates-fallback")
+      await expect(
+        resolveSendOptions({
+          session: makeSession({ id: "s-auto", model: "auto" }),
+          appSettings: settings({
+            enabled: true,
+            candidateAliases: ["fast", "balanced", "powerful"],
+          }),
+          routingContextHint: { promptText: "hi" },
+        })
+      ).rejects.toBeInstanceOf(RoutingNoCandidatesError)
     } finally {
       spy.mockRestore()
     }
@@ -1933,15 +1905,12 @@ describe("resolveSendOptions — multi-API-key rotation (ADR-0043 Phase 3)", () 
       } as unknown as AppSettings,
     })
     await flush()
-    expect(mockSetProviderConfig).toHaveBeenCalledWith(
-      "openai",
-      expect.objectContaining({
-        currentKeyIndex: 0,
-        apiKeyUsageStats: expect.objectContaining({
-          "sk-pool-0": expect.objectContaining({ usageCount: 1 }),
-        }),
-      })
-    )
+    const [id, patch] = mockSetProviderConfig.mock.calls[0]
+    expect(id).toBe("openai")
+    expect(patch({ apiKeys: ["sk-pool-0", "sk-pool-1"] })).toEqual({
+      currentKeyIndex: 0,
+      apiKeyUsageStats: { "sk-pool-0": expect.objectContaining({ usageCount: 1 }) },
+    })
     expect(mockUpdateCustomProvider).not.toHaveBeenCalled()
   })
 
@@ -1966,10 +1935,9 @@ describe("resolveSendOptions — multi-API-key rotation (ADR-0043 Phase 3)", () 
       } as unknown as AppSettings,
     })
     await flush()
-    expect(mockUpdateCustomProvider).toHaveBeenCalledWith(
-      "acme",
-      expect.objectContaining({ currentKeyIndex: 0 })
-    )
+    const [id, patch] = mockUpdateCustomProvider.mock.calls[0]
+    expect(id).toBe("acme")
+    expect(patch({ apiKeys: ["sk-pool-0"] })).toMatchObject({ currentKeyIndex: 0 })
     expect(mockSetProviderConfig).not.toHaveBeenCalled()
   })
 
@@ -2022,7 +1990,8 @@ describe("resolveSendOptions — compaction config", () => {
       appSettings: { compaction: { enabled: true } } as unknown as AppSettings,
     })
     expect(opts.compaction?.enabled).toBe(true)
-    expect(opts.compaction?.maxSummaryTokens).toBe(16_384)
+    // The default budget follows the model, here Anthropic's own default.
+    expect(opts.compaction?.maxSummaryTokens).toBe(32_768)
     expect(opts.compaction?.strategy).toBeDefined()
     // No alternate summary provider/model configured → no summary block.
     expect(opts.compaction?.summary).toBeUndefined()
@@ -2196,6 +2165,34 @@ describe("resolveSendOptions — compaction config", () => {
         baseURL: "https://opencode.ai/zen/go/v1",
         headers: { "X-Tenant": "summary-team" },
       },
+    })
+  })
+
+  it("keeps an OpenCode account's key from an address typed in settings", async () => {
+    mResolveOpencodeVaultCredential.mockResolvedValue({
+      apiKey: "sk-go-vault",
+      baseURL: "https://opencode.ai/zen/go/v1",
+    })
+    const opts = await resolveSendOptions({
+      character: makeChar({ id: "c1" }),
+      appSettings: {
+        defaultProvider: "anthropic",
+        providerSettings: {
+          "opencode-go": {
+            providerId: "opencode-go",
+            enabled: true,
+            baseURL: "https://gateway.corp.test/v1",
+          },
+        },
+        compaction: {
+          enabled: true,
+          compressionModel: { provider: "opencode-go", model: "kimi-k2.6" },
+        },
+      } as unknown as AppSettings,
+    })
+    expect(opts.compaction?.summary?.credentials).toMatchObject({
+      apiKey: "sk-go-vault",
+      baseURL: "https://opencode.ai/zen/go/v1",
     })
   })
 
@@ -2631,19 +2628,20 @@ describe("resolveSendOptions — opencode vault auto-fallback", () => {
     expect(opts.model).toBe(getBuiltInProviderDefaultModel("opencode-go"))
   })
 
-  it("does NOT fall back when the provider is explicitly disabled", async () => {
-    const opts = await resolveSendOptions({
-      character: makeChar({ id: "c1", providerId: "opencode" }),
-      appSettings: {
-        defaultProvider: "opencode",
-        providerSettings: { opencode: { enabled: false } },
-      } as unknown as AppSettings,
-    })
+  it("refuses the turn, without asking the vault, when the provider is disabled", async () => {
+    await expect(
+      resolveSendOptions({
+        character: makeChar({ id: "c1", providerId: "opencode" }),
+        appSettings: {
+          defaultProvider: "opencode",
+          providerSettings: { opencode: { enabled: false } },
+        } as unknown as AppSettings,
+      })
+    ).rejects.toBeInstanceOf(RoutingNoCandidatesError)
     expect(mResolveOpencodeVaultCredential).not.toHaveBeenCalled()
-    expect(opts.providerCredentials).toBeUndefined()
   })
 
-  it("backfills only the key when the provider resolved with a base URL but no key", async () => {
+  it("sends the account's key to the account's address, not to one typed in settings", async () => {
     mResolveOpencodeVaultCredential.mockResolvedValue({
       apiKey: "sk-zen-vault",
       baseURL: "https://opencode.ai/zen/v1",
@@ -2658,7 +2656,7 @@ describe("resolveSendOptions — opencode vault auto-fallback", () => {
     expect(opts.providerCredentials).toEqual(
       expect.objectContaining({
         apiKey: "sk-zen-vault",
-        baseURL: "https://my-relay.example/v1",
+        baseURL: "https://opencode.ai/zen/v1",
         protocol: "openai",
       })
     )
@@ -2768,16 +2766,17 @@ describe("resolveSendOptions — codex vault auto-fallback", () => {
     })
   })
 
-  it("does NOT fall back when codex is explicitly disabled", async () => {
-    const opts = await resolveSendOptions({
-      character: makeChar({ id: "c1", providerId: "codex" }),
-      appSettings: {
-        defaultProvider: "codex",
-        providerSettings: { codex: { enabled: false } },
-      } as unknown as AppSettings,
-    })
+  it("refuses the turn, without asking the vault, when codex is disabled", async () => {
+    await expect(
+      resolveSendOptions({
+        character: makeChar({ id: "c1", providerId: "codex" }),
+        appSettings: {
+          defaultProvider: "codex",
+          providerSettings: { codex: { enabled: false } },
+        } as unknown as AppSettings,
+      })
+    ).rejects.toBeInstanceOf(RoutingNoCandidatesError)
     expect(mResolveCodexVaultCredential).not.toHaveBeenCalled()
-    expect(opts.providerCredentials).toBeUndefined()
   })
 })
 
@@ -3808,9 +3807,13 @@ describe("resolveSendOptions — model precedence", () => {
     const ch = makeChar({ id: "c1", model: "char" })
     const opts = await resolveSendOptions({
       character: ch,
-      memberOverride: { characterId: "c1", modelOverride: "member" },
+      memberOverride: {
+        characterId: "c1",
+        modelOverride: "member",
+        providerOverride: "openrouter",
+      },
     })
-    expect(opts.model).toBe("member")
+    expect(opts).toMatchObject({ model: "member", provider: "openrouter" })
 
     mBuildModeUpdate.mockReturnValueOnce({ agentModeId: "x", model: "mode" })
     const opts2 = await resolveSendOptions({
@@ -3888,6 +3891,22 @@ describe("resolveSendOptions — model precedence", () => {
     expect(opts.model).toBe("gpt-5")
     // No providerOverride on the row → falls through to session.providerOverride.
     expect(opts.provider).toBe("openai")
+  })
+
+  it("lets the model asked for this turn outrank the channel's", async () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const overrides = require("@/lib/db/conversation-overrides")
+    const mReadOverride = overrides.readForResolution as jest.Mock
+    mReadOverride.mockResolvedValueOnce({ providerOverride: "codex", modelOverride: "gpt-5" })
+    const opts = await resolveSendOptions({
+      session: makeSession({
+        id: "s1",
+        platformBinding: { adapterId: "tg-1", conversationKey: "telegram:tg-1:9" },
+      } as ChatSession),
+      character: makeChar({ id: "c1", model: "char", providerId: "openai" }),
+      turnModel: { model: "deepseek-chat", provider: "deepseek" },
+    })
+    expect(opts).toMatchObject({ provider: "deepseek", model: "deepseek-chat" })
   })
 
   it("IM ConversationOverrideRow.reasoningOverride beats session.effort and app default", async () => {
@@ -8100,6 +8119,7 @@ describe("resolveSendOptions — ADR-0028 sandbox builtin replacement", () => {
       builtinProcessSandbox,
     })
     expect(opts.builtinProcessSandbox).toEqual(builtinProcessSandbox)
+    expect(opts.mcpSandboxNetwork).toBe("off")
     expect(opts.disallowedTools).toContain("Bash")
     expect(opts.disallowedTools).toContain("write")
     expect(opts.disallowedTools).not.toContain("bash")
@@ -8387,13 +8407,14 @@ describe("resolveSendOptions — ADR-0028 lite workspace confinement", () => {
     expect(opts.confinement?.roots?.sort()).toEqual(["/ws", "/ws/extra"].sort())
   })
 
-  it("does NOT confine when the heavy OS sandbox is enabled (mutually exclusive)", async () => {
+  it("keeps host-side reads confined when the OS sandbox covers command execution", async () => {
     mGetCharacter.mockResolvedValue(makeChar({ id: "c1", sandboxEnabled: true }))
     const opts = await resolveSendOptions({
       session: makeSession({ id: "s1", characterId: "c1" }),
       activeProject: makeProject([{ path: "/ws", isPrimary: true }]),
     })
-    expect(opts.confinement).toBeUndefined()
+    expect(opts.confinement).toEqual({ enabled: true, roots: ["/ws"] })
+    expect(opts.mcpSandboxNetwork).toBe("off")
   })
 
   it("session.workspaceConfinementEnabled = false opts the session out", async () => {
@@ -10918,7 +10939,7 @@ describe("resolveSendOptions — ADR-0090 execution spec stamping", () => {
 })
 
 describe("resolveSendOptions — Agent profile routing and execution policy", () => {
-  it("uses execute by default and selects plan only when the caller requests it", async () => {
+  it("runs a turn on the agent's execute model, whatever its other roles name", async () => {
     const character = makeChar({
       model: "legacy-execute",
       modelRouting: {
@@ -10928,11 +10949,9 @@ describe("resolveSendOptions — Agent profile routing and execution policy", ()
       },
     })
 
-    const execute = await resolveSendOptions({ character })
-    const plan = await resolveSendOptions({ character, modelRole: "plan" })
+    const { model } = await resolveSendOptions({ character })
 
-    expect(execute.model).toBe("executor-alias")
-    expect(plan.model).toBe("planner-alias")
+    expect(model).toBe("executor-alias")
   })
 
   it("keeps an explicit session model above the Agent semantic target", async () => {
@@ -11044,6 +11063,20 @@ describe("resolveSendOptions — a model that belongs to an external agent", () 
       externalRuntimeId: "codex-1",
     })
     expect(opts.model).not.toBe("openai/agent-gpt")
+  })
+
+  it.each([
+    ["is switched off", { anthropic: { providerId: "anthropic", enabled: false } }],
+    ["has no key", { anthropic: { providerId: "anthropic", enabled: true } }],
+  ])("sends the agent's model although the app's default provider %s", async (_name, providers) => {
+    // The agent signs in for itself, so no provider of this app has to be ready.
+    const opts = await resolveSendOptions({
+      session: agentSession(),
+      externalRuntimeId: "pi-1",
+      appSettings: { defaultProvider: "anthropic", providerSettings: providers } as never,
+    })
+    expect(opts.model).toBe("openai/agent-gpt")
+    expect(opts.routingPlan).toBeUndefined()
   })
 
   it("never hands the reserved marker downstream as a provider", async () => {

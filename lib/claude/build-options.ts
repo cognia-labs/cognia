@@ -42,7 +42,21 @@ import {
   RESTRICTED_MODE_DENIED_TOOLS,
   withRestrictedModeDenials,
 } from "@/lib/workspace/restricted-tools"
-import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
+import {
+  resolveAppDefaultModel,
+  resolveEffectiveBuiltInModelSelection,
+  type ModelSource,
+} from "@/lib/ai/app-default-model"
+import { resolveDerivedDefault, resolveModelForBuiltInProvider } from "@/lib/ai/model-options"
+import { modelNotChosenError } from "@/lib/ai/provider-resolution-error"
+import {
+  ensureProviderSignIns,
+  getProviderAvailability,
+  providerAvailabilityContext,
+} from "@/lib/ai/provider-availability"
+import { mayCogniaPickProvider } from "@/lib/ai/routing/data-policy"
+import { credentialState } from "@/lib/ai/routing/provider-credential"
+import { routingPolicy } from "@/lib/ai/routing/routing-policy"
 
 export type TargetAgentUnavailableReason =
   "disabled" | "runtime_incompatible" | "grant_restricted" | "not_found"
@@ -79,7 +93,10 @@ import { sandboxSessionRuntime } from "@/lib/sandbox/session-runtime"
 import { applyUnattendedPermissionProfile } from "@/lib/ai/agent/execution/permissions/unattended-options"
 import { applyAlwaysExplicitTools } from "@/lib/ai/agent/execution/always-explicit-tools"
 import { readOutboundAuthorizationMode } from "@/lib/policy/action-review/policy"
-import { deriveExternalSessionPermission } from "@/lib/ai/agent/external/policy/permission-cascade"
+import {
+  clampSandboxTier,
+  deriveExternalSessionPermission,
+} from "@/lib/ai/agent/external/policy/permission-cascade"
 import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
 import {
   getResolvedPermissionCeiling,
@@ -111,6 +128,7 @@ import {
   RouterFusionUnavailableError,
   toInfrastructureFault,
 } from "@/lib/router-fusion/gate/faults"
+import { resolveCollaborationCapability } from "@/lib/router-fusion/gate/collab-capability"
 import { trippedSurfaceError } from "@/lib/router-fusion/gate/guard"
 import {
   breakerThresholdOf,
@@ -215,10 +233,10 @@ import {
   resolveTurnAuthority,
   turnPermission,
 } from "@/lib/agent/composition/turn-agent-mode"
+import { getProjectEnvironment } from "@/lib/db/project-environments"
 import {
-  resolveAgentEnvironment,
   resolveAgentExecutionPolicy,
-  resolveAgentModel,
+  resolveLayeredRuntimeEnv,
 } from "@/lib/agent/agent-profile-policy"
 import { loadAgentEnvSecret } from "@/lib/agent/agent-env-keyring"
 import { namespacedA2UIToolNames } from "@cognia/a2ui-core/mcp-tool-schemas"
@@ -237,16 +255,13 @@ import { modelSupportsEffort } from "@/lib/ai/reasoning-capability"
 import { isUltracodeLevel, resolveThinkingLevel } from "@/lib/ai/thinking-level"
 import { WORKFLOW_AI_PLUGIN_ID } from "@cognia/plugin-contract/lib/workflow/publish/runner-tool"
 import { loadPort } from "@/lib/modules/ports"
-import { resolveCommandcodeVaultCredential } from "@/lib/subscription/commandcode/chat-bridge"
 import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
-import { resolveManagedSubscriptionCredential } from "@/lib/subscription/core/managed-key-credential"
-import { resolveOpencodeVaultCredential } from "@/lib/subscription/opencode/chat-bridge"
 import { resolveCodexVaultCredential } from "@/lib/subscription/codex/chat-bridge"
 import {
   CODEX_CHATGPT_BASE_URL,
   isCodexChatProviderId,
-  isOpencodeChatProviderId,
 } from "@cognia/plugin-contract/types/subscription/index"
+import { validateBedrockConnectionSettings } from "@cognia/provider-types/bedrock"
 import { getBuiltInProviderDefaultModel } from "@cognia/provider-types/built-in-provider-catalog"
 import {
   resolveModelContextLength,
@@ -256,19 +271,17 @@ import {
 import { getModelContextWindow } from "@/lib/usage/context-usage"
 import { processPromptTemplateVariables } from "@/stores/agent/custom-mode-store/helpers"
 import { chatFusionModeOf } from "@/stores/chat/fusion-mode-store"
-import {
-  ProviderRoutingEngine,
-  RoutingNoCandidatesError,
-  createMappingRegistry,
-  isProviderAllowedByDataPolicy,
-  scoreDifficulty,
-  type RoutingEngineDeps,
-} from "@cognia/provider-routing"
+import { scoreDifficulty } from "@cognia/provider-routing"
+import { findEnabledMapping } from "@cognia/provider-routing/alias-resolver"
 import {
   applyCircuitBreakerSettings,
-  buildRoutingEngineDeps,
+  buildRoutingEngine,
   isSiwcRoutingProvider,
 } from "@cognia/provider-routing/build-preview-engine"
+import {
+  isAutoCandidate,
+  listEnabledProviderIds,
+} from "@cognia/provider-routing/provider-model-catalog"
 import { DEFAULT_ROUTING_CONFIG } from "@cognia/provider-types/model-mapping"
 import { estimateCJKTokenCount } from "@cognia/rag/cjk-tokenizer"
 import { withRemoteHostKeyedProviders } from "@/lib/host-secrets/remote-host-keys"
@@ -277,7 +290,11 @@ import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import { PLAN_MODE_PROMPT, PLAN_MODE_STRUCTURED_STEPS_PROMPT } from "@/lib/agent/prompts/plan-mode"
 import { BRIEF_MODE_PROMPT } from "@/lib/agent/prompts/brief-mode"
 import {
+  applyParameterDefaults,
+  bedrockCredentials,
+  isNamedAccount,
   resolveProviderAttemptOptions,
+  resolveSubscriptionProviderCredential,
   applyProviderAttemptLimits,
 } from "@/lib/ai/providers/provider-attempt-options"
 import type { AgentCompositionSelectionV1 } from "@cognia/agent-config-types/agent-composition"
@@ -385,51 +402,31 @@ function buildProtocolAdapterSpec(
 
 async function resolveSubscriptionBackedSummaryCredentials(
   providerId: string,
-  resolved?: { apiKey?: string; baseURL?: string },
-  providerAccountId?: string | null,
-  appSettings?: AppSettings
+  resolved: Pick<SummaryCredentials, "apiKey" | "baseURL" | "headers"> | undefined,
+  providerAccountId: string | null | undefined,
+  appSettings: AppSettings
 ): Promise<SummaryCredentials | null> {
-  const definition = getSubscriptionProvider(providerId, appSettings?.customProviders)
-  if (
-    (!resolved?.apiKey || definition?.billingMode === "subscription") &&
-    definition?.authMode === "api-key" &&
-    !definition.legacyCredentialKind
-  ) {
-    return resolveManagedSubscriptionCredential(definition, providerAccountId)
-  }
-  if (providerId === "commandcode" && !resolved?.apiKey) {
-    return resolveCommandcodeVaultCredential(providerId, providerAccountId)
-  }
-
-  if (isOpencodeChatProviderId(providerId) && !resolved?.apiKey) {
-    const vaultCred = await resolveOpencodeVaultCredential(providerId, providerAccountId)
-    if (!vaultCred) return null
-    return {
-      apiKey: vaultCred.apiKey,
-      baseURL: resolved?.baseURL ?? vaultCred.baseURL,
-      ...(vaultCred.headers ? { headers: vaultCred.headers } : {}),
-    }
+  const definition = getSubscriptionProvider(providerId, appSettings.customProviders)
+  if (!resolved?.apiKey || definition?.billingMode === "subscription") {
+    return resolveSubscriptionProviderCredential(providerId, appSettings, providerAccountId)
   }
 
   if (isCodexChatProviderId(providerId)) {
     const vaultCred = await resolveCodexVaultCredential(providerId, providerAccountId)
     if (!vaultCred) return null
-    if (!resolved?.apiKey) {
-      return {
-        apiKey: vaultCred.apiKey,
-        baseURL: vaultCred.baseURL,
-        ...(vaultCred.headers ? { headers: vaultCred.headers } : {}),
-      }
-    }
     const configuredBase = resolved.baseURL?.replace(/\/+$/, "")
     const vaultBase = vaultCred.baseURL.replace(/\/+$/, "")
     const chatGptBase = CODEX_CHATGPT_BASE_URL.replace(/\/+$/, "")
     const configuredUsesChatGptBackend =
       configuredBase === chatGptBase || configuredBase === vaultBase
+    const headers = {
+      ...resolved.headers,
+      ...(configuredUsesChatGptBackend ? vaultCred.headers : {}),
+    }
     return {
       apiKey: resolved.apiKey,
       baseURL: resolved.baseURL,
-      ...(configuredUsesChatGptBackend && vaultCred.headers ? { headers: vaultCred.headers } : {}),
+      ...(Object.keys(headers).length > 0 ? { headers } : {}),
     }
   }
 
@@ -470,7 +467,7 @@ async function resolveSummaryProviderForCompaction(args: {
     const definition = getSubscriptionProvider(args.providerId, args.appSettings.customProviders)
     const vaultCredentials = await resolveSubscriptionBackedSummaryCredentials(
       args.providerId,
-      { apiKey: r.apiKey, baseURL: r.baseURL },
+      { apiKey: r.apiKey, baseURL: r.baseURL, headers: r.headers },
       providerAccountId,
       args.appSettings
     )
@@ -478,6 +475,8 @@ async function resolveSummaryProviderForCompaction(args: {
     const credentials: SummaryCredentials = vaultCredentials ?? {
       apiKey: r.apiKey,
       baseURL: r.baseURL,
+      ...(r.headers ? { headers: r.headers } : {}),
+      ...bedrockCredentials(r.bedrock),
     }
     if (definition?.authMode === "api-key" && !credentials.apiKey) return null
     // A summary credential with no API key is only legitimate for a genuinely
@@ -487,9 +486,12 @@ async function resolveSummaryProviderForCompaction(args: {
     // merely auto-filled from the catalog, a missing key means the provider is
     // not fully configured — fall back to the main (authenticated) model instead
     // of firing an unauthenticated request that 401s at compaction time.
-    const keylessAllowed = isLocalProvider(args.providerId) || r.isCustomProvider
+    // Bedrock signs with its own credentials and derives the address from them.
+    const signedByAws =
+      r.bedrock !== undefined && validateBedrockConnectionSettings(r.bedrock).valid
+    const keylessAllowed = signedByAws || isLocalProvider(args.providerId) || r.isCustomProvider
     if (!credentials.apiKey && !keylessAllowed) return null
-    if (!credentials.apiKey && !credentials.baseURL) return null
+    if (!credentials.apiKey && !credentials.baseURL && !signedByAws) return null
     if (definition?.source === "plugin" && definition.protocol === "openai") {
       credentials.apiFlavor = definition.apiFlavor ?? "chat"
     } else if (
@@ -651,6 +653,11 @@ export interface BuildOptionsContext {
    */
   memberOverride?: TeamMember | null
   /**
+   * The model asked for this one turn: "regenerate with", or a slash command's
+   * `model:`. It outranks every standing choice, a channel's included.
+   */
+  turnModel?: ModelSource
+  /**
    * Absolute paths the user has @-referenced in the composer. We pass each
    * file's parent directory (and folders themselves) to the SDK as
    * `additionalDirectories` so the Read tool can fetch them without prompting.
@@ -733,6 +740,8 @@ export interface BuildOptionsContext {
      * capability signal (an image implies vision) without seeing the content.
      */
     attachmentKinds?: Array<"image" | "audio" | "video" | "document">
+    /** Labels of non-image attachments without readable extracted text (e.g. unextracted PDF/DOCX/media). */
+    unreadableAttachmentLabels?: string[]
     /** Prior message count — a depth signal for the difficulty score. */
     messageCount?: number
     /** Estimated token count of prior visible conversation history. */
@@ -766,8 +775,6 @@ export interface BuildOptionsContext {
    * window — such a turn is never handed to the Host.
    */
   routerFusionHostState?: boolean
-  /** Semantic Agent model role. Normal chat/dispatch defaults to `execute`. */
-  modelRole?: import("@cognia/agent-config-types").AgentModelRole
   /**
    * Optional long-term memory runtime dependencies (ADR — autonomous memory),
    * passed to the memory module's context contributions as `hostDeps.memory`:
@@ -1300,14 +1307,19 @@ export async function resolveSessionAsideParentPermission(
     character: { sandboxEnabled: parentCharacter?.sandboxEnabled },
     appSettings: { sandboxDefaultEnabled: appSettings?.sandboxDefaultEnabled },
   })
+  // Character sandbox policy may only tighten the app-level ceiling (F02).
+  const effectiveParentSandboxPolicy = clampSandboxPolicy(
+    appSettings?.sandboxPolicy,
+    parentCharacter?.sandboxPolicy
+  )
   const sandboxPolicy = clampSandboxPolicy(
     registeredCeiling?.sandboxPolicy,
-    parentSandboxEnabled
-      ? (parentCharacter?.sandboxPolicy ?? appSettings?.sandboxPolicy)
-      : undefined
+    parentSandboxEnabled ? effectiveParentSandboxPolicy : undefined
   )
   const ceiling = {
     ...deriveExternalSessionPermission(registeredCeiling ?? {}, filterCeiling),
+    ...(parentSandboxEnabled || registeredCeiling?.sandboxEnabled ? { sandboxEnabled: true } : {}),
+    ...(registeredCeiling?.sandboxTier ? { sandboxTier: registeredCeiling.sandboxTier } : {}),
     ...(sandboxPolicy ? { sandboxPolicy } : {}),
   }
   let permissionMode = capPermissionModeByGrant(requested, {
@@ -1379,6 +1391,18 @@ export async function resolveSessionAsideReadOnly(
     foldCapabilityGrants([...(overrides.capabilityGrants ?? []), ...contributed.grants])
   )
   return permission === "plan"
+}
+
+/**
+ * While nothing is set up and Anthropic is on, Claude Code may still answer
+ * with a login of its own on this computer, which Cognia cannot see.
+ */
+function mayAnswerOnClaudeCodeLogin(settings: AppSettings): boolean {
+  const providers = listEnabledProviderIds(settings)
+  return (
+    providers.includes("anthropic") &&
+    !providers.some((id) => getProviderAvailability(id, settings).status === "ready")
+  )
 }
 
 export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<SendOptions> {
@@ -2040,35 +2064,46 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   // One rule, shared with every other reader of the app-wide pair: an agent's
   // own model id is invisible to the provider lane, and the reserved marker is
   // never handed on as a provider. See `lib/ai/app-default-model.ts`.
-  const characterRoleModel = resolveAgentModel(ctx.modelRole ?? "execute", character, undefined)
+  // An unset default is the one provider this device can use. Asking which
+  // that is reaches the native host once, and only when it matters.
+  if (appSettings && !resolveAppDefaultModel(appSettings).provider) {
+    await ensureProviderSignIns(appSettings.customProviders)
+  }
   const effectiveSelection = resolveEffectiveBuiltInModelSelection({
     session,
     character,
     appSettings,
     externalRuntimeId: ctx.externalRuntimeId,
-    overrideModel: grant?.model ?? imModelOverride,
-    overrideProvider: grant?.provider ?? imProviderOverride,
-    characterModel:
-      memberOverride?.modelOverride ?? modeUpdate?.model ?? imDefaultModel ?? characterRoleModel,
-    characterProvider: imDefaultProvider,
+    overrides: [
+      { model: grant?.model, provider: grant?.provider },
+      ctx.turnModel ?? {},
+      { model: imModelOverride, provider: imProviderOverride },
+    ],
+    inherited: [
+      { model: memberOverride?.modelOverride, provider: memberOverride?.providerOverride },
+      { model: modeUpdate?.model, provider: modeUpdate?.provider },
+      { model: imDefaultModel, provider: imDefaultProvider },
+    ],
+    ...resolveDerivedDefault(providerAvailabilityContext(appSettings)),
   })
-  const appDefault = effectiveSelection.appDefault
-  let model: string | undefined = effectiveSelection.model
+  const { autoRequested, alias: aliasRequested } = effectiveSelection
+  // A provider named without a model runs its own default, as the composer shows.
+  let model: string | undefined =
+    !appSettings || autoRequested || effectiveSelection.unconfigured
+      ? effectiveSelection.model
+      : resolveModelForBuiltInProvider(
+          effectiveSelection.provider,
+          effectiveSelection.model,
+          appSettings.providerSettings,
+          appSettings.customProviders
+        )
 
-  // --- Provider: IM channel override > per-session override > bot default > character > app default > "anthropic" -----
   // The engine, not the provider, picks the sidecar's runner (ADR-0268 §9).
   // Credentials travel inline so the sidecar never reads keys from disk.
   // Resolution is best-effort: a provider with no key configured (or a stale
   // bot-default provider id) leaves the credential fields off, and the turn
   // ends with the provider's own "missing credential" answer.
-  let providerId =
-    grant?.provider ??
-    imProviderOverride ??
-    effectiveSelection.sessionProviderOverride ??
-    imDefaultProvider ??
-    character?.providerId ??
-    appDefault.provider ??
-    "anthropic"
+  let providerId = effectiveSelection.provider
   const requestedEffort =
     grant?.effort ??
     imOverrideRow?.reasoningOverride ??
@@ -2084,14 +2119,6 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   // Concrete provider:model choices remain hard overrides, while still
   // entering the planner once so declared capabilities and data policy are
   // validated consistently with aliases and Auto.
-  const enabledAliases = new Set(
-    (appSettings?.modelMappings ?? [])
-      .filter((mapping) => mapping.enabled !== false)
-      .map((mapping) => mapping.alias.toLowerCase())
-  )
-  const autoRequested = effectiveSelection.autoRequested
-  const aliasRequested =
-    !autoRequested && model && enabledAliases.has(model.toLowerCase()) ? model : undefined
   const manualRequested = Boolean(!autoRequested && !aliasRequested && model && providerId)
 
   // --- Router + Fusion gate (ADR-0188 D36–D38) ----------------------------
@@ -2159,8 +2186,17 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   const requestedRunMode =
     explicitFusionGate === "off" || !session?.id ? "auto" : chatFusionModeOf(session.id)
   const explicitRunMode = requestedRunMode === "cascade" || requestedRunMode === "panel"
-  if (explicitRunMode && explicitFusionGate === "tripped") throw trippedSurfaceError("chat")
-  if (fusionGate === "tripped" && !explicitRunMode) {
+  const collabLane = fusionThreadLane ? fusionThreadLane.kind : "providers"
+  const collabCap = resolveCollaborationCapability(collabLane, appSettings?.routerFusion)
+  const explicitCollabMode =
+    !fusionThreadLane &&
+    session?.kind !== "workflow-editor" &&
+    ((requestedRunMode === "advisor" && collabCap.advisorAvailable) ||
+      (requestedRunMode === "plan_execute" && collabCap.planExecuteAvailable))
+  if ((explicitRunMode || explicitCollabMode) && explicitFusionGate === "tripped") {
+    throw trippedSurfaceError("chat")
+  }
+  if (fusionGate === "tripped" && !explicitRunMode && !explicitCollabMode) {
     opts.routerFusionBypass = { code: "breaker_tripped", justTripped: false }
   }
 
@@ -2169,24 +2205,25 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   // resolved yet, rather than becoming the direct turn the provider default
   // would fill in below (D38).
   const explicitFusionRoute = explicitFusionGate === "on" && explicitRunMode
+  if (
+    appSettings &&
+    effectiveSelection.unconfigured &&
+    !explicitFusionRoute &&
+    !mayAnswerOnClaudeCodeLogin(appSettings)
+  ) {
+    throw modelNotChosenError()
+  }
   const routeModel =
     appSettings && (autoRequested || aliasRequested || manualRequested || explicitFusionRoute)
   const threadPreflight = ctx.projectThreadPhase === "preflight"
   if (threadPreflight && (!routeModel || (fusionGate !== "on" && !explicitFusionRoute))) return opts
   if (routeModel) {
-    const registry = createMappingRegistry(appSettings.modelMappings ?? [])
     const routingConfig = appSettings.routingConfig ?? DEFAULT_ROUTING_CONFIG
-    // Persisted breaker settings (global enable + defaults) and per-provider
-    // circuit overrides (allowed_fails / cooldown_time) apply before the
-    // engine consults breaker state. Idempotent merge.
+    // The engine consults breaker state below, by the user's settings for it.
     applyCircuitBreakerSettings(routingConfig)
-    // Live-store-backed deps shared with the routing-tab preview panel —
-    // health metrics, circuit breaker, today-spend mirror, rate window,
-    // pricing, and the context-window resolver all live in
-    // `lib/ai/routing/build-preview-engine.ts`.
     // Match the model picker and credential resolver: a driven Host can serve
     // its sealed-key providers even when this browser has no enabled key.
-    const deps: RoutingEngineDeps = buildRoutingEngineDeps(
+    const engine = buildRoutingEngine(
       {
         ...appSettings,
         providerSettings: withRemoteHostKeyedProviders(appSettings.providerSettings),
@@ -2195,6 +2232,10 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
         ...(manualRequested && isSiwcRoutingProvider(appSettings, providerId!)
           ? { explicitProviderId: providerId }
           : {}),
+        overrides: {
+          getCredential: (id) =>
+            credentialState(appSettings, id, { session, character, engine: ctx.engine }),
+        },
       }
     )
     // Rough token estimate of the outgoing turn (CJK-aware): current prompt,
@@ -2215,7 +2256,6 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     const totalEstimatedInputTokens = promptTokens + historyTokens + systemTokens
     const estimatedInputTokens =
       totalEstimatedInputTokens > 0 ? totalEstimatedInputTokens : undefined
-    const engine = new ProviderRoutingEngine(registry, routingConfig, deps)
     // Task hints for the local classifier: what the send path already knows
     // without re-reading prompt content. `toolCount`/`hasCode` are always
     // meaningful (0 / false are signals); the rest are omitted when absent.
@@ -2243,8 +2283,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
           : { kind: "manual", providerId, modelId: model! },
       estimatedInputTokens,
       promptText,
-      candidateAliases: appSettings.autoRouting?.candidateAliases,
-      thresholds: appSettings.autoRouting?.thresholds,
+      ...routingPolicy(appSettings),
       taskHints,
       requirements: manualRequested
         ? undefined
@@ -2255,13 +2294,9 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
               skills.some((skill) => (skill.allowedTools?.length ?? 0) > 0)
             ),
             ...(taskHints.attachmentKinds?.includes("image") ? { vision: true } : {}),
-            reasoning: Boolean(requestedEffort),
             streaming: appSettings.streamPartialMessages !== false,
           },
       sessionId: session?.id,
-      strategy: routingConfig.strategy,
-      dataPolicy: appSettings.autoRouting?.dataPolicy,
-      shadowMode: appSettings.autoRouting?.shadowMode,
     }
     // Router + Fusion selection: the same engine, none of the silent fallbacks
     // below. No route is an explicit refusal; an infrastructure fault falls
@@ -2272,8 +2307,9 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
         const fusion = await loadRouterFusionHost()
         const routeHost = fusion.createChatRouteHost({
           appSettings,
+          session,
+          character,
           engine,
-          engineDeps: deps,
           // The chat surface books this turn's classification call, if any.
           surface: "chat",
           ...(fusionThreadLane ? { engineLane: fusionThreadLane } : {}),
@@ -2282,6 +2318,13 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
         // turn, and only a Cascade or Panel the person chose runs as a fusion.
         const needsTools = fusionThreadLane !== undefined || (taskHints.toolCount ?? 0) > 0
         const hasImages = taskHints.attachmentKinds?.includes("image") ?? false
+        const unreadableAttachmentLabels = [
+          ...(taskHints.attachmentKinds ?? []).filter(
+            (kind) => kind === "audio" || kind === "video"
+          ),
+          ...(ctx.routingContextHint?.unreadableAttachmentLabels ?? []),
+        ]
+        const hasUnreadableAttachments = unreadableAttachmentLabels.length > 0
         if (
           explicitRunMode ||
           (fusionGate === "on" &&
@@ -2296,6 +2339,9 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
               ctx.deferredExecutionRun?.parentRunId ?? session?.projectThread?.parentExecutionRunId,
             promptText: promptText ?? "",
             hasImages,
+            ...(hasUnreadableAttachments
+              ? { hasUnreadableAttachments: true, unreadableAttachmentLabels }
+              : {}),
             workspaceId: capabilityScope.projectId,
           })
           if (run.kind === "refused") {
@@ -2356,8 +2402,9 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
         const fusion = await loadRouterFusionHost()
         const routeHost = fusion.createChatRouteHost({
           appSettings,
+          session,
+          character,
           engine,
-          engineDeps: deps,
           // The chat surface books this turn's classification call, if any.
           surface: "chat",
         })
@@ -2415,113 +2462,15 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
         bypassRouterFusion(error)
       }
     }
-    const isAllowedFallbackTarget = (
-      candidateProviderId: string,
-      candidateModelId?: string
-    ): boolean => {
-      if (
-        !isProviderAllowedByDataPolicy(
-          candidateProviderId,
-          routingRequest.dataPolicy,
-          appSettings.autoRouting?.excludedProviders,
-          deps.isLocalProvider
-        )
-      ) {
-        return false
-      }
-      if (routingRequest.requirements?.vision === true && candidateModelId) {
-        if (deps.getCapabilities?.(candidateProviderId, candidateModelId)?.vision === false) {
-          return false
-        }
-      }
-      return true
-    }
-    let plan: import("@cognia/provider-types/auto-router").RoutingPlan | undefined
-    try {
-      if (!fusionSelection && !fusionRunStamp) plan = await engine.planRoute(routingRequest)
-    } catch (err) {
-      if (err instanceof RoutingNoCandidatesError && autoRequested) {
-        // Auto with no viable candidate: try the configured fallback tier alias
-        // once (which enforces the same hard constraints), then the configured
-        // fallback provider, then the app default — rejecting any fallback that
-        // violates hard data policy or declared vision constraints.
-        const fallbackTier = appSettings.autoRouting?.fallbackTier
-        let retried = false
-        if (fallbackTier && enabledAliases.has(fallbackTier.toLowerCase())) {
-          try {
-            plan = await engine.planRoute({
-              ...routingRequest,
-              selection: { kind: "alias", alias: fallbackTier },
-            })
-            retried = true
-          } catch (retryErr) {
-            if (!(retryErr instanceof RoutingNoCandidatesError)) throw retryErr
-          }
-        }
-        if (!retried) {
-          let fallbackProviderId: string
-          let fallbackModelId: string | undefined
-          let checkModelId: string | undefined
-          if (appSettings.autoRouting?.fallbackProvider) {
-            fallbackProviderId = appSettings.autoRouting.fallbackProvider
-            // `resolveProviderAttemptOptions` fills the provider's default
-            // model below.
-            fallbackModelId = undefined
-            checkModelId =
-              appSettings.customProviders?.find((p) => p.id === fallbackProviderId)?.defaultModel ??
-              getBuiltInProviderDefaultModel(fallbackProviderId)
-          } else {
-            fallbackProviderId = appDefault.provider ?? providerId
-            fallbackModelId = appDefault.model
-            checkModelId =
-              fallbackModelId ??
-              appSettings.customProviders?.find((p) => p.id === fallbackProviderId)?.defaultModel ??
-              getBuiltInProviderDefaultModel(fallbackProviderId)
-          }
-          if (!isAllowedFallbackTarget(fallbackProviderId, checkModelId)) {
-            throw err
-          }
-          providerId = fallbackProviderId
-          model = fallbackModelId
-          delete opts.autoRouting
-          const fallbackSelectedModel = fallbackModelId ?? checkModelId ?? ""
-          const fallbackCandidate: import("@cognia/provider-types/auto-router").RouteCandidate = {
-            providerId: fallbackProviderId,
-            modelId: fallbackSelectedModel,
-            deploymentId: `${fallbackProviderId}::${fallbackSelectedModel}`,
-            reasonCodes: ["auto-no-candidates-fallback"],
-          }
-          opts.routingPlan = {
-            decisionId: `auto-fallback-${Date.now()}`,
-            surface: routingRequest.surface,
-            requested: { kind: "auto" },
-            strategy: routingConfig.strategy,
-            selected: fallbackCandidate,
-            orderedCandidates: [fallbackCandidate],
-            reasonCodes: ["auto-no-candidates-fallback"],
-            rejected: [],
-            replayPolicy: "pre-commit-only",
-            createdAt: Date.now(),
-          }
-          opts.routingDecision = {
-            strategy: routingConfig.strategy,
-            reason: "auto-no-candidates-fallback",
-          }
-        }
-      } else {
-        throw err
-      }
-    }
+    // An external agent signs in for itself: a model it is told to use needs no
+    // provider of this app's.
+    const agentsOwnModel = Boolean(ctx.externalRuntimeId) && manualRequested
+    const plan =
+      fusionSelection || fusionRunStamp || agentsOwnModel
+        ? undefined
+        : await engine.planRoute(routingRequest)
     if (plan) {
       const selected = plan.selected
-      const selectedAlias = appSettings.modelMappings?.find(
-        (mapping) =>
-          mapping.enabled !== false &&
-          mapping.providers.some(
-            (candidate) =>
-              candidate.providerId === selected.providerId && candidate.modelId === selected.modelId
-          )
-      )?.alias
       const fallbackEntries = plan.orderedCandidates.slice(1).map((candidate) => ({
         providerId: candidate.providerId,
         modelId: candidate.modelId,
@@ -2535,12 +2484,12 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
         opts.autoRouting = {
           score: plan.difficulty?.score ?? scoreDifficulty(promptText ?? ""),
           tier: plan.difficulty?.tier ?? "auto",
-          ...(selectedAlias ? { alias: selectedAlias } : {}),
+          ...(plan.resolvedAlias ? { alias: plan.resolvedAlias } : {}),
         }
       }
       if (!manualRequested) {
         opts.aliasResolution = {
-          alias: aliasRequested ?? selectedAlias ?? "auto",
+          alias: aliasRequested ?? plan.resolvedAlias ?? "auto",
           resolvedTo: { providerId: selected.providerId, modelId: selected.modelId },
           fallbackEntries,
           // Flatten the strongly-typed ModelMappingParameterDefaults into the
@@ -2656,7 +2605,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
         providerId,
         appSettings,
         providerAccountId,
-        Boolean(session?.accountId || character?.accountIdOverride),
+        isNamedAccount(providerAccountId, session, character),
         opts.model
       )
       opts.providerCredentials = attemptOptions.providerCredentials
@@ -2670,27 +2619,17 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       opts.protocolAdapterSpec = attemptOptions.protocolAdapterSpec
       opts.modelParams = attemptOptions.modelParams
       opts.providerConcurrencyLimit = attemptOptions.concurrentLimit
-      if (!opts.model && attemptOptions.defaultModel) {
-        opts.model = attemptOptions.defaultModel
-        if (opts.routingPlan?.selected && !opts.routingPlan.selected.modelId) {
-          opts.routingPlan = {
-            ...opts.routingPlan,
-            selected: {
-              ...opts.routingPlan.selected,
-              modelId: attemptOptions.defaultModel,
-              deploymentId: `${opts.routingPlan.selected.providerId}::${attemptOptions.defaultModel}`,
-            },
-            orderedCandidates: opts.routingPlan.orderedCandidates.map((candidate, index) =>
-              index === 0 && !candidate.modelId
-                ? {
-                    ...candidate,
-                    modelId: attemptOptions.defaultModel!,
-                    deploymentId: `${candidate.providerId}::${attemptOptions.defaultModel!}`,
-                  }
-                : candidate
-            ),
+      if (opts.model) {
+        opts.modelParams = applyParameterDefaults(
+          opts.modelParams,
+          opts.routingPlan?.parameterDefaults,
+          {
+            providerId,
+            modelId: opts.model,
+            settings: appSettings,
+            engine: turnEngine,
           }
-        }
+        )
       }
       // Unresolved providers (no key, disabled, etc.) fall through with
       // `opts.provider` set but no credentials: the sidecar ends the session
@@ -4593,18 +4532,26 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   // session's runtime environment unless the project opted out.
   const hostPlacement = await resolveHostTaskPlacement(session)
   const hostContainer = hostPlacement.kind === "container"
-  const asideSandboxCeiling = asideBinding ? ctx.permissionCeiling?.sandboxPolicy : undefined
+  // Apply `permissionCeiling` sandbox bounds for ALL callers (Squads, Subagents,
+  // Workflows, and Asides — never limited to `asideBinding`, fixing AGT01 & AGT02).
+  const resolvedCeiling = ctx.permissionCeiling as
+    import("@/lib/ai/agent/external/policy/permission-cascade").ResolvedSessionCeiling | undefined
+  const ceilingSandboxPolicy = resolvedCeiling?.sandboxPolicy
+  const ceilingSandboxEnabled =
+    Boolean(ceilingSandboxPolicy) || resolvedCeiling?.sandboxEnabled === true
   const sandboxEnabled =
-    Boolean(asideSandboxCeiling) ||
+    ceilingSandboxEnabled ||
     hostContainer ||
     resolveSandboxEnabled({
       session: { sandboxEnabled: session?.sandboxEnabled },
       character: { sandboxEnabled: character?.sandboxEnabled },
       appSettings: { sandboxDefaultEnabled: appSettings?.sandboxDefaultEnabled },
     })
-  const sandboxBinding = hostContainer
-    ? { ...ladderBinding, shellTier: "container" as const }
-    : ladderBinding
+  const clampedShellTier = hostContainer
+    ? ("container" as const)
+    : (clampSandboxTier(resolvedCeiling?.sandboxTier, ladderBinding.shellTier) ??
+      ladderBinding.shellTier)
+  const sandboxBinding = { ...ladderBinding, shellTier: clampedShellTier }
   const personalNetworkOff = await personalEgressFenced({
     sessionId: historySessionId,
     executionRunId: historyRunId ?? "",
@@ -4627,10 +4574,43 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       .filter((tool) => tool.name === "read")
       .map((tool) => namespaced(tool.name))
   )
+  // Monotonic sandbox policy chain (F02 / AGT01):
+  //   personalEgress/parent ceiling -> appSettings ceiling -> character override.
+  // --- Unified layered runtime env (`ProjectEnv < Character < Session`, F13/F14) ---
+  let layeredRuntimeEnv: {
+    env: Record<string, string>
+    projectSecretRefs: Array<{ variable: string; keyringRef: string }>
+  } = { env: {}, projectSecretRefs: [] }
+  if (!supportAgent) {
+    const activeEnvId = session?.executionContext?.environmentId
+    const activeProjectEnvironment =
+      activeEnvId && activeEnvId !== "__none__"
+        ? await getProjectEnvironment(activeEnvId).catch(() => undefined)
+        : undefined
+    const hasProjectVars = Boolean(
+      activeProjectEnvironment &&
+      (Object.keys(activeProjectEnvironment.variables ?? {}).length > 0 ||
+        (activeProjectEnvironment.keyringReferences?.length ?? 0) > 0)
+    )
+    if (hasProjectVars || agentExecutionPolicy.envBindings?.length) {
+      layeredRuntimeEnv = await resolveLayeredRuntimeEnv({
+        projectEnvironment: activeProjectEnvironment,
+        characterBindings: character?.executionPolicy?.envBindings,
+        sessionBindings: session?.executionPolicy?.envBindings,
+        readSecret: loadAgentEnvSecret,
+      })
+    }
+  }
+
+  // A character override can only tighten the app-level policy, never replace or widen it.
+  const baseAppAndCharacterPolicy = clampSandboxPolicy(
+    appSettings?.sandboxPolicy,
+    character?.sandboxPolicy
+  )
   const resolvedSandboxPolicy =
     clampSandboxPolicy(
-      personalNetworkOff ? { ...asideSandboxCeiling, network: "off" } : asideSandboxCeiling,
-      character?.sandboxPolicy ?? appSettings?.sandboxPolicy
+      personalNetworkOff ? { ...ceilingSandboxPolicy, network: "off" } : ceilingSandboxPolicy,
+      baseAppAndCharacterPolicy
     ) ?? null
   const computerUseNeedsConfine =
     computerUseAllowedForChat && sandboxBinding.computerTarget === "bound"
@@ -4654,14 +4634,11 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
           : null,
       sandboxEnabled,
       computerUseEnabled: computerUseAllowedForChat,
-      // The microVM tier claims an EXISTING remote workspace by its handle
-      // path, so this only binds when `cwd` IS such a handle — an Agent Team
-      // teammate cloned into E2B. For an ordinary chat `cwd` (a local
-      // directory) the claim misses and the bind refuses, which is correct:
-      // there is nothing to isolate into. The refusal names the requirement
-      // (see `buildMicrovmExec.preflight`) and, per the catch below, the shell
-      // tier then declines rather than running here.
       workspaceRoot: opts.cwd,
+      ...(Object.keys(layeredRuntimeEnv.env).length > 0 ? { env: layeredRuntimeEnv.env } : {}),
+      ...(layeredRuntimeEnv.projectSecretRefs.length > 0
+        ? { projectSecretRefs: layeredRuntimeEnv.projectSecretRefs }
+        : {}),
     }
     try {
       opts.sandboxRuntimeRef = await sandboxSessionRuntime.bindSession(bindInput)
@@ -4727,6 +4704,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     delete opts.sandboxRuntimeRef
   }
   if (sandboxEnabled) {
+    opts.mcpSandboxNetwork = resolvedSandboxPolicy?.network ?? "off"
     if (ctx.builtinProcessSandbox && sandboxBinding.shellTier === "os") {
       opts.builtinProcessSandbox = ctx.builtinProcessSandbox
     }
@@ -4753,17 +4731,14 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   }
 
   // --- Workspace confinement (ADR-0028 "lite") ------------------------------
-  // The always-on, cross-platform middle layer: when the heavy OS sandbox is
-  // NOT active, confine the sidecar built-in file/bash tools to the active
-  // workspace roots. Out-of-root mutator calls escalate to approval; credential
-  // paths hard-deny (enforced in the sidecar canUseTool gates via
-  // `sendOptions.confinement`). Mutually exclusive with `sandboxEnabled` — that
-  // path already swaps in the `sandbox_*` tools and enforces at the OS level, so
-  // stacking both would double-confine. Rootless sessions (no active project)
-  // carry no policy and behave exactly as before.
+  // Always keep workspace confinement enabled even when `sandboxEnabled` is
+  // active on the OS tier (SC03): disabling confinement on Desktop left host
+  // read/search tools (`read`, `grep`, `glob`, `ls`) without `isSecretPath` or
+  // `readableRoots` checks, letting sandboxed sessions read `~/.ssh` / `~/.aws`.
   const confinementEnabled =
-    (!sandboxEnabled || Boolean(opts.builtinProcessSandbox)) &&
-    Boolean(ctx.activeProject) &&
+    Boolean(
+      ctx.activeProject || (sandboxEnabled && resolvedSandboxPolicy?.readableRoots?.length)
+    ) &&
     (session?.workspaceConfinementEnabled ??
       character?.workspaceConfinementEnabled ??
       appSettings?.workspaceConfinementEnabled ??
@@ -4774,8 +4749,22 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     for (const dir of opts.additionalDirectories ?? []) {
       if (dir) roots.add(dir)
     }
-    if (roots.size > 0) {
-      opts.confinement = { enabled: true, roots: [...roots] }
+    const readableRoots = resolvedSandboxPolicy?.readableRoots?.length
+      ? Array.from(
+          new Set([
+            ...resolvedSandboxPolicy.readableRoots,
+            ...(resolvedSandboxPolicy.writableRoots ?? []),
+            ...roots,
+          ])
+        )
+      : undefined
+    if (roots.size > 0 || readableRoots?.length) {
+      const confinementValue = {
+        enabled: true,
+        roots: [...roots],
+        ...(readableRoots ? { readableRoots } : {}),
+      }
+      opts.confinement = confinementValue as NonNullable<typeof opts.confinement>
     }
   }
 
@@ -4817,12 +4806,8 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   //
   // Runs BEFORE the convenience-modes block below so `debugMode` can layer
   // `DEBUG=*` / `CLAUDE_CODE_DEBUG=1` on top.
-  if (!supportAgent && agentExecutionPolicy.envBindings?.length) {
-    const agentEnv = await resolveAgentEnvironment(
-      agentExecutionPolicy.envBindings,
-      loadAgentEnvSecret
-    )
-    opts.env = { ...(opts.env ?? {}), ...agentEnv }
+  if (!supportAgent && Object.keys(layeredRuntimeEnv.env).length > 0) {
+    opts.env = { ...(opts.env ?? {}), ...layeredRuntimeEnv.env }
   }
 
   // Standalone callers use their preloaded env; desktop callers resolved and
@@ -5046,6 +5031,120 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       })
       const base = opts.appendSystemPrompt?.trim() ?? ""
       opts.appendSystemPrompt = base ? `${base}\n\n${recovery}` : recovery
+    }
+
+    // In-turn multi-model coding collaboration (`advisor` / `plan_execute`) for
+    // Cognia's own AI SDK loop ONLY (`aiSdkMode`). Resolves strong (`powerful`)
+    // and economic (`fast` / `balanced`) roles across enabled model mapping
+    // entries; cross-provider candidates are accepted ONLY when credentials and
+    // protocol resolve cleanly, otherwise falling back to the primary deployment
+    // (never sending an unauthenticated foreign providerId or `"auto"`).
+    if (
+      turnEngine === "ai-sdk" &&
+      aiSdkMode &&
+      explicitCollabMode &&
+      explicitFusionGate === "on" &&
+      appSettings
+    ) {
+      // The provider the turn already runs on is not Cognia's to refuse.
+      const roleProviderAllowed = (id: string) =>
+        id === providerId || mayCogniaPickProvider(id, appSettings)
+      const primaryModel =
+        opts.model && opts.model !== "auto" ? opts.model : model && model !== "auto" ? model : ""
+      const primaryRoleFallback = ():
+        import("@cognia/agent-config-types").FusionCollaborationRoleSpec | undefined =>
+        primaryModel && providerId ? { model: primaryModel, providerId } : undefined
+
+      const roleParamsFromMapping = (
+        defaults?: import("@cognia/provider-types/model-mapping").ModelMappingParameterDefaults
+      ): { modelParams?: Record<string, unknown>; maxOutputTokens?: number } => {
+        if (!defaults) return {}
+        const params: Record<string, unknown> = {}
+        if (typeof defaults.temperature === "number") params.temperature = defaults.temperature
+        if (typeof defaults.topP === "number") params.topP = defaults.topP
+        if (typeof defaults.frequencyPenalty === "number") {
+          params.frequencyPenalty = defaults.frequencyPenalty
+        }
+        return {
+          ...(Object.keys(params).length > 0 ? { modelParams: params } : {}),
+          ...(typeof defaults.maxTokens === "number" && defaults.maxTokens > 0
+            ? { maxOutputTokens: defaults.maxTokens }
+            : {}),
+        }
+      }
+
+      const resolveRoleSpecFromAliases = async (
+        aliases: string[]
+      ): Promise<import("@cognia/agent-config-types").FusionCollaborationRoleSpec | undefined> => {
+        for (const alias of aliases) {
+          const hit = findEnabledMapping(alias, appSettings.modelMappings)
+          if (!hit) continue
+          const extraParams = roleParamsFromMapping(hit.parameterDefaults)
+          for (const target of hit.providers) {
+            if (!target?.providerId || !target?.modelId || target.modelId === "auto") continue
+            if (!roleProviderAllowed(target.providerId)) continue
+            if (!isAutoCandidate(target, appSettings)) continue
+            if (target.providerId === providerId) {
+              return { model: target.modelId, providerId: target.providerId, ...extraParams }
+            }
+            try {
+              const resolvedRole = await resolveSummaryProviderForCompaction({
+                providerId: target.providerId,
+                summaryModel: target.modelId,
+                appSettings,
+              })
+              if (
+                resolvedRole?.model &&
+                resolvedRole.credentials &&
+                roleProviderAllowed(resolvedRole.providerId ?? target.providerId)
+              ) {
+                return {
+                  model: resolvedRole.model,
+                  providerId: resolvedRole.providerId ?? target.providerId,
+                  protocol: resolvedRole.protocol,
+                  credentials: resolvedRole.credentials,
+                  ...(resolvedRole.protocolAdapterSpec
+                    ? { protocolAdapterSpec: resolvedRole.protocolAdapterSpec }
+                    : {}),
+                  ...extraParams,
+                }
+              }
+            } catch (err) {
+              console.warn("fusion collaboration role provider resolution failed:", err)
+            }
+          }
+        }
+        return primaryRoleFallback()
+      }
+
+      if (requestedRunMode === "advisor") {
+        const [advisorSpec, executorSpec] = await Promise.all([
+          resolveRoleSpecFromAliases(["powerful", "balanced"]),
+          resolveRoleSpecFromAliases(["fast", "balanced"]),
+        ])
+        if (advisorSpec || executorSpec) {
+          opts.fusionCollaboration = {
+            mode: "advisor",
+            ...(executorSpec ? { executor: executorSpec } : {}),
+            ...(advisorSpec ? { advisor: advisorSpec } : {}),
+            maxConsultations: collabCap.limits.maxConsultations,
+          }
+        }
+      } else if (requestedRunMode === "plan_execute") {
+        const [plannerSpec, executorSpec] = await Promise.all([
+          resolveRoleSpecFromAliases(["powerful", "balanced"]),
+          resolveRoleSpecFromAliases(["fast", "balanced"]),
+        ])
+        if (plannerSpec || executorSpec) {
+          opts.fusionCollaboration = {
+            mode: "plan_execute",
+            ...(plannerSpec ? { planner: plannerSpec } : {}),
+            ...(executorSpec ? { executor: executorSpec } : {}),
+            maxExecutorStepsPerSegment: collabCap.limits.maxExecutorStepsPerSegment,
+            maxReplanCycles: collabCap.limits.maxReplanCycles,
+          }
+        }
+      }
     }
   }
 
@@ -5634,10 +5733,12 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   }
 
   const toolAliases = (name: string): string[] => [name, `mcp__cognia-plugin-tools__${name}`]
-  if (scratchWorkspace) {
+  const nonLocalSandboxTier = sandboxEnabled && sandboxBinding.shellTier !== "os"
+  if (scratchWorkspace || nonLocalSandboxTier) {
     // Both model rails have host readers: SDK native names and sidecar core
     // tools (bare / MCP aliases). Denying mutators alone still exposes sibling
-    // workspaces through absolute reads, git inspection, LSP and file search.
+    // workspaces or the local host filesystem when the session is confined to a
+    // scratch workspace, container, microVM, or CUA desktop (SC03).
     // Task bookkeeping and the clock do not inspect the host filesystem.
     const sessionTools = new Set([
       "TodoWrite",
@@ -5825,7 +5926,8 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       agentDispatch: {
         available:
           session?.kind === "team" &&
-          (Object.keys(opts.agents ?? {}).length > 0 ||
+          // Only the Claude engine dispatches the declared agents by itself.
+          ((turnRuntime === "claude-agent-sdk" && Object.keys(opts.agents ?? {}).length > 0) ||
             projectedPluginTool([DISPATCH_AGENT_TOOL_NAME])),
         reason: "No bounded team dispatch route is available for this turn",
       },
@@ -6274,9 +6376,12 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   }
 
   // Deposit the ceiling this session ACTUALLY resolved to (post-clamp), keyed by
-  // session id, so a subagent it dispatches inherits the true ceiling and the
-  // cascade stays monotonic across nesting depth.
+  // session id, so a subagent it dispatches inherits the true ceiling — including
+  // sandbox isolation state, tier, policy, and environment binding — and the
+  // cascade stays monotonic across nesting depth (AGT02).
   if (session?.id) {
+    const resolvedEnvId = session.executionContext?.environmentId
+    const resolvedProjId = session.executionContext?.projectId ?? session.projectId
     recordResolvedPermissionCeiling(session.id, {
       ...(opts.allowedTools ? { allowedTools: opts.allowedTools } : {}),
       ...(opts.disallowedTools ? { disallowedTools: opts.disallowedTools } : {}),
@@ -6287,6 +6392,10 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       ...(opts.permissionMode && opts.permissionMode !== "auto"
         ? { permissionMode: opts.permissionMode }
         : {}),
+      ...(sandboxEnabled ? { sandboxEnabled: true, sandboxTier: sandboxBinding.shellTier } : {}),
+      ...(resolvedSandboxPolicy ? { sandboxPolicy: resolvedSandboxPolicy } : {}),
+      ...(resolvedProjId ? { projectId: resolvedProjId } : {}),
+      ...(resolvedEnvId ? { environmentId: resolvedEnvId } : {}),
     })
   }
 
@@ -6423,6 +6532,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
           sessionId: session?.id ?? ctx.executionIdentity?.sessionId ?? crypto.randomUUID(),
           executionFingerprint: spec.executionFingerprint,
           ingressProtocol: "anthropic",
+          signal: ctx.signal,
         })
       : spec.route.kind === "gateway" && session?.id
         ? await (
@@ -6430,6 +6540,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
           ).mintSessionRouteTicket({
             sessionId: session.id,
             executionFingerprint: spec.executionFingerprint,
+            providerId,
             model: opts.model ?? spec.modelBindings.primary,
             routePolicy: spec.route.routePolicy,
           })
@@ -6627,16 +6738,10 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
         const fusion = fusionHost ?? (await loadRouterFusionHost())
         let routeHost = fusionRouteHost
         if (!routeHost) {
-          const routingConfig = appSettings.routingConfig ?? DEFAULT_ROUTING_CONFIG
-          const engineDeps = buildRoutingEngineDeps(appSettings)
           routeHost = fusion.createChatRouteHost({
             appSettings,
-            engine: new ProviderRoutingEngine(
-              createMappingRegistry(appSettings.modelMappings ?? []),
-              routingConfig,
-              engineDeps
-            ),
-            engineDeps,
+            session,
+            character,
             surface: "chat",
           })
         }
@@ -6681,7 +6786,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
           selection,
           providerId: sealProvider,
           modelId: opts.model,
-          env: opts.env,
+          credentials: opts.providerCredentials,
           sessionId: session.id,
           maxOutputTokens: opts.modelParams?.maxOutputTokens,
         })
@@ -6695,10 +6800,11 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
             }
           )
         }
+        // Booked or not, a retry and a fallback of this turn are routed again.
+        if (fusionRoutingInputs) opts.routerFusionRouting = fusionRoutingInputs
         if (seal.kind === "stamped") {
           opts.ledger = seal.ledger
           opts.routerFusion = seal.stamp
-          if (fusionRoutingInputs) opts.routerFusionRouting = fusionRoutingInputs
           // A per-call reservation holds the output bound, so the call must not
           // be allowed more than was reserved.
           if (opts.modelParams?.maxOutputTokens === undefined) {

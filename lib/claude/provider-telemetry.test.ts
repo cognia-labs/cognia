@@ -1,5 +1,6 @@
 import {
   __TESTING__,
+  beginProviderAttempt,
   getMissingProviderTraceContextCount,
   recordProviderOutcome,
 } from "./provider-telemetry"
@@ -9,7 +10,10 @@ import {
   pinSessionDeployment,
 } from "@cognia/provider-routing/session-affinity-store"
 import { useHealthMetricsStore } from "@/stores/settings/health-metrics-store"
+import { providerBreakerState } from "@/lib/ai/routing/breaker-state"
+import { setUsagePricingSettingsSource } from "@/lib/usage/usage-ledger"
 import { useCircuitBreakerStore } from "@/stores/settings/circuit-breaker-store"
+import { useInFlightStore } from "@/stores/settings/in-flight-store"
 import { useProviderCostMirrorStore } from "@/stores/settings/provider-cost-mirror-store"
 import { useRateLimitStore } from "@/stores/settings/rate-limit-store"
 
@@ -33,6 +37,11 @@ jest.mock("@cognia/agent-trace/emitter", () => ({
 import { emitFinishedSpan as emitFinishedSpanImport } from "@cognia/agent-trace/emitter"
 const emitFinishedSpan = emitFinishedSpanImport as jest.Mock
 
+const mockVerdict = jest.fn(async (..._args: unknown[]) => undefined)
+jest.mock("@/lib/ai/routing/provider-credential", () => ({
+  recordCredentialVerdict: (...args: unknown[]) => mockVerdict(...args),
+}))
+
 /** Let the fire-and-forget dynamic import + .then chain settle. */
 async function flushAsync() {
   await new Promise((resolve) => setTimeout(resolve, 0))
@@ -40,6 +49,8 @@ async function flushAsync() {
 }
 
 describe("recordProviderOutcome", () => {
+  beforeEach(() => mockVerdict.mockClear())
+
   it("positions a completed provider span before the observation time", () => {
     const clock = jest.spyOn(Date, "now").mockReturnValue(20000)
     try {
@@ -112,17 +123,97 @@ describe("recordProviderOutcome", () => {
     expect(m.totalRequests).toBe(1)
     expect(m.totalSuccesses).toBe(1)
     expect(m.totalCost).toBeCloseTo(0.01)
-    expect(useCircuitBreakerStore.getState().getState("openai")).toBe("closed")
+    expect(providerBreakerState("openai")).toBe("closed")
   })
 
   it("trips the breaker after repeated failures", () => {
     recordProviderOutcome({ providerId: "openai", ok: false, latencyMs: 50, errorMessage: "500" })
-    expect(useCircuitBreakerStore.getState().getState("openai")).toBe("closed")
+    expect(providerBreakerState("openai")).toBe("closed")
     recordProviderOutcome({ providerId: "openai", ok: false, latencyMs: 50, errorMessage: "500" })
-    expect(useCircuitBreakerStore.getState().getState("openai")).toBe("open")
+    expect(providerBreakerState("openai")).toBe("open")
     const m = useHealthMetricsStore.getState().getMetrics("openai")
     expect(m.totalErrors).toBe(2)
     expect(m.lastErrorMessage).toBe("500")
+  })
+
+  it.each([
+    ["prompt is too long: 224864 tokens > 200000 maximum", 400],
+    ["the response was blocked by the content filter", 400],
+    ["invalid_request_error: messages must not be empty", 400],
+  ])(
+    "does not hold the request's own fault against the provider: %s",
+    (errorMessage, httpStatus) => {
+      for (let i = 0; i < 3; i++) {
+        recordProviderOutcome({ providerId: "openai", ok: false, errorMessage, httpStatus })
+      }
+      expect(providerBreakerState("openai")).toBe("closed")
+      expect(useHealthMetricsStore.getState().getMetrics("openai").totalErrors).toBe(0)
+    }
+  )
+
+  it("holds a refused key against the key, not against the provider", () => {
+    const credential = { key: "sk-1" }
+    for (let i = 0; i < 3; i++) {
+      recordProviderOutcome({
+        providerId: "openai",
+        ok: false,
+        errorMessage: "401 Unauthorized",
+        credential,
+      })
+    }
+    expect(mockVerdict).toHaveBeenCalledTimes(3)
+    expect(mockVerdict).toHaveBeenLastCalledWith("openai", credential, {
+      refused: true,
+      error: "401 Unauthorized",
+    })
+    expect(providerBreakerState("openai")).toBe("closed")
+    expect(useHealthMetricsStore.getState().getMetrics("openai").totalErrors).toBe(0)
+  })
+
+  it("believes a key again once it is accepted", () => {
+    recordProviderOutcome({ providerId: "openai", ok: true, credential: { key: "sk-1" } })
+    expect(mockVerdict.mock.calls).toEqual([["openai", { key: "sk-1" }, { refused: false }]])
+  })
+
+  it("says nothing of a key when the answer tells nothing about it", () => {
+    const credential = { key: "sk-1" }
+    recordProviderOutcome({ providerId: "openai", ok: false, errorMessage: "503", credential })
+    recordProviderOutcome({ providerId: "openai", ok: true, cancelled: true, credential })
+    recordProviderOutcome({ providerId: "openai", ok: false, errorMessage: "401 Unauthorized" })
+    expect(mockVerdict).not.toHaveBeenCalled()
+  })
+
+  it("takes the caller's reading of a failure over the text's", () => {
+    for (let i = 0; i < 2; i++) {
+      recordProviderOutcome({
+        providerId: "openai",
+        ok: false,
+        errorMessage: "ended without an answer",
+        errorClass: "network",
+      })
+    }
+    expect(providerBreakerState("openai")).toBe("open")
+  })
+
+  it("prices a call the provider gave no figure for with the user's own rate", () => {
+    const uninstall = setUsagePricingSettingsSource(
+      () =>
+        ({
+          customProviders: [
+            {
+              id: "relay",
+
+              customModelMetadata: { m: { pricing: { promptPer1M: 50, completionPer1M: 0 } } },
+            },
+          ],
+        }) as never
+    )
+    try {
+      recordProviderOutcome({ providerId: "relay", modelId: "m", ok: true, inputTokens: 1_000_000 })
+      expect(useHealthMetricsStore.getState().getMetrics("relay").totalCost).toBeCloseTo(50)
+    } finally {
+      uninstall()
+    }
   })
 
   it("ignores an empty provider id", () => {
@@ -164,7 +255,7 @@ describe("recordProviderOutcome", () => {
       const cb = useCircuitBreakerStore.getState()
       expect(cb.getDeploymentState("openai::gpt-4o-mini")).toBe("open")
       expect(cb.getDeploymentState("openai::gpt-4o")).toBe("closed")
-      expect(cb.getState("openai")).toBe("closed") // provider still routable
+      expect(providerBreakerState("openai")).toBe("closed") // provider still routable
       expect(useRateLimitStore.getState().getDeploymentRate("openai::gpt-4o", Date.now()).tpm).toBe(
         500
       )
@@ -464,7 +555,7 @@ describe("recordProviderOutcome — agent-trace provider child span", () => {
   it("charges RPM/TPM on client cancellation while skipping health metrics and circuit breaker (F10, F12)", () => {
     const rateBefore = useRateLimitStore.getState().getDeploymentRate("openai::gpt-4o", Date.now())
     const healthBefore = useHealthMetricsStore.getState().getMetrics("openai")
-    const cbBefore = useCircuitBreakerStore.getState().getState("openai")
+    const cbBefore = providerBreakerState("openai")
 
     recordProviderOutcome({
       providerId: "openai",
@@ -480,6 +571,60 @@ describe("recordProviderOutcome — agent-trace provider child span", () => {
     expect(rateAfter.rpm).toBe(rateBefore.rpm + 1)
     expect(rateAfter.tpm).toBe(rateBefore.tpm + 42)
     expect(useHealthMetricsStore.getState().getMetrics("openai")).toEqual(healthBefore)
-    expect(useCircuitBreakerStore.getState().getState("openai")).toEqual(cbBefore)
+    expect(providerBreakerState("openai")).toEqual(cbBefore)
+  })
+})
+
+describe("beginProviderAttempt", () => {
+  const inFlight = () => useInFlightStore.getState().getDeploymentInFlight("openai::gpt-4o")
+
+  beforeEach(() => {
+    useHealthMetricsStore.getState().resetAll()
+    useCircuitBreakerStore.getState().resetAll()
+    useCircuitBreakerStore.getState().setEnabled(true)
+    useCircuitBreakerStore.getState().setSettings({ failureThreshold: 1 })
+    useInFlightStore.getState().__resetForTesting()
+    useRateLimitStore.getState().reset()
+  })
+
+  const begin = (over = {}) =>
+    beginProviderAttempt({ attemptKey: "a", providerId: "openai", modelId: "gpt-4o", ...over })
+
+  it("is in flight on its deployment until it ends, and is recorded once", () => {
+    const attempt = begin()
+    expect(inFlight()).toBe(1)
+    attempt.succeeded({ inputTokens: 10, outputTokens: 5, durationMs: 40 })
+    attempt.failed({ kind: "provider", errorClass: "network", message: "late" })
+    expect(inFlight()).toBe(0)
+    expect(useHealthMetricsStore.getState().getDeploymentMetrics("openai::gpt-4o")).toMatchObject({
+      totalRequests: 1,
+      totalErrors: 0,
+      latencyAvg: 40,
+    })
+  })
+
+  it("records a provider's failure under the key a success would have", () => {
+    begin().failed({ kind: "provider", errorClass: "server-error", message: "503" })
+    expect(useCircuitBreakerStore.getState().getDeploymentState("openai::gpt-4o")).toBe("open")
+  })
+
+  it.each(["ended", "unsent"] as const)("records nothing about a provider when it %s", (kind) => {
+    begin().failed({ kind, message: "stopped" })
+    expect(inFlight()).toBe(0)
+    expect(useHealthMetricsStore.getState().getMetrics("openai").totalRequests).toBe(0)
+    expect(useCircuitBreakerStore.getState().breakers).toEqual({})
+  })
+
+  it("records nothing about a request somebody else sends and records", () => {
+    const attempt = begin()
+    attempt.handedOver()
+    expect(inFlight()).toBe(0)
+    attempt.succeeded({ inputTokens: 10, outputTokens: 5 })
+    expect(useHealthMetricsStore.getState().getMetrics("openai").totalRequests).toBe(0)
+  })
+
+  it("drops a figure the runtime computed for somebody else's model", () => {
+    begin({ costAuthority: false }).succeeded({ totalCostUsd: 1.23 })
+    expect(useHealthMetricsStore.getState().getMetrics("openai").totalCost).toBe(0)
   })
 })

@@ -310,6 +310,7 @@ jest.mock("@/lib/router-fusion/routing/llm-classifier", () => {
   }
 })
 
+import { DEFAULT_AUTO_ROUTING } from "@cognia/provider-types/auto-router"
 import {
   resolveAccountEnv,
   resolveAccountId,
@@ -342,9 +343,7 @@ function makeSession(p: Partial<ChatSession> = {}): ChatSession {
 
 const routingConfig = {
   strategy: "quality",
-  allowPerRequestOverride: true,
   providerConstraints: [],
-  requestTimeoutMs: 30000,
   maxFallbackAttempts: 3,
 }
 
@@ -535,13 +534,36 @@ describe("resolveSendOptions — Router + Fusion on", () => {
     expect(preparedChatRoute(direct.routerFusion!.runId)?.sessionId).toBe("s1")
   })
 
-  it("leaves a turn on a plan's quota unledgered and without a notice", async () => {
+  it("books a turn that the saved key pays, though a Claude account is signed in", async () => {
     ;(resolveAccountEnv as jest.Mock).mockResolvedValue({ CLAUDE_CODE_OAUTH_TOKEN: "oat" })
-    const opts = await send({ appSettings: appSettings(ON), routerFusionSurface: "chat" })
-    expect(opts.model).toBe("claude-opus-4-8")
+    const opts = await send({
+      appSettings: appSettings(ON, { providerSettings: { anthropic: { apiKey: "sk-ant" } } }),
+      routerFusionSurface: "chat",
+    })
+    expect(opts.providerCredentials?.apiKey).toBe("sk-ant")
+    expect(opts.ledger).toMatchObject({ deploymentId: "anthropic::claude-opus-4-8" })
+  })
+
+  it("leaves a turn on a plan's quota unledgered and without a notice", async () => {
+    mResolveCodexVaultCredential.mockResolvedValue({
+      apiKey: "chatgpt",
+      baseURL: "https://chatgpt.com/backend-api/codex",
+      plan: true,
+    })
+    const opts = await send({
+      appSettings: appSettings(ON, {
+        defaultProvider: "codex",
+        defaultModel: "gpt-6.1-sol",
+        modelMappings: [],
+      }),
+      routerFusionSurface: "chat",
+    })
+    expect(opts.providerCredentials).toMatchObject({ apiKey: "chatgpt", plan: true })
     expect(opts.ledger).toBeUndefined()
     expect(opts.routerFusion).toBeUndefined()
     expect(opts.routerFusionBypass).toBeUndefined()
+    // Its retry and its fallback are still routed, on what this turn was routed on.
+    expect(opts.routerFusionRouting).toMatchObject({ promptText: expect.any(String) })
   })
 
   it("keeps the image of a routed turn in its routing inputs", async () => {
@@ -663,6 +685,32 @@ describe("resolveSendOptions — Router + Fusion on", () => {
     expect(opts.routerFusionRouting?.promptText).toBe("What is the capital of France?")
   })
 
+  it.each([
+    ["there are no tiers", []],
+    ["no tier has a provider here", [{ providerId: "removed", modelId: "x" }]],
+  ])("runs what ordinary Auto picks when %s", async (_, providers) => {
+    const settings = (routerFusion?: unknown) =>
+      appSettings(routerFusion, {
+        defaultModel: undefined,
+        providerSettings: { anthropic: { enabled: true, apiKey: "sk-ant-test" } },
+        autoRouting: { enabled: true, defaultSelection: "auto" },
+        modelMappings: providers.length
+          ? [{ id: "m", alias: "fast", providers, distribution: "priority", enabled: true }]
+          : [],
+      })
+    const ordinary = await send({ appSettings: settings() })
+    const opts = await send({ appSettings: settings(ON), routerFusionSurface: "chat" })
+    expect(ordinary.model).toBeTruthy()
+    expect(opts.model).toBe(ordinary.model)
+    expect(opts.routerFusion).toMatchObject({
+      mode: "direct",
+      deploymentId: `anthropic::${ordinary.model}`,
+    })
+    expect(opts.ledger?.runId).toBe(opts.routerFusion?.runId)
+    expect(opts.routerFusionBypass).toBeUndefined()
+    expect(getBreakerSnapshot("chat").consecutiveFaults).toBe(0)
+  })
+
   it("[ACC:ISO-04] refuses a provider-default model the router cannot place", async () => {
     const settings = appSettings(ON, {
       defaultModel: undefined,
@@ -670,9 +718,12 @@ describe("resolveSendOptions — Router + Fusion on", () => {
         anthropic: { enabled: true, apiKey: "sk-ant-test", defaultModel: "claude-opus-4-8" },
       },
     })
-    // The provider's circuit is open: its default model resolves, but routing
-    // has no deployment for it, and the turn must not go out anyway.
-    setProviderRoutingRuntimeAdapters({ isCircuitBreakerAvailable: (id) => id !== "anthropic" })
+    // The model's circuit is open: it resolves as the provider's default, but
+    // routing has no deployment for it, and the turn must not go out anyway.
+    setProviderRoutingRuntimeAdapters({
+      getDeploymentCircuitBreakerState: (key) =>
+        key.startsWith("anthropic::") ? "open" : "closed",
+    })
     try {
       const refusal = await send({ appSettings: settings, routerFusionSurface: "chat" }).catch(
         (error) => error
@@ -680,7 +731,11 @@ describe("resolveSendOptions — Router + Fusion on", () => {
       expect(refusal).toBeInstanceOf(RouterFusionRefusalError)
       expect(refusal).toMatchObject({
         code: "ROUTE_NO_SOLUTION",
-        details: { reasons: ["NO_CANDIDATES:anthropic::claude-opus-4-8"] },
+        details: {
+          reasons: expect.arrayContaining([
+            "direct_baseline:solver:anthropic::claude-opus-4-8:DEPLOYMENT_UNAVAILABLE",
+          ]),
+        },
       })
     } finally {
       resetProviderRoutingRuntimeAdaptersForTesting()
@@ -708,6 +763,7 @@ function capable(id: string) {
     supportsTools: true,
     supportsStructuredOutput: true,
     supportsStreaming: true,
+    supportsVision: true,
   }
 }
 
@@ -725,7 +781,8 @@ function tieredSettings(routerFusion: Record<string, unknown>): AppSettings {
   })
   return appSettings(routerFusion, {
     defaultProvider: "openai",
-    defaultModel: "auto",
+    defaultModel: undefined,
+    autoRouting: { ...DEFAULT_AUTO_ROUTING, enabled: true, defaultSelection: "auto" },
     // What discovery reported for each model: a panel's roles need tools and
     // structured output, and unknown capabilities count as unsupported.
     providerSettings: {
@@ -1198,5 +1255,373 @@ describe("resolveSendOptions — the LLM classifier (D18, B5)", () => {
     })
     expect(mockClassifier.begins).toHaveLength(0)
     expect(mockClassifier.prompts).toHaveLength(0)
+  })
+
+  it.each(["advisor", "plan_execute"] as const)(
+    "applies provider data policies before resolving %s role credentials",
+    async (mode) => {
+      useChatFusionModeStore.getState().setMode("s1", mode)
+      const settings = tieredSettings({ enabled: true, surfaces: { chat: false } })
+      const resolveRole = async (autoRouting: Record<string, unknown>) => {
+        const opts = await send({
+          appSettings: appSettings(ON, {
+            ...settings,
+            defaultProvider: "ollama",
+            defaultModel: "llama3.2",
+            providerSettings: {
+              ...settings.providerSettings,
+              ollama: { enabled: true, baseURL: "http://localhost:11434" },
+            },
+            autoRouting,
+          }),
+          routerFusionSurface: "chat",
+        })
+        return opts.fusionCollaboration
+      }
+      const strong = mode === "advisor" ? "advisor" : "planner"
+      expect(await resolveRole({})).toMatchObject({
+        [strong]: { providerId: "openai", model: "gpt-5" },
+        executor: { providerId: "openai", model: "gpt-5-mini" },
+      })
+      for (const policy of [
+        { dataPolicy: { locality: "local-only" } },
+        { dataPolicy: { allowedProviderIds: ["ollama"] } },
+        // The policy names no provider at all. The turn's own is still the user's.
+        { dataPolicy: { allowedProviderIds: [] } },
+        { dataPolicy: { excludedProviderIds: ["openai", "anthropic"] } },
+        { excludedProviders: ["openai", "anthropic"] },
+      ]) {
+        const roles = await resolveRole(policy)
+        const local = { providerId: "ollama", model: "llama3.2" }
+        expect(roles).toMatchObject({ [strong]: local, executor: local })
+        expect(JSON.stringify(roles)).not.toContain("apiKey")
+      }
+    }
+  )
+
+  describe("the roles of an Advisor turn", () => {
+    const COLLAB = { enabled: true, surfaces: { chat: false } }
+    const tier = (alias: string, providerId: string, modelId: string) => ({
+      id: `m-${alias}`,
+      alias,
+      providers: [{ providerId, modelId }],
+      distribution: "priority",
+      enabled: true,
+      isDefault: false,
+      createdAt: 0,
+      updatedAt: 1,
+    })
+    const relay = (id: string, extra: Record<string, unknown> = {}) => ({
+      id,
+      providerId: id,
+      isCustom: true,
+      name: id,
+      customName: id,
+      apiProtocol: "openai",
+      enabled: true,
+      apiKey: "not-a-key",
+      baseURL: `https://${id}.example.com/v1`,
+      defaultModel: `${id}-model`,
+      customModels: [`${id}-model`],
+      customHeaders: { "x-tenant": id },
+      ...extra,
+    })
+    const rolesOf = async (settings: Record<string, unknown>) => {
+      useChatFusionModeStore.getState().setMode("s1", "advisor")
+      const opts = await send({
+        appSettings: appSettings(COLLAB, {
+          defaultProvider: "home",
+          defaultModel: "home-model",
+          customProviders: [relay("home", { baseURL: "http://127.0.0.1:1234/v1" })],
+          ...settings,
+        }),
+        routerFusionSurface: "chat",
+      })
+      return opts.fusionCollaboration
+    }
+    const own = { providerId: "home", model: "home-model" }
+
+    it("go by the address of a provider, not by its name", async () => {
+      const roles = await rolesOf({
+        autoRouting: { dataPolicy: { locality: "local-only" } },
+        providerSettings: {
+          ollama: { enabled: true, apiKey: "not-a-key", baseURL: "https://gpu.rented.example.com" },
+        },
+        modelMappings: [tier("powerful", "ollama", "llama3.2"), tier("fast", "ollama", "llama3.2")],
+      })
+      expect(roles).toMatchObject({ advisor: own, executor: own })
+    })
+
+    it("may use another model of the provider the user chose for the turn", async () => {
+      const roles = await rolesOf({
+        autoRouting: { excludedProviders: ["home"] },
+        customProviders: [relay("home", { customModels: ["home-model", "home-large"] })],
+        modelMappings: [tier("powerful", "home", "home-large"), tier("fast", "home", "home-model")],
+      })
+      expect(roles).toMatchObject({
+        advisor: { providerId: "home", model: "home-large" },
+        executor: own,
+      })
+    })
+
+    it("never get a model Auto may not pick", async () => {
+      const settings = (other: Record<string, unknown>) => ({
+        customProviders: [relay("home"), relay("other", other)],
+        modelMappings: [
+          tier("powerful", "other", "other-large"),
+          tier("fast", "home", "home-model"),
+        ],
+      })
+      expect(await rolesOf(settings({ customModels: ["other-large"] }))).toMatchObject({
+        advisor: { providerId: "other", model: "other-large" },
+      })
+      expect(await rolesOf(settings({ enabledModels: ["other-model"] }))).toMatchObject({
+        advisor: own,
+      })
+      expect(
+        await rolesOf(
+          settings({ customModels: ["other-large"], autoExcludedModels: ["other-large"] })
+        )
+      ).toMatchObject({ advisor: own })
+    })
+
+    it("carry the headers of their provider, and so does the summary model", async () => {
+      useChatFusionModeStore.getState().setMode("s1", "advisor")
+      const opts = await send({
+        appSettings: appSettings(COLLAB, {
+          defaultProvider: "home",
+          defaultModel: "home-model",
+          customProviders: [relay("home"), relay("other")],
+          modelMappings: [
+            tier("powerful", "other", "other-model"),
+            tier("fast", "home", "home-model"),
+          ],
+          compaction: {
+            enabled: true,
+            compressionModel: { provider: "other", model: "other-model" },
+          },
+        }),
+        routerFusionSurface: "chat",
+      })
+      const headers = { "x-tenant": "other" }
+      expect(opts.fusionCollaboration?.advisor?.credentials).toMatchObject({ headers })
+      expect(opts.compaction?.summary?.credentials).toMatchObject({ headers })
+    })
+
+    it("may run on Bedrock, which signs with its own credentials", async () => {
+      const roles = await rolesOf({
+        providerSettings: {
+          bedrock: {
+            providerId: "bedrock",
+            enabled: true,
+            bedrock: {
+              authMode: "iam",
+              region: "us-east-1",
+              accessKeyId: "not-an-id",
+              secretAccessKey: "not-a-secret",
+            },
+          },
+        },
+        modelMappings: [
+          tier("powerful", "bedrock", "anthropic.claude-sonnet-5-v1:0"),
+          tier("fast", "home", "home-model"),
+        ],
+      })
+      expect(roles?.advisor).toMatchObject({
+        providerId: "bedrock",
+        protocol: "bedrock",
+        credentials: {
+          bedrockAuthMode: "iam",
+          region: "us-east-1",
+          accessKeyId: "not-an-id",
+          secretAccessKey: "not-a-secret",
+        },
+      })
+    })
+  })
+
+  it("stamps fusionCollaboration for Advisor and Plan-Execute on Cognia's AI SDK loop without hijacking into buffered Cascade/Panel", async () => {
+    useChatFusionModeStore.getState().setMode("s1", "advisor")
+    const advisorOpts = await send({
+      appSettings: tieredSettings(ON),
+      routerFusionSurface: "chat",
+      routingContextHint: { promptText: "Fix the search box race condition in store.ts" },
+    })
+    expect(advisorOpts.routerFusionRun).toBeUndefined()
+    expect(advisorOpts.fusionCollaboration).toMatchObject({
+      mode: "advisor",
+      maxConsultations: 3,
+      executor: { providerId: "openai", model: "gpt-5-mini" },
+      advisor: { providerId: "openai", model: "gpt-5" },
+    })
+
+    useChatFusionModeStore.getState().setMode("s1", "plan_execute")
+    const planExecOpts = await send({
+      appSettings: tieredSettings(ON),
+      routerFusionSurface: "chat",
+      routingContextHint: { promptText: "Fix the search box race condition in store.ts" },
+    })
+    expect(planExecOpts.routerFusionRun).toBeUndefined()
+    expect(planExecOpts.fusionCollaboration).toMatchObject({
+      mode: "plan_execute",
+      maxExecutorStepsPerSegment: 15,
+      maxReplanCycles: 3,
+      planner: { providerId: "openai", model: "gpt-5" },
+      executor: { providerId: "openai", model: "gpt-5-mini" },
+    })
+
+    // Cross-provider alias pointing to a disabled/unconfigured provider falls
+    // back to the turn's authenticated primary deployment instead of leaking an
+    // unauthenticated foreign providerId.
+    const baseSettings = tieredSettings(ON)
+    const disabledCrossProvider = {
+      ...baseSettings,
+      autoRouting: undefined,
+      defaultModel: "gpt-5",
+      providerSettings: {
+        ...baseSettings.providerSettings,
+        anthropic: {
+          providerId: "anthropic",
+          defaultModel: "claude-opus-missing",
+          enabled: false,
+          apiKey: "",
+          discoveredModels: [],
+        },
+      },
+      modelMappings: [
+        {
+          id: "m-powerful",
+          alias: "powerful",
+          providers: [{ providerId: "anthropic", modelId: "claude-opus-missing" }],
+          distribution: "priority" as const,
+          enabled: true,
+          isDefault: true,
+          createdAt: 0,
+          updatedAt: 0,
+        },
+        {
+          id: "m-fast",
+          alias: "fast",
+          providers: [{ providerId: "openai", modelId: "gpt-5-mini" }],
+          distribution: "priority" as const,
+          enabled: true,
+          isDefault: true,
+          createdAt: 0,
+          updatedAt: 0,
+        },
+      ],
+    }
+    const safeFallbackOpts = await send({
+      appSettings: disabledCrossProvider,
+      routerFusionSurface: "chat",
+      routingContextHint: { promptText: "Fix race condition" },
+    })
+    expect(safeFallbackOpts.fusionCollaboration?.planner).toEqual({
+      providerId: "openai",
+      model: "gpt-5",
+    })
+    expect(safeFallbackOpts.fusionCollaboration?.executor).toEqual({
+      providerId: "openai",
+      model: "gpt-5-mini",
+    })
+
+    // workflow-editor sessions never receive fusionCollaboration.
+    const wfOpts = await send({
+      appSettings: tieredSettings(ON),
+      session: {
+        id: "s1",
+        title: "wf",
+        kind: "workflow-editor",
+        createdAt: 1,
+        updatedAt: 1,
+      } as never,
+      routerFusionSurface: "chat",
+      routingContextHint: { promptText: "Edit workflow" },
+    })
+    expect(wfOpts.fusionCollaboration).toBeUndefined()
+
+    // Anthropic default engine (`claude-agent-sdk`) never receives AI SDK fusionCollaboration.
+    const anthropicClaudeSdkOpts = await send({
+      engine: undefined,
+      appSettings: {
+        ...tieredSettings(ON),
+        autoRouting: undefined,
+        defaultProvider: "anthropic",
+        defaultModel: "claude-sonnet-5",
+      },
+      routerFusionSurface: "chat",
+      routingContextHint: { promptText: "Fix race condition" },
+    })
+    expect(anthropicClaudeSdkOpts.fusionCollaboration).toBeUndefined()
+
+    // Tripped chat surface refuses explicit Advisor/Plan-Execute cleanly.
+    await expect(
+      send({
+        appSettings: tieredSettings({
+          ...ON,
+          trippedSurfaces: { chat: { trippedAt: 1, reason: "db_unavailable" } },
+        }),
+        routerFusionSurface: "chat",
+        routingContextHint: { promptText: "Fix race condition" },
+      })
+    ).rejects.toThrow()
+
+    // Explicit Plan-Execute still works when automatic chat routing (`surfaces.chat`) is off,
+    // and honors `parameterDefaults` on model mappings.
+    const chatOffWithDefaults = {
+      ...tieredSettings({ enabled: true, surfaces: { chat: false } }),
+      defaultModel: "gpt-5",
+      modelMappings: [
+        {
+          id: "m-powerful",
+          alias: "powerful",
+          providers: [{ providerId: "openai", modelId: "gpt-5" }],
+          distribution: "priority" as const,
+          parameterDefaults: { temperature: 0.2, maxTokens: 4096 },
+          enabled: true,
+          isDefault: true,
+          createdAt: 0,
+          updatedAt: 0,
+        },
+        {
+          id: "m-fast",
+          alias: "fast",
+          providers: [{ providerId: "openai", modelId: "gpt-5-mini" }],
+          distribution: "priority" as const,
+          enabled: true,
+          isDefault: true,
+          createdAt: 0,
+          updatedAt: 0,
+        },
+      ],
+    }
+    const explicitChatOff = await send({
+      appSettings: chatOffWithDefaults,
+      routerFusionSurface: "chat",
+      routingContextHint: { promptText: "Fix race condition" },
+    })
+    expect(explicitChatOff.fusionCollaboration).toMatchObject({
+      mode: "plan_execute",
+      planner: {
+        providerId: "openai",
+        model: "gpt-5",
+        modelParams: { temperature: 0.2 },
+        maxOutputTokens: 4096,
+      },
+      executor: { providerId: "openai", model: "gpt-5-mini" },
+    })
+
+    // Auto mode with unextracted PDF attachment falls back cleanly to direct (no fusion run!).
+    useChatFusionModeStore.getState().setMode("s1", "auto")
+    const autoWithUnreadablePdf = await send({
+      appSettings: tieredSettings({ ...ON, approvedRuleRows: ["panel_research"] }),
+      routerFusionSurface: "chat",
+      routingContextHint: {
+        promptText: "Compare the 2024 and 2025 steel tariffs and cite sources.",
+        attachmentKinds: ["document"],
+        unreadableAttachmentLabels: ["tariffs-scan.pdf"],
+      },
+    })
+    expect(autoWithUnreadablePdf.routerFusionRun).toBeUndefined()
   })
 })

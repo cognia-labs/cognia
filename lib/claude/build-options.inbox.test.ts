@@ -38,8 +38,12 @@ const FIXED_NOW = Date.UTC(2026, 4, 15, 22, 30, 0) // 2026-05-15 22:30:00Z
 
 describe("resolveSendOptions — inbox suppression gate", () => {
   beforeEach(() => {
-    jest.useFakeTimers()
-    jest.setSystemTime(FIXED_NOW)
+    // Only the clock is of interest. The resolver reads IndexedDB, which
+    // answers on these queues and never does while they are faked.
+    jest.useFakeTimers({
+      now: FIXED_NOW,
+      doNotFake: ["nextTick", "queueMicrotask", "setImmediate", "setTimeout"],
+    })
   })
 
   afterEach(() => {
@@ -190,12 +194,17 @@ describe("resolveSendOptions — IM A2UI tri-state", () => {
     }
   }
 
+  // A turn with no whitelist already offers every tool and lists none, so the
+  // switch only shows in `allowedTools` once the agent narrows its tools.
+  const character = { id: "c1", name: "Bot", allowedTools: ["Read"] } as never
+
   const a2uiToolsIn = (opts: Awaited<ReturnType<typeof resolveSendOptions>>) =>
     (opts.allowedTools ?? []).some((tool) => tool.toLowerCase().includes("a2ui"))
 
   it("still turns A2UI on for a channel that supports it and says nothing", async () => {
     const opts = await resolveSendOptions({
       session: { id: "s1", platformBinding: PLATFORM_BINDING } as never,
+      character,
       platformBinding: PLATFORM_BINDING,
       imAdapterRow: imAdapterRow() as never,
     })
@@ -205,6 +214,7 @@ describe("resolveSendOptions — IM A2UI tri-state", () => {
   it("lets a bot opt out of interactive cards entirely", async () => {
     const opts = await resolveSendOptions({
       session: { id: "s1", platformBinding: PLATFORM_BINDING } as never,
+      character,
       platformBinding: PLATFORM_BINDING,
       imAdapterRow: imAdapterRow({ a2uiEnabled: false }) as never,
     })
@@ -218,6 +228,7 @@ describe("resolveSendOptions — IM A2UI tri-state", () => {
   it("lets one conversation opt back in over a bot that opted out", async () => {
     const opts = await resolveSendOptions({
       session: { id: "s1", platformBinding: PLATFORM_BINDING } as never,
+      character,
       platformBinding: PLATFORM_BINDING,
       imAdapterRow: imAdapterRow({ a2uiEnabled: false }) as never,
       imOverrideRow: { a2uiEnabled: true } as never,
@@ -228,6 +239,7 @@ describe("resolveSendOptions — IM A2UI tri-state", () => {
   it("lets one conversation opt out of a bot that leaves it to the channel", async () => {
     const opts = await resolveSendOptions({
       session: { id: "s1", platformBinding: PLATFORM_BINDING } as never,
+      character,
       platformBinding: PLATFORM_BINDING,
       imAdapterRow: imAdapterRow() as never,
       imOverrideRow: { a2uiEnabled: false } as never,
