@@ -7,6 +7,9 @@ import {
   resolveInboundVoiceTranscriptionTarget,
 } from "./inbound-voice"
 
+/** The two local engines this file sends audio to; everything else is a cloud provider. */
+const isLocal = (id: string) => ["localai", "vllm", "ollama"].includes(id)
+
 describe("inbound voice fallback transcription (PG6)", () => {
   const sampleB64 = Buffer.from("fake-audio-bytes").toString("base64")
 
@@ -99,6 +102,7 @@ describe("inbound voice fallback transcription (PG6)", () => {
 
   it("blocks cloud transcription under local_extract_only policy", async () => {
     const target = resolveInboundVoiceTranscriptionTarget({
+      isLocal,
       mediaModelPolicy: "local_extract_only",
       preferredProviderId: "openai",
     })
@@ -120,6 +124,7 @@ describe("inbound voice fallback transcription (PG6)", () => {
 
   it("transcodes SILK to WAV, calls transcription.create, sets transcript, and meters usage when granted", async () => {
     const target = resolveInboundVoiceTranscriptionTarget({
+      isLocal,
       mediaModelPolicy: "allow_cloud_binary",
       preferredProviderId: "openai",
       grantedProviders: ["openai"],
@@ -217,6 +222,7 @@ describe("inbound voice fallback transcription (PG6)", () => {
   it("resolves transcription-capable local providers under local_extract_only policy (PG6)", () => {
     expect(
       resolveInboundVoiceTranscriptionTarget({
+        isLocal,
         mediaModelPolicy: "local_extract_only",
         preferredProviderId: "localai",
         preferredModelId: "whisper-large-v3",
@@ -229,6 +235,7 @@ describe("inbound voice fallback transcription (PG6)", () => {
 
     expect(
       resolveInboundVoiceTranscriptionTarget({
+        isLocal,
         mediaModelPolicy: "local_extract_only",
         preferredProviderId: "vllm",
       })
@@ -241,6 +248,7 @@ describe("inbound voice fallback transcription (PG6)", () => {
     // Local providers without a transcription endpoint are skipped honestly.
     expect(
       resolveInboundVoiceTranscriptionTarget({
+        isLocal,
         mediaModelPolicy: "local_extract_only",
         preferredProviderId: "ollama",
       })
@@ -251,8 +259,16 @@ describe("inbound voice fallback transcription (PG6)", () => {
 it("skips providers without a file transcription adapter even if explicitly preferred", () => {
   expect(
     resolveInboundVoiceTranscriptionTarget({
+      isLocal,
       mediaModelPolicy: "allow_cloud_binary",
       preferredProviderId: "fireworks",
     })
+  ).toBeNull()
+})
+
+it("treats a local engine at a remote address as a cloud provider", () => {
+  const options = { preferredProviderId: "localai", isLocal: () => false }
+  expect(
+    resolveInboundVoiceTranscriptionTarget({ ...options, mediaModelPolicy: "local_extract_only" })
   ).toBeNull()
 })

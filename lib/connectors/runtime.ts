@@ -330,6 +330,7 @@ export async function resolveRecoveryExecutionSpec(
     const minted = await mintSessionRouteTicket({
       sessionId,
       executionFingerprint: resolution.spec.executionFingerprint,
+      providerId: sendOptions.provider,
       model: sendOptions.model ?? resolution.spec.modelBindings.primary,
       routePolicy: resolution.spec.route.routePolicy,
     })
@@ -1546,6 +1547,7 @@ async function resolveInboundSendOptions(params: {
 }): Promise<{
   sendOptions: Awaited<ReturnType<typeof resolveSendOptions>>
   appSettings: AppSettings | undefined
+  character: Character | undefined
   runTitle: string
   workspaceRoot?: string
   twinId?: string
@@ -1728,6 +1730,7 @@ async function resolveInboundSendOptions(params: {
   return {
     sendOptions,
     appSettings,
+    character,
     runTitle: character?.name?.trim() || "Agent run",
     ...(character?.twinId && twinHandshake ? { twinId: character.twinId } : {}),
     ...(workspaceRoot ? { workspaceRoot } : {}),
@@ -2685,38 +2688,42 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
           // grounding. `emitTrace: true` mints the connector root span, ended on
           // the capture-error / success branches below.
           const { projectImComposition } = await import("./composition/im-composition-selection")
-          const { sendOptions, appSettings, runTitle, workspaceRoot, mutedScope, twinId } =
-            await resolveInboundSendOptions({
-              event,
-              // A member starts fresh: the conversation's native session (and
-              // any branch seed it was started from) belongs to whoever
-              // answered before, and the transcript carries the room instead.
-              session: member
-                ? {
-                    ...session,
-                    engineSession: memberEngineSession(
-                      session.engineSession,
-                      previousRecoveryAnchor
-                    ),
-                    branchSeed: undefined,
-                  }
-                : session,
-              resolved: member
-                ? { ...effectiveResolved, characterId: member.step.character.id }
-                : effectiveResolved,
-              override,
-              adapterRow,
-              emitTrace: true,
-              executionIdentity,
-              personalExecutionRunId: executionRunId,
-              permissionCeiling: member?.permissionCeiling ?? permissionCeiling,
-              // A ChatSession carries no `agentModeId` of its own (that field
-              // lives on SystemPromptPreset), so the preset stays Standard here
-              // rather than borrowing the desktop's localStorage default — which
-              // is the very coupling this seam exists to remove. The axes below
-              // it all come from this conversation's Dexie config.
-              compositionSelection: projectImComposition({ effective: effectiveConfig }).selection,
-            })
+          const {
+            sendOptions,
+            appSettings,
+            character,
+            runTitle,
+            workspaceRoot,
+            mutedScope,
+            twinId,
+          } = await resolveInboundSendOptions({
+            event,
+            // A member starts fresh: the conversation's native session (and
+            // any branch seed it was started from) belongs to whoever
+            // answered before, and the transcript carries the room instead.
+            session: member
+              ? {
+                  ...session,
+                  engineSession: memberEngineSession(session.engineSession, previousRecoveryAnchor),
+                  branchSeed: undefined,
+                }
+              : session,
+            resolved: member
+              ? { ...effectiveResolved, characterId: member.step.character.id }
+              : effectiveResolved,
+            override,
+            adapterRow,
+            emitTrace: true,
+            executionIdentity,
+            personalExecutionRunId: executionRunId,
+            permissionCeiling: member?.permissionCeiling ?? permissionCeiling,
+            // A ChatSession carries no `agentModeId` of its own (that field
+            // lives on SystemPromptPreset), so the preset stays Standard here
+            // rather than borrowing the desktop's localStorage default — which
+            // is the very coupling this seam exists to remove. The axes below
+            // it all come from this conversation's Dexie config.
+            compositionSelection: projectImComposition({ effective: effectiveConfig }).selection,
+          })
 
           // The room's part of the prompt: a member's step section, or a plain
           // group's instructions. It rides the system-prompt tail, which the
@@ -2927,6 +2934,8 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             restoredPermissions: previousRecoveryAnchor?.restoredPermissions,
             partialOutput: previousRecoveryAnchor?.partialOutput,
           })
+          // The options of the attempt that runs. A routing fallback replaces them.
+          let attemptOptions = sendOptions
           // Wall-clock turn start — also the result-card footer's elapsed base.
           const turnStartedAt = Date.now()
           await runProducer.start(turnStartedAt, {
@@ -2972,7 +2981,9 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                   conversationKey: event.conversationKey,
                   sessionId: session.id,
                   executionRunId,
-                  provider: sendOptions.provider ?? "anthropic",
+                  get provider() {
+                    return attemptOptions.provider ?? "anthropic"
+                  },
                   injectionProtection: sendOptions.contentSafety?.injectionProtection !== false,
                   canSteer: async (inboundEvent) => {
                     if (runController.signal.aborted) return false
@@ -3046,7 +3057,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                     if (currentTargetKey !== initialTargetKey) return false
                     // Re-verify binary media authorization against the actual
                     // provider of the live turn being steered.
-                    const activeProvider = sendOptions.provider ?? "anthropic"
+                    const activeProvider = attemptOptions.provider ?? "anthropic"
                     const steerMediaPolicy = resolveMediaModelPolicy({
                       adapter: currentAdapter,
                       override: currentOverride,
@@ -3160,12 +3171,18 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             conversationKey?: string
             inboundFileInputs?: readonly import("@/types/execution/file-handoff").FileHandoffItem[]
             executionRunId?: string
+            character?: Character
+            onAttempt?: (options: typeof sendOptions) => void
           } = {
             // Connector context for the injected PII gate (`safeSendPrompt`) and
             // its usage telemetry; ignored by the raw capture wrapper.
             adapterId: event.adapterId,
             conversationKey: event.conversationKey,
             executionRunId,
+            character,
+            onAttempt: (options) => {
+              attemptOptions = options
+            },
             timeoutMs: CONNECTOR_TURN_TIMEOUT_MS,
             idleTimeoutMs: CONNECTOR_TURN_IDLE_TIMEOUT_MS,
             pauseTimeoutWhileAwaitingPermission: true,
@@ -3214,18 +3231,14 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
               return attributeConnectorDecision(executionRunId, request.requestId, decision)
             },
             onSdkSessionId: (sdkSessionId) => {
+              const engine = sidecarEngineOfOptions(attemptOptions)
               recoveryAnchor = { ...recoveryAnchor, sdkSessionId }
               recoveryMetadataTail = recoveryMetadataTail
                 .catch(() => undefined)
                 .then(async () => {
                   // A member's native session is its step's alone: only its
                   // recovery anchor keeps it, for continuing that step.
-                  if (!member)
-                    await recordSidecarConversation(
-                      session.id,
-                      sidecarEngineOfOptions(sendOptions),
-                      sdkSessionId
-                    )
+                  if (!member) await recordSidecarConversation(session.id, engine, sdkSessionId)
                   await runEventJournal.append(
                     executionRunId,
                     semanticRunEvent("resource.changed", {
@@ -3644,7 +3657,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
           if (captured.sdkSessionId && !member) {
             await recordSidecarConversation(
               session.id,
-              sidecarEngineOfOptions(sendOptions),
+              sidecarEngineOfOptions(attemptOptions),
               captured.sdkSessionId
             ).catch(() => undefined)
           }
@@ -4052,9 +4065,9 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
           // skipped (suppressed turns).
           if (sendOptions.spanId) {
             const u = captured.usage
-            const ownsAccounting = !sendOptions.provider
+            const ownsAccounting = !attemptOptions.provider
             endSpan(sendOptions.spanId, {
-              responseModel: sendOptions.model,
+              responseModel: attemptOptions.model,
               ...(ownsAccounting && typeof u?.totalCostUsd === "number"
                 ? { costUsdEstimate: u.totalCostUsd }
                 : {}),

@@ -615,8 +615,9 @@ describe("resolveRecoveryExecutionSpec", () => {
       )
     ).rejects.toThrow("recovery_gateway_ticket_remint_failed")
     expect(mockMintSessionRouteTicket).toHaveBeenCalledWith(
-      expect.objectContaining({ sessionId: "session-1" })
+      expect.objectContaining({ sessionId: "session-1", providerId: sendOptions.provider })
     )
+    expect(sendOptions.provider).toBeTruthy()
 
     mockMintSessionRouteTicket.mockClear()
     const provisionalDirect = {
@@ -2305,6 +2306,31 @@ describe("installRuntime — ai-run (live-activity card wiring)", () => {
     )
     expect(await getDb().executionRunBindings.where("runId").equals(run!.id).count()).toBe(1)
     expect(mockWaitForExecutionRunPresentationFreeze).toHaveBeenCalledWith(run!.id)
+  })
+
+  it("keeps the conversation under the engine of the model that answered", async () => {
+    ;(DEFAULT_RUN_AND_CAPTURE as jest.Mock).mockImplementationOnce(
+      async (_sessionId, _prompt, sendOptions, cap) => {
+        cap?.onAttempt?.(sendOptions)
+        expect(sendOptions.execution.runtimeAdapter).toBe("ai-sdk")
+        cap?.onAttempt?.({
+          ...sendOptions,
+          provider: "anthropic",
+          execution: { ...sendOptions.execution, runtimeAdapter: "claude-agent-sdk" },
+        })
+        await cap?.onSdkSessionId?.("conversation-of-claude")
+        return { text: "hi", messageId: "m1", sdkSessionId: "conversation-of-claude" }
+      }
+    )
+    const conversationKey = "telegram:adapter_1:chat_fallback_engine"
+    await callHandler(makeEvent({ conversationKey }), "ai-run")
+    const session = await getDb()
+      .sessions.filter((row) => row.platformBinding?.conversationKey === conversationKey)
+      .first()
+    expect(session?.engineSession).toMatchObject({
+      engine: "claude-agent-sdk",
+      nativeId: "conversation-of-claude",
+    })
   })
 
   it("journals a versioned recovery anchor and persists the captured SDK session", async () => {

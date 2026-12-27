@@ -502,6 +502,19 @@ describe("session layer", () => {
     expect(result.model).toMatchObject({ effective: "session-model", source: "session" })
   })
 
+  it("does not name Auto while it is off: the next level that names a model decides", () => {
+    const resolve = (autoIsOff: boolean) =>
+      resolveImEffectiveConfig({
+        adapter: { ...adapter, defaultProvider: "openai", defaultModel: "gpt-4o" },
+        override: { modelOverride: "auto" } as ConversationOverrideRow,
+        rule: null,
+        system: { mode: "auto" },
+        autoIsOff,
+      }).model
+    expect(resolve(false)).toMatchObject({ effective: "auto", source: "conversation-override" })
+    expect(resolve(true)).toMatchObject({ effective: "gpt-4o", source: "adapter-default" })
+  })
+
   it("still lets a conversation override beat the session", () => {
     const result = resolveImEffectiveConfig({
       adapter: { ...adapter, defaultModel: "bot-default" },
@@ -515,6 +528,35 @@ describe("session layer", () => {
       source: "conversation-override",
     })
   })
+
+  it.each([
+    [
+      { modelOverride: "work" },
+      {},
+      [undefined, "system-default"],
+      ["work", "conversation-override"],
+    ],
+    [{}, { model: "work" }, [undefined, "system-default"], ["work", "session"]],
+    [
+      { providerOverride: "openai" },
+      { model: "claude", providerOverride: "anthropic" },
+      ["openai", "conversation-override"],
+      [undefined, "system-default"],
+    ],
+  ])(
+    "never pairs a level's half with another level's: %j over %j",
+    (own, session, provider, model) => {
+      const result = resolveImEffectiveConfig({
+        adapter: { ...adapter, defaultModel: "bot-default", defaultProvider: "anthropic" },
+        override: override(own),
+        rule: null,
+        system: { mode: "auto" },
+        session,
+      })
+      expect([result.provider.effective, result.provider.source]).toEqual(provider)
+      expect([result.model.effective, result.model.source]).toEqual(model)
+    }
+  )
 
   it("keeps today's answer when no session is passed", () => {
     const result = resolveImEffectiveConfig({

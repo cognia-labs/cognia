@@ -27,10 +27,11 @@ import {
   type RunAndCaptureOptions,
   type RunAndCaptureResult,
 } from "@/lib/ai/agent/execution/capture-types"
-import type { SendContent, SendOptions } from "@cognia/agent-config-types"
+import type { Character, SendContent, SendOptions } from "@cognia/agent-config-types"
+import { ProviderResolutionError } from "@/lib/ai/provider-resolution-error"
 import { appendAudit } from "@/lib/connectors/audit"
-import { recordProviderOutcome } from "@/lib/claude/provider-telemetry"
 import { recordConnectorUsage, swallowUsageWrite } from "@/lib/db/session-usage"
+import type { UsageInfo } from "@/lib/chat/sdk-message-adapter"
 import { claimTurnUsage, trackCaptureUsage } from "@/lib/usage/claimed-turn-usage"
 import { groundSendOptionsAnswer } from "@/lib/rag/chat-grounding"
 import {
@@ -38,11 +39,14 @@ import {
   ensureSessionScratchWorkspaceBundle,
 } from "@/lib/task-workspace/client"
 import { isHeadlessHost } from "@/lib/platform/detect"
+import { resolveCharacterById } from "@/lib/db/characters"
 import { getSession } from "@/lib/db/sessions"
+import { getSettings } from "@/lib/db/settings"
 import { decodeSubSession } from "@/lib/ai/agent/team/session-id"
 import { isSessionScratchWorkspace } from "@/lib/task-workspace/managed-workspace"
 import { validateSessionScratchBundle } from "@/lib/task-workspace/session-bundle"
 import { rebindSendOptionsWorkspace } from "@/lib/sandbox/session-runtime"
+import { turnCostAuthority } from "@/lib/usage/turn-cost-authority"
 import {
   bundleProvisioningForPath,
   provisioningForWorkspaceRoot,
@@ -74,6 +78,10 @@ export interface SafeSendPromptOptions extends RunAndCaptureOptions {
   inboundFileInputs?: readonly FileHandoffItem[]
   /** Host execution run id for scoping staged inputs and registered deliverables. */
   executionRunId?: string
+  /** Who answers, when the conversation names somebody other than its session does. */
+  character?: Character
+  /** The options of each attempt, before it is sent. The last ones are of the turn's end. */
+  onAttempt?: (options: SendOptions) => void
 }
 
 /**
@@ -212,16 +220,6 @@ async function openConnectorWorkspaceTurn(
       ]
     : connectorWritableRoots(options)
   if (roots.length === 0) return null
-  if (options?.sandboxRuntimeRef && !scratch) {
-    // The send already carries a resolved sandbox placement, bound against the
-    // pre-remap roots. Remapping `cwd` onto bundle aliases underneath it would
-    // leave the two describing different directories, so the bundle stands
-    // down and the sandbox placement — the stricter, already-authoritative one
-    // — governs the turn. Refusing outright is not an option: `resolveSendOptions`
-    // stamps this ref for every session with the sandbox or Computer Use on,
-    // so throwing here failed every inbound auto-reply for those users.
-    return null
-  }
 
   // Same provisioning a chat turn in this workspace would get. An IM-driven
   // turn runs the same agent against the same repository; the only difference
@@ -273,7 +271,13 @@ async function openConnectorWorkspaceTurn(
     workspaceRoot: primaryRoot.sourceRoot,
   }
   const lease = await openWorkspaceBundleTurnLease(bundle, primaryRoot.logicalRootId, run)
-  if (!lease) throw new Error("Connector workspace Bundle Turn is unavailable")
+  if (!lease) {
+    // AGT10: when a sandbox runtime is already bound and Bundle Turn is
+    // unavailable on this host, stand down gracefully instead of failing the
+    // turn; when Bundle Turn IS available, acquire it and rebind below.
+    if (options?.sandboxRuntimeRef && !scratch) return null
+    throw new Error("Connector workspace Bundle Turn is unavailable")
+  }
   const aliases = [lease.primaryAlias, ...lease.additionalAliases]
   if (aliases.length !== roots.length) {
     await lease.abort().catch(() => undefined)
@@ -309,13 +313,32 @@ async function openConnectorWorkspaceTurn(
     },
   }
   try {
+    // AGT10: always rebind `sandboxRuntimeRef` onto the acquired worktree
+    // alias so sandboxed Connector/IM sessions get BOTH worktree isolation and
+    // aligned sandbox roots.
     return {
       lease,
-      options: scratch ? await rebindSendOptionsWorkspace(nextOptions) : nextOptions,
+      options:
+        scratch || nextOptions.sandboxRuntimeRef
+          ? await rebindSendOptionsWorkspace(nextOptions)
+          : nextOptions,
     }
   } catch (error) {
     await lease.abort().catch(() => undefined)
     throw error
+  }
+}
+
+/** What a routing fallback follows: the user's settings, and whose account choices. */
+async function routingContextOf(sessionId: string, character: Character | undefined) {
+  const ownerSessionId = decodeSubSession(sessionId)?.teamSessionId ?? sessionId
+  const [settings, session] = await Promise.all([getSettings(), getSession(ownerSessionId)])
+  return {
+    settings,
+    session,
+    character:
+      character ??
+      (session?.characterId ? await resolveCharacterById(session.characterId) : undefined),
   }
 }
 
@@ -370,14 +393,11 @@ export async function safeSendPrompt(
   const sendOptions = workspaceTurn?.options ?? options
 
   const books = Boolean(opts.adapterId && opts.conversationKey)
-  const turnOptions = sendOptions
-    ? { ...sendOptions, turnId: sendOptions.turnId ?? crypto.randomUUID() }
-    : undefined
-  const scopeRunId =
-    opts.executionRunId ??
-    workspaceTurn?.lease.run.runId ??
-    turnOptions?.turnId ??
-    `connector:${sessionId}`
+  const turnOptions: SendOptions & { turnId: string } = {
+    ...sendOptions,
+    turnId: sendOptions?.turnId ?? crypto.randomUUID(),
+  }
+  const scopeRunId = opts.executionRunId ?? workspaceTurn?.lease.run.runId ?? turnOptions.turnId
 
   // Stage persisted inbound file originals into the turn's final working
   // directory (after workspace bundle alias resolution) before starting the
@@ -418,17 +438,69 @@ export async function safeSendPrompt(
   // workspace. The desktop chat runtime books every `result` it sees as a
   // `chat` row naming none of them, so the turn is claimed and counts once
   //. Only a call that will book claims (an unnamed adapter writes no
-  // row), and only a turn whose id it chose can be claimed.
-  if (books && turnOptions) claimTurnUsage(sessionId, turnOptions.turnId)
-  const usageTracker = trackCaptureUsage()
+  // row).
+  if (books) claimTurnUsage(sessionId, turnOptions.turnId)
+  const bookUsage = (served: SendOptions, usage: UsageInfo | undefined) => {
+    if (!books || !usage) return
+    swallowUsageWrite(
+      (async () => {
+        let projectId: string | undefined
+        try {
+          projectId = (await getSession(sessionId))?.projectId
+        } catch {
+          // Booked without a workspace rather than not at all.
+        }
+        return recordConnectorUsage({
+          adapterId: opts.adapterId,
+          conversationKey: opts.conversationKey,
+          usage,
+          ...(served.provider ? { providerId: served.provider } : {}),
+          ...(served.model ? { model: served.model } : {}),
+          ...(projectId ? { projectId } : {}),
+          costAuthority: turnCostAuthority(served),
+        })
+      })()
+    )
+  }
+  const carriesMedia =
+    Array.isArray(effectivePrompt) && effectivePrompt.some((block) => block.type !== "text")
+  const send = async (
+    attempt: SendOptions,
+    capture: RunAndCaptureOptions
+  ): Promise<RunAndCaptureResult> => {
+    // The conversation lets one provider see its raw media, by name.
+    if (carriesMedia && attempt.provider !== turnOptions.provider) {
+      throw new ProviderResolutionError({
+        reason: `The media of this message may not be sent to ${attempt.provider}.`,
+        code: "policy_blocked",
+        providerId: attempt.provider,
+      })
+    }
+    opts.onAttempt?.(attempt)
+    const usageTracker = trackCaptureUsage()
+    let reply: RunAndCaptureResult | undefined
+    try {
+      reply = await runAndCaptureAssistantReply(sessionId, effectivePrompt, attempt, {
+        ...capture,
+        onEvent: (event) => {
+          usageTracker.observe(event)
+          capture.onEvent?.(event)
+        },
+      })
+      return reply
+    } finally {
+      // Also for an attempt that failed, timed out or was blocked: its calls were billed.
+      bookUsage(attempt, usageTracker.resolve(reply?.usage))
+    }
+  }
   let confirmExecutorStop!: () => void
   const executorStop = new Promise<void>((resolve) => {
     confirmExecutorStop = resolve
   })
-  let result: RunAndCaptureResult | undefined
+  let result: RunAndCaptureResult
   let settledSuccess = false
   try {
-    result = await runAndCaptureAssistantReply(sessionId, effectivePrompt, turnOptions, {
+    const capture: RunAndCaptureOptions = {
       beforeSend: opts.beforeSend,
       signal: opts.signal,
       timeoutMs: opts.timeoutMs,
@@ -443,16 +515,27 @@ export async function safeSendPrompt(
         : {}),
       // A person's own message keeps its sandbox start in their band (ADR-0269 §4).
       ...(opts.executionOrigin ? { executionOrigin: opts.executionOrigin } : {}),
-      onEvent: (event) => {
-        usageTracker.observe(event)
-        opts.onEvent?.(event)
-      },
+      onEvent: opts.onEvent,
       onSdkSessionId: opts.onSdkSessionId,
       execution: {
         kind: "connector",
         label: `${opts.adapterId} · ${opts.conversationKey}`,
       },
-    })
+    }
+    if (turnOptions.routingPlan) {
+      const { runRoutedCapture } = await import("@/lib/ai/routing/run-attempts")
+      const routed = await runRoutedCapture({
+        sessionId,
+        options: turnOptions,
+        surface: "connector",
+        ...(await routingContextOf(sessionId, opts.character)),
+        capture,
+        send,
+      })
+      result = routed.result
+    } else {
+      result = await send(turnOptions, capture)
+    }
     const registeredDeliverables = deliverableScope.deliverables()
     if (registeredDeliverables.length > 0) {
       result = { ...result, deliverables: registeredDeliverables }
@@ -499,54 +582,6 @@ export async function safeSendPrompt(
         .catch(() => undefined)
     }
     throw error
-  } finally {
-    deliverableScope.close()
-    // Also for a turn that failed, timed out or was blocked: its calls were billed.
-    const billed = usageTracker.resolve(result?.usage)
-    if (books && billed) {
-      swallowUsageWrite(
-        (async () => {
-          let projectId: string | undefined
-          try {
-            projectId = (await getSession(sessionId))?.projectId
-          } catch {
-            // Booked without a workspace rather than not at all.
-          }
-          return recordConnectorUsage({
-            adapterId: opts.adapterId,
-            conversationKey: opts.conversationKey,
-            usage: billed,
-            ...(turnOptions?.provider ? { providerId: turnOptions.provider } : {}),
-            ...(turnOptions?.model ? { model: turnOptions.model } : {}),
-            ...(projectId ? { projectId } : {}),
-            costAuthority: turnOptions?.execution?.runtimeAdapter === "claude-agent-sdk",
-          })
-        })()
-      )
-    }
-  }
-  if (result.usage) {
-    const usage = result.usage
-    if (sendOptions?.provider) {
-      recordProviderOutcome({
-        providerId: sendOptions.provider,
-        ok: true,
-        latencyMs: usage.durationMs ?? 0,
-        estimatedCostUsd: usage.totalCostUsd,
-        modelId: sendOptions.model,
-        tokensUsed: (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0),
-        inputTokens: usage.inputTokens,
-        outputTokens: usage.outputTokens,
-        cacheReadTokens: usage.cacheReadInputTokens,
-        cacheCreationTokens: usage.cacheCreationInputTokens,
-        sessionId,
-        // Provider child span nests under the connector turn's root span
-        // (minted by resolveSendOptions with traceSurface "connector").
-        traceId: sendOptions.traceId,
-        parentSpanId: sendOptions.spanId,
-        surface: "connector",
-      })
-    }
   }
   return result
 }

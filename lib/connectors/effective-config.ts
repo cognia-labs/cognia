@@ -68,6 +68,16 @@ function sourceOf(source: RoutingSource): ImConfigSource {
 }
 
 /**
+ * The highest level that names a model or a provider, which decides both. This
+ * is the send path's rule (`resolveEffectiveBuiltInModelSelection`).
+ */
+export function decidingModelLevel<T extends { provider?: string; model?: string }>(
+  levels: readonly T[]
+): T | undefined {
+  return levels.find(({ provider, model }) => provider?.trim() || model?.trim())
+}
+
+/**
  * Canonical, side-effect-free IM effective configuration facade. Runtime,
  * settings, `/status`, and control commands consume this projection so value
  * precedence and source labels cannot drift.
@@ -93,6 +103,8 @@ export function resolveImEffectiveConfig(input: {
    * will actually send.
    */
   session?: { model?: string; providerOverride?: string }
+  /** Auto is switched off, so a level that asks for it names no model. */
+  autoIsOff?: boolean
   characterComputerUseEnabled?: boolean
   /**
    * The conversation's scope, when the caller knows it (the inbound event's
@@ -181,38 +193,44 @@ export function resolveImEffectiveConfig(input: {
   // `session.model` between the conversation override and the bot default, so
   // a facade that skips it reports a model the send will not use.
   const sessionMarked = isExternalAgentProviderId(session?.providerOverride)
-  const cleanSessionProvider = sessionMarked ? undefined : session?.providerOverride
-  const cleanSessionModel = sessionMarked ? undefined : session?.model
+  const levels: { source: ImConfigSource; provider?: string; model?: string }[] = [
+    {
+      source: "conversation-override",
+      provider: override?.providerOverride,
+      model: override?.modelOverride,
+    },
+    ...(sessionMarked
+      ? []
+      : [
+          {
+            source: "session" as const,
+            provider: session?.providerOverride,
+            model: session?.model,
+          },
+        ]),
+    {
+      source: "adapter-default",
+      provider: adapter.defaultProvider,
+      model: adapter.defaultModel,
+    },
+  ]
+  const level = decidingModelLevel(
+    levels.map((entry) =>
+      input.autoIsOff && entry.model?.trim().toLowerCase() === "auto"
+        ? { ...entry, model: undefined }
+        : entry
+    )
+  )
   const provider: EffectiveConfigValue<string | undefined> = {
     requested: override?.providerOverride,
-    effective: targetManaged
-      ? undefined
-      : (override?.providerOverride ?? cleanSessionProvider ?? adapter.defaultProvider),
-    source: targetManaged
-      ? "target-managed"
-      : override?.providerOverride
-        ? "conversation-override"
-        : cleanSessionProvider
-          ? "session"
-          : adapter.defaultProvider
-            ? "adapter-default"
-            : "system-default",
+    effective: targetManaged ? undefined : level?.provider,
+    source: targetManaged ? "target-managed" : level?.provider ? level.source : "system-default",
     ...(targetManaged ? { blockedReason: "managed_by_target" } : {}),
   }
   const model: EffectiveConfigValue<string | undefined> = {
     requested: override?.modelOverride,
-    effective: targetManaged
-      ? undefined
-      : (override?.modelOverride ?? cleanSessionModel ?? adapter.defaultModel),
-    source: targetManaged
-      ? "target-managed"
-      : override?.modelOverride
-        ? "conversation-override"
-        : cleanSessionModel
-          ? "session"
-          : adapter.defaultModel
-            ? "adapter-default"
-            : "system-default",
+    effective: targetManaged ? undefined : level?.model,
+    source: targetManaged ? "target-managed" : level?.model ? level.source : "system-default",
     ...(targetManaged ? { blockedReason: "managed_by_target" } : {}),
   }
 

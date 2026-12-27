@@ -15,7 +15,11 @@ import type {
 } from "@cognia/plugin-contract/types/connectors/event"
 import type { AdapterInstanceRow, ConversationOverrideRow } from "@/lib/db/connector-types"
 import type { ResolvedBinding } from "../policy-resolve"
-import type { ChatSession } from "@cognia/agent-config-types"
+import type { AppSettings, ChatSession } from "@cognia/agent-config-types"
+import {
+  registerProviderDefinition,
+  unregisterProvider,
+} from "@cognia/provider-core/providers/provider-loader"
 import { parseLarkEventEnvelope } from "../adapters/lark/parse"
 import {
   grantSessionBypass,
@@ -106,6 +110,7 @@ function harness(
   const adapterPatches: Array<Record<string, unknown>> = []
   const sessions = opts.sessions ?? []
   const deps: ControlCommandDeps = {
+    loadAppSettings: async () => ({}) as AppSettings,
     handleGoal: (async (inp: {
       arg: string
       reply: (t: string, k: "applied" | "denied" | "unknown") => Promise<void>
@@ -391,8 +396,57 @@ describe("maybeHandleControlCommand", () => {
       RESOLVED,
       h.deps
     )
-    expect(h.patches[0].patch).toEqual({ modelOverride: "gpt-5" })
+    expect(h.patches[0].patch).toEqual({ providerOverride: undefined, modelOverride: "gpt-5" })
     expect(h.enqueued[0].text).toMatch(/Model set: gpt-5/)
+  })
+
+  describe("/model on a chat that already runs on another provider", () => {
+    const settings = {
+      providerSettings: { anthropic: { enabled: true }, openai: { enabled: true, apiKey: "k" } },
+      customProviders: [
+        {
+          id: "box",
+          name: "Box",
+          enabled: true,
+          baseURL: "http://127.0.0.1:1",
+          models: ["llama3:8b"],
+        },
+      ],
+      modelMappings: [{ id: "m", alias: "fast", enabled: true, providers: [] }],
+    } as never
+    const run = async (arg: string) => {
+      const h = harness({ active: session("s1") })
+      h.deps.loadAppSettings = async () => settings
+      await maybeHandleControlCommand(
+        makeEvent({ plainText: `/model ${arg}` }),
+        makeAdapter(),
+        { providerOverride: "anthropic", modelOverride: "claude-opus-4-8" } as never,
+        RESOLVED,
+        h.deps
+      )
+      return { patch: h.patches[0]?.patch, text: h.enqueued[0].text }
+    }
+
+    it("moves to the provider that offers the model and says so", async () => {
+      const { patch, text } = await run("gpt-4o")
+      expect(patch).toEqual({ providerOverride: "openai", modelOverride: "gpt-4o" })
+      expect(text).toMatch(/openai\/gpt-4o/)
+    })
+
+    it("accepts a model id that holds a colon", async () => {
+      const { patch } = await run("llama3:8b")
+      expect(patch).toEqual({ providerOverride: "box", modelOverride: "llama3:8b" })
+    })
+
+    it("leaves an alias to routing", async () => {
+      const { patch } = await run("fast")
+      expect(patch).toEqual({ providerOverride: undefined, modelOverride: "fast" })
+    })
+
+    it("keeps an id nobody lists on the chat's provider", async () => {
+      const { patch } = await run("claude-next")
+      expect(patch).toEqual({ providerOverride: "anthropic", modelOverride: "claude-next" })
+    })
   })
 
   it("routes /goal (subcommand + arg) to the connector goal handler", async () => {
@@ -457,22 +511,44 @@ describe("maybeHandleControlCommand", () => {
     expect(h.patches).toHaveLength(0)
   })
 
-  it("accepts a custom provider when isKnownProvider is injected", async () => {
-    const h = harness({ active: session("s1") })
-    h.deps.isKnownProvider = async () => true
-    await maybeHandleControlCommand(
-      makeEvent({ plainText: "/model my-local-llm/llama3" }),
-      makeAdapter(),
-      undefined,
-      RESOLVED,
-      h.deps
-    )
-    expect(h.patches[0].patch).toEqual({
-      providerOverride: "my-local-llm",
-      modelOverride: "llama3",
-    })
-    expect(h.enqueued[0].text).toMatch(/Model set/)
-  })
+  it.each([
+    ["my-local-llm/llama3", "my-local-llm", "llama3"],
+    ["my-local-llm:llama3:8b", "my-local-llm", "llama3:8b"],
+    ["acme-plugin:relay/fast", "acme-plugin:relay", "fast"],
+    ["acme-plugin:relay:vendor/fast", "acme-plugin:relay", "vendor/fast"],
+  ])(
+    "accepts a configured custom or plugin provider in /model %s",
+    async (arg, provider, model) => {
+      registerProviderDefinition(
+        {
+          id: "acme-plugin:relay",
+          name: "Relay",
+          type: "cloud",
+          protocol: "openai",
+          apiKeyRequired: false,
+          baseURLRequired: false,
+          defaultModel: "",
+          defaultEnabled: true,
+          category: "specialized",
+          models: [],
+        },
+        "plugin"
+      )
+      const h = harness({ active: session("s1") })
+      h.deps.loadAppSettings = async () =>
+        ({ customProviders: [{ id: "my-local-llm" }] }) as AppSettings
+      await maybeHandleControlCommand(
+        makeEvent({ plainText: `/model ${arg}` }),
+        makeAdapter(),
+        undefined,
+        RESOLVED,
+        h.deps
+      )
+      expect(h.patches[0].patch).toEqual({ providerOverride: provider, modelOverride: model })
+      expect(h.enqueued[0].text).toMatch(/Model set/)
+      unregisterProvider("acme-plugin:relay")
+    }
+  )
 
   it("refuses to guess when provider/model would repoint an already-bound channel", async () => {
     // `/model anthropic/claude-sonnet-4` on an OpenRouter-bound channel used to

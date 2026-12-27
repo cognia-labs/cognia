@@ -22,7 +22,7 @@
 
 import { TimeoutError, withTimeout } from "@cognia/primitives/with-timeout"
 import { transcriptionSupport } from "@cognia/provider-core/operations/capability-matrix"
-import { isLocalProviderName } from "@cognia/provider-types/local-provider"
+import { isLocalProvider } from "@cognia/provider-routing/provider-state"
 import { builtInTranscriptionModels } from "@cognia/provider-types/transcription-models"
 
 import type { ProviderOperationExecutor } from "@/lib/ai/operations/executor"
@@ -108,10 +108,6 @@ export interface InboundVoiceTranscriptionTarget {
   isLocal: boolean
 }
 
-function isLocalProvider(providerId: string): boolean {
-  return isLocalProviderName(providerId as Parameters<typeof isLocalProviderName>[0])
-}
-
 /**
  * Pick a transcription-capable `(providerId, modelId)` honouring the
  * conversation's `mediaModelPolicy`.
@@ -126,6 +122,8 @@ export function resolveInboundVoiceTranscriptionTarget(options: {
   preferredModelId?: string
   grantedProviders?: readonly string[]
   localDefaultModelId?: string
+  /** Whether audio sent to this provider stays on the device or its network. */
+  isLocal: (providerId: string) => boolean
 }): InboundVoiceTranscriptionTarget | null {
   const candidates: string[] = []
   const addCandidate = (id: string | undefined) => {
@@ -144,7 +142,7 @@ export function resolveInboundVoiceTranscriptionTarget(options: {
   const preferredModel = options.preferredModelId?.trim() || undefined
 
   for (const providerId of candidates) {
-    const local = isLocalProvider(providerId)
+    const local = options.isLocal(providerId)
     if (!local) {
       if (!allowCloud) continue
       if (grantedSet && !grantedSet.has(providerId)) continue
@@ -304,11 +302,14 @@ export async function runInboundVoiceTranscription(
 ): Promise<boolean> {
   if (!hasTranscribableInboundVoice(event.segments)) return false
 
+  const { useSettingsStore } = await import("@/stores/settings")
+  const { settings } = useSettingsStore.getState()
   const target = resolveInboundVoiceTranscriptionTarget({
     mediaModelPolicy: options.mediaModelPolicy,
     preferredProviderId: options.preferredProviderId,
     preferredModelId: options.preferredModelId,
     grantedProviders: options.grantedProviders,
+    isLocal: (providerId) => isLocalProvider(providerId, settings ?? {}),
   })
   if (!target) return false
 

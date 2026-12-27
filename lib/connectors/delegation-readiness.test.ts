@@ -197,7 +197,7 @@ describe("delegation-readiness (F9)", () => {
         adapterHealthState: "running",
         reauthRequired: false,
         targetKind: "direct",
-        availableModelCount: 1,
+        directModelReady: true,
         skillMode: "all",
         mcpServers: [server],
         mcpCapabilities: [],
@@ -218,7 +218,7 @@ describe("delegation-readiness (F9)", () => {
         adapterHealthState: "running",
         reauthRequired: false,
         targetKind: "direct",
-        availableModelCount: 1,
+        directModelReady: true,
         skillMode: "all",
         mcpServers: [server],
         mcpCapabilities: [
@@ -242,6 +242,56 @@ describe("delegation-readiness (F9)", () => {
     expect(healthy.items.find((i) => i.id === "mcp:mcp_mail")).toMatchObject({
       status: "ready",
       reason: "mcp_ready",
+    })
+  })
+
+  it.each([
+    [{ modelOverride: "work" }, "work"],
+    [{ modelOverride: "gpt-5", providerOverride: "openai" }, "openai · gpt-5"],
+    [{ providerOverride: "openai" }, "default"],
+    [{}, "anthropic · claude"],
+  ])("names the pair a direct answer runs on: %j", async (own, model) => {
+    const readiness = await evaluateDelegationReadiness(
+      {
+        adapterRow: makeAdapter({ defaultProvider: "anthropic", defaultModel: "claude" }),
+        adapterHealthState: "running",
+        reauthRequired: false,
+        targetKind: "direct",
+        directModelReady: true,
+        skillMode: "all",
+        mcpServers: [],
+        mcpCapabilities: [],
+        mcpAuditRows: [],
+        now: 1,
+        ...own,
+      },
+      {}
+    )
+    expect(readiness.items.find((item) => item.id === "target")).toMatchObject({
+      reason: "target_direct_ready",
+      params: { model },
+    })
+  })
+
+  it("reports a direct answer missing while its provider cannot run, even with a model named", async () => {
+    const readiness = await evaluateDelegationReadiness(
+      {
+        adapterRow: makeAdapter({ defaultProvider: "openai", defaultModel: "gpt-5" }),
+        adapterHealthState: "running",
+        reauthRequired: false,
+        targetKind: "direct",
+        directModelReady: false,
+        skillMode: "all",
+        mcpServers: [],
+        mcpCapabilities: [],
+        mcpAuditRows: [],
+        now: 1,
+      },
+      {}
+    )
+    expect(readiness.items.find((item) => item.id === "target")).toMatchObject({
+      status: "missing",
+      reason: "target_direct_missing_model",
     })
   })
 })

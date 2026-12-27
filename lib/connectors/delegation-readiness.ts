@@ -23,7 +23,7 @@ import {
 } from "@/lib/mcp/credentials"
 import type { McpAuditLogRow } from "@cognia/plugin-contract/types/external-bridge/index"
 
-import type { ImExecutionTarget } from "./effective-config"
+import { decidingModelLevel, type ImExecutionTarget } from "./effective-config"
 import { DEFAULT_HEARTBEAT_STALE_MS, type HealthCellState } from "./health/derive-history"
 import { connectorVendor } from "./vendor-contribution"
 
@@ -90,7 +90,8 @@ export interface EvaluateDelegationReadinessInput {
   workflowId?: string
   providerOverride?: string
   modelOverride?: string
-  availableModelCount?: number
+  /** The provider a direct run would use has what it needs to answer. */
+  directModelReady?: boolean
   availableTeams?: ReadonlyArray<{ id: string; name: string }>
   executableWorkflows?: ReadonlyArray<{ id: string; name: string }>
   skillMode: "inherit" | "all" | "whitelist"
@@ -241,11 +242,22 @@ function evaluateTargetCheck(input: EvaluateDelegationReadinessInput): Delegatio
     }
   }
 
-  const explicitProvider =
-    input.providerOverride?.trim() || input.adapterRow?.defaultProvider?.trim()
-  const explicitModel = input.modelOverride?.trim() || input.adapterRow?.defaultModel?.trim()
-  if (explicitProvider && explicitModel) {
-    const model = `${explicitProvider} · ${explicitModel}`
+  if (!input.directModelReady) {
+    return {
+      id: "target",
+      kind: "target",
+      label: "direct",
+      status: "missing",
+      reason: "target_direct_missing_model",
+    }
+  }
+  const level = decidingModelLevel([
+    { provider: input.providerOverride, model: input.modelOverride },
+    { provider: input.adapterRow?.defaultProvider, model: input.adapterRow?.defaultModel },
+  ])
+  if (level?.model?.trim()) {
+    const provider = level.provider?.trim()
+    const model = `${provider ? `${provider} · ` : ""}${level.model.trim()}`
     return {
       id: "target",
       kind: "target",
@@ -255,22 +267,13 @@ function evaluateTargetCheck(input: EvaluateDelegationReadinessInput): Delegatio
       params: { model },
     }
   }
-  if ((input.availableModelCount ?? 0) > 0) {
-    return {
-      id: "target",
-      kind: "target",
-      label: "default",
-      status: "ready",
-      reason: "target_direct_ready",
-      params: { model: "default" },
-    }
-  }
   return {
     id: "target",
     kind: "target",
-    label: "direct",
-    status: "missing",
-    reason: "target_direct_missing_model",
+    label: "default",
+    status: "ready",
+    reason: "target_direct_ready",
+    params: { model: "default" },
   }
 }
 

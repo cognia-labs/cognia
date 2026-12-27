@@ -40,13 +40,6 @@ jest.mock("@/lib/db/session-usage", () => {
   }
 })
 
-jest.mock("@/lib/claude/provider-telemetry", () => {
-  return {
-    __esModule: true,
-    recordProviderOutcome: jest.fn(),
-  }
-})
-
 jest.mock("@/lib/task-workspace/client", () => ({
   __esModule: true,
   WorkspacePortLeaseError: jest.requireActual("@/lib/task-workspace/client")
@@ -74,14 +67,28 @@ jest.mock("@/lib/task-workspace/run-lease", () => ({
   openWorkspaceBundleTurnLease: jest.fn(),
 }))
 
+jest.mock("@/lib/db/settings", () => ({ getSettings: jest.fn(async () => ({})) }))
+jest.mock("@/lib/db/characters", () => ({
+  resolveCharacterById: jest.fn(async (id: string) => ({ id })),
+}))
+const mockPrepareRoutedAttempt = jest.fn()
+jest.mock("@/lib/ai/routing/prepare-attempt", () => ({
+  prepareRoutedAttempt: (input: unknown) => mockPrepareRoutedAttempt(input),
+}))
+jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
+  closeSession: jest.fn(async () => undefined),
+}))
+
 import { runAndCaptureAssistantReply } from "@/lib/ai/agent/execution/run-and-capture"
 import { appendAudit } from "@/lib/connectors/audit"
-import { recordProviderOutcome } from "@/lib/claude/provider-telemetry"
 import { recordConnectorUsage, swallowUsageWrite } from "@/lib/db/session-usage"
 import {
   __resetClaimedTurnUsageForTesting,
   isTurnUsageClaimed,
 } from "@/lib/usage/claimed-turn-usage"
+
+/** What a turn without options of its own is sent with. */
+const namedTurn = { turnId: expect.any(String) }
 
 /** Let the gate's deferred usage write run. */
 const settleWrites = () => new Promise((resolve) => setTimeout(resolve, 0))
@@ -103,9 +110,6 @@ const mockRecordConnectorUsage = recordConnectorUsage as jest.MockedFunction<
   typeof recordConnectorUsage
 >
 const mockSwallowUsageWrite = swallowUsageWrite as jest.MockedFunction<typeof swallowUsageWrite>
-const mockRecordProviderOutcome = recordProviderOutcome as jest.MockedFunction<
-  typeof recordProviderOutcome
->
 const mockAcquireWorkspaceBundle = acquireWorkspaceBundle as jest.MockedFunction<
   typeof acquireWorkspaceBundle
 >
@@ -126,7 +130,6 @@ beforeEach(() => {
   mockRecordConnectorUsage.mockClear()
   mockSwallowUsageWrite.mockClear()
   __resetClaimedTurnUsageForTesting()
-  mockRecordProviderOutcome.mockClear()
   mockAcquireWorkspaceBundle.mockReset()
   mockOpenWorkspaceBundleTurnLease.mockReset()
 })
@@ -305,7 +308,7 @@ describe("safeSendPrompt", () => {
     expect(mockRun).toHaveBeenCalledWith(
       "sess_1",
       "hello",
-      undefined,
+      namedTurn,
       expect.objectContaining({ execution: expect.objectContaining({ kind: "connector" }) })
     )
     expect(mockAudit).not.toHaveBeenCalled()
@@ -411,7 +414,7 @@ describe("safeSendPrompt", () => {
       expect(mockRun).toHaveBeenCalledWith(
         "sess_1",
         "clean",
-        undefined,
+        namedTurn,
         expect.objectContaining({ signal: ac.signal, timeoutMs: 10_000, idleTimeoutMs })
       )
     }
@@ -428,7 +431,7 @@ describe("safeSendPrompt", () => {
     expect(mockRun).toHaveBeenCalledWith(
       "sess_1",
       "clean",
-      undefined,
+      namedTurn,
       expect.objectContaining({ onPermissionRequest, onEvent: expect.any(Function) })
     )
     // The gate also watches the stream for billed usage; the caller still sees every event.
@@ -446,7 +449,7 @@ describe("safeSendPrompt", () => {
     expect(mockRun).toHaveBeenCalledWith(
       "sess_1",
       "clean",
-      undefined,
+      namedTurn,
       expect.objectContaining({ onSdkSessionId })
     )
   })
@@ -460,7 +463,7 @@ describe("safeSendPrompt", () => {
     expect(mockRun).toHaveBeenCalledWith(
       "sess_1",
       "clean",
-      undefined,
+      namedTurn,
       expect.objectContaining({
         outboundPolicy: { unattended: false },
         pauseTimeoutWhileAwaitingPermission: true,
@@ -480,7 +483,7 @@ describe("safeSendPrompt", () => {
     expect(mockRun).toHaveBeenCalledWith(
       "sess_1",
       "clean",
-      undefined,
+      namedTurn,
       expect.objectContaining({ executionOrigin: "person" })
     )
 
@@ -489,7 +492,7 @@ describe("safeSendPrompt", () => {
     expect(mockRun.mock.calls[0][3]).not.toHaveProperty("executionOrigin")
   })
 
-  it("records connector usage and provider telemetry when the captured result includes usage", async () => {
+  it("records connector usage when the captured result includes usage", async () => {
     const usage = {
       inputTokens: 100,
       outputTokens: 25,
@@ -528,70 +531,23 @@ describe("safeSendPrompt", () => {
       providerId: "openai",
       model: "gpt-4o",
       projectId: "proj-1",
-      costAuthority: true,
+      // Claude Code priced OpenAI's model as one of its own.
+      costAuthority: false,
     })
     expect(mockSwallowUsageWrite).toHaveBeenCalledWith(expect.any(Promise))
     // The desktop chat runtime must not book this turn a second time.
     const sent = mockRun.mock.calls[0][2] as { turnId?: string }
     expect(isTurnUsageClaimed("sess_1", sent.turnId)).toBe(true)
-    expect(mockRecordProviderOutcome).toHaveBeenCalledWith({
-      providerId: "openai",
-      ok: true,
-      latencyMs: 750,
-      estimatedCostUsd: 0.012,
-      modelId: "gpt-4o",
-      tokensUsed: 125,
-      inputTokens: 100,
-      outputTokens: 25,
-      cacheReadTokens: 7,
-      cacheCreationTokens: 3,
-      sessionId: "sess_1",
-      surface: "connector",
-    })
   })
 
-  it("threads the connector turn's traceId/spanId into the provider outcome", async () => {
-    const usage = {
-      inputTokens: 10,
-      outputTokens: 5,
-      cacheReadInputTokens: 0,
-      cacheCreationInputTokens: 0,
-      totalCostUsd: 0.001,
-      durationMs: 120,
-    }
-    mockRun.mockResolvedValueOnce({
-      text: "reply",
-      messageId: "msg-trace",
-      a2uiSurfaces: {},
-      a2uiSurfaceOrder: [],
-      usage,
-    })
-
-    await safeSendPrompt(
-      "sess_1",
-      "clean",
-      { provider: "openai", model: "gpt-4o", traceId: "a".repeat(32), spanId: "b".repeat(16) },
-      auditCtx
-    )
-
-    expect(mockRecordProviderOutcome).toHaveBeenCalledWith(
-      expect.objectContaining({
-        traceId: "a".repeat(32),
-        parentSpanId: "b".repeat(16),
-        surface: "connector",
-      })
-    )
-  })
-
-  it("does not write usage telemetry when the captured result has no usage", async () => {
+  it("books nothing when the captured result has no usage", async () => {
     await safeSendPrompt("sess_1", "clean", undefined, auditCtx)
 
     expect(mockRecordConnectorUsage).not.toHaveBeenCalled()
     expect(mockSwallowUsageWrite).not.toHaveBeenCalled()
-    expect(mockRecordProviderOutcome).not.toHaveBeenCalled()
   })
 
-  it("records connector usage without provider outcome when provider is unresolved", async () => {
+  it("records connector usage when the provider is unresolved", async () => {
     const usage = {
       inputTokens: 10,
       outputTokens: 5,
@@ -613,9 +569,8 @@ describe("safeSendPrompt", () => {
       adapterId: "adp_1",
       conversationKey: "telegram:adp_1:c1",
       usage,
-      costAuthority: false,
+      costAuthority: undefined,
     })
-    expect(mockRecordProviderOutcome).not.toHaveBeenCalled()
   })
 
   it("books a failed turn's billed usage from what the capture streamed (F02)", async () => {
@@ -632,6 +587,96 @@ describe("safeSendPrompt", () => {
     expect(mockRecordConnectorUsage).toHaveBeenCalledWith(
       expect.objectContaining({ usage: streamed, providerId: "openai", model: "gpt-4o" })
     )
+  })
+
+  describe("a turn whose route has another candidate", () => {
+    const candidates = ["openai", "groq"].map((providerId) => ({ providerId, modelId: "m" }))
+    const routed = {
+      provider: "openai",
+      model: "m",
+      turnId: "t1",
+      routingPlan: {
+        decisionId: "d",
+        requested: { kind: "alias", alias: "fast" },
+        orderedCandidates: candidates,
+        selected: candidates[0],
+        reasonCodes: [],
+        rejected: [],
+      },
+    } as never
+    const answer = {
+      text: "from groq",
+      messageId: "msg-2",
+      a2uiSurfaces: {},
+      a2uiSurfaceOrder: [],
+      usage: { inputTokens: 8, outputTokens: 2 },
+    }
+    const unavailable = () => Object.assign(new Error("HTTP 503"), { status: 503 })
+    const providersAsked = () => mockRun.mock.calls.map(([, , options]) => options?.provider)
+
+    beforeEach(() => {
+      jest.mocked(getSession).mockResolvedValue({ id: "sess_1", characterId: "ada" } as never)
+      mockPrepareRoutedAttempt.mockReset().mockImplementation(({ candidate, previous }) => ({
+        ...previous,
+        provider: candidate.providerId,
+        model: candidate.modelId,
+      }))
+    })
+
+    it("answers from it once, and books each provider's own usage", async () => {
+      const streamed = { inputTokens: 40, outputTokens: 0 }
+      mockRun.mockImplementationOnce(async (...args: unknown[]) => {
+        const cap = args[3] as { onEvent?: (event: unknown) => void }
+        cap.onEvent?.({ type: "usage", usage: streamed })
+        throw unavailable()
+      })
+      mockRun.mockResolvedValueOnce(answer)
+      const onAttempt = jest.fn()
+      await expect(
+        safeSendPrompt("sess_1", "clean", routed, { ...auditCtx, onAttempt })
+      ).resolves.toMatchObject({ text: "from groq" })
+      expect(providersAsked()).toEqual(["openai", "groq"])
+      expect(onAttempt.mock.calls.map(([options]) => options.provider)).toEqual(["openai", "groq"])
+      // Whose account choices the fallback follows.
+      expect(mockPrepareRoutedAttempt).toHaveBeenCalledWith(
+        expect.objectContaining({
+          surface: "connector",
+          session: expect.objectContaining({ id: "sess_1" }),
+          character: { id: "ada" },
+        })
+      )
+      await settleWrites()
+      expect(
+        mockRecordConnectorUsage.mock.calls.map(([row]) => [row.providerId, row.usage])
+      ).toEqual([
+        ["openai", streamed],
+        ["groq", answer.usage],
+      ])
+      expect(isTurnUsageClaimed("sess_1", "t1")).toBe(true)
+    })
+
+    it.each([
+      ["text", { type: "text-delta", delta: "Hel" }],
+      ["a tool call", { type: "tool-call", toolName: "Bash", input: {} }],
+    ])("does not answer a second time after %s", async (_name, event) => {
+      mockRun.mockImplementationOnce(async (...args: unknown[]) => {
+        const cap = args[3] as { onEvent?: (event: unknown) => void }
+        cap.onEvent?.(event)
+        throw unavailable()
+      })
+      await expect(safeSendPrompt("sess_1", "clean", routed, auditCtx)).rejects.toThrow("HTTP 503")
+      expect(providersAsked()).toEqual(["openai"])
+    })
+
+    it("keeps raw media with the provider the conversation allows to see it", async () => {
+      mockRun.mockRejectedValueOnce(unavailable())
+      const prompt = [
+        { type: "text", text: "clean" },
+        { type: "image", source: { type: "base64", media_type: "image/png", data: "AA==" } },
+      ] as never
+      await expect(safeSendPrompt("sess_1", prompt, routed, auditCtx)).rejects.toThrow("HTTP 503")
+      expect(providersAsked()).toEqual(["openai"])
+    })
   })
 
   it("claims nothing for an unnamed adapter, which books no row", async () => {
@@ -850,11 +895,22 @@ describe("safeSendPrompt", () => {
     expect(mockAcquireWorkspaceBundle.mock.calls.at(-1)).toHaveLength(1)
   })
 
-  it("stands down — without failing the turn — when a sandbox runtime is already bound", async () => {
-    // `resolveSendOptions` stamps `sandboxRuntimeRef` for EVERY session with the
-    // sandbox or Computer Use enabled, so refusing here failed every inbound
-    // auto-reply for those users. The bundle declines to remap on top of an
-    // authoritative placement; the send proceeds under that placement.
+  it("stands down gracefully when a sandbox runtime is bound and Bundle Turn is unavailable, and rebinds when available (AGT10)", async () => {
+    mockAcquireWorkspaceBundle.mockResolvedValueOnce({
+      bundleId: "bundle-connector",
+      environmentKind: "managed",
+      layoutVersion: 2,
+      flatLayout: null,
+      ownerType: "session",
+      ownerRef: "sess_1",
+      state: "active",
+      leases: [],
+      lastUsedAt: 1,
+      pinned: false,
+      createdAt: 1,
+    })
+    mockOpenWorkspaceBundleTurnLease.mockResolvedValueOnce(null)
+
     await expect(
       safeSendPrompt(
         "sess_1",
@@ -864,9 +920,9 @@ describe("safeSendPrompt", () => {
       )
     ).resolves.toMatchObject({ text: "model reply" })
 
-    expect(mockAcquireWorkspaceBundle).not.toHaveBeenCalled()
-    expect(mockOpenWorkspaceBundleTurnLease).not.toHaveBeenCalled()
-    // The turn ran, and it ran with the original options — no alias remap.
+    expect(mockAcquireWorkspaceBundle).toHaveBeenCalledTimes(1)
+    expect(mockOpenWorkspaceBundleTurnLease).toHaveBeenCalledTimes(1)
+    // With Bundle Turn unavailable, the turn stands down and runs under the original placement.
     expect(mockRun).toHaveBeenCalledTimes(1)
     expect(mockRun.mock.calls[0][2]).toMatchObject({
       cwd: "/repo",

@@ -53,6 +53,7 @@ import { matchDispatchRule } from "@/lib/connectors/dispatch-rules"
 import { resolveImEffectiveConfig } from "@/lib/connectors/effective-config"
 import { authorityFromApprovalMode } from "@/lib/connectors/composition/mode-projection"
 import { isBuiltInProviderId } from "@cognia/provider-types/built-in-provider-catalog"
+import { getProviderDefinition } from "@cognia/provider-core/providers/provider-loader"
 import { clearSessionBypass } from "@/lib/ai/agent/execution/hitl/approval-registry"
 import {
   closeConnectorConversation,
@@ -60,6 +61,9 @@ import {
 } from "@/lib/db/connector-conversation-state"
 import { countPendingConnectorInboundJobs } from "@/lib/db/connector-inbound-jobs"
 import { updateAdapterInstance } from "@/lib/db/adapter-instances"
+import { getSettings } from "@/lib/db/settings"
+import { isRoutingPlaceholderModel } from "@cognia/provider-routing/alias-resolver"
+import { findProviderOffering } from "@cognia/provider-routing/provider-model-catalog"
 import { getDb } from "@/lib/db/schema"
 import { getTeam } from "@/lib/db/teams"
 import {
@@ -142,12 +146,8 @@ export interface ControlCommandDeps {
   resolveTeam?: typeof resolveTeamByNameOrId
   resolveWorkflow?: typeof resolveWorkflowByNameOrId
   isWorkflowExecutable?: (workflowId: string) => Promise<boolean>
-  /**
-   * Validates a provider id for `/model <provider/model>`. Defaults to the
-   * built-in catalog (60+ ids incl. all local/self-hosted); callers may inject
-   * a richer validator that also accepts configured custom providers.
-   */
-  isKnownProvider?: (provider: string) => Promise<boolean>
+  /** Settings that name the custom providers `/model` accepts. */
+  loadAppSettings?: typeof getSettings
   /** Injectable `/goal` handler (defaults to the real connector goal router). */
   handleGoal?: typeof handleGoalCommand
   /** Injectable `/handoff` handler (defaults to the real delegation handoff). */
@@ -522,6 +522,7 @@ export async function maybeHandleControlCommand(
         rule: ruleHit,
         system: resolved,
         scope: event.channel.kind,
+        autoIsOff: (await (deps.loadAppSettings ?? getSettings)()).autoRouting?.enabled !== true,
       })
       const routing = effectiveConfig.routing
       const charId = override?.characterDisabled
@@ -976,36 +977,50 @@ export async function maybeHandleControlCommand(
       // passes the known-provider check, so no error surfaced. Gateway-style
       // ids are exactly this shape, and on a connector channel a silent
       // misroute costs money in a currency nobody notices for a week.
-      // `provider:model` is the unambiguous form. A colon never appears inside
-      // a model id the way a slash does (gateway ids are `vendor/model`), so
-      // this is the spelling the ambiguity message below can safely recommend.
-      const colon = arg.indexOf(":")
-      if (colon > 0) {
+      const settings = await (deps.loadAppSettings ?? getSettings)()
+      const isKnown = (provider: string) =>
+        isBuiltInProviderId(provider) ||
+        settings.customProviders?.some((custom) => custom.id === provider) === true ||
+        getProviderDefinition(provider) !== undefined
+      const current = override?.providerOverride ?? adapterRow.defaultProvider
+      const isRouted = isRoutingPlaceholderModel(arg, settings.modelMappings)
+      // The channel's provider if it offers the model, else another that does.
+      const offering = isRouted
+        ? undefined
+        : findProviderOffering(arg, [current, settings.defaultProvider], settings)
+      // Both halves are written: a provider set earlier belongs to the earlier model.
+      const setModel = async (model: string, provider: string | undefined) => {
+        await persist({ providerOverride: provider, modelOverride: model })
+        await reply(R.confirmModel(model, provider), "applied")
+        return true
+      }
+      const slash = arg.indexOf("/")
+      const prefix = slash > 0 ? arg.slice(0, slash) : undefined
+      const prefixIsProvider = prefix !== undefined && isKnown(prefix)
+      // `provider:model` is the unambiguous form, the one the ambiguity message
+      // below recommends: gateway ids are `vendor/model`, never `vendor:model`.
+      // A plugin's provider id holds a colon itself (`<plugin>:<provider>`), and
+      // a model id may (`llama3:8b`), so the first known prefix is the provider.
+      const colons = [...arg.matchAll(/:/g)].map((match) => match.index).filter((at) => at > 0)
+      const knownColon = colons.find((at) => isKnown(arg.slice(0, at)))
+      if (!prefixIsProvider && knownColon === undefined && offering) return setModel(arg, offering)
+      if (colons.length > 0 && !prefixIsProvider) {
+        const colon = knownColon ?? colons[0]
         const explicitProvider = arg.slice(0, colon)
         const explicitModel = arg.slice(colon + 1)
-        const isKnownExplicit =
-          deps.isKnownProvider ?? ((p: string) => Promise.resolve(isBuiltInProviderId(p)))
         if (!explicitModel) {
           await replyFixed(R.renderUsage("model"), "applied")
           return true
         }
-        if (!(await isKnownExplicit(explicitProvider))) {
+        if (!isKnown(explicitProvider)) {
           await reply(R.denyUnknownProvider(explicitProvider), "denied", {
             reason: "unknown_provider",
             provider: explicitProvider,
           })
           return true
         }
-        await persist({ providerOverride: explicitProvider, modelOverride: explicitModel })
-        await reply(R.confirmModel(explicitModel, explicitProvider), "applied")
-        return true
+        return setModel(explicitModel, explicitProvider)
       }
-
-      const slash = arg.indexOf("/")
-      const prefix = slash > 0 ? arg.slice(0, slash) : undefined
-      const isKnown =
-        deps.isKnownProvider ?? ((p: string) => Promise.resolve(isBuiltInProviderId(p)))
-      const prefixIsProvider = prefix ? await isKnown(prefix) : false
 
       // An unknown prefix is not a provider — the whole argument is a model id
       // (`openai/gpt-oss-120b` on an OpenRouter channel). Unchanged behaviour.
@@ -1024,7 +1039,6 @@ export async function maybeHandleControlCommand(
       }
 
       if (provider) {
-        const current = override?.providerOverride ?? adapterRow.defaultProvider
         if (current && current !== provider) {
           // Two readings, both plausible, and guessing wrong is expensive.
           await reply(R.denyAmbiguousModelArg(arg, provider, model, current), "denied", {
@@ -1039,11 +1053,8 @@ export async function maybeHandleControlCommand(
         await replyFixed(R.renderUsage("model"), "applied")
         return true
       }
-      await persist(
-        provider ? { providerOverride: provider, modelOverride: model } : { modelOverride: model }
-      )
-      await reply(R.confirmModel(model, provider), "applied")
-      return true
+      // An id nobody lists stays on the channel's provider, which the reply names.
+      return setModel(model, provider ?? (isRouted ? undefined : override?.providerOverride))
     }
 
     case "mode": {
