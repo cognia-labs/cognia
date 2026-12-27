@@ -898,6 +898,8 @@ class TaskSchedulerImpl {
   private authorityAnnouncedFor: string | null = null
   /** Whether unpinned tasks were this host's to fire when they were last armed. */
   private armedAsHostAuthority: boolean | null = null
+  /** Passes over every active task still arming them; see `isArmedAsJudged`. */
+  private armingPasses = 0
   private authorityQuestion: Promise<void> | null = null
   private stopFollowingAuthority: (() => void) | null = null
 
@@ -938,6 +940,16 @@ class TaskSchedulerImpl {
     if (this.armedAsHostAuthority === null) return
     if (this.resolveHostAuthority().isAuthority === this.armedAsHostAuthority) return
     await this.reconcileTimingAuthority()
+  }
+
+  /**
+   * Whether "has no timer" still means "was missed". It does not while a pass
+   * is arming, nor between an authority's miss and the pass that answers it: a
+   * slot this host just inherited has no timer yet and is about to get one.
+   */
+  private isArmedAsJudged(): boolean {
+    if (this.armingPasses > 0) return false
+    return this.resolveHostAuthority().isAuthority === this.armedAsHostAuthority
   }
 
   private async announceDegradedAuthority(
@@ -1212,6 +1224,15 @@ class TaskSchedulerImpl {
    */
   private async scheduleAllActiveTasks(version: number = this.lifecycleVersion): Promise<void> {
     if (version !== this.lifecycleVersion) return
+    this.armingPasses++
+    try {
+      await this.armActiveTasks(version)
+    } finally {
+      this.armingPasses--
+    }
+  }
+
+  private async armActiveTasks(version: number): Promise<void> {
     this.armedAsHostAuthority = this.resolveHostAuthority().isAuthority
     // Boot reconcile & pending-start recovery (retried on subsequent ticks if
     // a transient DB error hits during boot; see `runBootRecoveryIfNeeded`).
@@ -1937,6 +1958,8 @@ class TaskSchedulerImpl {
     const tasks = await schedulerDb.getOverdueActiveTasks(now)
     for (const task of tasks) {
       if (version !== this.lifecycleVersion || !this.driverReady) return
+      // The next sweep judges what is left, once the timers match who fires them.
+      if (!this.isArmedAsJudged()) return
       if (!task.nextRunAt || task.promotion || !this.isTimingAuthorityFor(task)) continue
       // Its starts are recovered before it is touched; see `holdPendingStarts`.
       if (this.heldStartTasks.has(task.id)) continue
