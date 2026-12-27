@@ -197,6 +197,8 @@ export interface OllamaEmbedOptions {
   dimensions?: number
   /** How long to keep the model loaded after this call, e.g. "5m". */
   keepAlive?: string
+  /** Extra request headers, for an engine behind an authenticating proxy. */
+  headers?: Record<string, string>
 }
 
 /** POST `/api/embed` and return its always-2-D `embeddings`. */
@@ -218,7 +220,7 @@ async function postOllamaEmbed(
   try {
     response = await proxyFetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { ...options?.headers, "Content-Type": "application/json" },
       body: JSON.stringify(body),
       signal: options?.signal,
     })

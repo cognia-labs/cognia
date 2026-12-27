@@ -22,6 +22,7 @@ import {
   getBuiltInProviderCatalog,
 } from "@cognia/provider-types/built-in-provider-catalog"
 import type { BuiltInProviderAdapterId } from "@cognia/provider-types/built-in-provider-catalog"
+import { findModelById } from "@cognia/provider-types/provider"
 import {
   getModelsDevCatalog,
   isModelsDevCatalogStale,
@@ -46,6 +47,7 @@ import {
 } from "@cognia/provider-types/model-catalog"
 import { BUNDLED_CERTIFIED_PROVIDER_IDS } from "./catalog-baseline"
 import { resolveModelsDevProviderId } from "./models-dev-id-map"
+import { bumpProviderCatalogRevision } from "./catalog-revision"
 
 // =============================================================================
 // In-memory cache (for synchronous UI reads; primed by sync/ensure + the hook)
@@ -53,15 +55,6 @@ import { resolveModelsDevProviderId } from "./models-dev-id-map"
 
 let cachedCatalog: ModelsDevCatalogRow | null = null
 let catalogRepository: CatalogRepository | null = null
-let includeExperimentalProviders = true
-const catalogListeners = new Set<() => void>()
-
-export function subscribeModelsDevCatalog(listener: () => void): () => void {
-  catalogListeners.add(listener)
-  return () => {
-    catalogListeners.delete(listener)
-  }
-}
 
 /**
  * Wire the single catalog repository used by the host runtime. Optional for
@@ -70,21 +63,15 @@ export function subscribeModelsDevCatalog(listener: () => void): () => void {
 export function setProviderCatalogRepository(repository: CatalogRepository | null): void {
   if (catalogRepository === repository) return
   catalogRepository = repository
-  if (cachedCatalog) primeModelsDevCatalogCache({ ...cachedCatalog })
+  bumpProviderCatalogRevision()
 }
 
-export function setProviderCatalogRollout(options: {
-  includeExperimentalProviders: boolean
-}): void {
-  includeExperimentalProviders = options.includeExperimentalProviders
-}
-
-/** Prime the synchronous in-memory cache (called by the liveQuery hook). */
+/** Prime the synchronous in-memory cache (called by sync, ensure and refresh). */
 export function primeModelsDevCatalogCache(row: ModelsDevCatalogRow | null | undefined): void {
   const next = row ?? null
   if (cachedCatalog === next) return
   cachedCatalog = next
-  for (const listener of catalogListeners) listener()
+  bumpProviderCatalogRevision()
 }
 
 export function getCachedModelsDevCatalog(): ModelsDevCatalogRow | null {
@@ -93,7 +80,7 @@ export function getCachedModelsDevCatalog(): ModelsDevCatalogRow | null {
 
 /** Test-only reset. */
 export function __resetModelsDevCatalogCacheForTesting(): void {
-  cachedCatalog = null
+  primeModelsDevCatalogCache(null)
 }
 
 // =============================================================================
@@ -170,7 +157,6 @@ async function publishUnifiedCatalog(
     checksum,
     builtInCatalog: getBuiltInProviderCatalog(),
     certifiedProviderIds: BUNDLED_CERTIFIED_PROVIDER_IDS,
-    includeExperimentalProviders,
   })
   await catalogRepository.stageRevision(snapshot)
   await catalogRepository.activateRevision(revisionId)
@@ -329,7 +315,7 @@ export function getCatalogModelMetadata(
   const offering = catalogRepository?.resolveOffering(providerId, modelId)
   const model = offering && catalogRepository?.getModel(offering.modelRef)
   if (offering && model) return projectCatalogModel(providerId, offering, model)
-  return cachedCatalog?.providers[providerId]?.models.find((candidate) => candidate.id === modelId)
+  return findModelById(cachedCatalog?.providers[providerId]?.models, modelId)
 }
 
 /** Current metadata and persisted discovery may restrict, but never revive, an ID. */

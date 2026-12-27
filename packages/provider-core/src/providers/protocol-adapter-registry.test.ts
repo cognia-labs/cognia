@@ -32,6 +32,17 @@ describe("protocol-adapter-registry", () => {
     expect(getProtocolAdapter("p1:wire")?.label).toBe("Adapter p1:wire")
   })
 
+  it("retains the backend of a Python code adapter without a JS entry", () => {
+    const adapter: PluginProtocolAdapterDef = {
+      id: "p1:python",
+      label: "Python",
+      spec: { kind: "code" },
+      backend: "python",
+    }
+    expect(registerProtocolAdapter(adapter, { pluginId: "p1" })).toBe(true)
+    expect(getProtocolAdapter(adapter.id)?.backend).toBe("python")
+  })
+
   it("refuses reserved/built-in protocol ids (both naming families)", () => {
     for (const reserved of [
       "openai",
@@ -42,6 +53,7 @@ describe("protocol-adapter-registry", () => {
       "cohere",
       "azure",
       "bedrock",
+      "chatgpt-siwc",
     ]) {
       expect(registerProtocolAdapter(def(reserved))).toBe(false)
       expect(getProtocolAdapter(reserved)).toBeUndefined()

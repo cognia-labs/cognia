@@ -85,6 +85,17 @@ describe("generateOllamaEmbedding", () => {
     })
   })
 
+  it("sends the caller's headers, for an engine behind a proxy", async () => {
+    proxyFetch.mockResolvedValue(makeResponse({ body: { embeddings: [[1]] } }))
+    await generateOllamaEmbedding("http://gpu.lan:11434", "m", "x", {
+      headers: { "X-Proxy-Token": "t" },
+    })
+    expect(proxyFetch.mock.calls[0][1].headers).toEqual({
+      "X-Proxy-Token": "t",
+      "Content-Type": "application/json",
+    })
+  })
+
   it("strips a trailing slash on baseURL", async () => {
     proxyFetch.mockResolvedValue(makeResponse({ body: { embeddings: [[1]] } }))
     await generateOllamaEmbedding("http://localhost:11434/", "m", "x")

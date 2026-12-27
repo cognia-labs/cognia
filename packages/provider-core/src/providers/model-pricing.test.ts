@@ -1,147 +1,278 @@
+import { CNY_PER_USD } from "@cognia/provider-types/currency"
+import { PROVIDERS, type ModelPricing } from "@cognia/provider-types/provider"
+import { MODEL_LIST_PRICES, PROVIDER_LIST_PRICES } from "./model-list-prices"
 import {
+  blendedPriceUsdPer1M,
   estimateCallCostUsd,
-  resetModelPricingResolverForTesting,
-  resolveModelPriceUsdPer1M,
-  resolveModelPricing,
-  setModelPricingResolver,
+  mergePricingLayers,
+  resolveModelPricingUsd,
+  type CatalogPricingLookup,
+  type PricingSettings,
 } from "./model-pricing"
+import liteLlmCatalog from "./model-price-catalog.generated.json"
+import {
+  __resetOpenRouterCatalogCacheForTesting,
+  primeOpenRouterCatalogCache,
+} from "./openrouter-catalog-sync"
 
-afterEach(() => {
-  resetModelPricingResolverForTesting()
-})
+const noCatalog: CatalogPricingLookup = () => undefined
 
-describe("resolveModelPriceUsdPer1M", () => {
-  it("returns undefined for an unknown provider:model with no overrides", () => {
-    expect(resolveModelPriceUsdPer1M("nope", "ghost-model")).toBeUndefined()
-  })
+afterEach(() => __resetOpenRouterCatalogCacheForTesting())
 
-  it("blends input + output rates from custom model metadata", () => {
-    const price = resolveModelPriceUsdPer1M("acme", "m1", {
-      customProviders: [
-        {
-          id: "acme",
-          customModelMetadata: { m1: { pricing: { promptPer1M: 2, completionPer1M: 6 } } },
-        },
-      ],
-    })
-    expect(price).toBe(4)
-  })
-
-  it("prefers custom metadata over discovered pricing", () => {
-    const price = resolveModelPriceUsdPer1M("acme", "m1", {
-      providerSettings: {
-        acme: {
-          discoveredModels: [{ id: "m1", pricing: { promptPer1M: 10, completionPer1M: 10 } }],
-        },
-      },
-      customProviders: [
-        {
-          id: "acme",
-          customModelMetadata: { m1: { pricing: { promptPer1M: 1, completionPer1M: 1 } } },
-        },
-      ],
-    })
-    expect(price).toBe(1)
-  })
-
-  it("falls back to discovered pricing when no custom override", () => {
-    const price = resolveModelPriceUsdPer1M("acme", "m1", {
-      providerSettings: {
-        acme: { discoveredModels: [{ id: "m1", pricing: { promptPer1M: 3, completionPer1M: 3 } }] },
-      },
-    })
-    expect(price).toBe(3)
-  })
-
-  it("handles input-only pricing by reusing it for both sides", () => {
-    const price = resolveModelPriceUsdPer1M("acme", "m1", {
-      customProviders: [
-        { id: "acme", customModelMetadata: { m1: { pricing: { promptPer1M: 5 } } } },
-      ],
-    })
-    expect(price).toBe(5)
-  })
-
-  it("handles output-only pricing by reusing it for both sides", () => {
-    const price = resolveModelPriceUsdPer1M("acme", "m1", {
-      customProviders: [
-        { id: "acme", customModelMetadata: { m1: { pricing: { completionPer1M: 7 } } } },
-      ],
-    })
-    expect(price).toBe(7)
-  })
-
-  it("uses an injected host pricing resolver when one is wired", () => {
-    setModelPricingResolver((providerId, modelId) => {
-      if (providerId === "host" && modelId === "m") {
-        return { promptPer1M: 2, completionPer1M: 10 }
-      }
-      return null
-    })
-
-    expect(resolveModelPriceUsdPer1M("host", "m")).toBe(6)
-  })
-
-  it("prices a reasoning-effort virtual model from its base model (W3.3)", () => {
-    const settings = {
-      customProviders: [
-        {
-          id: "acme",
-          customModelMetadata: { "gpt-5": { pricing: { promptPer1M: 2, completionPer1M: 6 } } },
-        },
-      ],
-    }
-    // `gpt-5-high` has no pricing of its own → inherits `gpt-5`'s blended rate.
-    expect(resolveModelPriceUsdPer1M("acme", "gpt-5-high", settings)).toBe(4)
-  })
-
-  it("prefers a virtual id's own pricing over the base's when set", () => {
-    const settings = {
-      customProviders: [
-        {
-          id: "acme",
-          customModelMetadata: {
-            "gpt-5": { pricing: { promptPer1M: 2, completionPer1M: 6 } },
-            "gpt-5-high": { pricing: { promptPer1M: 10, completionPer1M: 10 } },
-          },
-        },
-      ],
-    }
-    expect(resolveModelPriceUsdPer1M("acme", "gpt-5-high", settings)).toBe(10)
-  })
-
-  it("does not invent pricing for an ordinary unknown id", () => {
-    expect(resolveModelPriceUsdPer1M("acme", "totally-unknown")).toBeUndefined()
-  })
-})
-
-describe("resolveModelPricing", () => {
-  it("returns the per-bucket rates, including a virtual model's base", () => {
-    const settings = {
-      customProviders: [
-        {
-          id: "acme",
-          customModelMetadata: {
-            "gpt-5": {
-              pricing: {
-                promptPer1M: 2,
-                completionPer1M: 6,
-                cachedInputPer1M: 0.2,
-                cacheCreationPer1M: 2.5,
-              },
-            },
-          },
-        },
-      ],
-    }
-    expect(resolveModelPricing("acme", "gpt-5-high", settings)).toEqual({
+describe("mergePricingLayers", () => {
+  it("takes each rate from the first layer that states it", () => {
+    expect(
+      mergePricingLayers([
+        { promptPer1M: 1 },
+        { completionPer1M: 9 },
+        { promptPer1M: 99, completionPer1M: 99, cachedInputPer1M: 0.5, cacheCreationPer1M: 2 },
+      ])
+    ).toEqual({
       currency: "USD",
-      promptPer1M: 2,
-      completionPer1M: 6,
-      cachedInputPer1M: 0.2,
-      cacheCreationPer1M: 2.5,
+      promptPer1M: 1,
+      completionPer1M: 9,
+      cachedInputPer1M: 0.5,
+      cacheCreationPer1M: 2,
     })
-    expect(resolveModelPricing("acme", "totally-unknown")).toBeNull()
+  })
+
+  it("answers in dollars, whatever a layer is priced in", () => {
+    const merged = mergePricingLayers([
+      {
+        currency: "CNY",
+        promptPer1M: CNY_PER_USD,
+        perPageUsd: CNY_PER_USD,
+        perRequestUsd: { web_search: CNY_PER_USD },
+        freeContainerHoursPerMonth: 100,
+      },
+      { completionPer1M: 3 },
+    ])
+    expect(merged).toEqual({
+      currency: "USD",
+      promptPer1M: 1,
+      completionPer1M: 3,
+      perPageUsd: 1,
+      perRequestUsd: { web_search: 1 },
+      // A count of hours, not an amount of money.
+      freeContainerHoursPerMonth: 100,
+    })
+  })
+
+  it("merges the price per tool, tool by tool", () => {
+    expect(
+      mergePricingLayers([
+        { promptPer1M: 3, perRequestUsd: { web_search: 0.02 } },
+        { completionPer1M: 15, perRequestUsd: { web_search: 0.01, code_execution: 0.05 } },
+      ])?.perRequestUsd
+    ).toEqual({ web_search: 0.02, code_execution: 0.05 })
+  })
+
+  it("skips a value that is no price, so the next layer still answers", () => {
+    expect(
+      mergePricingLayers([
+        {
+          promptPer1M: Number.NaN,
+          completionPer1M: Number.POSITIVE_INFINITY,
+          perContainerHourUsd: Number.NaN,
+          perRequestUsd: { web_search: -1 },
+        },
+        { promptPer1M: -1_000_000 },
+        { promptPer1M: 2, completionPer1M: 4 },
+      ])
+    ).toEqual({ currency: "USD", promptPer1M: 2, completionPer1M: 4 })
+  })
+
+  it("keeps a stated zero", () => {
+    expect(
+      mergePricingLayers([
+        { promptPer1M: 0, completionPer1M: 0 },
+        { promptPer1M: 5, completionPer1M: 5 },
+      ])
+    ).toMatchObject({ promptPer1M: 0, completionPer1M: 0 })
+  })
+
+  it("is unknown without a prompt or a completion rate", () => {
+    expect(mergePricingLayers([undefined, {}, { cachedInputPer1M: 1 }])).toBeNull()
+  })
+})
+
+describe("resolveModelPricingUsd", () => {
+  const live = (pricing: Partial<ModelPricing>, id = "gpt-5.6-terra") => [{ id, pricing }]
+
+  it("ranks the user, the live list, models.dev and the bundled data", () => {
+    const price = (settings: PricingSettings, catalog: CatalogPricingLookup) =>
+      resolveModelPricingUsd("openai", "gpt-5.6-terra", { settings, catalog })
+    const discovered = { discoveredModels: live({ promptPer1M: 5 }) }
+    const entered = { customModelMetadata: { "gpt-5.6-terra": { pricing: { promptPer1M: 1 } } } }
+    const synced: CatalogPricingLookup = () => ({ promptPer1M: 7, completionPer1M: 70 })
+
+    expect(
+      price({ customProviders: [{ id: "openai", ...discovered, ...entered }] }, synced)
+    ).toMatchObject({ promptPer1M: 1, completionPer1M: 70 })
+    expect(price({ providerSettings: { openai: discovered } }, synced)).toMatchObject({
+      promptPer1M: 5,
+      completionPer1M: 70,
+    })
+    expect(price({}, synced)).toMatchObject({ promptPer1M: 7, completionPer1M: 70 })
+    // OpenAI's own page, 2026-12-25. Its cache rates are the bundled entry's.
+    expect(price({}, noCatalog)).toMatchObject({
+      promptPer1M: 2,
+      completionPer1M: 12,
+      cachedInputPer1M: 0.2,
+    })
+  })
+
+  it("lets a plan's own report beat the price declared for the connection", () => {
+    const row = {
+      id: "plan",
+      discoveredModels: live({ promptPer1M: 5, completionPer1M: 6 }, "m"),
+      customModelMetadata: { m: { pricing: { promptPer1M: 1, completionPer1M: 2 } } },
+    }
+    const price = (provider: NonNullable<PricingSettings["customProviders"]>[number]) =>
+      resolveModelPricingUsd("plan", "m", {
+        settings: { customProviders: [provider] },
+        catalog: noCatalog,
+      })
+    expect(price({ ...row, subscription: {} })).toMatchObject({ promptPer1M: 5 })
+    expect(price(row)).toMatchObject({ promptPer1M: 1 })
+  })
+
+  it("reads OpenRouter's synced prices, for OpenRouter alone", () => {
+    primeOpenRouterCatalogCache({
+      id: "singleton",
+      fetchedAt: 1,
+      source: "remote",
+      models: [{ id: "vendor/new", pricing: { promptPer1M: 1, completionPer1M: 3 } }],
+    })
+    expect(resolveModelPricingUsd("openrouter", "vendor/new")).toMatchObject({ promptPer1M: 1 })
+    expect(resolveModelPricingUsd("acme", "vendor/new")).toBeNull()
+  })
+
+  it("estimates a relay from what the model costs elsewhere", () => {
+    const relayed = resolveModelPricingUsd("my-relay", "claude-sonnet-5", { catalog: noCatalog })
+    expect(relayed).toMatchObject({ promptPer1M: 2, completionPer1M: 10 })
+    expect(resolveModelPricingUsd(undefined, "claude-sonnet-5")).toEqual(relayed)
+  })
+
+  it("does not mix another seller's cache rate into a relay's own price", () => {
+    const settings = {
+      customProviders: [
+        {
+          id: "my-relay",
+          discoveredModels: live({ promptPer1M: 0, completionPer1M: 0 }, "claude-sonnet-5"),
+        },
+      ],
+    }
+    expect(
+      resolveModelPricingUsd("my-relay", "claude-sonnet-5", { settings, catalog: noCatalog })
+    ).toEqual({ currency: "USD", promptPer1M: 0, completionPer1M: 0 })
+  })
+
+  it("tells a custom provider that is an engine on this network by its address", () => {
+    const at = (baseURL: string) =>
+      resolveModelPricingUsd("my-vllm", "gpt-4o", {
+        catalog: noCatalog,
+        settings: { customProviders: [{ id: "my-vllm", baseURL }] },
+      })
+    expect(at("http://127.0.0.1:8000/v1")).toBeNull()
+    expect(at("http://gpu-box.local:8000/v1")).toBeNull()
+    expect(at("https://relay.example.com/v1")).not.toBeNull()
+  })
+
+  it("does not price an engine the user runs from a hosted seller", () => {
+    const price = (providerId: string) =>
+      resolveModelPricingUsd(providerId, "gpt-oss-120b", { catalog: noCatalog })
+    expect(price("cerebras")).not.toBeNull()
+    expect(price("lmstudio")).toBeNull()
+  })
+
+  it("does not call a model free because one seller gives it away", () => {
+    expect(resolveModelPricingUsd("zhipu", "glm-4.6v-flash", { catalog: noCatalog })).toMatchObject(
+      {
+        promptPer1M: 0,
+        completionPer1M: 0,
+      }
+    )
+    expect(resolveModelPricingUsd("my-relay", "glm-4.6v-flash", { catalog: noCatalog })).toBeNull()
+  })
+
+  it("prices a reasoning-effort id from its base, unless it has a price of its own", () => {
+    const pricing = { promptPer1M: 2, completionPer1M: 6, cachedInputPer1M: 0.2 }
+    const price = (customModelMetadata: Record<string, { pricing: Partial<ModelPricing> }>) =>
+      resolveModelPricingUsd("acme", "house-model-high", {
+        settings: { customProviders: [{ id: "acme", customModelMetadata }] },
+      })
+    expect(price({ "house-model": { pricing } })).toEqual({ currency: "USD", ...pricing })
+    expect(
+      price({
+        "house-model": { pricing },
+        "house-model-high": { pricing: { promptPer1M: 10, completionPer1M: 10 } },
+      })
+    ).toMatchObject({ promptPer1M: 10 })
+  })
+
+  it("does not know a price nobody states", () => {
+    expect(resolveModelPricingUsd("anthropic", "no-such-model")).toBeNull()
+    expect(resolveModelPricingUsd("acme", "constructor")).toBeNull()
+    expect(resolveModelPricingUsd("anthropic", undefined)).toBeNull()
+  })
+})
+
+describe("the bundled prices", () => {
+  const listed = (providerId: string, modelId: string) =>
+    PROVIDERS[providerId]?.models.find((model) => model.id === modelId)?.pricing
+
+  it("do not state a price a provider's own entry has", () => {
+    const again = [
+      ...Object.entries(PROVIDER_LIST_PRICES).flatMap(([providerId, models]) =>
+        Object.keys(models ?? {}).filter((id) => listed(providerId, id))
+      ),
+      ...Object.keys(MODEL_LIST_PRICES).filter((id) =>
+        Object.keys(PROVIDERS).some((providerId) => listed(providerId, id))
+      ),
+    ]
+    expect(again).toEqual([])
+  })
+
+  it("call no model free by its id alone", () => {
+    const free = Object.entries(MODEL_LIST_PRICES).filter(
+      ([, price]) => !price?.promptPer1M || !price.completionPer1M
+    )
+    expect(free).toEqual([])
+  })
+
+  it("fall back to LiteLLM's list for a model nothing else prices", () => {
+    // Regenerating the list changes its models, so the model is looked up.
+    const floorOnly = Object.entries(liteLlmCatalog.providers).flatMap(([providerId, models]) =>
+      Object.keys(models)
+        .filter(
+          (id) =>
+            !MODEL_LIST_PRICES[id] &&
+            !Object.keys(PROVIDERS).some((other) => listed(other, id)) &&
+            !PROVIDER_LIST_PRICES[providerId]?.[id]
+        )
+        .map((modelId) => ({ providerId, modelId }))
+    )[0]
+    expect(floorOnly).toBeDefined()
+    const own = resolveModelPricingUsd(floorOnly.providerId, floorOnly.modelId, {
+      catalog: noCatalog,
+    })
+    expect(blendedPriceUsdPer1M(own)).toBeGreaterThan(0)
+    expect(
+      blendedPriceUsdPer1M(
+        resolveModelPricingUsd(undefined, floorOnly.modelId, { catalog: noCatalog })
+      )
+    ).toBeGreaterThan(0)
+  })
+})
+
+describe("blendedPriceUsdPer1M", () => {
+  it("averages both sides, or takes the one that is known", () => {
+    expect(blendedPriceUsdPer1M({ promptPer1M: 2, completionPer1M: 6 })).toBe(4)
+    expect(blendedPriceUsdPer1M({ promptPer1M: 5 })).toBe(5)
+    expect(blendedPriceUsdPer1M({ completionPer1M: 7 })).toBe(7)
+    expect(blendedPriceUsdPer1M(null)).toBeUndefined()
+    expect(blendedPriceUsdPer1M(undefined)).toBeUndefined()
   })
 })
 

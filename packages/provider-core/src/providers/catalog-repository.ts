@@ -12,6 +12,7 @@ import {
   type ProviderDefinition,
   type ProviderOffering,
 } from "@cognia/provider-types/model-catalog"
+import { bumpProviderCatalogRevision } from "./catalog-revision"
 import { withBundledCatalogGovernance } from "./models-dev"
 
 export interface CatalogProviderFilter {
@@ -375,10 +376,13 @@ export class InMemoryCatalogRepository implements CatalogRepository {
   }
 
   private rebuildActive(): void {
-    if (!this.baseActive) {
-      this.active = undefined
-      return
-    }
+    this.active = this.composeActive()
+    bumpProviderCatalogRevision()
+  }
+
+  private composeActive(): CatalogIndex | undefined {
+    // The base was validated and indexed when it was staged.
+    if (!this.baseActive || this.contributions.size === 0) return this.baseActive
     const base = this.baseActive.snapshot
     const combined: CatalogSnapshot = {
       ...base,
@@ -397,7 +401,7 @@ export class InMemoryCatalogRepository implements CatalogRepository {
     if (!parsed.ok) {
       throw new Error(`plugin catalog contribution failed validation: ${parsed.errors.join("; ")}`)
     }
-    this.active = buildIndex(parsed.value)
+    return buildIndex(parsed.value)
   }
 
   getRevisionState(): CatalogRevisionState {

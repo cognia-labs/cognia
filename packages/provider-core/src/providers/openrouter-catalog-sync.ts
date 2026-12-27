@@ -27,6 +27,7 @@ import {
   type OpenRouterCatalogRow,
 } from "./openrouter-catalog-db"
 import { discoverOpenRouterModels } from "./model-discovery"
+import { bumpProviderCatalogRevision } from "./catalog-revision"
 
 // =============================================================================
 // In-memory cache (for synchronous UI reads; primed by sync + the refresh hook)
@@ -49,23 +50,41 @@ function cacheHolder(): CacheHolder {
   return globalThis as unknown as CacheHolder
 }
 
-/** Prime the synchronous in-memory cache (called by the liveQuery hook + CLI boot). */
+/** Prime the synchronous in-memory cache (called by sync, app start and CLI boot). */
 export function primeOpenRouterCatalogCache(row: OpenRouterCatalogRow | null | undefined): void {
-  cacheHolder()[CACHE_KEY] = row ?? null
+  const holder = cacheHolder()
+  const next = row ?? null
+  if ((holder[CACHE_KEY] ?? null) === next) return
+  holder[CACHE_KEY] = next
+  bumpProviderCatalogRevision()
 }
 
 export function getCachedOpenRouterCatalog(): OpenRouterCatalogRow | null {
   return cacheHolder()[CACHE_KEY] ?? null
 }
 
+const NO_MODELS: ProviderModelDiscoveryEntry[] = []
+
 /** The cached OpenRouter model list (empty until first sync / prime). */
 export function getCachedOpenRouterCatalogModels(): ProviderModelDiscoveryEntry[] {
-  return cacheHolder()[CACHE_KEY]?.models ?? []
+  return cacheHolder()[CACHE_KEY]?.models ?? NO_MODELS
+}
+
+/** The provider's own live list: this account's discovery, or OpenRouter's. */
+export function liveProviderModels<T extends { id: string } = ProviderModelDiscoveryEntry>(
+  providerId: string,
+  row: { discoveredModels?: readonly T[] } | undefined
+): readonly (T | ProviderModelDiscoveryEntry)[] {
+  if (providerId === "openrouter") {
+    const synced = getCachedOpenRouterCatalogModels()
+    if (synced.length > 0) return synced
+  }
+  return row?.discoveredModels ?? NO_MODELS
 }
 
 /** Test-only reset. */
 export function __resetOpenRouterCatalogCacheForTesting(): void {
-  cacheHolder()[CACHE_KEY] = null
+  primeOpenRouterCatalogCache(null)
 }
 
 // =============================================================================
@@ -76,17 +95,15 @@ let inFlightSync: Promise<OpenRouterCatalogRow> | null = null
 
 /**
  * Fetch the live OpenRouter `/models` list, normalize, persist, and prime the
- * cache. `apiKey` is optional — keyless fetches the full public catalog, which
- * is what we want for a catalog shared identically across GUI + CLI.
+ * cache. The list is public, so no key goes with the request.
  */
 export async function syncOpenRouterCatalog(
-  now: number = Date.now(),
-  apiKey?: string
+  now: number = Date.now()
 ): Promise<OpenRouterCatalogRow> {
   // Coalesce concurrent syncs (manual refresh button + stale auto-refresh racing).
   if (inFlightSync) return inFlightSync
   inFlightSync = (async () => {
-    const models = await discoverOpenRouterModels(apiKey)
+    const models = await discoverOpenRouterModels()
     const row = await saveOpenRouterCatalog({ models, fetchedAt: now })
     primeOpenRouterCatalogCache(row)
     return row
@@ -106,8 +123,7 @@ export async function syncOpenRouterCatalog(
  */
 export async function refreshOpenRouterCatalogIfStale(
   maxAgeMs: number = OPENROUTER_CATALOG_STALE_MS,
-  now: number = Date.now(),
-  apiKey?: string
+  now: number = Date.now()
 ): Promise<OpenRouterCatalogRow | null> {
   try {
     const existing = await getOpenRouterCatalog()
@@ -118,7 +134,7 @@ export async function refreshOpenRouterCatalogIfStale(
   }
   try {
     if (await isOpenRouterCatalogStale(maxAgeMs, now)) {
-      return await syncOpenRouterCatalog(now, apiKey)
+      return await syncOpenRouterCatalog(now)
     }
   } catch {
     // Background refresh failure is non-fatal; keep the cached catalog.

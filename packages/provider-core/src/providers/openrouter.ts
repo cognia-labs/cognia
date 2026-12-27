@@ -1,6 +1,6 @@
 /**
  * OpenRouter API Service
- * Provides methods for key management, credits, models, and BYOK
+ * Provides methods for key management, credits and models
  * https://openrouter.ai/docs
  */
 
@@ -15,9 +15,8 @@ import type {
   OpenRouterModelsResponse,
   OpenRouterUsageEntry,
   OpenRouterUsageResponse,
-  ProviderOrderingConfig,
 } from "@cognia/provider-types/openrouter"
-import type { BYOKKeyEntry } from "@cognia/provider-types"
+import type { ModelPricing } from "@cognia/provider-types/provider"
 import { proxyFetch } from "./runtime-adapters"
 
 const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
@@ -279,98 +278,6 @@ export async function getModel(modelId: string, apiKey?: string): Promise<OpenRo
 }
 
 // ============================================================================
-// BYOK Helpers
-// ============================================================================
-
-export function buildProviderOrderingHeader(
-  byokKeys: BYOKKeyEntry[],
-  ordering?: ProviderOrderingConfig
-): ProviderOrderingConfig | undefined {
-  if (!ordering && byokKeys.length === 0) {
-    return undefined
-  }
-
-  // If user has BYOK keys, OpenRouter will automatically prioritize them
-  // We just need to set the provider ordering if specified
-  if (ordering) {
-    return ordering
-  }
-
-  return undefined
-}
-
-export function getEnabledBYOKProviders(byokKeys: BYOKKeyEntry[]): string[] {
-  return byokKeys.filter((k) => k.enabled).map((k) => k.provider)
-}
-
-// ============================================================================
-// Request Helpers
-// ============================================================================
-
-export interface OpenRouterRequestConfig {
-  apiKey: string
-  model: string
-  messages: Array<{
-    role: "system" | "user" | "assistant"
-    content: string
-  }>
-  temperature?: number
-  maxTokens?: number
-  topP?: number
-  stream?: boolean
-  providerOrdering?: ProviderOrderingConfig
-  siteUrl?: string
-  siteName?: string
-}
-
-export function buildChatRequestHeaders(
-  apiKey: string,
-  siteUrl?: string,
-  siteName?: string
-): Record<string, string> {
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${apiKey}`,
-    "Content-Type": "application/json",
-  }
-
-  // Optional headers for app attribution
-  // https://openrouter.ai/docs/api-reference/overview#headers
-  if (siteUrl) {
-    headers["HTTP-Referer"] = siteUrl
-  }
-  if (siteName) {
-    headers["X-Title"] = siteName
-  }
-
-  return headers
-}
-
-export function buildChatRequestBody(config: OpenRouterRequestConfig): Record<string, unknown> {
-  const body: Record<string, unknown> = {
-    model: config.model,
-    messages: config.messages,
-  }
-
-  if (config.temperature !== undefined) {
-    body.temperature = config.temperature
-  }
-  if (config.maxTokens !== undefined) {
-    body.max_tokens = config.maxTokens
-  }
-  if (config.topP !== undefined) {
-    body.top_p = config.topP
-  }
-  if (config.stream !== undefined) {
-    body.stream = config.stream
-  }
-  if (config.providerOrdering) {
-    body.provider = config.providerOrdering
-  }
-
-  return body
-}
-
-// ============================================================================
 // Validation Helpers
 // ============================================================================
 
@@ -421,23 +328,21 @@ export function formatUsage(tokens: number): string {
 // Model Helpers
 // ============================================================================
 
-export function parseModelPricing(model: OpenRouterModel): {
-  promptPer1M: number
-  completionPer1M: number
-} {
-  // OpenRouter returns pricing as string per token
-  const promptPerToken = parseFloat(model.pricing.prompt) || 0
-  const completionPerToken = parseFloat(model.pricing.completion) || 0
-
-  return {
-    promptPer1M: promptPerToken * 1_000_000,
-    completionPer1M: completionPerToken * 1_000_000,
+/**
+ * The rates OpenRouter lists for a model, per million tokens. A model without a
+ * fixed price (the `openrouter/auto` router) is listed at -1, and has none here.
+ */
+export function parseModelPricing({ pricing }: OpenRouterModel): Partial<ModelPricing> {
+  const perMillion = (perToken: string | undefined) => {
+    const rate = Number.parseFloat(perToken ?? "")
+    return rate >= 0 ? rate * 1_000_000 : undefined
   }
-}
-
-export function isModelFree(model: OpenRouterModel): boolean {
-  const { promptPer1M, completionPer1M } = parseModelPricing(model)
-  return promptPer1M === 0 && completionPer1M === 0
+  return {
+    promptPer1M: perMillion(pricing.prompt),
+    completionPer1M: perMillion(pricing.completion),
+    cachedInputPer1M: perMillion(pricing.input_cache_read),
+    cacheCreationPer1M: perMillion(pricing.input_cache_write),
+  }
 }
 
 export function getModelProvider(modelId: string): string {

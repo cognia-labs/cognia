@@ -3,6 +3,7 @@ import { createLocalProviderService } from "./local-provider-service"
 import { listModels as listOpenRouterModels, parseModelPricing } from "./openrouter"
 import {
   isDecisionOnlyModel,
+  type LocalModelInfo,
   type LocalProviderName,
   type ModelConfig,
   type ModelPricing,
@@ -94,38 +95,6 @@ function candidateToModelConfig(candidate: ProviderModelCandidate): ModelConfig 
             audioOutputPer1M: candidate.pricing?.audioOutputPer1M,
             currency: candidate.pricing?.currency,
           }
-        : undefined,
-  }
-}
-
-export function modelConfigToProviderModelCandidate(
-  model: Partial<ModelConfig> & { id: string; name?: string; provider?: string }
-): ProviderModelCandidate {
-  return {
-    id: model.id,
-    name: model.name || model.id,
-    status: model.status,
-    replacementModelId: model.replacementModelId,
-    retiredAt: model.retiredAt,
-    provider: model.provider,
-    contextLength: model.contextLength,
-    maxInputTokens: model.maxInputTokens,
-    maxOutputTokens: model.maxOutputTokens,
-    supportsTools: model.supportsTools,
-    supportsVision: model.supportsVision,
-    supportsAudio: model.supportsAudio,
-    supportsVideo: model.supportsVideo,
-    supportsStreaming: model.supportsStreaming,
-    supportsReasoning: model.supportsReasoning,
-    supportsTemperature: model.supportsTemperature,
-    supportsImageGeneration: model.supportsImageGeneration,
-    supportsEmbedding: model.supportsEmbedding,
-    supportsStructuredOutput: model.supportsStructuredOutput,
-    supportsDecisions: model.supportsDecisions,
-    supportedEndpoints: model.supportedEndpoints,
-    pricing:
-      model.pricing?.promptPer1M !== undefined || model.pricing?.completionPer1M !== undefined
-        ? { ...model.pricing }
         : undefined,
   }
 }
@@ -371,40 +340,78 @@ export function buildCustomProviderModelDiscoverySnapshot(input: {
   })
 }
 
+/**
+ * Ids of models that answer no chat request, by the names their vendors give
+ * them. A `/models` listing mixes them in and seldom says what a model is for,
+ * so without this a chat could run on a speech or image model.
+ */
+const EMBEDDING_MODEL_IDS = [
+  /embed/i,
+  /(^|[/:_-])(bge|gte|all-minilm|multilingual-e5|e5-(small|base|large|mistral))([-_:.]|$)/i,
+]
+const RERANK_MODEL_ID = /rerank/i
+const NON_CHAT_MODEL_IDS = [
+  ...EMBEDDING_MODEL_IDS,
+  RERANK_MODEL_ID,
+  /(^|[/:_-])whisper([-_:.]|$)/i,
+  /(^|[/:_-])tts([-_:.]|\d|$)/i,
+  /transcribe/i,
+  /moderation/i,
+  /realtime/i,
+  /(^|[/:])(dall-e|gpt-image|chatgpt-image|imagen|veo|sora)([-_:.\d]|$)/i,
+  /(^|[/:])(stable-diffusion|flux)([-_:.\d]|$)/i,
+  /(^|[/:])(babbage-002|davinci-002|gpt-3\.5-turbo-instruct(-\d+)?)$/i,
+]
+
+/** Whether an id can name a chat model. Unknown names count as one. */
+export function isChatModelId(modelId: string): boolean {
+  return !NON_CHAT_MODEL_IDS.some((pattern) => pattern.test(modelId))
+}
+
+/** Whether an id is one of the names embedding models go by. */
+export function isEmbeddingModelId(modelId: string): boolean {
+  return (
+    !RERANK_MODEL_ID.test(modelId) && EMBEDDING_MODEL_IDS.some((pattern) => pattern.test(modelId))
+  )
+}
+
 export async function discoverOpenRouterModels(apiKey?: string): Promise<ProviderModelCandidate[]> {
   const models = await listOpenRouterModels(apiKey)
-  return models.map((model) => ({
-    id: model.id,
-    name: model.name || model.id,
-    provider: model.id.split("/")[0],
-    contextLength: model.context_length,
-    maxOutputTokens:
-      model.top_provider?.max_completion_tokens ?? model.per_request_limits?.completion_tokens,
-    supportsTools: true,
-    supportsVision: Boolean(model.architecture?.modality?.includes("image")),
-    supportsAudio: Boolean(model.architecture?.modality?.includes("audio")),
-    supportsVideo: Boolean(model.architecture?.modality?.includes("video")),
-    supportsStreaming: true,
-    pricing: parseModelPricing(model),
-  }))
+  return models.map((model) => {
+    const { architecture, supported_parameters: parameters } = model
+    // `modality` is the older form, "text+image->text".
+    const [legacyInput, legacyOutput] = architecture?.modality?.split("->") ?? []
+    const input = architecture?.input_modalities ?? legacyInput?.split("+")
+    const output = architecture?.output_modalities ?? legacyOutput?.split("+")
+    return {
+      id: model.id,
+      name: model.name || model.id,
+      provider: model.id.split("/")[0],
+      contextLength: model.context_length,
+      maxOutputTokens:
+        model.top_provider?.max_completion_tokens ?? model.per_request_limits?.completion_tokens,
+      supportsTools: parameters?.includes("tools"),
+      supportsReasoning: parameters?.includes("reasoning"),
+      supportsStructuredOutput: parameters?.includes("structured_outputs"),
+      supportsVision: input?.includes("image"),
+      supportsAudio: input?.includes("audio"),
+      supportsVideo: input?.includes("video"),
+      supportsImageGeneration: output?.includes("image"),
+      pricing: parseModelPricing(model),
+    }
+  })
 }
 
 export async function discoverCLIProxyAPIModels(input: {
   apiKey: string
-  host?: string
-  port?: number
+  baseURL?: string
 }): Promise<ProviderModelCandidate[]> {
-  const models = await fetchCLIProxyAPIModels(input.apiKey, input.host, input.port)
+  const models = await fetchCLIProxyAPIModels(input.apiKey, input.baseURL)
   return models.map((model) => ({
     id: model.id,
     name: model.name || model.id,
     provider: model.provider,
     contextLength: model.contextLength,
-    supportsTools: true,
-    supportsVision: false,
-    supportsAudio: false,
-    supportsVideo: false,
-    supportsStreaming: true,
   }))
 }
 
@@ -421,43 +428,50 @@ export async function discoverLocalProviderModels(
     apiKey: auth?.apiKey,
     customHeaders: auth?.customHeaders,
   })
-  const models = await service.listModels()
-  return models.map((model) => ({
+  return (await service.listModels()).map(localModelCandidate)
+}
+
+/**
+ * A model an engine lists. The engine names it and says little else. An
+ * embedding model stays in the list, marked, so that no chat offers it.
+ */
+export function localModelCandidate(model: LocalModelInfo): ProviderModelCandidate {
+  return {
     id: model.id,
     name: model.id,
     provider: model.owned_by,
     contextLength: model.context_length,
-    supportsTools: true,
-    supportsVision: false,
-    supportsAudio: false,
-    supportsVideo: false,
-    supportsStreaming: true,
-  }))
+    ...(isChatModelId(model.id) ? {} : { supportsEmbedding: true }),
+  }
 }
 
+/**
+ * Asks `<base URL>/models`, with the headers a chat sends. The connection test
+ * and the chat take the base URL as given, so listing must not add a `/v1` to
+ * it: a gateway under another path would pass the test and list nothing.
+ */
 export async function discoverOpenAICompatibleModels(input: {
   baseURL: string
   apiKey?: string
+  /** Static transport headers; they win over the key-derived one, as in a chat. */
+  customHeaders?: Record<string, string>
   signal?: AbortSignal
 }): Promise<ProviderModelCandidate[]> {
-  const trimmedBaseURL = input.baseURL.trim().replace(/\/+$/, "")
-  const modelsURL = buildOpenAICompatibleModelsURL(trimmedBaseURL)
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
+    ...(input.apiKey ? { Authorization: `Bearer ${input.apiKey}` } : {}),
+    ...input.customHeaders,
   }
 
-  if (input.apiKey) {
-    headers.Authorization = `Bearer ${input.apiKey}`
-  }
-
-  const response = await proxyFetch(modelsURL, {
+  const response = await proxyFetch(`${input.baseURL.trim().replace(/\/+$/, "")}/models`, {
     method: "GET",
     headers,
     ...(input.signal ? { signal: input.signal } : {}),
   })
 
   if (!response.ok) {
-    throw new Error(`Failed to fetch models: ${response.statusText}`)
+    // HTTP/2 answers carry no status text.
+    throw new Error(`Failed to fetch models: ${response.status} ${response.statusText}`.trimEnd())
   }
 
   return parseProviderModelsWire(await response.json())
@@ -567,16 +581,4 @@ export function parseProviderModelsWire(value: unknown): ProviderModelCandidate[
     throw new Error("Provider returned an invalid models list")
   }
   return value.data.map(parseProviderModelWire)
-}
-
-function buildOpenAICompatibleModelsURL(trimmedBaseURL: string): string {
-  if (isZhipuPaasV4BaseURL(trimmedBaseURL)) {
-    return `${trimmedBaseURL}/models`
-  }
-
-  return trimmedBaseURL.endsWith("/v1") ? `${trimmedBaseURL}/models` : `${trimmedBaseURL}/v1/models`
-}
-
-function isZhipuPaasV4BaseURL(trimmedBaseURL: string): boolean {
-  return /^https:\/\/open\.bigmodel\.cn\/api\/paas\/v4$/i.test(trimmedBaseURL)
 }

@@ -19,10 +19,15 @@ import {
   getBuiltInProviderSettingsBaseURL,
 } from "@cognia/provider-types/built-in-provider-catalog"
 import { isCredentialHeaderName } from "@cognia/provider-types/provider-secrets"
-import { isPrivateOrLinkLocalHostname } from "./catalog-runtime-resolver"
+import { selectApiKey, type RotationSettings } from "./api-key-rotation"
+import { isPrivateOrLinkLocalHostname } from "./local-hostname"
 import { resolveBuiltInProviderAdapter } from "./provider-adapters"
 
-function resolveEffectiveBaseURL(providerId: string, settings?: SettingsLike): string | undefined {
+/** The address a provider is reached at: its own, or the one it ships with. */
+export function resolveEffectiveBaseURL(
+  providerId: string,
+  settings?: SettingsLike
+): string | undefined {
   return hasText(settings?.baseURL)
     ? settings?.baseURL?.trim()
     : (getBuiltInProviderSettingsBaseURL(providerId) ??
@@ -110,7 +115,7 @@ export interface CustomProviderCompleteness {
   }
 }
 
-interface SettingsLike {
+interface SettingsLike extends RotationSettings {
   apiProtocol?: string
   apiFlavor?: string
   customHeaders?: Record<string, string>
@@ -126,9 +131,6 @@ interface SettingsLike {
     roleArn?: string
     roleSessionName?: string
   }
-  apiKey?: string
-  apiKeys?: string[]
-  currentKeyIndex?: number
   baseURL?: string
   defaultModel?: string
   enabled?: boolean
@@ -137,10 +139,11 @@ interface SettingsLike {
 }
 
 /**
- * v3 stores credential material only as a one-way digest and covers the API
- * flavor and Bedrock connection identity.
+ * v4 covers the key pool but not which of its keys was used last: every turn
+ * moves that on, and a pool is verified as a whole. Credential material is
+ * stored only as a one-way digest.
  */
-const PROVIDER_VERIFICATION_CONTRACT = "provider-connectivity-v3"
+const PROVIDER_VERIFICATION_CONTRACT = "provider-connectivity-v4"
 
 const ALLOWED: ProviderGuardResult = { allowed: true }
 
@@ -227,9 +230,14 @@ function getCredentialAtIndex(
   return apiKeys.find((key) => hasText(key))
 }
 
-/** Return the first non-empty API key or credential header value from provider settings. */
+/**
+ * The key the next request uses: the rotation's choice while rotation is on,
+ * the provider's own key otherwise. Read it once per request, because a random
+ * rotation chooses again on every call.
+ */
 export function getActiveCredential(settings?: SettingsLike): string {
   if (!settings) return ""
+  if (settings.apiKeyRotationEnabled) return selectApiKey(settings).apiKey ?? ""
   if (hasText(settings.apiKey)) return settings.apiKey!.trim()
   const keyFromPool = getCredentialAtIndex(settings.apiKeys, settings.currentKeyIndex)
   return keyFromPool?.trim() || ""
@@ -300,7 +308,8 @@ export function buildProviderVerificationFingerprint(settings?: SettingsLike): s
   return JSON.stringify({
     verificationContract: PROVIDER_VERIFICATION_CONTRACT,
     credential: credentialDigest(credentialMaterial),
-    currentKeyIndex: settings?.currentKeyIndex ?? 0,
+    // Decides whether the pool or the single key is the one that was tested.
+    rotatesKeys: settings?.apiKeyRotationEnabled === true,
     baseURL: settings?.baseURL?.trim() || "",
     defaultModel: settings?.defaultModel?.trim() || "",
     apiProtocol: settings?.apiProtocol ?? "",
@@ -401,12 +410,26 @@ function hasRequiredConfiguration(
   settings?: SettingsLike
 ): { hasCredential: boolean; hasBaseUrl: boolean; complete: boolean } {
   const hasCredential = hasAnyCredential(settings)
-  const effectiveBaseURL = resolveEffectiveBaseURL(requirements.providerId, settings)
-  const hasBaseUrl = hasText(effectiveBaseURL)
+  // A text no request can be sent to is not a base URL.
+  const hasBaseUrl = isValidHttpUrl(resolveEffectiveBaseURL(requirements.providerId, settings))
   const complete =
     (!requirements.requiresCredential || hasCredential) &&
-    (!requirements.requiresBaseUrl || hasBaseUrl)
+    getBaseUrlProblem(requirements, settings) === undefined
   return { hasCredential, hasBaseUrl, complete }
+}
+
+/**
+ * What is wrong with the address requests would go to. An address the user
+ * typed is checked even where the provider has one of its own.
+ */
+function getBaseUrlProblem(
+  requirements: ProviderRequirements,
+  settings?: SettingsLike
+): "missing" | "invalid" | undefined {
+  if (!requirements.requiresBaseUrl && !hasText(settings?.baseURL)) return undefined
+  const effectiveBaseURL = resolveEffectiveBaseURL(requirements.providerId, settings)
+  if (!hasText(effectiveBaseURL)) return "missing"
+  return isValidHttpUrl(effectiveBaseURL) ? undefined : "invalid"
 }
 
 function getEnableGuard(
@@ -416,11 +439,9 @@ function getEnableGuard(
 ): ProviderGuardResult {
   if (!nextEnabled) return ALLOWED
   if (requirements.requiresCredential && !hasAnyCredential(settings)) return BLOCKED.addApiKey
-  if (requirements.requiresBaseUrl) {
-    const effectiveBaseURL = resolveEffectiveBaseURL(requirements.providerId, settings)
-    if (!hasText(effectiveBaseURL)) return BLOCKED.configureBaseUrl
-    if (!isValidHttpUrl(effectiveBaseURL)) return BLOCKED.invalidBaseUrlToRun
-  }
+  const baseUrlProblem = getBaseUrlProblem(requirements, settings)
+  if (baseUrlProblem === "missing") return BLOCKED.configureBaseUrl
+  if (baseUrlProblem === "invalid") return BLOCKED.invalidBaseUrlToRun
   return ALLOWED
 }
 
@@ -431,11 +452,9 @@ function getTestGuard(
   if (requirements.requiresCredential && !hasText(getActiveCredential(settings))) {
     return BLOCKED.addApiKeyToTest
   }
-  if (requirements.requiresBaseUrl) {
-    const effectiveBaseURL = resolveEffectiveBaseURL(requirements.providerId, settings)
-    if (!hasText(effectiveBaseURL)) return BLOCKED.configureBaseUrlToTest
-    if (!isValidHttpUrl(effectiveBaseURL)) return BLOCKED.invalidBaseUrlToTest
-  }
+  const baseUrlProblem = getBaseUrlProblem(requirements, settings)
+  if (baseUrlProblem === "missing") return BLOCKED.configureBaseUrlToTest
+  if (baseUrlProblem === "invalid") return BLOCKED.invalidBaseUrlToTest
   return ALLOWED
 }
 
@@ -446,11 +465,9 @@ function getRuntimeGuard(
   if (settings?.enabled === false) return BLOCKED.enableProviderToRun
   if (requirements.requiresCredential && !hasText(getActiveCredential(settings)))
     return BLOCKED.addApiKeyToRun
-  if (requirements.requiresBaseUrl) {
-    const effectiveBaseURL = resolveEffectiveBaseURL(requirements.providerId, settings)
-    if (!hasText(effectiveBaseURL)) return BLOCKED.configureBaseUrlToRun
-    if (!isValidHttpUrl(effectiveBaseURL)) return BLOCKED.invalidBaseUrlToRun
-  }
+  const baseUrlProblem = getBaseUrlProblem(requirements, settings)
+  if (baseUrlProblem === "missing") return BLOCKED.configureBaseUrlToRun
+  if (baseUrlProblem === "invalid") return BLOCKED.invalidBaseUrlToRun
   return ALLOWED
 }
 
@@ -480,7 +497,7 @@ function createSetupChecklist(params: {
   }
 
   if (params.requiresBaseUrl) {
-    const baseUrlDone = params.hasBaseUrl && params.testGuard.code !== "invalid_base_url"
+    const baseUrlDone = params.hasBaseUrl
     steps.push({
       id: "base_url",
       done: baseUrlDone,
@@ -599,21 +616,22 @@ export function evaluateCustomProviderCompleteness(
 ): CustomProviderCompleteness {
   const keyless = customProviderAllowsKeyless(provider)
   const hasCredential = hasAnyCredential(provider) || keyless
-  const hasBaseUrl = hasText(provider?.baseURL)
+  const typedBaseUrl = hasText(provider?.baseURL)
+  const hasBaseUrl = isValidHttpUrl(provider?.baseURL)
 
   const enable = !hasCredential
     ? BLOCKED.addApiKey
-    : !hasBaseUrl
+    : !typedBaseUrl
       ? BLOCKED.configureBaseUrl
-      : !isValidHttpUrl(provider?.baseURL)
+      : !hasBaseUrl
         ? BLOCKED.invalidBaseUrlToRun
         : ALLOWED
 
   const testConnection = !hasCredential
     ? BLOCKED.addApiKeyToTest
-    : !hasBaseUrl
+    : !typedBaseUrl
       ? BLOCKED.configureBaseUrlToTest
-      : !isValidHttpUrl(provider?.baseURL)
+      : !hasBaseUrl
         ? BLOCKED.invalidBaseUrlToTest
         : ALLOWED
 
@@ -622,9 +640,9 @@ export function evaluateCustomProviderCompleteness(
       ? BLOCKED.enableProviderToRun
       : !hasCredential
         ? BLOCKED.addApiKeyToRun
-        : !hasBaseUrl
+        : !typedBaseUrl
           ? BLOCKED.configureBaseUrlToRun
-          : !isValidHttpUrl(provider?.baseURL)
+          : !hasBaseUrl
             ? BLOCKED.invalidBaseUrlToRun
             : ALLOWED
 
@@ -660,16 +678,4 @@ export function evaluateCustomProviderCompleteness(
       runtime,
     },
   }
-}
-
-/** Check whether a provider is eligible to serve live runtime requests. */
-export function evaluateRuntimeEligibility(
-  providerId: string,
-  settings?: SettingsLike
-): ProviderGuardResult {
-  return evaluateBuiltInProviderCompleteness(
-    providerId,
-    settings as Partial<UserProviderSettings> | undefined,
-    null
-  ).eligibility.runtime
 }

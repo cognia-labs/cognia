@@ -13,6 +13,8 @@
 
 import { setDynamicProviderRegistry } from "@cognia/provider-types"
 
+import { bumpProviderCatalogRevision } from "./catalog-revision"
+
 import type {
   ProviderConfig,
   ModelConfig,
@@ -52,6 +54,14 @@ interface RegistryEntry {
 
 const registry = new Map<string, RegistryEntry>()
 
+/** The registry in `ProviderConfig` shape, rebuilt after a change. */
+let adapted: Record<string, ProviderConfig> | null = null
+
+function registryChanged(): void {
+  adapted = null
+  bumpProviderCatalogRevision()
+}
+
 export function registerProviderDefinition(
   definition: ProviderDefinition,
   source: ProviderSource = "builtin"
@@ -61,21 +71,13 @@ export function registerProviderDefinition(
   }
   const replaced = registry.has(definition.id)
   registry.set(definition.id, { definition, source })
+  registryChanged()
   return { replaced }
 }
 
 export function unregisterProvider(providerId: string): boolean {
-  return registry.delete(providerId)
-}
-
-export function unregisterProvidersBySource(source: ProviderSource): number {
-  let removed = 0
-  for (const [id, entry] of registry) {
-    if (entry.source === source) {
-      registry.delete(id)
-      removed += 1
-    }
-  }
+  const removed = registry.delete(providerId)
+  if (removed) registryChanged()
   return removed
 }
 
@@ -97,20 +99,22 @@ export function listProviderDefinitions(filter?: {
 /** Test-only escape hatch. */
 export function __resetProviderRegistryForTesting(): void {
   registry.clear()
+  registryChanged()
 }
 
 /**
  * Returns plugin-registered providers in the ProviderConfig shape so they
  * can be merged into getAllProviders(). Adapts ProviderDefinition →
  * ProviderConfig: maps protocol/category/type to the narrower canonical
- * unions used throughout the rest of the codebase.
+ * unions used throughout the rest of the codebase. The same object is returned
+ * until the registry changes, so callers must not write to it.
  */
 export function getDynamicProviders(): Record<string, ProviderConfig> {
-  const out: Record<string, ProviderConfig> = {}
-  for (const def of listProviderDefinitions()) {
-    out[def.id] = adaptDefinitionToConfig(def)
+  if (!adapted) {
+    adapted = {}
+    for (const def of listProviderDefinitions()) adapted[def.id] = adaptDefinitionToConfig(def)
   }
-  return out
+  return adapted
 }
 
 // Wire this host-side dynamic-provider source into @cognia/provider-types so

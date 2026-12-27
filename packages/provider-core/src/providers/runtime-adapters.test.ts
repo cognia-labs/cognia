@@ -68,6 +68,21 @@ describe("provider-core runtime adapters", () => {
     expect(first.info).toHaveBeenCalledWith("first", { providerId: "openai" })
     expect(second.warn).toHaveBeenCalledWith("second", { providerId: "anthropic" })
   })
+
+  it("calls the wired logger as its own method", () => {
+    class HostLogger {
+      lines: string[] = []
+      warn(message: string) {
+        this.lines.push(message)
+      }
+    }
+    const ai = new HostLogger()
+    setProviderCoreRuntimeAdapters({ loggers: { ai } })
+
+    getProviderCoreLogger("ai").warn("inconclusive")
+
+    expect(ai.lines).toEqual(["inconclusive"])
+  })
 })
 
 it("drops the probe port on reset and preserves it across partial installs", async () => {

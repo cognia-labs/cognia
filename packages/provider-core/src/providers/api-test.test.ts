@@ -17,11 +17,8 @@ import {
   testMistralConnection,
   testOllamaConnection,
   testLocalProviderConnectionByUrl,
-  testCustomProviderConnection,
   testProviderConnection,
   probeProviderConnection,
-  detectLocalProvider,
-  detectLocalProviders,
   LOCAL_PROVIDER_TEST_CONFIGS,
 } from "./api-test"
 
@@ -561,47 +558,6 @@ describe("testLocalProviderConnectionByUrl", () => {
   })
 })
 
-describe("testCustomProviderConnection", () => {
-  it("keeps using the shared proxy transport in Tauri", async () => {
-    setTauri(true)
-    proxyFetchMock.mockResolvedValue(jsonResponse({ data: [] }))
-    const result = await testCustomProviderConnection("https://x.example", "k")
-    expect(proxyFetchMock).toHaveBeenCalledWith(
-      "https://x.example/models",
-      expect.objectContaining({
-        headers: expect.objectContaining({ Authorization: "Bearer k" }),
-      })
-    )
-    expect(result.success).toBe(true)
-  })
-
-  it("(browser) appends /models with a leading slash when baseUrl lacks trailing slash", async () => {
-    proxyFetchMock.mockResolvedValue(jsonResponse({ data: [] }))
-    await testCustomProviderConnection("https://api.example", "k")
-    expect(proxyFetchMock.mock.calls[0][0]).toBe("https://api.example/models")
-  })
-
-  it("(browser) handles a trailing slash without doubling", async () => {
-    proxyFetchMock.mockResolvedValue(jsonResponse({ data: [] }))
-    await testCustomProviderConnection("https://api.example/", "k")
-    expect(proxyFetchMock.mock.calls[0][0]).toBe("https://api.example/models")
-  })
-
-  it("(browser) reports non-2xx and thrown failures", async () => {
-    proxyFetchMock.mockResolvedValueOnce(jsonResponse({}, { status: 401 }))
-    await expect(testCustomProviderConnection("https://api.example", "k")).resolves.toMatchObject({
-      success: false,
-      message: "API error: 401",
-    })
-
-    proxyFetchMock.mockRejectedValueOnce("bad")
-    await expect(testCustomProviderConnection("https://api.example", "k")).resolves.toMatchObject({
-      success: false,
-      message: "Connection failed",
-    })
-  })
-})
-
 describe("probeProviderConnection / testProviderConnection", () => {
   it("routes openai → testOpenAIConnection (browser)", async () => {
     proxyFetchMock.mockResolvedValue(jsonResponse({ data: [{ id: "a" }] }))
@@ -741,117 +697,6 @@ describe("probeProviderConnection / testProviderConnection", () => {
     proxyFetchMock.mockResolvedValue(jsonResponse({ data: [] }))
     const result = await testProviderConnection("openai", "sk")
     expect(result.outcome).toBe("verified")
-  })
-})
-
-describe("detectLocalProvider (single)", () => {
-  it("returns null when neither a known providerId nor a customUrl is given", async () => {
-    const result = await detectLocalProvider("not-a-provider")
-    expect(result).toBeNull()
-  })
-
-  it("(ollama format) reports isRunning=true and extracts model names", async () => {
-    proxyFetchMock.mockResolvedValue(jsonResponse({ models: [{ name: "llama3.2" }] }))
-    const result = await detectLocalProvider("ollama")
-    expect(result?.isRunning).toBe(true)
-    expect(result?.models).toEqual(["llama3.2"])
-  })
-
-  it("(OpenAI-compatible format) extracts model ids from data[]", async () => {
-    proxyFetchMock.mockResolvedValue(jsonResponse({ data: [{ id: "phi3" }, { id: "mistral" }] }))
-    const result = await detectLocalProvider("lmstudio")
-    expect(result?.isRunning).toBe(true)
-    expect(result?.models).toEqual(["phi3", "mistral"])
-  })
-
-  it("reports isRunning=false when fetch throws", async () => {
-    proxyFetchMock.mockRejectedValue(new Error("ECONN"))
-    const result = await detectLocalProvider("ollama")
-    expect(result?.isRunning).toBe(false)
-  })
-
-  it("respects a customUrl over the registered config", async () => {
-    proxyFetchMock.mockResolvedValue(jsonResponse({ data: [] }))
-    const result = await detectLocalProvider("ollama", "http://192.168.0.5:11434")
-    expect(result?.baseUrl).toBe("http://192.168.0.5:11434")
-  })
-
-  it("supports customUrl-only detection with default health path and name", async () => {
-    proxyFetchMock.mockResolvedValue(jsonResponse({ data: [{ id: "custom-model" }] }))
-    const result = await detectLocalProvider("custom", "http://127.0.0.1:9999")
-    expect(result).toMatchObject({
-      providerId: "custom",
-      name: "custom",
-      baseUrl: "http://127.0.0.1:9999",
-      isRunning: true,
-      models: ["custom-model"],
-    })
-    expect(proxyFetchMock.mock.calls[0][0]).toBe("http://127.0.0.1:9999/v1/models")
-  })
-
-  it("keeps a provider running when model JSON parsing fails", async () => {
-    proxyFetchMock.mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => {
-        throw new Error("bad json")
-      },
-    } as unknown as Response)
-    const result = await detectLocalProvider("lmstudio")
-    expect(result).toMatchObject({ isRunning: true })
-    expect(result).not.toHaveProperty("models")
-  })
-})
-
-describe("detectLocalProviders (batch)", () => {
-  it("checks every registered provider in parallel and returns one result per known id", async () => {
-    proxyFetchMock.mockResolvedValue(jsonResponse({ data: [] }))
-    const results = await detectLocalProviders()
-    expect(results.length).toBe(Object.keys(LOCAL_PROVIDER_TEST_CONFIGS).length)
-  })
-
-  it("filters to the provided id list", async () => {
-    proxyFetchMock.mockResolvedValue(jsonResponse({ data: [] }))
-    const results = await detectLocalProviders(["ollama", "lmstudio"])
-    expect(results).toHaveLength(2)
-    expect(results.map((r) => r.providerId).sort()).toEqual(["lmstudio", "ollama"])
-  })
-
-  it("marks unreachable providers as isRunning=false rather than dropping them", async () => {
-    proxyFetchMock.mockRejectedValue(new Error("ECONN"))
-    const results = await detectLocalProviders(["ollama"])
-    expect(results[0].isRunning).toBe(false)
-  })
-
-  it("skips unknown provider ids silently", async () => {
-    proxyFetchMock.mockResolvedValue(jsonResponse({ data: [] }))
-    const results = await detectLocalProviders(["ollama", "not-a-real-provider"])
-    expect(results.length).toBe(1)
-    expect(results[0].providerId).toBe("ollama")
-  })
-
-  it("extracts models from array health responses and tolerates parse failures", async () => {
-    proxyFetchMock
-      .mockResolvedValueOnce(jsonResponse([{ id: "model-a" }, { name: "model-b" }, {}]))
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => {
-          throw new Error("bad json")
-        },
-      } as unknown as Response)
-
-    const results = await detectLocalProviders(["koboldcpp", "lmstudio"])
-    expect(results[0]).toMatchObject({
-      providerId: "koboldcpp",
-      isRunning: true,
-      models: ["model-a", "model-b", ""],
-    })
-    expect(results[1]).toMatchObject({
-      providerId: "lmstudio",
-      isRunning: true,
-    })
-    expect(results[1]).not.toHaveProperty("models")
   })
 })
 

@@ -14,6 +14,7 @@ import {
   refreshOpenRouterCatalogIfStale,
   getCachedOpenRouterCatalog,
   getCachedOpenRouterCatalogModels,
+  liveProviderModels,
   primeOpenRouterCatalogCache,
   __resetOpenRouterCatalogCacheForTesting,
 } from "./openrouter-catalog-sync"
@@ -173,5 +174,27 @@ describe("getCachedOpenRouterCatalogModels", () => {
   it("returns empty for an unprimed cache", () => {
     primeOpenRouterCatalogCache(null)
     expect(getCachedOpenRouterCatalogModels()).toEqual([])
+  })
+})
+
+describe("liveProviderModels", () => {
+  const account = { discoveredModels: [{ id: "account/model" }] }
+
+  it("reads this account's discovery", () => {
+    expect(liveProviderModels("openai", account)).toBe(account.discoveredModels)
+    expect(liveProviderModels("openai", undefined)).toEqual([])
+  })
+
+  it("reads OpenRouter's synced list once there is one", () => {
+    expect(liveProviderModels("openrouter", account)).toBe(account.discoveredModels)
+    primeOpenRouterCatalogCache({
+      id: "singleton",
+      fetchedAt: 1,
+      source: "remote",
+      models: [{ id: "synced/model" }],
+    })
+    expect(liveProviderModels("openrouter", account)).toEqual([{ id: "synced/model" }])
+    // Another provider's list is its own.
+    expect(liveProviderModels("openai", account)).toBe(account.discoveredModels)
   })
 })

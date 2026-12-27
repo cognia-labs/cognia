@@ -2,15 +2,11 @@ const proxyFetchMock = jest.fn()
 
 import {
   OpenRouterError,
-  buildChatRequestBody,
-  buildChatRequestHeaders,
   formatCredits,
   formatUsage,
   getCredits,
-  getEnabledBYOKProviders,
   getModelProvider,
   groupModelsByProvider,
-  isModelFree,
   isProvisioningKey,
   isValidOpenRouterKey,
   listApiKeys,
@@ -86,33 +82,7 @@ describe("OpenRouter API helpers", () => {
     expect(formatUsage(12_500)).toBe("12.5K")
   })
 
-  it("builds chat request helpers and validates key shapes", () => {
-    expect(buildChatRequestHeaders("sk-or-user", "https://app.example", "Cognia")).toMatchObject({
-      Authorization: "Bearer sk-or-user",
-      "HTTP-Referer": "https://app.example",
-      "X-Title": "Cognia",
-    })
-
-    expect(
-      buildChatRequestBody({
-        apiKey: "sk-or-user",
-        model: "openai/gpt-4o",
-        messages: [{ role: "user", content: "Hello" }],
-        temperature: 0.2,
-        maxTokens: 1000,
-        topP: 0.9,
-        stream: true,
-        providerOrdering: { allow_fallbacks: true, order: ["openai"] },
-      })
-    ).toMatchObject({
-      model: "openai/gpt-4o",
-      temperature: 0.2,
-      max_tokens: 1000,
-      top_p: 0.9,
-      stream: true,
-      provider: { allow_fallbacks: true, order: ["openai"] },
-    })
-
+  it("validates key shapes", () => {
     expect(isValidOpenRouterKey("sk-or-1234567890")).toBe(true)
     expect(isProvisioningKey("sk-or-v1-admin")).toBe(true)
     expect(maskApiKey("sk-or-1234567890")).toBe("sk-or-12...7890")
@@ -125,15 +95,20 @@ describe("OpenRouter API helpers", () => {
     ]
 
     expect(parseModelPricing(models[0])).toEqual({ promptPer1M: 1, completionPer1M: 2 })
-    expect(isModelFree(models[1])).toBe(true)
+    expect(parseModelPricing(models[1])).toEqual({ promptPer1M: 0, completionPer1M: 0 })
+    expect(
+      parseModelPricing({
+        ...models[0],
+        pricing: { ...models[0].pricing, input_cache_read: "0.0000005", input_cache_write: "" },
+      })
+    ).toEqual({ promptPer1M: 1, completionPer1M: 2, cachedInputPer1M: 0.5 })
+    // What `openrouter/auto` costs depends on the model it picks.
+    expect(parseModelPricing(model("openrouter/auto", "Auto", "-1", "-1"))).toEqual({})
     expect(getModelProvider("openai/gpt-4o")).toBe("openai")
     expect(sortModelsByProvider(models).map((m) => m.id)).toEqual([
       "a-provider/model-a",
       "z-provider/model-b",
     ])
     expect(groupModelsByProvider(models)["z-provider"]).toEqual([models[0]])
-    expect(getEnabledBYOKProviders([{ provider: "openai", enabled: true } as never])).toEqual([
-      "openai",
-    ])
   })
 })

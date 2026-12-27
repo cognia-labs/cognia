@@ -50,13 +50,6 @@ async function defaultProxyFetch(
   return fetch(input, fetchInit)
 }
 
-const noopLogger: ProviderCoreLogger = {
-  debug: () => {},
-  info: () => {},
-  warn: () => {},
-  error: () => {},
-}
-
 let adapters: Required<Pick<ProviderCoreRuntimeAdapters, "isTauri" | "proxyFetch">> &
   Pick<ProviderCoreRuntimeAdapters, "loggers" | "generationProbe"> = {
   isTauri: defaultIsTauri,
@@ -98,19 +91,13 @@ export function proxyFetch(
   return adapters.proxyFetch(input, init)
 }
 
+/** Reads the wired logger on every call, so a module may keep the result before the host wires one. */
 export function getProviderCoreLogger(scope: "ai" = "ai"): ProviderCoreLogger {
+  const logger = () => adapters.loggers?.[scope]
   return {
-    debug(message, data) {
-      ;(adapters.loggers?.[scope]?.debug ?? noopLogger.debug)(message, data)
-    },
-    info(message, data) {
-      ;(adapters.loggers?.[scope]?.info ?? noopLogger.info)(message, data)
-    },
-    warn(message, data) {
-      ;(adapters.loggers?.[scope]?.warn ?? noopLogger.warn)(message, data)
-    },
-    error(message, error, data) {
-      ;(adapters.loggers?.[scope]?.error ?? noopLogger.error)(message, error, data)
-    },
+    debug: (message, data) => logger()?.debug?.(message, data),
+    info: (message, data) => logger()?.info?.(message, data),
+    warn: (message, data) => logger()?.warn?.(message, data),
+    error: (message, error, data) => logger()?.error?.(message, error, data),
   }
 }

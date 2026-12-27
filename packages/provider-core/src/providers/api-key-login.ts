@@ -24,6 +24,7 @@ import {
   type ProviderConfig,
 } from "@cognia/provider-types"
 
+import { isVendorEndpoint } from "./endpoint-origin"
 import { getProviderCoreLogger, proxyFetch, runGenerationProbe } from "./runtime-adapters"
 
 const log = getProviderCoreLogger("ai")
@@ -165,18 +166,23 @@ function resolveAuthUrl(
  * them as the bare, unlabelled key box they are today. `dashboardUrl` is
  * already the page where that provider mints keys, which is exactly what the
  * login needs to open.
+ *
+ * `baseURL` is the address the row stores. Every probe asks the vendor, so a
+ * key entered for another address has none: checking it would hand it over.
  */
-export function resolveKeyLogin(providerId: string): ResolvedKeyLogin | null {
+export function resolveKeyLogin(providerId: string, baseURL?: string): ResolvedKeyLogin | null {
   const providers = getAllProviders()
   const provider = providers[providerId]
   if (!provider || provider.apiKeyRequired === false) return null
 
   const declared = provider.keyLogin
   const auth = resolveAuthUrl(provider, providers)
-  const validate = declared?.validate ?? deriveValidation(provider)
+  const atVendor = isVendorEndpoint(providerId, baseURL)
+  const validate = atVendor ? (declared?.validate ?? deriveValidation(provider)) : undefined
   // A declared probe is the provider's own word on how to check a key; second
   // guessing it with a derived fallback would spend tokens to contradict it.
-  const fallbackValidate = declared?.validate ? undefined : deriveFallbackValidation(provider)
+  const fallbackValidate =
+    !atVendor || declared?.validate ? undefined : deriveFallbackValidation(provider)
   if (!auth && !validate) return null
 
   return {
@@ -396,14 +402,14 @@ async function runProbe(
  * the provider specifically rejected the credential, and `unverified` for
  * everything else. A provider with no declared probe is always `unverified`:
  * saying "valid" without having asked anyone would be a guess dressed as a
- * check.
+ * check. So is a key whose `baseURL` is not the vendor's (`resolveKeyLogin`).
  */
 export async function validateProviderApiKey(
   providerId: string,
   apiKey: string,
-  options: { signal?: AbortSignal; timeoutMs?: number } = {}
+  options: { baseURL?: string; signal?: AbortSignal; timeoutMs?: number } = {}
 ): Promise<ApiKeyValidationResult> {
-  const login = resolveKeyLogin(providerId)
+  const login = resolveKeyLogin(providerId, options.baseURL)
   const validation = login?.validate
   if (!validation) return { status: "unverified", message: "no validation probe declared" }
   if (!apiKey.trim()) return { status: "invalid", message: "empty key" }

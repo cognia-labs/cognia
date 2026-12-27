@@ -181,6 +181,34 @@ describe("validateProviderApiKey", () => {
   })
 })
 
+describe("a key entered for another address", () => {
+  it.each(["openai", "anthropic", "moonshot", "glm-anthropic"])(
+    "%s: is never sent to the vendor",
+    async (providerId) => {
+      const baseURL = "https://relay.test/v1"
+      expect(resolveKeyLogin(providerId, baseURL)).toMatchObject({
+        authUrl: expect.any(String),
+        validate: undefined,
+        fallbackValidate: undefined,
+      })
+      await expect(
+        validateProviderApiKey(providerId, "FAKE-RELAY-KEY", { baseURL })
+      ).resolves.toMatchObject({ status: "unverified" })
+      expect(fetchMock).not.toHaveBeenCalled()
+    }
+  )
+
+  it("is still checked when the address is the vendor's own", async () => {
+    fetchMock.mockResolvedValueOnce(response({ data: [] }))
+    await expect(
+      validateProviderApiKey("openai", "FAKE-KEY", { baseURL: "https://api.openai.com/v1" })
+    ).resolves.toEqual({ status: "valid" })
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe("https://api.openai.com/v1/models")
+    expect(init.headers).toEqual({ Authorization: "Bearer FAKE-KEY" })
+  })
+})
+
 describe("resolveKeyLogin", () => {
   it("derives the console page and a token-free probe from the catalog", async () => {
     // Nothing was hand-written for Moonshot: `dashboardUrl` is already the page

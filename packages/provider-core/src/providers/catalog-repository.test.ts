@@ -245,6 +245,7 @@ describe("InMemoryCatalogRepository", () => {
     const repository = new InMemoryCatalogRepository()
     await repository.stageRevision(revision("r1"))
     await repository.activateRevision("r1")
+    const staged = repository.getModel("openai:gpt-test")
 
     const unregister = repository.registerContribution("plugin.weather", {
       providers: [
@@ -276,6 +277,8 @@ describe("InMemoryCatalogRepository", () => {
     expect(repository.resolveOffering("plugin.weather:provider", "weather-gpt")).toBeDefined()
     unregister()
     expect(repository.resolveOffering("plugin.weather:provider", "weather-gpt")).toBeUndefined()
+    // Back on the index built at staging, not a copy parsed again.
+    expect(repository.getModel("openai:gpt-test")).toBe(staged)
     expect(() =>
       repository.registerContribution("plugin.weather", {
         providers: [

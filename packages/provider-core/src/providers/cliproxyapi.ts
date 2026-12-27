@@ -11,30 +11,11 @@
 
 import { proxyFetch } from "./runtime-adapters"
 
-export interface CLIProxyAPIConfig {
-  host: string
-  port: number
-  apiKey: string
-  managementKey?: string
-}
-
 export interface CLIProxyAPIModel {
   id: string
   name: string
   provider?: string
   contextLength?: number
-}
-
-export interface CLIProxyAPIServerInfo {
-  version?: string
-  uptime?: number
-  models: CLIProxyAPIModel[]
-}
-
-export interface CLIProxyAPIUsageStats {
-  totalRequests: number
-  totalTokens: number
-  byModel: Record<string, { requests: number; tokens: number }>
 }
 
 export class CLIProxyAPIError extends Error {
@@ -49,45 +30,65 @@ export class CLIProxyAPIError extends Error {
   }
 }
 
-/**
- * Get the base URL for CLIProxyAPI
- */
-export function getBaseURL(host: string = "localhost", port: number = 8317): string {
-  return `http://${host}:${port}`
+const DEFAULT_API_URL = "http://localhost:8317/v1"
+
+/** The address requests go to, or null when the base URL is not a URL. */
+function parseBaseURL(baseURL: string | undefined): URL | null {
+  try {
+    return new URL(baseURL?.trim() || DEFAULT_API_URL)
+  } catch {
+    return null
+  }
 }
 
-/**
- * Get the API URL for CLIProxyAPI
- */
-export function getAPIURL(host: string = "localhost", port: number = 8317): string {
-  return `${getBaseURL(host, port)}/v1`
+/** The host and port a provider's base URL points at. */
+export function getServerAddress(baseURL?: string): { host: string; port: number } | null {
+  const url = parseBaseURL(baseURL)
+  return (
+    url && {
+      host: url.hostname,
+      port: Number(url.port) || (url.protocol === "https:" ? 443 : 80),
+    }
+  )
 }
 
-/**
- * Get the WebUI URL for CLIProxyAPI
- */
-export function getWebUIURL(host: string = "localhost", port: number = 8317): string {
-  return `${getBaseURL(host, port)}/management.html`
+/** The base URL with another host or port; its scheme and path stay. */
+export function withServerAddress(
+  baseURL: string | undefined,
+  change: { host?: string; port?: number }
+): string {
+  const url = parseBaseURL(baseURL) ?? new URL(DEFAULT_API_URL)
+  if (change.host) url.host = change.host
+  if (change.port) url.port = String(change.port)
+  if (url.pathname === "/") url.pathname = "/v1"
+  return url.href
 }
 
-/**
- * Test connection to CLIProxyAPI server
- */
+/** The management page of the server a base URL points at. */
+export function getWebUIURL(baseURL?: string): string | null {
+  const url = parseBaseURL(baseURL)
+  return url && new URL("/management.html", url).href
+}
+
+function modelsRequest(apiKey: string, baseURL?: string): Promise<Response> {
+  return proxyFetch(`${(baseURL?.trim() || DEFAULT_API_URL).replace(/\/+$/, "")}/models`, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+  })
+}
+
+/** Test the connection to the server a base URL points at. */
 export async function testConnection(
   apiKey: string,
-  host: string = "localhost",
-  port: number = 8317
+  baseURL?: string
 ): Promise<{ success: boolean; message: string; latency?: number }> {
   const startTime = Date.now()
 
   try {
-    const response = await proxyFetch(`${getAPIURL(host, port)}/models`, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-    })
+    const response = await modelsRequest(apiKey, baseURL)
 
     const latency = Date.now() - startTime
 
@@ -116,19 +117,9 @@ export async function testConnection(
 /**
  * Fetch available models from CLIProxyAPI server
  */
-export async function fetchModels(
-  apiKey: string,
-  host: string = "localhost",
-  port: number = 8317
-): Promise<CLIProxyAPIModel[]> {
+export async function fetchModels(apiKey: string, baseURL?: string): Promise<CLIProxyAPIModel[]> {
   try {
-    const response = await proxyFetch(`${getAPIURL(host, port)}/models`, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-    })
+    const response = await modelsRequest(apiKey, baseURL)
 
     if (!response.ok) {
       throw new CLIProxyAPIError(`Failed to fetch models: ${response.statusText}`, response.status)
@@ -156,78 +147,6 @@ export async function fetchModels(
       undefined,
       { cause: error }
     )
-  }
-}
-
-/**
- * Fetch server health status
- */
-export async function fetchHealthStatus(
-  host: string = "localhost",
-  port: number = 8317
-): Promise<{ healthy: boolean; message: string }> {
-  try {
-    const response = await proxyFetch(`${getBaseURL(host, port)}/health`, {
-      method: "GET",
-      headers: {
-        "Content-Type": "application/json",
-      },
-    })
-
-    if (response.ok) {
-      return { healthy: true, message: "Server is healthy" }
-    }
-
-    return { healthy: false, message: `Server returned ${response.status}` }
-  } catch (error) {
-    return {
-      healthy: false,
-      message: error instanceof Error ? error.message : "Health check failed",
-    }
-  }
-}
-
-/**
- * Fetch usage statistics (requires management key)
- */
-export async function fetchUsageStats(
-  managementKey: string,
-  host: string = "localhost",
-  port: number = 8317
-): Promise<CLIProxyAPIUsageStats | null> {
-  try {
-    const response = await proxyFetch(`${getBaseURL(host, port)}/v0/management/stats`, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${managementKey}`,
-        "Content-Type": "application/json",
-      },
-    })
-
-    if (!response.ok) {
-      return null
-    }
-
-    return await response.json()
-  } catch {
-    return null
-  }
-}
-
-/**
- * Check if WebUI is accessible
- */
-export async function checkWebUIAccess(
-  host: string = "localhost",
-  port: number = 8317
-): Promise<boolean> {
-  try {
-    const response = await proxyFetch(`${getWebUIURL(host, port)}`, {
-      method: "HEAD",
-    })
-    return response.ok
-  } catch {
-    return false
   }
 }
 
@@ -263,15 +182,6 @@ export function buildModelId(model: string, prefix?: string): string {
     return `${prefix}/${model}`
   }
   return model
-}
-
-/**
- * Default CLIProxyAPI configuration
- */
-export const DEFAULT_CONFIG: CLIProxyAPIConfig = {
-  host: "localhost",
-  port: 8317,
-  apiKey: "",
 }
 
 /**

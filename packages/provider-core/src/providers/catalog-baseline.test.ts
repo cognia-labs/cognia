@@ -36,9 +36,17 @@ describe("bundled catalog baseline", () => {
   it("keeps every built-in default model resolvable through an active offering", () => {
     const repository = getBundledCatalogRepository()
 
-    for (const provider of getBuiltInProviderCatalog()) {
+    const catalog = getBuiltInProviderCatalog()
+    expect(catalog.filter((provider) => !provider.defaultModel)).toEqual([
+      expect.objectContaining({ id: "magpie", defaultModel: "", models: [] }),
+    ])
+    for (const provider of catalog) {
       const owner = provider.relayOf ?? provider.id
       const offering = repository.resolveOffering(owner, provider.defaultModel)
+      if (provider.id === "magpie") {
+        expect(offering).toBeUndefined()
+        continue
+      }
       expect(offering).toMatchObject({
         upstreamId: provider.defaultModel,
         lifecycle: "active",

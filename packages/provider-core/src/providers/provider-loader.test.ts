@@ -2,6 +2,7 @@ import {
   __resetProviderRegistryForTesting,
   getDynamicProviders,
   registerProviderDefinition,
+  unregisterProvider,
   type ProviderDefinition,
 } from "./provider-loader"
 
@@ -36,6 +37,19 @@ describe("getDynamicProviders", () => {
   })
 
   it("returns an empty record when no providers are registered", () => {
+    expect(getDynamicProviders()).toEqual({})
+  })
+
+  it("returns the same object until the registry changes", () => {
+    registerProviderDefinition(baseDefinition)
+    const before = getDynamicProviders()
+    expect(getDynamicProviders()).toBe(before)
+    registerProviderDefinition({ ...baseDefinition, name: "Renamed" })
+    expect(getDynamicProviders()["test-id"].name).toBe("Renamed")
+    const renamed = getDynamicProviders()
+    unregisterProvider("nobody")
+    expect(getDynamicProviders()).toBe(renamed)
+    unregisterProvider("test-id")
     expect(getDynamicProviders()).toEqual({})
   })
 

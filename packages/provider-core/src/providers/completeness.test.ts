@@ -1,9 +1,9 @@
+import { addPooledKey, recordKeyUse, selectApiKey, type RotationSettings } from "./api-key-rotation"
 import {
   buildProviderVerificationFingerprint,
   customProviderAllowsKeyless,
   evaluateBuiltInProviderCompleteness,
   evaluateCustomProviderCompleteness,
-  evaluateRuntimeEligibility,
   getActiveCredential,
   getProviderRequirements,
   hasAnyCredential,
@@ -50,7 +50,6 @@ describe("provider completeness contract", () => {
     )
 
     expect(fingerprint).toMatchObject({
-      currentKeyIndex: 0,
       baseURL: "https://api.example.com/v1",
       defaultModel: "gpt-4o",
     })
@@ -317,9 +316,10 @@ describe("provider completeness contract", () => {
     expect(configured.eligibility.enable.allowed).toBe(true)
   })
 
-  it("exposes runtime eligibility as the built-in runtime guard", () => {
+  it("does not let a provider that is switched off run", () => {
     expect(
-      evaluateRuntimeEligibility("openai", { enabled: false, apiKey: "sk-test" })
+      evaluateBuiltInProviderCompleteness("openai", { enabled: false, apiKey: "sk-test" }, null)
+        .eligibility.runtime
     ).toMatchObject({
       allowed: false,
       code: "provider_disabled",
@@ -426,5 +426,73 @@ describe("keyless custom providers", () => {
         customHeaders: { "x-tenant-id": "acme" },
       })
     ).toBe(false)
+  })
+})
+
+describe("a base URL is an address a request can be sent to", () => {
+  it.each(["bad url", "localhost:11434", "ftp://files.example"])(
+    "leaves a provider unconfigured with %p",
+    (baseURL) => {
+      expect(evaluateBuiltInProviderCompleteness("ollama", { apiKey: "k", baseURL })).toMatchObject(
+        {
+          readiness: "unconfigured",
+          hasBaseUrl: false,
+          eligibility: { runtime: { allowed: false } },
+        }
+      )
+      expect(
+        evaluateCustomProviderCompleteness({ apiKey: "k", baseURL, defaultModel: "m" })
+      ).toMatchObject({
+        readiness: "unconfigured",
+        hasBaseUrl: false,
+        eligibility: { runtime: { allowed: false } },
+      })
+    }
+  )
+
+  it("says whether the address is missing or invalid", () => {
+    const code = (baseURL: string) =>
+      evaluateCustomProviderCompleteness({ apiKey: "k", baseURL }).eligibility.testConnection.code
+    expect(code("")).toBe("missing_base_url")
+    expect(code("bad url")).toBe("invalid_base_url")
+  })
+
+  it("checks an address typed over a provider's own one", () => {
+    const evaluate = (baseURL?: string) =>
+      evaluateBuiltInProviderCompleteness("openai", { apiKey: "k", baseURL })
+    expect(evaluate().readiness).toBe("configured")
+    expect(evaluate("https://proxy.example/v1").readiness).toBe("configured")
+    expect(evaluate("proxy.example").readiness).toBe("unconfigured")
+    expect(evaluate("proxy.example").eligibility.runtime.code).toBe("invalid_base_url")
+  })
+})
+
+describe("a key pool in rotation", () => {
+  const row = {
+    apiKey: "main",
+    apiKeys: ["k0", "k1"],
+    apiKeyRotationEnabled: true,
+  }
+
+  it("answers with the key the next turn sends", () => {
+    expect(getActiveCredential(row)).toBe("k0")
+    expect(getActiveCredential({ ...row, currentKeyIndex: 0 })).toBe("k1")
+    expect(getActiveCredential({ ...row, apiKeyRotationEnabled: false })).toBe("main")
+  })
+
+  it("stays verified while turns move it on, and not after the pool changes", () => {
+    let current: Parameters<typeof evaluateBuiltInProviderCompleteness>[1] & RotationSettings = {
+      ...row,
+      enabled: true,
+      verificationStatus: "verified",
+      verificationFingerprint: buildProviderVerificationFingerprint(row),
+    }
+    const status = () => evaluateBuiltInProviderCompleteness("openai", current).verificationStatus
+    for (let turn = 0; turn < 3; turn++) {
+      current = { ...current, ...recordKeyUse(current, selectApiKey(current))! }
+      expect(status()).toBe("verified")
+    }
+    current = { ...current, ...addPooledKey(current, "k2") }
+    expect(status()).toBe("stale")
   })
 })

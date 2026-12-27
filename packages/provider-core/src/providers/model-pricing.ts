@@ -1,37 +1,62 @@
-import { getModelConfig, type ModelPricing } from "@cognia/provider-types/provider"
-import { getCatalogModelMetadata } from "./models-dev-sync"
-import { parseReasoningSuffix } from "./reasoning-suffix"
-
 /**
- * Resolve a comparable per-1M-token USD price for a provider:model, used by the
- * routing engine's cost-aware strategy. The package-local default keeps
- * provider-core independent from the app by reading custom metadata, discovered
- * models, the injected models.dev cache, and the built-in catalog. The host can
- * inject a richer resolver that also includes app-only legacy static tables.
+ * What a model costs, for every reader: the pickers, the Models tab,
+ * comparison, diagnostics, the router, budgets, usage, the Gateway snapshot and
+ * the CLI. Everything here is in US dollars.
+ *
+ * Each rate comes from the first source that states it, best first:
+ *   1. what the user entered for the model
+ *   2. the provider's live list (this account's discovery, or OpenRouter's)
+ *   3. the synced models.dev catalog
+ *   4. the provider's entry in the bundled catalog, then its list prices
+ *   5. LiteLLM's list (`pnpm pricing:sync`), the offline floor
+ *
+ * A provider that states neither side of the price is estimated from what the
+ * same model costs elsewhere. A rate no source states is absent, which means
+ * unknown and never free: a zero counts only where a source says so.
  */
 
-export interface PricingSettings {
-  providerSettings?: Record<
-    string,
-    { discoveredModels?: Array<{ id: string; pricing?: Partial<ModelPricing> }> } | undefined
-  >
-  customProviders?: Array<{
-    id: string
-    customModelMetadata?: Record<string, { pricing?: Partial<ModelPricing> } | undefined>
-  }>
+import { CNY_PER_USD } from "@cognia/provider-types/currency"
+import { isLocalProviderName } from "@cognia/provider-types/local-provider"
+import {
+  findModelById,
+  getAllProviders,
+  PROVIDERS,
+  type ModelPricing,
+} from "@cognia/provider-types/provider"
+import { isLocalEngineURL } from "./local-hostname"
+import { MODEL_LIST_PRICES, PROVIDER_LIST_PRICES } from "./model-list-prices"
+import liteLlmCatalog from "./model-price-catalog.generated.json"
+import { getCatalogModelMetadata } from "./models-dev-sync"
+import { liveProviderModels } from "./openrouter-catalog-sync"
+import { parseReasoningSuffix } from "./reasoning-suffix"
+
+type Price = Partial<ModelPricing>
+
+/** The part of a provider's settings row that states prices. */
+export interface ProviderPriceRow {
+  baseURL?: string
+  /** A connection to a plan, whose declared models are only a default. */
+  subscription?: unknown
+  discoveredModels?: readonly { id: string; pricing?: Price }[]
+  customModelMetadata?: Readonly<Record<string, { pricing?: Price } | undefined>>
 }
+
+export interface PricingSettings {
+  providerSettings?: Readonly<Record<string, ProviderPriceRow | undefined>>
+  customProviders?: readonly (ProviderPriceRow & { id: string })[]
+}
+
+/** Looks up models.dev's price for a provider's model. */
+export type CatalogPricingLookup = (providerId: string, modelId: string) => Price | undefined
 
 export interface ResolvePricingOptions {
   settings?: PricingSettings
+  /** Defaults to the synced catalog this process holds in memory. */
+  catalog?: CatalogPricingLookup
 }
 
-export type ModelPricingResolver = (
-  providerId: string | undefined,
-  modelId: string | undefined,
-  options?: ResolvePricingOptions
-) => Partial<ModelPricing> | null
-
-const PRICING_FIELDS = [
+/** The rates in money. `freeContainerHoursPerMonth` is a count of hours. */
+const MONEY_RATES: ReadonlySet<string> = new Set([
   "promptPer1M",
   "completionPer1M",
   "cachedInputPer1M",
@@ -40,157 +65,182 @@ const PRICING_FIELDS = [
   "batchOutputPer1M",
   "audioInputPer1M",
   "audioOutputPer1M",
-] as const
+  "perPageUsd",
+  "perCharUsd",
+  "perContainerHourUsd",
+] satisfies (keyof ModelPricing)[])
 
-type PricingField = (typeof PRICING_FIELDS)[number]
-
-function toUsd(p: Partial<ModelPricing> | undefined): Partial<ModelPricing> | undefined {
-  if (!p) return undefined
-  if (p.currency !== "CNY") return p
-  const rate = 7.25
-  const out: Partial<ModelPricing> = { currency: "USD" }
-  for (const field of PRICING_FIELDS) {
-    const value = p[field]
-    if (typeof value === "number") out[field] = value / rate
-  }
-  return out
+/** NaN and infinity would poison every cost. OpenRouter writes -1 for "varies". */
+function isRate(value: number | undefined): value is number {
+  return value !== undefined && value >= 0 && value < Infinity
 }
 
-export function mergePricingLayers(
-  layers: Array<Partial<ModelPricing> | undefined>
-): Partial<ModelPricing> | null {
-  const merged: Partial<Record<PricingField, number>> = {}
-  for (const raw of layers) {
-    const layer = toUsd(raw)
-    if (!layer) continue
-    for (const field of PRICING_FIELDS) {
-      const value = layer[field]
-      if (merged[field] === undefined && typeof value === "number") {
-        merged[field] = value
+/** Take from `layer` every rate that `price` does not have yet, in dollars. */
+function fillFrom(price: Price, layer: Price): void {
+  const perUsd = layer.currency === "CNY" ? CNY_PER_USD : 1
+  const known = price as Record<string, number | undefined>
+  const offered = layer as Record<string, number | undefined>
+  // Over the fields the layer has: building a catalog merges thousands of
+  // layers that hold two or three rates each.
+  for (const field in offered) {
+    if (!MONEY_RATES.has(field) || known[field] !== undefined) continue
+    const value = offered[field]
+    if (isRate(value)) known[field] = value / perUsd
+  }
+  const freeHours = layer.freeContainerHoursPerMonth
+  if (price.freeContainerHoursPerMonth === undefined && isRate(freeHours)) {
+    price.freeContainerHoursPerMonth = freeHours
+  }
+  if (!layer.perRequestUsd) return
+  for (const [tool, value] of Object.entries(layer.perRequestUsd)) {
+    if (price.perRequestUsd?.[tool] !== undefined || !isRate(value)) continue
+    ;(price.perRequestUsd ??= {})[tool] = value / perUsd
+  }
+}
+
+/**
+ * Merge price layers rate by rate, best first, so a price for one side alone
+ * still inherits the others. Null when no layer has a prompt or a completion
+ * rate: cache rates alone price nothing.
+ */
+export function mergePricingLayers(layers: readonly (Price | undefined)[]): Price | null {
+  const price: Price = { currency: "USD" }
+  for (const layer of layers) if (layer) fillFrom(price, layer)
+  return price.promptPer1M === undefined && price.completionPer1M === undefined ? null : price
+}
+
+type LiteLlmPrices = Record<string, Price | undefined>
+const LITELLM_PROVIDERS: Record<string, LiteLlmPrices | undefined> = liteLlmCatalog.providers
+
+/** Every model's price at the first seller that charges for it, by bare id. */
+function indexById(sellers: Iterable<Iterable<readonly [string, Price | undefined]>>) {
+  const index = new Map<string, Price>()
+  for (const models of sellers) {
+    for (const [id, price] of models) {
+      if (price && (price.promptPer1M || price.completionPer1M) && !index.has(id)) {
+        index.set(id, price)
       }
     }
   }
-  if (merged.promptPer1M === undefined && merged.completionPer1M === undefined) return null
-  const result: Partial<ModelPricing> = { currency: "USD" }
-  for (const field of PRICING_FIELDS) {
-    if (merged[field] !== undefined) result[field] = merged[field]
-  }
-  return result
+  return index
 }
 
-function defaultModelPricingResolver(
+let elsewhere: { bundled: Map<string, Price>; liteLlm: Map<string, Price> } | undefined
+
+/** What other sellers list for a model of this id, the model's maker first. */
+function pricesElsewhere(modelId: string): (Price | undefined)[] {
+  elsewhere ??= {
+    bundled: indexById(
+      Object.values(PROVIDERS).map(({ models }) =>
+        models.map(({ id, pricing }) => [id, pricing] as const)
+      )
+    ),
+    liteLlm: indexById(
+      Object.values(LITELLM_PROVIDERS).map((models) => Object.entries(models ?? {}))
+    ),
+  }
+  return [
+    elsewhere.bundled.get(modelId),
+    MODEL_LIST_PRICES[modelId],
+    elsewhere.liteLlm.get(modelId),
+  ]
+}
+
+const syncedCatalog: CatalogPricingLookup = (providerId, modelId) =>
+  getCatalogModelMetadata(providerId, modelId)?.pricing
+
+function priceAt(
+  providerId: string | undefined,
+  modelId: string,
+  row: ProviderPriceRow | undefined,
+  catalog: CatalogPricingLookup
+): Price | null {
+  const own: (Price | undefined)[] = []
+  if (providerId) {
+    const declared = row?.customModelMetadata?.[modelId]?.pricing
+    const live = findModelById(liveProviderModels(providerId, row), modelId)?.pricing
+    if (row?.subscription) own.push(live, declared)
+    else own.push(declared, live)
+    own.push(
+      catalog(providerId, modelId),
+      findModelById(getAllProviders()[providerId]?.models, modelId)?.pricing,
+      PROVIDER_LIST_PRICES[providerId]?.[modelId],
+      LITELLM_PROVIDERS[providerId]?.[modelId]
+    )
+    const price = mergePricingLayers(own)
+    // Another seller's cache or batch rate does not go with this one's base
+    // rates, and a hosted price says nothing about an engine the user runs.
+    const ownEngine =
+      isLocalProviderName(providerId) ||
+      (!getAllProviders()[providerId] && isLocalEngineURL(row?.baseURL))
+    if (ownEngine) return price
+    if (price?.promptPer1M !== undefined && price.completionPer1M !== undefined) return price
+  }
+  return mergePricingLayers([...own, ...pricesElsewhere(modelId)])
+}
+
+/**
+ * {@link resolveModelPricingUsd} for a caller that already has the provider's
+ * settings row.
+ */
+export function resolveRowModelPricingUsd(
+  providerId: string | undefined,
+  modelId: string,
+  row: ProviderPriceRow | undefined,
+  catalog: CatalogPricingLookup = syncedCatalog
+): Price | null {
+  const price = priceAt(providerId, modelId, row, catalog)
+  if (price) return price
+  // A reasoning-effort id (`<base>-<effort>`) costs what its base model does.
+  const base = parseReasoningSuffix(modelId)?.baseModel
+  return base ? priceAt(providerId, base, row, catalog) : null
+}
+
+/**
+ * What a provider's model costs, or null when nothing is known. Without a
+ * provider the answer is the model's list price.
+ */
+export function resolveModelPricingUsd(
   providerId: string | undefined,
   modelId: string | undefined,
-  opts: ResolvePricingOptions = {}
-): Partial<ModelPricing> | null {
+  { settings, catalog }: ResolvePricingOptions = {}
+): Price | null {
   if (!modelId) return null
-  const layers: Array<Partial<ModelPricing> | undefined> = []
-  if (providerId) {
-    layers.push(
-      opts.settings?.customProviders?.find((provider) => provider.id === providerId)
-        ?.customModelMetadata?.[modelId]?.pricing
-    )
-    layers.push(
-      opts.settings?.providerSettings?.[providerId]?.discoveredModels?.find(
-        (model) => model.id === modelId
-      )?.pricing
-    )
-    layers.push(getCatalogModelMetadata(providerId, modelId)?.pricing)
-    layers.push(getModelConfig(providerId, modelId)?.pricing)
-  }
-  return mergePricingLayers(layers)
-}
-
-let modelPricingResolver: ModelPricingResolver = defaultModelPricingResolver
-
-export function setModelPricingResolver(resolver: ModelPricingResolver): void {
-  modelPricingResolver = resolver
-}
-
-export function resetModelPricingResolverForTesting(): void {
-  modelPricingResolver = defaultModelPricingResolver
-}
-
-/** @deprecated alias — superseded by {@link PricingSettings}; kept for callers. */
-export type PriceLookupSettings = PricingSettings
-
-/**
- * Resolve pricing for a model id, falling through the reasoning-effort virtual
- * model form (`<base>-<effort>`, W3.3): a virtual id with no pricing of its own
- * inherits its base model's price (the user can still override the virtual id
- * independently via custom model metadata, which the direct lookup honours
- * first). Wired at the public entry points so it applies whether the default or
- * a host-injected resolver is active.
- */
-function resolvePricingWithVirtual(
-  providerId: string,
-  modelId: string,
-  options?: ResolvePricingOptions
-): Partial<ModelPricing> | null {
-  const direct = modelPricingResolver(providerId, modelId, options)
-  if (direct) return direct
-  const parsed = parseReasoningSuffix(modelId)
-  if (!parsed) return null
-  return modelPricingResolver(providerId, parsed.baseModel, options)
+  const row = providerId
+    ? (settings?.customProviders?.find(({ id }) => id === providerId) ??
+      settings?.providerSettings?.[providerId])
+    : undefined
+  return resolveRowModelPricingUsd(providerId, modelId, row, catalog)
 }
 
 /**
- * The per-bucket USD price of a provider:model (prompt, completion, cache
- * tiers), with the same layers and virtual-model fallthrough as
- * {@link resolveModelPriceUsdPer1M}. Null when no layer knows a base rate.
- * Callers that bill (ADR-0188's ledger) need the buckets, not a blend.
+ * One figure to rank prices by: the mean of both sides, or the side that is
+ * known. Undefined when neither is.
  */
-export function resolveModelPricing(
-  providerId: string,
-  modelId: string,
-  settings?: PriceLookupSettings
-): Partial<ModelPricing> | null {
-  return resolvePricingWithVirtual(providerId, modelId, { settings })
+export function blendedPriceUsdPer1M(price: Price | null | undefined): number | undefined {
+  const { promptPer1M: input, completionPer1M: output } = price ?? {}
+  return input !== undefined && output !== undefined ? (input + output) / 2 : (input ?? output)
 }
 
-export function resolveModelPriceUsdPer1M(
-  providerId: string,
-  modelId: string,
-  settings?: PriceLookupSettings
-): number | undefined {
-  // The resolver returns null unless at least one base rate is known, so a
-  // non-null result always has a side to blend (a single-sided price is reused
-  // for the absent side to keep the ranking figure comparable).
-  const pricing = resolvePricingWithVirtual(providerId, modelId, { settings })
-  if (!pricing) return undefined
-  const inp = pricing.promptPer1M
-  const out = pricing.completionPer1M
-  if (inp !== undefined && out !== undefined) return (inp + out) / 2
-  return inp ?? out
-}
-
-export interface EstimateCallCostInput {
+/**
+ * What one call costs from its split token counts, cache tokens left out.
+ * Undefined when neither rate is known. A side without a rate counts as zero,
+ * so a half-known price gives a lower bound.
+ */
+export function estimateCallCostUsd(input: {
   providerId: string
   modelId: string
   inputTokens: number
   outputTokens: number
-  settings?: PriceLookupSettings
-}
-
-/**
- * Estimate the USD cost of one LLM call from split prompt/completion rates.
- * Unlike `resolveModelPriceUsdPer1M` (a blended *ranking* figure for the
- * routing engine), this prices the actual token mix. Returns undefined when
- * neither rate is known; a missing side is treated as 0 so partial pricing
- * still yields a lower-bound estimate. (Cache tokens are intentionally excluded
- * — routing prices on the input/output mix only.)
- */
-export function estimateCallCostUsd(input: EstimateCallCostInput): number | undefined {
-  const pricing = resolvePricingWithVirtual(input.providerId, input.modelId, {
+  settings?: PricingSettings
+}): number | undefined {
+  const price = resolveModelPricingUsd(input.providerId, input.modelId, {
     settings: input.settings,
   })
-  if (!pricing) return undefined
-  // A non-null result has ≥1 base rate; the absent side prices at 0 so partial
-  // pricing still yields a lower-bound estimate.
-  const prompt = pricing.promptPer1M ?? 0
-  const completion = pricing.completionPer1M ?? 0
+  if (!price) return undefined
   return (
-    (Math.max(0, input.inputTokens) * prompt) / 1_000_000 +
-    (Math.max(0, input.outputTokens) * completion) / 1_000_000
+    (Math.max(0, input.inputTokens) * (price.promptPer1M ?? 0) +
+      Math.max(0, input.outputTokens) * (price.completionPer1M ?? 0)) /
+    1_000_000
   )
 }

@@ -12,10 +12,12 @@
 import type {
   ModelConfig,
   ModelInferenceParams,
+  OpenRouterProviderSettings,
   ProviderConnectionParams,
   ProviderInferenceDefaults,
   UserProviderSettings,
 } from "@cognia/provider-types/provider"
+import { openRouterBody } from "@cognia/provider-types/openrouter-request"
 import type { ProviderParameterSchema } from "@cognia/provider-types/provider-parameter-schema"
 
 import { resolveProviderSpecificParams } from "./parameter-resolver"
@@ -26,6 +28,7 @@ export interface InferenceParamSource {
   advancedParams?: Record<string, unknown>
   /** Namespaced provider knobs from the Parameters tab (`openai.reasoningEffort`, …). */
   providerSpecificParams?: Record<string, unknown>
+  openRouterSettings?: OpenRouterProviderSettings
 }
 
 export interface BuildModelInferenceParamsOptions {
@@ -56,6 +59,24 @@ function readParam(map: Record<string, unknown> | undefined, ...keys: string[]):
 
 function finiteNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined
+}
+
+/** The Parameters tab shows and writes the namespaced key, so that one counts first. */
+function connectionParam(
+  params: ProviderConnectionParams | undefined,
+  key: keyof ProviderConnectionParams
+): number | undefined {
+  return finiteNumber(
+    readParam(params as Record<string, unknown> | undefined, `connection.${key}`, key)
+  )
+}
+
+/** How many requests a provider's row allows at once. Undefined means no limit. */
+export function providerConcurrencyLimit(
+  params: ProviderConnectionParams | undefined
+): number | undefined {
+  const limit = Math.floor(connectionParam(params, "concurrentLimit") ?? 0)
+  return limit > 0 ? limit : undefined
 }
 
 function stringArray(value: unknown): string[] | undefined {
@@ -95,13 +116,7 @@ export function buildModelInferenceParams(
   const presencePenalty = finiteNumber(inferenceDefaults?.presencePenalty)
   if (presencePenalty !== undefined) params.presencePenalty = presencePenalty
 
-  const maxRetries = finiteNumber(
-    readParam(
-      connectionParams as Record<string, unknown> | undefined,
-      "maxRetries",
-      "connection.maxRetries"
-    )
-  )
+  const maxRetries = connectionParam(connectionParams, "maxRetries")
   if (maxRetries !== undefined) params.maxRetries = maxRetries
 
   // `topK`, `seed`, and `stopSequences` are valid AI SDK sampling settings but
@@ -134,6 +149,11 @@ export function buildModelInferenceParams(
       params.providerOptions = providerOptions as Record<string, Record<string, unknown>>
     }
   }
+
+  const openrouter =
+    options.providerId === "openrouter" ? openRouterBody(source.openRouterSettings) : undefined
+  if (openrouter)
+    params.providerOptions = { ...params.providerOptions, openrouter: { ...openrouter } }
 
   return Object.keys(params).length > 0 ? params : undefined
 }

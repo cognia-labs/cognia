@@ -1,5 +1,5 @@
-import { buildModelInferenceParams } from "./inference-params"
-import { getSchemaForProvider } from "./provider-parameter-schemas"
+import { buildModelInferenceParams, providerConcurrencyLimit } from "./inference-params"
+import { COMMON_CONNECTION_PARAMETERS, getSchemaForProvider } from "./provider-parameter-schemas"
 
 describe("buildModelInferenceParams", () => {
   it("omits unsupported sampling parameters without changing saved provider preferences", () => {
@@ -83,6 +83,26 @@ describe("buildModelInferenceParams", () => {
     ).toBeUndefined()
   })
 
+  it("carries the chosen order of OpenRouter's providers, for OpenRouter alone", () => {
+    const row = {
+      openRouterSettings: {
+        providerOrdering: { enabled: true, allowFallbacks: false, order: ["azure"] },
+      },
+    }
+    expect(buildModelInferenceParams(row, { providerId: "openrouter" })?.providerOptions).toEqual({
+      openrouter: { provider: { order: ["azure"], allow_fallbacks: false } },
+    })
+    expect(buildModelInferenceParams(row, { providerId: "groq" })).toBeUndefined()
+  })
+
+  it("reads the value the Parameters tab shows before one an older version stored", () => {
+    expect(
+      buildModelInferenceParams({
+        connectionParams: { maxRetries: 5, "connection.maxRetries": 0 } as never,
+      })
+    ).toEqual({ maxRetries: 0 })
+  })
+
   it("drops non-finite numbers and malformed advanced values", () => {
     expect(
       buildModelInferenceParams({
@@ -100,5 +120,20 @@ describe("buildModelInferenceParams", () => {
 
   it("ignores an empty stopSequences array", () => {
     expect(buildModelInferenceParams({ advancedParams: { stopSequences: [] } })).toBeUndefined()
+  })
+})
+
+describe("providerConcurrencyLimit", () => {
+  // The key of the field in the Parameters tab, so a rename there fails here.
+  const [field] = COMMON_CONNECTION_PARAMETERS.filter(({ key }) => /concurrent/i.test(key))
+
+  it.each([
+    ["the tab's own key", { [field.key]: 3 }, 3],
+    ["the bare key of an older row", { concurrentLimit: 4 }, 4],
+    ["both, as the tab shows it", { concurrentLimit: 4, [field.key]: 2 }, 2],
+    ["zero, which is no limit", { [field.key]: 0 }, undefined],
+    ["nothing", undefined, undefined],
+  ])("reads %s", (_case, params, limit) => {
+    expect(providerConcurrencyLimit(params as never)).toBe(limit)
   })
 })

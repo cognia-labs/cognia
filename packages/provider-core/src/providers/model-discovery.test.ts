@@ -6,11 +6,15 @@ import {
   parseProviderModelWire,
   parseProviderModelsWire,
   buildCustomProviderModelDiscoverySnapshot,
-  modelConfigToProviderModelCandidate,
   discoverOpenAICompatibleModels,
   discoverLocalProviderModels,
+  discoverCLIProxyAPIModels,
+  discoverOpenRouterModels,
+  isChatModelId,
+  isEmbeddingModelId,
   REMOTE_MODEL_FRESHNESS_TTL_MS,
 } from "./model-discovery"
+import { testCustomProviderConnectionByProtocol } from "./api-test"
 import { proxyFetch } from "./runtime-adapters"
 
 jest.mock("./runtime-adapters", () => ({ proxyFetch: jest.fn() }))
@@ -33,10 +37,6 @@ describe("buildProviderModelDiscoverySnapshot — layered authority", () => {
       status: "retired",
       replacementModelId: "new",
       retiredAt: "2026-07-24",
-    })
-    expect(modelConfigToProviderModelCandidate(model)).toMatchObject({
-      status: "retired",
-      replacementModelId: "new",
     })
   })
   it("models.dev overwrites static model-level fields", () => {
@@ -263,6 +263,25 @@ describe("provider model wire metadata", () => {
     expect(models[0]).toMatchObject({ contextLength: 262144, supportsReasoning: true })
   })
 
+  it.each([
+    "https://gateway.example",
+    "https://gateway.example/proxy",
+    "https://gateway.example/api/v3",
+    "https://gateway.example/v1/",
+  ])("asks the address and with the headers the connection test uses: %s", async (baseURL) => {
+    const customHeaders = { "X-Tenant": "acme", Authorization: "Bearer from-header" }
+    jest.mocked(proxyFetch).mockClear()
+    jest.mocked(proxyFetch).mockResolvedValue({
+      ok: true,
+      json: async () => ({ data: [] }),
+    } as Response)
+    await discoverOpenAICompatibleModels({ baseURL, apiKey: "fake-key", customHeaders })
+    await testCustomProviderConnectionByProtocol(baseURL, "fake-key", "openai", "m", customHeaders)
+    const [discovered, tested] = jest.mocked(proxyFetch).mock.calls
+    expect(discovered[0]).toBe(tested[0])
+    expect(discovered[1]?.headers).toMatchObject(tested[1]!.headers as Record<string, string>)
+  })
+
   it("keeps absent capability fields unknown", () => {
     const model = parseProviderModelWire({ id: "m" })
     expect(model.supportsTools).toBeUndefined()
@@ -321,10 +340,6 @@ describe("provider model wire metadata", () => {
       expect(byId(snapshot, "m")!.knownFields).toEqual(
         expect.arrayContaining(["contextLength", "maxInputTokens", "maxOutputTokens"])
       )
-      expect(modelConfigToProviderModelCandidate(byId(snapshot, "m")!)).toMatchObject({
-        maxInputTokens: 150000,
-        maxOutputTokens: 50000,
-      })
     }
   )
 
@@ -405,9 +420,6 @@ describe("custom subscription metadata", () => {
       supportsTools: false,
       supportsReasoning: true,
       supportsStructuredOutput: true,
-    })
-    expect(modelConfigToProviderModelCandidate(byId(snapshot, "m")!)).toMatchObject({
-      supportsStructuredOutput: true,
       pricing: { promptPer1M: 0, cachedInputPer1M: 0.1, currency: "USD" },
     })
   })
@@ -464,6 +476,116 @@ describe("discoverLocalProviderModels", () => {
     expect(headers.get("authorization")).toBe("Bearer local-key")
     expect(headers.get("x-tenant-id")).toBe("acme")
   })
+})
+
+describe("what a listing does not say stays unknown", () => {
+  const answer = (body: unknown) =>
+    jest
+      .mocked(proxyFetch)
+      .mockResolvedValueOnce(new Response(JSON.stringify(body), { status: 200 }))
+  const CAPABILITIES = [
+    "supportsTools",
+    "supportsVision",
+    "supportsAudio",
+    "supportsVideo",
+    "supportsStreaming",
+  ] as const
+  const unknownIn = (model: ProviderModelCandidate | undefined) =>
+    CAPABILITIES.filter((field) => model?.[field] === undefined)
+
+  it("for a local engine, which names a model and little else", async () => {
+    answer({ models: [{ name: "llava" }, { name: "nomic-embed-text" }] })
+    const [chat, embedding] = await discoverLocalProviderModels("ollama", "http://engine:11434")
+    expect(unknownIn(chat)).toEqual(CAPABILITIES)
+    expect(chat.supportsEmbedding).toBeUndefined()
+    expect(embedding).toMatchObject({ id: "nomic-embed-text", supportsEmbedding: true })
+  })
+
+  it("for CLIProxyAPI", async () => {
+    answer({ data: [{ id: "gpt-6" }] })
+    const [model] = await discoverCLIProxyAPIModels({
+      apiKey: "k",
+      baseURL: "http://proxy:8317/v1",
+    })
+    expect(unknownIn(model)).toEqual(CAPABILITIES)
+  })
+
+  it("and OpenRouter's own statements are read in both of its shapes", async () => {
+    const pricing = { prompt: "0.000001", completion: "0.000002" }
+    answer({
+      data: [
+        {
+          id: "a/new",
+          pricing,
+          architecture: { input_modalities: ["text", "image"], output_modalities: ["text"] },
+          supported_parameters: ["tools", "structured_outputs"],
+        },
+        { id: "a/draws", pricing, architecture: { modality: "text->text+image" } },
+        { id: "a/silent", pricing },
+      ],
+    })
+    const [current, older, silent] = await discoverOpenRouterModels()
+    expect(current).toMatchObject({
+      supportsTools: true,
+      supportsReasoning: false,
+      supportsStructuredOutput: true,
+      supportsVision: true,
+      supportsAudio: false,
+      supportsImageGeneration: false,
+    })
+    // It draws images. It does not read them.
+    expect(older).toMatchObject({ supportsVision: false, supportsImageGeneration: true })
+    expect(older.supportsTools).toBeUndefined()
+    expect(unknownIn(silent)).toEqual(CAPABILITIES)
+  })
+})
+
+describe("isChatModelId", () => {
+  it.each([
+    "text-embedding-3-small",
+    "nomic-embed-text:latest",
+    "BAAI/bge-m3",
+    "jina-reranker-v2",
+    "whisper-1",
+    "tts-1-hd",
+    "gpt-5-mini-tts",
+    "gpt-5-transcribe",
+    "omni-moderation-latest",
+    "gpt-realtime",
+    "dall-e-3",
+    "gpt-image-1",
+    "black-forest-labs/flux-1.1-pro",
+    "stabilityai/stable-diffusion-3.5",
+    "sora-2",
+    "davinci-002",
+    "gpt-3.5-turbo-instruct",
+  ])("rules out %s", (id) => {
+    expect(isChatModelId(id)).toBe(false)
+  })
+
+  it.each([
+    "gpt-5.4",
+    "gpt-3.5-turbo",
+    "claude-sonnet-5",
+    "google/gemini-3-flash-image",
+    "qwen3-vl:8b",
+    "influx-chat",
+    "llama3.2",
+    "deepseek/deepseek-v4-flash",
+    "a-model-nobody-knows",
+  ])("keeps %s", (id) => {
+    expect(isChatModelId(id)).toBe(true)
+  })
+})
+
+describe("isEmbeddingModelId", () => {
+  it.each(["text-embedding-3-small", "nomic-embed-text:latest", "BAAI/bge-m3", "all-minilm"])(
+    "knows %s",
+    (id) => expect(isEmbeddingModelId(id)).toBe(true)
+  )
+  it.each(["gpt-5.4", "BAAI/bge-reranker-v2-m3", "whisper-1", "forge-1"])("rules out %s", (id) =>
+    expect(isEmbeddingModelId(id)).toBe(false)
+  )
 })
 
 describe("SystemOne / decision model discovery metadata", () => {
