@@ -10,7 +10,8 @@
  *      enrolled `workflow.execution` hosts — advisory by default, blocking when
  *      `promotionGate.requireHostReady` is true.
  *   4. Credential ref resolution via `SecretResolver` — advisory by default,
- *      blocking when `promotionGate.requireCredentialsReady` is true.
+ *      blocking when `promotionGate.requireCredentialsReady` is true. The keys
+ *      of HTTP steps are not readable through it: their store says which exist.
  */
 
 import { workflowEvalEvidence } from "@/lib/workflow/quality/deployment-gate"
@@ -18,13 +19,13 @@ import {
   collectWorkflowPublishProblems,
   type WorkflowPublishProblem,
 } from "@/lib/workflow/publish/publish-validation"
+import { workflowCredentialStatus } from "@/lib/workflow/credentials/credential-gateway"
+import { isHttpCredentialId } from "@/lib/credentials/http-credential"
 import { isLocalWorkflowHostRef } from "@/lib/workflow/runtime/local-host-ref"
 import {
   listWorkflowExecutionHosts,
   TRIGGER_HANDOFF_OPERATIONS,
 } from "@/lib/workflow/runtime/placed-trigger"
-import { getDefaultSecretResolver } from "@/lib/workflow/runtime/secret-resolver-keyring"
-import type { SecretResolver } from "@/lib/workflow/runtime/secret-resolver"
 import type { WorkflowEnvironment } from "@cognia/plugin-contract/types/workflow/deployment"
 import type { WorkflowPromotionGatePolicy } from "@/types/workflow/host-fields"
 import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
@@ -101,7 +102,6 @@ export interface EvaluatePromotionPreflightInput {
   targetEnvironment?: WorkflowEnvironment
   policy?: WorkflowPromotionGatePolicy
   now?: number
-  secretResolver?: SecretResolver
   /** Override host discovery in tests or UI components that already queried devices. */
   listExecutionHosts?: () => Promise<readonly { ref: string }[]>
 }
@@ -221,22 +221,16 @@ async function evaluateHostCheck(input: {
 async function evaluateCredentialsCheck(input: {
   workflow: VisualWorkflow
   required: boolean
-  secretResolver?: SecretResolver
 }): Promise<WorkflowPreflightCredentialsCheck> {
   const checkedRefIds = collectReferencedCredentialIds(input.workflow)
   if (checkedRefIds.length === 0) {
     return { status: "skipped", required: input.required, checkedRefIds: [], missingRefIds: [] }
   }
-  const resolver = input.secretResolver ?? getDefaultSecretResolver()
-  const missingRefIds: string[] = []
-  for (const refId of checkedRefIds) {
-    try {
-      const value = await resolver.resolve(refId)
-      if (!value) missingRefIds.push(refId)
-    } catch {
-      missingRefIds.push(refId)
-    }
-  }
+  // A ref to anything but a workflow key can never be read, so it is missing too.
+  const saved = await workflowCredentialStatus(checkedRefIds.filter(isHttpCredentialId)).catch(
+    () => []
+  )
+  const missingRefIds = checkedRefIds.filter((refId) => !saved.some(({ id }) => id === refId))
   if (missingRefIds.length === 0) {
     return { status: "pass", required: input.required, checkedRefIds, missingRefIds }
   }
@@ -281,7 +275,6 @@ export async function evaluateWorkflowPromotionPreflight(
     evaluateCredentialsCheck({
       workflow: input.workflow,
       required: policy.requireCredentialsReady === true,
-      secretResolver: input.secretResolver,
     }),
   ])
 
@@ -297,7 +290,9 @@ export async function evaluateWorkflowPromotionPreflight(
   }
   if (credentialsCheck.status === "fail") {
     blockingReasons.push(
-      `Missing credentials for refs: ${credentialsCheck.missingRefIds.join(", ")}`
+      `Missing credentials for refs: ${credentialsCheck.missingRefIds
+        .map((id) => (isHttpCredentialId(id) && input.workflow.credentials?.[id]?.name) || id)
+        .join(", ")}`
     )
   }
 

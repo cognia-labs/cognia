@@ -25,6 +25,7 @@
 import type { BrowserEngine } from "@/lib/browser/agent-engine"
 import type { BrowserActionResult } from "@/lib/browser/protocol"
 import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
+import { requireStepKey } from "@/lib/workflow/credentials/step-key"
 import { registerNodeExecutor } from "../registry"
 import { nonRetryable } from "../shared/executor-support"
 import { assertBrowserUrlAllowed, resolveRunBrowserEngine } from "./engine"
@@ -241,21 +242,17 @@ registerNodeExecutor({
       const ref = typeof field.ref === "string" ? field.ref.trim() : ""
       if (!ref) throw nonRetryable(`action.browser.fillForm: field ${index} has no 'ref'`)
 
-      let value = typeof field.value === "string" ? field.value : ""
-      if (typeof field.credentialRef === "string" && field.credentialRef.length > 0) {
-        const secret = await ctx.resolveSecret(field.credentialRef)
-        // A field bound to a credential that does not resolve must fail loudly.
-        // Typing an empty string into a password box looks like it worked.
-        if (secret === undefined) {
-          throw nonRetryable(
-            `action.browser.fillForm: field ${index} names credential ` +
-              `'${field.credentialRef}', which this run cannot resolve`
-          )
-        }
-        value = secret
-      }
+      // `credentialRef` names a slot of this step. The page may have moved
+      // since the last field, so the key is checked against where it is now.
+      const slot = typeof field.credentialRef === "string" ? field.credentialRef : ""
+      const args = slot
+        ? {
+            text: await requireStepKey(ctx, slot, (await engine.getPage()).url),
+            humanProvidedSecret: true,
+          }
+        : { text: typeof field.value === "string" ? field.value : "" }
 
-      const result = await engine.act(ref, "fill", { text: value })
+      const result = await engine.act(ref, "fill", args)
       // Ordered and non-transactional, like the agent tool it mirrors: report
       // where it stopped rather than pretending the form is in a known state.
       if (result && result.ok === false) {
@@ -413,13 +410,10 @@ registerNodeExecutor({
       recording.baseUrl,
       "action.browser.replayFlow"
     )
-    const secrets: Record<string, string> = {}
-    for (const [slot, refId] of Object.entries(ctx.credentialRefs ?? {})) {
-      const value = await ctx.resolveSecret(refId)
-      if (value !== undefined) secrets[slot] = value
-    }
-
-    const result = await replayFlow(recording, engine, { secrets, signal: ctx.signal })
+    const result = await replayFlow(recording, engine, {
+      secretFor: (key, pageUrl) => requireStepKey(ctx, key, pageUrl),
+      signal: ctx.signal,
+    })
     const failedIndex = result.steps.findIndex((step) => !step.ok)
     return {
       output: {

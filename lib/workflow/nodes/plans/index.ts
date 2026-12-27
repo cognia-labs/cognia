@@ -13,6 +13,7 @@ import { getPlanRuntime } from "@/lib/agent/plan/runtime"
 import { buildPlanRepairClient } from "@/lib/agent/plan/repair-client"
 import { planIdOfPlanWorkflowId } from "@/lib/agent/plan/synthesize-workflow"
 import { listAllPlans, listPlanEvents } from "@/lib/db/plans"
+import { workflowExecutionRunId } from "@/lib/execution/workflow-bridge"
 import { notePlanCreatedByWorkflow } from "@/lib/workflow/runtime/plan-event-trigger"
 import { getSession } from "@/lib/db/sessions"
 import { buildRendererLlmClient } from "@/lib/ai/renderer-llm-client"
@@ -301,6 +302,7 @@ registerNodeExecutor({
     const client = await buildPlanRepairClient(plan, "workflow-plan-repair", ctx.projectId)
     const result = await runtime.runPlan(planId, {
       signal: ctx.signal,
+      callerRunId: workflowExecutionRunId(ctx.runId),
       ...(client ? { client } : {}),
     })
     if (!result) throw nonRetryable(`action.plan.run: plan ${planId} not found`)

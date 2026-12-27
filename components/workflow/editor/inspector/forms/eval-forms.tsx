@@ -18,6 +18,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Field, FieldGroup, patchParam, readNumber, readString } from "./shared"
+import { ModelPicker } from "./shared/entity-picker"
 import { ExpressionField } from "./shared/expression-field"
 
 type Params = Record<string, unknown>
@@ -43,6 +44,12 @@ export function EvalRunConfig({ params, onChange }: ConfigProps) {
   const t = useTranslations("workflows.forms.eval.run")
   const evalT = useTranslations("eval")
   const kind = readString(params, "targetKind", "chat") || "chat"
+  // A typed model or an expression names no provider, so it must not keep the
+  // one picked before it.
+  const setModel =
+    (modelKey: string, providerKey: string) =>
+    (modelId: string, providerId = "") =>
+      onChange(patchParam(patchParam(params, modelKey, modelId), providerKey, providerId))
   return (
     <FieldGroup>
       <Field
@@ -72,11 +79,21 @@ export function EvalRunConfig({ params, onChange }: ConfigProps) {
         </Select>
       </Field>
       {kind === "chat" && (
-        <Field label={t("model.label")} name="model" required hint={t("model.hint")}>
-          <ExpressionField
-            value={readString(params, "model")}
-            onChange={(v) => onChange(patchParam(params, "model", v))}
-            placeholder={t("model.placeholder")}
+        <Field
+          label={t("model.label")}
+          htmlFor="eval-model"
+          name="model"
+          required
+          hint={t("model.hint")}
+        >
+          <ModelPicker
+            id="eval-model"
+            label={t("model.label")}
+            emptyLabel={evalT("runConfig.chooseModel")}
+            required
+            model={readString(params, "model")}
+            provider={readString(params, "provider")}
+            onChange={setModel("model", "provider")}
           />
         </Field>
       )}
@@ -117,10 +134,18 @@ export function EvalRunConfig({ params, onChange }: ConfigProps) {
           />
         </Field>
       )}
-      <Field label={evalT("runConfig.judgeModel")} name="judgeModel">
-        <Input
-          value={readString(params, "judgeModel")}
-          onChange={(e) => onChange(patchParam(params, "judgeModel", e.target.value))}
+      <Field
+        label={evalT("runConfig.judgeModel")}
+        htmlFor="eval-judge-model"
+        hint={t("judgeModel.hint")}
+        name="judgeModel"
+      >
+        <ModelPicker
+          id="eval-judge-model"
+          label={evalT("runConfig.judgeModel")}
+          model={readString(params, "judgeModel")}
+          provider={readString(params, "judgeProvider")}
+          onChange={setModel("judgeModel", "judgeProvider")}
         />
       </Field>
       <label className="flex items-center gap-2 text-xs">

@@ -28,12 +28,13 @@ import { TRANSFORMERS_MODEL_PRESETS } from "@cognia/transformers-runtime/models"
 import type { TransformersTask } from "@cognia/transformers-runtime/types"
 import {
   AiExplicitProviderFields,
-  CredentialRefField,
+  AiKeyField,
   BROWSER_MODEL_TASKS,
   PiiGateField,
   clampNumberInput,
 } from "./form-support"
 import type { ConfigProps } from "./form-support"
+import { embeddingRequestUrl } from "@/lib/ai/llm-request-url"
 import { FusionActionField } from "@/components/router-fusion/fusion-action-field"
 
 // ── ai.prompt ─────────────────────────────────────────────────────────────
@@ -409,12 +410,9 @@ export function AiEmbedConfig({ params, onChange }: ConfigProps) {
           onChange={(e) => onChange(patchParam(params, "apiKey", e.target.value))}
         />
       </Field>
-      <CredentialRefField
-        slot="apiKey"
-        id="aem-credential"
-        t={t}
-        inlineValueSet={apiKey.length > 0}
-      />
+      {provider === "transformersjs" ? null : (
+        <AiKeyField url={embeddingRequestUrl(provider)} inlineKeySet={apiKey.length > 0} />
+      )}
       <Field
         label={t("input.label")}
         htmlFor="aem-input"

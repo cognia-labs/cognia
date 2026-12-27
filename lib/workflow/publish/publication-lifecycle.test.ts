@@ -1,3 +1,8 @@
+const mockCredentialStatus = jest.fn(async (): Promise<{ id: string; origin: string }[]> => [])
+jest.mock("@/lib/workflow/credentials/credential-gateway", () => ({
+  workflowCredentialStatus: () => mockCredentialStatus(),
+}))
+
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import {
@@ -22,7 +27,6 @@ import {
 import { WorkflowPromotionBlockedError } from "./promotion-preflight"
 import { WorkflowPublishBlockedError } from "./publish-validation"
 import { getWorkflowDeployment } from "@/lib/db/workflow-deployments"
-import { createInMemoryResolver } from "@/lib/workflow/runtime/secret-resolver"
 import {
   deleteWorkflowWithPublication,
   reconcileWorkflowPublications,
@@ -617,7 +621,7 @@ describe("staging publication and promotion preflight (Gap 2)", () => {
       nodes: nodesWithInputSchema({ type: "object" }),
       edges: [],
       credentials: {
-        "keyring:api:prod": { id: "keyring:api:prod", name: "API" },
+        wfcred_api0000000000000: { id: "wfcred_api0000000000000", name: "API" },
       },
       settings: {
         errorPolicy: "stop",
@@ -638,17 +642,16 @@ describe("staging publication and promotion preflight (Gap 2)", () => {
     expect(await getWorkflowDeployment(workflow.id, "production")).toBeUndefined()
 
     // Blocked when required credential is missing.
-    await expect(
-      promoteWorkflowStagingToProduction(workflow.id, 200, {
-        secretResolver: createInMemoryResolver({}),
-      })
-    ).rejects.toBeInstanceOf(WorkflowPromotionBlockedError)
+    await expect(promoteWorkflowStagingToProduction(workflow.id, 200)).rejects.toBeInstanceOf(
+      WorkflowPromotionBlockedError
+    )
     expect((await getWorkflow(workflow.id))?.published).toBeUndefined()
 
-    // Succeeds once credentials resolve, pointing production to the exact staging version.
-    const promoted = await promoteWorkflowStagingToProduction(workflow.id, 300, {
-      secretResolver: createInMemoryResolver({ "keyring:api:prod": "secret-val" }),
-    })
+    // Succeeds once the key exists, pointing production to the exact staging version.
+    mockCredentialStatus.mockResolvedValue([
+      { id: "wfcred_api0000000000000", origin: "https://api.example.com" },
+    ])
+    const promoted = await promoteWorkflowStagingToProduction(workflow.id, 300)
     expect(promoted.versionId).toBe(staged.versionId)
     expect(promoted.preflight.ok).toBe(true)
     expect((await getWorkflow(workflow.id))?.published?.versionId).toBe(staged.versionId)

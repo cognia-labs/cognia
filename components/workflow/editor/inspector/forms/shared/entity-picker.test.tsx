@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import {
   EntityPicker,
@@ -12,7 +12,6 @@ import {
   ModelPicker,
   SquadPicker,
   ToolPicker,
-  providerForModel,
 } from "./entity-picker"
 
 // Resolve each live query once, like Dexie does for a table nobody writes to
@@ -65,20 +64,10 @@ jest.mock("@/lib/agent/builtin-catalog/projection", () => ({
 jest.mock("@/stores/agent/external-agent-store", () => ({
   useExternalAgentStore: (selector: (s: unknown) => unknown) => selector({ agents: {} }),
 }))
-jest.mock("@/components/shared/model-select", () => ({
-  useModelOptions: () => ({
-    options: [
-      {
-        modelId: "claude-opus-5",
-        modelName: "Opus 5",
-        providerId: "anthropic",
-        providerName: "Anthropic",
-      },
-    ],
-    groups: [],
-  }),
-}))
+import enMessages from "@/i18n/messages/en.json"
 import { isTauri } from "@/lib/tauri"
+import { mountWindowedRows } from "@/lib/testing/windowed-rows"
+import { useSettingsStore } from "@/stores/settings"
 const isTauriMock = isTauri as jest.Mock
 
 const messages = {
@@ -337,32 +326,70 @@ describe("McpToolPicker", () => {
 })
 
 describe("ModelPicker", () => {
-  /**
-   * The forms that take an explicit model also take an explicit provider.
-   * Writing them with two `onChange` calls off the same `params` object drops
-   * the first, which is why the picker reports both at once instead.
-   */
-  it("pairs a catalogued model with its provider", () => {
-    const options = [
-      { modelId: "claude-opus-5", providerId: "anthropic" },
-      { modelId: "gpt-5", providerId: "openai" },
-    ]
-    expect(providerForModel(options, "gpt-5")).toBe("openai")
-  })
-
-  it("reports no provider for an id the catalog does not know", () => {
-    // A hand-typed id, an expression, or a provider configured only by base
-    // URL. The caller then writes the model alone and leaves `provider` be.
-    expect(providerForModel([], "something-custom")).toBeUndefined()
-    expect(providerForModel([], "{{ $json.model }}")).toBeUndefined()
-  })
-
-  it("renders as a picker", () => {
+  mountWindowedRows()
+  const strings = enMessages.workflows.forms.pickers
+  const onChange = jest.fn()
+  const show = (props: Partial<React.ComponentProps<typeof ModelPicker>> = {}) =>
     render(
-      <NextIntlClientProvider locale="en" messages={messages} timeZone="UTC">
-        <ModelPicker id="m" value="" onChange={jest.fn()} />
+      <NextIntlClientProvider locale="en" messages={enMessages} timeZone="UTC">
+        <ModelPicker id="m" model="" provider="" onChange={onChange} {...props} />
       </NextIntlClientProvider>
     )
-    expect(screen.getByRole("combobox")).toBeInTheDocument()
+  const trigger = () => screen.getByRole("button", { name: new RegExp(`^${strings.model}`) })
+
+  beforeEach(() => {
+    onChange.mockClear()
+    useSettingsStore.setState({
+      settings: {
+        providerSettings: { anthropic: { providerId: "anthropic", enabled: false } },
+        customProviders: [
+          {
+            id: "gw",
+            name: "Gateway",
+            baseURL: "https://gw.example/v1",
+            apiKey: "",
+            enabled: true,
+            models: ["alpha"],
+          },
+        ],
+      } as never,
+    })
+  })
+  afterEach(() => act(() => useSettingsStore.setState({ settings: undefined as never })))
+
+  it("reports a picked model together with its provider", () => {
+    show({ bringsOwnKey: true })
+    fireEvent.click(trigger())
+    fireEvent.click(screen.getByText("alpha"))
+    expect(onChange).toHaveBeenCalledWith("alpha", "gw")
+  })
+
+  it("offers a provider without a key only to a step that brings its own", () => {
+    show()
+    fireEvent.click(trigger())
+    fireEvent.click(screen.getByText("alpha"))
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it("empties the model and the provider together", () => {
+    show({ model: "alpha", provider: "gw" })
+    fireEvent.click(trigger())
+    fireEvent.click(screen.getByRole("option", { name: strings.modelDefault }))
+    expect(onChange).toHaveBeenCalledWith("", "")
+  })
+
+  it("names what the model is for, and keeps a required one from being emptied", () => {
+    show({ label: "Judge", emptyLabel: "Choose one", required: true })
+    fireEvent.click(screen.getByRole("button", { name: "Judge: Choose one" }))
+    expect(screen.getByRole("option", { name: /alpha/ })).toBeInTheDocument()
+    expect(screen.queryByRole("option", { name: "Choose one" })).not.toBeInTheDocument()
+  })
+
+  it("edits an expression as text and leaves the provider alone", () => {
+    show({ model: "{{ $json.model }}" })
+    const field = screen.getByRole("textbox")
+    expect(field).toHaveValue("{{ $json.model }}")
+    fireEvent.change(field, { target: { value: "{{ $json.other }}" } })
+    expect(onChange).toHaveBeenLastCalledWith("{{ $json.other }}")
   })
 })

@@ -584,8 +584,11 @@ export function AgentTurnConfig({ params, onChange }: ConfigProps) {
       >
         <ModelPicker
           id="at-model"
-          value={model}
-          onChange={(v) => onChange(patchParam(params, "model", v))}
+          model={model}
+          provider={readString(params, "provider")}
+          onChange={(modelId, providerId) =>
+            onChange(patchParam(patchParam(params, "model", modelId), "provider", providerId ?? ""))
+          }
         />
       </Field>
       <Field

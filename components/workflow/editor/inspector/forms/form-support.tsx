@@ -39,8 +39,10 @@ import { ConditionBuilder } from "./shared/condition-builder"
 import type { WorkflowConditionGroup } from "@/types/workflow/conditions"
 import { useInspectorExpressionCtx } from "./shared/inspector-context"
 import { PLAN_STATUS_VALUES } from "@/lib/workflow/nodes/params-schemas"
-import { useShallow } from "zustand/react/shallow"
-import type { EditorState as WfEditorState } from "@/lib/workflow/editor/store"
+import { StepKeyField } from "./step-key-field"
+import { llmRequestUrl } from "@/lib/ai/llm-request-url"
+import { httpOrigin } from "@/lib/credentials/http-credential"
+import { AI_KEY_SLOT } from "@/lib/workflow/credentials/step-key"
 import { getWebhookUrl } from "@/lib/workflow/runtime/webhook-bridge"
 import { listAdapterInstances } from "@/lib/db/adapter-instances"
 import type { TransformersTask } from "@cognia/transformers-runtime/types"
@@ -276,95 +278,36 @@ export function patchJsonStringRecordField(
   return next
 }
 
-/**
- * Binds one credential slot on the SELECTED NODE to a credential declared in
- * the workflow's settings. The binding lives on `WorkflowNodeData.credentialRefs`
- * (not `params`), which is why this reaches the editor store directly instead of
- * going through the form's `onChange`.
- *
- * Rendered even when the workflow declares nothing — a hidden control would
- * merge "this node cannot use a credential" with "you have not declared one
- * yet", and only the second is true. It says which, and where to fix it.
- */
-export function CredentialRefField({
-  slot,
-  id,
-  t,
-  inlineValueSet,
+/** The saved key of an AI step. `url` is where the step sends it. */
+export function AiKeyField({
+  url,
+  providerUrl = url,
+  inlineKeySet,
 }: {
-  /** Credential slot name, e.g. `apiKey`. */
-  slot: string
-  id: string
-  t: TranslationFn
-  /** True when the sibling plaintext field is filled — it wins at run time. */
-  inlineValueSet?: boolean
+  url?: string
+  /** Where the provider itself answers, when the step may name another address. */
+  providerUrl?: string
+  inlineKeySet: boolean
 }) {
-  const ctx = useInspectorExpressionCtx()
-  const store = ctx?.store
-  const nodeId = ctx?.currentNodeId
-  // `useShallow` must be called unconditionally (rules of hooks); the store it
-  // feeds is only invoked when the provider is mounted, which mirrors how
-  // `ExpressionField` reaches the same store.
-  // Select the raw reference only. A `?? {}` here would mint a fresh object on
-  // every call, which `useShallow` then compares by identity — an infinite
-  // render loop for any workflow that has declared no credentials yet.
-  const selector = useShallow((s: WfEditorState) => ({
-    credentials: s.baseWorkflow.credentials,
-    credentialRefs: s.nodes.find((n) => n.id === nodeId)?.data.credentialRefs as
-      Record<string, string> | undefined,
-  }))
-  const state = store?.(selector)
-
-  // No editor store (headless render / story): nothing to bind against.
-  if (!ctx || !state) return null
-
-  const declared = Object.values(state.credentials ?? {})
-  const current = state.credentialRefs?.[slot] ?? ""
-
-  const commit = (next: string) => {
-    const refs = { ...(state.credentialRefs ?? {}) }
-    if (next === CREDENTIAL_NONE) delete refs[slot]
-    else refs[slot] = next
-    store?.getState().updateNodeData(nodeId!, {
-      credentialRefs: Object.keys(refs).length > 0 ? refs : undefined,
-    })
-  }
-
+  const t = useTranslations("workflows.forms.stepKey.ai")
+  const site = httpOrigin(url ?? "")
+  const providerSite = httpOrigin(providerUrl ?? "")
   return (
-    <Field
-      label={t("credentialRef.label")}
-      htmlFor={id}
-      hint={
-        declared.length === 0
-          ? t("credentialRef.noneDeclared")
-          : inlineValueSet && current
-            ? t("credentialRef.inlineWins")
-            : t("credentialRef.hint")
+    <StepKeyField
+      slot={AI_KEY_SLOT}
+      url={url}
+      title={t("title")}
+      hint={t(inlineKeySet ? "inlineWins" : "hint")}
+      // The address may be the choice of whoever shared the workflow.
+      warning={
+        site && providerSite && site !== providerSite
+          ? t("otherSite", { site, providerSite })
+          : undefined
       }
-      name="credentialRef"
-    >
-      <Select
-        value={current || CREDENTIAL_NONE}
-        onValueChange={commit}
-        disabled={declared.length === 0}
-      >
-        <SelectTrigger id={id}>
-          <SelectValue placeholder={t("credentialRef.placeholder")} />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value={CREDENTIAL_NONE}>{t("credentialRef.none")}</SelectItem>
-          {declared.map((cred) => (
-            <SelectItem key={cred.id} value={cred.id}>
-              {cred.name || cred.id}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </Field>
+      optional
+    />
   )
 }
-
-const CREDENTIAL_NONE = "__credential_none__"
 
 export function AiExplicitProviderFields({
   params,
@@ -383,6 +326,9 @@ export function AiExplicitProviderFields({
   const baseURL = readString(params, "baseURL")
   const apiFlavor = readString(params, "apiFlavor") || "auto"
   const headersJson = readStringRecordJsonParam(params, "headersJson", "headers")
+  const providerUrl = provider.trim()
+    ? llmRequestUrl({ provider: provider.trim(), model })
+    : undefined
   return (
     <>
       <FieldRow>
@@ -407,13 +353,19 @@ export function AiExplicitProviderFields({
         >
           <ModelPicker
             id={`${idPrefix}-model`}
-            value={model}
-            onChange={(v) => onChange(patchParam(params, "model", v))}
-            // Picking a model also settles the provider, in one patch. Leaving
-            // the two to be typed separately is how a node ends up naming a
-            // model its declared provider does not serve.
-            onPick={(modelId, providerId) =>
-              onChange(patchParam(patchParam(params, "model", modelId), "provider", providerId))
+            model={model}
+            provider={provider}
+            bringsOwnKey
+            // Picking a model also settles the provider, in one patch. A typed
+            // model keeps the provider typed next to it.
+            onChange={(modelId, providerId) =>
+              onChange(
+                patchParam(
+                  providerId === undefined ? params : patchParam(params, "provider", providerId),
+                  "model",
+                  modelId
+                )
+              )
             }
           />
         </Field>
@@ -431,12 +383,6 @@ export function AiExplicitProviderFields({
           onChange={(e) => onChange(patchParam(params, "apiKey", e.target.value))}
         />
       </Field>
-      <CredentialRefField
-        slot="apiKey"
-        id={`${idPrefix}-credential`}
-        t={t}
-        inlineValueSet={apiKey.length > 0}
-      />
       <Field
         label={t("baseURL.label")}
         htmlFor={`${idPrefix}-base`}
@@ -450,6 +396,11 @@ export function AiExplicitProviderFields({
           placeholder={t("baseURL.placeholder")}
         />
       </Field>
+      <AiKeyField
+        url={baseURL || providerUrl}
+        providerUrl={providerUrl}
+        inlineKeySet={apiKey.length > 0}
+      />
       <Field
         label={t("apiFlavor.label")}
         htmlFor={`${idPrefix}-api-flavor`}

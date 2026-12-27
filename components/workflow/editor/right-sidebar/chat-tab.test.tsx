@@ -17,6 +17,11 @@ const attachmentManifest: readonly AttachmentManifestEntry[] = [
   { filename: "workflow.md", mediaType: "text/markdown", kind: "document" },
 ]
 
+const mockOpenSettings = jest.fn()
+jest.mock("@/hooks/chat/use-open-settings", () => ({
+  useOpenSettings: () => mockOpenSettings,
+}))
+
 // ── Mocks ───────────────────────────────────────────────────────────────
 // ChatPane is exercised by its own suite — here we stub it to surface the
 // session it is bound to (`activeSession.id`) and to expose the `onCreate`
@@ -25,6 +30,7 @@ jest.mock("@/components/chat/chat-view", () => ({
   ChatPane: (props: {
     activeSession: { id: string } | null
     onCreate: () => void
+    onOpenSettings: (section?: string, params?: Record<string, string>) => void
     onSend: (
       content: string,
       manifest?: readonly AttachmentManifestEntry[],
@@ -41,6 +47,12 @@ jest.mock("@/components/chat/chat-view", () => ({
       </button>
       <button type="button" data-testid="chatpane-create" onClick={() => props.onCreate()}>
         create
+      </button>
+      <button
+        type="button"
+        onClick={() => props.onOpenSettings("ai-connections", { provider: "openai" })}
+      >
+        configure
       </button>
       <button
         type="button"
@@ -287,6 +299,12 @@ describe("WorkflowEditorChatTab session wiring", () => {
         },
       })
     )
+  })
+
+  it("opens the app settings, not the workflow's, where the composer asks", async () => {
+    harness()
+    await userEvent.click(screen.getByRole("button", { name: "configure" }))
+    expect(mockOpenSettings).toHaveBeenCalledWith("ai-connections", { provider: "openai" })
   })
 
   it("creates a new workflow session when ChatPane's onCreate fires", async () => {

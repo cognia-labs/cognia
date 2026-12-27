@@ -46,8 +46,11 @@ import {
   PiiGateField,
   SwitchCasesForm,
   parseObjectJson,
+  patchJsonStringRecordField,
+  readStringRecordJsonParam,
 } from "./form-support"
 import type { ConfigProps } from "./form-support"
+import { HttpAuthFields } from "./http-auth-fields"
 
 // ── flow.branch ───────────────────────────────────────────────────────────
 export function BranchConfig({ params, onChange }: ConfigProps) {
@@ -199,6 +202,24 @@ export function HttpRequestConfig({ params, onChange }: ConfigProps) {
           value={url}
           onChange={(e) => onChange(patchParam(params, "url", e.target.value))}
           placeholder={t("url.placeholder")}
+        />
+      </Field>
+      <HttpAuthFields params={params} onChange={onChange} />
+      <Field
+        label={t("headersJson.label")}
+        htmlFor="http-headers"
+        hint={t("headersJson.hint")}
+        name="headers"
+      >
+        <Textarea
+          id="http-headers"
+          value={readStringRecordJsonParam(params, "headersJson", "headers")}
+          onChange={(e) =>
+            onChange(patchJsonStringRecordField(params, "headersJson", e.target.value, "headers"))
+          }
+          rows={3}
+          className="font-mono text-xs"
+          placeholder={t("headersJson.placeholder")}
         />
       </Field>
       {method !== "GET" ? (

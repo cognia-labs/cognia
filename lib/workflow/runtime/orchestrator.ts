@@ -74,7 +74,7 @@ import { createEdgeFlow } from "./edge-flow"
 import { createJoinWaits, joinTimeoutMs, JoinTimeoutError } from "./join-wait"
 import { createGraphScope, stepsOfFullRun } from "@/lib/workflow/definition/graph-scope"
 import { describeStepError } from "./step-event-payload"
-import { getDefaultSecretResolver } from "./secret-resolver-keyring"
+import { storedKeyResolver } from "./stored-key-resolver"
 import { recordMirrorPersistFailure } from "./trigger-registration-health"
 import { ackRunCompleted, persistRunState } from "./tauri-bridge"
 import {
@@ -1000,7 +1000,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       if (!cache.has(id)) cache.set(id, value)
     }
   }
-  const secretResolver = input.secretResolver ?? getDefaultSecretResolver()
+  const secretResolver = input.secretResolver ?? storedKeyResolver
 
   // Dynamic concurrency cap (ADR-0022 §3.7). `validated.settings` always
   // carries maxConcurrency (zod backfills DEFAULT_MAX_CONCURRENCY); the `??`

@@ -36,19 +36,92 @@ describe("checkCredentials", () => {
   })
 
   it("flags a missing credential and dedupes repeated refs on one node", () => {
-    const w = wf([node("a", { credentialRefs: { key1: "cred_x", key2: "cred_x" } })])
+    const w = wf([
+      node("a", {
+        credentialRefs: { key1: "wfcred_aaaaaaaaaaaaaaaa", key2: "wfcred_aaaaaaaaaaaaaaaa" },
+      }),
+    ])
     const diags = checkCredentials(w)
     expect(diags).toHaveLength(1)
     expect(diags[0]).toMatchObject({ code: "credentialMissing", nodeId: "a" })
   })
 
+  it("flags an HTTP step that signs in without a key", () => {
+    const http = (data: Partial<WorkflowNode["data"]>) => {
+      const step = node("a", { params: { auth: { type: "bearer" } }, ...data })
+      return checkCredentials(
+        wf([{ ...step, type: "io.http" }], {
+          wfcred_aaaaaaaaaaaaaaaa: { id: "wfcred_aaaaaaaaaaaaaaaa", name: "X" },
+        })
+      )
+    }
+    expect(http({})).toEqual([
+      expect.objectContaining({ code: "httpKeyMissing", severity: "error", field: "auth" }),
+    ])
+    expect(http({ credentialRefs: { auth: "wfcred_aaaaaaaaaaaaaaaa" } })).toEqual([])
+    expect(http({ params: {} })).toEqual([])
+    expect(http({ disabled: true })).toEqual([])
+  })
+
+  it("flags a reference to anything but a key of a workflow, declared or not", () => {
+    const ref = "keyring:cognia-provider-secrets:main"
+    const w = wf([node("a", { credentialRefs: { apiKey: ref } })], {
+      [ref]: { id: ref, name: "X" },
+    })
+    expect(checkCredentials(w)).toEqual([
+      expect.objectContaining({
+        code: "credentialForeign",
+        severity: "error",
+        nodeId: "a",
+        messageParams: { ref },
+      }),
+    ])
+  })
+
+  it("flags a form field that names a key nobody entered", () => {
+    const form = (data: Partial<WorkflowNode["data"]>) =>
+      checkCredentials(
+        wf(
+          [
+            {
+              ...node("a", {
+                params: {
+                  fields: [
+                    { ref: "e1", value: "me" },
+                    { ref: "e2", credentialRef: "password" },
+                    { ref: "e3", credentialRef: "pin" },
+                  ],
+                },
+                ...data,
+              }),
+              type: "action.browser.fillForm",
+            },
+          ],
+          { wfcred_aaaaaaaaaaaaaaaa: { id: "wfcred_aaaaaaaaaaaaaaaa", name: "X" } }
+        )
+      )
+    expect(form({})).toEqual([
+      expect.objectContaining({
+        code: "formKeyMissing",
+        field: "fields",
+        messageParams: { slots: "password, pin" },
+      }),
+    ])
+    const bound = "wfcred_aaaaaaaaaaaaaaaa"
+    expect(form({ credentialRefs: { password: bound } })).toEqual([
+      expect.objectContaining({ messageParams: { slots: "pin" } }),
+    ])
+    expect(form({ credentialRefs: { password: bound, pin: bound } })).toEqual([])
+    expect(form({ disabled: true })).toEqual([])
+  })
+
   it("accepts a credential matched by map key or by id", () => {
-    const byKey = wf([node("a", { credentialRefs: { key: "cred_x" } })], {
-      cred_x: { id: "cred_x", name: "X" },
+    const byKey = wf([node("a", { credentialRefs: { key: "wfcred_aaaaaaaaaaaaaaaa" } })], {
+      wfcred_aaaaaaaaaaaaaaaa: { id: "wfcred_aaaaaaaaaaaaaaaa", name: "X" },
     })
     expect(checkCredentials(byKey)).toEqual([])
-    const byId = wf([node("a", { credentialRefs: { key: "cred_x" } })], {
-      slot: { id: "cred_x", name: "X" },
+    const byId = wf([node("a", { credentialRefs: { key: "wfcred_aaaaaaaaaaaaaaaa" } })], {
+      slot: { id: "wfcred_aaaaaaaaaaaaaaaa", name: "X" },
     })
     expect(checkCredentials(byId)).toEqual([])
   })

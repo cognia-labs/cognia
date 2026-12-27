@@ -1204,6 +1204,16 @@ describe("data schemas", () => {
 })
 
 describe("io schemas", () => {
+  it("io.http checks how a request authenticates", () => {
+    const accepts = (auth: object) =>
+      PARAMS_SCHEMAS["io.http"].safeParse({ url: "https://x", auth }).success
+    expect(accepts({ type: "bearer" })).toBe(true)
+    expect(accepts({ type: "header", header: "X-API-Key" })).toBe(true)
+    expect(accepts({ type: "header" })).toBe(false)
+    expect(accepts({ type: "header", header: "a b" })).toBe(false)
+    expect(accepts({ type: "digest" })).toBe(false)
+  })
+
   it("io.http requires url", () => {
     expect(PARAMS_SCHEMAS["io.http"].safeParse({}).success).toBe(false)
     expect(PARAMS_SCHEMAS["io.http"].safeParse({ url: "https://x" }).success).toBe(true)
@@ -1334,13 +1344,16 @@ describe("flow params schemas", () => {
   })
 })
 
-it("retains eval workflow version and judge fields after schema parsing", () => {
+it("retains eval workflow version, judge and provider fields after schema parsing", () => {
   const args = {
     datasetId: "d",
+    model: "m",
+    provider: "openai",
     workflowId: "w",
     targetKind: "workflow",
     versionId: "v",
     judgeModel: "m",
+    judgeProvider: "anthropic",
     forceDeterministic: true,
   }
   expect(paramsSchemaFor("eval.run").parse(args)).toEqual(args)

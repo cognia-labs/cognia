@@ -27,8 +27,8 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 
-// Two credential references.
-export const WithCredentials: Story = {
+// Two references no step can read, left by an older or imported workflow.
+export const WithForeignReferences: Story = {
   render: () => (
     <Controlled
       initial={{
@@ -39,7 +39,7 @@ export const WithCredentials: Story = {
   ),
 }
 
-// Empty — add the first credential reference.
+// Empty: keys are entered in their steps.
 export const Empty: Story = {
   render: () => <Controlled />,
 }

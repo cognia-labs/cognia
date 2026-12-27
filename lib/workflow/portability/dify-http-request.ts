@@ -7,6 +7,7 @@
  */
 
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
+import { isAuthHeaderName, type HttpStepAuth } from "@/lib/workflow/credentials/http-auth"
 import type { DifyReferences, DifyReferenceSite } from "./dify-references"
 import type { DifyReport } from "./dify-issues"
 
@@ -15,6 +16,11 @@ type JsonRecord = Record<string, unknown>
 const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"])
 /** `io.http` looks for these two under exactly this spelling. */
 const HEADER_SPELLING: Record<string, string> = { "content-type": "Content-Type", accept: "Accept" }
+const AUTH_TYPES: Record<string, HttpStepAuth["type"]> = {
+  bearer: "bearer",
+  basic: "basic",
+  custom: "header",
+}
 const CREDENTIAL_HEADER = /authorization|cookie|token|secret|key/i
 const EXPRESSION = /(\{\{[^{}]*\}\})/
 
@@ -76,6 +82,23 @@ export function difyHttpParams(
     return headers
   }
 
+  /** How the request authenticates. The key in the file is left behind. */
+  function requestAuth(): HttpStepAuth | undefined {
+    const authorization = asRecord(data.authorization)
+    if (authorization?.type !== "api-key") return undefined
+    const config = asRecord(authorization.config)
+    const type = AUTH_TYPES[stringValue(config?.type)] ?? "bearer"
+    const header = stringValue(config?.header).trim() || "Authorization"
+    if (!isAuthHeaderName(header)) {
+      report.block("httpHeaderName", site.path)
+      return undefined
+    }
+    report.warn("httpKeyNotImported", site.path)
+    return type === "header" || header.toLowerCase() !== "authorization"
+      ? { type, header }
+      : { type }
+  }
+
   /** The body text and the content type Dify sends with it. */
   function requestBody(): { text: string; contentType: string } | undefined {
     const body = asRecord(data.body)
@@ -104,8 +127,8 @@ export function difyHttpParams(
 
   const method = stringValue(data.method).toUpperCase() || "GET"
   if (!METHODS.has(method)) report.block("httpMethod", site.path, { method })
-  if (asRecord(data.authorization)?.type === "api-key") report.block("httpAuthorization", site.path)
 
+  const auth = requestAuth()
   const headers = headerRecord()
   const body = requestBody()
   const sendsBody = method !== "GET"
@@ -129,6 +152,7 @@ export function difyHttpParams(
 
   const request = {
     url,
+    ...(auth ? { auth } : {}),
     ...(Object.keys(headers).length > 0 ? { headers } : {}),
     ...(body?.text && sendsBody ? { body: body.text } : {}),
   }

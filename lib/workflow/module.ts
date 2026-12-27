@@ -21,6 +21,7 @@ export default defineHostModule({
   // What the engine, the editor and the built-in node families build on (G4
   // checks this equals what they import).
   dependsOn: [
+    "ai",
     "automation",
     "browser",
     "capture",

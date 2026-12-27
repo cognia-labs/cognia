@@ -27,7 +27,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
-import { ModelSelect, type ModelProviderGroup } from "@/components/shared/model-select"
+import { ModelField, withoutSetupLock } from "@/components/shared/model-field"
 import { McpToolPicker } from "@/components/workflow/editor/inspector/forms/shared/entity-picker"
 import { listKnowledgeBases } from "@/lib/db/knowledge-bases"
 import { listEnabledMcpServers } from "@/lib/db/mcp-servers"
@@ -275,12 +275,6 @@ function IssueList({
 
 type ChangeChoices = (change: (previous: DifyImportChoices) => DifyImportChoices) => void
 
-/** A workflow step has its own API key, so a provider without one can be chosen too. */
-const withoutSetupLock = (group: ModelProviderGroup): ModelProviderGroup => ({
-  ...group,
-  availability: undefined,
-})
-
 function BindingRow({
   binding,
   onChange,
@@ -314,20 +308,21 @@ function BindingRow({
         )}
       </div>
       {binding.kind === "model" ? (
-        <ModelSelect
-          provider={binding.target?.provider ?? ""}
-          model={binding.target?.model ?? ""}
-          placeholder={t("bindings.chooseModel")}
-          className="h-9 w-full justify-start gap-2 rounded-md bg-(--control-fill) px-3 text-sm text-foreground hover:bg-(--control-fill-hover) [&>svg:last-child]:ml-auto"
-          align="start"
-          side="bottom"
+        <ModelField
+          label={t("bindings.chooseModel")}
+          provider={binding.target?.provider}
+          model={binding.target?.model}
+          emptyLabel={t("bindings.chooseModel")}
+          required
+          // A workflow step has its own API key.
           adaptProviderGroup={withoutSetupLock}
-          onSelect={({ providerId, modelId }) =>
+          onChange={(choice) =>
+            choice &&
             onChange((previous) => ({
               ...previous,
               models: {
                 ...previous.models,
-                [binding.key]: { provider: providerId, model: modelId },
+                [binding.key]: { provider: choice.providerId, model: choice.modelId },
               },
             }))
           }

@@ -1356,7 +1356,7 @@ const ENTRIES: Partial<Record<WorkflowNodeKind, Omit<NodeCatalogEntry, "kind" | 
   "action.browser.fillForm": {
     label: "Fill form",
     description:
-      "Fill several fields in order. A field can name a credential instead of a literal, and a credential that will not resolve fails the step rather than typing an empty string into it.",
+      "Fill several fields in order. A field can name a key entered in this step instead of a literal. The key is only typed into a page of its own site, and a missing key fails the step rather than typing an empty string.",
     iconName: "TextCursorInput",
     keywords: ["browser", "form", "fill", "input", "login", "submit"],
     requires: ["browser"],
@@ -1368,7 +1368,8 @@ const ENTRIES: Partial<Record<WorkflowNodeKind, Omit<NodeCatalogEntry, "kind" | 
           type: "array",
           title: "Fields",
           items: { type: "object" },
-          description: "Each entry is { ref, value } or { ref, credentialRef }.",
+          description:
+            "Each entry is { ref, value } or { ref, credentialRef }. credentialRef is a name you choose for a key, such as password.",
         },
       },
     },

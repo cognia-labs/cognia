@@ -29,6 +29,24 @@ jest.mock("./shared/expression-field", () => ({
   ),
 }))
 
+jest.mock("./shared/entity-picker", () => ({
+  ModelPicker: (props: {
+    id: string
+    model: string
+    provider: string
+    onChange: (model: string, provider?: string) => void
+  }) => (
+    <>
+      <button id={props.id} onClick={() => props.onChange("gpt-5", "openai")}>
+        {`${props.provider}/${props.model}`}
+      </button>
+      <button
+        onClick={() => props.onChange("{{ $json.model }}")}
+      >{`${props.id} expression`}</button>
+    </>
+  ),
+}))
+
 import { EvalRunConfig, EvalGateConfig } from "./eval-forms"
 
 describe("EvalRunConfig", () => {
@@ -45,6 +63,30 @@ describe("EvalRunConfig", () => {
     expect(onChange).toHaveBeenCalledWith(
       expect.objectContaining({ scorerIds: ["assertion", "cost"] })
     )
+  })
+
+  it.each([
+    ["target", "eval-model", "model", "provider"],
+    ["judge", "eval-judge-model", "judgeModel", "judgeProvider"],
+  ])("stores the %s model with its provider", (_field, id, modelKey, providerKey) => {
+    const onChange = jest.fn()
+    const saved = { datasetId: "d1", [modelKey]: "claude", [providerKey]: "anthropic" }
+    render(<EvalRunConfig params={saved} onChange={onChange} />)
+    const field = document.getElementById(id)!
+    expect(field).toHaveTextContent("anthropic/claude")
+    fireEvent.click(field)
+    expect(onChange).toHaveBeenLastCalledWith({
+      datasetId: "d1",
+      [modelKey]: "gpt-5",
+      [providerKey]: "openai",
+    })
+    // An expression names no provider, so the old one must go.
+    fireEvent.click(screen.getByText(`${id} expression`))
+    expect(onChange).toHaveBeenLastCalledWith({
+      datasetId: "d1",
+      [modelKey]: "{{ $json.model }}",
+      [providerKey]: "",
+    })
   })
 
   it("patches label, characterId, split and capabilities", () => {

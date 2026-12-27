@@ -152,18 +152,18 @@ describe("runDiagnostics", () => {
   it("flags a missing credential reference", () => {
     const w = wf([node("a", "trigger.manual"), node("b", "action.connector.send")])
     w.nodes[1].data.params = { adapterId: "x", text: "hi" }
-    w.nodes[1].data.credentialRefs = { apiKey: "cred_missing" }
+    w.nodes[1].data.credentialRefs = { apiKey: "wfcred_missing0000000000" }
     const result = runDiagnostics({ workflow: w, isWeb: false })
     const cred = result.diagnostics.find((d) => d.code === "credentialMissing")
     expect(cred?.nodeId).toBe("b")
-    expect(cred?.messageParams?.ref).toBe("cred_missing")
+    expect(cred?.messageParams?.ref).toBe("wfcred_missing0000000000")
   })
 
   it("does not flag a credential that is declared", () => {
     const w = wf([node("a", "trigger.manual"), node("b", "action.connector.send")])
     w.nodes[1].data.params = { adapterId: "x", text: "hi" }
-    w.nodes[1].data.credentialRefs = { apiKey: "cred_ok" }
-    w.credentials = { cred_ok: { id: "cred_ok", name: "OK" } }
+    w.nodes[1].data.credentialRefs = { apiKey: "wfcred_ok00000000000000" }
+    w.credentials = { wfcred_ok00000000000000: { id: "wfcred_ok00000000000000", name: "OK" } }
     const result = runDiagnostics({ workflow: w, isWeb: false })
     expect(codesOf(result)).not.toContain("credentialMissing")
   })

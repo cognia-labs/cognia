@@ -97,15 +97,27 @@ describe("SmartEdge", () => {
   })
 
   it("renders an edge-kind chip when data.kind = 'then'", () => {
-    renderEdge({ data: { kind: "then" } as Record<string, unknown> })
+    renderEdge({ data: { kind: "conditional" } })
     const chip = screen.getByTestId("smart-edge-kind-e_1")
-    expect(chip.getAttribute("data-kind")).toBe("then")
-    expect(chip.className).toContain("bg-emerald-500/15")
+    expect(chip.getAttribute("data-kind")).toBe("conditional")
+    expect(chip.className).toContain("bg-amber-500/15")
   })
 
   it("ignores unknown data.kind values", () => {
     renderEdge({ data: { kind: "weird" } as Record<string, unknown> })
     expect(screen.queryByTestId("smart-edge-kind-e_1")).toBeNull()
+  })
+
+  it("gives a connection of no particular kind no chip", () => {
+    renderEdge({ data: { kind: "default" } })
+    expect(screen.queryByTestId("smart-edge-kind-e_1")).toBeNull()
+  })
+
+  it("shows the route of the source handle over the author's kind", () => {
+    renderEdge({ data: { kind: "parallel" }, sourceHandleId: "ok" } as Partial<
+      React.ComponentProps<typeof SmartEdge>
+    >)
+    expect(screen.getByTestId("smart-edge-kind-e_1").getAttribute("data-kind")).toBe("ok")
   })
 
   it("strokeDasharray is omitted when animated=true but tier=reduced", () => {
@@ -133,20 +145,20 @@ describe("SmartEdge", () => {
     expect(store.getState().hoveredEdgeId).toBeNull()
   })
 
-  it("renders a label button when data.label is set; double-click switches to an Input", () => {
+  it("renders a label button when the edge has one; double-click switches to an Input", () => {
     const store = seedStore()
-    renderEdge({ data: { label: "click me" } as Record<string, unknown> }, store)
+    renderEdge({ label: "click me" }, store)
     const btn = screen.getByTestId("smart-edge-label-button-e_1")
     expect(btn.textContent).toBe("click me")
     fireEvent.doubleClick(btn)
     expect(store.getState().editingEdgeIdInline).toBe("e_1")
   })
 
-  it("Enter inside the inline input commits via updateEdgeData", () => {
+  it("Enter inside the inline input commits the label", () => {
     const store = seedStore()
     // Mark the edge as being edited up-front.
     store.getState().setEditingEdgeIdInline("e_1")
-    renderEdge({ data: { label: "old" } as Record<string, unknown> }, store)
+    renderEdge({ label: "old" }, store)
     const input = screen.getByTestId("smart-edge-label-input-e_1") as HTMLInputElement
     fireEvent.change(input, { target: { value: "new" } })
     fireEvent.keyDown(input, { key: "Enter" })
@@ -156,7 +168,7 @@ describe("SmartEdge", () => {
   it("keeps editing on the Enter that confirms an IME candidate", () => {
     const store = seedStore()
     store.getState().setEditingEdgeIdInline("e_1")
-    renderEdge({ data: { label: "old" } as Record<string, unknown> }, store)
+    renderEdge({ label: "old" }, store)
     const input = screen.getByTestId("smart-edge-label-input-e_1") as HTMLInputElement
     fireEvent.change(input, { target: { value: "成功" } })
     fireEvent.keyDown(input, { key: "Enter", isComposing: true })
@@ -166,7 +178,7 @@ describe("SmartEdge", () => {
   it("Escape inside the inline input cancels without updating", () => {
     const store = seedStore()
     store.getState().setEditingEdgeIdInline("e_1")
-    renderEdge({ data: { label: "old" } as Record<string, unknown> }, store)
+    renderEdge({ label: "old" }, store)
     const input = screen.getByTestId("smart-edge-label-input-e_1") as HTMLInputElement
     fireEvent.change(input, { target: { value: "discarded" } })
     fireEvent.keyDown(input, { key: "Escape" })

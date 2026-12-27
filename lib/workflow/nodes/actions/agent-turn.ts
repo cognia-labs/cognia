@@ -41,6 +41,8 @@ export interface AgentTurnParams {
   systemPrompt?: string
   /** Model for this turn. With a characterId it heads the agent's model chain. */
   model?: string
+  /** The provider `model` runs on. Without one, the provider that offers it. */
+  provider?: string
   /**
    * Tool surface. Without a characterId it is the synthesised persona's allow
    * list; with one it restricts the agent's own resolved surface.
@@ -187,17 +189,18 @@ export async function runAgentTurn(ctx: StepExecutionContext): Promise<StepExecu
       turnPrompt: string,
       cfg: ExecuteAgentConfig
     ): Promise<ExecuteAgentResult & { degradedReason?: string }> => {
-      const [{ executeAgentTurn, AgentHostUnavailableError }, { isTauri }, { isHeadlessHost }] =
-        await Promise.all([
-          import("@/lib/ai/agent/execution/agent-execution-service"),
-          import("@/lib/tauri"),
-          import("@/lib/platform/detect"),
-        ])
+      const [
+        { executeAgentTurn, AgentHostUnavailableError },
+        { resolveAgentExecutionEnvironment },
+      ] = await Promise.all([
+        import("@/lib/ai/agent/execution/agent-execution-service"),
+        import("@/lib/ai/agent/execution/host-environment"),
+      ])
       try {
         return await executeAgentTurn(
           turnPrompt,
           { ...cfg, parentRunId: `execution:workflow:${ctx.runId}` },
-          { isTauri: isTauri(), isHeadlessHost: isHeadlessHost() },
+          resolveAgentExecutionEnvironment(),
           {
             surface: "workflow-agent-turn",
             ...(params.requireTools !== undefined ? { requireTools: params.requireTools } : {}),
@@ -215,6 +218,7 @@ export async function runAgentTurn(ctx: StepExecutionContext): Promise<StepExecu
     const baseOptions = {
       systemPrompt: guarded.value.systemPrompt,
       model: params.model,
+      ...(params.provider ? { provider: params.provider } : {}),
       maxSteps: params.maxTurns,
       temperature: params.temperature,
       abortSignal: ctx.signal,
@@ -236,6 +240,7 @@ export async function runAgentTurn(ctx: StepExecutionContext): Promise<StepExecu
       ...(settings
         ? {
             defaultProvider: settings.defaultProvider,
+            defaultModel: settings.defaultModel,
             providerSettings:
               settings.providerSettings as NonNullable<ExecuteAgentConfig>["providerSettings"],
             customProviders:

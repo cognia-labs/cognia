@@ -41,7 +41,7 @@ import { listAdapterInstances } from "@/lib/db/adapter-instances"
 import { usePort } from "@/hooks/modules/use-port"
 import { discoverMcpServerViaSidecar } from "@/lib/mcp/discovery"
 import { isTauri } from "@/lib/tauri"
-import { useModelOptions } from "@/components/shared/model-select"
+import { ModelField, withoutSetupLock } from "@/components/shared/model-field"
 import { listBuiltinTools } from "@/lib/settings/builtin-tools"
 import { SDK_NATIVE_TOOL_NAMES } from "@/lib/workflow/editor/agent-tool-names"
 import { resolveDispatchableSubagents } from "@/lib/agent/builtin-catalog/projection"
@@ -97,31 +97,13 @@ export function EntityPicker({
 
   if (manual) {
     return (
-      <div className="space-y-1.5">
-        <Input
-          id={id}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          aria-label={placeholder}
-          placeholder={
-            /* i18n-exempt: example node-output template, not UI prose */ "{{ $node['id'].field }}"
-          }
-          className="font-mono"
-        />
-        {allowExpression ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-6 px-1 text-xs text-muted-foreground"
-            onClick={() => setManual(false)}
-            data-testid={`${id}-use-picker`}
-          >
-            <ListChecks className="mr-1 h-3 w-3" />
-            {t("usePicker")}
-          </Button>
-        ) : null}
-      </div>
+      <RawValueInput
+        id={id}
+        value={value}
+        onChange={onChange}
+        label={placeholder}
+        onUsePicker={allowExpression ? () => setManual(false) : undefined}
+      />
     )
   }
 
@@ -155,20 +137,69 @@ export function EntityPicker({
           </ComboboxList>
         </ComboboxContent>
       </Combobox>
-      {allowExpression ? (
+      {allowExpression ? <UseExpressionButton id={id} onClick={() => setManual(true)} /> : null}
+    </div>
+  )
+}
+
+/** The field as text: an expression, or an id the pickers do not list. */
+function RawValueInput({
+  id,
+  value,
+  onChange,
+  label,
+  onUsePicker,
+}: {
+  id: string
+  value: string
+  onChange: (value: string) => void
+  label: string | undefined
+  onUsePicker: (() => void) | undefined
+}) {
+  const t = useTranslations("workflows.forms.pickers")
+  return (
+    <div className="space-y-1.5">
+      <Input
+        id={id}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        aria-label={label}
+        placeholder={
+          /* i18n-exempt: example node-output template, not UI prose */ "{{ $node['id'].field }}"
+        }
+        className="font-mono"
+      />
+      {onUsePicker ? (
         <Button
           type="button"
           variant="ghost"
           size="sm"
           className="h-6 px-1 text-xs text-muted-foreground"
-          onClick={() => setManual(true)}
-          data-testid={`${id}-use-expression`}
+          onClick={onUsePicker}
+          data-testid={`${id}-use-picker`}
         >
-          <Code2 className="mr-1 h-3 w-3" />
-          {t("useExpression")}
+          <ListChecks className="mr-1 h-3 w-3" />
+          {t("usePicker")}
         </Button>
       ) : null}
     </div>
+  )
+}
+
+function UseExpressionButton({ id, onClick }: { id: string; onClick: () => void }) {
+  const t = useTranslations("workflows.forms.pickers")
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className="h-6 px-1 text-xs text-muted-foreground"
+      onClick={onClick}
+      data-testid={`${id}-use-expression`}
+    >
+      <Code2 className="mr-1 h-3 w-3" />
+      {t("useExpression")}
+    </Button>
   )
 }
 
@@ -190,64 +221,63 @@ interface WrapperProps {
 // defaults page and the eval runner all shared one picker.
 
 /**
- * The provider serving `modelId`, or undefined when the catalog does not know
- * it (a hand-typed id, an expression, a provider configured only by base URL).
- * Extracted so the pairing rule is testable without driving a popover.
- */
-export function providerForModel(
-  options: ReadonlyArray<{ modelId: string; providerId: string }>,
-  modelId: string
-): string | undefined {
-  return options.find((o) => o.modelId === modelId)?.providerId
-}
-
-/**
- * Every model the user has configured, grouped label-side by provider so two
- * providers offering the same model id stay distinguishable.
- *
- * `onProviderChange` exists because the forms that take an explicit model also
- * take an explicit provider, and picking one without the other leaves a node
- * pointing at a model its declared provider does not serve. The text escape
- * hatch stays open: these forms also carry `baseURL` / `apiFlavor`, so a
- * provider the settings page has never seen is still a legal target.
+ * The model a step runs on. A pick names the provider as well; a typed value or
+ * an expression names only the model, and the caller decides what becomes of
+ * the provider it had.
  */
 export function ModelPicker({
-  allowExpression = true,
-  onPick,
-  ...props
-}: WrapperProps & {
-  /**
-   * Called instead of `onChange` when the value came from the catalog, so the
-   * caller can write the model and its provider in ONE patch. Two sequential
-   * `onChange` calls both derive from the same stale `params` object, and the
-   * second silently drops the first.
-   */
-  onPick?: (modelId: string, providerId: string) => void
+  id,
+  model,
+  provider,
+  onChange,
+  label,
+  emptyLabel,
+  required,
+  bringsOwnKey = false,
+}: {
+  id: string
+  model: string
+  provider: string
+  onChange: (model: string, provider?: string) => void
+  /** What this model is for, when a step has more than one. */
+  label?: string
+  /** What an empty field means, when it is not the app's default model. */
+  emptyLabel?: string
+  /** The step cannot run without a model, so a picked one cannot be cleared. */
+  required?: boolean
+  /** The step has its own API key field, so a provider without one can be picked. */
+  bringsOwnKey?: boolean
 }) {
   const t = useTranslations("workflows.forms.pickers")
-  const { options: modelOptions } = useModelOptions()
-  const options = useMemo(
-    () =>
-      modelOptions.map((o) => ({
-        value: o.modelId,
-        label: `${o.modelName} · ${o.providerName}`,
-      })),
-    [modelOptions]
-  )
-  const { onChange } = props
-  const handleChange = (next: string) => {
-    const providerId = onPick ? providerForModel(modelOptions, next) : undefined
-    if (providerId && onPick) onPick(next, providerId)
-    else onChange(next)
+  const name = label ?? t("model")
+  const [manual, setManual] = useState(() => looksLikeExpression(model))
+  if (manual) {
+    return (
+      <RawValueInput
+        id={id}
+        value={model}
+        onChange={onChange}
+        label={name}
+        onUsePicker={() => setManual(false)}
+      />
+    )
   }
   return (
-    <EntityPicker
-      {...props}
-      onChange={handleChange}
-      options={options}
-      placeholder={t("model")}
-      allowExpression={allowExpression}
-    />
+    <div className="space-y-1.5">
+      <ModelField
+        id={id}
+        label={name}
+        provider={provider}
+        model={model}
+        emptyLabel={emptyLabel ?? t("modelDefault")}
+        required={required}
+        adaptProviderGroup={bringsOwnKey ? withoutSetupLock : undefined}
+        onChange={(choice) =>
+          choice ? onChange(choice.modelId, choice.providerId) : onChange("", "")
+        }
+      />
+      <UseExpressionButton id={id} onClick={() => setManual(true)} />
+    </div>
   )
 }
 

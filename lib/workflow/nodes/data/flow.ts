@@ -7,6 +7,15 @@ import {
   type ResolvedConditionGroup,
 } from "@/lib/workflow/runtime/conditions"
 import { guardWorkflowEgress } from "@/lib/workflow/runtime/egress-guard"
+import {
+  fetchWithHttpCredential,
+  requireHttpCredential,
+} from "@/lib/workflow/credentials/authenticated-fetch"
+import {
+  httpSecretForms,
+  maskSecrets,
+  type HttpStepAuth,
+} from "@/lib/workflow/credentials/http-auth"
 import { validateAgainstJsonSchema } from "../ai/schema-validate"
 import {
   MAX_SUBWORKFLOW_DEPTH,
@@ -381,6 +390,7 @@ registerNodeExecutor({
       method?: string
       body?: unknown
       headers?: Record<string, string>
+      auth?: HttpStepAuth
       followRedirects?: boolean
       piiGate?: "block" | "redact"
     }
@@ -411,6 +421,8 @@ registerNodeExecutor({
         headers["Content-Type"] = "application/json"
       }
     }
+    const { auth } = params
+    const credential = auth && (await requireHttpCredential(auth, ctx, guarded.value.url))
     // `proxyFetch`: the URL comes from the workflow author, so it is never on
     // the packaged shell's `connect-src` allowlist, and an HTTP node is the
     // most literal case of traffic the configured proxy must carry.
@@ -420,15 +432,19 @@ registerNodeExecutor({
       { method, headers, body },
       guarded.value.url
     )
-    const response = await proxyFetch(guarded.value.url, {
+    const request = {
       method,
       headers,
       body,
       signal: ctx.signal,
       blockPrivateHosts: true,
       maxResponseBytes: 8 * 1024 * 1024,
-      redirect: params.followRedirects === false ? "manual" : "follow",
-    })
+      redirect: params.followRedirects === false ? ("manual" as const) : ("follow" as const),
+    }
+    const response =
+      auth && credential
+        ? await fetchWithHttpCredential(guarded.value.url, request, auth, credential)
+        : await proxyFetch(guarded.value.url, request)
     const contentType = response.headers.get("content-type") ?? ""
     let payload: unknown
     if (contentType.includes("application/json")) {
@@ -442,15 +458,16 @@ registerNodeExecutor({
       err.retryable = response.status >= 500
       throw err
     }
-    return {
-      output: {
-        status: response.status,
-        statusText: response.statusText,
-        headers: Object.fromEntries(response.headers.entries()),
-        body: payload,
-        ...(guarded.redacted ? { piiRedacted: true } : {}),
-      },
+    const output = {
+      status: response.status,
+      statusText: response.statusText,
+      headers: Object.fromEntries(response.headers.entries()),
+      body: payload,
+      ...(guarded.redacted ? { piiRedacted: true } : {}),
     }
+    if (!auth || !credential) return { output }
+    // Some APIs echo the request, and the output is stored with the run.
+    return { output: maskSecrets(output, httpSecretForms(auth, credential.value)) }
   },
 })
 

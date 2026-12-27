@@ -293,7 +293,11 @@ describe("action.plan.run repair client", () => {
         "workflow-plan-repair",
         "wf_workspace"
       )
-      expect(run).toHaveBeenCalledWith(plan.id, { signal, ...(configured ? { client } : {}) })
+      expect(run).toHaveBeenCalledWith(plan.id, {
+        signal,
+        callerRunId: "execution:workflow:wf_run",
+        ...(configured ? { client } : {}),
+      })
     } finally {
       get.mockRestore()
       run.mockRestore()

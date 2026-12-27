@@ -315,7 +315,6 @@ export interface PublishWorkflowToStagingResult {
 export interface PromoteStagingToProductionOptions {
   /** Override preflight checks (e.g., admin bypass with explicit audit reason). */
   skipPreflight?: boolean
-  secretResolver?: EvaluatePromotionPreflightInput["secretResolver"]
   listExecutionHosts?: EvaluatePromotionPreflightInput["listExecutionHosts"]
 }
 
@@ -428,7 +427,6 @@ export async function promoteWorkflowStagingToProductionLifecycle(
     targetEnvironment: "production",
     policy: storedDraft.settings.promotionGate ?? version.definition.settings.promotionGate,
     now: at,
-    secretResolver: options.secretResolver,
     listExecutionHosts: options.listExecutionHosts,
   })
   if (!options.skipPreflight && !preflight.ok) {

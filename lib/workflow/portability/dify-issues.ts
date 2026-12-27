@@ -91,13 +91,9 @@ export const DIFY_BLOCKERS = {
     code: "unsupported_setting",
     text: "HTTP method {method} has no counterpart in Cognia",
   },
-  httpAuthorization: {
-    code: "unsupported_setting",
-    text: "The API key of this request cannot be imported: Cognia removes keys from HTTP requests before sending them",
-  },
   httpSecret: {
     code: "secret_value_present",
-    text: "The request holds a key or personal data that Cognia removes before sending it",
+    text: "The request holds a key or personal data that Cognia removes before sending it. In Dify, move a key to the authorization of the request",
   },
   httpBody: {
     code: "unsupported_setting",
@@ -190,6 +186,10 @@ export const DIFY_WARNINGS = {
   httpBodyUnsent: {
     code: "feature_not_ported",
     text: "The request body is not sent with {method}",
+  },
+  httpKeyNotImported: {
+    code: "feature_not_ported",
+    text: "The API key of this request is not imported. Enter it in the step before the first run",
   },
   httpCredential: {
     code: "feature_not_ported",

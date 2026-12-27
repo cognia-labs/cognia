@@ -4,7 +4,13 @@
  *   • `credentialMissing` (error) — a node references a credential id that
  *     isn't declared in the workflow's `credentials` map. This is a static
  *     check (declaration present?), NOT a keychain probe — the actual secret
- *     is resolved asynchronously at run time on desktop only.
+ *     is resolved asynchronously at run time.
+ *   • `credentialForeign` (error) — a node refers to something other than a key
+ *     entered for a workflow step, such as an entry another part of the app
+ *     keeps in the keyring. The run refuses to read it.
+ *   • `httpKeyMissing` (error) — an HTTP step signs in, but no key is bound to
+ *     it. An import leaves it so, because a key never travels with a workflow.
+ *   • `formKeyMissing` (error) — the same for a field of a browser form.
  *   • `pluginUnavailable` (warning) — a plugin-contributed node kind whose
  *     provider isn't currently installed/registered. Gated behind an injected
  *     predicate so this module stays pure.
@@ -20,6 +26,9 @@
 
 import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import { retiredNodeKind } from "@/lib/workflow/nodes/retired-kinds"
+import { isHttpCredentialId } from "@/lib/credentials/http-credential"
+import { formKeySlots } from "@/lib/workflow/credentials/form-key-slots"
+import { HTTP_CREDENTIAL_SLOT } from "@/lib/workflow/credentials/http-auth"
 import { makeDiagnostic } from "../diagnostic-id"
 import type { Diagnostic } from "../types"
 
@@ -31,15 +40,45 @@ export function checkCredentials(wf: VisualWorkflow): Diagnostic[] {
   const out: Diagnostic[] = []
   for (const node of wf.nodes) {
     const refs = node.data?.credentialRefs
+    if (
+      node.type === "io.http" &&
+      node.data.params?.auth &&
+      !node.data.disabled &&
+      !refs?.[HTTP_CREDENTIAL_SLOT]
+    ) {
+      out.push(
+        makeDiagnostic({
+          severity: "error",
+          code: "httpKeyMissing",
+          nodeId: node.id,
+          field: HTTP_CREDENTIAL_SLOT,
+        })
+      )
+    }
+    if (node.type === "action.browser.fillForm" && !node.data.disabled) {
+      const slots = formKeySlots(node.data.params).filter((slot) => !refs?.[slot])
+      if (slots.length > 0) {
+        out.push(
+          makeDiagnostic({
+            severity: "error",
+            code: "formKeyMissing",
+            nodeId: node.id,
+            field: "fields",
+            messageParams: { slots: slots.join(", ") },
+          })
+        )
+      }
+    }
     if (!refs) continue
     const missing = new Set<string>()
     for (const credId of Object.values(refs)) {
-      if (!credId || missing.has(credId) || credExists(credId)) continue
+      const foreign = !isHttpCredentialId(credId)
+      if (!credId || missing.has(credId) || (!foreign && credExists(credId))) continue
       missing.add(credId)
       out.push(
         makeDiagnostic({
           severity: "error",
-          code: "credentialMissing",
+          code: foreign ? "credentialForeign" : "credentialMissing",
           nodeId: node.id,
           messageParams: { ref: credId },
         })

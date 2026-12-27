@@ -372,7 +372,7 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
     trigger: input.trigger,
     signal,
     log: (level, message, payload) => void logger.log(level, message, payload, node.id),
-    resolveSecret: (refId) => input.secretResolver.resolve(refId),
+    resolveSecret: (refId, url) => input.secretResolver.resolve(refId, url),
     ...(input.traceId ? { traceId: input.traceId } : {}),
   }
   const ctx = withItemScope(node.type, baseCtx, expressionScope)

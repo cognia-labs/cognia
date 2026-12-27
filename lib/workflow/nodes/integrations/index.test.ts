@@ -40,6 +40,11 @@ jest.mock("@/lib/db/twin-sources", () => ({
 jest.mock("@/lib/db/twin-jobs", () => ({
   createTwinJob: jest.fn(async () => ({ id: "tj_1" })),
 }))
+const mockWorkspacePrimaryRoot = jest.fn(async (_id: string): Promise<string | undefined> => "/ws")
+jest.mock("../files/root", () => ({
+  ...jest.requireActual("../files/root"),
+  workspacePrimaryRoot: (id: string) => mockWorkspacePrimaryRoot(id),
+}))
 import "."
 import { listSkillsByIds } from "@/lib/db/skills"
 import { __resetSkillsForTesting, registerSkill } from "@/lib/plugin/registries/skill-registry"
@@ -84,6 +89,26 @@ it("carries the workflow run through generic plugin-tool invocation", async () =
     {},
     expect.objectContaining({ executionRunId: "execution:workflow:wf" })
   )
+})
+
+it("runs a plugin tool in the run's workspace, never the one on screen", async () => {
+  const { invokePluginTool } = await import("@/lib/plugin/core/invoke-plugin-tool")
+  const run = async (projectId?: string) => {
+    jest.mocked(invokePluginTool).mockClear()
+    await getExecutor("action.plugin.invoke", 1)!.execute({
+      runId: "wf",
+      ...(projectId ? { projectId } : {}),
+      params: { pluginId: "integration", toolName: "build", args: {} },
+      signal: new AbortController().signal,
+    } as never)
+    return jest.mocked(invokePluginTool).mock.calls[0]![3]
+  }
+
+  await expect(run("project-1")).resolves.toMatchObject({ workspaceRoot: "/ws" })
+  expect(mockWorkspacePrimaryRoot).toHaveBeenCalledWith("project-1")
+  mockWorkspacePrimaryRoot.mockResolvedValueOnce(undefined)
+  await expect(run("folderless")).resolves.toMatchObject({ workspaceRoot: null })
+  await expect(run()).resolves.not.toHaveProperty("workspaceRoot")
 })
 
 it("does not let generic plugin invocation bypass protected workflow OCR", async () => {

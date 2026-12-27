@@ -59,6 +59,7 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { submitHumanInput } from "@/lib/db/workflow-human-input"
 import { decideWorkflowWaitpoint } from "@/lib/db/workflow-waitpoints"
 import { __setModuleWorkflowNodesForTesting } from "@/lib/workflow/nodes/module-nodes"
+import { saveHttpCredential } from "@/lib/credentials/http-credential-store"
 import { listRunEvents } from "@/lib/workflow/runtime/event-log"
 import { runWorkflow } from "@/lib/workflow/runtime/orchestrator"
 import type { DifyImportResolver } from "@/types/workflow/dify-import"
@@ -1116,8 +1117,8 @@ describe("a Dify workflow run after import", () => {
 
     it.each([
       [
-        "httpAuthorization",
-        { authorization: { type: "api-key", config: { type: "bearer", api_key: "k" } } },
+        "httpHeaderName",
+        { authorization: { type: "api-key", config: { type: "custom", header: "a b" } } },
       ],
       ["httpBody", { body: { type: "form-data", data: [{ key: "f", type: "file", file: [] }] } }],
       ["httpBody", { body: { type: "binary", data: [{ type: "file", file: ["start", "doc"] }] } }],
@@ -1131,6 +1132,10 @@ describe("a Dify workflow run after import", () => {
     })
 
     it.each([
+      [
+        "httpKeyNotImported",
+        { authorization: { type: "api-key", config: { type: "bearer", api_key: "k" } } },
+      ],
       ["httpCredential", { headers: "Authorization: Bearer {{#start.query#}}" }],
       ["httpBodyUnsent", { method: "get", body: { type: "json", data: "{}" } }],
       ["httpJson", { body: { type: "json", data: "{'a': 1}" } }],
@@ -1141,6 +1146,76 @@ describe("a Dify workflow run after import", () => {
       const result = await preflight(dsl([http(settings)]))
       expect(result.ok).toBe(true)
       expect(reasons(result.warnings)).toContain(reason)
+    })
+  })
+
+  describe("a request with an API key", () => {
+    const FILE_KEY = "key-from-the-file"
+    const ENTERED_KEY = "entered-by-hand-1"
+    const CREDENTIAL_ID = "wfcred_0123456789abcdef"
+    const request = (config: object) =>
+      dsl([http({ authorization: { type: "api-key", config: { api_key: FILE_KEY, ...config } } })])
+
+    it.each([
+      [{ type: "bearer" }, { type: "bearer" }],
+      [
+        { type: "bearer", header: "X-Auth" },
+        { type: "bearer", header: "X-Auth" },
+      ],
+      [{ type: "basic", header: "" }, { type: "basic" }],
+      [
+        { type: "custom", header: "X-API-Key" },
+        { type: "header", header: "X-API-Key" },
+      ],
+      [{ type: "custom" }, { type: "header", header: "Authorization" }],
+    ])("imports %j without the key", async (config, auth) => {
+      const { workflow, ok } = await preflight(request(config))
+      expect(ok).toBe(true)
+      expect(workflow!.nodes.find((node) => node.id === "http")!.data.params.auth).toEqual(auth)
+      expect(JSON.stringify(workflow)).not.toContain(FILE_KEY)
+    })
+
+    /** The imported workflow, with a key the user stored for `origin` bound to the step. */
+    async function withStoredKey(origin: string) {
+      await saveHttpCredential(CREDENTIAL_ID, { value: ENTERED_KEY, origin })
+      const { workflow } = await preflight(request({ type: "bearer" }))
+      const step = workflow!.nodes.find((node) => node.id === "http")!
+      step.data.credentialRefs = { auth: CREDENTIAL_ID }
+      return runWorkflow({
+        workflow: workflow!,
+        trigger: {
+          workflowId: workflow!.id,
+          kind: "trigger.manual",
+          payload: { query: "refund" },
+          originAt: 1,
+        } as Parameters<typeof runWorkflow>[0]["trigger"],
+      })
+    }
+
+    it("sends the stored key, and keeps it out of everything the run records", async () => {
+      mockFetch.mockImplementation(
+        async (_url, init) =>
+          new Response(JSON.stringify({ echo: init?.headers }), {
+            headers: { "content-type": "application/json" },
+          })
+      )
+      const result = await withStoredKey("https://a.example")
+      expect({ status: result.status, error: result.error }).toEqual({ status: "succeeded" })
+      expect(sent().headers).toMatchObject({ Authorization: `Bearer ${ENTERED_KEY}` })
+      const recorded = JSON.stringify([
+        await listRunEvents(result.runId),
+        await getDb().workflowRuns.get(result.runId),
+        result,
+      ])
+      expect(recorded).toContain("***")
+      expect(recorded).not.toContain(ENTERED_KEY)
+    })
+
+    it("fails before sending when the key belongs to another site", async () => {
+      const result = await withStoredKey("https://other.example")
+      expect(result.status).toBe("failed")
+      expect(result.error?.message).toContain("may only be sent to https://other.example")
+      expect(mockFetch).not.toHaveBeenCalled()
     })
   })
 

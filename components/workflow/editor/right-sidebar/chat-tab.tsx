@@ -30,6 +30,7 @@ import { useLiveQuery } from "dexie-react-hooks"
 import { toast } from "sonner"
 import { ChatPane } from "@/components/chat/chat-view"
 import { useAgentChat } from "@/hooks/chat/use-agent-chat"
+import { useOpenSettings } from "@/hooks/chat/use-open-settings"
 import {
   createWorkflowEditorSession,
   isWorkflowEditorSessionId,
@@ -73,18 +74,16 @@ export function WorkflowEditorChatTab({
   useStore,
   workflowId,
   workflowName,
-  onOpenWorkflowSettings,
 }: {
   /** Per-instance editor store (created by the canvas). */
   useStore: EditorStore
   workflowId: string | undefined
   workflowName: string | undefined
-  /** Hook to open the workflow-settings dialog when the composer asks for "settings". */
-  onOpenWorkflowSettings?: (tab?: string) => void
 }) {
   const t = useTranslations("workflowEditor.chat")
   const { session, loading } = useWorkflowEditorSession(workflowId, workflowName)
   const claude = useAgentChat()
+  const openSettings = useOpenSettings()
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null)
 
   // Copilot ⇄ canvas selector: the composer's `@` / `@node:` / `@edge:` picker
@@ -373,7 +372,7 @@ export function WorkflowEditorChatTab({
               onResumeInterrupted={handleResumeInterrupted}
               onEditResend={handleEditResend}
               onCreate={() => void handleCreateSession()}
-              onOpenSettings={(tab) => onOpenWorkflowSettings?.(tab)}
+              onOpenSettings={openSettings}
               showHeader={false}
               emptyState={emptyState}
               workflowMention={workflowMention}

@@ -16,6 +16,7 @@ import { computerUseTargetSchema } from "@/lib/automation/sandbox-target"
 import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
 import type { NodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
 import { nodeSchemaMessages } from "@/lib/workflow/i18n/node-translate"
+import { BrowserFormKeys, BrowserReplayKeys } from "./forms/browser-key-fields"
 import { SchemaForm } from "./forms/schema-form"
 import {
   GitStageConfig,
@@ -414,6 +415,14 @@ const REGISTRY: Partial<Record<WorkflowNodeKind, NodeConfigComponent>> = {
   "annotation.group": GroupAnnotationConfig,
 }
 
+/** What a schema-driven form shows below its fields: `credentialRefs` are not params. */
+const KEY_FIELDS: Partial<
+  Record<WorkflowNodeKind, ComponentType<{ params: Record<string, unknown> }>>
+> = {
+  "action.browser.fillForm": BrowserFormKeys,
+  "action.browser.replayFlow": BrowserReplayKeys,
+}
+
 export interface NodeConfigFormProps extends NodeConfigProps {
   /** The step's catalog entry: what its form is made from. */
   entry: Pick<NodeCatalogEntry, "kind" | "paramsSchema" | "pluginId">
@@ -468,7 +477,13 @@ function SchemaConfig({
     () => nodeSchemaMessages(tRoot, { kind, ...(pluginId ? { pluginId } : {}) }),
     [tRoot, kind, pluginId]
   )
-  return <SchemaForm schema={schema} params={params} onChange={onChange} messages={messages} />
+  const KeyFields = KEY_FIELDS[kind]
+  return (
+    <>
+      <SchemaForm schema={schema} params={params} onChange={onChange} messages={messages} />
+      {KeyFields ? <KeyFields params={params} /> : null}
+    </>
+  )
 }
 
 /** Whether a registered (non-fallback) component exists. */

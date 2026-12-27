@@ -94,7 +94,6 @@ const ProblemsTab = lazy(() => import("./problems-tab").then((m) => ({ default: 
 interface RightSidebarProps {
   useStore: EditorStore
   className?: string
-  onOpenWorkflowSettings?: (tab?: string) => void
   reactFlowInstance?: ReactFlowInstance | null
   onCollapse?: () => void
   /** Reopen the container this sidebar sits in — the dual of `onCollapse`. */
@@ -135,7 +134,6 @@ function WorkflowPanelLoading() {
 
 interface WorkflowPanelRuntime {
   editorRevision: string
-  handleOpenSettings: (tab?: string) => void
   /**
    * Bring the chat panel forward and scroll to a proposal card. The changelog
    * tab lives in a different panel, so revealing has to navigate first — its
@@ -169,7 +167,6 @@ function WorkflowChatPanel() {
         useStore={runtime.useStore}
         workflowId={runtime.workflowId}
         workflowName={runtime.workflowName}
-        onOpenWorkflowSettings={runtime.handleOpenSettings}
       />
     </Suspense>
   )
@@ -265,7 +262,6 @@ function WorkflowChangelogPanel() {
 function WorkflowContextWorkbench({
   useStore,
   className,
-  onOpenWorkflowSettings,
   reactFlowInstance,
   onCollapse,
   onEnsureVisible,
@@ -373,14 +369,6 @@ function WorkflowContextWorkbench({
     if (requestedTemplateId === null) return
     smartReveal(scopeKey, "templates", "wide")
   }, [requestedTemplateId, scopeKey, smartReveal])
-
-  const handleOpenSettings = useCallback(
-    (tab?: string) => {
-      navigatePanel(scopeKey, "settings", "wide")
-      onOpenWorkflowSettings?.(tab)
-    },
-    [navigatePanel, onOpenWorkflowSettings, scopeKey]
-  )
 
   const handleRevealProposal = useCallback(
     (messageId: string | undefined, proposalId: string) => {
@@ -507,7 +495,6 @@ function WorkflowContextWorkbench({
   const panelRuntime = useMemo<WorkflowPanelRuntime>(
     () => ({
       editorRevision,
-      handleOpenSettings,
       revealProposal: handleRevealProposal,
       reactFlowInstance,
       selectedEdgeIds,
@@ -518,7 +505,6 @@ function WorkflowContextWorkbench({
     }),
     [
       editorRevision,
-      handleOpenSettings,
       handleRevealProposal,
       reactFlowInstance,
       selectedEdgeIds,
@@ -565,8 +551,7 @@ function WorkflowContextWorkbench({
  * Memoized so unrelated editor store mutations (drag positions, runStatus
  * flips, viewport changes) don't re-render the whole panel container. The
  * component subscribes to a narrow slice via `useShallow`, so the only valid
- * re-render triggers are: the slice itself changes, the parent passes a new
- * `useStore` reference (per-workflow store lifecycle), or
- * `onOpenWorkflowSettings` identity changes.
+ * re-render triggers are: the slice itself changes, or the parent passes a new
+ * `useStore` reference (per-workflow store lifecycle).
  */
 export const RightSidebar = memo(WorkflowContextWorkbench)

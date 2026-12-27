@@ -36,7 +36,9 @@ jest.mock("@/lib/tauri", () => ({
 
 const mockIsHeadlessHost = jest.fn(() => false)
 jest.mock("@/lib/platform/detect", () => ({
+  ...jest.requireActual("@/lib/platform/detect"),
   isHeadlessHost: () => mockIsHeadlessHost(),
+  detectPlatform: () => (mockIsHeadlessHost() ? "headless" : mockIsTauri() ? "tauri" : "web"),
 }))
 
 jest.mock("@/lib/db/settings", () => ({
@@ -174,6 +176,22 @@ describe("runAgentTurn", () => {
     expect(mockEndSpan).toHaveBeenCalledWith(
       "span1",
       expect.objectContaining({ outputPreview: "agent reply" })
+    )
+  })
+
+  it("names the run it is a step of", async () => {
+    await runAgentTurn(makeCtx({ prompt: "do it", model: "m1" }))
+    expect(mockRunCompletionRail).toHaveBeenLastCalledWith(
+      "do it",
+      expect.objectContaining({ parentRunId: "execution:workflow:run1" })
+    )
+  })
+
+  it("runs the picked model on the provider it was picked from", async () => {
+    await runAgentTurn(makeCtx({ prompt: "do it", model: "m1", provider: "openai" }))
+    expect(mockRunCompletionRail).toHaveBeenLastCalledWith(
+      "do it",
+      expect.objectContaining({ model: "m1", provider: "openai" })
     )
   })
 

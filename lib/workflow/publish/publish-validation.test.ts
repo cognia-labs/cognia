@@ -76,10 +76,23 @@ describe("publish gate", () => {
 
   it("refuses an undeclared credential reference", () => {
     const prompt = node("p", "ai.prompt", { userPrompt: "hi" })
-    prompt.data.credentialRefs = { apiKey: "cred_missing" }
+    prompt.data.credentialRefs = { apiKey: "wfcred_missing0000000000" }
     const problems = collectWorkflowPublishProblems(workflow([node("t", "trigger.manual"), prompt]))
     expect(problems).toContainEqual(
       expect.objectContaining({ code: "credentialMissing", nodeId: "p" })
+    )
+  })
+
+  it("refuses a reference to a secret of another part of the app, even a declared one", () => {
+    const ref = "keyring:cognia-provider-secrets:main"
+    const prompt = node("p", "ai.prompt", { userPrompt: "hi" })
+    prompt.data.credentialRefs = { apiKey: ref }
+    const problems = collectWorkflowPublishProblems({
+      ...workflow([node("t", "trigger.manual"), prompt]),
+      credentials: { [ref]: { id: ref, name: "OpenAI" } },
+    })
+    expect(problems).toContainEqual(
+      expect.objectContaining({ code: "credentialForeign", nodeId: "p" })
     )
   })
 

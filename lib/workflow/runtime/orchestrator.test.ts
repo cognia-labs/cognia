@@ -46,13 +46,12 @@ jest.mock("@/lib/twin/distill/llm", () => ({
   createLlmClient: (opts: { apiKey?: string }) => createLlmClientMock(opts),
 }))
 
-// Stand in for the production keyring-backed default resolver (real branch is
-// covered by secret-resolver-keyring.test.ts). Proves the orchestrator now
-// falls back to getDefaultSecretResolver() when no resolver is passed.
-jest.mock("./secret-resolver-keyring", () => ({
-  getDefaultSecretResolver: () => ({
-    resolve: async (ref: string) => (ref === "keyring:openai:key" ? "sk-test" : undefined),
-  }),
+// Stands in for the default resolver, which stored-key-resolver.test.ts covers.
+jest.mock("./stored-key-resolver", () => ({
+  storedKeyResolver: {
+    resolve: async (ref: string, url: string) =>
+      ref === "wfcred_openai" && url.startsWith("https://api.openai.com") ? "sk-test" : undefined,
+  },
 }))
 
 // Chained-trigger fanout (ADR-0081) — the orchestrator must announce every
@@ -453,9 +452,9 @@ describe("runWorkflow — end-to-end happy paths", () => {
               model: "gpt-4o-mini",
               userPrompt: "hi",
               temperature: 0,
-              // No inline apiKey — must resolve through the keyring credential ref.
-              credentialRefs: { apiKey: "keyring:openai:key" },
             },
+            // No inline apiKey: the bound one must be read.
+            credentialRefs: { apiKey: "wfcred_openai" },
           },
         },
       ],
@@ -463,7 +462,7 @@ describe("runWorkflow — end-to-end happy paths", () => {
     )
 
     // Note: no `secretResolver` passed → orchestrator falls back to
-    // getDefaultSecretResolver() (mocked above).
+    // storedKeyResolver (mocked above).
     const result = await runWorkflow({ workflow: wf, trigger })
 
     expect(result.status).toBe("succeeded")

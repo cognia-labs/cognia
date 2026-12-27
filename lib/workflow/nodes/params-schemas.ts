@@ -13,6 +13,7 @@
 import { z } from "zod"
 import { computerUseTargetSchema } from "@/lib/automation/sandbox-target"
 import { uiActionSchema } from "@/lib/automation/action-schemas"
+import { HTTP_AUTH_TYPES, isAuthHeaderName } from "@/lib/workflow/credentials/http-auth"
 import { CONNECTOR_SYSTEM_EVENT_KINDS } from "@cognia/plugin-contract/types/connectors/event"
 import {
   DELEGATE_DELIVERY_CHOICES,
@@ -223,6 +224,7 @@ const AgentTurnParams = z.object({
   characterId: optionalString,
   systemPrompt: optionalString,
   model: optionalString,
+  provider: optionalString,
   allowedTools: z.array(z.string()).optional(),
   // Per-turn capability grant (ADR-0117 amendment: capability grants).
   disallowedTools: z.array(z.string()).optional(),
@@ -1764,6 +1766,17 @@ const TemplateParams = z.object({
 const HttpRequestParams = z.object({
   method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]).optional(),
   url: requiredString("required").refine(isHttpUrlOrExpression, "invalidUrl"),
+  headers: z.record(z.string(), z.string()).optional(),
+  auth: z
+    .object({
+      type: z.enum(HTTP_AUTH_TYPES),
+      header: z.string().trim().refine(isAuthHeaderName, "headerName").optional(),
+    })
+    .refine((auth) => auth.type !== "header" || auth.header, {
+      message: "required",
+      path: ["header"],
+    })
+    .optional(),
   body: optionalString,
   followRedirects: z.boolean().optional(),
   piiGate: z.enum(["block", "redact"]).optional(),
@@ -2141,11 +2154,13 @@ export const PARAMS_SCHEMAS = {
     datasetId: z.string(),
     targetKind: z.enum(["chat", "team", "workflow"]).optional(),
     model: z.string().optional(),
+    provider: z.string().optional(),
     characterId: z.string().optional(),
     teamId: z.string().optional(),
     workflowId: z.string().optional(),
     versionId: z.string().optional(),
     judgeModel: z.string().optional(),
+    judgeProvider: z.string().optional(),
     forceDeterministic: z.boolean().optional(),
     label: z.string().optional(),
     scorerIds: z.array(z.string()).optional(),

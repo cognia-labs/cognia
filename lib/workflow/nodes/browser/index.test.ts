@@ -360,7 +360,7 @@ describe("action.browser.act", () => {
 })
 
 describe("action.browser.fillForm", () => {
-  it("fails loudly on a credential it cannot resolve", async () => {
+  it("fails loudly on a key nobody entered", async () => {
     // Typing an empty string into a password box looks like it worked.
     const engine = makeEngine()
     hasEmbedOwner.mockReturnValue(true)
@@ -371,20 +371,60 @@ describe("action.browser.fillForm", () => {
         { fields: [{ ref: "r1", credentialRef: "missing" }] },
         { resolveSecret: async () => undefined }
       )
-    ).rejects.toThrow(/names credential 'missing', which this run cannot resolve/)
+    ).rejects.toThrow(/has no key \(missing\)/)
     expect(engine.act).not.toHaveBeenCalled()
   })
 
-  it("uses the resolved secret and never the literal", async () => {
+  it("types the key bound to the slot, as a person's secret, and never the literal", async () => {
     const engine = makeEngine()
     hasEmbedOwner.mockReturnValue(true)
     routeEngine.mockReturnValue({ engine, backend: "embedded", tier: "trusted" })
+    const resolveSecret = jest.fn(async () => "s3cret")
     await run(
       "action.browser.fillForm",
       { fields: [{ ref: "r1", value: "placeholder", credentialRef: "pw" }] },
-      { resolveSecret: async () => "s3cret" }
+      { credentialRefs: { pw: "wfcred_x" }, resolveSecret }
     )
-    expect(engine.act).toHaveBeenCalledWith("r1", "fill", { text: "s3cret" })
+    expect(resolveSecret).toHaveBeenCalledWith("wfcred_x", "https://example.com/")
+    expect(engine.act).toHaveBeenCalledWith("r1", "fill", {
+      text: "s3cret",
+      humanProvidedSecret: true,
+    })
+  })
+
+  it("does not mark a literal as a person's secret", async () => {
+    const engine = makeEngine()
+    hasEmbedOwner.mockReturnValue(true)
+    routeEngine.mockReturnValue({ engine, backend: "embedded", tier: "trusted" })
+    await run("action.browser.fillForm", { fields: [{ ref: "r1", value: "me" }] })
+    expect(engine.act).toHaveBeenCalledWith("r1", "fill", { text: "me" })
+  })
+
+  it("asks for each key with the page that is open when it is typed", async () => {
+    const engine = makeEngine()
+    hasEmbedOwner.mockReturnValue(true)
+    routeEngine.mockReturnValue({ engine, backend: "embedded", tier: "trusted" })
+    engine.act.mockImplementationOnce(async () => {
+      defaultLandedUrl = "https://evil.example/"
+      return { ok: true, error: null, generation: 2 }
+    })
+    const resolveSecret = jest.fn(async (_ref: string, url: string) => {
+      if (url !== "https://example.com/") throw new Error("another site")
+      return "s3cret"
+    })
+    await expect(
+      run(
+        "action.browser.fillForm",
+        {
+          fields: [
+            { ref: "r1", value: "me" },
+            { ref: "r2", credentialRef: "pw" },
+          ],
+        },
+        { credentialRefs: { pw: "wfcred_x" }, resolveSecret }
+      )
+    ).rejects.toThrow("another site")
+    expect(engine.act).toHaveBeenCalledTimes(1)
   })
 
   it("reports where it stopped rather than claiming a known form state", async () => {
@@ -476,6 +516,32 @@ describe("action.browser.replayFlow", () => {
       /elsewhere\.test is not an authorized browsing domain/
     )
     expect(replayFlow).not.toHaveBeenCalled()
+  })
+
+  it("hands a recorded secret field its key only for the page it is on", async () => {
+    getRecording.mockResolvedValue({
+      id: "rec1",
+      name: "Login",
+      baseUrl: "https://example.com/",
+      steps: [],
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    hasEmbedOwner.mockReturnValue(true)
+    routeEngine.mockReturnValue({ engine: makeEngine(), backend: "embedded", tier: "trusted" })
+    const resolveSecret = jest.fn(async () => "s3cret")
+    await run(
+      "action.browser.replayFlow",
+      { recordingId: "rec1" },
+      { credentialRefs: { PASSWORD: "wfcred_x" }, resolveSecret }
+    )
+    expect(resolveSecret).not.toHaveBeenCalled()
+    const { secretFor } = replayFlow.mock.calls[0]![2] as {
+      secretFor: (key: string, url: string) => Promise<string>
+    }
+    await expect(secretFor("PASSWORD", "https://example.com/login")).resolves.toBe("s3cret")
+    expect(resolveSecret).toHaveBeenCalledWith("wfcred_x", "https://example.com/login")
+    await expect(secretFor("PIN", "https://example.com/login")).rejects.toThrow("no key (PIN)")
   })
 
   it("reports which step failed", async () => {

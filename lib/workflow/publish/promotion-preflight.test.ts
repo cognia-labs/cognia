@@ -1,12 +1,21 @@
+const mockCredentialStatus = jest.fn<
+  Promise<{ id: string; origin: string }[]>,
+  [readonly string[]]
+>(async () => [])
+jest.mock("@/lib/workflow/credentials/credential-gateway", () => ({
+  workflowCredentialStatus: (ids: readonly string[]) => mockCredentialStatus(ids),
+}))
+
 import { SCORING_VERSION } from "@cognia/eval-core"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
-import { createInMemoryResolver } from "@/lib/workflow/runtime/secret-resolver"
 import {
   DEFAULT_WORKFLOW_SETTINGS,
   type VisualWorkflow,
 } from "@cognia/plugin-contract/types/workflow/visual"
 import { evaluateWorkflowPromotionPreflight } from "./promotion-preflight"
+
+const KEY = "wfcred_openai0000000000"
 
 function makeWorkflow(overrides: Partial<VisualWorkflow> = {}): VisualWorkflow {
   return {
@@ -31,13 +40,13 @@ function makeWorkflow(overrides: Partial<VisualWorkflow> = {}): VisualWorkflow {
         data: {
           label: "Prompt",
           params: { userPrompt: "Summarize" },
-          credentialRefs: { apiKey: "keyring:openai:prod" },
+          credentialRefs: { apiKey: KEY },
         },
       },
     ],
     edges: [{ id: "e1", source: "n_start", target: "n_prompt" }],
     credentials: {
-      "keyring:openai:prod": { id: "keyring:openai:prod", name: "OpenAI Prod" },
+      [KEY]: { id: KEY, name: "OpenAI Prod" },
     },
     settings: {
       ...DEFAULT_WORKFLOW_SETTINGS,
@@ -66,7 +75,6 @@ describe("evaluateWorkflowPromotionPreflight (Gap 2)", () => {
       workflow: wf,
       versionId: "ver_1",
       targetEnvironment: "production",
-      secretResolver: createInMemoryResolver({}),
       listExecutionHosts: async () => [],
       now: 10_000,
     })
@@ -76,8 +84,42 @@ describe("evaluateWorkflowPromotionPreflight (Gap 2)", () => {
     expect(report.checks.eval.status).toBe("fail")
     expect(report.checks.host.status).toBe("fail")
     expect(report.checks.credentials.status).toBe("fail")
-    expect(report.checks.credentials.missingRefIds).toEqual(["keyring:openai:prod"])
+    expect(report.checks.credentials.missingRefIds).toEqual([KEY])
     expect(report.blockingReasons.length).toBeGreaterThanOrEqual(3)
+  })
+
+  it("asks the key store which keys exist, and never about another secret", async () => {
+    const saved = "wfcred_aaaaaaaaaaaaaaaaaaaaa"
+    const missing = "wfcred_bbbbbbbbbbbbbbbbbbbbb"
+    const foreign = "keyring:cognia-provider-secrets:main"
+    const wf = makeWorkflow()
+    wf.credentials = {
+      [saved]: { id: saved, name: "a.example", kind: "http" },
+      [missing]: { id: missing, name: "b.example", kind: "http" },
+      [foreign]: { id: foreign, name: "OpenAI" },
+    }
+    wf.nodes = wf.nodes.map((node) => ({
+      ...node,
+      data: { ...node.data, credentialRefs: undefined },
+    }))
+    const evaluate = () =>
+      evaluateWorkflowPromotionPreflight({
+        workflow: wf,
+        versionId: "ver_1",
+        listExecutionHosts: async () => [],
+        now: 10_000,
+      })
+    mockCredentialStatus.mockResolvedValueOnce([{ id: saved, origin: "https://a.example" }])
+    const report = await evaluate()
+    expect(report.checks.credentials).toMatchObject({
+      status: "fail",
+      missingRefIds: [foreign, missing],
+    })
+    expect(report.blockingReasons).toContain(`Missing credentials for refs: ${foreign}, b.example`)
+    expect(mockCredentialStatus).toHaveBeenLastCalledWith([saved, missing])
+
+    mockCredentialStatus.mockRejectedValueOnce(new Error("offline"))
+    expect((await evaluate()).checks.credentials.missingRefIds).toEqual([foreign, saved, missing])
   })
 
   it("passes when Eval, pinned Host, and credentials all satisfy the promotion gate", async () => {
@@ -128,11 +170,11 @@ describe("evaluateWorkflowPromotionPreflight (Gap 2)", () => {
       },
     } as never)
 
+    mockCredentialStatus.mockResolvedValueOnce([{ id: KEY, origin: "https://api.openai.com" }])
     const report = await evaluateWorkflowPromotionPreflight({
       workflow: wf,
       versionId: "ver_1",
       targetEnvironment: "production",
-      secretResolver: createInMemoryResolver({ "keyring:openai:prod": "sk-live" }),
       listExecutionHosts: async () => [{ ref: "host-prod-1" }],
       now: 10_000,
     })
@@ -161,7 +203,6 @@ describe("evaluateWorkflowPromotionPreflight (Gap 2)", () => {
           versionId: "ver_1",
           policy: { requireEval: required, minPassRate: 0.8 },
           now: 10_000,
-          secretResolver: createInMemoryResolver({}),
         })
       ).checks.eval
     expect(await check(true)).toMatchObject({ status: "pass", runId: "eval_run_1" })
