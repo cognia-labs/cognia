@@ -95,7 +95,10 @@ import {
   setRuntimeSnapshot,
   updateRuntimeSnapshot,
 } from "@/lib/runtime/runtime-snapshot-store"
-import { setActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
+import {
+  setActiveRuntimeTargetContext,
+  UNNAMED_PHONE_TARGET_ID,
+} from "@/lib/runtime/runtime-target-context"
 import { registerRuntimeTargetSubscriptionStopper } from "@/lib/runtime/runtime-target-lifecycle"
 import {
   grantScopedConnectionState,
@@ -484,7 +487,7 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
       }
 
       if (!activeHost && legacyMobileProfile) {
-        setActiveRuntimeTargetContext(localAccountId, "mobile-companion")
+        setActiveRuntimeTargetContext(localAccountId, UNNAMED_PHONE_TARGET_ID)
       }
       const config = await hydrateCompanionConfig()
       if (isStale()) return

@@ -640,7 +640,10 @@ export async function ensureHydrated(): Promise<void> {
       // Preserve an explicit rewind issued before hydration finished.
       if ((rewindGenerations.get(table) ?? 0) > 0) continue
       stateMap.set(table, {
-        since: row.since,
+        // The settings are one row, and its watermark says nothing of the
+        // fields it had when it was read. An update of this app or of the Host
+        // may mirror more of them, so the first pull of a run reads it again.
+        since: table === "settings" ? 0 : row.since,
         ...(row.cursor === undefined ? {} : { cursor: row.cursor }),
         lastSyncAt: row.lastSyncAt,
         // An error filed under the unpaired key was recorded while no host was

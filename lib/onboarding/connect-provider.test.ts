@@ -101,6 +101,23 @@ describe("saveBuiltInProviderKey", () => {
     expect(order).toEqual(["config", "default"])
   })
 
+  it("keeps the default when it is not this device's to move", async () => {
+    const { setDefaultProvider: _shared, ...d } = deps()
+    await expect(
+      saveBuiltInProviderKey({
+        draft: {
+          providerId: "openai",
+          apiKey: "sk-x",
+          baseURL: "",
+          requiresCredential: true,
+          requiresBaseUrl: false,
+        },
+        ...d,
+      })
+    ).resolves.toEqual({ ok: true })
+    expect(d.saved).toHaveBeenCalledWith("openai", { apiKey: "sk-x", enabled: true })
+  })
+
   it("trims what it persists", async () => {
     const d = deps()
     await saveBuiltInProviderKey({

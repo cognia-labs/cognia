@@ -22,6 +22,11 @@ jest.mock("@cognia/provider-routing/default-mappings", () => ({
   generateDefaultMappings: (...args: unknown[]) => mockGenerate(...args),
 }))
 
+const mockFollowsHost = jest.fn(() => false)
+jest.mock("@/hooks/ai/use-aliases-follow-host", () => ({
+  useAliasesFollowHost: () => mockFollowsHost(),
+}))
+
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 
 import {
@@ -198,6 +203,17 @@ describe("RouterFusionRoleModels", () => {
       expect.objectContaining({ providerIds: expect.arrayContaining(["anthropic"]) })
     )
     await waitFor(() => expect(mockToast.success).toHaveBeenCalledWith("Added 2 aliases."))
+  })
+
+  it("offers no fill on a paired device, where the aliases are the Host's", () => {
+    mockFollowsHost.mockReturnValueOnce(true)
+    mockGenerate.mockReturnValue([mapping("fast", ["openai", "gpt-5-mini"])])
+    mockState.current = { settings: { modelMappings: [], providerSettings: {} } }
+    renderCard()
+    expect(screen.getByTestId("router-fusion-role-models-missing")).toHaveTextContent(
+      "edit them on the Host"
+    )
+    expect(screen.queryByTestId("router-fusion-role-models-fill")).not.toBeInTheDocument()
   })
 
   it("says a provider is needed when the catalog has nothing to fill with", () => {

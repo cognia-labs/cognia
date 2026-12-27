@@ -1040,6 +1040,22 @@ describe("cursor persistence (Wave 4 / ADR-0026)", () => {
     expect(snapshotSyncStates().characters.since).toBe(999)
   })
 
+  it("reads the settings again on the first pull of a run, for the fields an update added", async () => {
+    await whenSeeded()
+    await getDb().hostSyncCursors.put({
+      serverKey: "",
+      table: "settings",
+      since: 777,
+      lastSyncAt: Date.now(),
+      lastError: null,
+    })
+    const run = jest.fn().mockResolvedValue(makeOkOutcome("settings", 1, 777))
+    const handlers = [{ table: "settings" as const, run }]
+    await runSyncDown({ transport: makeTransport(), handlers })
+    await runSyncDown({ transport: makeTransport(), handlers })
+    expect(run.mock.calls.map(([, cursor]) => cursor.since)).toEqual([0, 777])
+  })
+
   it("persists the advanced cursor back into Dexie after a successful run", async () => {
     await whenSeeded()
     const handler = jest.fn().mockResolvedValue(makeOkOutcome("characters", 1, 555))

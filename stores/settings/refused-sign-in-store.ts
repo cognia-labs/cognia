@@ -10,8 +10,8 @@
 import { create } from "zustand"
 
 interface RefusedSignInState {
-  /** Provider id → what was refused, as {@link credentialState} names it. */
-  refused: Readonly<Record<string, string>>
+  /** Provider id → what was refused, as {@link credentialState} names it, and when. */
+  refused: Readonly<Record<string, { credential: string; at: number }>>
   refuse: (providerId: string, credential: string) => void
   /** Forget one provider's refusal, or all of them. */
   forget: (providerId?: string) => void
@@ -20,7 +20,9 @@ interface RefusedSignInState {
 export const useRefusedSignInStore = create<RefusedSignInState>((set) => ({
   refused: {},
   refuse: (providerId, credential) =>
-    set((state) => ({ refused: { ...state.refused, [providerId]: credential } })),
+    set((state) => ({
+      refused: { ...state.refused, [providerId]: { credential, at: Date.now() } },
+    })),
   forget: (providerId) =>
     set((state) => {
       if (providerId === undefined) {

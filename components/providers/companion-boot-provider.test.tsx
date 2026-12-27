@@ -85,6 +85,7 @@ jest.mock("@/lib/db/schema", () => ({
 }))
 const setActiveRuntimeTargetContextMock = jest.fn()
 jest.mock("@/lib/runtime/runtime-target-context", () => ({
+  ...jest.requireActual("@/lib/runtime/runtime-target-context"),
   setActiveRuntimeTargetContext: (...args: unknown[]) => setActiveRuntimeTargetContextMock(...args),
 }))
 const registerCompanionRuntimeTargetMock = jest.fn().mockResolvedValue({ id: "host-a" })

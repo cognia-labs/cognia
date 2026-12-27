@@ -196,6 +196,18 @@ describe("the app default pair", () => {
     })
   })
 
+  it("is the Host's on a paired device, whatever happens to the row here", () => {
+    jest.mocked(aliasesFollowHost).mockReturnValue(true)
+    try {
+      for (const patch of [{ enabled: false }, { defaultModel: "gpt-6-luna" }]) {
+        const edit = patchProvider(onOpenai(), "openai", patch)
+        expect(Object.keys(edit!)).toEqual(["providerSettings"])
+      }
+    } finally {
+      jest.mocked(aliasesFollowHost).mockReturnValue(false)
+    }
+  })
+
   it("follows a provider whose own default was still the catalog's", () => {
     const current = onOpenai({ providerSettings: {} })
     const catalogDefault = chooseDefaultProvider(settings(), "openai").defaultModel

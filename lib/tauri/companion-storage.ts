@@ -24,7 +24,10 @@ import {
   companionCredentialBook,
 } from "@/lib/companion/credential-book"
 import { isCapacitor } from "@/lib/platform/detect"
-import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
+import {
+  getActiveRuntimeTargetContext,
+  UNNAMED_PHONE_TARGET_ID,
+} from "@/lib/runtime/runtime-target-context"
 import type { RoomDescriptor } from "@/lib/signaling/crypto"
 
 export interface CompanionConfig {
@@ -133,7 +136,7 @@ export function pickCompanionStorage(): CompanionConfigStorage {
       // A phone boots under the `mobile-companion` placeholder target before
       // it knows which Host it is paired to; that placeholder resolves through
       // the account's active-host pointer instead of naming a host.
-      return isCapacitor() && targetId === "mobile-companion" ? undefined : targetId
+      return isCapacitor() && targetId === UNNAMED_PHONE_TARGET_ID ? undefined : targetId
     },
   })
 }

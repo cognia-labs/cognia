@@ -103,6 +103,9 @@ function draftPatch(
  *
  * **A draft that is not enough yet** is written only when `keepIncomplete` asks
  * for it, without turning the provider on or making it the default.
+ *
+ * **Without `setDefaultProvider`** the default stays. A paired phone shares it
+ * with its Host, where a key typed on the phone runs nothing.
  */
 export async function saveBuiltInProviderKey(input: {
   draft: BuiltInProviderDraft
@@ -113,7 +116,7 @@ export async function saveBuiltInProviderKey(input: {
     providerId: string,
     patch: (row: UserProviderSettings | undefined) => Partial<UserProviderSettings>
   ) => Promise<void>
-  setDefaultProvider: (providerId: string) => Promise<void>
+  setDefaultProvider?: (providerId: string) => Promise<void>
 }): Promise<SaveKeyResult> {
   const { draft } = input
   const row = { ...input.stored, ...draftPatch(draft, input.stored), enabled: true }
@@ -128,6 +131,6 @@ export async function saveBuiltInProviderKey(input: {
     ...draftPatch(draft, current),
     enabled: true,
   }))
-  await input.setDefaultProvider(draft.providerId)
+  await input.setDefaultProvider?.(draft.providerId)
   return { ok: true }
 }

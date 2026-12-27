@@ -181,7 +181,9 @@ function defaultPairAfter(
   providerId: string,
   patch: EditedRow
 ): SettingsEdit {
-  if (current.defaultProvider !== providerId) return {}
+  // A paired client shares the default with its Host, which runs it on its own
+  // connection, whatever changes in the row here.
+  if (current.defaultProvider !== providerId || aliasesFollowHost(current)) return {}
   // Which provider comes next is the user's choice; until then the only one
   // that is ready stands in, in memory.
   if (patch.enabled === false) return { defaultProvider: undefined, defaultModel: undefined }

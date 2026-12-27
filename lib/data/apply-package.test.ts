@@ -28,6 +28,11 @@ jest.mock("./wallpaper-assets-backup", () => ({
   restoreWallpaperAssets: jest.fn(async () => ({ restoredCount: 0 })),
 }))
 
+const mockFollowsHost = jest.fn(() => false)
+jest.mock("@/lib/ai/routing/alias-authority", () => ({
+  aliasesFollowHost: () => mockFollowsHost(),
+}))
+
 function pkg(payload: BackupPayloadV3): BackupPackageV3 {
   return {
     version: "3.0",
@@ -623,6 +628,32 @@ describe("settings merge", () => {
     )
     expect(withLocal.overwritten.settings).toBe(1)
     expect((await db.settings.get("singleton"))?.alwaysAllowTools).toEqual(["Write"])
+  })
+
+  it("leaves a paired Host's aliases alone, whatever the backup has", async () => {
+    const alias = (id: string) => ({
+      id,
+      alias: id,
+      providers: [{ providerId: "openai", modelId: "gpt-4.1" }],
+      distribution: "priority" as const,
+      enabled: true,
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    const db = getDb()
+    await db.settings.put({ id: "singleton", modelMappings: [alias("host")] } as AppSettings)
+    const restore = () =>
+      applyBackupPackage(
+        pkg({ settings: { id: "singleton", modelMappings: [alias("backup")] } as AppSettings }),
+        { mergeStrategy: "overwrite", includeSessions: false, includeApiKey: false }
+      )
+    const stored = async () =>
+      (await db.settings.get("singleton"))?.modelMappings?.map(({ id }) => id)
+    mockFollowsHost.mockReturnValueOnce(true)
+    await restore()
+    expect(await stored()).toEqual(["host"])
+    await restore()
+    expect(await stored()).toEqual(["backup"])
   })
 
   it("strips the API key unless includeApiKey is true", async () => {

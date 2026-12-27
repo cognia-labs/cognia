@@ -122,6 +122,7 @@ import {
   clearActiveRuntimeTargetContext,
   LOCAL_HOST_TARGET_ID,
   setActiveRuntimeTargetContext,
+  UNNAMED_PHONE_TARGET_ID,
 } from "@/lib/runtime/runtime-target-context"
 import { stopRuntimeTargetSubscriptions } from "@/lib/runtime/runtime-target-lifecycle"
 import { publishTopic } from "@/lib/runtime/topics"
@@ -577,7 +578,7 @@ export function createAccountStore(
       publishUnlockStage(localAccountId, "activating")
       setActiveRuntimeTargetContext(
         localAccountId,
-        target?.id ?? (isCapacitor() ? "mobile-companion" : LOCAL_HOST_TARGET_ID)
+        target?.id ?? (isCapacitor() ? UNNAMED_PHONE_TARGET_ID : LOCAL_HOST_TARGET_ID)
       )
       await dependencies.activateAccountLocalState(localAccountId)
       assertCurrent?.()
@@ -1327,7 +1328,7 @@ export function createAccountStore(
             await prepareSelectedDatabase(account.id, target?.id)
             setActiveRuntimeTargetContext(
               account.id,
-              target?.id ?? (isCapacitor() ? "mobile-companion" : LOCAL_HOST_TARGET_ID)
+              target?.id ?? (isCapacitor() ? UNNAMED_PHONE_TARGET_ID : LOCAL_HOST_TARGET_ID)
             )
             await dependencies.activateAccountLocalState(account.id)
             // Creation leaves the account unlocked without going through

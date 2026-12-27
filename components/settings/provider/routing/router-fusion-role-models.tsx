@@ -14,6 +14,7 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { AlertTriangle } from "lucide-react"
 
+import { useAliasesFollowHost } from "@/hooks/ai/use-aliases-follow-host"
 import { useModelLabel } from "@/hooks/ai/use-model-label"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -122,6 +123,8 @@ export interface RouterFusionRoleModelsProps {
 export function RouterFusionRoleModels({ settings, saveMappings }: RouterFusionRoleModelsProps) {
   const t = useTranslations("routerFusion.settings.roleModels")
   const tSettings = useTranslations("routerFusion.settings")
+  const tRouting = useTranslations("providers.routingView")
+  const readOnly = useAliasesFollowHost()
   const codexPeer = useExternalAgentStore((state) => codexPeerOf(state.agents))
   const [saving, setSaving] = useState(false)
 
@@ -236,20 +239,26 @@ export function RouterFusionRoleModels({ settings, saveMappings }: RouterFusionR
           <p className="min-w-0 flex-1 text-[11px]">
             {t("missing", { aliases: missing.join(", ") })}{" "}
             <span className="text-muted-foreground">
-              {fills.length > 0 ? t("fillDesc") : t("noProviders")}
+              {readOnly
+                ? tRouting("aliasesFollowHost")
+                : fills.length > 0
+                  ? t("fillDesc")
+                  : t("noProviders")}
             </span>
           </p>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="h-7 text-xs"
-            disabled={fills.length === 0 || saving}
-            onClick={fill}
-            data-testid="router-fusion-role-models-fill"
-          >
-            {t("fill")}
-          </Button>
+          {readOnly ? null : (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-7 text-xs"
+              disabled={fills.length === 0 || saving}
+              onClick={fill}
+              data-testid="router-fusion-role-models-fill"
+            >
+              {t("fill")}
+            </Button>
+          )}
         </div>
       ) : null}
     </section>

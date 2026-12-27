@@ -121,6 +121,20 @@ describe("MobileProvidersPage (BYOK)", () => {
     await waitFor(() => expect(setDefaultProvider).toHaveBeenCalledWith("anthropic"))
   })
 
+  it("leaves the default of a paired Host alone, which runs nothing on this phone's key", async () => {
+    mockFollowsHost.mockReturnValue(true)
+    try {
+      render(<MobileProvidersPage />)
+      fireEvent.change(screen.getByTestId("byok-api-key"), { target: { value: "sk-ant-123" } })
+      fireEvent.click(screen.getByTestId("byok-save"))
+      await waitFor(() => expect(screen.getByTestId("byok-save")).toHaveTextContent(/saved/i))
+      expect(setProviderConfig).toHaveBeenCalled()
+      expect(setDefaultProvider).not.toHaveBeenCalled()
+    } finally {
+      mockFollowsHost.mockReturnValue(false)
+    }
+  })
+
   it("keeps the provider key screen out of screenshots and the app switcher", () => {
     mockSensitiveScreen.mockClear()
     render(<MobileProvidersPage />)

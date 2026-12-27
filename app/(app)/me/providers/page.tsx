@@ -63,7 +63,7 @@ function listKeyedProviders() {
 export default function MobileProvidersPage() {
   const t = useTranslations("mobile.providers")
   const tRouting = useTranslations("providers.routingView")
-  const showsHostAliases = useAliasesFollowHost()
+  const followsHost = useAliasesFollowHost()
   // A provider key is typed here: no screenshots, covered in the app switcher.
   useSensitiveScreen()
 
@@ -123,10 +123,11 @@ export default function MobileProvidersPage() {
               key={providerId}
               providerId={providerId}
               stored={settings.providerSettings?.[providerId]}
+              keepDefault={followsHost}
             />
           ) : null}
         </MeSection>
-        {showsHostAliases ? (
+        {followsHost ? (
           <MeSection title={tRouting("aliasesTitle")} testid="me-section-aliases">
             <div className="p-3">
               <ModelAliasList />
@@ -141,9 +142,12 @@ export default function MobileProvidersPage() {
 function ProviderKeyForm({
   providerId,
   stored,
+  keepDefault,
 }: {
   providerId: string
   stored: UserProviderSettings | undefined
+  /** The app default is a paired Host's and does not move to the key saved here. */
+  keepDefault: boolean
 }) {
   const t = useTranslations("mobile.providers")
   const setProviderConfig = useSettingsStore((s) => s.setProviderConfig)
@@ -161,7 +165,7 @@ function ProviderKeyForm({
         // What cannot run yet is kept, without becoming the default.
         keepIncomplete: true,
         setProviderConfig,
-        setDefaultProvider,
+        ...(keepDefault ? {} : { setDefaultProvider }),
       })
       setSaved(true)
       void selectionFeedback()

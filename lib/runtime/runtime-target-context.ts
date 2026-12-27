@@ -12,9 +12,13 @@ const TARGET_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{2,127}$/
  * The target id of the runtime that executes on this machine: a desktop (or
  * any non-mobile client) unlocking an account with no remote target selected
  * routes to its own local Host under this id. A phone routes to
- * `"mobile-companion"`, and a client pointed at another Host to that Host's id.
+ * {@link UNNAMED_PHONE_TARGET_ID}, and a client pointed at another Host to that
+ * Host's id.
  */
 export const LOCAL_HOST_TARGET_ID = "local-host"
+
+/** The target id of a phone while no Host is selected. Its own database is open then. */
+export const UNNAMED_PHONE_TARGET_ID = "mobile-companion"
 
 let activeScope: RuntimeTargetScope | null = null
 let nextRoutingGeneration = 1

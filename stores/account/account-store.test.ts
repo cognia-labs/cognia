@@ -183,10 +183,10 @@ jest.mock("@/lib/runtime/browser-vault", () => ({
 const mockSetActiveRuntimeTargetContext = jest.fn<void, [string, string]>()
 const mockClearActiveRuntimeTargetContext = jest.fn<void, []>()
 jest.mock("@/lib/runtime/runtime-target-context", () => ({
+  ...jest.requireActual("@/lib/runtime/runtime-target-context"),
   setActiveRuntimeTargetContext: (...args: [string, string]) =>
     mockSetActiveRuntimeTargetContext(...args),
   clearActiveRuntimeTargetContext: () => mockClearActiveRuntimeTargetContext(),
-  LOCAL_HOST_TARGET_ID: "local-host",
 }))
 
 const mockClearSecret = jest.fn(async (_ref: { key: string }) => undefined)

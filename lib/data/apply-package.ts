@@ -17,6 +17,7 @@ import {
 // Which tables carry account-sync field clocks: the catalog's list, which
 // `lib/account-sync/data/tables.test.ts` pins to the per-field policy. The
 // account-sync module itself sits above the data layer.
+import { aliasesFollowHost } from "@/lib/ai/routing/alias-authority"
 import { ACCOUNT_SYNC_TABLES, type CoreTableName } from "@/lib/data-governance/table-catalog"
 import { adoptRowStorage, replacePluginStorage } from "@/lib/db/plugin-storage"
 import { recordTombstones } from "@/lib/db/tombstones"
@@ -876,6 +877,8 @@ async function applyBackupPackageLocked(
           ? { ...baseIncoming, wallpapers: restoredWallpaperAssets.updatedWallpapers }
           : baseIncoming
         const incomingWithoutConsent = withoutDeviceConsent(incomingRaw)
+        // A paired Host owns the aliases of this device, and keeps them.
+        if (aliasesFollowHost(existing)) delete incomingWithoutConsent.modelMappings
         if (extras.settingsFieldsOnly && !(existing && opts.mergeStrategy === "skip")) {
           await db.settings.put({ ...existing, ...incomingWithoutConsent } as AppSettings)
           incrementCounter(existing ? summary.overwritten : summary.added, "settings")
