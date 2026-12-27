@@ -1,6 +1,7 @@
 import {
   ACCOUNT_WRITE_FLUSH_TIMEOUT_MS,
   flushPendingAccountWrites,
+  holdAccountSwitchUntil,
   registerPendingAccountWriteFlusher,
   settlePendingAccountWrites,
 } from "./pending-write-flush"
@@ -83,6 +84,26 @@ describe("pending account writes", () => {
       )
     }
     await expect(flushPendingAccountWrites()).rejects.toMatchObject({ errors })
+  })
+
+  it("holds a switch until one write has settled, and leaves its failure to its caller", async () => {
+    let fail!: (error: Error) => void
+    const write = holdAccountSwitchUntil(
+      new Promise<void>((_resolve, reject) => {
+        fail = reject
+      })
+    )
+    let switched = false
+    const settling = flushPendingAccountWrites()!.then(() => {
+      switched = true
+    })
+    await jest.advanceTimersByTimeAsync(ACCOUNT_WRITE_FLUSH_TIMEOUT_MS - 1)
+    expect(switched).toBe(false)
+
+    fail(new Error("keychain locked"))
+    await expect(write).rejects.toThrow("keychain locked")
+    await settling
+    expect(flushPendingAccountWrites()).toBeUndefined()
   })
 
   it("settles a failed flush for switch paths without throwing", async () => {

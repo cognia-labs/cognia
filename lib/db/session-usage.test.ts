@@ -1343,6 +1343,12 @@ describe("surfaceUsageFromUsageInfo", () => {
       surfaceUsageFromUsageInfo({ inputTokens: 1, totalCostUsd: 0.1 }, { costAuthority: true })
     ).not.toHaveProperty("costSource")
   })
+
+  it("leaves a figure priced for another vendor's model out of the row", () => {
+    const usage = { inputTokens: 1, totalCostUsd: 1.23 }
+    expect(surfaceUsageFromUsageInfo(usage, { costAuthority: false })).not.toHaveProperty("costUsd")
+    expect(surfaceUsageFromUsageInfo(usage)).toMatchObject({ costUsd: 1.23 })
+  })
 })
 
 describe("externalAgentSurfaceUsage", () => {
@@ -1362,5 +1368,59 @@ describe("externalAgentSurfaceUsage", () => {
       costKnown: true,
       costSource: "sdk",
     })
+  })
+})
+
+describe("context window fields and byModel cacheCreationTokens", () => {
+  it("records main-loop contextTokens, contextWindow, and autoCompactThreshold onto SessionUsageRow", () => {
+    const r = resultUsageRow({
+      sessionId: "s-ctx",
+      messageId: "m-ctx",
+      model: "claude-sonnet-4-6",
+      result: {
+        type: "result",
+        subtype: "success",
+        usage: {
+          input_tokens: 10_000,
+          output_tokens: 1_000,
+          cache_read_input_tokens: 90_000,
+          cache_creation_input_tokens: 5_000,
+          context_input_tokens: 45_000,
+          context_tokens: 45_800,
+          context_window: 1_000_000,
+          auto_compact_threshold: 0.85,
+        },
+        accounting_usage: {
+          input_tokens: 20_000,
+          output_tokens: 2_000,
+          cache_read_input_tokens: 180_000,
+          cache_creation_input_tokens: 10_000,
+        },
+      } as never,
+    })
+    expect(r).toMatchObject({
+      inputTokens: 20_000,
+      outputTokens: 2_000,
+      cacheReadTokens: 180_000,
+      cacheCreationTokens: 10_000,
+      contextInputTokens: 45_000,
+      contextTokens: 45_800,
+      contextWindow: 1_000_000,
+      autoCompactThreshold: 0.85,
+    })
+  })
+
+  it("includes cacheCreationTokens in byModel token totals", async () => {
+    await upsertSessionUsage(
+      row("m-cc", "s-cc", {
+        model: "claude-sonnet-4-6",
+        inputTokens: 100,
+        outputTokens: 50,
+        cacheReadTokens: 300,
+        cacheCreationTokens: 200,
+      })
+    )
+    const totals = await totalsBySession("s-cc")
+    expect(totals.byModel["claude-sonnet-4-6"]?.tokens).toBe(650)
   })
 })

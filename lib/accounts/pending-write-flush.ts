@@ -18,6 +18,20 @@ export function registerPendingAccountWriteFlusher(
   }
 }
 
+/**
+ * Hold account switches and locks until one write has settled. Whether it
+ * succeeded is for its caller, who gets the same promise back.
+ */
+export function holdAccountSwitchUntil<T>(write: Promise<T>): Promise<T> {
+  const settled = write.then(
+    () => undefined,
+    () => undefined
+  )
+  const unregister = registerPendingAccountWriteFlusher(() => settled)
+  void settled.then(unregister)
+  return write
+}
+
 /** No owners means revocation can retain its synchronous fast path. */
 export function flushPendingAccountWrites(): Promise<void> | undefined {
   const pending = [...flushers]

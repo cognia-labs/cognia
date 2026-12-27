@@ -31,7 +31,13 @@ import { assertNoActiveIssueRuns, deleteIssueRunsForIssues } from "./issue-runs"
 import { cascadeIssueWakeups, recheckParentsAfterDeparture, type ChildDeparture } from "./issues"
 import { deleteIssueCyclesForWorkspace } from "./issue-cycles"
 import { recordTombstones } from "./tombstones"
-import { resourceKey } from "@/lib/issues/sync/bindings"
+import {
+  RemoteContainerOwnedError,
+  remoteContainerId,
+  remoteContainerOwners,
+  resourceKey,
+  resourceLabel,
+} from "@/lib/issues/sync/bindings"
 import { pluginResourceForStorage } from "@/lib/issues/sync/plugin-resources"
 import { isOwnedElsewhere, parseStoredItemOwner } from "@/lib/runtime/item-owner"
 
@@ -122,8 +128,27 @@ export async function createIssueProject(input: CreateIssueProjectInput): Promis
     createdAt: now,
     updatedAt: now,
   }
-  await db.issueProjects.add(row)
+  await db.transaction("rw", db.issueProjects, async () => {
+    for (const resource of resources) await assertRemoteContainerFree(row.id, resource)
+    await db.issueProjects.add(row)
+  })
   return row
+}
+
+/**
+ * Refuse a resource whose remote container already syncs into another project
+ * of any workspace (`remoteContainerOwners`). Call it inside the write's
+ * transaction, so two binds made at once cannot both pass.
+ */
+async function assertRemoteContainerFree(
+  issueProjectId: string,
+  resource: IssueProjectResource
+): Promise<void> {
+  const id = remoteContainerId(resource)
+  if (id === undefined) return
+  const others = (await getDb().issueProjects.toArray()).filter((row) => row.id !== issueProjectId)
+  const owner = remoteContainerOwners(others).get(id)
+  if (owner) throw new RemoteContainerOwnedError(resourceLabel(resource), owner)
 }
 
 export async function getIssueProject(id: string): Promise<IssueProject | undefined> {
@@ -245,6 +270,8 @@ export async function addIssueProjectResource(
       ) {
         throw new Error("That resource is already bound to this project")
       }
+      // Editing a binding in place keeps whatever ownership it already has.
+      if (!sameResource(previous, resource)) await assertRemoteContainerFree(id, resource)
       await db.issueProjects.put({
         ...existing,
         resources: existing.resources.map((candidate) =>
@@ -255,6 +282,7 @@ export async function addIssueProjectResource(
       return
     }
     if (existing.resources.some((candidate) => sameResource(candidate, resource))) return
+    await assertRemoteContainerFree(id, resource)
     await db.issueProjects.put({
       ...existing,
       resources: [...existing.resources, resource],

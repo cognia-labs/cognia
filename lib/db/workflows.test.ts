@@ -46,6 +46,12 @@ jest.mock("@/lib/workflow/runtime/webhook-bridge", () => ({
   unsyncWorkflowTriggers: jest.fn(async () => undefined),
 }))
 
+const deleteUnusedHttpCredentialsMock = jest.fn(async (_deleted: { id: string }) => undefined)
+jest.mock("@/lib/workflow/credentials/unused-credentials", () => ({
+  deleteUnusedHttpCredentials: (deleted: { id: string }) =>
+    deleteUnusedHttpCredentialsMock(deleted),
+}))
+
 const triggerProjectionMocks = jest.requireMock("@/lib/workflow/runtime/webhook-bridge") as {
   syncWorkflowTriggers: jest.Mock
   unsyncWorkflowTriggers: jest.Mock
@@ -490,6 +496,14 @@ describe("deleteWorkflow", () => {
       (t) => t.id
     )
     expect(ids).toContain(wf.id)
+  })
+
+  it("hands the deleted row to the cleanup of its HTTP keys", async () => {
+    const wf = await createWorkflow({ name: "A" })
+    await deleteWorkflow(wf.id)
+    expect(deleteUnusedHttpCredentialsMock).toHaveBeenCalledWith(
+      expect.objectContaining({ id: wf.id, name: "A" })
+    )
   })
 
   it("records a tombstone so the deletion mirrors to phones (v61)", async () => {

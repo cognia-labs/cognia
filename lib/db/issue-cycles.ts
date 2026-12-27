@@ -157,7 +157,7 @@ export async function updateIssueCycle(id: string, patch: IssueCycleUpdatePatch)
     ) {
       throw new Error("This cycle still plans issues of another project")
     }
-    const next: IssueCycle = { ...existing, updatedAt: Date.now() }
+    const next: IssueCycle = { ...existing }
     if (patch.name !== undefined) {
       const name = patch.name.trim()
       if (name) next.name = name
@@ -183,8 +183,29 @@ export async function updateIssueCycle(id: string, patch: IssueCycleUpdatePatch)
     if (next.startsAt !== undefined && next.endsAt !== undefined && next.endsAt < next.startsAt) {
       throw new Error("Cycle cannot end before it starts")
     }
-    await db.issueCycles.put(withExternalKeys(next))
+    const row = withExternalKeys(next)
+    // A sync repeats every milestone on every scan. Writing an unchanged one
+    // would re-render each board and re-send the row to paired devices.
+    if (sameCycle(existing, row)) return
+    await db.issueCycles.put({ ...row, updatedAt: Date.now() })
   })
+}
+
+function sameCycle(a: IssueCycle, b: IssueCycle): boolean {
+  const canonical = (cycle: IssueCycle) =>
+    JSON.stringify([
+      Object.entries(cycle)
+        .filter(([key]) => key !== "externalRefs")
+        .sort(([left], [right]) => left.localeCompare(right)),
+      cycle.externalRefs.map((ref) => [
+        ref.provider,
+        ref.externalId,
+        ref.url,
+        ref.label,
+        Object.entries(ref.meta ?? {}).sort(([left], [right]) => left.localeCompare(right)),
+      ]),
+    ])
+  return canonical(a) === canonical(b)
 }
 
 /**

@@ -68,12 +68,16 @@ function withExecutionDatabaseRetry<T>(
   operation: (db: ReturnType<typeof getDb>) => Promise<T>
 ): Promise<T> {
   const databaseName = getDb().name
-  return withDbReopenRetry(() => {
-    const database = getDb()
-    if (database.name !== databaseName)
-      throw new Dexie.AbortError("Execution journal database changed")
-    return operation(database)
-  })
+  return withDbReopenRetry(
+    () => {
+      const database = getDb()
+      if (database.name !== databaseName)
+        throw new Dexie.AbortError("Execution journal database changed")
+      return operation(database)
+    },
+    undefined,
+    { acrossAccounts: true }
+  )
 }
 
 export async function createExecutionRun(run: ExecutionRun): Promise<ExecutionRun> {

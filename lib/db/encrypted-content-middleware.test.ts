@@ -46,6 +46,66 @@ it("scopes projection cache keys to a single unlocked database and cipher lifeti
   }
 })
 
+it("gives the zone of a finished read back before its caller goes on", () => {
+  // Several flows read encrypted tables at once, as the Host does at startup.
+  // The rows of each plan come from a fixed seed; Node's own promises and
+  // WebCrypto decide the interleaving, which Jest's environment does not show.
+  const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=commonjs"], {
+    input: `
+        require("./lib/db/sqlite-indexeddb/auto");
+        const Dexie = require("dexie");
+        const { AccountContentCipher, activateAccountContentCipher } = require("./lib/accounts/content-cipher");
+        const { createEncryptedContentMiddleware } = require("./lib/db/encrypted-content-middleware");
+        (async () => {
+        Dexie.dependencies.indexedDB = indexedDB;
+        Dexie.dependencies.IDBKeyRange = IDBKeyRange;
+        const name = "cognia-account-zone-test";
+        activateAccountContentCipher(await AccountContentCipher.createForTesting("zone-test", name));
+        const db = new Dexie(name);
+        db.version(1).stores({ sessions: "id, projectId", messages: "id, sessionId" });
+        db.use(createEncryptedContentMiddleware(name));
+        await db.table("sessions").bulkPut([0, 1, 2, 3, 4].map(id => ({ id: "s" + id, projectId: "p", title: "t" })));
+        let seed = 7, serial = 0;
+        const next = (limit) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) % limit; };
+        const ticks = async (count) => { for (let i = 0; i < count; i += 1) await null; };
+        const list = () => db.table("sessions").where("projectId").equals("p").toArray();
+        const steps = [
+          (id) => db.table("sessions").get(id),
+          list,
+          (id) => db.table("messages").where("sessionId").equals(id).toArray(),
+          (id) => db.table("messages").put({ id, sessionId: id, content: "c" + (serial += 1) })
+        ];
+        const wrong = {};
+        const attempt = async (run) => {
+          if (Dexie.currentTransaction) wrong.zone = (wrong.zone ?? 0) + 1;
+          try { await run(); } catch (error) { wrong[error.name] = (wrong[error.name] ?? 0) + 1; }
+        };
+        for (let round = 0; round < 500; round += 1) {
+          await attempt(list);
+          const flows = [];
+          for (let flow = 2 + next(4); flow > 0; flow -= 1) {
+            await ticks(next(4));
+            flows.push((async () => {
+              for (let step = 1 + next(3); step > 0; step -= 1) {
+                await ticks(next(5));
+                await attempt(() => steps[next(4)]("s" + flow));
+              }
+            })());
+          }
+          await Promise.all(flows);
+        }
+        db.close();
+        console.log(JSON.stringify(wrong));
+        })().catch(error=>{ console.error(error); process.exitCode=1 });
+      `,
+    encoding: "utf8",
+    timeout: 20_000,
+    env: { ...process.env, NODE_ENV: "test" },
+  })
+  expect({ status: result.status, stderr: result.stderr }).toEqual({ status: 0, stderr: "" })
+  expect(JSON.parse(result.stdout.trim())).toEqual({})
+}, 30_000)
+
 it("settles concurrent encrypted cursor reads in the native headless runtime", () => {
   // Jest's crypto/Promise environment does not reproduce the Node transaction
   // scope interleaving that stalled scheduler startup after restoring rows.

@@ -6,6 +6,7 @@ import { createRecreatedDbTestFixture } from "./test-fixture"
 import Dexie from "dexie"
 import type { AppSettings } from "@cognia/agent-config-types"
 import { holdsSecret } from "@/lib/settings/profile-transfer"
+import { splitSettingsSecrets } from "@/lib/settings/provider-secret-split"
 import type { KeyringStore } from "@/lib/credentials/keyring-store"
 import {
   __resetProviderSecretStoreForTesting,
@@ -13,7 +14,12 @@ import {
   PROVIDER_SECRETS_REF_FIELD,
   ProviderSecretStoreUnavailableError,
 } from "@/lib/settings/provider-secret-store"
-import { adoptCopiedProviderSecrets, getSettings, saveSettings } from "./settings"
+import {
+  adoptCopiedProviderSecrets,
+  getSettings,
+  saveSettings,
+  withRestoredProviderSecrets,
+} from "./settings"
 import { CogniaDB, getDb } from "./schema"
 
 const SECRET = "sk-synthetic-provider-secret"
@@ -183,6 +189,164 @@ describe("provider credentials in the settings row (ADR-0256)", () => {
     expect((await getSettings()).apiKey).toBe("second")
     await saveSettings({ theme: "dark" }, { mirrorToHost: false })
     expect((await getSettings()).apiKey).toBe("second")
+  })
+
+  describe("two windows saving at once", () => {
+    type Window = Pick<typeof import("./settings"), "saveSettings">
+    const here = { saveSettings }
+    let there: Window
+    let closeOther: () => void
+
+    beforeEach(async () => {
+      await jest.isolateModulesAsync(async () => {
+        const secretStore = await import("@/lib/settings/provider-secret-store")
+        secretStore.__setProviderSecretBackendForTesting(backend)
+        const schema = await import("./schema")
+        closeOther = () => schema.getDb().close()
+        there = await import("./settings")
+      })
+      await saveSettings(setProvider("openai", { apiKey: "old" }), { mirrorToHost: false })
+    })
+    afterEach(() => closeOther())
+
+    const setProvider =
+      (id: string, patch: object) =>
+      ({ providerSettings }: AppSettings): Partial<AppSettings> => ({
+        providerSettings: {
+          ...providerSettings,
+          [id]: {
+            providerId: id,
+            enabled: true,
+            defaultModel: "",
+            ...providerSettings?.[id],
+            ...patch,
+          },
+        },
+      })
+
+    /** `second` starts while the secret store is taking the key of `first`. */
+    async function overlap(
+      first: [Window, Parameters<typeof saveSettings>[0]],
+      second: [Window, Parameters<typeof saveSettings>[0]]
+    ) {
+      const save = ([window, input]: typeof first) =>
+        window.saveSettings(input, { mirrorToHost: false })
+      const store = backend.save.bind(backend)
+      let later!: Promise<AppSettings>
+      backend.save = async (key, value) => {
+        backend.save = store
+        later = save(second)
+        // Long enough for the second one to get as far as it can on its own.
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        return store(key, value)
+      }
+      await save(first)
+      return later
+    }
+
+    it("keeps the key each of them typed", async () => {
+      await overlap(
+        [here, setProvider("openai", { apiKey: "typed-here" })],
+        [there, setProvider("groq", { apiKey: "typed-there" })]
+      )
+      const { providerSettings } = await getSettings()
+      expect(providerSettings?.openai.apiKey).toBe("typed-here")
+      expect(providerSettings?.groq.apiKey).toBe("typed-there")
+    })
+
+    it("keeps both when the first one's key never left the staging slot", async () => {
+      const store = backend.save.bind(backend)
+      await overlap(
+        [here, setProvider("openai", { apiKey: "typed-here" })],
+        [
+          {
+            // The first window's row is written by now, and its commit fails.
+            saveSettings: async (...args) => {
+              const saving = there.saveSettings(...args)
+              let failed = false
+              backend.save = async (key, value) => {
+                if (failed) return store(key, value)
+                failed = true
+                throw new Error("keyring busy")
+              }
+              return saving
+            },
+          },
+          setProvider("groq", { apiKey: "typed-there" }),
+        ]
+      )
+      const { providerSettings } = await getSettings()
+      expect(providerSettings?.openai.apiKey).toBe("typed-here")
+      expect(providerSettings?.groq.apiKey).toBe("typed-there")
+    })
+
+    it("keeps both when the later patch was computed before the save", async () => {
+      const saved = await overlap(
+        [there, setProvider("groq", { apiKey: "typed-there" })],
+        [here, { apiKey: "typed-here" }]
+      )
+      for (const { apiKey, providerSettings } of [saved, await getSettings()]) {
+        expect(apiKey).toBe("typed-here")
+        expect(providerSettings?.groq.apiKey).toBe("typed-there")
+      }
+    })
+
+    it("keeps an edit without a key that the other window stored in the same block", async () => {
+      await overlap(
+        [here, setProvider("openai", { apiKey: "typed-here", defaultModel: "m" })],
+        [there, setProvider("groq", { defaultModel: "chosen-there" })]
+      )
+      const { providerSettings } = await getSettings()
+      expect(providerSettings?.openai).toMatchObject({ apiKey: "typed-here", defaultModel: "m" })
+      expect(providerSettings?.groq.defaultModel).toBe("chosen-there")
+    })
+  })
+
+  describe("a backup restored with its keys", () => {
+    const anthropic = (apiKey: string) =>
+      ({
+        providerSettings: { anthropic: { providerId: "anthropic", enabled: true, apiKey } },
+      }) as unknown as AppSettings
+    const backup = () => splitSettingsSecrets(anthropic(`${SECRET}-backup`)).secrets
+    const scope = () => ({ db: getDb(), assertActive: () => {} })
+
+    it("keeps them when a key is saved during the restore", async () => {
+      await saveSettings(withKeys())
+      let edit: Promise<unknown> | undefined
+      await withRestoredProviderSecrets(backup(), scope(), async (ref) => {
+        edit = saveSettings(({ providerSettings }) => ({
+          providerSettings: {
+            ...providerSettings,
+            openai: { ...providerSettings!.openai, apiKey: `${SECRET}-edited` },
+          },
+        }))
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        const row = await rawRow()
+        await getDb()
+          .table("settings")
+          .put({
+            ...row,
+            providerSettings: {
+              ...(row!.providerSettings as object),
+              anthropic: { providerId: "anthropic", enabled: true },
+            },
+            [PROVIDER_SECRETS_REF_FIELD]: ref,
+          })
+      })
+      await edit
+      const { providerSettings } = await getSettings()
+      expect(providerSettings?.anthropic.apiKey).toBe(`${SECRET}-backup`)
+      expect(providerSettings?.openai.apiKey).toBe(`${SECRET}-edited`)
+    })
+
+    it("leaves this device's keys alone when the restore fails", async () => {
+      await saveSettings(withKeys())
+      await expect(
+        withRestoredProviderSecrets(backup(), scope(), () => Promise.reject(new Error("aborted")))
+      ).rejects.toThrow("aborted")
+      expect((await getSettings()).providerSettings?.openai.apiKey).toBe(SECRET)
+      expect([...backend.values.values()].join()).not.toContain(`${SECRET}-backup`)
+    })
   })
 
   it("follows a row copied to another database and adopts its blob", async () => {

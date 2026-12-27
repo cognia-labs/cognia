@@ -5,11 +5,8 @@
 import type { DerivedProfiles } from "@cognia/provider-types/profile-migration"
 
 import {
-  deploymentsForLegacyProvider,
   exportStoredProfilesRedacted,
-  getDeploymentProfile,
   getProfileMeta,
-  importStoredProfiles,
   listDeploymentProfiles,
   listProviderProfiles,
   listTransportProfiles,
@@ -58,6 +55,7 @@ describe("putDerivedProfiles", () => {
     const v1 = await putDerivedProfiles(derivedFixture())
     expect(v1).toBe(1)
     expect((await listProviderProfiles()).map((p) => p.id)).toEqual(["zhipu"])
+    expect((await listDeploymentProfiles()).map((p) => p.providerRef)).toEqual(["zhipu"])
 
     // A second write with fewer rows CLEARS what the derivation dropped.
     const next = derivedFixture(" v2")
@@ -68,36 +66,14 @@ describe("putDerivedProfiles", () => {
     expect((await listProviderProfiles())[0].displayName).toBe("Zhipu v2")
     expect((await getProfileMeta())?.profileVersion).toBe(2)
   })
-
-  it("serves lookups by id and legacy provider id", async () => {
-    await putDerivedProfiles(derivedFixture())
-    expect((await getDeploymentProfile("glm-anthropic"))?.providerRef).toBe("zhipu")
-    expect(await getDeploymentProfile("missing")).toBeUndefined()
-    const byLegacy = await deploymentsForLegacyProvider("glm-anthropic")
-    expect(byLegacy).toHaveLength(1)
-    expect(await deploymentsForLegacyProvider("nope")).toEqual([])
-    expect(await listDeploymentProfiles()).toHaveLength(1)
-  })
 })
 
-describe("export / import", () => {
-  it("exports a redacted payload that re-imports cleanly with a version bump", async () => {
+describe("export", () => {
+  it("exports a redacted payload", async () => {
     await putDerivedProfiles(derivedFixture())
     const exported = await exportStoredProfilesRedacted()
     expect(exported.profileVersion).toBe(1)
     expect(exported.legacyAliases).toEqual({ "glm-anthropic": "glm-anthropic" })
     expect(JSON.stringify(exported).toLowerCase()).not.toContain('"apikey"')
-
-    const result = await importStoredProfiles(JSON.parse(JSON.stringify(exported)))
-    expect(result).toEqual({ ok: true, profileVersion: 2 })
-  })
-
-  it("refuses invalid payloads without touching the store", async () => {
-    await putDerivedProfiles(derivedFixture())
-    const before = await getProfileMeta()
-
-    const rejected = await importStoredProfiles({ schemaVersion: 999 })
-    expect(rejected.ok).toBe(false)
-    expect((await getProfileMeta())?.profileVersion).toBe(before?.profileVersion)
   })
 })

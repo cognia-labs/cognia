@@ -1,3 +1,4 @@
+import { agentModelTarget } from "@cognia/agent-config-types/agent-models"
 import {
   configureChatRegistry,
   __resetChatRegistryForTesting,
@@ -559,6 +560,35 @@ describe("cognia-builtin-characters overlay/Dexie coexistence", () => {
   })
 })
 
+describe("a model written by something other than the editor", () => {
+  it("moves the agent to it, off the provider of the previous model", async () => {
+    const agent = await createCharacter({
+      name: "Writer",
+      systemPrompt: "Write.",
+      model: "gpt",
+      providerId: "openai",
+      modelRouting: { execute: "gpt", plan: "gpt-pro", utility: "auto" },
+    })
+    await updateCharacter(agent.id, { model: "claude" })
+    const row = await getCharacter(agent.id)
+    expect(agentModelTarget("execute", row)).toEqual({ model: "claude", providerId: undefined })
+    expect(agentModelTarget("plan", row)).toEqual({ model: "gpt-pro", providerId: "openai" })
+    expect(row?.modelRouting?.utilityProviderId).toBeNull()
+  })
+
+  it("leaves a variant on its base's models when the save repeats them", async () => {
+    const base = await createCharacter({
+      name: "Base",
+      systemPrompt: "Write.",
+      model: "gpt",
+      modelRouting: { plan: "gpt-pro" },
+    })
+    const variant = await createCharacterVariant(base.id, "Strict")
+    await updateCharacter(variant.id, { name: "Stricter", model: "gpt" })
+    expect((await getCharacter(variant.id))?.variant?.ownFields).toEqual([])
+  })
+})
+
 describe("agent variants", () => {
   async function makeBase() {
     return createCharacter({
@@ -604,6 +634,18 @@ describe("agent variants", () => {
     expect(resolved?.model).toBe("opus")
     expect(resolved?.allowedTools).toBeUndefined()
     expect(resolved?.skillIds).toEqual(["style", "security"])
+  })
+
+  it("keeps its provider when only the base's model moves", async () => {
+    const base = await makeBase()
+    await updateCharacter(base.id, { model: "gpt", providerId: "openai" })
+    const variant = await createCharacterVariant(base.id, "Small")
+    await updateCharacter(variant.id, { model: "gpt-mini", providerId: "openai" })
+    await updateCharacter(base.id, { model: "opus", providerId: "anthropic" })
+    expect(await resolveCharacterById(variant.id)).toMatchObject({
+      model: "gpt-mini",
+      providerId: "openai",
+    })
   })
 
   it("returns a field to the base when it is edited back", async () => {

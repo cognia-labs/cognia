@@ -5937,6 +5937,34 @@ describe("withDbReopenRetry", () => {
     expect(op).toHaveBeenCalledTimes(3)
   })
 
+  it("does not carry a cancelled write into the account that was opened meanwhile", async () => {
+    const write = jest.fn(async () => {
+      if (write.mock.calls.length === 1) activateAccountDatabase("acct_other")
+      throw closedError()
+    })
+    try {
+      await expect(withDbReopenRetry(write, [0])).rejects.toMatchObject({
+        name: "DatabaseScopeChangedError",
+      })
+      expect(write).toHaveBeenCalledTimes(1)
+    } finally {
+      clearAccountDatabaseSelection()
+    }
+  })
+
+  it("lets an operation that handles a switch itself run again after one", async () => {
+    const read = jest.fn(async () => {
+      if (read.mock.calls.length > 1) return "row"
+      activateAccountDatabase("acct_other")
+      throw closedError()
+    })
+    try {
+      await expect(withDbReopenRetry(read, [0], { acrossAccounts: true })).resolves.toBe("row")
+    } finally {
+      clearAccountDatabaseSelection()
+    }
+  })
+
   it("backs off on its own schedule when the caller supplies none", async () => {
     const op = jest
       .fn<Promise<string>, []>()

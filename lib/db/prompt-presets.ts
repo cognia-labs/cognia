@@ -28,6 +28,7 @@ export type PresetDraft = Pick<SystemPromptPreset, "name" | "content"> &
       | "color"
       | "category"
       | "model"
+      | "providerId"
       | "permissionMode"
       | "effort"
       | "allowedTools"
@@ -97,6 +98,7 @@ export async function createPreset(draft: PresetDraft): Promise<SystemPromptPres
     color: draft.color,
     category: draft.category,
     model: draft.model,
+    providerId: draft.providerId,
     permissionMode: draft.permissionMode,
     effort: draft.effort,
     allowedTools: draft.allowedTools,

@@ -14,10 +14,7 @@ import type {
 } from "@cognia/provider-types/provider-profile"
 import { PROFILE_STORE_SCHEMA_VERSION } from "@cognia/provider-types/provider-profile"
 import type { DerivedProfiles, ProfilesExport } from "@cognia/provider-types/profile-migration"
-import {
-  exportProfilesRedacted,
-  importProfiles as validateProfilesImport,
-} from "@cognia/provider-types/profile-migration"
+import { exportProfilesRedacted } from "@cognia/provider-types/profile-migration"
 
 import { getDb } from "./schema"
 
@@ -47,25 +44,13 @@ export async function listTransportProfiles(): Promise<TransportProfile[]> {
   return getDb().transportProfiles.toArray()
 }
 
-export async function getDeploymentProfile(id: string): Promise<DeploymentProfile | undefined> {
-  return getDb().deploymentProfiles.get(id)
-}
-
-/** Deployments derived from a given legacy provider id (usually exactly one). */
-export async function deploymentsForLegacyProvider(
-  legacyProviderId: string
-): Promise<DeploymentProfile[]> {
-  return getDb().deploymentProfiles.where("legacyProviderId").equals(legacyProviderId).toArray()
-}
-
 /**
  * Transactionally replace the derived document set and bump `profileVersion`.
  * Returns the new version. The replace is whole-set (clear + bulkPut) because
  * derivation is authoritative: a row absent from `derived` was deleted at the
  * source.
  */
-export async function putDerivedProfiles(derived: DerivedProfiles): Promise<number> {
-  const db = getDb()
+export async function putDerivedProfiles(derived: DerivedProfiles, db = getDb()): Promise<number> {
   return db.transaction(
     "rw",
     [db.providerProfiles, db.deploymentProfiles, db.transportProfiles, db.profileStoreMeta],
@@ -106,20 +91,4 @@ export async function exportStoredProfilesRedacted(): Promise<ProfilesExport> {
     { providerProfiles, deploymentProfiles, transportProfiles, legacyAliases },
     meta?.profileVersion ?? 0
   )
-}
-
-export type ImportStoredProfilesResult =
-  { ok: true; profileVersion: number } | { ok: false; errors: string[] }
-
-/** Validate + apply an exported payload (schema-checked, secret-refused). */
-export async function importStoredProfiles(value: unknown): Promise<ImportStoredProfilesResult> {
-  const parsed = validateProfilesImport(value)
-  if (!parsed.ok) return parsed
-  const version = await putDerivedProfiles({
-    providerProfiles: parsed.value.providerProfiles,
-    deploymentProfiles: parsed.value.deploymentProfiles,
-    transportProfiles: parsed.value.transportProfiles,
-    legacyAliases: parsed.value.legacyAliases,
-  })
-  return { ok: true, profileVersion: version }
 }

@@ -145,6 +145,28 @@ describe("updateIssueCycle", () => {
     expect(cleared.issueProjectId).toBeUndefined()
   })
 
+  it("writes nothing for a patch that changes nothing", async () => {
+    const ref = { provider: "github", externalId: "o/r/milestone/1" }
+    const cycle = await createIssueCycle({
+      projectId: "w1",
+      kind: "milestone",
+      name: "M1",
+      externalRefs: [ref],
+    })
+    const put = jest.spyOn(getDb().issueCycles, "put")
+    await updateIssueCycle(cycle.id, {
+      name: "M1",
+      description: null,
+      status: cycle.status,
+      externalRefs: [{ ...ref }],
+    })
+    expect(put).not.toHaveBeenCalled()
+    expect(await getIssueCycle(cycle.id)).toEqual(cycle)
+    await updateIssueCycle(cycle.id, { name: "M2" })
+    expect(put).toHaveBeenCalledTimes(1)
+    put.mockRestore()
+  })
+
   it("refuses a patch that makes the window end before it starts", async () => {
     const cycle = await createIssueCycle({
       projectId: "w1",

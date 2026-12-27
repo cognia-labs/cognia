@@ -7,6 +7,28 @@ import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-cont
 import type { RuntimeSnapshot } from "@/lib/runtime/operation-availability"
 import { getDb } from "./schema"
 import type { SessionStateRow as ContractSessionStateRow } from "@cognia/plugin-contract/lib/db/session-state"
+import type { SdkContextUsage } from "@cognia/agent-config-types"
+import type { UsageInfo } from "@/lib/chat/sdk-message-adapter"
+
+/**
+ * Durable per-conversation context snapshot riding on `sessionState` (which is
+ * already `encrypted-content` and Companion-synced; non-indexed → no Dexie
+ * version bump). Preserves SDK live category breakdowns and last-turn window
+ * occupancy across conversation switches, reloads, cold-open previews, and
+ * Companion timeline sessions.
+ */
+export interface PersistedSessionContextSnapshot {
+  sdkUsage?: SdkContextUsage
+  windowUsage?: UsageInfo
+  modelId?: string
+  providerId?: string
+  updatedAt: number
+}
+
+export interface SessionContextSnapshotFields {
+  contextSnapshot?: PersistedSessionContextSnapshot
+  contextSnapshotAt?: number
+}
 
 /**
  * The person's attention state for one conversation (ADR-0270 §4): what keeps
@@ -30,8 +52,9 @@ export interface SessionAttentionFields {
   attentionAt?: number
 }
 
-/** A `sessionState` row: the contract's unread pointer plus attention state. */
-export interface SessionStateRow extends ContractSessionStateRow, SessionAttentionFields {}
+/** A `sessionState` row: the contract's unread pointer plus attention & context state. */
+export interface SessionStateRow
+  extends ContractSessionStateRow, SessionAttentionFields, SessionContextSnapshotFields {}
 
 /**
  * The attention fields of `row`, for a read/unread writer that replaces the
@@ -47,9 +70,26 @@ export function sessionAttentionOf(row: SessionStateRow | undefined): SessionAtt
   return fields
 }
 
-/** A row's sync watermark: the later of the unread and the attention one. */
+/**
+ * The persisted context snapshot fields of `row`, preserved whenever read /
+ * unread writers replace the row so switching or reading never drops context.
+ */
+export function sessionContextSnapshotOf(
+  row: SessionStateRow | undefined
+): SessionContextSnapshotFields {
+  const fields: SessionContextSnapshotFields = {}
+  if (row?.contextSnapshot !== undefined) fields.contextSnapshot = row.contextSnapshot
+  if (row?.contextSnapshotAt !== undefined) fields.contextSnapshotAt = row.contextSnapshotAt
+  return fields
+}
+
+/** A row's sync watermark: the latest of unread, attention, and context snapshot. */
 export function sessionStateSyncWatermark(row: SessionStateRow): number {
-  return Math.max(row.updatedAt ?? row.lastReadAt ?? 0, row.attentionAt ?? 0)
+  return Math.max(
+    row.updatedAt ?? row.lastReadAt ?? 0,
+    row.attentionAt ?? 0,
+    row.contextSnapshotAt ?? 0
+  )
 }
 
 export async function getSessionState(sessionId: string): Promise<SessionStateRow | undefined> {
@@ -189,6 +229,7 @@ export async function markSessionRead(sessionId: string, readThrough?: number): 
       if (readThroughNow < watermark) return
       await db.sessionState.put({
         ...sessionAttentionOf(current),
+        ...sessionContextSnapshotOf(current),
         sessionId,
         lastReadAt: Math.max(current?.lastReadAt ?? 0, readThroughNow),
         unreadCount: 0,
@@ -232,6 +273,7 @@ export async function markSessionReadOnHost(
     }
     await db.sessionState.put({
       ...sessionAttentionOf(current),
+      ...sessionContextSnapshotOf(current),
       sessionId,
       lastReadAt: Math.max(
         current?.lastReadAt ?? 0,
@@ -280,6 +322,7 @@ export async function markSessionUnread(sessionId: string): Promise<void> {
       // reports as `readThrough`, and what lets that read supersede this unread.
       await db.sessionState.put({
         ...sessionAttentionOf(current),
+        ...sessionContextSnapshotOf(current),
         sessionId,
         lastReadAt: current?.lastReadAt ?? 0,
         unreadCount: Math.max(1, current?.unreadCount ?? 0),
@@ -311,6 +354,7 @@ export async function markSessionUnreadOnHost(sessionId: string): Promise<void> 
         : currentWatermark
     await db.sessionState.put({
       ...sessionAttentionOf(current),
+      ...sessionContextSnapshotOf(current),
       sessionId,
       lastReadAt: current?.lastReadAt ?? 0,
       unreadCount: Math.max(1, current?.unreadCount ?? 0),
@@ -328,6 +372,7 @@ export async function bumpUnread(sessionId: string): Promise<void> {
     const cur = await db.sessionState.get(sessionId)
     await db.sessionState.put({
       ...sessionAttentionOf(cur),
+      ...sessionContextSnapshotOf(cur),
       sessionId,
       lastReadAt: cur?.lastReadAt ?? 0,
       unreadCount: (cur?.unreadCount ?? 0) + 1,
@@ -462,5 +507,44 @@ export async function setSessionAttentionOnHost(
     if ((await db.sessions.where("id").equals(sessionId).count()) === 0) return
     const current = await db.sessionState.get(sessionId)
     await db.sessionState.put(applyAttentionChange(sessionId, current, change, now))
+  })
+}
+
+/**
+ * Persist the latest context-window / SDK usage snapshot on `sessionState`.
+ * Merges with any existing snapshot so an update carrying only `sdkUsage` keeps
+ * `windowUsage` (and vice versa). No-op when the session row does not exist.
+ */
+export async function setSessionContextSnapshot(
+  sessionId: string,
+  patch: Omit<Partial<PersistedSessionContextSnapshot>, "sdkUsage" | "windowUsage"> & {
+    sdkUsage?: SdkContextUsage | null
+    windowUsage?: UsageInfo | null
+    updatedAt?: number
+  }
+): Promise<void> {
+  if (!sessionId) return
+  const now = patch.updatedAt ?? Date.now()
+  const db = getDb()
+  await db.transaction("rw", db.sessions, db.sessionState, async () => {
+    if ((await db.sessions.where("id").equals(sessionId).count()) === 0) return
+    const current = await db.sessionState.get(sessionId)
+    const prevSnap = current?.contextSnapshot
+    const merged: PersistedSessionContextSnapshot = {
+      ...(prevSnap ?? {}),
+      ...(patch.modelId !== undefined ? { modelId: patch.modelId } : {}),
+      ...(patch.providerId !== undefined ? { providerId: patch.providerId } : {}),
+      updatedAt: now,
+    }
+    if (patch.sdkUsage === null) delete merged.sdkUsage
+    else if (patch.sdkUsage !== undefined) merged.sdkUsage = patch.sdkUsage
+    if (patch.windowUsage === null) delete merged.windowUsage
+    else if (patch.windowUsage !== undefined) merged.windowUsage = patch.windowUsage
+    const next: SessionStateRow = current
+      ? { ...current }
+      : { sessionId, lastReadAt: 0, unreadCount: 0 }
+    next.contextSnapshot = merged
+    next.contextSnapshotAt = Math.max(now, (current?.contextSnapshotAt ?? 0) + 1)
+    await db.sessionState.put(next)
   })
 }

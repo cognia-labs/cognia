@@ -321,6 +321,23 @@ function intentSettlement(row: MobileOutboundJobRow | undefined): HostStateInten
   }
 }
 
+/** Conversations with an intent of this kind the Host has not answered yet. */
+export async function sessionsAwaitingHostIntent(
+  kind: HostStateAction["action"]["kind"]
+): Promise<ReadonlySet<string>> {
+  const rows = await getDb()
+    .mobileOutboundQueue.where("status")
+    .anyOf(IN_FLIGHT_STATUSES as MobileOutboundStatus[])
+    .toArray()
+  return new Set(
+    rows.flatMap((row) => {
+      if (row.protocol !== "host-state") return []
+      const [action] = (row.payload as { actions: HostStateAction[] }).actions
+      return action.action.kind === kind && action.sessionId ? [action.sessionId] : []
+    })
+  )
+}
+
 /** Follow a slow acknowledgement without polling while the device is offline. */
 export function watchHostStateIntentSettlement(
   rowId: string,

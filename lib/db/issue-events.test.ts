@@ -16,6 +16,7 @@ import {
   deleteIssueEventsForIssues,
   listIssueComments,
   listIssueEvents,
+  listIssueEventsSince,
 } from "./issue-events"
 
 const dbFixture = createDbTestFixture()
@@ -192,6 +193,23 @@ describe("listIssueEvents", () => {
   it("never leaks another issue's events", async () => {
     expect(await listIssueEvents({ issueId: "i2" })).toHaveLength(1)
     expect(await listIssueEvents({ issueId: "missing" })).toEqual([])
+  })
+
+  it("reads what is newer than each issue's own time, exclusively", async () => {
+    const since = async (entries: Array<[string, number]>) =>
+      (await listIssueEventsSince(new Map(entries))).map((e) => [e.issueId, e.ts])
+    expect(
+      await since([
+        ["i2", 0],
+        ["i1", 1],
+      ])
+    ).toEqual([
+      ["i1", 2],
+      ["i1", 3],
+      ["i2", 1],
+    ])
+    expect(await since([["i1", 3]])).toEqual([])
+    expect(await since([])).toEqual([])
   })
 })
 

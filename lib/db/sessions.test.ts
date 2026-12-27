@@ -1213,7 +1213,7 @@ describe("createSession — default preset auto-apply", () => {
     })
   })
 
-  it("keeps the preset prompt but stamps the selected Auto default onto the new session", async () => {
+  it("keeps the preset prompt but leaves the model unpinned when Auto is the default", async () => {
     await saveSettings({
       autoRouting: { ...DEFAULT_AUTO_ROUTING, enabled: true, defaultSelection: "auto" },
     })
@@ -1225,11 +1225,13 @@ describe("createSession — default preset auto-apply", () => {
     await setDefaultPreset(preset.id)
     const session = await createSession()
     expect(session).toMatchObject({
-      model: "auto",
       systemPrompt: preset.content,
       activePresetId: preset.id,
     })
-    await expect(getSession(session.id)).resolves.toMatchObject({ model: "auto" })
+    // A stamped "auto" would outlive the default it came from: turning Auto off,
+    // or picking a default model, must reach the sessions nobody pinned.
+    expect(session.model).toBeUndefined()
+    expect((await getSession(session.id))?.model).toBeUndefined()
   })
 
   it("preserves explicit model seeds when the app default is Auto", async () => {
@@ -1253,6 +1255,24 @@ describe("createSession — default preset auto-apply", () => {
     })
     await setDefaultPreset(preset.id)
     expect((await createSession()).model).toBe(preset.model)
+  })
+
+  it("starts the session on the preset's own provider", async () => {
+    const preset = await createPreset({
+      name: "Gateway preset",
+      content: "Be helpful.",
+      model: "claude-sonnet-4-6",
+      providerId: "gw",
+    })
+    await setDefaultPreset(preset.id)
+    expect(await createSession()).toMatchObject({
+      model: "claude-sonnet-4-6",
+      providerOverride: "gw",
+    })
+    // A provider the caller named is not paired with another one's model.
+    const named = await createSession({ providerOverride: "openai" })
+    expect(named).toMatchObject({ systemPrompt: "Be helpful.", providerOverride: "openai" })
+    expect(named.model).toBeUndefined()
   })
 
   it("copies preset payload onto an empty new session", async () => {

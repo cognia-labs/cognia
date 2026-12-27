@@ -37,7 +37,7 @@ export interface AgentTurnOperationCompletion {
   approvalRunId?: string | null
   usageBooking?: {
     booking: { operationId: string; sessionId: string; runId?: string; projectId?: string }
-    costAuthority: boolean
+    costAuthority?: boolean
     sendOptions: Pick<
       import("@cognia/agent-config-types").SendOptions,
       "model" | "provider" | "turnId"

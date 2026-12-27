@@ -19,7 +19,7 @@ import { isUnpricedUsageRow } from "@/lib/usage/session-analytics"
 import { externalTokenUsageToUsageInfo, extractUsage } from "@/lib/usage/usage-info"
 import type { ExternalAgentTokenUsage } from "@cognia/plugin-contract/types/agent/external-agent"
 import type {
-  SessionUsageRow,
+  SessionUsageRow as ContractSessionUsageRow,
   UsageBasis,
   UsageCostSource,
   UsagePriceSnapshot,
@@ -27,13 +27,28 @@ import type {
   UsageUnitBreakdown,
 } from "@cognia/plugin-contract/lib/db/session-usage"
 export type {
-  SessionUsageRow,
   UsageBasis,
   UsageCostSource,
   UsagePriceSnapshot,
   UsageSurface,
   UsageUnitBreakdown,
 } from "@cognia/plugin-contract/lib/db/session-usage"
+
+/**
+ * Persisted per-turn usage row. Extends the plugin contract with non-indexed
+ * context-window fields (`contextTokens`, `contextWindow`, `autoCompactThreshold`)
+ * so historical growth charts and Companion/cold-load context fallbacks read
+ * true single-step occupancy instead of cumulative billed sums. Non-indexed: no
+ * Dexie version bump, and automatically carried over Companion sync.
+ */
+export interface SessionUsageRow extends ContractSessionUsageRow {
+  /** Active context-window occupancy after this turn (input incl. cache + output). */
+  contextTokens?: number
+  /** Authoritative context-window size reported by the model/runtime for this turn. */
+  contextWindow?: number
+  /** Auto-compaction threshold fraction (0..1] active on this turn, when reported. */
+  autoCompactThreshold?: number
+}
 
 /** Every metered surface, for exhaustive UI filters. */
 export const USAGE_SURFACES: readonly UsageSurface[] = [
@@ -117,6 +132,15 @@ export function externalAgentUsageRow(args: {
     cacheReadTokens: usage.cacheReadInputTokens ?? 0,
     cacheCreationTokens: usage.cacheCreationInputTokens ?? 0,
     reasoningTokens: usage.reasoningTokens,
+    ...(typeof usage.contextInputTokens === "number" && usage.contextInputTokens > 0
+      ? { contextInputTokens: usage.contextInputTokens }
+      : {}),
+    ...(typeof usage.contextTokens === "number" && usage.contextTokens >= 0
+      ? { contextTokens: usage.contextTokens }
+      : {}),
+    ...(typeof usage.contextWindow === "number" && usage.contextWindow > 0
+      ? { contextWindow: usage.contextWindow }
+      : {}),
     costUsd: usage.totalCostUsd ?? 0,
     costKnown,
     costSource: costKnown ? "sdk" : "unknown",
@@ -198,6 +222,33 @@ export function resultUsageRow(args: ResultUsageInput): SessionUsageRow | null {
   // usage (it ended on a refusal before the model answered).
   const usage = extractUsage(result, "accounting") ?? (ledger ? {} : null)
   if (!usage) return null
+  // Window occupancy belongs to the main loop (`main`), never subagent/auxiliary
+  // `accounting_usage` sums.
+  const windowUsage = extractUsage(result, "main") ?? usage
+  const contextInputTokens =
+    typeof windowUsage.contextInputTokens === "number" && windowUsage.contextInputTokens > 0
+      ? windowUsage.contextInputTokens
+      : typeof usage.contextInputTokens === "number" && usage.contextInputTokens > 0
+        ? usage.contextInputTokens
+        : undefined
+  const contextTokens =
+    typeof windowUsage.contextTokens === "number" && windowUsage.contextTokens >= 0
+      ? windowUsage.contextTokens
+      : typeof usage.contextTokens === "number" && usage.contextTokens >= 0
+        ? usage.contextTokens
+        : undefined
+  const contextWindow =
+    typeof windowUsage.contextWindow === "number" && windowUsage.contextWindow > 0
+      ? windowUsage.contextWindow
+      : typeof usage.contextWindow === "number" && usage.contextWindow > 0
+        ? usage.contextWindow
+        : undefined
+  const autoCompactThreshold =
+    typeof windowUsage.autoCompactThreshold === "number" &&
+    windowUsage.autoCompactThreshold > 0 &&
+    windowUsage.autoCompactThreshold <= 1
+      ? windowUsage.autoCompactThreshold
+      : undefined
   const reported = args.costAuthority === false ? undefined : usage.totalCostUsd
   const costUsd = ledger
     ? Math.max(0, ledger.costUsd)
@@ -230,10 +281,10 @@ export function resultUsageRow(args: ResultUsageInput): SessionUsageRow | null {
       typeof usage.reasoningTokens === "number" && usage.reasoningTokens > 0
         ? usage.reasoningTokens
         : undefined,
-    contextInputTokens:
-      typeof usage.contextInputTokens === "number" && usage.contextInputTokens > 0
-        ? usage.contextInputTokens
-        : undefined,
+    contextInputTokens,
+    ...(contextTokens !== undefined ? { contextTokens } : {}),
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
+    ...(autoCompactThreshold !== undefined ? { autoCompactThreshold } : {}),
     surface: "chat",
     // Frozen at write time, here or by the ledger, and never recomputed
     // against a later price table. A ledger figure is known by construction,
@@ -339,10 +390,11 @@ const num = (v: number | undefined): number => (typeof v === "number" && Number.
  * the TTL-split cache writes and server-tool requests are billed separately,
  * so dropping them would under-price the row once it is frozen.
  *
- * A positive cost is the provider's and is kept. A zero is ambiguous: the
- * Claude Agent SDK computes cost itself, so its zero is a real figure
- * (`costAuthority`), while the AI-SDK result adapter emits zero when the
- * provider reported none, and that row is left for the ledger to price.
+ * `costAuthority` says whose figure the cost is (`turnCostAuthority`). A
+ * positive cost is the provider's and is kept, unless the Claude Agent SDK
+ * priced another provider's model as its own (`false`). A zero is a real figure
+ * only from an authority: the AI-SDK result adapter emits zero when the provider
+ * reported none, and that row is left for the ledger to price.
  */
 export function surfaceUsageFromUsageInfo(
   usage: UsageInfo,
@@ -358,7 +410,7 @@ export function surfaceUsageFromUsageInfo(
     cacheCreationTokens: usage.cacheCreationInputTokens,
     cacheCreation5mTokens: usage.cacheCreation5mInputTokens,
     cacheCreation1hTokens: usage.cacheCreation1hInputTokens,
-    costUsd: usage.totalCostUsd,
+    ...(opts.costAuthority !== false ? { costUsd: usage.totalCostUsd } : {}),
     durationMs: usage.durationMs,
     reasoningTokens: usage.reasoningTokens,
     contextInputTokens: usage.contextInputTokens,
@@ -453,7 +505,7 @@ export interface SurfaceTurnAttribution {
   model?: string
   projectId?: string
   runId?: string
-  /** The runtime computes the turn's cost itself (the Claude Agent SDK), so its zero is a figure. */
+  /** See `turnCostAuthority`. */
   costAuthority?: boolean
 }
 
@@ -863,7 +915,7 @@ function aggregate(rows: SessionUsageRow[]): SessionUsageTotals {
     totals.unpricedTurns += unpriced
     const model = r.model ?? "(unknown)"
     const slot = totals.byModel[model] ?? { tokens: 0, costUsd: 0, turns: 0, unpricedTurns: 0 }
-    slot.tokens += r.inputTokens + r.outputTokens + r.cacheReadTokens
+    slot.tokens += r.inputTokens + r.outputTokens + r.cacheReadTokens + r.cacheCreationTokens
     slot.costUsd += r.costUsd
     slot.turns += 1
     slot.unpricedTurns += unpriced

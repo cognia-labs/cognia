@@ -366,7 +366,8 @@ export async function createSession(
     try {
       const def = await getDefaultPreset()
       if (def) {
-        autoApplied = buildAutoApplySessionPatch(def, partial ?? {})
+        const { providerId, ...patch } = buildAutoApplySessionPatch(def, partial ?? {})
+        autoApplied = { ...patch, providerOverride: providerId }
         autoAppliedPresetId = def.id
       }
     } catch (err) {
@@ -383,11 +384,7 @@ export async function createSession(
   const projectId = await resolveScopeProjectId(partial?.projectId, scope)
   scope?.assertActive()
 
-  // App-wide Auto selection and thinking tier are stamped onto the row.
-  // Inherited Auto outranks a model auto-applied by the default preset;
-  // explicit caller seeds still win, and the rest of the preset is retained.
-  //
-  // Stamping is what makes the composer's control able to SHOW the default: a
+  // The app-wide thinking tier is stamped onto the row. Stamping is what makes the composer's control able to SHOW the default: a
   // send-time fallback never reaches the session row, so the chip would read
   // "Auto" while turns quietly ran at another depth. Owning the value also
   // makes editing it an ordinary per-session write instead of a fight with a
@@ -398,29 +395,29 @@ export async function createSession(
   // tier), and the read is best-effort: a settings failure must not stop a
   // conversation from being created.
   let defaultTier: ReturnType<typeof thinkingLevelPatch> | undefined
-  let defaultModel: "auto" | undefined
   const inheritThinking = partial?.thinkingLevel === undefined && partial?.effort === undefined
   if (!isForkedSeed && (partial?.model === undefined || inheritThinking)) {
     try {
       const settings = await getSettings(scope)
-      if (
-        partial?.model === undefined &&
-        settings.autoRouting?.enabled &&
-        settings.autoRouting.defaultSelection === "auto"
-      ) {
-        defaultModel = "auto"
-      } else if (partial?.model === undefined && resolveAppDefaultModel(settings).model) {
-        // A welcome-screen provider choice must outrank the default preset's
-        // model while keeping its prompt and other configuration. Leave the
-        // row unpinned so it continues following the app default on later turns.
+      const appHasDefault =
+        (settings.autoRouting?.enabled && settings.autoRouting.defaultSelection === "auto") ||
+        resolveAppDefaultModel(settings).model !== undefined
+      if (partial?.model === undefined && (appHasDefault || partial?.providerOverride)) {
+        // The app's default, Auto included, outranks the default preset's
+        // model while the rest of the preset is kept, and so does a provider
+        // the caller named. The row stays unpinned: a stamped "auto" would read
+        // as the user's own pick and outrank the conversation's character and a
+        // team member's model.
         autoApplied.model = undefined
-      } else if (partial?.model === undefined && autoApplied.model && !partial?.providerOverride) {
-        const coherent = buildCoherentSessionModelPatch({
+        autoApplied.providerOverride = undefined
+      } else if (partial?.model === undefined && autoApplied.model) {
+        const { model, providerOverride } = buildCoherentSessionModelPatch({
           nextModel: autoApplied.model,
+          nextProvider: autoApplied.providerOverride,
           session: {},
           settings,
         })
-        if (coherent.providerOverride) autoApplied.providerOverride = coherent.providerOverride
+        Object.assign(autoApplied, { model, providerOverride })
       }
       const level = settings.defaultThinkingLevel
       if (inheritThinking && level) defaultTier = thinkingLevelPatch(level)
@@ -481,7 +478,7 @@ export async function createSession(
     projectId,
     title: partial?.title ?? "New chat",
     kind: partial?.kind ?? "direct",
-    model: partial?.model ?? defaultModel ?? autoApplied.model,
+    model: partial?.model ?? autoApplied.model,
     ...(partial?.providerOverride !== undefined
       ? { providerOverride: partial.providerOverride }
       : autoApplied.providerOverride !== undefined

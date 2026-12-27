@@ -320,6 +320,11 @@ export async function deleteWorkflow(id: string): Promise<void> {
     // Swallow — orphan run/event rows are inert (every reader scopes by a
     // live workflow id), so a cleanup failure is non-fatal.
   }
+  if (existing) {
+    const { deleteUnusedHttpCredentials } =
+      await import("@/lib/workflow/credentials/unused-credentials")
+    await deleteUnusedHttpCredentials(existing)
+  }
   if (unsyncError !== undefined) throw unsyncError
 }
 

@@ -308,6 +308,24 @@ describe("resources", () => {
     expect((await getIssueProject(project.id))!.resources).toHaveLength(1)
   })
 
+  it("refuses a repo another project already syncs, in any workspace, and names it", async () => {
+    const owner = await createIssueProject({ projectId: "w1", name: "Owner", resources: [REPO] })
+    const other = await createIssueProject({ projectId: "w2", name: "Other" })
+    const again = { ...REPO, repoFullName: REPO.repoFullName.toUpperCase(), addedAt: 2 }
+    await expect(addIssueProjectResource(other.id, again)).rejects.toMatchObject({
+      name: "RemoteContainerOwnedError",
+      owner: { id: owner.id, projectId: "w1", name: "Owner" },
+    })
+    await expect(
+      createIssueProject({ projectId: "w2", name: "Third", resources: [again] })
+    ).rejects.toThrow(/already syncs/)
+    expect((await getIssueProject(other.id))!.resources).toEqual([])
+    // Once the owner lets go, it can move.
+    await removeIssueProjectResource(owner.id, REPO)
+    await addIssueProjectResource(other.id, again)
+    expect((await getIssueProject(other.id))!.resources).toEqual([again])
+  })
+
   it("does not confuse a repo with a directory", async () => {
     const project = await createIssueProject({ projectId: "w1", name: "X" })
     await addIssueProjectResource(project.id, REPO)

@@ -32,6 +32,8 @@ import {
   diffVariantOwnFields,
   materializeVariantProfile,
 } from "@cognia/agent-config-types/agent-variant"
+import { completeAgentModelPatch } from "@cognia/agent-config-types/agent-models"
+import { isRoutedChoice } from "@cognia/provider-routing/alias-resolver"
 import { loggers } from "@cognia/logging"
 import { newRowId } from "./row-id"
 
@@ -303,6 +305,19 @@ export async function createCharacterVariant(baseId: string, name: string): Prom
   return variant
 }
 
+/** A patch from a writer that knows only `model`, with what else that model decides. */
+async function withAgentModelRule(
+  agent: Character,
+  patch: Partial<Character>
+): Promise<Partial<Character>> {
+  if (!("model" in patch) || "modelRouting" in patch) return patch
+  const settings = (await getDb().settings.get("singleton")) ?? {}
+  // A role that never had a provider keeps none, and its turns look for one.
+  return completeAgentModelPatch(agent, patch, (choice) =>
+    isRoutedChoice(choice, settings) ? undefined : choice.providerId
+  )
+}
+
 /**
  * Save an edit to a variant. The patch is applied to the variant's effective
  * agent, and the variant then owns exactly the profile fields that differ
@@ -319,7 +334,7 @@ async function saveVariantEdit(row: Character, patch: Partial<Character>): Promi
     )
   }
   const effective = await resolveVariantChain(row, new Set([row.id]))
-  const edited = { ...effective, ...patch } as Character
+  const edited = { ...effective, ...(await withAgentModelRule(effective, patch)) } as Character
   const next = {
     ...rowFieldsOf(row),
     ...rowFieldsOf(patch),
@@ -457,7 +472,9 @@ export async function updateCharacter(
     await saveVariantEdit(existing, patch)
     return
   }
-  await getDb().characters.update(id, { ...patch, updatedAt: Date.now() })
+  if (!existing) return
+  const fields = await withAgentModelRule(existing, patch)
+  await getDb().characters.update(id, { ...fields, updatedAt: Date.now() })
 }
 
 export async function deleteCharacter(id: string): Promise<void> {

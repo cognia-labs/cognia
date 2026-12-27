@@ -2722,12 +2722,22 @@ const DB_REOPEN_RETRY_DELAYS_MS = [50, 150, 400, 1000] as const
  * every call — after a yield the cached instance is gone entirely, and after a
  * plugin bump the surviving one is mid-reopen. Only this error class is
  * retried; everything else propagates untouched.
+ *
+ * An account switch closes the connection the same way. The operation was meant
+ * for the account it started in, so once another database is active it ends
+ * with `DatabaseScopeChangedError` and is not issued again.
  */
 export function withDbReopenRetry<T>(
   op: () => Promise<T>,
-  delaysMs: readonly number[] = DB_REOPEN_RETRY_DELAYS_MS
+  delaysMs: readonly number[] = DB_REOPEN_RETRY_DELAYS_MS,
+  options: {
+    /** `op` handles a switch itself: it reads the new account, or refuses in its own words. */
+    acrossAccounts?: boolean
+  } = {}
 ): Promise<T> {
-  return retryDbOperation(op, delaysMs)
+  return retryDbOperation(op, delaysMs, {
+    ...(options.acrossAccounts ? {} : { databaseName: activeDatabaseName() }),
+  })
 }
 
 /**
@@ -2737,13 +2747,13 @@ export function withDbReopenRetry<T>(
  * Never replay a write on AbortError.
  */
 export function withDbReadRetry<T>(read: () => Promise<T>): Promise<T> {
-  return retryDbOperation(read, DB_REOPEN_RETRY_DELAYS_MS, captureDatabaseScope())
+  return retryDbOperation(read, DB_REOPEN_RETRY_DELAYS_MS, { readScope: captureDatabaseScope() })
 }
 
 async function retryDbOperation<T>(
   op: () => Promise<T>,
   delaysMs: readonly number[],
-  readScope?: DatabaseScopeSnapshot
+  { databaseName, readScope }: { databaseName?: string; readScope?: DatabaseScopeSnapshot }
 ): Promise<T> {
   for (let attempt = 0; ; attempt += 1) {
     readScope?.assertActive()
@@ -2758,6 +2768,9 @@ async function retryDbOperation<T>(
         err.name === "AbortError"
       if (attempt >= delaysMs.length || (!abortedRead && !isDbReopenError(err))) throw err
       await new Promise((resolve) => setTimeout(resolve, delaysMs[attempt]))
+      if (databaseName !== undefined && activeDatabaseName() !== databaseName) {
+        throw new DatabaseScopeChangedError(databaseName, activeDatabaseName())
+      }
     }
   }
 }
@@ -3022,10 +3035,14 @@ export function whenSeeded(): Promise<void> {
   _seedPromise = (async () => {
     try {
       const { seedBuiltIns } = await import("./seed")
-      await withDbReopenRetry(() => {
-        if (_db !== seedTarget) return Promise.resolve()
-        return seedBuiltIns()
-      })
+      await withDbReopenRetry(
+        () => {
+          if (_db !== seedTarget) return Promise.resolve()
+          return seedBuiltIns()
+        },
+        undefined,
+        { acrossAccounts: true }
+      )
     } catch (err) {
       // DatabaseClosedError fires when the db is deleted or switched out from
       // under this attempt. The selected database will start its own seed.

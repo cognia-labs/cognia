@@ -183,122 +183,153 @@ export async function createIssue(input: CreateIssueInput): Promise<Issue> {
   return (await createIssueWithResult(input)).issue
 }
 
+/** Next free `order` per project and status, once a batch has looked it up. */
+type ColumnTails = Map<string, number>
+
+function creationTables(db: ReturnType<typeof getDb>) {
+  return [db.issues, db.issueEvents, db.issueCounters, db.issueProjects, db.issueCycles]
+}
+
 /** The same atomic create, with its deduplication result for import reconciliation. */
 export async function createIssueWithResult(
   input: CreateIssueInput
 ): Promise<{ issue: Issue; created: boolean }> {
   const db = getDb()
+  return db.transaction("rw", creationTables(db), () => insertIssue(input, new Map()))
+}
+
+/**
+ * Create several issues in one transaction, reading the end of each column
+ * once. `work` may catch what `create` throws and go on: a refused issue is
+ * refused before anything is written for it.
+ */
+export async function createIssueBatch<T>(
+  work: (create: typeof createIssueWithResult) => Promise<T>
+): Promise<T> {
+  const db = getDb()
+  const tails: ColumnTails = new Map()
+  return db.transaction("rw", creationTables(db), () => work((input) => insertIssue(input, tails)))
+}
+
+/** Runs inside a transaction over `creationTables`. */
+async function insertIssue(
+  input: CreateIssueInput,
+  tails: ColumnTails
+): Promise<{ issue: Issue; created: boolean }> {
+  const db = getDb()
+  // Read before the first refusal: a transaction that has asked for nothing yet
+  // is committed while the caller handles the error.
+  const project = await db.issueProjects.get(input.issueProjectId)
   const title = input.title.trim()
   if (!title) throw new Error("Issue title is required")
   if (input.stage !== undefined && !isIssueStage(input.stage)) {
     throw new Error(`Stage must be an integer from 1 to ${ISSUE_STAGE_MAX}`)
   }
 
-  return db.transaction(
-    "rw",
-    [db.issues, db.issueEvents, db.issueCounters, db.issueProjects, db.issueCycles],
-    async () => {
-      const project = await db.issueProjects.get(input.issueProjectId)
-      if (!project) throw new Error(`Unknown issue project: ${input.issueProjectId}`)
-      // The workspace and the container arrive as two independent inputs, so
-      // nothing but this check stops them disagreeing. A row whose `projectId`
-      // is not the container's workspace is invisible on both boards: the
-      // console lists by workspace and the rail filters by container, and no
-      // single workspace satisfies both. Agent tools take the container id
-      // straight from a model, which is exactly how a stale id gets here.
-      if (project.projectId !== input.projectId) {
-        throw new Error(
-          `Issue project ${input.issueProjectId} belongs to workspace ${project.projectId}, not ${input.projectId}`
-        )
-      }
+  if (!project) throw new Error(`Unknown issue project: ${input.issueProjectId}`)
+  // The workspace and the container arrive as two independent inputs, so
+  // nothing but this check stops them disagreeing. A row whose `projectId`
+  // is not the container's workspace is invisible on both boards: the
+  // console lists by workspace and the rail filters by container, and no
+  // single workspace satisfies both. Agent tools take the container id
+  // straight from a model, which is exactly how a stale id gets here.
+  if (project.projectId !== input.projectId) {
+    throw new Error(
+      `Issue project ${input.issueProjectId} belongs to workspace ${project.projectId}, not ${input.projectId}`
+    )
+  }
 
-      // The same checks `setIssueParent` and `addIssueBlocker` make later: a
-      // relation to a row that does not exist, or lives in another workspace,
-      // is a dangling link no board can draw.
-      const related = [
-        ...(input.parentId ? [{ id: input.parentId, role: "Parent" }] : []),
-        ...[...new Set(input.blockedBy ?? [])].map((id) => ({ id, role: "Blocker" })),
-      ]
-      for (const relation of related) {
-        const other = await db.issues.get(relation.id)
-        if (!other) throw new Error(`Unknown issue: ${relation.id}`)
-        if (other.projectId !== input.projectId) {
-          throw new Error(`${relation.role} must be in the same workspace`)
-        }
-      }
-
-      if (input.cycleId) {
-        const cycle = await db.issueCycles.get(input.cycleId)
-        if (!cycle) throw new Error(`Unknown cycle: ${input.cycleId}`)
-        assertCycleHolds(cycle, input)
-      }
-
-      const status = input.status ?? "backlog"
-      // IndexedDB serializes these read/write transactions across tabs too.
-      // Check before allocating a number or recording a second creation event.
-      for (const ref of input.externalRefs ?? []) {
-        const existing = await db.issues.where("externalKeys").equals(externalKeyOf(ref)).first()
-        if (existing) return { issue: existing, created: false }
-      }
-      const number = await allocateIssueNumber(input.issueProjectId, project.key)
-      const now = Date.now()
-
-      const siblings = await db.issues
-        .where("issueProjectId")
-        .equals(input.issueProjectId)
-        .filter((row) => row.status === status)
-        .toArray()
-      const order = siblings.reduce((max, row) => Math.max(max, row.order + 1), 0)
-
-      let row: Issue = {
-        id: newIssueId(),
-        identifier: formatIssueIdentifier(project.key, number),
-        number,
-        projectId: input.projectId,
-        issueProjectId: input.issueProjectId,
-        title,
-        ...(input.description ? { description: input.description } : {}),
-        status,
-        statusCategory: statusCategoryOf(status),
-        priority: input.priority ?? "none",
-        createdBy: input.createdBy,
-        labelIds: input.labelIds ?? [],
-        order,
-        ...(input.githubRef ? { githubRef: input.githubRef } : {}),
-        ...(input.origin ? { origin: input.origin } : {}),
-        ...(input.parentId ? { parentId: input.parentId } : {}),
-        blockedBy: [...new Set(input.blockedBy ?? [])],
-        ...(input.dueDate !== undefined ? { dueDate: input.dueDate } : {}),
-        ...(input.estimate !== undefined ? { estimate: input.estimate } : {}),
-        ...(input.stage !== undefined ? { stage: input.stage } : {}),
-        ...(input.triage ? { triage: input.triage } : {}),
-        ...(input.cycleId ? { cycleId: input.cycleId } : {}),
-        externalRefs: [],
-        externalKeys: [],
-        createdAt: now,
-        updatedAt: now,
-      }
-      row = withAssignee(row, input.assignee ?? null)
-      row = withExternalRefs(row, [
-        ...(input.githubRef ? [githubExternalRef(input.githubRef)] : []),
-        ...(input.externalRefs ?? []),
-      ])
-      if (row.parentId === row.id) delete row.parentId
-
-      await db.issues.add(row)
-      await appendIssueEvent({
-        issueId: row.id,
-        payload: { kind: "created", by: input.createdBy },
-      })
-      if (input.assignee) {
-        await appendIssueEvent({
-          issueId: row.id,
-          payload: { kind: "assigned", to: input.assignee, by: input.createdBy },
-        })
-      }
-      return { issue: row, created: true }
+  // The same checks `setIssueParent` and `addIssueBlocker` make later: a
+  // relation to a row that does not exist, or lives in another workspace,
+  // is a dangling link no board can draw.
+  const related = [
+    ...(input.parentId ? [{ id: input.parentId, role: "Parent" }] : []),
+    ...[...new Set(input.blockedBy ?? [])].map((id) => ({ id, role: "Blocker" })),
+  ]
+  for (const relation of related) {
+    const other = await db.issues.get(relation.id)
+    if (!other) throw new Error(`Unknown issue: ${relation.id}`)
+    if (other.projectId !== input.projectId) {
+      throw new Error(`${relation.role} must be in the same workspace`)
     }
-  )
+  }
+
+  if (input.cycleId) {
+    const cycle = await db.issueCycles.get(input.cycleId)
+    if (!cycle) throw new Error(`Unknown cycle: ${input.cycleId}`)
+    assertCycleHolds(cycle, input)
+  }
+
+  const status = input.status ?? "backlog"
+  // IndexedDB serializes these read/write transactions across tabs too.
+  // Check before allocating a number or recording a second creation event.
+  for (const ref of input.externalRefs ?? []) {
+    const existing = await db.issues.where("externalKeys").equals(externalKeyOf(ref)).first()
+    if (existing) return { issue: existing, created: false }
+  }
+  const number = await allocateIssueNumber(input.issueProjectId, project.key)
+  const now = Date.now()
+
+  const column = JSON.stringify([input.issueProjectId, status])
+  let order = tails.get(column)
+  if (order === undefined) {
+    order = 0
+    await db.issues
+      .where("[issueProjectId+status]")
+      .equals([input.issueProjectId, status])
+      .each((row) => {
+        order = Math.max(order!, row.order + 1)
+      })
+  }
+  tails.set(column, order + 1)
+
+  let row: Issue = {
+    id: newIssueId(),
+    identifier: formatIssueIdentifier(project.key, number),
+    number,
+    projectId: input.projectId,
+    issueProjectId: input.issueProjectId,
+    title,
+    ...(input.description ? { description: input.description } : {}),
+    status,
+    statusCategory: statusCategoryOf(status),
+    priority: input.priority ?? "none",
+    createdBy: input.createdBy,
+    labelIds: input.labelIds ?? [],
+    order,
+    ...(input.githubRef ? { githubRef: input.githubRef } : {}),
+    ...(input.origin ? { origin: input.origin } : {}),
+    ...(input.parentId ? { parentId: input.parentId } : {}),
+    blockedBy: [...new Set(input.blockedBy ?? [])],
+    ...(input.dueDate !== undefined ? { dueDate: input.dueDate } : {}),
+    ...(input.estimate !== undefined ? { estimate: input.estimate } : {}),
+    ...(input.stage !== undefined ? { stage: input.stage } : {}),
+    ...(input.triage ? { triage: input.triage } : {}),
+    ...(input.cycleId ? { cycleId: input.cycleId } : {}),
+    externalRefs: [],
+    externalKeys: [],
+    createdAt: now,
+    updatedAt: now,
+  }
+  row = withAssignee(row, input.assignee ?? null)
+  row = withExternalRefs(row, [
+    ...(input.githubRef ? [githubExternalRef(input.githubRef)] : []),
+    ...(input.externalRefs ?? []),
+  ])
+  if (row.parentId === row.id) delete row.parentId
+
+  await db.issues.add(row)
+  await appendIssueEvent({
+    issueId: row.id,
+    payload: { kind: "created", by: input.createdBy },
+  })
+  if (input.assignee) {
+    await appendIssueEvent({
+      issueId: row.id,
+      payload: { kind: "assigned", to: input.assignee, by: input.createdBy },
+    })
+  }
+  return { issue: row, created: true }
 }
 
 export async function getIssue(id: string): Promise<Issue | undefined> {
@@ -366,6 +397,19 @@ export interface MoveIssueInput {
    * `acceptance-required`. Omitted by a live view.
    */
   seenHold?: IssueCompletionHoldRef | null
+  /**
+   * Manual-order writes that give the issue its place in the new column. They
+   * land in the same transaction as the status, or not at all when the move is
+   * refused, so a board never shows the card in the new column at the wrong
+   * place.
+   */
+  placement?: readonly IssueOrderChange[]
+}
+
+/** One manual-order write, as `reorderIssueColumn` produces them. */
+export interface IssueOrderChange {
+  sourceId: string
+  order: number
 }
 
 function overrideReasonOf(raw: string | undefined): string | undefined {
@@ -408,14 +452,25 @@ export async function moveIssue(input: MoveIssueInput): Promise<IssueMoveError |
       return "acceptance-required"
     }
 
-    if (existing.status === input.to) return null
-
     const now = Date.now()
+    const placement = input.placement ?? []
+    await writeIssueOrders(
+      placement.filter((change) => change.sourceId !== input.id),
+      now
+    )
+    const order = placement.find((change) => change.sourceId === input.id)?.order ?? existing.order
+
+    if (existing.status === input.to) {
+      if (order !== existing.order) await db.issues.put({ ...existing, order, updatedAt: now })
+      return null
+    }
+
     const timestamps = statusTimestampPatch(input.to, now, existing)
     const next: Issue = {
       ...existing,
       status: input.to,
       statusCategory: statusCategoryOf(input.to),
+      order,
       updatedAt: now,
     }
     for (const key of ["startedAt", "completedAt", "canceledAt"] as const) {
@@ -584,23 +639,27 @@ export async function acceptIssueCompletionHold(
 
 /** Persist a manual reorder produced by `reorderIssueColumn`. */
 export async function reorderIssues(
-  changes: ReadonlyArray<{ sourceId: string; order: number }>,
+  changes: readonly IssueOrderChange[],
   now = Date.now()
 ): Promise<void> {
   if (changes.length === 0) return
   const db = getDb()
-  await db.transaction("rw", db.issues, async () => {
-    for (const change of changes) {
-      const row = await db.issues.get(change.sourceId)
-      if (!row || row.order === change.order) continue
-      // A reorder is a change to the row like any other, so `updatedAt` moves
-      // with it: a paired phone pulls the rows whose `updatedAt` passed its
-      // cursor (`lib/sync/desktop-sync-source.ts`), and a reorder that left it
-      // alone never reached the phone. No trail entry: position is not part of
-      // an issue's history.
-      await db.issues.put({ ...row, order: change.order, updatedAt: now })
-    }
-  })
+  await db.transaction("rw", db.issues, () => writeIssueOrders(changes, now))
+}
+
+/** Runs inside a transaction over `issues`. */
+async function writeIssueOrders(changes: readonly IssueOrderChange[], now: number): Promise<void> {
+  const db = getDb()
+  for (const change of changes) {
+    const row = await db.issues.get(change.sourceId)
+    if (!row || row.order === change.order) continue
+    // A reorder is a change to the row like any other, so `updatedAt` moves
+    // with it: a paired phone pulls the rows whose `updatedAt` passed its
+    // cursor (`lib/sync/desktop-sync-source.ts`), and a reorder that left it
+    // alone never reached the phone. No trail entry: position is not part of
+    // an issue's history.
+    await db.issues.put({ ...row, order: change.order, updatedAt: now })
+  }
 }
 
 export interface IssueUpdatePatch {
@@ -609,16 +668,22 @@ export interface IssueUpdatePatch {
   priority?: IssuePriority
 }
 
-/** Field edits. Each changed field appends its own event. */
+/**
+ * Field edits. Each changed field appends its own event.
+ *
+ * Like every setter below, answers whether the issue was there to edit, as read
+ * inside the write's own transaction: `false` means nothing was written because
+ * the row is gone, and a value it already held still answers `true`.
+ */
 export async function updateIssue(
   id: string,
   patch: IssueUpdatePatch,
   by: IssueActor
-): Promise<void> {
+): Promise<boolean> {
   const db = getDb()
-  await db.transaction("rw", acceptanceScopeTables(db), async () => {
+  return db.transaction("rw", acceptanceScopeTables(db), async () => {
     const existing = await db.issues.get(id)
-    if (!existing) return
+    if (!existing) return false
 
     const now = Date.now()
     const next: Issue = { ...existing, updatedAt: now }
@@ -663,6 +728,7 @@ export async function updateIssue(
       ? await applyAcceptanceOpinion(next, { source: "requirement", by, now })
       : null
     await db.issues.put(scoped ?? next)
+    return true
   })
 }
 
@@ -671,11 +737,11 @@ export async function setIssueAssignee(
   id: string,
   assignee: IssueActor | null,
   by: IssueActor
-): Promise<void> {
+): Promise<boolean> {
   const db = getDb()
-  await db.transaction("rw", db.issues, db.issueEvents, async () => {
+  return db.transaction("rw", db.issues, db.issueEvents, async () => {
     const existing = await db.issues.get(id)
-    if (!existing) return
+    if (!existing) return false
 
     const now = Date.now()
     const previous = existing.assignee ?? null
@@ -698,14 +764,16 @@ export async function setIssueAssignee(
         payload: { kind: "unassigned", from: previous, by },
       })
     }
+    return true
   })
 }
 
-export async function addIssueLabel(id: string, labelId: string, by: IssueActor): Promise<void> {
+export async function addIssueLabel(id: string, labelId: string, by: IssueActor): Promise<boolean> {
   const db = getDb()
-  await db.transaction("rw", db.issues, db.issueEvents, async () => {
+  return db.transaction("rw", db.issues, db.issueEvents, async () => {
     const existing = await db.issues.get(id)
-    if (!existing || existing.labelIds.includes(labelId)) return
+    if (!existing) return false
+    if (existing.labelIds.includes(labelId)) return true
     const now = Date.now()
     await db.issues.put({
       ...existing,
@@ -716,14 +784,20 @@ export async function addIssueLabel(id: string, labelId: string, by: IssueActor)
       issueId: id,
       payload: { kind: "label_added", labelId, by },
     })
+    return true
   })
 }
 
-export async function removeIssueLabel(id: string, labelId: string, by: IssueActor): Promise<void> {
+export async function removeIssueLabel(
+  id: string,
+  labelId: string,
+  by: IssueActor
+): Promise<boolean> {
   const db = getDb()
-  await db.transaction("rw", db.issues, db.issueEvents, async () => {
+  return db.transaction("rw", db.issues, db.issueEvents, async () => {
     const existing = await db.issues.get(id)
-    if (!existing || !existing.labelIds.includes(labelId)) return
+    if (!existing) return false
+    if (!existing.labelIds.includes(labelId)) return true
     const now = Date.now()
     await db.issues.put({
       ...existing,
@@ -734,6 +808,7 @@ export async function removeIssueLabel(id: string, labelId: string, by: IssueAct
       issueId: id,
       payload: { kind: "label_removed", labelId, by },
     })
+    return true
   })
 }
 
@@ -742,13 +817,13 @@ export async function removeIssueLabel(id: string, labelId: string, by: IssueAct
  * A person's comment on work they were asked to accept, or accepted, voids
  * that acceptance (`issue-acceptance-scope.ts`).
  */
-export async function addIssueComment(id: string, body: string, by: IssueActor): Promise<void> {
+export async function addIssueComment(id: string, body: string, by: IssueActor): Promise<boolean> {
   const text = body.trim()
-  if (!text) return
+  if (!text) return true
   const db = getDb()
-  await db.transaction("rw", acceptanceScopeTables(db), async () => {
+  return db.transaction("rw", acceptanceScopeTables(db), async () => {
     const existing = await db.issues.get(id)
-    if (!existing) return
+    if (!existing) return false
     const now = Date.now()
     await appendIssueEvent({
       issueId: id,
@@ -756,6 +831,7 @@ export async function addIssueComment(id: string, body: string, by: IssueActor):
     })
     const scoped = await applyAcceptanceOpinion(existing, { source: "comment", by, now })
     await db.issues.put(scoped ?? { ...existing, updatedAt: now })
+    return true
   })
 }
 
@@ -769,9 +845,9 @@ export async function moveIssueToProject(
   id: string,
   issueProjectId: string,
   by: IssueActor
-): Promise<void> {
+): Promise<boolean> {
   const db = getDb()
-  await db.transaction(
+  return db.transaction(
     "rw",
     db.issues,
     db.issueEvents,
@@ -779,7 +855,8 @@ export async function moveIssueToProject(
     db.issueCycles,
     async () => {
       const existing = await db.issues.get(id)
-      if (!existing || existing.issueProjectId === issueProjectId) return
+      if (!existing) return false
+      if (existing.issueProjectId === issueProjectId) return true
       const target = await db.issueProjects.get(issueProjectId)
       if (!target) throw new Error(`Unknown issue project: ${issueProjectId}`)
       // Same invariant as `createIssue`, and the only place a move could break
@@ -818,6 +895,7 @@ export async function moveIssueToProject(
           payload: { kind: "cycle_changed", from: existing.cycleId, by },
         })
       }
+      return true
     }
   )
 }
@@ -864,9 +942,10 @@ export async function linkIssueToGithub(
  * whose engine is still accepting counts): the run is cancelled first, so no
  * engine keeps working on an issue that no longer exists.
  */
-export async function deleteIssue(id: string): Promise<void> {
+export async function deleteIssue(id: string): Promise<boolean> {
   const db = getDb()
   let departure: ChildDeparture | undefined
+  let existed = false
   await db.transaction(
     "rw",
     db.issues,
@@ -876,6 +955,7 @@ export async function deleteIssue(id: string): Promise<void> {
     async () => {
       await assertNoActiveIssueRuns([id])
       const row = await db.issues.get(id)
+      existed = row !== undefined
       departure = row?.parentId
         ? {
             parentId: row.parentId,
@@ -919,6 +999,7 @@ export async function deleteIssue(id: string): Promise<void> {
   // transaction cannot, so they go after the commit.
   cascadeIssueWakeups([id])
   if (departure) recheckParentsAfterDeparture([departure])
+  return existed
 }
 
 /**
@@ -943,13 +1024,13 @@ export async function setIssueParent(
   id: string,
   parentId: string | null,
   by: IssueActor
-): Promise<void> {
+): Promise<boolean> {
   const db = getDb()
-  await db.transaction("rw", db.issues, db.issueEvents, async () => {
+  return db.transaction("rw", db.issues, db.issueEvents, async () => {
     const existing = await db.issues.get(id)
-    if (!existing) return
+    if (!existing) return false
     const from = existing.parentId
-    if ((parentId ?? undefined) === from) return
+    if ((parentId ?? undefined) === from) return true
     if (parentId !== null) {
       if (parentId === id) throw new Error("An issue cannot be its own parent")
       const parent = await db.issues.get(parentId)
@@ -981,6 +1062,7 @@ export async function setIssueParent(
         by,
       },
     })
+    return true
   })
 }
 
@@ -988,14 +1070,14 @@ export async function addIssueBlocker(
   id: string,
   blockerId: string,
   by: IssueActor
-): Promise<void> {
+): Promise<boolean> {
   if (id === blockerId) throw new Error("An issue cannot block itself")
   const db = getDb()
-  await db.transaction("rw", db.issues, db.issueEvents, async () => {
+  return db.transaction("rw", db.issues, db.issueEvents, async () => {
     const existing = await db.issues.get(id)
-    if (!existing) return
+    if (!existing) return false
     const current = existing.blockedBy ?? []
-    if (current.includes(blockerId)) return
+    if (current.includes(blockerId)) return true
     const blocker = await db.issues.get(blockerId)
     if (!blocker) throw new Error(`Unknown issue: ${blockerId}`)
     if (blocker.projectId !== existing.projectId) {
@@ -1015,6 +1097,7 @@ export async function addIssueBlocker(
     }
     await db.issues.put({ ...existing, blockedBy: [...current, blockerId], updatedAt: Date.now() })
     await appendIssueEvent({ issueId: id, payload: { kind: "blocker_added", blockerId, by } })
+    return true
   })
 }
 
@@ -1022,18 +1105,20 @@ export async function removeIssueBlocker(
   id: string,
   blockerId: string,
   by: IssueActor
-): Promise<void> {
+): Promise<boolean> {
   const db = getDb()
-  await db.transaction("rw", db.issues, db.issueEvents, async () => {
+  return db.transaction("rw", db.issues, db.issueEvents, async () => {
     const existing = await db.issues.get(id)
-    const current = existing?.blockedBy ?? []
-    if (!existing || !current.includes(blockerId)) return
+    if (!existing) return false
+    const current = existing.blockedBy ?? []
+    if (!current.includes(blockerId)) return true
     await db.issues.put({
       ...existing,
       blockedBy: current.filter((candidate) => candidate !== blockerId),
       updatedAt: Date.now(),
     })
     await appendIssueEvent({ issueId: id, payload: { kind: "blocker_removed", blockerId, by } })
+    return true
   })
 }
 
@@ -1042,13 +1127,13 @@ export async function setIssueDueDate(
   id: string,
   dueDate: number | null,
   by: IssueActor
-): Promise<void> {
+): Promise<boolean> {
   const db = getDb()
-  await db.transaction("rw", db.issues, db.issueEvents, async () => {
+  return db.transaction("rw", db.issues, db.issueEvents, async () => {
     const existing = await db.issues.get(id)
-    if (!existing) return
+    if (!existing) return false
     const from = existing.dueDate
-    if ((dueDate ?? undefined) === from) return
+    if ((dueDate ?? undefined) === from) return true
     const next: Issue = { ...existing, updatedAt: Date.now() }
     if (dueDate === null) delete next.dueDate
     else next.dueDate = dueDate
@@ -1062,6 +1147,7 @@ export async function setIssueDueDate(
         by,
       },
     })
+    return true
   })
 }
 
@@ -1070,16 +1156,16 @@ export async function setIssueEstimate(
   id: string,
   estimate: number | null,
   by: IssueActor
-): Promise<void> {
+): Promise<boolean> {
   if (estimate !== null && (!Number.isFinite(estimate) || estimate < 0)) {
     throw new Error("Estimate must be a non-negative number")
   }
   const db = getDb()
-  await db.transaction("rw", db.issues, db.issueEvents, async () => {
+  return db.transaction("rw", db.issues, db.issueEvents, async () => {
     const existing = await db.issues.get(id)
-    if (!existing) return
+    if (!existing) return false
     const from = existing.estimate
-    if ((estimate ?? undefined) === from) return
+    if ((estimate ?? undefined) === from) return true
     const next: Issue = { ...existing, updatedAt: Date.now() }
     if (estimate === null) delete next.estimate
     else next.estimate = estimate
@@ -1093,6 +1179,7 @@ export async function setIssueEstimate(
         by,
       },
     })
+    return true
   })
 }
 
@@ -1105,16 +1192,16 @@ export async function setIssueStage(
   id: string,
   stage: number | null,
   by: IssueActor
-): Promise<void> {
+): Promise<boolean> {
   if (stage !== null && !isIssueStage(stage)) {
     throw new Error(`Stage must be an integer from 1 to ${ISSUE_STAGE_MAX}`)
   }
   const db = getDb()
-  await db.transaction("rw", db.issues, db.issueEvents, async () => {
+  return db.transaction("rw", db.issues, db.issueEvents, async () => {
     const existing = await db.issues.get(id)
-    if (!existing) return
+    if (!existing) return false
     const from = existing.stage
-    if ((stage ?? undefined) === from) return
+    if ((stage ?? undefined) === from) return true
     const next: Issue = { ...existing, updatedAt: Date.now() }
     if (stage === null) delete next.stage
     else next.stage = stage
@@ -1128,6 +1215,7 @@ export async function setIssueStage(
         by,
       },
     })
+    return true
   })
 }
 
@@ -1139,13 +1227,13 @@ export async function setIssueTriage(
   id: string,
   triage: IssueTriageState | null,
   by: IssueActor
-): Promise<void> {
+): Promise<boolean> {
   const db = getDb()
-  await db.transaction("rw", db.issues, db.issueEvents, async () => {
+  return db.transaction("rw", db.issues, db.issueEvents, async () => {
     const existing = await db.issues.get(id)
-    if (!existing) return
+    if (!existing) return false
     const from = existing.triage
-    if ((triage ?? undefined) === from) return
+    if ((triage ?? undefined) === from) return true
     const next: Issue = { ...existing, updatedAt: Date.now() }
     if (triage === null) delete next.triage
     else next.triage = triage
@@ -1159,6 +1247,7 @@ export async function setIssueTriage(
         by,
       },
     })
+    return true
   })
 }
 
@@ -1170,13 +1259,13 @@ export async function setIssueCycle(
   id: string,
   cycleId: string | null,
   by: IssueActor
-): Promise<void> {
+): Promise<boolean> {
   const db = getDb()
-  await db.transaction("rw", db.issues, db.issueEvents, db.issueCycles, async () => {
+  return db.transaction("rw", db.issues, db.issueEvents, db.issueCycles, async () => {
     const existing = await db.issues.get(id)
-    if (!existing) return
+    if (!existing) return false
     const from = existing.cycleId
-    if ((cycleId ?? undefined) === from) return
+    if ((cycleId ?? undefined) === from) return true
     if (cycleId !== null) {
       const cycle = await db.issueCycles.get(cycleId)
       if (!cycle) throw new Error(`Unknown cycle: ${cycleId}`)
@@ -1195,6 +1284,7 @@ export async function setIssueCycle(
         by,
       },
     })
+    return true
   })
 }
 
@@ -1207,11 +1297,11 @@ export async function linkIssueExternal(
   id: string,
   ref: IssueExternalRef,
   by: IssueActor
-): Promise<void> {
+): Promise<boolean> {
   const db = getDb()
-  await db.transaction("rw", db.issues, db.issueEvents, async () => {
+  return db.transaction("rw", db.issues, db.issueEvents, async () => {
     const existing = await db.issues.get(id)
-    if (!existing) return
+    if (!existing) return false
     const key = externalKeyOf(ref)
     const already = (existing.externalKeys ?? []).includes(key)
     await db.issues.put(
@@ -1223,6 +1313,7 @@ export async function linkIssueExternal(
     if (!already) {
       await appendIssueEvent({ issueId: id, payload: { kind: "external_linked", ref, by } })
     }
+    return true
   })
 }
 
@@ -1236,12 +1327,15 @@ async function recordPullRequestObservation<V extends string>(
   id: string,
   externalId: string,
   metaKey: "prState" | "ciState",
-  value: V,
+  value: V | undefined,
   isValue: (raw: unknown) => raw is V,
   entry: (
     ref: Pick<IssueExternalRef, "provider" | "externalId" | "url" | "label">,
+    to: V,
     from?: V
-  ) => IssueEventPayload
+  ) => IssueEventPayload,
+  /** The commit `value` was read from; a different one voids what was recorded. */
+  head?: string
 ): Promise<boolean> {
   const db = getDb()
   return db.transaction("rw", db.issues, db.issueEvents, async () => {
@@ -1250,10 +1344,20 @@ async function recordPullRequestObservation<V extends string>(
     const key = externalKeyOf({ provider: "github-pr", externalId })
     const ref = (existing.externalRefs ?? []).find((candidate) => externalKeyOf(candidate) === key)
     if (!ref) return false
-    const observed = ref.meta?.[metaKey]
+    const meta = { ...(ref.meta ?? {}) }
+    // A value recorded before its head was known cannot vouch for this one.
+    const headMoved =
+      head !== undefined &&
+      meta.headSha !== head &&
+      (meta.headSha !== undefined || value === undefined)
+    if (headMoved) delete meta[metaKey]
+    const observed = meta[metaKey]
     const from = isValue(observed) ? observed : undefined
-    if (from === value) return false
-    const next: IssueExternalRef = { ...ref, meta: { ...(ref.meta ?? {}), [metaKey]: value } }
+    const to = value === from ? undefined : value
+    if (to === undefined && (head === undefined || meta.headSha === head)) return false
+    if (head !== undefined) meta.headSha = head
+    if (value !== undefined) meta[metaKey] = value
+    const next: IssueExternalRef = { ...ref, meta }
     await db.issues.put(
       withExternalRefs(
         { ...existing, updatedAt: Date.now() },
@@ -1262,6 +1366,7 @@ async function recordPullRequestObservation<V extends string>(
         )
       )
     )
+    if (to === undefined) return false
     await appendIssueEvent({
       issueId: id,
       payload: entry(
@@ -1271,6 +1376,7 @@ async function recordPullRequestObservation<V extends string>(
           ...(ref.url ? { url: ref.url } : {}),
           ...(ref.label ? { label: ref.label } : {}),
         },
+        to,
         from
       ),
     })
@@ -1295,25 +1401,28 @@ export async function recordIssuePullRequestState(
     "prState",
     state,
     isIssuePullRequestState,
-    (ref, from) => ({
+    (ref, to, from) => ({
       kind: "pr_state_changed",
       ref,
       ...(from ? { from } : {}),
-      to: state,
+      to,
       by,
     })
   )
 }
 
 /**
- * Record a linked open pull request's rolled-up CI (`meta.ciState`); a change
- * appends one `pr_checks_changed` entry, which a `pr-checks` wakeup waits for.
+ * Record a linked pull request's rolled-up CI (`meta.ciState`) and the commit
+ * it belongs to (`meta.headSha`); a change appends one `pr_checks_changed`
+ * entry, which a `pr-checks` wakeup waits for. A new head with no `state` to
+ * read leaves the CI unknown rather than keeping the old commit's answer.
  */
 export async function recordIssuePullRequestChecks(
   id: string,
   externalId: string,
-  state: IssuePullRequestCiState,
-  by: IssueActor
+  state: IssuePullRequestCiState | undefined,
+  by: IssueActor,
+  head?: string
 ): Promise<boolean> {
   return recordPullRequestObservation(
     id,
@@ -1321,13 +1430,14 @@ export async function recordIssuePullRequestChecks(
     "ciState",
     state,
     isIssuePullRequestCiState,
-    (ref, from) => ({
+    (ref, to, from) => ({
       kind: "pr_checks_changed",
       ref,
       ...(from ? { from } : {}),
-      to: state,
+      to,
       by,
-    })
+    }),
+    head
   )
 }
 
@@ -1335,16 +1445,16 @@ export async function unlinkIssueExternal(
   id: string,
   ref: Pick<IssueExternalRef, "provider" | "externalId">,
   by: IssueActor
-): Promise<void> {
+): Promise<boolean> {
   const db = getDb()
-  await db.transaction("rw", db.issues, db.issueEvents, async () => {
+  return db.transaction("rw", db.issues, db.issueEvents, async () => {
     const existing = await db.issues.get(id)
-    if (!existing) return
+    if (!existing) return false
     const key = externalKeyOf(ref)
     const removed = (existing.externalRefs ?? []).find(
       (candidate) => externalKeyOf(candidate) === key
     )
-    if (!removed) return
+    if (!removed) return true
     const next = withExternalRefs(
       { ...existing, updatedAt: Date.now() },
       (existing.externalRefs ?? []).filter((candidate) => externalKeyOf(candidate) !== key)
@@ -1356,6 +1466,7 @@ export async function unlinkIssueExternal(
       issueId: id,
       payload: { kind: "external_unlinked", ref: removed, by },
     })
+    return true
   })
 }
 

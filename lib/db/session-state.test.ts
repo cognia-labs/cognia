@@ -731,4 +731,24 @@ describe("attention state", () => {
       expect(await getDb().mobileOutboundQueue.count()).toBe(0)
     })
   })
+
+  describe("contextSnapshot", () => {
+    it("persists context snapshots, advances sync watermark, and survives read/unread writes", async () => {
+      const { setSessionContextSnapshot, sessionStateSyncWatermark } =
+        await import("./session-state")
+      await setSessionContextSnapshot("s1", {
+        windowUsage: { contextTokens: 12_000, contextWindow: 200_000 },
+        updatedAt: 500,
+      })
+      const saved = await getSessionState("s1")
+      expect(saved?.contextSnapshot?.windowUsage?.contextTokens).toBe(12_000)
+      expect(sessionStateSyncWatermark(saved!)).toBeGreaterThanOrEqual(500)
+
+      await bumpUnread("s1")
+      await markSessionReadOnHost("s1")
+      const after = await getSessionState("s1")
+      expect(after?.contextSnapshot?.windowUsage?.contextTokens).toBe(12_000)
+      expect(after?.unreadCount).toBe(0)
+    })
+  })
 })

@@ -531,6 +531,58 @@ describe("completion hold (ADR-0264 §2)", () => {
   })
 })
 
+describe("a move with a place", () => {
+  it("writes the status and every order of the new column together", async () => {
+    const [moved, first, second] = [
+      await make(),
+      await make({ status: "done" }),
+      await make({ status: "done" }),
+    ]
+    const placement = [
+      { sourceId: first.id, order: 0 },
+      { sourceId: moved.id, order: 1 },
+      { sourceId: second.id, order: 2 },
+    ]
+    expect(await moveIssue({ id: moved.id, to: "done", by: HUMAN, placement })).toBeNull()
+    expect(await getIssue(moved.id)).toMatchObject({ status: "done", order: 1 })
+    expect((await getIssue(second.id))!.order).toBe(2)
+  })
+
+  it("leaves the column alone when the move is refused", async () => {
+    const moved = await make({ status: "todo" })
+    const other = await make({ status: "in_progress" })
+    const { claimIssueRun } = await import("./issue-runs")
+    await claimIssueRun({
+      issueId: moved.id,
+      projectId: moved.projectId,
+      adapterId: "agent-task",
+      kind: "agent-task",
+      by: HUMAN,
+    })
+    const placement = [
+      { sourceId: moved.id, order: 0 },
+      { sourceId: other.id, order: 9 },
+    ]
+    expect(await moveIssue({ id: moved.id, to: "in_progress", by: HUMAN, placement })).toBe(
+      "runtime-owned"
+    )
+    expect((await getIssue(other.id))!.order).toBe(other.order)
+  })
+})
+
+describe("a setter whose issue is gone", () => {
+  it("answers that nothing was written, and a repeat of the same value answers that it holds", async () => {
+    expect(await updateIssue("gone", { title: "New" }, HUMAN)).toBe(false)
+    expect(await setIssueAssignee("gone", AGENT, HUMAN)).toBe(false)
+    expect(await addIssueLabel("gone", "l1", HUMAN)).toBe(false)
+    expect(await deleteIssue("gone")).toBe(false)
+    const issue = await make()
+    expect(await addIssueLabel(issue.id, "l1", HUMAN)).toBe(true)
+    expect(await addIssueLabel(issue.id, "l1", HUMAN)).toBe(true)
+    expect(await deleteIssue(issue.id)).toBe(true)
+  })
+})
+
 describe("reorderIssues", () => {
   it("applies only the rows whose order actually changed", async () => {
     const a = await make({ status: "todo" })
@@ -586,7 +638,7 @@ describe("updateIssue", () => {
   })
 
   it("is a no-op for an unknown id", async () => {
-    await expect(updateIssue("nope", { title: "x" }, HUMAN)).resolves.toBeUndefined()
+    await expect(updateIssue("nope", { title: "x" }, HUMAN)).resolves.toBe(false)
   })
 })
 
@@ -1196,6 +1248,31 @@ describe("external refs (v223)", () => {
       { kind: "pr_checks_changed", ref, from: "pending", to: "failing", by: HUMAN },
     ])
     expect(await recordIssuePullRequestChecks(issue.id, "a/b#9", "passing", HUMAN)).toBe(false)
+  })
+
+  it("binds checks to the head they ran on: a new head without any is unknown", async () => {
+    const issue = await make()
+    const ref = { provider: "github-pr", externalId: "a/b#2" }
+    await linkIssueExternal(issue.id, ref, HUMAN)
+    const observe = (state: "passing" | "failing" | undefined, head: string) =>
+      recordIssuePullRequestChecks(issue.id, ref.externalId, state, HUMAN, head)
+    const meta = async () => (await getIssue(issue.id))!.externalRefs?.[0]?.meta
+    await observe("passing", "h1")
+    // The same head read without its checks says nothing new.
+    await observe(undefined, "h1")
+    expect(await meta()).toEqual({ headSha: "h1", ciState: "passing" })
+    await observe(undefined, "h2")
+    expect(await meta()).toEqual({ headSha: "h2" })
+    await observe("passing", "h2")
+    expect(await meta()).toEqual({ headSha: "h2", ciState: "passing" })
+    const checks = (await listIssueEvents({ issueId: issue.id })).filter(
+      (event) => event.kind === "pr_checks_changed"
+    )
+    // The second pass is news again, not "passing, still".
+    expect(checks.map((event) => event.payload)).toEqual([
+      { kind: "pr_checks_changed", ref, to: "passing", by: HUMAN },
+      { kind: "pr_checks_changed", ref, to: "passing", by: HUMAN },
+    ])
   })
 
   it("links, dedupes on provider:externalId, and finds by key", async () => {

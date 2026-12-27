@@ -1,7 +1,9 @@
 import Dexie, {
   type DBCore,
+  type DBCoreAddRequest,
   type DBCoreCursor,
   type DBCoreMutateRequest,
+  type DBCorePutRequest,
   type DBCoreTable,
   type Middleware,
 } from "dexie"
@@ -133,6 +135,22 @@ function holdNow<T>(work: Promise<T>, cursor?: DBCoreCursor): Promise<T> {
     cursor?.fail(error instanceof Error ? error : new Error(String(error)))
     return work
   }
+}
+
+/**
+ * One step of a request, continued with `.then()` and never with `await`.
+ *
+ * Dexie follows a native `await` by counting the ones it still expects and
+ * re-entering the zone for up to a hundred microtasks per outstanding one. A
+ * request implemented as an async function ends without ever taking its last
+ * one off, so the zone of its transaction kept coming back after the caller had
+ * its rows. Whatever ran in those microtasks joined that transaction: an
+ * unrelated read failed with `NotFoundError` (its table was not in scope) or
+ * `TransactionInactiveError` (it was already over). A Dexie promise keeps its
+ * listeners' zone itself and leaves no count behind.
+ */
+function step<T>(run: () => T | PromiseLike<T>): Promise<T> {
+  return new Dexie.Promise<T>((resolve) => resolve(run()))
 }
 
 // Dexie can start a new waitFor spin before the previous one has delivered
@@ -270,95 +288,102 @@ function encryptedTable(databaseName: string, table: DBCoreTable): DBCoreTable {
     return metadata as StoredEncryptedRow
   }
 
+  /** The rows of a write with the auto-increment keys it still lacks filled in. */
+  const withPrimaryKeys = (
+    request: DBCoreAddRequest | DBCorePutRequest
+  ): Promise<{ values: readonly unknown[]; keys: unknown[] | undefined }> => {
+    const { values, keys } = request
+    const primaryKey = table.schema.primaryKey
+    if (!primaryKey.autoIncrement) return step(() => ({ values, keys }))
+    const keyOf = (value: unknown, index: number) => keys?.[index] ?? primaryKey.extractKey?.(value)
+    const needsKey = values.map((value, index) => (keyOf(value, index) ?? null) === null)
+    if (!needsKey.some(Boolean)) return step(() => ({ values, keys }))
+    // Restrict reverse cursor to finite numeric keys (`RangeType.Range`)
+    // so a non-numeric key (string/Date/Array) cannot sort above numbers
+    // and reset `maxKey` to 0.
+    return step(() =>
+      table.openCursor({
+        trans: request.trans,
+        query: {
+          index: primaryKey,
+          range: {
+            type: 2 as const,
+            lower: 0,
+            lowerOpen: false,
+            upper: Number.MAX_SAFE_INTEGER,
+            upperOpen: false,
+          },
+        },
+        reverse: true,
+        values: false,
+      })
+    ).then((lastCursor) => {
+      let maxKey =
+        typeof lastCursor?.primaryKey === "number" &&
+        Number.isSafeInteger(lastCursor.primaryKey) &&
+        lastCursor.primaryKey >= 0
+          ? lastCursor.primaryKey
+          : 0
+      values.forEach((value, index) => {
+        const existing = keyOf(value, index)
+        if (typeof existing === "number" && Number.isSafeInteger(existing) && existing > maxKey) {
+          maxKey = existing
+        }
+      })
+      const keyPath = primaryKey.keyPath
+      if (typeof keyPath === "string") {
+        return {
+          keys,
+          values: values.map((value, index) => {
+            if (!needsKey[index] || !isRecord(value)) return value
+            const cloned = { ...value }
+            Dexie.setByKeyPath(cloned, keyPath, ++maxKey)
+            return cloned
+          }),
+        }
+      }
+      if (keyPath !== null) return { values, keys }
+      const nextKeys = keys ? keys.slice() : new Array(values.length)
+      for (let index = 0; index < values.length; index += 1) {
+        if (needsKey[index]) nextKeys[index] = ++maxKey
+      }
+      return { values, keys: nextKeys }
+    })
+  }
+
   return {
     ...table,
-    async mutate(request: DBCoreMutateRequest) {
-      cipher()
-      if (request.type !== "add" && request.type !== "put") return table.mutate(request)
-      const forwarded = { ...request }
-      // `criteria`, `upsert` and `isAdditionalChunk` are deliberately kept: they
-      // describe the write, they do not carry row data. `changeSpec` / `updates`
-      // do, and only `values` passes through `encryptRow`, so a layer that
-      // honoured the patch instead would write the plaintext fields it names
-      // next to the ciphertext envelope. Dexie attaches one to every
-      // `update()` / `modify()` / `upsert()` / `bulkUpdate()` write.
-      if (forwarded.type === "put") {
-        delete forwarded.changeSpec
-        delete forwarded.updates
-      }
-      // An empty `values` array is a legitimate no-op write: a `bulkPut([])` from
-      // a drain that claimed nothing, or a `modify()` whose range matched no rows
-      // (Dexie still issues the latter, carrying only its criteria).
-      if (request.values.length > 0) {
-        let values = request.values
-        let keys = request.keys
-        if (table.schema.primaryKey.autoIncrement) {
-          const needsKey = values.map((value, index) => {
-            const existing = keys?.[index] ?? table.schema.primaryKey.extractKey?.(value)
-            return existing === undefined || existing === null
-          })
-          if (needsKey.some(Boolean)) {
-            // Restrict reverse cursor to finite numeric keys (`RangeType.Range`)
-            // so a non-numeric key (string/Date/Array) cannot sort above numbers
-            // and reset `maxKey` to 0.
-            const lastCursor = await table.openCursor({
-              trans: request.trans,
-              query: {
-                index: table.schema.primaryKey,
-                range: {
-                  type: 2 as const,
-                  lower: 0,
-                  lowerOpen: false,
-                  upper: Number.MAX_SAFE_INTEGER,
-                  upperOpen: false,
-                },
-              },
-              reverse: true,
-              values: false,
-            })
-            let maxKey =
-              typeof lastCursor?.primaryKey === "number" &&
-              Number.isSafeInteger(lastCursor.primaryKey) &&
-              lastCursor.primaryKey >= 0
-                ? lastCursor.primaryKey
-                : 0
-            for (let index = 0; index < values.length; index += 1) {
-              const existing = keys?.[index] ?? table.schema.primaryKey.extractKey?.(values[index])
-              if (
-                typeof existing === "number" &&
-                Number.isSafeInteger(existing) &&
-                existing > maxKey
-              ) {
-                maxKey = existing
-              }
-            }
-            const keyPath = table.schema.primaryKey.keyPath
-            if (typeof keyPath === "string") {
-              values = values.map((value, index) => {
-                if (!needsKey[index] || !isRecord(value)) return value
-                const cloned = { ...value }
-                Dexie.setByKeyPath(cloned, keyPath, ++maxKey)
-                return cloned
-              })
-            } else if (keyPath === null) {
-              const nextKeys = keys ? keys.slice() : new Array(values.length)
-              for (let index = 0; index < values.length; index += 1) {
-                if (needsKey[index]) nextKeys[index] = ++maxKey
-              }
-              keys = nextKeys
-              forwarded.keys = keys
-            }
-          }
+    mutate: (request: DBCoreMutateRequest) =>
+      step(() => {
+        cipher()
+        if (request.type !== "add" && request.type !== "put") return table.mutate(request)
+        const forwarded = { ...request }
+        // `criteria`, `upsert` and `isAdditionalChunk` are deliberately kept: they
+        // describe the write, they do not carry row data. `changeSpec` / `updates`
+        // do, and only `values` passes through `encryptRow`, so a layer that
+        // honoured the patch instead would write the plaintext fields it names
+        // next to the ciphertext envelope. Dexie attaches one to every
+        // `update()` / `modify()` / `upsert()` / `bulkUpdate()` write.
+        if (forwarded.type === "put") {
+          delete forwarded.changeSpec
+          delete forwarded.updates
         }
-        forwarded.values = await holdTransaction(
-          Promise.all(values.map((value, index) => encryptRow(value, keys?.[index])))
-        )
-      }
-      return table.mutate(forwarded)
-    },
-    // Every decryption below awaits WebCrypto, a native promise Dexie does not
+        // An empty `values` array is a legitimate no-op write: a `bulkPut([])` from
+        // a drain that claimed nothing, or a `modify()` whose range matched no rows
+        // (Dexie still issues the latter, carrying only its criteria).
+        if (request.values.length === 0) return table.mutate(forwarded)
+        return withPrimaryKeys(request)
+          .then(({ values, keys }) => {
+            if (keys !== request.keys) forwarded.keys = keys
+            return holdTransaction(
+              Promise.all(values.map((value, index) => encryptRow(value, keys?.[index])))
+            )
+          })
+          .then((values) => table.mutate({ ...forwarded, values }))
+      }),
+    // Every decryption below waits for WebCrypto, a native promise Dexie does not
     // own. Inside a transaction (a `modify()`/`update()` read-modify-write, or
-    // any read the caller wrapped in `db.transaction()`) awaiting it directly
+    // any read the caller wrapped in `db.transaction()`) waiting for it directly
     // lets the IndexedDB transaction go inactive and the following write fails
     // with InvalidStateError. `holdTransaction` keeps it open — see its own
     // note for why it is not simply `Dexie.waitFor`.
@@ -369,68 +394,68 @@ function encryptedTable(databaseName: string, table: DBCoreTable): DBCoreTable {
     // envelope. A miss, or a row written before encryption, decrypts to itself
     // and is returned without ever suspending. Authenticated session-list cache
     // hits also stay synchronous; only uncached ciphertext needs the hold.
-    async get(request) {
-      cipher()
-      const row = await table.get(request)
-      if (!carriesEnvelope(row)) return row
-      const cached = cachedRow(row, request.key)
-      if (cached !== undefined) return cached
-      return holdTransaction(decryptRow(row, request.key))
-    },
-    async getMany(request) {
-      cipher()
-      const transaction = Dexie.currentTransaction
-      if (
-        table.name === "sessionList" &&
-        request.keys.length >= 128 &&
-        !request.cache &&
-        transaction?.explicit &&
-        transaction.idbtrans === request.trans &&
-        table.schema.primaryKey.keyPath === "id" &&
-        request.keys.every((key) => typeof key === "string")
-      ) {
+    get: (request) =>
+      step(() => {
+        cipher()
+        return table.get(request)
+      }).then((row) => {
+        if (!carriesEnvelope(row)) return row
+        const cached = cachedRow(row, request.key)
+        if (cached !== undefined) return cached
+        return holdTransaction(decryptRow(row, request.key))
+      }),
+    getMany: (request) =>
+      step(() => {
+        cipher()
+        const transaction = Dexie.currentTransaction
+        if (
+          table.name !== "sessionList" ||
+          request.keys.length < 128 ||
+          request.cache ||
+          !transaction?.explicit ||
+          transaction.idbtrans !== request.trans ||
+          table.schema.primaryKey.keyPath !== "id" ||
+          !request.keys.every((key) => typeof key === "string")
+        ) {
+          return table.getMany(request)
+        }
         const requested = new Set(request.keys)
         // Keep duplicates on native per-key reads so plaintext and indexed
         // objects retain their independent structured-clone ownership.
-        if (requested.size === request.keys.length) {
-          const query = {
-            index: table.schema.primaryKey,
-            range: { type: 3 as const, lower: undefined, upper: undefined },
-          }
-          const count = await table.count({ trans: request.trans, query })
-          if (count <= requested.size * 2) {
-            // Explicit transactions bypass Dexie's shared query-result cache.
-            // The density guard bounds extra raw reads; only requested rows
-            // reach decryption, so corrupt orphan projections remain ignored.
-            const { result } = await table.query({ trans: request.trans, query, values: true })
-            const byId = new Map(
-              result.filter((row) => requested.has(row.id)).map((row) => [row.id, row])
-            )
-            return decryptRows(
-              request.keys.map((key) => byId.get(key)),
-              request.keys
-            )
-          }
+        if (requested.size !== request.keys.length) return table.getMany(request)
+        const query = {
+          index: table.schema.primaryKey,
+          range: { type: 3 as const, lower: undefined, upper: undefined },
         }
-      }
-      const rows = await table.getMany(request)
-      return decryptRows(rows, request.keys)
-    },
-    async query(request) {
-      cipher()
-      const response = await table.query(request)
-      if (request.values === false) return response
-      const result = decryptRows(response.result)
-      return {
-        ...response,
-        result: Array.isArray(result) ? result : await result,
-      }
-    },
-    async openCursor(request) {
-      cipher()
-      const cursor = await table.openCursor(request)
-      return cursor ? wrapCursor(cursor, table.name, decryptRow) : null
-    },
+        return step(() => table.count({ trans: request.trans, query })).then((count) => {
+          if (count > requested.size * 2) return table.getMany(request)
+          // Explicit transactions bypass Dexie's shared query-result cache.
+          // The density guard bounds extra raw reads; only requested rows
+          // reach decryption, so corrupt orphan projections remain ignored.
+          return step(() => table.query({ trans: request.trans, query, values: true })).then(
+            ({ result }) => {
+              const byId = new Map(
+                result.filter((row) => requested.has(row.id)).map((row) => [row.id, row])
+              )
+              return request.keys.map((key) => byId.get(key))
+            }
+          )
+        })
+      }).then((rows) => decryptRows(rows, request.keys)),
+    query: (request) =>
+      step(() => {
+        cipher()
+        return table.query(request)
+      }).then((response) =>
+        request.values === false
+          ? response
+          : step(() => decryptRows(response.result)).then((result) => ({ ...response, result }))
+      ),
+    openCursor: (request) =>
+      step(() => {
+        cipher()
+        return table.openCursor(request)
+      }).then((cursor) => (cursor ? wrapCursor(cursor, table.name, decryptRow) : null)),
     count(request) {
       cipher()
       return table.count(request)
