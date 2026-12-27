@@ -51853,7 +51853,7 @@
       "clipboard": "剪贴板",
       "ocr": "识别文本"
     },
-    "partial": "{message} 仅包含前 20,000 个字符。",
+    "partial": "{message}仅包含前 20,000 个字符。",
     "pending": {
       "cancel": "取消",
       "running": "{name}…",
@@ -60314,6 +60314,7 @@
         "actionManager": {
           "description": "启用或停用动作、排序、置顶并设置快捷键。停用的动作也不能用快捷键触发。只有动作明确声明且你逐项授权后才能直接替换；默认始终先预览。",
           "directReplace": "允许{title}直接替换",
+          "directReplaceLabel": "不预览，直接替换原文",
           "directReplaceUnavailable": "当前版本不支持{title}的直接替换",
           "directReplaceUnavailableHint": "当前版本未包含直接替换功能，结果仅保留预览。",
           "enabled": "启用{title}",

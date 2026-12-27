@@ -74,7 +74,7 @@ export function SelectionResultPanel({
           </p>
         </div>
         {candidate.origin === "accessibility" ? null : (
-          <span className="rounded-pill bg-warning/10 px-2 py-1 text-[10px] leading-tight text-warning">
+          <span className="rounded-pill bg-warning/10 px-2 py-1 text-[10px] leading-tight text-warning-ink">
             {t(`sourceWarning.${candidate.origin}`)}
           </span>
         )}

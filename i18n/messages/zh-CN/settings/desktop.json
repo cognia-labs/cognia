@@ -103,6 +103,7 @@
       "moveDown": "下移{title}",
       "enabled": "启用{title}",
       "pinned": "置顶{title}",
+      "directReplaceLabel": "不预览，直接替换原文",
       "directReplace": "允许{title}直接替换",
       "directReplaceUnavailable": "当前版本不支持{title}的直接替换",
       "directReplaceUnavailableHint": "当前版本未包含直接替换功能，结果仅保留预览。",

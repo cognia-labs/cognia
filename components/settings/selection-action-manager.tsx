@@ -3,11 +3,12 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react"
 import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
-import { ArrowDownIcon, ArrowUpIcon, RotateCcwIcon } from "lucide-react"
+import { ArrowDownIcon, ArrowUpIcon, PinIcon, RotateCcwIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
+import { Toggle } from "@/components/ui/toggle"
 import {
   CAPTURE_REGION_ACTION,
   pluginActionDestination,
@@ -277,7 +278,7 @@ export function SelectionActionManager({ replaceAvailable = false }: SelectionAc
         <Label className="text-xs">{t("title")}</Label>
         <p className="text-xs text-muted-foreground">{t("description")}</p>
         {pinnedShown.length > SELECTION_PIN_CAPACITY ? (
-          <p role="status" className="text-xs text-warning">
+          <p role="status" className="text-xs text-warning-ink">
             {t("pinnedFull", { capacity: SELECTION_PIN_CAPACITY })}
           </p>
         ) : null}
@@ -292,7 +293,7 @@ export function SelectionActionManager({ replaceAvailable = false }: SelectionAc
           >
             <div className="flex items-center gap-2">
               <div className="min-w-0 flex-1">
-                <p className="truncate text-xs font-medium">{action.title}</p>
+                <p className="break-words text-xs font-medium">{action.title}</p>
                 <p className="text-xs text-muted-foreground">
                   {tToolbar(`destinations.${action.destination}`)}
                 </p>
@@ -325,17 +326,24 @@ export function SelectionActionManager({ replaceAvailable = false }: SelectionAc
               >
                 <ArrowDownIcon className="size-3.5" />
               </Button>
+              {/* A pin next to the on/off switch: two switches look the same. */}
+              <Toggle
+                size="sm"
+                pressed={action.id === "copy" || layout.pinned.includes(action.id)}
+                disabled={action.id === "copy"}
+                onPressedChange={(pinned) => toggleList("pinned", action.id, pinned)}
+                aria-label={t("pinned", { title: action.title })}
+                title={t("pinned", { title: action.title })}
+                className="group"
+              >
+                <PinIcon className="size-3.5 group-data-[state=on]:fill-current" />
+              </Toggle>
               <Switch
                 checked={action.id === "copy" || !layout.hidden.includes(action.id)}
                 disabled={action.id === "copy"}
                 onCheckedChange={(enabled) => toggleList("hidden", action.id, !enabled)}
                 aria-label={t("enabled", { title: action.title })}
-              />
-              <Switch
-                checked={action.id === "copy" || layout.pinned.includes(action.id)}
-                disabled={action.id === "copy"}
-                onCheckedChange={(pinned) => toggleList("pinned", action.id, pinned)}
-                aria-label={t("pinned", { title: action.title })}
+                title={t("enabled", { title: action.title })}
               />
             </div>
             <div className="flex items-center gap-2">
@@ -350,7 +358,15 @@ export function SelectionActionManager({ replaceAvailable = false }: SelectionAc
                 onSave={() => void save()}
                 onReset={() => void resetShortcut(action.shortcutId)}
               />
-              {action.replaceDeclared ? (
+            </div>
+            {action.replaceDeclared ? (
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <div>
+                  <p>{t("directReplaceLabel")}</p>
+                  {replaceAvailable ? null : (
+                    <p className="text-muted-foreground">{t("directReplaceUnavailableHint")}</p>
+                  )}
+                </div>
                 <Switch
                   checked={replaceAvailable && directReplace.includes(action.id)}
                   disabled={!replaceAvailable}
@@ -360,10 +376,9 @@ export function SelectionActionManager({ replaceAvailable = false }: SelectionAc
                       ? t("directReplace", { title: action.title })
                       : t("directReplaceUnavailable", { title: action.title })
                   }
-                  title={replaceAvailable ? undefined : t("directReplaceUnavailableHint")}
                 />
-              ) : null}
-            </div>
+              </div>
+            ) : null}
           </div>
         ))}
       </div>

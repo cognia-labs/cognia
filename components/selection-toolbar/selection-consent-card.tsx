@@ -40,7 +40,7 @@ export function SelectionConsentCard({
   ]
   const title = t("consent.title", { plugin: consent.pluginName, action: consent.actionTitle })
   return (
-    <SelectionCard geometry={geometry} role="alertdialog" label={title} className="w-80">
+    <SelectionCard geometry={geometry} role="alertdialog" label={title} className="w-96">
       <p className="shrink-0 text-sm font-medium">{title}</p>
       <ul className="selection-scroll min-h-0 list-disc space-y-1 overflow-auto pl-4 text-xs text-muted-foreground">
         {facts.map((fact) => (

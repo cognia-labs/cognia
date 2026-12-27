@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import { createRef, useState } from "react"
-import { fireEvent, render, screen, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import { MoreHorizontalIcon, PuzzleIcon, WandSparklesIcon } from "lucide-react"
 
 jest.mock("motion/react", () => jest.requireActual("../../__mocks__/motion-react.js"))
@@ -152,9 +152,27 @@ describe("the row", () => {
     expect(button("copy")).toHaveTextContent("copy")
     expect(button("copy").querySelector("kbd")).toHaveTextContent("1")
     expect(button("explain")).toHaveTextContent("")
-    fireEvent.pointerEnter(button("explain").parentElement!)
-    fireEvent.pointerLeave(button("explain").parentElement!)
+    fireEvent.pointerEnter(button("explain"))
+    fireEvent.pointerLeave(row())
     expect(onHoverChange.mock.calls).toEqual([["explain"], [null]])
+  })
+
+  // The row changed width on the way to the arrow, which slid off the pointer, and
+  // the click translated instead of offering the languages.
+  it("does not move the language arrow away from a pointer that goes to it", () => {
+    const onHoverChange = jest.fn()
+    const { props } = capsule({ hovered: "ask", onHoverChange })
+    const arrow = button("chooseLanguage")
+    // Across the gap between the two buttons, which belongs to the row.
+    fireEvent.pointerLeave(button("ask"), { relatedTarget: row() })
+    fireEvent.pointerLeave(button("ask").parentElement!, { relatedTarget: row() })
+    fireEvent.pointerEnter(arrow, { relatedTarget: row() })
+    expect(onHoverChange).not.toHaveBeenCalled()
+    fireEvent.click(arrow)
+    expect(props.onMenuChange).toHaveBeenCalledWith({ parentId: "translate", nested: false })
+    expect(props.onAction).not.toHaveBeenCalled()
+    fireEvent.pointerLeave(row(), { relatedTarget: document.body })
+    expect(onHoverChange.mock.calls).toEqual([[null]])
   })
 
   it("is one tab stop the arrows move along (ST42)", () => {
@@ -164,7 +182,7 @@ describe("the row", () => {
         .getAllByRole("button")
         .filter((entry) => entry.tabIndex === 0)
     expect(stops()).toEqual([button("copy")])
-    button("copy").focus()
+    act(() => button("copy").focus())
     const press = (key: string) => fireEvent.keyDown(document.activeElement!, { key })
     press("ArrowRight")
     expect(button("explain")).toHaveFocus()

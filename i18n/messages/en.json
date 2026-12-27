@@ -60314,6 +60314,7 @@
         "actionManager": {
           "description": "Turn actions on or off, order and pin them, and set their shortcuts. An action that is off cannot be run by its shortcut either. Direct replacement is opt-in per declared action; preview remains the default.",
           "directReplace": "Allow direct replacement for {title}",
+          "directReplaceLabel": "Replace the original without a preview",
           "directReplaceUnavailable": "Direct replacement for {title} is unavailable in this build",
           "directReplaceUnavailableHint": "This build does not include direct replacement. Results stay in preview.",
           "enabled": "Enable {title}",

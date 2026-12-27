@@ -4,7 +4,7 @@ import { useEffect, useRef } from "react"
 
 import { Surface } from "@/components/surface/surface"
 import { cn } from "@/lib/utils"
-import { SELECTION_GLASS, SELECTION_SHEET_TINT } from "./selection-surface"
+import { SELECTION_ELEVATION, SELECTION_GLASS, SELECTION_SHEET_TINT } from "./selection-surface"
 import type { SelectionToolbarGeometryHandles } from "./use-selection-toolbar-geometry"
 
 const CARD_MAX_WIDTH = 520
@@ -57,7 +57,7 @@ export function SelectionCard({
     // `shrink-0`: until the window has grown to fit, it is smaller than this.
     <div ref={shellRef} className="flex w-max shrink-0 flex-col items-center">
       <div ref={capsuleRef}>
-        <Surface asChild layer="overlay" radius="stage" elevation={3}>
+        <Surface asChild layer="overlay" radius="stage" elevation={SELECTION_ELEVATION}>
           <section
             ref={cardRef}
             role={role}

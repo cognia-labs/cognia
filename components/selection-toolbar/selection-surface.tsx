@@ -57,6 +57,15 @@ export const SELECTION_SHEET_TINT = {
   "--surface-bg": "color-mix(in oklch, var(--popover) 97%, transparent)",
 } as React.CSSProperties
 
+/**
+ * The shadow step of everything in the toolbar window.
+ *
+ * The window ends `SELECTION_SHADOW_PAD` from the content and cuts off what
+ * reaches further. The shadow an overlay has inside the app does, and shows as
+ * a hard edge under the toolbar.
+ */
+export const SELECTION_ELEVATION = 2
+
 /** One hairline, used wherever a row of actions changes meaning. */
 export function SelectionDivider({ className }: { className?: string }) {
   return <span aria-hidden className={cn("mx-0.5 h-5 w-px shrink-0 bg-border/70", className)} />
@@ -111,8 +120,8 @@ export function moveRovingFocus(
  * portalled `position: fixed` menu sits outside the measured shell, so the
  * native window would never grow to contain it and `overflow: hidden` would
  * crop it. What Radix did for free is done here instead: roving focus, arrow
- * keys, Home/End and one tab stop that follows the focus. Escape belongs to the
- * view, which knows what it should close.
+ * keys, Home/End and one tab stop that follows the focus or the pointer. Escape
+ * belongs to the view, which knows what it should close.
  */
 export function SelectionListPanel({
   containerRef,
@@ -130,10 +139,22 @@ export function SelectionListPanel({
       listRef.current?.querySelectorAll<HTMLElement>("[data-selection-item]:not(:disabled)") ?? []
     )
 
-  // Written to the DOM rather than kept in state: which row can be tabbed to
-  // follows the focus, and that changes without this component rendering.
-  const makeTabStop = (stop: HTMLElement) => {
-    for (const item of items()) item.tabIndex = item === stop ? 0 : -1
+  // Written to the DOM rather than kept in state: which row is the current one
+  // follows the focus, and that changes without this component rendering. The
+  // mark is not left to `:focus`, which a window without the keyboard never has.
+  const makeCurrent = (current: HTMLElement) => {
+    for (const item of items()) {
+      item.tabIndex = item === current ? 0 : -1
+      item.toggleAttribute("data-current", item === current)
+    }
+  }
+  // A row under a pointer that is not moving is not the one the user is on: the
+  // menu opened there. So the pointer takes over when it moves, not by `:hover`.
+  const followPointer = (event: React.PointerEvent) => {
+    const item = (event.target as Element).closest<HTMLElement>("[data-selection-item]")
+    if (!item || item.hasAttribute("data-current")) return
+    item.focus({ preventScroll: true })
+    makeCurrent(item)
   }
 
   // Land on the row the user came for, on opening and on every page after.
@@ -149,14 +170,15 @@ export function SelectionListPanel({
         containerRef.current = node
       }}
     >
-      <Surface asChild layer="overlay" radius="panel" elevation={3}>
+      <Surface asChild layer="overlay" radius="panel" elevation={SELECTION_ELEVATION}>
         <motion.div
           ref={listRef}
           role="menu"
           aria-label={label}
           aria-orientation="vertical"
           onKeyDown={(event) => void moveRovingFocus(event, items(), "vertical")}
-          onFocus={(event) => makeTabStop(event.target)}
+          onFocus={(event) => makeCurrent(event.target)}
+          onPointerMove={followPointer}
           initial={
             reduceMotion ? false : { opacity: 0, scale: 0.96, y: placement === "above" ? 6 : -6 }
           }
@@ -223,18 +245,18 @@ export function SelectionListItem({
       onClick={onClick}
       className={cn(
         "group flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-xs",
-        "outline-none transition-colors hover:bg-accent hover:text-accent-foreground",
-        "focus:bg-accent focus:text-accent-foreground focus-visible:bg-accent",
+        "outline-none transition-colors",
+        "data-[current]:bg-accent data-[current]:text-accent-foreground",
         selected && "font-medium"
       )}
     >
       {icon ? (
-        <span className="flex size-4 shrink-0 items-center justify-center text-muted-foreground transition-colors group-focus:text-foreground group-hover:text-foreground">
+        <span className="flex size-4 shrink-0 items-center justify-center text-muted-foreground transition-colors group-data-[current]:text-foreground">
           {icon}
         </span>
       ) : null}
       <span className="min-w-0 flex-1">
-        <span className="block truncate">{label}</span>
+        <span className="line-clamp-2">{label}</span>
         {description ? (
           <span
             id={descriptionId}
@@ -245,7 +267,12 @@ export function SelectionListItem({
         ) : null}
       </span>
       {hint ? (
-        <span className="max-w-28 shrink-0 truncate text-[10px] text-muted-foreground">{hint}</span>
+        <span
+          className="max-w-24 shrink-0 truncate text-[10px] text-muted-foreground"
+          title={typeof hint === "string" ? hint : undefined}
+        >
+          {hint}
+        </span>
       ) : null}
       {trailing}
     </button>

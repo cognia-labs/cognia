@@ -1,12 +1,16 @@
 /**
  * @jest-environment jsdom
  */
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { createRef } from "react"
 import { fireEvent, render, screen } from "@testing-library/react"
 
 jest.mock("motion/react", () => jest.requireActual("../../__mocks__/motion-react.js"))
 
+import { SELECTION_SHADOW_PAD } from "@/lib/tauri/selection-toolbar"
 import {
+  SELECTION_ELEVATION,
   SELECTION_GLASS_TINT,
   SelectionListItem,
   SelectionListPanel,
@@ -73,6 +77,20 @@ describe("SelectionListPanel", () => {
     expect(stops).toEqual([row("Two")])
   })
 
+  it("has one current row, which a pointer takes over only by moving", () => {
+    render(panel())
+    const current = () => screen.getAllByRole("menuitem").filter((i) => i.matches("[data-current]"))
+    expect(current()).toEqual([row("One")])
+    // The menu opened under a pointer that has not moved since.
+    fireEvent.pointerEnter(row("Three"))
+    expect(current()).toEqual([row("One")])
+    fireEvent.pointerMove(row("Three"))
+    expect(current()).toEqual([row("Three")])
+    expect(row("Three")).toHaveFocus()
+    press("ArrowUp")
+    expect(current()).toEqual([row("Two")])
+  })
+
   it("leaves every other key to the browser, Escape to the view", () => {
     render(panel())
     for (const key of ["Escape", "a", "Tab"]) {
@@ -117,4 +135,16 @@ describe("SelectionListItem", () => {
     fireEvent.click(row("Search"))
     expect(onClick).toHaveBeenCalledTimes(1)
   })
+})
+
+// A shadow that reaches past the window is cut off there and shows as an edge.
+it("casts a shadow that ends inside the window", () => {
+  const css = readFileSync(join(process.cwd(), "app/globals.css"), "utf8")
+  const value = css.match(new RegExp(`--elevation-${SELECTION_ELEVATION}: ([^;]+);`))![1]
+  const layers = [...value.matchAll(/(-?\d+)(?:px)? (-?\d+)px (\d+)px (-?\d+)px/g)]
+  expect(layers).not.toHaveLength(0)
+  for (const [, x, y, blur, spread] of layers) {
+    const reach = Math.max(Math.abs(Number(x)), Math.abs(Number(y))) + Number(blur) + Number(spread)
+    expect(reach).toBeLessThanOrEqual(SELECTION_SHADOW_PAD)
+  }
 })

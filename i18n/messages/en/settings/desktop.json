@@ -103,6 +103,7 @@
       "moveDown": "Move {title} down",
       "enabled": "Enable {title}",
       "pinned": "Pin {title}",
+      "directReplaceLabel": "Replace the original without a preview",
       "directReplace": "Allow direct replacement for {title}",
       "directReplaceUnavailable": "Direct replacement for {title} is unavailable in this build",
       "directReplaceUnavailableHint": "This build does not include direct replacement. Results stay in preview.",

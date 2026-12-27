@@ -39,6 +39,7 @@ import {
 } from "./selection-toolbar-actions"
 import {
   moveRovingFocus,
+  SELECTION_ELEVATION,
   SELECTION_GLASS,
   SELECTION_GLASS_TINT,
   SelectionDivider,
@@ -206,7 +207,7 @@ export function SelectionToolbarCapsule({
         {placement === "above" ? menuPanel : null}
         {/* Measure the layout box, not the animated scale/translation. */}
         <div ref={isPresent ? capsuleRef : undefined}>
-          <Surface asChild layer="overlay" radius="pill" elevation={3}>
+          <Surface asChild layer="overlay" radius="pill" elevation={SELECTION_ELEVATION}>
             <motion.div
               layout={!reduceMotion}
               initial={enter}
@@ -329,7 +330,7 @@ function TruncatedBadge({ source }: { source: SelectionToolbarCapsuleProps["sour
   if (!source.truncated) return null
   return (
     <span
-      className="ml-0.5 shrink-0 rounded-pill bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning"
+      className="ml-0.5 shrink-0 rounded-pill bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning-ink"
       title={t("truncatedHint")}
     >
       {t("truncated")}
@@ -523,6 +524,11 @@ function ActionRow({
         aria-orientation="horizontal"
         aria-label={t("title")}
         className="flex items-center gap-0.5"
+        // Only leaving the row collapses a label. Every width change moves the
+        // buttons beside it, and the language arrow is narrower than that move:
+        // collapsing in the gap between two buttons, or expanding for the arrow
+        // itself, put a click aimed at it on the neighbour and ran a translation.
+        onPointerLeave={() => onHoverChange(null)}
         onKeyDown={(event) =>
           void moveRovingFocus(
             event,
@@ -631,8 +637,6 @@ function ActionButton({
           ? { duration: 0 }
           : { duration: MOBILE_DURATION.fast, ease: MOBILE_EASE, delay: index * 0.025 }
       }
-      onPointerEnter={() => onHoverChange(action.id)}
-      onPointerLeave={() => onHoverChange(null)}
     >
       {/*
         A raw button rather than `components/ui/button`: the shared sliding
@@ -651,6 +655,7 @@ function ActionButton({
         aria-haspopup={ownMenu ? "menu" : undefined}
         aria-expanded={ownMenu ? ownMenuOpen : undefined}
         disabled={pending}
+        onPointerEnter={() => onHoverChange(action.id)}
         whileTap={reduceMotion ? undefined : { scale: 0.96 }}
         onClick={() => {
           if (ownMenu) onMenuChange(ownMenuOpen ? null : ownMenu, action.id)
@@ -718,7 +723,7 @@ function ActionButton({
           onClick={() =>
             onMenuChange(languagesOpen ? null : { parentId: action.id, nested: false }, languageKey)
           }
-          className="relative z-10 flex h-8 w-5 items-center justify-center rounded-full outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-60"
+          className="relative z-10 flex h-8 w-5 items-center justify-center rounded-pill outline-none hover:bg-foreground/10 focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-60"
         >
           <motion.span
             animate={{ rotate: languagesOpen ? 180 : 0 }}
@@ -981,7 +986,7 @@ function MessageBar({
         role={tone === "error" ? "alert" : "status"}
         className={cn(
           "flex items-center gap-2 text-xs",
-          tone === "error" ? "text-warning" : "text-muted-foreground"
+          tone === "error" ? "text-warning-ink" : "text-muted-foreground"
         )}
       >
         <Icon className={cn("size-4 shrink-0", tone === "pending" && "animate-spin")} />

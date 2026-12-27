@@ -119,7 +119,7 @@ it("manages visibility, pinning and direct replacement consent", async () => {
   )
   fireEvent.click(within(row).getByRole("switch", { name: "enabled:Localized plugin rewrite" }))
 
-  fireEvent.click(within(row).getByRole("switch", { name: "pinned:Localized plugin rewrite" }))
+  fireEvent.click(within(row).getByRole("button", { name: "pinned:Localized plugin rewrite" }))
   fireEvent.click(within(row).getByRole("button", { name: "moveUp:Localized plugin rewrite" }))
   await waitFor(() =>
     expect(writePrefMock).toHaveBeenCalledWith(
@@ -127,7 +127,7 @@ it("manages visibility, pinning and direct replacement consent", async () => {
       expect.objectContaining({ ordered: expect.arrayContaining(["plug-a:rewrite"]) })
     )
   )
-  fireEvent.click(within(row).getByRole("switch", { name: "pinned:Localized plugin rewrite" }))
+  fireEvent.click(within(row).getByRole("button", { name: "pinned:Localized plugin rewrite" }))
   fireEvent.click(
     within(row).getByRole("switch", { name: "directReplace:Localized plugin rewrite" })
   )
@@ -160,7 +160,7 @@ it("keeps Copy first and lets nothing move above it", async () => {
     expect(copy.getByRole("button", { name })).toBeDisabled()
   }
   expect(copy.getByRole("switch", { name: "enabled:copy" })).toBeDisabled()
-  expect(copy.getByRole("switch", { name: "pinned:copy" })).toBeDisabled()
+  expect(copy.getByRole("button", { name: "pinned:copy" })).toBeDisabled()
   expect((await row("explain")).getByRole("button", { name: "moveUp:explain" })).toBeDisabled()
   expect((await row("ask")).getByRole("button", { name: "moveUp:ask" })).toBeEnabled()
 })
@@ -254,6 +254,20 @@ it("offers a retry instead of an empty layout when the settings cannot be read",
   expect(await screen.findByRole("group", { name: "copy" })).toBeInTheDocument()
 })
 
+it("shows which control does what: one switch, a pin, and a named switch for replacing", async () => {
+  render(<SelectionActionManager replaceAvailable />)
+  const ask = within(await screen.findByRole("group", { name: "ask" }))
+  expect(ask.getAllByRole("switch")).toEqual([ask.getByTitle("enabled:ask")])
+  const pin = ask.getByRole("button", { name: "pinned:ask" })
+  expect(pin).toHaveAttribute("title", "pinned:ask")
+  expect(pin).toHaveAttribute("aria-pressed", "false")
+  fireEvent.click(pin)
+  await waitFor(() => expect(pin).toHaveAttribute("aria-pressed", "true"))
+  const rewrite = within(screen.getByRole("group", { name: "Localized plugin rewrite" }))
+  expect(rewrite.getByText("directReplaceLabel")).toBeInTheDocument()
+  expect(rewrite.queryByText("directReplaceUnavailableHint")).toBeNull()
+})
+
 it("renders the direct-replace switch inert when the build cannot replace", async () => {
   // No build sets COGNIA_SELECTION_REPLACE, so `replaceAvailable` is false and
   // the switch must say so rather than accept a preference nothing can honour.
@@ -264,6 +278,7 @@ it("renders the direct-replace switch inert when the build cannot replace", asyn
   })
   expect(toggle).toBeDisabled()
   expect(toggle).not.toBeChecked()
+  expect(within(row).getByText("directReplaceUnavailableHint")).toBeInTheDocument()
   fireEvent.click(toggle)
   expect(writePrefMock).not.toHaveBeenCalledWith(
     "selectionToolbar.directReplaceAllowlist.v1",

@@ -125,18 +125,20 @@ export function SelectionToolbarHealth({
       ) : null}
       {lastSource ? (
         <div className="flex items-start justify-between gap-3 text-xs text-muted-foreground">
-          <p>
-            {t("lastSource", { app: lastSource.app })}{" "}
-            {lastSource.blockedBy
-              ? t(`blockedBy.${lastSource.blockedBy}`)
-              : t(lastSource.siteAvailable ? "siteRulesApply" : "siteRulesUnavailable")}
-          </p>
+          <div>
+            <p>{t("lastSource", { app: lastSource.app })}</p>
+            <p>
+              {lastSource.blockedBy
+                ? t(`blockedBy.${lastSource.blockedBy}`)
+                : t(lastSource.siteAvailable ? "siteRulesApply" : "siteRulesUnavailable")}
+            </p>
+          </div>
           {lastSource.blockedBy ? null : (
             <Button
               type="button"
               size="sm"
               variant="outline"
-              className="shrink-0"
+              className="shrink-0 text-foreground"
               disabled={busy}
               onClick={() => onExcludeApp(lastSource.app)}
             >
