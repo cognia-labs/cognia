@@ -6,7 +6,7 @@ import { computeSequenceDigest } from "@cognia/agent-config-types/canonical-sess
 import type { CanonicalSession } from "@cognia/agent-config-types/canonical-session"
 import type { ThreadHandoffTicket } from "@cognia/agent-config-types/thread-handoff"
 import {
-  claimDueHostDispatch,
+  listDueHostDispatch,
   enqueueHostDispatch,
   terminateHostDispatch,
 } from "@/lib/db/host-dispatch-queue"
@@ -765,7 +765,7 @@ describe("thread handoff ownership protocol", () => {
         status: "cancelled",
         terminalCode: "handoff_aborted",
       })
-      expect(await claimDueHostDispatch("account", 1_000_000)).toEqual([])
+      expect(await listDueHostDispatch("account", 1_000_000)).toEqual([])
     })
 
     it.each([

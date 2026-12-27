@@ -8,7 +8,7 @@ import { isSessionExposed } from "@/lib/chat/session-exposure"
 import { getDb } from "@/lib/db/schema"
 import {
   preparePairedHistory,
-  projectPersonalSessionHistory,
+  projectPersonalSessionHistories,
 } from "@/lib/execution/personal-visibility"
 import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
 import { resolveSessionWorkspaceRoot } from "@/lib/task-workspace/session-execution-context"
@@ -102,13 +102,13 @@ export async function readWorkspaceHistory(payload: Record<string, unknown>) {
         .offset(offset)
         .limit(limit + 1)
         .toArray()
-      const rows = await Promise.all(
-        sessions.slice(0, limit).map(async (session) => {
-          const { id, title, createdAt, updatedAt } = await projectPersonalSessionHistory(
-            session,
-            "member"
-          )
-          return { id, title: title === session.title ? title : "", createdAt, updatedAt }
+      const page = sessions.slice(0, limit)
+      const rows = (await projectPersonalSessionHistories(page, "member")).map(
+        ({ id, title, createdAt, updatedAt }, index) => ({
+          id,
+          title: title === page[index].title ? title : "",
+          createdAt,
+          updatedAt,
         })
       )
       return { rows, next_offset: sessions.length > limit ? offset + limit : undefined }

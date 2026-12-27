@@ -27,6 +27,8 @@ import type { RerankerOptions } from "@/lib/retrieval/rerank"
 import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 import { personalDisclosureMessageHash } from "./personal-disclosure"
 import { stableJson } from "@/lib/utils/stable-json"
+import { mapBounded } from "@/lib/utils/map-bounded"
+import { openSourceHistoryReads, type SourceHistoryReads } from "./source-history-marks"
 
 export {
   personalReaders,
@@ -409,7 +411,7 @@ async function prepareDerivedHistory<T extends PersonalHistoryMessage>(
   ownerRead = false
 ): ReturnType<typeof preparePersonalHistory<T>> {
   const db = getDb()
-  const derived = await deriveSourceMarks(db, source)
+  const derived = await deriveSourceMarks(await openSourceHistoryReads(db), source)
   if (getDb() !== db) throw new Error("Personal history database changed")
   return projectDerivedHistory(sessionId, messages, source, derived, ownerRead)
 }
@@ -431,7 +433,7 @@ export async function prepareDerivedHistoryViews<T extends PersonalHistoryMessag
 }> {
   const db = getDb()
   const views: DerivedHistorySource = { ...source, legacyOwnerArtifact: true }
-  const derived = await deriveSourceMarks(db, views)
+  const derived = await deriveSourceMarks(await openSourceHistoryReads(db), views)
   if (getDb() !== db) throw new Error("Personal history database changed")
   const [owner, personal] = await Promise.all([
     projectDerivedHistory(undefined, messages, views, derived, true),
@@ -441,7 +443,7 @@ export async function prepareDerivedHistoryViews<T extends PersonalHistoryMessag
 }
 
 async function deriveSourceMarks(
-  db: ReturnType<typeof getDb>,
+  reads: SourceHistoryReads,
   source: DerivedHistorySource
 ): Promise<DerivedSourceMarks> {
   const marksFromRuns: PersonalMarkV1[] = []
@@ -452,7 +454,7 @@ async function deriveSourceMarks(
     while (id) {
       if (visited.has(id) || visited.size >= 32) throw new Error("Personal history ancestry cycle")
       visited.add(id)
-      const run: ExecutionRun | undefined = await db.executionRuns.get(id)
+      const run: ExecutionRun | undefined = await reads.db.executionRuns.get(id)
       if (!run) {
         proven = false
         break
@@ -473,7 +475,7 @@ async function deriveSourceMarks(
     if (sourceSessionIds.has(sourceSessionId) || sourceSessionIds.size >= 32)
       throw new Error("Personal history source-session ancestry cycle")
     sourceSessionIds.add(sourceSessionId)
-    const session = await db.sessions.get(sourceSessionId)
+    const session = await reads.session(sourceSessionId)
     sourceSessions.push(session)
     // Staged attached/branch seeds retain their canonical parent as provenance.
     // A later run must re-derive it rather than trust the owner's earlier UI read.
@@ -492,22 +494,18 @@ async function deriveSourceMarks(
   const legacy: PersonalMarkV1[][] = []
   for (const [index, id] of [...sourceSessionIds].entries()) {
     const session = sourceSessions[index]
-    const stored = await db.messages.where("sessionId").equals(id).toArray()
-    const sourceRuns = await db.executionRuns.where("sessionId").equals(id).toArray()
-    const context = await personalMarkContextForSession(db, session)
+    const history = await reads.history(id)
+    const context = await reads.context(session)
     legacy.push(effectivePersonalMarks({}, session ?? {}, context))
     retainedMarks.push(
-      ...sourceRuns.map((run) => run.personalMarks ?? []),
-      ...stored.map((message) => effectivePersonalMarks(message, session ?? {}, context))
+      history.explicit,
+      // An unmarked message is attributed to the bound person. Its earliest one
+      // stands for all: the merge keeps the earliest mark of a person anyway.
+      history.unmarkedSince === undefined
+        ? []
+        : effectivePersonalMarks({ createdAt: history.unmarkedSince }, session ?? {}, context)
     )
-    explicitSourceMarks.push(
-      ...sourceRuns.map((run) => run.personalMarks ?? []),
-      ...stored.map(
-        (message) =>
-          (message.metadata as { personalMarks?: PersonalMarkV1[] } | undefined)?.personalMarks ??
-          []
-      )
-    )
+    explicitSourceMarks.push(history.explicit)
   }
   const legacyMarks = mergePersonalMarks(...legacy)
   const marks = mergePersonalMarks(
@@ -533,6 +531,22 @@ async function deriveSourceMarks(
   return { marks, knownMarks: mergePersonalMarks(...explicitSourceMarks) }
 }
 
+function markDerivedMessage<T extends PersonalHistoryMessage>(
+  message: T,
+  marks: readonly PersonalMarkV1[]
+) {
+  const metadata = message.metadata as
+    (Record<string, unknown> & { personalMarks?: PersonalMarkV1[] }) | undefined
+  return {
+    ...message,
+    metadata: {
+      ...metadata,
+      personalMarkVersion: 1,
+      personalMarks: mergePersonalMarks(metadata?.personalMarks, marks),
+    },
+  }
+}
+
 function projectDerivedHistory<T extends PersonalHistoryMessage>(
   sessionId: string | undefined,
   messages: readonly T[],
@@ -540,17 +554,7 @@ function projectDerivedHistory<T extends PersonalHistoryMessage>(
   { marks, knownMarks }: DerivedSourceMarks,
   ownerRead: boolean
 ): ReturnType<typeof preparePersonalHistory<T>> {
-  const marked = messages.map((message) => ({
-    ...message,
-    metadata: {
-      ...(message.metadata as Record<string, unknown> | undefined),
-      personalMarkVersion: 1,
-      personalMarks: mergePersonalMarks(
-        (message.metadata as { personalMarks?: PersonalMarkV1[] } | undefined)?.personalMarks,
-        marks
-      ),
-    },
-  }))
+  const marked = messages.map((message) => markDerivedMessage(message, marks))
   if (ownerRead) return prepareOwnerHistory(marked)
   return prepareHistoryForReaders(
     sessionId,
@@ -569,22 +573,39 @@ function projectDerivedHistory<T extends PersonalHistoryMessage>(
   )
 }
 
-/** Paired derived fields use the same Host-set audience as transcript rows. */
-export async function projectPersonalSessionHistory(
-  session: ChatSession,
+/**
+ * Paired derived fields use the same Host-set audience as transcript rows.
+ *
+ * A whole page is one projection: the sources of its conversations are read
+ * once however many of them branch from the same one, and both audience checks
+ * run over all titles together. Each result depends on its own session only.
+ */
+export async function projectPersonalSessionHistories(
+  sessions: readonly ChatSession[],
   reader?: unknown
-): Promise<ChatSession> {
+): Promise<ChatSession[]> {
+  if (sessions.length === 0) return []
   const db = getDb()
-  const attributed = await prepareOwnerDerivedHistory([{ id: session.id, text: session.title }], {
-    sessionId: session.id,
+  const reads = await openSourceHistoryReads(db, sessions)
+  const titles = await mapBounded(sessions, 8, async (session) => {
+    const source = { sessionId: session.id, legacyOwnerArtifact: true as const }
+    const { marks } = await deriveSourceMarks(reads, source)
+    return markDerivedMessage({ id: session.id, text: session.title }, marks)
   })
+  const attributed = await prepareOwnerHistory(titles)
   const result = await preparePairedHistory(attributed.messages, reader)
   if (getDb() !== db) throw new Error("Personal history database changed")
-  if (result.withheldMessageIds.length === 0) return session
+  const withheld = new Set(result.withheldMessageIds)
+  return sessions.map((session, index) =>
+    withheld.has(session.id) ? withheldSession(session, result.messages[index].text) : session
+  )
+}
+
+function withheldSession(session: ChatSession, placeholder: string): ChatSession {
   return {
     ...session,
-    title: result.messages[0].text,
-    lastMessagePreview: result.messages[0].text,
+    title: placeholder,
+    lastMessagePreview: placeholder,
     branchSeed: undefined,
     scratchpad: undefined,
     workingSet: undefined,

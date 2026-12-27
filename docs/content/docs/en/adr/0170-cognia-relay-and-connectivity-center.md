@@ -52,6 +52,13 @@ it (`relay: true`), reports `open`, and negotiates ICE in the background. When a
 DataChannel opens, the carrier switches to it. If it drops, the carrier switches
 back to the relay without reconnecting. The tier vocabulary gains `relay`.
 
+An answer above the 1 MiB message bound does not fit one message. The client
+sends a `largeResultId` with every RPC, and the Host returns such an answer as a
+binary resource under that id, up to 10 MiB. A larger answer, or one for a
+client that sent no id, comes back as the error `response_too_large`. Before
+2026-12-27 it was dropped and the caller waited for its timeout. Sync pages are
+cut at 512 KiB of projected rows, so they normally stay under the bound.
+
 The server buckets `Relay` frames by a `lane` field the sender sets without
 the server decrypting anything: the `signal` lane keeps the 20-frame bucket
 and the 8 KiB soft cap, the `data` lane has its own bucket (256 frames,

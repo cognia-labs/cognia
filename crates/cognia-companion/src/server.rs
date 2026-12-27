@@ -66,6 +66,11 @@ const WORKFLOW_APP_UPLOAD_BODY_LIMIT_BYTES: usize = 11 * 1024 * 1024;
 /// capture over 64 KiB that the contract had promised to accept.
 const BROWSER_CONTEXT_SUBMIT_BODY_LIMIT_BYTES: usize = 640 * 1024;
 
+/// One upload chunk from a paired client: 256 KiB of file
+/// (`REMOTE_UPLOAD_CHUNK_BYTES` in `lib/chat/attachments/prepare.ts`) is about
+/// 342 KiB as base64, plus its envelope.
+const REMOTE_UPLOAD_CHUNK_BODY_LIMIT_BYTES: usize = 384 * 1024;
+
 async fn limit_public_request_body(request: Request, next: Next) -> Response {
     use tower::{Layer as _, ServiceExt as _};
     // The bulk upload RPCs carry up to 64 KiB of raw bytes as base64
@@ -84,6 +89,10 @@ async fn limit_public_request_body(request: Request, next: Next) -> Response {
             | "/api/_rpc/code_snapshot_upload_write_chunk",
         ) => 128 * 1024,
         (true, "/api/_rpc/browser_context_submit") => BROWSER_CONTEXT_SUBMIT_BODY_LIMIT_BYTES,
+        (
+            true,
+            "/api/_rpc/session_attachment_upload_chunk" | "/api/_rpc/files_library_upload_chunk",
+        ) => REMOTE_UPLOAD_CHUNK_BODY_LIMIT_BYTES,
         _ => BODY_LIMIT_BYTES,
     };
     let service = tower::service_fn(
@@ -2312,7 +2321,29 @@ mod tests {
         })
         .to_string();
         assert!(body.len() > BODY_LIMIT_BYTES);
+        let upload = serde_json::json!({
+            "uploadId": "upl_019a1234-1234-7123-8123-0123456789ab",
+            "offset": 10_000_000,
+            "dataBase64": STANDARD.encode(vec![7_u8; 256 * 1024]),
+        })
+        .to_string();
         for (command, payload, expected) in [
+            (
+                "session_attachment_upload_chunk",
+                upload.clone(),
+                StatusCode::OK,
+            ),
+            ("files_library_upload_chunk", upload.clone(), StatusCode::OK),
+            (
+                "session_attachment_upload_init",
+                upload,
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+            (
+                "session_attachment_upload_chunk",
+                "x".repeat(REMOTE_UPLOAD_CHUNK_BODY_LIMIT_BYTES + 1),
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ),
             (
                 "task_resource_upload_write_chunk",
                 body.clone(),

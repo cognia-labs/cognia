@@ -25,6 +25,7 @@ import type {
 } from "@/lib/db/files-library-types"
 import { isLibraryItemKept } from "@/lib/db/files-library-types"
 import { LIBRARY_REF_SESSION_ID } from "@/lib/db/message-media-refs"
+import { sendUploadChunks } from "@/lib/companion/upload-chunks"
 import { sha256Bytes } from "@/lib/utils/hash"
 import type {
   Transport,
@@ -494,22 +495,21 @@ export function createFilesRemoteClient(
       })
       try {
         throwIfAborted()
-        const chunkSize = init.chunkSize > 0 ? init.chunkSize : 32 * 1024
-        let offset = init.complete ? total : Math.min(Math.max(init.resumeOffset, 0), total)
-        opts.onProgress?.({ uploadedBytes: offset, totalBytes: total })
-        while (offset < total) {
-          throwIfAborted()
-          const end = Math.min(offset + chunkSize, total)
-          const chunk = await write<FilesRemoteUploadChunk>(FILES_REMOTE_COMMANDS.uploadChunk, {
-            uploadId: init.uploadId,
-            offset,
-            dataBase64: bytesToBase64(bytes.subarray(offset, end)),
-          })
-          // Follow the host's write head: it knows what it kept.
-          const confirmed = Number.isFinite(chunk.receivedBytes) ? chunk.receivedBytes : end
-          offset = Math.min(Math.max(confirmed, end), total)
-          opts.onProgress?.({ uploadedBytes: offset, totalBytes: total })
-        }
+        const held = init.complete ? total : Math.min(Math.max(init.resumeOffset, 0), total)
+        opts.onProgress?.({ uploadedBytes: held, totalBytes: total })
+        await sendUploadChunks({
+          bytes,
+          offset: held,
+          chunkSize: init.chunkSize,
+          throwIfAborted,
+          send: (offset, chunk) =>
+            write<FilesRemoteUploadChunk>(FILES_REMOTE_COMMANDS.uploadChunk, {
+              uploadId: init.uploadId,
+              offset,
+              dataBase64: bytesToBase64(chunk),
+            }),
+          onConfirmed: (offset) => opts.onProgress?.({ uploadedBytes: offset, totalBytes: total }),
+        })
         throwIfAborted()
         const committed = await write<FilesRemoteUploadCommit>(
           FILES_REMOTE_COMMANDS.uploadCommit,

@@ -155,6 +155,11 @@ export interface RtcMessage {
   params?: Record<string, unknown>
   idempotencyKey?: string
   /**
+   * A UUID under which an answer larger than one message may come as a binary
+   * resource. A Host that predates it ignores the field.
+   */
+  largeResultId?: string
+  /**
    * W3C trace context of the caller's span. Optional on the wire: a Host that
    * predates it ignores the field, and one that reads it parents its
    * `companion.rpc.execute` span on it exactly as the HTTP header does.
@@ -440,6 +445,13 @@ interface Outbound {
 
 interface Pending extends Outbound {
   resolve: (value: unknown) => void
+  /**
+   * The id its answer comes under when it is larger than one message carries.
+   * The Host then sends it the way it sends a media resource.
+   */
+  largeResultId: string
+  /** When the caller stops waiting, whatever the lane. */
+  deadlineAt?: number
 }
 
 // Eight concurrent 10MiB resources may queue behind the paced relay. Allow
@@ -1561,8 +1573,10 @@ export class TransportRtc {
       return Promise.reject(new Error("TransportRtc: too many concurrent RPCs"))
     }
     const id = `rpc-${this.nextRpcId++}`
+    const largeResultId = crypto.randomUUID()
     const message: RtcMessage = {
       id,
+      largeResultId,
       method,
       params,
       ...(options.controlKind ? { kind: options.controlKind } : {}),
@@ -1579,6 +1593,8 @@ export class TransportRtc {
         dc: this.openDataChannel(),
         settled: new AbortController(),
         sent: false,
+        largeResultId,
+        ...(options.deadlineAt === undefined ? {} : { deadlineAt: options.deadlineAt }),
       }
       request.timer = setTimeout(
         () => {
@@ -2815,7 +2831,7 @@ export class TransportRtc {
         totalChunks?: unknown
       }
       if (typeof start.id !== "string") return
-      const pending = this.pendingBinary.get(start.id)
+      const pending = this.pendingBinary.get(start.id) ?? this.expectLargeResult(start.id)
       if (!pending || pending.totalBytes !== undefined) return
       if (
         typeof start.mediaType !== "string" ||
@@ -2866,18 +2882,16 @@ export class TransportRtc {
     }
 
     if ("kind" in frame && (frame as { kind: string }).kind === "event") {
-      this.acceptRtcEvent(frame as RtcEvent)
+      this.acceptRtcEvents([frame as RtcEvent])
       return
     }
 
     if ("kind" in frame && (frame as { kind: string }).kind === "event-batch") {
       const batch = frame as RtcEventBatch
       if (!Array.isArray(batch.frames)) return
-      for (const inner of batch.frames) {
-        if (inner && typeof inner === "object" && inner.kind === "event") {
-          this.acceptRtcEvent(inner)
-        }
-      }
+      this.acceptRtcEvents(
+        batch.frames.filter((inner) => inner && typeof inner === "object" && inner.kind === "event")
+      )
       return
     }
 
@@ -2892,11 +2906,65 @@ export class TransportRtc {
         }
         return
       }
-      const pending = this.release(this.pending, resp.id)
-      if (!pending) return
-      if (resp.ok) pending.resolve(resp.result)
-      else pending.reject(rtcHostError(resp.error))
+      this.settleResponse(resp)
     }
+  }
+
+  private settleResponse(resp: RtcResponse): void {
+    const pending = this.release(this.pending, resp.id)
+    if (!pending) return
+    if (resp.ok) pending.resolve(resp.result)
+    else pending.reject(rtcHostError(resp.error))
+  }
+
+  /**
+   * Take the answer of an RPC as the resource the Host announces it to be. From
+   * here on the transfer's own idle budget applies: the answer is arriving, so
+   * the time an RPC waits for a first byte no longer measures anything.
+   */
+  private expectLargeResult(resultId: string): PendingBinary | undefined {
+    for (const [rpcId, request] of this.pending) {
+      if (request.largeResultId !== resultId) continue
+      if (request.timer) clearTimeout(request.timer)
+      request.timer = null
+      const transfer: PendingBinary = {
+        dc: request.dc,
+        sent: true,
+        settled: new AbortController(),
+        timer: null,
+        deadlineAt: Math.min(
+          Date.now() + BINARY_RESOURCE_DEADLINE_MS,
+          request.deadlineAt ?? Infinity
+        ),
+        receivedBytes: 0,
+        chunks: new Map(),
+        reject: (error) => this.release(this.pending, rpcId)?.reject(error),
+        resolve: ({ bytes }) => {
+          let response: RtcResponse
+          try {
+            response = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))
+            if (response?.id !== rpcId) throw new Error("answers another request")
+          } catch (error) {
+            transfer.reject(
+              new Error(
+                `TransportRtc: unreadable large answer: ${error instanceof Error ? error.message : String(error)}`
+              )
+            )
+            return
+          }
+          this.settleResponse(response)
+        },
+      }
+      // The caller may give up first; what is still arriving is then dropped.
+      request.settled.signal.addEventListener(
+        "abort",
+        () => this.release(this.pendingBinary, resultId),
+        { once: true }
+      )
+      this.pendingBinary.set(resultId, transfer)
+      return transfer
+    }
+    return undefined
   }
 
   private handleBinaryDataChannelMessage(data: ArrayBuffer): void {
@@ -2976,7 +3044,6 @@ export class TransportRtc {
         // seen until the new numbering caught up.
         this.eventCursor = notice.cursor!
         this.highestSeq.clear()
-        this.saveEventCursor()
         for (const handlers of this.channels.values()) {
           for (const handler of handlers) {
             try {
@@ -2990,7 +3057,7 @@ export class TransportRtc {
           .splice(0)
           .sort((left, right) => left.seq - right.seq)
         for (const event of queued) this.deliverRtcEvent(event)
-        this.sendRawFrame(JSON.stringify({ kind: "event-ack", seq: this.eventCursor }))
+        this.confirmEventCursor()
       })
       .catch((error) => {
         this.pendingEventsDuringResync = []
@@ -3009,19 +3076,37 @@ export class TransportRtc {
     this.announceEventStream()
   }
 
-  /** One plain event: queued while an authoritative resync is in flight, else delivered. */
-  private acceptRtcEvent(ev: RtcEvent): void {
-    if (this.opts.atomicEventWatch && !this.watchReady) return
-    if (this.awaitedEventBarrier) return
-    if (this.resyncInFlight) {
-      if (this.pendingEventsDuringResync.length >= 128) {
-        this.fail(new Error("TransportRtc: event queue overflow during resync"))
-        return
+  /**
+   * The events of one frame: queued while an authoritative resync is in flight,
+   * else delivered and then confirmed together. A frame carries up to a whole
+   * batch, and its last delivered event speaks for all before it.
+   */
+  private acceptRtcEvents(events: readonly RtcEvent[]): void {
+    const before = this.eventCursor
+    for (const ev of events) {
+      // A handler can close this transport or start a resync midway.
+      if (this.opts.atomicEventWatch && !this.watchReady) break
+      if (this.awaitedEventBarrier) break
+      if (this.resyncInFlight) {
+        if (this.pendingEventsDuringResync.length >= 128) {
+          this.fail(new Error("TransportRtc: event queue overflow during resync"))
+          return
+        }
+        this.pendingEventsDuringResync.push(ev)
+      } else {
+        this.deliverRtcEvent(ev)
       }
-      this.pendingEventsDuringResync.push(ev)
-    } else {
-      this.deliverRtcEvent(ev)
     }
+    if (this.eventCursor > before) this.confirmEventCursor()
+  }
+
+  /**
+   * Record how far delivery got, here and with the Host. After the handlers: a
+   * process that dies inside a batch is sent it again rather than missing it.
+   */
+  private confirmEventCursor(): void {
+    this.saveEventCursor()
+    this.sendRawFrame(JSON.stringify({ kind: "event-ack", seq: this.eventCursor }))
   }
 
   /** Highest delivered EventBus `seq` for `channel` on this RTC transport. */
@@ -3041,7 +3126,6 @@ export class TransportRtc {
     if (!Number.isSafeInteger(ev.seq) || ev.seq <= prev || ev.seq <= this.eventCursor) return
     this.highestSeq.set(ev.event, ev.seq)
     this.eventCursor = ev.seq
-    this.saveEventCursor()
     this.opts.eventObserver(ev)
     const handlers = this.channels.get(ev.event)
     if (handlers) {
@@ -3053,7 +3137,6 @@ export class TransportRtc {
         }
       }
     }
-    this.sendRawFrame(JSON.stringify({ kind: "event-ack", seq: this.eventCursor }))
   }
 
   private eventCursorStorageKey(): string {

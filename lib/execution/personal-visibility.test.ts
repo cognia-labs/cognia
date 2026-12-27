@@ -14,7 +14,7 @@ import {
   prepareOwnerDerivedHistory,
   prepareDerivedHistoryViews,
   preparePairedHistory,
-  projectPersonalSessionHistory,
+  projectPersonalSessionHistories,
   samePersonForHost,
   withPersonalRerankerVisibility,
 } from "./personal-visibility"
@@ -429,7 +429,7 @@ it("does not declassify retained titles or summaries after their marked source r
   )
   expect(result.withheldMessageIds).toEqual(["retained-summary"])
   expect(result.messages[0].text).not.toContain("private retained summary")
-  const projected = await projectPersonalSessionHistory(session, "owner")
+  const [projected] = await projectPersonalSessionHistories([session], "owner")
   expect(projected).toEqual(session)
   expect((await getDb().sessions.get(session.id))?.title).toBe(session.title)
 })
@@ -518,7 +518,7 @@ it("keeps owner titles, previews, seeds and history through the explicit paired 
     role: "assistant",
     sessionId: session.id,
   } as never)
-  const projected = await projectPersonalSessionHistory(session, "owner")
+  const [projected] = await projectPersonalSessionHistories([session], "owner")
   expect(projected).toEqual(session)
   expect((await preparePairedHistory([privateMessage], "owner")).messages[0]).toEqual(
     privateMessage

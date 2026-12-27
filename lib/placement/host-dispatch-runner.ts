@@ -1,7 +1,8 @@
 import {
-  claimDueHostDispatch,
+  claimHostDispatch,
   completeHostDispatch,
   failHostDispatchFenced,
+  listDueHostDispatch,
   markHostDispatchAwaitingResult,
   recoverStrandedHostDispatch,
   terminateHostDispatch,
@@ -14,6 +15,13 @@ import {
 } from "./host-dispatch-delivery"
 import { recordHostDispatchFailure, type HostDispatchFailure } from "./dispatch-failure-audit"
 import type { HostDispatchJobRow } from "@/types/placement/host-dispatch"
+
+/**
+ * How many due rows one look at the queue hands out. Short, so that a row which
+ * falls due meanwhile, or an older one that is retried, waits for the rest of a
+ * batch and not for a whole backlog.
+ */
+const DUE_BATCH_SIZE = 32
 
 export interface HostDispatchRunnerOptions {
   accountId: string
@@ -66,16 +74,21 @@ export function createHostDispatchRunner(options: HostDispatchRunnerOptions): Ho
         do {
           dirty = false
           await recoverStrandedHostDispatch(options.accountId, now(), options.jobId)
+          let queued: string[] = []
           while (!stopped) {
-            const [job] = await claimDueHostDispatch(
-              options.accountId,
-              now(),
-              1,
-              leaseOwner,
-              undefined,
-              options.jobId
-            )
-            if (!job) break
+            const due = queued.shift()
+            if (due === undefined) {
+              queued = await listDueHostDispatch(options.accountId, now(), {
+                limit: DUE_BATCH_SIZE,
+                jobId: options.jobId,
+              })
+              if (queued.length === 0) break
+              continue
+            }
+            // Claimed only when its turn comes: a lease taken for a whole batch
+            // would run out while the rows before it are still being delivered.
+            const job = await claimHostDispatch(due, options.accountId, now(), leaseOwner)
+            if (!job) continue
             const lease: HostDispatchLeaseFence | undefined =
               job.leaseOwner !== undefined && job.leaseEpoch !== undefined
                 ? { leaseOwner: job.leaseOwner, leaseEpoch: job.leaseEpoch }

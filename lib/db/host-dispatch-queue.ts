@@ -135,51 +135,86 @@ function matchesHostDispatchLease(row: HostDispatchJobRow, lease: HostDispatchLe
   )
 }
 
-/** Rows due for an attempt, oldest first. */
-export async function claimDueHostDispatch(
+/** Whether a row waits for an attempt that is due. */
+function isDueHostDispatch(row: HostDispatchJobRow, accountId: string, now: number): boolean {
+  return row.accountId === accountId && row.status === "pending" && row.nextAttemptAt <= now
+}
+
+/**
+ * The ids of the rows due for an attempt, oldest first. Nothing is claimed: a
+ * caller works through them with {@link claimHostDispatch}, so a backlog is
+ * read once per batch instead of once per row.
+ */
+export async function listDueHostDispatch(
   accountId: string,
   now: number = Date.now(),
-  limit = 20,
+  options: { limit?: number; jobId?: string } = {}
+): Promise<string[]> {
+  const { limit = 20, jobId } = options
+  const db = getDb()
+  if (jobId !== undefined) {
+    const row = await db.hostDispatchQueue.get(jobId)
+    return row && isDueHostDispatch(row, accountId, now) ? [jobId] : []
+  }
+  const due: Array<{ id: string; createdAt: number }> = []
+  // Row by row, so the payloads of a backlog are never held together.
+  await db.hostDispatchQueue
+    .where("[status+nextAttemptAt]")
+    .between(["pending", 0], ["pending", now], true, true)
+    .each((row) => {
+      if (isDueHostDispatch(row, accountId, now)) due.push({ id: row.id, createdAt: row.createdAt })
+    })
+  return due
+    .sort((left, right) => left.createdAt - right.createdAt || left.id.localeCompare(right.id))
+    .slice(0, limit)
+    .map((row) => row.id)
+}
+
+/** Claim one row, unless it is no longer due: another runner has it, or it is settled. */
+export async function claimHostDispatch(
+  id: string,
+  accountId: string,
+  now: number = Date.now(),
   leaseOwner: string = crypto.randomUUID(),
-  leaseMs = HOST_DISPATCH_LEASE_MS,
-  jobId?: string
-): Promise<HostDispatchJobRow[]> {
+  leaseMs = HOST_DISPATCH_LEASE_MS
+): Promise<HostDispatchJobRow | undefined> {
   const db = getDb()
   return db.transaction("rw", db.hostDispatchQueue, async () => {
-    const due = await db.hostDispatchQueue
-      .where("[status+nextAttemptAt]")
-      .between(["pending", 0], ["pending", now], true, true)
-      .filter((row) => row.accountId === accountId && (!jobId || row.id === jobId))
-      .toArray()
-    const selected = due
-      .sort((left, right) => left.createdAt - right.createdAt || left.id.localeCompare(right.id))
-      .slice(0, limit)
-    const claimed = selected.map((row) => ({
+    const row = await db.hostDispatchQueue.get(id)
+    if (!row || !isDueHostDispatch(row, accountId, now)) return undefined
+    const claimed: HostDispatchJobRow = {
       ...row,
-      status: "inflight" as const,
+      status: "inflight",
       leaseOwner,
       leaseEpoch: (row.leaseEpoch ?? 0) + 1,
       leaseExpiresAt: now + leaseMs,
       updatedAt: now,
-    }))
-    await db.hostDispatchQueue.bulkPut(claimed)
+    }
+    await db.hostDispatchQueue.put(claimed)
     return claimed
   })
 }
 
-/** Mark a row in flight so a second runner in the same process skips it. */
-export async function markHostDispatchInflight(id: string, now = Date.now()): Promise<void> {
+/**
+ * When this account's queue next needs attention: the earliest attempt that is
+ * due, or the earliest lease that runs out.
+ */
+export async function nextHostDispatchWakeAt(accountId: string): Promise<number | undefined> {
   const db = getDb()
-  await db.transaction("rw", db.hostDispatchQueue, async () => {
-    const row = await db.hostDispatchQueue.get(id)
-    if (row?.status !== "pending") return
-    await db.hostDispatchQueue.update(id, {
-      status: "inflight",
-      leaseEpoch: (row.leaseEpoch ?? 0) + 1,
-      updatedAt: now,
-      leaseExpiresAt: now + HOST_DISPATCH_LEASE_MS,
-    })
-  })
+  const [pending, inflight] = await Promise.all([
+    // In attempt order, so this stops at the account's first row.
+    db.hostDispatchQueue
+      .where("[status+nextAttemptAt]")
+      .between(["pending", Dexie.minKey], ["pending", Dexie.maxKey])
+      .filter((row) => row.accountId === accountId)
+      .first(),
+    db.hostDispatchQueue.where("[accountId+status]").equals([accountId, "inflight"]).toArray(),
+  ])
+  const wakeAt = [
+    ...(pending ? [pending.nextAttemptAt] : []),
+    ...inflight.flatMap((row) => (row.leaseExpiresAt === undefined ? [] : [row.leaseExpiresAt])),
+  ]
+  return wakeAt.length === 0 ? undefined : Math.min(...wakeAt)
 }
 
 export async function markHostDispatchAwaitingResult(

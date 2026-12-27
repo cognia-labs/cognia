@@ -3,17 +3,18 @@
 import "fake-indexeddb/auto"
 
 import {
-  claimDueHostDispatch,
+  claimHostDispatch,
   completeHostDispatch,
   cancelHostDispatch,
   enqueueHostDispatch,
   failHostDispatch,
   hostDispatchBackoffMs,
   listDeadLetteredHostDispatch,
+  listDueHostDispatch,
   listHostDispatchForRun,
   listHostDispatchForTarget,
-  markHostDispatchInflight,
   markHostDispatchAwaitingResult,
+  nextHostDispatchWakeAt,
   pruneTerminalHostDispatch,
   recordHostDispatchRemoteRun,
   recoverStrandedHostDispatch,
@@ -46,6 +47,16 @@ function input(overrides: Record<string, unknown> = {}) {
     now: NOW,
     ...overrides,
   }
+}
+
+/** Work through what is due the way the runner does. */
+async function claimDue(accountId: string, now: number, limit = 20, owner = "", leaseMs?: number) {
+  const claimed = []
+  for (const id of await listDueHostDispatch(accountId, now, { limit })) {
+    const row = await claimHostDispatch(id, accountId, now, owner, leaseMs)
+    if (row) claimed.push(row)
+  }
+  return claimed
 }
 
 describe("hostDispatchQueue", () => {
@@ -85,17 +96,56 @@ describe("hostDispatchQueue", () => {
     const future = await enqueueHostDispatch(input({ idempotencyKey: "k4" }))
     await getDb().hostDispatchQueue.update(future.id, { nextAttemptAt: NOW + 60_000 })
 
-    const due = await claimDueHostDispatch("local_acct_a", NOW)
+    const due = await claimDue("local_acct_a", NOW)
 
     expect(due.map((row) => row.idempotencyKey)).toEqual(["k1", "k2"])
     expect(due.every((row) => row.status === "inflight" && row.leaseExpiresAt)).toBe(true)
   })
 
+  it("orders a backlog without keeping its payloads, and claims by id (P04)", async () => {
+    const ids: string[] = []
+    for (let i = 0; i < 6; i++)
+      ids.push((await enqueueHostDispatch(input({ idempotencyKey: `k${i}`, now: NOW + i }))).id)
+    // Due earlier than the others, but not older.
+    await getDb().hostDispatchQueue.update(ids[4], { nextAttemptAt: NOW - 1 })
+    expect(await listDueHostDispatch("local_acct_a", NOW + 10)).toEqual(ids)
+    expect(await listDueHostDispatch("local_acct_a", NOW + 10, { limit: 2 })).toEqual(
+      ids.slice(0, 2)
+    )
+    expect(await listDueHostDispatch("local_acct_a", NOW + 10, { jobId: ids[3] })).toEqual([ids[3]])
+    expect(await listDueHostDispatch("other_acct", NOW + 10, { jobId: ids[3] })).toEqual([])
+  })
+
+  it("claims nothing that stopped being due since it was listed", async () => {
+    const row = await enqueueHostDispatch(input())
+    expect(await claimHostDispatch(row.id, "other_acct", NOW)).toBeUndefined()
+    expect(await claimHostDispatch(row.id, "local_acct_a", NOW - 1)).toBeUndefined()
+    expect(await claimHostDispatch("gone", "local_acct_a", NOW)).toBeUndefined()
+    expect(await claimHostDispatch(row.id, "local_acct_a", NOW, "a")).toMatchObject({
+      leaseOwner: "a",
+      leaseEpoch: 1,
+    })
+    expect(await claimHostDispatch(row.id, "local_acct_a", NOW, "b")).toBeUndefined()
+  })
+
+  it("wakes for the account's earliest attempt or lease, whatever else is queued", async () => {
+    expect(await nextHostDispatchWakeAt("local_acct_a")).toBeUndefined()
+    await enqueueHostDispatch(
+      input({ idempotencyKey: "theirs", accountId: "other_acct", now: NOW - 9 })
+    )
+    expect(await nextHostDispatchWakeAt("local_acct_a")).toBeUndefined()
+    const first = await enqueueHostDispatch(input({ idempotencyKey: "k1", now: NOW }))
+    await enqueueHostDispatch(input({ idempotencyKey: "k2", now: NOW + 5 }))
+    expect(await nextHostDispatchWakeAt("local_acct_a")).toBe(NOW)
+    await claimHostDispatch(first.id, "local_acct_a", NOW, "a", 3)
+    expect(await nextHostDispatchWakeAt("local_acct_a")).toBe(NOW + 3)
+  })
+
   it("atomically gives a due row to only one concurrent runner", async () => {
     await enqueueHostDispatch(input({ idempotencyKey: "one-owner" }))
     const [left, right] = await Promise.all([
-      claimDueHostDispatch("local_acct_a", NOW, 1, "runner-left"),
-      claimDueHostDispatch("local_acct_a", NOW, 1, "runner-right"),
+      claimDue("local_acct_a", NOW, 1, "runner-left"),
+      claimDue("local_acct_a", NOW, 1, "runner-right"),
     ])
     expect([...left, ...right]).toHaveLength(1)
     expect([...left, ...right][0]?.leaseOwner).toMatch(/runner-(left|right)/)
@@ -127,37 +177,37 @@ describe("hostDispatchQueue", () => {
     const row = await enqueueHostDispatch(input({ maxAttempts: 1 }))
     await failHostDispatch(row.id, "gone", NOW)
 
-    expect(await claimDueHostDispatch("local_acct_a", NOW + 86_400_000)).toEqual([])
+    expect(await claimDue("local_acct_a", NOW + 86_400_000)).toEqual([])
   })
 
   it("recovers rows stranded inflight by a host that died mid-dispatch", async () => {
     // Without this an interrupted dispatch stays `inflight` forever and is
     // never retried — the exact silent loss this queue exists to prevent.
     const row = await enqueueHostDispatch(input())
-    await markHostDispatchInflight(row.id, NOW)
-    expect(await claimDueHostDispatch("local_acct_a", NOW)).toEqual([])
+    await claimHostDispatch(row.id, "local_acct_a", NOW)
+    expect(await claimDue("local_acct_a", NOW)).toEqual([])
 
     expect(await recoverStrandedHostDispatch("local_acct_a", NOW)).toBe(0)
     expect(await recoverStrandedHostDispatch("local_acct_a", NOW + HOST_DISPATCH_LEASE_MS)).toBe(1)
-    expect(
-      (await claimDueHostDispatch("local_acct_a", NOW + HOST_DISPATCH_LEASE_MS)).map((r) => r.id)
-    ).toEqual([row.id])
+    expect((await claimDue("local_acct_a", NOW + HOST_DISPATCH_LEASE_MS)).map((r) => r.id)).toEqual(
+      [row.id]
+    )
   })
 
   it("does not recover another account's stranded rows", async () => {
     const row = await enqueueHostDispatch(input({ accountId: "other_acct" }))
-    await markHostDispatchInflight(row.id, NOW)
+    await claimHostDispatch(row.id, "other_acct", NOW)
 
     expect(await recoverStrandedHostDispatch("local_acct_a", NOW)).toBe(0)
   })
 
   it("redelivers an acknowledged delivery after a bounded result wait", async () => {
     const row = await enqueueHostDispatch(input({ id: "rst-await" }))
-    await claimDueHostDispatch("local_acct_a", NOW, 1, "runner")
+    await claimDue("local_acct_a", NOW, 1, "runner")
     await markHostDispatchAwaitingResult(row.id, NOW)
-    await expect(claimDueHostDispatch("local_acct_a", NOW)).resolves.toEqual([])
+    await expect(claimDue("local_acct_a", NOW)).resolves.toEqual([])
     await expect(
-      claimDueHostDispatch("local_acct_a", NOW + HOST_DISPATCH_RESULT_REDELIVERY_MS)
+      claimDue("local_acct_a", NOW + HOST_DISPATCH_RESULT_REDELIVERY_MS)
     ).resolves.toHaveLength(1)
   })
 
@@ -166,7 +216,7 @@ describe("hostDispatchQueue", () => {
     const unrelated = await enqueueHostDispatch(
       input({ id: "rst-unrelated", idempotencyKey: "unrelated" })
     )
-    await claimDueHostDispatch("local_acct_a", NOW, 2, "crashed", 1)
+    await claimDue("local_acct_a", NOW, 2, "crashed", 1)
 
     await expect(recoverStrandedHostDispatch("local_acct_a", NOW + 1, target.id)).resolves.toBe(1)
     await expect(getDb().hostDispatchQueue.get(target.id)).resolves.toMatchObject({
@@ -271,7 +321,7 @@ describe("hostDispatchQueue", () => {
     const row = await enqueueHostDispatch(input())
     await completeHostDispatch(row.id, NOW)
 
-    expect(await claimDueHostDispatch("local_acct_a", NOW)).toEqual([])
+    expect(await claimDue("local_acct_a", NOW)).toEqual([])
     expect((await getDb().hostDispatchQueue.get(row.id))?.status).toBe("succeeded")
   })
 
@@ -282,7 +332,7 @@ describe("hostDispatchQueue", () => {
     await cancelHostDispatch(row.id, "timeout", NOW + 1)
     await terminateHostDispatch(row.id, "late failure", "delivery_failed", NOW + 2)
     await expect(failHostDispatch(row.id, "late retry", NOW + 3)).resolves.toBe("succeeded")
-    await markHostDispatchInflight(row.id, NOW + 4)
+    await claimHostDispatch(row.id, "local_acct_a", NOW + 4)
 
     await expect(getDb().hostDispatchQueue.get(row.id)).resolves.toMatchObject({
       status: "succeeded",
@@ -345,7 +395,7 @@ describe("hostDispatchQueue", () => {
     expect(again).toMatchObject({ status: "pending", attempts: 0, nextAttemptAt: NOW + 2 })
     expect(again?.lastError).toBeUndefined()
     // Someone is delivering it right now.
-    await claimDueHostDispatch("local_acct_a", NOW + 2)
+    await claimDue("local_acct_a", NOW + 2)
     await expect(requeueHostDispatch(row.id, NOW + 3)).resolves.toBe(false)
     await cancelHostDispatch(row.id, "cancelled", NOW + 4)
     await expect(requeueHostDispatch(row.id, NOW + 5)).resolves.toBe(false)
@@ -353,13 +403,13 @@ describe("hostDispatchQueue", () => {
 
   it("fences stale lease settlements after reclaim by a newer runner (A07)", async () => {
     const row = await enqueueHostDispatch(input({ id: "fenced-job", idempotencyKey: "fenced-job" }))
-    const [claimA] = await claimDueHostDispatch(row.accountId, NOW, 1, "runner-A", 1_000)
+    const [claimA] = await claimDue(row.accountId, NOW, 1, "runner-A", 1_000)
     expect(claimA.leaseOwner).toBe("runner-A")
     expect(claimA.leaseEpoch).toBe(1)
 
     // Runner A stalls past lease expiry; Runner B recovers and claims epoch 2.
     await recoverStrandedHostDispatch(row.accountId, NOW + 2_000)
-    const [claimB] = await claimDueHostDispatch(row.accountId, NOW + 2_000, 1, "runner-B", 10_000)
+    const [claimB] = await claimDue(row.accountId, NOW + 2_000, 1, "runner-B", 10_000)
     expect(claimB.leaseOwner).toBe("runner-B")
     expect(claimB.leaseEpoch).toBe(2)
 
@@ -468,7 +518,7 @@ describe("hostDispatchQueue", () => {
 
   it("keeps terminal rows, because a failure is what the reader came for", async () => {
     const job = await enqueueHostDispatch(input())
-    await markHostDispatchInflight(job.id)
+    await claimHostDispatch(job.id, "local_acct_a")
     await getDb().hostDispatchQueue.update(job.id, { maxAttempts: 1 })
     await failHostDispatch(job.id, "device denied the prompt", NOW)
 

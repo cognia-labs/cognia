@@ -4,7 +4,14 @@
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 
-import { excludeLiveIds, readTableDelta, readTableSnapshot, type TableDeltaReader } from "./delta"
+import {
+  cutWirePage,
+  DELTA_PAGE_BYTES,
+  excludeLiveIds,
+  readTableDelta,
+  readTableSnapshot,
+  type TableDeltaReader,
+} from "./delta"
 
 interface Row {
   id: string
@@ -133,6 +140,42 @@ describe("a paged table (S09)", () => {
       read: (db) => db.table<Row>("templateDefinitions").toArray(),
     })
     expect(page.deletedIds).toEqual(["def-1"])
+  })
+})
+
+describe("cutWirePage (P01)", () => {
+  const half = "x".repeat(DELTA_PAGE_BYTES / 2)
+  const rows = (count: number, body = "") =>
+    Array.from({ length: count }, (_, i) => ({ id: `r${i}`, body }))
+
+  it("keeps every row when they fit, and says when more were read", async () => {
+    expect(await cutWirePage(rows(2), 2)).toEqual({ rows: rows(2), wire: rows(2), hasMore: false })
+    expect(await cutWirePage(rows(3), 2)).toMatchObject({ rows: rows(2), hasMore: true })
+    expect(await cutWirePage([], 2)).toEqual({ rows: [], wire: [], hasMore: false })
+  })
+
+  it("measures the rows as they cross, not only as they are stored", async () => {
+    const page = await cutWirePage(rows(5), 5, (stored) =>
+      stored.map((row) => ({ ...row, body: half }))
+    )
+    expect(page.rows.map((row) => row.id)).toEqual(["r0"])
+    expect(page.wire).toHaveLength(1)
+    expect(page.hasMore).toBe(true)
+  })
+
+  it("projects only what may fit", async () => {
+    const project = jest.fn((stored: Array<{ id: string; body: string }>) => stored)
+    await cutWirePage(rows(50, half), 50, project)
+    expect(project.mock.calls[0][0]).toHaveLength(1)
+  })
+
+  it("sends a row over the budget alone", async () => {
+    const page = await cutWirePage(rows(2, half + half), 2)
+    expect(page).toMatchObject({ rows: [{ id: "r0" }], hasMore: true })
+  })
+
+  it("refuses a projection that would misplace the cursor", async () => {
+    await expect(cutWirePage(rows(2), 2, (stored) => stored.slice(1))).rejects.toThrow("row count")
   })
 })
 

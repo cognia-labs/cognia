@@ -53,6 +53,7 @@ import {
   consumeAttachmentRefs,
   resolveAttachmentRef,
 } from "@/lib/db/session-attachment-uploads"
+import { REMOTE_UPLOAD_CHUNK_BYTES } from "@/lib/chat/attachments/prepare"
 import { createSession, getSession } from "@/lib/db/sessions"
 import { getDb } from "@/lib/db/schema"
 import { sha256Hex } from "@/lib/share/hash"
@@ -702,6 +703,7 @@ async function uploadInit(
     hash: request.hash,
     maxBytes: FILES_REMOTE_MAX_BYTES,
     acceptAnyType: true,
+    chunkSize: REMOTE_UPLOAD_CHUNK_BYTES,
   })
   return {
     ok: true,

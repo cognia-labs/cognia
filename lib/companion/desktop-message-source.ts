@@ -22,7 +22,7 @@
 
 import {
   preparePairedHistory,
-  projectPersonalSessionHistory,
+  projectPersonalSessionHistories,
 } from "@/lib/execution/personal-visibility"
 import { projectRemoteDocumentData } from "@/lib/chat/attachments/remote-document"
 import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
@@ -667,11 +667,7 @@ export async function readSessionPage(
   }
   const hasMore = candidates.length > pageSize
   const rows = (
-    await Promise.all(
-      accessible
-        .slice(0, pageSize)
-        .map((session) => projectPersonalSessionHistory(session, pairedReader))
-    )
+    await projectPersonalSessionHistories(accessible.slice(0, pageSize), pairedReader)
   ).map(projectSessionListItem)
   const nextOffset = hasMore ? offset + rows.length : undefined
 

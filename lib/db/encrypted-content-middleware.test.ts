@@ -481,13 +481,13 @@ it("survives a read-then-write inside one readwrite transaction", async () => {
     },
   ])
 
-  // `markHostDispatchInflight`: one `get`, then a write, same transaction.
+  // `claimHostDispatch`: one `get`, then a write, same transaction.
   await db.transaction("rw", db.messages, async () => {
     const row = await db.messages.get("msg_1")
     await db.messages.update("msg_1", { role: row?.role === "user" ? "assistant" : "user" })
   })
 
-  // `claimDueHostDispatch`: a range `query`, then write back what it returned.
+  // `recoverStrandedHostDispatch`: a range `query`, then write back what it returned.
   await db.transaction("rw", db.messages, async () => {
     const rows = await db.messages.where("sessionId").equals("session_1").toArray()
     await db.messages.bulkPut(rows.map((row) => ({ ...row, createdAt: row.createdAt + 1 })))
@@ -575,7 +575,7 @@ it("never forwards Dexie's field patch to the layer below", async () => {
  * Decryption awaits WebCrypto, a promise Dexie does not own. Inside a
  * transaction, awaiting it directly lets the IndexedDB transaction go inactive
  * and the next write dies with InvalidStateError, which is what took down
- * `markHostDispatchInflight` and `claimDueHostDispatch`. Only a real IndexedDB
+ * `claimHostDispatch` and its like. Only a real IndexedDB
  * enforces that lifetime, so the round trip above cannot fail on it and this
  * case watches the call instead.
  *

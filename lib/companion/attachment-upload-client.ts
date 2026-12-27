@@ -14,7 +14,8 @@
  *  - **chunk size** comes from the init response, not a constant here. A client
  *    that chose its own would eventually pick one the Host's RPC body ceiling
  *    rejects, and the failure would look like a broken file rather than a
- *    misconfigured client.
+ *    misconfigured client. It only goes below that, when the link cannot carry
+ *    a chunk of that size (`./upload-chunks`).
  *  - **where to resume** comes from the init response too. Re-staging a file
  *    the Host already holds costs one round trip instead of the whole upload,
  *    which is what makes a retry over a mobile radio finish at all.
@@ -30,6 +31,7 @@
 import { bytesToBase64 } from "@/lib/utils/image-bytes"
 import { sha256Bytes } from "@/lib/utils/hash"
 import { transport } from "@/lib/tauri"
+import { sendUploadChunks } from "./upload-chunks"
 
 /** A staged file, in the only form the uploader needs. */
 export interface UploadableAttachment {
@@ -144,26 +146,19 @@ export async function uploadSessionAttachment(
     return { ref: init.ref, name: file.name, mediaType: file.mediaType, size: total, hash }
   }
 
-  // `chunkSize` is only ever a suggestion in the sense that a nonsense value
-  // must not wedge the loop: a zero or negative would never advance the offset.
-  const chunkSize = init.chunkSize > 0 ? init.chunkSize : 32 * 1024
-  let offset = Math.min(Math.max(init.resumeOffset, 0), total)
-
-  while (offset < total) {
-    const end = Math.min(offset + chunkSize, total)
-    const response = (await call("session_attachment_upload_chunk", {
-      uploadId: init.uploadId,
-      offset,
-      dataBase64: bytesToBase64(file.bytes.subarray(offset, end)),
-    })) as ChunkResponse
-    // Follow the Host's write head rather than our own arithmetic. It is the
-    // side that knows what it kept, and a resumed upload whose first chunk
-    // overlapped what was already stored would otherwise leave the two
-    // permanently one chunk apart.
-    const confirmed = Number.isFinite(response?.receivedBytes) ? response.receivedBytes : end
-    offset = Math.min(Math.max(confirmed, end), total)
-    options.onProgress?.({ uploadedBytes: offset, totalBytes: total, uploadId: init.uploadId })
-  }
+  await sendUploadChunks({
+    bytes: file.bytes,
+    offset: init.resumeOffset,
+    chunkSize: init.chunkSize,
+    send: async (offset, chunk) =>
+      (await call("session_attachment_upload_chunk", {
+        uploadId: init.uploadId,
+        offset,
+        dataBase64: bytesToBase64(chunk),
+      })) as ChunkResponse,
+    onConfirmed: (offset) =>
+      options.onProgress?.({ uploadedBytes: offset, totalBytes: total, uploadId: init.uploadId }),
+  })
 
   const committed = (await call("session_attachment_upload_commit", {
     uploadId: init.uploadId,

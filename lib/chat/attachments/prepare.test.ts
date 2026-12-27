@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+import { RTC_MAX_MESSAGE_BYTES } from "@/lib/tauri/datachannel-framing"
 import {
   ATTACHMENT_UPLOAD_CHUNK_BYTES,
   COMPOSER_MAX_ATTACHMENTS,
@@ -6,6 +9,7 @@ import {
   isSupportedAttachmentDescriptor,
   isSupportedComposerAttachment,
   prepareComposerAttachments,
+  REMOTE_UPLOAD_CHUNK_BYTES,
   getOriginalComposerAttachment,
 } from "./prepare"
 
@@ -233,6 +237,19 @@ describe("shared attachment ceilings", () => {
   it("keeps a base64 chunk inside the RPC body ceiling", () => {
     // 4/3 inflation plus the JSON envelope; the ceiling is 64 KB.
     expect(Math.ceil(ATTACHMENT_UPLOAD_CHUNK_BYTES / 3) * 4).toBeLessThan(64 * 1024)
+  })
+
+  it("keeps a paired client's chunk inside its route's limit and one WebRTC message (P06)", () => {
+    const server = readFileSync(
+      join(__dirname, "../../../crates/cognia-companion/src/server.rs"),
+      "utf8"
+    )
+    const [, kib] = /REMOTE_UPLOAD_CHUNK_BODY_LIMIT_BYTES: usize = (\d+) \* 1024/.exec(server)!
+    const body = Math.ceil(REMOTE_UPLOAD_CHUNK_BYTES / 3) * 4 + 1024
+    expect(body).toBeLessThan(Number(kib) * 1024)
+    expect(body).toBeLessThan(RTC_MAX_MESSAGE_BYTES)
+    // A 10 MB file waits for 40 answers, not for 320.
+    expect(Math.ceil(COMPOSER_MAX_ATTACHMENT_BYTES / REMOTE_UPLOAD_CHUNK_BYTES)).toBe(40)
   })
 
   it("states the composer limits once so the Host can publish them", () => {

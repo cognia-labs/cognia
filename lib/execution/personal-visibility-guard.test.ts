@@ -221,9 +221,11 @@ const REVIEWED_SITES: Record<string, string> = {
   "lib/execution/personal-disclosure.ts": "stored-message-read:2",
   "lib/connectors/personal-disclosure.ts": "stored-message-read:1",
   "lib/execution/personal-visibility.ts":
-    "prepareOwnerDerivedHistory:1;prepareOwnerHistory:2;preparePairedHistory:1;preparePersonalHistory:1;resume:engineSession:2;stored-message-read:2;withholdForReaders:2",
+    "prepareOwnerHistory:3;preparePairedHistory:1;preparePersonalHistory:1;resume:engineSession:2;stored-message-read:1;withholdForReaders:2",
   "lib/execution/promote-to-pane.ts": "listMessages:1",
   "lib/execution/run-retrospective.ts": "complete:1",
+  // Reads a history's marks and times only; no text leaves it.
+  "lib/execution/source-history-marks.ts": "stored-message-read:1",
   "lib/execution/steer.ts": "steerSession:1",
   "lib/export/batch/batch-export.ts": "listMessages:1",
   "lib/external-services/sync/core.ts": "complete:1",
@@ -322,7 +324,7 @@ const REVIEWED_SITES: Record<string, string> = {
     "preparePersonalHistory:1;withPersonalRerankerVisibility:1",
   "lib/squads/workflow-nodes/index.ts": "readDependencyResultsForRun:1;visibleTeamDerivedText:1",
   "lib/squads/workflow-nodes/team-ops.ts": "preparePersonalDerivedHistory:1",
-  "lib/sync/desktop-sync-source.ts": "preparePairedHistory:3;stored-message-read:6",
+  "lib/sync/desktop-sync-source.ts": "preparePairedHistory:2;stored-message-read:3",
   "lib/sync/handlers/messages.ts": "stored-message-read:1",
   // Branched enqueue (+1 each): the store reads the session's rows to plan the
   // branch (branch metadata only); the dispatcher reads the requester's own
@@ -575,7 +577,7 @@ it("keeps the Host-set paired reader helper as the only paired history entry", (
     const source = readFileSync(join(ROOT, file), "utf8")
     expect(source).toContain("preparePairedHistory")
     expect(source).not.toMatch(/\bprepare(?:Personal|Owner)(?:Derived)?History\s*\(/)
-    expect(source).toContain("projectPersonalSessionHistory")
+    expect(source).toContain("projectPersonalSessionHistories")
   }
   const host = readFileSync(join(ROOT, "lib/execution/personal-visibility.ts"), "utf8")
   expect(host).toContain('reader === "owner"')
@@ -886,10 +888,10 @@ const FILTER_BOUNDARIES: Record<string, string[]> = {
     "preparePersonalHistory",
     "preparePersonalDerivedHistory",
   ],
-  "lib/sync/desktop-sync-source.ts": ["preparePairedHistory", "projectPersonalSessionHistory"],
+  "lib/sync/desktop-sync-source.ts": ["preparePairedHistory", "projectPersonalSessionHistories"],
   "lib/companion/desktop-message-source.ts": [
     "preparePairedHistory",
-    "projectPersonalSessionHistory",
+    "projectPersonalSessionHistories",
   ],
 }
 

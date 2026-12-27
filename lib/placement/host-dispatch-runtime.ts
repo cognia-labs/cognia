@@ -1,7 +1,6 @@
 import Dexie from "dexie"
 
-import { getDb } from "@/lib/db/schema"
-import { pruneTerminalHostDispatch } from "@/lib/db/host-dispatch-queue"
+import { nextHostDispatchWakeAt, pruneTerminalHostDispatch } from "@/lib/db/host-dispatch-queue"
 import { createHostDispatchRunner, type HostDispatchRunner } from "./host-dispatch-runner"
 import { registerMobileStepHostDelivery } from "@/lib/workflow/runtime/mobile-step-delivery"
 
@@ -77,24 +76,7 @@ export function installHostDispatchRuntime(
       if (!stopped) void safeKick()
     }, delay)
   }
-  const subscription = Dexie.liveQuery(async () => {
-    const db = getDb()
-    const [pending, inflight] = await Promise.all([
-      db.hostDispatchQueue
-        .where("[accountId+status]")
-        .equals([options.accountId, "pending"])
-        .toArray(),
-      db.hostDispatchQueue
-        .where("[accountId+status]")
-        .equals([options.accountId, "inflight"])
-        .toArray(),
-    ])
-    const wakeAt = [
-      ...pending.map((row) => row.nextAttemptAt),
-      ...inflight.flatMap((row) => (row.leaseExpiresAt === undefined ? [] : [row.leaseExpiresAt])),
-    ]
-    return wakeAt.length === 0 ? undefined : Math.min(...wakeAt)
-  }).subscribe({
+  const subscription = Dexie.liveQuery(() => nextHostDispatchWakeAt(options.accountId)).subscribe({
     next(nextAttemptAt) {
       armWake(nextAttemptAt)
     },

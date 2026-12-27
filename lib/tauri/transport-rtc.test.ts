@@ -272,6 +272,16 @@ function makeRtc(overrides: Partial<ConstructorParameters<typeof TransportRtc>[0
 // Tests
 // ---------------------------------------------------------------------------
 
+function binaryFrame(id: string, index: number, total: number, payload: number[]) {
+  const frame = new ArrayBuffer(48 + payload.length)
+  new Uint8Array(frame).set([0x43, 0x47, 0x4d, 0x31])
+  new Uint8Array(frame).set(new TextEncoder().encode(id), 4)
+  new DataView(frame).setUint32(40, index)
+  new DataView(frame).setUint32(44, total)
+  new Uint8Array(frame).set(payload, 48)
+  return frame
+}
+
 describe("TransportRtc", () => {
   it("performs SDP/ICE exchange and opens the DataChannel", async () => {
     const { rtc, sig, pcs } = makeRtc()
@@ -716,6 +726,84 @@ describe("TransportRtc", () => {
     }
   })
 
+  describe("an answer larger than one message (P01)", () => {
+    async function open() {
+      const made = makeRtc()
+      const connect = made.rtc.connect()
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      made.sig.emitEnvelope(envelope("rtc:answer", { sdp: "x" } as RtcAnswerBody))
+      const dc = made.pcs[0].channels[0]
+      dc.open()
+      await connect
+      const request = async (options = {}) => {
+        const pending = made.rtc.call("sync_pull", { table: "messages" }, options)
+        pending.catch(() => {})
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        const frame = JSON.parse(dc.sent.at(-1)!) as { id: string; largeResultId: string }
+        return { pending, frame }
+      }
+      const answer = (id: string, body: unknown, chunkBytes = 30_000) => {
+        const bytes = new TextEncoder().encode(JSON.stringify(body))
+        const totalChunks = Math.ceil(bytes.byteLength / chunkBytes)
+        dc.push({
+          kind: "binary-resource-start",
+          id,
+          mediaType: "application/json",
+          totalBytes: bytes.byteLength,
+          totalChunks,
+        })
+        const chunk = (index: number) =>
+          dc.pushBinary(
+            binaryFrame(id, index, totalChunks, [
+              ...bytes.subarray(index * chunkBytes, (index + 1) * chunkBytes),
+            ])
+          )
+        return { totalChunks, chunk }
+      }
+      return { ...made, dc, request, answer }
+    }
+
+    it("arrives as the resource it offered to take", async () => {
+      const { rtc, request, answer } = await open()
+      const { pending, frame } = await request()
+      const result = { rows: ["\u4e2d".repeat(400_000)] }
+      const { totalChunks, chunk } = answer(frame.largeResultId, { id: frame.id, ok: true, result })
+      for (let index = 0; index < totalChunks; index++) chunk(index)
+      await expect(pending).resolves.toEqual(result)
+      rtc.close()
+    })
+
+    it("carries a refusal, and refuses an answer to something else", async () => {
+      const { rtc, request, answer } = await open()
+      const refused = await request()
+      answer(refused.frame.largeResultId, {
+        id: refused.frame.id,
+        ok: false,
+        error: { code: "forbidden", message: "no" },
+      }).chunk(0)
+      await expect(refused.pending).rejects.toMatchObject({ code: "forbidden" })
+      const mixed = await request()
+      answer(mixed.frame.largeResultId, { id: "rpc-other", ok: true, result: 1 }).chunk(0)
+      await expect(mixed.pending).rejects.toThrow("answers another request")
+      rtc.close()
+    })
+
+    it("fails with its carrier, and drops what arrives after the caller left", async () => {
+      const { rtc, request, answer } = await open()
+      const abort = new AbortController()
+      const left = await request({ signal: abort.signal })
+      const late = answer(left.frame.largeResultId, { id: left.frame.id, ok: true, result: 1 })
+      abort.abort(new Error("gone"))
+      await expect(left.pending).rejects.toThrow("gone")
+      expect(() => late.chunk(0)).not.toThrow()
+
+      const cut = await request()
+      answer(cut.frame.largeResultId, { id: cut.frame.id, ok: true, result: 1 })
+      rtc.close()
+      await expect(cut.pending).rejects.toThrow()
+    })
+  })
+
   it("readBinary() reassembles raw resource chunks without JSON/base64", async () => {
     const { rtc, sig, pcs } = makeRtc()
     const connect = rtc.connect()
@@ -1054,6 +1142,86 @@ describe("TransportRtc", () => {
     expect(received).toEqual(["lone", "b3", "b4", "b5"])
     expect(rtc.getSeqCursor()).toEqual({ topic: 5 })
     rtc.close()
+  })
+
+  describe("confirming a batch (P05)", () => {
+    const batchOf = (from: number, count: number) => ({
+      kind: "event-batch",
+      event: "topic",
+      seq_from: from,
+      seq_to: from + count - 1,
+      frames: Array.from({ length: count }, (_, i) => ({
+        kind: "event",
+        event: "topic",
+        seq: from + i,
+        payload: from + i,
+      })),
+    })
+
+    async function openWithStorage() {
+      const saved: string[] = []
+      const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage")
+      Object.defineProperty(globalThis, "localStorage", {
+        configurable: true,
+        value: { getItem: () => null, setItem: (_key: string, value: string) => saved.push(value) },
+      })
+      const { rtc, sig, pcs } = makeRtc()
+      const connect = rtc.connect()
+      await new Promise((r) => setTimeout(r, 5))
+      sig.emitEnvelope(envelope("rtc:answer", { sdp: "x" } as RtcAnswerBody))
+      const dc = pcs[0].channels[0]
+      dc.open()
+      await connect
+      const acks = () =>
+        dc.sent.map((raw) => JSON.parse(raw)).filter((frame) => frame.kind === "event-ack")
+      const restore = () => {
+        rtc.close()
+        if (previous) Object.defineProperty(globalThis, "localStorage", previous)
+        else Reflect.deleteProperty(globalThis, "localStorage")
+      }
+      return { rtc, dc, saved, acks, restore }
+    }
+
+    it("saves and acknowledges once, at the last event delivered", async () => {
+      const { rtc, dc, saved, acks, restore } = await openWithStorage()
+      try {
+        const received: unknown[] = []
+        const savedDuringDelivery: number[] = []
+        rtc.subscribe("topic", (payload) => {
+          received.push(payload)
+          savedDuringDelivery.push(saved.length)
+        })
+        dc.push(batchOf(1, 256))
+        expect(received).toHaveLength(256)
+        expect(saved).toEqual(["256"])
+        expect(acks()).toEqual([{ kind: "event-ack", seq: 256 }])
+        // Only what was handled is recorded, so nothing is before the end.
+        expect(new Set(savedDuringDelivery)).toEqual(new Set([0]))
+
+        // Nothing new, nothing to confirm; a part that is new is confirmed.
+        dc.push(batchOf(1, 256))
+        expect(saved).toHaveLength(1)
+        dc.push(batchOf(250, 10))
+        expect(received).toHaveLength(259)
+        expect(saved).toEqual(["256", "259"])
+        expect(acks().at(-1)).toEqual({ kind: "event-ack", seq: 259 })
+      } finally {
+        restore()
+      }
+    })
+
+    it("confirms a batch whose handler throws, as it does a lone event", async () => {
+      const { rtc, dc, saved, restore } = await openWithStorage()
+      try {
+        rtc.subscribe("topic", (payload) => {
+          if (payload === 2) throw new Error("handler")
+        })
+        dc.push(batchOf(1, 3))
+        expect(saved).toEqual(["3"])
+      } finally {
+        restore()
+      }
+    })
   })
 
   // A batch may interleave channels (raw + canonical per token); each frame
@@ -2115,15 +2283,6 @@ describe("TransportRtc resource and recovery boundaries", () => {
     else fixture.sig.emitEnvelope(envelope("hello", { relay: true }))
     await connected
     return { ...fixture, dc: fixture.pcs[0]?.channels[0] }
-  }
-  function binaryFrame(id: string, index: number, total: number, payload: number[]) {
-    const frame = new ArrayBuffer(48 + payload.length)
-    new Uint8Array(frame).set([0x43, 0x47, 0x4d, 0x31])
-    new Uint8Array(frame).set(new TextEncoder().encode(id), 4)
-    new DataView(frame).setUint32(40, index)
-    new DataView(frame).setUint32(44, total)
-    new Uint8Array(frame).set(payload, 48)
-    return frame
   }
   function latestBinary(dc: FakeDataChannel) {
     return dc.sent
@@ -3223,18 +3382,15 @@ describe("atomic CLI event replay", () => {
       persistEventCursor: false,
     })
     const internal = rtc as unknown as {
-      acceptRtcEvent: (frame: {
-        kind: string
-        event: string
-        seq: number
-        payload: unknown
-      }) => void
+      acceptRtcEvents: (
+        frames: Array<{ kind: string; event: string; seq: number; payload: unknown }>
+      ) => void
       acceptWatchReady: (frame: { cursor: number; channels: string[] }) => void
     }
-    internal.acceptRtcEvent({ kind: "event", event: "a", seq: 20, payload: "early live" })
+    internal.acceptRtcEvents([{ kind: "event", event: "a", seq: 20, payload: "early live" }])
     internal.acceptWatchReady({ cursor: 5, channels: ["a"] })
-    internal.acceptRtcEvent({ kind: "event", event: "a", seq: 6, payload: "replay" })
-    internal.acceptRtcEvent({ kind: "event", event: "a", seq: 20, payload: "live" })
+    internal.acceptRtcEvents([{ kind: "event", event: "a", seq: 6, payload: "replay" }])
+    internal.acceptRtcEvents([{ kind: "event", event: "a", seq: 20, payload: "live" }])
     expect(observer.mock.calls.map(([frame]) => frame.seq)).toEqual([6, 20])
   })
 

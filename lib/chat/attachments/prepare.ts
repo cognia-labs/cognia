@@ -53,6 +53,18 @@ export const COMPOSER_VIDEO_SOURCE_MAX_BYTES = 500 * 1024 * 1024
  */
 export const ATTACHMENT_UPLOAD_CHUNK_BYTES = 32 * 1024
 
+/**
+ * The same for a paired client, which may be a network away. Every chunk waits
+ * for the one before it, so a 10 MB file costs 40 round trips instead of 320.
+ *
+ * The Host's HTTP routes for these uploads admit it
+ * (`REMOTE_UPLOAD_CHUNK_BODY_LIMIT_BYTES` in
+ * `crates/cognia-companion/src/server.rs`), and it stays under the megabyte one
+ * WebRTC message carries. A link too slow for it falls back to
+ * `lib/companion/upload-chunks`'s small size.
+ */
+export const REMOTE_UPLOAD_CHUNK_BYTES = 256 * 1024
+
 export function audioMediaTypeOf(descriptor: { name: string; mediaType: string }): string | null {
   if (descriptor.mediaType.startsWith("audio/")) return descriptor.mediaType
   const extension = descriptor.name.split(".").at(-1)?.toLowerCase()

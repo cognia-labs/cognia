@@ -55,6 +55,51 @@ export interface TableDeltaReader<R, W = R> {
   pageBytes?: number
 }
 
+/** How many of these rows, from the first, fit the byte budget as they cross. */
+export function rowsWithinBytes(wireRows: readonly unknown[], maxBytes = DELTA_PAGE_BYTES): number {
+  let count = 0
+  for (let bytes = 0; count < wireRows.length; count++) {
+    bytes += utf8ByteLength(JSON.stringify(wireRows[count]))
+    if (bytes > maxBytes) break
+  }
+  return count
+}
+
+/** One page of a cursor walk: the stored rows it took, and the same rows as they cross. */
+export interface WirePage<R, W> {
+  rows: R[]
+  wire: W[]
+  /** The read holds rows past this page. */
+  hasMore: boolean
+}
+
+/**
+ * Cut what a cursor walk read to one page: at most `limit` rows, and only as
+ * many as fit {@link DELTA_PAGE_BYTES} once projected. The walk continues after
+ * `rows.at(-1)`, so a row left out is sent next and none is measured by its
+ * stored size alone. A row larger than the budget goes out by itself: skipping
+ * it would lose it, and the transport carries one that size.
+ *
+ * `project` must answer one row for each row, in order.
+ */
+export async function cutWirePage<R, W = R>(
+  read: readonly R[],
+  limit: number,
+  project: (rows: R[]) => W[] | Promise<W[]> = (rows) => rows as unknown as W[]
+): Promise<WirePage<R, W>> {
+  const candidates = read.slice(0, limit)
+  // What cannot fit as stored is not worth projecting for this page.
+  const fitting = candidates.slice(0, Math.max(1, rowsWithinBytes(candidates)))
+  const wire = await project(fitting)
+  if (wire.length !== fitting.length) throw new Error("a sync projection changed the row count")
+  const count = Math.min(wire.length, Math.max(1, rowsWithinBytes(wire)))
+  return {
+    rows: fitting.slice(0, count),
+    wire: wire.slice(0, count),
+    hasMore: read.length > count,
+  }
+}
+
 export interface TableSnapshot<W> {
   rows: W[]
   deletedIds: string[]
@@ -133,11 +178,7 @@ async function readPage<R, W>(
     const read = await reader.read(db, limit)
     const complete = read.length < limit
     const rows = read.filter(reader.serves).sort((a, b) => cursorOf(a) - cursorOf(b))
-    let end = 0
-    for (let bytes = 0; end < Math.min(rows.length, pageRows); end++) {
-      bytes += utf8ByteLength(JSON.stringify(wire(rows[end])))
-      if (bytes > pageBytes) break
-    }
+    let end = rowsWithinBytes(rows.slice(0, pageRows).map(wire), pageBytes)
     if (end === rows.length) {
       if (complete) return { rows, hasMore: false }
       continue

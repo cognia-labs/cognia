@@ -1323,6 +1323,160 @@ describe("readDexieDelta", () => {
     expect(unchanged.rows).toEqual([])
   })
 
+  describe("a page has to fit one WebRTC message (P01)", () => {
+    type Sent = { id: string; createdAt: number }
+    const RTC_LIMIT = 1024 * 1024
+    // 768 characters of three bytes each: 2,304 bytes a row counts as 768 units.
+    const text = "\u4e2d".repeat(768)
+    const message = (id: string, createdAt: number, body = text) => ({
+      id,
+      sessionId: "s",
+      createdAt,
+      parts: [{ type: "text", text: body }],
+    })
+
+    async function pull(table: string, from: { since: number; cursor: string }) {
+      const pages: Awaited<ReturnType<typeof readDexieDelta>>[] = []
+      for (let { since, cursor } = from; ;) {
+        const page = await readDexieDelta(table, since, undefined, undefined, cursor)
+        expect(new TextEncoder().encode(JSON.stringify(page)).byteLength).toBeLessThan(RTC_LIMIT)
+        if (page.has_more) expect(page.next_cursor).not.toBe(cursor)
+        pages.push(page)
+        since = page.next_since
+        cursor = page.next_cursor!
+        if (!page.has_more) return { pages, end: { since, cursor } }
+        expect(pages.length).toBeLessThan(50)
+      }
+    }
+    const ids = (pages: Awaited<ReturnType<typeof readDexieDelta>>[]) =>
+      pages.flatMap((page) => page.rows.map((row) => (row as Sent).id))
+
+    it("sends the whole cold tail, newest page first, then goes on by revision", async () => {
+      await getDb().messages.bulkPut(
+        Array.from({ length: 600 }, (_, i) =>
+          message(`m${String(i).padStart(3, "0")}`, Math.floor(i / 7) + 1)
+        ) as never[]
+      )
+      const cold = await pull("messages", { since: 0, cursor: "" })
+      expect(cold.pages.length).toBeGreaterThan(1)
+      expect(new Set(ids(cold.pages)).size).toBe(500)
+      expect(ids(cold.pages)).toHaveLength(500)
+      expect(ids(cold.pages).sort()[0]).toBe("m100")
+      expect((cold.pages[0].rows.at(-1) as Sent).id).toBe("m599")
+      // No page may hand out a creation time as the numeric position.
+      const revision = (await getDb().messageSyncClock.get("singleton"))!.revision
+      expect(cold.pages.map((page) => page.next_since)).toEqual(cold.pages.map(() => revision))
+
+      await getDb().messages.update("m000", { parts: [{ type: "text", text: "edited" }] })
+      expect(ids((await pull("messages", cold.end)).pages)).toEqual(["m000"])
+    })
+
+    it("delivers what changed while the cold tail was being sent", async () => {
+      const db = getDb()
+      await db.messages.bulkPut(
+        Array.from({ length: 500 }, (_, i) =>
+          message(`m${String(i).padStart(3, "0")}`, i + 1)
+        ) as never[]
+      )
+      const first = await readDexieDelta("messages", 0, undefined, undefined, "")
+      expect(first.has_more).toBe(true)
+      await db.messages.update("m499", { parts: [{ type: "text", text: "edited" }] })
+      await db.messages.put(message("late", 1, "late") as never)
+      await db.messages.delete("m000")
+      await db.syncTombstones.put({ table: "messages", id: "m000", deletedAt: 5_000 })
+      const rest = await pull("messages", { since: first.next_since, cursor: first.next_cursor! })
+      expect(ids(rest.pages)).toEqual(expect.arrayContaining(["m001", "m499", "late"]))
+      expect(ids(rest.pages)).not.toContain("m000")
+      expect(rest.pages.flatMap((page) => page.deleted_ids)).toContain("m000")
+    })
+
+    it("cuts an incremental page by bytes and loses nothing", async () => {
+      const start = await pull("messages", { since: 0, cursor: "" })
+      await getDb().messages.bulkPut(
+        Array.from({ length: 500 }, (_, i) => message(`m${i}`, 9)) as never[]
+      )
+      const next = await pull("messages", start.end)
+      expect(next.pages.length).toBeGreaterThan(1)
+      expect(new Set(ids(next.pages)).size).toBe(500)
+      expect(ids(next.pages)).toHaveLength(500)
+    })
+
+    it("sends a row over the budget by itself and goes on past it", async () => {
+      const start = await pull("messages", { since: 0, cursor: "" })
+      await getDb().messages.bulkPut([
+        message("before", 1, "a"),
+        message("huge", 2, "x".repeat(700 * 1024)),
+        message("after", 3, "b"),
+      ] as never[])
+      const next = await pull("messages", start.end)
+      expect(next.pages.map((page) => page.rows.map((row) => (row as Sent).id))).toEqual([
+        ["before"],
+        ["huge"],
+        ["after"],
+      ])
+    })
+
+    it("bounds the one answer an older client gets for a cold start", async () => {
+      await getDb().messages.bulkPut(
+        Array.from({ length: 500 }, (_, i) =>
+          message(`m${String(i).padStart(3, "0")}`, i + 1)
+        ) as never[]
+      )
+      const delta = await readDexieDelta("messages", 0)
+      expect(JSON.stringify(delta).length).toBeLessThan(RTC_LIMIT)
+      expect((delta.rows.at(-1) as Sent).id).toBe("m499")
+      expect(delta.next_since).toBe(500)
+    })
+
+    it.each([
+      [
+        "sessions",
+        (id: string, i: number) => ({
+          id,
+          title: id,
+          kind: "direct",
+          createdAt: i,
+          updatedAt: i,
+          scratchpad: "x".repeat(8 * 1024),
+        }),
+      ],
+      [
+        "workflowRuns",
+        (id: string) => ({
+          id,
+          workflowId: "w",
+          status: "succeeded",
+          startedAt: Date.now(),
+          completedAt: Date.now(),
+          workflowSnapshot: { note: "x".repeat(8 * 1024) },
+        }),
+      ],
+    ])("bounds %s the same way", async (table, row) => {
+      await getDb()
+        .table(table)
+        .bulkPut(
+          Array.from({ length: 150 }, (_, i) => row(`r${String(i).padStart(3, "0")}`, i + 1))
+        )
+      const { pages } = await pull(table, { since: 0, cursor: "" })
+      expect(pages.length).toBeGreaterThan(1)
+      expect([...new Set(ids(pages))]).toHaveLength(150)
+    })
+
+    it("refuses a tail position without the clock it was read at", async () => {
+      const cursor = JSON.stringify({
+        version: 1,
+        table: "messages",
+        at: 1,
+        id: "m",
+        deletedAt: 0,
+        tail: 3,
+      })
+      await expect(readDexieDelta("messages", 1, undefined, undefined, cursor)).rejects.toThrow(
+        "invalid sync cursor"
+      )
+    })
+  })
+
   it("surfaces tombstones as deleted_ids and folds deletedAt into next_since", async () => {
     const db = getDb()
     await db.sessions.bulkPut([

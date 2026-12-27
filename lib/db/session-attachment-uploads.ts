@@ -157,6 +157,8 @@ export interface BeginAttachmentUploadInput {
    * still runs. Chat attachments keep the composer's supported-type list.
    */
   acceptAnyType?: boolean
+  /** The chunk size to ask the client for. Its route has to admit one. */
+  chunkSize?: number
   now?: number
 }
 
@@ -187,6 +189,7 @@ export async function beginAttachmentUpload(
   const now = input.now ?? Date.now()
   const maxBytes = input.maxBytes ?? COMPOSER_MAX_ATTACHMENT_BYTES
   const maxConcurrent = input.maxConcurrent ?? COMPOSER_MAX_ATTACHMENTS
+  const chunkSize = input.chunkSize ?? ATTACHMENT_UPLOAD_CHUNK_BYTES
   const hash = input.hash.toLowerCase()
 
   if (!HEX_64.test(hash)) throw new AttachmentUploadError("attachment_invalid_hash")
@@ -223,7 +226,7 @@ export async function beginAttachmentUpload(
     })
     return {
       uploadId: match.uploadId,
-      chunkSize: ATTACHMENT_UPLOAD_CHUNK_BYTES,
+      chunkSize,
       resumeOffset: match.status === "committed" ? match.size : match.receivedBytes,
       complete: match.status === "committed",
       ...(match.status === "committed" ? { ref: uploadRef(match.uploadId) } : {}),
@@ -254,7 +257,7 @@ export async function beginAttachmentUpload(
     updatedAt: now,
     expiresAt: now + ATTACHMENT_UPLOAD_TTL_MS,
   })
-  return { uploadId, chunkSize: ATTACHMENT_UPLOAD_CHUNK_BYTES, resumeOffset: 0, complete: false }
+  return { uploadId, chunkSize, resumeOffset: 0, complete: false }
 }
 
 function ttlFor(status: SessionAttachmentUploadStatus): number {

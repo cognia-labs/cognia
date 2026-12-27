@@ -253,6 +253,66 @@ describe("createHostDispatchRunner", () => {
     })
   })
 
+  it("reads a backlog once per batch and delivers it once, oldest first (P04)", async () => {
+    const queue = getDb().hostDispatchQueue
+    const ids: string[] = []
+    for (let i = 0; i < 70; i++) {
+      const row = await enqueueHostDispatch({
+        accountId: "acct",
+        domain: "mobile-step",
+        targetRef: "phone",
+        kind: "camera",
+        payload: {},
+        idempotencyKey: `backlog-${i}`,
+        now: NOW + i,
+      })
+      ids.push(row.id)
+    }
+    const where = jest.spyOn(queue, "where")
+    const delivered: string[] = []
+    try {
+      const runner = createHostDispatchRunner({
+        accountId: "acct",
+        now: () => NOW + 1_000,
+        deliver: async (job) => {
+          delivered.push(job.id)
+          return "succeeded" as const
+        },
+      })
+      await runner.kick()
+      const scans = where.mock.calls.filter(([index]) => String(index).includes("nextAttemptAt"))
+      // Three batches and the look that finds nothing left.
+      expect(scans).toHaveLength(4)
+    } finally {
+      where.mockRestore()
+    }
+    expect(delivered).toEqual(ids)
+  })
+
+  it("holds a lease only on the row it is delivering", async () => {
+    for (const key of ["one", "two"])
+      await enqueueHostDispatch({
+        accountId: "acct",
+        domain: "mobile-step",
+        targetRef: "phone",
+        kind: "camera",
+        payload: {},
+        idempotencyKey: `lease-${key}`,
+        now: NOW,
+      })
+    const inflight: number[] = []
+    const runner = createHostDispatchRunner({
+      accountId: "acct",
+      now: () => NOW,
+      deliver: async () => {
+        inflight.push(await getDb().hostDispatchQueue.where("status").equals("inflight").count())
+        return "succeeded" as const
+      },
+    })
+    await runner.kick()
+    expect(inflight).toEqual([1, 1])
+  })
+
   it("re-scans when kick() arrives while an empty claim is finishing", async () => {
     const db = getDb()
     let markEmptyClaimEntered!: () => void
@@ -260,19 +320,17 @@ describe("createHostDispatchRunner", () => {
       markEmptyClaimEntered = resolve
     })
     let releaseEmptyClaim!: () => void
-    const realTx = db.transaction.bind(db)
-    let txCalls = 0
-    // Call 1 = recoverStrandedHostDispatch, Call 2 = first (empty) claimDueHostDispatch.
-    const txSpy = jest.spyOn(db, "transaction").mockImplementation(((...args: unknown[]) => {
-      txCalls += 1
-      if (txCalls === 2) {
-        markEmptyClaimEntered()
-        return new Promise<unknown[]>((resolve) => {
-          releaseEmptyClaim = () => resolve([])
-        })
-      }
-      return (realTx as (...inner: unknown[]) => unknown)(...args)
-    }) as typeof db.transaction)
+    // The first look at what is due finds nothing, and takes a while to say so.
+    const queue = db.hostDispatchQueue
+    const realWhere = queue.where.bind(queue) as (index: string) => unknown
+    let held = false
+    const whereSpy = jest.spyOn(queue, "where").mockImplementation(((index: string) => {
+      if (held || index !== "[status+nextAttemptAt]") return realWhere(index)
+      held = true
+      markEmptyClaimEntered()
+      const each = () => new Promise<void>((resolve) => (releaseEmptyClaim = resolve))
+      return { between: () => ({ each }) }
+    }) as never)
     try {
       const delivered: string[] = []
       const runner = createHostDispatchRunner({
@@ -306,7 +364,7 @@ describe("createHostDispatchRunner", () => {
         status: "succeeded",
       })
     } finally {
-      txSpy.mockRestore()
+      whereSpy.mockRestore()
     }
   })
 

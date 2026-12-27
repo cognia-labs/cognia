@@ -83,6 +83,7 @@ import {
   beginAttachmentUpload,
   commitAttachmentUpload,
 } from "@/lib/db/session-attachment-uploads"
+import { REMOTE_UPLOAD_CHUNK_BYTES } from "@/lib/chat/attachments/prepare"
 import {
   ATTACH_LEASE_RENEW_INTERVAL_MS,
   ATTACH_LEASE_TTL_MS,
@@ -1456,6 +1457,7 @@ async function attachmentUploadInit(payload: Record<string, unknown>): Promise<{
     mediaType: requiredString(command, payload, "mediaType"),
     size: requiredNumber(command, payload, "size"),
     hash: requiredString(command, payload, "hash"),
+    chunkSize: REMOTE_UPLOAD_CHUNK_BYTES,
   })
   return {
     uploadId: result.uploadId,

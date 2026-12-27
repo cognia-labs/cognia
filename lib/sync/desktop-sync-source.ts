@@ -14,10 +14,9 @@
 
 "use client"
 
-import { mapBounded } from "@/lib/utils/map-bounded"
 import {
   preparePairedHistory,
-  projectPersonalSessionHistory,
+  projectPersonalSessionHistories,
 } from "@/lib/execution/personal-visibility"
 import type {
   AppSettings,
@@ -38,6 +37,7 @@ import type {
 } from "@/lib/db/connector-types"
 import type { ConnectorCallbackBindingRow } from "@cognia/plugin-contract/types/connectors/interaction"
 import type { ExecutionRunBinding } from "@cognia/plugin-contract/types/execution/run"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 import type { BotEventDeliveryRow, BotInstallationRow } from "@/lib/db/bot-types"
 import type { SessionUsageRow } from "@/lib/db/session-usage"
@@ -62,10 +62,12 @@ import {
   type SyncableTable,
 } from "./types"
 import {
+  cutWirePage,
   DELTA_PAGE_ROWS,
   excludeLiveIds,
   readTableDelta,
   readTableSnapshot,
+  rowsWithinBytes,
   type TableDeltaReader,
   type UpdatedAtRow,
 } from "./delta"
@@ -382,9 +384,7 @@ async function projectSessionsForCompanion(
       ? { ...row, executionContext: portableExecutionContext(row.executionContext) }
       : row
   })
-  // Each projection consults the source history and any parent conversation.
-  // Limit those reads independently of the number of rows in the wire page.
-  return mapBounded(projected, 8, (session) => projectPersonalSessionHistory(session, pairedReader))
+  return projectPersonalSessionHistories(projected, pairedReader)
 }
 
 function readSessionsDelta(since: number, pairedReader?: unknown): Promise<SyncDelta<ChatSession>> {
@@ -416,7 +416,8 @@ function readMessagesDelta(
           .reverse()
           .limit(MESSAGES_PAGE_SIZE)
           .toArray()
-        return newest.reverse()
+        // This one answer is all a client without the cursor gets of the tail.
+        return newest.slice(0, Math.max(1, rowsWithinBytes(newest))).reverse()
       },
       cursorOf,
       project,
@@ -451,9 +452,14 @@ interface PagedSyncCursor {
    * by `at` began. When the walk ends the cursor turns into version 2 at this
    * revision, so every row written or corrected during the walk, however old
    * its `at`, still comes once. A version 1 cursor without it predates the
-   * clock and walks the window again.
+   * clock and walks the window again. The first `messages` walk keeps it too.
    */
   clock?: number
+  /**
+   * `messages` version 1: how much of the newest tail is still to be sent. The
+   * walk goes back in time from (`at`, `id`), the oldest message sent so far.
+   */
+  tail?: number
 }
 
 /** Order-free digest of a set of ids: the SHA-256 of the sorted ids. */
@@ -481,6 +487,8 @@ function decodeSyncCursor(table: string, since: number, value: string): PagedSyn
     !cursor ||
     (cursor.version !== 1 && !(supportsV2 && cursor.version === 2)) ||
     (cursor.clock !== undefined && (!Number.isSafeInteger(cursor.clock) || cursor.clock < 0)) ||
+    (cursor.tail !== undefined &&
+      (!Number.isSafeInteger(cursor.tail) || cursor.tail < 1 || cursor.clock === undefined)) ||
     cursor.table !== table ||
     !Number.isSafeInteger(cursor.at) ||
     cursor.at < 0 ||
@@ -590,20 +598,41 @@ async function readCursorDelta(
 
   if (table === "messages") {
     cursorOf = (row) => (row as UpdatedAtRow & { syncRevision: number }).syncRevision
-    if (!token && since === 0) {
+    const project = async (messages: StoredMessage[]) =>
+      (await preparePairedHistory(messages, pairedReader)).messages
+    if ((!token && since === 0) || cursor.tail !== undefined) {
       // Capture the tail and its change-clock cut in one read transaction.
       // A historical row edited after the cut is included by its revision,
       // regardless of its immutable creation timestamp.
+      const left = cursor.tail ?? MESSAGES_PAGE_SIZE
+      let newest: StoredMessage[] = []
+      let head = 0
       await db.transaction("r", db.messages, db.messageSyncClock, async () => {
-        rows = await db.messages
-          .orderBy("[createdAt+id]")
-          .reverse()
-          .limit(MESSAGES_PAGE_SIZE)
-          .toArray()
-        rows.reverse()
-        cursor.at = (await db.messageSyncClock.get("singleton"))?.revision ?? 0
+        const older =
+          cursor.tail === undefined
+            ? db.messages.orderBy("[createdAt+id]")
+            : db.messages.where("[createdAt+id]").below([cursor.at, cursor.id])
+        newest = await older.reverse().limit(left).toArray()
+        head = (await db.messageSyncClock.get("singleton"))?.revision ?? 0
       })
-      cursor.id = ""
+      const cut = cursor.clock ?? head
+      const page = await cutWirePage(newest, left, project)
+      rows = [...page.wire].reverse()
+      if (page.hasMore) {
+        const oldest = page.rows[page.rows.length - 1]
+        cursor.at = oldest.createdAt
+        cursor.id = oldest.id
+        cursor.tail = left - page.rows.length
+        cursor.clock = cut
+        hasMore = true
+      } else {
+        cursor.at = cut
+        cursor.id = ""
+        delete cursor.tail
+        delete cursor.clock
+        cursor.version = 2
+        hasMore = head > cut
+      }
     } else {
       // v1 measured creation time. It cannot prove any modification was
       // delivered, so upgrade it by draining the revision index once.
@@ -611,20 +640,24 @@ async function readCursorDelta(
         cursor.at = 0
         cursor.id = ""
       }
-      const page = await db.messages
-        .where("[syncRevision+id]")
-        .above([cursor.at, Dexie.maxKey])
-        .limit(MESSAGES_PAGE_SIZE + 1)
-        .toArray()
-      hasMore = page.length > MESSAGES_PAGE_SIZE
-      rows = page.slice(0, MESSAGES_PAGE_SIZE)
-      const last = rows.at(-1)
+      const page = await cutWirePage(
+        await db.messages
+          .where("[syncRevision+id]")
+          .above([cursor.at, Dexie.maxKey])
+          .limit(MESSAGES_PAGE_SIZE + 1)
+          .toArray(),
+        MESSAGES_PAGE_SIZE,
+        project
+      )
+      hasMore = page.hasMore
+      rows = page.wire
+      const last = page.rows.at(-1)
       if (last) {
         cursor.at = cursorOf(last)
         cursor.id = last.id
       }
+      cursor.version = 2
     }
-    cursor.version = 2
   } else if (table === "executionRuns") {
     positioned = true
     if (cursor.version === 1) {
@@ -635,15 +668,18 @@ async function readCursorDelta(
         cursor.at = 0
         cursor.id = ""
       }
-      const page = await db.executionRuns
-        .where("updatedAt")
-        .aboveOrEqual(cursor.at)
-        .filter(after)
-        .limit(RUN_PAGE_SIZE + 1)
-        .toArray()
-      hasMore = page.length > RUN_PAGE_SIZE
+      const page = await cutWirePage(
+        await db.executionRuns
+          .where("updatedAt")
+          .aboveOrEqual(cursor.at)
+          .filter(after)
+          .limit(RUN_PAGE_SIZE + 1)
+          .toArray(),
+        RUN_PAGE_SIZE
+      )
+      hasMore = page.hasMore
       const cut = cursor.clock
-      const batch = page.slice(0, RUN_PAGE_SIZE)
+      const batch = page.rows
       // A filtered cursor yields raw records. Drop the local stamp explicitly
       // and leave writes made during the walk for the revision stream.
       for (const raw of batch) {
@@ -662,13 +698,16 @@ async function readCursorDelta(
         hasMore = ((await db.messageSyncClock.get("executionRuns"))?.revision ?? 0) > cut
       }
     } else {
-      const page = await db.executionRuns
-        .where("[syncRevision+id]")
-        .above([cursor.at, Dexie.maxKey])
-        .limit(RUN_PAGE_SIZE + 1)
-        .toArray()
-      hasMore = page.length > RUN_PAGE_SIZE
-      rows = page.slice(0, RUN_PAGE_SIZE)
+      const page = await cutWirePage(
+        await db.executionRuns
+          .where("[syncRevision+id]")
+          .above([cursor.at, Dexie.maxKey])
+          .limit(RUN_PAGE_SIZE + 1)
+          .toArray(),
+        RUN_PAGE_SIZE
+      )
+      hasMore = page.hasMore
+      rows = page.rows
       const last = rows.at(-1)
       if (last) cursor.at = (last as UpdatedAtRow & { syncRevision: number }).syncRevision
     }
@@ -677,71 +716,91 @@ async function readCursorDelta(
     // breaks ties (the `ts` index orders equal keys by primary key), so a page
     // boundary inside one millisecond neither repeats nor skips an event.
     cursorOf = (row) => (row as unknown as GoalEvent).ts
-    const page = await db.chatGoalEvents
-      .where("ts")
-      .aboveOrEqual(cursor.at)
-      .filter((event) => after(event as unknown as UpdatedAtRow))
-      .limit(GOAL_EVENTS_PAGE_SIZE + 1)
-      .toArray()
-    hasMore = page.length > GOAL_EVENTS_PAGE_SIZE
-    rows = page
-      .slice(0, GOAL_EVENTS_PAGE_SIZE)
-      .map(projectGoalEventForSync) as unknown as UpdatedAtRow[]
+    const page = await cutWirePage(
+      await db.chatGoalEvents
+        .where("ts")
+        .aboveOrEqual(cursor.at)
+        .filter((event) => after(event as unknown as UpdatedAtRow))
+        .limit(GOAL_EVENTS_PAGE_SIZE + 1)
+        .toArray(),
+      GOAL_EVENTS_PAGE_SIZE,
+      (events) => events.map(projectGoalEventForSync)
+    )
+    hasMore = page.hasMore
+    rows = page.wire as unknown as UpdatedAtRow[]
   } else if (table === "connectorHeartbeats") {
     cursorOf = (row) => (row as unknown as ConnectorHeartbeatRow).at
     if (!token && since === 0) cursor.at = Math.max(0, Date.now() - HEARTBEAT_FIRST_SYNC_WINDOW_MS)
-    const page = await db.connectorHeartbeats
-      .where("at")
-      .aboveOrEqual(cursor.at)
-      .filter(after)
-      .limit(HEARTBEAT_PAGE_SIZE + 1)
-      .toArray()
-    hasMore = page.length > HEARTBEAT_PAGE_SIZE
-    rows = page.slice(0, HEARTBEAT_PAGE_SIZE)
+    const page = await cutWirePage(
+      await db.connectorHeartbeats
+        .where("at")
+        .aboveOrEqual(cursor.at)
+        .filter(after)
+        .limit(HEARTBEAT_PAGE_SIZE + 1)
+        .toArray(),
+      HEARTBEAT_PAGE_SIZE
+    )
+    hasMore = page.hasMore
+    rows = page.rows
   } else if (REVISION_CURSOR_SYNC_TABLES.has(table)) {
     cursorOf = (row) => (row as UpdatedAtRow & { syncRevision?: number }).syncRevision ?? 0
     positioned = true
     const clockId = SYNC_REVISION_CLOCK_OF[table]!
+    const project = async (stored: UpdatedAtRow[]) => {
+      if (table === "sessions")
+        return (await projectSessionsForCompanion(
+          stored as unknown as ChatSession[],
+          pairedReader
+        )) as unknown as UpdatedAtRow[]
+      return table === "projects" ? stored.map(projectProjectForSync) : stored
+    }
     if ((!token && since === 0) || (cursor.version === 1 && cursor.clock !== undefined)) {
       // Rows predating the revision index still need a baseline. Keep the
       // first page's clock cut while walking the immutable primary key, then
       // drain writes behind the walk (even those with older wall timestamps).
+      let head = 0
+      let read: UpdatedAtRow[] = []
       await db.transaction("r", db.table(table), db.messageSyncClock, async () => {
-        const head = (await db.messageSyncClock.get(clockId))?.revision ?? 0
-        const cut = cursor.clock ?? head
-        const page = await db
+        head = (await db.messageSyncClock.get(clockId))?.revision ?? 0
+        read = await db
           .table(table)
           .where(":id")
           .above(cursor.id)
           .limit(REVISION_PAGE_SIZE + 1)
           .toArray()
-        rows = page.slice(0, REVISION_PAGE_SIZE)
-        if (page.length > REVISION_PAGE_SIZE) {
-          hasMore = true
-          cursor.clock = cut
-          cursor.id = rows[rows.length - 1].id
-        } else {
-          cursor.at = cut
-          cursor.id = ""
-          cursor.version = 2
-          delete cursor.clock
-          hasMore = head > cut
-        }
       })
+      const cut = cursor.clock ?? head
+      const page = await cutWirePage(read, REVISION_PAGE_SIZE, project)
+      rows = page.wire
+      if (page.hasMore) {
+        hasMore = true
+        cursor.clock = cut
+        cursor.id = page.rows[page.rows.length - 1].id
+      } else {
+        cursor.at = cut
+        cursor.id = ""
+        cursor.version = 2
+        delete cursor.clock
+        hasMore = head > cut
+      }
     } else {
       if (cursor.version === 1) {
         cursor.at = 0
         cursor.id = ""
       }
-      const page = (await db
-        .table(table)
-        .where("[syncRevision+id]")
-        .above([cursor.at, Dexie.maxKey])
-        .limit(REVISION_PAGE_SIZE + 1)
-        .toArray()) as UpdatedAtRow[]
-      hasMore = page.length > REVISION_PAGE_SIZE
-      rows = page.slice(0, REVISION_PAGE_SIZE)
-      const last = rows.at(-1)
+      const page = await cutWirePage<UpdatedAtRow>(
+        await db
+          .table(table)
+          .where("[syncRevision+id]")
+          .above([cursor.at, Dexie.maxKey])
+          .limit(REVISION_PAGE_SIZE + 1)
+          .toArray(),
+        REVISION_PAGE_SIZE,
+        project
+      )
+      hasMore = page.hasMore
+      rows = page.wire
+      const last = page.rows.at(-1)
       if (last) {
         cursor.at = cursorOf(last)
         cursor.id = last.id
@@ -750,25 +809,6 @@ async function readCursorDelta(
     }
     if (table === "characters") {
       rows = rows.filter((row) => !(row as unknown as Character).isBuiltIn)
-    } else if (table === "sessions") {
-      rows = (await projectSessionsForCompanion(
-        rows as unknown as ChatSession[],
-        pairedReader
-      )) as unknown as UpdatedAtRow[]
-    } else if (table === "projects") {
-      rows = rows.map((row) => {
-        const proj = row as unknown as {
-          createdAt: Date | number | string
-          updatedAt: Date | number | string
-          lastAccessedAt: Date | number | string
-        }
-        return {
-          ...row,
-          createdAt: new Date(proj.createdAt).getTime(),
-          updatedAt: new Date(proj.updatedAt).getTime(),
-          lastAccessedAt: new Date(proj.lastAccessedAt).getTime(),
-        }
-      })
     }
   } else if (table === "sessionUsage") {
     const usage = await readSessionUsagePage(db, cursor, !token && since === 0)
@@ -778,16 +818,18 @@ async function readCursorDelta(
   } else {
     cursorOf = (row) => runActivityAt(row as unknown as WorkflowRunRow)
     if (!token && since === 0) cursor.at = Math.max(0, Date.now() - RUN_FIRST_SYNC_WINDOW_MS)
-    const page = await db.workflowRuns
-      .where("[syncActivityAt+id]")
-      .above([cursor.at, cursor.id])
-      .limit(RUN_PAGE_SIZE + 1)
-      .toArray()
-    hasMore = page.length > RUN_PAGE_SIZE
-    rows = page.slice(0, RUN_PAGE_SIZE).map(projectRunForSync)
+    const page = await cutWirePage(
+      await db.workflowRuns
+        .where("[syncActivityAt+id]")
+        .above([cursor.at, cursor.id])
+        .limit(RUN_PAGE_SIZE + 1)
+        .toArray(),
+      RUN_PAGE_SIZE,
+      (runs) => runs.map(projectRunForSync)
+    )
+    hasMore = page.hasMore
+    rows = page.wire
   }
-  if (table === "messages")
-    rows = (await preparePairedHistory(rows as unknown as StoredMessage[], pairedReader)).messages
   const last = rows.at(-1)
   const next: PagedSyncCursor = {
     ...cursor,
@@ -801,7 +843,12 @@ async function readCursorDelta(
     next_since: Math.max(
       since,
       next.deletedAt,
-      table === "executionRuns" ? Math.max(0, ...rows.map(cursorOf)) : next.at
+      table === "executionRuns"
+        ? Math.max(0, ...rows.map(cursorOf))
+        : // The message walk stands at a creation time, which is no revision.
+          next.tail !== undefined
+          ? next.clock!
+          : next.at
     ),
     next_cursor: nextCursor,
     has_more: hasMore || deleted.hasMore,
@@ -825,23 +872,27 @@ async function readSessionUsagePage(
   cold: boolean
 ): Promise<{ rows: UpdatedAtRow[]; hasMore: boolean }> {
   if (cursor.version === 2) {
-    const page = await db.sessionUsage
-      .where("[syncRevision+messageId]")
-      .above([cursor.at, Dexie.maxKey])
-      .limit(SESSION_USAGE_PAGE_SIZE + 1)
-      .toArray()
-    const sent = page.slice(0, SESSION_USAGE_PAGE_SIZE)
-    const last = sent.at(-1) as (SessionUsageRow & { syncRevision?: number }) | undefined
+    const page = await cutWirePage(
+      await db.sessionUsage
+        .where("[syncRevision+messageId]")
+        .above([cursor.at, Dexie.maxKey])
+        .limit(SESSION_USAGE_PAGE_SIZE + 1)
+        .toArray(),
+      SESSION_USAGE_PAGE_SIZE
+    )
+    const last = page.rows.at(-1) as (SessionUsageRow & { syncRevision?: number }) | undefined
     if (last?.syncRevision !== undefined) {
       cursor.at = last.syncRevision
       cursor.id = last.messageId
     }
     return {
-      rows: sent.filter(syncsSessionUsage).map(sessionUsageWireRow) as unknown as UpdatedAtRow[],
-      hasMore: page.length > SESSION_USAGE_PAGE_SIZE,
+      rows: page.rows
+        .filter(syncsSessionUsage)
+        .map(sessionUsageWireRow) as unknown as UpdatedAtRow[],
+      hasMore: page.hasMore,
     }
   }
-  let page: SessionUsageRow[] = []
+  let read: SessionUsageRow[] = []
   if (cold || cursor.clock === undefined) {
     cursor.at = Math.max(0, Date.now() - SESSION_USAGE_FIRST_SYNC_WINDOW_MS)
     cursor.id = ""
@@ -859,27 +910,28 @@ async function readSessionUsagePage(
     // The clock and the first page in one read: a write after it carries a
     // later revision, so the revision walk picks it up.
     await db.transaction("r", db.sessionUsage, db.messageSyncClock, async () => {
-      page = await readPage()
+      read = await readPage()
       cursor.clock = (await db.messageSyncClock.get("sessionUsage"))?.revision ?? 0
     })
   } else {
-    page = await readPage()
+    read = await readPage()
   }
-  const sent = page.slice(0, SESSION_USAGE_PAGE_SIZE)
-  const last = sent.at(-1)
+  const page = await cutWirePage(read, SESSION_USAGE_PAGE_SIZE, (usage) =>
+    usage.map(sessionUsageWireRow)
+  )
+  const rows = page.wire as unknown as UpdatedAtRow[]
+  const last = page.rows.at(-1)
   if (last) {
     cursor.at = last.at
     cursor.id = last.messageId
   }
-  if (page.length > SESSION_USAGE_PAGE_SIZE) {
-    return { rows: sent.map(sessionUsageWireRow) as unknown as UpdatedAtRow[], hasMore: true }
-  }
+  if (page.hasMore) return { rows, hasMore: true }
   // The window is sent: from here on, every change since the clock.
   cursor.version = 2
   cursor.at = cursor.clock ?? 0
   cursor.id = ""
   delete cursor.clock
-  return { rows: sent.map(sessionUsageWireRow) as unknown as UpdatedAtRow[], hasMore: true }
+  return { rows, hasMore: true }
 }
 
 /**
@@ -1070,13 +1122,21 @@ function readProjectsDelta(since: number): Promise<SyncDelta<unknown>> {
   return readRevisionTableDelta("projects", since, {
     read: async (db) => (await db.projects.toArray()).filter((row) => updatedAt(row) > since),
     cursorOf: updatedAt,
-    wire: (row) => ({
-      ...row,
-      createdAt: new Date(row.createdAt).getTime(),
-      updatedAt: updatedAt(row),
-      lastAccessedAt: new Date(row.lastAccessedAt).getTime(),
-    }),
+    wire: (row) => projectProjectForSync(row),
   })
+}
+
+function projectProjectForSync(row: UpdatedAtRow | Project): UpdatedAtRow {
+  const { createdAt, updatedAt, lastAccessedAt } = row as Pick<
+    Project,
+    "createdAt" | "updatedAt" | "lastAccessedAt"
+  >
+  return {
+    ...row,
+    createdAt: new Date(createdAt).getTime(),
+    updatedAt: new Date(updatedAt).getTime(),
+    ...{ lastAccessedAt: new Date(lastAccessedAt).getTime() },
+  }
 }
 
 /**

@@ -36,6 +36,7 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
 use super::carrier::DataCarrier;
+use super::datachannel_framing::MAX_MESSAGE_BYTES;
 use crate::{
     event_batcher::{chunk_replay, EventBatcher},
     event_bus::EventFrame,
@@ -68,6 +69,11 @@ pub struct InboundRpc {
     /// `ExecutionRequest::with_traceparent` drops a malformed value.
     #[serde(default)]
     pub traceparent: Option<String>,
+    /// The UUID under which the answer may come as a binary resource when it is
+    /// too large for one message. Optional: an older client omits it, and hears
+    /// `response_too_large` instead of nothing.
+    #[serde(default, rename = "largeResultId")]
+    pub large_result_id: Option<String>,
     #[serde(rename = "protocolVersion")]
     pub protocol_version: u8,
 }
@@ -894,13 +900,8 @@ async fn handle_inbound(
                 )
             }
         };
-        let sent = send_outbound(peer, &OutboundFrame::Response(frame)).await.map_err(|error| error.to_string());
-        if sent.is_ok() {
-            observation.finish(rpc_outcome);
-        } else {
-            observation.finish(crate::metrics::RpcOutcome::Error { rejection: None });
-        }
-        return sent;
+        let sent = send_response(peer, frame, rpc.large_result_id.as_deref()).await;
+        return finish_answered(observation, rpc_outcome, sent);
     }
     if catalog_lookup {
         let (rpc_outcome, frame) = match crate::catalog::relay_catalog_page(&principal, &rpc.method, &rpc.params) {
@@ -920,43 +921,39 @@ async fn handle_inbound(
                 )
             }
         };
-        let sent = send_outbound(peer, &OutboundFrame::Response(frame)).await.map_err(|error| error.to_string());
-        if sent.is_ok() {
-            observation.finish(rpc_outcome);
-        } else {
-            observation.finish(crate::metrics::RpcOutcome::Error { rejection: None });
-        }
-        return sent;
+        let sent = send_response(peer, frame, rpc.large_result_id.as_deref()).await;
+        return finish_answered(observation, rpc_outcome, sent);
     }
+    let large_result_id = rpc.large_result_id.clone();
     let execution_request = rpc_execution_request(rpc, principal);
 
-    let (rpc_outcome, outbound) = match remote_execution::execute_observed(state, execution_request).await {
+    let (rpc_outcome, response) = match remote_execution::execute_observed(state, execution_request).await {
         Ok(ExecutionOutcome::Completed { result, .. }) => (
             crate::metrics::RpcOutcome::Completed,
-            OutboundFrame::Response(ResponseFrame {
+            ResponseFrame {
                 id: request_id,
                 ok: true,
                 result: Some(result),
                 error: None,
-            }),
+            },
         ),
         Ok(ExecutionOutcome::Accepted { operation_id, .. }) => (
             crate::metrics::RpcOutcome::Accepted,
-            OutboundFrame::Response(ResponseFrame {
+            ResponseFrame {
                 id: request_id,
                 ok: true,
                 result: Some(json!({ "operationId": operation_id, "status": "running" })),
                 error: None,
-            }),
+            },
         ),
         Err(error) if error.replayed => (
             crate::metrics::RpcOutcome::ReplayedError,
-            OutboundFrame::Response(ResponseFrame {
+            ResponseFrame {
                 id: request_id,
                 ok: false,
                 result: None,
                 error: Some(ErrorBody::from_problem(error.problem)),
-            }),
+            },
         ),
         Err(error) => {
             let rejection = crate::metrics::RpcRejection::classify_problem(
@@ -966,25 +963,113 @@ async fn handle_inbound(
             );
             (
                 crate::metrics::RpcOutcome::Error { rejection },
-                OutboundFrame::Response(ResponseFrame {
+                ResponseFrame {
                     id: request_id,
                     ok: false,
                     result: None,
                     error: Some(ErrorBody::from_problem(error.problem)),
-                }),
+                },
             )
         }
     };
 
-    let sent = send_outbound(peer, &outbound)
-        .await
-        .map_err(|e| e.to_string());
-    if sent.is_ok() {
-        observation.finish(rpc_outcome);
-    } else {
-        observation.finish(crate::metrics::RpcOutcome::Error { rejection: None });
+    let sent = send_response(peer, response, large_result_id.as_deref()).await;
+    finish_answered(observation, rpc_outcome, sent)
+}
+
+/// Whether the caller got the answer itself, or word that it is too large.
+#[derive(Debug, PartialEq, Eq)]
+enum Answered {
+    InFull,
+    TooLarge,
+}
+
+fn finish_answered(
+    observation: crate::metrics::RpcObservation,
+    outcome: crate::metrics::RpcOutcome,
+    sent: Result<Answered, String>,
+) -> Result<(), String> {
+    match sent {
+        Ok(Answered::InFull) => observation.finish(outcome),
+        _ => observation.finish(crate::metrics::RpcOutcome::Error { rejection: None }),
     }
-    sent
+    sent.map(|_| ())
+}
+
+/// Answer one RPC.
+///
+/// The framing refuses a message above [`MAX_MESSAGE_BYTES`], and a refused
+/// answer used to reach nobody: the caller waited out its timeout and asked for
+/// the same thing again. A larger answer travels as a binary resource under the
+/// id the caller offered for that, or else the caller is told it is too large.
+async fn send_response(
+    peer: &DataCarrier,
+    frame: ResponseFrame,
+    large_result_id: Option<&str>,
+) -> Result<Answered, String> {
+    let id = frame.id.clone();
+    let bytes =
+        serde_json::to_vec(&OutboundFrame::Response(frame)).map_err(|error| error.to_string())?;
+    if bytes.len() <= MAX_MESSAGE_BYTES {
+        return peer
+            .send_bytes(bytes)
+            .await
+            .map(|_| Answered::InFull)
+            .map_err(|error| error.to_string());
+    }
+    let resource_id =
+        large_result_id.filter(|id| id.len() == 36 && uuid::Uuid::parse_str(id).is_ok());
+    if let (Some(resource_id), true) = (resource_id, bytes.len() <= MAX_BINARY_RESOURCE_BYTES) {
+        return send_resource(peer, resource_id, "application/json", &bytes)
+            .await
+            .map(|_| Answered::InFull);
+    }
+    log::warn!(
+        "signaling::dispatch: answer of {} bytes is too large to send",
+        bytes.len()
+    );
+    let mut error = ErrorBody::simple(
+        "response_too_large",
+        "the answer is too large for this connection",
+    );
+    error.retryable = Some(false);
+    error.details = Some(json!({ "bytes": bytes.len(), "limitBytes": MAX_MESSAGE_BYTES }));
+    let refusal = OutboundFrame::Response(ResponseFrame {
+        id,
+        ok: false,
+        result: None,
+        error: Some(error),
+    });
+    send_outbound(peer, &refusal)
+        .await
+        .map(|_| Answered::TooLarge)
+        .map_err(|error| error.to_string())
+}
+
+/// Announce a resource, then send its bytes in chunks.
+async fn send_resource(
+    peer: &DataCarrier,
+    id: &str,
+    media_type: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
+    // Chunk size follows the path the bytes will take: 32 KiB on a
+    // DataChannel, 20 KiB through the relay (see `carrier.rs`). The peer
+    // only checks that the announced count matches the chunk headers.
+    let total_chunks = bytes.len().max(1).div_ceil(peer.binary_chunk_bytes().await) as u32;
+    let start = BinaryResourceStart {
+        kind: "binary-resource-start",
+        id,
+        media_type,
+        total_bytes: bytes.len(),
+        total_chunks,
+    };
+    peer.send_bytes(serde_json::to_vec(&start).map_err(|error| error.to_string())?)
+        .await
+        .map_err(|error| error.to_string())?;
+    peer.send_binary_resource(id, bytes)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// The `ExecutionRequest` a DataChannel RPC frame names: the frame's id as the
@@ -1108,27 +1193,7 @@ async fn handle_binary_resource(
     if media.bytes.len() > MAX_BINARY_RESOURCE_BYTES {
         return send_binary_resource_error(peer, request.id, "binary_resource_too_large").await;
     }
-    // Chunk size follows the path the bytes will take: 32 KiB on a
-    // DataChannel, 20 KiB through the relay (see `carrier.rs`). The peer
-    // only checks that the announced count matches the chunk headers.
-    let total_chunks = media
-        .bytes
-        .len()
-        .max(1)
-        .div_ceil(peer.binary_chunk_bytes().await) as u32;
-    let start = BinaryResourceStart {
-        kind: "binary-resource-start",
-        id: &request.id,
-        media_type: &media.media_type,
-        total_bytes: media.bytes.len(),
-        total_chunks,
-    };
-    peer.send_bytes(serde_json::to_vec(&start).map_err(|error| error.to_string())?)
-        .await
-        .map_err(|error| error.to_string())?;
-    peer.send_binary_resource(&request.id, &media.bytes)
-        .await
-        .map_err(|error| error.to_string())
+    send_resource(peer, &request.id, &media.media_type, &media.bytes).await
 }
 
 /// Build a `device_revoked` rejection frame for an inbound DataChannel RPC when
@@ -1313,6 +1378,88 @@ mod tests {
             panic!("control and event frames must use text");
         };
         serde_json::from_slice(&bytes).expect("small relay frames are unchunked JSON")
+    }
+
+    fn answer_of(id: &str, body: String) -> ResponseFrame {
+        ResponseFrame {
+            id: id.into(),
+            ok: true,
+            result: Some(Value::String(body)),
+            error: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_too_large_for_one_message_travels_as_the_offered_resource() {
+        use super::super::carrier::RelayFrame;
+        use super::super::datachannel_framing::BINARY_RESOURCE_HEADER_BYTES;
+        let (outbound, mut received) = mpsc::channel(4_096);
+        let carrier = DataCarrier::with_relay(outbound);
+        let resource = uuid::Uuid::new_v4().to_string();
+        // Three bytes a character: the limit is on bytes, not on length.
+        let body = "\u{4e2d}".repeat(400_000);
+        let sent = send_response(&carrier, answer_of("rpc-1", body.clone()), Some(&resource)).await;
+        assert_eq!(sent, Ok(Answered::InFull));
+
+        let start = relay_json(&mut received).await;
+        assert_eq!(start["kind"], "binary-resource-start");
+        assert_eq!(start["id"], resource);
+        assert_eq!(start["mediaType"], "application/json");
+        let mut bytes = Vec::new();
+        let mut chunks = 0;
+        while let Ok(frame) = received.try_recv() {
+            let RelayFrame::Binary(frame) = frame else {
+                panic!("the resource is raw chunks only")
+            };
+            bytes.extend_from_slice(&frame[BINARY_RESOURCE_HEADER_BYTES..]);
+            chunks += 1;
+        }
+        assert_eq!(start["totalChunks"], chunks);
+        assert_eq!(start["totalBytes"], bytes.len());
+        let answer: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(answer["id"], "rpc-1");
+        assert_eq!(answer["ok"], true);
+        assert_eq!(answer["result"], body);
+    }
+
+    #[tokio::test]
+    async fn an_answer_nobody_can_take_is_refused_instead_of_dropped() {
+        let too_large = MAX_MESSAGE_BYTES + 1;
+        for (offered, size) in [
+            (None, too_large),
+            (Some("not-a-uuid".to_string()), too_large),
+            (
+                Some(uuid::Uuid::new_v4().to_string()),
+                MAX_BINARY_RESOURCE_BYTES + 1,
+            ),
+        ] {
+            let (outbound, mut received) = mpsc::channel(8);
+            let carrier = DataCarrier::with_relay(outbound);
+            let sent = send_response(
+                &carrier,
+                answer_of("rpc-2", "x".repeat(size)),
+                offered.as_deref(),
+            )
+            .await;
+            assert_eq!(sent, Ok(Answered::TooLarge));
+            let answer = relay_json(&mut received).await;
+            assert_eq!(answer["id"], "rpc-2");
+            assert_eq!(answer["ok"], false);
+            assert_eq!(answer["error"]["code"], "response_too_large");
+            assert_eq!(answer["error"]["retryable"], false);
+            assert_eq!(answer["error"]["details"]["limitBytes"], MAX_MESSAGE_BYTES);
+            assert!(received.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_fits_stays_one_message() {
+        let (outbound, mut received) = mpsc::channel(8);
+        let carrier = DataCarrier::with_relay(outbound);
+        let resource = uuid::Uuid::new_v4().to_string();
+        let sent = send_response(&carrier, answer_of("rpc-3", "ok".into()), Some(&resource)).await;
+        assert_eq!(sent, Ok(Answered::InFull));
+        assert_eq!(relay_json(&mut received).await["result"], "ok");
     }
 
     #[tokio::test]

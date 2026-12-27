@@ -25,6 +25,8 @@ description: "托管信令会合点承载应用数据通道。邀请携带中继
 
 `EnvelopeKind::Data` 承载的就是 `datachannel_framing.rs` 产出的一帧 DataChannel 数据：JSON RPC 帧、`event` 与 `event-batch`、`binary-resource*` 及其分片。同一个分发器、同一个幂等账本、同一个事件游标、同一个 1 MiB 消息上限同时服务两条载体。主机侧 `carrier.rs` 的 `DataCarrier` 优先使用已打开的 DataChannel，否则回落到中继。客户端 `TransportRtc` 在主机的 `hello` 应答 `relay: true` 的那一刻就通过中继进入 `open`，并在后台协商 ICE。DataChannel 打开后切换到该通道；掉线后切回中继，不触发重连。传输层词表新增 `relay`。
 
+超过 1 MiB 消息上限的应答放不进一条消息。客户端在每个 RPC 上附带 `largeResultId`，主机把这样的应答作为该 id 下的二进制资源返回，最大 10 MiB。更大的应答，或客户端没有附带 id 时，返回错误 `response_too_large`。2026-12-27 之前这类应答会被直接丢弃，调用方只能等到超时。同步页按投影后的行切到 512 KiB，通常不会超过这一上限。
+
 服务端按发送方标注的 `lane` 字段给 `Relay` 帧分桶，不解密任何内容：`signal` 通道保留 20 帧桶与 8 KiB 软上限，`data` 通道单独一桶（256 帧，每秒补 64 帧）与 64 KiB 上限。`/metrics` 导出按通道的帧数与字节数。本轮没有硬配额。
 
 ### 邀请携带中继房间
