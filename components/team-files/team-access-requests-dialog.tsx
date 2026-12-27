@@ -2,14 +2,15 @@
 
 /**
  * The team files request centre (ADR-0262): the access requests this person
- * can decide, across every workspace, and what became of the ones they made.
- * Reads the same requests the share dialog shows for one file; nothing here is
- * kept on this device.
+ * can decide, across every workspace, and what became of the ones they made:
+ * what was given can be less than was asked for, end earlier, and be changed or
+ * taken back since. Reads the same requests the share dialog shows for one
+ * file; nothing here is kept on this device.
  */
 
-import { useMemo, useState } from "react"
+import { useState } from "react"
 import Link from "next/link"
-import { useFormatter, useTranslations } from "next-intl"
+import { useFormatter, useNow, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { FileIcon, FolderIcon, InboxIcon } from "lucide-react"
 
@@ -22,29 +23,27 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { useAccessRequests } from "@/hooks/team-files/use-access-requests"
 import { usePersonNames } from "@/hooks/team-files/use-person-names"
-import { useServerRead } from "@/hooks/team-files/use-server-read"
-import { useTeamFilesSession } from "@/hooks/team-files/use-team-files-client"
-import { useTeamWorkspaces } from "@/hooks/team-files/use-team-workspaces"
+import { useTeamFilesContext } from "@/hooks/team-files/use-team-files-client"
 import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
 import {
   accessRequestHref,
-  loadAccessRequests,
+  type AccessRequestList,
   type WorkspaceAccessRequest,
 } from "@/lib/team-files/access-requests"
 import { teamFilesErrorCode } from "@/lib/team-files/files-entries"
-import type { TeamFileAccessRequestStatus } from "@/types/team-files"
+import { teamFilesSessionFor } from "@/lib/team-files/session"
+import type { TeamFileAccessRequestStatus, TeamFileGrantPermission } from "@/types/team-files"
 
 import { AccessRequestReview, type AccessRequestDecision } from "./access-request-review"
-import { ServerList } from "./server-list"
-
-export type AccessRequestsTab = "review" | "mine"
+import { ServerList, ServerListMore } from "./server-list"
 
 export interface TeamAccessRequestsDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   /** The list to start on. */
-  initialTab?: AccessRequestsTab
+  initialTab?: AccessRequestList
   /** Override collaboration context resolution (tests). */
   resolveContext?: () => Promise<CurrentCollabContext | null>
 }
@@ -53,6 +52,7 @@ const STATUS_VARIANT: Record<TeamFileAccessRequestStatus, "secondary" | "default
   pending: "secondary",
   approved: "default",
   denied: "outline",
+  closed: "outline",
 }
 
 export function TeamAccessRequestsDialog(props: TeamAccessRequestsDialogProps) {
@@ -84,37 +84,27 @@ function AccessRequests({
 }: TeamAccessRequestsDialogProps) {
   const t = useTranslations("teamFiles")
   const tFiles = useTranslations("files")
-  const deps = resolveContext ? { resolveContext } : {}
-  const session = useTeamFilesSession(deps)
-  const { view, retry } = useTeamWorkspaces(deps)
-  const [tab, setTab] = useState<AccessRequestsTab>(initialTab)
+  const context = useTeamFilesContext(resolveContext ? { resolveContext } : {})
+  const [tab, setTab] = useState<AccessRequestList>(initialTab)
   const [reviewingId, setReviewingId] = useState<string | null>(null)
 
-  const workspaces = view.status === "ready" ? view.workspaces : null
-  const read = useServerRead(
-    useMemo(
-      () =>
-        session && workspaces
-          ? () => loadAccessRequests(session.client, session.userId, workspaces)
-          : null,
-      [session, workspaces]
-    )
-  )
-  // The workspaces are read first; failing there is failing to read this list.
-  const listed =
-    view.status === "error"
-      ? { ...read, error: "team_files_unavailable", pending: false, reload: retry }
-      : read
-  const signedOut = session === null || view.status === "signed-out"
-  const names = usePersonNames(read.value?.toReview.map((request) => request.requesterUserId) ?? [])
+  const toReview = useAccessRequests(context, "review")
+  const mine = useAccessRequests(tab === "mine" ? context : null, "mine")
+  const unread = (tab === "mine" ? mine : toReview).unread
+  const signedOut = context === null
+  const names = usePersonNames(toReview.value?.map((request) => request.requesterUserId) ?? [])
   const codeText = (code: string) =>
     tFiles.has(`errors.${code}`) ? tFiles(`errors.${code}`) : tFiles("errors.unknown")
 
   const review = async (request: WorkspaceAccessRequest, decision: AccessRequestDecision) => {
-    if (!session) return
+    if (!context) return
     setReviewingId(request.id)
     try {
-      await session.client.reviewAccessRequest(request.workspaceId, request.id, decision)
+      await teamFilesSessionFor(context).client.reviewAccessRequest(
+        request.workspaceId,
+        request.id,
+        decision
+      )
       toast.success(
         decision.decision === "approve" ? t("access.requestApproved") : t("access.requestDenied")
       )
@@ -123,21 +113,20 @@ function AccessRequests({
     } finally {
       setReviewingId(null)
       // Also after a refusal: somebody else may have decided it meanwhile.
-      read.reload()
+      toReview.reload()
     }
   }
 
   const close = () => onOpenChange(false)
-  const count = read.value?.toReview.length ?? 0
 
   return (
-    <Tabs value={tab} onValueChange={(value) => setTab(value as AccessRequestsTab)}>
+    <Tabs value={tab} onValueChange={(value) => setTab(value as AccessRequestList)}>
       <TabsList>
         <TabsTrigger value="review" data-testid="team-requests-tab-review">
           {t("requests.tabs.review")}
-          {count > 0 ? (
+          {toReview.total > 0 ? (
             <Badge variant="secondary" className="ml-1.5 h-4 px-1 text-[10px]">
-              {count}
+              {toReview.total}
             </Badge>
           ) : null}
         </TabsTrigger>
@@ -146,15 +135,15 @@ function AccessRequests({
         </TabsTrigger>
       </TabsList>
 
-      {read.value && read.value.unread.length > 0 ? (
+      {unread.length > 0 ? (
         <p className="mt-3 text-xs text-muted-foreground" data-testid="team-requests-unread">
-          {t("requests.unread", { workspaces: read.value.unread.join(", ") })}
+          {t("requests.unread", { workspaces: unread.join(", ") })}
         </p>
       ) : null}
 
       <TabsContent value="review" className="mt-3 flex flex-col gap-2">
         <ServerList
-          read={{ ...listed, value: read.value?.toReview }}
+          read={toReview}
           testId="team-requests-review"
           emptyText={t("requests.noneToReview")}
           signedOut={signedOut}
@@ -176,11 +165,12 @@ function AccessRequests({
             </ul>
           )}
         </ServerList>
+        <ServerListMore list={toReview} testId="team-requests-review" codeText={codeText} />
       </TabsContent>
 
       <TabsContent value="mine" className="mt-3 flex flex-col gap-2">
         <ServerList
-          read={{ ...listed, value: read.value?.mine }}
+          read={mine}
           testId="team-requests-mine"
           emptyText={t("requests.noneMine")}
           signedOut={signedOut}
@@ -200,6 +190,7 @@ function AccessRequests({
             </ul>
           )}
         </ServerList>
+        <ServerListMore list={mine} testId="team-requests-mine" codeText={codeText} />
       </TabsContent>
     </Tabs>
   )
@@ -216,7 +207,8 @@ function RequestedResource({
   const t = useTranslations("teamFiles")
   const href = accessRequestHref(request)
   const Icon = request.resourceKind === "folder" ? FolderIcon : FileIcon
-  const label = `${request.workspaceName} / ${request.resourcePath ?? t("requests.gone")}`
+  const place = `${request.workspaceName} / ${request.resourcePath ?? t("requests.gone")}`
+  const label = request.resourceTrashed ? t("requests.inTrash", { place }) : place
   return (
     <span className="mt-1 flex min-w-0 items-center gap-1.5 text-xs">
       <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
@@ -249,7 +241,11 @@ function MyRequest({ request, onOpen }: { request: WorkspaceAccessRequest; onOpe
         <Badge variant={STATUS_VARIANT[request.status]}>
           {t(`requests.status.${request.status}`)}
         </Badge>
-        <Badge variant="outline">{t(`access.permissions.${request.requestedPermission}`)}</Badge>
+        <Badge variant="outline">
+          {t("requests.asked", {
+            permission: t(`access.permissions.${request.requestedPermission}`),
+          })}
+        </Badge>
         <span className="text-xs text-muted-foreground">
           {request.reviewedAt !== undefined
             ? t("requests.decidedOn", { date: date(request.reviewedAt) })
@@ -257,11 +253,47 @@ function MyRequest({ request, onOpen }: { request: WorkspaceAccessRequest; onOpe
         </span>
       </div>
       <RequestedResource request={request} onOpen={onOpen} />
+      <GivenAccess request={request} />
+      {request.status === "closed" ? (
+        <p className="text-xs text-muted-foreground">{t("requests.closed")}</p>
+      ) : null}
       {request.reviewNote ? (
         <p className="text-xs break-words" data-testid={`team-requests-note-${request.id}`}>
           {t("requests.note", { note: request.reviewNote })}
         </p>
       ) : null}
     </>
+  )
+}
+
+/** What an approval gave, and what is left of it now. */
+function GivenAccess({ request }: { request: WorkspaceAccessRequest }) {
+  const t = useTranslations("teamFiles")
+  const format = useFormatter()
+  const now = useNow({ updateInterval: 60_000 }).getTime()
+  if (request.status !== "approved" || !request.grantedPermission) return null
+  const date = (at: number) => format.dateTime(at, { dateStyle: "medium" })
+  const terms = (permission: TeamFileGrantPermission, expiresAt: number | undefined) =>
+    expiresAt === undefined
+      ? t("requests.terms.open", { permission: t(`access.permissions.${permission}`) })
+      : t("requests.terms.until", {
+          permission: t(`access.permissions.${permission}`),
+          date: date(expiresAt),
+        })
+  const { grant, grantedPermission, grantedExpiresAt } = request
+  const end = grant ? grant.expiresAt : grantedExpiresAt
+  const since =
+    grant?.revokedAt !== undefined
+      ? t("requests.since.revoked", { date: date(grant.revokedAt) })
+      : end !== undefined && end <= now
+        ? t("requests.since.ended", { date: date(end) })
+        : grant && (grant.permission !== grantedPermission || grant.expiresAt !== grantedExpiresAt)
+          ? t("requests.since.changed", { terms: terms(grant.permission, grant.expiresAt) })
+          : null
+  return (
+    <p className="text-xs" data-testid={`team-requests-given-${request.id}`}>
+      {t("requests.given", { terms: terms(grantedPermission, grantedExpiresAt) })}
+      {since ? <span className="block text-muted-foreground">{since}</span> : null}
+    </p>
   )
 }

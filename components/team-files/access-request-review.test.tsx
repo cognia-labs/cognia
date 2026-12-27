@@ -12,6 +12,7 @@ const REQUEST: TeamFileAccessRequest = {
   workspaceId: "ws_1",
   resourceKind: "folder",
   resourceId: "tfd_1",
+  resourcePath: "Finance",
   requesterUserId: "usr_bob",
   requestedPermission: "write",
   reason: "Q4 audit",
@@ -20,7 +21,9 @@ const REQUEST: TeamFileAccessRequest = {
   updatedAt: 1,
 }
 
-function setup(props: { requesterName?: string; busy?: boolean } = {}) {
+function setup(
+  props: { requesterName?: string; busy?: boolean; request?: TeamFileAccessRequest } = {}
+) {
   const onDecide = jest.fn()
   render(
     <NextIntlClientProvider locale="en" timeZone="UTC" messages={{ teamFiles: enTeamFiles }}>
@@ -76,4 +79,18 @@ describe("AccessRequestReview (G03)", () => {
     expect(screen.getByTestId("team-access-approve-r1")).toBeDisabled()
     expect(screen.getByTestId("team-access-deny-r1")).toBeDisabled()
   })
+
+  it("cannot let anybody into what is in the Trash or gone, only deny it (F05)", () => {
+    const onDecide = setup({ request: { ...REQUEST, resourceTrashed: true } })
+    expect(screen.getByTestId("team-access-approve-r1")).toBeDisabled()
+    expect(screen.getByTestId("team-access-unavailable-r1")).toHaveTextContent("in the Trash")
+    fireEvent.click(screen.getByTestId("team-access-deny-r1"))
+    expect(onDecide).toHaveBeenCalledWith({ decision: "deny" })
+  })
+})
+
+it("says an asked-for file is no longer there (F05)", () => {
+  setup({ request: { ...REQUEST, resourcePath: undefined } })
+  expect(screen.getByTestId("team-access-approve-r1")).toBeDisabled()
+  expect(screen.getByTestId("team-access-unavailable-r1")).toHaveTextContent("no longer there")
 })

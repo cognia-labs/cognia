@@ -1,5 +1,6 @@
 import { FilesBackendError } from "@/lib/files-library/ops"
 import { teamFolderId } from "@/lib/files-library/team-section"
+import type { FilesAccess, FilesEntry } from "@/lib/files-library/types"
 import type { TeamFileEntry, TeamFileVersionWithPins } from "@/types/team-files"
 
 import { TeamFilesError } from "./errors"
@@ -12,7 +13,10 @@ import {
   teamFolderChain,
   teamFolderRow,
   teamVersionToFilesVersion,
+  teamChangeCapabilities,
+  teamTargetCapabilities,
   teamWriteHeldBack,
+  type TeamPlaceAccess,
 } from "./files-entries"
 
 const ME = "usr_me"
@@ -289,5 +293,110 @@ describe("teamWriteHeldBack", () => {
       expect(held.reason.startsWith("team-files-")).toBe(true)
       expect(held.remedy).toBe(key === "phone" ? "desktop" : "none")
     }
+  })
+})
+
+describe("what the server says somebody has access to (F04)", () => {
+  const standing = (role: "viewer" | "member" | "maintainer" | null) => ({
+    phone: false,
+    role,
+    featureState: "available" as const,
+    archived: false,
+  })
+
+  it("goes by the access, not the role, once it is known", () => {
+    // Given write on one item: a Viewer may change it.
+    expect(teamChangeCapabilities(standing("viewer"), "write").write).toBe(true)
+    // In a restricted folder with a read grant: a member may not.
+    expect(teamChangeCapabilities(standing("member"), "read")).toEqual({
+      write: TEAM_FILES_HELD_BACK.readAccess,
+      createFiles: TEAM_FILES_HELD_BACK.readAccess,
+      deleteForever: TEAM_FILES_HELD_BACK.readAccess,
+    })
+    expect(teamChangeCapabilities(standing("viewer"), "read").write).toBe(
+      TEAM_FILES_HELD_BACK.viewer
+    )
+    expect(teamChangeCapabilities(standing("member"), "write").deleteForever).toBe(
+      TEAM_FILES_HELD_BACK.maintainer
+    )
+    expect(teamChangeCapabilities(standing(null), "manage").deleteForever).toBe(true)
+  })
+
+  const entryAt = (path: string, access: FilesAccess | undefined, workspaceId = "ws_1") =>
+    ({
+      key: path,
+      team: { workspaceId, entryId: path, path, revision: 1, access },
+    }) as unknown as FilesEntry
+  const place = (folders: Record<string, FilesAccess> = {}): TeamPlaceAccess => ({
+    capabilities: { createDocuments: true, share: true, open: "preview", workspaceFiles: true },
+    workspaceId: "ws_1",
+    standingIn: () => standing("member"),
+    folderAccess: (_workspaceId, path) => folders[path],
+  })
+
+  it("lets an item change where it stays when its folder takes no changes", () => {
+    const caps = teamTargetCapabilities(place({ Finance: "read" }), {
+      entries: [entryAt("Finance/plan.md", "write")],
+    })
+    expect(caps).toMatchObject({ write: true, relocate: TEAM_FILES_HELD_BACK.folderAccess })
+    expect(
+      teamTargetCapabilities(place({ Finance: "write" }), {
+        entries: [entryAt("Finance/plan.md", "write")],
+      }).relocate
+    ).toBe(true)
+  })
+
+  it("offers a selection what any of it takes, one item at a time", () => {
+    const own = place({ "": "read" })
+    const readOnly = entryAt("a.md", "read")
+    const fixed = entryAt("b.md", "write")
+    expect(teamTargetCapabilities(own, { entries: [readOnly, fixed] })).toMatchObject({
+      write: true,
+      // Neither can be moved, though one may change and the other has another reason.
+      relocate: TEAM_FILES_HELD_BACK.readAccess,
+    })
+    expect(teamTargetCapabilities(own, { entries: [] })).toBe(own.capabilities)
+  })
+
+  it("leaves filing to the item's own workspace, and its folders to it entirely", () => {
+    const caps = teamTargetCapabilities(place(), {
+      entries: [entryAt("x.md", "write", "ws_2")],
+    })
+    expect(caps).toMatchObject({ write: true, relocate: TEAM_FILES_HELD_BACK.otherWorkspace })
+    expect(teamTargetCapabilities(place(), { folderId: teamFolderId("ws_2", "Docs") }).write).toBe(
+      TEAM_FILES_HELD_BACK.otherWorkspace
+    )
+  })
+
+  it("judges a folder by itself and the folder above it", () => {
+    const folders = place({ Finance: "read", "Finance/Q4": "write", Open: "write", "": "write" })
+    expect(teamTargetCapabilities(folders, { folderId: teamFolderId("ws_1", "Finance") })).toEqual(
+      expect.objectContaining({
+        write: TEAM_FILES_HELD_BACK.readAccess,
+        createFiles: TEAM_FILES_HELD_BACK.readAccess,
+        relocate: TEAM_FILES_HELD_BACK.readAccess,
+      })
+    )
+    expect(
+      teamTargetCapabilities(folders, { folderId: teamFolderId("ws_1", "Finance/Q4") })
+    ).toMatchObject({ write: true, relocate: TEAM_FILES_HELD_BACK.folderAccess })
+    expect(
+      teamTargetCapabilities(folders, { folderId: teamFolderId("ws_1", "Open") }).relocate
+    ).toBe(true)
+  })
+
+  it("judges a trashed folder by its own access", () => {
+    const trashedFolder = {
+      id: "f",
+      name: "Old",
+      path: "Old",
+      trashedAt: 1,
+      revision: 1,
+      access: "read" as const,
+    }
+    expect(teamTargetCapabilities(place(), { trashedFolder })).toMatchObject({
+      write: TEAM_FILES_HELD_BACK.readAccess,
+      deleteForever: TEAM_FILES_HELD_BACK.readAccess,
+    })
   })
 })

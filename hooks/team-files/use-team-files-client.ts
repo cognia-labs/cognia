@@ -7,7 +7,7 @@
  * collaboration session to use.
  */
 
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 
 import { resolveCurrentCollabContext, type CurrentCollabContext } from "@/lib/collab/runtime-client"
 import { subscribeCollabScopeChanged } from "@/lib/collab/scope-events"
@@ -19,10 +19,11 @@ export interface TeamFilesSessionDeps {
   enabled?: boolean
 }
 
-export function useTeamFilesSession(
+/** The collaboration context behind the session, with the same three answers. */
+export function useTeamFilesContext(
   deps: TeamFilesSessionDeps = {}
-): TeamFilesSession | null | undefined {
-  const [session, setSession] = useState<TeamFilesSession | null | undefined>(undefined)
+): CurrentCollabContext | null | undefined {
+  const [context, setContext] = useState<CurrentCollabContext | null | undefined>(undefined)
   const [generation, setGeneration] = useState(0)
   const { resolveContext, enabled = true } = deps
 
@@ -30,11 +31,11 @@ export function useTeamFilesSession(
     if (!enabled) return
     let cancelled = false
     ;(resolveContext ?? resolveCurrentCollabContext)()
-      .then((context) => {
-        if (!cancelled) setSession(context ? teamFilesSessionFor(context) : null)
+      .then((resolved) => {
+        if (!cancelled) setContext(resolved)
       })
       .catch(() => {
-        if (!cancelled) setSession(null)
+        if (!cancelled) setContext(null)
       })
     return () => {
       cancelled = true
@@ -46,11 +47,18 @@ export function useTeamFilesSession(
       subscribeCollabScopeChanged(() => {
         // Clear immediately so downstream consumers stop accepting late answers
         // from the departing scope while the new session resolves.
-        setSession(undefined)
+        setContext(undefined)
         setGeneration((value) => value + 1)
       }),
     []
   )
 
-  return session
+  return context
+}
+
+export function useTeamFilesSession(
+  deps: TeamFilesSessionDeps = {}
+): TeamFilesSession | null | undefined {
+  const context = useTeamFilesContext(deps)
+  return useMemo(() => (context ? teamFilesSessionFor(context) : context), [context])
 }

@@ -8,10 +8,13 @@
  * - Reads again after a change, when the window regains focus or becomes
  *   visible, and every 30 seconds while mounted, as the paired library does;
  *   a read that a newer one overtook is dropped.
- * - What this person may do comes from the workspace's rollout state, their
- *   role and the device: a phone reads only, a Viewer reads only, ending a
- *   trashed file for good takes a Maintainer, and what the first version does
- *   not offer is held back with its reason (`TEAM_FILES_HELD_BACK`).
+ * - What this person may do comes from the workspace's rollout state, the
+ *   device, and their access to the place and to each item in it, as the
+ *   server answers it (their role, where an older server says nothing). What
+ *   the first version does not offer is held back with its reason
+ *   (`TEAM_FILES_HELD_BACK`).
+ * - A read brings back as much as is on screen, so what "load more" added
+ *   stays through a change or a refresh.
  * - A toolbar search is its own paged read: while its matches are on screen,
  *   "load more" continues the search (query and scope), not the folder.
  * - Folders made on the page stay pending until something lands in them.
@@ -24,6 +27,7 @@ import type { LibraryFolder } from "@/lib/db/files-library-types"
 import type {
   FilesCapabilities,
   FilesFolderMeta,
+  FilesTarget,
   FilesTrashedFolder,
 } from "@/lib/files-library/ops"
 import {
@@ -32,7 +36,7 @@ import {
   teamParentPath,
   teamViewForLens,
 } from "@/lib/files-library/team-section"
-import type { FilesEntry } from "@/lib/files-library/types"
+import type { FilesAccess, FilesEntry } from "@/lib/files-library/types"
 import type { FilesLens, FilesTeamSection } from "@/types/files-library/places"
 import { isCapacitor } from "@/lib/platform/detect"
 import type { TeamFilesClient } from "@/lib/team-files/client"
@@ -42,9 +46,10 @@ import {
   teamFileToFilesEntry,
   teamFilesErrorCode,
   teamFolderChain,
+  teamChangeCapabilities,
   teamFolderRow,
-  teamCreateHeldBack,
-  teamWriteHeldBack,
+  teamTargetCapabilities,
+  type TeamStanding,
 } from "@/lib/team-files/files-entries"
 import { createTeamFilesOps, type TeamPendingFolders } from "@/lib/team-files/files-ops"
 import { teamPathKey } from "@/lib/team-files/location"
@@ -70,6 +75,8 @@ export const TEAM_FILES_PAGE_MAX_BYTES = 2 * 1024 * 1024 * 1024
 export const TEAM_FILES_PREVIEW_MAX_BYTES = 50 * 1024 * 1024
 /** Items asked for per page of a listing (F04: first page paints immediately). */
 export const TEAM_FILES_PAGE_LIMIT = 200
+/** The most the server puts on one page: what reading a long place again asks for. */
+const TEAM_FILES_MAX_PAGE_LIMIT = 1000
 
 interface ListedFolder {
   name: string
@@ -78,6 +85,7 @@ interface ListedFolder {
   revision?: number
   restricted?: boolean
   canAccess?: boolean
+  access?: FilesAccess
 }
 
 const EMPTY_PENDING: ReadonlySet<string> = new Set()
@@ -108,6 +116,18 @@ interface Listing {
   sharedItems?: TeamFileSharedItem[]
   nextCursor?: string
   snapshotSeq?: number
+  /** What this person may do in the folder in view. */
+  access?: FilesAccess
+}
+
+/** The rows a listing has read, whatever they are. */
+function rowCount(listing: Omit<Listing, "for">): number {
+  return (
+    listing.files.length +
+    listing.folders.length +
+    (listing.trashedFolders?.length ?? 0) +
+    (listing.sharedItems?.length ?? 0)
+  )
 }
 
 export interface TeamFilesBackendDeps extends TeamFilesSessionDeps, TeamWorkspacesDeps {
@@ -136,6 +156,7 @@ function toTrashedFolder(folder: TeamFileFolder): FilesTrashedFolder {
     trashedAt: folder.trashedAt ?? folder.updatedAt,
     revision: folder.revision,
     ...(folder.restricted ? { restricted: true } : {}),
+    ...(folder.access !== undefined ? { access: folder.access } : {}),
   }
 }
 
@@ -164,10 +185,12 @@ function appendSearchHits(
   return [...byKey.values()]
 }
 
-function mergeListPage(
-  base: { files: TeamFileEntry[]; folders: ListedFolder[] },
-  page: TeamFileListPage
-): Pick<Listing, "files" | "folders" | "nextCursor" | "snapshotSeq"> {
+type ListedRows = Omit<Listing, "for">
+
+const NOTHING_READ: ListedRows = { files: [], folders: [] }
+
+/** `page` after what `base` holds, each item once. */
+function mergeListPage(base: ListedRows, page: TeamFileListPage): ListedRows {
   const fileById = new Map(base.files.map((file) => [file.id, file]))
   const folderByKey = new Map(base.folders.map((folder) => [teamPathKey(folder.path), folder]))
   const applyItems = (items: TeamFileListPage["items"] | undefined) => {
@@ -180,6 +203,7 @@ function mergeListPage(
           ...(item.revision !== undefined ? { revision: item.revision } : {}),
           ...(item.restricted !== undefined ? { restricted: item.restricted } : {}),
           ...(item.canAccess !== undefined ? { canAccess: item.canAccess } : {}),
+          ...(item.access !== undefined ? { access: item.access } : {}),
         })
       } else {
         const { kind: _kind, ...entry } = item
@@ -194,95 +218,125 @@ function mergeListPage(
     folders: [...folderByKey.values()],
     ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
     ...(page.snapshotSeq !== undefined ? { snapshotSeq: page.snapshotSeq } : {}),
+    ...(page.access !== undefined ? { access: page.access } : {}),
   }
 }
 
-/** Read one server page of the folder (or the Trash) under one view. */
+function mergeById<T>(base: readonly T[], next: readonly T[], idOf: (item: T) => string): T[] {
+  const byId = new Map(base.map((item) => [idOf(item), item]))
+  for (const item of next) byId.set(idOf(item), item)
+  return [...byId.values()]
+}
+
+interface PlaceReader {
+  client: TeamFilesClient
+  section: FilesTeamSection
+  view: "all" | "mine" | "others" | "agent"
+  signal: AbortSignal
+}
+
+/**
+ * The page at `cursor` (the first without one) after what `base` holds.
+ * Null when nothing changed since `since`.
+ */
 async function readPage(
-  client: TeamFilesClient,
-  section: FilesTeamSection,
-  view: "all" | "mine" | "others" | "agent",
-  options: {
-    limit: number
-    cursor?: string
-    sinceSeq?: number
-    signal?: AbortSignal
+  { client, section, view, signal }: PlaceReader,
+  base: ListedRows,
+  options: { limit: number; cursor?: string; since?: ListedRows }
+): Promise<ListedRows | null> {
+  const paging = {
+    limit: options.limit,
+    ...(options.cursor ? { cursor: options.cursor } : {}),
+    signal,
   }
-): Promise<
-  | { unchanged: true; snapshotSeq?: number }
-  | {
-      unchanged: false
-      page: TeamFileListPage
-      files?: TeamFileEntry[]
-      trashedFolders?: FilesTrashedFolder[]
-      sharedItems?: TeamFileSharedItem[]
-      nextCursor?: string
-    }
-> {
   if (section.sharedWithMe === true) {
-    const page = await client.sharedWithMe({
-      limit: options.limit,
-      ...(options.cursor ? { cursor: options.cursor } : {}),
-      ...(options.signal ? { signal: options.signal } : {}),
-    })
+    const page = await client.sharedWithMe(paging)
     return {
-      unchanged: false,
-      page: { items: [], ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) },
-      sharedItems: page.items,
+      ...NOTHING_READ,
+      sharedItems: mergeById(base.sharedItems ?? [], page.items, (item) => item.grant.id),
       ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
     }
   }
   if (section.trash === true) {
-    const page = await client.trashList(section.workspaceId, {
-      limit: options.limit,
-      ...(options.cursor ? { cursor: options.cursor } : {}),
-      ...(options.signal ? { signal: options.signal } : {}),
-    })
+    const page = await client.trashList(section.workspaceId, paging)
     return {
-      unchanged: false,
-      page: { items: [], ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) },
-      files: page.items,
-      ...(page.folders ? { trashedFolders: page.folders.map(toTrashedFolder) } : {}),
+      files: mergeById(base.files, page.items, (file) => file.id),
+      folders: [],
+      trashedFolders: mergeById(
+        base.trashedFolders ?? [],
+        (page.folders ?? []).map(toTrashedFolder),
+        (folder) => folder.id
+      ),
       ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
     }
   }
   const page = await client.list(section.workspaceId, {
+    ...paging,
     ...(section.path ? { prefix: section.path } : {}),
     view,
-    limit: options.limit,
-    ...(options.cursor ? { cursor: options.cursor } : {}),
-    ...(options.sinceSeq !== undefined ? { sinceSeq: options.sinceSeq } : {}),
-    ...(options.signal ? { signal: options.signal } : {}),
+    ...(options.since?.snapshotSeq !== undefined
+      ? {
+          sinceSeq: options.since.snapshotSeq,
+          ...(options.since.access !== undefined ? { sinceAccess: options.since.access } : {}),
+        }
+      : {}),
   })
-  if (page.unchanged) {
-    return {
-      unchanged: true,
-      ...(page.snapshotSeq !== undefined ? { snapshotSeq: page.snapshotSeq } : {}),
-    }
-  }
-  return { unchanged: false, page }
+  return page.unchanged ? null : mergeListPage(base, page)
 }
 
-/** What this person may do in the workspace, with the reasons for what they may not. */
+/**
+ * The place from its start, `wanted` rows deep or to its end, as one state of
+ * it: a folder that changes between two pages stops at the last page of the
+ * first state. Null when nothing changed since `since`.
+ */
+async function readFromStart(
+  reader: PlaceReader,
+  options: { pageLimit: number; wanted: number; since?: ListedRows }
+): Promise<ListedRows | null> {
+  const limitFor = (missing: number) =>
+    Math.max(options.pageLimit, Math.min(missing, TEAM_FILES_MAX_PAGE_LIMIT))
+  let rows = await readPage(reader, NOTHING_READ, {
+    limit: limitFor(options.wanted),
+    ...(options.since ? { since: options.since } : {}),
+  })
+  while (rows?.nextCursor && rowCount(rows) < options.wanted) {
+    const next: ListedRows | null = await readPage(reader, rows, {
+      limit: limitFor(options.wanted - rowCount(rows)),
+      cursor: rows.nextCursor,
+    })
+    if (!next || next.snapshotSeq !== rows.snapshotSeq) break
+    rows = next
+  }
+  return rows
+}
+
+const UNKNOWN_STANDING: Omit<TeamStanding, "phone"> = {
+  role: null,
+  featureState: null,
+  archived: false,
+}
+
+function standingOf(workspace: TeamWorkspace | undefined, phone: boolean): TeamStanding {
+  return workspace
+    ? {
+        phone,
+        role: workspace.role,
+        featureState: workspace.featureState,
+        archived: workspace.archived,
+      }
+    : { phone, ...UNKNOWN_STANDING }
+}
+
+/**
+ * What this person may do in the workspace, or in the folder they have
+ * `access` to, with the reasons for what they may not.
+ */
 export function teamPlaceCapabilities(
   workspace: TeamWorkspace | undefined,
   phone: boolean,
-  streaming = !phone && supportsStreamingDownload()
+  streaming = !phone && supportsStreamingDownload(),
+  access?: FilesAccess
 ): FilesCapabilities {
-  const write = teamWriteHeldBack({
-    phone,
-    role: workspace?.role ?? null,
-    featureState: workspace?.featureState ?? null,
-    archived: workspace?.archived ?? false,
-  })
-  const create = teamCreateHeldBack({
-    phone,
-    role: workspace?.role ?? null,
-    featureState: workspace?.featureState ?? null,
-    archived: workspace?.archived ?? false,
-  })
-  const maintainer =
-    workspace?.role === null || workspace?.role === undefined || workspace.role === "maintainer"
   return {
     createDocuments: TEAM_FILES_HELD_BACK.createDocuments,
     share: TEAM_FILES_HELD_BACK.share,
@@ -292,9 +346,7 @@ export function teamPlaceCapabilities(
     ...(streaming ? { saveAs: true } : { maxTransferBytes: TEAM_FILES_PAGE_MAX_BYTES }),
     maxPreviewBytes: TEAM_FILES_PREVIEW_MAX_BYTES,
     workspaceFiles: true,
-    write: write ?? true,
-    createFiles: create ?? true,
-    deleteForever: write ?? (maintainer ? true : TEAM_FILES_HELD_BACK.maintainer),
+    ...teamChangeCapabilities(standingOf(workspace, phone), access),
     organize: TEAM_FILES_HELD_BACK.organize,
     duplicate: TEAM_FILES_HELD_BACK.duplicate,
     // Stages the current version for the next message; reading is enough.
@@ -315,10 +367,8 @@ export function useTeamFilesBackend(
     ...(deps.fetchCapabilities ? { fetchCapabilities: deps.fetchCapabilities } : {}),
     ...(deps.now ? { now: deps.now } : {}),
   })
-  const workspace =
-    workspacesView.status === "ready"
-      ? workspacesView.workspaces.find((candidate) => candidate.id === section.workspaceId)
-      : undefined
+  const workspaces = workspacesView.status === "ready" ? workspacesView.workspaces : undefined
+  const workspace = workspaces?.find((candidate) => candidate.id === section.workspaceId)
   const phone = deps.phone ?? isCapacitor()
   const refreshMs = deps.refreshIntervalMs ?? TEAM_FILES_REFRESH_MS
   const pageLimit = deps.pageLimit ?? TEAM_FILES_PAGE_LIMIT
@@ -479,12 +529,44 @@ export function useTeamFilesBackend(
     listingRef.current = listing
   }, [listing])
 
+  const reader = (signal: AbortSignal): PlaceReader | null =>
+    session && typeof view === "string" ? { client: session.client, section, view, signal } : null
+
+  const failed = (caught: unknown) => {
+    const code = teamFilesErrorCode(caught)
+    const restrictedFolder =
+      isTeamFilesError(caught) &&
+      caught.kind === "forbidden" &&
+      caught.reason === "restricted_folder" &&
+      caught.resourceId
+        ? {
+            workspaceId: section.workspaceId,
+            folderId: caught.resourceId,
+            // The restriction can be on a folder above the one opened, and
+            // that one is what access is asked for.
+            path: caught.resourcePath ?? section.path,
+          }
+        : undefined
+    setError({ for: readKey, code, ...(restrictedFolder ? { restrictedFolder } : {}) })
+    if (AUTHORITATIVE_DENIAL_CODES.has(code)) {
+      // Never keep stale file metadata on screen after 403/401/404.
+      setListing((prev) => (prev?.for === readKey ? null : prev))
+      setPending(new Set())
+    }
+  }
+
+  /** What is on screen for this place, or nothing. */
+  const shown = (): Listing | null =>
+    listingRef.current?.for === readKey ? listingRef.current : null
+
   // Without a session, and under a held-back lens, there is nothing to read:
   // both are derived below, so a read only ever sets state once it answers.
   const read = useCallback(
     (options: { force?: boolean } = {}): Promise<void> => {
       const force = options.force === true
-      if (!session || typeof view !== "string") {
+      const controller = new AbortController()
+      const from = reader(controller.signal)
+      if (!from) {
         // Bump generation and abort any departing read even when session is
         // resolving or signed out so late responses cannot paint into the page.
         generation.current += 1
@@ -494,65 +576,31 @@ export function useTeamFilesBackend(
         loadMoreInflightRef.current = null
         return Promise.resolve()
       }
-      if (!force && inflightRef.current && inflightRef.current.for === readKey) {
-        return inflightRef.current.promise
+      if (!force) {
+        // Loading more reads the place too: starting over would drop its page.
+        for (const running of [inflightRef.current, loadMoreInflightRef.current]) {
+          if (running?.for === readKey) return running.promise
+        }
       }
-      if (force) {
-        abortRef.current?.abort()
-        loadMoreInflightRef.current = null
-      }
+      abortRef.current?.abort()
+      loadMoreInflightRef.current = null
       const run = ++generation.current
-      const controller = new AbortController()
       abortRef.current = controller
-      const currentListing = listingRef.current
-      const sinceSeq =
-        !force &&
-        section.trash !== true &&
-        section.sharedWithMe !== true &&
-        currentListing?.for === readKey &&
-        currentListing.snapshotSeq !== undefined
-          ? currentListing.snapshotSeq
-          : undefined
-      const promise = readPage(session.client, section, view, {
-        limit: pageLimit,
-        ...(sinceSeq !== undefined ? { sinceSeq } : {}),
-        signal: controller.signal,
+      const listed = shown()
+      const promise = readFromStart(from, {
+        pageLimit,
+        wanted: listed ? rowCount(listed) : 0,
+        ...(!force && listed ? { since: listed } : {}),
       })
         .then(
-          (result) => {
+          (rows) => {
             if (run !== generation.current || controller.signal.aborted) return
-            if (result.unchanged) {
-              setError(null)
-              return
-            }
-            const nextListing: Listing =
-              section.sharedWithMe === true
-                ? {
-                    for: readKey,
-                    files: [],
-                    folders: [],
-                    sharedItems: result.sharedItems ?? [],
-                    ...(result.nextCursor ? { nextCursor: result.nextCursor } : {}),
-                  }
-                : section.trash === true
-                  ? {
-                      for: readKey,
-                      files: result.files ?? [],
-                      folders: [],
-                      ...(result.trashedFolders ? { trashedFolders: result.trashedFolders } : {}),
-                      ...(result.nextCursor ? { nextCursor: result.nextCursor } : {}),
-                    }
-                  : {
-                      for: readKey,
-                      ...mergeListPage({ files: [], folders: [] }, result.page),
-                    }
-            setListing(nextListing)
             setError(null)
+            if (!rows) return
+            setListing({ for: readKey, ...rows })
             // Settle any pending folder that now exists on the server (case-insensitive, F09).
-            if (nextListing.folders.length > 0) {
-              const returnedKeys = new Set(
-                nextListing.folders.map((folder) => teamPathKey(folder.path))
-              )
+            if (rows.folders.length > 0) {
+              const returnedKeys = new Set(rows.folders.map((folder) => teamPathKey(folder.path)))
               setPending((current) => {
                 if (current.size === 0) return current
                 let changed = false
@@ -577,34 +625,11 @@ export function useTeamFilesBackend(
             if (run !== generation.current || controller.signal.aborted || isAbortError(caught)) {
               return
             }
-            const code = teamFilesErrorCode(caught)
-            const restrictedFolder =
-              isTeamFilesError(caught) &&
-              caught.kind === "forbidden" &&
-              caught.reason === "restricted_folder" &&
-              caught.resourceId
-                ? {
-                    workspaceId: section.workspaceId,
-                    folderId: caught.resourceId,
-                    path: section.path,
-                  }
-                : undefined
-            setError({
-              for: readKey,
-              code,
-              ...(restrictedFolder ? { restrictedFolder } : {}),
-            })
-            if (AUTHORITATIVE_DENIAL_CODES.has(code)) {
-              // Never keep stale file metadata on screen after 403/401/404.
-              setListing((prev) => (prev?.for === readKey ? null : prev))
-              setPending(new Set())
-            }
+            failed(caught)
           }
         )
         .finally(() => {
-          if (inflightRef.current?.promise === promise) {
-            inflightRef.current = null
-          }
+          if (inflightRef.current?.promise === promise) inflightRef.current = null
         })
       inflightRef.current = { for: readKey, promise }
       return promise
@@ -615,93 +640,37 @@ export function useTeamFilesBackend(
   )
 
   const loadMoreEntries = useCallback((): Promise<void> => {
-    if (!session || typeof view !== "string") return Promise.resolve()
-    const currentListing = listingRef.current
-    if (!currentListing || currentListing.for !== readKey || !currentListing.nextCursor) {
-      return Promise.resolve()
-    }
-    if (loadMoreInflightRef.current && loadMoreInflightRef.current.for === readKey) {
-      return loadMoreInflightRef.current.promise
-    }
-    const cursor = currentListing.nextCursor
+    if (loadMoreInflightRef.current?.for === readKey) return loadMoreInflightRef.current.promise
+    if (!shown()?.nextCursor) return Promise.resolve()
     const run = generation.current
     const controller = abortRef.current ?? new AbortController()
     abortRef.current = controller
+    const from = reader(controller.signal)
+    if (!from) return Promise.resolve()
     setLoadingMoreState({ for: readKey, loading: true })
-    const fetchMore = async () => {
-      const options = { limit: pageLimit, signal: controller.signal }
-      const result = await readPage(session.client, section, view, { ...options, cursor })
-      if (result.unchanged || result.page.snapshotSeq === currentListing.snapshotSeq) {
-        return { result }
-      }
-      // Deltas cannot express removals before the cursor. Rebuild the visible prefix
-      // from one snapshot and stop at the last consistent page if it changes again.
-      const target = currentListing.files.length + currentListing.folders.length + pageLimit
-      const first = await readPage(session.client, section, view, options)
-      if (first.unchanged) return { result: first }
-      let replacement = mergeListPage({ files: [], folders: [] }, first.page)
-      while (
-        replacement.nextCursor &&
-        replacement.files.length + replacement.folders.length < target
-      ) {
-        const next = await readPage(session.client, section, view, {
-          ...options,
-          cursor: replacement.nextCursor,
-        })
-        if (next.unchanged || next.page.snapshotSeq !== replacement.snapshotSeq) break
-        replacement = mergeListPage(replacement, next.page)
-      }
-      return { result, replacement }
+    const fetchMore = async (): Promise<ListedRows | null> => {
+      // The place is being read again: go on from what that brings.
+      if (inflightRef.current?.for === readKey) await inflightRef.current.promise
+      const listed = shown()
+      if (!listed?.nextCursor) return null
+      const next = await readPage(from, listed, { limit: pageLimit, cursor: listed.nextCursor })
+      if (!next || next.snapshotSeq === listed.snapshotSeq) return next
+      // Deltas cannot express removals before the cursor, so a folder that has
+      // changed is read again from its start, one page deeper than on screen.
+      return readFromStart(from, { pageLimit, wanted: rowCount(listed) + pageLimit })
     }
     const promise = fetchMore()
       .then(
-        ({ result, replacement }) => {
-          if (run !== generation.current || controller.signal.aborted || result.unchanged) return
-          setListing((prev) => {
-            if (!prev || prev.for !== readKey) return prev
-            if (section.sharedWithMe === true) {
-              const byGrant = new Map((prev.sharedItems ?? []).map((item) => [item.grant.id, item]))
-              for (const item of result.sharedItems ?? []) byGrant.set(item.grant.id, item)
-              return {
-                for: readKey,
-                files: [],
-                folders: [],
-                sharedItems: [...byGrant.values()],
-                ...(result.nextCursor ? { nextCursor: result.nextCursor } : {}),
-              }
-            }
-            if (section.trash === true) {
-              const fileById = new Map(prev.files.map((file) => [file.id, file]))
-              for (const file of result.files ?? []) fileById.set(file.id, file)
-              const folderById = new Map(
-                (prev.trashedFolders ?? []).map((folder) => [folder.id, folder])
-              )
-              for (const folder of result.trashedFolders ?? []) folderById.set(folder.id, folder)
-              return {
-                for: readKey,
-                files: [...fileById.values()],
-                folders: prev.folders,
-                trashedFolders: [...folderById.values()],
-                ...(result.nextCursor ? { nextCursor: result.nextCursor } : {}),
-              }
-            }
-            return {
-              for: readKey,
-              ...(replacement ?? mergeListPage(prev, result.page)),
-            }
-          })
+        (rows) => {
+          if (!rows || run !== generation.current || controller.signal.aborted) return
+          setListing((prev) => (prev?.for === readKey ? { for: readKey, ...rows } : prev))
           setError(null)
         },
         (caught: unknown) => {
           if (run !== generation.current || controller.signal.aborted || isAbortError(caught)) {
             return
           }
-          const code = teamFilesErrorCode(caught)
-          setError({ for: readKey, code })
-          if (AUTHORITATIVE_DENIAL_CODES.has(code)) {
-            setListing((prev) => (prev?.for === readKey ? null : prev))
-            setPending(new Set())
-          }
+          failed(caught)
         }
       )
       .finally(() => {
@@ -827,17 +796,27 @@ export function useTeamFilesBackend(
     [pending, section.workspaceId, setPending]
   )
 
-  const capabilities = useMemo(() => {
-    const base = teamPlaceCapabilities(workspace, phone)
-    if (section.sharedWithMe === true) {
+  const activeListing = listing && listing.for === readKey ? listing : null
+  const placeAccess = activeListing?.access
+  const capabilities = useMemo<FilesCapabilities>(() => {
+    const base = teamPlaceCapabilities(workspace, phone, undefined, placeAccess)
+    if (!session) {
+      // Until the session resolves (or with none) every call refuses.
       return {
         ...base,
-        write: TEAM_FILES_HELD_BACK.viewer,
-        deleteForever: TEAM_FILES_HELD_BACK.viewer,
+        write: TEAM_FILES_HELD_BACK.readOnly,
+        createFiles: TEAM_FILES_HELD_BACK.readOnly,
+        deleteForever: TEAM_FILES_HELD_BACK.readOnly,
       }
     }
-    return base
-  }, [workspace, phone, section.sharedWithMe])
+    if (section.sharedWithMe !== true) return base
+    return {
+      ...base,
+      write: TEAM_FILES_HELD_BACK.sharedPlace,
+      createFiles: TEAM_FILES_HELD_BACK.sharedPlace,
+      deleteForever: TEAM_FILES_HELD_BACK.sharedPlace,
+    }
+  }, [workspace, phone, placeAccess, session, section.sharedWithMe])
   const workspaceName = workspace?.name ?? section.workspaceId
   const getFolderSnapshotSeq = useCallback(
     () => (listingRef.current?.for === readKey ? listingRef.current.snapshotSeq : undefined),
@@ -846,8 +825,7 @@ export function useTeamFilesBackend(
 
   const folderMeta = useMemo<ReadonlyMap<string, FilesFolderMeta>>(() => {
     const map = new Map<string, FilesFolderMeta>()
-    const active = listing && listing.for === readKey ? listing.folders : EMPTY_FOLDERS
-    for (const folder of active) {
+    for (const folder of activeListing?.folders ?? EMPTY_FOLDERS) {
       if (!folder.id) continue
       map.set(teamFolderId(section.workspaceId, folder.path), {
         serverId: folder.id,
@@ -855,30 +833,64 @@ export function useTeamFilesBackend(
         revision: folder.revision ?? 1,
         restricted: Boolean(folder.restricted),
         canAccess: folder.canAccess !== false,
+        ...(folder.access !== undefined ? { access: folder.access } : {}),
       })
     }
     return map
-  }, [listing, readKey, section.workspaceId])
+  }, [activeListing, section.workspaceId])
   const folderMetaRef = useRef<ReadonlyMap<string, FilesFolderMeta>>(folderMeta)
   useEffect(() => {
     folderMetaRef.current = folderMeta
   }, [folderMeta])
   const getFolderMeta = useCallback((folderId: string) => folderMetaRef.current.get(folderId), [])
 
-  const ops = useMemo(
+  const capabilitiesOf = useCallback(
+    (target: FilesTarget): FilesCapabilities =>
+      session
+        ? teamTargetCapabilities(
+            {
+              capabilities,
+              workspaceId: section.workspaceId,
+              standingIn: (workspaceId) =>
+                standingOf(
+                  workspaces?.find((candidate) => candidate.id === workspaceId),
+                  phone
+                ),
+              folderAccess: (workspaceId, path) =>
+                workspaceId === section.workspaceId &&
+                section.trash !== true &&
+                teamPathKey(path) === teamPathKey(section.path)
+                  ? placeAccess
+                  : folderMeta.get(teamFolderId(workspaceId, path))?.access,
+            },
+            target
+          )
+        : capabilities,
+    [
+      session,
+      capabilities,
+      workspaces,
+      phone,
+      placeAccess,
+      folderMeta,
+      section.workspaceId,
+      section.path,
+      section.trash,
+    ]
+  )
+  const capabilitiesOfRef = useRef(capabilitiesOf)
+  useEffect(() => {
+    capabilitiesOfRef.current = capabilitiesOf
+  }, [capabilitiesOf])
+
+  const calls = useMemo(
     () =>
       createTeamFilesOps({
-        // Until the session resolves (or with none) every call refuses.
         client: session ? session.client : null,
         workspaceId: section.workspaceId,
         workspaceName,
-        capabilities: session
-          ? capabilities
-          : {
-              ...capabilities,
-              write: TEAM_FILES_HELD_BACK.readOnly,
-              deleteForever: TEAM_FILES_HELD_BACK.readOnly,
-            },
+        capabilities,
+        capabilitiesOf: (target) => capabilitiesOfRef.current(target),
         pending: pendingApi,
         getFolderSnapshotSeq,
         getFolderMeta,
@@ -895,10 +907,11 @@ export function useTeamFilesBackend(
       read,
     ]
   )
+  // The page draws by what each listing says; the calls themselves stay the same.
+  const ops = useMemo(() => ({ ...calls, capabilitiesOf }), [calls, capabilitiesOf])
 
   // A held-back lens lists nothing (the store never lands on one here).
   const heldBackLens = typeof view !== "string" && section.sharedWithMe !== true
-  const activeListing = listing && listing.for === readKey ? listing : null
   const currentFiles = heldBackLens ? EMPTY_FILES : activeListing?.files
   const currentFolders = heldBackLens ? EMPTY_FOLDERS : (activeListing?.folders ?? EMPTY_FOLDERS)
   const hasCurrent = heldBackLens || activeListing !== null
@@ -923,6 +936,7 @@ export function useTeamFilesBackend(
         if (mapped.team) {
           mapped.team = {
             ...mapped.team,
+            access: mapped.team.access ?? item.grant.permission,
             sharedGrant: {
               grantId: item.grant.id,
               permission: item.grant.permission,

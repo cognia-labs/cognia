@@ -18,6 +18,7 @@ import { CollabClient } from "@/lib/collab/client"
 import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
 
 import type {
+  TeamFileAccess,
   TeamFileAccessRequest,
   TeamFileEntry,
   TeamFileFolder,
@@ -146,6 +147,10 @@ export class FakeTeamFilesServer {
   readonly pins = new Map<string, TeamFilePin>()
   /** Every request, in order: `METHOD path`. */
   readonly requests: string[] = []
+  /** Answer like a server from before `access` on listings and requests across workspaces. */
+  older = false
+  /** Requests on one page of the list across workspaces. */
+  requestPageSize = 50
   private readonly now: () => number
   private sequence = 0
   private readonly workspaceSeq = new Map<string, number>()
@@ -462,16 +467,14 @@ export class FakeTeamFilesServer {
   }
 
   /**
-   * What the person may do with a resource, as the server decides it; the
-   * folder that shuts them out, or null when there is no such resource.
+   * What the person may do at a path, as the server decides it, and the
+   * restricted folder it is in. `id` is the file's or folder's own.
    */
-  private accessTo(
+  private accessAt(
     workspaceId: string,
-    kind: TeamFileResourceKind,
-    id: string
-  ): TeamFileResourceAccess | TeamFileFolder | null {
-    const path = kind === "folder" ? this.folders.get(id)?.path : this.entries.get(id)?.entry.path
-    if (path === undefined) return null
+    path: string,
+    id?: string
+  ): { level: TeamFileAccess; restricted?: TeamFileFolder } {
     const now = this.now()
     const chain = path
       .split("/")
@@ -491,12 +494,49 @@ export class FakeTeamFilesServer {
           (grant.resourceId === id || counting.some((folder) => folder.id === grant.resourceId))
       )
       .map((grant) => grant.permission)
-    if (restricted && role !== "maintainer" && permissions.length === 0) return restricted
     const writes = permissions.includes("write") || (role === "member" && restricted === undefined)
+    const level =
+      role === "maintainer"
+        ? "manage"
+        : restricted && permissions.length === 0
+          ? "none"
+          : writes
+            ? "write"
+            : "read"
+    return { level, ...(restricted ? { restricted } : {}) }
+  }
+
+  /** `access` as a listing carries it. */
+  private accessField(workspaceId: string, path: string, id?: string): { access?: TeamFileAccess } {
+    return this.older ? {} : { access: this.accessAt(workspaceId, path, id).level }
+  }
+
+  private listed(record: EntryRecord): TeamFileEntry {
+    const { workspaceId, path, id } = record.entry
+    return { ...this.assemble(record), ...this.accessField(workspaceId, path, id) }
+  }
+
+  private listedFolder(folder: TeamFileFolder): TeamFileFolder {
+    return { ...folder, ...this.accessField(folder.workspaceId, folder.path, folder.id) }
+  }
+
+  /**
+   * What the person may do with a resource; the folder that shuts them out, or
+   * null when there is no such resource.
+   */
+  private accessTo(
+    workspaceId: string,
+    kind: TeamFileResourceKind,
+    id: string
+  ): TeamFileResourceAccess | TeamFileFolder | null {
+    const path = kind === "folder" ? this.folders.get(id)?.path : this.entries.get(id)?.entry.path
+    if (path === undefined) return null
+    const { level, restricted } = this.accessAt(workspaceId, path, id)
+    if (level === "none") return restricted!
     return {
-      access: role === "maintainer" ? "manage" : writes ? "write" : "read",
-      canShare: role === "maintainer" || (writes && restricted === undefined),
-      canManage: role === "maintainer",
+      access: level,
+      canShare: level === "manage" || (level === "write" && restricted === undefined),
+      canManage: level === "manage",
       ...(restricted ? { restrictedFolderId: restricted.id } : {}),
     }
   }
@@ -665,6 +705,14 @@ export class FakeTeamFilesServer {
     if (url.pathname === `/v1/orgs/${this.orgId}/team-files/shared-with-me` && method === "GET") {
       if (token) return json({ error: "forbidden", reason: "person_required" }, 403)
       return this.sharedWithMeRoute(url.searchParams)
+    }
+    if (
+      url.pathname === `/v1/orgs/${this.orgId}/team-files/access-requests` &&
+      method === "GET" &&
+      !this.older
+    ) {
+      if (token) return json({ error: "forbidden", reason: "person_required" }, 403)
+      return this.orgAccessRequests(url.searchParams)
     }
     if (url.pathname === `/v1/orgs/${this.orgId}/team-files/recipients` && method === "GET") {
       if (token) return json({ error: "forbidden", reason: "person_required" }, 403)
@@ -888,10 +936,11 @@ export class FakeTeamFilesServer {
     if (rest === "/trash" && method === "GET") {
       const trashed = [...this.entries.values()]
         .filter((r) => r.entry.workspaceId === workspaceId && r.entry.trashedAt !== null)
-        .map((r) => this.assemble(r))
+        .map((r) => this.listed(r))
         .sort((a, b) => (b.trashedAt ?? 0) - (a.trashedAt ?? 0))
       const trashedFolders = [...this.folders.values()]
         .filter((f) => f.workspaceId === workspaceId && f.trashedAt !== null)
+        .map((f) => this.listedFolder(f))
         .sort((a, b) => (b.trashedAt ?? 0) - (a.trashedAt ?? 0))
       const offset = Number(url.searchParams.get("cursor") ?? 0)
       const limit = Number(url.searchParams.get("limit") ?? 100)
@@ -1002,6 +1051,7 @@ export class FakeTeamFilesServer {
         reason: "restricted_folder",
         resourceKind: "folder",
         resourceId: folder.id,
+        ...(this.older ? {} : { resourcePath: folder.path }),
         canRequestAccess: true,
       },
       403
@@ -1011,7 +1061,12 @@ export class FakeTeamFilesServer {
   private folderListItem(workspaceId: string, name: string, folderPath: string): TeamFileListItem {
     const persisted = this.liveFolder(workspaceId, folderPath)
     if (!persisted) {
-      return { kind: "folder", name, path: folderPath }
+      return {
+        kind: "folder",
+        name,
+        path: folderPath,
+        ...this.accessField(workspaceId, folderPath),
+      }
     }
     const blocked = this.isFolderRestrictedForCurrentUser(workspaceId, persisted.path)
     return {
@@ -1023,6 +1078,7 @@ export class FakeTeamFilesServer {
       revision: persisted.revision,
       restricted: persisted.restricted,
       canAccess: !blocked,
+      ...this.accessField(workspaceId, persisted.path, persisted.id),
     }
   }
 
@@ -1030,7 +1086,14 @@ export class FakeTeamFilesServer {
     const snapshotSeq = this.currentSeq(workspaceId)
     const rawCursor = params.get("cursor")
     const sinceSeqParam = params.get("sinceSeq")
-    if (!rawCursor && sinceSeqParam !== null && Number(sinceSeqParam) === snapshotSeq) {
+    const place = this.accessField(workspaceId, normalizeTeamFolder(params.get("prefix") ?? ""))
+    const sinceAccess = params.get("sinceAccess")
+    if (
+      !rawCursor &&
+      sinceSeqParam !== null &&
+      Number(sinceSeqParam) === snapshotSeq &&
+      (sinceAccess === null || sinceAccess === place.access)
+    ) {
       return json({ items: [], snapshotSeq, unchanged: true })
     }
     let cursorKey: string | null = null
@@ -1070,7 +1133,7 @@ export class FakeTeamFilesServer {
       if (recursive || !below.includes("/")) {
         if (foldersOnly) continue
         if (recursive && this.isFolderRestrictedForCurrentUser(workspaceId, entry.path)) continue
-        items.set(key, { item: { kind: "file", ...this.assemble(record) }, seq: record.changeSeq })
+        items.set(key, { item: { kind: "file", ...this.listed(record) }, seq: record.changeSeq })
       } else {
         const name = below.slice(0, below.indexOf("/"))
         const folderPath = prefix ? `${prefix}/${name}` : name
@@ -1110,6 +1173,7 @@ export class FakeTeamFilesServer {
     return json({
       items: page.map(([, value]) => value.item),
       snapshotSeq,
+      ...place,
       ...(after.length > limit
         ? { nextCursor: `v1:${cursorSeq}:${page[page.length - 1]![0]}` }
         : {}),
@@ -1472,6 +1536,51 @@ export class FakeTeamFilesServer {
     return json({ error: "not found" }, 404)
   }
 
+  /** A request with what has become of its resource and of the access it gave. */
+  private describeRequest(request: TeamFileAccessRequest): TeamFileAccessRequest {
+    if (this.older) return request
+    const workspace = this.workspaces.find((w) => w.id === request.workspaceId)
+    const resource =
+      request.resourceKind === "folder"
+        ? this.folders.get(request.resourceId)
+        : this.entries.get(request.resourceId)?.entry
+    const grant = request.grantId ? this.grants.get(request.grantId) : undefined
+    return {
+      ...request,
+      ...(workspace ? { workspaceName: workspace.name } : {}),
+      ...(resource ? { resourcePath: resource.path } : {}),
+      ...(resource && resource.trashedAt !== null ? { resourceTrashed: true } : {}),
+      ...(grant
+        ? {
+            grant: {
+              permission: grant.permission,
+              ...(grant.expiresAt ? { expiresAt: grant.expiresAt } : {}),
+              ...(grant.revokedAt ? { revokedAt: grant.revokedAt } : {}),
+            },
+          }
+        : {}),
+    }
+  }
+
+  private orgAccessRequests(params: URLSearchParams): Response {
+    const mine = params.get("mine") === "true"
+    const status = params.get("status")
+    const maintains = (id: string) =>
+      this.workspaces.find((w) => w.id === id)?.role === "maintainer"
+    const requests = [...this.accessRequests.values()]
+      .filter((r) => (mine ? r.requesterUserId === this.userId : maintains(r.workspaceId)))
+      .filter((r) => !status || r.status === status)
+      .sort((a, b) => (mine ? b.createdAt - a.createdAt : a.createdAt - b.createdAt))
+      .map((r) => this.describeRequest(r))
+    const offset = Number(params.get("cursor") ?? 0)
+    const end = offset + this.requestPageSize
+    return json({
+      requests: requests.slice(offset, end),
+      total: requests.length,
+      nextCursor: end < requests.length ? String(end) : null,
+    })
+  }
+
   private async accessRequestRoute(
     workspaceId: string,
     rest: string[],
@@ -1490,6 +1599,7 @@ export class FakeTeamFilesServer {
             this.workspaces.find((w) => w.id === workspaceId)?.role === "maintainer"
         )
         .sort((a, b) => b.createdAt - a.createdAt)
+        .map((r) => this.describeRequest(r))
       return json(list)
     }
     if (rest.length === 0 && method === "POST") {
@@ -1566,6 +1676,10 @@ export class FakeTeamFilesServer {
         }
         this.grants.set(grant.id, grant)
         request.grantId = grant.id
+        if (!this.older) {
+          request.grantedPermission = grant.permission
+          if (grant.expiresAt !== undefined) request.grantedExpiresAt = grant.expiresAt
+        }
       }
       this.recordAudit(
         workspaceId,
@@ -1605,7 +1719,7 @@ export class FakeTeamFilesServer {
         workspaceId: folder.workspaceId,
         ...(ws ? { workspaceName: ws.name } : {}),
         kind: "folder",
-        folder,
+        folder: this.listedFolder(folder),
         matchField: inName ? "name" : "path",
       })
     }
@@ -1622,7 +1736,7 @@ export class FakeTeamFilesServer {
         workspaceId: rec.entry.workspaceId,
         ...(ws ? { workspaceName: ws.name } : {}),
         kind: "entry",
-        entry: this.assemble(rec),
+        entry: this.listed(rec),
         matchField: inName ? "name" : "path",
       })
     }
@@ -1647,7 +1761,7 @@ export class FakeTeamFilesServer {
           workspaceId: grant.workspaceId,
           ...(ws ? { workspaceName: ws.name } : {}),
           grant,
-          entry: this.assemble(rec),
+          entry: this.listed(rec),
         })
       } else {
         const folder = this.folders.get(grant.resourceId)
@@ -1656,7 +1770,7 @@ export class FakeTeamFilesServer {
           workspaceId: grant.workspaceId,
           ...(ws ? { workspaceName: ws.name } : {}),
           grant,
-          folder,
+          folder: this.listedFolder(folder),
         })
       }
     }

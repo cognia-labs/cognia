@@ -98,4 +98,74 @@ describe("TeamRestrictedFolderBanner (F11b)", () => {
     // A refusal is not the end: the form is there to ask again.
     expect(screen.getByTestId("team-restricted-submit")).toBeInTheDocument()
   })
+
+  it("stops saying a request waits once it was decided (F07)", async () => {
+    const server = new FakeTeamFilesServer({
+      orgId: ORG,
+      workspaces: [{ id: WS, name: "Design", role: "member", featureState: "available" }],
+    })
+    const client = new TeamFilesClient({ transport: server.personTransport(), orgId: ORG })
+    const secret = await client.createFolder(WS, { path: "Executive", restricted: true })
+    const ctx = server.collabContext()
+    const resolveContext = async () => ctx
+    render(
+      <NextIntlClientProvider locale="en" messages={{ files: enFiles, teamFiles: enTeamFiles }}>
+        <TeamRestrictedFolderBanner
+          workspaceId={WS}
+          folderId={secret.id}
+          path="Executive"
+          resolveContext={resolveContext}
+        />
+      </NextIntlClientProvider>
+    )
+    await waitFor(() => expect(screen.getByTestId("team-restricted-submit")).toBeEnabled())
+    const decide = (over: object) =>
+      Object.assign([...server.accessRequests.values()].at(-1)!, { status: "denied", ...over })
+
+    fireEvent.click(screen.getByTestId("team-restricted-submit"))
+    await screen.findByTestId("team-restricted-request-sent")
+    decide({ reviewNote: "Ask Ada" })
+    act(() => void window.dispatchEvent(new Event("focus")))
+    expect(await screen.findByTestId("team-restricted-request-denied")).toHaveTextContent("Ask Ada")
+
+    // Asked again, and looked up in the list this time.
+    fireEvent.click(screen.getByTestId("team-restricted-submit"))
+    await screen.findByTestId("team-restricted-request-sent")
+    fireEvent.click(screen.getByTestId("team-restricted-view-requests"))
+    await screen.findByTestId("team-requests-mine-list")
+    decide({ reviewNote: "Still no" })
+    fireEvent.keyDown(screen.getByTestId("team-access-requests-dialog"), { key: "Escape" })
+    expect(await screen.findByTestId("team-restricted-request-denied")).toHaveTextContent(
+      "Still no"
+    )
+  })
+
+  it("asks again on its own while a request waits (F07)", async () => {
+    const server = new FakeTeamFilesServer({
+      orgId: ORG,
+      workspaces: [{ id: WS, name: "Design", role: "member", featureState: "available" }],
+    })
+    const client = new TeamFilesClient({ transport: server.personTransport(), orgId: ORG })
+    const secret = await client.createFolder(WS, { path: "Executive", restricted: true })
+    const { id } = await client.createAccessRequest(WS, {
+      resourceKind: "folder",
+      resourceId: secret.id,
+    })
+    const ctx = server.collabContext()
+    const resolveContext = async () => ctx
+    render(
+      <NextIntlClientProvider locale="en" messages={{ files: enFiles, teamFiles: enTeamFiles }}>
+        <TeamRestrictedFolderBanner
+          workspaceId={WS}
+          folderId={secret.id}
+          path="Executive"
+          resolveContext={resolveContext}
+          refreshIntervalMs={20}
+        />
+      </NextIntlClientProvider>
+    )
+    await screen.findByTestId("team-restricted-request-sent")
+    Object.assign(server.accessRequests.get(id)!, { status: "denied" })
+    expect(await screen.findByTestId("team-restricted-request-denied")).toBeInTheDocument()
+  })
 })

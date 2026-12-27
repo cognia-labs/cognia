@@ -6,9 +6,20 @@
  */
 
 import type { LibraryFolder } from "@/lib/db/files-library-types"
-import { FilesBackendError, type FilesHeldBack, type FilesVersion } from "@/lib/files-library/ops"
-import { teamEntryKey, teamFolderId, teamParentPath } from "@/lib/files-library/team-section"
-import type { FilesEntry } from "@/lib/files-library/types"
+import {
+  FilesBackendError,
+  type FilesCapabilities,
+  type FilesHeldBack,
+  type FilesTarget,
+  type FilesVersion,
+} from "@/lib/files-library/ops"
+import {
+  parseTeamFolderId,
+  teamEntryKey,
+  teamFolderId,
+  teamParentPath,
+} from "@/lib/files-library/team-section"
+import type { FilesAccess, FilesEntry } from "@/lib/files-library/types"
 import type { WorkspaceRole } from "@/types/identity"
 import type { TeamFileEntry, TeamFileVersionWithPins } from "@/types/team-files"
 
@@ -51,6 +62,7 @@ export function teamFileToFilesEntry(entry: TeamFileEntry, viewer: TeamFilesView
       entryId: entry.id,
       path: entry.path,
       revision: entry.revision,
+      ...(entry.access !== undefined ? { access: entry.access } : {}),
       version: {
         id: version.id,
         byteLength: version.byteLength,
@@ -147,6 +159,7 @@ const CONFLICT_CODES: Record<string, string> = {
   not_trashed: "team_files_not_trashed",
   folder_changed: "team_files_folder_changed",
   access_request_exists: "team_files_access_request_exists",
+  resource_unavailable: "team_files_resource_unavailable",
 }
 
 /** The `files.errors.*` code of a team files failure; anything else reads as unavailable. */
@@ -193,6 +206,14 @@ export const TEAM_FILES_HELD_BACK = {
   phone: { reason: "team-files-phone", remedy: "desktop" },
   /** A Viewer of the workspace reads only. */
   viewer: { reason: "team-files-viewer", remedy: "none" },
+  /** This person was given reading only, here or for this one item. */
+  readAccess: { reason: "team-files-read-access", remedy: "none" },
+  /** The item takes changes, the folder it is in does not. */
+  folderAccess: { reason: "team-files-folder-access", remedy: "none" },
+  /** *Shared with me* gathers items; nothing is added to it. */
+  sharedPlace: { reason: "team-files-shared-place", remedy: "none" },
+  /** What was found from another place is renamed, moved and filed in its own workspace. */
+  otherWorkspace: { reason: "team-files-other-workspace", remedy: "none" },
   /** The rollout stopped changes (read-only state). */
   readOnly: { reason: "team-files-read-only", remedy: "none" },
   /** The rollout takes changes to files that exist and no new ones. */
@@ -203,20 +224,30 @@ export const TEAM_FILES_HELD_BACK = {
   maintainer: { reason: "team-files-maintainer", remedy: "none" },
 } as const satisfies Record<string, FilesHeldBack>
 
-/** Why changes are held back for this person here, or null when they may change files. */
-export function teamWriteHeldBack(input: {
+/** A workspace and this person in it, as far as they are known. */
+export interface TeamStanding {
   phone: boolean
   role: WorkspaceRole | null
   featureState: "available" | "existing-only" | "read-only" | "off" | null
   archived: boolean
-}): FilesHeldBack | null {
+}
+
+/** Why changes are held back for this person here, or null when they may change files. */
+export function teamWriteHeldBack(input: TeamStanding, access?: FilesAccess): FilesHeldBack | null {
   if (input.phone) return TEAM_FILES_HELD_BACK.phone
   if (input.archived) return TEAM_FILES_HELD_BACK.archived
   if (input.featureState === "read-only" || input.featureState === "off") {
     return TEAM_FILES_HELD_BACK.readOnly
   }
-  if (input.role === "viewer") return TEAM_FILES_HELD_BACK.viewer
-  return null
+  // The server's answer counts grants and restrictions; the role is a guess
+  // for when it gave none.
+  const mayWrite = access === undefined ? input.role !== "viewer" : atLeastWrite(access)
+  if (mayWrite) return null
+  return input.role === "viewer" ? TEAM_FILES_HELD_BACK.viewer : TEAM_FILES_HELD_BACK.readAccess
+}
+
+function atLeastWrite(access: FilesAccess): boolean {
+  return access === "write" || access === "manage"
 }
 
 /**
@@ -225,10 +256,106 @@ export function teamWriteHeldBack(input: {
  * line (`Requirement::New` against `Requirement::Write`).
  */
 export function teamCreateHeldBack(
-  input: Parameters<typeof teamWriteHeldBack>[0]
+  input: TeamStanding,
+  access?: FilesAccess
 ): FilesHeldBack | null {
   return (
-    teamWriteHeldBack(input) ??
+    teamWriteHeldBack(input, access) ??
     (input.featureState === "existing-only" ? TEAM_FILES_HELD_BACK.existingOnly : null)
   )
+}
+
+/**
+ * The changes this person may make to something they have `access` to; with no
+ * `access`, to what their role alone opens.
+ */
+export function teamChangeCapabilities(
+  input: TeamStanding,
+  access?: FilesAccess
+): Required<Pick<FilesCapabilities, "write" | "createFiles" | "deleteForever">> {
+  const write = teamWriteHeldBack(input, access)
+  const maintainer =
+    access === undefined ? input.role === null || input.role === "maintainer" : access === "manage"
+  return {
+    write: write ?? true,
+    createFiles: teamCreateHeldBack(input, access) ?? true,
+    deleteForever: write ?? (maintainer ? true : TEAM_FILES_HELD_BACK.maintainer),
+  }
+}
+
+/** What a team files place knows about what is open to this person in it. */
+export interface TeamPlaceAccess {
+  /** What the place itself offers; an item's changes replace its own. */
+  capabilities: FilesCapabilities
+  /** The place's workspace; empty for *Shared with me*, which is in none. */
+  workspaceId: string
+  standingIn(workspaceId: string): TeamStanding
+  /** Access to a folder, where a listing said. */
+  folderAccess(workspaceId: string, path: string): FilesAccess | undefined
+}
+
+type ItemChanges = Required<
+  Pick<FilesCapabilities, "write" | "createFiles" | "relocate" | "deleteForever">
+>
+
+const ITEM_CHANGES = ["write", "createFiles", "relocate", "deleteForever"] as const
+
+/** One item at `path`, by the access to it and to the folder it is in. */
+function itemChanges(
+  place: TeamPlaceAccess,
+  item: { workspaceId: string; path: string; access: FilesAccess | undefined }
+): ItemChanges {
+  const changes = teamChangeCapabilities(place.standingIn(item.workspaceId), item.access)
+  const container = place.folderAccess(item.workspaceId, teamParentPath(item.path))
+  let relocate = changes.write
+  if (relocate === true) {
+    if (item.workspaceId !== place.workspaceId) relocate = TEAM_FILES_HELD_BACK.otherWorkspace
+    else if (container !== undefined && !atLeastWrite(container)) {
+      relocate = TEAM_FILES_HELD_BACK.folderAccess
+    }
+  }
+  return { ...changes, relocate }
+}
+
+/**
+ * What this person may do with items of a team files place: each by its own
+ * access, as the server judges it. A selection offers what any of it takes.
+ */
+export function teamTargetCapabilities(
+  place: TeamPlaceAccess,
+  target: FilesTarget
+): FilesCapabilities {
+  if ("trashedFolder" in target) {
+    const { path, access } = target.trashedFolder
+    return {
+      ...place.capabilities,
+      ...itemChanges(place, { workspaceId: place.workspaceId, path, access }),
+    }
+  }
+  if ("folderId" in target) {
+    const folder = parseTeamFolderId(target.folderId)
+    if (!folder) return place.capabilities
+    if (folder.workspaceId !== place.workspaceId) {
+      const elsewhere = TEAM_FILES_HELD_BACK.otherWorkspace
+      return {
+        ...place.capabilities,
+        write: elsewhere,
+        createFiles: elsewhere,
+        relocate: elsewhere,
+        deleteForever: elsewhere,
+      }
+    }
+    const access = place.folderAccess(folder.workspaceId, folder.path)
+    return { ...place.capabilities, ...itemChanges(place, { ...folder, access }) }
+  }
+  const items = target.entries.flatMap((entry) =>
+    entry.team ? [itemChanges(place, { ...entry.team, access: entry.team.access })] : []
+  )
+  const first = items[0]
+  if (!first) return place.capabilities
+  const changes = { ...first }
+  for (const key of ITEM_CHANGES) {
+    if (items.some((item) => item[key] === true)) changes[key] = true
+  }
+  return { ...place.capabilities, ...changes }
 }

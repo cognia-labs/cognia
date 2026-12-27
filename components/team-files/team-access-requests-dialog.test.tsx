@@ -6,9 +6,10 @@ import enFiles from "@/i18n/messages/en/files.json"
 import enTeamFiles from "@/i18n/messages/en/teamFiles.json"
 import { forgetTeamWorkspaces } from "@/lib/team-files/session"
 import { FakeTeamFilesServer } from "@/lib/team-files/testing/fake-team-files-server"
-import type { TeamFileAccessRequest } from "@/types/team-files"
+import type { AccessRequestList } from "@/lib/team-files/access-requests"
+import type { TeamFileAccessRequest, TeamFileGrant } from "@/types/team-files"
 
-import { TeamAccessRequestsDialog, type AccessRequestsTab } from "./team-access-requests-dialog"
+import { TeamAccessRequestsDialog } from "./team-access-requests-dialog"
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 
@@ -42,7 +43,7 @@ function serverWith(requests: Partial<TeamFileAccessRequest>[]) {
   return server
 }
 
-function open(server: FakeTeamFilesServer | null, initialTab?: AccessRequestsTab) {
+function open(server: FakeTeamFilesServer | null, initialTab?: AccessRequestList) {
   const context = server?.collabContext() ?? null
   const onOpenChange = jest.fn()
   render(
@@ -125,8 +126,9 @@ describe("TeamAccessRequestsDialog (G03)", () => {
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
-  it("names a workspace it could not read, and offers Retry when it could read none", async () => {
+  it("names a workspace an older server could not answer for", async () => {
     const server = serverWith([{ id: "wait" }])
+    server.older = true
     server.failNext(1, 503, /ws_b.*\/access-requests/)
     open(server)
     expect(await screen.findByTestId("team-requests-unread")).toHaveTextContent("Beta")
@@ -137,6 +139,75 @@ describe("TeamAccessRequestsDialog (G03)", () => {
     open(null)
     await waitFor(() =>
       expect(screen.getByTestId("team-requests-review-error")).toHaveTextContent("Sign in")
+    )
+  })
+
+  it("reads one list however many workspaces there are, a page at a time (P04)", async () => {
+    const server = serverWith([{ id: "a" }, { id: "b" }, { id: "c" }])
+    server.requestPageSize = 2
+    open(server)
+    await screen.findByTestId("team-requests-review-list")
+    const asked = () => server.requests.filter((request) => request.includes("access-requests"))
+    expect(asked()).toEqual(["GET /v1/orgs/org_req/team-files/access-requests?status=pending"])
+    expect(screen.getByTestId("team-requests-tab-review")).toHaveTextContent("3")
+    expect(screen.getByText("Showing 2 of 3")).toBeInTheDocument()
+
+    server.failNext(1, 503, /access-requests.*cursor/)
+    fireEvent.click(screen.getByTestId("team-requests-review-more"))
+    expect(await screen.findByRole("alert")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("team-requests-review-more"))
+    expect(await screen.findByTestId("team-requests-review-c")).toBeInTheDocument()
+    expect(screen.queryByTestId("team-requests-review-more")).toBeNull()
+
+    // A decision takes its own request off the list and leaves the others.
+    fireEvent.click(screen.getByTestId("team-access-deny-a"))
+    await waitFor(() => expect(screen.queryByTestId("team-requests-review-a")).toBeNull())
+    expect(screen.getByTestId("team-requests-review-c")).toBeInTheDocument()
+  })
+
+  it("tells what was given from what was asked for, and what is left of it (F03)", async () => {
+    const day = 24 * 60 * 60 * 1000
+    const later = Date.now() + 30 * day
+    const mine = { requesterUserId: ME, requestedPermission: "write", status: "approved" } as const
+    const server = serverWith([
+      { ...mine, id: "less", grantedPermission: "read", grantedExpiresAt: later, grantId: "g1" },
+      { ...mine, id: "back", grantedPermission: "write", grantId: "g2" },
+      { ...mine, id: "over", grantedPermission: "read", grantedExpiresAt: day, grantId: "g3" },
+      { ...mine, id: "more", grantedPermission: "read", grantId: "g4" },
+      { ...mine, id: "unsaid" },
+      { ...mine, id: "closed", status: "closed" },
+    ])
+    server.seedFolder("ws_a", "Finance")
+    const grant = (id: string, over: Partial<TeamFileGrant>) =>
+      server.grants.set(id, {
+        id,
+        workspaceId: "ws_a",
+        resourceKind: "folder",
+        resourceId: "tfd_1",
+        granteeUserId: ME,
+        permission: "read",
+        grantedByUserId: "usr_ada",
+        grantedAt: 1,
+        ...over,
+      })
+    grant("g1", { expiresAt: later })
+    grant("g2", { permission: "write", revokedAt: 5 * day })
+    grant("g3", { expiresAt: day })
+    grant("g4", { permission: "write" })
+    open(server, "mine")
+    expect(await screen.findByTestId("team-requests-mine-less")).toHaveTextContent(
+      /Approved.*Asked for: Write/
+    )
+    const given = (id: string) => screen.getByTestId(`team-requests-given-${id}`)
+    expect(given("less")).toHaveTextContent(/^Given: Read, until /)
+    expect(given("less").querySelector("span")).toBeNull()
+    expect(given("back")).toHaveTextContent(/^Given: Write, no end date.*Taken back on .*1970/)
+    expect(given("over")).toHaveTextContent(/Ended on .*1970/)
+    expect(given("more")).toHaveTextContent("Changed since. Now: Write, no end date")
+    // A server that did not say what was given is not guessed for.
+    expect(screen.queryByTestId("team-requests-given-unsaid")).toBeNull()
+    expect(screen.getByTestId("team-requests-mine-closed")).toHaveTextContent(
+      "It was deleted for good before anyone decided."
     )
   })
 })

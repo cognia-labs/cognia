@@ -1,5 +1,6 @@
 import { FilesBackendError, type FilesCapabilities } from "@/lib/files-library/ops"
 import { parseTeamFolderId, teamFolderId } from "@/lib/files-library/team-section"
+import type { FilesEntry } from "@/lib/files-library/types"
 
 import { TeamFilesClient } from "./client"
 import { TEAM_FILES_HELD_BACK, teamFileToFilesEntry } from "./files-entries"
@@ -203,6 +204,85 @@ describe("createTeamFilesOps", () => {
       const { team: _team, ...local } = card("a.txt")
       expect(await codeOf(ops.rename(local, "b.txt"))).toBe("team_files_not_team")
     })
+  })
+
+  it("changes a match from another workspace there, and files nothing across the two (F04)", async () => {
+    const server = new FakeTeamFilesServer({
+      orgId: ORG,
+      workspaces: [
+        { id: WS, name: "Design" },
+        { id: "ws_other", name: "Other" },
+      ],
+    })
+    const client = new TeamFilesClient({ transport: server.personTransport(), orgId: ORG })
+    const other = server.seed("ws_other", "a.txt", bytesOf("a"))
+    const mine = server.seed(WS, "b.txt", bytesOf("b"))
+    const ops = createTeamFilesOps({
+      client,
+      workspaceId: WS,
+      workspaceName: "Design",
+      capabilities: CAPABILITIES,
+      pending: pendingSet(),
+      onChanged: jest.fn(),
+    })
+    const [there, here] = [other, mine].map((entry) =>
+      teamFileToFilesEntry(entry, { userId: server.userId })
+    ) as [FilesEntry, FilesEntry]
+
+    const moved = await ops
+      .moveToFolder([here, there], teamFolderId(WS, "Docs"))
+      .catch((error: unknown) => error)
+    expect(moved).toMatchObject({
+      code: "team_files_other_workspace",
+      succeeded: [here],
+      failed: [expect.objectContaining({ entry: there })],
+    })
+    expect(server.live("ws_other", "a.txt")).not.toBeNull()
+
+    await ops.trash([there])
+    expect(server.live("ws_other", "a.txt")).toBeNull()
+    await ops.restore([there])
+    expect(server.live("ws_other", "a.txt")).not.toBeNull()
+  })
+
+  it("refuses the items that do not take a change and makes it to the rest (F04)", async () => {
+    const { server, client, pending, onChanged, card } = setup()
+    server.seed(WS, "read.txt", bytesOf("r"))
+    server.seed(WS, "write.txt", bytesOf("w"))
+    const readAccess = TEAM_FILES_HELD_BACK.readAccess
+    const ops = createTeamFilesOps({
+      client,
+      workspaceId: WS,
+      workspaceName: "Design",
+      capabilities: CAPABILITIES,
+      capabilitiesOf: (target) => ({
+        ...CAPABILITIES,
+        ...("folderId" in target && target.folderId === teamFolderId(WS, "Locked")
+          ? { write: readAccess }
+          : "entries" in target && target.entries.some((entry) => entry.title === "read.txt")
+            ? { write: readAccess, relocate: readAccess, deleteForever: readAccess }
+            : {}),
+      }),
+      pending,
+      onChanged,
+    })
+    await expect(ops.trash([card("read.txt"), card("write.txt")])).rejects.toMatchObject({
+      code: "team_files_held_back",
+      succeeded: [expect.objectContaining({ title: "write.txt" })],
+    })
+    expect(server.live(WS, "read.txt")).not.toBeNull()
+    expect(server.live(WS, "write.txt")).toBeNull()
+
+    const before = server.requests.length
+    const locked = teamFolderId(WS, "Locked")
+    expect(await codeOf(ops.rename(card("read.txt"), "x.txt"))).toBe("team_files_held_back")
+    expect(await codeOf(ops.moveToFolder([card("read.txt")], locked))).toBe("team_files_held_back")
+    expect(await codeOf(ops.createFolder("New", locked))).toBe("team_files_held_back")
+    expect(await codeOf(ops.deleteFolder(locked, "cascade"))).toBe("team_files_held_back")
+    expect(await codeOf(ops.upload(new File(["x"], "x"), { folderId: locked }))).toBe(
+      "team_files_held_back"
+    )
+    expect(server.requests).toHaveLength(before)
   })
 
   it("holds back what the first version does not offer (rule 7)", async () => {

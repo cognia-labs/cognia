@@ -22,7 +22,9 @@ import { CollabError, type CollabClient } from "@/lib/collab/client"
 import { withHttpRetry, type HttpRetryOptions } from "@/lib/network/http-retry"
 
 import type {
+  TeamFileAccess,
   TeamFileAccessRequest,
+  TeamFileAccessRequestPage,
   TeamFileAccessRequestStatus,
   TeamFileCommitted,
   TeamFileEmptiedTrash,
@@ -223,6 +225,8 @@ export interface ListOptions {
   foldersOnly?: boolean
   /** Short-circuit with `unchanged: true` when workspace seq matches. */
   sinceSeq?: number
+  /** The access seen last: another one now makes `sinceSeq` answer in full. */
+  sinceAccess?: TeamFileAccess
   view?: TeamFileView
   cursor?: string
   limit?: number
@@ -341,6 +345,7 @@ export class TeamFilesClient {
         recursive: options.recursive,
         foldersOnly: options.foldersOnly,
         sinceSeq: options.sinceSeq,
+        sinceAccess: options.sinceAccess,
         view: options.view && options.view !== "all" ? options.view : undefined,
         cursor: options.cursor,
         limit: options.limit,
@@ -844,6 +849,32 @@ export class TeamFilesClient {
       `${this.base(workspaceId)}/access-requests${query({ status: options.status })}`,
       options.signal ? { signal: options.signal } : {}
     )
+  }
+
+  /**
+   * Requests across every workspace: this person's own (newest first), or those
+   * waiting for them (longest first). `null` from a server that only answers
+   * one workspace at a time.
+   */
+  async listOrgAccessRequests(options: {
+    mine?: boolean
+    status?: TeamFileAccessRequestStatus
+    cursor?: string
+    signal?: AbortSignal
+  }): Promise<TeamFileAccessRequestPage | null> {
+    try {
+      return await this.json<TeamFileAccessRequestPage>(
+        `/v1/orgs/${seg(this.orgId)}/team-files/access-requests${query({
+          mine: options.mine,
+          status: options.status,
+          cursor: options.cursor,
+        })}`,
+        options.signal ? { signal: options.signal } : {}
+      )
+    } catch (error) {
+      if (isTeamFilesError(error) && error.kind === "not_found") return null
+      throw error
+    }
   }
 
   createAccessRequest(

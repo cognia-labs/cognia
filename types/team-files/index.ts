@@ -31,6 +31,9 @@ export interface TeamFileVersion {
   createdAt: number
 }
 
+/** What the reader may do with a file or folder, on answers made for one reader. */
+export type TeamFileAccess = "none" | "read" | "write" | "manage"
+
 /** One path and its current version. */
 export interface TeamFileEntry {
   id: string
@@ -49,6 +52,8 @@ export interface TeamFileEntry {
   createdAt: number
   updatedAt: number
   currentVersion: TeamFileVersion
+  /** Absent from an older server, and where nobody in particular reads. */
+  access?: TeamFileAccess
 }
 
 /** A persistent folder entity in a workspace (ADR-0262 §2 amendment, F09/F11b). */
@@ -67,6 +72,7 @@ export interface TeamFileFolder {
   updatedByUserId: string | null
   createdAt: number
   updatedAt: number
+  access?: TeamFileAccess
 }
 
 export type TeamFilePinHolderKind = "run"
@@ -102,7 +108,9 @@ export type TeamFileListItem =
       parentFolderId?: string
       revision?: number
       restricted?: boolean
+      /** May read it: the older form of `access`. */
       canAccess?: boolean
+      access?: TeamFileAccess
     }
 
 export interface TeamFileListPage {
@@ -115,6 +123,8 @@ export interface TeamFileListPage {
   changedBeforeCursor?: TeamFileListItem[]
   /** True when `sinceSeq` matched the workspace's current sequence and no rows were returned. */
   unchanged?: boolean
+  /** What the reader may do in the listed place itself. */
+  access?: TeamFileAccess
 }
 
 export interface TeamFileVersionsPage {
@@ -323,7 +333,7 @@ export interface TeamFileGrant {
  * that. The server judges every write again when it is made.
  */
 export interface TeamFileResourceAccess {
-  access: "read" | "write" | "manage"
+  access: TeamFileAccess
   /** May give somebody access to it. */
   canShare: boolean
   /** May revoke any grant on it, review requests and restrict it. */
@@ -332,14 +342,19 @@ export interface TeamFileResourceAccess {
   restrictedFolderId?: string
 }
 
-export type TeamFileAccessRequestStatus = "pending" | "approved" | "denied"
+/** `closed`: what was asked for was deleted for good before anybody decided. */
+export type TeamFileAccessRequestStatus = "pending" | "approved" | "denied" | "closed"
 
 export interface TeamFileAccessRequest {
   id: string
   workspaceId: string
+  workspaceName?: string
   resourceKind: TeamFileResourceKind
   resourceId: string
+  /** Absent once it is gone for good. */
   resourcePath?: string
+  /** It is in the Trash, so nobody can be let into it. */
+  resourceTrashed?: boolean
   requesterUserId: string
   requestedPermission: TeamFileGrantPermission
   reason: string
@@ -347,9 +362,22 @@ export interface TeamFileAccessRequest {
   reviewedByUserId?: string
   reviewedAt?: number
   reviewNote?: string
+  /** What an approval gave. Absent from requests an older server decided. */
+  grantedPermission?: TeamFileGrantPermission
+  grantedExpiresAt?: number
   grantId?: string
+  /** The access itself as it is now, which can have been changed or revoked since. */
+  grant?: { permission: TeamFileGrantPermission; expiresAt?: number; revokedAt?: number }
   createdAt: number
   updatedAt: number
+}
+
+/** One page of requests across the organization's workspaces. */
+export interface TeamFileAccessRequestPage {
+  requests: TeamFileAccessRequest[]
+  /** On every page together. */
+  total: number
+  nextCursor: string | null
 }
 
 export interface TeamFileReviewedAccessRequest {

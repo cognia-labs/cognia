@@ -58,6 +58,8 @@ export interface TeamFilesErrorDetail {
   /** For `restricted_folder` / `access_denied`: resource details so the UI can offer Request access. */
   resourceKind?: TeamFileResourceKind
   resourceId?: string
+  /** Where the restricted folder is: it may be above what was opened. */
+  resourcePath?: string
   canRequestAccess?: boolean
 }
 
@@ -73,6 +75,7 @@ export class TeamFilesError extends Error {
   readonly feature?: { state?: string; reason?: string }
   readonly resourceKind?: TeamFileResourceKind
   readonly resourceId?: string
+  readonly resourcePath?: string
   readonly canRequestAccess?: boolean
 
   constructor(message: string, detail: TeamFilesErrorDetail) {
@@ -89,6 +92,7 @@ export class TeamFilesError extends Error {
     if (detail.feature !== undefined) this.feature = detail.feature
     if (detail.resourceKind !== undefined) this.resourceKind = detail.resourceKind
     if (detail.resourceId !== undefined) this.resourceId = detail.resourceId
+    if (detail.resourcePath !== undefined) this.resourcePath = detail.resourcePath
     if (detail.canRequestAccess !== undefined) this.canRequestAccess = detail.canRequestAccess
   }
 }
@@ -165,6 +169,8 @@ export async function teamFilesErrorFrom(response: Response): Promise<TeamFilesE
   }
   const resourceId = text(body.resourceId)
   if (resourceId) detail.resourceId = resourceId
+  const resourcePath = text(body.resourcePath)
+  if (resourcePath) detail.resourcePath = resourcePath
   if (typeof body.canRequestAccess === "boolean") detail.canRequestAccess = body.canRequestAccess
   if (kind === "feature_unavailable") {
     detail.feature = {}

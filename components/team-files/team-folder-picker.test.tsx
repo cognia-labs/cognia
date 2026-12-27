@@ -76,7 +76,7 @@ describe("TeamFolderPicker", () => {
     server.failNext(1, 403)
     render(<Harness client={client} />)
     expect(await screen.findByTestId("team-folder-picker-failed")).toHaveTextContent(
-      "Your role in this workspace does not allow that."
+      "You don’t have permission to do that here."
     )
     fireEvent.click(screen.getByTestId("team-folder-picker-retry"))
     expect(await screen.findByTestId("team-folder-picker-folder-Docs")).toBeInTheDocument()

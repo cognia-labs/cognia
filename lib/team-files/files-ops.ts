@@ -10,6 +10,9 @@
  * - A folder is a path prefix. A folder made here exists only on the page
  *   (`pending`) until a file is put in it; renaming or deleting one that holds
  *   nothing never reaches the server.
+ * - A change is made in the workspace its item is in, which a match from
+ *   another one or *Shared with me* names for itself, and is refused here
+ *   when that item does not take it.
  * - What the first version does not offer (favorites, tags, collections,
  *   folder colors, duplicate, share links) is held back in `capabilities`
  *   and refused here with the same reason.
@@ -21,13 +24,16 @@
 import type { ChatSession } from "@cognia/agent-config-types"
 import {
   heldBackOf,
+  relocateHeldBack,
   FilesBackendError,
   FilesBatchError,
   FilesUploadSkippedError,
   type FilesBatchItemFailure,
   type FilesCapabilities,
   type FilesFolderMeta,
+  type FilesHeldBack,
   type FilesOps,
+  type FilesTarget,
   type FilesTrashedFolder,
 } from "@/lib/files-library/ops"
 import { parseTeamFolderId, teamFolderId, teamParentPath } from "@/lib/files-library/team-section"
@@ -70,6 +76,8 @@ export interface TeamFilesOpsDeps {
   /** The workspace's name: the folder a message's team file lands under. */
   workspaceName: string
   capabilities: FilesCapabilities
+  /** What one item takes (`teamTargetCapabilities`); what the place does when absent. */
+  capabilitiesOf?: (target: FilesTarget) => FilesCapabilities
   pending: TeamPendingFolders
   /** Workspace sequence observed when listing the current view, used as `baseSeq` for folder ops. */
   getFolderSnapshotSeq?: () => number | undefined
@@ -95,6 +103,10 @@ interface UploadTaskAttemptState {
 /** A held-back action reached the ops anyway (the page draws it disabled). */
 function heldBackError(capability: unknown): never {
   throw new FilesBackendError("team_files_held_back", { cause: capability })
+}
+
+function refuseHeldBack(heldBack: FilesHeldBack | null): void {
+  if (heldBack) heldBackError(heldBack)
 }
 
 /** The team file behind an entry, or a refusal for anything else. */
@@ -137,23 +149,27 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
     if (!deps.client) throw new FilesBackendError("team_files_signed_out")
     return deps.client
   }
-  const write = () => {
-    if (capabilities.write !== undefined && capabilities.write !== true) {
-      heldBackError(capabilities.write)
-    }
-  }
+  const capabilitiesOf = deps.capabilitiesOf ?? (() => capabilities)
+  const allowWrite = (target: FilesTarget) =>
+    refuseHeldBack(heldBackOf(capabilitiesOf(target).write))
+  const allowRelocate = (target: FilesTarget) =>
+    refuseHeldBack(relocateHeldBack(capabilitiesOf(target)))
+  const allowDeleteForever = (target: FilesTarget) =>
+    refuseHeldBack(heldBackOf(capabilitiesOf(target).deleteForever))
 
-  const createHeldBack = heldBackOf(capabilities.createFiles)
-  /** A path that is not there yet. Told apart so the refusal can say an update still works. */
-  const create = () => {
-    write()
-    if (createHeldBack) {
-      throw new FilesBackendError("team_files_existing_only", { cause: createHeldBack })
-    }
+  /** The folder a call adds to: the workspace's own root when it names none. */
+  const inFolder = (folderId: string | null | undefined): FilesTarget => ({
+    folderId: folderId || teamFolderId(workspaceId, ""),
+  })
+  /** Why a path that is not there yet is held back in a folder that takes changes. */
+  const createHeldBackIn = (folder: FilesTarget): FilesHeldBack | null => {
+    allowWrite(folder)
+    return heldBackOf(capabilitiesOf(folder).createFiles)
   }
-
-  const entryWorkspaceId = (team: NonNullable<FilesEntry["team"]>): string =>
-    workspaceId || team.workspaceId
+  const refuseNewPath = (heldBack: FilesHeldBack | null) => {
+    // Told apart so the refusal can say an update still works.
+    if (heldBack) throw new FilesBackendError("team_files_existing_only", { cause: heldBack })
+  }
 
   const download = async (
     entry: FilesEntry,
@@ -172,13 +188,12 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
       throw new FilesBackendError("team_files_page_too_large")
     }
     const team = teamOf(entry)
-    const wsId = entryWorkspaceId(team)
     const sink = blobByteSink()
     await inFilesTerms(() =>
       transfer(() =>
         downloadTeamFile({
           client: api(),
-          workspaceId: wsId,
+          workspaceId: team.workspaceId,
           entryId: team.entryId,
           version,
           sink,
@@ -195,7 +210,7 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
     const team = teamOf(entry)
     if (path === team.path) return
     await inFilesTerms(() =>
-      api().move(workspaceId, team.entryId, path, { baseRevision: team.revision })
+      api().move(team.workspaceId, team.entryId, path, { baseRevision: team.revision })
     )
     pending.settle(path)
   }
@@ -246,10 +261,11 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
         heldBackError(capabilities.useInChat)
       }
       const team = teamOf(entry)
-      const wsId = entryWorkspaceId(team)
       const input: TeamFileRunInput = {
-        workspaceId: wsId,
-        workspaceName: team.sharedGrant?.workspaceName ?? (deps.workspaceName || wsId),
+        workspaceId: team.workspaceId,
+        workspaceName:
+          team.sharedGrant?.workspaceName ??
+          ((team.workspaceId === workspaceId && deps.workspaceName) || team.workspaceId),
         entryId: team.entryId,
         versionId: team.version.id,
         path: team.path,
@@ -267,46 +283,49 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
     },
 
     moveToFolder: async (entries, folderId) => {
-      write()
       const target = folderPath(workspaceId, folderId)
-      await runBatch(entries, (entry) =>
-        moveEntry(entry, normalizeTeamPath(joinTeamPath(target, entry.title)))
-      )
+      allowWrite(inFolder(folderId))
+      await runBatch(entries, async (entry) => {
+        // A path names a place in one workspace: it means another one elsewhere.
+        if (teamOf(entry).workspaceId !== workspaceId) {
+          throw new FilesBackendError("team_files_other_workspace")
+        }
+        allowRelocate({ entries: [entry] })
+        await moveEntry(entry, normalizeTeamPath(joinTeamPath(target, entry.title)))
+      })
     },
 
     rename: async (entry, name) => {
-      write()
+      allowRelocate({ entries: [entry] })
       await moveEntry(entry, childPath(teamParentPath(teamOf(entry).path), name))
       deps.onChanged()
     },
 
     trash: async (entries) => {
-      write()
-      await runBatch(entries, (entry) => {
+      await runBatch(entries, async (entry) => {
         const team = teamOf(entry)
-        return inFilesTerms(() =>
-          api().trash(workspaceId, team.entryId, { baseRevision: team.revision })
-        ).then(() => undefined)
+        allowWrite({ entries: [entry] })
+        await inFilesTerms(() =>
+          api().trash(team.workspaceId, team.entryId, { baseRevision: team.revision })
+        )
       })
     },
 
     restore: async (entries) => {
-      write()
-      await runBatch(entries, (entry) => {
+      await runBatch(entries, async (entry) => {
         const team = teamOf(entry)
-        return inFilesTerms(() => api().restore(workspaceId, team.entryId)).then(() => undefined)
+        allowWrite({ entries: [entry] })
+        await inFilesTerms(() => api().restore(team.workspaceId, team.entryId))
       })
     },
 
     purge: async (entries) => {
-      if (capabilities.deleteForever !== undefined && capabilities.deleteForever !== true) {
-        heldBackError(capabilities.deleteForever)
-      }
-      await runBatch(entries, (entry) => {
+      await runBatch(entries, async (entry) => {
         const team = teamOf(entry)
+        allowDeleteForever({ entries: [entry] })
         // Bind permanent deletion to the revision observed in the Trash view.
-        return inFilesTerms(() =>
-          api().purge(workspaceId, team.entryId, { baseRevision: team.revision })
+        await inFilesTerms(() =>
+          api().purge(team.workspaceId, team.entryId, { baseRevision: team.revision })
         )
       })
       // Nothing stays behind at a source: the server keeps no other copy.
@@ -314,9 +333,7 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
     },
 
     emptyTrash: async () => {
-      if (capabilities.deleteForever !== undefined && capabilities.deleteForever !== true) {
-        heldBackError(capabilities.deleteForever)
-      }
+      refuseHeldBack(heldBackOf(capabilities.deleteForever))
       try {
         return await inFilesTerms(() => api().emptyTrash(workspaceId))
       } finally {
@@ -328,7 +345,7 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
     touch: async () => undefined,
 
     upload: async (file, options) => {
-      write()
+      const createHeldBack = createHeldBackIn(inFolder(options.folderId))
       const client = api()
       const state = (options.attemptState ?? {}) as UploadTaskAttemptState
       if (!state.path) {
@@ -361,7 +378,7 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
         const current = await inFilesTerms(() =>
           client.lookup(workspaceId, state.path!, options.signal ? { signal: options.signal } : {})
         )
-        if (!current) create()
+        if (!current) refuseNewPath(createHeldBack)
       }
       options.onProgress?.({ uploadedBytes: 0, totalBytes: file.size })
 
@@ -429,7 +446,7 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
                 : { kind: "force" }
               continue
             }
-            create()
+            refuseNewPath(createHeldBack)
             // "keep-both": pick the next free numbered sibling path (same helper as SaveToTeamFilesDialog).
             state.path = await inFilesTerms(() => freeTeamPath(client, workspaceId, currentPath))
             state.precondition = { kind: "mustNotExist" }
@@ -449,7 +466,7 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
     artifactFor: async () => null,
 
     createFolder: async (name, parentId) => {
-      create()
+      refuseNewPath(createHeldBackIn(inFolder(parentId)))
       const path = childPath(folderPath(workspaceId, parentId), name)
       const created = await inFilesTerms(() => api().createFolder(workspaceId, { path }))
       const id = teamFolderId(workspaceId, created.path)
@@ -459,8 +476,8 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
     },
 
     renameFolder: async (folderId, name) => {
-      write()
       const from = folderPath(workspaceId, folderId)
+      allowRelocate({ folderId })
       const to = childPath(teamParentPath(from), name)
       const meta = deps.getFolderMeta?.(folderId)
       if (meta?.serverId) {
@@ -485,12 +502,13 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
     },
 
     moveFolder: async (folderId, parentId) => {
-      write()
       const from = folderPath(workspaceId, folderId)
       const to = normalizeTeamPath(
         joinTeamPath(folderPath(workspaceId, parentId), teamPathName(from))
       )
       if (to === from) return
+      allowRelocate({ folderId })
+      allowWrite(inFolder(parentId))
       const meta = deps.getFolderMeta?.(folderId)
       if (meta?.serverId) {
         await inFilesTerms(() =>
@@ -516,8 +534,8 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
     // A team folder's files go to the Trash with it, whatever the mode asks:
     // there is no "parent folder" to move them up into (`files-delete-folder-dialog`).
     deleteFolder: async (folderId) => {
-      write()
       const path = folderPath(workspaceId, folderId)
+      allowWrite({ folderId })
       const meta = deps.getFolderMeta?.(folderId)
       const baseSeq = deps.getFolderSnapshotSeq?.()
       if (meta?.serverId) {
@@ -540,7 +558,7 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
     },
 
     restoreFolder: async (folder: FilesTrashedFolder) => {
-      write()
+      allowWrite({ trashedFolder: folder })
       const restored = await inFilesTerms(() =>
         api().restoreFolder(workspaceId, folder.id, { baseRevision: folder.revision })
       )
@@ -549,9 +567,7 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
     },
 
     purgeFolder: async (folder: FilesTrashedFolder) => {
-      if (capabilities.deleteForever !== undefined && capabilities.deleteForever !== true) {
-        heldBackError(capabilities.deleteForever)
-      }
+      allowDeleteForever({ trashedFolder: folder })
       const purged = await inFilesTerms(() =>
         api().purgeFolder(workspaceId, folder.id, { baseRevision: folder.revision })
       )
@@ -561,9 +577,7 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
 
     listVersions: async (entry) => {
       const team = teamOf(entry)
-      const versions = await inFilesTerms(() =>
-        api().versions(entryWorkspaceId(team), team.entryId)
-      )
+      const versions = await inFilesTerms(() => api().versions(team.workspaceId, team.entryId))
       return sortVersionsNewestFirst(versions.map(teamVersionToFilesVersion))
     },
 
@@ -577,7 +591,7 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
         transfer(() =>
           streamDownloadTeamFile({
             client: api(),
-            workspaceId: entryWorkspaceId(team),
+            workspaceId: team.workspaceId,
             entryId: team.entryId,
             version,
             filename,
@@ -594,10 +608,10 @@ export function createTeamFilesOps(deps: TeamFilesOpsDeps): FilesOps {
     },
 
     promoteVersion: async (entry, version) => {
-      write()
       const team = teamOf(entry)
+      allowWrite({ entries: [entry] })
       await inFilesTerms(() =>
-        api().promote(entryWorkspaceId(team), team.entryId, version.id, {
+        api().promote(team.workspaceId, team.entryId, version.id, {
           baseVersionId: team.version.id,
         })
       )

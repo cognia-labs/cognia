@@ -40,6 +40,7 @@ import { usePersonNames } from "@/hooks/team-files/use-person-names"
 import { useServerRead } from "@/hooks/team-files/use-server-read"
 import { useTeamFilesSession } from "@/hooks/team-files/use-team-files-client"
 import { useTeamWorkspaces } from "@/hooks/team-files/use-team-workspaces"
+import { personLabels } from "@/lib/collab/person-labels"
 import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
 import { isTeamFilesError } from "@/lib/team-files/errors"
 import { teamFilesErrorCode } from "@/lib/team-files/files-entries"
@@ -50,6 +51,8 @@ import { AccessRequestReview, type AccessRequestDecision } from "./access-reques
 import { ServerList } from "./server-list"
 
 const DAY_MS = 24 * 60 * 60 * 1000
+/** People asked for at a time; a longer answer is narrowed by typing more. */
+const RECIPIENT_LIMIT = 20
 
 export interface TeamShareAccessDialogInternalProps extends TeamShareAccessDialogProps {
   /** Override collaboration context resolution (tests). */
@@ -175,25 +178,29 @@ export function TeamShareAccessDialog({
 
   const mayShare = canShare !== false
   useEffect(() => {
-    if (!open || !session || !mayShare) return
+    // Somebody is chosen: the box holds their name, not a search.
+    if (!open || !session || !mayShare || selectedGranteeId) return
     const controller = new AbortController()
     const timer = setTimeout(() => {
       void session.client
         .listRecipients({
           q: recipientQuery.trim() || undefined,
-          limit: 20,
+          limit: RECIPIENT_LIMIT,
           signal: controller.signal,
         })
         .then((list) => {
           if (!controller.signal.aborted) setRecipients(list)
         })
-        .catch(() => undefined)
+        .catch(() => {
+          // The people found for an earlier name are not an answer to this one.
+          if (!controller.signal.aborted) setRecipients([])
+        })
     }, 150)
     return () => {
       clearTimeout(timer)
       controller.abort()
     }
-  }, [open, session, recipientQuery, mayShare])
+  }, [open, session, recipientQuery, mayShare, selectedGranteeId])
 
   const toggleRestricted = async (next: boolean) => {
     if (!session || !target || target.resourceKind !== "folder") return
@@ -257,6 +264,8 @@ export function TeamShareAccessDialog({
     }
   }
 
+  const recipientLabels = personLabels(recipients)
+  const granteeNames = usePersonNames(grants.value?.map((grant) => grant.granteeUserId) ?? [])
   const requesterNames = usePersonNames(requests.value?.map((req) => req.requesterUserId) ?? [])
 
   const review = async (requestId: string, decision: AccessRequestDecision) => {
@@ -369,8 +378,8 @@ export function TeamShareAccessDialog({
                   data-testid="team-access-recipient-input"
                 />
                 {recipients.length > 0 ? (
-                  <div className="flex flex-wrap gap-1">
-                    {recipients.slice(0, 6).map((person) => (
+                  <div className="flex max-h-24 flex-wrap gap-1 overflow-y-auto">
+                    {recipients.map((person) => (
                       <Button
                         key={person.userId}
                         type="button"
@@ -379,14 +388,22 @@ export function TeamShareAccessDialog({
                         className="h-6 px-2 text-xs"
                         onClick={() => {
                           setSelectedGranteeId(person.userId)
-                          setRecipientQuery(person.displayName)
+                          setRecipientQuery(recipientLabels.get(person.userId)!)
                         }}
                         data-testid={`team-access-recipient-${person.userId}`}
                       >
-                        {person.displayName}
+                        {recipientLabels.get(person.userId)}
                       </Button>
                     ))}
                   </div>
+                ) : null}
+                {recipients.length >= RECIPIENT_LIMIT ? (
+                  <p
+                    className="text-xs text-muted-foreground"
+                    data-testid="team-access-recipients-more"
+                  >
+                    {t("access.moreRecipients")}
+                  </p>
                 ) : null}
 
                 <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -445,7 +462,9 @@ export function TeamShareAccessDialog({
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <span className="truncate font-medium">{grant.granteeUserId}</span>
+                          <span className="truncate font-medium" title={grant.granteeUserId}>
+                            {granteeNames.get(grant.granteeUserId) ?? grant.granteeUserId}
+                          </span>
                           <Badge variant="outline">
                             {t(`access.permissions.${grant.permission}`)}
                           </Badge>

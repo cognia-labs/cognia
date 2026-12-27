@@ -3,7 +3,8 @@
 /**
  * One access request as somebody who can decide it sees it: who asks for what,
  * why, and the decision. What is granted starts as what was asked for; the
- * reviewer can change the permission, set an end date and say why.
+ * reviewer can change the permission, set an end date and say why. Nobody can
+ * be let into something in the Trash, so that one can only be denied.
  */
 
 import { useId, useState } from "react"
@@ -58,6 +59,8 @@ export function AccessRequestReview({
   const [expiryDays, setExpiryDays] = useState("never")
   const [note, setNote] = useState("")
   const trimmedNote = note.trim()
+  const unavailable = request.resourceTrashed || !request.resourcePath
+  const unavailableId = useId()
 
   const approve = () =>
     onDecide({
@@ -83,6 +86,15 @@ export function AccessRequestReview({
         {resource}
         {request.reason ? (
           <p className="mt-1 text-xs break-words text-muted-foreground">{request.reason}</p>
+        ) : null}
+        {unavailable ? (
+          <p
+            id={unavailableId}
+            className="mt-1 text-xs text-muted-foreground"
+            data-testid={`team-access-unavailable-${request.id}`}
+          >
+            {t(request.resourcePath ? "access.review.inTrash" : "access.review.gone")}
+          </p>
         ) : null}
       </div>
 
@@ -136,7 +148,8 @@ export function AccessRequestReview({
           size="sm"
           variant="outline"
           className="pointer-coarse:h-11"
-          disabled={busy}
+          disabled={busy || unavailable}
+          aria-describedby={unavailable ? unavailableId : undefined}
           onClick={approve}
           data-testid={`team-access-approve-${request.id}`}
         >

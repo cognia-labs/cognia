@@ -115,6 +115,7 @@ describe("teamFilesErrorFrom", () => {
         reason: "restricted_folder",
         resourceKind: "folder",
         resourceId: "tff_1",
+        resourcePath: "Finance",
         canRequestAccess: true,
       })
     )
@@ -123,6 +124,7 @@ describe("teamFilesErrorFrom", () => {
       reason: "restricted_folder",
       resourceKind: "folder",
       resourceId: "tff_1",
+      resourcePath: "Finance",
       canRequestAccess: true,
     })
 

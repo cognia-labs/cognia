@@ -4,10 +4,11 @@
  * Inline restricted-folder banner: shown when opening a restricted team
  * folder returns 403 `restricted_folder`, allowing the person to submit an
  * access request directly to workspace maintainers. A request already made for
- * it shows where it stands instead of the empty form.
+ * it shows where it stands instead of the empty form, as the server says it: it
+ * is asked again while one waits, and when the person looks at their requests.
  */
 
-import { useCallback, useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { CheckCircle2Icon, LockIcon, SendIcon } from "lucide-react"
@@ -22,17 +23,23 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { useServerRead } from "@/hooks/team-files/use-server-read"
 import { useTeamFilesSession } from "@/hooks/team-files/use-team-files-client"
 import type { CurrentCollabContext } from "@/lib/collab/runtime-client"
 import { isTeamFilesError } from "@/lib/team-files/errors"
 import { teamFilesErrorCode } from "@/lib/team-files/files-entries"
 import type { TeamRestrictedFolderBannerProps } from "@/types/modules/ports/team-files"
-import type { TeamFileAccessRequest, TeamFileGrantPermission } from "@/types/team-files"
+import type { TeamFileGrantPermission } from "@/types/team-files"
 
 import { TeamAccessRequestsDialog } from "./team-access-requests-dialog"
 
+/** Ask again this often whether a waiting request was decided. */
+export const REQUEST_REFRESH_MS = 30_000
+
 export interface TeamRestrictedFolderBannerInternalProps extends TeamRestrictedFolderBannerProps {
   resolveContext?: () => Promise<CurrentCollabContext | null>
+  /** Tests. */
+  refreshIntervalMs?: number
 }
 
 export function TeamRestrictedFolderBanner({
@@ -40,6 +47,7 @@ export function TeamRestrictedFolderBanner({
   folderId,
   path,
   resolveContext,
+  refreshIntervalMs = REQUEST_REFRESH_MS,
 }: TeamRestrictedFolderBannerInternalProps) {
   const t = useTranslations("teamFiles")
   const tFiles = useTranslations("files")
@@ -47,41 +55,55 @@ export function TeamRestrictedFolderBanner({
   const [permission, setPermission] = useState<TeamFileGrantPermission>("read")
   const [reason, setReason] = useState("")
   const [busy, setBusy] = useState(false)
-  /** The folder a request was just sent for: the banner outlives a change of folder. */
-  const [submittedFor, setSubmittedFor] = useState<string | null>(null)
+  /** The folder a request was just sent for, and when: the banner outlives a change of folder. */
+  const [submitted, setSubmitted] = useState<{ folderId: string; at: number } | null>(null)
   const [requestsOpen, setRequestsOpen] = useState(false)
-  const [earlier, setEarlier] = useState<{
-    folderId: string
-    request: TeamFileAccessRequest | undefined
-  } | null>(null)
 
-  /** This person's newest request for this folder. Not knowing it leaves the form as it is. */
-  const readEarlier = useCallback(async () => {
-    if (!session) return undefined
-    const requests = await session.client.listAccessRequests(workspaceId)
-    return requests
-      .filter(
-        (request) =>
-          request.requesterUserId === session.userId &&
-          request.resourceKind === "folder" &&
-          request.resourceId === folderId
-      )
-      .sort((a, b) => b.createdAt - a.createdAt)[0]
-  }, [session, workspaceId, folderId])
-  useEffect(() => {
-    let cancelled = false
-    readEarlier().then(
-      (request) => {
-        if (!cancelled) setEarlier({ folderId, request })
-      },
-      () => undefined
+  /** This person's requests for this folder, newest first. Not knowing them leaves the form as it is. */
+  const own = useServerRead(
+    useMemo(
+      () =>
+        session
+          ? async () => {
+              const requests = await session.client.listAccessRequests(workspaceId)
+              return requests
+                .filter(
+                  (request) =>
+                    request.requesterUserId === session.userId &&
+                    request.resourceKind === "folder" &&
+                    request.resourceId === folderId
+                )
+                .sort((a, b) => b.createdAt - a.createdAt)
+            }
+          : null,
+      [session, workspaceId, folderId]
     )
-    return () => {
-      cancelled = true
+  )
+  const last = own.value?.[0]
+  // What was just sent counts until the server has been asked since.
+  const unconfirmed = submitted?.folderId === folderId && (own.loadedAt ?? 0) < submitted.at
+  const waiting = unconfirmed || last?.status === "pending"
+
+  const { reload } = own
+  useEffect(() => {
+    if (!waiting) return
+    const again = () => {
+      if (document.visibilityState === "visible") reload()
     }
-  }, [readEarlier, folderId])
-  const last = earlier?.folderId === folderId ? earlier.request : undefined
-  const waiting = submittedFor === folderId || last?.status === "pending"
+    window.addEventListener("focus", again)
+    document.addEventListener("visibilitychange", again)
+    const timer = setInterval(again, refreshIntervalMs)
+    return () => {
+      window.removeEventListener("focus", again)
+      document.removeEventListener("visibilitychange", again)
+      clearInterval(timer)
+    }
+  }, [waiting, reload, refreshIntervalMs])
+
+  const sent = () => {
+    setSubmitted({ folderId, at: Date.now() })
+    reload()
+  }
 
   const submit = async () => {
     if (!session) return
@@ -93,11 +115,11 @@ export function TeamRestrictedFolderBanner({
         requestedPermission: permission,
         ...(reason.trim() ? { reason: reason.trim() } : {}),
       })
-      setSubmittedFor(folderId)
+      sent()
       toast.success(t("access.requestSubmitted"))
     } catch (error) {
       if (isTeamFilesError(error) && error.reason === "access_request_exists") {
-        setSubmittedFor(folderId)
+        sent()
         toast.info(tFiles("errors.team_files_access_request_exists"))
         return
       }
@@ -186,7 +208,10 @@ export function TeamRestrictedFolderBanner({
       )}
       <TeamAccessRequestsDialog
         open={requestsOpen}
-        onOpenChange={setRequestsOpen}
+        onOpenChange={(open) => {
+          setRequestsOpen(open)
+          if (!open) reload()
+        }}
         initialTab="mine"
         {...(resolveContext ? { resolveContext } : {})}
       />

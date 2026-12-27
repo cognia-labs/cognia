@@ -3,6 +3,7 @@ import { File as NodeFile } from "node:buffer"
 import { act, renderHook, waitFor } from "@testing-library/react"
 
 import type { OrgCapabilities, OrgCapabilitiesResult } from "@/lib/collab/capabilities"
+import { capabilitiesFor } from "@/lib/files-library/ops"
 import { teamFolderId } from "@/lib/files-library/team-section"
 import type { FilesLens, FilesTeamSection } from "@/types/files-library/places"
 import { TeamFilesClient } from "@/lib/team-files/client"
@@ -32,8 +33,11 @@ function capabilities(state: string, role: string | null) {
   })
 }
 
-function setup(role: string | null = "member", state = "available") {
-  const server = new FakeTeamFilesServer({ orgId: ORG, workspaces: [{ id: WS, name: "Design" }] })
+function setup(role: "viewer" | "member" | "maintainer" | null = "member", state = "available") {
+  const server = new FakeTeamFilesServer({
+    orgId: ORG,
+    workspaces: [{ id: WS, name: "Design", ...(role ? { role } : {}) }],
+  })
   const context = server.collabContext()
   const deps = {
     resolveContext: async () => context,
@@ -429,6 +433,220 @@ describe("useTeamFilesBackend", () => {
     const hit = result.current.source.entries!.find((e) => e.title === "budget-2026.xlsx")!
     expect(result.current.source.contentMatches?.has(hit.key)).toBe(true)
     expect(result.current.source.searchSnippets?.get(hit.key)).toBe("Deep/Nested")
+  })
+
+  describe("what may be done with each item (F04)", () => {
+    const allowed = (result: { current: ReturnType<typeof useTeamFilesBackend> }, title: string) =>
+      capabilitiesFor(result.current.ops, {
+        entries: result.current.source.entries!.filter((entry) => entry.title === title),
+      })
+    const grant = (
+      server: FakeTeamFilesServer,
+      resourceKind: "entry" | "folder",
+      resourceId: string,
+      permission: "read" | "write"
+    ) =>
+      server.grants.set(`g_${resourceId}`, {
+        id: `g_${resourceId}`,
+        workspaceId: WS,
+        resourceKind,
+        resourceId,
+        granteeUserId: server.userId,
+        permission,
+        grantedByUserId: "usr_ada",
+        grantedAt: 1,
+      })
+
+    it("lets a Viewer change the one file they were given, where it stays", async () => {
+      const { server, deps } = setup("viewer")
+      server.seed(WS, "readme.md", bytes("r"))
+      const given = server.seed(WS, "plan.md", bytes("p"))
+      grant(server, "entry", given.id, "write")
+      const { result } = renderHook(() => useTeamFilesBackend(place(), "suggested", deps))
+      await waitFor(() => expect(result.current.source.entries).toHaveLength(2))
+      await waitFor(() =>
+        expect(allowed(result, "readme.md").write).toBe(TEAM_FILES_HELD_BACK.viewer)
+      )
+      expect(allowed(result, "plan.md")).toMatchObject({
+        write: true,
+        relocate: TEAM_FILES_HELD_BACK.folderAccess,
+        deleteForever: TEAM_FILES_HELD_BACK.maintainer,
+      })
+      // The place itself takes nothing new from them.
+      expect(result.current.ops.capabilities.createFiles).toBe(TEAM_FILES_HELD_BACK.viewer)
+
+      const plan = result.current.source.entries!.find((entry) => entry.title === "plan.md")!
+      await expect(result.current.ops.rename(plan, "x.md")).rejects.toMatchObject({
+        code: "team_files_held_back",
+        cause: TEAM_FILES_HELD_BACK.folderAccess,
+      })
+      await act(() => result.current.ops.trash([plan]))
+      expect(server.live(WS, "plan.md")).toBeNull()
+    })
+
+    it("holds a member back in a restricted folder they may only read", async () => {
+      const { server, deps } = setup("member")
+      server.seed(WS, "Finance/q4.md", bytes("q"))
+      const finance = server.liveFolder(WS, "Finance")!
+      finance.restricted = true
+      grant(server, "folder", finance.id, "read")
+      const inside = renderHook(() => useTeamFilesBackend(place("Finance"), "suggested", deps))
+      await waitFor(() => expect(inside.result.current.source.entries).toHaveLength(1))
+      expect(inside.result.current.ops.capabilities.write).toBe(TEAM_FILES_HELD_BACK.readAccess)
+      expect(allowed(inside.result, "q4.md").write).toBe(TEAM_FILES_HELD_BACK.readAccess)
+
+      const above = renderHook(() => useTeamFilesBackend(place(), "suggested", deps))
+      await waitFor(() => expect(above.result.current.source.folderMeta?.size).toBe(1))
+      expect(above.result.current.ops.capabilities.write).toBe(true)
+      expect(
+        capabilitiesFor(above.result.current.ops, { folderId: teamFolderId(WS, "Finance") })
+      ).toMatchObject({
+        write: TEAM_FILES_HELD_BACK.readAccess,
+        relocate: TEAM_FILES_HELD_BACK.readAccess,
+      })
+    })
+
+    it("sees a changed access though no file changed", async () => {
+      const { server, deps } = setup("viewer")
+      server.seed(WS, "Docs/a.md", bytes("a"))
+      const { result } = renderHook(() => useTeamFilesBackend(place("Docs"), "suggested", deps))
+      await waitFor(() => expect(result.current.source.entries).toHaveLength(1))
+      grant(server, "folder", server.liveFolder(WS, "Docs")!.id, "write")
+      act(() => void window.dispatchEvent(new Event("focus")))
+      await waitFor(() => expect(result.current.ops.capabilities.write).toBe(true))
+    })
+
+    it("goes by the role where the server says nothing about access", async () => {
+      const { server, deps } = setup("viewer")
+      server.older = true
+      server.seed(WS, "a.md", bytes("a"))
+      const { result } = renderHook(() => useTeamFilesBackend(place(), "suggested", deps))
+      await waitFor(() => expect(result.current.source.entries).toHaveLength(1))
+      await waitFor(() => expect(allowed(result, "a.md").write).toBe(TEAM_FILES_HELD_BACK.viewer))
+    })
+
+    it("lets a shared file change by its grant, in its own workspace", async () => {
+      const { server, deps } = setup("viewer")
+      const shared = server.seed(WS, "Docs/shared.md", bytes("s"))
+      grant(server, "entry", shared.id, "write")
+      const { result } = renderHook(() =>
+        useTeamFilesBackend(
+          { kind: "team", workspaceId: "", path: "", sharedWithMe: true },
+          "suggested",
+          deps
+        )
+      )
+      await waitFor(() => expect(result.current.source.entries).toHaveLength(1))
+      expect(result.current.ops.capabilities.write).toBe(TEAM_FILES_HELD_BACK.sharedPlace)
+      expect(allowed(result, "shared.md")).toMatchObject({
+        write: true,
+        relocate: TEAM_FILES_HELD_BACK.otherWorkspace,
+      })
+      await act(() => result.current.ops.trash(result.current.source.entries!))
+      expect(server.live(WS, "Docs/shared.md")).toBeNull()
+    })
+  })
+
+  it("names the restricted folder above the one that was opened (F06)", async () => {
+    const { server, deps } = setup("member")
+    server.seed(WS, "Finance/2026/q4.md", bytes("q"))
+    const finance = server.liveFolder(WS, "Finance")!
+    finance.restricted = true
+    const { result } = renderHook(() =>
+      useTeamFilesBackend(place("Finance/2026"), "suggested", deps)
+    )
+    await waitFor(() =>
+      expect(result.current.source.restrictedFolder).toEqual({
+        workspaceId: WS,
+        folderId: finance.id,
+        path: "Finance",
+      })
+    )
+  })
+
+  describe("what load more brought stays (F02)", () => {
+    const shareMany = (server: FakeTeamFilesServer, count: number) => {
+      for (let index = 0; index < count; index++) {
+        const { id } = server.seed(WS, `s${index}.md`, bytes("s"))
+        server.grants.set(`g${index}`, {
+          id: `g${index}`,
+          workspaceId: WS,
+          resourceKind: "entry",
+          resourceId: id,
+          granteeUserId: server.userId,
+          permission: "read",
+          grantedByUserId: "usr_ada",
+          grantedAt: count - index,
+        })
+      }
+    }
+    const shared: FilesTeamSection = { kind: "team", workspaceId: "", path: "", sharedWithMe: true }
+    const titles = (result: { current: ReturnType<typeof useTeamFilesBackend> }) =>
+      result.current.source.entries?.map((entry) => entry.title)
+
+    it("through a refresh of Shared with me, without what was taken back", async () => {
+      const { server, deps } = setup()
+      shareMany(server, 5)
+      const { result } = renderHook(() =>
+        useTeamFilesBackend(shared, "suggested", { ...deps, pageLimit: 2 })
+      )
+      await waitFor(() => expect(titles(result)).toEqual(["s0.md", "s1.md"]))
+      await act(() => result.current.source.loadMoreEntries!())
+      expect(titles(result)).toEqual(["s0.md", "s1.md", "s2.md", "s3.md"])
+
+      server.grants.get("g0")!.revokedAt = 9
+      const before = server.requests.length
+      act(() => void window.dispatchEvent(new Event("focus")))
+      await waitFor(() => expect(titles(result)).toEqual(["s1.md", "s2.md", "s3.md", "s4.md"]))
+      // One deep read, not a page at a time.
+      expect(server.requests.length - before).toBe(1)
+      expect(result.current.source.hasMoreEntries).toBe(false)
+    })
+
+    it("through a change in a folder and in the Trash", async () => {
+      const { server, deps } = setup()
+      for (const name of ["a", "b", "c", "d"]) server.seed(WS, `${name}.md`, bytes(name))
+      const folder = renderHook(() =>
+        useTeamFilesBackend(place(), "suggested", { ...deps, pageLimit: 1 })
+      )
+      await waitFor(() => expect(titles(folder.result)).toEqual(["a.md"]))
+      await act(() => folder.result.current.source.loadMoreEntries!())
+      await act(() => folder.result.current.ops.trash([folder.result.current.source.entries![0]!]))
+      await waitFor(() => expect(titles(folder.result)).toEqual(["b.md", "c.md"]))
+
+      await act(() => folder.result.current.ops.trash(folder.result.current.source.entries!))
+      const trash = renderHook(() =>
+        useTeamFilesBackend(place("", true), "suggested", { ...deps, pageLimit: 1 })
+      )
+      await waitFor(() => expect(titles(trash.result)).toHaveLength(1))
+      await act(() => trash.result.current.source.loadMoreEntries!())
+      await act(() => trash.result.current.source.refresh!())
+      expect(titles(trash.result)).toHaveLength(2)
+    })
+
+    it("when a background refresh falls into it, or it into one", async () => {
+      const { server, deps } = setup()
+      shareMany(server, 4)
+      const { result } = renderHook(() =>
+        useTeamFilesBackend(shared, "suggested", { ...deps, pageLimit: 2 })
+      )
+      await waitFor(() => expect(titles(result)).toHaveLength(2))
+      await act(async () => {
+        const more = result.current.source.loadMoreEntries!()
+        window.dispatchEvent(new Event("focus"))
+        await more
+      })
+      expect(titles(result)).toHaveLength(4)
+
+      shareMany(server, 6)
+      await act(() => result.current.source.refresh!())
+      expect(titles(result)).toHaveLength(4)
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"))
+        await result.current.source.loadMoreEntries!()
+      })
+      expect(titles(result)).toHaveLength(6)
+    })
   })
 
   describe("paging a search", () => {

@@ -6,6 +6,7 @@ import { CloudOffIcon, RotateCwIcon } from "lucide-react"
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
+import type { AccessRequestsView } from "@/hooks/team-files/use-access-requests"
 import type { ServerRead } from "@/hooks/team-files/use-server-read"
 import { cn } from "@/lib/utils"
 
@@ -75,5 +76,42 @@ export function ServerList<T>({
         children(read.value)
       )}
     </>
+  )
+}
+
+/** How much of a paged list is shown, and the way to the rest. */
+export function ServerListMore({
+  list,
+  testId,
+  codeText,
+}: {
+  list: Pick<
+    AccessRequestsView,
+    "value" | "total" | "hasMore" | "loadingMore" | "loadMore" | "moreError"
+  >
+  testId: string
+  codeText: (code: string) => string
+}) {
+  const t = useTranslations("teamFiles")
+  if (!list.hasMore) return null
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+      <span>{t("access.listShown", { shown: list.value?.length ?? 0, total: list.total })}</span>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        disabled={list.loadingMore}
+        onClick={list.loadMore}
+        data-testid={`${testId}-more`}
+      >
+        {t("access.listMore")}
+      </Button>
+      {list.moreError ? (
+        <span role="alert" className="text-destructive">
+          {codeText(list.moreError)}
+        </span>
+      ) : null}
+    </div>
   )
 }

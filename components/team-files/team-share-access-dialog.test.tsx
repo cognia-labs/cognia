@@ -265,3 +265,48 @@ describe("a list that cannot be read", () => {
     expect(await screen.findByTestId("team-access-grants-empty")).toBeInTheDocument()
   })
 })
+
+describe("finding somebody to share with (F08)", () => {
+  it("tells people of one name apart, shows all that were found and says when there are more", async () => {
+    const user = userEvent.setup()
+    const server = serverAs("maintainer")
+    server.recipients.push(
+      { userId: "usr_1", displayName: "Li Wei" },
+      { userId: "usr_2", displayName: "Li Wei" },
+      ...Array.from({ length: 30 }, (_, index) => ({
+        userId: `usr_x${index}`,
+        displayName: `Person ${index}`,
+      }))
+    )
+    const file = server.seed(WS, "plan.md", new TextEncoder().encode("p"))
+    open(server, { id: file.id, path: "plan.md" })
+    expect(await screen.findByTestId("team-access-recipient-usr_2")).toHaveTextContent(
+      "Li Wei (usr_2)"
+    )
+    expect(screen.getAllByTestId(/^team-access-recipient-usr_/)).toHaveLength(20)
+    expect(screen.getByTestId("team-access-recipients-more")).toBeInTheDocument()
+
+    await user.type(screen.getByTestId("team-access-recipient-input"), "Li Wei")
+    await waitFor(() => expect(screen.queryByTestId("team-access-recipients-more")).toBeNull())
+    const before = server.requests.length
+    await user.click(screen.getByTestId("team-access-recipient-usr_2"))
+    expect(screen.getByTestId("team-access-recipient-input")).toHaveValue("Li Wei (usr_2)")
+    await user.click(screen.getByTestId("team-access-grant-submit"))
+    await waitFor(() => expect(server.grants.size).toBe(1))
+    expect([...server.grants.values()][0]).toMatchObject({ granteeUserId: "usr_2" })
+    // The name put into the box is not a search of its own.
+    expect(server.requests.slice(before).filter((r) => r.includes("Li"))).toEqual([])
+  })
+
+  it("drops the people of an earlier search when the next one fails", async () => {
+    const user = userEvent.setup()
+    const server = serverAs("maintainer")
+    server.recipients.push({ userId: "usr_1", displayName: "Li Wei" })
+    const file = server.seed(WS, "plan.md", new TextEncoder().encode("p"))
+    open(server, { id: file.id, path: "plan.md" })
+    await screen.findByTestId("team-access-recipient-usr_1")
+    server.failNext(9, 503, /recipients/)
+    await user.type(screen.getByTestId("team-access-recipient-input"), "Zoe")
+    await waitFor(() => expect(screen.queryByTestId("team-access-recipient-usr_1")).toBeNull())
+  })
+})
