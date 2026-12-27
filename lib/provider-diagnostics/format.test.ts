@@ -1,4 +1,4 @@
-import { formatMs, formatNumber, formatCostUsd } from "./format"
+import { credentialLabel, formatMs, formatNumber, formatCostUsd } from "./format"
 
 describe("formatMs", () => {
   it("rounds to whole milliseconds", () => {
@@ -52,5 +52,18 @@ describe("formatCostUsd", () => {
 
   it("keeps a free run as $0, not an em dash", () => {
     expect(formatCostUsd(0)).toBe("$0.000000")
+  })
+})
+
+describe("credentialLabel", () => {
+  it.each([
+    ["credential:openai:key:0123456789abcdef", { kind: "key", name: "012345" }],
+    ["credential:plugin:relay:key:0123456789abcdef", { kind: "key", name: "012345" }],
+    ["credential:codex:account:acct:1", { kind: "account", name: "acct:1" }],
+    ["credential:openai:none", { kind: "none", name: "" }],
+    // Written before keys had a code.
+    ["credential:openai:pool:1", { kind: "other", name: "openai:pool:1" }],
+  ])("%s", (fingerprint, expected) => {
+    expect(credentialLabel(fingerprint)).toEqual(expected)
   })
 })

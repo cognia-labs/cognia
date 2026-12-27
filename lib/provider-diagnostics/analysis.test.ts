@@ -3,6 +3,7 @@ import {
   collectFilterOptions,
   filterDiagnosticSamples,
   rangeStartMs,
+  recommendedMatrixRow,
   selectDiagnosticTrend,
   trendDurationMs,
   type ProviderDiagnosticFilters,
@@ -121,40 +122,91 @@ describe("buildDiagnosticMatrix", () => {
 
   it("groups one row per target", () => {
     const rows = buildDiagnosticMatrix([fast, slow], "interactive")
-    expect(rows.map((r) => r.targetId)).toEqual(["fast", "slow"])
+    expect(rows.map((r) => r.sample?.id)).toEqual(["fast", "slow"])
     expect(rows[0].summary.measuredSamples).toBe(1)
   })
 
   it("ranks lowest time-to-first-token first for interactive use", () => {
-    expect(buildDiagnosticMatrix([slow, fast], "interactive")[0].targetId).toBe("fast")
+    expect(buildDiagnosticMatrix([slow, fast], "interactive")[0].sample?.id).toBe("fast")
   })
 
   it("ranks highest throughput first for batch use", () => {
-    expect(buildDiagnosticMatrix([fast, slow], "batch")[0].targetId).toBe("slow")
+    expect(buildDiagnosticMatrix([fast, slow], "batch")[0].sample?.id).toBe("slow")
   })
 
   it("ranks lowest cost first for economy use", () => {
-    expect(buildDiagnosticMatrix([fast, slow], "economy")[0].targetId).toBe("slow")
+    expect(buildDiagnosticMatrix([fast, slow], "economy")[0].sample?.id).toBe("slow")
   })
 
   it("sorts unmeasured targets last so they are never recommended", () => {
     const bare = sample({ id: "bare", targetId: "bare" })
-    expect(buildDiagnosticMatrix([bare, fast], "interactive").map((r) => r.targetId)).toEqual([
+    expect(buildDiagnosticMatrix([bare, fast], "interactive").map((r) => r.sample?.id)).toEqual([
       "fast",
       "bare",
     ])
-    expect(buildDiagnosticMatrix([bare, fast], "batch").map((r) => r.targetId)).toEqual([
+    expect(buildDiagnosticMatrix([bare, fast], "batch").map((r) => r.sample?.id)).toEqual([
       "fast",
       "bare",
     ])
-    expect(buildDiagnosticMatrix([bare, fast], "economy").map((r) => r.targetId)).toEqual([
+    expect(buildDiagnosticMatrix([bare, fast], "economy").map((r) => r.sample?.id)).toEqual([
       "fast",
       "bare",
     ])
   })
 
+  it("gives a probe and a text run of one target their own rows", () => {
+    // Both were stored under one target id until probes stopped naming a model.
+    const text = sample({
+      id: "text",
+      targetId: "openai:default",
+      promptVersion: "text-v1",
+      metrics: { ttftMs: 100, totalDurationMs: 200 },
+    } as Partial<ProviderDiagnosticSample>)
+    const probe = sample({
+      id: "probe",
+      targetId: "openai:default",
+      capability: "probe",
+      promptVersion: "probe-v1",
+      probe: { reachable: true, capabilityVerified: true, durationMs: 5 },
+    })
+    const rows = buildDiagnosticMatrix([probe, text], "interactive")
+    expect(rows.map((r) => r.sample?.id)).toEqual(["text", "probe"])
+    expect(new Set(rows.map((r) => r.key)).size).toBe(2)
+  })
+
+  it("does not mix samples of an account with those of the one that replaced it", () => {
+    const rows = buildDiagnosticMatrix(
+      [
+        sample({ id: "new", credentialFingerprint: "credential:openai:key:bbbb" }),
+        sample({ id: "old", credentialFingerprint: "credential:openai:key:aaaa" }),
+      ],
+      "interactive"
+    )
+    expect(rows).toHaveLength(2)
+  })
+
   it("returns nothing for an empty sample set", () => {
     expect(buildDiagnosticMatrix([], "interactive")).toEqual([])
+  })
+})
+
+describe("recommendedMatrixRow", () => {
+  const measured = sample({
+    id: "measured",
+    targetId: "measured",
+    metrics: { ttftMs: 100 },
+  } as Partial<ProviderDiagnosticSample>)
+
+  it("is the best row that was measured for the scenario", () => {
+    const rows = buildDiagnosticMatrix([sample({ targetId: "bare" }), measured], "interactive")
+    expect(recommendedMatrixRow(rows, "interactive")?.sample?.id).toBe("measured")
+  })
+
+  it("is nothing when no row was measured for it", () => {
+    expect(recommendedMatrixRow(buildDiagnosticMatrix([measured], "economy"), "economy")).toBe(
+      undefined
+    )
+    expect(recommendedMatrixRow([], "interactive")).toBe(undefined)
   })
 })
 

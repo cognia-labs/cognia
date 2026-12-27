@@ -10,7 +10,7 @@ import type {
   ProviderDiagnosticFailureCode,
   ProviderDiagnosticsRefreshState,
 } from "@cognia/provider-types"
-import { getProviderConfig } from "@cognia/provider-types/provider"
+import { resolveEffectiveBaseURL } from "@cognia/provider-core/providers/completeness"
 
 import { getDb } from "@/lib/db/schema"
 import { getSettings } from "@/lib/db/settings"
@@ -22,6 +22,7 @@ import type { CreateScheduledTaskInput, ScheduledTaskType } from "@/types/schedu
 
 import { refreshProviderBalanceSources, resolveProviderBalanceSource } from "./balance"
 import { resolveSandboxBalanceSource } from "./balance"
+import { ProviderDiagnosticError } from "./error"
 import { runProviderProbe } from "./probe"
 import { resolveProviderDiagnosticTargets } from "./targets"
 
@@ -175,11 +176,15 @@ async function defaultRunFreeSource(state: ProviderDiagnosticsRefreshState): Pro
   }
   if (!configured?.enabled) return { code: "capability-unsupported" }
   if (state.sourceId.startsWith("provider-reachability:")) {
+    // A connection a diagnostic cannot use is not a provider that failed.
     const [target] = await resolveProviderDiagnosticTargets({
       providerId: state.providerId,
       modelIds: [],
       capability: "probe",
       appSettings: settings,
+    }).catch((error: unknown) => {
+      if (error instanceof ProviderDiagnosticError) return []
+      throw error
     })
     if (!target) return { code: "capability-unsupported" }
     const result = await runProviderProbe({
@@ -203,8 +208,7 @@ async function defaultRunFreeSource(state: ProviderDiagnosticsRefreshState): Pro
     return { code: result.failure?.code, retryAfterMs: result.failure?.retryAfterMs }
   }
 
-  const config = getProviderConfig(state.providerId)
-  const baseUrl = configured.baseURL ?? config?.defaultBaseURL
+  const baseUrl = resolveEffectiveBaseURL(state.providerId, configured)
   if (!baseUrl || !configured.apiKey) return { code: "authentication" }
   const source = resolveProviderBalanceSource({
     providerId: state.providerId,
@@ -374,8 +378,7 @@ export async function ensureProviderDiagnosticsRefreshStates(): Promise<void> {
       nextDueAt: now,
       consecutiveFailures: 0,
     })
-    const config = getProviderConfig(providerId)
-    const baseUrl = configured.baseURL ?? config?.defaultBaseURL
+    const baseUrl = resolveEffectiveBaseURL(providerId, configured)
     if (baseUrl && configured.apiKey && findBalanceAdapter({ providerKey: providerId, baseUrl })) {
       states.push({
         sourceId: `provider-balance:${providerId}:primary`,

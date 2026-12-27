@@ -11,6 +11,16 @@ jest.mock("@/lib/scheduler/task-scheduler", () => ({
   getTaskScheduler: jest.fn(),
 }))
 
+const mockAuthedRequest = jest.fn()
+jest.mock("@/lib/subscription/core/transport", () => ({
+  ...jest.requireActual("@/lib/subscription/core/transport"),
+  authedRequest: (...args: unknown[]) => mockAuthedRequest(...args),
+}))
+const mockProxyFetch = jest.fn()
+jest.mock("@/lib/network/proxy-fetch", () => ({
+  proxyFetch: (...args: unknown[]) => mockProxyFetch(...args),
+}))
+
 import type { ProviderDiagnosticsRefreshState } from "@cognia/provider-types"
 
 import {
@@ -393,4 +403,68 @@ it("resumes only the manually verified reachability source without resetting bal
   })
   expect(await table.get(balance.sourceId)).toEqual(balance)
   await table.clear()
+})
+
+describe("what the clock asks a provider", () => {
+  const runClock = async (state: Partial<ProviderDiagnosticsRefreshState>) => {
+    const written: ProviderDiagnosticsRefreshState[] = []
+    const result = await runProviderDiagnosticsRefreshClock({
+      now: () => 1_000,
+      isOnline: () => true,
+      isVaultAvailable: () => true,
+      listDueStates: async () => [{ ...STATE, ...state }],
+      putState: async (next) => written.push(next),
+      getThreshold: async () => undefined,
+    })
+    return { result, last: written.at(-1)! }
+  }
+  const withRow = (providerId: string, row: Record<string, unknown>) =>
+    jest.mocked(getSettings).mockResolvedValue({
+      providerSettings: { [providerId]: { providerId, enabled: true, ...row } },
+    } as never)
+
+  beforeEach(() => {
+    mockAuthedRequest.mockReset()
+    mockProxyFetch.mockReset()
+  })
+  afterEach(() => {
+    jest.mocked(getSettings).mockResolvedValue({ providerSettings: {} } as never)
+  })
+
+  it("skips a provider that has nothing to test instead of counting a failure", async () => {
+    withRow("openai", {})
+    const { result, last } = await runClock({
+      sourceId: "provider-reachability:openai",
+      providerId: "openai",
+      consecutiveFailures: 0,
+    })
+    expect(result).toMatchObject({ skipped: 1, failed: 0, blocked: 0 })
+    expect(last).toMatchObject({ status: "scheduled", lastOutcome: "skipped" })
+    expect(last.consecutiveFailures).toBe(0)
+    expect(mockProxyFetch).not.toHaveBeenCalled()
+  })
+
+  it("probes with the key and address a chat uses", async () => {
+    withRow("openai", { apiKey: "sk-own", baseURL: "https://relay.example/v1" })
+    mockProxyFetch.mockResolvedValue(new Response("{}", { status: 200 }))
+    const { result } = await runClock({
+      sourceId: "provider-reachability:openai",
+      providerId: "openai",
+    })
+    expect(result).toMatchObject({ succeeded: 1 })
+    const [url, init] = mockProxyFetch.mock.calls[0]
+    expect(url).toBe("https://relay.example/v1/models")
+    expect(init.headers.Authorization).toBe("Bearer sk-own")
+  })
+
+  it("reads a balance at the provider's own address when the address field is blank", async () => {
+    withRow("stepfun", { apiKey: "sk-step", baseURL: "" })
+    mockAuthedRequest.mockResolvedValue({ status: 200, headers: [], body: '{"balance":8}' })
+    const { result, last } = await runClock({})
+    expect(result).toMatchObject({ succeeded: 1, blocked: 0 })
+    expect(last.lastObservedRemaining).toBe(8)
+    expect(mockAuthedRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ url: expect.stringMatching(/^https:\/\/api\.stepfun\.com\//) })
+    )
+  })
 })

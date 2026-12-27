@@ -20,6 +20,7 @@ import type {
   SubscriptionBalanceRow,
 } from "@cognia/plugin-contract/types/subscription/index"
 
+import { credentialFingerprintOf } from "./connection"
 import { listProviderBalanceSnapshots, recordProviderBalanceSnapshot } from "./store"
 import { runProviderBalanceScript as defaultRunProviderBalanceScript } from "./sandbox"
 
@@ -49,6 +50,15 @@ export function resolveProviderBalanceSource(
 ): ResolvedProviderBalanceSource {
   const adapter = findBalanceAdapter({ providerKey: input.providerKey, baseUrl: input.baseUrl })
   const credentialIdentity = input.accountId ?? input.credentialId ?? "primary"
+  const query: BalanceQuery | undefined =
+    adapter && input.token
+      ? {
+          accountId: input.accountId ?? credentialIdentity,
+          providerKey: input.providerKey ?? adapter.key,
+          baseUrl: input.baseUrl,
+          token: input.token,
+        }
+      : undefined
   const sourceId = `${input.providerId}:${credentialIdentity}:${adapter?.key ?? "unsupported"}`
   const builtIn = adapter ? BALANCE_ADAPTERS.includes(adapter) : false
   return {
@@ -60,17 +70,11 @@ export function resolveProviderBalanceSource(
     label: input.label,
     primary: input.primary ?? false,
     enabled: input.enabled ?? true,
-    credentialFingerprint: `credential:${input.providerId}:${credentialIdentity}`,
-    ...(adapter && input.token
-      ? {
-          query: {
-            accountId: input.accountId ?? credentialIdentity,
-            providerKey: input.providerKey ?? adapter.key,
-            baseUrl: input.baseUrl,
-            token: input.token,
-          },
-        }
-      : {}),
+    credentialFingerprint: credentialFingerprintOf(input.providerId, {
+      accountId: input.accountId,
+      secrets: input.token ? [input.token.trim()] : [],
+    }),
+    ...(query ? { query } : {}),
   }
 }
 
@@ -185,7 +189,10 @@ export async function refreshProviderBalanceSources(
             providerId: source.providerId,
             sourceId: source.id,
           })
-        ).find((snapshot) => !snapshot.failure)
+        ).find(
+          (snapshot) =>
+            !snapshot.failure && snapshot.credentialFingerprint === source.credentialFingerprint
+        )
         const base: ProviderBalanceSnapshot = {
           id: randomUUID(),
           providerId: source.providerId,
@@ -386,17 +393,4 @@ export function projectLegacyProviderBalanceRows(input: {
   }
   snapshots.sort((left, right) => right.fetchedAt - left.fetchedAt)
   return { sources: [...sources.values()], snapshots }
-}
-
-/** Return true when `current` drops to or below `threshold` from a previously higher or unknown value. */
-export function crossedLowBalanceThreshold(input: {
-  previous?: number
-  current?: number
-  threshold: number
-}): boolean {
-  return (
-    input.current !== undefined &&
-    input.current <= input.threshold &&
-    (input.previous === undefined || input.previous > input.threshold)
-  )
 }

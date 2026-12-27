@@ -6,6 +6,7 @@
  */
 
 import type { ProviderDiagnosticFailure, ProviderProbeResult } from "@cognia/provider-types"
+import { isCredentialHeaderName } from "@cognia/provider-types/provider-secrets"
 
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 
@@ -71,7 +72,8 @@ function buildProbeRequest(input: ProviderProbeInput): ProbeRequest {
   }
   if (input.providerId === "ollama") {
     return {
-      url: appendPath(input.baseURL, "api/tags"),
+      // The chat reaches Ollama below `/v1`; its own API is next to that path.
+      url: appendPath(input.baseURL.trim().replace(/\/v1\/*$/, ""), "api/tags"),
       init: { method: "GET", headers },
       verifiesCapability: true,
     }
@@ -196,6 +198,16 @@ async function defaultDiscoverBedrock(
   )
 }
 
+/** Whether the probe says who is asking. Without that, an answer is no verdict on a key. */
+function sendsCredential(input: ProviderProbeInput): boolean {
+  return (
+    Boolean(input.apiKey) ||
+    Object.entries(input.headers ?? {}).some(
+      ([name, value]) => Boolean(value) && isCredentialHeaderName(name)
+    )
+  )
+}
+
 /** Probe a provider endpoint up to three times to verify reachability, authentication, and model listing. */
 export async function runProviderProbe(
   input: ProviderProbeInput,
@@ -232,7 +244,7 @@ export async function runProviderProbe(
       if (response.ok) {
         return {
           reachable: true,
-          authenticated: input.apiKey ? true : undefined,
+          authenticated: sendsCredential(input) ? true : undefined,
           capabilityVerified: request.verifiesCapability,
           durationMs: Math.max(0, now() - startedAt),
           httpStatus: response.status,
@@ -243,9 +255,17 @@ export async function runProviderProbe(
         await delay(100 * 2 ** attempt)
         continue
       }
+      const refused = response.status === 401 || response.status === 403
+      const refusedKey = refused && sendsCredential(input)
+      if (refused && !refusedKey) {
+        lastFailure = {
+          ...lastFailure,
+          message: `Provider requires a credential and none was sent (HTTP ${response.status})`,
+        }
+      }
       return {
         reachable: true,
-        authenticated: response.status === 401 || response.status === 403 ? false : undefined,
+        authenticated: refusedKey ? false : undefined,
         capabilityVerified: false,
         durationMs: Math.max(0, now() - startedAt),
         httpStatus: response.status,

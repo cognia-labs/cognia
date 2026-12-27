@@ -201,3 +201,32 @@ it("still refuses a field that is neither the request nor the lease", async () =
     cancelRemoteProviderDiagnostics({ callerDeviceId: "device-1", jobId: "j", deviceId: "other" })
   ).rejects.toThrow("forbidden fields: deviceId")
 })
+
+it("runs a paid job only on a model the provider offers on the desktop", async () => {
+  const before = await getSettings()
+  await saveSettings({
+    ...before,
+    providerSettings: {
+      ...before.providerSettings,
+      openai: {
+        providerId: "openai",
+        enabled: true,
+        apiKey: "sk-own",
+        defaultModel: "gpt-only",
+        enabledModels: ["gpt-only"],
+      },
+    },
+    providerDiagnostics: { ...before.providerDiagnostics!, remotePaidDiagnosticsEnabled: true },
+  })
+  const start = (modelId: string) =>
+    startRemoteProviderDiagnostics({
+      callerDeviceId: "device-1",
+      targets: [{ providerId: "openai", modelId, capability: "text-generation" }],
+      confirmedRequestLimit: 1,
+      confirmedMaxEstimatedCostUsd: 0.1,
+      costConfirmed: true,
+    })
+  // In the built-in list, and switched off by the person.
+  await expect(start("gpt-5.4")).rejects.toThrow("configured on the desktop")
+  await expect(start("gpt-only")).resolves.toEqual(expect.objectContaining({ accepted: true }))
+})

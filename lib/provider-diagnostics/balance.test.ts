@@ -5,7 +5,6 @@ import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 
 import {
-  crossedLowBalanceThreshold,
   projectLegacyProviderBalanceRows,
   refreshProviderBalanceSources,
   resolveProviderBalanceSource,
@@ -104,6 +103,70 @@ describe("provider diagnostic balance sources", () => {
     expect(stale.staleAt).toBe(1_000)
   })
 
+  it("does not carry the reading of a replaced key over to the new one", async () => {
+    const sourceFor = (token: string) =>
+      resolveProviderBalanceSource({
+        providerId: "stepfun",
+        providerKey: "stepfun",
+        baseUrl: "https://api.stepfun.com/v1",
+        token,
+        credentialId: "primary",
+        label: "StepFun API key",
+      })
+    const [first, second] = [sourceFor("sk-first"), sourceFor("sk-second")]
+    expect(second.id).toBe(first.id)
+    expect(second.credentialFingerprint).not.toBe(first.credentialFingerprint)
+    expect(first.credentialFingerprint).not.toContain("sk-first")
+
+    await refreshProviderBalanceSources([first], {
+      authedRequest: async () => ({ status: 200, headers: [], body: '{"balance":8}' }),
+      now: () => 1_000,
+      randomUUID: () => "first",
+    })
+    const [snapshot] = await refreshProviderBalanceSources([second], {
+      authedRequest: async () => ({ status: 500, headers: [], body: "{}" }),
+      now: () => 2_000,
+      randomUUID: () => "second",
+    })
+    expect(snapshot.failure).toBeDefined()
+    expect(snapshot.amounts).toEqual([])
+  })
+
+  it("does not ask the vendor about a key that was entered for a relay", async () => {
+    const relayed = resolveProviderBalanceSource({
+      providerId: "deepinfra",
+      providerKey: "deepinfra",
+      baseUrl: "https://relay.example/v1/openai",
+      token: "sk-relay",
+      label: "DeepInfra",
+    })
+    expect(relayed.kind).toBe("unsupported")
+    const authedRequest = jest.fn()
+    await refreshProviderBalanceSources([relayed], { authedRequest })
+    expect(authedRequest).not.toHaveBeenCalled()
+
+    const own = resolveProviderBalanceSource({
+      providerId: "deepinfra",
+      providerKey: "deepinfra",
+      baseUrl: "https://api.deepinfra.com/v1/openai",
+      token: "sk-own",
+      label: "DeepInfra",
+    })
+    expect(own.kind).toBe("official")
+  })
+
+  it("asks a relay itself when the adapter calls the configured address", () => {
+    const relayed = resolveProviderBalanceSource({
+      providerId: "stepfun",
+      providerKey: "stepfun",
+      baseUrl: "https://relay.example/v1",
+      token: "sk-relay",
+      label: "StepFun",
+    })
+    expect(relayed.kind).toBe("official")
+    expect(relayed.query?.baseUrl).toBe("https://relay.example/v1")
+  })
+
   it("marks undocumented providers as actionable unverified sources without making a request", async () => {
     const source = resolveProviderBalanceSource({
       providerId: "groq",
@@ -159,12 +222,6 @@ describe("provider diagnostic balance sources", () => {
       "account-b",
       "account-a",
     ])
-  })
-
-  it("fires low-balance notifications only on a threshold transition", () => {
-    expect(crossedLowBalanceThreshold({ previous: 11, current: 10, threshold: 10 })).toBe(true)
-    expect(crossedLowBalanceThreshold({ previous: 9, current: 8, threshold: 10 })).toBe(false)
-    expect(crossedLowBalanceThreshold({ previous: 8, current: 12, threshold: 10 })).toBe(false)
   })
 
   it("projects account-scoped relay readings by their original source identity", () => {

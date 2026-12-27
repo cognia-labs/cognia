@@ -20,6 +20,8 @@ export const PROVIDER_DIAGNOSTIC_TEXT_PROMPT_VERSION = "provider-diagnostics-tex
 /** Minimal deterministic prompt sent during text-generation latency and throughput benchmarks. */
 export const PROVIDER_DIAGNOSTIC_TEXT_PROMPT =
   "Reply with exactly the single uppercase word PONG and no other text."
+/** No sample asks for more output than this, whatever the preferences say. */
+export const PROVIDER_DIAGNOSTIC_MAX_OUTPUT_TOKENS = 64
 /** Version identifier for the standardized embedding diagnostic batch. */
 export const PROVIDER_DIAGNOSTIC_EMBEDDING_PROMPT_VERSION = "provider-diagnostics-embedding-v1"
 /** Fixed eight-item input batch sent during embedding throughput benchmarks. */
@@ -72,6 +74,7 @@ interface BenchmarkDependencies {
     model?: LanguageModel
     prompt: string
     maxOutputTokens: number
+    maxRetries: number
     abortSignal?: AbortSignal
   }) => StreamResult
   now?: () => number
@@ -82,6 +85,7 @@ interface EmbeddingBenchmarkDependencies {
   embedManyImpl?: (options: {
     model?: EmbeddingModel
     values: string[]
+    maxRetries: number
     abortSignal?: AbortSignal
   }) => Promise<{ embeddings: number[][]; usage?: { tokens?: number } }>
   now?: () => number
@@ -132,7 +136,10 @@ export async function runProviderTextBenchmark(
     throw new Error("Provider diagnostic benchmark requires a resolved model")
   }
   const now = dependencies.now ?? Date.now
-  const maxOutputTokens = Math.min(64, Math.max(1, input.maxOutputTokens))
+  const maxOutputTokens = Math.min(
+    PROVIDER_DIAGNOSTIC_MAX_OUTPUT_TOKENS,
+    Math.max(1, input.maxOutputTokens)
+  )
   const lease = await beginLedgeredGeneration({
     binding: {
       surface: "utilityLedger",
@@ -151,6 +158,8 @@ export async function runProviderTextBenchmark(
     onError: terminal.onError,
     prompt: PROVIDER_DIAGNOSTIC_TEXT_PROMPT,
     maxOutputTokens,
+    // A retry is a second paid request nobody confirmed.
+    maxRetries: 0,
     ...lease?.options,
     abortSignal: input.signal,
   }
@@ -284,6 +293,7 @@ export async function runProviderEmbeddingBenchmark(
   const startedAt = now()
   const embeddingOptions = {
     values: [...PROVIDER_DIAGNOSTIC_EMBEDDING_VALUES],
+    maxRetries: 0,
     abortSignal: input.signal,
   }
   const result = dependencies.embedManyImpl

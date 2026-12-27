@@ -1,22 +1,32 @@
 /** @jest-environment jsdom */
 
-import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import type { AppSettings } from "@cognia/agent-config-types"
+import type { UserProviderSettings } from "@cognia/provider-types/provider"
 
 import { getDb } from "@/lib/db/schema"
+import { getSettings, saveSettings } from "@/lib/db/settings"
+import { createRecreatedDbTestFixture } from "@/lib/db/test-fixture"
+import { useSettingsStore } from "@/stores/settings/settings-store"
 
+import { configuredAddress } from "./connection"
 import {
   applyProviderEndpoint,
   collectProviderEndpointCandidates,
-  ProviderEndpointConflictError,
   rollbackProviderEndpoint,
   compareProviderEndpointsFree,
   extractCcswitchProviderEndpoints,
 } from "./endpoints"
+import type { ProviderDiagnosticError } from "./error"
+
+const fixture = createRecreatedDbTestFixture()
+beforeAll(fixture.initialize)
+afterAll(fixture.dispose)
+beforeEach(async () => {
+  await fixture.restore()
+  useSettingsStore.setState({ settings: null, loaded: false, loadFailed: false, loadError: null })
+})
 
 describe("provider diagnostic endpoints", () => {
-  const restoreDb = setupDbTestFixture({ seeded: false })
-  beforeEach(restoreDb)
-
   it("imports only matching read-only CCSwitch endpoints and drops URL secrets", () => {
     expect(
       extractCcswitchProviderEndpoints("anthropic", [
@@ -46,52 +56,6 @@ describe("provider diagnostic endpoints", () => {
       expect.objectContaining({ source: "current", url: "https://api.openai.com/v1" }),
       expect.objectContaining({ source: "user", url: "https://relay.example.com/v1" }),
     ])
-  })
-
-  it("applies an endpoint with a rollback journal and rolls back by compare-and-swap", async () => {
-    let endpoint = "https://old.example.com/v1"
-    const compareAndSwap = jest.fn(async (_providerId, expected, next) => {
-      if (endpoint !== expected) return false
-      endpoint = next
-      return true
-    })
-
-    const change = await applyProviderEndpoint(
-      {
-        providerId: "openai",
-        endpoint: "https://new.example.com/v1",
-        expectedCurrentEndpoint: endpoint,
-      },
-      { compareAndSwap, now: () => 100, randomUUID: () => "change-1" }
-    )
-
-    expect(endpoint).toBe("https://new.example.com/v1")
-    expect(await getDb().providerEndpointChanges.get("change-1")).toEqual(change)
-
-    await rollbackProviderEndpoint("change-1", {
-      compareAndSwap,
-      now: () => 200,
-    })
-    expect(endpoint).toBe("https://old.example.com/v1")
-    expect((await getDb().providerEndpointChanges.get("change-1"))?.rolledBackAt).toBe(200)
-  })
-
-  it("does not overwrite a later manual endpoint edit during rollback", async () => {
-    await getDb().providerEndpointChanges.put({
-      id: "change-conflict",
-      providerId: "openai",
-      previousEndpoint: "https://old.example.com/v1",
-      appliedEndpoint: "https://new.example.com/v1",
-      appliedAt: 100,
-    })
-    const compareAndSwap = jest.fn(async () => false)
-
-    await expect(
-      rollbackProviderEndpoint("change-conflict", { compareAndSwap })
-    ).rejects.toBeInstanceOf(ProviderEndpointConflictError)
-    expect(
-      (await getDb().providerEndpointChanges.get("change-conflict"))?.rolledBackAt
-    ).toBeUndefined()
   })
 
   it("ranks free comparison by reachability and only recommends authenticated capability checks", async () => {
@@ -124,5 +88,175 @@ describe("provider diagnostic endpoints", () => {
 
     expect(results.map((result) => result.targetId)).toEqual(["fast-unverified", "slow"])
     expect(results.find((result) => result.recommended)?.targetId).toBe("slow")
+  })
+})
+
+describe("a free comparison without the key", () => {
+  it("keeps only whether the address answers, and never recommends it", async () => {
+    const [row] = await compareProviderEndpointsFree(
+      [
+        {
+          id: "relay",
+          providerId: "openai",
+          endpoint: "https://relay.example/v1",
+          credentialFingerprint: "credential:openai:none",
+          capability: "probe",
+          credentials: { protocol: "openai" },
+          withoutKey: true,
+        },
+      ],
+      {
+        probe: async () => ({
+          reachable: true,
+          authenticated: false,
+          capabilityVerified: true,
+          durationMs: 7,
+          httpStatus: 401,
+          failure: { code: "authentication", retryable: false, message: "rejected" },
+        }),
+      }
+    )
+    expect(row).toEqual({
+      targetId: "relay",
+      endpoint: "https://relay.example/v1",
+      withoutKey: true,
+      recommended: false,
+      probe: { reachable: true, durationMs: 7, httpStatus: 401, capabilityVerified: false },
+    })
+  })
+})
+
+describe("moving a provider to another address", () => {
+  const OFFICIAL = configuredAddress("openai", undefined)!
+
+  const loadRow = async (row: Partial<UserProviderSettings>, more: Partial<AppSettings> = {}) => {
+    await saveSettings({
+      providerSettings: {
+        openai: { providerId: "openai", enabled: true, defaultModel: "gpt-5.4", ...row },
+      },
+      ...more,
+    })
+    await useSettingsStore.getState().load()
+  }
+  const storedRow = async () => (await getSettings()).providerSettings?.openai
+
+  const codeOf = (run: Promise<unknown>) =>
+    run.then(
+      () => "resolved",
+      (error: ProviderDiagnosticError) => error.code
+    )
+
+  it("leaves the provider's own address, which no row spells out, and comes back to it", async () => {
+    await loadRow({ apiKey: "sk-own" })
+
+    const change = await applyProviderEndpoint({
+      providerId: "openai",
+      endpoint: "https://api.openai.com/v2",
+      expectedCurrentEndpoint: OFFICIAL,
+    })
+    expect((await storedRow())?.baseURL).toBe("https://api.openai.com/v2")
+    expect(await getDb().providerEndpointChanges.get(change.id)).toEqual(change)
+
+    await rollbackProviderEndpoint(change.id)
+    expect((await storedRow())?.baseURL).toBeUndefined()
+    expect((await getDb().providerEndpointChanges.get(change.id))?.rolledBackAt).toBeDefined()
+  })
+
+  it("does not take a trailing slash or a space for a change", async () => {
+    await loadRow({ apiKey: "sk-own", baseURL: " https://gw.example/v1/ " })
+    await applyProviderEndpoint({
+      providerId: "openai",
+      endpoint: "https://gw.example/v2",
+      expectedCurrentEndpoint: "https://gw.example/v1/",
+    })
+    expect((await storedRow())?.baseURL).toBe("https://gw.example/v2")
+  })
+
+  it("drops the models the old address listed", async () => {
+    await loadRow({
+      baseURL: "https://gw.example/v1",
+      discoveredModels: [{ id: "only-on-v1" }],
+      discoveredModelsLastFetched: 1,
+    })
+    await applyProviderEndpoint({
+      providerId: "openai",
+      endpoint: "https://gw.example/v2",
+      expectedCurrentEndpoint: "https://gw.example/v1",
+    })
+    const row = await storedRow()
+    expect(row?.discoveredModels).toBeUndefined()
+    expect(row?.discoveredModelsLastFetched).toBeUndefined()
+  })
+
+  it("moves a custom provider in its own row", async () => {
+    await loadRow(
+      {},
+      {
+        customProviders: [
+          {
+            id: "mine",
+            providerId: "mine",
+            isCustom: true,
+            customName: "Mine",
+            name: "Mine",
+            apiProtocol: "openai",
+            models: ["m"],
+            customModels: ["m"],
+            defaultModel: "m",
+            enabled: true,
+            baseURL: "https://gw.example/v1",
+          },
+        ],
+      }
+    )
+    await applyProviderEndpoint({
+      providerId: "mine",
+      endpoint: "https://gw.example/v2",
+      expectedCurrentEndpoint: "https://gw.example/v1",
+    })
+    const settings = await getSettings()
+    expect(settings.customProviders?.[0].baseURL).toBe("https://gw.example/v2")
+    expect(settings.providerSettings?.mine?.baseURL).toBeUndefined()
+  })
+
+  it("does not overwrite an address that was edited in the meantime", async () => {
+    await loadRow({ baseURL: "https://gw.example/v1" })
+    const change = await applyProviderEndpoint({
+      providerId: "openai",
+      endpoint: "https://gw.example/v2",
+      expectedCurrentEndpoint: "https://gw.example/v1",
+    })
+    await useSettingsStore
+      .getState()
+      .setProviderConfig("openai", { baseURL: "https://gw.example/mine" })
+
+    await expect(codeOf(rollbackProviderEndpoint(change.id))).resolves.toBe("address-changed")
+    await expect(
+      codeOf(
+        applyProviderEndpoint({
+          providerId: "openai",
+          endpoint: "https://gw.example/v3",
+          expectedCurrentEndpoint: "https://gw.example/v2",
+        })
+      )
+    ).resolves.toBe("address-changed")
+    expect((await storedRow())?.baseURL).toBe("https://gw.example/mine")
+    expect((await getDb().providerEndpointChanges.get(change.id))?.rolledBackAt).toBeUndefined()
+  })
+
+  it("does not take a key to a server it was not entered for", async () => {
+    await loadRow({ apiKey: "sk-own" })
+    await expect(
+      codeOf(
+        applyProviderEndpoint({
+          providerId: "openai",
+          endpoint: "https://relay.example/v1",
+          expectedCurrentEndpoint: OFFICIAL,
+        })
+      )
+    ).resolves.toBe("key-for-other-address")
+    const row = await storedRow()
+    expect(row?.baseURL).toBeUndefined()
+    expect(await getDb().providerEndpointChanges.count()).toBe(0)
   })
 })

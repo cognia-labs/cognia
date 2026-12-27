@@ -47,7 +47,12 @@ function summarizeMetric(values: number[]): ProviderMetricSummary | undefined {
   }
 }
 
-function comparableKey(sample: ProviderDiagnosticSample): string {
+/**
+ * Samples with the same key measured the same thing and may be summarized
+ * together. The target id alone is not enough: older probe and text samples of
+ * one model share it.
+ */
+export function comparableSampleKey(sample: ProviderDiagnosticSample): string {
   return [
     sample.targetId,
     sample.endpoint,
@@ -72,7 +77,7 @@ export function summarizeProviderDiagnosticSamples(
   samples: ProviderDiagnosticSample[]
 ): ProviderDiagnosticSummary {
   const measured = samples.filter((sample) => sample.sampleRole === "measured")
-  const keys = new Set(measured.map(comparableKey))
+  const keys = new Set(measured.map(comparableSampleKey))
   if (keys.size > 1) {
     throw new Error("Provider diagnostic summaries require samples from one comparable target")
   }

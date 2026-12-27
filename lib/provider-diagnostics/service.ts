@@ -31,6 +31,7 @@ import {
   runProviderTextBenchmark,
 } from "./benchmark"
 import { RouterFusionRefusalError } from "@/lib/router-fusion/gate/faults"
+import { ProviderDiagnosticError } from "./error"
 import { runProviderProbe } from "./probe"
 import { recordProviderDiagnosticJob, recordProviderDiagnosticSample } from "./store"
 
@@ -42,6 +43,8 @@ export interface ResolvedProviderDiagnosticTarget extends ProviderDiagnosticTarg
   price?: ProviderDiagnosticPrice
   estimatedMaxCostUsd?: number
   billable: boolean
+  /** The credential was not entered for this address, so `credentials` holds none. */
+  withoutKey?: boolean
 }
 
 /** Input configuration for launching a local or remotely audited provider diagnostic job. */
@@ -249,23 +252,30 @@ export async function startProviderDiagnosticJob(
     input.mode === "precise" ? ["warmup", "measured", "measured", "measured"] : ["measured"]
   const requestCount = input.targets.length * roles.length
   if (requestCount > preferences.maxRequestsPerJob) {
-    throw new Error(
-      `Provider diagnostic exceeds the ${preferences.maxRequestsPerJob} request limit`
+    throw new ProviderDiagnosticError(
+      "too-many-requests",
+      `Provider diagnostic exceeds the ${preferences.maxRequestsPerJob} request limit`,
+      { count: requestCount, limit: preferences.maxRequestsPerJob }
     )
   }
   const unknownCost = input.targets.some(
     (target) => target.billable && target.estimatedMaxCostUsd === undefined
   )
   if (unknownCost && !input.unknownCostConfirmed) {
-    throw new Error("Provider diagnostic cost is unknown and requires explicit confirmation")
+    throw new ProviderDiagnosticError(
+      "unknown-cost",
+      "Provider diagnostic cost is unknown and requires explicit confirmation"
+    )
   }
   const estimatedCost = input.targets.reduce(
     (total, target) => total + (target.estimatedMaxCostUsd ?? 0) * roles.length,
     0
   )
   if (estimatedCost > preferences.maxEstimatedCostUsd) {
-    throw new Error(
-      `Provider diagnostic exceeds the ${preferences.maxEstimatedCostUsd} USD estimated cost limit`
+    throw new ProviderDiagnosticError(
+      "over-budget",
+      `Provider diagnostic exceeds the ${preferences.maxEstimatedCostUsd} USD estimated cost limit`,
+      { budget: preferences.maxEstimatedCostUsd }
     )
   }
 
@@ -298,7 +308,6 @@ export async function startProviderDiagnosticJob(
     startedAt,
     ...(input.remoteAudit ? { remoteAudit: input.remoteAudit } : {}),
   }
-  await recordJob(job)
 
   let nextTarget = 0
   async function worker(): Promise<void> {
@@ -376,7 +385,7 @@ export async function startProviderDiagnosticJob(
           bounded.cleanup()
         }
         await recordSample(sample)
-        if (sample.capability === "probe" && sample.status === "completed") {
+        if (sample.capability === "probe" && sample.status === "completed" && !target.withoutKey) {
           // Boot preserves authentication pauses. Only explicit successful
           // manual evidence resumes the corresponding reachability source.
           const { resumeProviderReachabilityRefresh } = await import("./refresh")
@@ -399,6 +408,7 @@ export async function startProviderDiagnosticJob(
   }
 
   try {
+    await recordJob(job)
     const concurrency = Math.min(5, Math.max(1, preferences.concurrency))
     await Promise.all(Array.from({ length: Math.min(concurrency, input.targets.length) }, worker))
     job.status = controller.signal.aborted ? "cancelled" : "completed"
@@ -407,6 +417,15 @@ export async function startProviderDiagnosticJob(
     if (controller.signal.aborted) job.cancelledAt = job.completedAt
     await recordJob(job)
     return job
+  } catch (error) {
+    // Workers that are still winding down record this same job, so it must not
+    // say "running" any more.
+    controller.abort(error)
+    job.status = "failed"
+    job.completedAt = now()
+    if (job.remoteAudit) job.remoteAudit.outcome = job.status
+    await recordJob({ ...job }).catch(() => undefined)
+    throw error
   } finally {
     activeJobs.delete(jobId)
   }

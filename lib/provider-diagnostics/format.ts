@@ -26,3 +26,20 @@ export function formatNumber(value?: number, digits = 2): string {
 export function formatCostUsd(value?: number, digits = 6): string {
   return value === undefined ? "—" : `$${value.toFixed(digits)}`
 }
+
+/**
+ * What a stored credential fingerprint names: a key (by a short code that is
+ * the same for the same key), an account, or nothing. Records written before
+ * keys had a code name the slot the key was in.
+ */
+export function credentialLabel(fingerprint: string): {
+  kind: "key" | "account" | "none" | "other"
+  name: string
+} {
+  const key = /^credential:.+:key:([0-9a-f]{6})[0-9a-f]*$/.exec(fingerprint)
+  if (key) return { kind: "key", name: key[1] }
+  const account = /^credential:.+?:account:(.+)$/.exec(fingerprint)
+  if (account) return { kind: "account", name: account[1] }
+  if (/^credential:.+:none$/.test(fingerprint)) return { kind: "none", name: "" }
+  return { kind: "other", name: fingerprint.replace(/^credential:/, "") }
+}

@@ -3,6 +3,8 @@
  *
  * Normalizes allowlisted endpoints from settings, catalogs, and CCSwitch, ranks
  * reachability via free probes, and records reversible endpoint changes in Dexie.
+ * A CCSwitch endpoint is only an address here: its own key stays in CCSwitch, and
+ * the provider's key is not sent to it.
  */
 
 import type {
@@ -16,16 +18,11 @@ import { getDb } from "@/lib/db/schema"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import type { FeatureCallCredentials } from "@cognia/agent-config-types"
 import type { ProviderProbeResult } from "@cognia/provider-types"
+import type { CustomProviderSettings, UserProviderSettings } from "@cognia/provider-types/provider"
 
+import { configuredAddress, mayReceiveCredential } from "./connection"
+import { ProviderDiagnosticError } from "./error"
 import { runProviderProbe } from "./probe"
-
-/** Thrown when a provider's active endpoint changed before an apply or rollback swap completed. */
-export class ProviderEndpointConflictError extends Error {
-  constructor(message = "The provider endpoint changed after this diagnostic action.") {
-    super(message)
-    this.name = "ProviderEndpointConflictError"
-  }
-}
 
 interface EndpointSourceInput {
   providerId: string
@@ -35,7 +32,7 @@ interface EndpointSourceInput {
   ccswitch?: string[]
 }
 
-function normalizeEndpoint(value: string): string | null {
+export function normalizeEndpoint(value: string): string | null {
   try {
     const url = new URL(value.trim())
     if (url.protocol !== "https:" && url.protocol !== "http:") return null
@@ -116,19 +113,49 @@ export function extractCcswitchProviderEndpoints(
 }
 
 interface EndpointDependencies {
-  compareAndSwap: (providerId: string, expected: string, next: string) => Promise<boolean>
   now: () => number
   randomUUID: () => string
 }
 
 const DEFAULT_DEPENDENCIES: EndpointDependencies = {
-  compareAndSwap: (providerId, expected, next) =>
-    useSettingsStore.getState().compareAndSwapProviderEndpoint(providerId, expected, next),
   now: Date.now,
   randomUUID: () => crypto.randomUUID(),
 }
 
-/** Atomically swap a provider's endpoint if it matches `expectedCurrentEndpoint` and log the change. */
+/**
+ * Move a provider to another address if it is still at `expected`. Decided on
+ * the row as it is when the write runs, and written like any other edit of the
+ * row, so the models listed by the old address go with it.
+ */
+async function swapEndpoint(providerId: string, expected: string, next: string): Promise<void> {
+  const { settings, setProviderConfig, updateCustomProvider } = useSettingsStore.getState()
+  const isCustom = Boolean(settings?.customProviders?.some(({ id }) => id === providerId))
+  const swap = (
+    row: UserProviderSettings | CustomProviderSettings | undefined
+  ): { baseURL: string | undefined } => {
+    if (normalizeEndpoint(configuredAddress(providerId, row) ?? "") !== expected) {
+      throw new ProviderDiagnosticError(
+        "address-changed",
+        "The provider endpoint changed after this diagnostic action."
+      )
+    }
+    const customProviders = isCustom ? [row as CustomProviderSettings] : []
+    const providerSettings = row && !isCustom ? { [providerId]: row } : {}
+    if (!mayReceiveCredential(providerId, { providerSettings, customProviders }, next)) {
+      throw new ProviderDiagnosticError(
+        "key-for-other-address",
+        `The key of provider ${providerId} was not entered for ${next}`,
+        { address: expected }
+      )
+    }
+    // The provider's own address is written as no address, as it was before.
+    const shipped = normalizeEndpoint(configuredAddress(providerId, undefined) ?? "")
+    return { baseURL: next === shipped ? undefined : next }
+  }
+  await (isCustom ? updateCustomProvider(providerId, swap) : setProviderConfig(providerId, swap))
+}
+
+/** Swap a provider's endpoint if it is still `expectedCurrentEndpoint`, and log the change. */
 export async function applyProviderEndpoint(
   input: {
     providerId: string
@@ -140,9 +167,13 @@ export async function applyProviderEndpoint(
   const deps = { ...DEFAULT_DEPENDENCIES, ...dependencies }
   const endpoint = normalizeEndpoint(input.endpoint)
   const previous = normalizeEndpoint(input.expectedCurrentEndpoint)
-  if (!endpoint || !previous) throw new Error("A valid HTTP(S) provider endpoint is required.")
-  const swapped = await deps.compareAndSwap(input.providerId, previous, endpoint)
-  if (!swapped) throw new ProviderEndpointConflictError()
+  if (!endpoint || !previous) {
+    throw new ProviderDiagnosticError(
+      "invalid-address",
+      "A valid HTTP(S) provider endpoint is required."
+    )
+  }
+  await swapEndpoint(input.providerId, previous, endpoint)
   const change: ProviderEndpointChange = {
     id: deps.randomUUID(),
     providerId: input.providerId,
@@ -163,12 +194,7 @@ export async function rollbackProviderEndpoint(
   const change = await getDb().providerEndpointChanges.get(changeId)
   if (!change) throw new Error(`Provider endpoint change ${changeId} was not found.`)
   if (change.rolledBackAt !== undefined) return change
-  const swapped = await deps.compareAndSwap(
-    change.providerId,
-    change.appliedEndpoint,
-    change.previousEndpoint
-  )
-  if (!swapped) throw new ProviderEndpointConflictError()
+  await swapEndpoint(change.providerId, change.appliedEndpoint, change.previousEndpoint)
   const rolledBack = { ...change, rolledBackAt: deps.now() }
   await getDb().providerEndpointChanges.put(rolledBack)
   return rolledBack
@@ -182,6 +208,7 @@ interface FreeEndpointTarget {
   credentialFingerprint: string
   capability: "probe"
   credentials: FeatureCallCredentials
+  withoutKey?: boolean
 }
 
 /** Probe result and recommendation flag for one candidate endpoint in a free comparison. */
@@ -189,10 +216,15 @@ export interface ProviderEndpointProbeComparison {
   targetId: string
   endpoint: string
   probe: ProviderProbeResult
+  /** Asked without the provider's key, so the result only says whether it answers. */
+  withoutKey: boolean
   recommended: boolean
 }
 
-/** Free comparison ranks network reachability/duration; recommendation adds auth/capability gates. */
+/**
+ * Free comparison ranks network reachability/duration; recommendation adds
+ * auth/capability gates, and never names an address the key was not entered for.
+ */
 export async function compareProviderEndpointsFree(
   targets: FreeEndpointTarget[],
   dependencies: {
@@ -211,12 +243,19 @@ export async function compareProviderEndpointsFree(
         model: target.modelId,
       }))
   const rows = await Promise.all(
-    targets.map(async (target) => ({
-      targetId: target.id,
-      endpoint: target.endpoint,
-      probe: await probe(target),
-      recommended: false,
-    }))
+    targets.map(async (target) => {
+      const withoutKey = target.withoutKey === true
+      const { reachable, durationMs, httpStatus, ...checks } = await probe(target)
+      return {
+        targetId: target.id,
+        endpoint: target.endpoint,
+        probe: withoutKey
+          ? { reachable, durationMs, httpStatus, capabilityVerified: false }
+          : { reachable, durationMs, httpStatus, ...checks },
+        withoutKey,
+        recommended: false,
+      }
+    })
   )
   rows.sort(
     (left, right) =>
@@ -225,7 +264,10 @@ export async function compareProviderEndpointsFree(
   )
   const recommended = rows.find(
     (row) =>
-      row.probe.reachable && row.probe.authenticated !== false && row.probe.capabilityVerified
+      !row.withoutKey &&
+      row.probe.reachable &&
+      row.probe.authenticated !== false &&
+      row.probe.capabilityVerified
   )
   if (recommended) recommended.recommended = true
   return rows

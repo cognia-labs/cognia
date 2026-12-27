@@ -86,7 +86,84 @@ describe("startProviderDiagnosticJob spend ceiling", () => {
   })
 })
 
+describe("startProviderDiagnosticJob when its record cannot be written", () => {
+  const input = {
+    jobId: "job-unrecorded",
+    providerId: "openai",
+    mode: "quick" as const,
+    capability: "text-generation" as const,
+    targets: [target("a"), target("b")],
+  }
+  const executeSample = jest.fn(async () => ({ metrics: { totalDurationMs: 1 } }))
+  beforeEach(() => executeSample.mockClear())
+
+  it("sends nothing, reports the error and lets the same job start again", async () => {
+    await expect(
+      startProviderDiagnosticJob(input, {
+        executeSample,
+        recordJob: async () => {
+          throw new Error("disk full")
+        },
+      })
+    ).rejects.toThrow("disk full")
+    expect(executeSample).not.toHaveBeenCalled()
+
+    await expect(
+      startProviderDiagnosticJob(input, {
+        executeSample,
+        recordJob: async (job) => job,
+        recordSample: async (sample) => sample,
+      })
+    ).resolves.toEqual(expect.objectContaining({ status: "completed" }))
+  })
+
+  it("does not leave a job on record as running", async () => {
+    const recorded: string[] = []
+    let slowSettled: Promise<unknown> = Promise.resolve()
+    await expect(
+      startProviderDiagnosticJob(input, {
+        executeSample: async (entry, _role, signal) => {
+          if (entry.id === "a") return { metrics: { totalDurationMs: 1 } }
+          return new Promise((_resolve, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+          })
+        },
+        recordJob: async (job) => {
+          recorded.push(job.status)
+          return job
+        },
+        recordSample: (sample) => {
+          if (sample.targetId === "a") return Promise.reject(new Error("quota"))
+          slowSettled = Promise.resolve(sample)
+          return slowSettled as Promise<typeof sample>
+        },
+      })
+    ).rejects.toThrow("quota")
+    await slowSettled
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(recorded[0]).toBe("running")
+    expect(new Set(recorded.slice(1))).toEqual(new Set(["failed"]))
+  })
+})
+
 describe("startProviderDiagnosticJob", () => {
+  it("does not take an answer without the key as proof that the key works again", async () => {
+    jest.mocked(resumeProviderReachabilityRefresh).mockClear()
+    await startProviderDiagnosticJob(
+      {
+        providerId: "openai",
+        mode: "quick",
+        capability: "probe",
+        targets: [{ ...target("relay"), capability: "probe", billable: false, withoutKey: true }],
+      },
+      {
+        executeSample: async () => ({ metrics: { totalDurationMs: 1 } }),
+        recordJob: async (job) => job,
+        recordSample: async (sample) => sample,
+      }
+    )
+    expect(resumeProviderReachabilityRefresh).not.toHaveBeenCalled()
+  })
   it("resumes an authentication-paused reachability clock only after a successful manual probe", async () => {
     jest.mocked(resumeProviderReachabilityRefresh).mockClear()
     await startProviderDiagnosticJob(

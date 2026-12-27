@@ -158,3 +158,42 @@ describe("runProviderProbe", () => {
     )
   })
 })
+
+describe("what a probe says about a key", () => {
+  const relay = { providerId: "openai", protocol: "openai", baseURL: "https://relay.example/v1" }
+  const answering = (status: number) => ({
+    fetchImpl: jest.fn(async () => new Response("{}", { status })),
+    delay: async () => undefined,
+  })
+
+  it("does not say a key was rejected when none was sent", async () => {
+    const result = await runProviderProbe(relay, answering(401))
+    expect(result.reachable).toBe(true)
+    expect(result.authenticated).toBeUndefined()
+    expect(result.failure?.message).toContain("none was sent")
+  })
+
+  it("does not say a key was accepted when none was sent", async () => {
+    const result = await runProviderProbe(relay, answering(200))
+    expect(result.authenticated).toBeUndefined()
+  })
+
+  it("counts a credential sent in a header", async () => {
+    const signedIn = { ...relay, headers: { Authorization: "Bearer header-key" } }
+    expect((await runProviderProbe(signedIn, answering(200))).authenticated).toBe(true)
+    expect((await runProviderProbe(signedIn, answering(403))).authenticated).toBe(false)
+    const named = { ...relay, headers: { "X-Team": "blue" } }
+    expect((await runProviderProbe(named, answering(200))).authenticated).toBeUndefined()
+  })
+})
+
+it.each(["http://127.0.0.1:11434", "http://127.0.0.1:11434/v1", "http://127.0.0.1:11434/v1/"])(
+  "asks Ollama at %s for its models next to the chat path",
+  async (baseURL) => {
+    const fetchImpl: jest.MockedFunction<typeof fetch> = jest.fn(
+      async (..._args: Parameters<typeof fetch>) => new Response('{"models":[]}', { status: 200 })
+    )
+    await runProviderProbe({ providerId: "ollama", protocol: "openai", baseURL }, { fetchImpl })
+    expect(fetchImpl.mock.calls[0][0]).toBe("http://127.0.0.1:11434/api/tags")
+  }
+)

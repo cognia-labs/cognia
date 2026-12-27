@@ -13,7 +13,7 @@ import type {
   ProviderDiagnosticMode,
   ProviderDiagnosticSample,
 } from "@cognia/provider-types"
-import { getProviderConfig } from "@cognia/provider-types/provider"
+import { offeredModelIds } from "@cognia/provider-routing/provider-model-catalog"
 
 import { getPairedDevice } from "@/lib/db/paired-devices"
 import { getDb } from "@/lib/db/schema"
@@ -22,6 +22,7 @@ import { listBalanceAdapterEntries } from "@/lib/plugin/registries/balance-adapt
 import { BALANCE_ADAPTERS } from "@/lib/subscription/balance/registry"
 import { useAccountStore } from "@/stores/account/account-store"
 
+import { providerRowOf } from "./connection"
 import { cancelProviderDiagnosticJob, startProviderDiagnosticJob } from "./service"
 import { resolveProviderDiagnosticTargets } from "./targets"
 
@@ -268,15 +269,10 @@ export async function startRemoteProviderDiagnostics(
     throw new Error("remote paid provider diagnostics require explicit cost confirmation")
   }
   if (paid) {
-    const configured = settings.providerSettings?.[providerId]
-    const custom = settings.customProviders?.find((provider) => provider.id === providerId)
+    const row = providerRowOf(providerId, settings)
     const allowedModels = new Set([
-      ...(getProviderConfig(providerId)?.models.map((model) => model.id) ?? []),
-      ...(configured?.enabledModels ?? []),
-      ...(configured?.discoveredModels?.map((model) => model.id) ?? []),
-      ...(custom?.customModels ?? []),
-      ...(configured?.defaultModel ? [configured.defaultModel] : []),
-      ...(custom?.defaultModel ? [custom.defaultModel] : []),
+      ...offeredModelIds(providerId, row),
+      ...(row?.defaultModel ? [row.defaultModel] : []),
     ])
     if (selections.some((target) => !target.modelId || !allowedModels.has(target.modelId))) {
       throw new Error("remote diagnostics may only use models configured on the desktop")

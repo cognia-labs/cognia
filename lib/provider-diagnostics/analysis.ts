@@ -8,7 +8,11 @@
  * makes, and it needs to be testable without mounting a panel.
  */
 
-import { summarizeProviderDiagnosticSamples, type ProviderDiagnosticSummary } from "./statistics"
+import {
+  comparableSampleKey,
+  summarizeProviderDiagnosticSamples,
+  type ProviderDiagnosticSummary,
+} from "./statistics"
 import type { ProviderDiagnosticSample } from "@cognia/provider-types"
 
 /** What the user optimises for; decides how the matrix is ranked. */
@@ -27,9 +31,9 @@ export interface ProviderDiagnosticFilters {
   range: ProviderDiagnosticRange
 }
 
-/** Aggregated diagnostic row for a single target in the comparison matrix. */
+/** Aggregated diagnostic row for one comparable set of samples in the matrix. */
 export interface ProviderDiagnosticMatrixRow {
-  targetId: string
+  key: string
   /** Newest sample for the target — supplies the labels (model, endpoint, error). */
   sample: ProviderDiagnosticSample | undefined
   summary: ProviderDiagnosticSummary
@@ -66,46 +70,54 @@ export function filterDiagnosticSamples(
   )
 }
 
+/** The number a scenario ranks by; undefined when the row has no measurement of it. */
+function scenarioMetric(
+  { summary }: ProviderDiagnosticMatrixRow,
+  scenario: ProviderDiagnosticScenario
+): number | undefined {
+  if (scenario === "batch") return summary.outputTokensPerSecond?.median
+  if (scenario === "economy") return summary.estimatedCostUsd?.median
+  return summary.ttftMs?.median
+}
+
 /**
- * Group samples per target and rank them for `scenario`.
+ * Group comparable samples and rank the groups for `scenario`.
  *
  * Ranking is "best first" in all three cases, which means the comparator flips
- * direction: throughput is better high, latency and cost better low. Targets
- * with no measurement for the ranked metric sort last rather than first — an
- * unmeasured endpoint must never be presented as the recommendation.
+ * direction: throughput is better high, latency and cost better low. Rows with
+ * no measurement for the ranked metric sort last rather than first.
  */
 export function buildDiagnosticMatrix(
   samples: ProviderDiagnosticSample[],
   scenario: ProviderDiagnosticScenario
 ): ProviderDiagnosticMatrixRow[] {
-  const ids = [...new Set(samples.map((sample) => sample.targetId))]
-  const rows: ProviderDiagnosticMatrixRow[] = ids.map((targetId) => ({
-    targetId,
-    sample: samples.find((sample) => sample.targetId === targetId),
-    summary: summarizeProviderDiagnosticSamples(
-      samples.filter((sample) => sample.targetId === targetId)
-    ),
+  const groups = new Map<string, ProviderDiagnosticSample[]>()
+  for (const sample of samples) {
+    const key = comparableSampleKey(sample)
+    const group = groups.get(key)
+    if (group) group.push(sample)
+    else groups.set(key, [sample])
+  }
+  const rows = [...groups].map(([key, group]) => ({
+    key,
+    sample: group[0],
+    summary: summarizeProviderDiagnosticSamples(group),
   }))
-
-  rows.sort((left, right) => {
-    if (scenario === "batch") {
-      return (
-        (right.summary.outputTokensPerSecond?.median ?? -1) -
-        (left.summary.outputTokensPerSecond?.median ?? -1)
-      )
-    }
-    if (scenario === "economy") {
-      return (
-        (left.summary.estimatedCostUsd?.median ?? Number.POSITIVE_INFINITY) -
-        (right.summary.estimatedCostUsd?.median ?? Number.POSITIVE_INFINITY)
-      )
-    }
-    return (
-      (left.summary.ttftMs?.median ?? Number.POSITIVE_INFINITY) -
-      (right.summary.ttftMs?.median ?? Number.POSITIVE_INFINITY)
-    )
+  const direction = scenario === "batch" ? -1 : 1
+  return rows.sort((left, right) => {
+    const [a, b] = [scenarioMetric(left, scenario), scenarioMetric(right, scenario)]
+    if (a === undefined || b === undefined) return Number(a === undefined) - Number(b === undefined)
+    return direction * (a - b)
   })
-  return rows
+}
+
+/** The best row, when it was measured for this scenario at all. */
+export function recommendedMatrixRow(
+  rows: ProviderDiagnosticMatrixRow[],
+  scenario: ProviderDiagnosticScenario
+): ProviderDiagnosticMatrixRow | undefined {
+  const [best] = rows
+  return best && scenarioMetric(best, scenario) !== undefined ? best : undefined
 }
 
 /** Chronological subset of timed samples and their shared Y-axis scale for trend charts. */
