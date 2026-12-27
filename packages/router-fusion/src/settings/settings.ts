@@ -22,11 +22,24 @@ import {
   DEFAULT_ROUTER_FUSION_ENABLED,
   DEFAULT_ROUTER_FUSION_SURFACES,
   ROUTER_FUSION_SURFACES,
+  type RouterFusionCollaborationSwitches,
   type RouterFusionSurface,
 } from "./switches"
 
-export { ROUTER_FUSION_SURFACES, effectiveSurface } from "./switches"
-export type { RouterFusionSurface, RouterFusionSwitches } from "./switches"
+export {
+  ROUTER_FUSION_SURFACES,
+  advisorCollaborationEnabled,
+  collaborationLimitsOf,
+  effectiveSurface,
+  externalEngineCollaborationVerified,
+  planExecuteCollaborationEnabled,
+  shadowRoutingCollaborationEnabled,
+} from "./switches"
+export type {
+  RouterFusionCollaborationSwitches,
+  RouterFusionSurface,
+  RouterFusionSwitches,
+} from "./switches"
 
 export type RuleRowProvenance = "user" | "migrated_legacy_auto"
 
@@ -119,6 +132,8 @@ export interface RouterFusionSettings {
   llmClassifier: LlmClassifierSettings
   /** Prior Auto settings captured at first enable, for one-click restore. */
   legacyAutoSnapshot?: { capturedAt: number; autoRouting: unknown }
+  /** Independent per-path switches and bounded limits for P1/P2 collaboration modes. */
+  collaboration?: RouterFusionCollaborationSwitches
   migrationNoticeDismissed: boolean
 }
 
@@ -338,6 +353,61 @@ export function normalizeRouterFusionSettings(raw: unknown): RouterFusionSetting
           legacyAutoSnapshot: structuredClone(
             r.legacyAutoSnapshot as RouterFusionSettings["legacyAutoSnapshot"]
           ),
+        }
+      : {}),
+    ...(r.collaboration && typeof r.collaboration === "object" && !Array.isArray(r.collaboration)
+      ? {
+          collaboration: {
+            advisorEnabled: bool((r.collaboration as Record<string, unknown>).advisorEnabled, true),
+            planExecuteEnabled: bool(
+              (r.collaboration as Record<string, unknown>).planExecuteEnabled,
+              true
+            ),
+            shadowRoutingEnabled: bool(
+              (r.collaboration as Record<string, unknown>).shadowRoutingEnabled,
+              false
+            ),
+            maxConsultations: intInRange(
+              (r.collaboration as Record<string, unknown>).maxConsultations,
+              3,
+              1,
+              10
+            ),
+            maxExecutorStepsPerSegment: intInRange(
+              (r.collaboration as Record<string, unknown>).maxExecutorStepsPerSegment,
+              15,
+              1,
+              60
+            ),
+            maxReplanCycles: intInRange(
+              (r.collaboration as Record<string, unknown>).maxReplanCycles,
+              3,
+              0,
+              10
+            ),
+            ...(typeof (r.collaboration as Record<string, unknown>).externalEnginesVerified ===
+              "object" &&
+            (r.collaboration as Record<string, unknown>).externalEnginesVerified !== null
+              ? {
+                  externalEnginesVerified: {
+                    claudeCode: bool(
+                      (
+                        (r.collaboration as Record<string, unknown>)
+                          .externalEnginesVerified as Record<string, unknown>
+                      ).claudeCode,
+                      false
+                    ),
+                    codex: bool(
+                      (
+                        (r.collaboration as Record<string, unknown>)
+                          .externalEnginesVerified as Record<string, unknown>
+                      ).codex,
+                      false
+                    ),
+                  },
+                }
+              : {}),
+          },
         }
       : {}),
     migrationNoticeDismissed: bool(r.migrationNoticeDismissed, false),

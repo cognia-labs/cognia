@@ -276,4 +276,53 @@ describe("performDurableCall", () => {
     await expect(performDurableCall(ports, input())).rejects.toBeInstanceOf(CallFailedError)
     expect(sleeps).toEqual([])
   })
+
+  it("books a succeeded call with missing usage at its conservative reservation as estimated, never $0", async () => {
+    const { ports, ledger, events } = setup([])
+    ports.executor = {
+      call: async () => ({
+        outcome: "ok",
+        text: "unmetered reply",
+        usage: null,
+        semantics: {
+          inputIncludesCacheRead: true,
+          inputIncludesCacheWrite: true,
+          outputIncludesReasoning: true,
+        },
+        providerRequestId: "req-no-usage",
+        finishReason: "stop",
+      }),
+    }
+    const result = await performDurableCall(ports, input({ reserveMicrousd: 10_000 }))
+    expect(result.text).toBe("unmetered reply")
+    expect(ledger.attempts[0]).toMatchObject({
+      state: "SUCCEEDED",
+      actualMicrousd: 10_000,
+    })
+    expect(events.find((event) => event.type === "call.finished")?.payload).toMatchObject({
+      status: "succeeded",
+      cost_microusd: 10_000,
+      cost_status: "estimated",
+    })
+  })
+
+  it("marks an in-flight cancelled call with usage: null as UNKNOWN rather than $0 actual", async () => {
+    const { ledger, ports: basePorts } = setup([])
+    const ports: DurableCallPorts = {
+      ...basePorts,
+      executor: async () => ({
+        outcome: "error",
+        errorClass: "cancelled",
+        message: "user aborted",
+        usage: null,
+      }),
+    }
+    await expect(performDurableCall(ports, input({ reserveMicrousd: 10_000 }))).rejects.toThrow(
+      /cancelled/i
+    )
+    expect(ledger.attempts[0]).toMatchObject({
+      state: "UNKNOWN",
+    })
+    expect(ledger.attempts[0]?.actualMicrousd).toBeUndefined()
+  })
 })

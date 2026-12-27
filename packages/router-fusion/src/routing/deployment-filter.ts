@@ -71,8 +71,8 @@ export function deploymentExclusions(
 
   if (!deployment.dataClasses.includes(policy.dataClass)) reasons.push("DATA_CLASS_NOT_ALLOWED")
   if (policy.dataClass === "restricted" && deployment.providerId !== "fake") {
-    const local =
-      deployment.dataClasses.includes("restricted") && deployment.cacheMode !== "automatic"
+    // Only a deployment on this computer has no provider cache.
+    const local = deployment.dataClasses.includes("restricted") && deployment.cacheMode === "none"
     if (!local && !policy.restrictedGrantProviderIds.includes(deployment.providerId)) {
       reasons.push("RESTRICTED_NOT_GRANTED")
     }

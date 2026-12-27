@@ -52,6 +52,20 @@ export function taskContract(messages: readonly Message[]): string {
 }
 
 /**
+ * Prior assistant responses from the conversation, fenced as untrusted reference
+ * material so follow-up turns ("check your second option") can inspect what was
+ * previously answered without ever promoting prior model output into caller
+ * instructions or bypassing prompt-injection boundaries.
+ */
+export function priorAssistantMaterial(messages: readonly Message[]): string[] {
+  const responses = messages
+    .filter((message) => message.role === "assistant" && message.content.trim().length > 0)
+    .map((message, index) => `[Prior assistant response #${index + 1}]\n${message.content}`)
+  if (responses.length === 0) return []
+  return [untrustedBlock("prior assistant responses", responses.join("\n\n"))]
+}
+
+/**
  * A role's messages: its system prompt, then the contract, then the per-call
  * material. `profile` is the role text the run pinned; without one it is the
  * shipped roles-1.

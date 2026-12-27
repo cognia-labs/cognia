@@ -33,6 +33,16 @@ describe("deploymentExclusions", () => {
     ).toEqual([])
   })
 
+  it("asks for a grant for restricted data unless the deployment is on this computer", () => {
+    const [onThisComputer] = fakeTierRegistry().deployments
+    const ctx = context({ policy: { dataClass: "restricted", restrictedGrantProviderIds: ["b"] } })
+    const reasonsFor = (cacheMode: "none" | "explicit", providerId: string) =>
+      deploymentExclusions({ ...onThisComputer, cacheMode, providerId }, REQUIREMENTS, ctx)
+    expect(reasonsFor("none", "a")).toEqual([])
+    expect(reasonsFor("explicit", "a")).toEqual(["RESTRICTED_NOT_GRANTED"])
+    expect(reasonsFor("explicit", "b")).toEqual([])
+  })
+
   it("reports every failed constraint, not just the first", () => {
     const registry = fakeTierRegistry()
     registry.deployments[0] = {

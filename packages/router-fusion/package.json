@@ -30,6 +30,9 @@
     "build": "cross-env NODE_OPTIONS=--max-old-space-size=16384 tsup",
     "typecheck": "tsc --noEmit"
   },
+  "dependencies": {
+    "@cognia/primitives": "workspace:*"
+  },
   "peerDependencies": {
     "@xmldom/xmldom": "^0.9.12",
     "zod": "*"

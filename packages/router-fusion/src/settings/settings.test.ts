@@ -235,7 +235,7 @@ describe("router-fusion settings", () => {
     ).toEqual({ enabled: false, timeoutMs: 1500, cacheTtlSeconds: 600 })
   })
 
-  it("wires the LLM classifier: its readers are the classifier, its settings and the judge it absorbs", () => {
+  it("limits LLM classifier readers to routing, settings, migration and provider removal", () => {
     // B5 brought it out of dormancy (Rule 7). The type documents the wiring, the
     // settings section shows it, and this pins exactly who reads it, so a new
     // reader is a decision someone made, not an accident.
@@ -276,6 +276,7 @@ describe("router-fusion settings", () => {
       "lib/ai/routing/difficulty-judge.ts",
       "lib/router-fusion/routing/llm-classifier.ts",
       "lib/router-fusion/settings/classifier-migration.ts",
+      "lib/settings/provider-mutations.ts",
       "packages/router-fusion/src/settings/settings.ts",
     ])
     // …and the two Auto entry points consult what the classifier module builds.

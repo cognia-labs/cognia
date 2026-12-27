@@ -31,10 +31,35 @@ export const ROUTER_FUSION_SURFACES = [
 ] as const
 export type RouterFusionSurface = (typeof ROUTER_FUSION_SURFACES)[number]
 
+/** Independent per-path switches and limits for P1/P2 in-turn coding collaboration. */
+export interface RouterFusionCollaborationSwitches {
+  /** Independent toggle for Economic · Advisor mode (default true while master switch is on). */
+  advisorEnabled?: unknown
+  /** Independent toggle for Balanced · Plan-Execute mode (default true while master switch is on). */
+  planExecuteEnabled?: unknown
+  /** Shadow routing only records routing decisions without extra model calls (default false). */
+  shadowRoutingEnabled?: unknown
+  /** Max advisor consultations per turn (default 3, clamped 1..10). */
+  maxConsultations?: unknown
+  /** Max executor tool steps before automatic planner handback (default 15, clamped 1..60). */
+  maxExecutorStepsPerSegment?: unknown
+  /** Max Plan-Execute replan cycles per turn (default 3, clamped 0..10). */
+  maxReplanCycles?: unknown
+  /**
+   * P2 fail-closed verification flags per external engine. Both default false
+   * until real-account end-to-end verification with run-authority passes.
+   */
+  externalEnginesVerified?: {
+    claudeCode?: unknown
+    codex?: unknown
+  } | null
+}
+
 /** The persisted shape the switch check reads; everything else is optional to it. */
 export interface RouterFusionSwitches {
   enabled?: unknown
   surfaces?: Partial<Record<RouterFusionSurface, unknown>> | null
+  collaboration?: RouterFusionCollaborationSwitches | null
 }
 
 /** The master switch of an install that never set it. */
@@ -79,4 +104,82 @@ export function effectiveSurface(
   surface: RouterFusionSurface
 ): boolean {
   return routerFusionAvailable(settings) && surfaceSwitch(settings, surface)
+}
+
+export const DEFAULT_COLLABORATION_LIMITS = Object.freeze({
+  maxConsultations: 3,
+  maxExecutorStepsPerSegment: 15,
+  maxReplanCycles: 3,
+})
+
+function clampedInt(value: unknown, fallback: number, min: number, max: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback
+  const n = Math.floor(value)
+  return n < min ? min : n > max ? max : n
+}
+
+/** Independent kill/rollback switch for Economic · Advisor mode. */
+export function advisorCollaborationEnabled(
+  settings: RouterFusionSwitches | null | undefined
+): boolean {
+  if (!routerFusionAvailable(settings)) return false
+  const flag = settings?.collaboration?.advisorEnabled
+  return typeof flag === "boolean" ? flag : true
+}
+
+/** Independent kill/rollback switch for Balanced · Plan-Execute mode. */
+export function planExecuteCollaborationEnabled(
+  settings: RouterFusionSwitches | null | undefined
+): boolean {
+  if (!routerFusionAvailable(settings)) return false
+  const flag = settings?.collaboration?.planExecuteEnabled
+  return typeof flag === "boolean" ? flag : true
+}
+
+/** P2 shadow-routing switch (records decisions only; never adds extra model calls). */
+export function shadowRoutingCollaborationEnabled(
+  settings: RouterFusionSwitches | null | undefined
+): boolean {
+  if (!routerFusionAvailable(settings)) return false
+  return settings?.collaboration?.shadowRoutingEnabled === true
+}
+
+/** P2 fail-closed external engine verification gate (Claude Code / Codex). */
+export function externalEngineCollaborationVerified(
+  settings: RouterFusionSwitches | null | undefined,
+  engine: "claude-code" | "codex"
+): boolean {
+  if (!routerFusionAvailable(settings)) return false
+  const verified = settings?.collaboration?.externalEnginesVerified
+  if (!verified || typeof verified !== "object") return false
+  return engine === "claude-code" ? verified.claudeCode === true : verified.codex === true
+}
+
+/** Read bounded collaboration limits, falling back cleanly on unset/malformed values. */
+export function collaborationLimitsOf(settings: RouterFusionSwitches | null | undefined): {
+  maxConsultations: number
+  maxExecutorStepsPerSegment: number
+  maxReplanCycles: number
+} {
+  const collab = settings?.collaboration
+  return {
+    maxConsultations: clampedInt(
+      collab?.maxConsultations,
+      DEFAULT_COLLABORATION_LIMITS.maxConsultations,
+      1,
+      10
+    ),
+    maxExecutorStepsPerSegment: clampedInt(
+      collab?.maxExecutorStepsPerSegment,
+      DEFAULT_COLLABORATION_LIMITS.maxExecutorStepsPerSegment,
+      1,
+      60
+    ),
+    maxReplanCycles: clampedInt(
+      collab?.maxReplanCycles,
+      DEFAULT_COLLABORATION_LIMITS.maxReplanCycles,
+      0,
+      10
+    ),
+  }
 }

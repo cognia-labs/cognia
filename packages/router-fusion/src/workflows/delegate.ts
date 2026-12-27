@@ -127,7 +127,7 @@ import {
   type DurableCallResult,
 } from "./durable-call"
 import type { ArtifactStore, ToolDescriptor, ToolIntent, ToolReceipt } from "./ports"
-import { roleMessages, taskContract, untrustedBlock } from "./prompting"
+import { priorAssistantMaterial, roleMessages, taskContract, untrustedBlock } from "./prompting"
 
 export const DELEGATE_VERIFIER_VERSION = "delegate-verify-1"
 /** Money for the plan and the first worker turn, held before either is sent. */
@@ -621,7 +621,8 @@ export async function runDelegateWorkflow(
   const input = { ...rawInput, limits: clampLimits(rawInput.limits) }
   const { limits } = input
   const contract = taskContract(input.messages)
-  const taskTokens = estimateTokens(contract)
+  const priorMaterial = priorAssistantMaterial(input.messages)
+  const taskTokens = estimateTokens(contract) + estimateTokens(priorMaterial.join("\n\n"))
   const namespace = `runs/${input.runId}/delegate`
 
   let formatRepairs = 0
@@ -858,6 +859,7 @@ export async function runDelegateWorkflow(
     profile: input.rolePrompts,
     contract,
     material: [
+      ...priorMaterial,
       untrustedBlock("the workspace snapshot", snapshot),
       ...(clarifications.length > 0
         ? [
@@ -1693,6 +1695,7 @@ export async function runDelegateWorkflow(
         profile: input.rolePrompts,
         contract,
         material: [
+          ...priorMaterial,
           untrustedBlock(
             "the rubric",
             JSON.stringify(

@@ -26,7 +26,7 @@ import {
   type TextBasicRules,
 } from "../verify/text-verifiers"
 import { performDurableCall, type DurableCallPorts } from "./durable-call"
-import { roleMessages, taskContract, untrustedBlock } from "./prompting"
+import { priorAssistantMaterial, roleMessages, taskContract, untrustedBlock } from "./prompting"
 
 export interface AnswerVerifierPorts extends DurableCallPorts {
   newId: () => string
@@ -118,6 +118,7 @@ async function reviewByModel(
         profile: input.rolePrompts,
         contract: taskContract(input.messages),
         material: [
+          ...priorAssistantMaterial(input.messages),
           untrustedBlock("the answer under review", input.text),
           untrustedBlock(
             "the runtime check results",

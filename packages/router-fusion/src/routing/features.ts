@@ -15,6 +15,7 @@
  * it does for the rules classifier.
  */
 
+import { estimateTokens, isCjkCodePoint } from "@cognia/primitives/token-estimate"
 import { z } from "zod"
 
 import {
@@ -97,22 +98,7 @@ export function intakeSnapshot(
   }
 }
 
-const CJK = /[぀-ヿ㐀-䶿一-鿿가-힯豈-﫿]/
-
-/**
- * Conservative token estimate: one token per CJK character, one per four
- * other characters. It over-counts rather than under-counts, so the cap errs
- * toward truncation.
- */
-export function estimateTokens(text: string): number {
-  let cjk = 0
-  let other = 0
-  for (const char of text) {
-    if (CJK.test(char)) cjk++
-    else other++
-  }
-  return cjk + Math.ceil(other / 4)
-}
+export { estimateTokens }
 
 function takeTokens(text: string, budget: number): string {
   if (budget <= 0) return ""
@@ -120,8 +106,9 @@ function takeTokens(text: string, budget: number): string {
   let otherRun = 0
   let out = ""
   for (const char of text) {
-    const cost = CJK.test(char) ? 1 : (otherRun + 1) % 4 === 1 ? 1 : 0
-    if (!CJK.test(char)) otherRun++
+    const cjk = isCjkCodePoint(char)
+    const cost = cjk ? 1 : (otherRun + 1) % 4 === 1 ? 1 : 0
+    if (!cjk) otherRun++
     if (used + cost > budget) break
     used += cost
     out += char
@@ -333,7 +320,7 @@ export function detectLanguage(text: string): string {
   let cjk = 0
   let latin = 0
   for (const char of text) {
-    if (CJK.test(char)) cjk++
+    if (isCjkCodePoint(char)) cjk++
     else if (/[a-z]/i.test(char)) latin++
   }
   if (cjk === 0 && latin === 0) return "und"

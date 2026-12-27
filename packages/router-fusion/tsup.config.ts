@@ -8,5 +8,6 @@ export default defineConfig({
   clean: true,
   target: "es2020",
   external: ["zod"],
+  noExternal: ["@cognia/primitives"],
   loader: { ".json": "json", ".md": "text", ".yaml": "text" },
 })

@@ -195,8 +195,8 @@ export async function performDurableCall(
       }
       const settled = await ports.ledger.settle(prepared.attemptId, {
         status: "succeeded",
-        usage: response.usage,
-        semantics: response.semantics,
+        usage: response.usage ?? null,
+        semantics: response.usage ? response.semantics : null,
         providerRequestId: response.providerRequestId,
         result,
       })
@@ -215,7 +215,7 @@ export async function performDurableCall(
     lastError = response
     if (
       response.errorClass === "timeout_after_send" ||
-      (response.errorClass === "cancelled" && response.usage === undefined)
+      (response.errorClass === "cancelled" && response.usage == null)
     ) {
       if (response.errorClass === "cancelled") {
         // A cancellation that interrupted an in-flight request cannot prove the request went unbilled.

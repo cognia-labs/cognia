@@ -56,7 +56,8 @@ export type RoleCallResponse =
   | {
       outcome: "ok"
       text: string
-      usage: RawUsage
+      /** Reported token usage, or `null` when the provider omitted usage (billed as estimated, never $0). */
+      usage: RawUsage | null
       semantics: UsageSemantics
       providerRequestId: string | null
       finishReason: "stop" | "length" | "tool_calls"

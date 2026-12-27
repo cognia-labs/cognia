@@ -89,7 +89,13 @@ import type {
   ToolReceipt,
   ToolRuntime,
 } from "./ports"
-import { roleMessages, seededOrder, taskContract, untrustedBlock } from "./prompting"
+import {
+  priorAssistantMaterial,
+  roleMessages,
+  seededOrder,
+  taskContract,
+  untrustedBlock,
+} from "./prompting"
 
 export const PANEL_VERIFIER_VERSION = "panel-verify-1"
 export const PANEL_MEMBER_STAGE = "panel:members"
@@ -439,6 +445,7 @@ export async function runPanel(
 ): Promise<PanelRunOutcome> {
   const { limits } = input
   const contract = taskContract(input.messages)
+  const priorMaterial = priorAssistantMaterial(input.messages)
   const seed = sha256Hex(input.runId)
   let formatRepairs = 0
 
@@ -446,7 +453,10 @@ export async function runPanel(
   const commonEvidenceText = input.commonEvidence
     .map((entry) => `${entry.ref.artifact_id} ${entry.ref.locator}\n${entry.excerpt}`)
     .join("\n\n")
-  const taskTokens = estimateTokens(contract) + estimateTokens(commonEvidenceText)
+  const taskTokens =
+    estimateTokens(contract) +
+    estimateTokens(priorMaterial.join("\n\n")) +
+    estimateTokens(commonEvidenceText)
   const members = input.members.slice(0, LABELS.length)
   const plan = planPanelContext({
     taskTokens,
@@ -574,12 +584,17 @@ export async function runPanel(
           .describe(input.memberToolPolicyId)
           .filter((tool) => tool.toolClass === "read_only")
       : []
-  const evidenceMaterial =
-    input.commonEvidence.length > 0
+  const evidenceMaterial = [
+    ...priorMaterial,
+    ...(input.commonEvidence.length > 0
       ? [untrustedBlock("the common evidence", commonEvidenceText)]
-      : []
+      : []),
+  ]
 
   const runMember = async (member: PanelMember, index: number): Promise<MemberResult> => {
+    // Keep candidateId host-tracked instead of writing a per-run UUID into the
+    // leading system prompt, so repeated runs of the same task share a 100%
+    // identical cacheable prefix (CACHE-03).
     const candidateId = uuidFromName(`${input.runId}\u0000candidate\u0000${member.role}`)
     const firstStep = `panel:member:${member.role}:1`
     const messages = roleMessages("panel_member", {
@@ -587,7 +602,6 @@ export async function runPanel(
       contract,
       material: evidenceMaterial,
       runtimeNote: [
-        `candidate_id: ${candidateId}`,
         "You are one of several independent candidates and cannot see the others.",
         memberTools.length > 0
           ? `You may request the read-only tools offered, in one round of at most ${limits.memberToolCalls} calls; then answer.`
@@ -852,6 +866,7 @@ export async function runPanel(
     open_questions: candidate.openQuestions,
   }))
   const judgeMaterial = [
+    ...priorMaterial,
     untrustedBlock("the anonymous candidates", JSON.stringify(anonymous, null, 2)),
     untrustedBlock("the evidence index", evidenceIndex),
     "Refer to claims by their `id`. Every claim id above is already namespaced by its candidate.",
@@ -1024,6 +1039,7 @@ export async function runPanel(
     profile: input.rolePrompts,
     contract,
     material: [
+      ...priorMaterial,
       untrustedBlock("the approved claims", JSON.stringify(approved, null, 2)),
       untrustedBlock(
         "the judge report",
@@ -1156,6 +1172,7 @@ export async function runPanel(
         profile: input.rolePrompts,
         contract,
         material: [
+          ...priorMaterial,
           untrustedBlock("the approved claims", JSON.stringify(approved, null, 2)),
           untrustedBlock("the synthesized answer", synthesis.answer),
           [
