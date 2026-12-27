@@ -15,6 +15,8 @@ use reqwest::header::{
 };
 use reqwest::{ClientBuilder, Method, Request, RequestBuilder, Response, StatusCode, Url};
 
+use crate::proxy_config::PooledClient;
+
 const PRIVATE_ADDRESS_PREFIX: &str = "refusing to fetch a private/loopback address";
 const MAX_REDIRECTS: usize = 10;
 
@@ -528,7 +530,8 @@ pub fn redirect_policy(mode: Option<&str>) -> Result<reqwest::redirect::Policy, 
 
 /// Send one request, following redirects by hand.
 ///
-/// Unguarded requests use the shared [`crate::proxy_config::pooled_client`].
+/// Unguarded requests use the shared [`crate::proxy_config::pooled_client`],
+/// and [`connection_of`] names the one that carried the final hop.
 /// Guarded requests (`block_private`) get a fresh, checked DNS override per
 /// hop, including same-host redirects; `make_builder` reapplies the proxy
 /// policy (including bypass rules) for the actual hop URL.
@@ -546,6 +549,8 @@ where
     F: Fn(&str) -> Result<ClientBuilder, String>,
 {
     let guarded = block_private == Some(true);
+    // The pooled client the current hop is waiting on.
+    let waiting_on = std::sync::Mutex::new(None);
     let sent = async {
         if guarded {
             send_checked(request, redirect, make_builder, |url| async move {
@@ -553,33 +558,56 @@ where
             })
             .await
         } else {
-            send_pooled(request, redirect).await
+            send_pooled(request, redirect, &waiting_on).await
         }
     };
     let Some(limit) = head_timeout else {
         return sent.await;
     };
-    tokio::time::timeout(limit, sent).await.unwrap_or_else(|_| {
-        if !guarded {
-            crate::proxy_config::retire_pooled_client();
+    let outcome = tokio::time::timeout(limit, sent).await;
+    outcome.unwrap_or_else(|_| {
+        let silent = waiting_on
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(connection) = silent {
+            connection.retire();
         }
-        Err("request failed: timed out waiting for the response".into())
+        Err("request failed: operation timed out waiting for the response".into())
     })
 }
 
-async fn send_pooled(mut request: Request, redirect: Option<&str>) -> Result<Response, String> {
+/// The pooled client `response` arrived on. A caller whose body read goes silent
+/// calls [`PooledClient::retire`] on it. `None` for a guarded request, which
+/// shares nothing.
+pub fn connection_of(response: &Response) -> Option<PooledClient> {
+    response.extensions().get::<PooledClient>().cloned()
+}
+
+async fn send_pooled(
+    mut request: Request,
+    redirect: Option<&str>,
+    waiting_on: &std::sync::Mutex<Option<PooledClient>>,
+) -> Result<Response, String> {
     let mode = redirect.unwrap_or("follow");
     // The same modes as the guarded path.
     redirect_policy(Some(mode))?;
     for hop in 0..=MAX_REDIRECTS {
-        let client = crate::proxy_config::pooled_client()
+        let connection = crate::proxy_config::pooled_client(request.url())
             .map_err(|error| serde_json::to_string(&error).unwrap_or_else(|_| error.to_string()))?;
+        *waiting_on
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(connection.clone());
         // Bridge bodies are buffered bytes, so replaying a 307/308 is safe.
         let next = request.try_clone();
-        let response = client.execute(request).await.map_err(|error| {
-            crate::proxy_config::retire_pooled_client();
-            request_failed(error)
-        })?;
+        // A connection that reports an error leaves the pool by itself. Only a
+        // silent one has to be retired, and only a deadline can tell.
+        let mut response = connection
+            .client()
+            .execute(request)
+            .await
+            .map_err(request_failed)?;
+        response.extensions_mut().insert(connection);
         if mode == "manual" {
             return Ok(response);
         }
@@ -1928,7 +1956,7 @@ mod tests {
         use crate::proxy_config::{apply_current, ProxyConfig, NETWORK_ENV_TEST};
         let _guard = NETWORK_ENV_TEST.lock().await;
         apply_current(ProxyConfig::default()).unwrap();
-        crate::proxy_config::retire_pooled_client();
+        crate::proxy_config::reset_connection_pool();
         let (url, connections) = keep_alive_origin(Duration::ZERO).await;
         let fetch = || async {
             let response = send(get(url.clone()), None, None, no_builder, None).await;
@@ -1943,6 +1971,58 @@ mod tests {
             ..ProxyConfig::default()
         })
         .unwrap();
+        fetch().await;
+        assert_eq!(connections.load(Ordering::SeqCst), 2);
+        crate::proxy_config::reset_uninitialized();
+    }
+
+    #[tokio::test]
+    async fn one_failing_endpoint_leaves_the_connections_of_the_others_alone() {
+        use crate::proxy_config::{apply_current, NETWORK_ENV_TEST};
+        let _guard = NETWORK_ENV_TEST.lock().await;
+        apply_current(Default::default()).unwrap();
+        crate::proxy_config::reset_connection_pool();
+        let (healthy, connections) = keep_alive_origin(Duration::ZERO).await;
+        let (silent, _) = keep_alive_origin(Duration::from_secs(30)).await;
+        let closed = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://{}/", listener.local_addr().unwrap())
+        };
+        for _ in 0..5 {
+            assert!(send(get(closed.clone()), None, None, no_builder, None)
+                .await
+                .is_err());
+            let limit = Some(Duration::from_millis(30));
+            assert!(send(get(silent.clone()), None, None, no_builder, limit)
+                .await
+                .is_err());
+            let response = send(get(healthy.clone()), None, None, no_builder, None).await;
+            assert_eq!(response.unwrap().text().await.unwrap(), "ok");
+        }
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+        crate::proxy_config::reset_uninitialized();
+    }
+
+    #[tokio::test]
+    async fn a_late_report_does_not_retire_the_client_that_replaced_the_silent_one() {
+        use crate::proxy_config::{apply_current, NETWORK_ENV_TEST};
+        let _guard = NETWORK_ENV_TEST.lock().await;
+        apply_current(Default::default()).unwrap();
+        crate::proxy_config::reset_connection_pool();
+        let (url, connections) = keep_alive_origin(Duration::ZERO).await;
+        let fetch = || async {
+            let response = send(get(url.clone()), None, None, no_builder, None)
+                .await
+                .unwrap();
+            let connection = connection_of(&response).unwrap();
+            assert_eq!(response.text().await.unwrap(), "ok");
+            connection
+        };
+        let first = fetch().await;
+        first.retire();
+        fetch().await;
+        assert_eq!(connections.load(Ordering::SeqCst), 2);
+        first.retire();
         fetch().await;
         assert_eq!(connections.load(Ordering::SeqCst), 2);
         crate::proxy_config::reset_uninitialized();

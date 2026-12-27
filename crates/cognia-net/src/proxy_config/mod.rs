@@ -12,11 +12,14 @@
 pub mod application;
 pub mod clients;
 pub mod detect;
+pub mod route_failure;
 pub mod sysproxy;
 pub mod wsproxy;
 
+use std::collections::HashMap;
 use std::fmt;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
@@ -277,7 +280,7 @@ impl ProxyConfig {
         let Ok(target) = url::Url::parse(target_url) else {
             return false;
         };
-        host_matches_bypass(&self.bypass, target.host_str().unwrap_or(""))
+        matches_bypass(&self.bypass, &target)
     }
 
     /// Build a `reqwest::Proxy` honouring the bypass list. reqwest asks it
@@ -294,8 +297,7 @@ impl ProxyConfig {
         })?;
         let bypass = self.bypass.clone();
         let proxy = reqwest::Proxy::custom(move |target| {
-            (!host_matches_bypass(&bypass, target.host_str().unwrap_or("")))
-                .then(|| parsed_url.clone())
+            (!matches_bypass(&bypass, target)).then(|| parsed_url.clone())
         });
         Ok(Some(proxy))
     }
@@ -315,7 +317,10 @@ impl ProxyConfig {
         Ok((self.bind_reqwest(builder)?, route))
     }
 
-    fn bind_reqwest(
+    /// Bind a client that serves many targets to this policy. It decides the
+    /// route per connection target, so it stays right for all of them until
+    /// the policy itself changes.
+    pub fn bind_reqwest(
         &self,
         builder: reqwest::ClientBuilder,
     ) -> Result<reqwest::ClientBuilder, ProxyError> {
@@ -328,14 +333,15 @@ impl ProxyConfig {
     /// Env vars suitable for spawning a child process (the Node sidecar, plugin
     /// runtimes, jobs) so it routes through the same proxy as native clients.
     pub fn env_vars(&self) -> Vec<(String, String)> {
-        let Ok(Some(mut url)) = self.credentialed_proxy_url() else {
+        let Ok(Some(url)) = self.credentialed_proxy_url() else {
             return Vec::new();
         };
         // Node/undici resolves SOCKS destinations through the proxy but only
         // accepts the standard socks5 scheme. `socks5h` is reqwest-specific.
-        if url.starts_with("socks5h://") {
-            url.replace_range(..9, "socks5://");
-        }
+        let url = match url.strip_prefix("socks5h://") {
+            Some(endpoint) => format!("socks5://{endpoint}"),
+            None => url,
+        };
         let mut out = vec![
             ("HTTP_PROXY".to_string(), url.clone()),
             ("HTTPS_PROXY".to_string(), url.clone()),
@@ -455,29 +461,72 @@ pub fn authority(host: &str, port: u16) -> String {
     }
 }
 
-/// Whether `host` matches a bypass entry: a CIDR, a `.suffix` (the domain and
-/// its subdomains) or an exact host. Mirrors `shouldBypass` in
-/// `lib/network/proxy-config.ts` and the sidecar's fetch interceptor.
+/// Whether a request to `target` skips the proxy.
 ///
-/// `host` may be a bracketed IPv6 literal, as `Url::host_str` returns it.
-fn host_matches_bypass(bypass: &[String], host: &str) -> bool {
-    let host = normalize_host_for_match(host);
+/// An entry is a host or IP address (only itself), `.suffix` (the domain and
+/// its subdomains), `*.suffix` (the subdomains only), a CIDR range, or `*`
+/// (everything). All but the last two may end in `:port`, which then has to
+/// match as well. `protocol/fixtures/proxy-bypass-cases.json` pins the rules
+/// for this function, `shouldBypass` in `lib/network/proxy-config.ts`, the
+/// sidecar and the web page fetcher.
+fn matches_bypass(bypass: &[String], target: &url::Url) -> bool {
+    let host = normalize_host_for_match(target.host_str().unwrap_or(""));
+    // `example.com.` is the same name as `example.com`.
+    let host = host.strip_suffix('.').unwrap_or(&host);
     if host.is_empty() {
         return false;
     }
-    let target_ip = host.parse::<IpAddr>().ok();
-    bypass.iter().any(|raw| {
-        let entry = normalize_host_for_match(raw);
-        if entry.is_empty() {
-            false
-        } else if let Some((network, prefix)) = parse_cidr(&entry) {
-            target_ip.is_some_and(|target| ip_in_cidr(target, network, prefix))
-        } else if let Some(suffix) = entry.strip_prefix('.') {
-            host == suffix || host.ends_with(&entry)
-        } else {
-            host == entry
-        }
-    })
+    let ip = host.parse::<IpAddr>().ok();
+    let port = target.port_or_known_default();
+    bypass
+        .iter()
+        .any(|entry| bypass_entry_matches(&entry.trim().to_lowercase(), host, ip, port))
+}
+
+fn bypass_entry_matches(entry: &str, host: &str, ip: Option<IpAddr>, port: Option<u16>) -> bool {
+    if entry == "*" {
+        return true;
+    }
+    if let Some((network, prefix)) = parse_cidr(entry) {
+        return ip.is_some_and(|target| ip_in_cidr(target, network, prefix));
+    }
+    let (name, entry_port) = split_bypass_port(entry);
+    if entry_port.is_some() && entry_port != port {
+        return false;
+    }
+    let name = name.strip_suffix('.').unwrap_or(name);
+    if let Ok(address) = name.parse::<IpAddr>() {
+        return ip == Some(address);
+    }
+    let subdomain_of = |suffix: &str| {
+        !suffix.is_empty()
+            && host
+                .strip_suffix(suffix)
+                .is_some_and(|rest| rest.ends_with('.'))
+    };
+    if let Some(suffix) = name.strip_prefix("*.") {
+        subdomain_of(suffix)
+    } else if let Some(suffix) = name.strip_prefix('.') {
+        host == suffix || subdomain_of(suffix)
+    } else {
+        host == name
+    }
+}
+
+/// Split `host:port` and `[ipv6]:port`. A bare IPv6 address has no port.
+fn split_bypass_port(entry: &str) -> (&str, Option<u16>) {
+    let (name, port) = match entry.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
+        Some((address, rest)) => (address, rest.strip_prefix(':')),
+        None => match entry.split_once(':') {
+            Some((name, port)) if !port.contains(':') => (name, Some(port)),
+            _ => (entry, None),
+        },
+    };
+    match port.map(str::parse::<u16>) {
+        Some(Ok(port)) => (name, Some(port)),
+        Some(Err(_)) => (entry, None),
+        None => (name, None),
+    }
 }
 
 /// Lowercase and strip the brackets a URL parser keeps on an IPv6 literal.
@@ -624,7 +673,7 @@ pub fn apply_current(config: ProxyConfig) -> Result<(), ProxyError> {
 }
 
 /// Tells Cognia's own child processes that `NO_PROXY` holds a bypass list with
-/// the rules of [`host_matches_bypass`], where a plain domain does not cover its
+/// the rules of [`matches_bypass`], where a plain domain does not cover its
 /// subdomains. Without it they read `NO_PROXY` the conventional way.
 const NO_PROXY_EXACT_ENV: &str = "COGNIA_NO_PROXY_EXACT";
 
@@ -665,18 +714,20 @@ impl ProxyConfig {
     /// `Ok(None)` when no proxy variable is set. `Err` when one is set but
     /// cannot be dialled: a server whose proxy is misconfigured must fail at
     /// startup, not silently dial direct through a firewall that then drops
-    /// every upstream call. `NO_PROXY` / `no_proxy` become the bypass list on
-    /// top of the loopback set, so the gateway listener and every other
-    /// local service keep dialling direct.
+    /// every upstream call. `NO_PROXY` (else `no_proxy`) becomes the bypass list
+    /// on top of the loopback set, so the gateway listener and every other
+    /// local service keep dialling direct. Its entries are separated by commas
+    /// or white space.
     pub fn from_environment(
         lookup: impl Fn(&str) -> Option<String>,
     ) -> Result<Option<ProxyConfig>, ProxyError> {
-        let Some((variable, raw)) = PROXY_ENVIRONMENT_VARIABLES.iter().find_map(|name| {
+        let named = |name: &'static str| {
             lookup(name)
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty())
-                .map(|value| (*name, value))
-        }) else {
+                .map(|value| (name, value))
+        };
+        let Some((variable, raw)) = PROXY_ENVIRONMENT_VARIABLES.into_iter().find_map(named) else {
             return Ok(None);
         };
         let invalid = |detail: String| {
@@ -726,23 +777,20 @@ impl ProxyConfig {
             password,
             ..ProxyConfig::default()
         };
-        for name in ["NO_PROXY", "no_proxy"] {
-            let Some(value) = lookup(name) else { continue };
-            for entry in value.split(',') {
-                let entry = entry.trim();
-                if entry.is_empty() || entry == "*" {
-                    continue;
-                }
-                let entry = conventional_bypass_entry(entry);
-                if !config
-                    .bypass
-                    .iter()
-                    .any(|existing| existing.eq_ignore_ascii_case(&entry))
-                {
-                    config.bypass.push(entry);
-                }
+        let no_proxy = ["NO_PROXY", "no_proxy"].into_iter().find_map(named);
+        for entry in no_proxy
+            .iter()
+            .flat_map(|(_, value)| value.split(|c: char| c == ',' || c.is_whitespace()))
+            .filter(|entry| !entry.is_empty())
+        {
+            let entry = conventional_bypass_entry(entry);
+            if !config
+                .bypass
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&entry))
+            {
+                config.bypass.push(entry);
             }
-            break;
         }
         config.validate()?;
         Ok(Some(config))
@@ -752,26 +800,51 @@ impl ProxyConfig {
 /// A conventional `NO_PROXY` entry in the terms of the bypass list: a domain
 /// covers its subdomains there, which this list spells with a leading dot.
 fn conventional_bypass_entry(entry: &str) -> String {
-    let entry = entry.strip_prefix('*').unwrap_or(entry);
-    let is_address = normalize_host_for_match(entry).parse::<IpAddr>().is_ok();
-    if is_address || entry.starts_with('.') || entry.contains('/') || entry == "localhost" {
+    if entry.starts_with(['.', '*', '[']) || entry.contains('/') {
+        return entry.to_string();
+    }
+    let (name, _port) = split_bypass_port(entry);
+    if name.parse::<IpAddr>().is_ok() || name.eq_ignore_ascii_case("localhost") {
         entry.to_string()
     } else {
         format!(".{entry}")
     }
 }
 
+/// The proxy variables that name another endpoint than the one the policy uses.
+///
+/// By convention `HTTP_PROXY` and `HTTPS_PROXY` may differ. This policy has one
+/// endpoint for both, so the others are not used; the caller reports them.
+pub fn unused_proxy_variables(
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Vec<&'static str> {
+    let mut chosen: Option<String> = None;
+    PROXY_ENVIRONMENT_VARIABLES
+        .into_iter()
+        .filter(|name| {
+            let Some(value) = lookup(name)
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+            else {
+                return false;
+            };
+            *chosen.get_or_insert_with(|| value.clone()) != value
+        })
+        .collect()
+}
+
 /// Publish the process environment's proxy (if any) as the runtime policy.
 ///
 /// For hosts with no renderer to hand a policy down: the variables are read
-/// once, the ambient copies are removed so nothing routes on them by
-/// accident, and the result becomes the explicit Ready policy (Manual when a
-/// proxy was named, Off otherwise). Managed clients then route on purpose.
+/// once and become the explicit Ready policy (Manual when a proxy was named,
+/// Off otherwise). The process environment is then rewritten from that policy,
+/// as the desktop does on every change, so a child that inherits it (the
+/// brain, git, an external agent) takes the Host's route instead of none.
 /// Returns the applied config so the caller can log the route.
 pub fn apply_from_environment() -> Result<ProxyConfig, ProxyError> {
     let config =
         ProxyConfig::from_environment(|name| std::env::var(name).ok())?.unwrap_or_default();
-    clear_inherited_proxy_environment();
+    install_process_proxy_environment(&config);
     apply_current(config.clone())?;
     Ok(config)
 }
@@ -874,60 +947,136 @@ pub fn managed_client(
     })
 }
 
-struct PooledClient {
-    revision: u64,
-    client: reqwest::Client,
-}
-
-static POOLED_CLIENT: Mutex<Option<PooledClient>> = Mutex::new(None);
-
 /// Receive window of one pooled HTTP/2 connection. Large enough that several
 /// paused downloads (2 MiB of unread data each) cannot block the other
 /// requests that share their connection.
 const POOLED_HTTP2_CONNECTION_WINDOW: u32 = 32 * 1024 * 1024;
 
-/// The shared client for ordinary requests, bound to the live policy.
+/// Origins that may leave the shared client before the pool starts over.
+const MAX_REPLACED_ORIGINS: usize = 64;
+
+/// The clients ordinary requests share, for one policy on one network.
+struct ConnectionPool {
+    revision: u64,
+    /// The address this machine sent from when the pool was made. Connections
+    /// do not survive a change of network, and a dead one gives no answer.
+    local_address: Option<IpAddr>,
+    config: ProxyConfig,
+    shared: PooledClient,
+    /// Origins that stopped answering, each on a client of its own from then
+    /// on. `None` until the next request to it.
+    replaced: HashMap<String, Option<PooledClient>>,
+}
+
+/// The pooled client one request goes out on.
+#[derive(Clone)]
+pub struct PooledClient {
+    id: u64,
+    origin: String,
+    client: reqwest::Client,
+}
+
+static CONNECTION_POOL: Mutex<Option<ConnectionPool>> = Mutex::new(None);
+
+impl PooledClient {
+    fn build(config: &ProxyConfig) -> Result<Self, ProxyError> {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        ensure_crypto_provider();
+        let builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .http2_initial_connection_window_size(POOLED_HTTP2_CONNECTION_WINDOW);
+        let client = config.bind_reqwest(builder)?.build().map_err(|error| {
+            ProxyError::new(
+                ProxyErrorCode::ProxyInvalidConfig,
+                format!("pooled HTTP client build failed: {error}"),
+            )
+        })?;
+        Ok(Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            origin: String::new(),
+            client,
+        })
+    }
+
+    fn serving(&self, origin: &str) -> Self {
+        Self {
+            origin: origin.to_string(),
+            ..self.clone()
+        }
+    }
+
+    pub fn client(&self) -> &reqwest::Client {
+        &self.client
+    }
+
+    /// Stop offering this client's connections to requests for its origin,
+    /// after one of them went silent.
+    ///
+    /// A connection can look open and never answer, for example after a sleep.
+    /// Requests already running keep theirs, and so does every other origin. A
+    /// report about a client the origin has already left changes nothing.
+    pub fn retire(&self) {
+        let mut slot = connection_pool();
+        let Some(pool) = slot.as_mut() else { return };
+        let current = match pool.replaced.get(&self.origin) {
+            Some(own) => own.as_ref().map(|own| own.id),
+            None => Some(pool.shared.id),
+        };
+        if current != Some(self.id) {
+            return;
+        }
+        if pool.replaced.len() >= MAX_REPLACED_ORIGINS {
+            *slot = None;
+            return;
+        }
+        pool.replaced.insert(self.origin.clone(), None);
+    }
+}
+
+fn connection_pool() -> std::sync::MutexGuard<'static, Option<ConnectionPool>> {
+    CONNECTION_POOL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The pooled client for an ordinary request to `url`, bound to the live policy.
 ///
 /// Reusing it keeps connections open between requests, which saves the TCP and
-/// TLS handshakes of a client per request. It is rebuilt whenever the policy
-/// revision changes, so a proxy switch applies to the next request.
+/// TLS handshakes of a client per request. A changed policy or network starts a
+/// new pool, so a proxy switch applies to the next request.
 ///
 /// It decides the route per request, never follows redirects and has no
 /// timeout: the caller owns both ([`crate::guarded_http::send`]).
-pub fn pooled_client() -> Result<reqwest::Client, ProxyError> {
+pub fn pooled_client(url: &url::Url) -> Result<PooledClient, ProxyError> {
     let (config, revision) = current_with_revision();
     let config = config?;
-    let mut slot = POOLED_CLIENT
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(pooled) = slot.as_ref().filter(|pooled| pooled.revision == revision) {
-        return Ok(pooled.client.clone());
+    let local_address = crate::net_system::primary_address();
+    let origin = url.origin().ascii_serialization();
+    let mut slot = connection_pool();
+    let pool = match slot.take() {
+        Some(pool) if pool.revision == revision && pool.local_address == local_address => pool,
+        _ => ConnectionPool {
+            revision,
+            local_address,
+            shared: PooledClient::build(&config)?,
+            config,
+            replaced: HashMap::new(),
+        },
+    };
+    let pool = slot.insert(pool);
+    match pool.replaced.get_mut(&origin) {
+        None => Ok(pool.shared.serving(&origin)),
+        Some(Some(own)) => Ok(own.clone()),
+        Some(own) => {
+            let client = PooledClient::build(&pool.config)?.serving(&origin);
+            Ok(own.insert(client).clone())
+        }
     }
-    ensure_crypto_provider();
-    let builder = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .http2_initial_connection_window_size(POOLED_HTTP2_CONNECTION_WINDOW);
-    let client = config.bind_reqwest(builder)?.build().map_err(|error| {
-        ProxyError::new(
-            ProxyErrorCode::ProxyInvalidConfig,
-            format!("pooled HTTP client build failed: {error}"),
-        )
-    })?;
-    *slot = Some(PooledClient {
-        revision,
-        client: client.clone(),
-    });
-    Ok(client)
 }
 
-/// Forget the pooled connections after a request failed or timed out.
-///
-/// A network change or a sleep can leave connections that look open and never
-/// answer. Requests already running keep theirs; the next one dials again.
-pub fn retire_pooled_client() {
-    *POOLED_CLIENT
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+#[cfg(test)]
+pub(crate) fn reset_connection_pool() {
+    *connection_pool() = None;
 }
 
 /// Sanitized snapshot of proxy env vars (`HTTPS_PROXY` / `HTTP_PROXY` /
@@ -1037,7 +1186,8 @@ pub fn install_uninitialized_proxy_environment() {
 /// network and is spawned with `env_clear()`.
 ///
 /// Children that inherit the parent environment already see these — the
-/// `proxy_apply` command mirrors the live policy into the process via
+/// `proxy_apply` command (on a headless Host, [`apply_from_environment`])
+/// mirrors the live policy into the process via
 /// [`install_process_proxy_environment`]. A child spawned with `env_clear()`
 /// does not, and would go direct around whatever the user configured. That is
 /// what this returns the values for.
@@ -1327,6 +1477,23 @@ mod tests {
         // Default bypass list is non-empty → NO_PROXY is set.
         assert!(env.get("NO_PROXY").unwrap().contains("127.0.0.1"));
         assert_eq!(env.get("COGNIA_NO_PROXY_EXACT").unwrap(), "1");
+    }
+
+    /// `sidecar/src/platform/net/proxy-policy.test.ts` feeds the same file to
+    /// the Node side, so a value one side writes is one the other accepts.
+    #[test]
+    fn env_vars_match_the_contract_node_children_read() {
+        let shared: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../protocol/fixtures/proxy-child-env-cases.json"
+        ))
+        .unwrap();
+        for case in shared["cases"].as_array().unwrap() {
+            let config: ProxyConfig = serde_json::from_value(case["policy"].clone()).unwrap();
+            let expected: std::collections::BTreeMap<String, String> =
+                serde_json::from_value(case["env"].clone()).unwrap();
+            let actual: std::collections::BTreeMap<_, _> = config.env_vars().into_iter().collect();
+            assert_eq!(actual, expected, "{}", case["name"]);
+        }
     }
 
     #[test]
@@ -1773,7 +1940,7 @@ mod environment_tests {
                 ".corp.internal",
                 "10.0.0.0/8",
                 ".partner.test",
-                ".wild.test",
+                "*.wild.test",
                 "192.0.2.7"
             ]
         );
@@ -1782,6 +1949,63 @@ mod environment_tests {
         assert!(config.should_bypass("https://partner.test/"));
         assert!(config.should_bypass("https://api.partner.test/"));
         assert!(!config.should_bypass("https://api.anthropic.com/v1/messages"));
+    }
+
+    #[test]
+    fn no_proxy_keeps_ports_wildcards_and_white_space_separators() {
+        let config = ProxyConfig::from_environment(lookup(&[
+            ("HTTPS_PROXY", "http://proxy.corp:3128"),
+            // Named and empty is not a list; the lowercase one is.
+            ("NO_PROXY", " "),
+            ("no_proxy", "example.org:443 10.0.0.9:8080\t[2001:db8::1]:443"),
+        ]))
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            config.bypass[3..],
+            [".example.org:443", "10.0.0.9:8080", "[2001:db8::1]:443"]
+        );
+        assert!(config.should_bypass("https://example.org/"));
+        assert!(config.should_bypass("https://api.example.org/"));
+        assert!(!config.should_bypass("https://example.org:8443/"));
+
+        let everything = ProxyConfig::from_environment(lookup(&[
+            ("HTTPS_PROXY", "http://proxy.corp:3128"),
+            ("NO_PROXY", "*"),
+        ]))
+        .unwrap()
+        .unwrap();
+        assert!(everything.should_bypass("https://api.anthropic.com/"));
+    }
+
+    #[test]
+    fn a_second_endpoint_is_reported_instead_of_silently_dropped() {
+        let environment = [
+            ("HTTPS_PROXY", "http://proxy.corp:3128"),
+            ("https_proxy", "http://proxy.corp:3128"),
+            ("HTTP_PROXY", "http://plain.corp:8080"),
+        ];
+        assert_eq!(unused_proxy_variables(lookup(&environment)), ["HTTP_PROXY"]);
+        assert!(unused_proxy_variables(lookup(&environment[..2])).is_empty());
+    }
+
+    #[test]
+    fn a_child_of_a_headless_host_inherits_the_route_the_host_took() {
+        let _guard = NETWORK_ENV_TEST.blocking_lock();
+        clear_inherited_proxy_environment();
+        std::env::set_var("ALL_PROXY", "socks5h://proxy.test:1080");
+        std::env::set_var("NO_PROXY", "partner.test");
+        apply_from_environment().unwrap();
+        for name in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+            assert_eq!(std::env::var(name).unwrap(), "socks5://proxy.test:1080");
+        }
+        assert_eq!(
+            std::env::var("NO_PROXY").unwrap(),
+            "localhost,127.0.0.1,::1,.partner.test"
+        );
+        assert_eq!(std::env::var(NO_PROXY_EXACT_ENV).unwrap(), "1");
+        clear_inherited_proxy_environment();
+        reset_uninitialized();
     }
 
     #[test]

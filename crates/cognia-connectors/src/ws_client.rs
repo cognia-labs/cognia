@@ -81,7 +81,9 @@ pub(crate) async fn dial(
                 .await
                 .map_err(|e| format!("WS proxy tunnel failed: {e}"))?
         } else {
-            let tcp = TcpStream::connect((host, port))
+            // A URL spells an IPv6 literal in brackets, a socket address does not.
+            let host = proxy_config::normalize_host_for_match(host);
+            let tcp = TcpStream::connect((host.as_str(), port))
                 .await
                 .map_err(|e| format!("WS connect failed: {e}"))?;
             let boxed: Box<dyn AsyncReadWrite + Send + Unpin> = Box::new(tcp);
@@ -354,6 +356,25 @@ mod tests {
         });
 
         addr
+    }
+
+    #[tokio::test]
+    async fn a_direct_connection_accepts_a_bracketed_ipv6_literal() {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        proxy_config::apply_current(Default::default()).unwrap();
+        // IPv6 loopback may be off in a container; there is nothing to check then.
+        let Ok(listener) = TcpListener::bind("[::1]:0").await else {
+            return;
+        };
+        let url = format!("ws://[::1]:{}/", listener.local_addr().unwrap().port());
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let _ws = accept_async(tcp).await.unwrap();
+        });
+        let request = url.clone().into_client_request().unwrap();
+        if let Err(error) = dial(&url, request).await {
+            panic!("{}", error.message);
+        }
     }
 
     #[tokio::test]

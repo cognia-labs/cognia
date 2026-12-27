@@ -273,7 +273,8 @@ async fn open(
             .map(|(builder, _route)| builder)
             .map_err(|error| serde_json::to_string(&error).unwrap_or_else(|_| error.to_string()))
     };
-    let client = super::pooled_client()
+    let target = reqwest::Url::parse(&input.url).map_err(|error| format!("invalid URL: {error}"))?;
+    let connection = super::pooled_client(&target)
         .map_err(|error| serde_json::to_string(&error).unwrap_or_else(|_| error.to_string()))?;
 
     let method = input
@@ -283,7 +284,7 @@ async fn open(
         .parse::<reqwest::Method>()
         .map_err(|error| format!("invalid HTTP method: {error}"))?;
 
-    let mut request = client.request(method, &input.url);
+    let mut request = connection.client().request(method, target);
     if let Some(headers) = &input.headers {
         for (name, value) in headers {
             if name.eq_ignore_ascii_case("proxy-authorization") {
@@ -357,6 +358,7 @@ async fn pump_body(
     mut cancelled: tokio::sync::oneshot::Receiver<()>,
     read_timeout: Option<Duration>,
 ) -> Option<String> {
+    let connection = cognia_net::guarded_http::connection_of(&response);
     let mut stream = response.bytes_stream();
     let mut seq: u64 = 0;
 
@@ -374,7 +376,9 @@ async fn pump_body(
             } => next,
         };
         let Ok(next) = next else {
-            super::retire_pooled_client();
+            if let Some(connection) = &connection {
+                connection.retire();
+            }
             return Some("read body failed: the server went silent".to_string());
         };
         // `?` on the `Option`: a `None` from the stream is a clean end of body.

@@ -467,8 +467,11 @@ fn elapsed_ms(started: Instant) -> u64 {
 
 impl LatencyProbe {
     /// Time one `HEAD` against `url` through the live proxy policy.
+    ///
+    /// `timeout` bounds the whole call, the second request included.
     pub async fn probe(&self, url: &str, timeout: Duration) -> LatencySample {
         let at_ms = now_ms();
+        let deadline = Instant::now() + timeout;
         let failure =
             |host: String, route: Option<ProxyRouteSummary>, error: String| LatencySample {
                 ok: false,
@@ -505,8 +508,8 @@ impl LatencyProbe {
         let fresh = cached.as_ref().map(|c| c.key != key).unwrap_or(true);
         if fresh {
             proxy_config::ensure_crypto_provider();
+            // No timeout here: the client outlives this call and its budget.
             let builder = reqwest::Client::builder()
-                .timeout(timeout)
                 .pool_idle_timeout(Duration::from_secs(120))
                 .pool_max_idle_per_host(1);
             let (builder, summary) = match proxy_config::apply_reqwest_policy(builder, url) {
@@ -520,7 +523,10 @@ impl LatencyProbe {
                 }
             };
             route = Some(summary);
-            *cached = Some(CachedClient { key, client });
+            *cached = Some(CachedClient {
+                key: key.clone(),
+                client,
+            });
         } else if let Ok((_, summary)) =
             proxy_config::apply_reqwest_policy(reqwest::Client::builder(), url)
         {
@@ -536,7 +542,8 @@ impl LatencyProbe {
             let url = parsed.clone();
             async move {
                 let started = Instant::now();
-                let result = client.head(url).send().await;
+                let budget = deadline.saturating_duration_since(started);
+                let result = client.head(url).timeout(budget).send().await;
                 (elapsed_ms(started), result)
             }
         };
@@ -546,8 +553,12 @@ impl LatencyProbe {
             Ok(response) => response,
             Err(error) => {
                 // A dead pooled connection or a changed network: drop the
-                // client so the next probe starts clean.
-                *self.cached.lock().await = None;
+                // client so the next probe starts clean, unless another probe
+                // has replaced it meanwhile.
+                let mut cached = self.cached.lock().await;
+                if cached.as_ref().is_some_and(|cached| cached.key == key) {
+                    *cached = None;
+                }
                 return LatencySample {
                     latency_ms: None,
                     ..failure(host, route, error.without_url().to_string())
@@ -579,7 +590,9 @@ impl LatencyProbe {
             Some(ProxyRouteSummary::Proxy { .. }) => Some(&config),
             _ => None,
         };
-        let timing_timeout = timeout.min(Duration::from_secs(2));
+        let timing_timeout = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_secs(2));
         let ((warm_ms, warm), seg) = tokio::join!(
             send(client),
             proxy_config::wsproxy::probe_connection_timing(&parsed, timing_proxy, timing_timeout),
@@ -863,6 +876,40 @@ mod tests {
             "the pooled connection is reused"
         );
         assert_eq!(server.received_requests().await.unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn every_call_has_its_own_deadline_on_a_reused_connection() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let _guard = proxy_config::NETWORK_ENV_TEST.lock().await;
+        proxy_config::apply_current(proxy_config::ProxyConfig::default()).unwrap();
+        let server = MockServer::start().await;
+        Mock::given(method("HEAD"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_millis(300)))
+            .mount(&server)
+            .await;
+        let probe = LatencyProbe::default();
+
+        // The budget covers both requests of a fresh client. The first took
+        // most of it, so the second is given up and the first is reported.
+        let started = Instant::now();
+        let first = probe.probe(&server.uri(), Duration::from_millis(450)).await;
+        assert!(first.ok, "{first:?}");
+        assert_eq!(first.latency_ms, first.connect_ms);
+        assert!(started.elapsed() < Duration::from_millis(590));
+
+        // Long, then short: the short budget holds on the client that is kept.
+        let warm = probe.probe(&server.uri(), Duration::from_secs(5)).await;
+        assert!(warm.ok && warm.connect_ms.is_none(), "{warm:?}");
+        let started = Instant::now();
+        let short = probe.probe(&server.uri(), Duration::from_millis(20)).await;
+        assert!(!short.ok, "{short:?}");
+        assert!(started.elapsed() < Duration::from_millis(250));
+
+        // And short, then long.
+        assert!(probe.probe(&server.uri(), Duration::from_secs(5)).await.ok);
     }
 
     #[tokio::test]

@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use super::detect::{identify_clash, probe_all, ProxyCandidate};
+use super::route_failure::{classify_route_failure, RouteFailure};
 use super::{
     apply_current, block_current, runtime_status, ProxyConfig, ProxyError, ProxyErrorCode,
     ProxyMode, ProxyProtocol, ProxyRouteSummary, ProxyRuntimeStatus,
@@ -81,6 +82,9 @@ pub struct ProxyTestResult {
     pub tls_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The step at which the request stopped, when it got no answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<RouteFailure>,
     #[serde(rename = "errorCode", skip_serializing_if = "Option::is_none")]
     pub error_code: Option<ProxyErrorCode>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -332,22 +336,34 @@ pub async fn proxy_test(input: ProxyTestInput) -> Result<ProxyTestResult, String
                 tcp_ms: seg.tcp_ms,
                 tls_ms: seg.tls_ms,
                 error: None,
+                failure: None,
                 error_code: None,
                 route: Some(route.clone()),
             }
         }
-        Err(e) => ProxyTestResult {
-            ok: false,
-            status: None,
-            latency_ms,
-            reachability: Some(ProxyTestReachability::TransportFailed),
-            dns_ms: seg.dns_ms,
-            tcp_ms: seg.tcp_ms,
-            tls_ms: seg.tls_ms,
-            error: Some(e.without_url().to_string()),
-            error_code: Some(ProxyErrorCode::ProxyConnectFailed),
-            route: Some(route),
-        },
+        Err(e) => {
+            let failure = classify_route_failure(&e, timing_cfg.is_some());
+            ProxyTestResult {
+                ok: false,
+                status: None,
+                latency_ms,
+                reachability: Some(match failure {
+                    Some(RouteFailure::ProxyAuthRequired) => {
+                        ProxyTestReachability::ProxyAuthRequired
+                    }
+                    _ => ProxyTestReachability::TransportFailed,
+                }),
+                dns_ms: seg.dns_ms,
+                tcp_ms: seg.tcp_ms,
+                tls_ms: seg.tls_ms,
+                error: Some(e.without_url().to_string()),
+                failure,
+                error_code: failure
+                    .is_some_and(RouteFailure::blames_the_proxy)
+                    .then_some(ProxyErrorCode::ProxyConnectFailed),
+                route: Some(route),
+            }
+        }
     })
 }
 
@@ -511,6 +527,8 @@ pub async fn proxy_http_request(
     } else {
         input.timeout_ms.unwrap_or(30_000)
     });
+    // One budget for DNS, every redirect and the body.
+    let deadline = tokio::time::Instant::now() + timeout;
     super::ensure_crypto_provider();
     let policy_failed = |error: ProxyError| {
         if strict {
@@ -531,7 +549,8 @@ pub async fn proxy_http_request(
     };
     // Also verifies that the proxy policy is initialized and ready, which the
     // direct diagnostic below must not skip.
-    let client = super::pooled_client().map_err(policy_failed)?;
+    let target = reqwest::Url::parse(&input.url).map_err(|error| format!("invalid URL: {error}"))?;
+    let connection = super::pooled_client(&target).map_err(policy_failed)?;
     let direct_diagnostic =
         !strict && input.bypass_proxy == Some(true) && is_allowed_direct_diagnostic_url(&input.url);
 
@@ -546,7 +565,7 @@ pub async fn proxy_http_request(
         return Err("invalid response byte limit".into());
     }
 
-    let mut req = client.request(method, &input.url);
+    let mut req = connection.client().request(method, target);
     if let Some(headers) = &input.headers {
         for (k, v) in headers {
             if k.eq_ignore_ascii_case("proxy-authorization") {
@@ -573,9 +592,8 @@ pub async fn proxy_http_request(
             .map_err(|error| format!("invalid request: {}", error.without_url()))?;
         let _slot = if strict {
             Some(
-                download_slots()
-                    .acquire()
-                    .await
+                within(deadline, download_slots().acquire())
+                    .await?
                     .map_err(|_| "download_unavailable".to_string())?,
             )
         } else {
@@ -583,15 +601,19 @@ pub async fn proxy_http_request(
         };
         let request_started = std::time::Instant::now();
         let resp = if let Some(policy) = &input.download_policy {
-            cognia_net::guarded_http::send_download(req, policy, make_builder, timeout).await?
+            within(
+                deadline,
+                cognia_net::guarded_http::send_download(req, policy, make_builder, timeout),
+            )
+            .await??
         } else if direct_diagnostic {
             let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
             let (builder, _route) = super::apply_direct_diagnostic_policy(builder);
-            builder
+            let client = builder
                 .build()
-                .map_err(|e| format!("client build failed: {e}"))?
-                .execute(req)
-                .await
+                .map_err(|e| format!("client build failed: {e}"))?;
+            within(deadline, client.execute(req))
+                .await?
                 .map_err(|error| format!("request failed: {}", error.without_url()))?
         } else {
             cognia_net::guarded_http::send(
@@ -599,7 +621,7 @@ pub async fn proxy_http_request(
                 input.block_private,
                 input.redirect.as_deref(),
                 make_builder,
-                None,
+                Some(deadline.duration_since(tokio::time::Instant::now())),
             )
             .await?
         };
@@ -631,9 +653,20 @@ pub async fn proxy_http_request(
             } else {
                 MAX_PROXY_HTTP_BODY_BYTES
             };
-            cognia_net::http_download::read_bounded_response(resp, max_bytes)
-                .await
-                .map_err(|error| {
+            // Only the connection that went silent is given up; every other one
+            // in the pool stays in use.
+            let connection = cognia_net::guarded_http::connection_of(&resp);
+            within(
+                deadline,
+                cognia_net::http_download::read_bounded_response(resp, max_bytes),
+            )
+            .await
+            .inspect_err(|_| {
+                if let Some(connection) = connection {
+                    connection.retire();
+                }
+            })?
+            .map_err(|error| {
                     // Existing video callers classify this as a non-retryable size failure.
                     if !strict && error == "download_body_too_large" {
                         "response body exceeds proxy bridge byte limit".to_string()
@@ -654,14 +687,18 @@ pub async fn proxy_http_request(
     tokio::select! {
         biased;
         _ = cancelled => Err("request cancelled".to_string()),
-        // One budget for DNS, every redirect and the body.
-        result = async {
-            tokio::time::timeout(timeout, operation).await.unwrap_or_else(|_| {
-                super::retire_pooled_client();
-                Err("request failed: operation timed out".to_string())
-            })
-        } => result,
+        result = operation => result,
     }
+}
+
+/// `work`, or the timeout every caller of the bridge recognizes.
+async fn within<T>(
+    deadline: tokio::time::Instant,
+    work: impl std::future::Future<Output = T>,
+) -> Result<T, String> {
+    tokio::time::timeout_at(deadline, work)
+        .await
+        .map_err(|_| "request failed: operation timed out".to_string())
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 {
-  "$comment": "Which hosts skip the configured proxy. Read by the Rust policy (crates/cognia-net), the renderer (lib/network/proxy-config.ts) and the sidecar (sidecar/src/platform/net/proxy-policy.ts), so every process routes the same bypass list the same way. A plain domain matches only itself; a leading dot adds its subdomains.",
+  "$comment": "Which hosts skip the configured proxy. Read by the Rust policy (crates/cognia-net), the renderer (lib/network/proxy-config.ts), the sidecar (sidecar/src/platform/net/proxy-policy.ts) and the web page fetcher (sidecar/webclone/src/fetcher.ts), so every process routes the same bypass list the same way. A plain domain matches only itself; a leading dot adds its subdomains; a leading `*.` means the subdomains only. A host may name a port.",
   "bypass": [
     "localhost",
     "127.0.0.1",
@@ -7,7 +7,13 @@
     "company.test",
     ".internal.test",
     "10.42.0.0/16",
-    "2001:db8::/32"
+    "2001:db8::/32",
+    "*.wild.test",
+    "ports.test:8443",
+    ".suffix-ports.test:8443",
+    "192.0.2.7",
+    "[2001:db9:1::7]:8443",
+    "dotted.test."
   ],
   "cases": [
     {
@@ -69,6 +75,66 @@
     {
       "url": "https://[2001:db9::1]/",
       "direct": false
+    },
+    {
+      "url": "https://company.test./",
+      "direct": true
+    },
+    {
+      "url": "https://api.wild.test/",
+      "direct": true
+    },
+    {
+      "url": "https://wild.test/",
+      "direct": false
+    },
+    {
+      "url": "https://notwild.test/",
+      "direct": false
+    },
+    {
+      "url": "https://ports.test:8443/",
+      "direct": true
+    },
+    {
+      "url": "https://ports.test/",
+      "direct": false
+    },
+    {
+      "url": "https://api.ports.test:8443/",
+      "direct": false
+    },
+    {
+      "url": "https://api.suffix-ports.test:8443/",
+      "direct": true
+    },
+    {
+      "url": "https://api.suffix-ports.test/",
+      "direct": false
+    },
+    {
+      "url": "http://192.0.2.7:9000/",
+      "direct": true
+    },
+    {
+      "url": "https://192.0.2.70/",
+      "direct": false
+    },
+    {
+      "url": "https://[2001:db9:1::7]:8443/",
+      "direct": true
+    },
+    {
+      "url": "https://[2001:db9:1:0::7]:8443/",
+      "direct": true
+    },
+    {
+      "url": "https://[2001:db9:1::7]/",
+      "direct": false
+    },
+    {
+      "url": "https://dotted.test/",
+      "direct": true
     }
   ]
 }

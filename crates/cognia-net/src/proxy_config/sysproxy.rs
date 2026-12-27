@@ -41,6 +41,9 @@ pub struct SystemProxySnapshot {
     pub socks: Option<SystemProxyEndpoint>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pac_url: Option<String>,
+    /// The entries as the system spells them. Its syntax is wider than the
+    /// app's; `importBypassEntries` in `lib/network/proxy-config.ts` converts
+    /// what has an equivalent and names the rest.
     #[serde(default)]
     pub bypass: Vec<String>,
 }
@@ -256,11 +259,7 @@ pub fn parse_windows_internet_settings(output: &str) -> SystemProxySnapshot {
             }
             "ProxyOverride" => {
                 for entry in value.split(';').map(str::trim).filter(|s| !s.is_empty()) {
-                    if entry.eq_ignore_ascii_case("<local>") {
-                        bypass.push("localhost".to_string());
-                    } else {
-                        bypass.push(entry.to_string());
-                    }
+                    bypass.push(entry.to_string());
                 }
             }
             _ => {}
@@ -307,19 +306,30 @@ pub fn parse_windows_internet_settings(output: &str) -> SystemProxySnapshot {
     }
 }
 
-/// Parse Linux GNOME `gsettings` values for `org.gnome.system.proxy`.
-pub fn parse_linux_gsettings(
-    mode: &str,
-    http_host: &str,
-    http_port: &str,
-    https_host: &str,
-    https_port: &str,
-    socks_host: &str,
-    socks_port: &str,
-    pac_url: &str,
-    ignore_hosts: &str,
-) -> SystemProxySnapshot {
-    let clean_mode = mode.trim().trim_matches('\'').trim_matches('"');
+/// Parse `gsettings list-recursively org.gnome.system.proxy`: one
+/// `<schema> <key> <value>` line per setting, child schemas included.
+pub fn parse_linux_gsettings(output: &str) -> SystemProxySnapshot {
+    const SCHEMA: &str = "org.gnome.system.proxy";
+    let get = |schema: &str, key: &str| {
+        output
+            .lines()
+            .filter_map(|line| line.trim().split_once(' '))
+            .filter(|(name, _)| name.strip_prefix(SCHEMA) == Some(schema))
+            .find_map(|(_, rest)| {
+                let (name, value) = rest.split_once(' ')?;
+                (name == key).then(|| value.trim())
+            })
+            .unwrap_or_default()
+    };
+    let mode = get("", "mode");
+    let endpoint = |schema: &str| {
+        clean_host(get(schema, "host"))
+            .zip(parse_port(get(schema, "port")))
+            .map(|(host, port)| SystemProxyEndpoint { host, port })
+    };
+    // An empty list is printed with its type, `@as []`.
+    let ignore_hosts = get("", "ignore-hosts").trim_start_matches("@as");
+    let clean_mode = mode.trim_matches('\'').trim_matches('"');
     let bypass: Vec<String> = ignore_hosts
         .trim()
         .trim_start_matches('[')
@@ -330,7 +340,7 @@ pub fn parse_linux_gsettings(
         .collect();
 
     if clean_mode == "auto" {
-        let pac = sanitize_pac_url(pac_url);
+        let pac = sanitize_pac_url(get("", "autoconfig-url"));
         return SystemProxySnapshot {
             source: SystemProxySource::LinuxGsettings,
             enabled: pac.is_some(),
@@ -353,15 +363,9 @@ pub fn parse_linux_gsettings(
         };
     }
 
-    let http = clean_host(http_host)
-        .zip(parse_port(http_port))
-        .map(|(host, port)| SystemProxyEndpoint { host, port });
-    let https = clean_host(https_host)
-        .zip(parse_port(https_port))
-        .map(|(host, port)| SystemProxyEndpoint { host, port });
-    let socks = clean_host(socks_host)
-        .zip(parse_port(socks_port))
-        .map(|(host, port)| SystemProxyEndpoint { host, port });
+    let http = endpoint(".http");
+    let https = endpoint(".https");
+    let socks = endpoint(".socks");
     let enabled = http.is_some() || https.is_some() || socks.is_some();
 
     SystemProxySnapshot {
@@ -412,28 +416,14 @@ pub fn read_system_proxy() -> SystemProxySnapshot {
 
     #[cfg(target_os = "linux")]
     {
-        let get = |schema: &str, key: &str| -> String {
-            std::process::Command::new("gsettings")
-                .args(["get", schema, key])
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-                .unwrap_or_default()
-        };
-        let mode = get("org.gnome.system.proxy", "mode");
-        if !mode.trim().is_empty() {
-            return parse_linux_gsettings(
-                &mode,
-                &get("org.gnome.system.proxy.http", "host"),
-                &get("org.gnome.system.proxy.http", "port"),
-                &get("org.gnome.system.proxy.https", "host"),
-                &get("org.gnome.system.proxy.https", "port"),
-                &get("org.gnome.system.proxy.socks", "host"),
-                &get("org.gnome.system.proxy.socks", "port"),
-                &get("org.gnome.system.proxy", "autoconfig-url"),
-                &get("org.gnome.system.proxy", "ignore-hosts"),
-            );
+        // One command for the whole tree. Asking key by key starts nine.
+        if let Ok(output) = std::process::Command::new("gsettings")
+            .args(["list-recursively", "org.gnome.system.proxy"])
+            .output()
+        {
+            if output.status.success() {
+                return parse_linux_gsettings(&String::from_utf8_lossy(&output.stdout));
+            }
         }
         SystemProxySnapshot::default()
     }
@@ -508,7 +498,7 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Internet Settings
         assert!(snap.enabled);
         assert_eq!(snap.http.as_ref().map(|e| e.port), Some(7890));
         assert_eq!(snap.https.as_ref().map(|e| e.port), Some(7890));
-        assert_eq!(snap.bypass, vec!["localhost", "127.*", "localhost"]);
+        assert_eq!(snap.bypass, vec!["localhost", "127.*", "<local>"]);
 
         let multi = r#"
     ProxyEnable    REG_DWORD    0x1
@@ -522,24 +512,33 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Internet Settings
 
     #[test]
     fn parses_linux_gsettings_manual_and_none() {
-        let snap = parse_linux_gsettings(
-            "'manual'",
-            "'127.0.0.1'",
-            "7890",
-            "'127.0.0.1'",
-            "7890",
-            "''",
-            "0",
-            "''",
-            "['localhost', '127.0.0.0/8']",
-        );
+        let listing = |mode: &str, hosts: &str| {
+            format!(
+                "org.gnome.system.proxy autoconfig-url ''\n\
+                 org.gnome.system.proxy ignore-hosts {hosts}\n\
+                 org.gnome.system.proxy mode '{mode}'\n\
+                 org.gnome.system.proxy use-same-proxy true\n\
+                 org.gnome.system.proxy.ftp host 'ftp.corp'\n\
+                 org.gnome.system.proxy.ftp port 21\n\
+                 org.gnome.system.proxy.http authentication-password 'secret'\n\
+                 org.gnome.system.proxy.http host '127.0.0.1'\n\
+                 org.gnome.system.proxy.http port 7890\n\
+                 org.gnome.system.proxy.https host '127.0.0.1'\n\
+                 org.gnome.system.proxy.https port 7891\n\
+                 org.gnome.system.proxy.socks host ''\n\
+                 org.gnome.system.proxy.socks port 0\n"
+            )
+        };
+        let snap = parse_linux_gsettings(&listing("manual", "['localhost', '127.0.0.0/8']"));
         assert_eq!(snap.source, SystemProxySource::LinuxGsettings);
         assert!(snap.enabled);
         assert_eq!(snap.http.as_ref().map(|e| e.port), Some(7890));
+        assert_eq!(snap.https.as_ref().map(|e| e.port), Some(7891));
         assert_eq!(snap.socks, None);
         assert_eq!(snap.bypass, vec!["localhost", "127.0.0.0/8"]);
 
-        let off = parse_linux_gsettings("'none'", "'127.0.0.1'", "7890", "", "0", "", "0", "", "[]");
+        let off = parse_linux_gsettings(&listing("none", "@as []"));
+        assert!(off.bypass.is_empty());
         assert!(!off.enabled);
         assert_eq!(off.http, None);
     }

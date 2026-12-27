@@ -1413,8 +1413,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // server process is configured, and is published as the explicit runtime
     // policy: managed outbound clients (the LLM gateway's upstream hop
     // included) then route through it on purpose, with the loopback set and
-    // NO_PROXY bypassed, instead of inheriting ambient variables. A proxy
+    // NO_PROXY bypassed, instead of inheriting ambient variables. Children
+    // (the brain, git, external agents) inherit the same policy. A proxy
     // that cannot be dialled fails startup here rather than every request.
+    let unused_proxies =
+        cognia_net::proxy_config::unused_proxy_variables(|name| std::env::var(name).ok());
+    if !unused_proxies.is_empty() {
+        log::warn!(
+            "one outbound proxy serves all traffic, so the other endpoints in {} are not used",
+            unused_proxies.join(", ")
+        );
+    }
     let proxy_policy = cognia_net::proxy_config::apply_from_environment()?;
     if proxy_policy.is_active() {
         log::info!(
