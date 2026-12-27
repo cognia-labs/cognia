@@ -597,6 +597,11 @@ function CanvasInner({ store, onReady }: CanvasInnerProps) {
   // and replace the selection on this canvas with one flow.subworkflow node
   // that rewires the boundary edges.
   const handleExtractToSubworkflow = useCallback(async () => {
+    // The step that calls the new workflow could not be put in its place.
+    if (readOnly) {
+      toast.info(tPlaybook("readOnlySave"))
+      return
+    }
     const workflow = useStore.getState().toWorkflow()
     const extraction = extractSubworkflow(workflow, useStore.getState().selectedNodeIds, {
       trigger: defaultLabelFor("trigger.manual"),
@@ -624,7 +629,7 @@ function CanvasInner({ store, onReady }: CanvasInnerProps) {
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("saveFailed"))
     }
-  }, [useStore, workflowName, t])
+  }, [readOnly, useStore, workflowName, t, tPlaybook])
 
   const handleUndo = useCallback(() => useStore.temporal.getState().undo(), [useStore])
   const handleRedo = useCallback(() => useStore.temporal.getState().redo(), [useStore])
@@ -677,6 +682,10 @@ function CanvasInner({ store, onReady }: CanvasInnerProps) {
 
   const handleImportJson = useCallback(
     (jsonText: string) => {
+      if (readOnly) {
+        toast.info(tPlaybook("readOnlySave"))
+        return
+      }
       try {
         importWorkflowJson(useStore, jsonText)
         toast.success(t("imported"))
@@ -687,7 +696,7 @@ function CanvasInner({ store, onReady }: CanvasInnerProps) {
         )
       }
     },
-    [useStore, reactFlowInstance, t]
+    [readOnly, useStore, reactFlowInstance, t, tPlaybook]
   )
 
   const handleAddFromPalette = useCallback(

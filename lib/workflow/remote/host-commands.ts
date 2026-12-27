@@ -29,6 +29,7 @@ import { getDb } from "@/lib/db/schema"
 import { getWorkflow } from "@/lib/db/workflows"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import { validateWorkflow } from "@/lib/workflow/definition/validate"
+import { isWorkflowPromotionBlockedError } from "@/lib/workflow/publish/promotion-preflight"
 import { isWorkflowPublishBlockedError } from "@/lib/workflow/publish/publish-validation"
 import { publishWorkflow } from "@/lib/workflow/publish/publish-workflow"
 import { WorkflowSaveConflictError } from "@/lib/workflow/publish/save-conflict-error"
@@ -367,6 +368,9 @@ export async function publishWorkflowDraft({
         "publish_blocked",
         error.problems.map((problem) => problem.message).join("; ")
       )
+    }
+    if (isWorkflowPromotionBlockedError(error)) {
+      throw new WorkflowRunRejectedError("publish_blocked", error.report.blockingReasons.join("; "))
     }
     throw error
   }

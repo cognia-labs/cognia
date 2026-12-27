@@ -17,7 +17,7 @@ import { createSkill } from "@/lib/db/skills"
 import { duplicateAuthoredWorkflow } from "@/lib/workflow/remote/host-writes"
 import { createResource } from "@/lib/db/skill-resources"
 import {
-  promoteWorkflowStagingToProduction,
+  promoteWorkflowVersion,
   publishWorkflow,
   publishWorkflowToStaging,
   rollbackWorkflow,
@@ -26,11 +26,14 @@ import {
 } from "./publish-workflow"
 import { WorkflowPromotionBlockedError } from "./promotion-preflight"
 import { WorkflowPublishBlockedError } from "./publish-validation"
-import { getWorkflowDeployment } from "@/lib/db/workflow-deployments"
+import { getWorkflowDeployment, listWorkflowVersions } from "@/lib/db/workflow-deployments"
+import { deleteWorkflowVersion } from "@/lib/workflow/versioning/version-workbench"
 import {
   deleteWorkflowWithPublication,
   reconcileWorkflowPublications,
   unpublishWorkflowLifecycle,
+  WorkflowPromotionStaleError,
+  WorkflowSaveConflictError,
 } from "./publication-lifecycle"
 import { WorkflowReadOnlyError } from "@/lib/workflow/definition/read-only"
 import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
@@ -39,6 +42,7 @@ const dbFixture = createDbTestFixture()
 
 beforeAll(dbFixture.initialize)
 beforeEach(async () => {
+  mockCredentialStatus.mockReset().mockResolvedValue([])
   await dbFixture.restore()
 })
 afterAll(dbFixture.dispose)
@@ -642,7 +646,7 @@ describe("staging publication and promotion preflight (Gap 2)", () => {
     expect(await getWorkflowDeployment(workflow.id, "production")).toBeUndefined()
 
     // Blocked when required credential is missing.
-    await expect(promoteWorkflowStagingToProduction(workflow.id, 200)).rejects.toBeInstanceOf(
+    await expect(promoteWorkflowVersion(workflow.id, 200)).rejects.toBeInstanceOf(
       WorkflowPromotionBlockedError
     )
     expect((await getWorkflow(workflow.id))?.published).toBeUndefined()
@@ -651,12 +655,160 @@ describe("staging publication and promotion preflight (Gap 2)", () => {
     mockCredentialStatus.mockResolvedValue([
       { id: "wfcred_api0000000000000", origin: "https://api.example.com" },
     ])
-    const promoted = await promoteWorkflowStagingToProduction(workflow.id, 300)
+    const promoted = await promoteWorkflowVersion(workflow.id, 300)
     expect(promoted.versionId).toBe(staged.versionId)
     expect(promoted.preflight.ok).toBe(true)
     expect((await getWorkflow(workflow.id))?.published?.versionId).toBe(staged.versionId)
     expect((await getWorkflowDeployment(workflow.id, "production"))?.versionId).toBe(
       staged.versionId
     )
+  })
+
+  /** A workflow whose gate asks for the credential `mockCredentialStatus` reports. */
+  async function gated(gate = { requireCredentialsReady: true }) {
+    const workflow = await createWorkflow({
+      name: "Gated flow",
+      nodes: nodesWithInputSchema({ type: "object" }),
+      edges: [],
+      credentials: {
+        wfcred_api0000000000000: { id: "wfcred_api0000000000000", name: "API" },
+      },
+    })
+    return (await updateWorkflow(workflow.id, {
+      settings: { ...workflow.settings, promotionGate: gate },
+    }))!
+  }
+  const credentialReady = () =>
+    mockCredentialStatus.mockResolvedValue([
+      { id: "wfcred_api0000000000000", origin: "https://api.example.com" },
+    ])
+  const productionVersion = async (id: string) =>
+    (await getWorkflowDeployment(id, "production"))?.versionId
+
+  it("holds a direct publish to the promotion gate (WF45)", async () => {
+    mockCredentialStatus.mockResolvedValue([])
+    const { id } = await gated()
+    await expect(publishWorkflow(id, 100)).rejects.toBeInstanceOf(WorkflowPromotionBlockedError)
+    expect(await listWorkflowVersions(id)).toHaveLength(0)
+
+    credentialReady()
+    const { versionId } = await publishWorkflow(id, 200)
+    expect(await productionVersion(id)).toBe(versionId)
+  })
+
+  it("refuses a direct publish of a draft saved while it was checked (WF44)", async () => {
+    const { id } = await gated()
+    mockCredentialStatus.mockImplementation(async () => {
+      await updateWorkflow(id, { name: "Saved meanwhile" })
+      return [{ id: "wfcred_api0000000000000", origin: "https://api.example.com" }]
+    })
+    await expect(publishWorkflow(id, 100)).rejects.toBeInstanceOf(WorkflowSaveConflictError)
+    expect(await listWorkflowVersions(id)).toHaveLength(0)
+  })
+
+  it("rolls back only to a version that was in production (WF45)", async () => {
+    credentialReady()
+    const { id } = await gated()
+    const first = await publishWorkflow(id, 100)
+    const second = await publishWorkflow(id, 200)
+    const candidate = await publishWorkflowToStaging(id, 300)
+    mockCredentialStatus.mockResolvedValue([])
+
+    await expect(rollbackWorkflow(id, candidate.versionId, 400)).rejects.toThrow(
+      /never been in production/
+    )
+    expect(await productionVersion(id)).toBe(second.versionId)
+
+    // Going back needs no gate: the version passed it when it went live.
+    await rollbackWorkflow(id, first.versionId, 500)
+    expect(await productionVersion(id)).toBe(first.versionId)
+    // Both directions stay open, also after unpublishing.
+    await unpublishWorkflow(id)
+    await rollbackWorkflow(id, second.versionId, 600)
+    expect(await productionVersion(id)).toBe(second.versionId)
+  })
+
+  it("publishes a chosen version for the first time through the gate (WF46)", async () => {
+    mockCredentialStatus.mockResolvedValue([])
+    const { id } = await gated()
+    const older = await publishWorkflowToStaging(id, 100)
+    await publishWorkflowToStaging(id, 200)
+
+    await expect(
+      promoteWorkflowVersion(id, 300, { versionId: older.versionId })
+    ).rejects.toBeInstanceOf(WorkflowPromotionBlockedError)
+    credentialReady()
+    await promoteWorkflowVersion(id, 400, { versionId: older.versionId })
+    expect(await productionVersion(id)).toBe(older.versionId)
+  })
+
+  it.each([
+    [
+      "the candidate is replaced and deleted",
+      async (id: string, candidate: string) => {
+        await publishWorkflowToStaging(id, 150)
+        await deleteWorkflowVersion(id, candidate)
+      },
+    ],
+    [
+      "another version goes live",
+      async (id: string) => {
+        await publishWorkflow(id, 150)
+      },
+    ],
+    [
+      "the gate gets stricter",
+      async (id: string) => {
+        const { settings } = (await getWorkflow(id))!
+        await updateWorkflow(id, {
+          settings: {
+            ...settings,
+            promotionGate: { requireCredentialsReady: true, requireEval: true },
+          },
+        })
+      },
+    ],
+  ])("publishes nothing when %s during the check (WF44)", async (_name, meanwhile) => {
+    credentialReady()
+    const { id } = await gated()
+    await publishWorkflow(id, 50)
+    const candidate = await publishWorkflowToStaging(id, 100)
+    let live: string | undefined
+    mockCredentialStatus.mockImplementationOnce(async () => {
+      await meanwhile(id, candidate.versionId)
+      live = await productionVersion(id)
+      return [{ id: "wfcred_api0000000000000", origin: "https://api.example.com" }]
+    })
+
+    await expect(promoteWorkflowVersion(id, 200)).rejects.toBeInstanceOf(
+      WorkflowPromotionStaleError
+    )
+    expect(live).toBeDefined()
+    expect(await productionVersion(id)).toBe(live)
+  })
+
+  it("holds a promotion to the gate the caller has on screen (WF47)", async () => {
+    credentialReady()
+    const shown = await gated()
+    await publishWorkflowToStaging(shown.id, 100)
+    await updateWorkflow(shown.id, { name: "Saved elsewhere" })
+    await expect(
+      promoteWorkflowVersion(shown.id, 200, { expectedUpdatedAt: shown.updatedAt })
+    ).rejects.toBeInstanceOf(WorkflowSaveConflictError)
+    expect(await productionVersion(shown.id)).toBeUndefined()
+  })
+
+  it("never gives a new version the id of a deleted one (WF43)", async () => {
+    const { id } = await gated({} as never)
+    const first = await publishWorkflow(id, 100)
+    const deleted = await publishWorkflowToStaging(id, 200)
+    // Staging has to let go of the version before it can be deleted.
+    await getDb().workflowDeployments.delete(deleted.deploymentId)
+    await deleteWorkflowVersion(id, deleted.versionId)
+    await updateWorkflow(id, { variables: { changed: "yes" } })
+
+    const next = await publishWorkflowToStaging(id, 300)
+    expect(next.sequence).toBe(deleted.sequence)
+    expect(new Set([first.versionId, deleted.versionId, next.versionId]).size).toBe(3)
   })
 })

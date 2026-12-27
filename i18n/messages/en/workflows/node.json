@@ -68,6 +68,7 @@
     "datasetId": "Dataset",
     "description": "Description",
     "dispatchNodeId": "Dispatch step",
+    "domains": "Domains",
     "dryRoundsToStop": "Dry rounds to stop",
     "emoji": "Emoji",
     "end": "End",

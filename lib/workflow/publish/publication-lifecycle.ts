@@ -13,6 +13,7 @@ import { getDb, withDbReopenRetry } from "@/lib/db/schema"
 import { upsertSkillByCanonicalId, workflowSkillBody } from "@/lib/db/skills"
 import { recordTombstones } from "@/lib/db/tombstones"
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
+import { workflowContentOf } from "@/lib/workflow/definition/content"
 import { derivePublishedInterface } from "@/lib/workflow/definition/published-interface"
 import { assertWorkflowWritable } from "@/lib/workflow/definition/read-only"
 import { assertWorkflowPublishable } from "@/lib/workflow/publish/publish-validation"
@@ -25,7 +26,13 @@ import {
 import {
   createWorkflowVersion,
   workflowDeploymentId,
+  workflowVersionDigest,
 } from "@/lib/workflow/versioning/version-snapshot"
+import type { WorkflowPromotionGatePolicy } from "@/types/workflow/host-fields"
+import type {
+  WorkflowDeployment,
+  WorkflowVersion,
+} from "@cognia/plugin-contract/types/workflow/deployment"
 import type {
   VisualWorkflow,
   WorkflowInterface,
@@ -136,6 +143,21 @@ export interface PublishOptions {
   expectedUpdatedAt?: number
 }
 
+export interface PublishToProductionOptions extends PublishOptions {
+  listExecutionHosts?: EvaluatePromotionPreflightInput["listExecutionHosts"]
+}
+
+function deploymentOf(
+  accountId: string,
+  workflowId: string,
+  environment: string
+): Promise<WorkflowDeployment | undefined> {
+  return getDb()
+    .workflowDeployments.where("[accountId+workflowId+environment]")
+    .equals([accountId, workflowId, environment])
+    .first()
+}
+
 /** The saved draft a version is minted from, once it may be. */
 function assertPublishableDraft(
   workflow: VisualWorkflow,
@@ -160,13 +182,110 @@ const nextRevision = (workflow: VisualWorkflow): DraftRevisionStep => ({
   to: Math.max(Date.now(), workflow.updatedAt + 1),
 })
 
-/** Explicitly publish or re-publish a workflow and its generated Skill. */
+function requiresPromotionChecks(policy: WorkflowPromotionGatePolicy | undefined): boolean {
+  return Boolean(policy?.requireEval || policy?.requireHostReady || policy?.requireCredentialsReady)
+}
+
+/** Whether production selects this version or has selected it before. */
+export function hasBeenInProduction(
+  production: WorkflowDeployment | undefined,
+  versionId: string
+): boolean {
+  return (
+    production?.versionId === versionId ||
+    production?.previousVersionIds?.includes(versionId) === true
+  )
+}
+
+/**
+ * Point production at a version, inside the caller's transaction (workflows,
+ * skills, skillResources and workflowDeployments). Every way into production
+ * ends here; what a version has to pass first is the caller's part.
+ */
+async function selectProductionVersion(input: {
+  stored: VisualWorkflow
+  version: WorkflowVersion
+  production: WorkflowDeployment | undefined
+  at: number
+}): Promise<PublishWorkflowResult> {
+  const { stored, version, production, at } = input
+  const db = getDb()
+  const { accountId, workflowId } = version
+  const deploymentId = production?.id ?? workflowDeploymentId(accountId, workflowId, "production")
+  const deploymentRevision = (production?.revision ?? 0) + 1
+  const toolName = toolNameForWorkflow(version.definition)
+  const published = { at, toolName, versionId: version.id, deploymentId, deploymentRevision }
+  const previousVersionIds = [
+    ...new Set([
+      ...(production?.previousVersionIds ?? []),
+      ...(production ? [production.versionId] : []),
+    ]),
+  ].filter((id) => id !== version.id)
+  const draft = nextRevision(stored)
+  await Promise.all([
+    db.workflowDeployments.put({
+      id: deploymentId,
+      accountId,
+      workflowId,
+      environment: "production",
+      versionId: version.id,
+      ...(previousVersionIds.length > 0 ? { previousVersionIds } : {}),
+      revision: deploymentRevision,
+      status: "active",
+      createdAt: production?.createdAt ?? at,
+      updatedAt: at,
+    }),
+    db.workflows.put({
+      ...stored,
+      interface: version.interface,
+      published,
+      updatedAt: draft.to,
+    }),
+  ])
+  const { skill, created } = await syncWorkflowSkill(
+    { ...version.definition, interface: version.interface, published },
+    await findWorkflowSkill(workflowId)
+  )
+  return {
+    toolName,
+    workflowInterface: version.interface,
+    skillId: skill.id,
+    created,
+    versionId: version.id,
+    deploymentId,
+    deploymentRevision,
+    draft,
+  }
+}
+
+/**
+ * Publish the saved draft straight to production. It is a first go-live like a
+ * promotion, so the workflow's promotion gate applies: a gate that requires an
+ * Eval cannot be met by a version that does not exist yet, and sends the draft
+ * through staging.
+ */
 export async function publishWorkflowLifecycle(
   workflowId: string,
   at: number,
-  { expectedUpdatedAt, ...metadata }: PublishOptions = {}
+  { expectedUpdatedAt, listExecutionHosts, ...metadata }: PublishToProductionOptions = {}
 ): Promise<PublishWorkflowResult> {
   const localAccountId = getActiveAccountId()
+  let checkedUpdatedAt = expectedUpdatedAt
+  const draft = await getDb().workflows.get(workflowId)
+  const policy = draft?.settings?.promotionGate
+  if (draft && requiresPromotionChecks(policy)) {
+    assertPublishableDraft(draft, expectedUpdatedAt)
+    const preflight = await evaluateWorkflowPromotionPreflight({
+      workflow: draft,
+      targetEnvironment: "production",
+      policy,
+      now: at,
+      listExecutionHosts,
+    })
+    if (!preflight.ok) throw new WorkflowPromotionBlockedError(preflight)
+    // The checks hold for this draft and no other.
+    checkedUpdatedAt = draft.updatedAt
+  }
   return withDbReopenRetry(() => {
     const db = getDb()
     return db.transaction(
@@ -177,70 +296,23 @@ export async function publishWorkflowLifecycle(
       db.workflowVersions,
       db.workflowDeployments,
       async () => {
-        const [existing, versions, existingDeployment, existingSkill] = await Promise.all([
+        const [stored, versions, production] = await Promise.all([
           db.workflows.get(workflowId),
           db.workflowVersions.where("workflowId").equals(workflowId).sortBy("sequence"),
-          db.workflowDeployments
-            .where("[accountId+workflowId+environment]")
-            .equals([localAccountId, workflowId, "production"])
-            .first(),
-          findWorkflowSkill(workflowId),
+          deploymentOf(localAccountId, workflowId, "production"),
         ])
-        if (!existing) throw new Error(`publishWorkflow: workflow ${workflowId} not found`)
-        assertPublishableDraft(existing, expectedUpdatedAt)
-
-        const workflowInterface = derivePublishedInterface(existing)
-        const toolName = toolNameForWorkflow(existing)
+        if (!stored) throw new Error(`publishWorkflow: workflow ${workflowId} not found`)
+        assertPublishableDraft(stored, checkedUpdatedAt)
         const version = createWorkflowVersion({
-          workflow: existing,
-          workflowInterface,
+          workflow: stored,
+          workflowInterface: derivePublishedInterface(stored),
           accountId: localAccountId,
           sequence: (versions.at(-1)?.sequence ?? 0) + 1,
           createdAt: at,
           ...metadata,
         })
-        const deploymentId =
-          existingDeployment?.id ?? workflowDeploymentId(localAccountId, workflowId, "production")
-        const deploymentRevision = (existingDeployment?.revision ?? 0) + 1
-        const draft = nextRevision(existing)
-        const workflow: VisualWorkflow = {
-          ...existing,
-          interface: workflowInterface,
-          published: {
-            at,
-            toolName,
-            versionId: version.id,
-            deploymentId,
-            deploymentRevision,
-          },
-          updatedAt: draft.to,
-        }
-        await Promise.all([
-          db.workflowVersions.add(version),
-          db.workflowDeployments.put({
-            id: deploymentId,
-            accountId: localAccountId,
-            workflowId,
-            environment: "production",
-            versionId: version.id,
-            revision: deploymentRevision,
-            status: "active",
-            createdAt: existingDeployment?.createdAt ?? at,
-            updatedAt: at,
-          }),
-          db.workflows.put(workflow),
-        ])
-        const { skill, created } = await syncWorkflowSkill(workflow, existingSkill)
-        return {
-          toolName,
-          workflowInterface,
-          skillId: skill.id,
-          created,
-          versionId: version.id,
-          deploymentId,
-          deploymentRevision,
-          draft,
-        }
+        await db.workflowVersions.add(version)
+        return selectProductionVersion({ stored, version, production, at })
       }
     )
   })
@@ -315,14 +387,27 @@ export interface PublishWorkflowToStagingResult {
   workflowInterface: WorkflowInterface
 }
 
-export interface PromoteStagingToProductionOptions {
-  /** Override preflight checks (e.g., admin bypass with explicit audit reason). */
-  skipPreflight?: boolean
+export interface PromoteWorkflowVersionOptions {
+  /** The version to promote. Absent: the one `staging` selects. */
+  versionId?: string
+  /** The draft revision whose promotion gate the caller has on screen. */
+  expectedUpdatedAt?: number
   listExecutionHosts?: EvaluatePromotionPreflightInput["listExecutionHosts"]
 }
 
-export interface PromoteStagingToProductionResult extends PublishWorkflowResult {
+export interface PromoteWorkflowVersionResult extends PublishWorkflowResult {
   preflight: WorkflowPromotionPreflightReport
+}
+
+/** What the checks were run on changed before their verdict could be used. */
+export class WorkflowPromotionStaleError extends Error {
+  constructor(readonly workflowId: string) {
+    super(
+      `The candidate, the production version or the promotion gate of workflow ${workflowId} ` +
+        "changed while it was being checked. Nothing was published; check again."
+    )
+    this.name = "WorkflowPromotionStaleError"
+  }
 }
 
 /**
@@ -393,51 +478,72 @@ export async function publishWorkflowToStagingLifecycle(
   })
 }
 
-/**
- * Run pre-promotion verification (graph, Eval, Host readiness, credentials) on
- * the active `staging` version and atomically promote that immutable version
- * into `production`.
- */
-export async function promoteWorkflowStagingToProductionLifecycle(
+/** The version a promotion is about, and everything its verdict depends on. */
+async function readPromotionCandidate(
   workflowId: string,
-  at: number,
-  options: PromoteStagingToProductionOptions = {}
-): Promise<PromoteStagingToProductionResult> {
+  { versionId, expectedUpdatedAt }: PromoteWorkflowVersionOptions
+) {
   const localAccountId = getActiveAccountId()
   const db = getDb()
-  const [storedDraft, stagingDeployment] = await Promise.all([
+  const [stored, staging, production] = await Promise.all([
     db.workflows.get(workflowId),
-    db.workflowDeployments
-      .where("[accountId+workflowId+environment]")
-      .equals([localAccountId, workflowId, "staging"])
-      .first(),
+    deploymentOf(localAccountId, workflowId, "staging"),
+    deploymentOf(localAccountId, workflowId, "production"),
   ])
-  if (!storedDraft) throw new Error(`promoteWorkflow: workflow ${workflowId} not found`)
-  assertWorkflowWritable(storedDraft)
-  if (!stagingDeployment || stagingDeployment.status !== "active") {
+  if (!stored) throw new Error(`promoteWorkflow: workflow ${workflowId} not found`)
+  assertWorkflowWritable(stored)
+  if (expectedUpdatedAt !== undefined && stored.updatedAt !== expectedUpdatedAt) {
+    throw new WorkflowSaveConflictError(workflowId, expectedUpdatedAt, stored.updatedAt, stored)
+  }
+  const candidateId = versionId ?? (staging?.status === "active" ? staging.versionId : undefined)
+  if (!candidateId) {
     throw new Error(`promoteWorkflow: workflow ${workflowId} has no active staging deployment`)
   }
-  const version = await db.workflowVersions.get(stagingDeployment.versionId)
+  const version = await db.workflowVersions.get(candidateId)
   if (!version || version.workflowId !== workflowId || version.accountId !== localAccountId) {
     throw new Error(
-      `promoteWorkflow: staging version ${stagingDeployment.versionId} is not owned by workflow ${workflowId}`
+      `promoteWorkflow: version ${candidateId} is not owned by workflow ${workflowId}`
     )
   }
+  const policy = stored.settings.promotionGate ?? version.definition.settings.promotionGate
+  return {
+    stored,
+    version,
+    production,
+    policy,
+    checkedState: workflowVersionDigest({
+      versionId: version.id,
+      productionRevision: production?.revision ?? 0,
+      policy: policy ?? null,
+    }),
+  }
+}
 
+/**
+ * Check a version (graph, Eval, Host readiness, credentials) and put it into
+ * production. The checks ask other Hosts and the credential store, so they run
+ * before the transaction; the transaction then takes their verdict only for
+ * exactly what they looked at.
+ */
+export async function promoteWorkflowVersionLifecycle(
+  workflowId: string,
+  at: number,
+  options: PromoteWorkflowVersionOptions = {}
+): Promise<PromoteWorkflowVersionResult> {
+  const candidate = await readPromotionCandidate(workflowId, options)
   const preflight = await evaluateWorkflowPromotionPreflight({
-    workflow: version.definition,
-    versionId: version.id,
+    workflow: candidate.version.definition,
+    versionId: candidate.version.id,
     targetEnvironment: "production",
-    policy: storedDraft.settings.promotionGate ?? version.definition.settings.promotionGate,
+    policy: candidate.policy,
     now: at,
     listExecutionHosts: options.listExecutionHosts,
   })
-  if (!options.skipPreflight && !preflight.ok) {
-    throw new WorkflowPromotionBlockedError(preflight)
-  }
+  if (!preflight.ok) throw new WorkflowPromotionBlockedError(preflight)
 
-  const promoted = await withDbReopenRetry(() =>
-    db.transaction(
+  const promoted = await withDbReopenRetry(() => {
+    const db = getDb()
+    return db.transaction(
       "rw",
       db.workflows,
       db.skills,
@@ -445,73 +551,26 @@ export async function promoteWorkflowStagingToProductionLifecycle(
       db.workflowVersions,
       db.workflowDeployments,
       async () => {
-        const [currentDraft, prodDeployment, existingSkill] = await Promise.all([
-          db.workflows.get(workflowId),
-          db.workflowDeployments
-            .where("[accountId+workflowId+environment]")
-            .equals([localAccountId, workflowId, "production"])
-            .first(),
-          findWorkflowSkill(workflowId),
-        ])
-        if (!currentDraft) throw new Error(`promoteWorkflow: workflow ${workflowId} not found`)
-        assertWorkflowWritable(currentDraft)
-
-        const deploymentId =
-          prodDeployment?.id ?? workflowDeploymentId(localAccountId, workflowId, "production")
-        const deploymentRevision = (prodDeployment?.revision ?? 0) + 1
-        const toolName = toolNameForWorkflow(version.definition)
-        const published = {
-          at,
-          toolName,
-          versionId: version.id,
-          deploymentId,
-          deploymentRevision,
+        // An unrelated edit saved meanwhile is fine: a version is not the draft.
+        const { versionId } = options
+        const current = await readPromotionCandidate(workflowId, { versionId })
+        if (current.checkedState !== candidate.checkedState) {
+          throw new WorkflowPromotionStaleError(workflowId)
         }
-        const projection: VisualWorkflow = {
-          ...version.definition,
-          interface: version.interface,
-          published,
-        }
-        const draft = nextRevision(currentDraft)
-        const nextDraft: VisualWorkflow = {
-          ...currentDraft,
-          interface: version.interface,
-          published,
-          updatedAt: draft.to,
-        }
-        await Promise.all([
-          db.workflowDeployments.put({
-            id: deploymentId,
-            accountId: localAccountId,
-            workflowId,
-            environment: "production",
-            versionId: version.id,
-            revision: deploymentRevision,
-            status: "active",
-            createdAt: prodDeployment?.createdAt ?? at,
-            updatedAt: at,
-          }),
-          db.workflows.put(nextDraft),
-        ])
-        const synced = await syncWorkflowSkill(projection, existingSkill)
-        return {
-          toolName,
-          workflowInterface: version.interface,
-          skillId: synced.skill.id,
-          created: synced.created,
-          versionId: version.id,
-          deploymentId,
-          deploymentRevision,
-          draft,
-        }
+        return selectProductionVersion({ ...current, at })
       }
     )
-  )
-
+  })
   return { ...promoted, preflight }
 }
 
-/** Atomically point production back to an existing immutable version. */
+/**
+ * Point production back at a version it has selected before. That version
+ * passed the promotion gate then, and going back must work while a Host or an
+ * Eval is out of reach, so only the graph rules are applied again: they are what
+ * the runtime needs. A version that never was in production is a first go-live
+ * and has to be promoted.
+ */
 export async function rollbackWorkflowLifecycle(
   workflowId: string,
   versionId: string,
@@ -527,14 +586,10 @@ export async function rollbackWorkflowLifecycle(
     db.workflowVersions,
     db.workflowDeployments,
     async () => {
-      const [stored, version, deployment, skill] = await Promise.all([
+      const [stored, version, production] = await Promise.all([
         db.workflows.get(workflowId),
         db.workflowVersions.get(versionId),
-        db.workflowDeployments
-          .where("[accountId+workflowId+environment]")
-          .equals([localAccountId, workflowId, "production"])
-          .first(),
-        findWorkflowSkill(workflowId),
+        deploymentOf(localAccountId, workflowId, "production"),
       ])
       if (!stored) throw new Error(`rollbackWorkflow: workflow ${workflowId} not found`)
       if (!version || version.workflowId !== workflowId || version.accountId !== localAccountId) {
@@ -542,56 +597,13 @@ export async function rollbackWorkflowLifecycle(
           `rollbackWorkflow: version ${versionId} is not owned by workflow ${workflowId}`
         )
       }
-      if (!deployment) {
-        throw new Error(`rollbackWorkflow: production deployment for ${workflowId} not found`)
+      if (!hasBeenInProduction(production, versionId)) {
+        throw new Error(
+          `rollbackWorkflow: version ${versionId} has never been in production; promote it instead`
+        )
       }
-      // Rolling back makes the version active again: it passes the same gate a
-      // fresh publish does, so a version minted before a rule existed cannot
-      // slip back into production around it.
       assertWorkflowPublishable(version.definition)
-
-      const deploymentRevision = deployment.revision + 1
-      const toolName = toolNameForWorkflow(version.definition)
-      const published = {
-        at,
-        toolName,
-        versionId: version.id,
-        deploymentId: deployment.id,
-        deploymentRevision,
-      }
-      const projection: VisualWorkflow = {
-        ...version.definition,
-        interface: version.interface,
-        published,
-      }
-      const draft = nextRevision(stored)
-
-      await Promise.all([
-        db.workflowDeployments.put({
-          ...deployment,
-          versionId: version.id,
-          revision: deploymentRevision,
-          status: "active",
-          updatedAt: at,
-        }),
-        db.workflows.put({
-          ...stored,
-          interface: version.interface,
-          published,
-          updatedAt: draft.to,
-        }),
-      ])
-      const synced = await syncWorkflowSkill(projection, skill)
-      return {
-        toolName,
-        workflowInterface: version.interface,
-        skillId: synced.skill.id,
-        created: synced.created,
-        versionId: version.id,
-        deploymentId: deployment.id,
-        deploymentRevision,
-        draft,
-      }
+      return selectProductionVersion({ stored, version, production, at })
     }
   )
 }
@@ -679,13 +691,21 @@ export async function updateWorkflowWithPublication(
   })
 }
 
-/** Replace a full editor snapshot without trusting its publication envelope. */
+/**
+ * Replace a full editor snapshot without trusting its publication envelope.
+ * Content the snapshot no longer has goes from the row as well.
+ */
 export function replaceWorkflowWithPublication(
   workflow: VisualWorkflow,
   updatedAt: number,
   options?: WorkflowMutationOptions
 ): Promise<WorkflowMutationResult | undefined> {
-  return updateWorkflowWithPublication(workflow.id, workflow, updatedAt, options)
+  return updateWorkflowWithPublication(
+    workflow.id,
+    { ...workflow, ...workflowContentOf(workflow) },
+    updatedAt,
+    options
+  )
 }
 
 /** Commit deletion of the workflow and generated Skill together with their tombstones. */

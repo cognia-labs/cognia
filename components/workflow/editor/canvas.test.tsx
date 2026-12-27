@@ -342,6 +342,22 @@ describe("WorkflowEditorCanvas — a workflow compiled from a playbook (ADR-0254
     expect(await getWorkflow(wf.id)).toEqual(wf)
   })
 
+  it("answers an import the same way instead of reporting one that was dropped (WF55)", async () => {
+    const wf = await derived()
+    renderWithProviders(<WorkflowEditorCanvas workflow={wf} />)
+    for (const input of document.querySelectorAll('input[type="file"]')) {
+      fireEvent.change(input, {
+        target: { files: [new File(['{"nodes":[],"edges":[]}'], "workflow.json")] },
+      })
+      await waitFor(() =>
+        expect(toast.info).toHaveBeenLastCalledWith(
+          "This workflow is read-only. Detach it to save changes."
+        )
+      )
+    }
+    expect(toast.success).not.toHaveBeenCalled()
+  })
+
   it("shows no banner for an ordinary workflow", async () => {
     const wf = await createWorkflow({ name: "plain" })
     renderWithProviders(<WorkflowEditorCanvas workflow={{ ...buildSample(), id: wf.id }} />)

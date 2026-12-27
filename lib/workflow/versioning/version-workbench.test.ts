@@ -4,7 +4,9 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import { defaultWorkflowAppDraft } from "@/lib/db/workflow-apps"
 import { createWorkflow, getWorkflow, updateWorkflow } from "@/lib/db/workflows"
+import { parseWorkflowImport, parseWorkflowsImport } from "@/lib/workflow/editor/workflow-json"
 import { publishWorkflow } from "@/lib/workflow/publish/publish-workflow"
+import { WorkflowSaveConflictError } from "@/lib/workflow/publish/save-conflict-error"
 import {
   deleteWorkflowVersion,
   exportWorkflowVersion,
@@ -29,6 +31,7 @@ describe("workflow version workbench", () => {
     await updateWorkflow(workflow.id, { name: "Second" })
     const second = await publishWorkflow(workflow.id, 20)
 
+    const { updatedAt } = (await getWorkflow(workflow.id))!
     const restored = await restoreWorkflowVersionToDraft(workflow.id, first.versionId, 30)
 
     expect(restored.name).toBe("First")
@@ -36,7 +39,49 @@ describe("workflow version workbench", () => {
     expect((await getDb().workflowDeployments.get(first.deploymentId))?.versionId).toBe(
       second.versionId
     )
-    expect((await getWorkflow(workflow.id))?.updatedAt).toBe(30)
+    // A save, so it moves on from the last one whatever the clock says.
+    expect((await getWorkflow(workflow.id))?.updatedAt).toBe(updatedAt + 1)
+  })
+
+  it("restores what the version was, without what only the draft has (WF50)", async () => {
+    const workflow = await createWorkflow({ name: "First", nodes: [], edges: [] })
+    const first = await publishWorkflow(workflow.id, 10)
+    const gate = { requireCredentialsReady: true }
+    await updateWorkflow(workflow.id, {
+      name: "Second",
+      description: "Later",
+      variables: { REGION: "eu" },
+      credentials: { api: { id: "cred_1", name: "API" } },
+      tags: ["mine"],
+      pinData: { step: { ok: true } },
+      settings: { ...workflow.settings, concurrency: 9, promotionGate: gate },
+    })
+
+    const restored = await restoreWorkflowVersionToDraft(workflow.id, first.versionId)
+
+    expect(restored).toMatchObject({
+      name: "First",
+      tags: ["mine"],
+      pinData: { step: { ok: true } },
+    })
+    for (const field of ["description", "variables", "credentials"] as const) {
+      expect(restored[field]).toBeUndefined()
+    }
+    expect(restored.settings).toEqual({ ...workflow.settings, promotionGate: gate })
+  })
+
+  it("does not restore over a draft saved elsewhere meanwhile (WF50)", async () => {
+    const workflow = await createWorkflow({ name: "First", nodes: [], edges: [] })
+    const first = await publishWorkflow(workflow.id, 10)
+    const shown = (await getWorkflow(workflow.id))!
+    await updateWorkflow(workflow.id, { name: "Saved elsewhere" })
+
+    await expect(
+      restoreWorkflowVersionToDraft(workflow.id, first.versionId, Date.now(), {
+        expectedUpdatedAt: shown.updatedAt,
+      })
+    ).rejects.toBeInstanceOf(WorkflowSaveConflictError)
+    expect((await getWorkflow(workflow.id))?.name).toBe("Saved elsewhere")
   })
 
   it("exports the exact version with immutable metadata and no secret values", async () => {
@@ -61,6 +106,10 @@ describe("workflow version workbench", () => {
       },
     })
     expect(JSON.stringify(bundle)).not.toContain('"secretValue"')
+    // The library and the editor import it as the workflow it holds (WF53).
+    const file = JSON.stringify(bundle)
+    expect(parseWorkflowsImport(file)).toMatchObject([{ name: "Exported", nodes: [], edges: [] }])
+    expect(parseWorkflowImport(file)).toMatchObject({ name: "Exported" })
   })
 
   it("reports references and refuses to delete versions used by app releases", async () => {

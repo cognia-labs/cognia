@@ -48,7 +48,8 @@ describe("workflow version snapshot", () => {
       createdAt: 10,
     })
 
-    expect(version.id).toBe("wfv_wf_demo_3")
+    expect(version.id).toMatch(/^wfv_/)
+    expect(version.sequence).toBe(3)
     expect(version.definition).not.toBe(definition)
     expect(version.definition.pinData).toBeUndefined()
     expect(version.definition.published).toBeUndefined()

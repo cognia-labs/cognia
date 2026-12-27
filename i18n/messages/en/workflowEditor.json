@@ -272,10 +272,11 @@
         "changed": "The Host has a different version of this workflow, so nothing was published. Once this device has synced, reload the latest version and review it.",
         "consent": "Someone has to approve this on the Host first (code {code}). Then publish again."
       },
-      "savedElsewhere": "This workflow was saved somewhere else after you opened it, so nothing was published. Reload the latest version to review it first.",
+      "savedElsewhere": "This workflow was saved somewhere else after you opened it, so nothing was changed. Reload the latest version to review it first.",
       "reloadLatest": "Reload latest",
       "triggersNotRegistered": "The change is live, but its triggers could not be updated: {error}",
-      "retryTriggers": "Update triggers again"
+      "retryTriggers": "Update triggers again",
+      "promotionStale": "The version, production or the promotion gate changed while it was being checked. Nothing was published. Try again."
     },
     "retention": {
       "failureDetailDays": "Failed log retention (days)",

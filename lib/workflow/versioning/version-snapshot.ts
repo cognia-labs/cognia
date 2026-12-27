@@ -1,3 +1,4 @@
+import { nanoid } from "nanoid"
 import type {
   WorkflowConfigDefinition,
   WorkflowDependencyManifest,
@@ -130,7 +131,9 @@ export function createWorkflowVersion(input: {
   })
 
   return {
-    id: `wfv_${input.workflow.id}_${input.sequence}`,
+    // Never derived from the sequence, which is given out again once the newest
+    // version is deleted: Eval evidence and release locks name a version by id.
+    id: `wfv_${nanoid()}`,
     accountId: input.accountId,
     workflowId: input.workflow.id,
     sequence: input.sequence,

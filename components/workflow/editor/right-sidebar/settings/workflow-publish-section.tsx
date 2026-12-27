@@ -20,7 +20,8 @@
  *
  * Version history stays available after unpublishing: the versions are kept,
  * and viewing, exporting or restoring one to the draft does not need an active
- * deployment. Putting a version back into production is its own action.
+ * deployment. A version that was in production can be put back; any other one
+ * is promoted, which holds it to the promotion gate.
  */
 
 import { lazy, Suspense, useEffect, useState } from "react"
@@ -41,7 +42,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import {
-  promoteWorkflowStagingToProduction,
+  promoteWorkflowVersion,
   publishWorkflow,
   publishWorkflowToStaging,
   registerDeployedTriggers,
@@ -50,9 +51,10 @@ import {
 } from "@/lib/workflow/publish/publish-workflow"
 import { WORKFLOW_EVAL_FAILURES, workflowEvaluation } from "@/lib/workflow/quality/deployment-gate"
 import { isWorkflowPublishBlockedError } from "@/lib/workflow/publish/publish-validation"
-import type {
-  DraftRevisionStep,
-  PublishOptions,
+import {
+  hasBeenInProduction,
+  WorkflowPromotionStaleError,
+  type DraftRevisionStep,
 } from "@/lib/workflow/publish/publication-lifecycle"
 import { WorkflowSaveConflictError } from "@/lib/workflow/publish/save-conflict-error"
 import type { WorkflowTriggerProjectionResult } from "@/lib/workflow/runtime/reconcile-trigger-registrations"
@@ -164,7 +166,10 @@ function LocalPublishSection({
   const [label, setLabel] = useState(EMPTY_VERSION_LABEL)
   const [filter, setFilter] = useState("")
   const [details, setDetails] = useState<WorkflowVersionDetails | null>(null)
-  const [preflight, setPreflight] = useState<WorkflowPromotionPreflightReport | null>(null)
+  const [checked, setChecked] = useState<{
+    key: string
+    report: WorkflowPromotionPreflightReport
+  } | null>(null)
   const deployment = useLiveQuery(
     () => getWorkflowDeployment(workflowId, "production"),
     [workflowId]
@@ -180,7 +185,17 @@ function LocalPublishSection({
 
   const stagingVersionId =
     stagingDeployment?.status === "active" ? stagingDeployment.versionId : undefined
-  const gateSignature = JSON.stringify(promotionGate ?? {})
+  // What the verdict on screen depends on. One reached for anything else says
+  // nothing about the next promotion and is not shown.
+  const checkKey = JSON.stringify([
+    workflowId,
+    stagingVersionId ?? savedAt ?? null,
+    promotionGate ?? {},
+    evalRevision,
+  ])
+  const preflight = checked?.key === checkKey ? checked.report : null
+  const setPreflight = (report: WorkflowPromotionPreflightReport) =>
+    setChecked({ key: checkKey, report })
 
   useEffect(() => {
     let cancelled = false
@@ -196,21 +211,25 @@ function LocalPublishSection({
         targetEnvironment: "production",
         policy: promotionGate ?? workflow.settings.promotionGate,
       })
-      if (!cancelled) setPreflight(report)
+      if (!cancelled) setChecked({ key: checkKey, report })
     }
     void run().catch(() => {
-      if (!cancelled) setPreflight(null)
+      if (!cancelled) setChecked(null)
     })
     return () => {
       cancelled = true
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- gateSignature serializes promotionGate stably
-  }, [workflowId, stagingVersionId, versions?.length, gateSignature, evalRevision])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- checkKey serializes the rest stably
+  }, [checkKey, versions?.length])
 
   /** Show a failure; a publish-gate refusal gets its own copy and the panel. */
   const showFailure = (e: unknown) => {
     if (e instanceof WorkflowSaveConflictError) {
       setConflict(e.currentWorkflow)
+      return
+    }
+    if (e instanceof WorkflowPromotionStaleError) {
+      setError(t("promotionStale"))
       return
     }
     if (isWorkflowPublishBlockedError(e)) {
@@ -262,11 +281,11 @@ function LocalPublishSection({
     setTriggerFailure(outcome && !outcome.ok ? outcome.error : null)
 
   /**
-   * Mint a version of what is on screen, never of another saved row: save
-   * first, stop when the editor changed again while that save was writing, and
-   * name the revision that is meant.
+   * Work on what is on screen, never on another saved row: save first, stop
+   * when the editor changed again while that save was writing, and name the
+   * revision that is meant.
    */
-  const publishShown = (publish: (at: number, options: PublishOptions) => Promise<void>) =>
+  const withShownDraft = (action: (at: number, expectedUpdatedAt?: number) => Promise<void>) =>
     change(async () => {
       let expectedUpdatedAt = savedAt ?? undefined
       if (dirty && saveDraft) {
@@ -277,28 +296,36 @@ function LocalPublishSection({
         }
         expectedUpdatedAt = saved.workflow.updatedAt
       }
-      await publish(Date.now(), {
-        ...versionLabelOptions(label),
-        ...(expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt }),
-      })
+      await action(Date.now(), expectedUpdatedAt)
+    })
+
+  const versionOptions = (expectedUpdatedAt?: number) => ({
+    ...versionLabelOptions(label),
+    ...(expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt }),
+  })
+
+  const onPublishStaging = () =>
+    withShownDraft(async (at, expectedUpdatedAt) => {
+      await publishWorkflowToStaging(workflowId, at, versionOptions(expectedUpdatedAt))
       setLabel(EMPTY_VERSION_LABEL)
     })
 
-  const onPublishStaging = () =>
-    publishShown(async (at, options) => {
-      await publishWorkflowToStaging(workflowId, at, options)
-    })
-
   const onPublish = () =>
-    publishShown(async (at, options) => {
-      applyPublication(await publishWorkflow(workflowId, at, options), at)
+    withShownDraft(async (at, expectedUpdatedAt) => {
+      applyPublication(await publishWorkflow(workflowId, at, versionOptions(expectedUpdatedAt)), at)
+      setLabel(EMPTY_VERSION_LABEL)
     })
 
-  const onPromoteStaging = () =>
-    change(async () => {
-      const at = Date.now()
-      const result = await promoteWorkflowStagingToProduction(workflowId, at)
-      setPreflight(result.preflight)
+  /**
+   * Put a version into production, by default the one in staging. The gate it
+   * is held to is the draft's, so the gate on screen is saved first.
+   */
+  const onPromote = (versionId?: string) =>
+    withShownDraft(async (at, expectedUpdatedAt) => {
+      const result = await promoteWorkflowVersion(workflowId, at, {
+        ...(versionId ? { versionId } : {}),
+        ...(expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt }),
+      })
       applyPublication(result, at)
     })
 
@@ -320,7 +347,11 @@ function LocalPublishSection({
     setPendingRestore(null)
     if (!target || target.workflowId !== workflowId) return
     await change(async () => {
-      onDraftRestored?.(await restoreWorkflowVersionToDraft(workflowId, target.versionId))
+      onDraftRestored?.(
+        await restoreWorkflowVersionToDraft(workflowId, target.versionId, Date.now(), {
+          expectedUpdatedAt: savedAt ?? undefined,
+        })
+      )
     })
   }
 
@@ -455,7 +486,7 @@ function LocalPublishSection({
               size="sm"
               className="h-6 px-2 text-[11px]"
               disabled={busy}
-              onClick={() => void onPromoteStaging()}
+              onClick={() => void onPromote()}
               data-testid="workflow-promote-staging-button"
             >
               {t("promoteToProduction")}
@@ -604,6 +635,7 @@ function LocalPublishSection({
           {filteredVersions?.map((version) => {
             const current = activeVersionId === version.id
             const inStaging = stagingVersionId === version.id
+            const wasLive = hasBeenInProduction(deployment, version.id)
             return (
               <div key={version.id} className="space-y-1 rounded border px-2 py-1.5 text-[11px]">
                 <div className="flex items-center justify-between gap-2">
@@ -665,9 +697,11 @@ function LocalPublishSection({
                       variant="ghost"
                       className="h-6 px-2 text-[11px]"
                       disabled={busy}
-                      onClick={() => void onRollback(version.id, Date.now())}
+                      onClick={() =>
+                        void (wasLive ? onRollback(version.id, Date.now()) : onPromote(version.id))
+                      }
                     >
-                      {published ? t("rollback") : t("publishVersion")}
+                      {published && wasLive ? t("rollback") : t("publishVersion")}
                     </Button>
                   ) : null}
                 </div>

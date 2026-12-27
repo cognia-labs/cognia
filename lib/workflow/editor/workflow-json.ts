@@ -7,6 +7,9 @@
 import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import { DEFAULT_WORKFLOW_SETTINGS } from "@cognia/plugin-contract/types/workflow/visual"
 import type { EditorStore } from "./store"
+import { workflowContentOf } from "@/lib/workflow/definition/content"
+import { assertWorkflowWritable } from "@/lib/workflow/definition/read-only"
+import type { WorkflowVersionExport } from "@/lib/workflow/versioning/version-workbench"
 import {
   validateGraphIntegrity,
   validateWorkflow,
@@ -43,30 +46,45 @@ export function parseWorkflowImport(jsonText: string): Partial<VisualWorkflow> {
 }
 
 /**
- * Replace an editor's graph and settings with an exported workflow's, as one
- * step Undo takes back. The open workflow keeps its identity, its place in the
- * library and what is published of it. Throws on malformed input.
+ * Replace an editor's content with an exported workflow's, as one step Undo
+ * takes back. The open workflow keeps its identity, its place in the library,
+ * what is published of it and whether it can be edited. A file that holds only
+ * part of a workflow replaces that part. Throws on malformed input, and when the
+ * open workflow is read-only.
  */
 export function importWorkflowJson(store: EditorStore, jsonText: string): void {
   const imported = parseWorkflowImport(jsonText)
   const { toWorkflow, applyWorkflowTransaction } = store.getState()
   const current = toWorkflow()
-  applyWorkflowTransaction({
-    ...current,
-    ...imported,
-    id: current.id,
-    createdAt: current.createdAt,
-    updatedAt: current.updatedAt,
-    published: current.published,
-    interface: current.interface,
-    folderId: current.folderId,
-    isBuiltIn: current.isBuiltIn,
-    isTemplate: current.isTemplate,
-    derivedFrom: current.derivedFrom,
-  })
+  assertWorkflowWritable(current)
+  const content = workflowContentOf(imported)
+  const replaced = isWholeWorkflow(imported)
+    ? content
+    : Object.fromEntries(Object.entries(content).filter(([, value]) => value !== undefined))
+  applyWorkflowTransaction({ ...current, ...replaced })
 }
 
-function validateWorkflowShape(parsed: unknown): Partial<VisualWorkflow> {
+function isWholeWorkflow(raw: Partial<VisualWorkflow>): raw is VisualWorkflow {
+  return (
+    typeof raw.id === "string" &&
+    raw.schemaVersion !== undefined &&
+    typeof raw.name === "string" &&
+    typeof raw.createdAt === "number" &&
+    typeof raw.updatedAt === "number" &&
+    raw.settings !== undefined
+  )
+}
+
+/** The definition in a version archive (`exportWorkflowVersion`), or the value itself. */
+function workflowIn(parsed: unknown): unknown {
+  const archive = parsed as Partial<WorkflowVersionExport> | null
+  return archive?.format === "cognia-workflow-version"
+    ? archive.workflowVersion?.definition
+    : parsed
+}
+
+function validateWorkflowShape(input: unknown): Partial<VisualWorkflow> {
+  const parsed = workflowIn(input)
   if (!parsed || typeof parsed !== "object") {
     throw new Error("Top-level must be an object")
   }
@@ -74,14 +92,7 @@ function validateWorkflowShape(parsed: unknown): Partial<VisualWorkflow> {
   if (!Array.isArray(raw.nodes) || !Array.isArray(raw.edges)) {
     throw new Error("Missing 'nodes' or 'edges' array")
   }
-  const complete =
-    typeof raw.id === "string" &&
-    raw.schemaVersion !== undefined &&
-    typeof raw.name === "string" &&
-    typeof raw.createdAt === "number" &&
-    typeof raw.updatedAt === "number" &&
-    raw.settings !== undefined
-  if (complete) {
+  if (isWholeWorkflow(raw)) {
     const result = validateWorkflow(raw)
     if (!result.ok) throw new Error(result.errors.join("; "))
     return result.workflow as VisualWorkflow

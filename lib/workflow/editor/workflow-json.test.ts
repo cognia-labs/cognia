@@ -11,6 +11,7 @@ import {
 } from "./workflow-json"
 import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import { DEFAULT_WORKFLOW_SETTINGS } from "@cognia/plugin-contract/types/workflow/visual"
+import { WorkflowReadOnlyError } from "@/lib/workflow/definition/read-only"
 import { createEditorStore } from "./store"
 
 describe("workflow-json", () => {
@@ -58,6 +59,47 @@ describe("workflow-json", () => {
       expect(store.getState().dirty).toBe(true)
 
       store.temporal.getState().undo()
+      expect(store.getState().nodes.map((node) => node.id)).toEqual(["mine"])
+    })
+
+    it("takes the whole content of a whole workflow, and only the content (WF50, WF56)", () => {
+      const store = createEditorStore({ ...open(), variables: { REGION: "eu" } })
+      const whole = JSON.stringify({
+        ...open(),
+        id: "wf_file",
+        name: "Compiled",
+        readOnly: true,
+        derivedFrom: {
+          kind: "playbook",
+          skillId: "review",
+          contentHash: "h",
+          compilerVersion: 1,
+          compiledAt: 1,
+        },
+        triggerPauses: { mine: 1 },
+      })
+      importWorkflowJson(store, whole)
+      const imported = store.getState().toWorkflow()
+      expect(imported.name).toBe("Compiled")
+      expect(imported.variables).toBeUndefined()
+      for (const field of ["readOnly", "derivedFrom", "triggerPauses"] as const) {
+        expect(imported[field]).toBeUndefined()
+      }
+    })
+
+    it("keeps what a partial file does not mention", () => {
+      const store = createEditorStore({ ...open(), variables: { REGION: "eu" } })
+      importWorkflowJson(store, JSON.stringify({ nodes: [], edges: [] }))
+      expect(store.getState().toWorkflow()).toMatchObject({
+        name: open().name,
+        nodes: [],
+        variables: { REGION: "eu" },
+      })
+    })
+
+    it("refuses a read-only workflow instead of dropping the file (WF55)", () => {
+      const store = createEditorStore({ ...open(), readOnly: true })
+      expect(() => importWorkflowJson(store, file)).toThrow(WorkflowReadOnlyError)
       expect(store.getState().nodes.map((node) => node.id)).toEqual(["mine"])
     })
 

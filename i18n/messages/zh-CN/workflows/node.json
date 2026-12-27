@@ -68,6 +68,7 @@
     "datasetId": "数据集",
     "description": "描述",
     "dispatchNodeId": "派发步骤",
+    "domains": "检索域",
     "dryRoundsToStop": "停止前空轮数",
     "emoji": "表情",
     "end": "结束时间",

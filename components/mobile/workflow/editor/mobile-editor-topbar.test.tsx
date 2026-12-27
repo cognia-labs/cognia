@@ -13,12 +13,14 @@ const toastSuccess = jest.fn()
 const toastError = jest.fn()
 const toastWarning = jest.fn()
 const toastMessage = jest.fn()
+const toastInfo = jest.fn()
 jest.mock("sonner", () => ({
   toast: {
     success: (...a: unknown[]) => toastSuccess(...a),
     error: (...a: unknown[]) => toastError(...a),
     warning: (...a: unknown[]) => toastWarning(...a),
     message: (...a: unknown[]) => toastMessage(...a),
+    info: (...a: unknown[]) => toastInfo(...a),
   },
 }))
 
@@ -94,9 +96,10 @@ function buildWorkflow(): VisualWorkflow {
 function renderTopbar(
   mode: "read" | "edit" = "read",
   orientationStatus?: "unavailable" | "pending",
-  running = false
+  running = false,
+  workflow = buildWorkflow()
 ) {
-  const store: EditorStore = createEditorStore(buildWorkflow())
+  const store: EditorStore = createEditorStore(workflow)
   const onToggleMode = jest.fn()
   const onOpenCopilot = jest.fn()
   const onOpenWorkbench = jest.fn()
@@ -125,6 +128,7 @@ beforeEach(() => {
   toastError.mockReset()
   toastWarning.mockReset()
   toastMessage.mockReset()
+  toastInfo.mockReset()
   persistEditorWorkflow.mockClear()
   downloadWorkflowJson.mockClear()
 })
@@ -145,6 +149,24 @@ describe("<MobileEditorTopbar />", () => {
 
     act(() => store.temporal.getState().undo())
     expect(store.getState().nodes.map((node) => node.id)).toEqual(["ai_a"])
+  })
+
+  it("neither saves nor imports into a read-only workflow, and says why (WF55)", async () => {
+    const user = userEvent.setup()
+    const { store } = renderTopbar("edit", undefined, false, {
+      ...buildWorkflow(),
+      readOnly: true,
+    })
+    await user.click(screen.getByTestId("mobile-editor-menu"))
+    await user.click(await screen.findByText("import"))
+    expect(toastInfo).toHaveBeenCalledWith("readOnlySave")
+
+    fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, {
+      target: { files: [new File(['{"nodes":[],"edges":[]}'], "workflow.json")] },
+    })
+    await waitFor(() => expect(toastError).toHaveBeenCalled())
+    expect(toastSuccess).not.toHaveBeenCalled()
+    expect(store.getState().nodes).toHaveLength(1)
   })
 
   it("shows the workflow name and a saved badge when clean", () => {

@@ -95,11 +95,19 @@ describe("DataTabs", () => {
       workflowSnapshot: {} as VisualWorkflow,
     })
     await getDb().workflowRunEvents.bulkPut([
-      { id: "evt_s", runId: "run_live", ts: 11, type: "step_started", stepId: "n_b" },
+      {
+        id: "evt_s",
+        runId: "run_live",
+        ts: 11,
+        sequence: 1,
+        type: "step_started",
+        stepId: "n_b",
+      },
       {
         id: "evt_c",
         runId: "run_live",
         ts: 12,
+        sequence: 2,
         type: "step_stream",
         stepId: "n_b",
         payload: { delta: "stream so far", seq: 0 },

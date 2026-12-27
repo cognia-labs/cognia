@@ -17,7 +17,7 @@
 import type { WorkflowTriggerProjectionResult } from "@/lib/workflow/runtime/reconcile-trigger-registrations"
 import { WORKFLOW_RUNNER_TOOL_NAME } from "./runner-tool"
 import {
-  promoteWorkflowStagingToProductionLifecycle,
+  promoteWorkflowVersionLifecycle,
   publishWorkflowLifecycle,
   publishWorkflowToStagingLifecycle,
   rollbackWorkflowLifecycle,
@@ -25,9 +25,10 @@ import {
   unpublishWorkflowLifecycle,
   workflowSkillCanonicalId,
   type DraftRevisionStep,
-  type PromoteStagingToProductionOptions,
-  type PromoteStagingToProductionResult,
+  type PromoteWorkflowVersionOptions,
+  type PromoteWorkflowVersionResult,
   type PublishOptions,
+  type PublishToProductionOptions,
   type PublishWorkflowResult,
   type PublishWorkflowToStagingResult,
 } from "./publication-lifecycle"
@@ -36,7 +37,7 @@ export { WORKFLOW_RUNNER_TOOL_NAME }
 export { toolNameForWorkflow, workflowSkillCanonicalId }
 export type PublishResult = PublishWorkflowResult
 export type PublishToStagingResult = PublishWorkflowToStagingResult
-export type PromoteToProductionResult = PromoteStagingToProductionResult
+export type PromoteToProductionResult = PromoteWorkflowVersionResult
 
 /** A publication change that is committed, and what came of registering its triggers. */
 export type WithTriggerRegistration<T> = T & {
@@ -54,7 +55,7 @@ export type WithTriggerRegistration<T> = T & {
 export async function publishWorkflow(
   workflowId: string,
   at: number,
-  options: PublishOptions = {}
+  options: PublishToProductionOptions = {}
 ): Promise<WithTriggerRegistration<PublishResult>> {
   return withTriggers(workflowId, await publishWorkflowLifecycle(workflowId, at, options))
 }
@@ -101,19 +102,16 @@ export async function publishWorkflowToStaging(
   return publishWorkflowToStagingLifecycle(workflowId, at, options)
 }
 
-/** Verify preflight gates on `staging` and atomically promote its version to `production`. */
-export async function promoteWorkflowStagingToProduction(
+/** Check a version against the promotion gate and put it into `production`. */
+export async function promoteWorkflowVersion(
   workflowId: string,
   at: number,
-  options: PromoteStagingToProductionOptions = {}
+  options: PromoteWorkflowVersionOptions = {}
 ): Promise<WithTriggerRegistration<PromoteToProductionResult>> {
-  return withTriggers(
-    workflowId,
-    await promoteWorkflowStagingToProductionLifecycle(workflowId, at, options)
-  )
+  return withTriggers(workflowId, await promoteWorkflowVersionLifecycle(workflowId, at, options))
 }
 
-/** Roll the production deployment pointer back to an existing version. */
+/** Point production back at a version it has selected before. */
 export async function rollbackWorkflow(
   workflowId: string,
   versionId: string,

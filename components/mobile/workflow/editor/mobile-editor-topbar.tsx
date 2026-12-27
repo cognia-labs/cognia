@@ -107,13 +107,15 @@ export function MobileEditorTopbar({
 }: MobileEditorTopbarProps) {
   const t = useTranslations("mobile.workflow.editor")
   const tWorkbench = useTranslations("contextWorkbench")
+  const tPlaybook = useTranslations("workflows.playbook")
 
-  const { id, name, dirty, snapToGrid } = store(
+  const { id, name, dirty, snapToGrid, readOnly } = store(
     useShallow((s: EditorState) => ({
       id: s.baseWorkflow.id,
       name: s.baseWorkflow.name,
       dirty: s.dirty,
       snapToGrid: s.snapToGrid,
+      readOnly: s.baseWorkflow.readOnly === true,
     }))
   )
 
@@ -136,6 +138,10 @@ export function MobileEditorTopbar({
 
   const handleSave = useCallback(async () => {
     if (saving) return
+    if (readOnly) {
+      toast.info(tPlaybook("readOnlySave"))
+      return
+    }
     setSaving(true)
     try {
       const { issueCount, publicationInvalidated, triggerRegistration, hostWrite } =
@@ -159,7 +165,7 @@ export function MobileEditorTopbar({
     } finally {
       setSaving(false)
     }
-  }, [saving, store, t])
+  }, [saving, readOnly, store, t, tPlaybook])
 
   const handleUndo = useCallback(() => store.temporal.getState().undo(), [store])
   const handleRedo = useCallback(() => store.temporal.getState().redo(), [store])
@@ -188,7 +194,10 @@ export function MobileEditorTopbar({
     toast.success(t("exported"))
   }, [store, t])
 
-  const handleImportClick = useCallback(() => importInputRef.current?.click(), [])
+  const handleImportClick = useCallback(() => {
+    if (readOnly) toast.info(tPlaybook("readOnlySave"))
+    else importInputRef.current?.click()
+  }, [readOnly, tPlaybook])
   const handleImportFile = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0]

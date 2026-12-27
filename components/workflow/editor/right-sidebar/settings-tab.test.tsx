@@ -220,6 +220,8 @@ describe("SettingsTab", () => {
           addedAt: 1,
           connectionState: "ready",
           config: { baseUrl: "https://cloud.example", deviceId: "device-1" },
+          // Only a Host that answered recently can be picked.
+          featureManifestAt: Date.now(),
           featureManifest: {
             schemaVersion: 2,
             hostBuildId: "build-1",

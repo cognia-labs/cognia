@@ -82,6 +82,15 @@ describe("workflowToReactFlow → reactFlowToWorkflow round-trip", () => {
     })
   })
 
+  it("carries fields a plugin keeps on its node through the round-trip (WF54)", () => {
+    const wf = sample()
+    wf.nodes[0]!.data["acme.layout"] = { compact: true }
+    const { nodes, edges, viewport } = workflowToReactFlow(wf)
+    const [saved] = reactFlowToWorkflow(wf, nodes, edges, viewport).nodes
+    expect(saved!.data).toEqual(wf.nodes[0]!.data)
+    expect(saved!.data).not.toHaveProperty("kind")
+  })
+
   it("flattens kind + typeVersion into node data so the renderer can dispatch on them", () => {
     const converted = workflowToReactFlow(sample())
     expect(converted.nodes[0].data.kind).toBe("trigger.manual")

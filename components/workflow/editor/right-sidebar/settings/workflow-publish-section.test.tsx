@@ -46,6 +46,7 @@ const publishWorkflowToStaging = jest.fn()
 const registerDeployedTriggers = jest.fn()
 const unpublishWorkflow = jest.fn()
 const rollbackWorkflow = jest.fn()
+const promoteWorkflowVersion = jest.fn()
 const getWorkflowDeployment = jest.fn()
 const listWorkflowVersions = jest.fn()
 const getWorkflowVersionDetails = jest.fn()
@@ -58,6 +59,7 @@ jest.mock("@/lib/workflow/publish/publish-workflow", () => ({
   registerDeployedTriggers: (...a: unknown[]) => registerDeployedTriggers(...a),
   unpublishWorkflow: (...a: unknown[]) => unpublishWorkflow(...a),
   rollbackWorkflow: (...a: unknown[]) => rollbackWorkflow(...a),
+  promoteWorkflowVersion: (...a: unknown[]) => promoteWorkflowVersion(...a),
 }))
 jest.mock("@/lib/db/workflow-deployments", () => ({
   getWorkflowDeployment: (...a: unknown[]) => getWorkflowDeployment(...a),
@@ -113,6 +115,7 @@ beforeEach(() => {
   registerDeployedTriggers.mockReset()
   unpublishWorkflow.mockReset()
   rollbackWorkflow.mockReset()
+  promoteWorkflowVersion.mockReset()
   getWorkflowDeployment.mockResolvedValue(undefined)
   listWorkflowVersions.mockResolvedValue([])
   getWorkflowVersionDetails.mockReset()
@@ -225,6 +228,7 @@ describe("WorkflowPublishSection", () => {
       id: "deployment_1",
       workflowId: "wf1",
       versionId: "version_2",
+      previousVersionIds: ["version_1"],
       revision: 4,
       status: "active",
     })
@@ -248,6 +252,40 @@ describe("WorkflowPublishSection", () => {
     await waitFor(() =>
       expect(rollbackWorkflow).toHaveBeenCalledWith("wf1", "version_1", expect.any(Number))
     )
+  })
+
+  it("promotes a version that never was in production, held to the gate on screen (WF45–WF47)", async () => {
+    getWorkflowDeployment.mockImplementation(async (_id: string, environment: string) =>
+      environment === "production"
+        ? { id: "d", workflowId: "wf1", versionId: "version_2", revision: 4, status: "active" }
+        : undefined
+    )
+    listWorkflowVersions.mockResolvedValue([
+      { id: "version_1", workflowId: "wf1", sequence: 1, createdAt: 1 },
+      { id: "version_2", workflowId: "wf1", sequence: 2, createdAt: 2 },
+    ])
+    promoteWorkflowVersion.mockResolvedValue({ toolName: "wf_demo", workflowInterface: {} })
+    const saveDraft = jest.fn(async () => ({ editedDuringSave: false, workflow: saved(9) }))
+    wrap(
+      <PublishSection
+        workflowId="wf1"
+        published={{ at: 1, toolName: "wf_demo" }}
+        dirty
+        savedAt={3}
+        saveDraft={saveDraft}
+        promotionGate={{ requireCredentialsReady: true }}
+        onPublicationChange={() => undefined}
+      />
+    )
+    expect(screen.queryByText("Roll back")).not.toBeInTheDocument()
+    fireEvent.click(await screen.findByText("Publish this version"))
+    await waitFor(() =>
+      expect(promoteWorkflowVersion).toHaveBeenCalledWith("wf1", expect.any(Number), {
+        versionId: "version_1",
+        expectedUpdatedAt: 9,
+      })
+    )
+    expect(rollbackWorkflow).not.toHaveBeenCalled()
   })
 
   it("filters versions, shows immutable details, and restores the selected draft", async () => {
@@ -387,7 +425,7 @@ describe("WorkflowPublishSection", () => {
     )
     fireEvent.click(screen.getByTestId("workflow-publish-button"))
     expect(await screen.findByTestId("workflow-publish-conflict")).toHaveTextContent(
-      "nothing was published"
+      "nothing was changed"
     )
     fireEvent.click(screen.getByText("Reload latest"))
     expect(onReload).toHaveBeenCalledWith(latest)

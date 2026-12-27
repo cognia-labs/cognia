@@ -1,6 +1,7 @@
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { getDb } from "@/lib/db/schema"
 import { getWorkflow } from "@/lib/db/workflows"
+import { workflowContentOf } from "@/lib/workflow/definition/content"
 import { updateWorkflowWithPublication } from "@/lib/workflow/publish/publication-lifecycle"
 import type {
   WorkflowDependencyLock,
@@ -132,32 +133,42 @@ export async function getWorkflowVersionDetails(
   }
 }
 
-/** Copy a historical graph into the draft. The production pointer is preserved. */
+/**
+ * Make the draft what a version was. What the draft has and the version had not
+ * goes too. The row keeps its identity, its place in the library, its test pins
+ * (a version holds none) and the promotion gate, which guards production rather
+ * than describe the workflow. The production pointer is preserved.
+ *
+ * `expectedUpdatedAt` is the draft revision the caller agreed to replace; a
+ * draft saved elsewhere since is refused with `WorkflowSaveConflictError`.
+ */
 export async function restoreWorkflowVersionToDraft(
   workflowId: string,
   versionId: string,
-  at = Date.now()
+  at = Date.now(),
+  { expectedUpdatedAt }: { expectedUpdatedAt?: number } = {}
 ): Promise<VisualWorkflow> {
   const [version, current] = await Promise.all([
     ownedVersion(workflowId, versionId),
     getWorkflow(workflowId),
   ])
   if (!current) throw new Error(`Workflow ${workflowId} not found`)
-  const restored: VisualWorkflow = {
-    ...cloneSerializable(version.definition),
-    id: current.id,
-    schemaVersion: 2,
-    createdAt: current.createdAt,
-    updatedAt: at,
-    isBuiltIn: current.isBuiltIn,
-    interface: current.interface,
-    published: current.published,
-  }
-  const result = await updateWorkflowWithPublication(workflowId, restored, at)
+  const content = workflowContentOf(cloneSerializable(version.definition))
+  const result = await updateWorkflowWithPublication(
+    workflowId,
+    {
+      ...content,
+      pinData: current.pinData,
+      settings: { ...content.settings, promotionGate: current.settings.promotionGate },
+    },
+    at,
+    { expectedUpdatedAt: expectedUpdatedAt ?? current.updatedAt, monotonic: true }
+  )
   if (!result) throw new Error(`Workflow ${workflowId} not found`)
   return result.workflow
 }
 
+/** An archive of one version. The workflow importers read the definition in it. */
 export async function exportWorkflowVersion(
   workflowId: string,
   versionId: string,

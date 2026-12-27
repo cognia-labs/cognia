@@ -42,6 +42,8 @@ export interface WorkflowDeployment {
   workflowId: string
   environment: WorkflowEnvironment
   versionId: string
+  /** Versions this pointer selected before, oldest first; those it may go back to. */
+  previousVersionIds?: string[]
   revision: number
   status: "active" | "disabled"
   createdAt: number

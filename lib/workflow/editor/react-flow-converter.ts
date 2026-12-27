@@ -132,20 +132,9 @@ export function reactFlowToWorkflow(
       type: kind,
       typeVersion,
       position: { x: n.position.x, y: n.position.y },
-      data: {
-        label: data.label,
-        params: data.params,
-        notes: data.notes,
-        credentialRefs: data.credentialRefs,
-        disabled: data.disabled,
-        authoredBy: data.authoredBy,
-        // Per-node error handling — this reconstruction is field-by-field,
-        // so every persisted data field MUST be carried explicitly or the
-        // editor's save path silently drops it.
-        errorHandling: data.errorHandling,
-        // Canvas lock — likewise carried explicitly through the rebuild.
-        locked: data.locked,
-      },
+      // Whatever the node carries, plugin-owned fields included: `kind` and
+      // `typeVersion` are the only two the canvas adds.
+      data,
       width: typeof n.width === "number" ? n.width : undefined,
       height: typeof n.height === "number" ? n.height : undefined,
     }
