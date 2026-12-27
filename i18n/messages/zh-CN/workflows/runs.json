@@ -84,7 +84,6 @@
     "reason": "{code}：{error}",
     "remoteRun": "运行 {runId}",
     "status": {
-      "awaiting-result": "等待结果",
       "cancelled": "已取消",
       "deadletter": "已放弃",
       "failed": "失败",

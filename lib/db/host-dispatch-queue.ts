@@ -34,7 +34,7 @@ const TERMINAL_HOST_DISPATCH_STATUSES = new Set<HostDispatchStatus>([
   "deadletter",
 ])
 
-function isTerminalHostDispatchStatus(status: HostDispatchStatus): boolean {
+export function isTerminalHostDispatchStatus(status: HostDispatchStatus): boolean {
   return TERMINAL_HOST_DISPATCH_STATUSES.has(status)
 }
 
@@ -330,25 +330,15 @@ export async function recoverStrandedHostDispatch(
 ): Promise<number> {
   const db = getDb()
   return db.transaction("rw", db.hostDispatchQueue, async () => {
-    const [expiredClaims, legacyAwaitingResults] = await Promise.all([
-      db.hostDispatchQueue
-        .where("[accountId+status]")
-        .equals([accountId, "inflight"])
-        .filter(
-          (row) =>
-            (!jobId || row.id === jobId) &&
-            (row.leaseExpiresAt === undefined || row.leaseExpiresAt <= now)
-        )
-        .toArray(),
-      // Versions that persisted `awaiting-result` had no redelivery wake. Move
-      // those rows back into the safe, receipt-deduplicated delivery loop.
-      db.hostDispatchQueue
-        .where("[accountId+status]")
-        .equals([accountId, "awaiting-result"])
-        .filter((row) => !jobId || row.id === jobId)
-        .toArray(),
-    ])
-    const stranded = [...expiredClaims, ...legacyAwaitingResults]
+    const stranded = await db.hostDispatchQueue
+      .where("[accountId+status]")
+      .equals([accountId, "inflight"])
+      .filter(
+        (row) =>
+          (!jobId || row.id === jobId) &&
+          (row.leaseExpiresAt === undefined || row.leaseExpiresAt <= now)
+      )
+      .toArray()
     if (stranded.length === 0) return 0
     await db.hostDispatchQueue.bulkPut(
       stranded.map((row) => ({
@@ -459,11 +449,6 @@ export async function recordHostDispatchRemoteRun(
     if (!row || row.remoteRunId === remoteRunId) return
     await db.hostDispatchQueue.update(id, { remoteRunId, updatedAt: now })
   })
-}
-
-/** Read a complete result; retain it until the owning workflow journal settles. */
-export async function consumeHostDispatchResult(id: string): Promise<string | undefined> {
-  return (await getDb().hostDispatchQueue.get(id))?.resultJson
 }
 
 export async function listHostDispatchForRun(runId: string): Promise<HostDispatchJobRow[]> {

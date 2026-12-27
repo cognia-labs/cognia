@@ -36,7 +36,6 @@ import { useDeviceRelativeTime } from "../device-visuals"
 const STATUS_TONE: Record<HostDispatchStatus, string> = {
   pending: "text-muted-foreground",
   inflight: "text-primary",
-  "awaiting-result": "text-primary",
   succeeded: "text-emerald-600 dark:text-emerald-400",
   failed: "text-destructive",
   cancelled: "text-muted-foreground",

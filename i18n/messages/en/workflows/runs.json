@@ -84,7 +84,6 @@
     "reason": "{code}: {error}",
     "remoteRun": "run {runId}",
     "status": {
-      "awaiting-result": "Awaiting result",
       "cancelled": "Cancelled",
       "deadletter": "Gave up",
       "failed": "Failed",

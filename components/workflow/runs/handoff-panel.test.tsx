@@ -42,7 +42,6 @@ const messages = {
         status: {
           pending: "Queued",
           inflight: "Sending",
-          "awaiting-result": "Awaiting result",
           succeeded: "Handed off",
           failed: "Failed",
           cancelled: "Cancelled",

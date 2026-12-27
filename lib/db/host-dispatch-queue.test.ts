@@ -18,7 +18,6 @@ import {
   recordHostDispatchRemoteRun,
   recoverStrandedHostDispatch,
   storeHostDispatchResultChunk,
-  consumeHostDispatchResult,
   HOST_DISPATCH_LEASE_MS,
   HOST_DISPATCH_RESULT_REDELIVERY_MS,
   terminateHostDispatch,
@@ -160,30 +159,19 @@ describe("hostDispatchQueue", () => {
     ).resolves.toHaveLength(1)
   })
 
-  it("recovers legacy awaiting-result rows into receipt-deduplicated delivery", async () => {
-    const row = await enqueueHostDispatch(input({ id: "rst-legacy-await" }))
-    await getDb().hostDispatchQueue.update(row.id, { status: "awaiting-result" })
-
-    await expect(recoverStrandedHostDispatch("local_acct_a", NOW + 1)).resolves.toBe(1)
-    await expect(claimDueHostDispatch("local_acct_a", NOW + 1)).resolves.toHaveLength(1)
-  })
-
-  it("leaves unrelated legacy awaiting-result rows untouched for a job-scoped runner", async () => {
+  it("leaves another request's stranded claim alone for a job-scoped runner", async () => {
     const target = await enqueueHostDispatch(input({ id: "rst-target", idempotencyKey: "target" }))
     const unrelated = await enqueueHostDispatch(
       input({ id: "rst-unrelated", idempotencyKey: "unrelated" })
     )
-    await getDb().hostDispatchQueue.bulkUpdate([
-      { key: target.id, changes: { status: "awaiting-result" } },
-      { key: unrelated.id, changes: { status: "awaiting-result" } },
-    ])
+    await claimDueHostDispatch("local_acct_a", NOW, 2, "crashed", 1)
 
     await expect(recoverStrandedHostDispatch("local_acct_a", NOW + 1, target.id)).resolves.toBe(1)
     await expect(getDb().hostDispatchQueue.get(target.id)).resolves.toMatchObject({
       status: "pending",
     })
     await expect(getDb().hostDispatchQueue.get(unrelated.id)).resolves.toMatchObject({
-      status: "awaiting-result",
+      status: "inflight",
     })
   })
 
@@ -214,8 +202,10 @@ describe("hostDispatchQueue", () => {
         chunk: "{",
       })
     ).resolves.toEqual({ ok: true, complete: true })
-    await expect(consumeHostDispatchResult("rst-result")).resolves.toBe("{secret}")
-    await expect(consumeHostDispatchResult("rst-result")).resolves.toBe("{secret}")
+    await expect(getDb().hostDispatchQueue.get("rst-result")).resolves.toMatchObject({
+      status: "succeeded",
+      resultJson: "{secret}",
+    })
     await expect(
       storeHostDispatchResultChunk("phone-7", {
         requestId: "rst-result",

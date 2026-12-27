@@ -8,7 +8,6 @@ import type { HostDispatchStatus, PlacementDimensionCounts } from "./activity-ty
 const ALL_STATUSES: readonly HostDispatchStatus[] = [
   "pending",
   "inflight",
-  "awaiting-result",
   "succeeded",
   "failed",
   "cancelled",

@@ -9,10 +9,10 @@ import {
   chunkRemoteStepResult,
   dispatchRemoteStep,
   resolveRemoteStep,
-  __resetRemoteStepBrokerForTesting,
   type RemoteStepRequest,
 } from "./remote-step-broker"
 import { HOST_DISPATCH_MAX_RESULT_CHARS } from "@/types/placement/host-dispatch"
+import { WorkflowLeaseLostError } from "./run-lease"
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { enqueueHostDispatch } from "@/lib/db/host-dispatch-queue"
 import {
@@ -61,7 +61,6 @@ beforeEach(async () => {
 }, 15_000)
 
 afterEach(() => {
-  __resetRemoteStepBrokerForTesting()
   __resetHostEventPublisherForTests()
 })
 
@@ -291,14 +290,101 @@ describe("dispatchRemoteStep / resolveRemoteStep", () => {
     await expect(promise).rejects.toThrow(/aborted/)
   })
 
-  it("honors a signal that was already aborted before dispatch", async () => {
-    const { deps } = makeDeps()
+  it("sends nothing for a run that was cancelled first (WF35)", async () => {
+    const { emit, deps } = makeDeps()
     const ac = new AbortController()
     ac.abort()
 
     await expect(
       dispatchRemoteStep({ ...baseInput, stepId: "n_preaborted", signal: ac.signal }, deps)
     ).rejects.toMatchObject({ code: "aborted", retryable: false })
+    expect(emit).not.toHaveBeenCalled()
+  })
+
+  it("sends nothing when the run is cancelled after the request was stored (WF35)", async () => {
+    const { emit, deps } = makeDeps()
+    const ac = new AbortController()
+    // The clock is read once before the row is stored and then right before the
+    // runner claims it.
+    const now = jest
+      .fn(() => 1_700_000_000_000)
+      .mockImplementationOnce(() => 1_700_000_000_000)
+      .mockImplementationOnce(() => {
+        ac.abort()
+        return 1_700_000_000_000
+      })
+    await expect(
+      dispatchRemoteStep(
+        { ...baseInput, stepId: "n_stored", signal: ac.signal },
+        { ...deps, now, accountId: "acct-stored" }
+      )
+    ).rejects.toMatchObject({ code: "aborted" })
+    expect(emit).not.toHaveBeenCalled()
+    await expect(getDb().hostDispatchQueue.toCollection().first()).resolves.toMatchObject({
+      status: "cancelled",
+      terminalCode: "aborted",
+    })
+  })
+
+  it("says that a device already asked may still carry the step out (WF35)", async () => {
+    const { frames, deps } = makeDeps()
+    const ac = new AbortController()
+    const promise = dispatchRemoteStep({ ...baseInput, stepId: "n_sent", signal: ac.signal }, deps)
+    const { requestId } = await waitForRequest(frames)
+    ac.abort()
+    await expect(promise).rejects.toThrow(/may already have reached the device/)
+    await expect(getDb().hostDispatchQueue.get(requestId)).resolves.toMatchObject({
+      status: "cancelled",
+      terminalCode: "aborted",
+    })
+  })
+
+  it("leaves the request to the executor that took the run over (WF36)", async () => {
+    const first = makeDeps()
+    const ac = new AbortController()
+    const input = { ...baseInput, stepId: "n_taken_over" }
+    const loser = dispatchRemoteStep({ ...input, signal: ac.signal }, first.deps)
+    const { requestId } = await waitForRequest(first.frames)
+    const lost = new WorkflowLeaseLostError()
+    ac.abort(lost)
+    await expect(loser).rejects.toBe(lost)
+
+    const second = makeDeps()
+    const winner = dispatchRemoteStep(input, second.deps)
+    await expect(
+      resolveRemoteStep("dev-7", chunkRemoteStepResult(requestId, { ok: true, output: 7 })[0])
+    ).resolves.toEqual({ ok: true, complete: true })
+    await expect(winner).resolves.toBe(7)
+    // The device was asked once: the second executor found the open request.
+    expect(second.emit).not.toHaveBeenCalled()
+  })
+
+  it("does not send for an executor that has already lost the run (WF36)", async () => {
+    const { emit, deps } = makeDeps()
+    const ac = new AbortController()
+    const lost = new WorkflowLeaseLostError()
+    ac.abort(lost)
+    await expect(
+      dispatchRemoteStep({ ...baseInput, stepId: "n_lost_first", signal: ac.signal }, deps)
+    ).rejects.toBe(lost)
+    expect(emit).not.toHaveBeenCalled()
+    await expect(getDb().hostDispatchQueue.count()).resolves.toBe(0)
+  })
+
+  it("reads a stored result however late the run comes back for it (WF37)", async () => {
+    const issued = 1_700_000_000_000
+    const input = { ...baseInput, stepId: "n_late" }
+    const { frames, emit, deps } = makeDeps()
+    const promise = dispatchRemoteStep(input, { ...deps, now: () => issued })
+    const { requestId } = await waitForRequest(frames)
+    await resolveRemoteStep("dev-7", chunkRemoteStepResult(requestId, { ok: true, output: 42 })[0])
+    await expect(promise).resolves.toBe(42)
+    const sent = emit.mock.calls.length
+
+    await expect(
+      dispatchRemoteStep(input, { ...deps, now: () => issued + input.timeoutMs + 1 })
+    ).resolves.toBe(42)
+    expect(emit).toHaveBeenCalledTimes(sent)
   })
 
   it("fails before delivery when the durable deadline already elapsed", async () => {

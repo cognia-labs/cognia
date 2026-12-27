@@ -18434,7 +18434,6 @@
       "placementHint": "Requirements are matched per dimension. A device that offers nothing in the dimension a caller asks for is reported as a capability mismatch rather than omitted.",
       "providesNothing": "This device offers nothing a placement decision can match, so it will never be selected automatically.",
       "status": {
-        "awaiting-result": "Awaiting result",
         "cancelled": "Cancelled",
         "deadletter": "Dead-lettered",
         "failed": "Failed",
@@ -82298,7 +82297,6 @@
         "reason": "{code}: {error}",
         "remoteRun": "run {runId}",
         "status": {
-          "awaiting-result": "Awaiting result",
           "cancelled": "Cancelled",
           "deadletter": "Gave up",
           "failed": "Failed",

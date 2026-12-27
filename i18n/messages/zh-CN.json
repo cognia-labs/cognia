@@ -18434,7 +18434,6 @@
       "placementHint": "需求按维度匹配。在调用方所要求的维度上什么都不提供的设备，会被报告为能力不匹配，而不是被悄悄略过。",
       "providesNothing": "该设备没有可供放置决策匹配的内容，因此永远不会被自动选中。",
       "status": {
-        "awaiting-result": "等待结果",
         "cancelled": "已取消",
         "deadletter": "已进死信",
         "failed": "已失败",
@@ -82298,7 +82297,6 @@
         "reason": "{code}：{error}",
         "remoteRun": "运行 {runId}",
         "status": {
-          "awaiting-result": "等待结果",
           "cancelled": "已取消",
           "deadletter": "已放弃",
           "failed": "失败",

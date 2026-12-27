@@ -6,17 +6,23 @@ import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { getHostEventPublisher } from "@/lib/companion/host-event-publisher"
 import {
   cancelHostDispatch,
-  consumeHostDispatchResult,
   enqueueHostDispatch,
+  isTerminalHostDispatchStatus,
   storeHostDispatchResultChunk,
   type HostDispatchResultChunk,
 } from "@/lib/db/host-dispatch-queue"
 import { getDb } from "@/lib/db/schema"
+import { HostDispatchDeliveryError } from "@/lib/placement/host-dispatch-delivery"
 import { createHostDispatchRunner } from "@/lib/placement/host-dispatch-runner"
 import { isTauri } from "@/lib/platform/detect"
-import { HOST_DISPATCH_MAX_RESULT_CHARS } from "@/types/placement/host-dispatch"
+import { setDeadlineTimer } from "@/lib/utils/long-timer"
+import {
+  HOST_DISPATCH_MAX_RESULT_CHARS,
+  type HostDispatchJobRow,
+} from "@/types/placement/host-dispatch"
 import { createMobileStepHostDelivery } from "./mobile-step-delivery"
 import { emitCompanionEvent } from "./companion-run-events"
+import { isLeaseLostError } from "./run-lease"
 import {
   RESULT_CHUNK_CHARS,
   type RemoteStepRequest,
@@ -72,6 +78,41 @@ function resultError(result: Extract<RemoteStepResult, { ok: false }>): RemoteSt
   return new RemoteStepExecutionError(code, retryable, result.message)
 }
 
+/** What the run log says about a request that ended without a device result. */
+function endedError(row: HostDispatchJobRow): RemoteStepExecutionError {
+  const code = row.terminalCode ?? (row.status === "deadletter" ? "dispatch_failed" : row.status)
+  // A claim is the last thing the Host does before it sends.
+  const mayRun =
+    code === "aborted" && row.leaseEpoch !== undefined
+      ? "; it may already have reached the device, which can still carry it out"
+      : ""
+  return new RemoteStepExecutionError(
+    code,
+    code === "dispatch_failed" || code === "timeout",
+    row.lastError ??
+      (code === "timeout"
+        ? "remote step timed out on device"
+        : `remote step ${code.replaceAll("_", " ")}${mayRun}`)
+  )
+}
+
+function parseResult(json: string | undefined): RemoteStepResult {
+  try {
+    const result = JSON.parse(json ?? "") as RemoteStepResult
+    if (typeof result.ok === "boolean") return result
+  } catch {
+    // Reported below, like any other shape this Host cannot read.
+  }
+  throw new RemoteStepExecutionError("malformed", false, "remote step result was malformed")
+}
+
+/**
+ * Follow the request's durable row to its end.
+ *
+ * The row is the only authority on how the request ended. The deadline and a
+ * cancelled run ask it to end; a result the device had stored by then stands,
+ * whoever reads it and however late.
+ */
 async function waitForDurableResult(
   requestId: string,
   timeoutAt: number,
@@ -80,72 +121,41 @@ async function waitForDurableResult(
 ): Promise<RemoteStepResult> {
   return new Promise((resolve, reject) => {
     let settled = false
-    const finish = (callback: () => void) => {
+    const finish = (settle: () => void) => {
       if (settled) return
       settled = true
-      clearTimeout(timer)
-      subscription?.unsubscribe()
+      cancelDeadline()
+      subscription.unsubscribe()
       signal?.removeEventListener("abort", onAbort)
-      callback()
+      try {
+        settle()
+      } catch (error) {
+        reject(error)
+      }
     }
+    const fail = (error: unknown) => finish(() => reject(error))
+    const end = (code: string) => void cancelHostDispatch(requestId, code, now()).catch(fail)
     const onAbort = () => {
-      void cancelHostDispatch(requestId, "aborted", now())
-      finish(() => reject(new RemoteStepExecutionError("aborted", false, "remote step aborted")))
+      // Another executor drives the run now and waits on this same request.
+      if (isLeaseLostError(signal?.reason)) fail(signal.reason)
+      else end("aborted")
     }
-    const timer = setTimeout(
-      () => {
-        void cancelHostDispatch(requestId, "timeout", now())
-        finish(() =>
-          reject(new RemoteStepExecutionError("timeout", true, "remote step timed out on device"))
-        )
-      },
-      Math.max(0, timeoutAt - now())
-    )
 
     const subscription = Dexie.liveQuery(() => getDb().hostDispatchQueue.get(requestId)).subscribe({
       next(row) {
-        if (!row || settled) return
-        if (row.status === "succeeded") {
-          void consumeHostDispatchResult(requestId).then((json) => {
-            if (!json) return
-            try {
-              const result = JSON.parse(json) as RemoteStepResult
-              if (!result || typeof result !== "object" || typeof result.ok !== "boolean") {
-                throw new Error("not a RemoteStepResult")
-              }
-              finish(() => resolve(result))
-            } catch {
-              finish(() =>
-                reject(
-                  new RemoteStepExecutionError(
-                    "malformed",
-                    false,
-                    "remote step result was malformed"
-                  )
-                )
-              )
-            }
-          })
-          return
-        }
-        if (row.status === "failed" || row.status === "deadletter" || row.status === "cancelled") {
-          const code =
-            row.terminalCode ?? (row.status === "deadletter" ? "dispatch_failed" : row.status)
-          finish(() =>
-            reject(
-              new RemoteStepExecutionError(
-                code,
-                code === "dispatch_failed" || code === "timeout",
-                row.lastError ?? `remote step ${code}`
-              )
-            )
-          )
+        if (!row) {
+          fail(new RemoteStepExecutionError("dispatch_failed", false, "the request was deleted"))
+        } else if (row.status === "succeeded") {
+          finish(() => resolve(parseResult(row.resultJson)))
+        } else if (isTerminalHostDispatchStatus(row.status)) {
+          fail(endedError(row))
         }
       },
-      error(error) {
-        finish(() => reject(error instanceof Error ? error : new Error(String(error))))
-      },
+      error: fail,
     })
+    const cancelDeadline = setDeadlineTimer(Date.now() + Math.max(0, timeoutAt - now()), () =>
+      end("timeout")
+    )
     if (signal?.aborted) onAbort()
     else signal?.addEventListener("abort", onAbort, { once: true })
   })
@@ -166,8 +176,16 @@ export async function dispatchRemoteStep(
     )
   }
   const now = deps.now ?? Date.now
+  const { signal } = input
   const issuedAt = now()
   const requestId = stableRequestId(input)
+  const cancelled = () => signal?.aborted === true && !isLeaseLostError(signal.reason)
+  if (signal?.aborted) {
+    if (!cancelled()) throw signal.reason
+    // An executor before this one may have left the request open.
+    await cancelHostDispatch(requestId, "aborted", issuedAt)
+    throw new RemoteStepExecutionError("aborted", false, "remote step aborted before it was sent")
+  }
   const timeoutAt = issuedAt + input.timeoutMs
   const request: RemoteStepRequest = {
     requestId,
@@ -194,19 +212,24 @@ export async function dispatchRemoteStep(
     expiresAt: timeoutAt,
     now: issuedAt,
   })
-  if (now() >= job.expiresAt) {
-    await cancelHostDispatch(job.id, "timeout", now())
-    throw new RemoteStepExecutionError("timeout", true, "remote step deadline already expired")
-  }
+  const send = createMobileStepHostDelivery({ emit: deps.emit ?? emitCompanionEvent })
   const runner = createHostDispatchRunner({
     accountId,
     jobId: job.id,
     now,
-    deliver: createMobileStepHostDelivery({ emit: deps.emit ?? emitCompanionEvent }),
+    async deliver(claimed) {
+      if (!cancelled()) return send(claimed)
+      // Cancelled between the claim and the send. Ending the row first keeps
+      // the runner from reporting this as a failed delivery.
+      await cancelHostDispatch(claimed.id, "aborted", now())
+      throw new HostDispatchDeliveryError("aborted", false, "remote step aborted")
+    },
   })
   try {
-    await runner.kick()
-    const result = await waitForDurableResult(job.id, job.expiresAt, input.signal, now)
+    // Nothing is sent for a request that is over; the wait below ends its row,
+    // or reads the result that is already there.
+    if (!signal?.aborted && now() < job.expiresAt) await runner.kick()
+    const result = await waitForDurableResult(job.id, job.expiresAt, signal, now)
     if (!result.ok) throw resultError(result)
     return result.output
   } finally {
@@ -258,6 +281,3 @@ export function chunkRemoteStepResult(
     chunk: json.slice(seq * safeChunkChars, (seq + 1) * safeChunkChars),
   }))
 }
-
-/** Compatibility test seam; durable state is reset through the database. */
-export function __resetRemoteStepBrokerForTesting(): void {}

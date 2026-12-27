@@ -547,7 +547,6 @@
     "status": {
       "pending": "等待中",
       "inflight": "投递中",
-      "awaiting-result": "等待结果",
       "succeeded": "已成功",
       "failed": "已失败",
       "cancelled": "已取消",

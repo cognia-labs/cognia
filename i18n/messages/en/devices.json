@@ -547,7 +547,6 @@
     "status": {
       "pending": "Pending",
       "inflight": "In flight",
-      "awaiting-result": "Awaiting result",
       "succeeded": "Succeeded",
       "failed": "Failed",
       "cancelled": "Cancelled",

@@ -35,8 +35,6 @@ export type HostDispatchDomain =
 export type HostDispatchStatus =
   | "pending"
   | "inflight"
-  /** Delivery was acknowledged; the target still owes the durable result. */
-  | "awaiting-result"
   | "succeeded"
   | "failed"
   | "cancelled"

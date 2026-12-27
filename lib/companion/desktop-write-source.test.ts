@@ -1511,12 +1511,6 @@ describe("dispatchCommand: workflow Human Input", () => {
 })
 
 describe("dispatchCommand: workflow_step_result", () => {
-  afterEach(async () => {
-    const { __resetRemoteStepBrokerForTesting } =
-      await import("@/lib/workflow/runtime/remote-step-broker")
-    __resetRemoteStepBrokerForTesting()
-  })
-
   it("feeds chunks into the broker and resolves the pending dispatch", async () => {
     const { dispatchRemoteStep, chunkRemoteStepResult } =
       await import("@/lib/workflow/runtime/remote-step-broker")
