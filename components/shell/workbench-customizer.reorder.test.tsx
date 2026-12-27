@@ -40,6 +40,10 @@ import { WorkbenchCustomizer } from "./workbench-customizer"
 
 const saveMock = jest.fn(async (_patch?: { workbenchRail?: WorkbenchRailLayout }) => {})
 
+/** `save` as the store has it: a function edit gets the settings as stored. */
+const save = (input: unknown) =>
+  saveMock(typeof input === "function" ? input(useSettingsStore.getState().settings ?? {}) : input)
+
 const lastSaved = () =>
   saveMock.mock.calls[saveMock.mock.calls.length - 1]?.[0]?.workbenchRail as WorkbenchRailLayout
 
@@ -51,7 +55,7 @@ beforeEach(() => {
 function renderWith(layout: WorkbenchRailLayout) {
   useSettingsStore.setState({
     settings: { workbenchRail: layout } as never,
-    save: saveMock as never,
+    save: save as never,
   })
   return render(<WorkbenchCustomizer />)
 }

@@ -37,6 +37,11 @@ import {
   type BackgroundJobRecord,
   type BackgroundMonitorRecord,
 } from "@/lib/jobs/background-jobs"
+import {
+  isLiveProcessState,
+  type PersistentProcessRecord,
+} from "@/lib/plugin/persistent-processes/client"
+import { refreshPersistentProcesses } from "@/lib/plugin/persistent-processes/store"
 import { isTauri } from "@/lib/tauri"
 import {
   cancelSshExec,
@@ -46,9 +51,11 @@ import {
 } from "@/lib/terminal/ssh-exec-jobs"
 import { useSubagentRuntimeStore } from "@/stores/agent/subagent-runtime-store"
 import { useClientLiveQuery } from "@/hooks/data"
+import { usePersistentProcesses } from "@/hooks/plugins/use-persistent-processes"
 import { useDocumentHidden } from "@/hooks/use-document-hidden"
 import { ExecutionMonitorPanel } from "@/components/execution/execution-monitor-panel"
 import { useExecutionMonitor } from "@/components/execution/use-execution-monitor"
+import { PersistentProcessList } from "@/components/plugins/processes/persistent-process-list"
 import { StatusBadge } from "@/components/status-badge"
 import { BackgroundedRunControls } from "@/components/chat/message-parts/backgrounded-run-controls"
 import { Badge } from "@/components/ui/badge"
@@ -83,6 +90,12 @@ const EMPTY_RECORDS: BackgroundTaskJournalRecord[] = []
 const SUPERVISOR_POLL_OPEN_MS = 2_000
 /** …and with it shut, where the only consumer is the trigger's badge count. */
 const SUPERVISOR_POLL_CLOSED_MS = 30_000
+
+/**
+ * An ended persistent process keeps its row, because the next start gets its
+ * port back. The list shows why it ended for a day and then lets it go.
+ */
+const ENDED_PROCESS_SHOWN_MS = 24 * 60 * 60_000
 
 export interface JobCenterPanelProps {
   compact?: boolean
@@ -124,6 +137,17 @@ export function JobCenterPanel({
   // `!` lines run on lightweight SSH workspace hosts: this desktop's own
   // registry (`lib/terminal/ssh-exec-jobs.ts`), not the Host's supervisor.
   const [sshJobs, setSshJobs] = useState<SshExecJobRecord[]>([])
+  const persistentProcesses = usePersistentProcesses()
+  const processes = useMemo(
+    () =>
+      persistentProcesses.filter(
+        (record) =>
+          isLiveProcessState(record.state) ||
+          now - (record.endedAt ?? record.startedAt) < ENDED_PROCESS_SHOWN_MS
+      ),
+    [persistentProcesses, now]
+  )
+  const liveProcesses = processes.filter((record) => isLiveProcessState(record.state)).length
   // This panel lives in the status bar (and the mobile shell), so it is mounted
   // for the whole life of the app while its sheet is shut almost all of it.
   // Both timers below are scoped to that fact.
@@ -139,7 +163,8 @@ export function JobCenterPanel({
     records.some((record) => record.status === "running") ||
     jobs.some((job) => job.status === "running") ||
     sshJobs.some((job) => job.status === "running") ||
-    monitors.some((monitor) => monitor.status === "waiting")
+    monitors.some((monitor) => monitor.status === "waiting") ||
+    liveProcesses > 0
 
   // The elapsed read-outs only exist inside the sheet, move only while
   // something is live, and pause while the window is hidden.
@@ -163,9 +188,11 @@ export function JobCenterPanel({
       setJobs([])
       setMonitors([])
     }
-    // Only a desktop has an SSH job registry; its failure leaves the Host's
-    // rows alone.
+    // Only a desktop has an SSH job registry and persistent processes; their
+    // failure leaves the Host's rows alone.
     if (!isTauri()) return
+    // Changes arrive as events. A row that is gone does not.
+    void refreshPersistentProcesses().catch(() => undefined)
     try {
       const nextSshJobs = await listSshExecJobs()
       if (!signal?.aborted) setSshJobs(nextSshJobs)
@@ -207,8 +234,9 @@ export function JobCenterPanel({
     jobs.some((job) => job.status === "running") ||
     sshJobs.some((job) => job.status === "running") ||
     monitors.some((monitor) => monitor.status === "waiting") ||
+    liveProcesses > 0 ||
     history.some((record) => record.status === "interrupted")
-  const supervisorCount = jobs.length + sshJobs.length + monitors.length
+  const supervisorCount = jobs.length + sshJobs.length + monitors.length + liveProcesses
   const badgeCount = records.length + runningCount + supervisorCount
   const idle = badgeCount === 0
   useEffect(() => {
@@ -217,7 +245,8 @@ export function JobCenterPanel({
   const defaultTab =
     jobs.some((job) => job.status === "running") ||
     sshJobs.some((job) => job.status === "running") ||
-    monitors.some((monitor) => monitor.status === "waiting")
+    monitors.some((monitor) => monitor.status === "waiting") ||
+    liveProcesses > 0
       ? "supervisor"
       : runningCount > 0
         ? "running"
@@ -351,6 +380,7 @@ export function JobCenterPanel({
               jobs={jobs}
               sshJobs={sshJobs}
               monitors={monitors}
+              processes={processes}
               now={now}
               onChanged={refreshSupervisor}
             />
@@ -365,6 +395,7 @@ function SupervisorList({
   jobs,
   sshJobs,
   monitors,
+  processes,
   now,
   onChanged,
   resolveTaskNames = resolveScheduledTaskNames,
@@ -373,6 +404,8 @@ function SupervisorList({
   /** `!` lines on lightweight SSH workspace hosts, from this desktop's registry. */
   sshJobs: SshExecJobRecord[]
   monitors: BackgroundMonitorRecord[]
+  /** Long-lived processes that plugins run on this computer (ADR-0277). */
+  processes: readonly PersistentProcessRecord[]
   now: number
   onChanged: () => Promise<void>
   /** Injected in tests, so the suite needs no scheduler database. */
@@ -456,7 +489,7 @@ function SupervisorList({
       : t("duration.seconds", { seconds: elapsed.seconds })
   }
 
-  if (jobs.length === 0 && sshJobs.length === 0 && monitors.length === 0) {
+  if (jobs.length + sshJobs.length + monitors.length + processes.length === 0) {
     return (
       <div className="flex min-h-[22rem] p-4">
         <Empty className="min-h-0 border">
@@ -530,6 +563,7 @@ function SupervisorList({
   return (
     <ScrollArea className="h-[min(68vh,38rem)]">
       <div className="flex flex-col gap-4 p-4">
+        <PersistentProcessList records={processes} now={now} />
         {jobs.length > 0 ? (
           <section className="space-y-2" aria-label={t("supervisor.jobs")}>
             <h3 className="text-sm font-semibold">{t("supervisor.jobs")}</h3>

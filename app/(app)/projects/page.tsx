@@ -21,10 +21,14 @@ import RouteBody from "./route-body"
 import { Suspense } from "react"
 import { useSearchParams } from "next/navigation"
 
+import { useTrackerLink } from "@/hooks/issues/use-tracker-link"
+
 function ProjectsPageInner() {
   const params = useSearchParams()
   const initialSelectedId = params.get("id") ?? undefined
   const tab = params.get("tab") === "cycles" ? "cycles" : "projects"
+  // The row may be in another workspace, which this opens.
+  useTrackerLink(initialSelectedId ? { kind: "project", id: initialSelectedId } : undefined)
 
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col">

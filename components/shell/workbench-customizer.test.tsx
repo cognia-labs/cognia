@@ -24,10 +24,14 @@ const saveMock = jest.fn(
   async (_patch?: { workbenchRail?: WorkbenchRailLayout; workbenchRailPersistent?: boolean }) => {}
 )
 
+/** `save` as the store has it: a function edit gets the settings as stored. */
+const save = (input: unknown) =>
+  saveMock(typeof input === "function" ? input(useSettingsStore.getState().settings ?? {}) : input)
+
 function setLayout(layout?: Partial<WorkbenchRailLayout>, persistent?: boolean) {
   useSettingsStore.setState({
     settings: { workbenchRail: layout, workbenchRailPersistent: persistent } as never,
-    save: saveMock as never,
+    save: save as never,
   })
 }
 

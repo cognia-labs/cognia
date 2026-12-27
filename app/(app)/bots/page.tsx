@@ -5,6 +5,8 @@ import RouteBody from "./route-body"
 import { Suspense, useCallback } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 
+import { RUN_APPROVAL_PARAM } from "@/lib/execution/run-approval-tap"
+
 /**
  * `/bots`, the Bot control plane's console.
  *
@@ -14,7 +16,8 @@ import { useRouter, useSearchParams } from "next/navigation"
  * prerender unless a Suspense boundary lets it bail out to client rendering.
  *
  * `?install=1` opens the install sheet, the same hand-off shape `/devices`
- * uses for `?addHost=1`.
+ * uses for `?addHost=1`. `?approval=` names the approval a tapped notification
+ * was about.
  *
  * The compact branch is not a smaller console but an inverted one, exactly
  * like `/devices`: on a phone the Bot list IS the page and the detail
@@ -51,6 +54,7 @@ function BotsRoute() {
     onSelect: select,
     onDeselect: deselect,
     installParam: params.get("install"),
+    linkedApprovalId: params.get(RUN_APPROVAL_PARAM) || undefined,
   }
 
   return <RouteBody {...bodyProps} />

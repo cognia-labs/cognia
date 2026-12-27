@@ -100,6 +100,14 @@ jest.mock("sonner", () => ({
   },
 }))
 
+const refreshPersistentProcesses = jest.fn(async () => [])
+jest.mock("@/lib/plugin/persistent-processes/store", () => ({
+  ...jest.requireActual("@/lib/plugin/persistent-processes/store"),
+  refreshPersistentProcesses: () => refreshPersistentProcesses(),
+}))
+
+import { usePersistentProcessStore } from "@/lib/plugin/persistent-processes/store"
+import { processRecord } from "@/lib/plugin/persistent-processes/test-record"
 import { dismissTopmostOverlayOnBack } from "@/hooks/ui/use-back-dismiss"
 
 import { JobCenterPanel } from "./job-center-panel"
@@ -772,6 +780,10 @@ describe("polling is scoped to the sheet", () => {
     async (open) => {
       tauriDesktop = true
       const visibility = jest.spyOn(document, "visibilityState", "get").mockReturnValue("visible")
+      // jsdom does not derive one from the other, and the two timers read one each.
+      const hidden = jest
+        .spyOn(document, "hidden", "get")
+        .mockImplementation(() => document.visibilityState === "hidden")
       const { unmount } = render(<JobCenterPanel open={open} />)
       try {
         await act(async () => jest.advanceTimersByTimeAsync(0))
@@ -795,6 +807,7 @@ describe("polling is scoped to the sheet", () => {
         if (open) expect(screen.getByText(/^Elapsed:/).textContent).not.toBe(elapsed)
       } finally {
         unmount()
+        hidden.mockRestore()
         visibility.mockRestore()
       }
     }
@@ -888,4 +901,53 @@ it("waits for durable cancellation before showing a success toast", async () => 
   })
   expect(toastSuccess).not.toHaveBeenCalled()
   expect(toastError).toHaveBeenCalled()
+})
+
+describe("persistent processes of plugins", () => {
+  afterEach(() => {
+    usePersistentProcessStore.setState({ records: {} })
+    tauriDesktop = false
+  })
+  const put = (...records: ReturnType<typeof processRecord>[]) =>
+    usePersistentProcessStore.setState({
+      records: Object.fromEntries(records.map((record) => [record.instanceId, record])),
+    })
+
+  it("are counted while they run, and listed first", async () => {
+    const user = userEvent.setup()
+    useClientLiveQuery.mockReturnValue([])
+    put(processRecord({ startedAt: Date.now() - 5_000 }))
+    render(<JobCenterPanel />)
+    const trigger = screen.getByTestId("status-job-center")
+    expect(trigger).toHaveTextContent("1")
+    await user.click(trigger)
+    // A process that runs is what the user most likely came for.
+    expect(screen.getByRole("tab", { name: /Processes/ })).toHaveAttribute("data-state", "active")
+    expect(screen.getByRole("article", { name: "API" })).toBeInTheDocument()
+  })
+
+  it("stay for a day after their end, without a count", async () => {
+    const user = userEvent.setup()
+    useClientLiveQuery.mockReturnValue([])
+    const hour = 60 * 60_000
+    const ended = (instanceId: string, label: string, ago: number) =>
+      processRecord({ instanceId, label, state: "exited", endedAt: Date.now() - ago })
+    put(ended("i1", "Recent", hour), ended("i2", "Long ago", 25 * hour))
+    const idle = jest.fn()
+    render(<JobCenterPanel onIdleChange={idle} />)
+    expect(idle).toHaveBeenLastCalledWith(true)
+    await user.click(screen.getByTestId("status-job-center"))
+    await user.click(screen.getByRole("tab", { name: /Processes/ }))
+    expect(screen.getByRole("article", { name: "Recent" })).toBeInTheDocument()
+    expect(screen.queryByRole("article", { name: "Long ago" })).not.toBeInTheDocument()
+  })
+
+  it("are read again with the other rows on a desktop, because a removed one raises no event", async () => {
+    tauriDesktop = true
+    listSshExecJobs.mockResolvedValue([])
+    render(<JobCenterPanel />)
+    await waitFor(() => expect(listSshExecJobs).toHaveBeenCalled())
+    // Once when it was mounted, and once with the poll.
+    expect(refreshPersistentProcesses.mock.calls.length).toBeGreaterThanOrEqual(2)
+  })
 })

@@ -142,30 +142,41 @@ export function useWorkbenchRailLayout(projectId?: string | null): UseWorkbenchR
   const resolved = useMemo(() => resolveWorkbenchRailLayout(catalog, layout), [catalog, layout])
   const isDefault = useMemo(() => isDefaultWorkbenchRailLayout(layout), [layout])
 
+  // Every edit is derived from the layout as stored when the write runs, not
+  // from the rendered one: two quick edits would otherwise both start from the
+  // same snapshot, and the second would undo the first.
   const commit = useCallback(
-    (next: WorkbenchRailLayout) => {
-      if (projectId && isProjectScoped) {
-        // Write to the project-specific slot
-        const perProject = { ...(settings?.workbenchRailPerProject ?? {}), [projectId]: next }
-        return save({ workbenchRailPerProject: perProject })
-      }
-      return save({ workbenchRail: next })
-    },
-    [save, projectId, isProjectScoped, settings?.workbenchRailPerProject]
+    (mutate: (layout: WorkbenchRailLayout) => WorkbenchRailLayout) =>
+      save((current) => {
+        const perProject = current.workbenchRailPerProject ?? {}
+        const own = projectId ? perProject[projectId] : undefined
+        if (projectId && own) {
+          return {
+            workbenchRailPerProject: {
+              ...perProject,
+              [projectId]: mutate(workbenchRailLayoutOf(own)),
+            },
+          }
+        }
+        return { workbenchRail: mutate(workbenchRailLayoutOf(current.workbenchRail)) }
+      }),
+    [save, projectId]
   )
 
   const reorder = useCallback(
-    (nextIds: string[]) => {
-      const reordered = nextIds.filter((id) => validIds.has(id))
-      const untouched = layout.order.filter((id) => !validIds.has(id))
-      return commit({ ...layout, order: [...reordered, ...untouched] })
-    },
-    [commit, layout, validIds]
+    (nextIds: string[]) =>
+      commit((layout) => {
+        const reordered = nextIds.filter((id) => validIds.has(id))
+        const placed = new Set(reordered)
+        const untouched = layout.order.filter((id) => !placed.has(id))
+        return { ...layout, order: [...reordered, ...untouched] }
+      }),
+    [commit, validIds]
   )
 
   const hide = useCallback(
     (id: string) =>
-      commit({
+      commit((layout) => ({
         // Spread, don't rebuild. `WorkbenchRailLayout` carries a third field —
         // `groups` — and constructing a fresh object dropped it on every hide
         // while `show` below spread it and kept it. The asymmetry is harmless
@@ -175,24 +186,26 @@ export function useWorkbenchRailLayout(projectId?: string | null): UseWorkbenchR
         ...layout,
         order: layout.order.includes(id) ? layout.order : [...layout.order, id],
         hidden: layout.hidden.includes(id) ? layout.hidden : [...layout.hidden, id],
-      }),
-    [commit, layout]
+      })),
+    [commit]
   )
 
   const show = useCallback(
-    (id: string) => commit({ ...layout, hidden: layout.hidden.filter((h) => h !== id) }),
-    [commit, layout]
+    (id: string) =>
+      commit((layout) => ({ ...layout, hidden: layout.hidden.filter((h) => h !== id) })),
+    [commit]
   )
 
   const reset = useCallback(() => {
     if (projectId && isProjectScoped) {
       // Remove the project-specific override entirely, falling back to global
-      const perProject = { ...(settings?.workbenchRailPerProject ?? {}) }
-      delete perProject[projectId]
-      return save({ workbenchRailPerProject: perProject })
+      return save((current) => {
+        const { [projectId]: _own, ...rest } = current.workbenchRailPerProject ?? {}
+        return { workbenchRailPerProject: rest }
+      })
     }
-    return commit(DEFAULT_WORKBENCH_RAIL_LAYOUT)
-  }, [commit, projectId, isProjectScoped, settings?.workbenchRailPerProject, save])
+    return commit(() => DEFAULT_WORKBENCH_RAIL_LAYOUT)
+  }, [commit, projectId, isProjectScoped, save])
 
   return { catalog, layout, resolved, isDefault, isProjectScoped, reorder, hide, show, reset }
 }

@@ -49,11 +49,12 @@ describe("BotsPage", () => {
 
   it("swaps in the list-first mobile body on a compact viewport", () => {
     compact = true
-    searchParams = new URLSearchParams("bot=boti_1")
+    searchParams = new URLSearchParams("bot=boti_1&approval=b1")
     render(<BotsPage />)
     expect(screen.getByTestId("bots-mobile-stub")).toBeInTheDocument()
     expect(screen.queryByTestId("bot-console-stub")).not.toBeInTheDocument()
     expect(mobileProps.selectedId).toBe("boti_1")
+    expect(mobileProps.linkedApprovalId).toBe("b1")
   })
 
   it("writes ?bot= on select and drops the consumed ?install= param", () => {

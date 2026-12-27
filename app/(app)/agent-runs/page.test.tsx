@@ -12,11 +12,22 @@ let lastProps: Record<string, unknown> = {}
 jest.mock("@/components/agent-runs/agent-runs-panel", () => ({
   AgentRunsPanel: (props: Record<string, unknown>) => {
     lastProps = props
-    return <div data-testid="panel">panel</div>
+    return <div data-testid="panel">{props.notice as React.ReactNode}</div>
   },
 }))
 
+let mockPaired = false
+jest.mock("@/lib/workspace/project-writes", () => ({
+  useIsPairedWorkspaceClient: () => mockPaired,
+}))
+jest.mock("@/components/mobile/run-approvals/run-approvals-card", () => ({
+  RunApprovalsCard: ({ linkedId }: { linkedId?: string }) => (
+    <div data-testid="run-approvals-card-stub">{linkedId}</div>
+  ),
+}))
+
 beforeEach(() => {
+  mockPaired = false
   replace.mockReset()
   searchParams = new URLSearchParams()
   lastProps = {}
@@ -35,6 +46,18 @@ describe("AgentRunsPage", () => {
     expect(container.childElementCount).toBe(1)
     expect(container.firstElementChild).toBe(screen.getByTestId("panel"))
     expect(lastProps.highlightedFleetSessionId).toBe("f1")
+  })
+
+  it("answers the Host's approvals on a paired device, the tapped one named", () => {
+    mockPaired = true
+    searchParams = new URLSearchParams("approval=tool:r1")
+    render(<AgentRunsPage />)
+    expect(screen.getByTestId("run-approvals-card-stub")).toHaveTextContent("tool:r1")
+  })
+
+  it("leaves the approvals to the attention list where the runs are local", () => {
+    render(<AgentRunsPage />)
+    expect(screen.queryByTestId("run-approvals-card-stub")).toBeNull()
   })
 
   it("passes ?run= / ?kind= / ?status= through to the panel", () => {

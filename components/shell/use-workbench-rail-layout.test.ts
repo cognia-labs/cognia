@@ -20,14 +20,18 @@ import {
 
 const saveMock = jest.fn(async (_patch?: { workbenchRail?: WorkbenchRailLayout }) => {})
 
+/** `save` as the store has it: a function edit gets the settings as stored. */
+const save = (input: unknown) =>
+  saveMock(typeof input === "function" ? input(useSettingsStore.getState().settings ?? {}) : input)
+
 const setStored = (workbenchRail?: Partial<WorkbenchRailLayout>) =>
-  useSettingsStore.setState({ settings: { workbenchRail } as never, save: saveMock as never })
+  useSettingsStore.setState({ settings: { workbenchRail } as never, save: save as never })
 
 const lastSaved = () =>
   saveMock.mock.calls[saveMock.mock.calls.length - 1]?.[0]?.workbenchRail as WorkbenchRailLayout
 
 beforeEach(() => {
-  saveMock.mockClear()
+  saveMock.mockReset().mockResolvedValue(undefined)
   setStored(undefined)
 })
 
@@ -59,7 +63,7 @@ describe("useWorkbenchRailPersistent", () => {
   it("honours an explicit opt-in", () => {
     useSettingsStore.setState({
       settings: { workbenchRailPersistent: true } as never,
-      save: saveMock as never,
+      save: save as never,
     })
     const { result } = renderHook(() => useWorkbenchRailPersistent())
     expect(result.current).toBe(true)
@@ -68,7 +72,7 @@ describe("useWorkbenchRailPersistent", () => {
   it("honours an explicit opt-out", () => {
     useSettingsStore.setState({
       settings: { workbenchRailPersistent: false } as never,
-      save: saveMock as never,
+      save: save as never,
     })
     const { result } = renderHook(() => useWorkbenchRailPersistent())
     expect(result.current).toBe(false)
@@ -79,7 +83,7 @@ describe("useWorkbenchRailPersistent", () => {
     // boolean and must not re-render on every reorder of the rail.
     useSettingsStore.setState({
       settings: { workbenchRailPersistent: true, workbenchRail: { hidden: [] } } as never,
-      save: saveMock as never,
+      save: save as never,
     })
     let renders = 0
     const { result } = renderHook(() => {
@@ -93,7 +97,7 @@ describe("useWorkbenchRailPersistent", () => {
           workbenchRailPersistent: true,
           workbenchRail: { hidden: ["ai"] },
         } as never,
-        save: saveMock as never,
+        save: save as never,
       })
     })
     expect(result.current).toBe(true)
@@ -218,6 +222,25 @@ describe("useWorkbenchRailLayout — partial and repeat writes", () => {
     })
     expect(lastSaved().order).toEqual(["ai", "acme:custom"])
     expect(lastSaved().hidden).toEqual(["acme:custom"])
+  })
+
+  it("keeps the first of two quick edits", async () => {
+    setStored({ order: ["ai", "review", "workspace"], hidden: [] })
+    saveMock.mockImplementation(async (patch) => {
+      const current = useSettingsStore.getState().settings
+      useSettingsStore.setState({ settings: { ...current, ...patch } as never })
+    })
+    const { result } = renderHook(() => useWorkbenchRailLayout())
+    // Both edits come from one render, as two clicks in the same frame do.
+    const { hide, reorder } = result.current
+    await act(async () => {
+      await hide("review")
+      await reorder(["workspace", "ai"])
+    })
+    expect(lastSaved()).toMatchObject({
+      order: ["workspace", "ai", "review"],
+      hidden: ["review"],
+    })
   })
 
   it("hiding an already-hidden activity is idempotent", async () => {
