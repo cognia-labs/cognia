@@ -1,3 +1,4 @@
+/** @jest-environment jsdom */
 import { detectPlatform } from "@/lib/platform/detect"
 import { hasWebCompanionTarget } from "@/lib/platform/web-companion"
 import { useSettingsStore } from "@/stores/settings/settings-store"
@@ -9,10 +10,6 @@ import {
   useMobileRuntimeMode,
 } from "./standalone-mode"
 
-const mockRestartBindings = jest.fn().mockResolvedValue(undefined)
-jest.mock("@/lib/companion/mobile-host-binding-lifecycle", () => ({
-  restartMobileHostBindings: () => mockRestartBindings(),
-}))
 jest.mock("@/lib/platform/detect", () => ({ detectPlatform: jest.fn() }))
 jest.mock("@/lib/platform/web-companion", () => ({ hasWebCompanionTarget: jest.fn() }))
 jest.mock("@/stores/settings/settings-store", () => {
@@ -75,16 +72,16 @@ describe("setMobileRuntimeMode", () => {
         undefined,
         jest.fn(async () => void order.push("saved"))
       )
-      mockRestartBindings.mockImplementationOnce(async () => void order.push("bound"))
-      await setMobileRuntimeMode(mode)
+      const bind = () => void order.push("bound")
+      window.addEventListener("cognia:companion-config-changed", bind)
+      try {
+        await setMobileRuntimeMode(mode)
+      } finally {
+        window.removeEventListener("cognia:companion-config-changed", bind)
+      }
       expect(order).toEqual(["saved", "bound"])
     }
   )
-  it("keeps the choice when the Host cannot be bound", async () => {
-    withSettings(undefined)
-    mockRestartBindings.mockRejectedValueOnce(new Error("offline"))
-    await expect(setMobileRuntimeMode("paired")).resolves.toBeUndefined()
-  })
 })
 
 describe("isStandaloneChatMode", () => {
