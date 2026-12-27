@@ -18,18 +18,21 @@ const pair = {
   edges: [{ id: "a-b", sources: ["a"], targets: ["b"] }],
 }
 
+// The package types its worker module as a type only.
+const { Worker: InlineElkWorker } = elkWorker as unknown as {
+  Worker: new () => {
+    onmessage: (event: { data: unknown }) => void
+    postMessage(message: unknown): void
+  }
+}
+
 /** Answers like a browser worker that runs elkjs, or fails to load. */
 class FakeWorker extends EventTarget {
   static loads = true
   static started: FakeWorker[] = []
   terminated = false
   onmessage: ((event: { data: unknown }) => void) | null = null
-  private readonly inner = new (
-    InlineElkWorker as unknown as new () => {
-      onmessage: (event: { data: unknown }) => void
-      postMessage(message: unknown): void
-    }
-  )()
+  private readonly inner = new InlineElkWorker()
 
   constructor() {
     super()
