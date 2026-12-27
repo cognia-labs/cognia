@@ -524,6 +524,32 @@ test("only main local Rspack development uses on-demand compilation", () => {
   }
 })
 
+test("the Mistral browser bundle resolves LiveKit only in an async chunk", async (t) => {
+  const { webpack } = require("next/dist/compiled/webpack/webpack")
+  const root = mkdtempSync(join(tmpdir(), "cognia-mistral-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const stats = await new Promise((resolve, reject) => {
+    webpack(
+      {
+        mode: "production",
+        target: "web",
+        entry: require.resolve("@ai-sdk/mistral"),
+        output: { path: root, library: { type: "commonjs2" } },
+        optimization: { minimize: false, concatenateModules: false },
+        performance: false,
+      },
+      (error, result) => (error ? reject(error) : resolve(result))
+    )
+  })
+  assert.equal(stats.hasErrors(), false, stats.toString({ all: false, errors: true }))
+  assert.equal(stats.hasWarnings(), false, stats.toString({ all: false, warnings: true }))
+  const { chunks, modules } = stats.toJson({ all: false, chunks: true, modules: true, ids: true })
+  const liveKit = modules.filter((mod) => /[/\\]livekit-client[/\\]/.test(mod.nameForCondition))
+  const initial = new Set(chunks.filter((chunk) => chunk.initial).map((chunk) => chunk.id))
+  assert.ok(liveKit.some((mod) => mod.chunks.length > 0))
+  assert.ok(liveKit.every((mod) => mod.chunks.every((id) => !initial.has(id))))
+})
+
 test("bundled web dev dependencies expose the same exports as the production imports", async () => {
   for (const name of ["motion/react", "culori"]) {
     assert.deepEqual(Object.keys(require(name)).sort(), Object.keys(await import(name)).sort())

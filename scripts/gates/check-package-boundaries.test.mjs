@@ -10,6 +10,7 @@ import {
   findEvalUiBoundaryViolations,
   findPackageBoundaryViolations,
   findPackageManifestViolations,
+  findTypeForwarderViolations,
   findAgentHostBoundaryViolations,
 } from "./check-package-boundaries.mjs"
 
@@ -351,5 +352,62 @@ test("execution and review views cannot bypass their application service", (t) =
       .map(({ target }) => target)
       .sort(),
     ["lib/ai/eval/finalization.ts", "lib/ai/eval/orchestrator.ts"]
+  )
+})
+
+test("discovers new source packages and rejects sibling source paths and host aliases", (t) => {
+  const { root, write } = fixture(
+    t,
+    [
+      'import type { A } from "@host/host"',
+      'export * from "../../other/src/index"',
+      'export * from "@/packages/other/src/index"',
+      'export * from "@cognia/other"',
+    ].join("\n")
+  )
+  write("packages/native/package.json", "{}")
+  assert.deepEqual(
+    findPackageBoundaryViolations(root).map((v) => v.specifier),
+    ["@host/host", "../../other/src/index", "@/packages/other/src/index"]
+  )
+})
+
+test("checks package and third-party edges for every source package", (t) => {
+  const { root, write } = fixture(
+    t,
+    [
+      'import type { A } from "@scope/missing/types"',
+      'export * from "@cognia/other"',
+      'import("external/runtime")',
+      'import "node:path"',
+      'import "fs/promises"',
+      'import "./local"',
+      'import "@/lib/host"',
+      'import "installed/subpath"',
+    ].join("\n")
+  )
+  write(
+    "packages/example/package.json",
+    JSON.stringify({ name: "example", peerDependencies: { installed: "*" } })
+  )
+  write("packages/other/package.json", JSON.stringify({ name: "@cognia/other" }))
+  assert.deepEqual(
+    findPackageManifestViolations(root).map((v) => v.target),
+    ["@scope/missing", "@cognia/other", "external"]
+  )
+})
+
+test("keeps the root barrel and package-only star forwarders out of app types", (t) => {
+  const { root, write } = fixture(t, "")
+  write("types/index.ts", 'export * from "./mixed"')
+  write("types/duplicate.ts", 'export type * from "@cognia/other"')
+  write("types/mixed.ts", 'export * from "@cognia/other"\nexport interface HostOnly {}')
+  write("types/plugin/index.ts", 'export * from "@cognia/plugin-contract/types/plugin/index"')
+  write("types/selector.ts", 'export type { A } from "@cognia/other"')
+  assert.deepEqual(
+    findTypeForwarderViolations(root)
+      .map((v) => v.file)
+      .sort(),
+    ["types/duplicate.ts", "types/index.ts"]
   )
 })

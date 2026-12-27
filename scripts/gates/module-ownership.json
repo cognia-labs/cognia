@@ -64,7 +64,14 @@
       "api": ["lib/agent-trace/instrument.ts", "lib/agent-trace/trace-context.ts"]
     },
     "ai": {
-      "class": "kernel"
+      "class": "kernel",
+      "api": [
+        "components/shared/model-field.tsx",
+        "components/shared/model-select-panel.tsx",
+        "components/shared/model-select.tsx",
+        "hooks/ai/use-model-settings.ts",
+        "hooks/ai/use-provider-availability.ts"
+      ]
     },
     "ai-elements": {
       "class": "foundation"
@@ -134,6 +141,7 @@
         "lib/browser/open-url-request.ts",
         "lib/browser/passwords.ts",
         "lib/browser/protocol.ts",
+        "lib/browser/recording/protocol.ts",
         "lib/browser/recording/replayer.ts",
         "lib/browser/remote-chromium-engine.ts",
         "lib/browser/shared-local-browser.ts",
@@ -224,7 +232,9 @@
         "hooks/chat/use-docs-providers.ts",
         "hooks/chat/use-effective-cwd.ts",
         "hooks/chat/use-message-display.ts",
+        "hooks/chat/use-open-settings.ts",
         "hooks/chat/use-remote-doc-kept-copy-source.ts",
+        "hooks/chat/use-session-model-lanes.ts",
         "hooks/chat/use-session-resource-changes.ts",
         "hooks/chat/use-session-run-status-map.ts",
         "hooks/chat/use-session-tasks.ts",
@@ -840,11 +850,6 @@
       ],
       "note": "Provisional: the model-routing convergence analysis decides its split (ADR-0250 §14, not decided here)."
     },
-    "routing": {
-      "class": "module",
-      "note": "Provisional: folded into the model-routing convergence analysis.",
-      "api": ["lib/routing/plan-trace-attributes.ts"]
-    },
     "runtime": {
       "class": "foundation"
     },
@@ -886,7 +891,6 @@
         "components/settings/common/clamped-number-input.tsx",
         "components/settings/common/deferred-text-input.tsx",
         "components/settings/common/directory-field.tsx",
-        "components/settings/common/model-override-fields.tsx",
         "components/settings/common/number-row.tsx",
         "components/settings/common/optional-number-input.tsx",
         "components/settings/common/panel-transition.tsx",
@@ -1201,6 +1205,11 @@
       "prefix": "app/not-found.",
       "owner": "shell",
       "why": "The root not-found page picks a frame: the public one on the web, the application frame, loaded on demand, inside a native shell."
+    },
+    {
+      "prefix": "app/(app)/agent-runs/page.",
+      "owner": "shell",
+      "why": "The `/agent-runs` page puts the mobile shell's Host approvals card above the runs on a paired device, so the shell owns it."
     },
     {
       "prefix": "app/(app)/agents/page.",
@@ -1553,6 +1562,11 @@
       "why": "Split out of `skills` (analysis §11.1 skills)."
     },
     {
+      "prefix": "components/shared/model-",
+      "owner": "ai",
+      "why": "The one model field and its panel: they read the provider settings and sign-ins the AI kernel owns."
+    },
+    {
       "prefix": "lib/skills/recording/",
       "owner": "skill-recorder",
       "why": "Split out of `skills` (analysis §11.1 skills)."
@@ -1821,6 +1835,11 @@
       "prefix": "lib/boot/capabilities.",
       "owner": "runtime",
       "why": "The boot capability registry imports nothing: it records which runtime capabilities were requested and are ready, and every layer asks it to bring one up (the plugin runtime before a plugin tool, command or activation event runs). It sits in the foundation beside the typed topics so the kernel and modules reach it without importing the boot shell, which keeps the initializers that report readiness (ADR-0250 §14, slash-commands manifest)."
+    },
+    {
+      "prefix": "lib/accounts/pending-write-flush.",
+      "owner": "db",
+      "why": "The registry of writes an account switch waits for imports only the logger, and every layer registers with it: the settings row, the session bridges, the scheduler. It sits in the foundation beside the databases it protects, so `lib/db/settings.ts` holds a switch without importing the account layer."
     },
     {
       "prefix": "lib/ai/eval/artifact-crypto.",

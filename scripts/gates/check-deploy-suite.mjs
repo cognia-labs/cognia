@@ -32,9 +32,9 @@
  *      this repository's images.
  *   4. Every published host port in `docker-compose.yml` is interpolated, so
  *      an instance can remap it without editing the file.
- *   5. The compose project name, the runner ownership label
- *      (`COGNIA_DEPLOYMENT_ID`) and the T2 workspaces volume all derive from
- *      `COGNIA_INSTANCE`, and the volume name matches the env var the server
+ *   5. The runner ownership label
+ *      (`COGNIA_DEPLOYMENT_ID`) and the T2 workspaces volume derive from
+ *      the effective Compose project. The volume name matches the env var the server
  *      reads byte for byte.
  *   6. No GitHub workflow pins a pnpm version other than `packageManager`.
  *   7. No image reads first-party plugin source, so the build survives the
@@ -371,18 +371,19 @@ export function checkInstanceScoping({ baseText, t2Text }) {
     )
   }
 
+  const project = "${COMPOSE_PROJECT_NAME:?Compose project name required}"
   const deployment = base?.services?.["cognia-server"]?.environment?.COGNIA_DEPLOYMENT_ID
-  if (!String(deployment ?? "").includes(instanceRef)) {
+  if (deployment !== project) {
     problems.push(
-      `${COMPOSE_BASE}: cognia-server does not set COGNIA_DEPLOYMENT_ID from ${INSTANCE_VAR}. The boot-time orphan sweep scopes on it; without it two servers sharing a Docker daemon reap each other's live runners.`
+      `${COMPOSE_BASE}: cognia-server does not set COGNIA_DEPLOYMENT_ID from COMPOSE_PROJECT_NAME. The boot-time orphan sweep scopes on it; without it two servers sharing a Docker daemon reap each other's live runners.`
     )
   }
 
   const volume = t2?.volumes?.cognia_workspaces?.name
   const envVolume = t2?.services?.["cognia-server"]?.environment?.COGNIA_WORKSPACES_VOLUME
-  if (!String(volume ?? "").includes(instanceRef)) {
+  if (volume !== `${project}_workspaces`) {
     problems.push(
-      `${COMPOSE_T2}: the cognia_workspaces volume name does not derive from ${INSTANCE_VAR}. A second instance would mount the first instance's agent workspaces.`
+      `${COMPOSE_T2}: the cognia_workspaces volume name does not derive from COMPOSE_PROJECT_NAME. A second instance would mount the first instance's agent workspaces.`
     )
   }
   if (volume !== envVolume) {

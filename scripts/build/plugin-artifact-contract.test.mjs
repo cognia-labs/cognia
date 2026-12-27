@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -13,6 +14,7 @@ import {
   verifyAuthoringCompatibility,
   verifyStagedPluginArtifactContract,
   AUTHORING_KIT_PIN,
+  EARLIER_WIT_CONTRACTS,
   PRODUCT_PROFILE_FILE,
   valueSha256,
 } from "./plugin-artifact-contract.mjs"
@@ -341,5 +343,88 @@ test("verifyAuthoringCompatibility enforces hard ABI invariants while allowing a
   assert.throws(
     () => verifyAuthoringCompatibility({ manifestAuthoring: { ...base, dependencies: { react: "19.2.0" } }, hostAuthoring: host }),
     /react 19.2.0 → 19.3.1/
+  )
+})
+
+/** Each interface's and the world's items, without comments and layout. */
+function witItems(text) {
+  const source = text.replace(/\/\/.*$/gm, "").replace(/\s+/g, " ")
+  const [, version] = /package cognia:plugin@(\d+\.\d+\.\d+);/.exec(source)
+  const blocks = new Map()
+  for (const { 1: name, index, 0: head } of source.matchAll(/(?:interface|world) ([\w-]+) \{/g)) {
+    const items = new Set()
+    let depth = 0
+    let item = ""
+    for (const char of source.slice(index + head.length)) {
+      if (char === "}" && depth === 0) break
+      item += char
+      if (char === "{") depth += 1
+      if (char === "}") depth -= 1
+      if (depth === 0 && (char === ";" || char === "}")) {
+        items.add(item.trim())
+        item = ""
+      }
+    }
+    blocks.set(name, items)
+  }
+  return { version, blocks }
+}
+
+/** What `newer` changed or dropped of `older`, or asks of a guest beyond it. */
+function witBreaks(older, newer) {
+  const breaks = []
+  for (const [name, items] of older.blocks)
+    for (const item of items) if (!newer.blocks.get(name)?.has(item)) breaks.push(`${name}: ${item}`)
+  const known = older.blocks.get("cognia-plugin")
+  for (const item of newer.blocks.get("cognia-plugin") ?? [])
+    if (item.startsWith("export ") && !known?.has(item)) breaks.push(`new guest export: ${item}`)
+  return breaks
+}
+
+const REPOSITORY = path.join(import.meta.dirname, "../..")
+const currentWit = () => fs.readFileSync(path.join(REPOSITORY, "src-tauri/wit/cognia-plugin.wit"), "utf8")
+
+test("an artifact set built against an earlier patch of the WASM contract stays usable", () => {
+  const host = { witSha256: "a".repeat(64), compilerContractSha256: "b".repeat(64), contractVersion: "1.8.0" }
+  for (const witSha256 of Object.values(EARLIER_WIT_CONTRACTS))
+    verifyAuthoringCompatibility({ manifestAuthoring: { ...host, witSha256 }, hostAuthoring: host })
+})
+
+test("the current WASM contract only adds to every earlier patch it accepts", () => {
+  const current = witItems(currentWit())
+  const [major, minor, patch] = current.version.split(".").map(Number)
+  assert.ok(current.blocks.get("workflow").size > 1, "the contract was read")
+  for (const [version, digest] of Object.entries(EARLIER_WIT_CONTRACTS)) {
+    const file = path.join(import.meta.dirname, `fixtures/wit/cognia-plugin-${version}.wit`)
+    const text = fs.readFileSync(file, "utf8")
+    assert.equal(createHash("sha256").update(text).digest("hex"), digest)
+    const older = witItems(text)
+    assert.equal(older.version, version)
+    const [olderMajor, olderMinor, olderPatch] = version.split(".").map(Number)
+    assert.deepEqual([olderMajor, olderMinor], [major, minor], "a new minor accepts no older guest")
+    assert.ok(olderPatch < patch, `${version} is not before ${current.version}`)
+    assert.deepEqual(witBreaks(older, current), [])
+  }
+})
+
+test("a changed signature, a dropped function and a new guest export are all breaking", () => {
+  const text = currentWit()
+  const current = witItems(text)
+  const breaks = (from, to) => {
+    assert.ok(text.includes(from), from)
+    return witBreaks(current, witItems(text.replace(from, to)))
+  }
+  assert.equal(breaks("emit-event: func(workflow-id: string,", "emit-event: func(workflow: string,").length, 1)
+  assert.equal(breaks("emit-event: func(", "send-event: func(").length, 1)
+  assert.equal(breaks("    export init: func(", "    export added: func();\n    export init: func(").length, 1)
+  assert.deepEqual(breaks("interface logger {", "interface logger {\n    added: func();"), [])
+})
+
+test("the pinned authoring kit was built against a WASM contract this Host accepts", () => {
+  const { authoring } = JSON.parse(fs.readFileSync(path.join(REPOSITORY, AUTHORING_KIT_PIN), "utf8"))
+  const current = createHash("sha256").update(currentWit()).digest("hex")
+  assert.ok(
+    [current, ...Object.values(EARLIER_WIT_CONTRACTS)].includes(authoring.witSha256),
+    "keep the previous contract in EARLIER_WIT_CONTRACTS, or build and pin a new kit"
   )
 })

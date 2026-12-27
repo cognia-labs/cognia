@@ -1,6 +1,14 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+import { resolveMemberRuntimePartition } from "../../services/workspace-runtime/src/member-partition.mjs"
+import { execFile, spawnSync } from "node:child_process"
+import { promisify } from "node:util"
+import { createRuntimeServer } from "../../services/workspace-runtime/src/runtime-server.mjs"
+import { parseAllDocuments } from "yaml"
 
 import {
   COMPOSE_BASE,
@@ -50,7 +58,7 @@ services:
       additional_contexts:
         plugin-artifacts: \${COGNIA_PLUGIN_ARTIFACTS_CONTEXT:-../../.cache/plugin-artifact-releases/current}
     environment:
-      COGNIA_DEPLOYMENT_ID: \${COGNIA_INSTANCE:-cognia}
+      COGNIA_DEPLOYMENT_ID: \${COMPOSE_PROJECT_NAME:?Compose project name required}
     ports:
       - "\${COGNIA_BIND_ADDRESS:-0.0.0.0}:\${COGNIA_SERVER_PORT:-27890}:27890"
   caddy:
@@ -65,12 +73,12 @@ const GOOD_T2 = `
 services:
   cognia-server:
     environment:
-      COGNIA_WORKSPACES_VOLUME: \${COGNIA_INSTANCE:-cognia}_workspaces
+      COGNIA_WORKSPACES_VOLUME: \${COMPOSE_PROJECT_NAME:?Compose project name required}_workspaces
   workspace-runtime-default:
     image: \${COGNIA_WORKSPACE_RUNTIME_IMAGE:-ghcr.io/owner/cognia-workspace-runtime:latest}
 volumes:
   cognia_workspaces:
-    name: \${COGNIA_INSTANCE:-cognia}_workspaces
+    name: \${COMPOSE_PROJECT_NAME:?Compose project name required}_workspaces
 `
 
 const GOOD_IMAGES_WORKFLOW = `
@@ -450,12 +458,12 @@ test("long-syntax ports are refused because the host side is not inspectable", (
   assert.match(problems[0], /long syntax/)
 })
 
-test("instance scoping requires the project, the deployment label and the T2 volume to derive from COGNIA_INSTANCE", () => {
+test("instance scoping binds the deployment and workspace volume to the effective project", () => {
   const fixedProject = GOOD_BASE.replace("name: ${COGNIA_INSTANCE:-cognia}", "name: cognia")
   assert.equal(checkInstanceScoping({ baseText: fixedProject, t2Text: GOOD_T2 }).length, 1)
 
   const noDeployment = GOOD_BASE.replace(
-    "COGNIA_DEPLOYMENT_ID: ${COGNIA_INSTANCE:-cognia}",
+    "COGNIA_DEPLOYMENT_ID: ${COMPOSE_PROJECT_NAME:?Compose project name required}",
     "COGNIA_DEPLOYMENT_ID: cognia"
   )
   const problems = checkInstanceScoping({ baseText: noDeployment, t2Text: GOOD_T2 })
@@ -463,7 +471,7 @@ test("instance scoping requires the project, the deployment label and the T2 vol
   assert.match(problems[0], /COGNIA_DEPLOYMENT_ID/)
 
   const fixedVolume = GOOD_T2.replace(
-    "name: ${COGNIA_INSTANCE:-cognia}_workspaces",
+    "name: ${COMPOSE_PROJECT_NAME:?Compose project name required}_workspaces",
     "name: cognia_workspaces"
   )
   const volumeProblems = checkInstanceScoping({ baseText: GOOD_BASE, t2Text: fixedVolume })
@@ -748,6 +756,420 @@ test("the component fails when the base policy it replaces is gone", () => {
   assert.equal(problems.length, 1)
   assert.match(problems[0], /guardrails\.yaml: no `default-egress` Egress policy/)
 })
+
+const quotaFixture = {
+  COGNIA_WORKSPACE_ROOTS_DIR: "/workspace-roots",
+  COGNIA_PERSON_BRAINS_MAX: "7",
+  COGNIA_PERSON_WORKSPACE_MAX_BYTES: "123456789",
+  COGNIA_SANDBOX_CPU_MILLIS: "1111",
+  COGNIA_SANDBOX_MEMORY_MIB: "2222",
+  COGNIA_SANDBOX_MAX_SESSIONS: "3",
+  COGNIA_SANDBOX_STORAGE_MIB: "4444",
+}
+
+function composeConfig(project, overlays, env) {
+  const image = "example.invalid/test@sha256:" + "a".repeat(64)
+  return spawnSync(
+    "docker",
+    [
+      "compose",
+      "--env-file",
+      "/dev/null",
+      ...(project ? ["-p", project] : []),
+      ...["docker-compose.yml", ...overlays].flatMap((file) => ["-f", file]),
+      "--profile",
+      "server",
+      "--profile",
+      "remote-browser",
+      ...(overlays.includes("docker-compose.web-headless-e2e.yml")
+        ? ["--profile", "web-headless-e2e", "--profile", "collab"]
+        : []),
+      "config",
+      "--format",
+      "json",
+    ],
+    {
+      cwd: new URL("../../deploy/compose/", import.meta.url),
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        HOME: process.env.HOME,
+        COGNIA_COMPOSE_DIR: "/tmp/compose-render",
+        COGNIA_ENVIRONMENT_BASELINE_HOST_FILE: "/tmp/baseline.json",
+        COGNIA_PUBLIC_URL: "https://server.invalid",
+        COGNIA_CONFIG_REVISION: "42",
+        COGNIA_S3_ENDPOINT: "https://s3.invalid",
+        COGNIA_S3_BUCKET: "test",
+        COGNIA_SECRET_ROOT: "/tmp/secrets",
+        SHARE_UPLOAD_SECRET_FILE: "/tmp/secret",
+        COGNIA_LOGTO_ISSUER: "https://id.invalid",
+        COGNIA_LOGTO_AUDIENCE: "https://server.invalid/api",
+        COGNIA_COLLAB_URL: "https://collab.invalid",
+        COGNIA_COLLAB_ORG_ID: "org_test",
+        COGNIA_COLLAB_SERVICE_CREDENTIAL: "fixture",
+        COGNIA_HOST_PUBLIC_KEY: "ed25519:fixture",
+        COGNIA_DEPLOYMENT_MODE: "multi-tenant",
+        SIGNALING_IMAGE: image,
+        SHARE_IMAGE: image,
+        COGNIA_SERVER_IMAGE: image,
+        COGNIA_RUNNER_IMAGE: image,
+        COGNIA_WORKSPACE_RUNTIME_IMAGE: image,
+        COGNIA_WEB_IMAGE: image,
+        COGNIA_DOCKER_PROXY_IMAGE: image,
+        ...quotaFixture,
+        ...env,
+      },
+    }
+  )
+}
+
+const noCompose = spawnSync("docker", ["compose", "version"]).status !== 0
+test(
+  "the bundled collaboration server receives Host scopes and capacity policy",
+  { skip: noCompose },
+  () => {
+    const env = {
+      COLLAB_MULTI_TENANT_HOST_CREDENTIALS: '[{"orgId":"org_a","hostId":"a"}]',
+      COLLAB_EXECUTION_LIMITS: '{"org_a":{"maxRuns":2}}',
+    }
+    const result = composeConfig("audit-a", ["docker-compose.web-headless-e2e.yml"], env)
+    assert.equal(result.status, 0, result.stderr)
+    const collab = JSON.parse(result.stdout).services["collab-server"]
+    for (const [key, value] of Object.entries(env)) assert.equal(collab.environment[key], value)
+  }
+)
+
+const t2 = "docker-compose.t2.yml"
+const runtime = "docker-compose.runtime-environment.yml"
+const production = "compose.production.yaml"
+const organization = "compose.org-multi-tenant.yaml"
+
+test(
+  "Compose isolates physical volumes, deployment labels, proxy scopes and runtime mode",
+  { skip: noCompose },
+  () => {
+    for (const overlays of [
+      [],
+      [t2],
+      [t2, runtime],
+      [t2, runtime, production],
+      [t2, runtime, organization],
+      [t2, runtime, organization, production],
+      [t2, "compose.host-updates.yaml"],
+    ]) {
+      for (const project of ["audit-a", "audit-b"]) {
+        const org = overlays.includes(organization)
+        const result = composeConfig(
+          project,
+          overlays,
+          org ? { COGNIA_INSTANCE: "audit-a", COGNIA_DEPLOYMENT_MODE: "single-user" } : {}
+        )
+        assert.equal(result.status, 0, result.stderr)
+        const { services, volumes } = JSON.parse(result.stdout)
+        const server = services["cognia-server"]
+        assert.equal(server.environment.COGNIA_DEPLOYMENT_ID, project)
+        for (const [key, value] of Object.entries(quotaFixture)) {
+          assert.equal(server.environment[key], value, key)
+        }
+        for (const volume of Object.values(volumes)) {
+          assert.ok(volume.name.startsWith(project + "_"), volume.name)
+        }
+        if (!overlays.includes(t2)) continue
+        const proxy = services["docker-proxy"]
+        assert.equal(proxy.environment.COGNIA_DEPLOYMENT_ID, project)
+        assert.equal(server.environment.COGNIA_WORKSPACES_VOLUME, volumes.cognia_workspaces.name)
+        assert.equal(proxy.environment.COGNIA_WORKSPACES_VOLUME, volumes.cognia_workspaces.name)
+        if (org) {
+          assert.equal(services["workspace-runtime-default"], undefined)
+          assert.equal(
+            server.environment.COGNIA_WORKSPACE_RUNTIME_URL_TEMPLATE,
+            "http://workspace-runtime-{workspaceId}:27910"
+          )
+        } else {
+          assert.equal(
+            services["workspace-runtime-default"].environment.COGNIA_DEPLOYMENT_MODE,
+            "multi-tenant"
+          )
+        }
+        const socketUsers = Object.keys(services).filter((name) =>
+          services[name].volumes?.some((v) => v.source === "cognia_docker_proxy_socket")
+        )
+        assert.deepEqual(socketUsers.sort(), ["cognia-server", "docker-proxy"])
+        if (org) {
+          assert.equal(server.environment.COGNIA_EXECUTION, "disabled")
+          const check = services["check-org-deployment"]
+          for (const service of [server, proxy]) {
+            assert.equal(
+              service.depends_on["check-org-deployment"].condition,
+              "service_completed_successfully"
+            )
+          }
+          assert.equal(check.volumes, undefined)
+          // Compose config escapes dollars again so its output can be read as a Compose file.
+          const command = check.command[0].replaceAll("$$", "$")
+          const run = (env) => spawnSync("/bin/sh", ["-ec", command], { env }).status
+          assert.equal(run(check.environment), project === "audit-a" ? 0 : 1)
+          assert.equal(run({ ...check.environment, COGNIA_WORKSPACE_ROOTS_DIR: "/workspaces" }), 1)
+        }
+        if (services["host-updates"]) {
+          assert.equal(services["host-updates"].environment.COGNIA_HOST_UPDATES_PROJECT, project)
+          assert.equal(
+            services["host-updates-docker"].environment.COGNIA_DOCKER_PROXY_COMPOSE_PROJECT,
+            project
+          )
+        }
+      }
+    }
+  }
+)
+
+test(
+  "Compose rejects missing org identity and preserves explicitly empty quotas for startup rejection",
+  { skip: noCompose },
+  () => {
+    for (const key of [
+      "COGNIA_INSTANCE",
+      "COGNIA_HOST_PUBLIC_KEY",
+      "COGNIA_WORKSPACE_ROOTS_DIR",
+      "COGNIA_COLLAB_ORG_ID",
+      "COGNIA_COLLAB_SERVICE_CREDENTIAL",
+    ]) {
+      const result = composeConfig("audit", [t2, organization], {
+        COGNIA_INSTANCE: "audit",
+        [key]: "",
+      })
+      assert.notEqual(result.status, 0, key)
+      assert.match(result.stderr, new RegExp(key))
+    }
+    const rendered = composeConfig(null, [t2, runtime, organization, production], {
+      COGNIA_INSTANCE: "example",
+      COGNIA_PERSON_BRAINS_MAX: "",
+    })
+    assert.equal(rendered.status, 0, rendered.stderr)
+    const server = JSON.parse(rendered.stdout).services["cognia-server"]
+    assert.equal(server.environment.COGNIA_PERSON_BRAINS_MAX, "")
+    assert.equal(server.environment.COGNIA_DEPLOYMENT_ID, "example")
+  }
+)
+
+test(
+  "Kustomize isolates runner resources from the unprivileged control plane",
+  { skip: spawnSync("kubectl", ["version", "--client"]).status !== 0 },
+  () => {
+    for (const runners of [false, true]) {
+      const dir = "deploy/k8s/tenant-template" + (runners ? "/runners" : "")
+      const result = spawnSync("kubectl", ["kustomize", dir], { encoding: "utf8" })
+      assert.equal(result.status, 0, result.stderr)
+      const resources = parseAllDocuments(result.stdout).map((doc) => doc.toJSON())
+      const all = (kind) => resources.filter((r) => r.kind === kind)
+      const one = (kind, name) => {
+        const matches = all(kind).filter((r) => !name || r.metadata.name === name)
+        assert.equal(matches.length, 1, kind + " " + name)
+        return matches[0]
+      }
+      const server = one("StatefulSet", "cognia-server")
+      const control = server.metadata.namespace
+      const spec = server.spec.template.spec
+      const config = one("ConfigMap", "cognia-config").data
+      assert.equal(config.deploymentMode, "multi-tenant")
+      assert.equal(config.execution, "disabled")
+      assert.equal(spec.automountServiceAccountToken, false)
+      assert.equal(one("ServiceAccount", "cognia-server").automountServiceAccountToken, false)
+      assert.equal(all("Namespace").length, runners ? 2 : 1)
+      assert.ok(all("Namespace").some((ns) => ns.metadata.name === control))
+      assert.equal(all("Role").length, Number(runners))
+      assert.equal(all("RoleBinding").length, Number(runners))
+      for (const policy of all("NetworkPolicy")) {
+        assert.doesNotMatch(JSON.stringify(policy), /0\.0\.0\.0\/0|::\/0|"namespaceSelector":\{\}/)
+        for (const rule of policy.spec.egress ?? []) assert.ok(rule.to?.length)
+      }
+      if (!runners) continue
+      assert.equal(config.execBackend, undefined)
+      const env = Object.fromEntries(spec.containers[0].env.map((item) => [item.name, item.value]))
+      assert.equal(env.COGNIA_ORG_WORKSPACE_EXECUTION_ENABLED, "false")
+      const requests = spec.volumes.find((v) => v.name === "provisioning-requests")
+      assert.equal(requests.emptyDir.sizeLimit, "4Mi")
+      assert.equal(
+        spec.containers[0].volumeMounts.find((v) => v.name === requests.name).mountPath,
+        env.COGNIA_KUBE_PROVISIONING_REQUESTS_DIR
+      )
+      const exec = config.runnerNamespace
+      assert.notEqual(exec, control)
+      assert.equal(
+        one("Namespace", exec).metadata.labels["pod-security.kubernetes.io/enforce"],
+        "restricted"
+      )
+      for (const item of [
+        one("Role"),
+        one("RoleBinding"),
+        one("PersistentVolumeClaim", config.workspacesPvc),
+        one("ResourceQuota", "exec-namespace-quota"),
+        one("NetworkPolicy", "exec-default-deny-all"),
+      ]) {
+        assert.equal(item.metadata.namespace, exec)
+      }
+      assert.deepEqual(one("RoleBinding").subjects, [
+        { kind: "ServiceAccount", name: "cognia-server", namespace: control },
+      ])
+      assert.deepEqual(
+        one("Role").rules.flatMap((rule) => rule.resources),
+        ["pods", "pods/attach"]
+      )
+      assert.equal(all("NetworkPolicy").filter((p) => p.metadata.namespace === exec).length, 1)
+      const binding = one("ValidatingAdmissionPolicyBinding")
+      assert.equal(binding.spec.policyName, one("ValidatingAdmissionPolicy").metadata.name)
+      assert.equal(
+        binding.spec.matchResources.namespaceSelector.matchLabels["kubernetes.io/metadata.name"],
+        exec
+      )
+      assert.equal(
+        spec.volumes.some((v) => v.persistentVolumeClaim?.claimName === config.workspacesPvc),
+        false
+      )
+      assert.equal(
+        spec.containers[0].env.some((e) => e.name === "COGNIA_RUNNER_NODE_NAME"),
+        false
+      )
+    }
+  }
+)
+
+test(
+  "organization runtime overlays provision separate credentials, networks and writable volumes",
+  { skip: noCompose },
+  async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "member-compose-"))
+    try {
+      const partitions = [
+        ["alice", "1"],
+        ["bob", "1"],
+        ["alice", "2"],
+      ]
+      const helper = fileURLToPath(
+        new URL("../../deploy/compose/member-runtime.mjs", import.meta.url)
+      )
+      const create = (name, member, generation) =>
+        spawnSync(
+          process.execPath,
+          [helper, path.join(dir, name), "org_test", member, "project", generation],
+          { encoding: "utf8" }
+        )
+      const overlays = partitions.map(([member, generation], i) => {
+        const result = create(String(i), member, generation)
+        assert.equal(result.status, 0, result.stderr)
+        return result.stdout.trim()
+      })
+      assert.notEqual(create("bad", "..", "1").status, 0)
+      assert.notEqual(create("0", "alice", "1").status, 0)
+      const rendered = composeConfig("audit", [t2, runtime, organization, ...overlays], {
+        COGNIA_INSTANCE: "audit",
+        COGNIA_WORKSPACE_RUNTIME_MAX_INODES: "12345",
+      })
+      assert.equal(rendered.status, 0, rendered.stderr)
+      const { services, secrets, volumes } = JSON.parse(rendered.stdout)
+      const host = services["cognia-server"]
+      assert.equal(services["workspace-runtime-default"], undefined)
+      assert.equal(host.environment.COGNIA_WORKSPACE_RUNTIME_SECRET_DIR, "/run/secrets")
+      const tokens = new Set()
+      for (const [i, [member, generation]] of partitions.entries()) {
+        const { partitionKey: key } = resolveMemberRuntimePartition({
+          baseDir: "/workspace",
+          orgId: "org_test",
+          memberId: member,
+          workspaceId: "project",
+          sessionGeneration: Number(generation),
+        })
+        const service = services["workspace-runtime-" + key]
+        const env = service.environment
+        assert.equal(env.COGNIA_DEPLOYMENT_MODE, "multi-tenant")
+        assert.equal(env.COGNIA_COLLAB_ORG_ID, "org_test")
+        assert.equal(env.COGNIA_MEMBER_ID, member)
+        assert.equal(env.COGNIA_WORKSPACE_ID, "project")
+        assert.equal(env.COGNIA_MEMBER_GENERATION, generation)
+        assert.equal(env.COGNIA_WORKSPACE_PARTITIONS_DIR, "/workspace")
+        assert.equal(
+          env.COGNIA_PERSON_WORKSPACE_MAX_BYTES,
+          quotaFixture.COGNIA_PERSON_WORKSPACE_MAX_BYTES
+        )
+        assert.equal(env.COGNIA_WORKSPACE_RUNTIME_MAX_INODES, "12345")
+        assert.equal(service.user, "10001:10001")
+        assert.deepEqual(Object.keys(service.networks), [key])
+        assert.ok(Object.hasOwn(host.networks, key))
+        const output = path.join(dir, String(i))
+        assert.equal(service.volumes.length, 1)
+        const [mount] = service.volumes
+        assert.equal(mount.type, "bind")
+        assert.equal(mount.source, path.join(output, "disk"))
+        assert.equal(mount.target, "/workspace")
+        assert.equal(mount.bind.propagation, "rprivate")
+        assert.ok(!mount.bind.create_host_path)
+        assert.equal(volumes[key], undefined)
+        assert.equal(readFileSync(path.join(output, "disk-owner"), "utf8"), key + "\n")
+        assert.equal(service.logging.driver, "local")
+        assert.deepEqual(service.logging.options, { "max-size": "10m", "max-file": "3" })
+        assert.equal(service.tmpfs.length, 2)
+        for (const tmpfs of service.tmpfs) {
+          assert.match(tmpfs, /size=64m/)
+          assert.match(tmpfs, /nr_inodes=4096/)
+        }
+        assert.ok(host.secrets.some((e) => e.source === key && e.target === key))
+        const token = readFileSync(secrets[key].file, "utf8")
+        assert.ok(token.length >= 32 && token === env.COGNIA_WORKSPACE_RUNTIME_SECRET)
+        const server = createRuntimeServer({
+          secret: token,
+          partitionKey: key,
+          browserService: { async closeAll() {} },
+        })
+        const { port } = await server.listen(0, "127.0.0.1")
+        try {
+          const probe = service.healthcheck.test[3].replace(":27910/", ":" + port + "/")
+          const check = (script) =>
+            promisify(execFile)(process.execPath, ["-e", script], { env, timeout: 5000 })
+          await check(probe)
+          await assert.rejects(check(probe.replace(key, key + "1")), { code: 1 })
+        } finally {
+          await server.close()
+        }
+        tokens.add(token)
+      }
+      assert.equal(tokens.size, partitions.length)
+    } finally {
+      rmSync(dir, { force: true, recursive: true })
+    }
+  }
+)
+
+test(
+  "production and control-only person workers require an existing cgroup delegation",
+  { skip: noCompose },
+  () => {
+    for (const [name, overlays] of [
+      ["cognia-server", [t2, runtime, organization, "compose.person-brains.yaml"]],
+      [
+        "cognia-server-cloud",
+        ["docker-compose.web-headless-e2e.yml", "compose.person-brains.e2e.yaml"],
+      ],
+    ]) {
+      const env = { COGNIA_INSTANCE: "audit" }
+      const missing = composeConfig("audit", overlays, env)
+      assert.notEqual(missing.status, 0)
+      assert.match(missing.stderr, /COGNIA_PERSON_CGROUP_HOST_DIR/)
+      const delegation = "/sys/fs/cgroup/delegated/workers"
+      const result = composeConfig("audit", overlays, {
+        ...env,
+        COGNIA_PERSON_CGROUP_HOST_DIR: delegation,
+      })
+      assert.equal(result.status, 0, result.stderr)
+      const host = JSON.parse(result.stdout).services[name]
+      assert.equal(host.environment.COGNIA_EXECUTION, "disabled")
+      const mount = host.volumes.find(
+        (v) => v.target === host.environment.COGNIA_PERSON_CGROUP_ROOT
+      )
+      assert.equal(mount.source, delegation)
+      assert.equal(mount.bind.create_host_path, false)
+    }
+  }
+)
 
 test("cognia-server gets the time its shutdown takes, from the base file only", () => {
   const inputs = loadRepoInputs()

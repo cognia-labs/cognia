@@ -133,7 +133,7 @@ export const FORBIDDEN_BRAIN_PATHS = [
     reason: "full plugin contract catalog (433 KB)",
   },
   {
-    path: "lib/ai/providers/models-dev-capabilities.json",
+    path: "packages/provider-types/src/models-dev-capabilities.json",
     reason: "provider capabilities table (610 KB)",
   },
 ]

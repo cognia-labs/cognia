@@ -636,15 +636,31 @@ function parseSemverTuple(raw) {
 }
 
 /**
+ * WASM contract patches before the current one. The Host runs a guest built against
+ * any patch of its own minor (`HOST_API_VERSION` in `cognia-plugin-runtime`), so an
+ * artifact set built against one of these stays usable. When the contract changes,
+ * its previous text goes to `fixtures/wit/` and its digest here; the contract test
+ * then proves the change only added to it. A breaking change empties the list.
+ */
+export const EARLIER_WIT_CONTRACTS = Object.freeze({
+  "0.2.0": "0e295ecf5fdd8c61d317d51dd0aa212b58dedea924b0f288054c0f14ef49925c",
+  "0.2.1": "ccd3b60e5c3d6b6163698aa66f460be848e47e452d95124f77ccde92802d77b5",
+})
+
+/**
  * Hard runtime ABI checks shared by all plugin artifacts regardless of Host source commit:
- * - WASM WIT interface digest must match;
+ * - WASM WIT interface must be the Host's or an earlier patch of it;
  * - compiler contract digest must match;
  * - contractVersion major must match;
  * - React runtime must share major.minor.
  */
 export function verifyAuthoringCompatibility({ manifestAuthoring, hostAuthoring }) {
   const issues = []
-  if (manifestAuthoring.witSha256 !== hostAuthoring.witSha256) issues.push("witSha256")
+  if (
+    manifestAuthoring.witSha256 !== hostAuthoring.witSha256 &&
+    !Object.values(EARLIER_WIT_CONTRACTS).includes(manifestAuthoring.witSha256)
+  )
+    issues.push("witSha256")
   if (manifestAuthoring.compilerContractSha256 !== hostAuthoring.compilerContractSha256)
     issues.push("compilerContractSha256")
 

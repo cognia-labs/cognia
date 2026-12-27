@@ -69,11 +69,11 @@ test("allows type-only imports and dynamic import() boundaries", (t) => {
 test("flags forbidden static JSON imports across alias, relative, and workspace package paths", (t) => {
   const ctx = fixture(t, {
     "cli/src/serve/serve-command.ts":
-      'import en from "@/i18n/messages/en.json"\nimport { lookup } from "@/lib/ai/providers/lookup"\nimport catalog from "@cognia/plugin-contract/contract/catalog.json"\nimport lucide from "@/lib/icons/lucide-catalog.generated.json"\nexport const leak = [en, lookup, catalog, lucide]\n',
+      'import en from "@/i18n/messages/en.json"\nimport { lookup } from "@/packages/provider-types/src/lookup"\nimport catalog from "@cognia/plugin-contract/contract/catalog.json"\nimport lucide from "@/lib/icons/lucide-catalog.generated.json"\nexport const leak = [en, lookup, catalog, lucide]\n',
     "i18n/messages/en.json": '{"common":{}}\n',
-    "lib/ai/providers/lookup.ts":
+    "packages/provider-types/src/lookup.ts":
       'import caps from "./models-dev-capabilities.json"\nexport const lookup = caps\n',
-    "lib/ai/providers/models-dev-capabilities.json": "{}\n",
+    "packages/provider-types/src/models-dev-capabilities.json": "{}\n",
     "lib/icons/lucide-catalog.generated.json": "{}\n",
     "packages/plugin-contract/package.json": JSON.stringify({
       name: "@cognia/plugin-contract",
@@ -84,17 +84,17 @@ test("flags forbidden static JSON imports across alias, relative, and workspace 
   const report = brainClosureAudit(ctx, ["cli/src/serve/serve-command.ts"])
   assert.deepEqual(report.violations.map((v) => v.target).sort(), [
     "i18n/messages/en.json",
-    "lib/ai/providers/models-dev-capabilities.json",
     "lib/icons/lucide-catalog.generated.json",
     "packages/plugin-contract/contract/catalog.json",
+    "packages/provider-types/src/models-dev-capabilities.json",
   ])
   const capViolation = report.violations.find(
-    (v) => v.target === "lib/ai/providers/models-dev-capabilities.json"
+    (v) => v.target === "packages/provider-types/src/models-dev-capabilities.json"
   )
   assert.deepEqual(capViolation?.chain, [
     "cli/src/serve/serve-command.ts",
-    "lib/ai/providers/lookup.ts",
-    "lib/ai/providers/models-dev-capabilities.json",
+    "packages/provider-types/src/lookup.ts",
+    "packages/provider-types/src/models-dev-capabilities.json",
   ])
 })
 

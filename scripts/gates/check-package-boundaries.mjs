@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { existsSync, readFileSync, readdirSync } from "node:fs"
+import { isBuiltin } from "node:module"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 
@@ -8,33 +9,13 @@ import ts from "typescript"
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 
-// These libraries must be usable without the application source tree. The
-// plugin SDK is intentionally a host facade and is governed by its own gate.
-// Unlike root-loading rules, this boundary includes types and lazy imports.
-export const HOST_INDEPENDENT_PACKAGES = [
-  "error-parsers",
-  "provider-types",
-  "vector",
-  "eval-core",
-  "agent-contracts",
-  "agent-runtime-kit",
-  "agent-acp",
-  "agent-codex",
-  "agent-dsh",
-  "agent-pi",
-  "agent-aider",
-  "agent-a2a",
-  "agent-opencode",
-  "agent-openclaude",
-  "agent-crush",
-  "agent-continue",
-  "agent-rovo",
-  "agent-codebuff",
-  "agent-claude-code",
-  "agent-orchestration",
-  "feishu-protocol",
-  "a2ui-core",
-]
+function sourcePackages(repoRoot) {
+  const root = join(repoRoot, "packages")
+  return readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && existsSync(join(root, entry.name, "src")))
+    .map((entry) => entry.name)
+    .sort()
+}
 
 // The report is a data-only view. Dataset configuration belongs to eval's
 // application layer; these components must not access persistence or foreign
@@ -143,7 +124,7 @@ function moduleResolver(repoRoot) {
 
 export function findPackageBoundaryViolations(
   repoRoot = REPO_ROOT,
-  packages = HOST_INDEPENDENT_PACKAGES
+  packages = sourcePackages(repoRoot)
 ) {
   const resolveModule = moduleResolver(repoRoot)
   const packageRoot = join(repoRoot, "packages")
@@ -157,7 +138,9 @@ export function findPackageBoundaryViolations(
         if (
           target &&
           isWithin(repoRoot, target) &&
-          !isWithin(packageRoot, target) &&
+          (!isWithin(packageRoot, target) ||
+            (!isWithin(join(packageRoot, name), target) &&
+              (reference.specifier.startsWith(".") || reference.specifier.startsWith("@/")))) &&
           !target.split(sep).includes("node_modules")
         ) {
           violations.push({
@@ -175,7 +158,7 @@ export function findPackageBoundaryViolations(
 /** Source aliases must not hide missing dependencies or reverse contract ownership. */
 export function findPackageManifestViolations(
   repoRoot = REPO_ROOT,
-  packages = ["plugin-contract", "plugin-sdk", "agent-config-types"]
+  packages = sourcePackages(repoRoot)
 ) {
   const violations = []
   for (const name of packages) {
@@ -189,7 +172,10 @@ export function findPackageManifestViolations(
     }
     for (const file of sourceFiles(join(directory, "src"))) {
       for (const reference of extractModuleReferences(readFileSync(file, "utf8"), file)) {
-        const dependency = reference.specifier.match(/^(@cognia\/[^/]+)/)?.[1]
+        const { specifier } = reference
+        if (specifier.startsWith(".") || specifier.startsWith("@/") || isBuiltin(specifier))
+          continue
+        const dependency = specifier.match(/^(?:@[^/]+\/)?[^/]+/)?.[0]
         if (!dependency || dependency === manifest.name) continue
         const reversed =
           name === "plugin-contract" &&
@@ -203,6 +189,48 @@ export function findPackageManifestViolations(
           })
         }
       }
+    }
+  }
+  return violations
+}
+
+export function findTypeForwarderViolations(repoRoot = REPO_ROOT) {
+  const violations = []
+  for (const path of sourceFiles(join(repoRoot, "types"))) {
+    const file = relative(repoRoot, path).split(sep).join("/")
+    if (file === "types/index.ts") {
+      violations.push({
+        file,
+        line: 1,
+        rule: "root-types-barrel",
+        target: "import the owner directly",
+      })
+      continue
+    }
+    const { statements } = ts.createSourceFile(
+      path,
+      readFileSync(path, "utf8"),
+      ts.ScriptTarget.Latest
+    )
+    if (
+      statements.length &&
+      statements.every(
+        (statement) =>
+          ts.isExportDeclaration(statement) &&
+          !statement.exportClause &&
+          statement.moduleSpecifier &&
+          ts.isStringLiteralLike(statement.moduleSpecifier) &&
+          statement.moduleSpecifier.text.startsWith("@cognia/")
+      )
+    ) {
+      const target = statements[0].moduleSpecifier.text
+      if (
+        file === "types/plugin/index.ts" &&
+        statements.length === 1 &&
+        target === "@cognia/plugin-contract/types/plugin/index"
+      )
+        continue
+      violations.push({ file, line: 1, rule: "redundant-types-forwarder", target })
     }
   }
   return violations
@@ -395,6 +423,7 @@ export function main() {
   const violations = [
     ...findPackageBoundaryViolations(),
     ...findPackageManifestViolations(),
+    ...findTypeForwarderViolations(),
     ...findEvalUiBoundaryViolations(),
     ...findAgentHostBoundaryViolations(),
   ]
@@ -408,7 +437,7 @@ export function main() {
     return 1
   }
   console.log(
-    `[package-boundaries] OK: ${HOST_INDEPENDENT_PACKAGES.length} packages and ${EVAL_UI_BOUNDARIES.length} eval UI boundaries preserved.`
+    `[package-boundaries] OK: ${sourcePackages(REPO_ROOT).length} packages and ${EVAL_UI_BOUNDARIES.length} eval UI boundaries preserved.`
   )
   return 0
 }

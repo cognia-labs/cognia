@@ -86,7 +86,7 @@
     "lib/settings/builtin-tools-data.json",
     "lib/workspace/restricted-mode.json",
     "lib/ai/code-mode/limits.json",
-    "lib/ai/providers/models-dev-capabilities.json",
+    "packages/provider-types/src/models-dev-capabilities.json",
     "packages/agent-pi/src/subagent-models.ts"
   ],
   "isomorphic": [

@@ -58,6 +58,7 @@ import { fileURLToPath } from "node:url"
 import { dirname, join } from "node:path"
 import { parseRegisteredCommands } from "./lib/generate-handler.mjs"
 import { COMPANION_SOURCES, requireCompanionSources } from "./lib/companion-source-paths.mjs"
+import { parseRustWireTypes, wireSourceDrift } from "./lib/wire-source-fields.mjs"
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..")
 export const BASELINE_FILE = join(
@@ -238,6 +239,10 @@ export const GATED_KINDS = new Set([
   // there was a backlog to burn down; leaving it report-only after the burndown
   // is how the class comes back, one arm at a time, with nothing failing.
   "desktop-dead",
+  // A field added to a Rust type and not to its strict response contract makes
+  // every remote call of that command a 500, which no local run shows.
+  "response-schema-drift",
+  "wire-source-unresolved",
 ])
 
 // ---------------------------------------------------------------------------
@@ -1106,6 +1111,8 @@ export function analyze(input) {
     emittedChannels = new Map(),
     channelReferences = { exact: new Set(), prefixes: [] },
     dispositionGroups = [],
+    responseDefinitions = {},
+    wireTypes = new Map(),
     // Injectable so a test can exercise the staleness rules against its own
     // small inventory; production always passes the full tables.
     hostChosenParams = HOST_CHOSEN_PARAMS,
@@ -1369,6 +1376,10 @@ export function analyze(input) {
     }
   }
 
+  // --- 8b. A response contract against the Rust type it describes ------------
+  for (const { name, kind, detail } of wireSourceDrift(responseDefinitions, wireTypes))
+    add(name, kind, detail)
+
   // --- 9. "covered-by-headless" must name the cover -------------------------
   // This disposition asserts that the operator can already do the thing some
   // other way, and it was carrying 74 commands on one shared sentence. Three
@@ -1503,8 +1514,14 @@ export function collectInputs() {
   const rustFiles = listRustFiles()
   const emitSources = listEmitSourceFiles(rustFiles)
   const tauriCommands = new Map()
+  const wireTypes = new Map()
   for (const file of rustFiles) {
-    for (const command of parseTauriCommands(read(file), file)) {
+    const source = read(file)
+    for (const type of parseRustWireTypes(stripRustComments(source), file)) {
+      if (!wireTypes.has(type.name)) wireTypes.set(type.name, [])
+      wireTypes.get(type.name).push(type)
+    }
+    for (const command of parseTauriCommands(source, file)) {
       // Duplicate names can exist across crates; the one that matters is
       // whichever `generate_handler!` registers, and duplicate shapes are
       // equivalent for our purposes. First wins, deterministically.
@@ -1552,6 +1569,8 @@ export function collectInputs() {
     manifestNames: new Set((manifest.commands ?? []).map((c) => c.name)),
     dispositionNames,
     dispositionGroups: dispositionLedger.groups ?? [],
+    responseDefinitions: readJson("protocol/companion-response-schemas.json").$defs,
+    wireTypes,
     browserCommands: extractRustStringArray(
       read(COMPANION_SOURCES.browserGateway),
       "BROWSER_RPC_COMMANDS"

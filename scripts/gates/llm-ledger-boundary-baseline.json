@@ -18,6 +18,11 @@
       "note": "Tier-1 fallback accounts for Messages, Chat Completions and Responses via the passthrough gate. A read-only or unavailable account reports a bypass.",
       "seam": "cli/src/proxy-ledger.ts"
     },
+    "components/settings/gateway/panels/overview-panel.tsx": {
+      "reason": "not-a-provider-call",
+      "entries": ["endpoint:anthropic-messages"],
+      "note": "Shows the paths the local Gateway serves; it sends nothing."
+    },
     "components/settings/network/tabs/test-tab.tsx": {
       "reason": "not-a-provider-call",
       "entries": ["endpoint:anthropic-messages"],
@@ -59,7 +64,7 @@
       "seam": "lib/ai/ledgered-generation-seam.ts",
       "note": "All three template operations use generateThroughSeam. hooks/chat/use-template-assist.ts binds ledgeredGenerationSeam to the actually resolved provider (including Anthropic fallback); PII checks precede reservation, SDK calls retain schema and abort with the reserved output bound and no hidden retries."
     },
-    "lib/ai/media/provider-audio.ts": {
+    "lib/ai/provider-audio.ts": {
       "reason": "d27-out-of-scope",
       "entries": ["endpoint:chat-completions"],
       "note": "Qwen ASR uses the compatible Chat Completions URL for a transcription-only audio request. No conversational model generation."
@@ -152,20 +157,10 @@
       "entries": ["llm-client:createLlmClient"],
       "note": "ai.prompt explicit mode: createLlmClient wrapped with ledgerUtilityCalls on agentsWorkflows (`workflow:<stepId>`, the workflow's workspace); ai.classify and ai.extract delegate to it; routed mode ledgers through ai-prompt-routed.ts."
     },
-    "packages/ocr/src/providers/anthropic-vision.ts": {
-      "reason": "d27-out-of-scope",
-      "entries": ["endpoint:anthropic-messages"],
-      "note": "Cloud OCR through Claude vision on /v1/messages."
-    },
     "packages/ocr/src/providers/gemini-vision.ts": {
       "reason": "d27-out-of-scope",
       "entries": ["endpoint:gemini-generate-content"],
       "note": "Cloud OCR through Gemini :generateContent."
-    },
-    "packages/ocr/src/providers/openai-vision.ts": {
-      "reason": "d27-out-of-scope",
-      "entries": ["endpoint:chat-completions"],
-      "note": "Cloud OCR through OpenAI vision on /v1/chat/completions."
     },
     "packages/provider-core/src/providers/api-key-login.ts": {
       "reason": "ledgered-entry",

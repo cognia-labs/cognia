@@ -71,6 +71,13 @@ export async function runWithPluginArtifacts({
       env = { ...env, COGNIA_DEV_BUNDLER: bundler }
       const { prepareNextDev } = await import("./clean-stale-turbopack-cache.mjs")
       await prepareNextDev({ root: resolvedRoot, env, bundler })
+    } else if (args[0] === "next" && args[1] === "build") {
+      // Static rendering has no browser storage. Even probing Node's localStorage
+      // getter can emit a warning. NODE_OPTIONS also reaches Next's page workers.
+      env = {
+        ...env,
+        NODE_OPTIONS: `${env.NODE_OPTIONS ?? ""} --no-experimental-webstorage`.trim(),
+      }
     }
     const command = args[0] === "next" || args[0] === "node" ? process.execPath : args[0]
     const commandArgs =

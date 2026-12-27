@@ -230,6 +230,7 @@ output is checked in, or harnesses tied to a specific record. Run them with
 | `smoke/lark-live-smoke.mts`                                        | Live Lark smoke (`docs/content/docs/en/connectors/local-live-testing.mdx`).                            |
 | `smoke/lume-sandbox.mjs`                                           | Lume sandbox smoke (`docs/development/lume-sandbox.md`).                                               |
 | `smoke/scheduler-tauri.mjs`                                        | Scheduler smoke in the desktop shell.                                                                  |
+| `eval/squad-tokens.mjs`                                            | Tokens per solved task, one agent against a Squad (`docs/evidence/2026-12-23-bot-collaboration.md`).   |
 | `eval/team-eval-live.ts`                                           | Agent Team live evaluation (`docs/reports/2026-10-25-team-squad-live-evaluation.md`).                  |
 | `smoke/builtin-agent-budget-live.ts`                               | Built-in agent budgets (`docs/evidence/2026-10-21-builtin-agent-budgets.md`).                          |
 | `smoke/{antigravity-acp,gemini-history}-smoke.ts`                  | Gemini / Antigravity CLI support (`docs/evidence/2026-10-24-gemini-antigravity-cli-support-audit.md`). |

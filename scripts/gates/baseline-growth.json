@@ -597,7 +597,7 @@
       "reason": "Runtime binary and package security allowlists mirrored into launchers and checked against shipped presets. New supported runtimes legitimately extend this policy; it is not an only-shrink debt waiver."
     },
     {
-      "file": "lib/usage/model-price-catalog.generated.json",
+      "file": "packages/provider-core/src/providers/model-price-catalog.generated.json",
       "reason": "Generated provider prices, not adjustable debt ceilings. check-price-catalog.mjs owns the fixed 250 KB ceiling in code and validates this artifact; more supported models are not baseline growth."
     },
     {

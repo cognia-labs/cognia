@@ -627,10 +627,10 @@ test("real runtime catalog: an added unpinned launch waiver fails", () => {
 // Reviewed JSON inputs read by registered gates, including paths outside
 // scripts/gates and files whose waiver is a field rather than their filename.
 const GATE_DEBT_FILES = [
-  "lib/usage/model-price-catalog.generated.json",
   "packages/plugin-contract/contract/api-surface-baseline.json",
   "packages/plugin-contract/contract/code-1.128-ide.json",
   "packages/plugin-sdk/contract/performance-baseline.json",
+  "packages/provider-core/src/providers/model-price-catalog.generated.json",
   "plugins/pi-latex-workbench/plugin.json",
   "protocol/companion-request-schemas.json",
   "protocol/companion-verbs.json",

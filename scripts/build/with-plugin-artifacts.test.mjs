@@ -60,6 +60,66 @@ test("Next dev prepares and starts the same bundler across web, desktop and mobi
   }
 })
 
+test("Next builds keep Node Web Storage out of the compiler and prerender workers", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "next-build-storage-"))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const bin = path.join(root, "node_modules/next/dist/bin")
+  fs.mkdirSync(bin, { recursive: true })
+  // /canvas/join imports lib0 during prerender. Its storage probe must select
+  // the in-memory fallback without touching Node's localStorage getter.
+  fs.writeFileSync(
+    path.join(root, "worker.mjs"),
+    `import assert from "node:assert/strict"
+    import { varStorage } from ${JSON.stringify(import.meta.resolve("lib0/storage"))}
+    varStorage.setItem("probe", "ok")
+    assert.equal(varStorage.getItem("probe"), "ok")
+    process.emitWarning("worker diagnostic")`
+  )
+  fs.writeFileSync(
+    path.join(bin, "next.js"),
+    `const worker = require("node:child_process").spawnSync(process.execPath, ["worker.mjs"], {
+      encoding: "utf8",
+    })
+    require("node:fs").writeFileSync("build.json", JSON.stringify({
+      storage: Object.hasOwn(globalThis, "localStorage"),
+      options: process.env.NODE_OPTIONS,
+      code: worker.status,
+      warnings: worker.stderr,
+    }))`
+  )
+  const options = "--max-old-space-size=1024 --trace-warnings"
+  const prepare = async () => ({ release() {} })
+  for (const platform of ["web", "mobile"]) {
+    const result = await runWithPluginArtifacts({
+      root,
+      args: ["next", "build", "--webpack"],
+      env: { NODE_OPTIONS: options, NEXT_PUBLIC_PLATFORM: platform },
+      prepare,
+    })
+    assert.equal(result.code, 0)
+    const build = JSON.parse(fs.readFileSync(path.join(root, "build.json"), "utf8"))
+    assert.equal(build.code, 0)
+    assert.doesNotMatch(build.warnings, /localStorage/)
+    assert.match(build.warnings, /worker diagnostic/)
+    assert.equal(build.storage, false)
+    assert.ok(build.options.includes(options))
+  }
+
+  const other = await runWithPluginArtifacts({
+    root,
+    args: [
+      "node",
+      "-e",
+      'require("node:assert/strict").equal(process.env.NODE_OPTIONS, process.argv[1])',
+      "--",
+      options,
+    ],
+    env: { NODE_OPTIONS: options },
+    prepare,
+  })
+  assert.equal(other.code, 0)
+})
+
 test("prepares before the real child starts and retains its lease until child exit", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "leased-compiler-"))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))

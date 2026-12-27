@@ -14,6 +14,7 @@ import fs from "node:fs"
 
 import {
   cliEsbuildOptions,
+  cliRuntimeDependencies,
   loadEsbuild,
   undeclaredCliRuntimeDependencies,
 } from "./esbuild-shared.mjs"
@@ -86,6 +87,14 @@ pruneSidecarResidue({ outDir: outdir, log: (line) => console.log(line) })
 stageBuiltinHooks({ root, outDir: outdir })
 
 if (jsOnly) {
+  if (process.argv.includes("--desktop-runtime")) {
+    const { copyRuntimeClosure } = await import("./lib/copy-runtime-closure.mjs")
+    copyRuntimeClosure({
+      names: cliRuntimeDependencies(result.metafile),
+      fromDir: path.join(root, "cli"),
+      destNodeModules: path.join(outdir, "node_modules"),
+    })
+  }
   // A `dist/sidecar/pi-extension/` staged by an earlier full build shadows the
   // repo's own `sidecar/pi-extension/` in the runtime walk-up, exactly like the
   // bundled host `pruneSidecarResidue` sweeps — except this one keeps loading.

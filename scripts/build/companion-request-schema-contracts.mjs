@@ -1121,6 +1121,8 @@ const schemas = {
       .object({ id: z.string().min(1).max(200), cancel: z.boolean().optional() })
       .optional(),
   }),
+  plugin_frontend_trust_get: z.object({ pluginId: z.string().min(1) }),
+  plugin_frontend_trust_set: z.object({ pluginId: z.string().min(1), trusted: z.boolean() }),
   // The Host's brain to its native half (ADR-0279). The Rust enums
   // `HostRequest` and `EndpointSignInRequest` check the fields of each `op`.
   plugin_endpoint_host: z.object({

@@ -8,6 +8,11 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 
 import {
   AGENTS_MD_MAX_BYTES,
@@ -187,6 +192,46 @@ test("checkInstructionFiles flags a shared skill Claude Code cannot reach", () =
   })
   assert.equal(failures.length, 1)
   assert.match(failures[0], /\.agents\/skills\/stress/)
+})
+
+test("the workflow and both agents must reach the same skill entry point", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "cognia-skills-"))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const script = fileURLToPath(new URL("./check-claude-md.mjs", import.meta.url))
+  const run = () => spawnSync(process.execPath, [script], { cwd, encoding: "utf8" })
+  const write = (path, text) => writeFileSync(join(cwd, path), text)
+  for (const dir of [
+    "docs/development",
+    "docs/content/docs/en/adr",
+    ".claude/skills",
+    ".agents/skills/review",
+    "other",
+  ]) {
+    mkdirSync(join(cwd, dir), { recursive: true })
+  }
+  write("AGENTS.md", CONSISTENT_FILES.agentsMd)
+  write("CLAUDE.md", CONSISTENT_FILES.claudeMd)
+  write("docs/development/SUBSYSTEMS.md", "## Subsystem Map\n| Docs | `docs/` | |\n")
+  write("docs/development/WORKFLOW.md", "[review](../../.agents/skills/review/SKILL.md)")
+  const source = join(cwd, ".agents/skills/review")
+  const link = join(cwd, ".claude/skills/review")
+  const entry = "---\nname: review\ndescription: Check a diff\n---\nReview changes."
+  write(".agents/skills/review/SKILL.md", entry)
+  write("other/SKILL.md", entry)
+  symlinkSync(source, link, "junction")
+  const aligned = run()
+  assert.equal(aligned.status, 0, aligned.stderr)
+
+  rmSync(link)
+  symlinkSync(join(cwd, "other"), link, "junction")
+  assert.match(run().stderr, /\.claude\/skills\/review/)
+  rmSync(link)
+  symlinkSync(source, link, "junction")
+  rmSync(join(source, "SKILL.md"))
+  assert.match(run().stderr, /review\/SKILL.md/)
+  rmSync(link)
+  rmSync(source, { recursive: true })
+  assert.match(run().stderr, /WORKFLOW.md.*review/)
 })
 
 test("readTomlMultilineString reads basic strings with TOML escapes and literal strings verbatim", () => {

@@ -2,11 +2,11 @@
 /**
  * Regenerate the bundled model price catalog from LiteLLM's public cost map.
  *
- * WHY: `types/system/usage.ts` carries a hand-maintained price table. It went
- * five months stale without anything noticing, and it was missing entire model
- * families — a model absent from every layer prices as "unknown", which the UI
- * used to render as $0.00. LiteLLM maintains the same data for ~2,500 models
- * with cache-tier rates, so the floor layer is now derived instead of typed.
+ * WHY: a hand-maintained price table went five months stale without anything
+ * noticing, and it was missing entire model families. A model absent from every
+ * price source is "unknown", so this list is the floor under the others (see
+ * `packages/provider-core/src/providers/model-pricing.ts`). LiteLLM maintains
+ * it for ~2,500 models with cache-tier rates.
  *
  * NETWORK IS MANUAL ON PURPOSE. This script fetches; the CI gate
  * (`scripts/gates/check-price-catalog.mjs`) only validates the committed
@@ -29,8 +29,10 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(HERE, "..", "..")
 export const CATALOG_PATH = path.join(
   REPO_ROOT,
-  "lib",
-  "usage",
+  "packages",
+  "provider-core",
+  "src",
+  "providers",
   "model-price-catalog.generated.json"
 )
 

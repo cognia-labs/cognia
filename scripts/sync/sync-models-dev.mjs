@@ -26,7 +26,7 @@ const CATALOG_DIR = resolve(ROOT, "public/catalog/models-dev")
 const SHARD_DIR = resolve(CATALOG_DIR, "providers")
 const MANIFEST_PATH = resolve(CATALOG_DIR, "manifest.json")
 const SEARCH_INDEX_PATH = resolve(CATALOG_DIR, "search-index.json")
-const CAPABILITIES_PATH = resolve(ROOT, "lib/ai/providers/models-dev-capabilities.json")
+const CAPABILITIES_PATH = resolve(ROOT, "packages/provider-types/src/models-dev-capabilities.json")
 const MAX_SUMMARY_GZIP_BYTES = 300 * 1024
 const MAX_SHARD_GZIP_BYTES = 200 * 1024
 

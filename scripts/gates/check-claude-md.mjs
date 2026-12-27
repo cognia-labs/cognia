@@ -23,12 +23,12 @@
  *      Claude-only ones listed in CLAUDE_ONLY_AGENTS, and each twin carries
  *      the same instructions (the Markdown body equals the TOML
  *      `developer_instructions`): the two copies drifted for months before.
- *   7. Every shared skill in .agents/skills/ is reachable from .claude/skills/.
+ *   7. Workflow links resolve to shared skills. Both clients read the same SKILL.md.
  *
  * Usage: pnpm lint:claude-md
  */
 
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs"
 import { join } from "node:path"
 
 const ADR_DIR = "docs/content/docs/en/adr"
@@ -171,7 +171,8 @@ export function readMarkdownBody(md) {
  * @param {Array<{ name: string, claudeMd: string, codexToml: string }>} [input.agentTwins]
  *   the contents of every agent defined in both places
  * @param {string[]} input.sharedSkills       directory names in .agents/skills
- * @param {string[]} input.claudeSkills       entry names in .claude/skills that resolve
+ * @param {string[]} input.claudeSkills       names resolving to the shared SKILL.md
+ * @param {string} [input.workflow]           development workflow Markdown
  * @returns {string[]} human-readable failures (empty = green)
  */
 export function checkInstructionFiles({
@@ -182,6 +183,7 @@ export function checkInstructionFiles({
   agentTwins = [],
   sharedSkills,
   claudeSkills,
+  workflow = "",
 }) {
   const failures = []
 
@@ -233,11 +235,18 @@ export function checkInstructionFiles({
     }
   }
 
+  for (const [, name] of workflow.matchAll(
+    /\]\(\.\.\/\.\.\/\.agents\/skills\/([^/\s]+)\/SKILL\.md(?:#[^)]*)?\)/g
+  )) {
+    if (!sharedSkills.includes(name)) {
+      failures.push(`WORKFLOW.md links to missing .agents/skills/${name}/SKILL.md.`)
+    }
+  }
   const linked = new Set(claudeSkills)
   for (const name of sharedSkills) {
     if (!linked.has(name)) {
       failures.push(
-        `.agents/skills/${name} is not reachable from .claude/skills/ — link .claude/skills/${name} to ../../.agents/skills/${name}.`
+        `Ensure .agents/skills/${name}/SKILL.md exists and .claude/skills/${name} links to ../../.agents/skills/${name}.`
       )
     }
   }
@@ -273,7 +282,19 @@ function listResolvedEntries(dir) {
   })
 }
 
+function hasSharedEntry(name) {
+  const source = join(".agents/skills", name, "SKILL.md")
+  const link = join(".claude/skills", name, "SKILL.md")
+  try {
+    return statSync(source).isFile() && realpathSync(source) === realpathSync(link)
+  } catch {
+    return false
+  }
+}
+
 function main() {
+  const agentsMd = readFileSync("AGENTS.md", "utf8")
+  const sharedSkills = listResolvedEntries(".agents/skills")
   const claudeAgents = listBasenames(".claude/agents", ".md")
   const codexAgents = listBasenames(".codex/agents", ".toml")
   const agentTwins = claudeAgents
@@ -290,13 +311,14 @@ function main() {
       pathExists: (p) => existsSync(join(process.cwd(), p)),
     }),
     ...checkInstructionFiles({
-      agentsMd: readFileSync("AGENTS.md", "utf8"),
+      agentsMd,
       claudeMd: readFileSync("CLAUDE.md", "utf8"),
       claudeAgents,
       codexAgents,
       agentTwins,
-      sharedSkills: listResolvedEntries(".agents/skills"),
-      claudeSkills: listResolvedEntries(".claude/skills"),
+      sharedSkills,
+      claudeSkills: sharedSkills.filter(hasSharedEntry),
+      workflow: readFileSync("docs/development/WORKFLOW.md", "utf8"),
     }),
   ]
   if (failures.length) {
@@ -305,7 +327,7 @@ function main() {
     process.exit(1)
   }
   process.stdout.write(
-    "lint:claude-md — AGENTS.md, CLAUDE.md and SUBSYSTEMS.md are in sync with the repo.\n"
+    `lint:claude-md — AGENTS.md (${Buffer.byteLength(agentsMd)} bytes), CLAUDE.md, SUBSYSTEMS.md and ${sharedSkills.length} shared skills are in sync.\n`
   )
 }
 
