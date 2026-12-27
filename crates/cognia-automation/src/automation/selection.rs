@@ -14,8 +14,44 @@ pub mod actions;
 pub mod gestures;
 pub mod ocr;
 pub mod placement;
+pub mod source;
 
 pub const MAX_SELECTION_CHARS: usize = 20_000;
+
+/// How many UTF-16 code units to ask a platform for.
+///
+/// Both accessibility APIs count in UTF-16, the stored text counts in
+/// characters, and a character takes at most two units. So this is enough to
+/// fill the cap plus one character whatever the text is, which is how
+/// [`build_text_selection`] can still tell that something was cut. Reading the
+/// whole selection only to drop most of it would copy a document of any size
+/// between processes.
+pub const MAX_SELECTION_UTF16_UNITS: usize = 2 * (MAX_SELECTION_CHARS + 1);
+
+/// Join the parts of a selection that has several ranges, asking `read` for no
+/// more than what still fits. Blank parts are skipped.
+pub fn join_selection_parts<T>(
+    parts: impl IntoIterator<Item = T>,
+    mut read: impl FnMut(T, usize) -> Option<String>,
+) -> Option<String> {
+    let mut remaining = MAX_SELECTION_UTF16_UNITS;
+    let mut joined = String::new();
+    for part in parts {
+        if remaining == 0 {
+            break;
+        }
+        let Some(text) = read(part, remaining).filter(|text| !text.trim().is_empty()) else {
+            continue;
+        };
+        if !joined.is_empty() {
+            joined.push('\n');
+            remaining = remaining.saturating_sub(1);
+        }
+        remaining = remaining.saturating_sub(text.encode_utf16().count());
+        joined.push_str(&text);
+    }
+    (!joined.is_empty()).then_some(joined)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -156,6 +192,50 @@ mod tests {
 
         assert_eq!(snapshot.text.chars().count(), MAX_SELECTION_CHARS);
         assert!(snapshot.truncated);
+    }
+
+    /// A provider that returns as much as it is asked for, like UIA `GetText`.
+    fn take_units(text: &str, limit: usize) -> Option<String> {
+        let units: Vec<u16> = text.encode_utf16().take(limit).collect();
+        Some(String::from_utf16_lossy(&units))
+    }
+
+    #[test]
+    fn a_selection_is_read_only_up_to_the_cap_and_still_reports_the_cut() {
+        for glyph in ["x", "界", "😀"] {
+            let document = glyph.repeat(MAX_SELECTION_CHARS * 3);
+            let mut asked = Vec::new();
+            let text =
+                join_selection_parts([document.as_str(), document.as_str()], |part, limit| {
+                    asked.push(limit);
+                    take_units(part, limit)
+                })
+                .unwrap();
+            assert_eq!(asked, vec![MAX_SELECTION_UTF16_UNITS], "{glyph}");
+            let snapshot = build_text_selection(&text, "Word", None, None).unwrap();
+            assert!(snapshot.truncated, "{glyph}");
+            assert_eq!(snapshot.text, glyph.repeat(MAX_SELECTION_CHARS));
+        }
+        // An odd leading unit puts the cut inside a surrogate pair. The broken
+        // half must fall outside what is kept.
+        let shifted = format!("x{}", "😀".repeat(MAX_SELECTION_CHARS * 2));
+        let text = join_selection_parts([shifted.as_str()], take_units).unwrap();
+        let snapshot = build_text_selection(&text, "Word", None, None).unwrap();
+        assert!(snapshot.truncated && !snapshot.text.contains('\u{FFFD}'));
+    }
+
+    #[test]
+    fn several_ranges_share_one_budget_and_blank_ones_are_skipped() {
+        let mut asked = Vec::new();
+        let text = join_selection_parts(["one", "  \n", "two"], |part, limit| {
+            asked.push(limit);
+            take_units(part, limit)
+        });
+        assert_eq!(text.as_deref(), Some("one\ntwo"));
+        let max = MAX_SELECTION_UTF16_UNITS;
+        assert_eq!(asked, vec![max, max - 3, max - 3]);
+        assert_eq!(join_selection_parts([" ", "\t"], take_units), None);
+        assert_eq!(join_selection_parts(["gone"], |_, _| None), None);
     }
 
     #[test]

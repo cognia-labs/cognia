@@ -37,6 +37,7 @@ use objc2_core_foundation::{
     CGPoint, CGRect, CGSize, CFURL,
 };
 
+use crate::automation::selection::MAX_SELECTION_UTF16_UNITS;
 use crate::automation::types::Rect;
 
 /// A retained accessibility element.
@@ -680,9 +681,25 @@ pub fn focused_element_is_secure_text_field(app: &AxElement) -> bool {
         .is_some_and(|subrole| subrole == "AXSecureTextField")
 }
 
+/// The part of a selection to read, when the whole of it is more than Cognia
+/// keeps. `None` when the selection fits.
+fn oversized_selection(selected: CFRange) -> Option<CFRange> {
+    let limit = MAX_SELECTION_UTF16_UNITS as CFIndex;
+    (selected.length > limit).then(|| CFRange::new(selected.location, limit))
+}
+
 pub fn selected_text(element: &AxElement) -> Option<String> {
-    element
-        .string_attribute("AXSelectedText")
+    // `AXSelectedText` always copies the whole selection. Web content reports
+    // no usable range and some controls refuse `AXStringForRange`; for those
+    // the full read stays the only way to get anything.
+    let bounded = selected_range_value(element)
+        .and_then(|value| ax_value_get::<CFRange>(&value))
+        .and_then(oversized_selection)
+        .and_then(range_value)
+        .and_then(|range| parameterized_attribute(element, "AXStringForRange", &range))
+        .and_then(|value| Some(value.downcast_ref::<CFString>()?.to_string()));
+    bounded
+        .or_else(|| element.string_attribute("AXSelectedText"))
         .filter(|text| !text.trim().is_empty())
 }
 
@@ -712,8 +729,12 @@ pub fn selected_text_bounds(element: &AxElement) -> Option<Rect> {
     bounds_for_range(element, &selected).filter(|bounds| bounds.height > 0)
 }
 
-fn bounds_for_range(element: &AxElement, range: &CFType) -> Option<Rect> {
-    let attribute = CFString::from_str("AXBoundsForRange");
+fn parameterized_attribute(
+    element: &AxElement,
+    name: &str,
+    range: &CFType,
+) -> Option<CFRetained<CFType>> {
+    let attribute = CFString::from_str(name);
     let mut out: *const CFType = std::ptr::null();
     // SAFETY: valid arguments; on success `out` holds a +1 value.
     let error = unsafe {
@@ -724,7 +745,12 @@ fn bounds_for_range(element: &AxElement, range: &CFType) -> Option<Rect> {
     if error != AXError::Success {
         return None;
     }
-    let bounds = unsafe { CFRetained::from_raw(NonNull::new(out.cast_mut())?) };
+    // SAFETY: the copy rule hands over one reference on success.
+    Some(unsafe { CFRetained::from_raw(NonNull::new(out.cast_mut())?) })
+}
+
+fn bounds_for_range(element: &AxElement, range: &CFType) -> Option<Rect> {
+    let bounds = parameterized_attribute(element, "AXBoundsForRange", range)?;
     let rect = ax_value_get::<CGRect>(&bounds)?;
     Some(Rect {
         x: rect.origin.x.round() as i32,
@@ -775,6 +801,15 @@ pub fn read_rect(el: &AxElement) -> Option<Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_selection_past_the_cap_is_read_as_a_partial_range() {
+        let limit = MAX_SELECTION_UTF16_UNITS as CFIndex;
+        assert!(oversized_selection(CFRange::new(5, 0)).is_none());
+        assert!(oversized_selection(CFRange::new(5, limit)).is_none());
+        let bounded = oversized_selection(CFRange::new(5, limit + 1)).unwrap();
+        assert_eq!((bounded.location, bounded.length), (5, limit));
+    }
 
     #[test]
     fn is_trusted_is_callable_and_total() {

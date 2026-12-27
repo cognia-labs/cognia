@@ -25,7 +25,7 @@
 //! Rust consumers and must never apply back-pressure to a native callback.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use once_cell::sync::Lazy;
@@ -48,12 +48,16 @@ pub struct SelectionSignal {
     pub kind: SelectionSignalKind,
     /// Process that owns the element, when the platform can report it cheaply.
     pub pid: Option<u32>,
-    /// Length of the selected range in characters.
+    /// Length of the selected range in UTF-16 code units, as the platform
+    /// counts it. That is a hint about size, not a character count: an emoji is
+    /// two units or more. The limit on what may raise the toolbar applies to
+    /// the text once it is read (`exceeds_auto_raise_limit`).
     ///
     /// `0` means the selection emptied — a consumer should treat that as "the
     /// user cleared it", not "nothing happened". `-1` means *unknown*: the
-    /// Windows UIA callback has no cheap length, so consumers that care about
-    /// size must re-check after they read the text.
+    /// Windows UIA callback has no cheap length, and a macOS application may
+    /// fail to answer. Consumers that care about size must re-check after they
+    /// read the text.
     pub selected_len: i64,
     pub at_ms: i64,
 }
@@ -67,6 +71,51 @@ impl SelectionSignal {
     /// Whether the platform could not report a length.
     pub fn has_unknown_length(&self) -> bool {
         self.selected_len < 0
+    }
+}
+
+/// The length to publish for one observation.
+///
+/// `range_len` is `None` when the application did not answer: it exposes no
+/// range, or it was too busy. After a *selection* change that is an unknown
+/// size, because the notification itself says that something is selected or was
+/// just cleared, and only the read can tell. Calling it empty would take the
+/// toolbar away on every slow answer. After a *focus* change it means that the
+/// newly focused control has no selection.
+pub fn observed_length(kind: SelectionSignalKind, secure: bool, range_len: Option<i64>) -> i64 {
+    if secure {
+        // Nothing downstream may be tempted to read this control.
+        return 0;
+    }
+    match (kind, range_len) {
+        (_, Some(length)) => length,
+        (SelectionSignalKind::SelectionChanged, None) => -1,
+        (SelectionSignalKind::FocusChanged, None) => 0,
+    }
+}
+
+/// The process that holds the keyboard focus, as far as one observer knows.
+///
+/// Windows reports selection changes for the whole desktop, so a console that
+/// scrolls or a document that reloads in the background arrives exactly like
+/// the user's own selection. The observer keeps this next to its handlers and
+/// asks it before it publishes. macOS needs nothing similar: its observer is
+/// registered against the frontmost application only.
+#[derive(Debug, Default)]
+pub struct FocusedSource(AtomicU32);
+
+impl FocusedSource {
+    /// `None` when the focus owner could not be resolved, which admits
+    /// everything until the next focus change: losing the user's own selection
+    /// is worse than one extra check downstream.
+    pub fn note(&self, pid: Option<u32>) {
+        self.0.store(pid.unwrap_or(0), Ordering::SeqCst);
+    }
+
+    /// Whether a selection change in `pid` can be the user's own.
+    pub fn admits(&self, pid: Option<u32>) -> bool {
+        let focused = self.0.load(Ordering::SeqCst);
+        focused == 0 || pid.is_none_or(|pid| pid == focused)
     }
 }
 
@@ -196,6 +245,34 @@ mod tests {
 
         assert_eq!(fast_rx.recv().await, Some(signal(1)));
         assert_eq!(fast_rx.recv().await, Some(signal(2)));
+    }
+
+    #[test]
+    fn a_selection_change_nobody_could_measure_is_unknown_and_not_empty() {
+        use SelectionSignalKind::{FocusChanged, SelectionChanged};
+        assert_eq!(observed_length(SelectionChanged, false, None), -1);
+        assert_eq!(observed_length(FocusChanged, false, None), 0);
+        assert_eq!(observed_length(SelectionChanged, false, Some(0)), 0);
+        assert_eq!(observed_length(SelectionChanged, false, Some(12)), 12);
+        // A password field reports nothing whatever it answered.
+        assert_eq!(observed_length(SelectionChanged, true, Some(12)), 0);
+        assert_eq!(observed_length(SelectionChanged, true, None), 0);
+    }
+
+    #[test]
+    fn only_the_focused_process_can_report_the_users_selection() {
+        let source = FocusedSource::default();
+        // Before the first focus change nothing is known, so nothing is lost.
+        assert!(source.admits(Some(7)));
+        source.note(Some(42));
+        assert!(source.admits(Some(42)));
+        assert!(!source.admits(Some(7)));
+        assert!(source.admits(None));
+        source.note(Some(7));
+        assert!(source.admits(Some(7)));
+        assert!(!source.admits(Some(42)));
+        source.note(None);
+        assert!(source.admits(Some(42)));
     }
 
     #[test]

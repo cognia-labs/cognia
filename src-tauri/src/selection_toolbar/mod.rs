@@ -4,9 +4,8 @@
 //! reads AX/UIA selections on the automation worker, and owns the transient
 //! overlay window even while the main Cognia webview is hidden in the tray.
 
-use std::collections::HashSet;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -25,11 +24,12 @@ use crate::automation::input_monitor::{
 };
 use crate::automation::platform::shared::credential_window;
 use crate::automation::platform::shared::desktop_space::{self, DesktopMonitor};
+use crate::automation::platform::shared::screenshot::capture_text_region;
 use crate::automation::region_pick::list_visible_windows_in;
 use crate::automation::selection::gestures::{
-    classify_release, is_bare_navigation_key, is_escape_key, is_modifier_key,
+    exceeds_auto_raise_limit, is_bare_navigation_key, is_escape_key, is_modifier_key,
     is_selection_navigation_key, pointer_position, resolve_trigger, settle_decision, ClickIntent,
-    PressRecord, SelectionTrigger, SettleAction, SELECTION_MAX_AUTO_RAISE_CHARS,
+    GestureTracker, PressRecord, SelectionTrigger, SettleAction,
 };
 use crate::automation::selection::ocr::{
     ocr_fallback_allowed, pad_rect, rect_contained_in, resolve_unoccluded_ocr_region,
@@ -39,12 +39,16 @@ pub use crate::automation::selection::placement::ToolbarPlacement;
 use crate::automation::selection::placement::{
     point_in_any_rect, point_in_window_rect, position_on_monitors, selection_placement_anchor,
 };
+use crate::automation::selection::source::{
+    is_own_process, CaptureFailure, SelectionSource, SourceRules,
+};
 use crate::automation::selection::{
-    build_text_selection, hostname_is_disabled, normalize_hostname_rule, snapshot_matches_source,
-    trim_source_url, TextSelectionSnapshot,
+    build_text_selection, snapshot_matches_source, trim_source_url, TextSelectionSnapshot,
 };
 use crate::automation::selection_events::{self, SelectionSignalKind, SelectionSubscription};
-use crate::automation::types::{EventFilter, EventKind, Point, Rect, SubscriptionId};
+use crate::automation::types::Rect;
+use crate::automation::worker::{AutomationHandle, SelectionEventSubscription};
+use crate::shortcuts::registry::FailedShortcutDto;
 
 mod capture;
 mod keys;
@@ -68,6 +72,13 @@ pub const SELECTION_SHORTCUT_EVENT: &str = "selection://shortcut";
 /// Lets an open sub-panel close itself before Escape means "dismiss the whole
 /// toolbar", which is what every other layered popover does.
 pub const SELECTION_ESCAPE_EVENT: &str = "selection://escape";
+/// Rust → main renderer: a chord or a clipboard capture had nothing to show.
+/// Never sent for a selection the toolbar noticed on its own.
+pub const SELECTION_CAPTURE_FAILED_EVENT: &str = "selection://capture-failed";
+
+/// Whether the automation backend of this platform can read a selection from
+/// another application. The Linux one cannot.
+const SELECTION_SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
 /// Placeholder size the window is created with. The renderer measures the
 /// capsule on mount and calls `selection_toolbar_resize` before revealing the
@@ -153,18 +164,6 @@ pub const SELECTION_SHORTCUT_DEFAULTS: &[(&str, &str)] = &[
     ("selection.remember", "alt+shift+5"),
     ("selection.speak", "alt+shift+6"),
 ];
-const DEFAULT_BLOCKED_APPS: &[&str] = &[
-    "1password",
-    "authy",
-    "bitwarden",
-    "cognia",
-    "dashlane",
-    "keepass",
-    "keychain access",
-    "lastpass",
-    "microsoft authenticator",
-];
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum SelectionOrigin {
@@ -243,10 +242,21 @@ pub struct ExternalSelectionCandidate {
     /// Native-only identity of the capture source.
     #[serde(skip)]
     pub source_pid: Option<u32>,
+    /// Set for text that did not come from the application in front.
+    #[serde(skip)]
+    invoked_from: Option<InvokedFrom>,
     #[serde(skip)]
     account_epoch: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub activation_shortcut: Option<String>,
+}
+
+/// Where the user was when they asked for text that came from elsewhere. Only
+/// the exclusion check reads it.
+#[derive(Debug, Clone, Default)]
+struct InvokedFrom {
+    app: Option<String>,
+    url: Option<String>,
 }
 
 fn candidate_has_current_account(candidate: &ExternalSelectionCandidate) -> bool {
@@ -269,6 +279,7 @@ impl ExternalSelectionCandidate {
             editable: false,
             replace_capability: SelectionReplaceCapability::None,
             source_pid: None,
+            invoked_from: None,
             account_epoch: 0,
             activation_shortcut: None,
         }
@@ -298,14 +309,6 @@ impl ExternalSelectionCandidate {
 
 pub use crate::automation::selection::actions::SelectionToolbarAction;
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SelectionStagePayload {
-    pub candidate: ExternalSelectionCandidate,
-    pub action: SelectionToolbarAction,
-    pub focus_main: bool,
-}
-
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SelectionToolbarStartArgs {
@@ -326,10 +329,55 @@ pub enum SelectionProbeState {
     NotApplicable,
 }
 
+/// Whether the platform tells Cognia about selections as they change.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SelectionEventsState {
+    Ok,
+    /// Only a mouse gesture or a chord finds a selection.
+    Unavailable,
+    /// The toolbar is not running.
+    Off,
+}
+
+/// The last step that kept the toolbar from appearing.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(tag = "stage", rename_all = "camelCase")]
+pub enum SelectionFailure {
+    Capture { reason: CaptureFailure, at: i64 },
+    Resize { reason: String, at: i64 },
+    Reveal { reason: String, at: i64 },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+enum ActivationSource {
+    Selection,
+    Clipboard,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CaptureFailedPayload {
+    source: ActivationSource,
+    reason: CaptureFailure,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SelectionToolbarStatus {
+    /// Whether this platform can read a selection from another application.
+    pub supported: bool,
+    /// Whether the monitor is alive, not merely whether it was started.
     pub running: bool,
+    pub selection_events: SelectionEventsState,
+    /// The toolbar is off but its hidden window is still being removed.
+    pub cleanup_pending: bool,
+    pub failed_shortcuts: Vec<FailedShortcutDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_source: Option<SelectionSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_failure: Option<SelectionFailure>,
     pub has_candidate: bool,
     pub mode: SelectionToolbarMode,
     pub accessibility: SelectionProbeState,
@@ -350,10 +398,21 @@ struct ActiveSelectionMonitor {
     /// Dropping this unsubscribes from the in-process selection bus.
     _selection_subscription: SelectionSubscription,
     /// The automation-backend subscription, when the platform granted one.
-    /// Must be released explicitly in `stop`: the monitor task is `abort`ed,
-    /// so no async teardown inside it would ever run.
-    event_subscription: Option<SubscriptionId>,
+    /// Released explicitly by `retire`: the monitor task is `abort`ed, so no
+    /// async teardown inside it would ever run.
+    event_subscription: Option<SelectionEventSubscription>,
     task: tauri::async_runtime::JoinHandle<()>,
+}
+
+impl ActiveSelectionMonitor {
+    /// Stop observing. Does not wait for the automation worker, which may be
+    /// busy with an application that does not answer.
+    fn retire(mut self, automation: &AutomationHandle) {
+        self.task.abort();
+        if let Some(subscription) = self.event_subscription.take() {
+            automation.release_selection_events(subscription);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -366,9 +425,17 @@ struct SelectionToolbarInner {
     pending_shortcut: Mutex<Option<String>>,
     action_result: Mutex<Option<(String, serde_json::Value)>>,
     control_messages: Mutex<VecDeque<SelectionControlMessage>>,
-    disabled_apps: Mutex<HashSet<String>>,
-    disabled_sites: Mutex<Vec<String>>,
+    rules: Mutex<SourceRules>,
+    last_source: Mutex<Option<SelectionSource>>,
+    last_failure: Mutex<Option<SelectionFailure>>,
     mode: Mutex<SelectionToolbarMode>,
+    /// Attempts at a candidate that have not ended. See `Capture`.
+    captures: AtomicUsize,
+    /// The ones among them that the user asked for.
+    explicit_captures: AtomicUsize,
+    /// Whether the window may be visible. Set before it is shown and cleared
+    /// only once it was hidden, so it never says "hidden" too early.
+    on_screen: AtomicBool,
     generation: AtomicU64,
     /// Every *opaque* rect inside the window, in logical (CSS) pixels, as last
     /// reported by the renderer: the capsule, plus the language list while it
@@ -425,7 +492,11 @@ pub struct SelectionToolbarState {
 
 impl SelectionToolbarState {
     fn is_running(&self) -> bool {
-        self.inner.active.lock().is_some()
+        self.inner
+            .active
+            .lock()
+            .as_ref()
+            .is_some_and(|monitor| !monitor.task.inner().is_finished())
     }
 
     /// Record the region-pick hold in memory (pure, no window/AppKit I/O) so
@@ -476,21 +547,24 @@ pub async fn selection_toolbar_start(
     if args.mode == SelectionToolbarMode::Off {
         return selection_toolbar_stop(app, automation, state).await;
     }
+    if !SELECTION_SUPPORTED {
+        return Err("the selection toolbar is not available on this platform".into());
+    }
     let _lifecycle = state.inner.lifecycle.lock().await;
     *state.inner.mode.lock() = args.mode;
-    *state.inner.disabled_apps.lock() = args
-        .disabled_apps
-        .into_iter()
-        .map(|app| app.to_lowercase())
-        .collect();
-    *state.inner.disabled_sites.lock() = args
-        .disabled_sites
-        .into_iter()
-        .filter_map(|site| normalize_hostname_rule(&site))
-        .collect();
+    *state.inner.rules.lock() = SourceRules::new(args.disabled_apps, args.disabled_sites);
     if state.is_running() {
         dismiss(&app, &state.inner, DismissReason::Interrupted);
+        // What the first start could not get may be available now: the
+        // permission was granted, or another application let go of a chord.
+        ensure_selection_events(&state.inner, &automation.handle).await;
+        bind_action_shortcuts(&app);
         return toolbar_health_status(&app, &automation, &state).await;
+    }
+    // A monitor whose task ended on its own still holds its subscriptions.
+    let ended = state.inner.active.lock().take();
+    if let Some(ended) = ended {
+        ended.retire(&automation.handle);
     }
 
     // Build and convert the overlay up-front rather than lazily on the first
@@ -517,23 +591,6 @@ pub async fn selection_toolbar_start(
         }
     };
     let mut receiver = subscription.take_receiver();
-    // Ask the automation backend for selection notifications. On macOS this
-    // starts the AXObserver thread; on Windows it registers the UIA 20014
-    // handler. A backend that cannot do it (Linux, or macOS without the
-    // Accessibility grant) simply leaves `selection_subscription` unused and
-    // the click path carries the whole feature, exactly as before.
-    let event_subscription = automation
-        .handle
-        .subscribe_events(EventFilter {
-            kinds: Some(vec![
-                EventKind::TextSelectionChanged,
-                EventKind::FocusChanged,
-            ]),
-            scope: None,
-        })
-        .await
-        .map_err(|error| log::debug!("selection toolbar: selection events unavailable: {error}"))
-        .ok();
     let mut selection_subscription = selection_events::subscribe(64);
     let mut selection_receiver = selection_subscription.take_receiver();
 
@@ -543,10 +600,7 @@ pub async fn selection_toolbar_start(
     let task = tauri::async_runtime::spawn(async move {
         // All of this is loop-local rather than shared state: exactly one task
         // reads and writes it, so there is nothing to synchronize.
-        let mut press: Option<PressRecord> = None;
-        let mut previous_release: Option<PressRecord> = None;
-        let mut click_count: u32 = 0;
-        let mut left_button_down = false;
+        let mut gesture = GestureTracker::default();
         let mut selection_release: Option<(i32, i32)> = None;
         let mut settle = SettleState::default();
         // The in-flight selection read, so a superseding gesture can cancel it
@@ -562,12 +616,13 @@ pub async fn selection_toolbar_start(
                     }
                     match event {
                         InputEvent::MouseDown { x, y, button, ts_ms } => {
+                            let inside = point_inside_toolbar(&app_handle, &coordinator, x, y);
                             if button == InputButton::Left {
-                                left_button_down = true;
                                 selection_release = None;
-                                press = Some(PressRecord { x, y, ts_ms });
+                                let ours = inside || require_no_region_pick(&coordinator).is_err();
+                                gesture.press(PressRecord { x, y, ts_ms }, ours);
                             }
-                            if !point_inside_toolbar(&app_handle, &coordinator, x, y) {
+                            if !inside {
                                 settle.clear();
                                 if let Some(handle) = pending_read.take() {
                                     handle.abort();
@@ -581,13 +636,10 @@ pub async fn selection_toolbar_start(
                             button: InputButton::Left,
                             ts_ms,
                         } => {
-                            left_button_down = false;
+                            let Some(intent) = gesture.release(PressRecord { x, y, ts_ms }) else {
+                                continue;
+                            };
                             selection_release = Some((x, y));
-                            let release = PressRecord { x, y, ts_ms };
-                            let (intent, count) =
-                                classify_release(press.take(), release, previous_release, click_count);
-                            previous_release = Some(release);
-                            click_count = count;
 
                             if *coordinator.mode.lock() != SelectionToolbarMode::Automatic {
                                 settle.clear();
@@ -659,8 +711,20 @@ pub async fn selection_toolbar_start(
 
                 signal = selection_receiver.recv() => {
                     let Some(signal) = signal else { continue };
-                    if coordinator.interactive.load(Ordering::SeqCst)
-                        && toolbar_is_focused(&app_handle)
+                    // The user is working in the toolbar. That is not a
+                    // selection elsewhere, and neither is the focus arriving
+                    // there.
+                    if toolbar_is_focused(&app_handle, &coordinator)
+                        && (coordinator.interactive.load(Ordering::SeqCst)
+                            || is_own_process(signal.pid))
+                    {
+                        continue;
+                    }
+                    // A chord reads the selection by itself. A notification
+                    // about that same selection can arrive after the chord, and
+                    // must not cancel what the user just asked for.
+                    if !signal.is_empty_selection()
+                        && coordinator.explicit_captures.load(Ordering::SeqCst) > 0
                     {
                         continue;
                     }
@@ -675,7 +739,11 @@ pub async fn selection_toolbar_start(
                             // intentional focus transfer while Escape, clicks
                             // outside, account changes, and source
                             // SelectionChanged still dismiss immediately (#11).
-                            if focus_change_belongs_to_main_handoff(&coordinator, signal.kind) {
+                            if focus_change_belongs_to_main_handoff(
+                                &coordinator,
+                                signal.kind,
+                                signal.pid,
+                            ) {
                                 continue;
                             }
                             settle.clear();
@@ -721,7 +789,7 @@ pub async fn selection_toolbar_start(
                     // Mid-drag the selection is still changing under the
                     // cursor; the mouse-up will publish it. Firing here would
                     // pop the capsule out from under the moving pointer.
-                    if left_button_down {
+                    if gesture.button_down() {
                         continue;
                     }
                     if *coordinator.mode.lock() != SelectionToolbarMode::Automatic
@@ -750,11 +818,52 @@ pub async fn selection_toolbar_start(
     *state.inner.active.lock() = Some(ActiveSelectionMonitor {
         _subscription: subscription,
         _selection_subscription: selection_subscription,
-        event_subscription,
+        event_subscription: None,
         task,
     });
+    ensure_selection_events(&state.inner, &automation.handle).await;
     bind_action_shortcuts(&app);
     toolbar_health_status(&app, &automation, &state).await
+}
+
+/// Ask the automation backend for selection notifications, unless a live
+/// subscription exists. The caller holds the lifecycle lock.
+///
+/// On macOS this starts the AXObserver thread; on Windows it registers the UIA
+/// 20014 handler. A backend that cannot do it (macOS without the Accessibility
+/// grant) leaves the bus silent and the click path carries the feature. That
+/// has to be retried, not remembered: the grant usually comes after the start,
+/// and a crashed backend takes the subscription with it.
+async fn ensure_selection_events(inner: &SelectionToolbarInner, automation: &AutomationHandle) {
+    {
+        let mut active = inner.active.lock();
+        let Some(monitor) = active.as_mut() else {
+            return;
+        };
+        if selection_events_live(monitor, automation) {
+            return;
+        }
+        monitor.event_subscription = None;
+    }
+    let subscription = match automation.subscribe_selection_events().await {
+        Ok(subscription) => subscription,
+        Err(error) => {
+            log::debug!("selection toolbar: selection events unavailable: {error}");
+            return;
+        }
+    };
+    if let Some(monitor) = inner.active.lock().as_mut() {
+        monitor.event_subscription = Some(subscription);
+        return;
+    }
+    automation.release_selection_events(subscription);
+}
+
+fn selection_events_live(monitor: &ActiveSelectionMonitor, automation: &AutomationHandle) -> bool {
+    monitor
+        .event_subscription
+        .as_ref()
+        .is_some_and(|subscription| automation.selection_events_live(subscription))
 }
 
 /// Sleep until the settle deadline, or forever when nothing is armed.
@@ -792,23 +901,49 @@ pub async fn selection_toolbar_stop(
     // Take the monitor out under the lock, then do the async teardown outside
     // it — a parking_lot guard must never be held across an `.await`.
     let active = state.inner.active.lock().take();
-    if let Some(mut active) = active {
-        active.task.abort();
-        // Explicit, and the only place it can happen: the task was just
-        // aborted, so nothing inside it will ever run a `Drop`-based release.
-        // Leaving this out would strand the AXObserver thread for the rest of
-        // the session every time the feature is toggled off.
-        if let Some(id) = active.event_subscription.take() {
-            if let Err(error) = automation.handle.unsubscribe(id).await {
-                log::debug!("selection toolbar: releasing selection events failed: {error}");
-            }
-        }
-        drop(active);
+    if let Some(active) = active {
+        active.retire(&automation.handle);
     }
     unbind_action_shortcuts(&app);
     automation.input_monitor.stop_if_idle();
-    release_toolbar_window(&app).await?;
+    // Nothing is observed any more, so this is a stop whatever becomes of the
+    // hidden window. Reporting an error here made the switch jump back to "on".
+    if let Err(error) = release_toolbar_window(&app).await {
+        log::warn!("selection toolbar: the window is not removed yet: {error}");
+    }
     toolbar_health_status(&app, &automation, &state).await
+}
+
+/// Whether a stopped toolbar still has its window.
+fn cleanup_pending<R: Runtime>(app: &AppHandle<R>, mode: SelectionToolbarMode) -> bool {
+    mode == SelectionToolbarMode::Off
+        && (toolbar_window_is_closing()
+            || app.get_webview_window(SELECTION_TOOLBAR_LABEL).is_some())
+}
+
+fn toolbar_window_is_closing() -> bool {
+    crate::pet_window::overlay_panel_is_destroying(
+        crate::pet_window::OverlayPanelRole::SelectionToolbar,
+    )
+}
+
+/// Finish what an earlier start or stop could not. Status is asked for exactly
+/// when it matters, after the user came back from System Settings for example,
+/// so this needs no timer. A start or stop in progress does it by itself.
+async fn repair(app: &AppHandle, automation: &AutomationState, state: &SelectionToolbarState) {
+    let Ok(_lifecycle) = state.inner.lifecycle.try_lock() else {
+        return;
+    };
+    let mode = *state.inner.mode.lock();
+    if mode != SelectionToolbarMode::Off {
+        ensure_selection_events(&state.inner, &automation.handle).await;
+    } else if cleanup_pending(app, mode) && !toolbar_window_is_closing() {
+        // The removal itself could not be queued. One that was queued ends on
+        // its own (`recover_late_removal`).
+        if let Err(error) = release_toolbar_window(app).await {
+            log::warn!("selection toolbar: the window is not removed yet: {error}");
+        }
+    }
 }
 
 fn probe_state(
@@ -875,19 +1010,38 @@ async fn toolbar_health_status(
     state: &SelectionToolbarState,
 ) -> Result<SelectionToolbarStatus, String> {
     let uia = uia_probe(automation).await;
-    let shortcut_activation_active = app
-        .state::<Arc<crate::shortcuts::ShortcutRegistry>>()
-        .selection_scope_active();
+    let (shortcut_activation_active, failed_shortcuts) = {
+        let shortcuts = app.state::<Arc<crate::shortcuts::ShortcutRegistry>>();
+        (
+            shortcuts.selection_scope_active(),
+            shortcuts.failed_selection_shortcuts(),
+        )
+    };
     let ocr_available = !app
         .state::<cognia_ocr::NativeOcrRegistry>()
         .available_ids()
         .await
         .is_empty();
     let running = state.is_running();
+    let selection_events = match state.inner.active.lock().as_ref() {
+        Some(monitor) if running && selection_events_live(monitor, &automation.handle) => {
+            SelectionEventsState::Ok
+        }
+        _ if running => SelectionEventsState::Unavailable,
+        _ => SelectionEventsState::Off,
+    };
     let has_candidate = state.inner.candidate.lock().is_some();
     let mode = *state.inner.mode.lock();
+    let last_source = state.inner.last_source.lock().clone();
+    let last_failure = state.inner.last_failure.lock().clone();
     Ok(SelectionToolbarStatus {
+        supported: SELECTION_SUPPORTED,
         running,
+        selection_events,
+        cleanup_pending: cleanup_pending(app, mode),
+        failed_shortcuts,
+        last_source,
+        last_failure,
         has_candidate,
         mode,
         accessibility: accessibility_probe(),
@@ -908,6 +1062,7 @@ pub async fn selection_toolbar_status(
     automation: State<'_, AutomationState>,
     state: State<'_, SelectionToolbarState>,
 ) -> Result<SelectionToolbarStatus, String> {
+    repair(&app, &automation, &state).await;
     toolbar_health_status(&app, &automation, &state).await
 }
 
@@ -940,7 +1095,7 @@ pub async fn selection_toolbar_current_candidate(
 pub async fn selection_toolbar_capture_clipboard(
     app: AppHandle,
 ) -> Result<Option<ExternalSelectionCandidate>, String> {
-    capture_clipboard_candidate(&app).await
+    capture_clipboard_candidate(&app, None).await
 }
 
 /// Carry selection-derived results through caller-checked IPC rather than events.
@@ -1007,6 +1162,7 @@ fn selection_control_recipient(sender: &str, event_name: &str) -> Option<&'stati
             | "selection://action-result"
             | "selection://result"
             | "selection://open-result-ack"
+            | "selection://accepted"
             | "selection://speech",
         ) => Some(SELECTION_TOOLBAR_LABEL),
         _ => None,
@@ -1112,7 +1268,7 @@ pub async fn selection_toolbar_execute(
     state: State<'_, SelectionToolbarState>,
     candidate_id: String,
     action: SelectionToolbarAction,
-    request_id: Option<String>,
+    request_id: String,
 ) -> Result<(), String> {
     let candidate = state
         .inner
@@ -1125,11 +1281,7 @@ pub async fn selection_toolbar_execute(
         .ok_or_else(|| "selection candidate is stale".to_string())?;
 
     if *state.inner.mode.lock() == SelectionToolbarMode::Off
-        || app_is_disabled(&state.inner, &candidate.source_app)
-        || candidate
-            .source_url
-            .as_deref()
-            .is_some_and(|url| hostname_is_disabled(url, &state.inner.disabled_sites.lock()))
+        || source_is_excluded(&state.inner.rules.lock(), &candidate)
         || candidate.source_subrole.as_deref() == Some("AXSecureTextField")
         || (candidate.origin == SelectionOrigin::Ocr
             && matches!(
@@ -1162,12 +1314,10 @@ pub async fn selection_toolbar_execute(
             if app.get_webview_window("main").is_none() {
                 return Err("main window is unavailable".into());
             }
-            let effective_request_id =
-                request_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
             let payload = serde_json::json!({
                 "candidateId": candidate.id,
                 "action": action,
-                "requestId": effective_request_id,
+                "requestId": request_id,
             });
             queue_selection_control(&app, &state.inner, "native", SELECTION_STAGE_EVENT, payload)?;
         }
@@ -1369,29 +1519,29 @@ pub async fn selection_toolbar_resize(
     require_current_candidate(current.as_ref(), &candidate_id)?;
     let width = width.max(MIN_TOOLBAR_WIDTH);
     let height = height.max(MIN_TOOLBAR_HEIGHT);
-
-    window
-        .set_size(LogicalSize::new(width, height))
-        .map_err(|error| error.to_string())?;
-
     let anchor = *state.inner.placement_anchor.lock();
-    let Some(anchor) = anchor else {
-        return Ok(SelectionToolbarGeometry {
-            placement: ToolbarPlacement::Above,
+    let placed = window
+        .set_size(LogicalSize::new(width, height))
+        .map_err(|error| error.to_string())
+        .and_then(|()| {
+            let Some(anchor) = anchor else {
+                return Ok(ToolbarPlacement::Above);
+            };
+            let (x, y, placement) = toolbar_position(&app, anchor, width, height);
+            place_window(&window, x, y)?;
+            *state.inner.hit_rects.lock() = hit_rects;
+            Ok(placement)
         });
-    };
-    let (x, y, placement) = toolbar_position(&app, anchor, width, height);
-    place_window(&window, x, y)?;
-    *state.inner.hit_rects.lock() = hit_rects;
-    Ok(SelectionToolbarGeometry { placement })
-}
-
-#[tauri::command]
-pub async fn selection_toolbar_take_pending_stage() -> Result<Option<SelectionStagePayload>, String>
-{
-    // Keep the command ABI for older callers. Stage delivery is live-only so a
-    // later account or renderer cannot consume text from a previous one.
-    Ok(None)
+    match placed {
+        Ok(placement) => Ok(SelectionToolbarGeometry { placement }),
+        Err(reason) => {
+            *state.inner.last_failure.lock() = Some(SelectionFailure::Resize {
+                reason: reason.clone(),
+                at: now_ms(),
+            });
+            Err(reason)
+        }
+    }
 }
 
 #[tauri::command]
@@ -1405,7 +1555,17 @@ pub async fn selection_toolbar_reveal(
     }
     let current = state.inner.candidate.lock();
     require_current_candidate(current.as_ref(), &candidate_id)?;
-    reveal_toolbar_window(&window)
+    state.inner.on_screen.store(true, Ordering::SeqCst);
+    let revealed = reveal_toolbar_window(&window);
+    *state.inner.last_failure.lock() =
+        revealed
+            .as_ref()
+            .err()
+            .map(|reason| SelectionFailure::Reveal {
+                reason: reason.clone(),
+                at: now_ms(),
+            });
+    revealed
 }
 
 /// Reveal without focus.
@@ -1532,7 +1692,8 @@ pub fn spawn_clipboard_capture<R: Runtime>(app: &AppHandle<R>) {
     claim_key_press(&state.inner, now_ms());
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = capture_clipboard_candidate(&app).await {
+        let shortcut = Some("selection.captureClipboard".to_string());
+        if let Err(error) = capture_clipboard_candidate(&app, shortcut).await {
             log::warn!("selection toolbar clipboard capture failed: {error}");
         }
     });
@@ -1687,37 +1848,63 @@ mod tests {
     }
 
     #[test]
-    fn stage_wire_shape_carries_the_focus_decision() {
-        let payload = SelectionStagePayload {
-            candidate: ExternalSelectionCandidate {
-                id: "c1".into(),
-                text: "hello".into(),
-                source_app: "TextEdit".into(),
-                source_title: None,
-                origin: SelectionOrigin::Accessibility,
-                anchor_rect: None,
-                captured_at: 0,
-                truncated: false,
-                source_subrole: None,
-                source_url: None,
-                editable: false,
-                replace_capability: SelectionReplaceCapability::None,
-                source_pid: None,
-                account_epoch: 0,
-                activation_shortcut: None,
-            },
-            action: SelectionToolbarAction::Speak,
-            focus_main: false,
+    fn status_wire_shape_matches_the_renderer_contract() {
+        let status = SelectionToolbarStatus {
+            supported: true,
+            running: true,
+            selection_events: SelectionEventsState::Unavailable,
+            cleanup_pending: false,
+            failed_shortcuts: vec![FailedShortcutDto {
+                id: "selection.copy".into(),
+                chord: "alt+shift+1".into(),
+                error: "taken".into(),
+            }],
+            last_source: None,
+            last_failure: Some(SelectionFailure::Capture {
+                reason: CaptureFailure::NoText,
+                at: 7,
+            }),
+            has_candidate: false,
+            mode: SelectionToolbarMode::Automatic,
+            accessibility: SelectionProbeState::Missing,
+            input_monitoring: SelectionProbeState::Ok,
+            screen_recording: SelectionProbeState::Ok,
+            uia: SelectionProbeState::NotApplicable,
+            ocr_available: true,
+            shortcut_activation_active: true,
+            replace_available: false,
         };
-        let value = serde_json::to_value(payload).unwrap();
-        assert_eq!(value["focusMain"], serde_json::json!(false));
-        assert_eq!(value["action"]["kind"], serde_json::json!("speak"));
-        assert_eq!(value["candidate"]["editable"], serde_json::json!(false));
+        let wire = serde_json::to_value(status).unwrap();
+        assert_eq!(wire["selectionEvents"], "unavailable");
+        assert_eq!(wire["cleanupPending"], false);
+        assert_eq!(wire["failedShortcuts"][0]["chord"], "alt+shift+1");
+        assert!(wire.get("lastSource").is_none());
         assert_eq!(
-            value["candidate"]["replaceCapability"],
-            serde_json::json!("none")
+            wire["lastFailure"],
+            serde_json::json!({ "stage": "capture", "reason": "noText", "at": 7 })
         );
-        assert!(value["candidate"].get("sourcePid").is_none());
+        assert_eq!(
+            serde_json::to_value(CaptureFailedPayload {
+                source: ActivationSource::Clipboard,
+                reason: CaptureFailure::SourceChanged,
+            })
+            .unwrap(),
+            serde_json::json!({ "source": "clipboard", "reason": "sourceChanged" })
+        );
+    }
+
+    #[test]
+    fn a_candidate_keeps_its_native_identity_off_the_wire() {
+        let snapshot = build_text_selection("hello", "TextEdit", None, None).unwrap();
+        let candidate =
+            ExternalSelectionCandidate::from_snapshot(snapshot, SelectionOrigin::Accessibility)
+                .with_source_element(None, None, None, false, Some(42));
+        let wire = serde_json::to_value(candidate).unwrap();
+        assert_eq!(wire["editable"], false);
+        assert_eq!(wire["replaceCapability"], "none");
+        for absent in ["sourcePid", "accountEpoch", "invokedFrom"] {
+            assert!(wire.get(absent).is_none(), "{absent}");
+        }
     }
 
     #[test]
@@ -1747,23 +1934,36 @@ mod tests {
 
     #[test]
     fn republishing_the_same_selection_is_suppressed() {
-        let snapshot = build_text_selection("hello", "TextEdit", None, None).unwrap();
-        let candidate = ExternalSelectionCandidate::from_snapshot(
-            snapshot.clone(),
-            SelectionOrigin::Accessibility,
-        );
-        assert!(is_same_selection(&candidate, &snapshot));
-
-        let elsewhere = build_text_selection("hello", "Safari", None, None).unwrap();
-        assert!(!is_same_selection(&candidate, &elsewhere));
-        let different = build_text_selection("goodbye", "TextEdit", None, None).unwrap();
-        assert!(!is_same_selection(&candidate, &different));
-        let another_window =
-            build_text_selection("hello", "TextEdit", Some("Draft"), None).unwrap();
-        assert!(!is_same_selection(&candidate, &another_window));
-        let moved =
-            build_text_selection("hello", "TextEdit", None, Some(rect(50, 100, 80, 18))).unwrap();
-        assert!(!is_same_selection(&candidate, &moved));
+        let read = |text: &str, app: &str, title: Option<&str>, anchor, url: Option<&str>| {
+            ExternalSelectionCandidate::from_snapshot(
+                build_text_selection(text, app, title, anchor).unwrap(),
+                SelectionOrigin::Accessibility,
+            )
+            .with_source_element(None, url.map(str::to_string), None, false, Some(42))
+        };
+        let shown = read("hello", "TextEdit", None, None, None);
+        assert!(is_same_selection(
+            &shown,
+            &read("hello", "TextEdit", None, None, None)
+        ));
+        for other in [
+            read("goodbye", "TextEdit", None, None, None),
+            read("hello", "Safari", None, None, None),
+            read("hello", "TextEdit", Some("Draft"), None, None),
+            read("hello", "TextEdit", None, Some(rect(50, 100, 80, 18)), None),
+            read(
+                "hello",
+                "TextEdit",
+                None,
+                None,
+                Some("https://example.com/"),
+            ),
+        ] {
+            assert!(!is_same_selection(&shown, &other), "{other:?}");
+        }
+        let mut other_process = shown.clone();
+        other_process.source_pid = Some(43);
+        assert!(!is_same_selection(&shown, &other_process));
     }
 
     #[test]
@@ -1877,6 +2077,15 @@ mod tests {
         assert_eq!(
             selection_control_recipient("main", "selection://consent"),
             Some(SELECTION_TOOLBAR_LABEL)
+        );
+        // The acknowledgement that the main window took an action over.
+        assert_eq!(
+            selection_control_recipient("main", "selection://accepted"),
+            Some(SELECTION_TOOLBAR_LABEL)
+        );
+        assert_eq!(
+            selection_control_recipient(SELECTION_TOOLBAR_LABEL, "selection://accepted"),
+            None
         );
         assert_eq!(
             selection_control_recipient("pet", "selection://consent-response"),

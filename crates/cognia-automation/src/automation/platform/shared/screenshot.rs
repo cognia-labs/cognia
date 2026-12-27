@@ -13,6 +13,8 @@ use base64::Engine as _;
 use xcap::image::{self, RgbaImage};
 use xcap::Monitor;
 
+use crate::automation::region_pick::geometry::intersect;
+use crate::automation::selection::ocr::rect_contained_in;
 use crate::automation::types::*;
 
 pub fn capture_primary(opts: &ScreenshotOpts) -> Result<Screenshot> {
@@ -114,48 +116,19 @@ pub fn capture_window(window: &xcap::Window, opts: &ScreenshotOpts) -> Result<Sc
 ///
 /// So this is a separate entry point rather than a change to
 /// `ScreenshotOpts`, which would have broken the Computer Use contract.
+///
+/// A region that overhangs its display is cut at the edge.
 pub fn capture_global_region(region: Rect, format: ImageFormat) -> Result<Screenshot> {
-    let monitors = Monitor::all().map_err(|e| AutomationError::BackendError {
-        message: format!("xcap enumerate monitors failed: {e}"),
-    })?;
-    let infos = list_monitors();
-    let (index, info) = infos
-        .iter()
-        .enumerate()
-        .find(|(_, info)| monitor_contains_center(info, region))
-        .ok_or_else(|| AutomationError::BackendError {
-            message: "capture region falls outside every monitor".into(),
-        })?;
-    let local = global_rect_to_monitor_pixels(region, info).ok_or_else(|| {
-        AutomationError::BackendError {
-            message: "capture region does not intersect its monitor".into(),
-        }
-    })?;
-    let monitor = monitors
-        .get(index)
-        .ok_or_else(|| AutomationError::BackendError {
-            message: "monitor list changed during capture".into(),
-        })?;
-
-    let image = monitor
-        .capture_image()
-        .map_err(|e| AutomationError::BackendError {
-            message: format!("monitor capture_image failed: {e}"),
-        })?;
-    let (x, y, w, h) = clamp_crop_region(local, image.width(), image.height());
-    if w == 0 || h == 0 {
-        return Err(AutomationError::BackendError {
-            message: "capture region is empty after clamping".into(),
-        });
-    }
-    let cropped = image::imageops::crop_imm(&image, x, y, w, h).to_image();
-    let mut out = Vec::with_capacity((w * h * 4) as usize);
-    encode(&cropped, format, &mut out)?;
+    let displays = displays()?;
+    let (monitor, local) = region_on_display(&displays, region)?;
+    let image = capture_part(monitor, local)?;
+    let mut out = Vec::with_capacity((image.width() * image.height() * 4) as usize);
+    encode(&image, format, &mut out)?;
 
     Ok(Screenshot {
         bytes: general_purpose::STANDARD.encode(&out),
-        width: w,
-        height: h,
+        width: image.width(),
+        height: image.height(),
         captured_at: chrono::Utc::now().timestamp_millis(),
         format,
         source_width: None,
@@ -163,9 +136,112 @@ pub fn capture_global_region(region: Rect, format: ImageFormat) -> Result<Screen
     })
 }
 
+/// Capture the text under a drag as PNG bytes, for OCR on this machine.
+///
+/// `region` is what to capture and `drag` is what the user pointed at. The
+/// whole drag has to lie on one display: a capture reads one display, so a drag
+/// across two would silently lose a part of the text. The margin around the drag
+/// may cross the edge and is cut there. The bytes stay raw because the
+/// recogniser takes them raw.
+pub fn capture_text_region(drag: Rect, region: Rect) -> Result<Vec<u8>> {
+    let displays = displays()?;
+    let (monitor, local) = text_region_on_display(&displays, drag, region)?;
+    let image = capture_part(monitor, local)?;
+    let mut out = Vec::with_capacity((image.width() * image.height() * 4) as usize);
+    encode(&image, ImageFormat::Png, &mut out)?;
+    Ok(out)
+}
+
+fn text_region_on_display<T>(
+    displays: &[(T, MonitorInfo)],
+    drag: Rect,
+    region: Rect,
+) -> Result<(&T, Rect)> {
+    let (monitor, info) = displays
+        .iter()
+        .find(|(_, info)| rect_contained_in(drag, monitor_bounds(info)))
+        .ok_or_else(|| AutomationError::BackendError {
+            message: "the dragged area is not on a single display".into(),
+        })?;
+    Ok((monitor, part_on_monitor(region, info)?))
+}
+
+/// The display under the region's centre, and the part of the region on it.
+fn region_on_display<T>(displays: &[(T, MonitorInfo)], region: Rect) -> Result<(&T, Rect)> {
+    let (monitor, info) = displays
+        .iter()
+        .find(|(_, info)| monitor_contains_center(info, region))
+        .ok_or_else(|| AutomationError::BackendError {
+            message: "capture region falls outside every monitor".into(),
+        })?;
+    Ok((monitor, part_on_monitor(region, info)?))
+}
+
+fn monitor_bounds(info: &MonitorInfo) -> Rect {
+    Rect {
+        x: info.x,
+        y: info.y,
+        width: i32::try_from(info.width).unwrap_or(i32::MAX),
+        height: i32::try_from(info.height).unwrap_or(i32::MAX),
+    }
+}
+
+/// The part of `region` on this monitor, relative to its corner and still in
+/// desktop units.
+fn part_on_monitor(region: Rect, info: &MonitorInfo) -> Result<Rect> {
+    let part =
+        intersect(region, monitor_bounds(info)).ok_or_else(|| AutomationError::BackendError {
+            message: "capture region does not intersect its monitor".into(),
+        })?;
+    Ok(Rect {
+        x: part.x - info.x,
+        y: part.y - info.y,
+        ..part
+    })
+}
+
+/// Capture one part of a monitor, given in desktop units from its corner.
+///
+/// xcap takes the unit that it reports bounds in, which is the desktop unit on
+/// both platforms: points on macOS, where the image comes back in display
+/// pixels, and pixels on Windows. Only the part itself is read.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn capture_part(monitor: &Monitor, part: Rect) -> Result<RgbaImage> {
+    monitor
+        .capture_region(
+            part.x as u32,
+            part.y as u32,
+            part.width as u32,
+            part.height as u32,
+        )
+        .map_err(|e| AutomationError::BackendError {
+            message: format!("monitor capture_region failed: {e}"),
+        })
+}
+
+/// On Wayland, `capture_region` in xcap 0.9.8 hands the compositor the part
+/// without the monitor's own offset, which reads the wrong place on every
+/// monitor but the first. `capture_image` includes the offset. Desktop units are
+/// pixels here, so the part needs no scaling.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn capture_part(monitor: &Monitor, part: Rect) -> Result<RgbaImage> {
+    let image = monitor
+        .capture_image()
+        .map_err(|e| AutomationError::BackendError {
+            message: format!("monitor capture_image failed: {e}"),
+        })?;
+    let (x, y, w, h) = clamp_crop_region(part, image.width(), image.height());
+    if w == 0 || h == 0 {
+        return Err(AutomationError::BackendError {
+            message: "capture region is empty after clamping".into(),
+        });
+    }
+    Ok(image::imageops::crop_imm(&image, x, y, w, h).to_image())
+}
+
 /// Whether the region's centre lies on this monitor. Centre rather than origin
-/// so a selection that overhangs a screen edge still resolves to the monitor
-/// the user is actually looking at.
+/// so a region that overhangs a screen edge still resolves to the monitor the
+/// user is actually looking at.
 fn monitor_contains_center(info: &MonitorInfo, region: Rect) -> bool {
     let cx = region.x + region.width / 2;
     let cy = region.y + region.height / 2;
@@ -175,79 +251,63 @@ fn monitor_contains_center(info: &MonitorInfo, region: Rect) -> bool {
         && cy < info.y.saturating_add(info.height as i32)
 }
 
-/// Global desktop units → monitor-local physical pixels.
+/// Every monitor with the bounds it reported, from one enumeration.
 ///
-/// On macOS `xcap` reports monitor bounds in logical points (`CGDisplayBounds`)
-/// but captures at `scale_factor`, so this both re-origins to the monitor and
-/// scales to pixels. On Windows and Linux it reports physical pixels
-/// (`dmPosition` / `dmPelsWidth`, X11 geometry) and captures at that size, so
-/// the region only needs re-originating — scaling there would read a region
-/// `scale_factor` times too large and too far from the origin. Pure, because
-/// it is the single place the whole OCR fallback can silently read the wrong
-/// part of the screen.
-pub(crate) fn global_rect_to_monitor_pixels(region: Rect, info: &MonitorInfo) -> Option<Rect> {
-    rect_to_monitor_pixels(region, info, super::desktop_space::DESKTOP_UNITS_ARE_POINTS)
+/// The two must travel together. A monitor that cannot describe itself (one is
+/// being plugged in, or is asleep) is left out, so a position in a list of
+/// descriptions says nothing about a position in a separate list of monitors.
+fn displays() -> Result<Vec<(Monitor, MonitorInfo)>> {
+    let monitors = Monitor::all().map_err(|e| AutomationError::BackendError {
+        message: format!("xcap enumerate monitors failed: {e}"),
+    })?;
+    Ok(described(monitors, |m| {
+        Some(MonitorInfo {
+            id: m.id().ok()?.to_string(),
+            name: m.name().ok()?,
+            x: m.x().ok()?,
+            y: m.y().ok()?,
+            width: m.width().ok()?,
+            height: m.height().ok()?,
+            is_primary: m.is_primary().ok()?,
+            scale_factor: m.scale_factor().ok()?,
+        })
+    }))
 }
 
-fn rect_to_monitor_pixels(
-    region: Rect,
-    info: &MonitorInfo,
-    units_are_points: bool,
-) -> Option<Rect> {
-    let scale = if !units_are_points {
-        1.0
-    } else if info.scale_factor.is_finite() && info.scale_factor > 0.0 {
-        f64::from(info.scale_factor)
-    } else {
-        1.0
-    };
-    let local_x = f64::from(region.x - info.x) * scale;
-    let local_y = f64::from(region.y - info.y) * scale;
-    let width = f64::from(region.width) * scale;
-    let height = f64::from(region.height) * scale;
-    if width < 1.0 || height < 1.0 {
-        return None;
-    }
-    Some(Rect {
-        x: local_x.round() as i32,
-        y: local_y.round() as i32,
-        width: width.round() as i32,
-        height: height.round() as i32,
-    })
+fn described<T>(
+    monitors: Vec<T>,
+    describe: impl Fn(&T) -> Option<MonitorInfo>,
+) -> Vec<(T, MonitorInfo)> {
+    monitors
+        .into_iter()
+        .filter_map(|monitor| {
+            let info = describe(&monitor)?;
+            Some((monitor, info))
+        })
+        .collect()
 }
 
 /// Enumerate monitors for `Capabilities.monitors`. Failure → empty vec —
 /// capabilities is a probe and must never error the whole call.
 pub fn list_monitors() -> Vec<MonitorInfo> {
-    let Ok(monitors) = Monitor::all() else {
-        return vec![];
-    };
-    monitors
-        .iter()
-        .filter_map(|m| {
-            Some(MonitorInfo {
-                id: m.id().ok()?.to_string(),
-                name: m.name().ok()?,
-                x: m.x().ok()?,
-                y: m.y().ok()?,
-                width: m.width().ok()?,
-                height: m.height().ok()?,
-                is_primary: m.is_primary().ok()?,
-                scale_factor: m.scale_factor().ok()?,
-            })
-        })
+    displays()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(_, info)| info)
         .collect()
 }
 
+/// The part of `region` inside a `full_w` × `full_h` image, as x, y, w, h.
 pub(crate) fn clamp_crop_region(region: Rect, full_w: u32, full_h: u32) -> (u32, u32, u32, u32) {
-    let x = i64::from(region.x).clamp(0, i64::from(full_w)) as u32;
-    let y = i64::from(region.y).clamp(0, i64::from(full_h)) as u32;
-    let w = i64::from(region.width)
-        .max(0)
-        .min(i64::from(full_w.saturating_sub(x))) as u32;
-    let h = i64::from(region.height)
-        .max(0)
-        .min(i64::from(full_h.saturating_sub(y))) as u32;
+    // Clamp both edges, not one edge and the size: a region that starts above or
+    // left of the image has to lose that part, not slide back over the image.
+    let span = |origin: i32, size: i32, full: u32| {
+        let start = i64::from(origin).clamp(0, i64::from(full));
+        let end = (i64::from(origin) + i64::from(size.max(0))).clamp(start, i64::from(full));
+        (start as u32, (end - start) as u32)
+    };
+    let (x, w) = span(region.x, region.width, full_w);
+    let (y, h) = span(region.y, region.height, full_h);
     (x, y, w, h)
 }
 
@@ -531,6 +591,24 @@ mod tests {
     }
 
     #[test]
+    fn a_crop_that_starts_outside_the_image_keeps_only_what_is_inside() {
+        // It used to keep the full size and slide back over the image, so OCR
+        // read text next to the selection.
+        assert_eq!(
+            clamp_crop_region(rect(-5, -7, 10, 10), 100, 100),
+            (0, 0, 5, 3)
+        );
+        assert_eq!(
+            clamp_crop_region(rect(-20, 4, 10, 10), 100, 100),
+            (0, 4, 0, 10)
+        );
+        assert_eq!(
+            clamp_crop_region(rect(i32::MAX, 0, i32::MAX, 5), 100, 100),
+            (100, 0, 0, 5)
+        );
+    }
+
+    #[test]
     fn downscale_encoded_sets_source_dims() {
         let out = downscale_encoded(encoded_shot(64, 32), 32, 32).unwrap();
         assert_eq!((out.width, out.height), (32, 16));
@@ -579,121 +657,78 @@ mod tests {
         }
     }
 
-    /// The single highest-value test here: without this conversion the OCR
-    /// fallback crops the wrong rectangle on every Retina display, and the
-    /// wrong origin on every non-primary monitor — and because it still
-    /// returns *an* image, the failure is silent.
+    fn rect(x: i32, y: i32, width: i32, height: i32) -> Rect {
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// A Retina display and a 1× display to its right, whose neighbour on the
+    /// left failed to describe itself.
+    fn desk() -> Vec<(&'static str, MonitorInfo)> {
+        described(vec!["asleep", "retina", "right"], |name| match *name {
+            "retina" => Some(monitor(0, 0, 1512, 982, 2.0)),
+            "right" => Some(monitor(1512, -100, 1920, 1080, 1.0)),
+            _ => None,
+        })
+    }
+
+    /// The highest-value test here: reading the wrong display, or the wrong part
+    /// of it, still returns *an* image, so the failure is silent. The capture
+    /// takes desktop units, so a Retina display needs no scaling.
     #[test]
-    fn a_global_region_maps_onto_a_retina_secondary_monitor() {
-        // Secondary display starting at logical x=1512, captured at 2×.
-        let info = monitor(1512, 0, 1512, 982, 2.0);
-        let region = Rect {
-            x: 1612,
-            y: 100,
-            width: 200,
-            height: 40,
-        };
+    fn a_global_region_is_read_from_the_display_that_shows_it() {
+        let desk = desk();
         assert_eq!(
-            rect_to_monitor_pixels(region, &info, true),
-            Some(Rect {
-                x: 200,
-                y: 200,
-                width: 400,
-                height: 80
-            })
+            region_on_display(&desk, rect(100, 60, 200, 40)).unwrap(),
+            (&"retina", rect(100, 60, 200, 40))
+        );
+        // A monitor that was left out must not shift the ones after it.
+        assert_eq!(
+            region_on_display(&desk, rect(1612, 0, 200, 40)).unwrap(),
+            (&"right", rect(100, 100, 200, 40))
+        );
+        let outside = region_on_display(&desk, rect(5000, 5000, 10, 10)).unwrap_err();
+        assert!(matches!(
+            outside,
+            AutomationError::BackendError { ref message }
+                if message == "capture region falls outside every monitor"
+        ));
+        assert!(region_on_display(&desk, rect(10, 10, 0, 5)).is_err());
+    }
+
+    #[test]
+    fn a_region_over_the_edge_loses_the_overhang_and_nothing_else() {
+        let desk = desk();
+        // Six units of padding above and left of the corner.
+        assert_eq!(
+            region_on_display(&desk, rect(-6, -6, 92, 32)).unwrap().1,
+            rect(0, 0, 86, 26)
+        );
+        assert_eq!(
+            region_on_display(&desk, rect(3380, 930, 100, 80))
+                .unwrap()
+                .1,
+            rect(1868, 1030, 52, 50)
         );
     }
 
     #[test]
-    fn a_pixel_desktop_region_is_reorigined_but_never_rescaled() {
-        // Windows: a 150% monitor to the left of the primary, reported (and
-        // captured) in physical pixels. The drag rect is physical too.
-        let info = monitor(-2880, 0, 2880, 1620, 1.5);
-        let region = Rect {
-            x: -2780,
-            y: 300,
-            width: 600,
-            height: 90,
-        };
+    fn a_drag_for_ocr_must_lie_on_one_display_but_its_margin_need_not() {
+        let desk = desk();
+        // The drag ends at the seam; only the margin crosses it.
         assert_eq!(
-            rect_to_monitor_pixels(region, &info, false),
-            Some(Rect {
-                x: 100,
-                y: 300,
-                width: 600,
-                height: 90
-            })
+            text_region_on_display(&desk, rect(1400, 100, 112, 20), rect(1394, 94, 124, 32))
+                .unwrap(),
+            (&"retina", rect(1394, 94, 118, 32))
         );
-    }
-
-    #[test]
-    fn the_platform_entry_point_uses_the_platform_units() {
-        let info = monitor(0, 0, 1512, 982, 2.0);
-        let region = Rect {
-            x: 10,
-            y: 20,
-            width: 30,
-            height: 40,
-        };
-        assert_eq!(
-            global_rect_to_monitor_pixels(region, &info),
-            rect_to_monitor_pixels(
-                region,
-                &info,
-                super::super::desktop_space::DESKTOP_UNITS_ARE_POINTS
-            )
-        );
-    }
-
-    #[test]
-    fn a_non_retina_primary_monitor_is_a_pure_reorigin() {
-        let info = monitor(0, 0, 1920, 1080, 1.0);
-        let region = Rect {
-            x: 40,
-            y: 60,
-            width: 100,
-            height: 20,
-        };
-        assert_eq!(rect_to_monitor_pixels(region, &info, true), Some(region));
-    }
-
-    #[test]
-    fn a_degenerate_or_bogus_scale_never_produces_a_zero_sized_crop() {
-        let info = monitor(0, 0, 1920, 1080, 2.0);
-        // Zero-area selection: nothing to OCR.
-        assert_eq!(
-            rect_to_monitor_pixels(
-                Rect {
-                    x: 10,
-                    y: 10,
-                    width: 0,
-                    height: 5
-                },
-                &info,
-                true
-            ),
-            None
-        );
-        // A monitor reporting a nonsense scale must fall back to 1×, not
-        // multiply the region by zero.
-        let broken = monitor(0, 0, 1920, 1080, 0.0);
-        assert_eq!(
-            rect_to_monitor_pixels(
-                Rect {
-                    x: 10,
-                    y: 10,
-                    width: 30,
-                    height: 8
-                },
-                &broken,
-                true
-            ),
-            Some(Rect {
-                x: 10,
-                y: 10,
-                width: 30,
-                height: 8
-            })
+        // The drag itself crosses it: half of the text would be missing.
+        assert!(
+            text_region_on_display(&desk, rect(1400, 100, 300, 20), rect(1394, 94, 312, 32))
+                .is_err()
         );
     }
 

@@ -927,7 +927,6 @@ pub fn run() {
             selection_toolbar::selection_toolbar_undo,
             selection_toolbar::selection_toolbar_copy_result,
             selection_toolbar::selection_toolbar_open_permission_settings,
-            selection_toolbar::selection_toolbar_take_pending_stage,
             selection_toolbar::selection_toolbar_reveal,
             selection_toolbar::selection_toolbar_set_interactive,
             selection_toolbar::selection_toolbar_resize,

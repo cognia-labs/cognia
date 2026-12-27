@@ -824,7 +824,6 @@
         "selection_toolbar_start",
         "selection_toolbar_status",
         "selection_toolbar_stop",
-        "selection_toolbar_take_pending_stage",
         "selection_toolbar_undo",
         "session_import_watch_start",
         "session_import_watch_stop",

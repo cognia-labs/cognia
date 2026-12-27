@@ -95,7 +95,15 @@ pub struct Admission {
     run: Option<Arc<Run>>,
     deadline: Instant,
     read_only_probe: bool,
+    /// Queue budget for calls that belong to no run.
+    queue: &'static str,
 }
+
+/// Default queue budget for calls that belong to no run.
+const UNBOUND_QUEUE: &str = "unbound";
+/// The selection observer has its own budget, so a burst of selection reads
+/// cannot use up the slots of an unbound Computer Use call, or the reverse.
+const OBSERVER_QUEUE: &str = "selection-observer";
 
 /// Delivery registration and its thread-local scope have the same lifetime.
 pub(crate) struct DeliveryGuard {
@@ -301,6 +309,7 @@ impl ExecutionControl {
             run,
             deadline: Instant::now() + Duration::from_secs(60),
             read_only_probe: false,
+            queue: UNBOUND_QUEUE,
         })
     }
 
@@ -315,6 +324,26 @@ impl ExecutionControl {
             run: None,
             deadline: Instant::now() + Duration::from_secs(30),
             read_only_probe: true,
+            queue: UNBOUND_QUEUE,
+        })
+    }
+
+    /// Admit one read that the user asked for outside Computer Use: today only
+    /// the selection toolbar, which looks at the current selection when the user
+    /// drags, types or presses a chord.
+    ///
+    /// The Computer Use switch says whether a *model* may act on the desktop.
+    /// The toolbar never acts on it, so it must work with that switch off (its
+    /// default). The emergency stop is the same switch seen from a run: it
+    /// revokes a read that is already queued or running, because its epoch
+    /// moved, but the next gesture is admitted again. The toolbar's own switch
+    /// is what turns the toolbar off. A quarantined worker refuses it like
+    /// everything else, and [`Admission::is_read_only`] keeps every input
+    /// request out of this path.
+    pub(crate) fn admit_observer(&self) -> Result<Admission> {
+        self.admit_probe().map(|admission| Admission {
+            queue: OBSERVER_QUEUE,
+            ..admission
         })
     }
 
@@ -336,7 +365,7 @@ impl Admission {
         let owner = self
             .run
             .as_ref()
-            .map_or_else(|| "unbound".into(), |run| run.owner.clone());
+            .map_or_else(|| self.queue.into(), |run| run.owner.clone());
         let mut state = self.control.0.lock();
         let count = state.queued.entry(owner.clone()).or_default();
         if *count >= 8 {
@@ -349,6 +378,10 @@ impl Admission {
             control: self.control.clone(),
             owner,
         })
+    }
+    /// Whether this admission may only look, never deliver input.
+    pub(crate) fn is_read_only(&self) -> bool {
+        self.read_only_probe
     }
     pub(crate) fn check_input(&self) -> Result<()> {
         self.check()?;
@@ -504,6 +537,36 @@ mod tests {
         assert!(!control.settled(None));
         drop(delivery);
         assert!(control.settled(None));
+    }
+
+    #[test]
+    fn the_observer_is_admitted_while_computer_use_is_off_but_not_past_a_stop() {
+        let control = ExecutionControl::with_enabled(false);
+        assert!(control.admit(None, None, false).is_err());
+        let observer = control.admit_observer().unwrap();
+        assert!(observer.check().is_ok());
+        assert!(observer.is_read_only());
+        // Looking at a selection never turns Computer Use on.
+        assert!(control.pending_run_epoch().is_none());
+
+        // The emergency stop revokes the read in flight, not the next one.
+        control.stop();
+        assert!(observer.check().is_err());
+        assert!(control.admit_observer().is_ok());
+
+        // A worker whose cleanup failed refuses the observer too.
+        control.finish_cleanup(false);
+        assert!(control.admit_observer().is_err());
+    }
+
+    #[test]
+    fn the_observer_does_not_share_a_queue_budget_with_unbound_calls() {
+        let control = ExecutionControl::default();
+        let observer = control.admit_observer().unwrap();
+        let unbound = control.admit(None, None, false).unwrap();
+        let _held: Vec<_> = (0..8).map(|_| observer.reserve_queue().unwrap()).collect();
+        assert!(observer.reserve_queue().is_err());
+        assert!(unbound.reserve_queue().is_ok());
     }
 
     #[test]

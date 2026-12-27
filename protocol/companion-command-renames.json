@@ -3260,9 +3260,6 @@
     "selection_toolbar_stop": {
       "to": "desktop.selection.toolbar.stop"
     },
-    "selection_toolbar_take_pending_stage": {
-      "to": "desktop.selection.toolbar.take_pending_stage"
-    },
     "selection_toolbar_undo": {
       "to": "desktop.selection.toolbar.undo"
     },

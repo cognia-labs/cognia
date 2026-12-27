@@ -1102,7 +1102,6 @@ commands.allow = [
   "selection_toolbar_start",
   "selection_toolbar_status",
   "selection_toolbar_stop",
-  "selection_toolbar_take_pending_stage",
   "selection_toolbar_undo",
   "send_to_external_agent",
   "server_ops_events_close",

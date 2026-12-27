@@ -21,6 +21,7 @@
 //! the reply.
 
 use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
@@ -322,7 +323,17 @@ pub struct AutomationHandle {
     tx: tokio::sync::mpsc::Sender<Request>,
     execution: super::execution::ExecutionControl,
     engine: Arc<super::session_engine::EngineHost>,
+    /// Bumped each time a panic replaces the backend, which drops every native
+    /// event subscription the old one held.
+    backend_generation: Arc<AtomicU64>,
     _thread: Arc<ThreadJoiner>,
+}
+
+/// A selection-event subscription and the backend it was made on.
+#[derive(Debug, Clone)]
+pub struct SelectionEventSubscription {
+    id: SubscriptionId,
+    backend_generation: u64,
 }
 
 struct ThreadJoiner(Option<JoinHandle<()>>);
@@ -383,6 +394,8 @@ impl Worker {
         let execution = super::execution::ExecutionControl::with_enabled(initially_enabled);
         engine.attach_execution(execution.clone());
         let worker_execution = execution.clone();
+        let backend_generation = Arc::new(AtomicU64::new(0));
+        let worker_generation = backend_generation.clone();
         let (tx, mut rx) = tokio::sync::mpsc::channel::<Request>(64);
         let wake_sender = tx.downgrade();
         execution.set_waker(Arc::new(move || {
@@ -462,6 +475,7 @@ impl Worker {
                             // The panicked backend's state may be corrupt;
                             // drop + rebuild via the builder closure.
                             backend = builder();
+                            worker_generation.fetch_add(1, Ordering::SeqCst);
                             sessions = UiSessionManager::default();
                             session_engine =
                                 super::session_engine::SessionEngine::new(worker_engine.clone());
@@ -478,6 +492,7 @@ impl Worker {
             tx,
             execution,
             engine,
+            backend_generation,
             _thread: Arc::new(ThreadJoiner(Some(thread))),
         }
     }
@@ -520,6 +535,7 @@ fn dispatch(
         &req,
         Request::Scoped { .. }
             | Request::ReleaseWindow { .. }
+            | Request::Unsubscribe { .. }
             | Request::Cleanup
             | Request::Shutdown
             | Request::Capabilities { .. }
@@ -640,7 +656,10 @@ fn dispatch(
             let _ = reply.send(backend.window_op(target, op));
         }
         Request::SubscribeEvents { filter, reply } => {
-            let _ = reply.send(backend.subscribe_events(filter));
+            // Nobody left to hold the id means nobody will ever release it.
+            if let Err(Ok(orphan)) = reply.send(backend.subscribe_events(filter)) {
+                let _ = backend.unsubscribe(orphan);
+            }
         }
         Request::Unsubscribe { sub, reply } => {
             let _ = reply.send(backend.unsubscribe(sub));
@@ -691,6 +710,12 @@ fn dispatch(
             }
             let _ = reply.send(result);
         }
+        // A caller that stopped waiting no longer wants the user's screen
+        // looked at, and these reads can each block on another application. One
+        // stalled read must not be followed by a queue of abandoned ones.
+        Request::CursorPosition { reply } if reply.is_closed() => drop(reply),
+        Request::ReadTextSelection { reply } if reply.is_closed() => drop(reply),
+        Request::SelectionPreflight { reply } if reply.is_closed() => drop(reply),
         Request::CursorPosition { reply } => {
             let _ = reply.send(backend.cursor_position());
         }
@@ -1767,8 +1792,27 @@ async fn round_trip<R, F>(handle: &AutomationHandle, build: F) -> Result<R>
 where
     F: FnOnce(oneshot::Sender<Result<R>>) -> Request,
 {
+    round_trip_admitted(handle, handle.execution.capture()?, build).await
+}
+
+/// [`round_trip`] for a read the selection toolbar makes for the user, which
+/// has to work while Computer Use is off. See `ExecutionControl::admit_observer`.
+async fn observe<R, F>(handle: &AutomationHandle, build: F) -> Result<R>
+where
+    F: FnOnce(oneshot::Sender<Result<R>>) -> Request,
+{
+    round_trip_admitted(handle, handle.execution.admit_observer()?, build).await
+}
+
+async fn round_trip_admitted<R, F>(
+    handle: &AutomationHandle,
+    admission: super::execution::Admission,
+    build: F,
+) -> Result<R>
+where
+    F: FnOnce(oneshot::Sender<Result<R>>) -> Request,
+{
     let (reply_tx, reply_rx) = oneshot::channel();
-    let admission = handle.execution.capture()?;
     let slot = handle
         .tx
         .try_reserve()
@@ -1778,7 +1822,15 @@ where
     admission.check()?;
     let queued = admission.reserve_queue()?;
     let request = build(reply_tx);
-    let read_only = !request.is_mutation();
+    if admission.is_read_only() && request.is_mutation() {
+        return Err(AutomationError::PermissionDenied {
+            reason: "a read-only observer cannot deliver input".into(),
+        });
+    }
+    // A subscription id is not an observation. Withholding it after a stop
+    // would leave a native handler installed that nobody can release.
+    let returns_observation =
+        !request.is_mutation() && !matches!(request, Request::SubscribeEvents { .. });
     slot.send(Request::Scoped {
         _queued: queued,
         admission: admission.clone(),
@@ -1787,7 +1839,7 @@ where
     let result = reply_rx.await.map_err(|_| AutomationError::Internal {
         message: "automation worker dropped reply channel".into(),
     })?;
-    if read_only {
+    if returns_observation {
         admission.check()?;
     }
     result
@@ -2074,8 +2126,11 @@ impl AutomationHandle {
         round_trip(self, |reply| Request::PickAtPoint { point, reply }).await
     }
 
+    /// The text selected right now in the focused control. Only the selection
+    /// toolbar asks, on a gesture or chord of the user's, so this does not
+    /// depend on Computer Use being enabled.
     pub async fn read_text_selection(&self) -> Result<Option<TextSelectionSnapshot>> {
-        round_trip(self, |reply| Request::ReadTextSelection { reply }).await
+        observe(self, |reply| Request::ReadTextSelection { reply }).await
     }
 
     /// Who has focus, and may we read from it — without reading anything.
@@ -2083,7 +2138,57 @@ impl AutomationHandle {
     pub async fn selection_preflight(
         &self,
     ) -> Result<crate::automation::backend::SelectionPreflight> {
-        round_trip(self, |reply| Request::SelectionPreflight { reply }).await
+        observe(self, |reply| Request::SelectionPreflight { reply }).await
+    }
+
+    /// Where the pointer is, for anchoring the selection toolbar.
+    pub async fn observed_cursor_position(&self) -> Result<Point> {
+        observe(self, |reply| Request::CursorPosition { reply }).await
+    }
+
+    /// Ask the backend to publish selection and focus changes on
+    /// [`super::selection_events`].
+    pub async fn subscribe_selection_events(&self) -> Result<SelectionEventSubscription> {
+        let filter = EventFilter {
+            kinds: Some(vec![
+                EventKind::TextSelectionChanged,
+                EventKind::FocusChanged,
+            ]),
+            scope: None,
+        };
+        let id = observe(self, |reply| Request::SubscribeEvents { filter, reply }).await?;
+        Ok(SelectionEventSubscription {
+            id,
+            backend_generation: self.backend_generation.load(Ordering::SeqCst),
+        })
+    }
+
+    /// Whether the backend that accepted this subscription is still running.
+    pub fn selection_events_live(&self, subscription: &SelectionEventSubscription) -> bool {
+        !self.tx.is_closed()
+            && subscription.backend_generation == self.backend_generation.load(Ordering::SeqCst)
+    }
+
+    /// Give a selection subscription back. Cleanup, so no admission applies and
+    /// the caller does not wait for a worker that may be busy: the request keeps
+    /// its place in the queue and nothing depends on the answer.
+    pub fn release_selection_events(&self, subscription: SelectionEventSubscription) {
+        if !self.selection_events_live(&subscription) {
+            return;
+        }
+        let (reply, _) = oneshot::channel();
+        let request = Request::Unsubscribe {
+            sub: subscription.id,
+            reply,
+        };
+        if let Err(tokio::sync::mpsc::error::TrySendError::Full(request)) =
+            self.tx.try_send(request)
+        {
+            let sender = self.tx.clone();
+            tokio::spawn(async move {
+                let _ = sender.send(request).await;
+            });
+        }
     }
 
     pub async fn get_app_state(
@@ -2267,6 +2372,211 @@ mod tests {
             assert_eq!(caps.platform, Platform::Unsupported);
         }
         h.shutdown().await;
+    }
+
+    /// What a [`SelectionBackend`] was asked to do.
+    #[derive(Default)]
+    struct SelectionLog {
+        subscribed: Vec<u64>,
+        released: Vec<u64>,
+        reads: usize,
+        typed: usize,
+        /// Held by a read until the test lets it go.
+        gate: Option<std::sync::mpsc::Receiver<()>>,
+    }
+
+    struct SelectionBackend(Arc<parking_lot::Mutex<SelectionLog>>);
+
+    impl AutomationBackend for SelectionBackend {
+        fn capabilities(&self) -> Capabilities {
+            StubBackend {
+                platform: Platform::Unsupported,
+            }
+            .capabilities()
+        }
+        fn get_focus(&self) -> Result<ElementInfo> {
+            panic!("replace this backend");
+        }
+        fn read_tree(&self, _r: Option<ElementRef>, _o: TreeOpts) -> Result<Vec<ElementInfo>> {
+            Err(AutomationError::UnsupportedPlatform)
+        }
+        fn find(&self, _l: &Locator) -> Result<Option<ElementRef>> {
+            Err(AutomationError::UnsupportedPlatform)
+        }
+        fn screenshot(&self, _o: ScreenshotOpts) -> Result<Screenshot> {
+            Err(AutomationError::UnsupportedPlatform)
+        }
+        fn click(&self, _t: ClickTarget, _o: ClickOpts) -> Result<()> {
+            Err(AutomationError::UnsupportedPlatform)
+        }
+        fn type_text(&self, _text: &str, _o: TypeOpts) -> Result<()> {
+            self.0.lock().typed += 1;
+            Ok(())
+        }
+        fn send_keys(&self, _c: &KeyChord) -> Result<()> {
+            Err(AutomationError::UnsupportedPlatform)
+        }
+        fn invoke_pattern(
+            &self,
+            _t: ElementRef,
+            _p: PatternKind,
+            _a: serde_json::Value,
+        ) -> Result<serde_json::Value> {
+            Err(AutomationError::UnsupportedPlatform)
+        }
+        fn window_op(&self, _t: ElementRef, _o: WindowOp) -> Result<()> {
+            Err(AutomationError::UnsupportedPlatform)
+        }
+        fn subscribe_events(&self, _f: EventFilter) -> Result<SubscriptionId> {
+            let mut log = self.0.lock();
+            let id = log.subscribed.len() as u64 + 1;
+            log.subscribed.push(id);
+            Ok(SubscriptionId(id))
+        }
+        fn unsubscribe(&self, s: SubscriptionId) -> Result<()> {
+            self.0.lock().released.push(s.0);
+            Ok(())
+        }
+        fn mouse_move(&self, _p: Point) -> Result<()> {
+            Err(AutomationError::UnsupportedPlatform)
+        }
+        fn drag(&self, _f: Point, _t: Point, _o: DragOpts) -> Result<()> {
+            Err(AutomationError::UnsupportedPlatform)
+        }
+        fn scroll(&self, _t: ScrollTarget, _o: ScrollOpts) -> Result<()> {
+            Err(AutomationError::UnsupportedPlatform)
+        }
+        fn hold_key(&self, _c: &KeyChord, _d: u32) -> Result<()> {
+            Err(AutomationError::UnsupportedPlatform)
+        }
+        fn mouse_button(&self, _b: MouseButton, _t: ButtonTransition) -> Result<()> {
+            Err(AutomationError::UnsupportedPlatform)
+        }
+        fn cursor_position(&self) -> Result<Point> {
+            Ok(Point { x: 3, y: 4 })
+        }
+        fn pick_at_point(&self, _p: Point) -> Result<ElementInfo> {
+            Err(AutomationError::UnsupportedPlatform)
+        }
+        fn read_text_selection(&self) -> Result<Option<TextSelectionSnapshot>> {
+            let gate = {
+                let mut log = self.0.lock();
+                log.reads += 1;
+                log.gate.take()
+            };
+            if let Some(gate) = gate {
+                let _ = gate.recv();
+            }
+            Ok(None)
+        }
+        fn selection_preflight(&self) -> Result<super::super::backend::SelectionPreflight> {
+            Ok(Default::default())
+        }
+    }
+
+    fn selection_worker(
+        enabled: bool,
+    ) -> (AutomationHandle, Arc<parking_lot::Mutex<SelectionLog>>) {
+        let log = Arc::new(parking_lot::Mutex::new(SelectionLog::default()));
+        let backend_log = log.clone();
+        let handle = Worker::spawn_with_resources(None, None, enabled, move || {
+            Box::new(SelectionBackend(backend_log.clone()))
+        });
+        (handle, log)
+    }
+
+    /// Computer Use is off by default. The selection toolbar is a separate
+    /// feature with its own switch, so everything it reads has to work anyway,
+    /// while the same worker keeps refusing everything else.
+    #[tokio::test]
+    async fn the_selection_toolbar_reads_while_computer_use_is_off() {
+        let (h, log) = selection_worker(false);
+        h.selection_preflight().await.unwrap();
+        assert!(h.read_text_selection().await.unwrap().is_none());
+        assert_eq!(h.observed_cursor_position().await.unwrap().x, 3);
+        let subscription = h.subscribe_selection_events().await.unwrap();
+        assert!(h.selection_events_live(&subscription));
+
+        assert!(h.cursor_position().await.is_err());
+        assert!(h.subscribe_events(EventFilter::default()).await.is_err());
+        assert!(h.type_text("x".into(), TypeOpts::default()).await.is_err());
+        // Even a request carrying the observer's own admission cannot type.
+        let typed = observe(&h, |reply| Request::TypeText {
+            text: "x".into(),
+            opts: TypeOpts::default(),
+            reply,
+        })
+        .await;
+        assert!(matches!(
+            typed,
+            Err(AutomationError::PermissionDenied { .. })
+        ));
+
+        // Release needs no admission either, and is done once it is queued.
+        h.release_selection_events(subscription);
+        h.capabilities().await.unwrap();
+        let log = log.lock();
+        assert_eq!((log.typed, log.subscribed.len()), (0, 1));
+        assert_eq!(log.released, vec![1]);
+    }
+
+    #[tokio::test]
+    async fn a_replaced_backend_takes_its_selection_subscription_with_it() {
+        let (h, log) = selection_worker(true);
+        let subscription = h.subscribe_selection_events().await.unwrap();
+        let _ = h.get_focus().await; // panics, so the worker rebuilds the backend
+        h.capabilities().await.unwrap();
+        assert!(!h.selection_events_live(&subscription));
+        // The new backend counts from its own start: releasing the old id there
+        // could take someone else's subscription away.
+        h.release_selection_events(subscription);
+        h.capabilities().await.unwrap();
+        assert!(log.lock().released.is_empty());
+        let renewed = h.subscribe_selection_events().await.unwrap();
+        assert!(h.selection_events_live(&renewed));
+    }
+
+    /// One stalled application must cost one read, not one per gesture the user
+    /// made while it was stalled.
+    #[tokio::test]
+    async fn an_abandoned_selection_read_never_reaches_the_backend() {
+        let (h, log) = selection_worker(false);
+        let (open, gate) = std::sync::mpsc::channel();
+        log.lock().gate = Some(gate);
+        let stalled = tokio::spawn({
+            let h = h.clone();
+            async move { h.read_text_selection().await }
+        });
+        while log.lock().reads == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        for _ in 0..3 {
+            let abandoned = h.read_text_selection();
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(5), abandoned)
+                    .await
+                    .is_err()
+            );
+        }
+        open.send(()).unwrap();
+        stalled.await.unwrap().unwrap();
+        h.capabilities().await.unwrap();
+        assert_eq!(log.lock().reads, 1);
+    }
+
+    #[tokio::test]
+    async fn a_subscription_nobody_waits_for_is_released_at_once() {
+        let (h, log) = selection_worker(true);
+        let (reply, receiver) = oneshot::channel();
+        drop(receiver);
+        h.tx.send(Request::SubscribeEvents {
+            filter: EventFilter::default(),
+            reply,
+        })
+        .await
+        .unwrap();
+        h.capabilities().await.unwrap();
+        assert_eq!(log.lock().released, vec![1]);
     }
 
     struct ChatAppBackend {

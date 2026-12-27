@@ -8,6 +8,7 @@ use windows::Win32::System::Ole::{
     SafeArrayUnaccessData,
 };
 
+use crate::automation::selection::join_selection_parts;
 use crate::automation::types::Rect;
 
 const MAX_ANCESTORS: usize = 8;
@@ -35,19 +36,11 @@ pub fn selected_ranges(
 }
 
 pub fn selected_text(ranges: &[UITextRange]) -> Option<String> {
-    let mut parts = Vec::with_capacity(ranges.len());
-    for range in ranges {
-        if let Ok(text) = range.get_text(-1) {
-            if !text.trim().is_empty() {
-                parts.push(text);
-            }
-        }
-    }
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts.join("\n"))
-    }
+    join_selection_parts(ranges, |range, limit| {
+        range
+            .get_text(i32::try_from(limit).unwrap_or(i32::MAX))
+            .ok()
+    })
 }
 
 pub fn last_visible_bounds(ranges: &[UITextRange]) -> Option<Rect> {

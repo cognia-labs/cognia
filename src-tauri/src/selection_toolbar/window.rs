@@ -10,14 +10,39 @@ pub(super) fn delayed_hide_is_current(
     inner.generation.load(Ordering::SeqCst) == generation && current.is_none()
 }
 
+/// Put a candidate on offer. The window stays hidden until the renderer has
+/// measured itself and asks for it.
+///
+/// An error from the window itself is kept for the status page: the user only
+/// sees that nothing appears.
 pub(super) fn show_candidate<R: Runtime>(
     app: &AppHandle<R>,
-    inner: &Arc<SelectionToolbarInner>,
-    mut candidate: ExternalSelectionCandidate,
+    capture: &Capture,
+    candidate: ExternalSelectionCandidate,
     selection_release: Option<(i32, i32)>,
-    capture_generation: u64,
     shortcut: Option<String>,
 ) -> Result<(), String> {
+    let result = offer_candidate(app, capture, candidate, selection_release, shortcut);
+    if let Err(error) = &result {
+        // A replaced capture or a region pick is not a failure of the window.
+        if capture.is_current() && require_no_region_pick(&capture.inner).is_ok() {
+            *capture.inner.last_failure.lock() = Some(SelectionFailure::Reveal {
+                reason: error.clone(),
+                at: now_ms(),
+            });
+        }
+    }
+    result
+}
+
+fn offer_candidate<R: Runtime>(
+    app: &AppHandle<R>,
+    capture: &Capture,
+    mut candidate: ExternalSelectionCandidate,
+    selection_release: Option<(i32, i32)>,
+    shortcut: Option<String>,
+) -> Result<(), String> {
+    let inner = &capture.inner;
     // Mouse selections follow the gesture's frozen release point, including
     // reverse drags. Keep the original AX bounds on the candidate for safe
     // replacement; keyboard selections still use those bounds for placement.
@@ -34,19 +59,20 @@ pub(super) fn show_candidate<R: Runtime>(
         crate::pet_window::OverlayPanelRole::SelectionToolbar,
     )
     .ok_or_else(|| "selection toolbar is busy".to_string())?;
-    if !capture_is_current(inner, capture_generation) {
+    if !capture.is_current() {
         return Err("selection capture was superseded".into());
     }
     let window = ensure_window(app)?;
     // Serialize synchronous native mutations with renderer commands and
     // dismissals. No parking_lot guard is held across an await.
     let mut current = inner.candidate.lock();
-    if !capture_is_current(inner, capture_generation) {
+    if !capture.is_current() {
         return Err("selection capture was superseded".into());
     }
     *inner.pending_shortcut.lock() = shortcut;
     inner.generation.fetch_add(1, Ordering::SeqCst);
     window.hide().map_err(|error| error.to_string())?;
+    inner.on_screen.store(false, Ordering::SeqCst);
     // A previous dropdown may have been dismissed while it still had
     // keyboard focus. Reset the hidden window before reusing it.
     #[cfg(target_os = "windows")]
@@ -289,6 +315,11 @@ pub(super) fn point_inside_toolbar<R: Runtime>(
     x: i32,
     y: i32,
 ) -> bool {
+    // Every click and scroll on the desktop asks this. Each question to the
+    // window below takes a turn on the main thread.
+    if !inner.on_screen.load(Ordering::SeqCst) {
+        return false;
+    }
     let Some(window) = app.get_webview_window(SELECTION_TOOLBAR_LABEL) else {
         return false;
     };
@@ -336,6 +367,10 @@ pub(super) fn point_inside_toolbar<R: Runtime>(
 /// period so the renderer's exit animation is actually seen; the generation
 /// counter makes that delayed hide a no-op if a fresh selection has already
 /// claimed the window.
+///
+/// With nothing on offer and nothing on screen this only ends the captures in
+/// flight. The monitor calls it for every click, scroll and caret movement in
+/// any application, and the window has nothing to do for those.
 pub(super) fn dismiss<R: Runtime>(
     app: &AppHandle<R>,
     inner: &Arc<SelectionToolbarInner>,
@@ -359,6 +394,9 @@ pub(super) fn dismiss_matching_capture<R: Runtime>(
         return;
     }
     inner.capture_generation.fetch_add(1, Ordering::SeqCst);
+    if current.is_none() && !inner.on_screen.load(Ordering::SeqCst) {
+        return;
+    }
     let generation = inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
     *current = None;
     *inner.handoff_candidate_id.lock() = None;
@@ -371,6 +409,7 @@ pub(super) fn dismiss_matching_capture<R: Runtime>(
     inner.interactive_generation.fetch_add(1, Ordering::SeqCst);
 
     let Some(window) = app.get_webview_window(SELECTION_TOOLBAR_LABEL) else {
+        inner.on_screen.store(false, Ordering::SeqCst);
         return;
     };
     // Cancel any reveal still queued on the AppKit thread. Without this a
@@ -391,7 +430,9 @@ pub(super) fn dismiss_matching_capture<R: Runtime>(
         DismissPayload { reason },
     );
     if !reason.is_animated() {
-        let _ = window.hide();
+        if window.hide().is_ok() {
+            inner.on_screen.store(false, Ordering::SeqCst);
+        }
         return;
     }
 
@@ -404,8 +445,11 @@ pub(super) fn dismiss_matching_capture<R: Runtime>(
         if !delayed_hide_is_current(&inner, generation, current.as_ref()) {
             return;
         }
-        if let Some(window) = app.get_webview_window(SELECTION_TOOLBAR_LABEL) {
-            let _ = window.hide();
+        let hidden = app
+            .get_webview_window(SELECTION_TOOLBAR_LABEL)
+            .is_none_or(|window| window.hide().is_ok());
+        if hidden {
+            inner.on_screen.store(false, Ordering::SeqCst);
         }
     });
 }

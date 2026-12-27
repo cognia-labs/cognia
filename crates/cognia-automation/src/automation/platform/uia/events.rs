@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -25,7 +25,10 @@ use windows::core::AgileReference;
 use windows::Win32::UI::Accessibility::IUIAutomationElement;
 
 use crate::automation::events::{emit_uia_event, UiaEventPayload};
-use crate::automation::selection_events::{self, SelectionSignal, SelectionSignalKind};
+use crate::automation::selection::source::foreground_owner;
+use crate::automation::selection_events::{
+    self, observed_length, FocusedSource, SelectionSignal, SelectionSignalKind,
+};
 use crate::automation::types::{AutomationError, EventFilter, EventKind, Result, SubscriptionId};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
@@ -134,6 +137,7 @@ pub struct EventSubscriptions {
     sender: mpsc::Sender<WorkerCommand>,
     active: Mutex<HashMap<u64, ()>>,
     join: Mutex<Option<JoinHandle<()>>>,
+    timeout: Duration,
 }
 
 impl EventSubscriptions {
@@ -157,6 +161,7 @@ impl EventSubscriptions {
             sender,
             active: Mutex::new(HashMap::new()),
             join: Mutex::new(Some(join)),
+            timeout: COMMAND_TIMEOUT,
         }
     }
 
@@ -183,10 +188,16 @@ impl EventSubscriptions {
                 reply,
             })
             .map_err(|err| backend_error(format!("subscribe_events worker unavailable: {err}")))?;
-        response
-            .recv_timeout(COMMAND_TIMEOUT)
-            .map_err(|err| backend_error(format!("subscribe_events timed out: {err}")))?
-            .map_err(backend_error)?;
+        match response.recv_timeout(self.timeout) {
+            Ok(registered) => registered.map_err(backend_error)?,
+            Err(err) => {
+                // The registration may still complete after this. Its id is
+                // about to be forgotten, so queue the removal behind it.
+                let (reply, _) = mpsc::channel();
+                let _ = self.sender.send(WorkerCommand::Unsubscribe { id, reply });
+                return Err(backend_error(format!("subscribe_events timed out: {err}")));
+            }
+        }
         self.active.lock().insert(id, ());
         Ok(SubscriptionId(id))
     }
@@ -203,7 +214,7 @@ impl EventSubscriptions {
             .send(WorkerCommand::Unsubscribe { id: sub.0, reply })
             .map_err(|err| backend_error(format!("unsubscribe worker unavailable: {err}")))?;
         response
-            .recv_timeout(COMMAND_TIMEOUT)
+            .recv_timeout(self.timeout)
             .map_err(|err| backend_error(format!("unsubscribe timed out: {err}")))?
             .map_err(backend_error)?;
         self.active.lock().remove(&sub.0);
@@ -296,22 +307,27 @@ fn register_handlers(
     };
     let mut registered = RegisteredHandlers::new(root.clone());
     let kinds = requested_kinds(filter);
+    let focus_is_watched = kinds.contains(&EventKind::FocusChanged);
+    let focused = Arc::new(FocusedSource::default());
 
-    if kinds.contains(&EventKind::FocusChanged) {
+    if focus_is_watched {
         let callback_automation = automation.clone();
         let callback_scope = scope.clone();
         let walker = automation
             .get_control_view_walker()
             .map_err(|err| format!("create focus scope walker: {err}"))?;
+        let focus_owner = focused.clone();
         let callback: Box<CustomFocusChangedEventHandlerFn> = Box::new(move |sender| {
+            let pid = sender.get_process_id().ok();
+            focus_owner.note(pid);
             if callback_scope.as_ref().is_none_or(|scope| {
                 element_is_in_scope(&callback_automation, &walker, scope, sender)
             }) {
                 emit_element_event(id, "focus-changed", sender, None, None, None);
                 selection_events::publish(SelectionSignal {
                     kind: SelectionSignalKind::FocusChanged,
-                    pid: sender.get_process_id().ok(),
-                    selected_len: 0,
+                    pid,
+                    selected_len: observed_length(SelectionSignalKind::FocusChanged, false, None),
                     at_ms: now_ms(),
                 });
             }
@@ -322,6 +338,12 @@ fn register_handlers(
             return Err(format!("register focus-changed handler: {err}"));
         }
         registered.focus = Some(handler);
+        focused.note(
+            automation
+                .get_focused_element()
+                .ok()
+                .and_then(|element| element.get_process_id().ok()),
+        );
     }
 
     if kinds.contains(&EventKind::TextSelectionChanged) {
@@ -333,14 +355,32 @@ fn register_handlers(
         // asking it for a text range here would mean a cross-process COM call
         // on every caret move. Consumers that care about size re-check after
         // they read the text.
+        //
+        // The registration covers the whole desktop. Selection changes in a
+        // process without the focus are background activity (a console that
+        // scrolls, a document that reloads), and passing them on would keep
+        // restarting the toolbar's quiet period. The Tauri event keeps the full
+        // desktop scope that workflows subscribed to.
         let callback: Box<CustomEventHandlerFn> = Box::new(move |sender, _event_type| {
             emit_element_event(id, "text-selection-changed", sender, None, None, None);
-            selection_events::publish(SelectionSignal {
-                kind: SelectionSignalKind::SelectionChanged,
-                pid: sender.get_process_id().ok(),
-                selected_len: -1,
-                at_ms: now_ms(),
-            });
+            let pid = sender.get_process_id().ok();
+            // UIA delivers focus and selection events on separate threads, so
+            // the first selection in an application the user just switched to
+            // can arrive before the focus change that names it. The window in
+            // front is a local lookup and settles that. It is also all that a
+            // registration without focus events can go by.
+            if focus_is_watched && focused.admits(pid) || pid == foreground_owner() {
+                selection_events::publish(SelectionSignal {
+                    kind: SelectionSignalKind::SelectionChanged,
+                    pid,
+                    selected_len: observed_length(
+                        SelectionSignalKind::SelectionChanged,
+                        false,
+                        None,
+                    ),
+                    at_ms: now_ms(),
+                });
+            }
             Ok(())
         });
         let handler: UIEventHandler = callback.into();
@@ -508,6 +548,41 @@ mod tests {
             }
         });
         EventSubscriptions::from_parts(sender, join)
+    }
+
+    /// A registration that finishes after the caller gave up has to be taken
+    /// down again. Nobody holds its id, so nobody else could.
+    #[test]
+    fn a_registration_that_outlives_its_timeout_is_removed() {
+        let live = Arc::new(Mutex::new(Vec::new()));
+        let worker_live = live.clone();
+        let (release, gate) = mpsc::channel::<()>();
+        let (sender, receiver) = mpsc::channel();
+        let join = std::thread::spawn(move || {
+            while let Ok(command) = receiver.recv() {
+                match command {
+                    WorkerCommand::Subscribe { id, reply, .. } => {
+                        let _ = gate.recv();
+                        worker_live.lock().push(id);
+                        let _ = reply.send(Ok(()));
+                    }
+                    WorkerCommand::Unsubscribe { id, reply } => {
+                        worker_live.lock().retain(|live| *live != id);
+                        let _ = reply.send(Ok(()));
+                    }
+                    WorkerCommand::Shutdown => break,
+                }
+            }
+        });
+        let mut subscriptions = EventSubscriptions::from_parts(sender, join);
+        subscriptions.timeout = Duration::from_millis(10);
+        assert!(subscriptions
+            .subscribe(&filter(Some(vec![EventKind::FocusChanged])), None)
+            .is_err());
+        assert_eq!(subscriptions.active_count(), 0);
+        release.send(()).unwrap();
+        drop(subscriptions); // joins the worker after it drained the queue
+        assert!(live.lock().is_empty());
     }
 
     #[test]

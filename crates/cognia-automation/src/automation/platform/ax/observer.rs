@@ -328,16 +328,15 @@ fn handle_notification(context: &ObserverContext, name: &str, element: &AxElemen
         return;
     };
 
-    // A secure text field reports "the selection is gone" rather than its size.
-    // Nothing downstream should be tempted to go read that element's contents.
+    // The timeout set on the application does not cover its elements.
+    raw::set_messaging_timeout(element, AX_MESSAGING_TIMEOUT_SECONDS);
     let secure = element
         .subrole()
         .is_some_and(|subrole| subrole == "AXSecureTextField");
-    let selected_len = if secure {
-        0
-    } else {
-        raw::selected_text_range_length(element).unwrap_or(0)
-    };
+    let range_len = (!secure)
+        .then(|| raw::selected_text_range_length(element))
+        .flatten();
+    let selected_len = selection_events::observed_length(kind, secure, range_len);
     let pid = raw::element_pid(element);
 
     selection_events::publish(SelectionSignal {

@@ -26,7 +26,18 @@ const SELECTION_SETTLE_MS: u64 = 350;
 /// selection is pure obstruction. They can still use the action chords.
 /// Distinct from — and far below — `MAX_SELECTION_CHARS`, which is the
 /// *storage* cap applied once text is actually read.
-pub const SELECTION_MAX_AUTO_RAISE_CHARS: i64 = 4_000;
+///
+/// Counted in characters of the text that was read, whichever way it was read:
+/// see [`exceeds_auto_raise_limit`].
+pub const SELECTION_MAX_AUTO_RAISE_CHARS: usize = 4_000;
+
+/// Whether text is too long to raise the toolbar on its own.
+///
+/// The one place this is decided. An accessibility read and an OCR read both
+/// end up here, so the same selection gets the same answer on every platform.
+pub fn exceeds_auto_raise_limit(text: &str) -> bool {
+    text.chars().nth(SELECTION_MAX_AUTO_RAISE_CHARS).is_some()
+}
 
 /// Where a publish attempt came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +54,58 @@ pub struct PressRecord {
     pub x: i32,
     pub y: i32,
     pub ts_ms: i64,
+}
+
+/// Follows the primary button from press to release.
+///
+/// Whoever a press belongs to also owns its release. A drag that starts on the
+/// toolbar, or that draws a region for the region picker, moves the pointer like
+/// a text selection does, but it selected nothing in the application underneath.
+/// Judging the release on its own made Cognia read, or screenshot, whatever the
+/// pointer had crossed.
+#[derive(Debug, Default)]
+pub struct GestureTracker {
+    press: Option<PressRecord>,
+    previous_release: Option<PressRecord>,
+    click_count: u32,
+    button_down: bool,
+    press_is_ours: bool,
+}
+
+impl GestureTracker {
+    /// `ours` when Cognia handles this press itself.
+    pub fn press(&mut self, press: PressRecord, ours: bool) {
+        self.button_down = true;
+        self.press_is_ours = ours;
+        self.press = (!ours).then_some(press);
+        if ours {
+            // The next click in another application starts a new count.
+            self.previous_release = None;
+            self.click_count = 0;
+        }
+    }
+
+    /// What the release meant, or `None` when it ended a press of our own.
+    pub fn release(&mut self, release: PressRecord) -> Option<ClickIntent> {
+        self.button_down = false;
+        if std::mem::take(&mut self.press_is_ours) {
+            return None;
+        }
+        let (intent, count) = classify_release(
+            self.press.take(),
+            release,
+            self.previous_release,
+            self.click_count,
+        );
+        self.previous_release = Some(release);
+        self.click_count = count;
+        Some(intent)
+    }
+
+    /// While this is true a selection may still be changing under the pointer.
+    pub fn button_down(&self) -> bool {
+        self.button_down
+    }
 }
 
 /// What a pointer release meant.
@@ -141,7 +204,7 @@ pub enum SettleAction {
     Arm { deadline_ms: i64 },
     /// The selection emptied — take the toolbar away immediately.
     DismissNow,
-    /// Too large to raise on its own, or nothing to act on.
+    /// Too large to raise on its own.
     Ignore,
 }
 
@@ -149,11 +212,14 @@ pub fn settle_decision(signal_len: i64, now_ms: i64) -> SettleAction {
     if signal_len == 0 {
         return SettleAction::DismissNow;
     }
-    if signal_len > SELECTION_MAX_AUTO_RAISE_CHARS {
+    // The platform counts UTF-16 units and a character takes at most two, so
+    // only past twice the limit is the answer certain without reading. Anything
+    // closer is decided on the text itself.
+    if signal_len > 2 * SELECTION_MAX_AUTO_RAISE_CHARS as i64 {
         return SettleAction::Ignore;
     }
-    // `signal_len < 0` means the platform could not measure it (Windows UIA).
-    // Arm anyway and re-check the real size after the text is read.
+    // `signal_len < 0` means the platform could not measure it (always on
+    // Windows). Arm anyway; the real size is checked after the read.
     SettleAction::Arm {
         deadline_ms: now_ms.saturating_add(SELECTION_SETTLE_MS as i64),
     }
@@ -506,13 +572,55 @@ mod tests {
     fn select_all_is_too_large_to_raise_the_toolbar() {
         // ⌘A over a document: the user is about to replace or delete it, not
         // translate it, and a capsule over the selection is pure obstruction.
-        assert_eq!(
-            settle_decision(SELECTION_MAX_AUTO_RAISE_CHARS + 1, 1_000),
-            SettleAction::Ignore
-        );
+        let certain = 2 * SELECTION_MAX_AUTO_RAISE_CHARS as i64;
+        assert_eq!(settle_decision(certain + 1, 1_000), SettleAction::Ignore);
         assert!(matches!(
-            settle_decision(SELECTION_MAX_AUTO_RAISE_CHARS, 1_000),
+            settle_decision(certain, 1_000),
             SettleAction::Arm { .. }
+        ));
+    }
+
+    /// The observer reports UTF-16 units and the limit is in characters. Asking
+    /// the observer alone refused 2,001 emoji and, on Windows, accepted 4,000.
+    #[test]
+    fn the_auto_raise_limit_counts_the_same_unit_for_every_text() {
+        for glyph in ["x", "界", "😀"] {
+            let at_limit = glyph.repeat(SELECTION_MAX_AUTO_RAISE_CHARS);
+            let units = at_limit.encode_utf16().count() as i64;
+            assert!(
+                matches!(settle_decision(units, 0), SettleAction::Arm { .. }),
+                "{glyph}"
+            );
+            assert!(!exceeds_auto_raise_limit(&at_limit), "{glyph}");
+            assert!(exceeds_auto_raise_limit(&format!("{at_limit}{glyph}")));
+        }
+    }
+
+    #[test]
+    fn a_press_on_cognias_own_surface_keeps_its_release() {
+        let mut tracker = GestureTracker::default();
+        // Dragged from the toolbar, or across the screen for a region pick.
+        tracker.press(press(10, 10, 0), true);
+        assert!(tracker.button_down());
+        assert_eq!(tracker.release(press(300, 200, 400)), None);
+        assert!(!tracker.button_down());
+
+        // The next gesture elsewhere is the user's again, and clicks on the
+        // toolbar do not count towards a double click there.
+        tracker.press(press(300, 200, 500), false);
+        assert_eq!(
+            tracker.release(press(300, 200, 520)),
+            Some(ClickIntent::Ignore)
+        );
+        tracker.press(press(300, 200, 600), false);
+        assert_eq!(
+            tracker.release(press(300, 200, 620)),
+            Some(ClickIntent::MultiClick { count: 2 })
+        );
+        tracker.press(press(0, 0, 2_000), false);
+        assert!(matches!(
+            tracker.release(press(90, 0, 2_100)),
+            Some(ClickIntent::Drag { .. })
         ));
     }
 

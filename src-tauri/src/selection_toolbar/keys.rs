@@ -7,6 +7,10 @@ use super::*;
 /// Returns `true` when any pending observer settle timer and in-flight read
 /// should be cleared synchronously by the monitor loop (e.g. Escape or a bare
 /// navigation key outside the toolbar).
+///
+/// Runs for every key the user types in any application, so the first question
+/// is whether there is anything to take away. Asking the window who has focus,
+/// or starting the claim timer, costs the main thread a turn per keystroke.
 pub(super) fn handle_key_down<R: Runtime>(
     app: &AppHandle<R>,
     inner: &Arc<SelectionToolbarInner>,
@@ -15,15 +19,16 @@ pub(super) fn handle_key_down<R: Runtime>(
     ts_ms: i64,
     settle_armed: bool,
 ) -> bool {
-    let window = app.get_webview_window(SELECTION_TOOLBAR_LABEL);
-    let toolbar_focused = toolbar_is_focused(app);
+    if !settle_armed && nothing_to_dismiss(inner) {
+        return false;
+    }
     if is_escape_key(vk) {
         // With the language list open the toolbar holds focus, so give the
         // renderer the first refusal: Escape should close that panel, and only
         // a second Escape (by which point `interactive` is false again) the
         // toolbar.
         if inner.interactive.load(Ordering::SeqCst) {
-            if let Some(window) = window.as_ref() {
+            if let Some(window) = app.get_webview_window(SELECTION_TOOLBAR_LABEL) {
                 let _ = window.emit_to(
                     EventTarget::webview_window(SELECTION_TOOLBAR_LABEL),
                     SELECTION_ESCAPE_EVENT,
@@ -40,7 +45,7 @@ pub(super) fn handle_key_down<R: Runtime>(
         // has moved on.
         return false;
     }
-    if toolbar_focused {
+    if toolbar_is_focused(app, inner) {
         // Let arrows / Home / End / type-ahead work inside an open More or
         // language panel without dismissing the toolbar.
         return false;
@@ -81,19 +86,40 @@ pub(super) fn handle_key_down<R: Runtime>(
     false
 }
 
-pub(super) fn toolbar_is_focused<R: Runtime>(app: &AppHandle<R>) -> bool {
-    app.get_webview_window(SELECTION_TOOLBAR_LABEL)
-        .and_then(|window| window.is_focused().ok())
-        .unwrap_or(false)
+/// Whether a key press, a click or a new selection has nothing to end: no
+/// candidate, no attempt to get one, and no window that is still fading out.
+fn nothing_to_dismiss(inner: &SelectionToolbarInner) -> bool {
+    !inner.on_screen.load(Ordering::SeqCst)
+        && inner.captures.load(Ordering::SeqCst) == 0
+        && inner.candidate.lock().is_none()
+}
+
+/// A window that is not on screen cannot have the focus, and asking the window
+/// takes a turn on the main thread.
+pub(super) fn toolbar_is_focused<R: Runtime>(
+    app: &AppHandle<R>,
+    inner: &SelectionToolbarInner,
+) -> bool {
+    inner.on_screen.load(Ordering::SeqCst)
+        && app
+            .get_webview_window(SELECTION_TOOLBAR_LABEL)
+            .and_then(|window| window.is_focused().ok())
+            .unwrap_or(false)
 }
 
 /// True when a `FocusChanged` zero-length signal arrives during an admitted
-/// main-window handoff (`showMainWindow`). Does not require `main.is_focused()`
-/// to have flipped synchronously yet because source-app deactivation fires
-/// `FocusChanged` before tao observes `WM_SETFOCUS` / `windowDidBecomeKey` (#11).
+/// main-window handoff (`showMainWindow`) and is a part of it. Does not require
+/// `main.is_focused()` to have flipped synchronously yet because source-app
+/// deactivation fires `FocusChanged` before tao observes `WM_SETFOCUS` /
+/// `windowDidBecomeKey` (#11).
+///
+/// The handoff moves the focus from the source application to Cognia, so only
+/// those two can report it. A focus change in a third application is the user
+/// going elsewhere, and the candidate ends like it always does.
 pub(super) fn focus_change_belongs_to_main_handoff(
     inner: &SelectionToolbarInner,
     kind: SelectionSignalKind,
+    pid: Option<u32>,
 ) -> bool {
     if kind != SelectionSignalKind::FocusChanged {
         return false;
@@ -102,7 +128,9 @@ pub(super) fn focus_change_belongs_to_main_handoff(
     let handoff = inner.handoff_candidate_id.lock();
     match (current.as_ref(), handoff.as_deref()) {
         (Some(candidate), Some(handoff_id)) => {
-            candidate.id == handoff_id && candidate_has_current_account(candidate)
+            candidate.id == handoff_id
+                && candidate_has_current_account(candidate)
+                && (pid.is_none() || pid == candidate.source_pid || is_own_process(pid))
         }
         _ => false,
     }
@@ -167,26 +195,28 @@ pub(super) fn key_press_was_claimed(inner: &SelectionToolbarInner, pressed_ms: i
     inner.shortcut_claim_ms.load(Ordering::SeqCst) >= pressed_ms
 }
 
+/// Whether a chord means the candidate the user is looking at, whatever is
+/// selected in the application behind it.
+///
+/// With the toolbar in focus the user is working in it. OCR and clipboard text
+/// is not a selection anybody could read again, so what is on screen is all
+/// there is. Any other candidate only stands for the selection it was read
+/// from, and that may have changed since.
+fn chord_means_shown(origin: SelectionOrigin, toolbar_focused: bool) -> bool {
+    toolbar_focused || origin != SelectionOrigin::Accessibility
+}
+
 /// Forward a global chord to the toolbar renderer as if the matching button
-/// had been clicked. A no-op when nothing is on offer — the chords stay
-/// registered for as long as the feature runs, so most presses land here.
+/// had been clicked.
 ///
 /// Deliberately a *notification* rather than a second execution path: the
 /// renderer owns the translation target the user picked, the pending/✓/⚠
 /// state machine, and the exit animation. Running the action from Rust would
 /// fork all three and drift from the click path.
 pub fn dispatch_shortcut<R: Runtime>(app: &AppHandle<R>, id: &str) {
-    if id == "selection.showToolbar" {
-        let state = app.state::<SelectionToolbarState>();
-        claim_key_press(&state.inner, now_ms());
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            let _ = capture_live_candidate(&app, None).await;
-        });
-        return;
-    }
-    let is_configured_action = id.starts_with("selection.action:");
-    if !is_configured_action
+    let shows_toolbar = id == "selection.showToolbar";
+    if !shows_toolbar
+        && !id.starts_with("selection.action:")
         && !SELECTION_ACTION_SHORTCUTS
             .iter()
             .any(|(known, _)| *known == id)
@@ -205,19 +235,24 @@ pub fn dispatch_shortcut<R: Runtime>(app: &AppHandle<R>, id: &str) {
     let app = app.clone();
     let id = id.to_string();
     tauri::async_runtime::spawn(async move {
-        let current = inner
-            .candidate
-            .lock()
-            .as_ref()
-            .filter(|candidate| candidate_has_current_account(candidate))
-            .cloned();
-        if let Some(candidate) = current {
-            emit_shortcut(&app, &id, &candidate);
+        let toolbar_focused = toolbar_is_focused(&app, &inner);
+        if shows_toolbar {
+            // Already open and in use. Anything else starts over from the
+            // current selection, so the renderer can take the keyboard.
+            if !toolbar_focused {
+                activate_selection(&app, id, false).await;
+            }
             return;
         }
-        // Action chords are also manual activation. This is what makes a
-        // 4,001+ character selection actionable without auto-raising a capsule.
-        let _ = capture_live_candidate(&app, Some(id)).await;
+        match shown_candidate(&inner) {
+            Some(shown) if chord_means_shown(shown.origin, toolbar_focused) => {
+                emit_shortcut(&app, &id, &shown);
+            }
+            // Action chords are also manual activation. This is what makes a
+            // 4,001+ character selection actionable without auto-raising a
+            // capsule.
+            _ => activate_selection(&app, id, true).await,
+        }
     });
 }
 
@@ -239,6 +274,7 @@ pub(super) fn emit_shortcut<R: Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     #[test]
     fn selection_shortcut_defaults_are_unique_and_cover_every_action() {
@@ -279,28 +315,64 @@ mod tests {
         let mut candidate =
             ExternalSelectionCandidate::from_snapshot(snapshot, SelectionOrigin::Accessibility);
         candidate.account_epoch = cognia_companion_security::host_identity::account_binding_epoch();
+        candidate.source_pid = Some(42);
         let id = candidate.id.clone();
         *inner.candidate.lock() = Some(candidate);
 
-        assert!(!focus_change_belongs_to_main_handoff(
-            &inner,
-            SelectionSignalKind::FocusChanged
-        ));
+        let from_source = |kind| focus_change_belongs_to_main_handoff(&inner, kind, Some(42));
+        assert!(!from_source(SelectionSignalKind::FocusChanged));
         set_main_handoff_state(&inner, &id, true).expect("admit handoff");
-        assert!(focus_change_belongs_to_main_handoff(
-            &inner,
-            SelectionSignalKind::FocusChanged
-        ));
+        assert!(from_source(SelectionSignalKind::FocusChanged));
         // Clearing selection in the source app (`SelectionChanged`) still dismisses (#11).
+        assert!(!from_source(SelectionSignalKind::SelectionChanged));
+
+        // Cognia itself, or a platform that could not name the process.
+        for pid in [Some(std::process::id()), None] {
+            assert!(focus_change_belongs_to_main_handoff(
+                &inner,
+                SelectionSignalKind::FocusChanged,
+                pid
+            ));
+        }
+        // The user went to a third application instead.
         assert!(!focus_change_belongs_to_main_handoff(
             &inner,
-            SelectionSignalKind::SelectionChanged
+            SelectionSignalKind::FocusChanged,
+            Some(u32::MAX)
         ));
+
         set_main_handoff_state(&inner, &id, false).expect("clear handoff");
-        assert!(!focus_change_belongs_to_main_handoff(
-            &inner,
-            SelectionSignalKind::FocusChanged
+        assert!(!from_source(SelectionSignalKind::FocusChanged));
+    }
+
+    #[test]
+    fn a_chord_reads_the_selection_again_unless_only_the_snapshot_exists() {
+        assert!(!chord_means_shown(SelectionOrigin::Accessibility, false));
+        assert!(chord_means_shown(SelectionOrigin::Accessibility, true));
+        for origin in [SelectionOrigin::Ocr, SelectionOrigin::Clipboard] {
+            assert!(chord_means_shown(origin, false));
+            assert!(chord_means_shown(origin, true));
+        }
+    }
+
+    #[test]
+    fn a_key_press_has_something_to_end_only_while_a_candidate_can_be_seen_or_come() {
+        let inner = Arc::new(SelectionToolbarInner::default());
+        assert!(nothing_to_dismiss(&inner));
+        let capture = Capture::begin(&inner, false);
+        assert!(!nothing_to_dismiss(&inner));
+        drop(capture);
+        assert!(nothing_to_dismiss(&inner));
+        // The exit animation: no candidate, but still in the way.
+        inner.on_screen.store(true, Ordering::SeqCst);
+        assert!(!nothing_to_dismiss(&inner));
+        inner.on_screen.store(false, Ordering::SeqCst);
+        let snapshot = build_text_selection("hello", "Notes", None, None).unwrap();
+        *inner.candidate.lock() = Some(ExternalSelectionCandidate::from_snapshot(
+            snapshot,
+            SelectionOrigin::Accessibility,
         ));
+        assert!(!nothing_to_dismiss(&inner));
     }
 
     #[test]

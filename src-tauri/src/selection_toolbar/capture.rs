@@ -2,6 +2,50 @@
 
 use super::*;
 
+/// One attempt at a candidate, from the gesture or chord to the window.
+///
+/// While one exists a candidate may still appear, so a key press has something
+/// to cancel although nothing is on screen. Dropping it ends the attempt, also
+/// when that happens because the task that owns it was aborted.
+pub(super) struct Capture {
+    pub(super) inner: Arc<SelectionToolbarInner>,
+    pub(super) generation: u64,
+    explicit: bool,
+}
+
+impl Capture {
+    /// `explicit` when the user asked for it with a chord or the clipboard.
+    pub(super) fn begin(inner: &Arc<SelectionToolbarInner>, explicit: bool) -> Self {
+        let _publication = inner.candidate.lock();
+        inner.capture_account_epoch.store(
+            cognia_companion_security::host_identity::account_binding_epoch(),
+            Ordering::SeqCst,
+        );
+        inner.captures.fetch_add(1, Ordering::SeqCst);
+        inner
+            .explicit_captures
+            .fetch_add(usize::from(explicit), Ordering::SeqCst);
+        Self {
+            inner: inner.clone(),
+            generation: inner.capture_generation.fetch_add(1, Ordering::SeqCst) + 1,
+            explicit,
+        }
+    }
+
+    pub(super) fn is_current(&self) -> bool {
+        capture_is_current(&self.inner, self.generation)
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        self.inner.captures.fetch_sub(1, Ordering::SeqCst);
+        self.inner
+            .explicit_captures
+            .fetch_sub(usize::from(self.explicit), Ordering::SeqCst);
+    }
+}
+
 /// The single funnel both layers publish through.
 ///
 /// Ordering matters and is the point of the whole phase: the preflight runs
@@ -11,124 +55,95 @@ use super::*;
 pub(super) fn spawn_publish<R: Runtime>(
     app: &AppHandle<R>,
     inner: &Arc<SelectionToolbarInner>,
-    automation: &crate::automation::worker::AutomationHandle,
+    automation: &AutomationHandle,
     trigger: SelectionTrigger,
     intent: ClickIntent,
     selection_release: Option<(i32, i32)>,
 ) -> Option<tauri::async_runtime::JoinHandle<()>> {
-    // Check mode BEFORE `begin_capture` so a dormant observer or mouse-up in
+    // Check mode BEFORE the capture begins so a dormant observer or mouse-up in
     // Manual mode can never increment `capture_generation` and cancel a live
     // manual shortcut capture (#20).
     if *inner.mode.lock() != SelectionToolbarMode::Automatic {
         return None;
     }
     let app = app.clone();
-    let inner = inner.clone();
     let automation = automation.clone();
-    let generation = begin_capture(&inner);
+    let capture = Capture::begin(inner, false);
     Some(tauri::async_runtime::spawn(async move {
+        let inner = &capture.inner;
         if *inner.mode.lock() != SelectionToolbarMode::Automatic {
             return;
         }
-        // The observer path has already waited out the settle window, so only
-        // the click path needs to let the app commit its selection first.
-        if trigger == SelectionTrigger::Click {
-            tokio::time::sleep(Duration::from_millis(60)).await;
-        }
-
-        let Some(preflight) = allowed_preflight(&inner, &automation).await else {
-            dismiss_matching_capture(
-                &app,
-                &inner,
-                DismissReason::Interrupted,
-                Some(generation),
-                None,
-            );
-            return;
-        };
-        let Ok(mut snapshot) = read_accessibility_selection(&automation).await else {
-            dismiss_matching_capture(
-                &app,
-                &inner,
-                DismissReason::Interrupted,
-                Some(generation),
-                None,
-            );
-            return;
-        };
-        if snapshot.is_none() && trigger == SelectionTrigger::Click {
-            tokio::time::sleep(Duration::from_millis(120)).await;
-            if !capture_is_current(&inner, generation)
-                || allowed_preflight(&inner, &automation).await.as_ref() != Some(&preflight)
-            {
-                return;
-            }
-            let Ok(retry) = read_accessibility_selection(&automation).await else {
+        let candidate = match read_gesture(&app, &capture, &automation, trigger, intent).await {
+            // The limit is on the text, however it was read.
+            Ok(candidate) if !exceeds_auto_raise_limit(&candidate.text) => candidate,
+            Ok(_) | Err(_) => {
                 dismiss_matching_capture(
                     &app,
-                    &inner,
+                    inner,
                     DismissReason::Interrupted,
-                    Some(generation),
+                    Some(capture.generation),
                     None,
                 );
                 return;
-            };
-            snapshot = retry;
-        }
-        if !capture_is_current(&inner, generation)
-            || allowed_preflight(&inner, &automation).await.as_ref() != Some(&preflight)
-        {
-            return;
-        }
-        let Some(snapshot) = snapshot else {
-            if let Some(candidate) =
-                ocr_fallback(&app, &inner, intent, &preflight, &automation, generation).await
-            {
-                let _ =
-                    show_candidate(&app, &inner, candidate, selection_release, generation, None);
-            } else {
-                dismiss_matching_capture(
-                    &app,
-                    &inner,
-                    DismissReason::Interrupted,
-                    Some(generation),
-                    None,
-                );
             }
-            return;
         };
-        if !snapshot_matches_source(&snapshot, &preflight)
-            || snapshot.text.chars().count() as i64 > SELECTION_MAX_AUTO_RAISE_CHARS
-        {
-            dismiss_matching_capture(
-                &app,
-                &inner,
-                DismissReason::Interrupted,
-                Some(generation),
-                None,
-            );
+        if shown_candidate(inner).is_some_and(|shown| is_same_selection(&shown, &candidate)) {
             return;
         }
-        let source_url = trim_source_url(preflight.source_url.as_deref());
-        if inner.candidate.lock().as_ref().is_some_and(|current| {
-            current.source_pid == preflight.pid
-                && current.source_url == source_url
-                && current.source_subrole == preflight.source_subrole
-                && is_same_selection(current, &snapshot)
-        }) {
-            return;
-        }
-        let candidate =
-            ExternalSelectionCandidate::from_snapshot(snapshot, SelectionOrigin::Accessibility)
-                .with_source_element(
-                    preflight.source_subrole,
-                    source_url,
-                    preflight.window_title,
-                    preflight.editable,
-                    preflight.pid,
-                );
-        let _ = show_candidate(&app, &inner, candidate, selection_release, generation, None);
+        let _ = show_candidate(&app, &capture, candidate, selection_release, None);
     }))
+}
+
+/// Read what a gesture selected, falling back to the pixels under a drag.
+async fn read_gesture<R: Runtime>(
+    app: &AppHandle<R>,
+    capture: &Capture,
+    automation: &AutomationHandle,
+    trigger: SelectionTrigger,
+    intent: ClickIntent,
+) -> Result<ExternalSelectionCandidate, CaptureFailure> {
+    let inner = &capture.inner;
+    // The observer path has already waited out the settle window, so only
+    // the click path needs to let the app commit its selection first.
+    if trigger == SelectionTrigger::Click {
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    }
+    let preflight = allowed_preflight(inner, automation).await?;
+    let mut snapshot = read_selection(inner, automation).await?;
+    if snapshot.is_none() && trigger == SelectionTrigger::Click {
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        if !capture.is_current() || !source_unchanged(inner, automation, &preflight).await {
+            return Err(CaptureFailure::SourceChanged);
+        }
+        snapshot = read_selection(inner, automation).await?;
+    }
+    if !capture.is_current() || !source_unchanged(inner, automation, &preflight).await {
+        return Err(CaptureFailure::SourceChanged);
+    }
+    let Some(snapshot) = snapshot else {
+        return ocr_fallback(app, capture, intent, &preflight, automation)
+            .await
+            .ok_or(CaptureFailure::NoText);
+    };
+    if !snapshot_matches_source(&snapshot, &preflight) {
+        return Err(CaptureFailure::SourceChanged);
+    }
+    Ok(accessibility_candidate(snapshot, preflight))
+}
+
+fn accessibility_candidate(
+    snapshot: TextSelectionSnapshot,
+    preflight: SelectionPreflight,
+) -> ExternalSelectionCandidate {
+    ExternalSelectionCandidate::from_snapshot(snapshot, SelectionOrigin::Accessibility)
+        .with_source_element(
+            preflight.source_subrole,
+            trim_source_url(preflight.source_url.as_deref()),
+            preflight.window_title,
+            preflight.editable,
+            preflight.pid,
+        )
 }
 
 /// Read the selected text off the screen when the accessibility API has none.
@@ -138,14 +153,14 @@ pub(super) fn spawn_publish<R: Runtime>(
 /// answers that with a picture of the desktop minus every window's contents,
 /// so OCR would confidently return the user's wallpaper text and this function
 /// would hand it back as "your selection".
-pub(super) async fn ocr_fallback<R: Runtime>(
+async fn ocr_fallback<R: Runtime>(
     app: &AppHandle<R>,
-    inner: &Arc<SelectionToolbarInner>,
+    capture: &Capture,
     intent: ClickIntent,
     preflight: &SelectionPreflight,
-    automation: &crate::automation::worker::AutomationHandle,
-    generation: u64,
+    automation: &AutomationHandle,
 ) -> Option<ExternalSelectionCandidate> {
+    let inner = &capture.inner;
     let source_app = preflight.process_name.as_deref()?;
     let expected_pid = preflight.pid?;
     let registry = app.state::<cognia_ocr::NativeOcrRegistry>();
@@ -158,7 +173,7 @@ pub(super) async fn ocr_fallback<R: Runtime>(
 
     if !ocr_fallback_allowed(
         intent,
-        app_is_disabled(inner, source_app),
+        inner.rules.lock().app_block(source_app).is_some(),
         preflight.secure_field,
         crate::automation::platform::shared::screen_capture::screen_capture_permitted(),
         backend.is_some(),
@@ -169,14 +184,13 @@ pub(super) async fn ocr_fallback<R: Runtime>(
         return None;
     };
 
-    if !capture_is_current(inner, generation)
-        || allowed_preflight(inner, automation).await.as_ref() != Some(preflight)
-    {
+    if !capture.is_current() || !source_unchanged(inner, automation, preflight).await {
         return None;
     }
     let query_bounds = pad_rect(bounds, OCR_REGION_PAD);
     let capture_owner = inner.clone();
-    let (shot, matched_window) = tokio::task::spawn_blocking(move || {
+    let generation = capture.generation;
+    let (bytes, matched_window) = tokio::task::spawn_blocking(move || {
         if !capture_is_current(&capture_owner, generation)
             || cfg!(target_os = "windows") && credential_window::is_credential_window_focused()
         {
@@ -186,12 +200,9 @@ pub(super) async fn ocr_fallback<R: Runtime>(
         let windows_before = list_visible_windows_in(query_bounds, own_pid);
         let (region, matched_before) =
             resolve_unoccluded_ocr_region(bounds, OCR_REGION_PAD, expected_pid, &windows_before)?;
-        let shot = crate::automation::platform::shared::screenshot::capture_global_region(
-            region,
-            crate::automation::types::ImageFormat::Png,
-        )
-        .map_err(|error| log::debug!("selection toolbar: OCR capture failed: {error}"))
-        .ok()?;
+        let bytes = capture_text_region(bounds, region)
+            .map_err(|error| log::debug!("selection toolbar: OCR capture failed: {error}"))
+            .ok()?;
         let windows_after = list_visible_windows_in(query_bounds, own_pid);
         let (region_after, matched_after) =
             resolve_unoccluded_ocr_region(bounds, OCR_REGION_PAD, expected_pid, &windows_after)?;
@@ -200,23 +211,14 @@ pub(super) async fn ocr_fallback<R: Runtime>(
         if matched_before.id != matched_after.id || !rect_contained_in(region, region_after) {
             return None;
         }
-        Some((shot, matched_after))
+        Some((bytes, matched_after))
     })
     .await
     .ok()??;
 
-    if !capture_is_current(inner, generation)
-        || allowed_preflight(inner, automation).await.as_ref() != Some(preflight)
-    {
+    if !capture.is_current() || !source_unchanged(inner, automation, preflight).await {
         return None;
     }
-    // `Screenshot.bytes` is base64; the OCR payload wants raw bytes.
-    use base64::Engine as _;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(&shot.bytes)
-        .map_err(|error| log::debug!("selection toolbar: OCR payload decode failed: {error}"))
-        .ok()?;
-
     let result = registry
         .dispatch(&cognia_ocr::NativeOcrInvokePayload {
             backend: backend.to_string(),
@@ -229,13 +231,11 @@ pub(super) async fn ocr_fallback<R: Runtime>(
         .map_err(|error| log::debug!("selection toolbar: OCR failed: {error}"))
         .ok()?;
 
-    if !capture_is_current(inner, generation)
-        || allowed_preflight(inner, automation).await.as_ref() != Some(preflight)
-    {
+    if !capture.is_current() || !source_unchanged(inner, automation, preflight).await {
         return None;
     }
     let attributed_app = matched_window.app_name.as_deref().unwrap_or(source_app);
-    if app_is_disabled(inner, attributed_app)
+    if inner.rules.lock().app_block(attributed_app).is_some()
         || credential_window::selection_context_is_sensitive(
             Some(attributed_app),
             matched_window
@@ -269,15 +269,6 @@ pub(super) async fn ocr_fallback<R: Runtime>(
     )
 }
 
-pub(super) fn begin_capture(inner: &SelectionToolbarInner) -> u64 {
-    let _publication = inner.candidate.lock();
-    inner.capture_account_epoch.store(
-        cognia_companion_security::host_identity::account_binding_epoch(),
-        Ordering::SeqCst,
-    );
-    inner.capture_generation.fetch_add(1, Ordering::SeqCst) + 1
-}
-
 pub(super) fn capture_is_current(inner: &SelectionToolbarInner, generation: u64) -> bool {
     inner.capture_generation.load(Ordering::SeqCst) == generation
         && inner.capture_account_epoch.load(Ordering::SeqCst)
@@ -285,204 +276,374 @@ pub(super) fn capture_is_current(inner: &SelectionToolbarInner, generation: u64)
         && *inner.mode.lock() != SelectionToolbarMode::Off
 }
 
-pub(super) async fn allowed_preflight(
-    inner: &SelectionToolbarInner,
-    automation: &crate::automation::worker::AutomationHandle,
-) -> Option<SelectionPreflight> {
-    let preflight = automation.selection_preflight().await.ok()?;
-    preflight_allowed(inner, &preflight).then_some(preflight)
+/// The candidate on offer, if it still belongs to this account.
+pub(super) fn shown_candidate(inner: &SelectionToolbarInner) -> Option<ExternalSelectionCandidate> {
+    inner
+        .candidate
+        .lock()
+        .as_ref()
+        .filter(|candidate| candidate_has_current_account(candidate))
+        .cloned()
 }
 
-pub(super) fn preflight_allowed(
+/// Ask who has the focus, and refuse a source that may not be read.
+async fn allowed_preflight(
+    inner: &SelectionToolbarInner,
+    automation: &AutomationHandle,
+) -> Result<SelectionPreflight, CaptureFailure> {
+    let preflight = automation
+        .selection_preflight()
+        .await
+        .map_err(|error| CaptureFailure::from(&error))?;
+    check_source(inner, &preflight)?;
+    Ok(preflight)
+}
+
+fn check_source(
     inner: &SelectionToolbarInner,
     preflight: &SelectionPreflight,
-) -> bool {
-    preflight.trusted
-        && preflight.pid.is_some()
-        && !credential_window::selection_context_is_sensitive(
-            preflight.process_name.as_deref(),
-            preflight.window_title.as_deref(),
-            preflight.secure_field,
-        )
-        && preflight
-            .process_name
-            .as_deref()
-            .is_some_and(|name| !app_is_disabled(inner, name))
-        && !preflight
-            .source_url
-            .as_deref()
-            .is_some_and(|url| hostname_is_disabled(url, &inner.disabled_sites.lock()))
+) -> Result<(), CaptureFailure> {
+    let rules = inner.rules.lock();
+    if let Some(source) = rules.describe(preflight) {
+        *inner.last_source.lock() = Some(source);
+    }
+    rules.refusal(preflight).map_or(Ok(()), Err)
 }
 
-pub(super) async fn capture_live_candidate<R: Runtime>(
+async fn source_unchanged(
+    inner: &SelectionToolbarInner,
+    automation: &AutomationHandle,
+    before: &SelectionPreflight,
+) -> bool {
+    allowed_preflight(inner, automation)
+        .await
+        .is_ok_and(|now| now == *before)
+}
+
+async fn read_selection(
+    inner: &SelectionToolbarInner,
+    automation: &AutomationHandle,
+) -> Result<Option<TextSelectionSnapshot>, CaptureFailure> {
+    let error = match automation.read_text_selection().await {
+        Ok(snapshot) => return Ok(snapshot),
+        Err(error) => error,
+    };
+    // The backend refuses a credential control that got the focus after the
+    // preflight. Looking again says which refusal it was.
+    Err(allowed_preflight(inner, automation)
+        .await
+        .err()
+        .unwrap_or_else(|| CaptureFailure::from(&error)))
+}
+
+/// Read what is selected right now, for a chord.
+async fn read_current_selection(
+    inner: &SelectionToolbarInner,
+    automation: &AutomationHandle,
+) -> Result<ExternalSelectionCandidate, CaptureFailure> {
+    let preflight = allowed_preflight(inner, automation).await?;
+    let snapshot = read_selection(inner, automation)
+        .await?
+        .ok_or(CaptureFailure::NoText)?;
+    if !snapshot_matches_source(&snapshot, &preflight)
+        || !source_unchanged(inner, automation, &preflight).await
+    {
+        return Err(CaptureFailure::SourceChanged);
+    }
+    Ok(accessibility_candidate(snapshot, preflight))
+}
+
+/// Run a chord against what is selected right now.
+///
+/// The candidate on offer can be older than the selection: an application that
+/// posts no notifications changes its selection without Cognia hearing of it.
+/// With `reuse_shown`, an unchanged selection keeps its candidate, and with it
+/// the translation target and any result the user already has open.
+pub(super) async fn activate_selection<R: Runtime>(
+    app: &AppHandle<R>,
+    id: String,
+    reuse_shown: bool,
+) {
+    let inner = {
+        let state = app.state::<SelectionToolbarState>();
+        if !state.is_running() {
+            return;
+        }
+        state.inner.clone()
+    };
+    let automation = app.state::<AutomationState>().handle.clone();
+    let capture = Capture::begin(&inner, true);
+    let candidate = match read_current_selection(&inner, &automation).await {
+        Ok(candidate) => candidate,
+        Err(reason) => {
+            fail_activation(app, &capture, ActivationSource::Selection, reason);
+            return;
+        }
+    };
+    if !capture.is_current() {
+        return;
+    }
+    let unchanged = reuse_shown
+        .then(|| shown_candidate(&inner))
+        .flatten()
+        .filter(|shown| is_same_selection(shown, &candidate));
+    if let Some(shown) = unchanged {
+        emit_shortcut(app, &id, &shown);
+        return;
+    }
+    if let Err(error) = show_candidate(app, &capture, candidate, None, Some(id)) {
+        log::warn!("selection toolbar: showing the selection failed: {error}");
+    }
+}
+
+/// End an activation the user asked for and tell them why it shows nothing.
+///
+/// Whatever was on offer goes too. It is not what the user just pointed at, and
+/// leaving it there would hand the next chord the wrong text. An activation that
+/// a newer one replaced stays silent: the newer one speaks for both.
+fn fail_activation<R: Runtime>(
+    app: &AppHandle<R>,
+    capture: &Capture,
+    source: ActivationSource,
+    reason: CaptureFailure,
+) {
+    if !capture.is_current() {
+        return;
+    }
+    let inner = &capture.inner;
+    dismiss_matching_capture(
+        app,
+        inner,
+        DismissReason::Interrupted,
+        Some(capture.generation),
+        None,
+    );
+    *inner.last_failure.lock() = Some(SelectionFailure::Capture {
+        reason,
+        at: now_ms(),
+    });
+    let _ = app.emit_to(
+        EventTarget::webview_window("main"),
+        SELECTION_CAPTURE_FAILED_EVENT,
+        CaptureFailedPayload { source, reason },
+    );
+}
+
+/// Offer the clipboard text as a candidate.
+pub(super) async fn capture_clipboard_candidate<R: Runtime>(
     app: &AppHandle<R>,
     shortcut: Option<String>,
 ) -> Result<Option<ExternalSelectionCandidate>, String> {
-    let state = app.state::<SelectionToolbarState>();
-    if !state.is_running() {
+    let inner = {
+        let state = app.state::<SelectionToolbarState>();
+        if !state.is_running() {
+            return Err("the selection toolbar is not running".into());
+        }
+        state.inner.clone()
+    };
+    let automation = app.state::<AutomationState>().handle.clone();
+    let capture = Capture::begin(&inner, true);
+    let candidate = match read_clipboard(app, &inner, &automation).await {
+        Ok(candidate) => candidate,
+        Err(reason) => {
+            fail_activation(app, &capture, ActivationSource::Clipboard, reason);
+            return Ok(None);
+        }
+    };
+    if !capture.is_current() {
         return Ok(None);
     }
-    let generation = begin_capture(&state.inner);
-    let automation = app.state::<AutomationState>();
-    let Some(preflight) = allowed_preflight(&state.inner, &automation.handle).await else {
-        return Ok(None);
-    };
-    let Ok(Some(snapshot)) = read_accessibility_selection(&automation.handle).await else {
-        return Ok(None);
-    };
-    if !snapshot_matches_source(&snapshot, &preflight)
-        || allowed_preflight(&state.inner, &automation.handle)
-            .await
-            .as_ref()
-            != Some(&preflight)
-    {
-        return Ok(None);
-    }
-    let candidate =
-        ExternalSelectionCandidate::from_snapshot(snapshot, SelectionOrigin::Accessibility)
-            .with_source_element(
-                preflight.source_subrole,
-                trim_source_url(preflight.source_url.as_deref()),
-                preflight.window_title,
-                preflight.editable,
-                preflight.pid,
-            );
-    show_candidate(
-        app,
-        &state.inner,
-        candidate.clone(),
-        None,
-        generation,
-        shortcut,
-    )?;
+    show_candidate(app, &capture, candidate.clone(), None, shortcut)?;
     Ok(Some(candidate))
 }
 
-pub(super) async fn capture_clipboard_candidate<R: Runtime>(
+async fn read_clipboard<R: Runtime>(
     app: &AppHandle<R>,
-) -> Result<Option<ExternalSelectionCandidate>, String> {
-    let state = app.state::<SelectionToolbarState>();
-    if !state.is_running() {
-        return Ok(None);
-    }
-    let generation = begin_capture(&state.inner);
-    let automation = app.state::<AutomationState>();
-    let Some(preflight) = allowed_preflight(&state.inner, &automation.handle).await else {
-        return Ok(None);
-    };
+    inner: &SelectionToolbarInner,
+    automation: &AutomationHandle,
+) -> Result<ExternalSelectionCandidate, CaptureFailure> {
+    // The text does not come from the application in front, but the user is
+    // working in it, and "never offer anything here" covers this too.
+    let preflight = allowed_preflight(inner, automation).await?;
     let text = app
         .clipboard()
         .read_text()
-        .map_err(|error| error.to_string())?;
-    let cursor = automation
-        .handle
-        .cursor_position()
-        .await
-        .unwrap_or(Point { x: 0, y: 0 });
-    if allowed_preflight(&state.inner, &automation.handle)
-        .await
-        .as_ref()
-        != Some(&preflight)
-    {
-        return Ok(None);
+        .map_err(|error| clipboard_failure(&error.to_string()))?;
+    let cursor = automation.observed_cursor_position().await.ok();
+    if !source_unchanged(inner, automation, &preflight).await {
+        return Err(CaptureFailure::SourceChanged);
     }
-    let Some(snapshot) = build_text_selection(
-        &text,
-        preflight.process_name.as_deref().unwrap_or("Clipboard"),
-        preflight.window_title.as_deref(),
-        Some(Rect {
-            x: cursor.x,
-            y: cursor.y,
-            width: 1,
-            height: 1,
-        }),
-    ) else {
-        return Ok(None);
+    let anchor = cursor.map(|cursor| Rect {
+        x: cursor.x,
+        y: cursor.y,
+        width: 1,
+        height: 1,
+    });
+    clipboard_candidate(&text, anchor, preflight).ok_or(CaptureFailure::NoText)
+}
+
+/// The clipboard plugin reports only a message. An empty clipboard and one that
+/// holds no text share this wording (`arboard::Error::ContentNotAvailable`);
+/// everything else means that the clipboard could not be opened.
+fn clipboard_failure(message: &str) -> CaptureFailure {
+    if message.contains("not available in the requested format") {
+        CaptureFailure::NoText
+    } else {
+        CaptureFailure::Unreadable
+    }
+}
+
+/// Nobody can say where clipboard text was copied from. The application in
+/// front is only where the user asked, so it is kept for the exclusion check
+/// and never reported as the source.
+fn clipboard_candidate(
+    text: &str,
+    anchor: Option<Rect>,
+    invoked_from: SelectionPreflight,
+) -> Option<ExternalSelectionCandidate> {
+    let snapshot = build_text_selection(text, "Clipboard", None, anchor)?;
+    let mut candidate =
+        ExternalSelectionCandidate::from_snapshot(snapshot, SelectionOrigin::Clipboard);
+    candidate.source_pid = invoked_from.pid;
+    candidate.invoked_from = Some(InvokedFrom {
+        app: invoked_from.process_name,
+        url: invoked_from.source_url,
+    });
+    Some(candidate)
+}
+
+/// Whether an exclusion added since the capture covers this candidate.
+pub(super) fn source_is_excluded(
+    rules: &SourceRules,
+    candidate: &ExternalSelectionCandidate,
+) -> bool {
+    let (app, url) = match &candidate.invoked_from {
+        Some(from) => (from.app.as_deref(), from.url.as_deref()),
+        None => (
+            Some(candidate.source_app.as_str()),
+            candidate.source_url.as_deref(),
+        ),
     };
-    let candidate = ExternalSelectionCandidate::from_snapshot(snapshot, SelectionOrigin::Clipboard)
-        .with_source_element(
-            preflight.source_subrole,
-            trim_source_url(preflight.source_url.as_deref()),
-            preflight.window_title,
-            false,
-            preflight.pid,
-        );
-    show_candidate(app, &state.inner, candidate.clone(), None, generation, None)?;
-    Ok(Some(candidate))
+    app.is_some_and(|app| rules.app_block(app).is_some())
+        || url.is_some_and(|url| rules.site_is_disabled(url))
 }
 
-pub(super) async fn read_accessibility_selection(
-    automation: &crate::automation::worker::AutomationHandle,
-) -> Result<Option<TextSelectionSnapshot>, ()> {
-    automation.read_text_selection().await.map_err(|_| ())
-}
-
-pub(super) fn app_is_disabled(inner: &SelectionToolbarInner, source_app: &str) -> bool {
-    let normalized = source_app.to_lowercase();
-    is_default_blocked_app(&normalized) || inner.disabled_apps.lock().contains(&normalized)
-}
-
-pub(super) fn is_default_blocked_app(normalized_app: &str) -> bool {
-    DEFAULT_BLOCKED_APPS
-        .iter()
-        .any(|blocked| normalized_app.contains(blocked))
-}
-
-/// Whether a freshly-read snapshot is the selection already on screen.
+/// Whether a fresh read found the selection that is already on offer.
 ///
 /// Belt to the interlock's braces: the observer and the click path can both
 /// legitimately fire for one user gesture, and re-publishing would restart the
 /// enter animation and the idle countdown for no reason.
 pub(super) fn is_same_selection(
-    current: &ExternalSelectionCandidate,
-    snapshot: &TextSelectionSnapshot,
+    shown: &ExternalSelectionCandidate,
+    fresh: &ExternalSelectionCandidate,
 ) -> bool {
-    current.text == snapshot.text
-        && current.source_app == snapshot.source_app
-        && current.source_title == snapshot.source_title
-        && current.anchor_rect == snapshot.anchor_rect
+    shown.origin == fresh.origin
+        && shown.text == fresh.text
+        && shown.source_app == fresh.source_app
+        && shown.source_title == fresh.source_title
+        && shown.source_url == fresh.source_url
+        && shown.source_subrole == fresh.source_subrole
+        && shown.source_pid == fresh.source_pid
+        && shown.anchor_rect == fresh.anchor_rect
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn default_sensitive_apps_are_blocked_without_user_configuration() {
-        assert!(is_default_blocked_app("1password 8"));
-        assert!(is_default_blocked_app("cognia"));
-        assert!(is_default_blocked_app("bitwarden.exe"));
-        assert!(!is_default_blocked_app("textedit"));
-    }
+    use crate::automation::selection::source::SourceBlock;
 
     #[test]
     fn superseded_capture_cannot_publish() {
-        let inner = SelectionToolbarInner::default();
+        let inner = Arc::new(SelectionToolbarInner::default());
         *inner.mode.lock() = SelectionToolbarMode::Automatic;
-        let first = begin_capture(&inner);
-        assert!(capture_is_current(&inner, first));
-        let second = begin_capture(&inner);
-        assert!(!capture_is_current(&inner, first));
-        assert!(capture_is_current(&inner, second));
+        let first = Capture::begin(&inner, false);
+        assert!(first.is_current());
+        let second = Capture::begin(&inner, true);
+        assert!(!first.is_current());
+        assert!(second.is_current());
+        let in_flight = || {
+            (
+                inner.captures.load(Ordering::SeqCst),
+                inner.explicit_captures.load(Ordering::SeqCst),
+            )
+        };
+        assert_eq!(in_flight(), (2, 1));
+        drop(first);
         *inner.mode.lock() = SelectionToolbarMode::Off;
-        assert!(!capture_is_current(&inner, second));
+        assert!(!second.is_current());
+        drop(second);
+        assert_eq!(in_flight(), (0, 0));
     }
 
     #[test]
-    fn credential_and_excluded_sites_fail_preflight() {
+    fn a_checked_source_is_kept_for_the_status_page() {
         let inner = SelectionToolbarInner::default();
-        *inner.disabled_sites.lock() = vec!["private.example".into()];
+        *inner.rules.lock() = SourceRules::new([], ["private.example".into()]);
         let mut source = SelectionPreflight {
-            pid: Some(42),
+            pid: Some(u32::MAX),
             process_name: Some("Browser".into()),
             trusted: true,
             ..SelectionPreflight::default()
         };
-        assert!(preflight_allowed(&inner, &source));
-        source.secure_field = true;
-        assert!(!preflight_allowed(&inner, &source));
-        source.secure_field = false;
+        assert_eq!(check_source(&inner, &source), Ok(()));
         source.source_url = Some("https://private.example/doc".into());
-        assert!(!preflight_allowed(&inner, &source));
+        assert_eq!(check_source(&inner, &source), Err(CaptureFailure::Blocked));
+        let blocked = inner.last_source.lock().clone();
+        assert_eq!(
+            blocked.as_ref().and_then(|source| source.blocked_by),
+            Some(SourceBlock::Site)
+        );
+        // Looking at the status page in Cognia must not replace the answer.
+        source.pid = Some(std::process::id());
+        assert_eq!(check_source(&inner, &source), Err(CaptureFailure::Blocked));
+        assert_eq!(*inner.last_source.lock(), blocked);
+    }
+
+    #[test]
+    fn clipboard_text_never_claims_the_application_in_front_as_its_source() {
+        let browser = SelectionPreflight {
+            pid: Some(42),
+            process_name: Some("Browser".into()),
+            window_title: Some("Quarterly numbers".into()),
+            source_url: Some("https://private.example/doc?q=1".into()),
+            source_subrole: Some("AXTextArea".into()),
+            editable: true,
+            trusted: true,
+            ..SelectionPreflight::default()
+        };
+        let candidate = clipboard_candidate("copied", None, browser.clone()).unwrap();
+        let wire = serde_json::to_value(&candidate).unwrap();
+        assert_eq!(wire["sourceApp"], "Clipboard");
+        assert_eq!(wire["origin"], "clipboard");
+        for absent in ["sourceTitle", "sourceUrl", "sourceSubrole", "invokedFrom"] {
+            assert!(wire.get(absent).is_none(), "{absent}");
+        }
+        assert_eq!(wire["editable"], false);
+        assert!(!wire.to_string().contains("private.example"));
+
+        // The exclusions still see where the user asked.
+        assert!(!source_is_excluded(&SourceRules::default(), &candidate));
+        let by_app = SourceRules::new(["Browser".into()], []);
+        assert!(source_is_excluded(&by_app, &candidate));
+        let by_site = SourceRules::new([], ["private.example".into()]);
+        assert!(source_is_excluded(&by_site, &candidate));
+        assert!(clipboard_candidate(" \n", None, browser).is_none());
+    }
+
+    #[test]
+    fn an_empty_clipboard_is_not_reported_as_a_broken_one() {
+        assert_eq!(
+            clipboard_failure(
+                "The clipboard contents were not available in the requested format or the \
+                 clipboard is empty."
+            ),
+            CaptureFailure::NoText
+        );
+        assert_eq!(
+            clipboard_failure(
+                "The native clipboard is not accessible due to being held by another party."
+            ),
+            CaptureFailure::Unreadable
+        );
     }
 }

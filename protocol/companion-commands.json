@@ -24687,23 +24687,6 @@
       "outputSchema": "#/components/schemas/RpcResult"
     },
     {
-      "name": "selection_toolbar_take_pending_stage",
-      "resource": "desktop.selection.toolbar",
-      "verb": "take_pending_stage",
-      "arm": "selection_toolbar_take_pending_stage",
-      "target": "client",
-      "operation": "side-effect",
-      "capability": "client.local",
-      "risk": "low",
-      "approval": "none",
-      "idempotency": "required",
-      "transports": ["internal"],
-      "pagination": "none",
-      "longRunning": false,
-      "inputSchema": "#/components/schemas/RpcArgs",
-      "outputSchema": "#/components/schemas/RpcResult"
-    },
-    {
       "name": "selection_toolbar_undo",
       "resource": "desktop.selection.toolbar",
       "verb": "undo",

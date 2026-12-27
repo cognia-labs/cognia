@@ -1145,13 +1145,22 @@ impl AutomationBackend for AxBackend {
         let Some(pid) = raw::system_wide_focused_pid() else {
             return Ok(None);
         };
+        // Every request shares one worker thread, so an application that does
+        // not answer may hold it for one short timeout, not for the default of
+        // six seconds per message. An element does not inherit the timeout of
+        // its application; if the application is stuck, the first message says
+        // so and nothing else is asked.
         let app = AxElement::application(pid);
+        raw::set_messaging_timeout(&app, SELECTION_READ_TIMEOUT_SECONDS);
         raw::activate_web_a11y(&app);
         let Some(element) = raw::focused_ui_element(&app) else {
             return Ok(None);
         };
+        raw::set_messaging_timeout(&element, SELECTION_READ_TIMEOUT_SECONDS);
         let process_name = app.title();
-        let window_title = raw::resolve_window_root(&app).title();
+        let window = raw::resolve_window_root(&app);
+        raw::set_messaging_timeout(&window, SELECTION_READ_TIMEOUT_SECONDS);
+        let window_title = window.title();
         if super::shared::credential_window::selection_context_is_sensitive(
             process_name.as_deref(),
             window_title.as_deref(),
@@ -1202,6 +1211,11 @@ impl AutomationBackend for AxBackend {
         let app = AxElement::application(pid);
         raw::set_messaging_timeout(&app, PREFLIGHT_TIMEOUT_SECONDS);
         let focused = raw::focused_ui_element(&app);
+        if let Some(focused) = &focused {
+            raw::set_messaging_timeout(focused, PREFLIGHT_TIMEOUT_SECONDS);
+        }
+        let window = raw::resolve_window_root(&app);
+        raw::set_messaging_timeout(&window, PREFLIGHT_TIMEOUT_SECONDS);
         let source_subrole = focused.as_ref().and_then(AxElement::subrole);
         let source_role = focused.as_ref().and_then(AxElement::role);
         let secure_field = source_subrole
@@ -1214,7 +1228,7 @@ impl AutomationBackend for AxBackend {
         Ok(SelectionPreflight {
             pid: Some(pid),
             process_name: app.title(),
-            window_title: raw::resolve_window_root(&app).title(),
+            window_title: window.title(),
             // Rides the round-trip we are already making — the focused element
             // is in hand, so walking to its web area costs no extra hop. Never
             // read for a password field.
@@ -1233,6 +1247,8 @@ impl AutomationBackend for AxBackend {
 /// The preflight sits on the pointer-release path, so a wedged app must cost
 /// a fraction of a frame rather than the AX default of 6 seconds.
 const PREFLIGHT_TIMEOUT_SECONDS: f32 = 0.25;
+/// The read copies text, so it gets longer than the preflight.
+const SELECTION_READ_TIMEOUT_SECONDS: f32 = 1.0;
 
 fn has_focus(pid: u32, window: &AxElement, element: &AxElement) -> bool {
     let application = AxElement::application(pid);

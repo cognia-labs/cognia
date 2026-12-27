@@ -47,27 +47,27 @@ const SEARCH_ENGINES: &[(&str, &str, &str)] = &[
     ("baidu", "https://www.baidu.com/s", "wd"),
 ];
 
-impl SelectionToolbarAction {
-    /// Whether handing this action to the main window should also raise it.
-    ///
-    /// Explain / translate / ask put a prompt in the composer and the answer is
-    /// only readable there, so the window has to come forward. Remember and
-    /// speak complete without the user ever looking at the app — raising it
-    /// would interrupt whatever they were doing, which is the entire value of
-    /// "just stash this" / "just read this out".
-    #[cfg(test)]
-    pub fn focuses_main(&self) -> bool {
-        matches!(
-            self,
-            SelectionToolbarAction::Explain
-                | SelectionToolbarAction::Translate { .. }
-                | SelectionToolbarAction::Ask
-                // Same shape as the three above: it stages a prompt whose
-                // answer is only readable in the composer.
-                | SelectionToolbarAction::ConvertUnit
-        )
-    }
+/// Split a plain address into its local part and domain, or refuse it.
+///
+/// The renderer offers "Send email" under the same rule, and
+/// `email-cases.json` holds both sides to it: anything offered must be sendable.
+/// Letters and digits of any script are allowed, because addresses are not
+/// limited to ASCII. Quoted local parts and comments are not addresses anybody
+/// selects.
+fn email_parts(address: &str) -> Option<(&str, &str)> {
+    let (local, domain) = address.split_once('@')?;
+    let local_ok = !local.is_empty()
+        && local
+            .chars()
+            .all(|c| c.is_alphanumeric() || "!#$%&'*+-/=?^_`{|}~.".contains(c));
+    let domain_ok = domain.contains('.')
+        && domain.split('.').all(|label| {
+            !label.is_empty() && label.chars().all(|c| c.is_alphanumeric() || c == '-')
+        });
+    (local_ok && domain_ok).then_some((local, domain))
+}
 
+impl SelectionToolbarAction {
     /// Whether this action hands off to something outside Cognia entirely.
     ///
     /// These raise the *browser* or the mail client, so neither the main
@@ -102,16 +102,15 @@ impl SelectionToolbarAction {
             }
             SelectionToolbarAction::ComposeEmail { address } => {
                 // Built here rather than accepting a `mailto:` URI, so no part
-                // of it is renderer-controlled beyond the address itself — and
-                // an address carrying a header injection (`?bcc=`, newlines)
-                // never survives the shape check.
-                let trimmed = address.trim();
-                let valid = !trimmed.is_empty()
-                    && !trimmed.contains(char::is_whitespace)
-                    && !trimmed.contains(['?', '&', '\n', '\r'])
-                    && trimmed.matches('@').count() == 1
-                    && trimmed.split('@').all(|part| !part.is_empty());
-                valid.then(|| format!("mailto:{trimmed}"))
+                // of it is renderer-controlled beyond the address itself.
+                let (local, domain) = email_parts(address.trim())?;
+                // `?` and `&` are legal in a local part and are what separates
+                // the headers of a mailto URI. Encoded, they stay part of the
+                // address and cannot add a recipient or a body.
+                let encode = |part: &str| {
+                    url::form_urlencoded::byte_serialize(part.as_bytes()).collect::<String>()
+                };
+                Some(format!("mailto:{}@{}", encode(local), encode(domain)))
             }
             SelectionToolbarAction::SearchWeb { engine } => {
                 let (_, base, param) = SEARCH_ENGINES.iter().find(|(id, _, _)| id == engine)?;
@@ -135,28 +134,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn handoff_actions_raise_the_main_window_but_background_ones_do_not() {
-        assert!(SelectionToolbarAction::Explain.focuses_main());
-        assert!(SelectionToolbarAction::Ask.focuses_main());
-        assert!(SelectionToolbarAction::Translate {
-            target_locale: "ja".into()
-        }
-        .focuses_main());
-        // Stashing a note or reading text aloud must not yank the app forward.
-        assert!(!SelectionToolbarAction::Remember.focuses_main());
-        assert!(!SelectionToolbarAction::Speak.focuses_main());
-        assert!(!SelectionToolbarAction::Copy.focuses_main());
-    }
-
-    #[test]
     fn actions_that_finish_locally_hold_the_toolbar_open() {
         // Copy has to outlive its own checkmark; remember has to be able to
         // report a PII block; speak owns the player.
         assert!(SelectionToolbarAction::Copy.holds_toolbar());
         assert!(SelectionToolbarAction::Remember.holds_toolbar());
         assert!(SelectionToolbarAction::Speak.holds_toolbar());
-        // Handing off and raising the main window are the same set: once the
-        // app is in front, keeping a floating pill over it is just clutter.
+        // A handoff can still fail, and then the toolbar is where that is said.
         assert!(SelectionToolbarAction::Explain.holds_toolbar());
         assert!(SelectionToolbarAction::Ask.holds_toolbar());
         assert!(SelectionToolbarAction::Translate {
@@ -204,6 +188,54 @@ mod tests {
         assert_eq!(
             ok.open_target("ignored").as_deref(),
             Some("https://example.com/a")
+        );
+    }
+
+    /// The renderer's classifier runs the same file, so neither side can offer
+    /// what the other refuses.
+    #[test]
+    fn compose_email_accepts_exactly_the_shared_address_cases() {
+        #[derive(Deserialize)]
+        struct Case {
+            input: String,
+            accepted: bool,
+        }
+        let cases: Vec<Case> = serde_json::from_str(include_str!("email-cases.json")).unwrap();
+        assert!(cases.iter().any(|case| case.accepted));
+        for Case { input, accepted } in cases {
+            let target = SelectionToolbarAction::ComposeEmail {
+                address: input.clone(),
+            }
+            .open_target("ignored");
+            assert_eq!(target.is_some(), accepted, "{input:?}");
+            let Some(target) = target else { continue };
+            let parsed = url::Url::parse(&target).unwrap();
+            assert_eq!(parsed.scheme(), "mailto", "{input:?}");
+            assert_eq!(parsed.query(), None, "{input:?} added mail headers");
+            assert_eq!(parsed.fragment(), None, "{input:?} lost its tail");
+            assert_eq!(target.matches('@').count(), 1, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn compose_email_keeps_header_separators_inside_the_address() {
+        let target = |address: &str| {
+            SelectionToolbarAction::ComposeEmail {
+                address: address.into(),
+            }
+            .open_target("ignored")
+        };
+        assert_eq!(
+            target("cost&tax@example.org").as_deref(),
+            Some("mailto:cost%26tax@example.org")
+        );
+        assert_eq!(
+            target("a?bcc=b@example.org").as_deref(),
+            Some("mailto:a%3Fbcc%3Db@example.org")
+        );
+        assert_eq!(
+            target("100%25@example.com").as_deref(),
+            Some("mailto:100%2525@example.com")
         );
     }
 
@@ -265,10 +297,8 @@ mod tests {
     }
 
     #[test]
-    fn launch_actions_leave_the_toolbar_and_never_raise_the_main_window() {
-        // `holds_toolbar` used to be `!focuses_main()`. `launch` answers no to
-        // both, so leaving that identity in place would have parked an
-        // always-on-top pill beside a browser already in front.
+    fn launch_actions_leave_the_toolbar() {
+        // Otherwise an always-on-top pill stays beside a browser in front.
         for action in [
             SelectionToolbarAction::OpenLink {
                 url: "https://example.com".into(),
@@ -281,20 +311,16 @@ mod tests {
             },
         ] {
             assert!(action.launches_externally());
-            assert!(!action.focuses_main());
             assert!(!action.holds_toolbar());
         }
     }
 
-    /// Guards the TS/Rust mirror. `convertUnit` is a `handoff` on the renderer
-    /// side, so it stages a prompt whose answer is only readable in the
-    /// composer — if Rust did not raise the main window, that answer would
-    /// arrive somewhere the user never sees.
+    /// Guards the TS/Rust mirror: `convertUnit` is a `handoff` on the renderer
+    /// side, so the main window stages its prompt and answers for it.
     #[test]
     fn convert_unit_behaves_like_the_other_composer_handoffs() {
         let action = SelectionToolbarAction::ConvertUnit;
         assert!(!action.launches_externally());
-        assert!(action.focuses_main());
         assert!(action.holds_toolbar());
         assert_eq!(action.open_target("38°C"), None);
     }

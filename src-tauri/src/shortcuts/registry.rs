@@ -10,7 +10,7 @@
 //! to disk; the renderer hydrates us via `shortcut_bind` at boot and again
 //! every time the user changes a binding.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,9 @@ struct RegistryInner {
     reserved_selection_chord_to_id: HashMap<String, String>,
     reserved_selection_id_to_chord: HashMap<String, String>,
     selection_scope_active: bool,
+    /// Selection chords the OS refused, by binding id: refused registration
+    /// while the scope is open, refused release after it closed.
+    selection_failures: BTreeMap<String, FailedShortcutDto>,
 }
 
 fn is_selection_scoped(id: &str) -> bool {
@@ -86,6 +89,15 @@ fn resolved_selection_bindings(
 pub struct ShortcutBindingDto {
     pub id: String,
     pub chord: String,
+}
+
+/// A chord that is not in the state its scope asks for, and why.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FailedShortcutDto {
+    pub id: String,
+    pub chord: String,
+    pub error: String,
 }
 
 impl ShortcutRegistry {
@@ -162,10 +174,27 @@ impl ShortcutRegistry {
             }
             self.bind_active(app, id, &normalized, parsed)?;
             self.commit_selection_reservation(id, &normalized);
+            self.settle_selection_failure(id);
             return Ok(());
         }
 
         self.bind_active(app, id, &normalized, parsed)
+    }
+
+    /// The chord behind this id works again, or is gone.
+    fn settle_selection_failure(&self, id: &str) {
+        self.inner.lock().selection_failures.remove(id);
+    }
+
+    /// What the user cannot use right now although it is configured, in id
+    /// order. Another application holding the chord is the usual reason.
+    pub fn failed_selection_shortcuts(&self) -> Vec<FailedShortcutDto> {
+        self.inner
+            .lock()
+            .selection_failures
+            .values()
+            .cloned()
+            .collect()
     }
 
     fn commit_selection_reservation(&self, id: &str, normalized: &str) {
@@ -238,6 +267,7 @@ impl ShortcutRegistry {
             if let Some(chord) = guard.reserved_selection_id_to_chord.remove(id) {
                 guard.reserved_selection_chord_to_id.remove(&chord);
             }
+            guard.selection_failures.remove(id);
         }
         Ok(())
     }
@@ -258,42 +288,79 @@ impl ShortcutRegistry {
         Ok(())
     }
 
+    /// Open the scope and register every selection chord. Safe to repeat: a
+    /// chord that is registered already stays, and one that was refused before
+    /// is tried again.
     pub fn activate_selection_scope<R: Runtime>(
         &self,
         app: &AppHandle<R>,
         defaults: &[(&str, &str)],
     ) {
-        self.inner.lock().selection_scope_active = true;
-        let reserved = self.inner.lock().reserved_selection_id_to_chord.clone();
+        self.activate_selection_scope_with(defaults, |id, chord| self.bind(app, id, chord));
+    }
+
+    fn activate_selection_scope_with(
+        &self,
+        defaults: &[(&str, &str)],
+        mut bind: impl FnMut(&str, &str) -> Result<(), ShortcutError>,
+    ) {
+        let reserved = {
+            let mut guard = self.inner.lock();
+            guard.selection_scope_active = true;
+            guard.selection_failures.clear();
+            guard.reserved_selection_id_to_chord.clone()
+        };
         // Custom selection.action:* chords hydrate while the scope is off.
         // They are not in the built-in defaults table, so fold every reserved
         // selection binding into activation rather than leaving plugin/user
         // actions permanently reserved-but-unregistered.
         let bindings = resolved_selection_bindings(defaults, &reserved);
         for (id, chord) in bindings {
-            if let Err(error) = self.bind(app, &id, &chord) {
+            if let Err(error) = bind(&id, &chord) {
                 log::warn!("selection shortcut {id}={chord} not activated: {error}");
+                self.record_selection_failure(id, chord, error);
             }
         }
     }
 
+    fn record_selection_failure(&self, id: String, chord: String, error: ShortcutError) {
+        let failure = FailedShortcutDto {
+            id: id.clone(),
+            chord,
+            error: error.to_string(),
+        };
+        self.inner.lock().selection_failures.insert(id, failure);
+    }
+
     pub fn deactivate_selection_scope<R: Runtime>(&self, app: &AppHandle<R>) {
-        let ids: Vec<String> = self
-            .inner
-            .lock()
-            .id_to_chord
-            .keys()
-            .filter(|id| is_selection_scoped(id))
-            .cloned()
-            .collect();
-        let mut complete = true;
-        for id in ids {
-            if let Err(error) = self.unbind_active(app, &id) {
-                complete = false;
+        self.deactivate_selection_scope_with(|id| self.unbind_active(app, id));
+    }
+
+    /// Close the scope. It is closed even when the OS keeps a chord: the
+    /// toolbar is off, a leftover chord does nothing, and a later binding must
+    /// not go live because of it. The chord is reported and the next close
+    /// tries it again.
+    fn deactivate_selection_scope_with(
+        &self,
+        mut unbind: impl FnMut(&str) -> Result<(), ShortcutError>,
+    ) {
+        let registered: Vec<(String, String)> = {
+            let mut guard = self.inner.lock();
+            guard.selection_scope_active = false;
+            guard.selection_failures.clear();
+            guard
+                .id_to_chord
+                .iter()
+                .filter(|(id, _)| is_selection_scoped(id))
+                .map(|(id, chord)| (id.clone(), chord.clone()))
+                .collect()
+        };
+        for (id, chord) in registered {
+            if let Err(error) = unbind(&id) {
                 log::warn!("selection shortcut {id} not deactivated: {error}");
+                self.record_selection_failure(id, chord, error);
             }
         }
-        self.inner.lock().selection_scope_active = !complete;
     }
 
     pub fn selection_scope_active(&self) -> bool {
@@ -762,6 +829,72 @@ mod tests {
             .iter()
             .any(|binding| binding.id == "selection.showToolbar"));
         assert!(!reg.selection_scope_active());
+    }
+
+    fn register(reg: &ShortcutRegistry, id: &str, chord: &str) {
+        let mut guard = reg.inner.lock();
+        guard.chord_to_id.insert(chord.into(), id.into());
+        guard.id_to_chord.insert(id.into(), chord.into());
+    }
+
+    #[test]
+    fn a_chord_the_os_refuses_is_reported_until_it_works() {
+        let reg = ShortcutRegistry::default();
+        let defaults = &[
+            ("selection.ask", "alt+shift+4"),
+            ("selection.copy", "alt+shift+1"),
+        ];
+        let taken = |id: &str| match id {
+            "selection.copy" => Err(ShortcutError::OsRegister("already registered".into())),
+            _ => Ok(()),
+        };
+        reg.activate_selection_scope_with(defaults, |id, _| taken(id));
+        assert!(reg.selection_scope_active());
+        let failed = reg.failed_selection_shortcuts();
+        assert_eq!(
+            serde_json::to_value(&failed).unwrap(),
+            serde_json::json!([{
+                "id": "selection.copy",
+                "chord": "alt+shift+1",
+                "error": "OS-level register failed: already registered"
+            }])
+        );
+
+        // The user picked another chord for it.
+        reg.settle_selection_failure("selection.copy");
+        assert!(reg.failed_selection_shortcuts().is_empty());
+
+        // Or the other application let go of it.
+        reg.activate_selection_scope_with(defaults, |id, _| taken(id));
+        assert_eq!(reg.failed_selection_shortcuts().len(), 1);
+        reg.activate_selection_scope_with(defaults, |_, _| Ok(()));
+        assert!(reg.failed_selection_shortcuts().is_empty());
+    }
+
+    #[test]
+    fn a_chord_the_os_keeps_does_not_leave_the_scope_open() {
+        let reg = ShortcutRegistry::default();
+        reg.activate_selection_scope_with(&[], |_, _| Ok(()));
+        register(&reg, "selection.copy", "alt+shift+1");
+        register(&reg, "tray.show", "ctrl+shift+space");
+
+        let mut released = Vec::new();
+        reg.deactivate_selection_scope_with(|id| {
+            released.push(id.to_string());
+            Err(ShortcutError::OsUnregister("busy".into()))
+        });
+        assert!(!reg.selection_scope_active());
+        assert_eq!(released, ["selection.copy"]);
+        assert_eq!(reg.failed_selection_shortcuts()[0].chord, "alt+shift+1");
+
+        // The next close tries the same chord again.
+        let mut retried = 0;
+        reg.deactivate_selection_scope_with(|_| {
+            retried += 1;
+            Ok(())
+        });
+        assert_eq!(retried, 1);
+        assert!(reg.failed_selection_shortcuts().is_empty());
     }
 
     #[test]
