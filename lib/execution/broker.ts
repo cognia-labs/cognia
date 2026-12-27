@@ -108,7 +108,10 @@ interface ManagedLease {
    */
   waitingForSlot?: boolean
   waitingForProvider?: boolean
+  /** The provider lane this lease holds a place in. Unset while it is lent. */
   heldProvider?: string
+  /** Who lent the place this lease holds, and gets it back. */
+  placeFrom?: ManagedLease
   /** Resolve/reject for a still-queued acquire. Cleared once admitted. */
   resolve?: (lease: ExecutionLease) => void
   reject?: (err: unknown) => void
@@ -129,10 +132,15 @@ type EventListener = (event: ExecutionBrokerEvent) => void
 
 const DEFAULT_RESOURCE: ExecutionResourceClass = "ai-turn"
 
+/** How long a turn waits before any leg may use its place with a provider. */
+export const IDLE_PLACE_MS = 10_000
+
 export class ExecutionBroker {
   private readonly pools = new Map<ExecutionResourceClass, ResourcePool>()
   private readonly providerPools = new Map<string, ProviderPool>()
   private readonly active = new Map<string, ManagedLease>()
+  /** The turns inside {@link waitFor}. `idle` once that took {@link IDLE_PLACE_MS}. */
+  private readonly waits = new Set<{ sessionId: string; dispatchRunId?: string; idle: boolean }>()
   private readonly snapshotListeners = new Set<SnapshotListener>()
   private readonly eventListeners = new Set<EventListener>()
   private readonly now: () => number
@@ -230,19 +238,44 @@ export class ExecutionBroker {
       })
     }
 
-    if ((exempt || pool.inUse + weight <= pool.limit) && this.canTakeProvider(managed)) {
+    if ((exempt || pool.inUse + weight <= pool.limit) && this.canTakeProvider(request)) {
       this.admit(managed, pool, /* consumeResourcePermit */ !exempt)
       return Promise.resolve(managed.lease)
     }
 
     // No room — register as queued (observable) and resolve when drained.
-    managed.waitingForProvider = !this.canTakeProvider(managed)
+    managed.waitingForProvider = !this.canTakeProvider(request)
     this.markDirty()
     return new Promise<ExecutionLease>((resolve, reject) => {
       managed.resolve = resolve
       managed.reject = reject
       pool.queue.push(managed)
     })
+  }
+
+  /**
+   * Run `work` while the turn of `sessionId` waits for it and sends nothing: a
+   * tool call, or an answer the turn needs first. Its place in a full provider
+   * lane may be lent meanwhile (see {@link idlePlaceFor}). `dispatchRunId` names
+   * a background agent the turn waits for, which then counts as called from it.
+   */
+  async waitFor<T>(sessionId: string, work: () => Promise<T>, dispatchRunId?: string): Promise<T> {
+    const wait = { sessionId, dispatchRunId, idle: false }
+    const drain = () => {
+      for (const pool of this.pools.values()) this.drain(pool)
+    }
+    this.waits.add(wait)
+    drain()
+    const timer = setTimeout(() => {
+      wait.idle = true
+      drain()
+    }, IDLE_PLACE_MS)
+    try {
+      return await work()
+    } finally {
+      clearTimeout(timer)
+      this.waits.delete(wait)
+    }
   }
 
   /**
@@ -287,8 +320,13 @@ export class ExecutionBroker {
     const limit = normalizeProviderLimit(request.providerLimit)
     if (!request.providerId || limit === undefined) return
     const existing = this.providerPools.get(request.providerId)
-    if (existing) existing.limit = limit
-    else this.providerPools.set(request.providerId, { limit, inUse: 0 })
+    if (!existing) {
+      this.providerPools.set(request.providerId, { limit, inUse: 0 })
+      return
+    }
+    const raised = limit > existing.limit
+    existing.limit = limit
+    if (raised) this.drainProviderWaiters(request.providerId)
   }
 
   private register(
@@ -354,13 +392,9 @@ export class ExecutionBroker {
     if (pool.inUse + normalizeWeight(request.weight) > pool.limit) {
       return { reason: "capacity", limit: pool.limit, ahead: pool.queue.length }
     }
-    const providerLimit = normalizeProviderLimit(request.providerLimit)
-    if (request.providerId && providerLimit !== undefined) {
-      const providerPool = this.providerPools.get(request.providerId)
-      const inUse = providerPool?.inUse ?? 0
-      if (inUse >= providerLimit) {
-        return { reason: "provider", providerId: request.providerId, limit: providerLimit }
-      }
+    const limit = normalizeProviderLimit(request.providerLimit)
+    if (request.providerId && limit !== undefined && !this.canTakeProvider(request, limit)) {
+      return { reason: "provider", providerId: request.providerId, limit }
     }
     return null
   }
@@ -433,7 +467,10 @@ export class ExecutionBroker {
       if (queue.length === 0) this.slotQueues.delete(slotKey)
       if (head.cancelled || head.released) continue
       const pool = this.poolFor(head.resource)
-      if ((head.exempt || pool.inUse + head.weight <= pool.limit) && this.canTakeProvider(head)) {
+      if (
+        (head.exempt || pool.inUse + head.weight <= pool.limit) &&
+        this.canTakeProvider(head.request)
+      ) {
         this.admit(head, pool, /* consumeResourcePermit */ !head.exempt)
       } else {
         // Parked on the pool queue with the slot still free — `drain` re-checks
@@ -441,7 +478,7 @@ export class ExecutionBroker {
         // strand this one outside the mutual exclusion. It is now waiting on a
         // PERMIT, so the panel must stop blaming the directory.
         head.waitingForSlot = false
-        head.waitingForProvider = !this.canTakeProvider(head)
+        head.waitingForProvider = !this.canTakeProvider(head.request)
         pool.queue.push(head)
         this.markDirty()
       }
@@ -458,9 +495,16 @@ export class ExecutionBroker {
       pool.inUse += managed.weight
       managed.heldPermit = true
     }
-    const providerPool = this.providerPoolFor(managed)
+    const providerPool = this.providerPoolFor(managed.request)
     if (providerPool && managed.request.providerId) {
-      providerPool.inUse += 1
+      const lender =
+        providerPool.inUse < providerPool.limit ? undefined : this.idlePlaceFor(managed.request)
+      if (lender) {
+        lender.heldProvider = undefined
+        managed.placeFrom = lender
+      } else {
+        providerPool.inUse += 1
+      }
       managed.heldProvider = managed.request.providerId
     }
     // Claimed here, not at acquire: a leg that is only pool-queued must not
@@ -532,8 +576,12 @@ export class ExecutionBroker {
         managed.heldPermit = false
       }
       if (managed.heldProvider) {
+        // A lender that ended first hands its claim to whoever lent to it.
+        let lender = managed.placeFrom
+        while (lender?.released) lender = lender.placeFrom
         const providerPool = this.providerPools.get(managed.heldProvider)
-        if (providerPool) providerPool.inUse = Math.max(0, providerPool.inUse - 1)
+        if (lender) lender.heldProvider = managed.heldProvider
+        else if (providerPool) providerPool.inUse = Math.max(0, providerPool.inUse - 1)
         freedProvider = managed.heldProvider
         managed.heldProvider = undefined
       }
@@ -552,6 +600,13 @@ export class ExecutionBroker {
     }
 
     this.active.delete(managed.id)
+    // A tool that ignores Stop goes on after its turn. The session's next turn
+    // does not wait for it.
+    const turn = turnOf(managed.request)
+    const others = [...this.active.values()].filter((leg) => turnOf(leg.request) === turn)
+    if (!others.some((leg) => leg.state === "running")) {
+      for (const wait of this.waits) if (wait.sessionId === turn) this.waits.delete(wait)
+    }
     const finalOutcome: ExecutionLegOutcome = managed.cancelled ? "cancelled" : (outcome ?? "ok")
     this.markDirty()
     this.emit({ type: "leg-completed", snapshot: this.snapshotOf(managed), outcome: finalOutcome })
@@ -596,7 +651,8 @@ export class ExecutionBroker {
       if (
         head.cancelled ||
         head.released ||
-        ((head.exempt || pool.inUse + head.weight <= pool.limit) && this.canTakeProvider(head))
+        ((head.exempt || pool.inUse + head.weight <= pool.limit) &&
+          this.canTakeProvider(head.request))
       ) {
         this.drainSlot(slotKey)
       }
@@ -633,7 +689,7 @@ export class ExecutionBroker {
         continue
       }
       if (!head.exempt && pool.inUse + head.weight > pool.limit) break
-      if (!this.canTakeProvider(head)) {
+      if (!this.canTakeProvider(head.request)) {
         if (!head.waitingForProvider) {
           head.waitingForProvider = true
           this.markDirty()
@@ -671,7 +727,7 @@ export class ExecutionBroker {
    * failure is silent: the second member of that union would strand a waiter on
    * a free permit with nothing in the type system to catch it.
    */
-  private drainProviderWaiters(providerId: string, alreadyDrained: ResourcePool): void {
+  private drainProviderWaiters(providerId: string, alreadyDrained?: ResourcePool): void {
     for (const pool of this.pools.values()) {
       if (pool === alreadyDrained) continue
       if (!pool.queue.some((waiter) => waiter.request.providerId === providerId)) continue
@@ -691,19 +747,51 @@ export class ExecutionBroker {
     return !this.slotHolders.has(slotKey)
   }
 
-  private providerPoolFor(managed: ManagedLease): ProviderPool | undefined {
-    if (
-      !managed.request.providerId ||
-      normalizeProviderLimit(managed.request.providerLimit) === undefined
-    ) {
+  private providerPoolFor(request: ExecutionLeaseRequest): ProviderPool | undefined {
+    if (!request.providerId || normalizeProviderLimit(request.providerLimit) === undefined) {
       return undefined
     }
-    return this.providerPools.get(managed.request.providerId)
+    return this.providerPools.get(request.providerId)
   }
 
-  private canTakeProvider(managed: ManagedLease): boolean {
-    const providerPool = this.providerPoolFor(managed)
-    return !providerPool || providerPool.inUse < providerPool.limit
+  private canTakeProvider(request: ExecutionLeaseRequest, limit?: number): boolean {
+    const providerPool = this.providerPoolFor(request)
+    return (
+      !providerPool ||
+      providerPool.inUse < (limit ?? providerPool.limit) ||
+      this.idlePlaceFor(request) !== undefined
+    )
+  }
+
+  /**
+   * The leg whose place in a full provider lane `request` may use, because its
+   * turn waits and sends nothing. Without the loan a lane of one hangs: the turn
+   * waits for the leg it called, and the leg for the turn's place.
+   *
+   * The turn that called the leg lends at once. When every place in the lane has
+   * been idle for {@link IDLE_PLACE_MS}, any leg may have one. That is the way
+   * out for a leg nobody named the caller of, and for two turns on two full
+   * lanes that each wait for a leg on the other's.
+   *
+   * A turn that sends again before the borrower ends puts its lane over the
+   * limit by one.
+   */
+  private idlePlaceFor(request: ExecutionLeaseRequest): ManagedLease | undefined {
+    const holders = [...this.active.values()].filter(
+      (leg) => leg.heldProvider === request.providerId
+    )
+    const waitsOf = (leg: ManagedLease) =>
+      [...this.waits].filter(({ sessionId }) => sessionId === turnOf(leg.request))
+    const calls = (leg: ManagedLease) =>
+      waitsOf(leg).some(
+        ({ sessionId, dispatchRunId }) =>
+          sessionId === request.calledFrom ||
+          (dispatchRunId !== undefined && dispatchRunId === request.dispatchRunId)
+      )
+    return (
+      holders.find(calls) ??
+      (holders.every((leg) => waitsOf(leg).some(({ idle }) => idle)) ? holders[0] : undefined)
+    )
   }
 
   // ── Cancellation ────────────────────────────────────────────────────────
@@ -797,23 +885,24 @@ export class ExecutionBroker {
    * leg is still queued. This is the broker-backed replacement for
    * `selectIsAtStreamCap`.
    *
-   * `providerId` extends the same question to the provider lane. Callers that
-   * use this as a pre-check for an immediate `acquire` (the chat send path) MUST
-   * pass it: the shared pool having room says nothing about a saturated lane,
-   * and without it the send proceeds, appends the user message, and then blocks
-   * inside `acquire` with nothing on screen to explain the wait.
+   * `lane` extends the same question to the provider lane, with the limit this
+   * leg would bring: the lane's own is the one of the last leg that entered it.
+   * Callers that use this as a pre-check for an immediate `acquire` (the chat
+   * send path) MUST pass it: the shared pool having room says nothing about a
+   * saturated lane, and without it the send proceeds, appends the user message,
+   * and then blocks inside `acquire` with nothing on screen to explain the wait.
    */
   isAtCapacity(
     resource: ExecutionResourceClass = DEFAULT_RESOURCE,
     sessionId?: string,
-    providerId?: string
+    lane?: Pick<ExecutionLeaseRequest, "providerId" | "providerLimit">
   ): boolean {
     if (sessionId && this.hasRunningSession(sessionId, resource)) return false
     const pool = this.poolFor(resource)
     if (pool.inUse + 1 > pool.limit) return true
-    if (!providerId) return false
-    const providerPool = this.providerPools.get(providerId)
-    return providerPool ? providerPool.inUse >= providerPool.limit : false
+    const limit = normalizeProviderLimit(lane?.providerLimit)
+    if (!lane?.providerId || limit === undefined) return false
+    return this.providerPermitsInUse(lane.providerId) >= limit
   }
 
   /** Number of running legs (including exempt continuations). */
@@ -945,6 +1034,11 @@ export class ExecutionBroker {
     }
     return pool
   }
+}
+
+/** The session whose turn a leg runs. */
+function turnOf(request: ExecutionLeaseRequest): string | undefined {
+  return request.memberSessionId ?? request.sessionId
 }
 
 function normalizeWeight(weight: number | undefined): number {

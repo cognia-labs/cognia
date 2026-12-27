@@ -166,43 +166,47 @@ async function syncRunProjection(
   isCurrent: () => boolean
 ): Promise<void> {
   const databaseName = getDb().name
-  await withDbReopenRetry(() => {
-    assertCurrent(isCurrent)
-    const db = getDb()
-    assertCurrent(() => db.name === databaseName)
-    return db.transaction(
-      "rw",
-      db.executionRuns,
-      db.executionRunEvents,
-      db.notificationProjectionWork,
-      async () => {
-        const run = await db.executionRuns.get(runId)
-        assertCurrent(isCurrent)
-        if (run && isTerminalRunStatus(run.status)) return
-
-        await appendRunEventsInsideTransaction(db, runId, events)
-        assertCurrent(isCurrent)
-        const current = (await db.executionRuns.get(runId))?.latestSnapshot?.status ?? "queued"
-        assertCurrent(isCurrent)
-        const type = lifecycleEvent(current, lifecycle.status)
-        if (type) {
-          await appendRunEventInsideTransaction(
-            db,
-            runId,
-            semanticRunEvent(
-              type,
-              {},
-              {
-                ts: lifecycle.ts,
-                sourceEventId: lifecycle.sourceEventId,
-              }
-            )
-          )
+  await withDbReopenRetry(
+    () => {
+      assertCurrent(isCurrent)
+      const db = getDb()
+      assertCurrent(() => db.name === databaseName)
+      return db.transaction(
+        "rw",
+        db.executionRuns,
+        db.executionRunEvents,
+        db.notificationProjectionWork,
+        async () => {
+          const run = await db.executionRuns.get(runId)
           assertCurrent(isCurrent)
+          if (run && isTerminalRunStatus(run.status)) return
+
+          await appendRunEventsInsideTransaction(db, runId, events)
+          assertCurrent(isCurrent)
+          const current = (await db.executionRuns.get(runId))?.latestSnapshot?.status ?? "queued"
+          assertCurrent(isCurrent)
+          const type = lifecycleEvent(current, lifecycle.status)
+          if (type) {
+            await appendRunEventInsideTransaction(
+              db,
+              runId,
+              semanticRunEvent(
+                type,
+                {},
+                {
+                  ts: lifecycle.ts,
+                  sourceEventId: lifecycle.sourceEventId,
+                }
+              )
+            )
+            assertCurrent(isCurrent)
+          }
         }
-      }
-    )
-  })
+      )
+    },
+    undefined,
+    { acrossAccounts: true }
+  )
 }
 
 function goalExecutionStatus(goal: Goal): ExecutionRunStatus {

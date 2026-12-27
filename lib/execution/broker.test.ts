@@ -2,10 +2,11 @@ import {
   DEFAULT_AI_TURN_LIMIT,
   ExecutionAbortError,
   ExecutionBroker,
+  IDLE_PLACE_MS,
   __resetExecutionBrokerForTesting,
   getExecutionBroker,
 } from "./broker"
-import type { ExecutionBrokerEvent, ExecutionLeaseRequest } from "./types"
+import type { ExecutionBrokerEvent, ExecutionLease, ExecutionLeaseRequest } from "./types"
 
 /** Build a broker with deterministic ids + a small default limit for tests. */
 function makeBroker(limit = 2): ExecutionBroker {
@@ -207,12 +208,15 @@ describe("ExecutionBroker — continuation exemption", () => {
     const broker = makeBroker(4)
     const a = await broker.acquire(req({ providerId: "openai", providerLimit: 1, sessionId: "s1" }))
     expect(broker.isAtCapacity("ai-turn", "fresh")).toBe(false)
-    expect(broker.isAtCapacity("ai-turn", "fresh", "openai")).toBe(true)
-    expect(broker.isAtCapacity("ai-turn", "fresh", "anthropic")).toBe(false)
-    // An unknown provider has no lane yet, so it cannot be saturated.
-    expect(broker.isAtCapacity("ai-turn", "fresh", "never-seen")).toBe(false)
+    const atCapacity = (providerId: string, providerLimit?: number) =>
+      broker.isAtCapacity("ai-turn", "fresh", { providerId, providerLimit })
+    expect(atCapacity("openai", 1)).toBe(true)
+    expect(atCapacity("anthropic", 1)).toBe(false)
+    // Raised or removed since the running turn started.
+    expect(atCapacity("openai", 5)).toBe(false)
+    expect(atCapacity("openai")).toBe(false)
     a.release("ok")
-    expect(broker.isAtCapacity("ai-turn", "fresh", "openai")).toBe(false)
+    expect(atCapacity("openai", 1)).toBe(false)
   })
 })
 
@@ -423,6 +427,257 @@ describe("ExecutionBroker — provider admission", () => {
     first.release("ok")
     const second = await secondPromise
     second.release("ok")
+  })
+})
+
+describe("ExecutionBroker — a turn that waits for a leg it called", () => {
+  beforeEach(() => jest.useFakeTimers())
+  afterEach(() => jest.useRealTimers())
+  const pass = (ms: number) => jest.advanceTimersByTimeAsync(ms)
+  const flush = () => pass(0)
+
+  const lane = (
+    sessionId: string,
+    calledFrom?: string,
+    over: Partial<ExecutionLeaseRequest> = {}
+  ) =>
+    req({
+      providerId: "openai",
+      providerLimit: 1,
+      sessionId,
+      ...(calledFrom ? { calledFrom } : {}),
+      ...over,
+    })
+  const running = (broker: ExecutionBroker) =>
+    broker
+      .list()
+      .filter((leg) => leg.state === "running")
+      .map((leg) => leg.sessionId)
+  /** The turn of `sessionId` waits until the returned function is called. */
+  const wait = (broker: ExecutionBroker, sessionId: string, dispatchRunId?: string) => {
+    let end = () => {}
+    const waited = broker.waitFor(
+      sessionId,
+      () => new Promise<void>((resolve) => (end = resolve)),
+      dispatchRunId
+    )
+    return async () => {
+      end()
+      await waited
+    }
+  }
+
+  it("lends its place to one called leg at a time and gets it back", async () => {
+    const broker = makeBroker(8)
+    const chat = await broker.acquire(lane("chat"))
+    wait(broker, "chat")
+    const first = await broker.acquire(lane("child-1", "chat"))
+    let second: ExecutionLease | undefined
+    void broker.acquire(lane("child-2", "chat")).then((lease) => (second = lease))
+    let other: ExecutionLease | undefined
+    void broker.acquire(lane("other-chat")).then((lease) => (other = lease))
+    await flush()
+    expect(running(broker)).toEqual(["chat", "child-1"])
+    expect(broker.providerPermitsInUse("openai")).toBe(1)
+
+    first.release("ok")
+    await flush()
+    expect(running(broker)).toEqual(["chat", "child-2"])
+
+    second!.release("ok")
+    await flush()
+    expect(other).toBeUndefined()
+    chat.release("ok")
+    await flush()
+    expect(other).toBeDefined()
+    expect(broker.providerPermitsInUse("openai")).toBe(1)
+  })
+
+  it("keeps its place while it is sending", async () => {
+    const broker = makeBroker(8)
+    await broker.acquire(lane("chat"))
+    void broker.acquire(lane("child", "chat"))
+    await flush()
+    expect(running(broker)).toEqual(["chat"])
+    // The leg came first, the wait after it.
+    wait(broker, "chat")
+    await flush()
+    expect(running(broker)).toEqual(["chat", "child"])
+  })
+
+  it("lends nothing to a background agent until the turn waits for that one", async () => {
+    const broker = makeBroker(8)
+    await broker.acquire(lane("chat"))
+    void broker.acquire(lane("background", undefined, { dispatchRunId: "run-1" }))
+    const end = wait(broker, "chat")
+    await flush()
+    expect(running(broker)).toEqual(["chat"])
+    await end()
+    wait(broker, "chat", "run-1")
+    await flush()
+    expect(running(broker)).toEqual(["chat", "background"])
+  })
+
+  it("lends the place of the caller, not of a stranger that may send again first", async () => {
+    const broker = makeBroker(8)
+    const two = { providerLimit: 2 }
+    await broker.acquire(lane("a", undefined, two))
+    await broker.acquire(lane("b", undefined, two))
+    wait(broker, "a")
+    wait(broker, "b")
+    const own = await broker.acquire(lane("b-1", "b", two))
+    void broker.acquire(lane("b-2", "b", two))
+    await flush()
+    // The place of `a` is idle too, but `a` does not wait for `b-2`.
+    expect(running(broker)).toEqual(["a", "b", "b-1"])
+    own.release("ok")
+    await flush()
+    expect(running(broker)).toEqual(["a", "b", "b-2"])
+  })
+
+  it("reaches down a chain, whoever ends first", async () => {
+    const broker = makeBroker(8)
+    const chat = await broker.acquire(lane("chat"))
+    wait(broker, "chat")
+    const child = await broker.acquire(lane("child", "chat"))
+    wait(broker, "child")
+    const grandchild = await broker.acquire(lane("grandchild", "child"))
+    child.release("ok")
+    grandchild.release("ok")
+    expect(broker.providerPermitsInUse("openai")).toBe(1)
+    chat.release("ok")
+    expect(broker.providerPermitsInUse("openai")).toBe(0)
+  })
+
+  it("lets in a leg whose caller nobody named, once the place was idle for a while", async () => {
+    const broker = makeBroker(8)
+    const chat = await broker.acquire(lane("chat"))
+    const step = broker.acquire(lane("step"))
+    wait(broker, "chat")
+    await pass(IDLE_PLACE_MS - 1)
+    expect(running(broker)).toEqual(["chat"])
+    await pass(1)
+    expect(running(broker)).toEqual(["chat", "step"])
+    const { release } = await step
+    release("ok")
+    // The next one need not wait again.
+    await broker.acquire(lane("next-step"))
+    expect(running(broker)).toEqual(["chat", "next-step"])
+    chat.release("ok")
+  })
+
+  it("does not leave two turns waiting on each other's lane", async () => {
+    const broker = makeBroker(8)
+    await broker.acquire(lane("a"))
+    await broker.acquire(lane("b", undefined, { providerId: "anthropic" }))
+    void broker.acquire(lane("a-child", "a", { providerId: "anthropic" }))
+    void broker.acquire(lane("b-child", "b"))
+    wait(broker, "a")
+    wait(broker, "b")
+    await flush()
+    expect(running(broker)).toEqual(["a", "b"])
+    await pass(IDLE_PLACE_MS)
+    expect(running(broker)).toEqual(["a", "b", "a-child", "b-child"])
+  })
+
+  it("counts each tool call anew, and only a lane that is idle as a whole", async () => {
+    const broker = makeBroker(8)
+    const two = { providerLimit: 2 }
+    await broker.acquire(lane("a", undefined, two))
+    await broker.acquire(lane("b", undefined, two))
+    void broker.acquire(lane("other", undefined, two))
+    wait(broker, "a")
+    for (let call = 0; call < 3; call += 1) {
+      const end = wait(broker, "b")
+      await pass(IDLE_PLACE_MS - 1)
+      await end()
+    }
+    expect(running(broker)).toEqual(["a", "b"])
+    wait(broker, "b")
+    await pass(IDLE_PLACE_MS)
+    expect(running(broker)).toEqual(["a", "b", "other"])
+  })
+
+  it("keeps a place for the holder's own next leg instead of lending it to a sibling", async () => {
+    const broker = makeBroker(8)
+    await broker.acquire(lane("chat"))
+    wait(broker, "chat")
+    await broker.acquire(lane("one", "chat"))
+    void broker.acquire(lane("two", "chat"))
+    wait(broker, "one")
+    const first = await broker.acquire(lane("one-first", "one"))
+    void broker.acquire(lane("one-second", "one"))
+    first.release("ok")
+    await flush()
+    // `two` came first, but `one` would send again while it runs.
+    expect(running(broker)).toEqual(["chat", "one", "one-second"])
+  })
+
+  it("keeps the members of a run within the limit while each makes short tool calls", async () => {
+    const broker = makeBroker(8)
+    const chat = await broker.acquire(lane("chat", undefined, { providerId: "anthropic" }))
+    wait(broker, "chat")
+    for (const member of ["one", "two", "three"]) void broker.acquire(lane(member, "chat"))
+    await flush()
+    expect(running(broker)).toEqual(["chat", "one"])
+    const end = wait(broker, "one")
+    await flush()
+    expect(running(broker)).toEqual(["chat", "one"])
+    await end()
+    chat.release("ok")
+  })
+
+  it("does not take the next turn of a chat for one that waits", async () => {
+    const broker = makeBroker(8)
+    const stopped = await broker.acquire(lane("chat"))
+    wait(broker, "chat") // A tool that ignores Stop.
+    stopped.release("ok")
+    await broker.acquire(lane("chat"))
+    void broker.acquire(lane("child", "chat"))
+    await flush()
+    expect(running(broker)).toEqual(["chat"])
+  })
+
+  it("still lends for a turn that moved to another provider while it waited", async () => {
+    const broker = makeBroker(8)
+    const chat = await broker.acquire(lane("chat", undefined, { providerId: "anthropic" }))
+    wait(broker, "chat")
+    broker.switchProvider(chat.id, { providerId: "openai", providerLimit: 1 })
+    void broker.acquire(lane("child", "chat"))
+    await flush()
+    expect(running(broker)).toEqual(["chat", "child"])
+  })
+
+  it("tells the members of a room apart", async () => {
+    const broker = makeBroker(8)
+    const member = (memberSessionId: string) =>
+      broker.acquire(lane("room", undefined, { memberSessionId, exempt: true }))
+    await member("room::a")
+    await member("room::b")
+    wait(broker, "room::a")
+    void broker.acquire(lane("b-child", "room::b"))
+    await broker.acquire(lane("a-child", "room::a"))
+    await flush()
+    expect(running(broker)).toEqual(["room", "room", "a-child"])
+  })
+
+  it("answers admissionBlocker as acquire would", async () => {
+    const broker = makeBroker(8)
+    await broker.acquire(lane("chat"))
+    const child = lane("child", "chat")
+    expect(broker.admissionBlocker(child)).toMatchObject({ reason: "provider" })
+    wait(broker, "chat")
+    expect(broker.admissionBlocker(child)).toBeNull()
+    expect(broker.admissionBlocker(lane("other"))).toMatchObject({ reason: "provider" })
+  })
+
+  it("lets those who wait in when the limit is raised", async () => {
+    const broker = makeBroker(8)
+    await broker.acquire(lane("one"))
+    void broker.acquire(lane("two"))
+    await flush()
+    await broker.acquire(lane("three", undefined, { providerLimit: 3 }))
+    expect(running(broker)).toEqual(["one", "two", "three"])
   })
 })
 

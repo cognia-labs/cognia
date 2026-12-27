@@ -330,6 +330,60 @@ describe("launchChildRun: agent", () => {
       prompt: "summarise",
     })
     expect(finishAgentMock).toHaveBeenCalledWith("bg_1", { text: "done" })
+    expect(executeAgentMock).toHaveBeenCalledWith(
+      "summarise",
+      expect.objectContaining({ calledFrom: null })
+    )
+  })
+
+  it("lets the turn that waits for a background child lend it its place", async () => {
+    executeAgentMock.mockResolvedValue({ text: "done", channel: "sidecar", toolsAvailable: true })
+    const turn = await startToolExecutionRun("chat", { localAuthorization: LOCAL_PERSON_RUN })
+    const launched = started(
+      await launchChildRun({
+        parentRunId: turn.id,
+        target: {
+          kind: "agent",
+          prompt: "summarise",
+          background: { label: "team-delegation:d2", kind: "team-delegation" },
+        },
+        title: "team-delegation:d2",
+        awaited: true,
+      })
+    )
+    await launched.outcome
+    expect(executeAgentMock).toHaveBeenCalledWith(
+      "summarise",
+      expect.objectContaining({ calledFrom: "chat" })
+    )
+  })
+
+  it("lends no place of the conversation a background workflow only reports to", async () => {
+    executeAgentMock.mockResolvedValue({ text: "done", channel: "sidecar", toolsAvailable: true })
+    const now = Date.now()
+    await getDb().executionRuns.put({
+      id: "execution:workflow:im",
+      kind: "workflow",
+      sourceId: "im",
+      sessionId: "chat",
+      title: "im",
+      status: "running",
+      currentRevision: 0,
+      startedAt: now,
+      updatedAt: now,
+    })
+    const launched = started(
+      await launchChildRun({
+        parentRunId: "execution:workflow:im",
+        target: { kind: "agent", prompt: "summarise" },
+        title: "step",
+      })
+    )
+    await launched.outcome
+    expect(executeAgentMock).toHaveBeenCalledWith(
+      "summarise",
+      expect.objectContaining({ calledFrom: null })
+    )
   })
 
   it("stops a background child cancelled from the Job Center", async () => {
@@ -755,6 +809,7 @@ describe("launchChildRun: twin", () => {
       systemPrompt: "base",
       grants,
       personalContext: { executionRunId: launched.executionRunId },
+      calledFrom: null,
     })
     expect((await getExecutionRun(launched.executionRunId))?.status).toBe("completed")
   })
@@ -798,6 +853,8 @@ describe("launchChildRun: twin", () => {
       question: "q",
       grants: [],
       personalContext: { sessionId: "session-parent", executionRunId: launched.executionRunId },
+      // The parent is a Squad run, which only reports to that conversation.
+      calledFrom: null,
     })
   })
 

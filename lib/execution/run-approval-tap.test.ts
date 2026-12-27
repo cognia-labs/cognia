@@ -1,12 +1,14 @@
-import { RUN_APPROVAL_HREFS, runApprovalTapHref } from "./run-approval-tap"
+import { runApprovalTapHref } from "./run-approval-tap"
 
 describe("runApprovalTapHref", () => {
-  it("opens the page the push names when it is an approvals page", () => {
-    expect(runApprovalTapHref({ interruptId: "i", href: "/bots" })).toBe(RUN_APPROVAL_HREFS.bots)
+  it("opens the approvals page the push names, on the approval it is about", () => {
+    expect(runApprovalTapHref({ interruptId: "i", href: "/bots" })).toBe("/bots?approval=i")
     expect(runApprovalTapHref({ interruptId: "i", href: "/agent-runs" })).toBe(
-      RUN_APPROVAL_HREFS.agentRuns
+      "/agent-runs?approval=i"
     )
-    expect(runApprovalTapHref({ interruptId: "i", href: "/scheduler" })).toBe("/scheduler")
+    expect(runApprovalTapHref({ interruptId: "tool:r&1", href: "/scheduler" })).toBe(
+      "/scheduler?approval=tool%3Ar%261"
+    )
   })
 
   it("ignores a push that is not a run approval", () => {

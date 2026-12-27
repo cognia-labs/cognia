@@ -102,8 +102,7 @@ const REVIEWED_SITES: Record<string, string> = {
   "lib/agent/plan/planner.ts": "complete:2;preparePersonalDerivedHistory:1",
   "lib/agent/plan/step-dispatch.ts": "preparePersonalDerivedHistory:1",
   "lib/agent/thread-browser.ts": "listMessages:1",
-  "lib/ai/agent/agent-executor.ts":
-    "complete:2;resume:sdkSessionId:2;streamText:1;withholdForReaders:1",
+  "lib/ai/agent/agent-executor.ts": "resume:sdkSessionId:2;streamText:1;withholdForReaders:1",
   "lib/ai/agent/execution/agent-execution-handle.ts": "compactSession:1;steerSession:1",
   "lib/ai/agent/external/manager.ts": "compactSession:1;resumeSession:2",
   "lib/ai/agent/external/runtimes/remote/remote-execute.ts": "resume:externalSessionId:4",
@@ -115,7 +114,7 @@ const REVIEWED_SITES: Record<string, string> = {
     "resume:engineSession:1;resume:sdkSessionId:10",
   "lib/ai/chat/sdk-event-mapper.ts": "resume:sdkSessionId:6",
   "lib/ai/chat/standalone-engine.ts":
-    "complete:1;convertToModelMessages:1;preparePersonalHistory:3;resume:sdkSessionId:1",
+    "convertToModelMessages:1;preparePersonalHistory:3;resume:sdkSessionId:1",
   "lib/ai/eval/browser-execution.ts":
     "complete:1;personalEvalCaseForRun:2;personalEvalSampleForRun:1;preparePersonalDerivedHistory:2",
   "lib/ai/eval/calibration/runner.ts": "preparePersonalDerivedHistory:1",
@@ -139,6 +138,8 @@ const REVIEWED_SITES: Record<string, string> = {
   "lib/ai/providers/bedrock-connection.ts": "generateText:1",
   "lib/ai/providers/host-connection.ts": "complete:1",
   "lib/ai/routing/difficulty-judge.ts": "complete:1",
+  "lib/ai/routing/prepare-attempt.ts":
+    "resume:expectedRuntimeSessionId:1;resume:forkFromSessionId:1;resume:initialConversation:1;resume:resumeSessionId:1",
   "lib/background-tasks/host-delivery-lane.ts": "listMessages:1;preparePersonalDerivedHistory:1",
   "lib/boot/startup-recovery.ts": "complete:1",
   "lib/browser-companion/host-dispatch.ts": "stored-message-read:1",
@@ -162,7 +163,7 @@ const REVIEWED_SITES: Record<string, string> = {
   "lib/chat/mentions/result-reference.ts": "preparePersonalHistory:1;stored-message-read:1",
   "lib/chat/mirror-truncate.ts": "stored-message-read:1",
   "lib/chat/room/runner.ts":
-    "complete:1;listMessages:13;preparePersonalDerivedHistory:2;preparePersonalHistory:2",
+    "listMessages:13;preparePersonalDerivedHistory:2;preparePersonalHistory:2",
   "lib/chat/selection/message-excerpt.ts": "stored-message-read:1",
   "lib/chat/selection/run-selection-action.ts":
     "complete:1;preparePersonalHistory:1;stored-message-read:1",
@@ -315,7 +316,7 @@ const REVIEWED_SITES: Record<string, string> = {
   "lib/squads/team-run-context.ts": "preparePersonalDerivedHistory:2;visibleTeamDerivedText:1",
   "lib/squads/teammate/child-controls.ts": "steerSession:2",
   "lib/squads/teammate/dispatch-teammate.ts":
-    "complete:2;steerSession:1;visibleTeamDerivedText:2;visibleTeamTurn:3",
+    "complete:1;steerSession:1;visibleTeamDerivedText:2;visibleTeamTurn:3",
   "lib/squads/teammate/twin-context.ts":
     "preparePersonalHistory:1;withPersonalRerankerVisibility:1",
   "lib/squads/workflow-nodes/index.ts": "readDependencyResultsForRun:1;visibleTeamDerivedText:1",
@@ -350,7 +351,7 @@ const REVIEWED_SITES: Record<string, string> = {
   "lib/web/web-tools-core.ts": "complete:1",
   "lib/work-submission/paired-turn-adapter.ts":
     "listMessages:1;preparePersonalHistory:1;resume:engineSession:4;resume:forkFromSessionId:1;resume:resumeSessionId:4;stored-message-read:2",
-  "lib/workflow/nodes/ai/ai-prompt-routed.ts": "complete:3",
+  "lib/workflow/nodes/ai/ai-prompt-routed.ts": "complete:2",
   "lib/workflow/nodes/ai/ai-prompt.ts": "complete:1",
   "lib/workflow/nodes/sessions/index.ts":
     "listMessages:4;preparePersonalDerivedHistory:1;preparePersonalHistory:3",
@@ -652,10 +653,7 @@ const FILTER_BOUNDARIES: Record<string, string[]> = {
     "personalExecutionRunId: executionRunId",
     ".finally(cancelUnstartedReply)",
   ],
-  "lib/execution/launch-child-run.ts": [
-    "await startJobEngine(target, grants, {",
-    "personalContext,",
-  ],
+  "lib/execution/launch-child-run.ts": ["await startJobEngine(", "personalContext,"],
   "lib/squads/ports/twin-answer.ts": ["personalContext: input.personalContext"],
   "lib/squads/room-handoff/decide.ts": [
     "preparePersonalDerivedHistory",
@@ -672,7 +670,6 @@ const FILTER_BOUNDARIES: Record<string, string[]> = {
   "lib/ai/agent/agent-executor.ts": ["withholdForReaders"],
   "lib/agent/plan/planner.ts": ["preparePersonalDerivedHistory"],
   "lib/agent/plan/step-dispatch.ts": ["preparePersonalDerivedHistory"],
-  "lib/agent/plan/plan-teammate-context.ts": ["personalExecutionRunId"],
   "lib/squads/agent-team-runtime-deps.ts": ["visibleTeamDerivedTextForTeam"],
   "lib/squads/delegation-orchestrator.ts": [
     "preparePersonalDerivedHistory",

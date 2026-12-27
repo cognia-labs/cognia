@@ -67,6 +67,7 @@ import { getExecutionRun, appendRunObservation } from "@/lib/db/execution-runs"
 import { loadPort } from "@/lib/modules/ports"
 import { finishToolExecutionRun, startToolExecutionRun } from "./acting-authority"
 import { registerRunStop, type RunStop } from "./run-stops"
+import { readCallerSession } from "./run-tree"
 import { CHILD_RUN_LAUNCHER_MARK, holdChildRunOwnership } from "./child-run-ownership"
 import { resolveRunAuthority, RunAuthorityError, type RunAuthorityRefusal } from "./run-authority"
 
@@ -169,6 +170,12 @@ export interface LaunchChildRunInput {
   surface?: SpanSurface
   /** Stops the child. Before the engine starts, nothing starts. */
   signal?: AbortSignal
+  /**
+   * Whether the launcher waits for the outcome, so that the turn it works for
+   * may lend the child its place in a provider's limit. Defaults to true, and to
+   * false for a child registered as background work.
+   */
+  awaited?: boolean
   /**
    * How a run-control stop of this child stops it, when that is more than
    * aborting `signal` (`dispatch_agent` records the cancellation in its
@@ -420,6 +427,8 @@ export function startAgentEngine(input: {
   toolsEnabled?: boolean
   cwd?: string
   grants?: readonly AgentCapabilityGrantV1[]
+  /** The session that waits for the run; `null` when nobody does. */
+  calledFrom?: string | null
 }): StartedChildEngine {
   const controller = new AbortController()
   const outcome = (async (): Promise<ChildRunOutcome> => {
@@ -434,6 +443,7 @@ export function startAgentEngine(input: {
         ...(input.cwd ? { cwd: input.cwd } : {}),
         abortSignal: controller.signal,
         ...(input.grants && input.grants.length > 0 ? { capabilityGrants: input.grants } : {}),
+        ...(input.calledFrom !== undefined ? { calledFrom: input.calledFrom } : {}),
       })
       return controller.signal.aborted
         ? { status: "cancelled", text: result.text }
@@ -481,9 +491,11 @@ function startExternalEngine(
           { signal: controller.signal }
         )
       }
-      // An always-on Host starts the agent in its project's runtime
-      // environment (ADR-0224); a refusal fails the child.
-      await placeDispatchedAgent(target.agentId, target.workingDirectory, manager)
+      // Place the external agent in its project's runtime environment on both
+      // headless and Desktop hosts (F16 / ADR-0224).
+      await placeDispatchedAgent(target.agentId, target.workingDirectory, manager, {
+        ...(target.workingDirectory ? { projectPath: target.workingDirectory } : {}),
+      })
       if (stopped()) return { status: "cancelled", error: "Cancelled." }
       const combinedSystemPrompt = [target.systemPrompt, ...(grantPlan.instructions ?? [])]
         .filter((part): part is string => Boolean(part && part.trim()))
@@ -569,7 +581,11 @@ async function startJobEngine(
   target: Exclude<ChildRunTarget, { kind: "squad" }>,
   grants: readonly AgentCapabilityGrantV1[],
   personalContext: { sessionId?: string; executionRunId: string },
-  extras: { grantPlan?: ResolvedChildGrantPlan; authority?: RunAuthorityV1 } = {}
+  extras: {
+    grantPlan?: ResolvedChildGrantPlan
+    authority?: RunAuthorityV1
+    calledFrom?: string | null
+  } = {}
 ): Promise<StartedChildEngine | { refused: LaunchChildRunRefusal; detail?: string }> {
   switch (target.kind) {
     case "agent":
@@ -589,6 +605,7 @@ async function startJobEngine(
         ...(target.toolsEnabled !== undefined ? { toolsEnabled: target.toolsEnabled } : {}),
         ...(target.cwd ? { cwd: target.cwd } : {}),
         grants,
+        calledFrom: extras.calledFrom,
       })
     case "external":
       return startExternalEngine(target, personalContext, extras.grantPlan, extras.authority)
@@ -601,6 +618,7 @@ async function startJobEngine(
         ...(target.systemPrompt ? { systemPrompt: target.systemPrompt } : {}),
         grants,
         personalContext,
+        calledFrom: extras.calledFrom,
       })
     }
   }
@@ -910,7 +928,14 @@ export async function launchChildRun(input: LaunchChildRunInput): Promise<Launch
           ...(sessionId ? { sessionId } : {}),
           executionRunId,
         },
-        { grantPlan, authority: resolved.authority }
+        {
+          grantPlan,
+          authority: resolved.authority,
+          calledFrom:
+            (input.awaited ?? !background)
+              ? ((await readCallerSession(executionRunId)) ?? null)
+              : null,
+        }
       )
       engine =
         "refused" in started

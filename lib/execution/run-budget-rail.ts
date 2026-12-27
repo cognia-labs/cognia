@@ -12,7 +12,7 @@ import {
   tokenAllowanceForUsd,
   type ResolvePricingOptions,
 } from "@/lib/usage/pricing"
-import { estimateTokens } from "@cognia/router-fusion"
+import { estimateTokens } from "@cognia/primitives/token-estimate"
 
 import { reserveRunBudget, RunBudgetError, type RunBudgetCaps } from "./run-ledger"
 

@@ -8,6 +8,7 @@ import {
   buildTree,
   childrenOf,
   flattenTree,
+  readCallerSession,
   readRunAncestors,
   readRunSubtree,
   type RunTreeReader,
@@ -154,6 +155,76 @@ describe("readRunAncestors", () => {
       run(`r${index}`, `r${index + 1}`)
     )
     expect(await readRunAncestors("r0", memoryReader(rows))).toHaveLength(MAX_RUN_TREE_DEPTH)
+  })
+})
+
+describe("readCallerSession", () => {
+  it("names the turn that called, not the conversation a workflow reports to", async () => {
+    const reader = memoryReader([
+      { ...run("workflow", "squad"), kind: "workflow", sessionId: "report-to" },
+      { ...run("squad", "turn"), kind: "team", sessionId: "report-to" },
+      { ...run("turn", "older-turn"), kind: "agent-turn", sessionId: "chat" },
+      { ...run("older-turn"), kind: "agent-turn", sessionId: "older-chat" },
+    ])
+    await expect(readCallerSession("workflow", reader)).resolves.toBe("chat")
+  })
+
+  it("does not take the session a job copied from its parent for the caller", async () => {
+    // A background workflow of a conversation, and a plugin step that runs an agent.
+    const reader = memoryReader([
+      { ...run("job", "workflow"), kind: "job", sessionId: "report-to" },
+      { ...run("workflow"), kind: "workflow", sessionId: "report-to" },
+      { ...run("alone"), kind: "job", sessionId: "chat" },
+    ])
+    await expect(readCallerSession("job", reader)).resolves.toBeUndefined()
+    await expect(readCallerSession("alone", reader)).resolves.toBe("chat")
+  })
+
+  it("looks past a run that belongs to no session", async () => {
+    // A workflow step's delegation: its job row names no conversation.
+    const reader = memoryReader([
+      { ...run("job", "workflow"), kind: "job" },
+      { ...run("workflow", "turn"), kind: "workflow" },
+      { ...run("turn"), kind: "agent-turn", sessionId: "chat" },
+    ])
+    await expect(readCallerSession("job", reader)).resolves.toBe("chat")
+  })
+
+  it("names nobody once the turn that called is over", async () => {
+    // A room member handed the work to a Squad, and the person accepted later.
+    const reader = memoryReader([
+      { ...run("squad", "delegation"), kind: "team", sessionId: "room" },
+      { ...run("delegation", "turn"), kind: "delegation", sessionId: "room" },
+      { ...run("turn"), kind: "agent-turn", sessionId: "member", status: "completed" },
+    ])
+    await expect(readCallerSession("squad", reader)).resolves.toBeUndefined()
+  })
+
+  it("names nobody for work handed over, though the turn that did it goes on", async () => {
+    // A member of an automatic room starts the Squad inside its own tool call.
+    const reader = memoryReader([
+      { ...run("squad", "delegation"), kind: "team", sessionId: "room" },
+      { ...run("delegation", "turn"), kind: "delegation", sessionId: "room" },
+      { ...run("turn"), kind: "agent-turn", sessionId: "member" },
+    ])
+    await expect(readCallerSession("squad", reader)).resolves.toBeUndefined()
+  })
+
+  it("names nobody once the workflow in between is over", async () => {
+    // Its step started a Squad and did not wait for it.
+    const reader = memoryReader([
+      { ...run("squad", "workflow"), kind: "team" },
+      { ...run("workflow", "turn"), kind: "workflow", status: "completed" },
+      { ...run("turn"), kind: "agent-turn", sessionId: "chat" },
+    ])
+    await expect(readCallerSession("squad", reader)).resolves.toBeUndefined()
+  })
+
+  it("names nobody for a run nothing called for", async () => {
+    const reader = memoryReader([{ ...run("im"), kind: "workflow", sessionId: "report-to" }])
+    await expect(readCallerSession("im", reader)).resolves.toBeUndefined()
+    await expect(readCallerSession("unknown", reader)).resolves.toBeUndefined()
+    await expect(readCallerSession(undefined, reader)).resolves.toBeUndefined()
   })
 })
 

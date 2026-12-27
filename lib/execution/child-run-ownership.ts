@@ -33,62 +33,25 @@
  */
 
 import { isTerminalRunStatus, type ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
+import {
+  hasBrowserWindow,
+  hostLockManager,
+  webLockClaims,
+  type LockManagerLike,
+  type OwnershipClaims,
+} from "@/lib/locks/ownership-claims"
 
 /** The opening-event marker of a row the launcher wrote. */
 export const CHILD_RUN_LAUNCHER_MARK = "child-run"
 
 const LOCK_PREFIX = "cognia:child-run:"
 
-export interface ChildRunOwnership {
-  /** Claim `runId`; resolves once held, with its release. */
-  hold(runId: string): Promise<() => void>
-  /** The run ids some live process claims, or `null` when this host cannot tell. */
-  held(): Promise<ReadonlySet<string> | null>
-}
-
-interface LockManagerLike {
-  request(name: string, callback: () => Promise<void>): Promise<void>
-  query(): Promise<{ held?: { name?: string }[] }>
-}
-
-function lockManager(): LockManagerLike | undefined {
-  const nav = (globalThis as { navigator?: { locks?: LockManagerLike } }).navigator
-  return nav?.locks && typeof nav.locks.request === "function" ? nav.locks : undefined
-}
-
-/** A real browser window, not the headless Node backend's bare `window` shim. */
-function hasBrowserWindow(): boolean {
-  const win = (globalThis as { window?: { addEventListener?: unknown } }).window
-  return (
-    typeof win !== "undefined" &&
-    typeof win.addEventListener === "function" &&
-    typeof (globalThis as { document?: unknown }).document !== "undefined"
-  )
-}
+/** Who runs a child run: claims by run id. */
+export type ChildRunOwnership = OwnershipClaims
 
 /** Web Locks: shared by every same-origin webview, released when one dies. */
 export function webLockOwnership(locks: LockManagerLike): ChildRunOwnership {
-  return {
-    hold: (runId) =>
-      new Promise((resolveHeld, rejectHeld) => {
-        let release!: () => void
-        const released = new Promise<void>((resolve) => (release = resolve))
-        locks
-          .request(`${LOCK_PREFIX}${runId}`, async () => {
-            resolveHeld(release)
-            await released
-          })
-          .catch(rejectHeld)
-      }),
-    held: async () => {
-      const snapshot = await locks.query()
-      const ids = new Set<string>()
-      for (const lock of snapshot.held ?? []) {
-        if (lock.name?.startsWith(LOCK_PREFIX)) ids.add(lock.name.slice(LOCK_PREFIX.length))
-      }
-      return ids
-    },
-  }
+  return webLockClaims(locks, LOCK_PREFIX)
 }
 
 /** One process: what this process holds is everything anyone holds. */
@@ -119,7 +82,7 @@ let ownership: ChildRunOwnership | undefined
 
 function currentOwnership(): ChildRunOwnership {
   if (!ownership) {
-    const locks = lockManager()
+    const locks = hostLockManager()
     ownership = locks
       ? webLockOwnership(locks)
       : hasBrowserWindow()

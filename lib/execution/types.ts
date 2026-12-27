@@ -77,8 +77,15 @@ export interface ExecutionLeaseRequest {
   label: string
   /** Chat / SDK session id, when the leg runs against a real session. */
   sessionId?: string
+  /**
+   * The session the model itself runs in, when several share the conversation
+   * named by {@link sessionId}: a room member's own.
+   */
+  memberSessionId?: string
   /** Workflow run id, when the leg is a workflow step. */
   runId?: string
+  /** The `dispatch_agent` run this leg carries, which its caller may come to wait for. */
+  dispatchRunId?: string
   /** Scheduler / background task id, when the leg was launched by the scheduler. */
   taskId?: string
   /** Workspace (Project) id this leg belongs to — drives per-project cancel. */
@@ -123,6 +130,15 @@ export interface ExecutionLeaseRequest {
    * only for callers that must never block.
    */
   exempt?: boolean
+  /**
+   * The session whose turn called for this leg and waits for it, such as the
+   * chat of a sub-agent. While it waits
+   * ({@link import("./broker").ExecutionBroker.waitFor}), this leg may use its
+   * place in a full provider lane. A run that something else launched reads it
+   * from the run tree ({@link import("./run-tree").readCallerSession}). Leave
+   * it out for a leg nobody waits for: a background agent, a turn a person sent.
+   */
+  calledFrom?: string
 }
 
 /**
@@ -220,6 +236,8 @@ export interface ExecutionLeaseInfo {
   taskId?: string
   projectId?: string
   weight?: number
+  dispatchRunId?: string
+  calledFrom?: ExecutionLeaseRequest["calledFrom"]
   /** When true, skip broker admission (legacy / already-governed path). */
   skip?: boolean
 }

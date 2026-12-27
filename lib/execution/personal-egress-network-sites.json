@@ -9996,25 +9996,6 @@
       ]
     },
     {
-      "key": "packages/provider-core/src/providers/api-test.ts::testCustomProviderConnection>response::network::2be40331770f:1",
-      "file": "packages/provider-core/src/providers/api-test.ts",
-      "owner": "testCustomProviderConnection>response",
-      "kind": "network",
-      "primitive": "proxyFetch",
-      "line": 502,
-      "lexicalGate": null,
-      "classification": "host-system",
-      "authority": "packages/provider-core/src/providers/api-test.ts#testCustomProviderConnection>response; hooks/settings/use-provider-settings.ts#useProviderSettings; hooks/provider/use-local-provider.ts#useLocalProvider; lib/ai/providers/oauth-credential-refresh.ts#refreshExpiringOAuthCredentials; lib/ai/operations/handlers/discovery.ts#listProviderModels",
-      "reason": "Provider setup/authentication/catalog/model-management request with fixed API operation payload, not an opaque run-tool dispatch; reviewed consumers are provider settings/hooks/catalog refresh and credential renewal.",
-      "basis": [
-        "packages/provider-core/src/providers/api-test.ts#testCustomProviderConnection>response",
-        "hooks/settings/use-provider-settings.ts#useProviderSettings",
-        "hooks/provider/use-local-provider.ts#useLocalProvider",
-        "lib/ai/providers/oauth-credential-refresh.ts#refreshExpiringOAuthCredentials",
-        "lib/ai/operations/handlers/discovery.ts#listProviderModels"
-      ]
-    },
-    {
       "key": "packages/provider-core/src/providers/api-test.ts::probeProviderConnection>response::network::619a62c35b5c:1",
       "file": "packages/provider-core/src/providers/api-test.ts",
       "owner": "probeProviderConnection>response",
@@ -10046,44 +10027,6 @@
       "reason": "Provider setup/authentication/catalog/model-management request with fixed API operation payload, not an opaque run-tool dispatch; reviewed consumers are provider settings/hooks/catalog refresh and credential renewal.",
       "basis": [
         "packages/provider-core/src/providers/api-test.ts#probeProviderConnection>response",
-        "hooks/settings/use-provider-settings.ts#useProviderSettings",
-        "hooks/provider/use-local-provider.ts#useLocalProvider",
-        "lib/ai/providers/oauth-credential-refresh.ts#refreshExpiringOAuthCredentials",
-        "lib/ai/operations/handlers/discovery.ts#listProviderModels"
-      ]
-    },
-    {
-      "key": "packages/provider-core/src/providers/api-test.ts::detectLocalProviders>checkPromises>response::network::528312de1a1b:1",
-      "file": "packages/provider-core/src/providers/api-test.ts",
-      "owner": "detectLocalProviders>checkPromises>response",
-      "kind": "network",
-      "primitive": "proxyFetch",
-      "line": 741,
-      "lexicalGate": null,
-      "classification": "host-system",
-      "authority": "packages/provider-core/src/providers/api-test.ts#detectLocalProviders>checkPromises>response; hooks/settings/use-provider-settings.ts#useProviderSettings; hooks/provider/use-local-provider.ts#useLocalProvider; lib/ai/providers/oauth-credential-refresh.ts#refreshExpiringOAuthCredentials; lib/ai/operations/handlers/discovery.ts#listProviderModels",
-      "reason": "Provider setup/authentication/catalog/model-management request with fixed API operation payload, not an opaque run-tool dispatch; reviewed consumers are provider settings/hooks/catalog refresh and credential renewal.",
-      "basis": [
-        "packages/provider-core/src/providers/api-test.ts#detectLocalProviders>checkPromises>response",
-        "hooks/settings/use-provider-settings.ts#useProviderSettings",
-        "hooks/provider/use-local-provider.ts#useLocalProvider",
-        "lib/ai/providers/oauth-credential-refresh.ts#refreshExpiringOAuthCredentials",
-        "lib/ai/operations/handlers/discovery.ts#listProviderModels"
-      ]
-    },
-    {
-      "key": "packages/provider-core/src/providers/api-test.ts::detectLocalProvider>response::network::9d5d570732dd:1",
-      "file": "packages/provider-core/src/providers/api-test.ts",
-      "owner": "detectLocalProvider>response",
-      "kind": "network",
-      "primitive": "proxyFetch",
-      "line": 813,
-      "lexicalGate": null,
-      "classification": "host-system",
-      "authority": "packages/provider-core/src/providers/api-test.ts#detectLocalProvider>response; hooks/settings/use-provider-settings.ts#useProviderSettings; hooks/provider/use-local-provider.ts#useLocalProvider; lib/ai/providers/oauth-credential-refresh.ts#refreshExpiringOAuthCredentials; lib/ai/operations/handlers/discovery.ts#listProviderModels",
-      "reason": "Provider setup/authentication/catalog/model-management request with fixed API operation payload, not an opaque run-tool dispatch; reviewed consumers are provider settings/hooks/catalog refresh and credential renewal.",
-      "basis": [
-        "packages/provider-core/src/providers/api-test.ts#detectLocalProvider>response",
         "hooks/settings/use-provider-settings.ts#useProviderSettings",
         "hooks/provider/use-local-provider.ts#useLocalProvider",
         "lib/ai/providers/oauth-credential-refresh.ts#refreshExpiringOAuthCredentials",
@@ -10421,44 +10364,6 @@
       "reason": "Provider setup/authentication/catalog/model-management request with fixed API operation payload, not an opaque run-tool dispatch; reviewed consumers are provider settings/hooks/catalog refresh and credential renewal.",
       "basis": [
         "packages/provider-core/src/providers/models-dev.ts#fetchModelsDevApi>res",
-        "hooks/settings/use-provider-settings.ts#useProviderSettings",
-        "hooks/provider/use-local-provider.ts#useLocalProvider",
-        "lib/ai/providers/oauth-credential-refresh.ts#refreshExpiringOAuthCredentials",
-        "lib/ai/operations/handlers/discovery.ts#listProviderModels"
-      ]
-    },
-    {
-      "key": "packages/provider-core/src/providers/oauth-device-code.ts::startDeviceCodeLogin>response::network::48ae912b5836:1",
-      "file": "packages/provider-core/src/providers/oauth-device-code.ts",
-      "owner": "startDeviceCodeLogin>response",
-      "kind": "network",
-      "primitive": "proxyFetch",
-      "line": 127,
-      "lexicalGate": null,
-      "classification": "host-system",
-      "authority": "packages/provider-core/src/providers/oauth-device-code.ts#startDeviceCodeLogin>response; hooks/settings/use-provider-settings.ts#useProviderSettings; hooks/provider/use-local-provider.ts#useLocalProvider; lib/ai/providers/oauth-credential-refresh.ts#refreshExpiringOAuthCredentials; lib/ai/operations/handlers/discovery.ts#listProviderModels",
-      "reason": "Provider setup/authentication/catalog/model-management request with fixed API operation payload, not an opaque run-tool dispatch; reviewed consumers are provider settings/hooks/catalog refresh and credential renewal.",
-      "basis": [
-        "packages/provider-core/src/providers/oauth-device-code.ts#startDeviceCodeLogin>response",
-        "hooks/settings/use-provider-settings.ts#useProviderSettings",
-        "hooks/provider/use-local-provider.ts#useLocalProvider",
-        "lib/ai/providers/oauth-credential-refresh.ts#refreshExpiringOAuthCredentials",
-        "lib/ai/operations/handlers/discovery.ts#listProviderModels"
-      ]
-    },
-    {
-      "key": "packages/provider-core/src/providers/oauth-device-code.ts::pollDeviceCodeOnce>response::network::5c3694a4fdfc:1",
-      "file": "packages/provider-core/src/providers/oauth-device-code.ts",
-      "owner": "pollDeviceCodeOnce>response",
-      "kind": "network",
-      "primitive": "proxyFetch",
-      "line": 188,
-      "lexicalGate": null,
-      "classification": "host-system",
-      "authority": "packages/provider-core/src/providers/oauth-device-code.ts#pollDeviceCodeOnce>response; hooks/settings/use-provider-settings.ts#useProviderSettings; hooks/provider/use-local-provider.ts#useLocalProvider; lib/ai/providers/oauth-credential-refresh.ts#refreshExpiringOAuthCredentials; lib/ai/operations/handlers/discovery.ts#listProviderModels",
-      "reason": "Provider setup/authentication/catalog/model-management request with fixed API operation payload, not an opaque run-tool dispatch; reviewed consumers are provider settings/hooks/catalog refresh and credential renewal.",
-      "basis": [
-        "packages/provider-core/src/providers/oauth-device-code.ts#pollDeviceCodeOnce>response",
         "hooks/settings/use-provider-settings.ts#useProviderSettings",
         "hooks/provider/use-local-provider.ts#useLocalProvider",
         "lib/ai/providers/oauth-credential-refresh.ts#refreshExpiringOAuthCredentials",
@@ -10877,6 +10782,38 @@
         "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/plugin/api/vector-api.ts#createVectorAPI; lib/retrieval/agent-tools.ts#gatedSearch; lib/retrieval/agent-tools.ts#rankedRead; lib/workflow/runtime/step-executor.ts#executeWorkflowEgress"
       ],
       "entry": "lib/plugin/security/permission-guard.ts#invokeEgressMethod; lib/plugin/api/vector-api.ts#createVectorAPI; lib/retrieval/agent-tools.ts#gatedSearch; lib/retrieval/agent-tools.ts#rankedRead; lib/workflow/runtime/step-executor.ts#executeWorkflowEgress"
+    },
+    {
+      "key": "packages/provider-types/src/openrouter-request.ts::withOpenRouterBody::network::495faa05e35a:1",
+      "file": "packages/provider-types/src/openrouter-request.ts",
+      "owner": "withOpenRouterBody",
+      "kind": "network",
+      "primitive": "fetchImpl",
+      "line": 71,
+      "lexicalGate": null,
+      "classification": "host-system",
+      "authority": "packages/provider-types/src/openrouter-request.ts#withOpenRouterBody; lib/ai/provider-consumption.ts#createFeatureProviderClient",
+      "reason": "Adds the user's OpenRouter provider order to a model request over the caller-supplied fetch. It does not choose a destination or add a request, and its callers retain existing model PII checks.",
+      "basis": [
+        "packages/provider-types/src/openrouter-request.ts#withOpenRouterBody",
+        "lib/ai/provider-consumption.ts#createFeatureProviderClient"
+      ]
+    },
+    {
+      "key": "packages/provider-types/src/openrouter-request.ts::withOpenRouterBody::network::deaf868c490d:1",
+      "file": "packages/provider-types/src/openrouter-request.ts",
+      "owner": "withOpenRouterBody",
+      "kind": "network",
+      "primitive": "fetchImpl",
+      "line": 75,
+      "lexicalGate": null,
+      "classification": "host-system",
+      "authority": "packages/provider-types/src/openrouter-request.ts#withOpenRouterBody; lib/ai/provider-consumption.ts#createFeatureProviderClient",
+      "reason": "Adds the user's OpenRouter provider order to a model request over the caller-supplied fetch. It does not choose a destination or add a request, and its callers retain existing model PII checks.",
+      "basis": [
+        "packages/provider-types/src/openrouter-request.ts#withOpenRouterBody",
+        "lib/ai/provider-consumption.ts#createFeatureProviderClient"
+      ]
     },
     {
       "key": "packages/provider-types/src/perplexity-agent.ts::withPerplexityAgentFetch::network::deaf868c490d:1",

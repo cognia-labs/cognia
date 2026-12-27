@@ -14,7 +14,7 @@
  *     tree below it, read from `executionRuns` (`parentRunId` is indexed).
  */
 
-import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
+import { isTerminalRunStatus, type ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
 import { getExecutionRun, listChildExecutionRuns } from "@/lib/db/execution-runs"
 
 export interface TreeNode<T> {
@@ -144,6 +144,30 @@ export async function readRunAncestors(
     parentId = parent.parentRunId
   }
   return ancestors
+}
+
+/** Their `sessionId` is the conversation they report to, which need not wait for them. */
+const COORDINATOR_KINDS: ReadonlySet<ExecutionRun["kind"]> = new Set(["workflow", "plan", "team"])
+
+/**
+ * The session whose turn called for work under `runId` and may wait for it: that
+ * of the nearest run, `runId` included, which belongs to a session and is not a
+ * coordinator. A job copies its session from its parent, so the parent answers
+ * for it. Undefined when nothing called, and when nothing can still wait: a run
+ * on the way there is over, or it is a delegation, which is handed over.
+ */
+export async function readCallerSession(
+  runId: string | undefined,
+  reader: RunTreeReader = dbReader
+): Promise<string | undefined> {
+  const run = runId ? await reader.getRun(runId) : undefined
+  if (!run) return undefined
+  for (const row of [run, ...(await readRunAncestors(run.id, reader))]) {
+    if (row.kind === "delegation" || isTerminalRunStatus(row.status)) return undefined
+    const reportsOnly = COORDINATOR_KINDS.has(row.kind) || (row.kind === "job" && row.parentRunId)
+    if (row.sessionId && !reportsOnly) return row.sessionId
+  }
+  return undefined
 }
 
 /**
