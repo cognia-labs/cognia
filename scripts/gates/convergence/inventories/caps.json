@@ -6,8 +6,8 @@
     "date": "2026-11-01"
   },
   "metrics": {
-    "members": 91,
-    "business": 46,
+    "members": 90,
+    "business": 45,
     "native": 45,
     "unclassified": 0
   },
@@ -332,18 +332,6 @@
       "segment": "native",
       "resource": "active skill upload file sessions",
       "evidence": "f5389b3bd0c71665"
-    },
-    {
-      "key": "lib/agent/plan/plan-teammate-context.ts#createPlanTeammateRunContext::concurrency/maxConcurrentTeammates",
-      "owner": "lib/agent",
-      "note": "createPlanTeammateRunContext at lib/agent/plan/plan-teammate-context.ts:54 constructs one teammate concurrency controller per plan run, default five from team.config. It admits teammate turns sharing that run context, not other teams or native processes.",
-      "file": "lib/agent/plan/plan-teammate-context.ts",
-      "symbol": "createPlanTeammateRunContext::concurrency/maxConcurrentTeammates",
-      "value": 5,
-      "line": 54,
-      "language": "typescript",
-      "segment": "business",
-      "evidence": "7315a1dc13a174c1"
     },
     {
       "key": "lib/agent/plan/synthesize-workflow.ts#synthesizePlanWorkflow::workflow::settings/concurrency",
@@ -1385,17 +1373,6 @@
       "evidence": "cd7e38a381877a15"
     },
     {
-      "key": "lib/agent/plan/plan-teammate-context.ts#createPlanTeammateRunContext/concurrency",
-      "owner": "lib/agent",
-      "file": "lib/agent/plan/plan-teammate-context.ts",
-      "symbol": "createPlanTeammateRunContext/concurrency",
-      "value": null,
-      "line": 54,
-      "language": "typescript",
-      "evidence": "399e93ede3d72701",
-      "reason": "The controller binding at lib/agent/plan/plan-teammate-context.ts:54 is the same createConcurrencyController expression as the separately listed maxConcurrentTeammates fallback on this line; counting both AST shapes would duplicate one per-plan gate."
-    },
-    {
       "key": "lib/ai/agent/external/config/config-normalizer.ts#normalizeExternalAgentConfigInput::normalizedConfigBase/maxConcurrentSessions",
       "owner": "lib/ai",
       "file": "lib/ai/agent/external/config/config-normalizer.ts",
@@ -2038,7 +2015,7 @@
       "value": 5,
       "line": 771,
       "language": "typescript",
-      "reason": "packages/plugin-contract/src/types/agent/agent-team.ts:771: Default for the listed createConcurrencyController call sites in plan-teammate-context.ts and agent-team-runtime.ts; not a separate enforcing limiter.",
+      "reason": "packages/plugin-contract/src/types/agent/agent-team.ts:771: Default for the listed createConcurrencyController call site in agent-team-runtime.ts; not a separate enforcing limiter.",
       "evidence": "49dd4b4ed0404af5"
     },
     {

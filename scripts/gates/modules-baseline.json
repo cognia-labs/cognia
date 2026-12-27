@@ -368,8 +368,6 @@
     "lib/agent-roots/index.ts -> memory",
     "lib/agent/composition/verified-fresh-agent.ts -> git",
     "lib/agent/plan/plan-html.ts -> artifact",
-    "lib/agent/plan/plan-teammate-context.ts -> squads",
-    "lib/agent/plan/plan-teammate-context.ts -> workflow",
     "lib/agent/plan/planner.ts -> twin",
     "lib/agent/plan/runtime.ts -> issues",
     "lib/agent/plan/runtime.ts -> workflow",
