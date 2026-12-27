@@ -22,7 +22,7 @@ use crate::types::{
     MonitorDelivery, MonitorDeliveryState, MonitorRecord, MonitorStatus, Result,
 };
 
-fn map_sql_err(err: rusqlite::Error) -> JobError {
+pub(crate) fn map_sql_err(err: rusqlite::Error) -> JobError {
     JobError::Store(format!("jobs sqlite error: {err}"))
 }
 
@@ -122,7 +122,7 @@ const MONITOR_SELECT: &str =
      FROM monitors LEFT JOIN monitor_deliveries ON monitor_deliveries.monitor_id = monitors.id";
 
 pub struct JobStore {
-    conn: Mutex<Connection>,
+    pub(crate) conn: Mutex<Connection>,
     #[cfg(test)]
     fail_next_insert: std::sync::atomic::AtomicBool,
 }
@@ -135,6 +135,8 @@ impl JobStore {
         let conn =
             sqlite::open_configured(&path, SqliteOpenProfile::BalancedNormal).map_err(map_sql_err)?;
         conn.execute_batch(SCHEMA).map_err(map_sql_err)?;
+        conn.execute_batch(crate::persistent::store::SCHEMA)
+            .map_err(map_sql_err)?;
         Ok(Self {
             conn: Mutex::new(conn),
             #[cfg(test)]
@@ -147,6 +149,8 @@ impl JobStore {
         let conn = sqlite::open_in_memory_configured(SqliteOpenProfile::BalancedNormal)
             .map_err(map_sql_err)?;
         conn.execute_batch(SCHEMA).map_err(map_sql_err)?;
+        conn.execute_batch(crate::persistent::store::SCHEMA)
+            .map_err(map_sql_err)?;
         Ok(Self {
             conn: Mutex::new(conn),
             #[cfg(test)]
@@ -332,6 +336,19 @@ impl JobStore {
             .execute(
                 "UPDATE job_processes SET host_pid = ?2, host_started_at_s = ?3 WHERE job_id = ?1",
                 params![job_id, host.pid, host.started_at as i64],
+            )
+            .map_err(map_sql_err)?;
+        Ok(())
+    }
+
+    /// Record that no host owns the job: the next one that starts takes it
+    /// over, also while the one that gave it up is still on its way out.
+    pub(crate) fn clear_job_host(&self, job_id: &str) -> Result<()> {
+        self.conn
+            .lock()
+            .execute(
+                "UPDATE job_processes SET host_pid = 0, host_started_at_s = 0 WHERE job_id = ?1",
+                [job_id],
             )
             .map_err(map_sql_err)?;
         Ok(())
@@ -888,6 +905,9 @@ fn row_to_job(row: &Row<'_>) -> rusqlite::Result<JobRecord> {
         },
         "scheduledTask" => JobOwner::ScheduledTask {
             task_id: owner_id.unwrap_or_default(),
+        },
+        "persistentProcess" => JobOwner::PersistentProcess {
+            instance_id: owner_id.unwrap_or_default(),
         },
         _ => JobOwner::App,
     };

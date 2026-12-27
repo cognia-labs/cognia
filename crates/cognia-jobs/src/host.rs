@@ -8,10 +8,11 @@
 //! `app.state::<T>()` to read from, and background jobs must work there. Both
 //! entry points call [`install`] at boot; everything else reads [`supervisor`].
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use crate::persistent::PersistentProcesses;
 use crate::{
     JobDelivery, JobOwner, JobStore, JobSupervisor, MonitorCondition, MonitorDelivery,
     MonitorRegistry, SpawnJobRequest,
@@ -20,6 +21,7 @@ use serde_json::{json, Value};
 
 static SUPERVISOR: OnceLock<Arc<JobSupervisor>> = OnceLock::new();
 static MONITORS: OnceLock<Arc<MonitorRegistry>> = OnceLock::new();
+static PERSISTENT: OnceLock<Arc<PersistentProcesses>> = OnceLock::new();
 
 /// Create the supervisor rooted at `data_dir` (`<app_data>/cognia`) and install
 /// it process-wide. Idempotent: a second call returns the existing instance.
@@ -67,7 +69,65 @@ pub fn install(data_dir: PathBuf) -> Result<Arc<JobSupervisor>, String> {
     }
     let _ = MONITORS.set(monitors);
 
+    match PersistentProcesses::new(Arc::clone(&installed), store_handle) {
+        Ok(processes) => {
+            if PERSISTENT.set(Arc::clone(&processes)).is_ok() {
+                // Stopping what a crash left behind can take seconds. Starts
+                // wait for it, the boot does not.
+                tokio::spawn(async move { processes.reconcile_on_boot().await });
+            }
+        }
+        Err(e) => log::warn!("jobs: persistent processes unavailable: {e}"),
+    }
+
     Ok(installed)
+}
+
+/// The installed persistent processes, or `None` before boot has run.
+pub fn persistent() -> Option<Arc<PersistentProcesses>> {
+    PERSISTENT.get().cloned()
+}
+
+/// Directories in which a persistent process runs. Automatic clean-up leaves
+/// them alone: nobody asked for the end of what runs there.
+pub fn roots_in_use() -> Vec<PathBuf> {
+    let Some(processes) = persistent() else {
+        return Vec::new();
+    };
+    processes
+        .list()
+        .into_iter()
+        .filter(|record| record.state.is_live())
+        .map(|record| PathBuf::from(record.key.root))
+        .collect()
+}
+
+/// See [`PersistentProcesses::release_root`].
+pub async fn release_root(root: &Path, forget: bool) {
+    if let Some(processes) = persistent() {
+        processes.release_root(root, forget).await;
+    }
+}
+
+/// Stop everything at the end of the host. Persistent processes go first: they
+/// have their own way to be stopped, and [`JobSupervisor::shutdown`] would end
+/// them without a word in their records. Released ones are left alone.
+pub async fn shutdown() -> Result<Vec<String>, String> {
+    if let Some(processes) = persistent() {
+        for record in processes.shutdown().await {
+            if record.reason == Some(crate::persistent::ProcessReason::StopUnconfirmed) {
+                log::warn!(
+                    "jobs: {} may still run: {}",
+                    record.label,
+                    record.detail.unwrap_or_default()
+                );
+            }
+        }
+    }
+    match supervisor() {
+        Some(supervisor) => supervisor.shutdown().await.map_err(|e| e.to_string()),
+        None => Ok(Vec::new()),
+    }
 }
 
 /// The installed supervisor, or `None` before boot has run.
@@ -90,8 +150,15 @@ fn require_supervisor() -> Result<Arc<JobSupervisor>, String> {
 
 /// Parse the `owner` field shared by most methods.
 fn owner_from(params: &Value) -> Result<JobOwner, String> {
-    serde_json::from_value(params.get("owner").cloned().unwrap_or(Value::Null))
-        .map_err(|e| format!("invalid owner: {e}"))
+    let owner: JobOwner =
+        serde_json::from_value(params.get("owner").cloned().unwrap_or(Value::Null))
+            .map_err(|e| format!("invalid owner: {e}"))?;
+    if !owner.is_background_work() {
+        // Only `PersistentProcesses` runs these. A job of that kind would be
+        // missing from every list.
+        return Err("invalid owner: a persistent process is no background job".into());
+    }
+    Ok(owner)
 }
 
 fn str_field(params: &Value, key: &str) -> Result<String, String> {
@@ -145,6 +212,7 @@ async fn dispatch_with_supervisor(
             let delivery = optional_field::<JobDelivery>(params, "delivery")?;
             let req: SpawnJobRequest = serde_json::from_value(params.clone())
                 .map_err(|e| format!("invalid spawn request: {e}"))?;
+            owner_from(params)?;
             let rec = sup
                 .spawn_attributed(req, origin, delivery)
                 .await
@@ -228,7 +296,11 @@ async fn dispatch_with_supervisor(
                     (Some(JobOwner::Session { session_id }), true) => {
                         sup.list_by_origin_session(session_id)
                     }
-                    _ => sup.list(owner.as_ref()),
+                    (Some(_), _) => sup.list(owner.as_ref()),
+                    (None, _) => sup.list(None).map(|mut rows| {
+                        rows.retain(|row| row.owner.is_background_work());
+                        rows
+                    }),
                 }
             }
             .map_err(|e| e.to_string())?;
@@ -393,6 +465,50 @@ async fn dispatch_with_supervisor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_persistent_process_is_no_background_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JobStore::new_in_memory().unwrap());
+        let process = JobOwner::PersistentProcess {
+            instance_id: "i1".into(),
+        };
+        for (id, owner) in [("server", process.clone()), ("build", JobOwner::App)] {
+            store
+                .insert(&crate::types::JobRecord {
+                    id: id.into(),
+                    command: "serve".into(),
+                    cwd: "/tmp".into(),
+                    owner,
+                    status: crate::types::JobStatus::Exited,
+                    exit_code: Some(0),
+                    pid: None,
+                    started_at_ms: 1,
+                    ended_at_ms: Some(2),
+                    total_output_bytes: 0,
+                    dropped_output_bytes: 0,
+                    label: None,
+                })
+                .unwrap();
+        }
+        let sup = JobSupervisor::new(store, dir.path().join("logs"));
+        let list = dispatch_with_supervisor(&sup, "jobs.list", &json!({ "owner": null }))
+            .await
+            .unwrap();
+        assert_eq!(list["jobs"].as_array().unwrap().len(), 1);
+        assert_eq!(list["jobs"][0]["id"], "build");
+        for method in ["jobs.spawn", "jobs.list", "jobs.killOwnedBy"] {
+            let owned = json!({
+                "command": "serve", "program": "/bin/sh", "args": [], "cwd": dir.path(),
+                "env": {}, "owner": process,
+            });
+            let refused = dispatch_with_supervisor(&sup, method, &owned).await;
+            assert!(
+                refused.unwrap_err().contains("no background job"),
+                "{method}"
+            );
+        }
+    }
 
     #[cfg(unix)]
     #[tokio::test]

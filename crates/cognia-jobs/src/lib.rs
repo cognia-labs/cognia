@@ -31,6 +31,7 @@
 //! JobSupervisor  ── spawn / read / wait_for_output / kill
 //!   ├─ JobStore   (SQLite: the source of truth, read by renderer + remote + headless)
 //!   └─ JobOutput  (in-memory ring for the live tail + append-only disk log)
+//! PersistentProcesses  ── start / stop / checks / handover, on JobSupervisor
 //! ```
 
 pub mod commands;
@@ -39,6 +40,8 @@ mod identity;
 pub mod limits;
 pub mod monitor;
 pub mod output;
+pub mod persistent;
+mod pipes;
 pub mod store;
 pub mod supervisor;
 pub mod types;

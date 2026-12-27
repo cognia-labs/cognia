@@ -93,6 +93,8 @@ pub struct JobOutput {
     /// True while the limiter is shedding inside the current window, so the
     /// truncation marker is written once per burst rather than per chunk.
     shedding: bool,
+    /// Nothing is written to disk: what leaves the ring is gone.
+    memory_only: bool,
 }
 
 impl JobOutput {
@@ -142,7 +144,29 @@ impl JobOutput {
             segment_cap: MAX_LOG_BYTES_PER_JOB / 2,
             limiter: RateLimiter::new(now),
             shedding: false,
+            memory_only: false,
         })
+    }
+
+    /// Keep the last `capacity` bytes in memory, without a log on disk.
+    pub(crate) fn in_memory(capacity: usize) -> Self {
+        Self {
+            ring: VecDeque::new(),
+            ring_bytes: 0,
+            ring_capacity: capacity,
+            ring_start_offset: 0,
+            total_bytes: 0,
+            dropped_bytes: 0,
+            current_path: PathBuf::new(),
+            previous_path: PathBuf::new(),
+            current_file: None,
+            current_segment_start: 0,
+            previous_segment_start: None,
+            segment_cap: 0,
+            limiter: RateLimiter::new(Instant::now()),
+            shedding: false,
+            memory_only: true,
+        }
     }
 
     /// Test seam: smaller ring and segment cap so rotation is reachable.
@@ -160,6 +184,19 @@ impl JobOutput {
         out.segment_cap = segment_cap;
         out.limiter = RateLimiter::with_limit(now, limit_per_sec);
         Ok(out)
+    }
+
+    /// Take over what is on disk now. For a log that the job writes itself:
+    /// its bytes never pass through [`Self::append`].
+    pub(crate) fn refresh_from_disk(&mut self) {
+        let len_of = |p: &PathBuf| fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+        let previous_len = len_of(&self.previous_path);
+        self.previous_segment_start = (previous_len > 0).then_some(0);
+        self.current_segment_start = previous_len;
+        self.total_bytes = previous_len + len_of(&self.current_path);
+        self.ring.clear();
+        self.ring_bytes = 0;
+        self.ring_start_offset = self.total_bytes;
     }
 
     pub fn total_bytes(&self) -> u64 {
@@ -207,6 +244,13 @@ impl JobOutput {
         accepted
     }
 
+    /// Append all of `chunk`, without the rate ceiling.
+    pub(crate) fn append_all(&mut self, chunk: &[u8]) {
+        if !chunk.is_empty() {
+            self.write_accepted(chunk);
+        }
+    }
+
     /// Push bytes that have already cleared the rate limiter into ring + disk.
     fn write_accepted(&mut self, bytes: &[u8]) {
         self.total_bytes += bytes.len() as u64;
@@ -233,6 +277,9 @@ impl JobOutput {
                 self.ring_bytes -= front.len();
                 self.ring_start_offset += front.len() as u64;
             }
+        }
+        if self.memory_only {
+            self.current_segment_start = self.ring_start_offset;
         }
     }
 
@@ -460,6 +507,38 @@ fn read_full(f: &mut File, buf: &mut [u8]) -> std::io::Result<usize> {
         }
     }
     Ok(filled)
+}
+
+/// The log file of `job_id`, opened so that the job can write to it itself.
+/// Appending keeps its writes correct after [`cut_direct_log`].
+pub(crate) fn open_direct_log(dir: &Path, job_id: &str) -> std::io::Result<File> {
+    fs::create_dir_all(dir)?;
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(format!("{job_id}.log")))
+}
+
+/// Bytes in the segment that a job writes itself.
+pub(crate) fn direct_log_len(dir: &Path, job_id: &str) -> u64 {
+    fs::metadata(dir.join(format!("{job_id}.log")))
+        .map(|m| m.len())
+        .unwrap_or(0)
+}
+
+/// Move the current segment of a log that a job writes itself into the previous
+/// slot. The job keeps its file handle, so the content is copied and the file
+/// emptied; what the job writes in between is lost. Returns how many bytes can
+/// no longer be read, which is what offsets move by.
+pub(crate) fn cut_direct_log(dir: &Path, job_id: &str) -> std::io::Result<u64> {
+    let current = dir.join(format!("{job_id}.log"));
+    let previous = dir.join(format!("{job_id}.log.1"));
+    let gone = fs::metadata(&previous).map(|m| m.len()).unwrap_or(0);
+    let copied = fs::copy(&current, &previous)?;
+    let file = OpenOptions::new().write(true).open(&current)?;
+    let lost = file.metadata()?.len().saturating_sub(copied);
+    file.set_len(0)?;
+    Ok(gone + lost)
 }
 
 #[cfg(test)]
@@ -770,5 +849,31 @@ mod tests {
         assert!(o.disk_bytes() > 0);
         o.remove_files();
         assert_eq!(o.disk_bytes(), 0);
+    }
+
+    #[test]
+    fn a_log_the_job_writes_itself_is_read_and_cut_in_place() {
+        let dir = TempDir::new().unwrap();
+        let mut writer = open_direct_log(dir.path(), "j").unwrap();
+        let mut reader = JobOutput::open(dir.path(), "j", Instant::now()).unwrap();
+        writer.write_all(b"first\n").unwrap();
+        assert_eq!(reader.total_bytes(), 0);
+        reader.refresh_from_disk();
+        assert_eq!(reader.read(0, 100).data, "first\n");
+
+        assert_eq!(cut_direct_log(dir.path(), "j").unwrap(), 0);
+        assert_eq!(direct_log_len(dir.path(), "j"), 0);
+        // The handle the job holds keeps working after the cut.
+        writer.write_all(b"second\n").unwrap();
+        reader.refresh_from_disk();
+        assert_eq!(reader.total_bytes(), 13);
+        assert_eq!(reader.read(0, 100).data, "first\n");
+        assert_eq!(reader.read(6, 100).data, "second\n");
+
+        assert_eq!(cut_direct_log(dir.path(), "j").unwrap(), 6);
+        writer.write_all(b"third\n").unwrap();
+        reader.refresh_from_disk();
+        assert_eq!(reader.read(0, 100).data, "second\n");
+        assert_eq!(reader.read(7, 100).data, "third\n");
     }
 }

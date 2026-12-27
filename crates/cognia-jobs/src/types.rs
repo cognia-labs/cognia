@@ -32,6 +32,10 @@ pub enum JobOwner {
     /// [`crate::limits::DETACHED_JOB_TTL`], whichever comes first. Requires
     /// explicit `detach: true` plus approval — never the default.
     App,
+    /// A persistent process (ADR-0277). [`crate::persistent`] starts, checks
+    /// and stops it; it is neither agent work nor counted as such.
+    #[serde(rename_all = "camelCase")]
+    PersistentProcess { instance_id: String },
 }
 
 impl JobOwner {
@@ -41,6 +45,7 @@ impl JobOwner {
             JobOwner::Session { .. } => "session",
             JobOwner::ScheduledTask { .. } => "scheduledTask",
             JobOwner::App => "app",
+            JobOwner::PersistentProcess { .. } => "persistentProcess",
         }
     }
 
@@ -50,7 +55,14 @@ impl JobOwner {
             JobOwner::Session { session_id } => Some(session_id),
             JobOwner::ScheduledTask { task_id } => Some(task_id),
             JobOwner::App => None,
+            JobOwner::PersistentProcess { instance_id } => Some(instance_id),
         }
+    }
+
+    /// Whether the job is work that is waited for, listed and reported when it
+    /// ends. A persistent process is none: it has lists and events of its own.
+    pub fn is_background_work(&self) -> bool {
+        !matches!(self, JobOwner::PersistentProcess { .. })
     }
 }
 
@@ -505,6 +517,9 @@ mod tests {
                 task_id: "t".into(),
             },
             JobOwner::App,
+            JobOwner::PersistentProcess {
+                instance_id: "p".into(),
+            },
         ] {
             let json = serde_json::to_string(&owner).unwrap();
             let back: JobOwner = serde_json::from_str(&json).unwrap();
@@ -520,6 +535,11 @@ mod tests {
         assert_eq!(s.kind_str(), "session");
         assert_eq!(s.owner_id(), Some("abc"));
         assert_eq!(JobOwner::App.owner_id(), None);
+        let p = JobOwner::PersistentProcess {
+            instance_id: "i".into(),
+        };
+        assert_eq!(p.kind_str(), "persistentProcess");
+        assert_eq!(p.owner_id(), Some("i"));
     }
 
     #[test]

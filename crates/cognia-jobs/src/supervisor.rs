@@ -34,6 +34,7 @@ use crate::limits::{
     MAX_JOBS_PER_SESSION, MAX_LOG_BYTES_GLOBAL, MAX_RETIRED_OWNER_RECORDS,
 };
 use crate::output::JobOutput;
+use crate::pipes::JobPipes;
 use crate::store::JobStore;
 use crate::types::{
     now_ms, JobDelivery, JobError, JobExit, JobOrigin, JobOutputSlice, JobOwner, JobRecord,
@@ -45,6 +46,45 @@ const MAX_SETTLEMENTS: usize = 200;
 
 /// How long a killed process group gets to exit on SIGTERM before SIGKILL.
 const KILL_ESCALATION: Duration = Duration::from_secs(3);
+
+/// How often output that a job writes to its log itself is looked at while a
+/// reader waits. Nothing reports those writes.
+const DIRECT_OUTPUT_POLL: Duration = Duration::from_millis(250);
+
+/// How a job is asked to end before its group is killed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StopPolicy {
+    /// The first signal on Unix. Other systems end the process tree at once.
+    pub(crate) signal: StopSignal,
+    /// How long the group gets before SIGKILL.
+    pub(crate) grace: Duration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StopSignal {
+    Terminate,
+    Interrupt,
+}
+
+impl Default for StopPolicy {
+    fn default() -> Self {
+        Self {
+            signal: StopSignal::Terminate,
+            grace: KILL_ESCALATION,
+        }
+    }
+}
+
+/// What a persistent process needs that a background job does not.
+struct DirectJob {
+    stop: StopPolicy,
+    /// Keeps signal authority over the group until it is proven empty, also
+    /// after the leader ended.
+    group_owner: String,
+    /// Set for a process that its owner talks to. Its standard output then goes
+    /// through this host, which writes it to the log as well.
+    pipes: Option<Arc<JobPipes>>,
+}
 
 /// How often an adopted job's process is looked at. It is not a child, so
 /// nothing reports its end.
@@ -65,6 +105,9 @@ struct LiveJob {
     /// without a sleep loop.
     notify: Arc<Notify>,
     killed: Arc<AtomicBool>,
+    /// The job writes its log file itself; `output` only reads it.
+    direct: bool,
+    stop: Mutex<StopPolicy>,
     /// Which proxy policy the job runs under, for as long as it is live.
     _proxy: application::OwnerRegistration,
 }
@@ -485,6 +528,12 @@ impl JobSupervisor {
         Self::with_group_proof(store, log_dir, cfg!(unix))
     }
 
+    /// Where the output of the jobs is kept.
+    #[cfg(unix)]
+    pub(crate) fn log_dir(&self) -> &std::path::Path {
+        &self.log_dir
+    }
+
     fn with_group_proof(
         store: Arc<JobStore>,
         log_dir: PathBuf,
@@ -586,6 +635,8 @@ impl JobSupervisor {
             output: Arc::new(Mutex::new(output)),
             notify: Arc::new(Notify::new()),
             killed: Arc::new(AtomicBool::new(false)),
+            direct: matches!(record.owner, JobOwner::PersistentProcess { .. }),
+            stop: Mutex::new(StopPolicy::default()),
             _proxy: application::register_inherited(application::OwnerKind::BackgroundJob),
         });
         let group = Arc::new(Mutex::new(group));
@@ -645,16 +696,25 @@ impl JobSupervisor {
 
     /// Background jobs running on this host now. An unreadable store counts
     /// as busy: a host updates itself only when it knows nothing is running
-    /// (ADR-0224).
+    /// (ADR-0224). Persistent processes do not count: a server that is left
+    /// running would block every update.
     pub fn running_count(&self) -> usize {
+        self.count_live(JobOwner::is_background_work)
+    }
+
+    fn count_live(&self, counts: impl Fn(&JobOwner) -> bool) -> usize {
         self.list(None)
-            .map(|jobs| jobs.iter().filter(|job| self.job_is_live(job)).count())
+            .map(|jobs| {
+                jobs.iter()
+                    .filter(|job| self.job_is_live(job) && counts(&job.owner))
+                    .count()
+            })
             .unwrap_or(usize::MAX)
     }
 
     /// Enforce the per-owner and global concurrency caps.
     fn check_capacity(&self, owner: &JobOwner) -> Result<()> {
-        if self.running_count() >= MAX_JOBS_GLOBAL {
+        if self.count_live(|_| true) >= MAX_JOBS_GLOBAL {
             return Err(JobError::LimitReached(format!(
                 "at most {MAX_JOBS_GLOBAL} background jobs may run at once on this host"
             )));
@@ -698,6 +758,34 @@ impl JobSupervisor {
         req: SpawnJobRequest,
         origin: Option<JobOrigin>,
         delivery: Option<JobDelivery>,
+    ) -> Result<JobRecord> {
+        self.spawn_inner(req, origin, delivery, None).await
+    }
+
+    /// Start a persistent process. It writes its log file itself, so its output
+    /// does not end with this host. With `pipes` it gets an input, and such a
+    /// process does end with this host.
+    pub(crate) async fn spawn_direct(
+        &self,
+        req: SpawnJobRequest,
+        stop: StopPolicy,
+        group_owner: String,
+        pipes: Option<Arc<JobPipes>>,
+    ) -> Result<JobRecord> {
+        let direct = DirectJob {
+            stop,
+            group_owner,
+            pipes,
+        };
+        self.spawn_inner(req, None, None, Some(direct)).await
+    }
+
+    async fn spawn_inner(
+        &self,
+        req: SpawnJobRequest,
+        origin: Option<JobOrigin>,
+        delivery: Option<JobDelivery>,
+        direct: Option<DirectJob>,
     ) -> Result<JobRecord> {
         let _admission = self.admission.read().await;
         // Legacy session-owned jobs have the same admission owner even without
@@ -748,6 +836,23 @@ impl JobSupervisor {
         let started_at_ms = now_ms();
         let output = JobOutput::open(&self.log_dir, &id, Instant::now())
             .map_err(|e| JobError::Spawn(format!("could not open job log: {e}")))?;
+        let pipes = direct.as_ref().and_then(|job| job.pipes.clone());
+        let mut piped_log = None;
+        let (stdout, stderr) = match &direct {
+            Some(_) => crate::output::open_direct_log(&self.log_dir, &id)
+                .and_then(|log| {
+                    let own = log.try_clone()?;
+                    let stdout = if pipes.is_some() {
+                        piped_log = Some(own);
+                        Stdio::piped()
+                    } else {
+                        Stdio::from(own)
+                    };
+                    Ok((stdout, Stdio::from(log)))
+                })
+                .map_err(|e| JobError::Spawn(format!("could not open job log: {e}")))?,
+            None => (Stdio::piped(), Stdio::piped()),
+        };
 
         let (proxy_env, proxy) =
             application::child_network_env_for(application::OwnerKind::BackgroundJob);
@@ -765,9 +870,13 @@ impl JobSupervisor {
             // Includes the sidecar's host-resolved workspace port overlay;
             // keep this final so neither ambient nor host defaults replace it.
             .envs(&req.env)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stdin(if pipes.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(stdout)
+            .stderr(stderr)
             .kill_on_drop(false);
 
         #[cfg(windows)]
@@ -789,8 +898,17 @@ impl JobSupervisor {
         // Same idiom as `cognia-exec-sandbox/src/macos.rs`.
         // SAFETY: post-fork / pre-exec; no allocation and no locks taken.
         #[cfg(unix)]
+        let signals_matter = direct.is_some();
+        #[cfg(unix)]
         unsafe {
-            cmd.pre_exec(|| {
+            cmd.pre_exec(move || {
+                // A shell starts what it puts into the background with these
+                // ignored, and that is inherited. The declared stop signal
+                // would then do nothing.
+                if signals_matter {
+                    libc::signal(libc::SIGINT, libc::SIG_DFL);
+                    libc::signal(libc::SIGQUIT, libc::SIG_DFL);
+                }
                 if libc::setsid() == -1 {
                     // Already a group leader on the rare path — fall back.
                     if libc::setpgid(0, 0) == -1 {
@@ -837,6 +955,8 @@ impl JobSupervisor {
             output: Arc::clone(&output),
             notify: Arc::clone(&notify),
             killed: Arc::clone(&killed),
+            direct: direct.is_some(),
+            stop: Mutex::new(direct.as_ref().map(|job| job.stop).unwrap_or_default()),
             _proxy: proxy,
         });
         self.live.lock().insert(id.clone(), Arc::clone(&live));
@@ -845,6 +965,14 @@ impl JobSupervisor {
         // pipes (unlike a PTY, which merges them) but interleave into one log
         // in arrival order, which is what a reader expects.
         let mut pumps = Vec::with_capacity(2);
+        if let Some(pipes) = &pipes {
+            if let Some(stdin) = child.stdin.take() {
+                pipes.connect(stdin);
+            }
+            if let (Some(stdout), Some(log)) = (child.stdout.take(), piped_log) {
+                pumps.push(tokio::spawn(pump_piped(stdout, log, Arc::clone(pipes))));
+            }
+        }
         for stream in [
             child.stdout.take().map(StreamKind::Stdout),
             child.stderr.take().map(StreamKind::Stderr),
@@ -943,7 +1071,12 @@ impl JobSupervisor {
         let waiter_reaped = Arc::clone(&self.reaped_groups);
         // Origin-attributed (including session-owned) jobs owe stop proof;
         // a plain App or scheduler job does not once its leader has ended.
-        let proof_owner = origin.as_ref().map(|origin| origin.session_id.clone());
+        // A persistent process does: what it started must end with it.
+        let proof_owner = origin
+            .as_ref()
+            .map(|origin| origin.session_id.clone())
+            .or_else(|| direct.as_ref().map(|job| job.group_owner.clone()));
+        let is_direct = direct.is_some();
         let reap_id = id.clone();
         let group_proof_supported = self.group_proof_supported;
         let listeners = self.exit_listeners.lock().clone();
@@ -994,6 +1127,9 @@ impl JobSupervisor {
             report
                 .publish(final_status, exit_code, ended_at_ms, listeners)
                 .await;
+            if let Some(pipes) = pipes {
+                pipes.close();
+            }
 
             // Drain before dropping the live state. Grandchildren that inherited
             // the pipes keep the pumps running past the direct child's exit;
@@ -1007,6 +1143,9 @@ impl JobSupervisor {
                 let job_id = waiter_id.clone();
                 let _ = tokio::task::spawn_blocking(move || {
                     let mut out = waiter_output.lock();
+                    if is_direct {
+                        out.refresh_from_disk();
+                    }
                     out.flush();
                     let _ = store.update_output_counters(
                         &job_id,
@@ -1049,9 +1188,11 @@ impl JobSupervisor {
         let live = self.live.lock().get(job_id).cloned();
         let mut slice = match live {
             Some(job) => {
-                job.output
-                    .lock()
-                    .read_page(from_offset, max_bytes, !record.status.is_terminal())
+                let mut output = job.output.lock();
+                if job.direct {
+                    output.refresh_from_disk();
+                }
+                output.read_page(from_offset, max_bytes, !record.status.is_terminal())
             }
             // Terminal job whose live state was dropped: reopen the log.
             None => {
@@ -1084,12 +1225,8 @@ impl JobSupervisor {
             // though it is not polled yet, and one that landed before it is
             // already reflected in the read below. The `Notify` stays valid
             // even if the waiter drops the live entry in between.
-            let notify = self
-                .live
-                .lock()
-                .get(job_id)
-                .map(|job| Arc::clone(&job.notify));
-            let notified = notify.as_ref().map(|n| n.notified());
+            let job = self.live.lock().get(job_id).cloned();
+            let notified = job.as_ref().map(|job| job.notify.notified());
 
             let slice = self.read(job_id, from_offset, max_bytes)?;
             if !slice.data.is_empty() || slice.status.is_terminal() {
@@ -1101,7 +1238,12 @@ impl JobSupervisor {
             }
             match notified {
                 Some(notified) => {
-                    let _ = tokio::time::timeout(remaining, notified).await;
+                    let wait = if job.as_ref().is_some_and(|job| job.direct) {
+                        remaining.min(DIRECT_OUTPUT_POLL)
+                    } else {
+                        remaining
+                    };
+                    let _ = tokio::time::timeout(wait, notified).await;
                 }
                 // No live state yet the row is not terminal — nothing will
                 // ever wake us, so answer now rather than spin.
@@ -1144,22 +1286,37 @@ impl JobSupervisor {
         cause: JobStopCause,
     ) -> Result<JobRecord> {
         let job_id = &record.id;
+        let group = self.process_groups.lock().get(job_id).cloned();
+        let Some(group) = group else {
+            // It ended by itself after the caller looked, and its group was
+            // proven empty and retired in the meantime.
+            if self.process_group_running(job_id) == Some(false) {
+                return self
+                    .store
+                    .get(job_id)?
+                    .ok_or_else(|| JobError::NotFound(job_id.to_string()));
+            }
+            return Err(JobError::Store(format!(
+                "job {job_id} process identity is unknown"
+            )));
+        };
         // Before the signal: the exit this causes must carry its cause.
         self.store.mark_job_stopped_by(job_id, cause)?;
         let live = self.live.lock().get(job_id).cloned();
-        let group = self
-            .process_groups
-            .lock()
-            .get(job_id)
-            .cloned()
-            .ok_or_else(|| JobError::Store(format!("job {job_id} process identity is unknown")))?;
+        let policy = live
+            .as_ref()
+            .map(|job| *job.stop.lock())
+            .unwrap_or_default();
         if group.lock().observe().ok().flatten().is_none() {
             if let Some(job) = &live {
                 job.killed.store(true, Ordering::SeqCst);
             }
         }
         #[cfg(unix)]
-        group.lock().signal(libc::SIGTERM);
+        group.lock().signal(match policy.signal {
+            StopSignal::Terminate => libc::SIGTERM,
+            StopSignal::Interrupt => libc::SIGINT,
+        });
         #[cfg(not(unix))]
         {
             group.lock().signal(9);
@@ -1175,7 +1332,7 @@ impl JobSupervisor {
             } else if group.lock().observe().ok().flatten().is_some() {
                 break;
             }
-            if !escalated && start.elapsed() >= KILL_ESCALATION {
+            if !escalated && start.elapsed() >= policy.grace {
                 #[cfg(unix)]
                 group.lock().signal(libc::SIGKILL);
                 escalated = true;
@@ -1183,7 +1340,7 @@ impl JobSupervisor {
             if escalated {
                 group.lock().reap_for_teardown();
             }
-            if start.elapsed() >= KILL_ESCALATION + Duration::from_millis(500) {
+            if start.elapsed() >= policy.grace + Duration::from_millis(500) {
                 return Err(JobError::Store(format!(
                     "job {job_id} process group stop unconfirmed"
                 )));
@@ -1216,6 +1373,66 @@ impl JobSupervisor {
         self.store
             .get(job_id)?
             .ok_or_else(|| JobError::NotFound(job_id.to_string()))
+    }
+
+    /// Stop a persistent process and prove that its group is empty.
+    pub(crate) async fn stop_direct(&self, job_id: &str) -> Result<JobRecord> {
+        let record = self
+            .store
+            .get(job_id)?
+            .ok_or_else(|| JobError::NotFound(job_id.to_string()))?;
+        if self.process_group_running(job_id) == Some(false) {
+            return Ok(record);
+        }
+        self.stop_job(&record, true, JobStopCause::Owner).await
+    }
+
+    /// Whether this host holds the group of `job_id` and can signal it.
+    pub(crate) fn holds_group(&self, job_id: &str) -> bool {
+        self.process_groups.lock().contains_key(job_id)
+    }
+
+    /// Set how a job that was taken over is stopped.
+    pub(crate) fn set_stop_policy(&self, job_id: &str, policy: StopPolicy) {
+        if let Some(job) = self.live.lock().get(job_id) {
+            *job.stop.lock() = policy;
+        }
+    }
+
+    /// Give a persistent process up without stopping it. This host can no
+    /// longer signal it, and the next one that starts takes it over.
+    pub(crate) fn release_direct(&self, job_id: &str) -> Result<()> {
+        // The mark first: without it nobody would take the process over.
+        self.store.clear_job_host(job_id)?;
+        if let Some(group) = self.process_groups.lock().remove(job_id) {
+            let mut group = group.lock();
+            group.owned = false;
+            group.pid = None;
+        }
+        self.live.lock().remove(job_id);
+        Ok(())
+    }
+
+    /// Drop everything kept of an ended persistent process.
+    pub(crate) fn forget_direct(&self, job_id: &str) -> Result<()> {
+        self.reaped_groups.lock().remove(job_id);
+        if let Ok(mut output) = JobOutput::open(&self.log_dir, job_id, Instant::now()) {
+            output.remove_files();
+        }
+        self.store.delete(job_id)
+    }
+
+    /// Bytes in the segment that `job_id` writes now.
+    pub(crate) fn direct_log_len(&self, job_id: &str) -> u64 {
+        crate::output::direct_log_len(&self.log_dir, job_id)
+    }
+
+    /// Make room in the log of `job_id`. Returns by how much offsets moved.
+    pub(crate) fn cut_direct_log(&self, job_id: &str) -> Result<u64> {
+        // The lock keeps a reader from seeing one half of the move.
+        let live = self.live.lock().get(job_id).cloned();
+        let _reading = live.as_ref().map(|job| job.output.lock());
+        crate::output::cut_direct_log(&self.log_dir, job_id).map_err(JobError::from)
     }
 
     /// Kill every job belonging to `owner`. Returns the ids killed.
@@ -1341,9 +1558,9 @@ impl JobSupervisor {
         }
         for record in &records {
             let proof = self.process_group_running(&record.id);
-            if self.job_is_live(&record) || proof == Some(true) {
+            if self.job_is_live(record) || proof == Some(true) {
                 match self
-                    .stop_job(&record, self.group_proof_supported, JobStopCause::Owner)
+                    .stop_job(record, self.group_proof_supported, JobStopCause::Owner)
                     .await
                 {
                     Ok(_) => stopped.push(record.id.clone()),
@@ -1545,7 +1762,13 @@ impl JobSupervisor {
                 self.origin_records(session_id)
             }
             Some(owner) => self.store.list_by_owner(owner),
-            None => self.store.list_all(),
+            // A server that is left running is not work in progress: it must
+            // not keep the machine awake or a turn open.
+            None => {
+                let mut records = self.store.list_all()?;
+                records.retain(|job| job.owner.is_background_work());
+                Ok(records)
+            }
         }
     }
 
@@ -1628,6 +1851,9 @@ impl EndReport {
                 let delivery = store.job_delivery(&id).ok().flatten();
                 let output_tail = {
                     let mut out = job.output.lock();
+                    if job.direct {
+                        out.refresh_from_disk();
+                    }
                     out.flush();
                     let _ =
                         store.update_output_counters(&id, out.total_bytes(), out.dropped_bytes());
@@ -1700,6 +1926,23 @@ async fn pump<R: AsyncReadExt + Unpin>(
             }
         }
     }
+}
+
+/// Drain the standard output of a job that its owner talks to: into the log for
+/// the user, and into `pipes` for the owner.
+async fn pump_piped(
+    mut stdout: tokio::process::ChildStdout,
+    mut log: std::fs::File,
+    pipes: Arc<JobPipes>,
+) {
+    use std::io::Write;
+    let mut buf = vec![0u8; 16 * 1024];
+    while let Ok(n @ 1..) = stdout.read(&mut buf).await {
+        // A log that cannot be written must not take the job down.
+        let _ = log.write_all(&buf[..n]);
+        pipes.append(&buf[..n]);
+    }
+    pipes.set_drained();
 }
 
 /// SIGTERM the whole process group (negated pid).
@@ -2053,6 +2296,28 @@ mod tests {
             sup.reaped_groups.lock().is_empty(),
             "a plain App job owes no stop proof"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stopping_a_job_that_just_ended_by_itself_is_no_error() {
+        let dir = TempDir::new().unwrap();
+        let sup = supervisor(&dir);
+        let job = sup
+            .spawn_with_origin(sh("exit 3", JobOwner::App), Some(origin_of("attempt")))
+            .await
+            .unwrap();
+        await_settled(&sup, &job.id).await;
+        await_reaped(&sup, &job.id).await;
+        // The caller saw the group a moment ago, so it asks for a stop.
+        let ended = sup.stop_job(&job, true, JobStopCause::Owner).await.unwrap();
+        assert_eq!(
+            (ended.status, ended.exit_code),
+            (JobStatus::Exited, Some(3))
+        );
+        // Without proof the end stays unknown.
+        sup.reaped_groups.lock().clear();
+        assert!(sup.stop_job(&job, true, JobStopCause::Owner).await.is_err());
     }
 
     #[cfg(unix)]
