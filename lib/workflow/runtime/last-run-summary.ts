@@ -19,7 +19,7 @@ import Dexie from "dexie"
 import { useLiveQuery } from "dexie-react-hooks"
 import { getDb } from "@/lib/db/schema"
 import { aggregateRunUsage } from "@/lib/workflow/runs/usage-aggregate"
-import { stepResultOf } from "./event-log"
+import { stepResultOf, type StepEventMeta } from "./event-log"
 import type {
   RunEventType,
   StepUsage,
@@ -59,16 +59,9 @@ function extractErrorMessage(payload: unknown): string | undefined {
   return undefined
 }
 
-function extractExecutionScope(payload: unknown): string {
-  if (!payload || typeof payload !== "object") return ""
-  const obj = payload as Record<string, unknown>
-  if (typeof obj.iteration === "number" || typeof obj.iteration === "string") {
-    return `iter:${String(obj.iteration)}`
-  }
-  if (typeof obj.stepKey === "string" && obj.stepKey.length > 0) {
-    return `key:${obj.stepKey}`
-  }
-  return ""
+/** Which execution of its step an event belongs to: a retry and a loop item are their own. */
+function executionOf(event: WorkflowRunEventRow): StepEventMeta {
+  return event.payload && typeof event.payload === "object" ? (event.payload as StepEventMeta) : {}
 }
 
 /**
@@ -94,9 +87,9 @@ function inOrder(events: readonly WorkflowRunEventRow[]): WorkflowRunEventRow[] 
  *
  * Algorithm:
  *   1. Put the events in the order they happened ({@link inOrder}).
- *   2. Isolate start timestamps, attempt counts, and handled-failure trackers
- *      per `(runId, stepId, iteration/scope)` so concurrent runs executing the
- *      same step never cross-contaminate errors or durations (ADV-10).
+ *   2. Keep start times and handled failures per execution, so neither
+ *      concurrent runs (ADV-10) nor loop items that run side by side mix
+ *      their errors or durations.
  *   3. On terminal event: emit a summary keyed by stepId (latest terminal wins).
  */
 export function deriveLastRunSummary(
@@ -104,21 +97,21 @@ export function deriveLastRunSummary(
 ): Record<string, LastRunSummary> {
   const startedAt = new Map<string, number>()
   const attempts = new Map<string, number>()
-  // Failure message seen since the step's last start within the SAME
-  // (runId, stepId, executionScope) — a step_completed arriving while this is
-  // set means per-node error handling substituted an output for THIS execution.
+  // Failure message seen since THIS execution started — a step_completed
+  // arriving while it is set means per-node error handling substituted an
+  // output for it.
   const failedSinceStart = new Map<string, string | undefined>()
   const out: Record<string, LastRunSummary> = {}
   for (const ev of inOrder(events)) {
     // A step that reused a result did not run here: what the summary says about
     // it stays what the run that produced the result said.
     if (!ev.stepId || (ev.type === "step_skipped" && stepResultOf(ev))) continue
-    const scope = extractExecutionScope(ev.payload)
+    const { stepExecutionId, attempt } = executionOf(ev)
     const runStepKey = `${ev.runId}\0${ev.stepId}`
-    const execKey = scope ? `${runStepKey}\0${scope}` : runStepKey
+    const execKey = stepExecutionId ? `${runStepKey}\0${stepExecutionId}` : runStepKey
     if (ev.type === "step_started") {
       startedAt.set(execKey, ev.ts)
-      attempts.set(runStepKey, (attempts.get(runStepKey) ?? 0) + 1)
+      attempts.set(execKey, attempt ?? (attempts.get(execKey) ?? 0) + 1)
       failedSinceStart.delete(execKey)
       continue
     }
@@ -141,7 +134,7 @@ export function deriveLastRunSummary(
           : handled
             ? failedSinceStart.get(execKey)
             : undefined,
-      attempt: attempts.get(runStepKey) ?? 1,
+      attempt: attempt ?? attempts.get(execKey) ?? 1,
       ...(handled ? { handled: true } : {}),
     }
     // Reset only this execution's start tracker so a re-attempt (which fires

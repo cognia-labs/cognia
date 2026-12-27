@@ -91,6 +91,30 @@ describe("deriveLastRunSummary", () => {
     expect(out["n1"].finishedAt).toBe(30)
   })
 
+  it("keeps loop items that run side by side apart", () => {
+    const item = (iterationIndex: number, attempt = 1) => ({
+      stepExecutionId: `x${iterationIndex}.${attempt}`,
+      attempt,
+      loopId: "loop",
+      iterationIndex,
+    })
+    const out = deriveLastRunSummary([
+      ev(0, "step_started", "n1", item(0)),
+      ev(40, "step_started", "n1", item(1)),
+      ev(50, "step_failed", "n1", { ...item(0), message: "first item" }),
+      ev(60, "step_completed", "n1", item(1)),
+    ])
+    // The item that ended last: its own time and outcome, on its first attempt.
+    expect(out["n1"]).toMatchObject({
+      status: "succeeded",
+      startedAt: 40,
+      durationMs: 20,
+      attempt: 1,
+      errorMessage: undefined,
+    })
+    expect(out["n1"].handled).toBeUndefined()
+  })
+
   it("restarts the attempt count for each run", () => {
     // Two runs that each started the step once: the latest run made one
     // attempt, not two.
