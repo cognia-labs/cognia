@@ -20,7 +20,7 @@ jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
 const prepareRoutedAttempt = jest.fn()
 const mockNotices = jest.fn()
 jest.mock("./route-notices", () => ({
-  announcePlan: (...args: unknown[]) => mockNotices("plan", ...args),
+  announceRefusedChoice: (...args: unknown[]) => mockNotices("choice", ...args),
   announceBillingStart: (...args: unknown[]) => mockNotices("billing", ...args),
   announceKeptPlan: (...args: unknown[]) => mockNotices("kept", ...args),
 }))
@@ -68,13 +68,12 @@ describe("runRoutedAttempts", () => {
   async function run(
     script: Record<string, Reply>,
     policy: Parameters<typeof runRoutedAttempts>[0]["policy"] = {},
-    signal?: AbortSignal
+    passedOver?: RoutingPlan["passedOver"]
   ) {
     const asked: string[] = []
     const answer = runRoutedAttempts({
-      plan: planOf(...Object.keys(script)),
+      plan: { ...planOf(...Object.keys(script)), ...(passedOver ? { passedOver } : {}) },
       policy,
-      signal,
       attempt: async ({ providerId }, attempt) => {
         asked.push(providerId)
         const reply = script[providerId]
@@ -154,7 +153,15 @@ describe("runRoutedAttempts", () => {
     const startsBilling: NonNullable<
       Parameters<typeof runRoutedAttempts>[0]["policy"]["startsBilling"]
     > = (candidate, current) => isPlan(current) && !isPlan(candidate)
-    const told = () => mockNotices.mock.calls.filter(([kind]) => kind !== "plan")
+    const told = () => mockNotices.mock.calls.filter(([kind]) => kind !== "choice")
+    const unsent = new ProviderResolutionError({ reason: "no key" })
+    /** The plan the route starts on was held up before anything was sent. */
+    const heldUp = {
+      providerId: "plan",
+      modelId: "m",
+      reasonCode: "circuit-open",
+      startsBilling: true,
+    } as const
 
     it("says so once a key is asked after the plan failed", async () => {
       await run({ plan: http(503), key: "from key" }, { startsBilling })
@@ -177,7 +184,6 @@ describe("runRoutedAttempts", () => {
     })
 
     it("names the key that was asked, not one that could not be", async () => {
-      const unsent = new ProviderResolutionError({ reason: "no key" })
       await run({ plan: http(503), keyless: unsent, key: "from key" }, { startsBilling })
       expect(told()).toEqual([["billing", "plan", "key", undefined]])
       mockNotices.mockClear()
@@ -193,6 +199,29 @@ describe("runRoutedAttempts", () => {
         outcome: error,
       })
       expect(told()).toEqual([["kept", "plan", undefined]])
+    })
+
+    it("does not say so to a user who stopped the turn", async () => {
+      const policy = { allows: () => false, keptOnPlan: () => true }
+      await run({ plan: new RunAndCaptureError("stopped", "aborted"), key: "from key" }, policy)
+      expect(told()).toEqual([])
+    })
+
+    it("says so when the plan could not even be asked", async () => {
+      await run({ plan: unsent, key: "from key" }, { startsBilling })
+      expect(told()).toEqual([["billing", "plan", "key", undefined]])
+    })
+
+    it("says so of a plan the route passed over, once the key is asked", async () => {
+      await run({ key: "from key" }, { startsBilling }, heldUp)
+      expect(told()).toEqual([["billing", "plan", "key", undefined]])
+    })
+
+    it("says nothing when the key that was to take over could not be asked", async () => {
+      await run({ key: unsent }, { startsBilling }, heldUp)
+      expect(told()).toEqual([])
+      await run({ key: unsent, plan2: "from plan2" }, { startsBilling }, heldUp)
+      expect(told()).toEqual([])
     })
   })
 

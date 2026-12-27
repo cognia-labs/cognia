@@ -26,6 +26,7 @@ import { ledgerUtilityCalls, type UtilityRunOrigin } from "@/lib/router-fusion/g
 import type { RouterFusionSurface } from "@cognia/router-fusion/settings/switches"
 import { createLlmClient, type LlmClient } from "@/lib/twin/distill/llm"
 import {
+  announceBackgroundBilling,
   canSignIn,
   resolveBackgroundConnection,
   type BackgroundConnectionResult,
@@ -123,6 +124,7 @@ export function buildRendererLlmClient(args: BuildRendererLlmClientArgs): LlmCli
   // Protocols without a renderer executor run only in the sidecar's adapters,
   // so utility features degrade gracefully to null.
   if (!isRendererExecutableProtocol(connection.protocol)) return null
+  announceBackgroundBilling(connection)
 
   const client = viaHost
     ? createHostLlmClient(connection, featureId)

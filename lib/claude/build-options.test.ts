@@ -2103,6 +2103,7 @@ describe("resolveSendOptions — compaction config", () => {
       credentials: {
         apiKey: "chatgpt-bearer",
         baseURL: "https://chatgpt.com/backend-api/codex",
+        account: true,
         headers: { "ChatGPT-Account-Id": "acct_123", "OAI-Product-Sku": "codex" },
       },
     })
@@ -2163,6 +2164,7 @@ describe("resolveSendOptions — compaction config", () => {
       credentials: {
         apiKey: "sk-go-vault",
         baseURL: "https://opencode.ai/zen/go/v1",
+        account: true,
         headers: { "X-Tenant": "summary-team" },
       },
     })
@@ -2385,6 +2387,7 @@ describe("resolveSendOptions — compaction config", () => {
       credentials: {
         apiKey: "cmd-summary-test",
         baseURL: "https://api.commandcode.ai/provider/v1",
+        account: true,
         headers: { "x-cmd-zdr": "1" },
       },
     })
@@ -2622,6 +2625,7 @@ describe("resolveSendOptions — opencode vault auto-fallback", () => {
     expect(opts.providerCredentials).toEqual({
       apiKey: "sk-go-vault",
       baseURL: "https://opencode.ai/zen/go/v1",
+      account: true,
       protocol: "openai",
     })
     // Model backfilled from the built-in catalog default.
@@ -2690,7 +2694,7 @@ describe("resolveSendOptions — codex vault auto-fallback", () => {
   it.each([true, false])(
     "only explicit session account selection overrides a manual key (explicit=%s)",
     async (explicit) => {
-      mResolveAccountId.mockReturnValueOnce("selected-account")
+      mResolveAccountId.mockReturnValue("selected-account")
       mResolveCodexVaultCredential.mockResolvedValue({
         apiKey: "selected-bearer",
         baseURL: "https://account.test",
@@ -2725,6 +2729,7 @@ describe("resolveSendOptions — codex vault auto-fallback", () => {
     expect(opts.providerCredentials).toEqual({
       apiKey: "chatgpt-bearer",
       baseURL: "https://chatgpt.com/backend-api/codex",
+      account: true,
       protocol: "openai",
       headers: { "ChatGPT-Account-Id": "acct_123", "OAI-Product-Sku": "codex" },
     })
@@ -2733,7 +2738,7 @@ describe("resolveSendOptions — codex vault auto-fallback", () => {
   })
 
   it("uses the session/default resolver's selected Codex account", async () => {
-    mResolveAccountId.mockReturnValueOnce("selected-account")
+    mResolveAccountId.mockReturnValue("selected-account")
     mResolveCodexVaultCredential.mockResolvedValue({
       apiKey: "selected-bearer",
       baseURL: "https://chatgpt.com/backend-api/codex",
@@ -2762,6 +2767,7 @@ describe("resolveSendOptions — codex vault auto-fallback", () => {
     expect(opts.providerCredentials).toEqual({
       apiKey: "sk-openai",
       baseURL: "https://api.openai.com/v1",
+      account: true,
       protocol: "openai",
     })
   })

@@ -16,9 +16,11 @@ jest.mock("@/lib/subscription/core/provider-registry", () => ({
           : undefined,
 }))
 let mockSignIns: ProviderSignIns = { accounts: {}, anthropicHost: null }
+let mockSeesSignIns = true
 jest.mock("@/lib/ai/provider-availability", () => ({
   ...jest.requireActual("@/lib/ai/provider-availability"),
   getProviderSignIns: () => mockSignIns,
+  seesSignIns: () => mockSeesSignIns,
 }))
 let mockSealedKey: string | undefined
 jest.mock("@/lib/host-secrets/provider-key-store", () => ({
@@ -37,7 +39,7 @@ import {
   credentialState,
   isPlanPaid,
   recordCredentialVerdict,
-  singleSavedKey,
+  savedGatewayKey,
 } from "./provider-credential"
 
 const row = (providerId: string, patch: object = {}) => ({
@@ -54,6 +56,7 @@ const RELAY = { activeProviderId: "ccswitch:claude:x", apiKey: "relay-key" }
 
 beforeEach(() => {
   mockSignIns = { accounts: { anthropic: true, codex: true }, anthropicHost: true }
+  mockSeesSignIns = true
   mockSealedKey = undefined
   mockDispatch.mockClear()
   useRefusedSignInStore.getState().forget()
@@ -130,7 +133,9 @@ describe("credentialOfSend", () => {
         execution: execution("claude-agent-sdk"),
       })
     ).toEqual({})
-    expect(credentialOfSend({ providerCredentials: { apiKey: "token", plan: true } })).toEqual({})
+    expect(credentialOfSend({ providerCredentials: { apiKey: "token", account: true } })).toEqual(
+      {}
+    )
     expect(
       credentialOfSend({
         env: { ANTHROPIC_API_KEY: "t" },
@@ -256,6 +261,43 @@ describe("a refused credential", () => {
     expect(credentialState(plugin("https://b.example"), "mine").refused).toBe(false)
   })
 
+  it("stays with a sign-in when only the provider's default model changes", async () => {
+    const withModel = (defaultModel: string) =>
+      settings({
+        customProviders: [
+          row("mine", { id: "mine", apiKey: "", baseURL: "https://a.example", defaultModel }),
+        ] as unknown as AppSettings["customProviders"],
+      })
+    store(withModel("one"))
+    await recordCredentialVerdict("mine", {}, { refused: true })
+    expect(credentialState(withModel("two"), "mine").refused).toBe(true)
+  })
+
+  it("does not blame the key or the account that took over while a request was out", async () => {
+    store(keyed("openai", { apiKey: "sk-new" }))
+    await recordCredentialVerdict("openai", { key: "sk-old" }, { refused: true })
+    store(settings({ providerSettings: {} }))
+    await recordCredentialVerdict("anthropic", { key: "sk-removed" }, { refused: true })
+    expect(credentialState(settings(), "anthropic")).toEqual({ plan: true, refused: false })
+    expect(mockDispatch).not.toHaveBeenCalled()
+  })
+
+  it("is asked again after a while where nobody says that the Host signed in anew", async () => {
+    const now = jest.spyOn(Date, "now").mockReturnValue(1_000)
+    store(settings())
+    await recordCredentialVerdict("codex", {}, { refused: true })
+    now.mockReturnValue(1_000 + 60 * 60_000)
+    expect(credentialState(settings(), "codex").refused).toBe(true)
+    mockSeesSignIns = false
+    expect(credentialState(settings(), "codex").refused).toBe(false)
+
+    // Refused again: left alone again, and no news.
+    await recordCredentialVerdict("codex", {}, { refused: true })
+    expect(credentialState(settings(), "codex").refused).toBe(true)
+    expect(mockDispatch).toHaveBeenCalledTimes(1)
+    now.mockRestore()
+  })
+
   it("is mentioned once more after a restart, when it is passed over", () => {
     announceRefusedCredential("after-restart")
     announceRefusedCredential("after-restart")
@@ -263,13 +305,23 @@ describe("a refused credential", () => {
   })
 })
 
-describe("singleSavedKey", () => {
-  it("answers only while every gateway request carries the same saved key", () => {
-    expect(singleSavedKey(keyed("openai"), "openai")).toBe("sk")
-    expect(
-      singleSavedKey(keyed("openai", { apiKeys: ["a"], apiKeyRotationEnabled: true }), "openai")
-    ).toBeUndefined()
-    expect(singleSavedKey(settings(), "codex")).toBeUndefined()
-    expect(singleSavedKey(null, "openai")).toBeUndefined()
+describe("savedGatewayKey", () => {
+  const used = (over: object = {}) => ({ providerId: "openai", keyFingerprint: "…abcd", ...over })
+  const saved = (extra: object = {}) => keyed("openai", { apiKey: "sk-abcd", ...extra })
+
+  it("answers with the saved key only when the request carried it", () => {
+    expect(savedGatewayKey(saved(), used())).toBe("sk-abcd")
+    expect(savedGatewayKey(saved(), used({ keyFingerprint: "…wxyz" }))).toBeUndefined()
+    expect(savedGatewayKey(saved(), used({ keyFingerprint: null }))).toBeUndefined()
+    // The last characters of a short key are the key, so the gateway names none.
+    expect(savedGatewayKey(saved({ apiKey: "sk" }), used({ keyFingerprint: "…" }))).toBe("sk")
+  })
+
+  it("leaves accounts and pooled keys to the gateway", () => {
+    expect(savedGatewayKey(saved(), used({ subscriptionAccountId: "work" }))).toBeUndefined()
+    const pool = saved({ apiKeys: ["sk-abcd"], apiKeyRotationEnabled: true })
+    expect(savedGatewayKey(pool, used())).toBeUndefined()
+    expect(savedGatewayKey(settings(), used({ providerId: "codex" }))).toBeUndefined()
+    expect(savedGatewayKey(null, used())).toBeUndefined()
   })
 })

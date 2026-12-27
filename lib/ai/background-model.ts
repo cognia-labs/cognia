@@ -54,12 +54,14 @@ import {
 } from "@/lib/ai/provider-resolution"
 import {
   cheapestTierModelOf,
-  resolveAliasModel,
-  resolveAutoFallbackModel,
+  pickAliasModel,
+  resolveAutoModel,
   resolveRoleTierModel,
+  type AliasPick,
   type ModelPair,
 } from "@/lib/ai/routing/auto-model-resolution"
 import { mayCogniaPickProvider } from "@/lib/ai/routing/data-policy"
+import { announceBillingStart } from "@/lib/ai/routing/route-notices"
 import { routingPolicy } from "@/lib/ai/routing/routing-policy"
 import { withRemoteHostKeyedProviders } from "@/lib/host-secrets/remote-host-keys"
 import { browserDirectHeaders, getStreamingFetch } from "@/lib/runtime/streaming-fetch"
@@ -87,7 +89,7 @@ export interface BackgroundModelRequest {
 export type BackgroundModelRefusal = "data-policy" | "not-configured"
 
 export type BackgroundModelPick =
-  | ({ kind: "picked" } & ModelPair)
+  | ({ kind: "picked" } & ModelPair & Pick<AliasPick, "leftPlan">)
   | { kind: "refused"; reason: BackgroundModelRefusal; providerId?: string }
 
 const isAuto = (model: string | undefined) => model?.toLowerCase() === "auto"
@@ -144,7 +146,7 @@ export function pickBackgroundModel(request: BackgroundModelRequest): Background
   const { settings, session, agent, role = "execute" } = request
 
   /** `pair` when the data policy lets Cognia pick it, else what it leaves for this work. */
-  const underPolicy = (pair: ModelPair): BackgroundModelPick => {
+  const underPolicy = (pair: ModelPair & Pick<AliasPick, "leftPlan">): BackgroundModelPick => {
     if (mayCogniaPickProvider(pair.providerId, settings)) return { kind: "picked", ...pair }
     const allowed = resolveRoleTierModel({ role, appSettings: settings })
     return allowed
@@ -152,8 +154,8 @@ export function pickBackgroundModel(request: BackgroundModelRequest): Background
       : { kind: "refused", reason: "data-policy", providerId: pair.providerId }
   }
   const ofAlias = (alias: string): BackgroundModelPick => {
-    const pair = resolveAliasModel(alias, settings)
-    if (pair) return { kind: "picked", ...pair }
+    const pick = pickAliasModel(alias, settings)
+    if (pick) return { kind: "picked", ...pick.pair, leftPlan: pick.leftPlan }
     const barred = findEnabledMapping(alias, settings.modelMappings)?.providers.find(
       (entry) => !mayCogniaPickProvider(entry.providerId, settings)
     )
@@ -167,8 +169,7 @@ export function pickBackgroundModel(request: BackgroundModelRequest): Background
   }
 
   const ofAuto = (): BackgroundModelPick => {
-    const pair =
-      resolveRoleTierModel({ role, appSettings: settings }) ?? resolveAutoFallbackModel(settings)
+    const pair = resolveAutoModel({ role, appSettings: settings })
     if (pair) return { kind: "picked", ...pair }
     const barred = routingPolicy(settings).autoFallback?.entries?.find(
       (entry) => !mayCogniaPickProvider(entry.providerId, settings)
@@ -227,7 +228,7 @@ export function pickBackgroundModel(request: BackgroundModelRequest): Background
   const { providerId } = base
   const modelId =
     (role === "utility" ? cheapestModelOf(providerId, settings) : undefined) ?? base.modelId
-  const pair = { providerId, modelId }
+  const pair = { providerId, modelId, leftPlan: base.leftPlan }
   return request.ownTurn ? { kind: "picked", ...pair } : underPolicy(pair)
 }
 
@@ -242,7 +243,13 @@ export interface BackgroundConnectionRequest extends Omit<BackgroundModelRequest
 }
 
 /** A model with everything a request to it needs. */
-export type BackgroundConnection = ResolvedProvider & { model: string }
+export type BackgroundConnection = ResolvedProvider &
+  Pick<AliasPick, "leftPlan"> & { model: string }
+
+/** Tell the user, once a day, of a call their alias bills to a key instead of a plan. */
+export function announceBackgroundBilling({ leftPlan, providerId }: BackgroundConnection): void {
+  if (leftPlan) announceBillingStart(leftPlan, providerId)
+}
 
 export type BackgroundConnectionResult =
   | BackgroundConnection
@@ -369,13 +376,14 @@ export function resolveBackgroundConnection(
       providerId,
     }
   }
-  return { ...resolution, model: modelId }
+  return { ...resolution, model: modelId, ...(pick.leftPlan ? { leftPlan: pick.leftPlan } : {}) }
 }
 
 /** {@link resolveBackgroundConnection} as an AI SDK model; throws when refused. */
 export async function openBackgroundLanguageModel(request: BackgroundConnectionRequest) {
   const connection = resolveBackgroundConnection(request)
   if (connection.kind === "refused") throw new BackgroundModelUnavailableError(connection)
+  announceBackgroundBilling(connection)
   const { createFeatureProviderModel } = await import("@/lib/ai/provider-consumption")
   return {
     model: createFeatureProviderModel(connection, {

@@ -15,8 +15,18 @@ jest.mock("@/lib/host-secrets/remote-host-keys", () => {
   }
 })
 
+const mockBilling = jest.fn()
+jest.mock("@/lib/ai/routing/route-notices", () => ({
+  announceBillingStart: (...args: unknown[]) => mockBilling(...args),
+}))
+
+import {
+  resetProviderRoutingRuntimeAdaptersForTesting,
+  setProviderRoutingRuntimeAdapters,
+} from "@cognia/provider-routing/runtime-adapters"
 import {
   cheapestModelOf,
+  openBackgroundLanguageModel,
   pickBackgroundModel,
   resolveBackgroundConnection,
 } from "./background-model"
@@ -569,6 +579,59 @@ describe("resolveBackgroundConnection", () => {
       providerId: "openai",
     })
     expect(connect(settings)).toMatchObject({ kind: "refused" })
+  })
+
+  describe("on a plan that cannot answer", () => {
+    // `groq` stands for the plan and its breaker is open.
+    beforeEach(() => {
+      mockBilling.mockClear()
+      setProviderRoutingRuntimeAdapters({
+        getCredential: (id) => ({ plan: id === "groq", refused: false }),
+        getDeploymentCircuitBreakerState: (key) => (key.startsWith("groq") ? "open" : "closed"),
+      })
+    })
+    afterEach(() => resetProviderRoutingRuntimeAdaptersForTesting())
+
+    const onAlias = (isDefault = false) => ({
+      settings: settingsOf({
+        providerSettings: {
+          anthropic: { enabled: false },
+          groq: { enabled: true, apiKey: "FAKE-PLAN" },
+          openai: { enabled: true, apiKey: "sk-openai" },
+        },
+        modelMappings: [
+          {
+            ...mapping(
+              "mine",
+              { providerId: "groq", modelId: "llama" },
+              { providerId: "openai", modelId: "gpt-4o" }
+            ),
+            isDefault,
+          },
+        ],
+      }),
+      featureId: "t",
+      session: sessionOf({ model: "mine" }),
+    })
+
+    it("tells the user when the call goes to the key of their alias, not before", async () => {
+      expect(resolveBackgroundConnection(onAlias())).toMatchObject({
+        providerId: "openai",
+        leftPlan: "groq",
+      })
+      expect(mockBilling).not.toHaveBeenCalled()
+      await expect(openBackgroundLanguageModel(onAlias())).resolves.toMatchObject({
+        providerId: "openai",
+      })
+      expect(mockBilling.mock.calls).toEqual([["groq", "openai"]])
+    })
+
+    it("does not run on Cognia's own tier, and says nothing of a bill", async () => {
+      await expect(openBackgroundLanguageModel(onAlias(true))).rejects.toThrow(
+        "None of the configured models"
+      )
+      expect(mockBilling).not.toHaveBeenCalled()
+    })
   })
 
   it("says which reason stopped the call", () => {

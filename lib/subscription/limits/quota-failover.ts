@@ -77,7 +77,7 @@ export async function runQuotaFailover(input: QuotaFailoverInput): Promise<Failo
     breaker: input.deps?.breaker,
     now: input.deps?.now ?? (() => input.now),
     random: input.deps?.random,
-    onSwitched: input.deps?.onSwitched ?? (() => notifySubscriptionChanged()),
+    onSwitched: input.deps?.onSwitched ?? (() => notifySubscriptionChanged(input.provider)),
   }
 
   try {

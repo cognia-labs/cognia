@@ -29,7 +29,7 @@ import {
 
 import { ledgeredGenerationSeam } from "@/lib/ai/ledgered-generation-seam"
 import { createFeatureProviderModel } from "@/lib/ai/provider-consumption"
-import { resolveBackgroundConnection } from "@/lib/ai/background-model"
+import { announceBackgroundBilling, resolveBackgroundConnection } from "@/lib/ai/background-model"
 import { browserDirectHeaders, getStreamingFetch } from "@/lib/runtime/streaming-fetch"
 import { searchWithAppSettings } from "./configured-search"
 import { hasNoLeakingPii, redactText } from "@cognia/redact"
@@ -110,6 +110,7 @@ export async function runStandaloneSearchAnswer(
           featureId: STANDALONE_SEARCH_ANSWER_FEATURE,
         })
         if (connection.kind === "refused") return null
+        announceBackgroundBilling(connection)
         resolvedProviderId = connection.providerId
         return createFeatureProviderModel(connection, {
           fetch: getStreamingFetch(),

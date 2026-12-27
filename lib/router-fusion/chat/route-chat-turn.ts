@@ -335,6 +335,8 @@ export function routeRequestFor(
     dataClass: DataClass
     /** The deployments being chosen between, judged by their readiness and breakers. */
     refs: DeploymentRef[]
+    /** The ones judged as if they were up. */
+    assumedUp?: readonly DeploymentRef[]
     requestedActionId?: string
     solverOverride?: string
     routingPolicy?: RoutingRequest["dataPolicy"]
@@ -345,6 +347,7 @@ export function routeRequestFor(
   const { settings } = host
   const health: Record<string, DeploymentHealth> = {}
   for (const ref of input.refs) health[deploymentIdOf(ref)] = healthOf(host, ref)
+  for (const ref of input.assumedUp ?? []) health[deploymentIdOf(ref)] = "healthy"
   return {
     runId: input.runId,
     decisionId: input.decisionId,
@@ -505,7 +508,7 @@ export async function selectChatDeployment(
     try {
       plan = await host.planRoute({ ...baseRequest, selection: input.selection })
     } catch (error) {
-      if (!(error instanceof RoutingNoCandidatesError)) throw error
+      if (!(error instanceof RoutingNoCandidatesError) || error.keptPlan) throw error
       const target =
         input.selection.kind === "alias"
           ? `alias:${input.selection.alias}`
@@ -539,6 +542,8 @@ export async function selectChatDeployment(
   const aliasPlans: Record<string, RoutingPlan> = {}
   const aliasRefs: Record<string, DeploymentRef[]> = {}
   const reasons: string[] = []
+  /** Tiers that stay on a plan that cannot answer, by the plan's deployment. */
+  const keptPlans = new Map<string, { alias: string; error: RoutingNoCandidatesError }>()
   for (const alias of directAliases) {
     try {
       const plan = await host.planRoute({
@@ -550,6 +555,7 @@ export async function selectChatDeployment(
     } catch (error) {
       if (!(error instanceof RoutingNoCandidatesError)) throw error
       reasons.push(`NO_CANDIDATES:alias:${alias}`)
+      if (error.keptPlan) keptPlans.set(deploymentIdOf(error.keptPlan), { alias, error })
     }
   }
   const refs = Object.values(aliasRefs).flat()
@@ -610,9 +616,12 @@ export async function selectChatDeployment(
       return { ...refusal, reasons: [...reasons, ...causes.values()] }
     }
   }
+  // A tier that stays on its plan takes part, so that the turn it would have
+  // answered is not billed to another tier's key.
+  const kept = [...keptPlans.values()].map(({ alias, error }) => ({ alias, ref: error.keptPlan! }))
   const registry = buildFusionRegistry({
-    deployments: refs,
-    aliases: aliasRefs,
+    deployments: [...refs, ...kept.map(({ ref }) => ref)],
+    aliases: { ...aliasRefs, ...Object.fromEntries(kept.map(({ alias, ref }) => [alias, [ref]])) },
     // Billing is provisional here: a subscription-capable provider is assumed
     // to be on quota; the seal decides from the account actually used. A
     // direct chat run is always one of Cognia's own loop.
@@ -659,6 +668,7 @@ export async function selectChatDeployment(
         hasImages: input.hasImages,
         dataClass,
         refs,
+        assumedUp: kept.map(({ ref }) => ref),
         routingPolicy: input.routingRequest.dataPolicy,
         ...(classification ? { classifierVersion: classification.classifierVersion } : {}),
       })
@@ -686,6 +696,10 @@ export async function selectChatDeployment(
     }
   }
   const ref = { providerId: solver.providerId, modelId: solver.modelRevision }
+  const onKeptPlan = keptPlans.get(deploymentIdOf(ref))
+  if (onKeptPlan && !refs.some((one) => deploymentIdOf(one) === deploymentIdOf(ref))) {
+    throw onKeptPlan.error
+  }
   const solverAlias = config.actions[result.selected.actionId].config.roles.solver
   const solverPlan = solverAlias ? aliasPlans[solverAlias] : undefined
   if (!solverPlan) {

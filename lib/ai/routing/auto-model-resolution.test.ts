@@ -7,7 +7,8 @@ import {
 import {
   cheapestTierModelOf,
   resolveAliasModel,
-  resolveAutoFallbackModel,
+  pickAliasModel,
+  resolveAutoModel,
   resolveRoleTierModel,
 } from "./auto-model-resolution"
 
@@ -217,6 +218,16 @@ describe("models Auto may not pick", () => {
     expect(resolveRoleTierModel({ role: "utility", appSettings: withRow({}) })).toEqual(large)
   })
 
+  it("leaves a provider that refused its key for the next one", () => {
+    setProviderRoutingRuntimeAdapters({
+      getCredential: (id) => ({ plan: false, refused: id === "openai" }),
+    })
+    const spare = { providerId: "groq", modelId: "llama" }
+    const appSettings = settings([mapping("fast", [small, spare])])
+    expect(resolveAliasModel("fast", appSettings)).toEqual(spare)
+    expect(resolveRoleTierModel({ role: "utility", appSettings })).toEqual(spare)
+  })
+
   it("keeps an entry's own price limit", () => {
     const capped = {
       ...settings([
@@ -255,15 +266,78 @@ describe("models Auto may not pick", () => {
   })
 })
 
-describe("resolveAutoFallbackModel", () => {
+describe("who pays for a background call", () => {
+  const plan = { providerId: "groq", modelId: "sub" }
+  const plan2 = { providerId: "deepseek", modelId: "sub2" }
+  const key = { providerId: "openai", modelId: "paid" }
+  const key2 = { providerId: "mistral", modelId: "paid2" }
+  const down = (...open: Array<typeof plan>) =>
+    setProviderRoutingRuntimeAdapters({
+      getCredential: (id) => ({ plan: id === "groq" || id === "deepseek", refused: false }),
+      getDeploymentCircuitBreakerState: (deployment) =>
+        open.some((entry) => deployment === `${entry.providerId}::${entry.modelId}`)
+          ? "open"
+          : "closed",
+    })
+  const tiers = (entries: Array<typeof plan>, isDefault = false) =>
+    ({
+      ...settings([{ ...mapping("fast", entries), isDefault }]),
+      providerSettings: { anthropic: { enabled: false } },
+    }) as unknown as AppSettings
+  const auto = (appSettings: AppSettings) => resolveAutoModel({ role: "utility", appSettings })
+
+  it("keeps Auto and Cognia's own tiers on a plan that cannot answer", () => {
+    down(plan)
+    expect(auto(tiers([plan, key]))).toBeUndefined()
+    expect(resolveAliasModel("fast", tiers([plan, key], true))).toBeUndefined()
+    expect(auto(tiers([plan, key, plan2]))).toEqual(plan2)
+    // What Auto starts on is a key here.
+    down(key, plan)
+    expect(auto(tiers([key, plan, key2]))).toEqual(key2)
+  })
+
+  it("does not let Auto's fallback bill a key either", () => {
+    down(plan)
+    const withFallback = (entries: Array<typeof plan>) =>
+      ({
+        ...settings([mapping("fast", entries), mapping("spare", [key])]),
+        autoRouting: { enabled: true, fallbackTier: "spare" },
+        providerSettings: { anthropic: { enabled: false } },
+      }) as unknown as AppSettings
+    expect(auto(withFallback([plan]))).toBeUndefined()
+    expect(auto(withFallback([]))).toEqual(key)
+  })
+
+  it("lets the user's own alias go on, and names the plan it left", () => {
+    down(plan)
+    expect(pickAliasModel("fast", tiers([plan, key]))).toEqual({ pair: key, leftPlan: "groq" })
+    down()
+    expect(pickAliasModel("fast", tiers([plan, key]))).toEqual({ pair: plan })
+    expect(pickAliasModel("fast", tiers([key, plan]))).toEqual({ pair: key })
+  })
+})
+
+describe("the fallback the user configured for Auto", () => {
+  // The one model is kept out of Auto, so nothing else is left to pick.
   const fallback = (row: Record<string, unknown>, autoRouting: Record<string, unknown> = {}) =>
-    resolveAutoFallbackModel({
-      defaultProvider: "openai",
-      defaultModel: "gpt-4o",
-      autoRouting: { enabled: true, ...autoRouting },
-      modelMappings: [mapping("spare", [{ providerId: "groq", modelId: "llama" }])],
-      providerSettings: { openai: { enabled: true, ...row } },
-    } as unknown as AppSettings)
+    resolveAutoModel({
+      role: "utility",
+      appSettings: {
+        defaultProvider: "openai",
+        defaultModel: "gpt-4o",
+        autoRouting: { enabled: true, ...autoRouting },
+        modelMappings: [mapping("spare", [{ providerId: "groq", modelId: "llama" }])],
+        providerSettings: {
+          anthropic: { enabled: false },
+          openai: {
+            enabled: true,
+            enabledModels: ["gpt-4o"],
+            autoExcludedModels: ["gpt-4o"],
+            ...row,
+          },
+        },
+      } as unknown as AppSettings,
+    })
 
   it("is the tier the user chose, then the app default", () => {
     expect(fallback({}, { fallbackTier: "spare" })).toEqual({
@@ -274,7 +348,9 @@ describe("resolveAutoFallbackModel", () => {
   })
 
   it("is nothing when the app default is turned off, failing or ruled out", () => {
-    expect(fallback({ enabledModels: ["gpt-4o-mini"] })).toBeUndefined()
+    expect(
+      fallback({ enabledModels: ["gpt-4o-mini"], autoExcludedModels: ["gpt-4o-mini"] })
+    ).toBeUndefined()
     expect(fallback({}, { excludedProviders: ["openai"] })).toBeUndefined()
     setProviderRoutingRuntimeAdapters({ getDeploymentCircuitBreakerState: () => "open" })
     expect(fallback({})).toBeUndefined()

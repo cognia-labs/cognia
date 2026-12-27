@@ -33,7 +33,7 @@ import {
   claudeCodeServesNatively,
   defaultEngineForProvider,
 } from "@/lib/ai/agent/runtime-catalog/types"
-import { getProviderSignIns } from "@/lib/ai/provider-availability"
+import { getProviderSignIns, seesSignIns } from "@/lib/ai/provider-availability"
 import { ccswitchApiKeyEnv } from "@/lib/ai/providers/ccswitch-relay-env"
 import { isNamedAccount } from "@/lib/ai/providers/provider-attempt-options"
 import { dispatchHostDiagnostic } from "@/lib/diagnostics/bus"
@@ -42,6 +42,7 @@ import { hasOwnKey } from "@/lib/host-secrets/remote-host-keys"
 import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
 import { useSettingsStore } from "@/stores/settings"
 import { useRefusedSignInStore } from "@/stores/settings/refused-sign-in-store"
+import type { GatewayRequestOutcome } from "@/types/gateway"
 
 /** The settings a credential is chosen from. */
 export type CredentialSettings = ProviderModelSources &
@@ -63,12 +64,21 @@ export interface CredentialTurn {
 /** An account, or a key only the host knows. */
 const SIGN_IN = "sign-in"
 
+/**
+ * How long a refused sign-in is left alone where nobody says that it was renewed:
+ * on a device whose Host holds the account.
+ */
+const UNSEEN_REFUSAL_MS = 15 * 60_000
+
 /** What a refusal is kept under. A sign-in's ends when the address it goes to changes. */
 function refusalOf(
   from: typeof SIGN_IN | { heldKey: string },
   row: ReturnType<typeof rowOf>
 ): string {
-  return from === SIGN_IN ? `${SIGN_IN}:${buildProviderVerificationFingerprint(row)}` : from.heldKey
+  if (from !== SIGN_IN) return from.heldKey
+  // Another default model signs in the same way.
+  const address = row && { ...row, defaultModel: undefined }
+  return `${SIGN_IN}:${buildProviderVerificationFingerprint(address)}`
 }
 
 interface CredentialSource {
@@ -162,7 +172,12 @@ export function credentialState(
   const row = rowOf(settings, providerId)
   if (from === "saved-key") return { plan, refused: hasOnlyRefusedKeys(row) }
   const kept = useRefusedSignInStore.getState().refused[providerId]
-  return { plan, refused: kept !== undefined && kept === refusalOf(from, row) }
+  return {
+    plan,
+    refused:
+      kept?.credential === refusalOf(from, row) &&
+      (seesSignIns() || Date.now() - kept.at < UNSEEN_REFUSAL_MS),
+  }
 }
 
 // ---- What a provider said about a credential ---------------------------------
@@ -187,22 +202,30 @@ export function credentialOfSend({
       ? env?.CLAUDE_CODE_OAUTH_TOKEN?.trim()
         ? undefined
         : env?.ANTHROPIC_API_KEY?.trim()
-      : providerCredentials?.plan
+      : providerCredentials?.account
         ? undefined
         : providerCredentials?.apiKey?.trim()
   return key ? { key } : {}
 }
 
-/** The one saved key every gateway request to this provider carries, if that is what it uses. */
-export function singleSavedKey(
+/**
+ * The saved key a gateway request was sent with, when it is still the one saved.
+ * The gateway tells no more of a key than its last characters
+ * (`cooldown::key_fingerprint`), and rests the keys of a pool and each account
+ * by itself.
+ */
+export function savedGatewayKey(
   settings: CredentialSettings | null | undefined,
-  providerId: string
+  {
+    providerId,
+    keyFingerprint,
+    subscriptionAccountId,
+  }: Pick<GatewayRequestOutcome, "providerId" | "keyFingerprint" | "subscriptionAccountId">
 ): string | undefined {
-  if (!settings || credentialSource(settings, providerId, GATEWAY_TURN).from !== "saved-key") {
-    return undefined
-  }
-  const row = rowOf(settings, providerId)
-  return row?.apiKeyRotationEnabled ? undefined : getActiveCredential(row) || undefined
+  const row = settings ? rowOf(settings, providerId) : undefined
+  if (subscriptionAccountId || !hasOwnKey(row) || row?.apiKeyRotationEnabled) return undefined
+  const key = getActiveCredential(row)
+  return key && keyFingerprint === `…${key.length > 4 ? key.slice(-4) : ""}` ? key : undefined
 }
 
 /**
@@ -230,11 +253,13 @@ export async function recordCredentialVerdict(
     }
     await (custom ? updateCustomProvider : setProviderConfig)(providerId, patch)
   } else {
-    const { refused, refuse, forget } = useRefusedSignInStore.getState()
     const heldHere = [ccswitchApiKeyEnv(settings)?.ANTHROPIC_API_KEY, hostProviderKey(providerId)]
-    const credential = refusalOf(key && heldHere.includes(key) ? { heldKey: key } : SIGN_IN, saved)
-    changed = verdict.refused !== (refused[providerId] === credential)
-    if (changed && verdict.refused) refuse(providerId, credential)
+    // The key was replaced or removed while the request was out.
+    if (key && !heldHere.includes(key)) return
+    const { refused, refuse, forget } = useRefusedSignInStore.getState()
+    const credential = refusalOf(key ? { heldKey: key } : SIGN_IN, saved)
+    changed = verdict.refused !== (refused[providerId]?.credential === credential)
+    if (verdict.refused) refuse(providerId, credential)
     else if (changed) forget(providerId)
   }
   if (!changed) return

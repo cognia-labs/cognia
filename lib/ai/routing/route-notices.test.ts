@@ -16,6 +16,7 @@ import {
   announceBillingStart,
   announceKeptPlan,
   announcePlan,
+  announceRefusedChoice,
 } from "./route-notices"
 
 const selected = { providerId: "openai", modelId: "m" } as RoutingPlan["selected"]
@@ -56,4 +57,12 @@ it("says of a plan only what changes the bill or needs the user", () => {
 
   announcePlan({ selected, passedOver: { ...passedOver, reasonCode: "credential-refused" } })
   expect(mockRefused).toHaveBeenCalledWith("codex")
+})
+
+it("tells of a refused choice alone while nothing was sent", () => {
+  announceRefusedChoice({
+    passedOver: { ...passedOver, reasonCode: "credential-refused", startsBilling: true },
+  })
+  expect(mockRefused).toHaveBeenCalledWith("codex")
+  expect(mockDispatch).not.toHaveBeenCalled()
 })

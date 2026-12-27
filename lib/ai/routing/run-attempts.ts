@@ -20,6 +20,7 @@ import {
   type RoutingAttemptPolicy,
 } from "@cognia/provider-routing/routing-attempt-controller"
 import type { RouteCandidate, RoutingPlan } from "@cognia/provider-types/auto-router"
+import type { ModelMappingEntry } from "@cognia/provider-types/model-mapping"
 
 import type {
   CaptureStreamEvent,
@@ -34,7 +35,7 @@ import type { UsedCredential } from "@/lib/ai/routing/provider-credential"
 import {
   announceBillingStart,
   announceKeptPlan,
-  announcePlan,
+  announceRefusedChoice,
 } from "@/lib/ai/routing/route-notices"
 import {
   beginProviderAttempt,
@@ -106,7 +107,7 @@ export async function runRoutedAttempts<T>({
   }
   let candidate = controller.begin()
   if (!candidate) throw new Error("No model is available for this request.")
-  announcePlan(plan, sessionId)
+  announceRefusedChoice(plan)
   if (spanId) {
     recordEvent(spanId, {
       name: "routing.plan",
@@ -116,10 +117,10 @@ export async function runRoutedAttempts<T>({
   }
   let providerError: unknown
   let reason: FallbackReason | undefined
-  let lastAsked: RouteCandidate | undefined
-  /** Tells of a key that takes over from a plan once it is really asked. */
+  let lastAsked: ModelMappingEntry = plan.passedOver ?? plan.selected
+  /** Tells of a key that takes over from the plan the route starts on, once it is really asked. */
   const wasAsked = (asked: RouteCandidate) => {
-    if (lastAsked && lastAsked !== asked && policy.startsBilling?.(asked, lastAsked)) {
+    if (policy.startsBilling?.(asked, lastAsked)) {
       announceBillingStart(lastAsked.providerId, asked.providerId, sessionId)
     }
     lastAsked = asked
@@ -160,7 +161,9 @@ export async function runRoutedAttempts<T>({
           : failure.kind === "unsent"
             ? controller.skip()
             : controller.end()
-      if (!next && policy.keptOnPlan?.()) announceKeptPlan(providerId, sessionId)
+      if (!next && failure.kind !== "ended" && policy.keptOnPlan?.()) {
+        announceKeptPlan(providerId, sessionId)
+      }
       if (!next || (mayContinue && !(await mayContinue()))) {
         // A candidate that could not be asked says less than the provider that failed.
         throw failure.kind === "unsent" ? (providerError ?? error) : error

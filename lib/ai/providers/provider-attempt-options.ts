@@ -394,6 +394,7 @@ export async function resolveSubscriptionProviderCredential(
   protocol?: string
   apiFlavor?: "chat" | "responses"
   plan?: true
+  account: true
 } | null> {
   const definition = getSubscriptionProvider(providerId, appSettings.customProviders)
   const accountProvider = definition?.id
@@ -436,6 +437,7 @@ export async function resolveSubscriptionProviderCredential(
       : {}),
     ...(Object.keys(headers).length ? { headers } : {}),
     ...(definition?.billingMode === "subscription" ? { plan: true as const } : {}),
+    account: true,
   }
 }
 
@@ -594,6 +596,7 @@ export async function resolveProviderAttemptOptions(
         if (vaultCredential.headers) providerCredentials.headers = vaultCredential.headers
         else delete providerCredentials.headers
         if (vaultCredential.plan) providerCredentials.plan = true
+        providerCredentials.account = true
       }
     }
 

@@ -49,17 +49,21 @@ export function announceKeptPlan(planProviderId: string, sessionId?: string): vo
   )
 }
 
-/** Whatever the plan of a turn passed over that the user should know of. */
-export function announcePlan(
-  { passedOver, selected }: Pick<RoutingPlan, "passedOver" | "selected">,
-  sessionId?: string
-): void {
-  if (!passedOver) return
-  if (passedOver.reasonCode === "credential-refused") {
+/** The plan of a turn passed over a provider for the credential it refused. */
+export function announceRefusedChoice({ passedOver }: Pick<RoutingPlan, "passedOver">): void {
+  if (passedOver?.reasonCode === "credential-refused") {
     announceRefusedCredential(passedOver.providerId)
   }
-  if (passedOver.startsBilling) {
-    announceBillingStart(passedOver.providerId, selected.providerId, sessionId)
+}
+
+/** What the plan of a turn passed over, once its first request was sent. */
+export function announcePlan(
+  plan: Pick<RoutingPlan, "passedOver" | "selected">,
+  sessionId?: string
+): void {
+  announceRefusedChoice(plan)
+  if (plan.passedOver?.startsBilling) {
+    announceBillingStart(plan.passedOver.providerId, plan.selected.providerId, sessionId)
   }
 }
 

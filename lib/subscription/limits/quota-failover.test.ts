@@ -5,7 +5,7 @@ jest.mock("@/stores/settings", () => ({
 
 const notifyMock = jest.fn()
 jest.mock("@/lib/subscription/core/subscription-events", () => ({
-  notifySubscriptionChanged: () => notifyMock(),
+  notifySubscriptionChanged: (provider?: string) => notifyMock(provider),
 }))
 
 jest.mock("@/lib/subscription/core/transport", () => ({
@@ -110,7 +110,8 @@ describe("runQuotaFailover", () => {
       // onSwitched is left at its default so the real notifier runs.
       deps: { ...d.partial, onSwitched: undefined },
     })
-    expect(notifyMock).toHaveBeenCalledTimes(1)
+    // Only this provider's sign-in changed.
+    expect(notifyMock.mock.calls).toEqual([["anthropic"]])
   })
 
   it("does nothing for a transient throttle", async () => {

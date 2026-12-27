@@ -326,6 +326,7 @@ describe("resolveProviderAttemptOptions", () => {
       apiKey: "FAKE-ACCOUNT",
       baseURL: "https://api.commandcode.ai/provider/v1",
       protocol: "openai",
+      account: true,
     })
 
     mockResolveCommandcodeVaultCredential.mockResolvedValue({

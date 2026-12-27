@@ -27,6 +27,15 @@ jest.mock("@/lib/router-fusion/gate/utility-ledger", () => {
   }
 })
 
+const mockBilling = jest.fn()
+jest.mock("@/lib/ai/routing/route-notices", () => ({
+  announceBillingStart: (...args: unknown[]) => mockBilling(...args),
+}))
+
+import {
+  resetProviderRoutingRuntimeAdaptersForTesting,
+  setProviderRoutingRuntimeAdapters,
+} from "@cognia/provider-routing/runtime-adapters"
 import { backgroundCallRefusal, buildRendererLlmClient } from "./renderer-llm-client"
 import type { AppSettings, ChatSession } from "@cognia/agent-config-types"
 import { externalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
@@ -69,6 +78,46 @@ describe("buildRendererLlmClient", () => {
         featureId: "conversation-title",
       })
       expect(client).toBe(built)
+    }
+  })
+
+  it("tells of a call an alias bills to a key once a client is built, not when asked why none is", () => {
+    // `groq` stands for a plan whose breaker is open.
+    setProviderRoutingRuntimeAdapters({
+      getCredential: (id) => ({ plan: id === "groq", refused: false }),
+      getDeploymentCircuitBreakerState: (key) => (key.startsWith("groq") ? "open" : "closed"),
+    })
+    try {
+      const args = {
+        session: makeSession({ model: "mine" }),
+        appSettings: makeSettings({
+          providerSettings: {
+            groq: { enabled: true, apiKey: "FAKE-PLAN" },
+            anthropic: { enabled: true, apiKey: "sk-test" },
+          },
+          modelMappings: [
+            {
+              id: "m",
+              alias: "mine",
+              providers: [
+                { providerId: "groq", modelId: "llama" },
+                { providerId: "anthropic", modelId: "claude-sonnet-4-6" },
+              ],
+              distribution: "priority",
+              enabled: true,
+              createdAt: 1,
+              updatedAt: 1,
+            },
+          ],
+        }),
+        featureId: "conversation-title",
+      }
+      expect(backgroundCallRefusal(args)).toBeNull()
+      expect(mockBilling).not.toHaveBeenCalled()
+      expect(buildRendererLlmClient(args)).not.toBeNull()
+      expect(mockBilling.mock.calls).toEqual([["groq", "anthropic"]])
+    } finally {
+      resetProviderRoutingRuntimeAdaptersForTesting()
     }
   })
 

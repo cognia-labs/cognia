@@ -71,6 +71,8 @@ function makeHost(
     auto?: Ref[]
     autoTiers?: Record<string, Ref[]>
     open?: string[]
+    /** Tiers that start on a plan that cannot answer, and stay on it. */
+    held?: Record<string, Ref>
     current?: AppSettings | undefined
   } = {}
 ) {
@@ -117,6 +119,14 @@ function makeHost(
         return planFor([{ providerId: selection.providerId, modelId: selection.modelId }], request)
       }
       if (selection.kind === "alias") {
+        const held = options.held?.[selection.alias]
+        if (held) {
+          throw new RoutingNoCandidatesError(
+            selection.alias,
+            [{ reasonCode: "keeps-plan", count: 1 }],
+            { ...held, reasonCode: "circuit-open" }
+          )
+        }
         const refs = aliases[selection.alias]
         if (!refs?.length) throw new RoutingNoCandidatesError(selection.alias)
         return planFor(refs, request)
@@ -237,6 +247,34 @@ describe("selectChatDeployment", () => {
       "direct_economy:RULE_NOT_MATCHED",
     ])
     expect(outcome.decision?.selected_action_id).toBeNull()
+  })
+
+  describe("when a tier stays on a plan that cannot answer", () => {
+    const economy = { approvedRuleRows: ["economy_simple" as const] }
+    const simple = selectionInput({ promptText: "Translate this to French: hello" })
+    const held = { fast: CODEX }
+    const open = ["codex::gpt-6.1-sol"]
+
+    it("bills no other tier's key for the turn that tier would answer", async () => {
+      const { host } = makeHost({ settings: economy, held, open })
+      await expect(selectChatDeployment(host, simple)).rejects.toMatchObject({
+        alias: "fast",
+        keptPlan: CODEX,
+      })
+    })
+
+    it("answers the turns of the other tiers as before", async () => {
+      const { host } = makeHost({ held, open })
+      const outcome = await selected(host, simple)
+      expect(outcome).toMatchObject({ ...GPT, actionId: "direct_baseline" })
+      expect(outcome.aliasRefs).toEqual({ powerful: [GPT, GPT_BACKUP] })
+    })
+
+    it("says why a tier the user named does not run", async () => {
+      const { host } = makeHost({ held, open })
+      const input = selectionInput({ selection: { kind: "alias", alias: "fast" } })
+      await expect(selectChatDeployment(host, input)).rejects.toMatchObject({ keptPlan: CODEX })
+    })
   })
 
   describe("when no tier can run", () => {

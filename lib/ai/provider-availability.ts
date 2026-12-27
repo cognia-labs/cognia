@@ -96,11 +96,15 @@ function canAsk(): boolean {
   return isTauri() || isHeadlessHost()
 }
 
+/** Whether this device learns of a new sign-in. A paired one runs on the accounts of its Host. */
+export function seesSignIns(): boolean {
+  return canAsk() || isStandaloneChatMode()
+}
+
 /** Answers known now. Reading them never asks. */
 export function getProviderSignIns(): ProviderSignIns {
   if (canAsk()) return answers
-  // A paired device's turns run on its Host, whose accounts it cannot see.
-  return isStandaloneChatMode() ? NO_SIGN_INS : NOT_ASKED
+  return seesSignIns() ? NO_SIGN_INS : NOT_ASKED
 }
 
 /**
