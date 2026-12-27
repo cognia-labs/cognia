@@ -10,7 +10,9 @@
  * Every generated manifest is guaranteed to round-trip through
  * {@link parseSiteHostingManifest}; the suite asserts that for each kind.
  */
-import type { SiteHostingManifest } from "./manifest"
+import type { SiteAssetNotFoundHandling } from "@cognia/plugin-contract/types/sites"
+
+import { SITE_ASSETS_BINDING, type SiteHostingManifest } from "./manifest"
 
 export type SiteProjectKind =
   "next" | "astro" | "sveltekit" | "remix" | "vite" | "static" | "node" | "unknown"
@@ -82,9 +84,9 @@ export interface SiteScaffoldOptions {
 /**
  * The generated Worker entry.
  *
- * `wrangler versions upload <entry> --assets <dir>` (see
- * `lib/sites/cloudflare/version-uploader.ts`) creates the `ASSETS` binding from
- * the built output, so the entry only has to hand requests to it. We always
+ * Upload binds the built output under {@link SITE_ASSETS_BINDING} (see
+ * `CloudflareSitesService.uploadVersion`), so the entry only has to hand
+ * requests to it. We always
  * generate this rather than guessing a framework's Worker output path: this is
  * the one entry file we can guarantee exists, because we write it.
  */
@@ -93,13 +95,12 @@ export const SITE_WORKER_ENTRY_PATH = ".cognia/worker.js"
 export const SITE_WORKER_ENTRY_SOURCE = `/**
  * Cognia Sites — generated static-asset Worker.
  *
- * Cognia uploads this file with \`wrangler versions upload --assets <dir>\`,
- * which binds the built output to \`env.ASSETS\`. Add your own routing above
+ * Cognia binds the built output to \`env.${SITE_ASSETS_BINDING}\`. Add your own routing above
  * the fallback if the Site needs server-side behaviour.
  */
 export default {
   async fetch(request, env) {
-    return env.ASSETS.fetch(request)
+    return env.${SITE_ASSETS_BINDING}.fetch(request)
   },
 }
 `
@@ -114,6 +115,18 @@ const OUTPUT_DIR: Record<SiteProjectKind, string> = {
   static: "dist",
   node: "dist",
   unknown: "dist",
+}
+
+/**
+ * What a path that is not a file gets, per framework. Apps that route in the
+ * browser need `index.html` back for a deep link; the static generators write a
+ * `404.html` of their own. The rest keep a plain 404.
+ */
+const NOT_FOUND: Partial<Record<SiteProjectKind, SiteAssetNotFoundHandling>> = {
+  next: "404-page",
+  astro: "404-page",
+  remix: "single-page-application",
+  vite: "single-page-application",
 }
 
 /** Dev-server origin per framework. Must be localhost — the parser enforces it. */
@@ -151,6 +164,12 @@ const LOCKFILE_MANAGER: ReadonlyArray<[string, SitePackageManager]> = [
   ["bun.lock", "bun"],
   ["yarn.lock", "yarn"],
   ["package-lock.json", "npm"],
+]
+
+/** Every lockfile a build may be recorded with. A Rust Worker has only the last. */
+export const SITE_LOCKFILES: readonly string[] = [
+  ...LOCKFILE_MANAGER.map(([name]) => name),
+  "Cargo.lock",
 ]
 
 function dependencyNames(packageJson: string | undefined): Set<string> {
@@ -226,6 +245,7 @@ export function scaffoldSiteHostingManifest(
     cloudflare: {
       compatibilityDate,
       compatibilityFlags: [],
+      ...(NOT_FOUND[kind] ? { notFoundHandling: NOT_FOUND[kind] } : {}),
       bindings: [],
     },
   }

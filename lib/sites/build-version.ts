@@ -1,81 +1,64 @@
 import { nanoid } from "nanoid"
 
-import { canonicalStringify } from "@/lib/data/migrate"
 import {
   appendSiteBuildPhaseEvent,
-  claimSiteOperation,
   completeSiteOperation,
   completeSiteVersion,
-  createSiteVersionDraft,
   failSiteOperation,
-  failSiteVersion,
   getSiteEnvironmentRevision,
   getSiteProject,
   putSiteArtifact,
   putSiteBuildLog,
-  queueSiteOperation,
+  startSiteOperation,
 } from "@/lib/db/sites"
-import { exists, readBinaryFile, readTextFile } from "@/lib/file/file-operations"
-import { sha256Bytes } from "@/lib/utils/hash"
-import { sha256Hex } from "@/lib/share/hash"
-import { packageSiteArtifact, type SiteArtifactFile } from "./artifact-package"
+import { mapBounded } from "@/lib/utils/map-bounded"
+import {
+  packageSiteArtifact,
+  type PackagedSiteArtifact,
+  type SiteArtifactFile,
+} from "./artifact-package"
 import { buildLogRowFrom, buildPhaseMessage } from "./build-log"
+import { resolveSiteBuildSource } from "./build-source"
 import { assertSiteAuthoringCapability } from "./authoring-policy"
 import { runConfinedSiteBuild, type ConfinedSiteBuildResult } from "./confined-build"
-import { parseSiteHostingManifest, type SiteHostingManifest } from "./manifest"
-import { resolveSiteManifestPath, resolveSiteSourceDir } from "./manifest-file"
+import { parseSiteHostingManifest } from "./manifest"
+import { SITE_MANIFEST_RELATIVE_PATH } from "./manifest-file"
+import {
+  openSiteSource,
+  siteSourceDir,
+  siteSourcePath,
+  type OpenSiteSource,
+  type SiteSourceFiles,
+} from "./source-files"
 import { measureSiteToolchain } from "./toolchain"
+import { assertSelfContainedWorker } from "./worker-entry"
 import type {
   SiteBuildPhase,
+  SiteBuildSnapshot,
   SiteProjectRow,
-  SiteSourceSnapshot,
   SiteVersionRow,
 } from "@cognia/plugin-contract/types/sites"
-import type { GitCommit, GitStatus } from "@cognia/plugin-contract/types/git/index"
 
-interface LocalEntry {
-  name: string
-  isFile: boolean
-  isDirectory: boolean
-  isSymlink: boolean
-}
+const CONCURRENT_READS = 8
 
 interface BuildVersionDeps {
   now: () => number
   newId: (prefix: string) => string
   leaseOwner: string
-  join: (...parts: string[]) => Promise<string>
-  readText: typeof readTextFile
-  readBytes: typeof readBinaryFile
-  pathExists: typeof exists
-  readDir: (path: string) => Promise<LocalEntry[]>
-  gitSnapshot: (repoPath: string) => Promise<{ commit: GitCommit | undefined; status: GitStatus }>
+  openSource: OpenSiteSource
+  resolveSource: typeof resolveSiteBuildSource
   runBuild: typeof runConfinedSiteBuild
   /** Asks the sandbox for each tool's version, through {@link runBuild}. */
   measureToolchain: typeof measureSiteToolchain
   getSite: typeof getSiteProject
   getEnvironment: typeof getSiteEnvironmentRevision
-  createDraft: typeof createSiteVersionDraft
-  queueOperation: typeof queueSiteOperation
-  claimOperation: typeof claimSiteOperation
+  startOperation: typeof startSiteOperation
   putArtifact: typeof putSiteArtifact
   completeVersion: typeof completeSiteVersion
   completeOperation: typeof completeSiteOperation
-  failVersion: typeof failSiteVersion
   failOperation: typeof failSiteOperation
   appendPhaseEvent: typeof appendSiteBuildPhaseEvent
   putBuildLog: typeof putSiteBuildLog
-}
-
-async function defaultGitSnapshot(
-  repoPath: string
-): Promise<{ commit: GitCommit | undefined; status: GitStatus }> {
-  const { invoke } = await import("@tauri-apps/api/core")
-  const [commits, status] = await Promise.all([
-    invoke<GitCommit[]>("git_log", { repoPath, maxCount: 1, skip: 0 }),
-    invoke<GitStatus>("git_status", { repoPath }),
-  ])
-  return { commit: commits[0], status }
 }
 
 function defaults(): BuildVersionDeps {
@@ -83,38 +66,24 @@ function defaults(): BuildVersionDeps {
     now: Date.now,
     newId: (prefix) => `${prefix}_${nanoid()}`,
     leaseOwner: `sites-build-${nanoid()}`,
-    join: async (...parts) => {
-      const path = await import("@tauri-apps/api/path")
-      return path.join(...parts)
-    },
-    readText: readTextFile,
-    readBytes: readBinaryFile,
-    pathExists: exists,
-    readDir: async (path) => {
-      const fs = await import("@tauri-apps/plugin-fs")
-      return (await fs.readDir(path)).map((entry) => ({
-        name: entry.name,
-        isFile: entry.isFile,
-        isDirectory: entry.isDirectory,
-        isSymlink: entry.isSymlink,
-      }))
-    },
-    gitSnapshot: defaultGitSnapshot,
+    openSource: openSiteSource,
+    resolveSource: resolveSiteBuildSource,
     runBuild: runConfinedSiteBuild,
     measureToolchain: measureSiteToolchain,
     getSite: getSiteProject,
     getEnvironment: getSiteEnvironmentRevision,
-    createDraft: createSiteVersionDraft,
-    queueOperation: queueSiteOperation,
-    claimOperation: claimSiteOperation,
+    startOperation: startSiteOperation,
     putArtifact: putSiteArtifact,
     completeVersion: completeSiteVersion,
     completeOperation: completeSiteOperation,
-    failVersion: failSiteVersion,
     failOperation: failSiteOperation,
     appendPhaseEvent: appendSiteBuildPhaseEvent,
     putBuildLog: putSiteBuildLog,
   }
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
 
 function failure(result: ConfinedSiteBuildResult, phase: string): Error | undefined {
@@ -125,98 +94,34 @@ function failure(result: ConfinedSiteBuildResult, phase: string): Error | undefi
   return undefined
 }
 
-async function collectTree(
-  root: string,
-  relative: string,
-  deps: Pick<BuildVersionDeps, "join" | "readDir" | "readBytes">
-): Promise<SiteArtifactFile[]> {
-  const absolute = await deps.join(root, ...relative.split("/"))
-  const entries = (await deps.readDir(absolute)).sort((left, right) =>
-    left.name.localeCompare(right.name)
-  )
-  const files: SiteArtifactFile[] = []
-  for (const entry of entries) {
-    if (entry.isSymlink) throw new Error(`Site build output cannot contain symlinks: ${entry.name}`)
-    const child = `${relative}/${entry.name}`
-    if (entry.isDirectory) files.push(...(await collectTree(root, child, deps)))
-    else if (entry.isFile) {
-      files.push({
-        path: child,
-        bytes: await deps.readBytes(await deps.join(root, ...child.split("/"))),
-      })
-    }
-  }
-  return files
-}
-
-export async function collectSiteBuildOutput(
-  input: { sourceDir: string; entry: string; assets?: string },
-  dependencies?: Partial<Pick<BuildVersionDeps, "join" | "readDir" | "readBytes">>
-): Promise<SiteArtifactFile[]> {
-  const base = defaults()
-  const deps = {
-    join: base.join,
-    readDir: base.readDir,
-    readBytes: base.readBytes,
-    ...dependencies,
-  }
-  const files: SiteArtifactFile[] = [
-    {
-      path: input.entry,
-      bytes: await deps.readBytes(await deps.join(input.sourceDir, ...input.entry.split("/"))),
-    },
-  ]
-  if (input.assets) files.push(...(await collectTree(input.sourceDir, input.assets, deps)))
-  return [...new Map(files.map((file) => [file.path, file])).values()]
-}
-
 /**
- * The provenance a build would record, without starting one.
- *
- * Extracted so `findIdenticalReadyVersion` can be asked "has this exact input
- * already been built" before spending minutes finding out. Exported for that
- * preflight, not only for the test.
+ * The Worker entry and everything under the assets folder, with paths relative
+ * to the Site's own folder.
  */
-export async function resolveSiteBuildSource(
-  site: SiteProjectRow,
-  manifest: SiteHostingManifest,
-  dependencies?: Partial<
-    Pick<BuildVersionDeps, "join" | "readBytes" | "pathExists" | "gitSnapshot">
-  >
-): Promise<SiteSourceSnapshot> {
-  const base = defaults()
-  const deps = {
-    join: base.join,
-    readBytes: base.readBytes,
-    pathExists: base.pathExists,
-    gitSnapshot: base.gitSnapshot,
-    ...dependencies,
+export async function collectSiteBuildOutput(
+  site: Pick<SiteProjectRow, "sourceSubpath">,
+  output: { entry: string; assets?: string },
+  source: SiteSourceFiles
+): Promise<SiteArtifactFile[]> {
+  const read = async (path: string): Promise<SiteArtifactFile> => {
+    const sourcePath = siteSourcePath(site, path)
+    const { exists, isDir, isSymlink, size } = await source.stat(sourcePath)
+    if (isSymlink) throw new Error(`Site build output cannot contain symlinks: ${path}`)
+    if (!exists || isDir) throw new Error(`Site build output is missing the file ${path}`)
+    return { path, bytes: await source.readBytes(sourcePath, size) }
   }
-  const git = await deps.gitSnapshot(site.sourceRoot)
-  const dirty = [...git.status.staged, ...git.status.changes, ...git.status.merge].length > 0
-  const lockfiles = ["pnpm-lock.yaml", "package-lock.json", "yarn.lock", "bun.lockb", "Cargo.lock"]
-  let lockfileDigest = await sha256Hex("no-lockfile")
-  for (const name of lockfiles) {
-    const path = await deps.join(site.sourceRoot, name)
-    if (await deps.pathExists(path)) {
-      lockfileDigest = await sha256Bytes(await deps.readBytes(path))
-      break
+  const walk = async (folder: string): Promise<string[]> => {
+    const paths: string[] = []
+    for (const entry of await source.list(siteSourcePath(site, folder))) {
+      // By name: the listing reports where a linked parent folder really is.
+      const child = `${folder}/${entry.path.slice(entry.path.lastIndexOf("/") + 1)}`
+      if (entry.isDir) paths.push(...(await walk(child)))
+      else paths.push(child)
     }
+    return paths
   }
-  return {
-    commitSha: git.commit?.hash ?? "unversioned",
-    dirty,
-    lockfileDigest,
-    inputDigest: await sha256Hex(
-      canonicalStringify({
-        manifest,
-        commitSha: git.commit?.hash ?? "unversioned",
-        changedPaths: [...git.status.staged, ...git.status.changes, ...git.status.merge]
-          .map((change) => change.path)
-          .sort(),
-      })
-    ),
-  }
+  const paths = new Set([output.entry, ...(output.assets ? await walk(output.assets) : [])])
+  return mapBounded([...paths], CONCURRENT_READS, read)
 }
 
 export interface BuildAndSaveSiteVersionInput {
@@ -246,11 +151,12 @@ export async function buildAndSaveSiteVersion(
   const environment = await deps.getEnvironment(input.environmentRevisionId)
   if (!environment || environment.siteId !== site.id)
     throw new Error("Site environment revision not found")
-  const sourceDir = await resolveSiteSourceDir(site, deps.join)
+  const sourceDir = siteSourceDir(site)
+  const files = deps.openSource(site.sourceRoot)
   const manifest = parseSiteHostingManifest(
-    await deps.readText(await resolveSiteManifestPath(site, deps.join))
+    await files.readText(siteSourcePath(site, SITE_MANIFEST_RELATIVE_PATH))
   )
-  const source = await resolveSiteBuildSource(site, manifest, deps)
+  const source = await deps.resolveSource(site, manifest)
   // Asked before anything is drafted: a version records the toolchain it was
   // built with, so one the sandbox cannot provide never becomes a version.
   input.signal?.throwIfAborted()
@@ -266,57 +172,49 @@ export async function buildAndSaveSiteVersion(
 
   input.signal?.throwIfAborted()
   const versionId = deps.newId("siteversion")
-  let version: SiteVersionRow
-  try {
-    version = await deps.createDraft({
-      id: versionId,
-      siteId: site.id,
-      environmentRevisionId: environment.id,
-      source,
-      build: {
-        command: JSON.stringify(manifest.build.command),
-        runtime: input.runtime,
-        packageManager: input.packageManager,
-        toolchain,
-        compatibilityDate: manifest.cloudflare.compatibilityDate,
-        compatibilityFlags: manifest.cloudflare.compatibilityFlags,
-        routes: manifest.cloudflare.routes ?? [],
-        bindings: manifest.cloudflare.bindings.map((binding) => ({
-          kind: binding.kind,
-          name: binding.name,
-          resourceId: binding.providerResourceId,
-        })),
-        // Part of the build's provenance: two versions from the same commit
-        // with different network allowances are not the same build.
-        installNetworkHosts: [...(input.installNetworkHosts ?? [])],
-        buildNetworkHosts: [...(input.buildNetworkHosts ?? [])],
-      },
-      now: deps.now(),
-    })
-  } catch (error) {
-    throw new Error(
-      `Unable to create Site version draft: ${error instanceof Error ? error.message : String(error)}`,
-      { cause: error }
-    )
+  const { notFoundHandling } = manifest.cloudflare
+  const build: SiteBuildSnapshot = {
+    command: JSON.stringify(manifest.build.command),
+    runtime: input.runtime,
+    packageManager: input.packageManager,
+    toolchain,
+    compatibilityDate: manifest.cloudflare.compatibilityDate,
+    compatibilityFlags: manifest.cloudflare.compatibilityFlags,
+    routes: manifest.cloudflare.routes ?? [],
+    bindings: manifest.cloudflare.bindings.map((binding) => ({
+      kind: binding.kind,
+      name: binding.name,
+      resourceName: binding.resourceName,
+      resourceId: binding.providerResourceId,
+    })),
+    ...(notFoundHandling ? { notFoundHandling } : {}),
+    // Part of the build's provenance: two versions from the same commit
+    // with different network allowances are not the same build.
+    installNetworkHosts: [...(input.installNetworkHosts ?? [])],
+    buildNetworkHosts: [...(input.buildNetworkHosts ?? [])],
   }
-  const operationId = deps.newId("siteop")
-  await deps.queueOperation({
-    id: operationId,
+  const {
+    operation: { id: operationId },
+  } = await deps.startOperation({
+    id: deps.newId("siteop"),
     siteId: site.id,
     type: "build",
     executionTargetKey: site.executionTargetKey,
-    idempotencyKey: `build:${site.id}:${version.id}`,
+    idempotencyKey: `build:${site.id}:${versionId}`,
     inputDigest: source.inputDigest,
-    inputPayload: { versionId: version.id, source, build: version.build },
-    now: deps.now(),
-  })
-  await deps.claimOperation({
-    operationId,
+    inputPayload: { versionId, source, build },
     leaseOwner: deps.leaseOwner,
     // An hour, matching `CloudflareSitesService.leaseMsFor`. A lease shorter
     // than the build it protects lets recovery terminate a build that is still
     // running, and the live call then fails on a lease-owner mismatch.
     leaseMs: 60 * 60 * 1000,
+    version: {
+      id: versionId,
+      siteId: site.id,
+      environmentRevisionId: environment.id,
+      source,
+      build,
+    },
     now: deps.now(),
   })
   /**
@@ -351,7 +249,7 @@ export async function buildAndSaveSiteVersion(
     })
     await deps.putBuildLog(
       buildLogRowFrom(result, {
-        versionId: version.id,
+        versionId,
         siteId: site.id,
         operationId,
         phase,
@@ -378,31 +276,31 @@ export async function buildAndSaveSiteVersion(
     }
     await runPhase("build", manifest.build.command, input.buildNetworkHosts)
     // `package` spawns nothing, so it produces events but no log row.
-    await deps.appendPhaseEvent({
-      operationId,
-      leaseOwner: deps.leaseOwner,
-      phase: "package",
-      outcome: "started",
-      message: buildPhaseMessage("package", undefined),
-      now: deps.now(),
-    })
-    const files = await collectSiteBuildOutput(
-      { sourceDir, entry: manifest.build.entry, assets: manifest.build.assets },
-      deps
-    )
-    const artifact = await packageSiteArtifact({
-      entry: manifest.build.entry,
-      assets: manifest.build.assets,
-      files,
-    })
-    await deps.appendPhaseEvent({
-      operationId,
-      leaseOwner: deps.leaseOwner,
-      phase: "package",
-      outcome: "succeeded",
-      message: `${artifact.fileCount} files`,
-      now: deps.now(),
-    })
+    const packagePhase = (outcome: "started" | "succeeded" | "failed", message?: string) =>
+      deps.appendPhaseEvent({
+        operationId,
+        leaseOwner: deps.leaseOwner,
+        phase: "package",
+        outcome,
+        message,
+        now: deps.now(),
+      })
+    await packagePhase("started", buildPhaseMessage("package", undefined))
+    let artifact: PackagedSiteArtifact
+    try {
+      const output = await collectSiteBuildOutput(site, manifest.build, files)
+      const entry = output.find((file) => file.path === manifest.build.entry)
+      if (entry) await assertSelfContainedWorker(entry.path, entry.bytes)
+      artifact = await packageSiteArtifact({
+        entry: manifest.build.entry,
+        assets: manifest.build.assets,
+        files: output,
+      })
+    } catch (error) {
+      await packagePhase("failed", errorMessage(error))
+      throw error
+    }
+    await packagePhase("succeeded", `${artifact.fileCount} files`)
     await deps.putArtifact({
       digest: artifact.digest,
       bytes: artifact.bytes,
@@ -410,21 +308,21 @@ export async function buildAndSaveSiteVersion(
       fileCount: artifact.fileCount,
       now: deps.now(),
     })
-    const ready = await deps.completeVersion({
-      versionId: version.id,
-      artifactDigest: artifact.digest,
-      now: deps.now(),
-    })
-    await deps.completeOperation({
+    return await deps.completeOperation({
       operationId,
       leaseOwner: deps.leaseOwner,
+      apply: () =>
+        deps.completeVersion({ versionId, artifactDigest: artifact.digest, now: deps.now() }),
       now: deps.now(),
     })
-    return ready
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    await deps.failVersion(version.id, message, deps.now())
-    await deps.failOperation({ operationId, leaseOwner: deps.leaseOwner, message, now: deps.now() })
+    // Marks the version failed in the same transaction.
+    await deps.failOperation({
+      operationId,
+      leaseOwner: deps.leaseOwner,
+      message: errorMessage(error),
+      now: deps.now(),
+    })
     throw error
   }
 }

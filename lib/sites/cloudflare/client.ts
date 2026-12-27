@@ -11,12 +11,26 @@ interface CloudflareMessage {
   message?: string
 }
 
+interface CloudflareResultInfo {
+  page?: number
+  per_page?: number
+  total_count?: number
+  total_pages?: number
+  cursor?: string
+}
+
 interface CloudflareEnvelope<T> {
   success?: boolean
   errors?: CloudflareMessage[]
   messages?: CloudflareMessage[]
   result?: T
+  result_info?: CloudflareResultInfo
 }
+
+/** Rows asked for per page. Every list this client pages through accepts it. */
+const PAGE_SIZE = 50
+/** An account with more pages than this is refused rather than half read. */
+const MAX_PAGES = 200
 
 export class CloudflareSitesError extends Error {
   readonly status: number
@@ -47,6 +61,14 @@ export class CloudflareSitesTransportError extends Error {
     super(message, options)
     this.name = "CloudflareSitesTransportError"
   }
+}
+
+/** What an endpoint may be asked to send back, for the lists that page. */
+interface PagedRequest<T> {
+  path: string
+  rows: (result: unknown) => T[]
+  /** Stop once this row was seen: the rest cannot change the answer. */
+  until?: (row: T) => boolean
 }
 
 /** One saved Worker version, as `GET …/scripts/{name}/versions` lists it. */
@@ -80,6 +102,19 @@ export interface CloudflareWorkerRoute {
   script?: string
 }
 
+/** One Custom Domain, and the Worker it is attached to. */
+export interface CloudflareWorkerDomain {
+  id: string
+  hostname: string
+  service: string
+  zone_id?: string
+}
+
+function arrayResult<T>(result: unknown, label: string): T[] {
+  if (!Array.isArray(result)) throw new Error(`Cloudflare ${label} response is invalid`)
+  return result as T[]
+}
+
 function arrayField<T>(result: unknown, field: string, label: string): T[] {
   const value =
     result && typeof result === "object" ? (result as Record<string, unknown>)[field] : undefined
@@ -91,18 +126,22 @@ export interface CloudflareSitesClientOptions {
   token: string
   fetcher?: Fetcher
   baseUrl?: string
+  /** Cloudflare refused the token itself (401), whatever was being asked. */
+  onUnauthorized?: () => void
 }
 
 export class CloudflareSitesClient {
   private readonly token: string
   private readonly fetcher: Fetcher
   private readonly baseUrl: string
+  private readonly onUnauthorized?: () => void
 
   constructor(options: CloudflareSitesClientOptions) {
     if (!options.token.trim()) throw new Error("Cloudflare API token is required")
     this.token = options.token
     this.fetcher = options.fetcher ?? createProxyFetch()
     this.baseUrl = (options.baseUrl ?? API_BASE).replace(/\/$/, "")
+    this.onUnauthorized = options.onUnauthorized
   }
 
   private async request<T>(
@@ -114,6 +153,49 @@ export class CloudflareSitesClient {
       piiPolicy?: CloudflarePiiPolicy
     } = {}
   ): Promise<T> {
+    return (await this.envelope<T>(path, options)).result as T
+  }
+
+  /**
+   * Every row of a list, following `page` or `cursor` to the end.
+   *
+   * Cloudflare answers a list with its first page and says so only in
+   * `result_info`. Reading that page alone made an existing database look
+   * absent, and a takedown leave the domains on the second page serving.
+   */
+  private async listAll<T>({ path, rows, until }: PagedRequest<T>): Promise<T[]> {
+    const all: T[] = []
+    const separator = path.includes("?") ? "&" : "?"
+    let next = `${path}${separator}per_page=${PAGE_SIZE}`
+    for (let page = 1; page <= MAX_PAGES; page += 1) {
+      const envelope = await this.envelope<unknown>(next)
+      const received = rows(envelope.result)
+      all.push(...received)
+      if (until && received.some(until)) return all
+      const info = envelope.result_info
+      if (info?.cursor) {
+        next = `${path}${separator}per_page=${PAGE_SIZE}&cursor=${encodeURIComponent(info.cursor)}`
+        continue
+      }
+      const known =
+        info?.total_pages !== undefined
+          ? page < info.total_pages
+          : info?.total_count !== undefined && all.length < info.total_count
+      if (!known || received.length === 0) return all
+      next = `${path}${separator}per_page=${PAGE_SIZE}&page=${page + 1}`
+    }
+    throw new Error(`Cloudflare returned more than ${MAX_PAGES} pages for one list`)
+  }
+
+  private async envelope<T>(
+    path: string,
+    options: {
+      method?: string
+      body?: unknown
+      headers?: Record<string, string>
+      piiPolicy?: CloudflarePiiPolicy
+    } = {}
+  ): Promise<CloudflareEnvelope<T>> {
     if (
       options.body !== undefined &&
       (options.piiPolicy ?? "reject") === "reject" &&
@@ -132,9 +214,11 @@ export class CloudflareSitesClient {
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
     })
     let envelope: CloudflareEnvelope<T> | undefined
+    let empty = false
     try {
       const text = await response.text()
-      envelope = text ? (JSON.parse(text) as CloudflareEnvelope<T>) : undefined
+      empty = text.trim() === ""
+      envelope = empty ? undefined : (JSON.parse(text) as CloudflareEnvelope<T>)
     } catch {
       envelope = undefined
     }
@@ -151,12 +235,21 @@ export class CloudflareSitesClient {
         codes: errors.flatMap((error) => (typeof error.code === "number" ? [error.code] : [])),
       })
     }
-    return envelope?.result as T
+    if (envelope) return envelope
+    // A deletion has nothing to report. Everything else answers with a
+    // receipt, and a success code over a missing or cut-off one says the
+    // request arrived, not what it did.
+    if (empty && options.method === "DELETE") return {}
+    throw new CloudflareSitesTransportError(
+      `Cloudflare answered HTTP ${response.status} without a readable result`
+    )
   }
 
   private async send(url: string, init: RequestInit): Promise<Response> {
     try {
-      return await this.fetcher(url, init)
+      const response = await this.fetcher(url, init)
+      if (response.status === 401) this.onUnauthorized?.()
+      return response
     } catch (error) {
       throw new CloudflareSitesTransportError(
         `Cloudflare request did not complete: ${error instanceof Error ? error.message : String(error)}`,
@@ -214,8 +307,16 @@ export class CloudflareSitesClient {
     })
   }
 
-  listD1Databases(accountId: string): Promise<Array<{ uuid?: string; name?: string }>> {
-    return this.request(`/accounts/${encodeURIComponent(accountId)}/d1/database`)
+  /** The databases with exactly this name. The API's own `name` filter matches loosely. */
+  async findD1Databases(
+    accountId: string,
+    name: string
+  ): Promise<Array<{ uuid?: string; name?: string }>> {
+    const databases = await this.listAll<{ uuid?: string; name?: string }>({
+      path: `/accounts/${encodeURIComponent(accountId)}/d1/database?name=${encodeURIComponent(name)}`,
+      rows: (result) => arrayResult(result, "D1 database list"),
+    })
+    return databases.filter((database) => database.name === name)
   }
 
   deleteD1Database(accountId: string, databaseId: string): Promise<unknown> {
@@ -242,11 +343,15 @@ export class CloudflareSitesClient {
     })
   }
 
-  async listR2Buckets(accountId: string): Promise<Array<{ name?: string }>> {
-    const result = await this.request<
-      Array<{ name?: string }> | { buckets?: Array<{ name?: string }> }
-    >(`/accounts/${encodeURIComponent(accountId)}/r2/buckets`)
-    return Array.isArray(result) ? result : (result.buckets ?? [])
+  /** Whether the account has a bucket with exactly this name. */
+  async hasR2Bucket(accountId: string, name: string): Promise<boolean> {
+    const matches = (bucket: { name?: string }) => bucket.name === name
+    const buckets = await this.listAll<{ name?: string }>({
+      path: `/accounts/${encodeURIComponent(accountId)}/r2/buckets?name_contains=${encodeURIComponent(name)}`,
+      rows: (result) => arrayField(result, "buckets", "R2 bucket list"),
+      until: matches,
+    })
+    return buckets.some(matches)
   }
 
   deleteR2Bucket(
@@ -269,12 +374,20 @@ export class CloudflareSitesClient {
    * `result` is `{ items: [...] }`, not an array: iterating it as one threw
    * "is not iterable" right after a successful upload, so every first publish
    * stopped in `waiting-reconcile` and reconciliation failed the same way.
+   *
+   * `until` ends the walk at the version being looked for; without it a Worker
+   * with a long history is read to the end.
    */
-  async listVersions(accountId: string, workerName: string): Promise<CloudflareWorkerVersion[]> {
-    const result = await this.request<unknown>(
-      `/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(workerName)}/versions`
-    )
-    return arrayField<CloudflareWorkerVersion>(result, "items", "version list")
+  listVersions(
+    accountId: string,
+    workerName: string,
+    until?: (version: CloudflareWorkerVersion) => boolean
+  ): Promise<CloudflareWorkerVersion[]> {
+    return this.listAll<CloudflareWorkerVersion>({
+      path: `/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(workerName)}/versions`,
+      rows: (result) => arrayField(result, "items", "version list"),
+      until,
+    })
   }
 
   /** The Worker by name. Throws a 404 `CloudflareSitesError` when it does not exist. */
@@ -344,8 +457,16 @@ export class CloudflareSitesClient {
     )
   }
 
-  listDomains(accountId: string): Promise<unknown[]> {
-    return this.request(`/accounts/${encodeURIComponent(accountId)}/workers/domains`)
+  /** Custom Domains attached to one Worker, or whatever a hostname is attached to. */
+  listDomains(
+    accountId: string,
+    filter: { service: string } | { hostname: string }
+  ): Promise<CloudflareWorkerDomain[]> {
+    const query = new URLSearchParams(filter).toString()
+    return this.listAll<CloudflareWorkerDomain>({
+      path: `/accounts/${encodeURIComponent(accountId)}/workers/domains?${query}`,
+      rows: (result) => arrayResult(result, "domain list"),
+    })
   }
 
   attachDomain(
@@ -370,10 +491,21 @@ export class CloudflareSitesClient {
     )
   }
 
-  setWorkersDev(accountId: string, workerName: string, enabled: boolean): Promise<unknown> {
+  /**
+   * Both `workers.dev` switches at once: the endpoint takes them together, so
+   * leaving one out would change it.
+   */
+  setWorkersDev(
+    accountId: string,
+    workerName: string,
+    state: { enabled: boolean; previewsEnabled: boolean }
+  ): Promise<unknown> {
     return this.request(
       `/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(workerName)}/subdomain`,
-      { method: "POST", body: { enabled, previews_enabled: false } }
+      {
+        method: "POST",
+        body: { enabled: state.enabled, previews_enabled: state.previewsEnabled },
+      }
     )
   }
 
@@ -395,7 +527,10 @@ export class CloudflareSitesClient {
   }
 
   listAccessApplications(accountId: string): Promise<unknown[]> {
-    return this.request(`/accounts/${encodeURIComponent(accountId)}/access/apps`)
+    return this.listAll<unknown>({
+      path: `/accounts/${encodeURIComponent(accountId)}/access/apps`,
+      rows: (result) => arrayResult(result, "Access application list"),
+    })
   }
 
   updateAccessApplication(
@@ -417,9 +552,10 @@ export class CloudflareSitesClient {
   }
 
   listAccessPolicies(accountId: string, applicationId: string): Promise<unknown[]> {
-    return this.request(
-      `/accounts/${encodeURIComponent(accountId)}/access/apps/${encodeURIComponent(applicationId)}/policies`
-    )
+    return this.listAll<unknown>({
+      path: `/accounts/${encodeURIComponent(accountId)}/access/apps/${encodeURIComponent(applicationId)}/policies`,
+      rows: (result) => arrayResult(result, "Access policy list"),
+    })
   }
 
   createAccessPolicy(

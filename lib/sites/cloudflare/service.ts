@@ -10,53 +10,60 @@ import { nanoid } from "nanoid"
 
 import { canonicalStringify } from "@/lib/data/migrate"
 import {
+  assertSiteMetadataDeletable,
+  beginSiteProviderWrite,
   cancelSiteOperation,
-  claimNextSiteOperation,
-  claimSiteOperation,
+  claimSiteResourceDeletion,
   completeSiteOperation,
-  createSiteDeployment,
   createSiteEnvironmentRevision,
-  failSiteDeployment,
+  deleteSiteProjectMetadata,
   failSiteOperation,
-  failSiteVersion,
-  getSiteArtifact,
+  findRestorableSiteDeployment,
+  forgetSiteClosedDomain,
+  forgetSiteResource,
   getSiteDeployment,
   getSiteEnvironmentRevision,
   getSiteOperation,
   getSiteProject,
   getSiteResource,
   getSiteVersion,
+  hasSiteArtifact,
+  listInterruptedSiteOperations,
   listSiteDeployments,
   listSiteEnvironmentRevisions,
   listSiteOperations,
   listSiteResources,
   markSiteDeploymentAccepted,
   markSiteDeploymentActive,
-  markSiteDeploymentsTakenDown,
   markSiteOperationForReconcile,
-  queueSiteOperation,
+  recordSiteClosedEntries,
   recordSiteResource,
-  resolveSiteOperationFromReconcile,
-  restoreSiteDeployment,
+  recordSiteRestore,
+  recordSiteTakedown,
+  setLiveSiteProductionUrl,
   setSiteDeploymentEntryVerification,
   setSiteLifecycle,
   setSiteProviderTokenState,
   setSiteResourceStatus,
+  startSiteOperation,
+  takeOverSiteOperation,
   updateSiteVisitorPolicy,
 } from "@/lib/db/sites"
 import { createLocalKeyringStore, type KeyringStore } from "@/lib/credentials/keyring-store"
 import { sha256Hex } from "@/lib/share/hash"
 import { writeTextFile } from "@/lib/file/file-operations"
 import { assertSiteAuthoringCapability } from "@/lib/sites/authoring-policy"
-import { latestEnvironmentRevision, pickActiveDeployment } from "@/lib/sites/console-model"
+import { pickActiveDeployment } from "@/lib/sites/console-model"
 import {
   parseSiteWorkerAnalytics,
   parseSiteWorkerLogs,
   type SiteAnalyticsView,
   type SiteLogsView,
 } from "./observability-parse"
-import type { SiteHostingManifest } from "@/lib/sites/manifest"
+import { SITE_ASSETS_BINDING, type SiteHostingManifest } from "@/lib/sites/manifest"
 import type {
+  SiteBindingSnapshot,
+  SiteClosedEntries,
   SiteDeploymentRow,
   SiteEntryVerification,
   SiteEnvironmentRevisionRow,
@@ -77,7 +84,9 @@ import {
   CloudflareSitesTransportError,
   type CloudflareSitesClientOptions,
   type CloudflareWorker,
+  type CloudflareWorkerDomain,
   type CloudflareWorkerRoute,
+  type CloudflareWorkerVersion,
 } from "./client"
 import {
   cloudflareAccessPolicyMatches,
@@ -85,6 +94,7 @@ import {
   type CloudflareAccessPolicySpec,
 } from "./access-policy"
 import { probeSiteEntries, routeProbeUrl } from "./entry-probe"
+import { productionUrlFor } from "./production-url"
 import {
   uploadCloudflareWorkerVersion,
   type CloudflareVersionUploadInput,
@@ -95,10 +105,10 @@ type CloudflareClient = Pick<
   CloudflareSitesClient,
   | "verifyToken"
   | "createD1Database"
-  | "listD1Databases"
+  | "findD1Databases"
   | "deleteD1Database"
   | "createR2Bucket"
-  | "listR2Buckets"
+  | "hasR2Bucket"
   | "deleteR2Bucket"
   | "listVersions"
   | "getWorker"
@@ -181,11 +191,16 @@ export class SiteProviderRejection extends Error {
  * The action knows exactly where the provider ended up, even though writes
  * landed: it closed the entries it found exposed, or it saved a version it
  * then refused to record. The operation fails; there is nothing to reconcile.
+ *
+ * `apply` records what did happen, together with the failure.
  */
 export class SiteOperationSettled extends Error {
-  constructor(message: string) {
+  readonly apply?: () => Promise<unknown>
+
+  constructor(message: string, apply?: () => Promise<unknown>) {
     super(message)
     this.name = "SiteOperationSettled"
+    this.apply = apply
   }
 }
 
@@ -201,11 +216,23 @@ export class SiteOperationSettled extends Error {
  * write may have applied is uncertain unless the action says otherwise.
  */
 export interface ProviderWrites {
-  mutate<T>(call: () => Promise<T>): Promise<T>
+  /** `creates` names what this call creates and the action just found absent. */
+  mutate<T>(call: () => Promise<T>, creates?: string): Promise<T>
+  /**
+   * Whether this operation, in this attempt or an interrupted one, found the
+   * object absent and then set out to create it. Only then may it be claimed
+   * as Cognia's own.
+   */
+  created(key: string): boolean
 }
 
-/** Reconciliation already runs against provider state it just read. */
-const UNTRACKED: ProviderWrites = { mutate: (call) => call() }
+/**
+ * What an operation does at the provider. It returns the local half of its
+ * result, which is recorded in the same transaction that finishes it.
+ */
+type OperationAction<T> = (provider: ProviderWrites) => Promise<() => Promise<T>>
+
+const nothingToRecord = async (): Promise<void> => undefined
 
 function definitelyRejected(error: unknown): boolean {
   if (error instanceof SiteProviderRejection) return true
@@ -241,6 +268,47 @@ function resourceId(siteId: string, kind: SiteResourceKind, providerId: string):
 
 function workerResourceId(site: SiteProjectRow): string {
   return resourceId(site.id, "worker", site.providerConfig.workerName)
+}
+
+function versionTag(versionId: string): string {
+  return `cognia-${versionId}`
+}
+
+function routeKey(zoneId: string, pattern: string): string {
+  return `worker-route:${zoneId}:${pattern}`
+}
+
+function domainKey(hostname: string): string {
+  return `custom-domain:${hostname}`
+}
+
+const BINDING_RESOURCE = {
+  d1: "d1-database",
+  r2: "r2-bucket",
+} as const satisfies Record<SiteBindingSnapshot["kind"], SiteResourceKind>
+
+/**
+ * The provider object a binding names: by id when the manifest gives one, else
+ * the database or bucket Cognia created under that name.
+ */
+function bindingResource(
+  binding: Pick<SiteBindingSnapshot, "kind" | "resourceName" | "resourceId">,
+  resources: readonly SiteResourceRow[]
+): SiteResourceRow | undefined {
+  return resources.find(
+    (row) =>
+      row.kind === BINDING_RESOURCE[binding.kind] &&
+      row.status === "active" &&
+      (binding.resourceId
+        ? row.providerResourceId === binding.resourceId
+        : row.ownership === "managed" && row.displayName === binding.resourceName)
+  )
+}
+
+function operationPayload(operation: SiteOperationRow): Record<string, unknown> {
+  return operation.inputPayload && typeof operation.inputPayload === "object"
+    ? (operation.inputPayload as Record<string, unknown>)
+    : {}
 }
 
 function objectId(value: unknown, label: string): string {
@@ -315,21 +383,34 @@ function restrictedPolicy(policy: SiteVisitorPolicy): boolean {
 /** Kinds that live inside the Worker and disappear when it is deleted. */
 const CONTAINED_IN_WORKER: ReadonlySet<SiteResourceKind> = new Set(["secret", "worker-version"])
 
-interface ProviderDomain {
-  id: string
-  hostname: string
-  zoneId?: string
-}
-
 interface ProviderRoute extends CloudflareWorkerRoute {
   zoneId: string
+}
+
+/** Every way into the Worker, as Cloudflare lists it now. */
+interface SiteEntries {
+  worker?: CloudflareWorker
+  domains: CloudflareWorkerDomain[]
+  routes: ProviderRoute[]
+  /** Looked up only while `workers.dev` is open. */
+  workersDevUrl?: string
 }
 
 interface RoutePlan {
   zoneId?: string
   create: string[]
-  adopt: CloudflareWorkerRoute[]
-  remove: SiteResourceRow[]
+  existing: Array<{ route: CloudflareWorkerRoute; ownership: SiteResourceOwnership }>
+  /** Ledger rows this version no longer wants, and the live route each still names, if any. */
+  remove: Array<{ row: SiteResourceRow; live?: ProviderRoute }>
+}
+
+/** What a deployment changes about the entries, decided before it is sent. */
+interface EntryPlan {
+  routes: RoutePlan
+  /** A Worker with no other entry is unreachable; `workers.dev` is the one it always has. */
+  opensWorkersDev: boolean
+  previewsEnabled: boolean
+  productionUrl?: string
 }
 
 async function requiredSite(siteId: string): Promise<SiteProjectRow> {
@@ -361,7 +442,19 @@ export class CloudflareSitesService {
     }
     const token = await this.deps.keyring.load(providerTokenKey(siteId))
     if (!token) throw new Error("Cloudflare provider token is not configured on this host")
-    return { site, client: this.deps.createClient({ token }) }
+    const client = this.deps.createClient({
+      token,
+      onUnauthorized: () => void this.recordTokenRejection(site),
+    })
+    return { site, client }
+  }
+
+  private recordTokenRejection(site: SiteProjectRow): Promise<void> {
+    return setSiteProviderTokenState(site.id, {
+      executionTargetKey: site.executionTargetKey,
+      status: "rejected",
+      lastFailureAt: this.deps.now(),
+    })
   }
 
   /**
@@ -395,112 +488,141 @@ export class CloudflareSitesService {
     ).length
   }
 
+  /**
+   * Run one durable operation from start to finish.
+   *
+   * The Site's interrupted operations are settled first. A click used to find
+   * an earlier attempt still `running` under a lease that had run out, take it
+   * over and send the same upload again without asking what the first one did.
+   */
   private async runOperation<T>(input: {
     site: SiteProjectRow
     type: SiteOperationType
     idempotencyKey: string
+    /** Stored with the operation; what reconciliation reads. */
     payload: unknown
-    action: (provider: ProviderWrites) => Promise<T>
+    /**
+     * What makes two submissions the same request, when that is less than the
+     * payload. Anything computed from the provider's current state belongs in
+     * the payload only: it may differ on the next attempt at the same thing.
+     */
+    identity?: unknown
+    requiresActive?: boolean
+    versionId?: string
+    deployment?: { id: string; siteId: string; versionId: string; environmentRevisionId: string }
+    signal?: AbortSignal
+    action: OperationAction<T>
     replay?: () => Promise<T>
-    /** Runs when the operation ends `failed`: nothing it was asked to do applied. */
-    onDefiniteFailure?: (error: unknown) => Promise<void>
   }): Promise<T> {
-    const inputDigest = await sha256Hex(canonicalStringify(input.payload))
-    let operation: SiteOperationRow
-    try {
-      operation = await queueSiteOperation({
-        id: this.deps.newId("siteop"),
-        siteId: input.site.id,
-        type: input.type,
-        executionTargetKey: input.site.executionTargetKey,
-        idempotencyKey: input.idempotencyKey,
-        inputDigest,
-        inputPayload: input.payload,
-        now: this.deps.now(),
-      })
-      if (operation.status === "succeeded") {
-        if (input.replay) return input.replay()
-        throw new Error("Site operation already succeeded; refresh the current Site state")
-      }
-      if (operation.status !== "queued" && operation.status !== "running") {
-        throw new Error(`Site operation requires reconciliation: ${operation.status}`)
-      }
-      await claimSiteOperation({
-        operationId: operation.id,
-        leaseOwner: this.deps.leaseOwner,
-        leaseMs: this.leaseMsFor(input.type),
-        now: this.deps.now(),
-      })
-    } catch (error) {
-      await input.onDefiniteFailure?.(error)
-      throw error
+    input.signal?.throwIfAborted()
+    await this.settleInterrupted(input.site)
+    const { operation, started } = await startSiteOperation({
+      id: this.deps.newId("siteop"),
+      siteId: input.site.id,
+      type: input.type,
+      executionTargetKey: input.site.executionTargetKey,
+      idempotencyKey: input.idempotencyKey,
+      inputDigest: await sha256Hex(canonicalStringify(input.identity ?? input.payload)),
+      inputPayload: input.payload,
+      requiresActive: input.requiresActive,
+      versionId: input.versionId,
+      deployment: input.deployment,
+      leaseOwner: this.deps.leaseOwner,
+      leaseMs: this.leaseMsFor(input.type),
+      now: this.deps.now(),
+    })
+    if (!started) {
+      if (input.replay) return input.replay()
+      throw new Error("Site operation already succeeded; refresh the current Site state")
     }
+    return this.runClaimed(operation, input.action, { signal: input.signal })
+  }
 
-    const writes = { mayHaveApplied: false }
+  /** Carry out an operation this service holds, and close it one way or another. */
+  private async runClaimed<T>(
+    operation: SiteOperationRow,
+    action: OperationAction<T>,
+    options: { signal?: AbortSignal; reconciling?: boolean } = {}
+  ): Promise<T> {
+    const held = { operationId: operation.id, leaseOwner: this.deps.leaseOwner }
+    const created = new Set(operation.creates)
+    let started = false
+    // An earlier attempt's outcome is what is being reconciled, so it stays
+    // uncertain until the action returns.
+    let mayHaveApplied = options.reconciling === true
     const provider: ProviderWrites = {
-      mutate: async (call) => {
+      mutate: async (call, creates) => {
+        // Cancelling stops an operation that has sent nothing. Past the first
+        // write, stopping half-way is what would do the damage.
+        if (!started) options.signal?.throwIfAborted()
+        await beginSiteProviderWrite({
+          ...held,
+          leaseMs: this.leaseMsFor(operation.type),
+          ...(creates ? { creates: [creates] } : {}),
+          now: this.deps.now(),
+        })
+        started = true
+        if (creates) created.add(creates)
         try {
           const value = await call()
-          writes.mayHaveApplied = true
+          mayHaveApplied = true
           return value
         } catch (error) {
-          if (!definitelyRejected(error)) writes.mayHaveApplied = true
+          if (!definitelyRejected(error)) mayHaveApplied = true
           throw error
         }
       },
+      created: (key) => created.has(key),
     }
     try {
-      const value = await input.action(provider)
-      await completeSiteOperation({
-        operationId: operation.id,
-        leaseOwner: this.deps.leaseOwner,
-        now: this.deps.now(),
-      })
-      return value
+      const record = await action(provider)
+      return await completeSiteOperation({ ...held, apply: record, now: this.deps.now() })
     } catch (error) {
-      if (writes.mayHaveApplied && !(error instanceof SiteOperationSettled)) {
-        await markSiteOperationForReconcile({
-          operationId: operation.id,
-          leaseOwner: this.deps.leaseOwner,
-          message: errorMessage(error),
-          now: this.deps.now(),
-        })
+      const failure = {
+        ...held,
+        message: errorMessage(error),
+        ...(error instanceof CloudflareSitesError && error.requestId
+          ? { providerRequestId: error.requestId }
+          : {}),
+        now: this.deps.now(),
+      }
+      if (error instanceof SiteOperationSettled) {
+        await failSiteOperation({ ...failure, apply: error.apply })
+      } else if (mayHaveApplied) {
+        await markSiteOperationForReconcile(failure)
       } else {
-        await failSiteOperation({
-          operationId: operation.id,
-          leaseOwner: this.deps.leaseOwner,
-          message: errorMessage(error),
-          now: this.deps.now(),
-        })
-        await input.onDefiniteFailure?.(error)
+        await failSiteOperation(failure)
       }
       throw error
     }
   }
 
+  /**
+   * Verify a token and store it.
+   *
+   * The recorded state describes the STORED token. A second token that
+   * Cloudflare refuses is not stored, so it says nothing about the one that
+   * is; and a check that never got an answer is not a refusal.
+   */
   async saveProviderToken(siteId: string, token: string): Promise<void> {
     const site = await requiredSite(siteId)
     assertSiteAuthoringCapability(site.authoringPolicy, this.deps.actorAccountId, "manage")
     if (!token.trim()) throw new Error("Cloudflare provider token is required")
-    const client = this.deps.createClient({ token })
+    const refuse = async (error: Error): Promise<never> => {
+      if (!(await this.deps.keyring.load(providerTokenKey(site.id)))) {
+        await this.recordTokenRejection(site)
+      }
+      throw error
+    }
     let verification: { status: string }
     try {
-      verification = await client.verifyToken()
+      verification = await this.deps.createClient({ token }).verifyToken()
     } catch (error) {
-      await setSiteProviderTokenState(site.id, {
-        executionTargetKey: site.executionTargetKey,
-        status: "rejected",
-        lastFailureAt: this.deps.now(),
-      })
+      if (error instanceof Error && definitelyRejected(error)) return refuse(error)
       throw error
     }
     if (verification.status !== "active") {
-      await setSiteProviderTokenState(site.id, {
-        executionTargetKey: site.executionTargetKey,
-        status: "rejected",
-        lastFailureAt: this.deps.now(),
-      })
-      throw new Error("Cloudflare provider token is not active")
+      return refuse(new Error("Cloudflare provider token is not active"))
     }
     await this.deps.keyring.save(providerTokenKey(site.id), token)
     // The console has no other way to ask "is a credential configured on this
@@ -520,9 +642,9 @@ export class CloudflareSitesService {
    * seed itself from the keyring: a secret's value is unreadable by design. The
    * previous shape took only newly typed values, so saving a variable change
    * dropped every configured secret from the new revision and the next publish
-   * pushed a worker without them. A `keep` carries the previous reference
-   * forward verbatim — `credentialId` is revision-scoped and old entries are
-   * never deleted, so both revisions stay resolvable.
+   * pushed a worker without them. A `keep` names the stored value to carry
+   * forward — `credentialId` is revision-scoped and old entries are never
+   * deleted while the Site exists, so every revision stays resolvable.
    */
   async saveEnvironment(input: {
     siteId: string
@@ -541,15 +663,16 @@ export class CloudflareSitesService {
       throw new Error("environment keys must be JavaScript identifiers")
     }
 
-    const previous = latestEnvironmentRevision(await listSiteEnvironmentRevisions(site.id))
-    const carried = new Map(previous?.secretRefs.map((ref) => [ref.key, ref]) ?? [])
+    const stored = (await listSiteEnvironmentRevisions(site.id)).flatMap((row) => row.secretRefs)
     const revisionId = this.deps.newId("siteenv")
 
     const secretRefs: SiteSecretReference[] = []
     const minted: Array<{ credentialId: string; value: string }> = []
     for (const edit of [...edits].sort((left, right) => left.key.localeCompare(right.key))) {
       if (edit.action === "keep") {
-        const existing = carried.get(edit.key)
+        const existing = stored.find(
+          (ref) => ref.key === edit.key && ref.credentialId === edit.credentialId
+        )
         if (!existing) throw new Error(`no stored secret to keep for ${edit.key}`)
         secretRefs.push(existing)
         continue
@@ -559,12 +682,7 @@ export class CloudflareSitesService {
       minted.push({ credentialId, value: edit.value })
     }
 
-    const saved: string[] = []
     try {
-      for (const credential of minted) {
-        await this.deps.keyring.save(credential.credentialId, credential.value)
-        saved.push(credential.credentialId)
-      }
       return await this.runOperation({
         site,
         type: "environment",
@@ -575,28 +693,28 @@ export class CloudflareSitesService {
           secretKeys: secretKeys.sort(),
           secretRefs,
         },
-        action: () =>
-          createSiteEnvironmentRevision({
-            id: revisionId,
-            siteId: site.id,
-            variables: input.variables,
-            secretRefs,
-            now: this.deps.now(),
-          }),
+        action: async () => {
+          for (const credential of minted) {
+            await this.deps.keyring.save(credential.credentialId, credential.value)
+          }
+          return () =>
+            createSiteEnvironmentRevision({
+              id: revisionId,
+              siteId: site.id,
+              variables: input.variables,
+              secretRefs,
+              now: this.deps.now(),
+            })
+        },
       })
     } catch (error) {
-      // A revision that committed before the failure (a lost lease on
-      // completion) references these values; only an unsaved draft's are
-      // safe to remove.
-      if (!(await getSiteEnvironmentRevision(revisionId))) {
-        await Promise.all(saved.map((key) => this.deps.keyring.delete(key)))
-      }
+      await Promise.all(minted.map(({ credentialId }) => this.deps.keyring.delete(credentialId)))
       throw error
     }
   }
 
   /**
-   * Resume what a stopped host left behind.
+   * Settle what a stopped host left behind, for the owner.
    *
    * Reads the Site even while it is `deleting`: a purge interrupted by the
    * host stopping is exactly the operation that needs recovering, and
@@ -609,101 +727,81 @@ export class CloudflareSitesService {
       throw new Error("Sites provider operations require the selected local execution host")
     }
     assertSiteAuthoringCapability(site.authoringPolicy, this.deps.actorAccountId, "manage")
-    let recovered = 0
-    for (;;) {
-      const operation = await claimNextSiteOperation({
-        executionTargetKey: site.executionTargetKey,
-        siteId: site.id,
-        leaseOwner: this.deps.leaseOwner,
-        leaseMs: 10 * 60 * 1000,
-        now: this.deps.now(),
-      })
-      if (!operation) break
-      const payload =
-        operation.inputPayload && typeof operation.inputPayload === "object"
-          ? (operation.inputPayload as Record<string, unknown>)
-          : {}
-      if (operation.type === "build") {
-        if (typeof payload.versionId === "string") {
-          await failSiteVersion(
-            payload.versionId,
-            "Build was interrupted when the desktop host stopped",
-            this.deps.now()
-          )
-        }
-        await failSiteOperation({
-          operationId: operation.id,
-          leaseOwner: this.deps.leaseOwner,
-          message: "Build was interrupted; create a new immutable Site version",
-          now: this.deps.now(),
-        })
-      } else if (operation.type === "environment") {
-        await this.recoverEnvironmentSave(site, operation, payload)
-      } else {
-        await markSiteOperationForReconcile({
-          operationId: operation.id,
-          leaseOwner: this.deps.leaseOwner,
-          message: "Desktop host stopped during a provider mutation",
-          now: this.deps.now(),
-        })
-      }
-      recovered += 1
-    }
-    return recovered
+    return this.settleInterrupted(site)
   }
 
   /**
-   * An environment save stopped mid-way.
-   *
-   * Recovery used to delete every credential in the payload's `secretRefs` —
-   * which carries `keep` references verbatim, so a crash deleted values the
-   * PREVIOUS revision still pointed at, and redeploying that revision then
-   * failed on a missing secret. Only credentials minted for this revision
-   * (their id carries its revision prefix) are drafts, and only when the
-   * revision itself never committed; if it did, the save simply finished.
+   * An interrupted operation is uncertain only if it had started writing to
+   * the provider. Everything else failed: nothing left this machine, and its
+   * local half is recorded in one transaction with its success.
    */
-  private async recoverEnvironmentSave(
-    site: SiteProjectRow,
-    operation: SiteOperationRow,
-    payload: Record<string, unknown>
-  ): Promise<void> {
-    const revisionId = typeof payload.revisionId === "string" ? payload.revisionId : ""
-    if (revisionId && (await getSiteEnvironmentRevision(revisionId))) {
-      await completeSiteOperation({
-        operationId: operation.id,
-        leaseOwner: this.deps.leaseOwner,
-        now: this.deps.now(),
-      })
-      return
-    }
-    const prefix = revisionId ? mintedCredentialPrefix(site.id, revisionId) : undefined
-    const references = Array.isArray(payload.secretRefs) ? payload.secretRefs : []
-    await Promise.all(
-      references.map((reference) => {
-        const credentialId =
-          reference && typeof reference === "object"
-            ? (reference as { credentialId?: unknown }).credentialId
-            : undefined
-        return prefix && typeof credentialId === "string" && credentialId.startsWith(prefix)
-          ? this.deps.keyring.delete(credentialId)
-          : Promise.resolve()
-      })
-    )
-    await failSiteOperation({
-      operationId: operation.id,
-      leaseOwner: this.deps.leaseOwner,
-      message: "Environment save was interrupted; its new secret drafts were removed",
+  private async settleInterrupted(site: SiteProjectRow): Promise<number> {
+    const held = { leaseOwner: this.deps.leaseOwner, now: this.deps.now() }
+    let settled = 0
+    for (const { id } of await listInterruptedSiteOperations({
+      executionTargetKey: site.executionTargetKey,
+      siteId: site.id,
       now: this.deps.now(),
-    })
+    })) {
+      const operation = await takeOverSiteOperation({
+        ...held,
+        operationId: id,
+        leaseMs: this.leaseMsFor("reconcile"),
+      })
+      if (!operation) continue
+      settled += 1
+      if (operation.providerWriteStartedAt !== undefined) {
+        await markSiteOperationForReconcile({
+          ...held,
+          operationId: id,
+          message: "Desktop host stopped during a provider mutation",
+        })
+        continue
+      }
+      if (operation.type === "environment") await this.discardSecretDrafts(site, operation)
+      await failSiteOperation({
+        ...held,
+        operationId: id,
+        message:
+          operation.type === "build"
+            ? "Build was interrupted; create a new immutable Site version"
+            : "The desktop host stopped before this operation changed anything",
+      })
+    }
+    return settled
+  }
+
+  /**
+   * Remove the secret values an interrupted environment save had stored.
+   *
+   * Only those minted for its own revision (their id carries the revision's
+   * prefix): the payload also lists values kept from earlier revisions, which
+   * those revisions still point at.
+   */
+  private async discardSecretDrafts(
+    site: SiteProjectRow,
+    operation: SiteOperationRow
+  ): Promise<void> {
+    const { revisionId, secretRefs } = operationPayload(operation)
+    if (typeof revisionId !== "string" || !Array.isArray(secretRefs)) return
+    // Older hosts saved the revision and closed the operation separately, so an
+    // interrupted save can have a revision that already uses these values.
+    if (await getSiteEnvironmentRevision(revisionId)) return
+    const prefix = mintedCredentialPrefix(site.id, revisionId)
+    await Promise.all(
+      (secretRefs as Array<Partial<SiteSecretReference>>).map(({ credentialId }) =>
+        credentialId?.startsWith(prefix) ? this.deps.keyring.delete(credentialId) : undefined
+      )
+    )
   }
 
   async provisionBindings(
     siteId: string,
-    bindings: SiteHostingManifest["cloudflare"]["bindings"]
+    bindings: SiteHostingManifest["cloudflare"]["bindings"],
+    options: { signal?: AbortSignal } = {}
   ): Promise<SiteResourceRow[]> {
     const { site, client } = await this.client(siteId)
     assertSiteAuthoringCapability(site.authoringPolicy, this.deps.actorAccountId, "deploy")
-    const output: SiteResourceRow[] = []
     for (const binding of bindings) {
       if (binding.ownership !== "managed" && !binding.providerResourceId) {
         throw new Error(`adopted/shared binding ${binding.name} requires a provider resource id`)
@@ -713,74 +811,101 @@ export class CloudflareSitesService {
           `managed binding ${binding.name} is created by Cognia; declare an existing resource as adopted or shared`
         )
       }
-      const kind = binding.kind === "d1" ? "d1-database" : "r2-bucket"
-      const row = await this.runOperation({
-        site,
-        type: "provision",
-        idempotencyKey: `provision:${site.id}:${binding.kind}:${binding.name}:${binding.resourceName}`,
-        payload: binding,
-        replay: async () => {
-          const existing = (await listSiteResources(site.id)).find(
-            (resource) => resource.metadata?.bindingName === binding.name && resource.kind === kind
-          )
-          if (!existing) throw new Error("completed Site binding operation has no resource record")
-          return existing
-        },
-        action: async (provider) => {
-          let providerId = binding.providerResourceId
-          if (!providerId) {
+    }
+    const output: SiteResourceRow[] = []
+    for (const { kind, resourceName, ownership, providerResourceId } of bindings) {
+      // What is provisioned is the database or bucket. Which variable reads it
+      // is the version's business, so two bindings may name one resource and
+      // renaming a variable provisions nothing.
+      const wanted = { kind, resourceName, ownership, resourceId: providerResourceId }
+      const find = async () => bindingResource(wanted, await listSiteResources(site.id))
+      const present = await find()
+      if (present) {
+        output.push(present)
+        continue
+      }
+      output.push(
+        await this.runOperation({
+          site,
+          type: "provision",
+          idempotencyKey: `provision:${site.id}:${kind}:${providerResourceId ?? resourceName}:${ownership}`,
+          payload: wanted,
+          signal: options.signal,
+          replay: async () => {
+            const existing = await find()
+            if (!existing)
+              throw new Error("completed Site binding operation has no resource record")
+            return existing
+          },
+          action: async (provider) => {
+            if (providerResourceId) {
+              return () => this.recordBinding(site, wanted, providerResourceId)
+            }
             // A managed resource is one Cognia created. Creating it under a
             // name the account already uses would either fail or — after an
             // uncertain create — let reconciliation claim someone else's
             // database by that name. The name must be free first.
-            const taken =
-              binding.kind === "d1"
-                ? (await client.listD1Databases(site.providerConfig.accountId)).some(
-                    (row) => row.name === binding.resourceName
-                  )
-                : (await client.listR2Buckets(site.providerConfig.accountId)).some(
-                    (row) => row.name === binding.resourceName
-                  )
-            if (taken) {
+            if (await this.findBindingAtProvider(site, client, wanted)) {
               throw new Error(
-                `${binding.resourceName} already exists in this Cloudflare account; declare it adopted or shared with its id`
+                `${resourceName} already exists in this Cloudflare account; declare it adopted or shared with its id`
               )
             }
-          }
-          if (!providerId && binding.kind === "d1") {
-            providerId = objectId(
-              await provider.mutate(() =>
-                client.createD1Database(site.providerConfig.accountId, {
-                  name: binding.resourceName,
-                })
-              ),
-              "Cloudflare D1"
+            const account = site.providerConfig.accountId
+            const providerId = await provider.mutate(
+              async () =>
+                kind === "d1"
+                  ? objectId(
+                      await client.createD1Database(account, { name: resourceName }),
+                      "Cloudflare D1"
+                    )
+                  : ((await client.createR2Bucket(account, { name: resourceName })).name ??
+                    resourceName),
+              `${BINDING_RESOURCE[kind]}:${resourceName}`
             )
-          }
-          if (!providerId && binding.kind === "r2") {
-            const created = await provider.mutate(() =>
-              client.createR2Bucket(site.providerConfig.accountId, { name: binding.resourceName })
-            )
-            providerId = typeof created.name === "string" ? created.name : binding.resourceName
-          }
-          if (!providerId) throw new Error("Cloudflare resource id is missing")
-          return recordSiteResource({
-            id: resourceId(site.id, kind, providerId),
-            siteId: site.id,
-            provider: "cloudflare",
-            kind,
-            providerResourceId: providerId,
-            displayName: binding.resourceName,
-            metadata: { bindingName: binding.name },
-            ownership: binding.ownership,
-            dependencies: [],
-            now: this.deps.now(),
-          })
-        },
-      })
-      output.push(row)
+            return () => this.recordBinding(site, wanted, providerId)
+          },
+        })
+      )
     }
     return output
+  }
+
+  /** The provider's id for the database or bucket of that name, if the account has one. */
+  private async findBindingAtProvider(
+    site: SiteProjectRow,
+    client: CloudflareClient,
+    binding: Pick<SiteBindingSnapshot, "kind" | "resourceName">
+  ): Promise<string | undefined> {
+    const account = site.providerConfig.accountId
+    if (binding.kind === "r2") {
+      return (await client.hasR2Bucket(account, binding.resourceName))
+        ? binding.resourceName
+        : undefined
+    }
+    return (await client.findD1Databases(account, binding.resourceName)).find((row) => row.uuid)
+      ?.uuid
+  }
+
+  private recordBinding(
+    site: SiteProjectRow,
+    binding: Pick<SiteBindingSnapshot, "kind" | "resourceName"> & {
+      ownership: SiteResourceOwnership
+    },
+    providerId: string
+  ): Promise<SiteResourceRow> {
+    const kind = BINDING_RESOURCE[binding.kind]
+    return recordSiteResource({
+      id: resourceId(site.id, kind, providerId),
+      siteId: site.id,
+      provider: "cloudflare",
+      kind,
+      providerResourceId: providerId,
+      displayName: binding.resourceName,
+      ownership: binding.ownership,
+      dependencies: [],
+      status: "active",
+      now: this.deps.now(),
+    })
   }
 
   private async loadSecrets(
@@ -798,27 +923,20 @@ export class CloudflareSitesService {
   /**
    * The D1/R2 resources THIS version binds.
    *
-   * Upload used to bind every D1 and R2 row on the Site, whatever its status,
-   * so re-uploading an old version attached a database provisioned after it
-   * was built. The version snapshot names its bindings; each resolves to the
-   * active resource provisioned for that binding name (and its pinned
-   * provider id, for an adopted one).
+   * The version snapshot names its databases and buckets. Resolving them by
+   * the variable they are bound to kept a version on the old database after the
+   * manifest had pointed that variable at a new one.
    */
   private versionBindings(
     version: SiteVersionRow,
     resources: readonly SiteResourceRow[]
   ): Array<{ name: string; row: SiteResourceRow }> {
     return version.build.bindings.map((binding) => {
-      const kind = binding.kind === "d1" ? "d1-database" : "r2-bucket"
-      const row = resources.find(
-        (resource) =>
-          resource.kind === kind &&
-          resource.status === "active" &&
-          resource.metadata?.bindingName === binding.name &&
-          (!binding.resourceId || resource.providerResourceId === binding.resourceId)
-      )
+      const row = bindingResource(binding, resources)
       if (!row) {
-        throw new Error(`binding ${binding.name} of this version is not provisioned on this Site`)
+        throw new Error(
+          `${binding.resourceName} (bound as ${binding.name}) is not provisioned on this Site`
+        )
       }
       return { name: binding.name, row }
     })
@@ -835,18 +953,12 @@ export class CloudflareSitesService {
   private async ensureWorkerRecord(
     site: SiteProjectRow,
     client: CloudflareClient
-  ): Promise<SiteResourceRow> {
-    const existing = await getSiteResource(workerResourceId(site))
-    if (existing) return existing
-    let ownership: SiteResourceOwnership = "managed"
-    try {
-      await client.getWorker(site.providerConfig.accountId, site.providerConfig.workerName)
-      ownership = "adopted"
-    } catch (error) {
-      if (!providerNotFound(error)) throw error
-    }
-    return recordSiteResource({
-      id: workerResourceId(site),
+  ): Promise<{ id: string; isNew: boolean }> {
+    const id = workerResourceId(site)
+    if (await getSiteResource(id)) return { id, isNew: false }
+    const ownership = (await this.readWorker(site, client)) ? "adopted" : "managed"
+    await recordSiteResource({
+      id,
       siteId: site.id,
       provider: "cloudflare",
       kind: "worker",
@@ -856,15 +968,33 @@ export class CloudflareSitesService {
       dependencies: [],
       now: this.deps.now(),
     })
+    return { id, isNew: true }
+  }
+
+  /** Saved versions back to the newest one an upload with this tag created. */
+  private versionsBackTo(
+    site: SiteProjectRow,
+    client: CloudflareClient,
+    tag: string
+  ): Promise<CloudflareWorkerVersion[]> {
+    return client.listVersions(
+      site.providerConfig.accountId,
+      site.providerConfig.workerName,
+      (version) =>
+        version.annotations?.["workers/tag"] === tag &&
+        version.annotations?.["workers/triggered_by"] !== "secret"
+    )
   }
 
   /**
-   * The provider version a Cognia version became.
+   * The provider version a Cognia version became, or `undefined` while
+   * Cloudflare does not list it yet.
    *
    * The output file names the uploaded version. When the upload also had to
    * drop secrets, the version to record is the newer one `versions secret
-   * bulk` created from it: the newest version carrying the tag, made by a
-   * secret change.
+   * bulk` created. That command edits the Worker's NEWEST version, whoever
+   * saved it, so the result is this version's only when it sits directly on
+   * top of the upload; anything in between belongs to someone else.
    */
   private async uploadedVersionId(
     site: SiteProjectRow,
@@ -874,18 +1004,55 @@ export class CloudflareSitesService {
     reported?: string
   ): Promise<string | undefined> {
     if (reported && !expectSecretChange) return reported
-    const versions = await client.listVersions(
-      site.providerConfig.accountId,
-      site.providerConfig.workerName
-    )
-    const newest = versions.find((version) => version.annotations?.["workers/tag"] === tag)
-    if (!newest) return undefined
-    if (expectSecretChange) {
-      if (newest.id === reported || newest.annotations?.["workers/triggered_by"] !== "secret") {
-        return undefined
-      }
+    const versions = await this.versionsBackTo(site, client, tag)
+    const index = versions.findIndex((version) => version.annotations?.["workers/tag"] === tag)
+    const newest = versions[index]
+    if (!newest || !expectSecretChange) return newest?.id
+    if (newest.annotations?.["workers/triggered_by"] !== "secret") return undefined
+    const base = versions[index + 1]
+    if (base?.annotations?.["workers/tag"] !== tag || (reported && base.id !== reported)) {
+      throw new SiteOperationSettled(
+        "Another upload changed the Worker while its old secrets were being removed; upload this version again."
+      )
     }
     return newest.id
+  }
+
+  /**
+   * Hand the version to wrangler and decide what its exit means.
+   *
+   * A non-zero exit without a reported version used to count as a refusal, but
+   * wrangler can also fail after Cloudflare saved the version. Only Cloudflare
+   * can tell the two apart, so it is asked.
+   */
+  private async sendVersion(
+    site: SiteProjectRow,
+    client: CloudflareClient,
+    input: CloudflareVersionUploadInput
+  ): Promise<CloudflareVersionUploadResult> {
+    const upload = await this.deps.uploadVersion(input)
+    if (upload.timedOut) {
+      throw new CloudflareSitesTransportError("Cloudflare version upload timed out")
+    }
+    if (upload.exitCode === 0) return upload
+    const message = upload.stderr || "Cloudflare version upload failed"
+    if (upload.versionId) throw new Error(message)
+    let saved: boolean
+    try {
+      saved = (await this.versionsBackTo(site, client, input.tag)).some(
+        (version) => version.annotations?.["workers/tag"] === input.tag
+      )
+    } catch (error) {
+      if (!providerNotFound(error)) {
+        throw new CloudflareSitesTransportError(
+          `${message} (and Cloudflare could not confirm whether the version was saved)`,
+          { cause: error }
+        )
+      }
+      saved = false
+    }
+    if (saved) throw new Error(message)
+    throw new SiteProviderRejection(message)
   }
 
   private async recordUpload(
@@ -954,7 +1121,8 @@ export class CloudflareSitesService {
   async uploadVersion(
     siteId: string,
     versionId: string,
-    paths: SiteVersionUploadPaths
+    paths: SiteVersionUploadPaths,
+    options: { signal?: AbortSignal } = {}
   ): Promise<string> {
     const { site, client } = await this.client(siteId)
     assertSiteAuthoringCapability(site.authoringPolicy, this.deps.actorAccountId, "deploy")
@@ -967,7 +1135,7 @@ export class CloudflareSitesService {
     ) {
       throw new Error("ready Site version not found")
     }
-    if (!(await getSiteArtifact(version.artifactDigest)))
+    if (!(await hasSiteArtifact(version.artifactDigest)))
       throw new Error("Site version artifact not found")
     const environment = await getSiteEnvironmentRevision(version.environmentRevisionId)
     if (!environment) throw new Error("Site environment revision not found")
@@ -993,6 +1161,18 @@ export class CloudflareSitesService {
       r2_buckets: bindings
         .filter(({ row }) => row.kind === "r2-bucket")
         .map(({ name, row }) => ({ binding: name, bucket_name: row.providerResourceId })),
+      // The directory is `--assets`. The binding is what `env.ASSETS` in the
+      // Worker reads: without it every path that is not a file answered 500.
+      ...(paths.assetsPath
+        ? {
+            assets: {
+              binding: SITE_ASSETS_BINDING,
+              ...(version.build.notFoundHandling
+                ? { not_found_handling: version.build.notFoundHandling }
+                : {}),
+            },
+          }
+        : {}),
     }
     await this.deps.writeText(paths.configPath, JSON.stringify(config, null, 2))
     const secrets = await this.loadSecrets(environment)
@@ -1003,7 +1183,7 @@ export class CloudflareSitesService {
       .filter((key) => !Object.hasOwn(secrets, key))
       .sort()
     const bindingIds = bindings.map(({ row }) => row.id)
-    const tag = `cognia-${version.id}`
+    const tag = versionTag(version.id)
     return this.runOperation({
       site,
       type: "upload",
@@ -1017,6 +1197,11 @@ export class CloudflareSitesService {
         removedSecrets,
         bindingIds,
       },
+      // A version is immutable, so its id and archive say what is asked for.
+      // Which secrets must go depends on what was uploaded since.
+      identity: { versionId, artifactDigest: version.artifactDigest },
+      versionId,
+      signal: options.signal,
       replay: async () => {
         const existing = (await listSiteResources(site.id)).find(
           (row) => row.kind === "worker-version" && row.displayName === version.id
@@ -1027,30 +1212,27 @@ export class CloudflareSitesService {
       action: async (provider) => {
         const token = await this.deps.keyring.load(providerTokenKey(site.id))
         if (!token) throw new Error("Cloudflare provider token is not configured on this host")
-        await this.ensureWorkerRecord(site, client)
-        const result = await provider.mutate(async () => {
-          const upload = await this.deps.uploadVersion({
-            ...paths,
-            workerName: site.providerConfig.workerName,
-            accountId: site.providerConfig.accountId,
-            apiToken: token,
-            tag,
-            message: `Cognia Sites version ${version.sequence}`,
-            compatibilityDate: version.build.compatibilityDate,
-            compatibilityFlags: version.build.compatibilityFlags,
-            secrets,
-            removedSecrets,
-          })
-          if (upload.timedOut) {
-            throw new CloudflareSitesTransportError("Cloudflare version upload timed out")
-          }
-          if (upload.exitCode !== 0 && !upload.versionId) {
-            throw new SiteProviderRejection(upload.stderr || "Cloudflare version upload failed")
-          }
-          return upload
-        })
-        if (result.exitCode !== 0) {
-          throw new Error(result.stderr || "wrangler failed after Cloudflare saved the version")
+        const worker = await this.ensureWorkerRecord(site, client)
+        let result: CloudflareVersionUploadResult
+        try {
+          result = await provider.mutate(() =>
+            this.sendVersion(site, client, {
+              ...paths,
+              workerName: site.providerConfig.workerName,
+              accountId: site.providerConfig.accountId,
+              apiToken: token,
+              tag,
+              message: `Cognia Sites version ${version.sequence}`,
+              compatibilityDate: version.build.compatibilityDate,
+              compatibilityFlags: version.build.compatibilityFlags,
+              secrets,
+              removedSecrets,
+            })
+          )
+        } catch (error) {
+          // Refused, so the Worker this row stands for was never created.
+          if (worker.isNew && definitelyRejected(error)) await forgetSiteResource(worker.id)
+          throw error
         }
         if (result.secretRemoval) {
           if (result.secretRemoval.timedOut) {
@@ -1076,13 +1258,15 @@ export class CloudflareSitesService {
         if (!providerId) {
           throw new Error("Cloudflare accepted the upload but the saved version is not yet visible")
         }
-        await this.recordUpload(site, version, providerId, {
-          ...(result.workerTag ? { workerTag: result.workerTag } : {}),
-          bindingIds,
-          secretKeys,
-          removedSecrets,
-        })
-        return providerId
+        return async () => {
+          await this.recordUpload(site, version, providerId, {
+            ...(result.workerTag ? { workerTag: result.workerTag } : {}),
+            bindingIds,
+            secretKeys,
+            removedSecrets,
+          })
+          return providerId
+        }
       },
     })
   }
@@ -1116,34 +1300,15 @@ export class CloudflareSitesService {
     return `https://${site.providerConfig.workerName}.${subdomain}.workers.dev`
   }
 
-  /** Custom Domains Cloudflare routes to this Worker, ledger or not. */
-  private async providerDomains(
+  /** The Worker a hostname is attached to, if it is a Custom Domain at all. */
+  private async domainAt(
     site: SiteProjectRow,
-    client: CloudflareClient
-  ): Promise<ProviderDomain[]> {
-    return (await client.listDomains(site.providerConfig.accountId)).flatMap((value) => {
-      if (!value || typeof value !== "object") return []
-      const row = value as {
-        id?: unknown
-        hostname?: unknown
-        service?: unknown
-        zone_id?: unknown
-      }
-      if (
-        row.service !== site.providerConfig.workerName ||
-        typeof row.id !== "string" ||
-        typeof row.hostname !== "string"
-      ) {
-        return []
-      }
-      return [
-        {
-          id: row.id,
-          hostname: row.hostname,
-          ...(typeof row.zone_id === "string" ? { zoneId: row.zone_id } : {}),
-        },
-      ]
-    })
+    client: CloudflareClient,
+    hostname: string
+  ): Promise<CloudflareWorkerDomain | undefined> {
+    return (await client.listDomains(site.providerConfig.accountId, { hostname })).find(
+      (domain) => domain.hostname === hostname
+    )
   }
 
   /** Routes sending traffic to this Worker in the Site's zone and every zone it recorded routes in. */
@@ -1163,6 +1328,30 @@ export class CloudflareSitesService {
       }
     }
     return routes
+  }
+
+  /**
+   * Every way into the Worker right now: ledger or not, and nobody else's.
+   *
+   * The provider's own lists are the inventory. A domain or route is this
+   * Site's to close or delete only while it points at this Worker, so every
+   * removal picks its target from here rather than from a recorded id.
+   */
+  private async readEntries(site: SiteProjectRow, client: CloudflareClient): Promise<SiteEntries> {
+    const worker = await this.readWorker(site, client)
+    if (!worker) return { domains: [], routes: [] }
+    const { accountId, workerName } = site.providerConfig
+    const [domains, routes, workersDevUrl] = await Promise.all([
+      client.listDomains(accountId, { service: workerName }),
+      this.providerRoutes(site, client),
+      worker.subdomain?.enabled ? this.workersDevUrl(site, client) : undefined,
+    ])
+    return {
+      worker,
+      domains: domains.filter((domain) => domain.service === workerName),
+      routes,
+      ...(workersDevUrl ? { workersDevUrl } : {}),
+    }
   }
 
   /**
@@ -1208,249 +1397,255 @@ export class CloudflareSitesService {
     return undefined
   }
 
-  /** Every URL a visitor can reach the Worker on right now, and patterns with no single URL. */
-  private async servingEntries(
-    site: SiteProjectRow,
-    client: CloudflareClient
-  ): Promise<{ urls: string[]; unprobeable: string[] }> {
-    const urls: string[] = []
-    const unprobeable: string[] = []
-    const worker = await this.readWorker(site, client)
-    if (worker?.subdomain?.enabled) urls.push(`${await this.workersDevUrl(site, client)}/`)
-    for (const domain of await this.providerDomains(site, client)) {
-      urls.push(`https://${domain.hostname}/`)
-    }
-    for (const route of await this.providerRoutes(site, client)) {
-      const url = routeProbeUrl(route.pattern)
-      if (url) urls.push(url)
-      else unprobeable.push(route.pattern)
-    }
-    return { urls: [...new Set(urls)], unprobeable }
-  }
-
+  /** What an anonymous visitor gets at every entry that is open right now. */
   private async verifyEntries(
     site: SiteProjectRow,
     client: CloudflareClient
   ): Promise<SiteEntryVerification> {
-    return this.deps.probeEntries({
-      ...(await this.servingEntries(site, client)),
-      now: this.deps.now(),
-    })
-  }
-
-  private async recordWorkersDevState(site: SiteProjectRow, enabled: boolean): Promise<void> {
-    const worker = await getSiteResource(workerResourceId(site))
-    if (!worker) return
-    await recordSiteResource({
-      id: worker.id,
-      siteId: site.id,
-      provider: "cloudflare",
-      kind: "worker",
-      providerResourceId: worker.providerResourceId,
-      displayName: worker.displayName,
-      metadata: { ...worker.metadata, workersDev: enabled ? "enabled" : "disabled" },
-      ownership: worker.ownership,
-      dependencies: worker.dependencies,
-      now: this.deps.now(),
-    })
+    const { workersDevUrl, domains, routes } = await this.readEntries(site, client)
+    const urls = new Set([
+      ...(workersDevUrl ? [`${workersDevUrl}/`] : []),
+      ...domains.map((domain) => `https://${domain.hostname}/`),
+    ])
+    const unprobeable: string[] = []
+    for (const { pattern } of routes) {
+      const url = routeProbeUrl(pattern)
+      if (url) urls.add(url)
+      else unprobeable.push(pattern)
+    }
+    return this.deps.probeEntries({ urls: [...urls], unprobeable, now: this.deps.now() })
   }
 
   /**
-   * Stop every way in: `workers.dev`, every Custom Domain and every route
-   * pointing at the Worker.
+   * Stop every way in: `workers.dev`, version previews, every Custom Domain and
+   * every route pointing at the Worker.
    *
-   * Takedown used to disable `workers.dev` and detach only the domains in
-   * Cognia's ledger, so a domain attached in the dashboard, or any route, kept
-   * serving a "taken down" Site. The provider's own lists are the inventory;
-   * what was not in the ledger is recorded (`adopted`, `orphaned`) so restore
-   * puts it back and purge leaves it alone.
+   * What was open is recorded on the Site before the first of them is closed,
+   * and a retry adds to that record instead of replacing it. Restore reopens
+   * exactly that set. A domain or route that was never in the ledger is added
+   * to it (`adopted`, `orphaned`), so the console can show it while it is
+   * closed.
    */
   private async closeEntries(
     site: SiteProjectRow,
     client: CloudflareClient,
     provider: ProviderWrites
   ): Promise<void> {
-    const cloudflareAccountId = site.providerConfig.accountId
-    const worker = await this.readWorker(site, client)
+    const { accountId, workerName } = site.providerConfig
+    const { worker, domains, routes } = await this.readEntries(site, client)
     if (!worker) return
-    const workersDevEnabled = worker.subdomain?.enabled === true
-    if (workersDevEnabled) {
-      await provider.mutate(() =>
-        client.setWorkersDev(cloudflareAccountId, site.providerConfig.workerName, false)
-      )
-    }
-    await this.recordWorkersDevState(site, workersDevEnabled)
-
     const ledger = await listSiteResources(site.id)
-    const domains = await this.providerDomains(site, client)
-    for (const domain of domains) {
-      await provider.mutate(() =>
-        deleteIfPresent(() => client.detachDomain(cloudflareAccountId, domain.id))
-      )
-      const known = ledger.find(
-        (row) => row.kind === "custom-domain" && row.providerResourceId === domain.id
-      )
-      if (known) {
-        await setSiteResourceStatus(known.id, "orphaned", this.deps.now())
-      } else {
-        await recordSiteResource({
-          id: resourceId(site.id, "custom-domain", domain.id),
-          siteId: site.id,
-          provider: "cloudflare",
-          kind: "custom-domain",
-          providerResourceId: domain.id,
-          displayName: domain.hostname,
-          metadata: { zoneId: domain.zoneId ?? "" },
-          ownership: "adopted",
-          status: "orphaned",
-          dependencies: [workerResourceId(site)],
-          now: this.deps.now(),
-        })
-      }
+    const known = (kind: SiteResourceKind, providerId: string) =>
+      ledger.find((row) => row.kind === kind && row.providerResourceId === providerId)
+    const workersDev = {
+      enabled: worker.subdomain?.enabled === true,
+      previewsEnabled: worker.subdomain?.previews_enabled === true,
     }
-    // A ledger domain the provider no longer lists was detached elsewhere; it
-    // is still this Site's to put back on restore.
-    for (const row of ledger.filter(
-      (candidate) =>
-        candidate.kind === "custom-domain" &&
-        candidate.status === "active" &&
-        !domains.some((domain) => domain.id === candidate.providerResourceId)
-    )) {
-      await setSiteResourceStatus(row.id, "orphaned", this.deps.now())
-    }
+    const closed = await recordSiteClosedEntries(site.id, {
+      takenAt: this.deps.now(),
+      workersDev,
+      domains: domains.map((domain) => ({
+        hostname: domain.hostname,
+        zoneId: domain.zone_id ?? "",
+        ownership: known("custom-domain", domain.id)?.ownership ?? "adopted",
+      })),
+      routes: routes.map((route) => ({
+        zoneId: route.zoneId,
+        pattern: route.pattern,
+        ownership: known("worker-route", route.id)?.ownership ?? "adopted",
+      })),
+    })
 
-    for (const route of await this.providerRoutes(site, client)) {
+    if (workersDev.enabled || workersDev.previewsEnabled) {
+      await provider.mutate(() =>
+        client.setWorkersDev(accountId, workerName, { enabled: false, previewsEnabled: false })
+      )
+    }
+    for (const domain of domains) {
+      await provider.mutate(() => deleteIfPresent(() => client.detachDomain(accountId, domain.id)))
+      await this.recordDomain(site, domain, {
+        ownership: known("custom-domain", domain.id)?.ownership ?? "adopted",
+        status: "orphaned",
+      })
+    }
+    for (const route of routes) {
       await provider.mutate(() =>
         deleteIfPresent(() => client.deleteWorkerRoute(route.zoneId, route.id))
       )
-      const known = ledger.find(
-        (row) => row.kind === "worker-route" && row.providerResourceId === route.id
-      )
-      if (known) {
-        await setSiteResourceStatus(known.id, "orphaned", this.deps.now())
-      } else {
-        await recordSiteResource({
-          id: resourceId(site.id, "worker-route", route.id),
-          siteId: site.id,
-          provider: "cloudflare",
-          kind: "worker-route",
-          providerResourceId: route.id,
-          displayName: route.pattern,
-          metadata: { zoneId: route.zoneId, pattern: route.pattern },
-          ownership: "adopted",
-          status: "orphaned",
-          dependencies: [workerResourceId(site)],
-          now: this.deps.now(),
-        })
-      }
-    }
-  }
-
-  /** Put back what `closeEntries` closed, as it was before. */
-  private async reopenEntries(
-    site: SiteProjectRow,
-    client: CloudflareClient,
-    provider: ProviderWrites
-  ): Promise<void> {
-    const cloudflareAccountId = site.providerConfig.accountId
-    const resources = await listSiteResources(site.id)
-    // Restore used to switch `workers.dev` on unconditionally, opening an
-    // entry the Site never had before it was taken down.
-    const worker = resources.find((row) => row.id === workerResourceId(site))
-    if (worker?.metadata?.workersDev !== "disabled") {
-      await provider.mutate(() =>
-        client.setWorkersDev(cloudflareAccountId, site.providerConfig.workerName, true)
-      )
-    }
-    for (const domain of resources.filter(
-      (row) =>
-        row.kind === "custom-domain" &&
-        row.status === "orphaned" &&
-        row.displayName &&
-        row.metadata?.zoneId
-    )) {
-      const attached = await provider.mutate(() =>
-        client.attachDomain(cloudflareAccountId, {
-          zoneId: domain.metadata!.zoneId,
-          hostname: domain.displayName!,
-          workerName: site.providerConfig.workerName,
-        })
-      )
-      await setSiteResourceStatus(domain.id, "deleted", this.deps.now())
-      await recordSiteResource({
-        id: resourceId(site.id, "custom-domain", attached.id),
-        siteId: site.id,
-        provider: "cloudflare",
-        kind: "custom-domain",
-        providerResourceId: attached.id,
-        displayName: domain.displayName!,
-        metadata: { zoneId: domain.metadata!.zoneId },
-        ownership: domain.ownership,
-        status: "active",
-        dependencies: [workerResourceId(site)],
-        now: this.deps.now(),
+      await this.recordRoute(site, route, {
+        ownership: known("worker-route", route.id)?.ownership ?? "adopted",
+        status: "orphaned",
       })
     }
-    const orphanedRoutes = resources.filter(
-      (row) =>
-        row.kind === "worker-route" &&
-        row.status === "orphaned" &&
-        row.metadata?.zoneId &&
-        row.metadata?.pattern
-    )
-    const live = new Map<string, CloudflareWorkerRoute[]>()
-    for (const row of orphanedRoutes) {
-      const zoneId = row.metadata!.zoneId
-      if (!live.has(zoneId)) live.set(zoneId, await client.listWorkerRoutes(zoneId))
-      const pattern = row.metadata!.pattern
-      const present = live
-        .get(zoneId)!
-        .find(
-          (route) => route.pattern === pattern && route.script === site.providerConfig.workerName
-        )
-      const route =
-        present ??
-        (await provider.mutate(() =>
-          client.createWorkerRoute(zoneId, { pattern, script: site.providerConfig.workerName })
-        ))
-      await setSiteResourceStatus(row.id, "deleted", this.deps.now())
-      await this.recordRoute(site, { id: route.id, pattern }, zoneId, row.ownership)
+    // A ledger row the provider no longer lists was closed by an earlier
+    // attempt, or removed elsewhere. Only the first kind comes back.
+    for (const row of ledger.filter((candidate) => candidate.status === "active")) {
+      const listed =
+        row.kind === "custom-domain"
+          ? domains.some((domain) => domain.id === row.providerResourceId)
+          : row.kind === "worker-route"
+            ? routes.some((route) => route.id === row.providerResourceId)
+            : true
+      if (listed) continue
+      const reopens =
+        row.kind === "custom-domain"
+          ? closed.domains.some((domain) => domain.hostname === row.displayName)
+          : closed.routes.some((route) => route.pattern === row.metadata?.pattern)
+      await setSiteResourceStatus(row.id, reopens ? "orphaned" : "deleted", this.deps.now())
     }
   }
 
   /**
-   * The entry check found a restricted Site answering anonymous visitors.
-   * Close every entry and record why; returns the message for the journal.
+   * Reopen what the takedown closed: that set, no more and no less.
+   *
+   * Returns the entries that are open afterwards. Refuses before opening
+   * anything when a domain or route went to another Worker in the meantime.
+   */
+  private async reopenEntries(
+    site: SiteProjectRow,
+    client: CloudflareClient,
+    provider: ProviderWrites
+  ): Promise<{ productionUrl?: string }> {
+    const closed = site.closedEntries
+    // No Worker existed when the Site went down, so there was nothing to close.
+    if (!closed) return {}
+    const { accountId, workerName } = site.providerConfig
+    const domains: Array<SiteClosedEntries["domains"][number] & { live?: CloudflareWorkerDomain }> =
+      []
+    for (const domain of closed.domains) {
+      const live = await this.domainAt(site, client, domain.hostname)
+      if (live && live.service !== workerName) {
+        throw new Error(`${domain.hostname} now serves Worker ${live.service}`)
+      }
+      domains.push({ ...domain, live })
+    }
+    const zones = new Map<string, CloudflareWorkerRoute[]>()
+    const routes: Array<SiteClosedEntries["routes"][number] & { live?: CloudflareWorkerRoute }> = []
+    for (const route of closed.routes) {
+      const listed = zones.get(route.zoneId) ?? (await client.listWorkerRoutes(route.zoneId))
+      zones.set(route.zoneId, listed)
+      const live = listed.find((row) => row.pattern === route.pattern)
+      if (live && live.script !== workerName) {
+        throw new Error(`Route ${route.pattern} now serves Worker ${live.script ?? "(none)"}`)
+      }
+      routes.push({ ...route, live })
+    }
+    const workersDevUrl = closed.workersDev.enabled
+      ? await this.workersDevUrl(site, client)
+      : undefined
+
+    const { enabled, previewsEnabled } = closed.workersDev
+    if (enabled || previewsEnabled) {
+      await provider.mutate(() =>
+        client.setWorkersDev(accountId, workerName, { enabled, previewsEnabled })
+      )
+    }
+    for (const { hostname, zoneId, ownership, live } of domains) {
+      const attached =
+        live ??
+        (await provider.mutate(() =>
+          client.attachDomain(accountId, { zoneId, hostname, workerName })
+        ))
+      await this.retireClosedRow(site, "custom-domain", (row) => row.displayName === hostname)
+      await this.recordDomain(
+        site,
+        { id: attached.id, hostname, zone_id: zoneId },
+        { ownership, status: "active" }
+      )
+    }
+    for (const { zoneId, pattern, ownership, live } of routes) {
+      const route =
+        live ??
+        (await provider.mutate(() =>
+          client.createWorkerRoute(zoneId, { pattern, script: workerName })
+        ))
+      await this.retireClosedRow(
+        site,
+        "worker-route",
+        (row) => row.metadata?.zoneId === zoneId && row.metadata?.pattern === pattern
+      )
+      await this.recordRoute(
+        site,
+        { id: route.id, pattern, zoneId },
+        { ownership, status: "active" }
+      )
+    }
+    return {
+      productionUrl: productionUrlFor({
+        hostnames: domains.map((domain) => domain.hostname),
+        routePatterns: routes.map((route) => route.pattern),
+        workersDevUrl,
+      }),
+    }
+  }
+
+  /** A reopened entry is a new provider object; the row of the old one is history. */
+  private async retireClosedRow(
+    site: SiteProjectRow,
+    kind: SiteResourceKind,
+    matches: (row: SiteResourceRow) => boolean
+  ): Promise<void> {
+    for (const row of await listSiteResources(site.id)) {
+      if (row.kind === kind && row.status === "orphaned" && matches(row)) {
+        await setSiteResourceStatus(row.id, "deleted", this.deps.now())
+      }
+    }
+  }
+
+  private recordDomain(
+    site: SiteProjectRow,
+    domain: { id: string; hostname: string; zone_id?: string },
+    state: { ownership: SiteResourceOwnership; status: SiteResourceRow["status"] }
+  ): Promise<SiteResourceRow> {
+    return recordSiteResource({
+      id: resourceId(site.id, "custom-domain", domain.id),
+      siteId: site.id,
+      provider: "cloudflare",
+      kind: "custom-domain",
+      providerResourceId: domain.id,
+      displayName: domain.hostname,
+      metadata: { zoneId: domain.zone_id ?? "" },
+      dependencies: [workerResourceId(site)],
+      now: this.deps.now(),
+      ...state,
+    })
+  }
+
+  /**
+   * The entry check found a restricted Site answering anonymous visitors: close
+   * every entry, and return what to record about it.
    */
   private async closeExposedEntries(
     site: SiteProjectRow,
     client: CloudflareClient,
     provider: ProviderWrites,
     deploymentId: string,
-    verification: SiteEntryVerification
-  ): Promise<string> {
-    const exposed = verification.entries
+    entryVerification: SiteEntryVerification
+  ): Promise<{ message: string; record: () => Promise<void> }> {
+    const exposed = entryVerification.entries
       .filter((entry) => entry.outcome === "exposed")
       .map((entry) => entry.url)
     const message = `Cloudflare Access did not stop anonymous visitors at ${exposed.join(
       ", "
     )}; Cognia took the Site down`
     await this.closeEntries(site, client, provider)
-    await markSiteDeploymentsTakenDown(site.id, this.deps.now())
-    if ((await getSiteProject(site.id))?.lifecycle === "active") {
-      await setSiteLifecycle(site.id, "taken-down", this.deps.now())
+    return {
+      message,
+      record: () =>
+        recordSiteTakedown({
+          siteId: site.id,
+          exposed: { deploymentId, entryVerification, message },
+          now: this.deps.now(),
+        }),
     }
-    await setSiteDeploymentEntryVerification(deploymentId, verification, message, this.deps.now())
-    return message
   }
 
   /* -------------------------------------------------------------- routes */
 
-  private async recordRoute(
+  private recordRoute(
     site: SiteProjectRow,
-    route: { id: string; pattern: string },
-    zoneId: string,
-    ownership: SiteResourceOwnership = "managed"
+    route: { id: string; pattern: string; zoneId: string },
+    state: { ownership: SiteResourceOwnership; status: SiteResourceRow["status"] }
   ): Promise<SiteResourceRow> {
     return recordSiteResource({
       id: resourceId(site.id, "worker-route", route.id),
@@ -1459,176 +1654,203 @@ export class CloudflareSitesService {
       kind: "worker-route",
       providerResourceId: route.id,
       displayName: route.pattern,
-      metadata: { zoneId, pattern: route.pattern },
-      ownership,
-      status: "active",
+      metadata: { zoneId: route.zoneId, pattern: route.pattern },
       dependencies: [workerResourceId(site)],
       now: this.deps.now(),
+      ...state,
     })
   }
 
   /**
-   * What the routes of the version being deployed need, read before anything
-   * changes. A pattern already routed to a different Worker refuses the
-   * deploy: taking it over would cut that Worker's traffic.
+   * What a deployment of this version does to the Worker's entries, read before
+   * anything changes.
+   *
+   * A pattern already routed to a different Worker refuses the deploy: taking
+   * it over would cut that Worker's traffic. A pattern that already reaches
+   * this Worker is `adopted`, unless the ledger or this very operation shows
+   * Cognia created it. Recording it as `managed` made the next version that
+   * dropped the pattern delete somebody else's route.
    */
-  private async planRoutes(
-    site: SiteProjectRow,
-    client: CloudflareClient,
-    patterns: readonly string[]
-  ): Promise<RoutePlan> {
-    const ledger = (await listSiteResources(site.id)).filter(
-      (row) => row.kind === "worker-route" && row.status === "active" && row.ownership === "managed"
-    )
-    const wanted = [...new Set(patterns)]
-    if (wanted.length === 0 && ledger.length === 0) return { create: [], adopt: [], remove: [] }
-    const zoneId = site.providerConfig.zoneId
-    if (wanted.length > 0 && !zoneId) {
-      throw new Error("This version publishes routes; set the Site's Cloudflare zone id first")
-    }
-    const existing = zoneId ? await client.listWorkerRoutes(zoneId) : []
-    const create: string[] = []
-    const adopt: CloudflareWorkerRoute[] = []
-    for (const pattern of wanted) {
-      const match = existing.find((route) => route.pattern === pattern)
-      if (match && match.script !== site.providerConfig.workerName) {
-        throw new Error(
-          `Route ${pattern} already sends traffic to Worker ${match.script ?? "(none)"}`
-        )
-      }
-      if (match) adopt.push(match)
-      else create.push(pattern)
-    }
-    const remove = ledger.filter((row) => !wanted.includes(row.metadata?.pattern ?? ""))
-    return { ...(zoneId ? { zoneId } : {}), create, adopt, remove }
-  }
-
-  private async applyRoutes(
+  private async planEntries(
     site: SiteProjectRow,
     client: CloudflareClient,
     provider: ProviderWrites,
-    plan: RoutePlan
+    patterns: readonly string[]
+  ): Promise<EntryPlan> {
+    const { workerName, zoneId } = site.providerConfig
+    const wanted = [...new Set(patterns)]
+    if (wanted.length > 0 && !zoneId) {
+      throw new Error("This version publishes routes; set the Site's Cloudflare zone id first")
+    }
+    const entries = await this.readEntries(site, client)
+    const ledger = (await listSiteResources(site.id)).filter((row) => row.kind === "worker-route")
+    const inZone = wanted.length > 0 && zoneId ? await client.listWorkerRoutes(zoneId) : []
+    const create: string[] = []
+    const existing: RoutePlan["existing"] = []
+    for (const pattern of wanted) {
+      const route = inZone.find((candidate) => candidate.pattern === pattern)
+      if (!route) {
+        create.push(pattern)
+        continue
+      }
+      if (route.script !== workerName) {
+        throw new Error(
+          `Route ${pattern} already sends traffic to Worker ${route.script ?? "(none)"}`
+        )
+      }
+      existing.push({
+        route,
+        ownership:
+          ledger.find((row) => row.providerResourceId === route.id)?.ownership ??
+          (provider.created(routeKey(zoneId!, pattern)) ? "managed" : "adopted"),
+      })
+    }
+    const remove = ledger
+      .filter(
+        (row) =>
+          row.status === "active" &&
+          row.ownership === "managed" &&
+          !wanted.includes(row.metadata?.pattern ?? "")
+      )
+      .map((row) => ({
+        row,
+        live: entries.routes.find((route) => route.id === row.providerResourceId),
+      }))
+
+    const routePatterns = [
+      ...entries.routes
+        .filter((route) => !remove.some(({ live }) => live?.id === route.id))
+        .map((route) => route.pattern),
+      ...create,
+    ]
+    const opensWorkersDev =
+      !entries.workersDevUrl && entries.domains.length === 0 && routePatterns.length === 0
+    return {
+      routes: { ...(zoneId ? { zoneId } : {}), create, existing, remove },
+      opensWorkersDev,
+      previewsEnabled: entries.worker?.subdomain?.previews_enabled === true,
+      productionUrl: productionUrlFor({
+        hostnames: entries.domains.map((domain) => domain.hostname),
+        routePatterns,
+        workersDevUrl: opensWorkersDev
+          ? await this.workersDevUrl(site, client)
+          : entries.workersDevUrl,
+      }),
+    }
+  }
+
+  private async applyEntries(
+    site: SiteProjectRow,
+    client: CloudflareClient,
+    provider: ProviderWrites,
+    plan: EntryPlan
   ): Promise<void> {
-    for (const row of plan.remove) {
-      const zoneId = row.metadata?.zoneId
-      if (zoneId) {
+    const { accountId, workerName } = site.providerConfig
+    const { zoneId, create, existing, remove } = plan.routes
+    for (const { row, live } of remove) {
+      if (live) {
         await provider.mutate(() =>
-          deleteIfPresent(() => client.deleteWorkerRoute(zoneId, row.providerResourceId))
+          deleteIfPresent(() => client.deleteWorkerRoute(live.zoneId, live.id))
         )
       }
       await setSiteResourceStatus(row.id, "deleted", this.deps.now())
     }
-    if (!plan.zoneId) return
-    const zoneId = plan.zoneId
-    for (const route of plan.adopt) await this.recordRoute(site, route, zoneId)
-    for (const pattern of plan.create) {
-      const route = await provider.mutate(() =>
-        client.createWorkerRoute(zoneId, { pattern, script: site.providerConfig.workerName })
+    if (zoneId) {
+      for (const { route, ownership } of existing) {
+        await this.recordRoute(site, { ...route, zoneId }, { ownership, status: "active" })
+      }
+      for (const pattern of create) {
+        const route = await provider.mutate(
+          () => client.createWorkerRoute(zoneId, { pattern, script: workerName }),
+          routeKey(zoneId, pattern)
+        )
+        await this.recordRoute(
+          site,
+          { id: objectId(route, "Cloudflare route"), pattern, zoneId },
+          { ownership: "managed", status: "active" }
+        )
+      }
+    }
+    if (plan.opensWorkersDev) {
+      await provider.mutate(() =>
+        client.setWorkersDev(accountId, workerName, {
+          enabled: true,
+          previewsEnabled: plan.previewsEnabled,
+        })
       )
-      await this.recordRoute(site, { id: objectId(route, "Cloudflare route"), pattern }, zoneId)
     }
   }
 
   /* ------------------------------------------------------------- deploy */
 
   /**
-   * After Cloudflare accepted a deployment: attach the version's routes and,
-   * for a Worker with no other way in, its `workers.dev` name.
+   * Everything after Cloudflare accepted a deployment: attach the version's
+   * routes, open an entry when there is none, and check — for a restricted
+   * Site — that every entry actually stops an anonymous visitor.
    *
-   * Shared with reconciliation. A deploy whose route attach failed after the
-   * accept used to be marked live by reconciliation with its routes never
-   * attached; reconciliation now finishes the same step.
+   * Shared with reconciliation, which finishes the same steps for a deployment
+   * whose first attempt stopped half-way.
    */
-  private async openDeployedEntries(
+  private async finishDeployment(
     site: SiteProjectRow,
     client: CloudflareClient,
     provider: ProviderWrites,
-    state: { routes: RoutePlan; worker: CloudflareWorker | undefined; domains: ProviderDomain[] }
-  ): Promise<void> {
-    await this.applyRoutes(site, client, provider, state.routes)
-    // A Worker with no other entry is unreachable; `workers.dev` is the one it
-    // always has.
-    const routed = state.routes.create.length + state.routes.adopt.length > 0
-    if (!state.worker?.subdomain?.enabled && state.domains.length === 0 && !routed) {
-      await provider.mutate(() =>
-        client.setWorkersDev(site.providerConfig.accountId, site.providerConfig.workerName, true)
-      )
-    }
-  }
-
-  /**
-   * Mark the accepted deployment live — after checking, for a restricted
-   * Site, that every entry actually stops an anonymous visitor.
-   */
-  private async activateDeployment(
-    site: SiteProjectRow,
-    client: CloudflareClient,
-    provider: ProviderWrites,
-    deploymentId: string,
-    providerDeploymentId: string,
-    productionUrl: string
-  ): Promise<SiteDeploymentRow> {
+    deployment: { id: string; providerDeploymentId: string },
+    plan: EntryPlan
+  ): Promise<() => Promise<SiteDeploymentRow>> {
+    await this.applyEntries(site, client, provider, plan)
     const entryVerification = restrictedPolicy(site.visitorPolicy)
       ? await this.verifyEntries(site, client)
       : undefined
-    const active = await markSiteDeploymentActive({
-      deploymentId,
-      providerDeploymentId,
-      productionUrl,
-      ...(entryVerification ? { entryVerification } : {}),
-      now: this.deps.now(),
-    })
     if (entryVerification?.state === "exposed") {
-      throw new SiteOperationSettled(
-        await this.closeExposedEntries(site, client, provider, deploymentId, entryVerification)
+      const closed = await this.closeExposedEntries(
+        site,
+        client,
+        provider,
+        deployment.id,
+        entryVerification
       )
+      throw new SiteOperationSettled(closed.message, closed.record)
     }
-    return active
+    return () =>
+      markSiteDeploymentActive({
+        deploymentId: deployment.id,
+        providerDeploymentId: deployment.providerDeploymentId,
+        productionUrl: plan.productionUrl,
+        ...(entryVerification ? { entryVerification } : {}),
+        now: this.deps.now(),
+      })
   }
 
-  async deployVersion(siteId: string, versionId: string): Promise<SiteDeploymentRow> {
+  async deployVersion(
+    siteId: string,
+    versionId: string,
+    options: { signal?: AbortSignal } = {}
+  ): Promise<SiteDeploymentRow> {
     const { site, client } = await this.client(siteId)
     assertSiteAuthoringCapability(site.authoringPolicy, this.deps.actorAccountId, "deploy")
     const version = await getSiteVersion(versionId)
     if (!version || version.siteId !== site.id || version.status !== "ready") {
       throw new Error("ready Site version not found")
     }
-    const environment = await getSiteEnvironmentRevision(version.environmentRevisionId)
-    if (!environment) throw new Error("Site environment revision not found")
     const versionResource = (await listSiteResources(site.id)).find(
       (row) =>
         row.kind === "worker-version" && row.displayName === version.id && row.status === "active"
     )
     if (!versionResource) throw new Error("Site version must be uploaded before deployment")
-    const deployment = await createSiteDeployment({
+    const deployment = {
       id: this.deps.newId("sitedeploy"),
       siteId: site.id,
       versionId: version.id,
-      environmentRevisionId: environment.id,
-      now: this.deps.now(),
-    })
-    const cloudflareAccountId = site.providerConfig.accountId
-    const workerName = site.providerConfig.workerName
+      environmentRevisionId: version.environmentRevisionId,
+    }
     return this.runOperation({
       site,
       type: "deploy",
       idempotencyKey: `deploy:${site.id}:${version.id}:${deployment.id}`,
-      payload: {
-        versionId: version.id,
-        environmentRevisionId: environment.id,
-        deploymentId: deployment.id,
-        providerVersionId: versionResource.providerResourceId,
-      },
-      onDefiniteFailure: async (error) => {
-        const current = await getSiteDeployment(deployment.id)
-        if (
-          current &&
-          (current.status === "pending" || current.status === "deploying") &&
-          !current.providerDeploymentId
-        ) {
-          await failSiteDeployment(deployment.id, errorMessage(error), this.deps.now())
-        }
-      },
+      payload: { ...deployment, providerVersionId: versionResource.providerResourceId },
+      deployment,
+      signal: options.signal,
       action: async (provider) => {
         // Everything that can refuse the deploy is read first, so a refusal
         // leaves production exactly as it was.
@@ -1638,13 +1860,9 @@ export class CloudflareSitesService {
             `Visitor access is not in force: ${accessGap}. Apply the Site's visitor policy before publishing it.`
           )
         }
-        const routes = await this.planRoutes(site, client, version.build.routes)
-        const worker = await this.readWorker(site, client)
-        const domains = await this.providerDomains(site, client)
-        const workersDevUrl = await this.workersDevUrl(site, client)
-
+        const plan = await this.planEntries(site, client, provider, version.build.routes)
         const accepted = await provider.mutate(() =>
-          client.createDeployment(cloudflareAccountId, workerName, {
+          client.createDeployment(site.providerConfig.accountId, site.providerConfig.workerName, {
             versionId: versionResource.providerResourceId,
             message: `Cognia Sites version ${version.sequence}`,
           })
@@ -1654,15 +1872,12 @@ export class CloudflareSitesService {
           providerDeploymentId: accepted.id,
           now: this.deps.now(),
         })
-        await this.openDeployedEntries(site, client, provider, { routes, worker, domains })
-        const productionUrl = domains[0] ? `https://${domains[0].hostname}` : workersDevUrl
-        return this.activateDeployment(
+        return this.finishDeployment(
           site,
           client,
           provider,
-          deployment.id,
-          accepted.id,
-          productionUrl
+          { id: deployment.id, providerDeploymentId: accepted.id },
+          plan
         )
       },
     })
@@ -1686,19 +1901,17 @@ export class CloudflareSitesService {
     if (!active) throw new Error("this Site has no live deployment to check")
     const verification = await this.verifyEntries(site, client)
     if (verification.state !== "exposed") {
-      await setSiteDeploymentEntryVerification(active.id, verification, undefined, this.deps.now())
+      await setSiteDeploymentEntryVerification(active.id, verification, this.deps.now())
       return verification
     }
-    const epoch = await this.epoch(site.id, "takedown")
     await this.runOperation({
       site,
       type: "takedown",
-      idempotencyKey: `takedown:${site.id}:${epoch}`,
-      payload: { siteId: site.id, reason: "exposed" },
-      replay: async () => undefined,
-      action: async (provider) => {
-        await this.closeExposedEntries(site, client, provider, active.id, verification)
-      },
+      idempotencyKey: `takedown:${site.id}:${await this.epoch(site.id, "takedown")}`,
+      payload: { siteId: site.id },
+      replay: nothingToRecord,
+      action: async (provider) =>
+        (await this.closeExposedEntries(site, client, provider, active.id, verification)).record,
     })
     return verification
   }
@@ -1710,94 +1923,122 @@ export class CloudflareSitesService {
     return this.accessNotInForce(site, client, site.visitorPolicy)
   }
 
-  async reconcileVisitorAccess(siteId: string, policy: SiteVisitorPolicy): Promise<SiteProjectRow> {
+  async reconcileVisitorAccess(
+    siteId: string,
+    policy: SiteVisitorPolicy,
+    options: { signal?: AbortSignal } = {}
+  ): Promise<SiteProjectRow> {
     const { site, client } = await this.client(siteId)
     assertSiteAuthoringCapability(site.authoringPolicy, this.deps.actorAccountId, "manage")
-    const desired = compileCloudflareAccessPolicy(policy)
-    const cloudflareAccountId = site.providerConfig.accountId
     const epoch = await this.epoch(site.id, "access")
     return this.runOperation({
       site,
       type: "access",
       idempotencyKey: `access:${site.id}:${epoch}:${await sha256Hex(canonicalStringify(policy))}`,
       payload: { policy },
+      signal: options.signal,
       replay: async () => {
         const current = await getSiteProject(site.id)
         if (!current) throw new Error("site project not found")
         return current
       },
-      action: async (provider) => {
-        const resources = await listSiteResources(site.id)
-        const application = resources.find(
-          (row) => row.kind === "access-application" && row.status === "active"
-        )
-        if (!desired.applicationRequired) {
-          if (application && application.ownership === "managed") {
-            await provider.mutate(() =>
-              deleteIfPresent(() =>
-                client.deleteAccessApplication(cloudflareAccountId, application.providerResourceId)
-              )
-            )
-            for (const policyResource of resources.filter(
-              (row) => row.kind === "access-policy" && row.status === "active"
-            )) {
-              await setSiteResourceStatus(policyResource.id, "deleted", this.deps.now())
-            }
-            await setSiteResourceStatus(application.id, "deleted", this.deps.now())
-          }
-          return updateSiteVisitorPolicy(site.id, policy, this.deps.now())
-        }
-        const workerId = await this.workerId(site, client)
-        if (!workerId) {
-          throw new Error("Upload a version first: Cloudflare Access protects an existing Worker")
-        }
-        const body = accessApplicationBody(site, workerId)
-        let appId: string
-        if (application) {
-          appId = application.providerResourceId
-          await provider.mutate(() =>
-            client.updateAccessApplication(cloudflareAccountId, appId, body)
-          )
-        } else {
-          appId = objectId(
-            await provider.mutate(() => client.createAccessApplication(cloudflareAccountId, body)),
-            "Cloudflare Access application"
-          )
-        }
-        const appResource = await this.recordAccessApplication(site, appId, workerId, application)
-        const actual = (await client.listAccessPolicies(cloudflareAccountId, appId)).map(
-          accessPolicy
-        )
-        const wanted = desired.policies
-        for (let index = 0; index < Math.max(actual.length, wanted.length); index += 1) {
-          const current = actual[index]
-          const next = wanted[index]
-          if (current && next) {
-            await provider.mutate(() =>
-              client.updateAccessPolicy(cloudflareAccountId, appId, current.id ?? "", { ...next })
-            )
-          } else if (next) {
-            await provider.mutate(() =>
-              client.createAccessPolicy(cloudflareAccountId, appId, { ...next })
-            )
-          } else if (current?.id) {
-            const policyId = current.id
-            await provider.mutate(() =>
-              client.deleteAccessPolicy(cloudflareAccountId, appId, policyId)
-            )
-          }
-        }
-        const remote = await client.getAccessApplication(cloudflareAccountId, appId)
-        const verified = (await client.listAccessPolicies(cloudflareAccountId, appId)).map(
-          accessPolicy
-        )
-        if (!coversWorker(remote, workerId) || !cloudflareAccessPolicyMatches(desired, verified)) {
-          throw new Error("Cloudflare Access has not converged")
-        }
-        await this.recordAccessPolicies(site, appResource.id, verified)
-        return updateSiteVisitorPolicy(site.id, policy, this.deps.now())
-      },
+      action: (provider) => this.applyVisitorAccess(site, client, provider, policy),
     })
+  }
+
+  /**
+   * Bring Cloudflare Access to the wanted policy, from wherever it is now.
+   *
+   * Repeating it is safe, so reconciliation simply finishes the job. It used to
+   * only look, and an update that had stopped between two policies could never
+   * converge on its own.
+   */
+  private async applyVisitorAccess(
+    site: SiteProjectRow,
+    client: CloudflareClient,
+    provider: ProviderWrites,
+    policy: SiteVisitorPolicy
+  ): Promise<() => Promise<SiteProjectRow>> {
+    const desired = compileCloudflareAccessPolicy(policy)
+    const { accountId } = site.providerConfig
+    const resources = await listSiteResources(site.id)
+    const application = resources.find(
+      (row) => row.kind === "access-application" && row.status === "active"
+    )
+    const saved = () => updateSiteVisitorPolicy(site.id, policy, this.deps.now())
+    if (!desired.applicationRequired) {
+      if (application?.ownership !== "managed") return saved
+      await provider.mutate(() =>
+        deleteIfPresent(() =>
+          client.deleteAccessApplication(accountId, application.providerResourceId)
+        )
+      )
+      return async () => {
+        for (const row of resources.filter(
+          (candidate) => candidate.kind === "access-policy" && candidate.status === "active"
+        )) {
+          await setSiteResourceStatus(row.id, "deleted", this.deps.now())
+        }
+        await setSiteResourceStatus(application.id, "deleted", this.deps.now())
+        return saved()
+      }
+    }
+
+    const workerId = await this.workerId(site, client)
+    if (!workerId) {
+      throw new Error("Upload a version first: Cloudflare Access protects an existing Worker")
+    }
+    const body = accessApplicationBody(site, workerId)
+    let appId = application?.providerResourceId
+    if (!appId) {
+      // A create whose answer was lost: find the application by what it protects.
+      const created = (await client.listAccessApplications(accountId)).find(
+        (candidate) =>
+          coversWorker(candidate, workerId) &&
+          (candidate as { name?: unknown }).name === accessApplicationName(site)
+      )
+      appId = created ? objectId(created, "Cloudflare Access application") : undefined
+    }
+    if (appId) {
+      const id = appId
+      await provider.mutate(() => client.updateAccessApplication(accountId, id, body))
+    } else {
+      appId = objectId(
+        await provider.mutate(() => client.createAccessApplication(accountId, body)),
+        "Cloudflare Access application"
+      )
+    }
+    const id = appId
+    const appResource = await this.recordAccessApplication(site, id, workerId, application)
+    const readPolicies = async () =>
+      (await client.listAccessPolicies(accountId, id)).map(accessPolicy)
+    const actual = await readPolicies()
+    const wanted = desired.policies
+    for (let index = 0; index < Math.max(actual.length, wanted.length); index += 1) {
+      const current = actual[index]
+      const next = wanted[index]
+      if (current && next) {
+        await provider.mutate(() =>
+          client.updateAccessPolicy(accountId, id, current.id ?? "", { ...next })
+        )
+      } else if (next) {
+        await provider.mutate(() => client.createAccessPolicy(accountId, id, { ...next }))
+      } else if (current?.id) {
+        const policyId = current.id
+        await provider.mutate(() =>
+          deleteIfPresent(() => client.deleteAccessPolicy(accountId, id, policyId))
+        )
+      }
+    }
+    const remote = await client.getAccessApplication(accountId, id)
+    const verified = await readPolicies()
+    if (!coversWorker(remote, workerId) || !cloudflareAccessPolicyMatches(desired, verified)) {
+      throw new Error("Cloudflare Access has not converged")
+    }
+    return async () => {
+      await this.recordAccessPolicies(site, appResource.id, verified)
+      return saved()
+    }
   }
 
   private async recordAccessApplication(
@@ -1851,6 +2092,15 @@ export class CloudflareSitesService {
     }
   }
 
+  /** The address of the live deployment once its Custom Domains are these. */
+  private urlWithDomains(entries: SiteEntries, hostnames: readonly string[]): string | undefined {
+    return productionUrlFor({
+      hostnames,
+      routePatterns: entries.routes.map((route) => route.pattern),
+      workersDevUrl: entries.workersDevUrl,
+    })
+  }
+
   async addDomain(siteId: string, hostname: string, zoneId?: string): Promise<SiteResourceRow> {
     const { site, client } = await this.client(siteId)
     assertSiteAuthoringCapability(site.authoringPolicy, this.deps.actorAccountId, "manage")
@@ -1867,8 +2117,12 @@ export class CloudflareSitesService {
     return this.runOperation({
       site,
       type: "domain",
-      idempotencyKey: `domain:add:${site.id}:${normalized}:${domainHistory.length}`,
+      // The zone is part of the request: a mistyped one is refused, and the
+      // corrected one is a different request, not the same one with new input.
+      idempotencyKey: `domain:add:${site.id}:${zone}:${normalized}:${domainHistory.length}`,
       payload: { hostname: normalized, zoneId: zone },
+      // Attaching a domain opens it at once, so a Site that is down stays down.
+      requiresActive: true,
       replay: async () => {
         const existing = (await listSiteResources(site.id)).find(
           (row) =>
@@ -1880,27 +2134,48 @@ export class CloudflareSitesService {
         return existing
       },
       action: async (provider) => {
-        const domain = await provider.mutate(() =>
-          client.attachDomain(site.providerConfig.accountId, {
-            zoneId: zone,
-            hostname: normalized,
-            workerName: site.providerConfig.workerName,
-          })
+        const entries = await this.readEntries(site, client)
+        const current = await this.domainAt(site, client, normalized)
+        if (current && current.service !== site.providerConfig.workerName) {
+          throw new Error(`${normalized} already serves Worker ${current.service}`)
+        }
+        const attached =
+          current ??
+          (await provider.mutate(
+            () =>
+              client.attachDomain(site.providerConfig.accountId, {
+                zoneId: zone,
+                hostname: normalized,
+                workerName: site.providerConfig.workerName,
+              }),
+            domainKey(normalized)
+          ))
+        return this.domainAdded(
+          site,
+          entries,
+          { id: attached.id, hostname: normalized, zone_id: current?.zone_id ?? zone },
+          current ? "adopted" : "managed"
         )
-        return recordSiteResource({
-          id: resourceId(site.id, "custom-domain", domain.id),
-          siteId: site.id,
-          provider: "cloudflare",
-          kind: "custom-domain",
-          providerResourceId: domain.id,
-          displayName: normalized,
-          metadata: { zoneId: zone },
-          ownership: "managed",
-          dependencies: [workerResourceId(site)],
-          now: this.deps.now(),
-        })
       },
     })
+  }
+
+  private domainAdded(
+    site: SiteProjectRow,
+    entries: SiteEntries,
+    domain: { id: string; hostname: string; zone_id?: string },
+    ownership: SiteResourceOwnership
+  ): () => Promise<SiteResourceRow> {
+    const hostnames = new Set(entries.domains.map((row) => row.hostname)).add(domain.hostname)
+    return async () => {
+      const row = await this.recordDomain(site, domain, { ownership, status: "active" })
+      await setLiveSiteProductionUrl(
+        site.id,
+        this.urlWithDomains(entries, [...hostnames]),
+        this.deps.now()
+      )
+      return row
+    }
   }
 
   async removeDomain(siteId: string, resourceRowId: string): Promise<void> {
@@ -1915,16 +2190,45 @@ export class CloudflareSitesService {
       type: "domain",
       idempotencyKey: `domain:remove:${site.id}:${resource.id}`,
       payload: { resourceId: resource.id },
-      replay: async () => undefined,
-      action: async (provider) => {
-        await provider.mutate(() =>
-          deleteIfPresent(() =>
-            client.detachDomain(site.providerConfig.accountId, resource.providerResourceId)
-          )
-        )
-        await setSiteResourceStatus(resource.id, "deleted", this.deps.now())
-      },
+      replay: nothingToRecord,
+      action: (provider) => this.detachSiteDomain(site, client, provider, resource),
     })
+  }
+
+  /**
+   * Detach a domain that still leads to this Worker.
+   *
+   * A hostname that has since gone to another Worker is that Worker's: only the
+   * ledger row goes. Removing it also takes it off the list a restore reopens.
+   */
+  private async detachSiteDomain(
+    site: SiteProjectRow,
+    client: CloudflareClient,
+    provider: ProviderWrites,
+    resource: SiteResourceRow
+  ): Promise<() => Promise<void>> {
+    const entries = await this.readEntries(site, client)
+    const targets = entries.domains.filter(
+      (domain) =>
+        domain.id === resource.providerResourceId || domain.hostname === resource.displayName
+    )
+    for (const domain of targets) {
+      await provider.mutate(() =>
+        deleteIfPresent(() => client.detachDomain(site.providerConfig.accountId, domain.id))
+      )
+    }
+    const hostnames = entries.domains
+      .filter((domain) => !targets.includes(domain))
+      .map((domain) => domain.hostname)
+    return async () => {
+      await setSiteResourceStatus(resource.id, "deleted", this.deps.now())
+      if (resource.displayName) await forgetSiteClosedDomain(site.id, resource.displayName)
+      await setLiveSiteProductionUrl(
+        site.id,
+        this.urlWithDomains(entries, hostnames),
+        this.deps.now()
+      )
+    }
   }
 
   /**
@@ -1979,17 +2283,15 @@ export class CloudflareSitesService {
     const { site, client } = await this.client(siteId)
     assertSiteAuthoringCapability(site.authoringPolicy, this.deps.actorAccountId, "manage")
     if (site.lifecycle === "taken-down") return
-    const epoch = await this.epoch(site.id, "takedown")
     await this.runOperation({
       site,
       type: "takedown",
-      idempotencyKey: `takedown:${site.id}:${epoch}`,
+      idempotencyKey: `takedown:${site.id}:${await this.epoch(site.id, "takedown")}`,
       payload: { siteId: site.id },
-      replay: async () => undefined,
+      replay: nothingToRecord,
       action: async (provider) => {
         await this.closeEntries(site, client, provider)
-        await markSiteDeploymentsTakenDown(site.id, this.deps.now())
-        await setSiteLifecycle(site.id, "taken-down", this.deps.now())
+        return () => recordSiteTakedown({ siteId: site.id, now: this.deps.now() })
       },
     })
   }
@@ -2006,48 +2308,61 @@ export class CloudflareSitesService {
     const { site, client } = await this.client(siteId)
     assertSiteAuthoringCapability(site.authoringPolicy, this.deps.actorAccountId, "manage")
     if (site.lifecycle !== "taken-down") throw new Error("only a taken-down Site can be restored")
-    const epoch = await this.epoch(site.id, "restore")
     await this.runOperation({
       site,
       type: "restore",
-      idempotencyKey: `restore:${site.id}:${epoch}`,
+      idempotencyKey: `restore:${site.id}:${await this.epoch(site.id, "restore")}`,
       payload: { siteId: site.id },
-      replay: async () => undefined,
+      replay: nothingToRecord,
       action: (provider) => this.restoreEntriesAndTraffic(site, client, provider),
     })
   }
 
+  /**
+   * Everything a restore needs to know is read before anything opens, and the
+   * Site, its deployment and its entry check change together at the end. The
+   * lifecycle used to flip first, so a restore that stopped right after was
+   * reported as finished with its deployment still marked down.
+   */
   private async restoreEntriesAndTraffic(
     site: SiteProjectRow,
     client: CloudflareClient,
     provider: ProviderWrites
-  ): Promise<void> {
+  ): Promise<() => Promise<void>> {
     const accessGap = await this.accessNotInForce(site, client, site.visitorPolicy)
     if (accessGap) {
       throw new Error(
         `Cannot restore a restricted Site: ${accessGap}. Apply its visitor policy first.`
       )
     }
-    await this.reopenEntries(site, client, provider)
-    await setSiteLifecycle(site.id, "active", this.deps.now())
-    const current = (
-      await client.listDeployments(site.providerConfig.accountId, site.providerConfig.workerName)
-    )[0]
-    const restored = current
-      ? await restoreSiteDeployment({
-          siteId: site.id,
-          providerDeploymentId: current.id,
-          now: this.deps.now(),
-        })
+    const { accountId, workerName } = site.providerConfig
+    const serving = (await this.readWorker(site, client))
+      ? (await client.listDeployments(accountId, workerName))[0]
       : undefined
-    if (!restored || !restrictedPolicy(site.visitorPolicy)) return
-    const verification = await this.verifyEntries(site, client)
-    await setSiteDeploymentEntryVerification(restored.id, verification, undefined, this.deps.now())
-    if (verification.state === "exposed") {
-      throw new SiteOperationSettled(
-        await this.closeExposedEntries(site, client, provider, restored.id, verification)
+    const deployment = serving && (await findRestorableSiteDeployment(site.id, serving.id))
+    const { productionUrl } = await this.reopenEntries(site, client, provider)
+    const entryVerification = restrictedPolicy(site.visitorPolicy)
+      ? await this.verifyEntries(site, client)
+      : undefined
+    if (entryVerification?.state === "exposed") {
+      // Whatever Cloudflare serves is exposed, whether Cognia deployed it or not.
+      const exposed = await this.closeExposedEntries(
+        site,
+        client,
+        provider,
+        deployment?.id ?? "",
+        entryVerification
       )
+      throw new SiteOperationSettled(exposed.message, exposed.record)
     }
+    return () =>
+      recordSiteRestore({
+        siteId: site.id,
+        deploymentId: deployment?.id,
+        productionUrl,
+        entryVerification,
+        now: this.deps.now(),
+      })
   }
 
   /**
@@ -2056,90 +2371,87 @@ export class CloudflareSitesService {
    * The journal's "abandon" button called the DB writer directly — no role
    * check, so anyone who could see the Site could do it — and cleared a LIVE
    * lease. It is the owner's call now, refused while the holder is still
-   * running, and the local state the operation was driving is settled with
-   * it: a pending deployment is marked failed, an interrupted purge returns
-   * the Site to `taken-down`.
+   * running, and what the operation was driving is settled with it.
    */
   async abandonOperation(siteId: string, operationId: string): Promise<SiteOperationRow> {
     const site = await getSiteProject(siteId)
-    if (!site || site.lifecycle === "deleted") throw new Error("Site project not found")
+    if (!site) throw new Error("Site project not found")
     assertSiteAuthoringCapability(site.authoringPolicy, this.deps.actorAccountId, "manage")
     const operation = await getSiteOperation(operationId)
     if (!operation || operation.siteId !== site.id) throw new Error("Site operation not found")
-    const cancelled = await cancelSiteOperation({
+    return cancelSiteOperation({
       operationId,
       message: "Abandoned by the Site owner; the provider outcome was not confirmed",
       now: this.deps.now(),
     })
-    const payload =
-      cancelled.inputPayload && typeof cancelled.inputPayload === "object"
-        ? (cancelled.inputPayload as Record<string, unknown>)
-        : {}
-    if (cancelled.type === "deploy" && typeof payload.deploymentId === "string") {
-      const deployment = await getSiteDeployment(payload.deploymentId)
-      if (deployment && (deployment.status === "pending" || deployment.status === "deploying")) {
-        await failSiteDeployment(
-          deployment.id,
-          "Abandoned before Cognia confirmed whether Cloudflare applied it",
-          this.deps.now()
-        )
-      }
-    }
-    if (cancelled.type === "purge" && site.lifecycle === "deleting") {
-      await setSiteLifecycle(site.id, "taken-down", this.deps.now())
-    }
-    return cancelled
+  }
+
+  /**
+   * Forget a Site and everything this machine kept for it.
+   *
+   * Its keyring entries go first: they can only be found through its rows, so
+   * once those are gone a leftover token or secret can never be cleaned up. A
+   * failure here leaves the rows, and trying again finishes.
+   */
+  async deleteSite(siteId: string): Promise<void> {
+    const site = await getSiteProject(siteId)
+    if (!site) return
+    assertSiteAuthoringCapability(site.authoringPolicy, this.deps.actorAccountId, "manage")
+    await assertSiteMetadataDeletable(site.id)
+    const credentialIds = new Set(
+      (await listSiteEnvironmentRevisions(site.id)).flatMap((revision) =>
+        revision.secretRefs.map((reference) => reference.credentialId)
+      )
+    ).add(providerTokenKey(site.id))
+    for (const credentialId of credentialIds) await this.deps.keyring.delete(credentialId)
+    await deleteSiteProjectMetadata(site.id)
   }
 
   /**
    * Delete one managed resource. A 404 means an earlier attempt already did,
    * so repeating a purge after a lost response finishes instead of sticking
-   * in `deleting`.
+   * in `deleting`. A domain or route is deleted only while it still leads to
+   * this Worker.
    */
   private async deleteManagedResource(
     site: SiteProjectRow,
     client: CloudflareClient,
     provider: ProviderWrites,
-    resource: SiteResourceRow
+    resource: SiteResourceRow,
+    entries: SiteEntries
   ): Promise<void> {
-    const cloudflareAccountId = site.providerConfig.accountId
+    const { accountId, workerName } = site.providerConfig
+    const id = resource.providerResourceId
     const remove = (call: () => Promise<unknown>) => provider.mutate(() => deleteIfPresent(call))
     switch (resource.kind) {
       case "custom-domain":
-        await remove(() => client.detachDomain(cloudflareAccountId, resource.providerResourceId))
+        if (entries.domains.some((domain) => domain.id === id)) {
+          await remove(() => client.detachDomain(accountId, id))
+        }
         break
       case "worker-route": {
-        const zoneId = resource.metadata?.zoneId
-        if (zoneId)
-          await remove(() => client.deleteWorkerRoute(zoneId, resource.providerResourceId))
+        const route = entries.routes.find((candidate) => candidate.id === id)
+        if (route) await remove(() => client.deleteWorkerRoute(route.zoneId, route.id))
         break
       }
       case "access-policy": {
         const appId = resource.dependencies[0]
           ? (await getSiteResource(resource.dependencies[0]))?.providerResourceId
           : undefined
-        if (appId) {
-          await remove(() =>
-            client.deleteAccessPolicy(cloudflareAccountId, appId, resource.providerResourceId)
-          )
-        }
+        if (appId) await remove(() => client.deleteAccessPolicy(accountId, appId, id))
         break
       }
       case "access-application":
-        await remove(() =>
-          client.deleteAccessApplication(cloudflareAccountId, resource.providerResourceId)
-        )
+        await remove(() => client.deleteAccessApplication(accountId, id))
         break
       case "worker":
-        await remove(() => client.deleteWorker(cloudflareAccountId, site.providerConfig.workerName))
+        await remove(() => client.deleteWorker(accountId, workerName))
         break
       case "d1-database":
-        await remove(() =>
-          client.deleteD1Database(cloudflareAccountId, resource.providerResourceId)
-        )
+        await remove(() => client.deleteD1Database(accountId, id))
         break
       case "r2-bucket":
-        await remove(() => client.deleteR2Bucket(cloudflareAccountId, resource.providerResourceId))
+        await remove(() => client.deleteR2Bucket(accountId, id))
         break
       case "secret":
       case "worker-version":
@@ -2149,12 +2461,15 @@ export class CloudflareSitesService {
   }
 
   /**
-   * Delete what this Site owns, dependents first.
+   * Delete what this Site owns, dependents first, and hand over the rest.
    *
    * Secrets and saved versions live inside the Worker and go with it, so they
    * are not deleted one by one. Deleting versions individually used a path the
    * Scripts API does not have, and the version currently deployed cannot be
    * deleted at all — either refusal blocked the Worker behind it.
+   *
+   * A database or bucket another Site still uses is kept, and its row says who
+   * keeps it (`claimSiteResourceDeletion`).
    */
   private async purgeManagedResources(
     site: SiteProjectRow,
@@ -2169,11 +2484,14 @@ export class CloudflareSitesService {
       await setSiteResourceStatus(resource.id, "orphaned", this.deps.now())
     }
 
+    const entries = await this.readEntries(site, client)
+    const retained = new Set<string>()
     const live = async () =>
       (await listSiteResources(site.id)).filter(
         (row) =>
           row.ownership === "managed" &&
           row.status !== "deleted" &&
+          !retained.has(row.id) &&
           !CONTAINED_IN_WORKER.has(row.kind)
       )
     let remaining = await live()
@@ -2185,8 +2503,12 @@ export class CloudflareSitesService {
         throw new Error("Site resource dependency graph cannot be purged")
       }
       for (const resource of purgeable) {
-        await setSiteResourceStatus(resource.id, "deleting", this.deps.now())
-        await this.deleteManagedResource(site, client, provider, resource)
+        const { claimed } = await claimSiteResourceDeletion(resource.id, this.deps.now())
+        if (!claimed) {
+          retained.add(resource.id)
+          continue
+        }
+        await this.deleteManagedResource(site, client, provider, resource, entries)
         await setSiteResourceStatus(resource.id, "deleted", this.deps.now())
       }
       remaining = await live()
@@ -2205,6 +2527,12 @@ export class CloudflareSitesService {
     }
   }
 
+  /**
+   * Starting a purge moves the Site to `deleting` and refuses while anything
+   * else is unfinished; ending it moves the Site to `deleted`, or back to
+   * `taken-down`. Each happens in the transaction that records the operation,
+   * so the Site is never left in `deleting` with no purge behind it.
+   */
   async purge(siteId: string): Promise<void> {
     const { site, client } = await this.client(siteId)
     assertSiteAuthoringCapability(site.authoringPolicy, this.deps.actorAccountId, "manage")
@@ -2217,19 +2545,9 @@ export class CloudflareSitesService {
       type: "purge",
       idempotencyKey: `purge:${site.id}:${attempt}`,
       payload: { siteId: site.id, attempt },
-      onDefiniteFailure: async () => {
-        // A definite failure rolls deletion back to a retryable state.
-        if ((await getSiteProject(site.id))?.lifecycle === "deleting") {
-          await setSiteLifecycle(site.id, "taken-down", this.deps.now())
-        }
-      },
       action: async (provider) => {
-        // Inside the operation, not before it: setting `deleting` first left
-        // a Site wedged there when the host stopped before the operation was
-        // even recorded.
-        await setSiteLifecycle(site.id, "deleting", this.deps.now())
         await this.purgeManagedResources(site, client, provider)
-        await setSiteLifecycle(site.id, "deleted", this.deps.now())
+        return () => setSiteLifecycle(site.id, "deleted", this.deps.now())
       },
     })
   }
@@ -2244,99 +2562,99 @@ export class CloudflareSitesService {
    * operations tab. Now it appears in the journal, feeds recovery, and
    * notifies like everything else.
    *
-   * The idempotency key carries a nonce on purpose. `queueSiteOperation`
+   * The idempotency key carries a nonce on purpose. `startSiteOperation`
    * returns the existing row for a repeated key and `runOperation` then throws
    * "already succeeded" — a fixed key would make reconciliation a thing you can
    * do exactly once per Site, forever.
    */
   async reconcile(siteId: string): Promise<{ resolved: number; remaining: number }> {
-    const { site } = await this.client(siteId, true)
+    const { site, client } = await this.client(siteId, true)
     assertSiteAuthoringCapability(site.authoringPolicy, this.deps.actorAccountId, "manage")
     return this.runOperation({
       site,
       type: "reconcile",
       idempotencyKey: `reconcile:${site.id}:${this.deps.newId("run")}`,
       payload: { siteId: site.id },
-      action: () => this.reconcileWaiting(siteId),
+      action: async () => {
+        const outcome = await this.reconcileWaiting(site.id, client)
+        return async () => outcome
+      },
     })
   }
 
-  private async reconcileWaiting(siteId: string): Promise<{ resolved: number; remaining: number }> {
-    const { site, client } = await this.client(siteId, true)
-    const waiting = (await listSiteOperations(site.id)).filter(
+  /**
+   * Work through the waiting operations one at a time, each under its own
+   * lease, exactly as if it were being carried out: its writes are tracked,
+   * and its result is recorded with its completion.
+   */
+  private async reconcileWaiting(
+    siteId: string,
+    client: CloudflareClient
+  ): Promise<{ resolved: number; remaining: number }> {
+    const waiting = (await listSiteOperations(siteId)).filter(
       (operation) => operation.status === "waiting-reconcile"
     )
     let resolved = 0
-    for (const operation of waiting) {
-      const payload =
-        operation.inputPayload && typeof operation.inputPayload === "object"
-          ? (operation.inputPayload as Record<string, unknown>)
-          : {}
+    for (const { id, type } of waiting) {
+      const operation = await takeOverSiteOperation({
+        operationId: id,
+        leaseOwner: this.deps.leaseOwner,
+        leaseMs: this.leaseMsFor(type),
+        now: this.deps.now(),
+      })
+      const site = await getSiteProject(siteId)
+      // Another window is on it, or already settled it.
+      if (!operation || !site) continue
       try {
-        const current = (await getSiteProject(site.id)) ?? site
-        await this.reconcileOne(current, client, operation, payload)
-        await resolveSiteOperationFromReconcile({
-          operationId: operation.id,
-          message: "Provider state reconciled by Cognia Sites",
-          now: this.deps.now(),
-        })
+        await this.runClaimed(
+          operation,
+          (provider) => this.reconcileOne(site, client, provider, operation),
+          { reconciling: true }
+        )
         resolved += 1
       } catch (error) {
-        // Settled: the provider state is known and was acted on (an exposed
-        // restricted Site was taken down), so the operation ends failed with
-        // the reason rather than waiting for a pass that would report success.
-        if (error instanceof SiteOperationSettled) {
-          await resolveSiteOperationFromReconcile({
-            operationId: operation.id,
-            message: error.message,
-            outcome: "failed",
-            now: this.deps.now(),
-          })
-          resolved += 1
-        }
-        // Anything else leaves the operation waiting. The caller receives the
-        // remaining count and can retry after provider state converges.
+        // Settled: the provider state is known and is not what was asked for,
+        // so the operation ended failed with the reason. Anything else goes
+        // back to waiting, and the caller can retry once Cloudflare converges.
+        if (error instanceof SiteOperationSettled) resolved += 1
       }
     }
     return { resolved, remaining: waiting.length - resolved }
   }
 
-  private async reconcileOne(
+  private reconcileOne(
     site: SiteProjectRow,
     client: CloudflareClient,
-    operation: SiteOperationRow,
-    payload: Record<string, unknown>
-  ): Promise<void> {
+    provider: ProviderWrites,
+    operation: SiteOperationRow
+  ): Promise<() => Promise<unknown>> {
+    const payload = operationPayload(operation)
     switch (operation.type) {
       case "provision":
-        return this.reconcileProvision(site, client, payload)
+        return this.reconcileProvision(site, client, provider, payload)
       case "upload":
         return this.reconcileUpload(site, client, payload)
       case "deploy":
-        return this.reconcileDeploy(site, client, payload)
+        return this.reconcileDeploy(site, client, provider, operation)
       case "domain":
-        return this.reconcileDomain(site, client, payload)
+        return this.reconcileDomain(site, client, provider, payload)
       case "access":
-        return this.reconcileAccess(site, client, payload)
+        return this.applyVisitorAccess(
+          site,
+          client,
+          provider,
+          (payload as { policy: SiteVisitorPolicy }).policy
+        )
       case "takedown":
-        await this.closeEntries(site, client, UNTRACKED)
-        await markSiteDeploymentsTakenDown(site.id, this.deps.now())
-        if ((await getSiteProject(site.id))?.lifecycle === "active") {
-          await setSiteLifecycle(site.id, "taken-down", this.deps.now())
-        }
-        return
+        return this.closeEntries(site, client, provider).then(
+          () => () => recordSiteTakedown({ siteId: site.id, now: this.deps.now() })
+        )
       case "restore":
-        if ((await getSiteProject(site.id))?.lifecycle === "active") return
-        return this.restoreEntriesAndTraffic(site, client, UNTRACKED)
+        return this.restoreEntriesAndTraffic(site, client, provider)
       case "purge":
-        if ((await getSiteProject(site.id))?.lifecycle === "taken-down") {
-          await setSiteLifecycle(site.id, "deleting", this.deps.now())
-        }
-        await this.purgeManagedResources(site, client, UNTRACKED)
-        if ((await getSiteProject(site.id))?.lifecycle === "deleting") {
-          await setSiteLifecycle(site.id, "deleted", this.deps.now())
-        }
-        return
+        return this.purgeManagedResources(site, client, provider).then(
+          () => () => setSiteLifecycle(site.id, "deleted", this.deps.now())
+        )
       default:
         throw new Error(`Site operation type cannot be reconciled: ${operation.type}`)
     }
@@ -2345,50 +2663,27 @@ export class CloudflareSitesService {
   private async reconcileProvision(
     site: SiteProjectRow,
     client: CloudflareClient,
+    provider: ProviderWrites,
     payload: Record<string, unknown>
-  ): Promise<void> {
-    const kind = payload.kind
-    const name = typeof payload.resourceName === "string" ? payload.resourceName : ""
-    const bindingName = typeof payload.name === "string" ? payload.name : ""
-    const ownership = payload.ownership
-    if (
-      (kind !== "d1" && kind !== "r2") ||
-      !name ||
-      !bindingName ||
-      !["managed", "adopted", "shared"].includes(String(ownership))
-    ) {
+  ): Promise<() => Promise<unknown>> {
+    const { kind, resourceName } = payload
+    if ((kind !== "d1" && kind !== "r2") || typeof resourceName !== "string") {
       throw new Error("Site provision reconciliation payload is invalid")
     }
-    // Claiming by name is sound for a managed create only because the create
-    // refused to run when the name was already taken.
-    const providerId =
-      kind === "d1"
-        ? (await client.listD1Databases(site.providerConfig.accountId)).find(
-            (row) => row.name === name && row.uuid
-          )?.uuid
-        : (await client.listR2Buckets(site.providerConfig.accountId)).find(
-            (row) => row.name === name
-          )?.name
-    if (!providerId) throw new Error("Cloudflare binding has not converged")
-    await recordSiteResource({
-      id: resourceId(site.id, kind === "d1" ? "d1-database" : "r2-bucket", providerId),
-      siteId: site.id,
-      provider: "cloudflare",
-      kind: kind === "d1" ? "d1-database" : "r2-bucket",
-      providerResourceId: providerId,
-      displayName: name,
-      metadata: { bindingName },
-      ownership: ownership as SiteResourceRow["ownership"],
-      dependencies: [],
-      now: this.deps.now(),
-    })
+    const providerId = await this.findBindingAtProvider(site, client, { kind, resourceName })
+    // Claiming by name is sound only because the name was free when this
+    // operation set out to create it.
+    if (!providerId || !provider.created(`${BINDING_RESOURCE[kind]}:${resourceName}`)) {
+      throw new Error("Cloudflare binding has not converged")
+    }
+    return () => this.recordBinding(site, { kind, resourceName, ownership: "managed" }, providerId)
   }
 
   private async reconcileUpload(
     site: SiteProjectRow,
     client: CloudflareClient,
     payload: Record<string, unknown>
-  ): Promise<void> {
+  ): Promise<() => Promise<unknown>> {
     const versionId = typeof payload.versionId === "string" ? payload.versionId : ""
     const version = await getSiteVersion(versionId)
     if (!version || version.siteId !== site.id || !version.artifactDigest) {
@@ -2397,14 +2692,27 @@ export class CloudflareSitesService {
     const strings = (value: unknown) =>
       Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []
     const removedSecrets = strings(payload.removedSecrets)
-    const tag = typeof payload.tag === "string" ? payload.tag : `cognia-${version.id}`
+    const tag = versionTag(version.id)
     const providerId = await this.uploadedVersionId(site, client, tag, removedSecrets.length > 0)
-    if (!providerId) throw new Error("Cloudflare version has not converged")
-    await this.recordUpload(site, version, providerId, {
-      bindingIds: strings(payload.bindingIds),
-      secretKeys: strings(payload.secretKeys),
-      removedSecrets,
-    })
+    if (!providerId) {
+      if (
+        removedSecrets.length > 0 &&
+        (await this.versionsBackTo(site, client, tag)).some(
+          (row) => row.annotations?.["workers/tag"] === tag
+        )
+      ) {
+        throw new SiteOperationSettled(
+          `Cloudflare saved the version but ${removedSecrets.join(", ")} was never removed from it; upload it again.`
+        )
+      }
+      throw new Error("Cloudflare version has not converged")
+    }
+    return () =>
+      this.recordUpload(site, version, providerId, {
+        bindingIds: strings(payload.bindingIds),
+        secretKeys: strings(payload.secretKeys),
+        removedSecrets,
+      })
   }
 
   /**
@@ -2417,52 +2725,40 @@ export class CloudflareSitesService {
   private async reconcileDeploy(
     site: SiteProjectRow,
     client: CloudflareClient,
-    payload: Record<string, unknown>
-  ): Promise<void> {
-    const deploymentId = typeof payload.deploymentId === "string" ? payload.deploymentId : ""
-    const providerVersionId =
-      typeof payload.providerVersionId === "string" ? payload.providerVersionId : ""
-    const local = await getSiteDeployment(deploymentId)
-    if (!local) throw new Error("Site deployment reconciliation payload is invalid")
-    if (local.status !== "pending" && local.status !== "deploying") return
+    provider: ProviderWrites,
+    operation: SiteOperationRow
+  ): Promise<() => Promise<unknown>> {
+    const { providerVersionId } = operationPayload(operation)
+    const local = operation.deploymentId
+      ? await getSiteDeployment(operation.deploymentId)
+      : undefined
+    const version = local && (await getSiteVersion(local.versionId))
+    if (!version) throw new Error("Site deployment reconciliation payload is invalid")
     const deployments = await client.listDeployments(
       site.providerConfig.accountId,
       site.providerConfig.workerName
     )
     const current = deployments[0]
     const servesVersion =
-      !!current &&
-      current.versions.length === 1 &&
+      current?.versions.length === 1 &&
       current.versions[0].version_id === providerVersionId &&
       current.versions[0].percentage === 100
     const isOurs = local.providerDeploymentId
       ? current?.id === local.providerDeploymentId
       : servesVersion
     if (current && isOurs) {
-      const version = await getSiteVersion(local.versionId)
-      if (!version) throw new Error("Site deployment reconciliation version is missing")
-      const domains = await this.providerDomains(site, client)
-      await this.openDeployedEntries(site, client, UNTRACKED, {
-        routes: await this.planRoutes(site, client, version.build.routes),
-        worker: await this.readWorker(site, client),
-        domains,
-      })
-      const productionUrl = domains[0]
-        ? `https://${domains[0].hostname}`
-        : await this.workersDevUrl(site, client)
-      await this.activateDeployment(site, client, UNTRACKED, local.id, current.id, productionUrl)
-      return
-    }
-    if (
-      local.providerDeploymentId &&
-      deployments.some((deployment) => deployment.id === local.providerDeploymentId)
-    ) {
-      await failSiteDeployment(
-        local.id,
-        "A later deployment replaced this one before Cognia confirmed it",
-        this.deps.now()
+      return this.finishDeployment(
+        site,
+        client,
+        provider,
+        { id: local.id, providerDeploymentId: current.id },
+        await this.planEntries(site, client, provider, version.build.routes)
       )
-      return
+    }
+    if (deployments.some((deployment) => deployment.id === local.providerDeploymentId)) {
+      throw new SiteOperationSettled(
+        "A later deployment replaced this one before Cognia confirmed it"
+      )
     }
     throw new Error("Cloudflare deployment has not converged")
   }
@@ -2470,94 +2766,29 @@ export class CloudflareSitesService {
   private async reconcileDomain(
     site: SiteProjectRow,
     client: CloudflareClient,
+    provider: ProviderWrites,
     payload: Record<string, unknown>
-  ): Promise<void> {
-    const providerDomains = await client.listDomains(site.providerConfig.accountId)
+  ): Promise<() => Promise<unknown>> {
     if (typeof payload.hostname === "string") {
-      const match = providerDomains.find(
-        (candidate) =>
-          !!candidate &&
-          typeof candidate === "object" &&
-          (candidate as { hostname?: string }).hostname === payload.hostname
-      ) as { id?: string } | undefined
-      if (!match?.id) throw new Error("Cloudflare custom domain has not converged")
-      await recordSiteResource({
-        id: resourceId(site.id, "custom-domain", match.id),
-        siteId: site.id,
-        provider: "cloudflare",
-        kind: "custom-domain",
-        providerResourceId: match.id,
-        displayName: payload.hostname,
-        metadata: { zoneId: String(payload.zoneId ?? site.providerConfig.zoneId ?? "") },
-        ownership: "managed",
-        dependencies: [workerResourceId(site)],
-        now: this.deps.now(),
-      })
-    } else if (typeof payload.resourceId === "string") {
-      const resource = await getSiteResource(payload.resourceId)
-      if (!resource) throw new Error("Site domain resource not found")
-      const stillPresent = providerDomains.some(
-        (candidate) =>
-          !!candidate &&
-          typeof candidate === "object" &&
-          (candidate as { id?: string }).id === resource.providerResourceId
-      )
-      if (stillPresent) throw new Error("Cloudflare custom domain removal has not converged")
-      await setSiteResourceStatus(resource.id, "deleted", this.deps.now())
-    }
-  }
-
-  private async reconcileAccess(
-    site: SiteProjectRow,
-    client: CloudflareClient,
-    payload: Record<string, unknown>
-  ): Promise<void> {
-    const policy = payload.policy as SiteVisitorPolicy | undefined
-    if (!policy) throw new Error("Site access reconciliation payload is invalid")
-    const cloudflareAccountId = site.providerConfig.accountId
-    const application = (await listSiteResources(site.id)).find(
-      (row) => row.kind === "access-application" && row.status === "active"
-    )
-    if (!restrictedPolicy(policy)) {
-      if (application) {
-        try {
-          await client.getAccessApplication(cloudflareAccountId, application.providerResourceId)
-          throw new Error("Cloudflare Access removal has not converged")
-        } catch (error) {
-          if (!providerNotFound(error)) throw error
-        }
-        await setSiteResourceStatus(application.id, "deleted", this.deps.now())
+      const { hostname } = payload
+      const domain = await this.domainAt(site, client, hostname)
+      if (!domain) throw new Error("Cloudflare custom domain has not converged")
+      if (domain.service !== site.providerConfig.workerName) {
+        throw new SiteOperationSettled(
+          `${hostname} serves Worker ${domain.service}; Cognia did not attach it`
+        )
       }
-      await updateSiteVisitorPolicy(site.id, policy, this.deps.now())
-      return
-    }
-    const workerId = await this.workerId(site, client)
-    if (!workerId) throw new Error("Cloudflare Worker has not converged")
-    let appResource = application
-    if (!appResource) {
-      // The create's response was lost: find the application by what it protects.
-      const created = (await client.listAccessApplications(cloudflareAccountId)).find(
-        (candidate) =>
-          coversWorker(candidate, workerId) &&
-          (candidate as { name?: unknown }).name === accessApplicationName(site)
-      )
-      if (!created) throw new Error("Cloudflare Access application has not converged")
-      appResource = await this.recordAccessApplication(
+      return this.domainAdded(
         site,
-        objectId(created, "Cloudflare Access application"),
-        workerId
+        await this.readEntries(site, client),
+        domain,
+        provider.created(domainKey(hostname)) ? "managed" : "adopted"
       )
     }
-    const gap = await this.accessNotInForce(site, client, policy)
-    if (gap) throw new Error(`Cloudflare Access has not converged: ${gap}`)
-    await this.recordAccessPolicies(
-      site,
-      appResource.id,
-      (await client.listAccessPolicies(cloudflareAccountId, appResource.providerResourceId)).map(
-        accessPolicy
-      )
-    )
-    await updateSiteVisitorPolicy(site.id, policy, this.deps.now())
+    const resource =
+      typeof payload.resourceId === "string" ? await getSiteResource(payload.resourceId) : undefined
+    if (!resource) throw new Error("Site domain resource not found")
+    return this.detachSiteDomain(site, client, provider, resource)
   }
 }
 

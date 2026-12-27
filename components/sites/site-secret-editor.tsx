@@ -20,17 +20,17 @@ import { KeyRoundIcon, PlusIcon, RotateCcwIcon, TrashIcon, UndoIcon } from "luci
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
-import type { SiteSecretEdit } from "@cognia/plugin-contract/types/sites"
+import type { SiteSecretEdit, SiteSecretReference } from "@cognia/plugin-contract/types/sites"
 
 export interface SiteSecretEditorProps {
-  /** Keys the current revision holds. Their values are never available. */
-  storedKeys: readonly string[]
+  /** What the revision being edited holds. The values are never available. */
+  stored: readonly Pick<SiteSecretReference, "key" | "credentialId">[]
   edits: readonly SiteSecretEdit[]
   onChange: (edits: SiteSecretEdit[]) => void
   disabled?: boolean
 }
 
-export function SiteSecretEditor({ storedKeys, edits, onChange, disabled }: SiteSecretEditorProps) {
+export function SiteSecretEditor({ stored, edits, onChange, disabled }: SiteSecretEditorProps) {
   const t = useTranslations("sites")
 
   const replace = (key: string, next: SiteSecretEdit | null) => {
@@ -59,7 +59,7 @@ export function SiteSecretEditor({ storedKeys, edits, onChange, disabled }: Site
 
       <ul className="space-y-1.5">
         {edits.map((edit) => {
-          const stored = storedKeys.includes(edit.key)
+          const reference = stored.find((candidate) => candidate.key === edit.key)
           return (
             <li
               key={edit.key}
@@ -109,13 +109,19 @@ export function SiteSecretEditor({ storedKeys, edits, onChange, disabled }: Site
                     {t("environment.secretAction.replace")}
                   </Button>
                 ) : null}
-                {edit.action !== "keep" && stored ? (
+                {edit.action !== "keep" && reference ? (
                   <Button
                     type="button"
                     size="xs"
                     variant="ghost"
                     disabled={disabled}
-                    onClick={() => replace(edit.key, { key: edit.key, action: "keep" })}
+                    onClick={() =>
+                      replace(edit.key, {
+                        key: edit.key,
+                        action: "keep",
+                        credentialId: reference.credentialId,
+                      })
+                    }
                     data-testid={`site-secret-keep-${edit.key}`}
                   >
                     <UndoIcon aria-hidden className="size-3" />
@@ -130,7 +136,7 @@ export function SiteSecretEditor({ storedKeys, edits, onChange, disabled }: Site
                     disabled={disabled}
                     aria-label={t("environment.secretAction.remove")}
                     onClick={() =>
-                      stored
+                      reference
                         ? replace(edit.key, { key: edit.key, action: "remove" })
                         : replace(edit.key, null)
                     }

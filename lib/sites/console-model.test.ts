@@ -497,25 +497,35 @@ describe("secretRevisionDiff", () => {
   it("labels each edit by what it does to the stored set", () => {
     expect(
       secretRevisionDiff(previous, [
-        { key: "API_TOKEN", action: "keep" },
+        { key: "API_TOKEN", action: "keep", credentialId: "c1" },
         { key: "DB_PASSWORD", action: "set", value: "x" },
         { key: "NEW", action: "set", value: "y" },
       ])
     ).toEqual({ kept: ["API_TOKEN"], replaced: ["DB_PASSWORD"], added: ["NEW"], removed: [] })
   })
 
+  it("counts keeping an older revision's value as a replacement", () => {
+    expect(
+      secretRevisionDiff(previous, [
+        { key: "API_TOKEN", action: "keep", credentialId: "c0" },
+        { key: "DB_PASSWORD", action: "keep", credentialId: "c2" },
+      ])
+    ).toEqual({ kept: ["DB_PASSWORD"], replaced: ["API_TOKEN"], added: [], removed: [] })
+  })
+
   it("counts a stored key named by no edit as removed", () => {
     // Dropping by omission is exactly the silent wipe this model prevents; the
     // diff has to show it rather than let it pass as "unchanged".
-    expect(secretRevisionDiff(previous, [{ key: "API_TOKEN", action: "keep" }]).removed).toEqual([
-      "DB_PASSWORD",
-    ])
+    expect(
+      secretRevisionDiff(previous, [{ key: "API_TOKEN", action: "keep", credentialId: "c1" }])
+        .removed
+    ).toEqual(["DB_PASSWORD"])
   })
 
   it("treats an explicit removal and an omission the same way", () => {
     expect(
       secretRevisionDiff(previous, [
-        { key: "API_TOKEN", action: "keep" },
+        { key: "API_TOKEN", action: "keep", credentialId: "c1" },
         { key: "DB_PASSWORD", action: "remove" },
       ]).removed
     ).toEqual(["DB_PASSWORD"])
@@ -523,8 +533,8 @@ describe("secretRevisionDiff", () => {
 
   it("is empty only when every stored key is kept and nothing is added", () => {
     const untouched = secretRevisionDiff(previous, [
-      { key: "API_TOKEN", action: "keep" },
-      { key: "DB_PASSWORD", action: "keep" },
+      { key: "API_TOKEN", action: "keep", credentialId: "c1" },
+      { key: "DB_PASSWORD", action: "keep", credentialId: "c2" },
     ])
     expect(secretDiffIsEmpty(untouched)).toBe(true)
     expect(secretDiffIsEmpty(secretRevisionDiff(previous, []))).toBe(false)

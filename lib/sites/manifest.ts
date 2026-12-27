@@ -1,4 +1,18 @@
-import type { SiteResourceOwnership } from "@cognia/plugin-contract/types/sites"
+import type {
+  SiteAssetNotFoundHandling,
+  SiteResourceOwnership,
+} from "@cognia/plugin-contract/types/sites"
+
+/**
+ * The name a Worker reads its uploaded assets through (`env.ASSETS`). Upload
+ * binds it whenever `build.assets` is set; the scaffolded Worker relies on it.
+ */
+export const SITE_ASSETS_BINDING = "ASSETS"
+
+const NOT_FOUND_HANDLING: readonly SiteAssetNotFoundHandling[] = [
+  "404-page",
+  "single-page-application",
+]
 
 export interface SiteHostingManifest {
   schemaVersion: 1
@@ -21,6 +35,12 @@ export interface SiteHostingManifest {
      * custom domain.
      */
     routes?: string[]
+    /**
+     * What to answer for a path that is not a file: the nearest `404.html`, or
+     * `index.html` for an app that routes in the browser. Without it such a
+     * path is a plain 404, which breaks a deep link into a single-page app.
+     */
+    notFoundHandling?: SiteAssetNotFoundHandling
     bindings: Array<{
       kind: "d1" | "r2"
       name: string
@@ -139,7 +159,7 @@ export function parseSiteHostingManifest(text: string): SiteHostingManifest {
   const cloudflare = object(root.cloudflare, "cloudflare")
   strictKeys(
     cloudflare,
-    ["compatibilityDate", "compatibilityFlags", "routes", "bindings"],
+    ["compatibilityDate", "compatibilityFlags", "routes", "notFoundHandling", "bindings"],
     "cloudflare"
   )
   if (
@@ -147,6 +167,15 @@ export function parseSiteHostingManifest(text: string): SiteHostingManifest {
     !/^\d{4}-\d{2}-\d{2}$/.test(cloudflare.compatibilityDate)
   ) {
     throw new Error("cloudflare.compatibilityDate must use YYYY-MM-DD")
+  }
+  const notFoundHandling = NOT_FOUND_HANDLING.find((value) => value === cloudflare.notFoundHandling)
+  if (cloudflare.notFoundHandling !== undefined) {
+    if (!notFoundHandling) {
+      throw new Error(`cloudflare.notFoundHandling must be ${NOT_FOUND_HANDLING.join(" or ")}`)
+    }
+    if (build.assets === undefined) {
+      throw new Error("cloudflare.notFoundHandling needs build.assets")
+    }
   }
   if (!Array.isArray(cloudflare.bindings)) {
     throw new Error("cloudflare.bindings must be an array")
@@ -163,6 +192,9 @@ export function parseSiteHostingManifest(text: string): SiteHostingManifest {
     }
     if (typeof binding.name !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(binding.name)) {
       throw new Error("cloudflare binding name must be a JavaScript identifier")
+    }
+    if (binding.name === SITE_ASSETS_BINDING && build.assets !== undefined) {
+      throw new Error(`cloudflare binding name ${SITE_ASSETS_BINDING} is taken by build.assets`)
     }
     if (typeof binding.resourceName !== "string" || !binding.resourceName.trim()) {
       throw new Error("cloudflare binding resourceName is required")
@@ -218,6 +250,7 @@ export function parseSiteHostingManifest(text: string): SiteHostingManifest {
         "cloudflare.compatibilityFlags"
       ),
       ...(cloudflare.routes === undefined ? {} : { routes: routePatterns(cloudflare.routes) }),
+      ...(notFoundHandling ? { notFoundHandling } : {}),
       bindings,
     },
   }

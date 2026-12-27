@@ -47,6 +47,7 @@ import type { SiteGate } from "@/hooks/sites/use-site-action-gate"
 import type {
   SiteEnvironmentRevisionRow,
   SiteSecretEdit,
+  SiteSecretReference,
 } from "@cognia/plugin-contract/types/sites"
 
 export interface SiteEnvironmentTabProps {
@@ -77,6 +78,7 @@ export function SiteEnvironmentTab({
   const [editing, setEditing] = useState(false)
   const [variableRows, setVariableRows] = useState<KvRow[]>([])
   const [secretEdits, setSecretEdits] = useState<readonly SiteSecretEdit[]>([])
+  const [storedSecrets, setStoredSecrets] = useState<readonly SiteSecretReference[]>([])
 
   const beginEdit = (revision: SiteEnvironmentRevisionRow | undefined) => {
     // Seed from the revision so an untouched save is a no-op instead of a wipe.
@@ -84,13 +86,14 @@ export function SiteEnvironmentTab({
     // editor's empty grid is precisely how a variable change used to delete
     // every one of them.
     setVariableRows(objectToKvRows(revision?.variables ?? {}))
+    const references = revision?.secretRefs ?? []
+    setStoredSecrets(references)
     setSecretEdits(
-      (revision?.secretRefs ?? []).map((reference) => ({ key: reference.key, action: "keep" }))
+      references.map(({ key, credentialId }) => ({ key, action: "keep", credentialId }))
     )
     setEditing(true)
   }
 
-  const storedKeys = (current?.secretRefs ?? []).map((reference) => reference.key)
   const draftVariables = kvRowsToObject(variableRows)
   const diff = environmentRevisionDiff(current, draftVariables)
   const secretDiff = secretRevisionDiff(current, secretEdits)
@@ -260,7 +263,7 @@ export function SiteEnvironmentTab({
               valuePlaceholder="https://api.example.com"
             />
             <SiteSecretEditor
-              storedKeys={storedKeys}
+              stored={storedSecrets}
               edits={secretEdits}
               onChange={setSecretEdits}
               disabled={isBusy("environment") || !gate.allowed}

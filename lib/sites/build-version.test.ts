@@ -1,10 +1,21 @@
-import { createSiteVersionDraft, putSiteArtifact } from "@/lib/db/sites"
-import type { GitStatus } from "@cognia/plugin-contract/types/git/index"
+import {
+  completeSiteOperation,
+  createSiteEnvironmentRevision,
+  createSiteProject,
+  getSiteVersion,
+  listSiteOperations,
+  putSiteArtifact,
+  startSiteOperation,
+} from "@/lib/db/sites"
+import { createDbTestFixture } from "@/lib/db/test-fixture"
+import type { GitCommit, GitStatus } from "@cognia/plugin-contract/types/git/index"
 import type {
   SiteEnvironmentRevisionRow,
   SiteProjectRow,
 } from "@cognia/plugin-contract/types/sites"
+import { resolveSiteBuildSource } from "./build-source"
 import { buildAndSaveSiteVersion, collectSiteBuildOutput } from "./build-version"
+import type { SiteSourceFiles } from "./source-files"
 
 const cleanStatus: GitStatus = {
   branch: "main",
@@ -30,7 +41,8 @@ const manifest = JSON.stringify({
   cloudflare: {
     compatibilityDate: "2026-07-18",
     compatibilityFlags: ["nodejs_compat"],
-    bindings: [],
+    notFoundHandling: "single-page-application",
+    bindings: [{ kind: "d1", name: "DB", resourceName: "docs-db", ownership: "managed" }],
   },
 })
 
@@ -64,6 +76,38 @@ const environment: SiteEnvironmentRevisionRow = {
   createdAt: 2,
 }
 
+/** A folder tree by path from the source root. `null` is a symlink. */
+function sourceOf(tree: Record<string, string | null>): SiteSourceFiles {
+  const bytes = (path: string) => new TextEncoder().encode(tree[path] ?? "")
+  return {
+    stat: async (path) => ({
+      exists: path in tree,
+      isDir: false,
+      isSymlink: tree[path] === null,
+      size: bytes(path).byteLength,
+      mtimeMs: 1,
+    }),
+    readText: async (path) => tree[path] ?? "",
+    readBytes: async (path) => bytes(path),
+    list: async (folder) => {
+      const inside = Object.keys(tree).filter((path) => path.startsWith(`${folder}/`))
+      const names = new Set(inside.map((path) => path.slice(folder.length + 1).split("/")[0]))
+      return [...names].map((name) => ({
+        path: `${folder}/${name}`,
+        isDir: !(`${folder}/${name}` in tree),
+      }))
+    },
+    write: async () => undefined,
+  }
+}
+
+const TREE = {
+  "pnpm-lock.yaml": "lockfile",
+  "apps/docs/.cognia/hosting.json": manifest,
+  "apps/docs/dist/worker.js": "export default {}",
+  "apps/docs/dist/assets/index.html": "<h1>Docs</h1>",
+}
+
 function dependencies(
   runBuild = jest.fn(async () => ({
     exitCode: 0,
@@ -72,29 +116,25 @@ function dependencies(
     durationSeconds: 1,
     timedOut: false,
     outputTruncated: false,
-  }))
+  })),
+  tree: Record<string, string | null> = TREE
 ) {
   let id = 0
-  const bytes: Record<string, Uint8Array> = {
-    "/repo/pnpm-lock.yaml": new TextEncoder().encode("lockfile"),
-    "/repo/apps/docs/dist/worker.js": new TextEncoder().encode("export default {}"),
-    "/repo/apps/docs/dist/assets/index.html": new TextEncoder().encode("<h1>Docs</h1>"),
-  }
-  const createDraft = jest.fn(async (input: Parameters<typeof createSiteVersionDraft>[0]) => ({
-    ...input,
-    sequence: 1,
-    status: "building" as const,
-    createdAt: input.now ?? 100,
+  const openSource = jest.fn((_root: string) => sourceOf(tree))
+  const startOperation = jest.fn(async (input: Parameters<typeof startSiteOperation>[0]) => ({
+    operation: { id: input.id } as never,
+    started: true,
   }))
   const putArtifact = jest.fn(async (input: Parameters<typeof putSiteArtifact>[0]) => ({
     ...input,
-    digest: input.digest,
     size: input.bytes.byteLength,
     createdAt: input.now ?? 100,
   }))
   const completeVersion = jest.fn(
     async (input: { versionId: string; artifactDigest: string; now?: number }) => ({
-      ...(await createDraft.mock.results[0].value),
+      ...startOperation.mock.calls[0][0].version!,
+      sequence: 1,
+      createdAt: 100,
       status: "ready" as const,
       artifactDigest: input.artifactDigest,
       completedAt: input.now,
@@ -104,27 +144,16 @@ function dependencies(
     now: () => 100 + id,
     newId: (prefix: string) => `${prefix}_${++id}`,
     leaseOwner: "window-1",
-    join: async (...parts: string[]) => parts.join("/").replaceAll("//", "/"),
-    readText: async () => manifest,
-    readBytes: async (path: string) => bytes[path] ?? new Uint8Array(),
-    pathExists: async (path: string) => path === "/repo/pnpm-lock.yaml",
-    readDir: async (path: string) =>
-      path.endsWith("dist/assets")
-        ? [{ name: "index.html", isFile: true, isDirectory: false, isSymlink: false }]
-        : [],
-    gitSnapshot: async () => ({
-      commit: {
-        hash: "abc123",
-        shortHash: "abc123",
-        summary: "build",
-        body: "",
-        authorName: "Cognia",
-        authorEmail: "dev@example.com",
-        authoredAtMs: 1,
-        parents: [],
-      },
-      status: cleanStatus,
-    }),
+    openSource,
+    resolveSource: ((site, manifest) =>
+      resolveSiteBuildSource(site, manifest, {
+        openSource,
+        gitSnapshot: async () => ({
+          root: "/repo",
+          commit: { hash: "abc123" } as GitCommit,
+          status: cleanStatus,
+        }),
+      })) as typeof resolveSiteBuildSource,
     runBuild,
     measureToolchain: jest.fn(async () => ({
       runtime: "node@24.3.0",
@@ -132,19 +161,12 @@ function dependencies(
     })),
     getSite: jest.fn(async () => site),
     getEnvironment: jest.fn(async () => environment),
-    createDraft,
-    queueOperation: jest.fn(async (input) => ({
-      ...input,
-      status: "queued" as const,
-      attemptCount: 0,
-      createdAt: input.now ?? 100,
-      updatedAt: input.now ?? 100,
-    })),
-    claimOperation: jest.fn(async () => ({ id: "siteop_2" }) as never),
+    startOperation,
     putArtifact,
     completeVersion,
-    completeOperation: jest.fn(async () => ({ id: "siteop_2" }) as never),
-    failVersion: jest.fn(async () => ({ id: "siteversion_1" }) as never),
+    completeOperation: jest.fn(async (input: { apply?: () => Promise<unknown> }) =>
+      input.apply?.()
+    ) as unknown as typeof completeSiteOperation,
     failOperation: jest.fn(async () => ({ id: "siteop_2" }) as never),
     appendPhaseEvent: jest.fn(async () => undefined as never),
     putBuildLog: jest.fn(async () => ({}) as never),
@@ -211,15 +233,11 @@ it("records the toolchain the sandbox measured beside the one that was asked for
     },
     deps.runBuild
   )
-  expect(deps.createDraft).toHaveBeenCalledWith(
-    expect.objectContaining({
-      build: expect.objectContaining({
-        runtime: "node@24",
-        packageManager: "pnpm@10",
-        toolchain: { runtime: "node@24.3.0", packageManager: "pnpm@10.12.1" },
-      }),
-    })
-  )
+  expect(deps.startOperation.mock.calls[0][0].version?.build).toMatchObject({
+    runtime: "node@24",
+    packageManager: "pnpm@10",
+    toolchain: { runtime: "node@24.3.0", packageManager: "pnpm@10.12.1" },
+  })
 })
 
 it("drafts no version when the sandbox cannot provide the requested toolchain (F14)", async () => {
@@ -238,12 +256,11 @@ it("drafts no version when the sandbox cannot provide the requested toolchain (F
       deps
     )
   ).rejects.toThrow("node 20.11.0")
-  expect(deps.createDraft).not.toHaveBeenCalled()
-  expect(deps.queueOperation).not.toHaveBeenCalled()
+  expect(deps.startOperation).not.toHaveBeenCalled()
   expect(deps.runBuild).not.toHaveBeenCalled()
 })
 
-it("marks both the draft and operation failed when the confined build fails", async () => {
+it("fails the operation, which ends its draft, when the confined build fails", async () => {
   const runBuild = jest
     .fn()
     .mockResolvedValueOnce({
@@ -276,29 +293,47 @@ it("marks both the draft and operation failed when the confined build fails", as
     )
   ).rejects.toThrow("compile failed")
 
-  expect(deps.failVersion).toHaveBeenCalledWith(
-    "siteversion_1",
-    "compile failed",
-    expect.any(Number)
-  )
   expect(deps.failOperation).toHaveBeenCalledWith(
     expect.objectContaining({ operationId: "siteop_2", message: "compile failed" })
   )
 })
 
-it("refuses symlinks in recursively collected build assets", async () => {
-  await expect(
-    collectSiteBuildOutput(
-      { sourceDir: "/repo", entry: "worker.js", assets: "assets" },
-      {
-        join: async (...parts) => parts.join("/"),
-        readBytes: async () => new Uint8Array([1]),
-        readDir: async () => [
-          { name: "escape", isFile: false, isDirectory: false, isSymlink: true },
-        ],
-      }
+describe("collecting the build output", () => {
+  const output = { entry: "worker.js", assets: "assets" }
+
+  it("reads the entry and every asset, with paths from the Site's own folder", async () => {
+    const files = await collectSiteBuildOutput(
+      { sourceSubpath: "web" },
+      output,
+      sourceOf({
+        "web/worker.js": "w",
+        "web/assets/index.html": "i",
+        "web/assets/js/app.js": "a",
+        "web/other.txt": "o",
+      })
     )
-  ).rejects.toThrow("symlinks")
+    expect(files.map((file) => file.path).sort()).toEqual([
+      "assets/index.html",
+      "assets/js/app.js",
+      "worker.js",
+    ])
+  })
+
+  it("refuses a symlink anywhere in it", async () => {
+    const site = { sourceSubpath: "" }
+    await expect(
+      collectSiteBuildOutput(site, output, sourceOf({ "worker.js": "w", "assets/a/escape": null }))
+    ).rejects.toThrow("cannot contain symlinks: assets/a/escape")
+    await expect(
+      collectSiteBuildOutput(site, output, sourceOf({ "worker.js": null, "assets/a": "a" }))
+    ).rejects.toThrow("cannot contain symlinks: worker.js")
+  })
+
+  it("names an entry the build did not write", async () => {
+    await expect(
+      collectSiteBuildOutput({ sourceSubpath: "" }, output, sourceOf({ "assets/a": "a" }))
+    ).rejects.toThrow("is missing the file worker.js")
+  })
 })
 
 const INPUT = {
@@ -308,6 +343,47 @@ const INPUT = {
   packageManager: "pnpm@10",
   installNetworkHosts: ["registry.npmjs.org"],
 }
+
+it("drafts the version with its operation and settles both together", async () => {
+  const deps = dependencies()
+  await buildAndSaveSiteVersion(INPUT, deps)
+
+  const started = deps.startOperation.mock.calls[0][0]
+  expect(started).toMatchObject({
+    type: "build",
+    leaseOwner: "window-1",
+    version: { id: "siteversion_1", siteId: "site_1", environmentRevisionId: "env_1" },
+  })
+  expect(started.version?.source.lockfilePath).toBe("pnpm-lock.yaml")
+  expect(deps.completeVersion).toHaveBeenCalledTimes(1)
+  expect(deps.failOperation).not.toHaveBeenCalled()
+})
+
+it("records which database a variable is bound to and what a missing path answers", async () => {
+  const deps = dependencies()
+  const version = await buildAndSaveSiteVersion(INPUT, deps)
+  expect(version.build.bindings).toEqual([
+    { kind: "d1", name: "DB", resourceName: "docs-db", resourceId: undefined },
+  ])
+  expect(version.build.notFoundHandling).toBe("single-page-application")
+})
+
+it("fails a build whose Worker still imports a neighbouring file", async () => {
+  const deps = dependencies(undefined, {
+    ...TREE,
+    "apps/docs/dist/worker.js": 'import "./chunk.js"; export default {}',
+  })
+  await expect(buildAndSaveSiteVersion(INPUT, deps)).rejects.toThrow("still imports ./chunk.js")
+
+  expect(deps.putArtifact).not.toHaveBeenCalled()
+  expect(deps.completeVersion).not.toHaveBeenCalled()
+  expect(deps.failOperation).toHaveBeenCalledWith(
+    expect.objectContaining({ message: expect.stringContaining("./chunk.js") })
+  )
+  expect(deps.appendPhaseEvent).toHaveBeenLastCalledWith(
+    expect.objectContaining({ phase: "package", outcome: "failed" })
+  )
+})
 
 it("announces every phase and stores what each one printed", async () => {
   // A multi-minute build used to show a spinner and nothing else:
@@ -391,6 +467,52 @@ it("records a cancelled build and skips the next phase", async () => {
     )
   ).rejects.toMatchObject({ name: "AbortError" })
   expect(deps.runBuild).toHaveBeenCalledTimes(1)
-  expect(deps.failVersion).toHaveBeenCalled()
   expect(deps.failOperation).toHaveBeenCalled()
+})
+
+// The stand-ins above once hid that the data layer had dropped what they stood for.
+describe("against the real data layer", () => {
+  const dbFixture = createDbTestFixture()
+  beforeAll(dbFixture.initialize)
+  afterAll(dbFixture.dispose)
+  beforeEach(async () => {
+    await dbFixture.restore()
+    await createSiteProject({ ...site, now: 1 })
+    await createSiteEnvironmentRevision({ ...environment, now: 2 })
+  })
+
+  function build(tree: Record<string, string | null> = TREE) {
+    const { openSource, resolveSource, runBuild, measureToolchain } = dependencies(undefined, tree)
+    return buildAndSaveSiteVersion(INPUT, {
+      openSource,
+      resolveSource,
+      runBuild,
+      measureToolchain,
+    })
+  }
+
+  it("saves a ready version and closes its operation", async () => {
+    const version = await build()
+    expect(await getSiteVersion(version.id)).toMatchObject({
+      status: "ready",
+      artifactFileCount: 2,
+      artifactDigest: expect.stringMatching(/^[0-9a-f]{64}$/),
+    })
+    expect(await listSiteOperations(site.id)).toEqual([
+      expect.objectContaining({ type: "build", status: "succeeded", versionId: version.id }),
+    ])
+  })
+
+  it("leaves no version building when the output is unusable", async () => {
+    await expect(
+      build({ ...TREE, "apps/docs/dist/worker.js": 'import "./chunk.js"' })
+    ).rejects.toThrow("still imports ./chunk.js")
+
+    const [operation] = await listSiteOperations(site.id)
+    expect(operation).toMatchObject({ status: "failed" })
+    expect(await getSiteVersion(operation.versionId!)).toMatchObject({
+      status: "failed",
+      failureMessage: expect.stringContaining("./chunk.js"),
+    })
+  })
 })

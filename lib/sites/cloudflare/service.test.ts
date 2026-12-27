@@ -3,9 +3,8 @@
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 
 import {
-  claimSiteOperation,
+  beginSiteProviderWrite,
   completeSiteVersion,
-  createSiteDeployment,
   createSiteEnvironmentRevision,
   createSiteProject,
   createSiteVersionDraft,
@@ -20,10 +19,11 @@ import {
   listSiteResources,
   markSiteOperationForReconcile,
   putSiteArtifact,
-  queueSiteOperation,
   recordSiteResource,
   setSiteLifecycle,
+  startSiteOperation,
   updateSiteVisitorPolicy,
+  type StartSiteOperationInput,
 } from "@/lib/db/sites"
 import { getDb } from "@/lib/db/schema"
 import type { KeyringStore } from "@/lib/credentials/keyring-store"
@@ -74,7 +74,7 @@ interface Policy {
 }
 
 interface FakeCloudflare {
-  worker?: { id: string; subdomain: { enabled: boolean } }
+  worker?: { id: string; subdomain: { enabled: boolean; previews_enabled?: boolean } }
   versions: CloudflareWorkerVersion[]
   deployments: CloudflareWorkerDeployment[]
   domains: Array<{ id: string; hostname: string; service: string; zone_id: string }>
@@ -104,7 +104,10 @@ const client = {
     cf.d1.push(row)
     return row
   }),
-  listD1Databases: jest.fn(async (): Promise<Array<{ uuid?: string; name?: string }>> => cf.d1),
+  findD1Databases: jest.fn(
+    async (_account: string, name: string): Promise<Array<{ uuid?: string; name?: string }>> =>
+      cf.d1.filter((row) => row.name === name)
+  ),
   deleteD1Database: jest.fn(async (_account: string, id: string) => {
     if (!cf.d1.some((row) => row.uuid === id)) throw notFound()
     cf.d1 = cf.d1.filter((row) => row.uuid !== id)
@@ -113,7 +116,9 @@ const client = {
     cf.r2.push({ name: input.name })
     return { name: input.name }
   }),
-  listR2Buckets: jest.fn(async (): Promise<Array<{ name?: string }>> => cf.r2),
+  hasR2Bucket: jest.fn(async (_account: string, name: string) =>
+    cf.r2.some((row) => row.name === name)
+  ),
   deleteR2Bucket: jest.fn(async (_account: string, name: string) => {
     if (!cf.r2.some((row) => row.name === name)) throw notFound()
     cf.r2 = cf.r2.filter((row) => row.name !== name)
@@ -151,9 +156,17 @@ const client = {
     if (!cf.domains.some((domain) => domain.id === id)) throw notFound()
     cf.domains = cf.domains.filter((domain) => domain.id !== id)
   }),
-  setWorkersDev: jest.fn(async (_account: string, _worker: string, enabled: boolean) => {
-    if (cf.worker) cf.worker.subdomain.enabled = enabled
-  }),
+  setWorkersDev: jest.fn(
+    async (
+      _account: string,
+      _worker: string,
+      state: { enabled: boolean; previewsEnabled: boolean }
+    ) => {
+      if (cf.worker) {
+        cf.worker.subdomain = { enabled: state.enabled, previews_enabled: state.previewsEnabled }
+      }
+    }
+  ),
   getWorkersSubdomain: jest.fn(async () => ({ subdomain: "example" })),
   listWorkerRoutes: jest.fn(async (zoneId: string) => cf.routes.get(zoneId) ?? []),
   createWorkerRoute: jest.fn(async (zoneId: string, input: { pattern: string; script: string }) => {
@@ -409,30 +422,32 @@ async function publish(versionId = "version_1") {
   return service.deployVersion("site_1", versionId)
 }
 
-async function queueWaitingOperation(
-  id: string,
-  type: Parameters<typeof queueSiteOperation>[0]["type"],
-  inputPayload: Record<string, unknown>
+/** An operation whose host stopped: it is still `running` and its lease has run out. */
+async function interruptedOperation(
+  input: Pick<StartSiteOperationInput, "id" | "type"> & Partial<StartSiteOperationInput>
 ) {
-  await queueSiteOperation({
-    id,
+  await startSiteOperation({
     siteId: "site_1",
-    type,
     executionTargetKey: "local",
-    idempotencyKey: `reconcile:${id}`,
-    inputDigest: `digest:${id}`,
-    inputPayload,
-    now: 2_000 + idSequence++,
+    idempotencyKey: `interrupted:${input.id}`,
+    inputDigest: `digest:${input.id}`,
+    leaseOwner: "stopped-window",
+    leaseMs: 1,
+    now: 0,
+    ...input,
   })
-  await claimSiteOperation({
-    operationId: id,
-    leaseOwner: "test-reconcile",
-    leaseMs: 1_000,
-    now: 3_000,
-  })
+}
+
+async function waitingOperation(
+  id: string,
+  type: StartSiteOperationInput["type"],
+  inputPayload: Record<string, unknown>,
+  deployment?: StartSiteOperationInput["deployment"]
+) {
+  await interruptedOperation({ id, type, inputPayload, deployment })
   await markSiteOperationForReconcile({
     operationId: id,
-    leaseOwner: "test-reconcile",
+    leaseOwner: "stopped-window",
     message: "provider response was uncertain",
     now: 3_001,
   })
@@ -489,10 +504,11 @@ it("carries a kept secret forward instead of dropping it", async () => {
   const second = await service.saveEnvironment({
     siteId: "site_1",
     variables: { API_ORIGIN: "https://api2.example.com" },
-    secrets: [
-      { key: "API_TOKEN", action: "keep" },
-      { key: "DB_PASSWORD", action: "keep" },
-    ],
+    secrets: first.secretRefs.map(({ key, credentialId }) => ({
+      key,
+      action: "keep" as const,
+      credentialId,
+    })),
   })
 
   expect(second.secretRefs.map((ref) => ref.key)).toEqual(["API_TOKEN", "DB_PASSWORD"])
@@ -516,7 +532,11 @@ it("replaces one secret while keeping the others", async () => {
     variables: {},
     secrets: [
       { key: "API_TOKEN", action: "set", value: "new" },
-      { key: "DB_PASSWORD", action: "keep" },
+      {
+        key: "DB_PASSWORD",
+        action: "keep",
+        credentialId: `environment:site_1:${first.id}:DB_PASSWORD`,
+      },
     ],
   })
 
@@ -544,12 +564,29 @@ it("removes a secret from the new revision without breaking the old one", async 
   expect(keyring.values.get(first.secretRefs[0].credentialId)).toBe("value")
 })
 
+it("keeps the value the editor showed, not the newest one", async () => {
+  const save = (value: string) =>
+    service.saveEnvironment({
+      siteId: "site_1",
+      variables: {},
+      secrets: [{ key: "API_TOKEN", action: "set", value }],
+    })
+  const shown = await save("shown")
+  await save("saved in another window")
+  const kept = await service.saveEnvironment({
+    siteId: "site_1",
+    variables: {},
+    secrets: [{ key: "API_TOKEN", action: "keep", credentialId: shown.secretRefs[0].credentialId }],
+  })
+  expect(keyring.values.get(kept.secretRefs[0].credentialId)).toBe("shown")
+})
+
 it("refuses to keep a secret no previous revision holds", async () => {
   await expect(
     service.saveEnvironment({
       siteId: "site_1",
       variables: {},
-      secrets: [{ key: "GHOST", action: "keep" }],
+      secrets: [{ key: "GHOST", action: "keep", credentialId: "environment:site_1:x:GHOST" }],
     })
   ).rejects.toThrow(/no stored secret to keep for GHOST/)
 })
@@ -564,13 +601,9 @@ describe("an interrupted environment save (F06)", () => {
     const carried = previous.secretRefs[0]
     const minted = "environment:site_1:siteenv_crashed:NEW"
     keyring.values.set(minted, "draft-value")
-    await queueSiteOperation({
+    await interruptedOperation({
       id: "operation_environment",
-      siteId: "site_1",
       type: "environment",
-      executionTargetKey: "local",
-      idempotencyKey: "environment:site_1:siteenv_crashed",
-      inputDigest: "environment-digest",
       inputPayload: {
         revisionId: "siteenv_crashed",
         secretRefs: [carried, { key: "NEW", credentialId: minted }],
@@ -585,32 +618,23 @@ describe("an interrupted environment save (F06)", () => {
     expect(await getSiteOperation("operation_environment")).toMatchObject({ status: "failed" })
   })
 
-  it("finishes the operation, deleting nothing, when the revision had committed", async () => {
+  it("deletes nothing when the revision had committed", async () => {
+    const credentialId = "environment:site_1:siteenv_committed:A"
     await createSiteEnvironmentRevision({
       id: "siteenv_committed",
       siteId: "site_1",
       variables: {},
-      secretRefs: [
-        { key: "A", credentialId: "environment:site_1:siteenv_committed:A", revision: "r" },
-      ],
+      secretRefs: [{ key: "A", credentialId, revision: "r" }],
     })
-    keyring.values.set("environment:site_1:siteenv_committed:A", "value")
-    await queueSiteOperation({
+    keyring.values.set(credentialId, "value")
+    await interruptedOperation({
       id: "operation_environment",
-      siteId: "site_1",
       type: "environment",
-      executionTargetKey: "local",
-      idempotencyKey: "environment:site_1:siteenv_committed",
-      inputDigest: "d",
-      inputPayload: {
-        revisionId: "siteenv_committed",
-        secretRefs: [{ key: "A", credentialId: "environment:site_1:siteenv_committed:A" }],
-      },
+      inputPayload: { revisionId: "siteenv_committed", secretRefs: [{ key: "A", credentialId }] },
     })
 
-    await service.recoverInterruptedOperations("site_1")
-    expect(keyring.values.get("environment:site_1:siteenv_committed:A")).toBe("value")
-    expect(await getSiteOperation("operation_environment")).toMatchObject({ status: "succeeded" })
+    await expect(service.recoverInterruptedOperations("site_1")).resolves.toBe(1)
+    expect(keyring.values.get(credentialId)).toBe("value")
   })
 })
 
@@ -787,8 +811,13 @@ describe("upload", () => {
     ])
     await readyVersion({
       bindings: [
-        { kind: "d1", name: "DB" },
-        { kind: "r2", name: "FILES", resourceId: "bucket-shared" },
+        { kind: "d1", name: "DB", resourceName: "docs-db" },
+        {
+          kind: "r2",
+          name: "FILES",
+          resourceName: "shared-files",
+          resourceId: "bucket-shared",
+        },
       ],
     })
     await upload()
@@ -801,8 +830,8 @@ describe("upload", () => {
 
   it("refuses a version whose binding is not provisioned on the Site", async () => {
     await configureToken()
-    await readyVersion({ bindings: [{ kind: "d1", name: "DB" }] })
-    await expect(upload()).rejects.toThrow("binding DB of this version is not provisioned")
+    await readyVersion({ bindings: [{ kind: "d1", name: "DB", resourceName: "docs-db" }] })
+    await expect(upload()).rejects.toThrow("docs-db (bound as DB) is not provisioned on this Site")
     expect(uploadVersion).not.toHaveBeenCalled()
   })
 
@@ -950,7 +979,11 @@ describe("deploy", () => {
       "docs-worker",
       expect.objectContaining({ versionId: "ver-1" })
     )
-    expect(client.setWorkersDev).toHaveBeenCalledWith("account-1", "docs-worker", true)
+    expect(client.setWorkersDev).toHaveBeenCalledWith(
+      "account-1",
+      "docs-worker",
+      expect.objectContaining({ enabled: true })
+    )
     expect(probeEntries).toHaveBeenCalledWith(
       expect.objectContaining({ urls: [WORKERS_DEV], unprobeable: [] })
     )
@@ -1210,7 +1243,11 @@ describe("takedown and restore (F05, F13)", () => {
     await publish()
     await service.takeDown("site_1")
     await service.restore("site_1")
-    expect(client.setWorkersDev).not.toHaveBeenCalledWith("account-1", "docs-worker", true)
+    expect(client.setWorkersDev).not.toHaveBeenCalledWith(
+      "account-1",
+      "docs-worker",
+      expect.objectContaining({ enabled: true })
+    )
   })
 
   it("runs a second takedown after a restore instead of replaying the first (F05)", async () => {
@@ -1243,11 +1280,10 @@ describe("takedown and restore (F05, F13)", () => {
     await configureToken()
     await readyVersion()
     await publish()
-    await queueWaitingOperation("operation_deploy", "build", {})
-    await getDb().siteOperations.update("operation_deploy", { type: "deploy" })
+    await waitingOperation("operation_deploy", "deploy", {})
 
     await expect(service.takeDown("site_1")).rejects.toThrow(
-      "needs reconciliation before production can change again"
+      "a deploy for this Site needs reconciliation first"
     )
     expect((await getSiteProject("site_1"))?.lifecycle).toBe("active")
   })
@@ -1303,7 +1339,7 @@ it("removes a domain that is already gone at the provider (A06)", async () => {
 
 describe("abandoning an operation (A04)", () => {
   it("is the owner's call", async () => {
-    await queueWaitingOperation("operation_deploy", "domain", { hostname: "x" })
+    await waitingOperation("operation_deploy", "domain", { hostname: "x" })
     await expect(
       serviceFor("deployer").abandonOperation("site_1", "operation_deploy")
     ).rejects.toThrow("denies manage")
@@ -1313,17 +1349,9 @@ describe("abandoning an operation (A04)", () => {
   })
 
   it("is refused while the claimant still holds a live lease", async () => {
-    await queueSiteOperation({
+    await interruptedOperation({
       id: "operation_running",
-      siteId: "site_1",
       type: "domain",
-      executionTargetKey: "local",
-      idempotencyKey: "domain:running",
-      inputDigest: "d",
-      now: 1_000,
-    })
-    await claimSiteOperation({
-      operationId: "operation_running",
       leaseOwner: "other-window",
       leaseMs: 60_000,
       now: 1_000,
@@ -1336,15 +1364,17 @@ describe("abandoning an operation (A04)", () => {
   it("fails the deployment an abandoned deploy was driving", async () => {
     await configureToken()
     const environment = await readyVersion()
-    await createSiteDeployment({
-      id: "deployment_waiting",
-      siteId: "site_1",
-      versionId: "version_1",
-      environmentRevisionId: environment.id,
-    })
-    await queueWaitingOperation("operation_deploy", "deploy", {
-      deploymentId: "deployment_waiting",
-    })
+    await waitingOperation(
+      "operation_deploy",
+      "deploy",
+      {},
+      {
+        id: "deployment_waiting",
+        siteId: "site_1",
+        versionId: "version_1",
+        environmentRevisionId: environment.id,
+      }
+    )
 
     await expect(service.abandonOperation("site_1", "operation_deploy")).resolves.toMatchObject({
       status: "cancelled",
@@ -1471,22 +1501,18 @@ describe("purge", () => {
       dependencies: [],
     })
     await setSiteLifecycle("site_1", "taken-down")
-    await queueSiteOperation({
+    await interruptedOperation({
       id: "operation_purge",
-      siteId: "site_1",
       type: "purge",
-      executionTargetKey: "local",
-      idempotencyKey: "purge:site_1:0",
-      inputDigest: "d",
       inputPayload: { siteId: "site_1", attempt: 0 },
     })
-    await claimSiteOperation({
+    await beginSiteProviderWrite({
       operationId: "operation_purge",
-      leaseOwner: "dead-window",
+      leaseOwner: "stopped-window",
       leaseMs: 1,
       now: 0,
     })
-    await setSiteLifecycle("site_1", "deleting")
+    expect((await getSiteProject("site_1"))?.lifecycle).toBe("deleting")
 
     // Recovery used to refuse a `deleting` Site outright.
     await expect(service.recoverInterruptedOperations("site_1")).resolves.toBe(1)
@@ -1505,22 +1531,23 @@ describe("reconciling a deploy (F02, F08)", () => {
     await updateSiteVisitorPolicy("site_1", { mode: "public" })
     const environment = await readyVersion()
     cf.worker = { id: WORKER_TAG, subdomain: { enabled: true } }
-    await createSiteDeployment({
-      id: "deployment_reconcile",
-      siteId: "site_1",
-      versionId: "version_1",
-      environmentRevisionId: environment.id,
-    })
+    await waitingOperation(
+      "operation_deploy",
+      "deploy",
+      { providerVersionId: "ver-ours" },
+      {
+        id: "deployment_reconcile",
+        siteId: "site_1",
+        versionId: "version_1",
+        environmentRevisionId: environment.id,
+      }
+    )
     if (providerDeploymentId) {
       await getDb().siteDeployments.update("deployment_reconcile", {
         status: "deploying",
         providerDeploymentId,
       })
     }
-    await queueWaitingOperation("operation_deploy", "deploy", {
-      deploymentId: "deployment_reconcile",
-      providerVersionId: "ver-ours",
-    })
   }
 
   it("marks it live only when the provider's current deployment is serving it", async () => {
@@ -1610,14 +1637,15 @@ it("reconciles an uncertain domain add, a domain removal and visitor access", as
     ownership: "managed",
     dependencies: [],
   })
-  await queueWaitingOperation("operation_domain", "domain", {
-    hostname: "docs.example.com",
-    zoneId: "zone-1",
-  })
-  await queueWaitingOperation("operation_domain_remove", "domain", { resourceId: "domain-remove" })
-  await queueWaitingOperation("operation_access", "access", { policy: { mode: "public" } })
-
-  await expect(service.reconcile("site_1")).resolves.toEqual({ resolved: 3, remaining: 0 })
+  // One at a time: a Site takes one production change until the last is settled.
+  for (const [id, type, payload] of [
+    ["operation_domain", "domain", { hostname: "docs.example.com", zoneId: "zone-1" }],
+    ["operation_domain_remove", "domain", { resourceId: "domain-remove" }],
+    ["operation_access", "access", { policy: { mode: "public" } }],
+  ] as const) {
+    await waitingOperation(id, type, payload)
+    await expect(service.reconcile("site_1")).resolves.toEqual({ resolved: 1, remaining: 0 })
+  }
   expect(client.attachDomain).not.toHaveBeenCalled()
   expect(await resource("site_1:custom-domain:provider-domain")).toMatchObject({ status: "active" })
   expect(await resource("domain-remove")).toMatchObject({ status: "deleted" })
@@ -1634,7 +1662,7 @@ it("reconciles an access create whose response was lost by finding what it prote
   }
   cf.apps.set(app.id, app)
   cf.policies.set(app.id, [])
-  await queueWaitingOperation("operation_access", "access", { policy: { mode: "private" } })
+  await waitingOperation("operation_access", "access", { policy: { mode: "private" } })
 
   await expect(service.reconcile("site_1")).resolves.toEqual({ resolved: 1, remaining: 0 })
   expect(await resource("site_1:access-application:app-lost")).toMatchObject({ status: "active" })
@@ -1645,13 +1673,13 @@ it("reconciles takedown and restore against the provider", async () => {
   await configureToken()
   await readyVersion()
   await publish()
-  await queueWaitingOperation("operation_takedown", "takedown", { siteId: "site_1" })
+  await waitingOperation("operation_takedown", "takedown", { siteId: "site_1" })
 
   await expect(service.reconcile("site_1")).resolves.toEqual({ resolved: 1, remaining: 0 })
   expect((await getSiteProject("site_1"))?.lifecycle).toBe("taken-down")
   expect(cf.worker?.subdomain.enabled).toBe(false)
 
-  await queueWaitingOperation("operation_restore", "restore", { siteId: "site_1" })
+  await waitingOperation("operation_restore", "restore", { siteId: "site_1" })
   await expect(service.reconcile("site_1")).resolves.toEqual({ resolved: 1, remaining: 0 })
   expect((await getSiteProject("site_1"))?.lifecycle).toBe("active")
   expect((await listSiteDeployments("site_1"))[0]).toMatchObject({ status: "active" })
@@ -1664,43 +1692,38 @@ it("recovers interrupted local and provider operations without replaying side ef
     variables: {},
     secretRefs: [],
   })
-  await createSiteVersionDraft({
-    id: "version_interrupted",
-    siteId: "site_1",
-    environmentRevisionId: "environment_interrupted",
-    source: {
-      commitSha: "abc",
-      dirty: false,
-      lockfileDigest: "a".repeat(64),
-      inputDigest: "b".repeat(64),
-    },
-    build: {
-      command: "pnpm build",
-      runtime: "node@24",
-      packageManager: "pnpm@10",
-      compatibilityDate: "2026-07-18",
-      compatibilityFlags: [],
-      routes: [],
-      bindings: [],
-    },
-  })
-  await queueSiteOperation({
+  await interruptedOperation({
     id: "operation_build",
-    siteId: "site_1",
     type: "build",
-    executionTargetKey: "local",
-    idempotencyKey: "build:interrupted",
-    inputDigest: "build-digest",
-    inputPayload: { versionId: "version_interrupted" },
+    version: {
+      id: "version_interrupted",
+      siteId: "site_1",
+      environmentRevisionId: "environment_interrupted",
+      source: {
+        commitSha: "abc",
+        dirty: false,
+        lockfileDigest: "a".repeat(64),
+        inputDigest: "b".repeat(64),
+      },
+      build: {
+        command: "pnpm build",
+        runtime: "node@24",
+        packageManager: "pnpm@10",
+        compatibilityDate: "2026-07-18",
+        compatibilityFlags: [],
+        routes: [],
+        bindings: [],
+      },
+    },
   })
-  await queueSiteOperation({
-    id: "operation_provider",
-    siteId: "site_1",
-    type: "domain",
-    executionTargetKey: "local",
-    idempotencyKey: "domain:interrupted",
-    inputDigest: "domain-digest",
-    inputPayload: { hostname: "docs.example.com" },
+  const hostname = { hostname: "docs.example.com" }
+  // Stopped after it had written to Cloudflare, so its outcome is unknown.
+  await interruptedOperation({ id: "operation_provider", type: "domain", inputPayload: hostname })
+  await beginSiteProviderWrite({
+    operationId: "operation_provider",
+    leaseOwner: "stopped-window",
+    leaseMs: 1,
+    now: 0,
   })
 
   await expect(service.recoverInterruptedOperations("site_1")).resolves.toBe(2)

@@ -640,17 +640,19 @@ export function secretRevisionDiff(
   previous: SiteEnvironmentRevisionRow | undefined,
   edits: readonly SiteSecretEdit[]
 ): SiteSecretDiff {
-  const before = new Set(previous?.secretRefs.map((ref) => ref.key) ?? [])
+  const before = new Map(previous?.secretRefs.map((ref) => [ref.key, ref.credentialId]) ?? [])
   const diff: SiteSecretDiff = { kept: [], replaced: [], removed: [], added: [] }
   for (const edit of edits) {
-    if (edit.action === "keep") diff.kept.push(edit.key)
+    // Keeping the value of an older revision changes what the current one has.
+    if (edit.action === "keep" && before.get(edit.key) === edit.credentialId)
+      diff.kept.push(edit.key)
     else if (edit.action === "remove") diff.removed.push(edit.key)
     else if (before.has(edit.key)) diff.replaced.push(edit.key)
     else diff.added.push(edit.key)
   }
   // A key present before and named by no edit is dropped by omission — the
   // failure mode this whole model exists to make impossible to do silently.
-  for (const key of before) {
+  for (const key of before.keys()) {
     if (!edits.some((edit) => edit.key === key)) diff.removed.push(key)
   }
   for (const list of Object.values(diff)) list.sort()

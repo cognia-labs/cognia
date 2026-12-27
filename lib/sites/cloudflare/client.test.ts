@@ -129,7 +129,10 @@ describe("CloudflareSitesClient", () => {
       workerName: "docs-worker",
     })
     await client.detachDomain("account_1", "domain/id")
-    await client.setWorkersDev("account_1", "docs-worker", false)
+    await client.setWorkersDev("account_1", "docs-worker", {
+      enabled: false,
+      previewsEnabled: true,
+    })
     await client.createWorkerRoute("zone/1", {
       pattern: "docs.example.com/api/*",
       script: "docs-worker",
@@ -155,10 +158,104 @@ describe("CloudflareSitesClient", () => {
         "DELETE",
       ],
     ])
+    expect(JSON.parse(String(calls[2][1]?.body))).toEqual({
+      enabled: false,
+      previews_enabled: true,
+    })
     expect(JSON.parse(String(calls[3][1]?.body))).toEqual({
       pattern: "docs.example.com/api/*",
       script: "docs-worker",
     })
+  })
+
+  describe("lists that Cloudflare pages (D27)", () => {
+    function paged(pages: unknown[][], wrap: (rows: unknown[]) => unknown = (rows) => rows) {
+      const total = pages.flat().length
+      return jest.fn(async (url: RequestInfo | URL) => {
+        const page = Number(new URL(String(url)).searchParams.get("page") ?? "1")
+        return response({
+          success: true,
+          result: wrap(pages[page - 1] ?? []),
+          result_info: { page, per_page: pages[0].length, total_count: total },
+        })
+      })
+    }
+
+    it("reads domains past the first page and asks for one Worker's only", async () => {
+      const fetcher = paged([
+        [{ id: "d1", hostname: "a.example.com", service: "docs" }],
+        [{ id: "d2", hostname: "b.example.com", service: "docs" }],
+      ])
+      const client = new CloudflareSitesClient({ token: "token", fetcher })
+      const domains = await client.listDomains("acct", { service: "docs" })
+      expect(domains.map((domain) => domain.id)).toEqual(["d1", "d2"])
+      expect(callsOf(fetcher).map(([url]) => new URL(String(url)).search)).toEqual([
+        "?service=docs&per_page=50",
+        "?service=docs&per_page=50&page=2",
+      ])
+    })
+
+    it("finds a database whose exact match is on the second page", async () => {
+      const client = new CloudflareSitesClient({
+        token: "token",
+        fetcher: paged([[{ uuid: "1", name: "docs-old" }], [{ uuid: "2", name: "docs" }]]),
+      })
+      await expect(client.findD1Databases("acct", "docs")).resolves.toEqual([
+        { uuid: "2", name: "docs" },
+      ])
+    })
+
+    it("follows the R2 cursor and stops at the bucket it was looking for", async () => {
+      const fetcher = jest.fn(async (url: RequestInfo | URL) => {
+        const cursor = new URL(String(url)).searchParams.get("cursor")
+        return response(
+          cursor
+            ? {
+                success: true,
+                result: { buckets: [{ name: "docs" }] },
+                result_info: { cursor: "c2" },
+              }
+            : {
+                success: true,
+                result: { buckets: [{ name: "docs-old" }] },
+                result_info: { cursor: "c1" },
+              }
+        )
+      })
+      const client = new CloudflareSitesClient({ token: "token", fetcher })
+      await expect(client.hasR2Bucket("acct", "docs")).resolves.toBe(true)
+      expect(fetcher).toHaveBeenCalledTimes(2)
+    })
+
+    it("stops reading versions once the caller has seen the one it needs", async () => {
+      const fetcher = paged([[{ id: "ver_3" }], [{ id: "ver_2" }], [{ id: "ver_1" }]], (items) => ({
+        items,
+      }))
+      const client = new CloudflareSitesClient({ token: "token", fetcher })
+      const versions = await client.listVersions("acct", "docs", (row) => row.id === "ver_2")
+      expect(versions.map((version) => version.id)).toEqual(["ver_3", "ver_2"])
+      expect(fetcher).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  it("treats a success code over an unreadable receipt as an unknown outcome (D21)", async () => {
+    const client = (body: string) =>
+      new CloudflareSitesClient({
+        token: "token",
+        fetcher: jest.fn(async () => new Response(body, { status: 200 })),
+      })
+    const closed = { enabled: false, previewsEnabled: false }
+    await expect(
+      client('{"success":true,"resu').setWorkersDev("acct", "docs", closed)
+    ).rejects.toBeInstanceOf(CloudflareSitesTransportError)
+    await expect(client("").setWorkersDev("acct", "docs", closed)).rejects.toBeInstanceOf(
+      CloudflareSitesTransportError
+    )
+    // A deletion has nothing to report, so an empty body is a complete answer.
+    await expect(client("").deleteWorker("acct", "docs")).resolves.toBeUndefined()
+    await expect(client("{").deleteWorker("acct", "docs")).rejects.toBeInstanceOf(
+      CloudflareSitesTransportError
+    )
   })
 
   it("reads the version list from result.items (F01)", async () => {
@@ -280,15 +377,14 @@ describe("CloudflareSitesClient", () => {
       baseUrl: "https://provider.example/",
     })
 
-    await client.listD1Databases("account/id")
+    await client.findD1Databases("account/id", "docs")
     await client.deleteD1Database("account/id", "database/id")
-    await client.listR2Buckets("account/id")
     await client.deleteR2Bucket("account/id", "bucket/id", "eu")
     await client.createDeployment("account/id", "worker/id", {
       versionId: "version/id",
       force: true,
     })
-    await client.listDomains("account/id")
+    await client.listDomains("account/id", { hostname: "docs.example.com" })
     await client.getWorkersSubdomain("account/id")
     await client.createAccessApplication("account/id", { name: "Docs" })
     await client.listAccessApplications("account/id")
@@ -318,18 +414,13 @@ describe("CloudflareSitesClient", () => {
     expect(JSON.parse(String(logsCall?.[1]?.body))).toMatchObject({ limit: 500 })
   })
 
-  it("normalizes R2 list envelopes and optional jurisdiction headers", async () => {
-    const fetcher = jest
-      .fn()
-      .mockResolvedValueOnce(response({ success: true, result: { buckets: [{ name: "one" }] } }))
-      .mockResolvedValueOnce(response({ success: true, result: [{ name: "two" }] }))
-      .mockResolvedValueOnce(response({ success: true, result: { name: "created" } }))
+  it("sends the R2 jurisdiction header only when one is given", async () => {
+    const fetcher = jest.fn(async () => response({ success: true, result: { name: "created" } }))
     const client = new CloudflareSitesClient({ token: "token", fetcher })
-
-    await expect(client.listR2Buckets("account")).resolves.toEqual([{ name: "one" }])
-    await expect(client.listR2Buckets("account")).resolves.toEqual([{ name: "two" }])
     await client.createR2Bucket("account", { name: "created" })
-    expect(callsOf(fetcher)[2][1]?.headers).not.toHaveProperty("cf-r2-jurisdiction")
+    await client.createR2Bucket("account", { name: "created", jurisdiction: "eu" })
+    expect(callsOf(fetcher)[0][1]?.headers).not.toHaveProperty("cf-r2-jurisdiction")
+    expect(callsOf(fetcher)[1][1]?.headers).toHaveProperty("cf-r2-jurisdiction", "eu")
   })
 
   it("fails closed for empty credentials, malformed REST, and GraphQL errors", async () => {

@@ -146,7 +146,7 @@ it("keeps every stored secret when only a variable changes", async () => {
 
   expect(onSave).toHaveBeenCalledWith({
     variables: { API_ORIGIN: "https://api.example.com" },
-    secrets: [{ key: "API_TOKEN", action: "keep" }],
+    secrets: [{ key: "API_TOKEN", action: "keep", credentialId: "c1" }],
   })
 })
 
@@ -173,7 +173,7 @@ it("replaces one secret without touching the others", async () => {
     variables: { API_ORIGIN: "https://api.example.com" },
     secrets: [
       { key: "API_TOKEN", action: "set", value: "new" },
-      { key: "DB_PASSWORD", action: "keep" },
+      { key: "DB_PASSWORD", action: "keep", credentialId: "c2" },
     ],
   })
 })
@@ -191,7 +191,35 @@ it("removes a secret only when the user says so, and can undo it", async () => {
   await user.click(screen.getByTestId("site-environment-save"))
   expect(onSave).toHaveBeenCalledWith({
     variables: { API_ORIGIN: "https://api.example.com" },
-    secrets: [{ key: "API_TOKEN", action: "keep" }],
+    secrets: [{ key: "API_TOKEN", action: "keep", credentialId: "c1" }],
+  })
+})
+
+it("keeps the value of the revision that was opened, not the current one's", async () => {
+  const user = userEvent.setup()
+  const { onSave } = renderTab({
+    environments: [
+      revision({
+        id: "e2",
+        sequence: 2,
+        secretRefs: [{ key: "API_TOKEN", credentialId: "c2", revision: "r2" }],
+      }),
+      revision({
+        id: "e1",
+        secretRefs: [{ key: "API_TOKEN", credentialId: "c1", revision: "r1" }],
+      }),
+    ],
+  })
+  await user.click(screen.getByTestId("site-environment-revision-e1"))
+  expect(screen.getByTestId("site-environment-diff")).toHaveTextContent(
+    'environment.secretDiff.replaced:{"count":1}'
+  )
+  await user.click(screen.getByTestId("site-secret-remove-API_TOKEN"))
+  await user.click(screen.getByTestId("site-secret-keep-API_TOKEN"))
+  await user.click(screen.getByTestId("site-environment-save"))
+  expect(onSave).toHaveBeenCalledWith({
+    variables: {},
+    secrets: [{ key: "API_TOKEN", action: "keep", credentialId: "c1" }],
   })
 })
 
@@ -207,7 +235,7 @@ it("adds a new secret", async () => {
   expect(onSave).toHaveBeenCalledWith({
     variables: { API_ORIGIN: "https://api.example.com" },
     secrets: [
-      { key: "API_TOKEN", action: "keep" },
+      { key: "API_TOKEN", action: "keep", credentialId: "c1" },
       { key: "NEW_TOKEN", action: "set", value: "v" },
     ],
   })
