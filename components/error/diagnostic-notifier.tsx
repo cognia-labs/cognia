@@ -73,13 +73,16 @@ export function DiagnosticNotifier() {
       const tr = tRef.current
       const labelKey = `code.${diagnostic.code}.label`
       const hintKey = `code.${diagnostic.code}.hint`
+      // Names for the texts that speak of a provider, or of the plan a turn left.
+      const { provider = "", plan = "" } = diagnostic.meta?.extra ?? {}
+      const names = { provider: String(provider), plan: String(plan) }
       const suppressEphemeral = decision.surface === "badge" || decision.surface === "modal"
 
       void notify(
         toNotificationInput(diagnostic, {
           ...(origin ? { origin } : {}),
           resolveTitle: () => (tr.has(labelKey) ? tr(labelKey) : diagnostic.code),
-          resolveHint: () => (tr.has(hintKey) ? tr(hintKey) : undefined),
+          resolveHint: () => (tr.has(hintKey) ? tr(hintKey, names) : undefined),
           resolveActionLabel: (kind: DiagnosticActionKind) => {
             const key = `action.${actionI18nKey(kind)}`
             return tr.has(key) ? tr(key) : kind

@@ -58,6 +58,23 @@ describe("DiagnosticNotifier", () => {
     })
   })
 
+  it("names the providers a text speaks of", () => {
+    render(<DiagnosticNotifier />)
+    act(() => {
+      dispatchDiagnostic(diag("credentialRefused", { meta: { extra: { provider: "OpenAI" } } }))
+      dispatchDiagnostic(
+        diag("billingStarted", {
+          meta: { extra: { provider: "OpenAI", plan: "Anthropic" } },
+        })
+      )
+    })
+    const [refused, billing] = notifyMock.mock.calls.map(
+      (call) => (call[0] as { body: string }).body
+    )
+    expect(refused).toContain("OpenAI refused its key or sign-in")
+    expect(billing).toMatch(/^Anthropic can't answer right now\..*OpenAI, which is billed per use/)
+  })
+
   it("scopes the dedupe key so a flapping agent produces one counted row", () => {
     render(<DiagnosticNotifier />)
     act(() => {

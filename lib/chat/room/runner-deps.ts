@@ -32,6 +32,7 @@ import type { ApplyMemoryContextDeps } from "@/lib/memory/runtime/apply-memory-c
 import type { TwinRuntimeDepsForBuild as TwinDepsForBuild } from "@/types/modules/ports/retrieval-runtime"
 import type { BuildOptionsContext } from "@/lib/claude/build-options"
 import type { ApproveToolAttribution } from "@/lib/ai/agent/execution/sidecar-client"
+import type { prepareRoutedAttempt } from "@/lib/ai/routing/prepare-attempt"
 import type { CogniaDiagnostic } from "@cognia/diagnostics"
 import type {
   preparePersonalHistory,
@@ -73,6 +74,11 @@ export interface RoomRunnerDb {
     messageId: string
     characterId: string
     model?: string
+    providerId?: string
+    /** Owning workspace, for per-workspace spend (ADR-0204). */
+    projectId?: string
+    /** See `turnCostAuthority`. */
+    costAuthority?: boolean
     result: unknown
   }) => Promise<void>
 }
@@ -93,6 +99,7 @@ export interface RoomRunnerExecution {
       kind: "team"
       label: string
       sessionId: string
+      memberSessionId: string
       providerId?: string
       providerLimit?: number
       exempt: boolean
@@ -148,18 +155,7 @@ export interface RoomRunnerAi {
     featureId: string
   }) => unknown
   runTitleTask: (args: Record<string, unknown>) => Promise<unknown>
-  resolveProviderAttemptOptions: (
-    providerId: string,
-    settings: AppSettings,
-    modelId?: string,
-    previousOptions?: SendOptions
-  ) => Promise<{
-    providerCredentials?: SendOptions["providerCredentials"]
-    protocolAdapterSpec?: SendOptions["protocolAdapterSpec"]
-    modelParams?: SendOptions["modelParams"]
-    concurrentLimit?: number
-    compaction?: SendOptions["compaction"]
-  }>
+  prepareRoutedAttempt: typeof prepareRoutedAttempt
   /**
    * The compaction phase whose recovery preamble is still owed, or `null`.
    * Behind the seam because its module imports the message-part renderer.

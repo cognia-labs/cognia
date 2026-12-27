@@ -18,7 +18,6 @@
 
 import { useCallback, useEffect, useRef } from "react"
 import { useShallow } from "zustand/react/shallow"
-import type { AppSettings } from "@cognia/agent-config-types"
 
 import { isTauri, transport } from "@/lib/tauri"
 import {
@@ -28,13 +27,21 @@ import {
   gatewayPushSnapshot,
 } from "@/lib/tauri/gateway"
 import { subscribeGatewaySnapshotChanged } from "@/lib/gateway/snapshot-events"
-import { buildEnrichedGatewaySnapshot } from "@/lib/gateway/snapshot-publisher"
+import {
+  buildEnrichedGatewaySnapshot,
+  SNAPSHOT_SETTINGS,
+  type SnapshotSettingsSlice,
+} from "@/lib/gateway/snapshot-publisher"
+import { subscribeProviderSignIns } from "@/lib/ai/provider-availability"
+import { credentialState, GATEWAY_TURN } from "@/lib/ai/routing/provider-credential"
 import { installGatewayTelemetrySubscription } from "@/lib/gateway/telemetry-subscription"
 import { resolveGatewayDecision, type GatewayDecideRequest } from "@/lib/gateway/decide"
 import { subscribeSubscriptionChanged } from "@/lib/subscription/core/subscription-events"
 import { useAccountStore } from "@/stores/account/account-store"
+import { subscribeProviderCatalog } from "@cognia/provider-core/providers/catalog-revision"
 import { loggers } from "@cognia/logging"
 import { useSettingsStore } from "@/stores/settings"
+import { useRefusedSignInStore } from "@/stores/settings/refused-sign-in-store"
 import {
   GATEWAY_DECIDE_EVENT,
   GATEWAY_SNAPSHOT_INVALIDATED_EVENT,
@@ -46,48 +53,24 @@ const PERIODIC_PUSH_MS = 5 * 60 * 1000
 /** Coalesce bursts of settings writes into one push. */
 const DEBOUNCE_MS = 1500
 
-function routingSliceKey(
-  settings:
-    | Pick<
-        AppSettings,
-        | "defaultProvider"
-        | "providerSettings"
-        | "customProviders"
-        | "modelMappings"
-        | "routingConfig"
-        | "defaultAccountIds"
-        | "routerFusion"
-      >
-    | null
-    | undefined
-): string {
-  return JSON.stringify({
-    d: settings?.defaultProvider,
-    p: settings?.providerSettings,
-    c: settings?.customProviders,
-    m: settings?.modelMappings,
-    r: settings?.routingConfig,
-    a: settings?.defaultAccountIds,
-    // The two Router + Fusion gateway switches ride on the snapshot (ADR-0188
-    // B2). Without them here, turning a gateway lane on or off would reach the
-    // gateway only on the next periodic push.
-    rf: settings?.routerFusion
-      ? { e: settings.routerFusion.enabled, s: settings.routerFusion.surfaces }
-      : undefined,
-  })
+/** A change here changes the snapshot, so it has to be published again. */
+function routingSliceKey(settings: SnapshotSettingsSlice | null | undefined): string {
+  return JSON.stringify(
+    SNAPSHOT_SETTINGS.map((key) => {
+      if (key !== "routerFusion") return settings?.[key] ?? null
+      // The gateway gets the switches alone (ADR-0188 B2), and a tripped surface
+      // writes to this row too.
+      const row = settings?.routerFusion
+      return row ? [row.enabled, row.surfaces] : null
+    })
+  )
 }
 
 export function GatewayProvider() {
   const routingSlice = useSettingsStore(
-    useShallow((s) => ({
-      defaultProvider: s.settings?.defaultProvider,
-      providerSettings: s.settings?.providerSettings,
-      customProviders: s.settings?.customProviders,
-      modelMappings: s.settings?.modelMappings,
-      routingConfig: s.settings?.routingConfig,
-      defaultAccountIds: s.settings?.defaultAccountIds,
-      routerFusion: s.settings?.routerFusion,
-    }))
+    useShallow((s): SnapshotSettingsSlice =>
+      Object.fromEntries(SNAPSHOT_SETTINGS.map((key) => [key, s.settings?.[key]]))
+    )
   )
   const unlockedAccountId = useAccountStore((s) => s.unlockedAccountId)
   const sliceKey = routingSliceKey(routingSlice)
@@ -160,8 +143,17 @@ export function GatewayProvider() {
 
     // Prepublish even before the first access key is created, so starting the
     // listener does not wait for the periodic refresh to acquire upstreams.
-    const debounce = setTimeout(() => void push(), DEBOUNCE_MS)
+    let debounce: ReturnType<typeof setTimeout> | undefined
+    const pushSoon = () => {
+      clearTimeout(debounce)
+      debounce = setTimeout(() => void push(), DEBOUNCE_MS)
+    }
+    pushSoon()
     const interval = setInterval(() => void push(), PERIODIC_PUSH_MS)
+    // Model lists, prices and sign-ins live outside the settings store.
+    const unsubscribeCatalog = subscribeProviderCatalog(pushSoon)
+    const unsubscribeSignIns = subscribeProviderSignIns(pushSoon)
+    const unsubscribeRefusals = useRefusedSignInStore.subscribe(pushSoon)
     const unsubscribeSubscription = subscribeSubscriptionChanged(() => void push())
     const unsubscribeConfig = subscribeGatewaySnapshotChanged(() => void push())
     const unsubscribeInvalidation = transport.subscribe(
@@ -174,6 +166,9 @@ export function GatewayProvider() {
       publicationScope.current = null
       clearTimeout(debounce)
       clearInterval(interval)
+      unsubscribeCatalog()
+      unsubscribeSignIns()
+      unsubscribeRefusals()
       unsubscribeSubscription()
       unsubscribeConfig()
       unsubscribeInvalidation()
@@ -206,14 +201,12 @@ export function GatewayProvider() {
             // concurrent burst all lands on the same deployment.
             const base = buildRoutingEngineDeps(live)
             const engine = buildRoutingEngine(live, {
-              getInFlight: (id) => (base.getInFlight?.(id) ?? 0) + (req.inFlight?.[id] ?? 0),
+              overrides: {
+                getCredential: (id) => credentialState(live, id, GATEWAY_TURN),
+                getInFlight: (id) => (base.getInFlight?.(id) ?? 0) + (req.inFlight?.[id] ?? 0),
+              },
             })
-            entries = await resolveGatewayDecision(
-              req,
-              engine,
-              undefined,
-              live.autoRouting?.dataPolicy
-            )
+            entries = await resolveGatewayDecision(req, engine, live)
           }
         } catch {
           entries = [] // any failure → empty = gateway uses its snapshot

@@ -3,24 +3,30 @@
  */
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 
-const setProviderConfig = jest.fn(async (): Promise<void> => undefined)
+const setProviderConfig = jest.fn(async (_id: string, _patch: unknown): Promise<void> => undefined)
+// The store works a patch function out from the stored row; so does this.
+const applyProviderConfig = (id: string, patch: (row: unknown) => unknown) =>
+  setProviderConfig(
+    id,
+    patch((settingsRef.current?.providerSettings as Record<string, unknown> | undefined)?.[id])
+  )
 const setDefaultProvider = jest.fn(async (): Promise<void> => undefined)
 
-const settingsRef: { current: Record<string, unknown> } = {
+const settingsRef: { current: Record<string, unknown> | null } = {
   current: { defaultProvider: "anthropic", providerSettings: {} },
 }
 
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: (
     selector: (s: {
-      settings: Record<string, unknown>
-      setProviderConfig: typeof setProviderConfig
+      settings: Record<string, unknown> | null
+      setProviderConfig: typeof applyProviderConfig
       setDefaultProvider: typeof setDefaultProvider
     }) => unknown
   ) =>
     selector({
       settings: settingsRef.current,
-      setProviderConfig,
+      setProviderConfig: applyProviderConfig,
       setDefaultProvider,
     }),
 }))
@@ -78,6 +84,14 @@ jest.mock("@/hooks/use-sensitive-screen", () => ({
   useSensitiveScreen: (active?: boolean) => mockSensitiveScreen(active ?? true),
 }))
 
+jest.mock("@/components/settings/provider/routing/model-alias-list", () => ({
+  ModelAliasList: () => "host aliases",
+}))
+const mockFollowsHost = jest.fn(() => false)
+jest.mock("@/hooks/ai/use-aliases-follow-host", () => ({
+  useAliasesFollowHost: () => mockFollowsHost(),
+}))
+
 import MobileProvidersPage from "./page"
 
 beforeEach(() => {
@@ -86,6 +100,15 @@ beforeEach(() => {
 })
 
 describe("MobileProvidersPage (BYOK)", () => {
+  it("shows the Host's aliases on a paired phone only", () => {
+    const { unmount } = render(<MobileProvidersPage />)
+    expect(screen.queryByTestId("me-section-aliases")).not.toBeInTheDocument()
+    unmount()
+    mockFollowsHost.mockReturnValueOnce(true)
+    render(<MobileProvidersPage />)
+    expect(screen.getByTestId("me-section-aliases")).toHaveTextContent("host aliases")
+  })
+
   it("saves the entered key via setProviderConfig and makes it the default provider", async () => {
     render(<MobileProvidersPage />)
     fireEvent.change(screen.getByTestId("byok-api-key"), { target: { value: " sk-ant-123 " } })
@@ -93,7 +116,7 @@ describe("MobileProvidersPage (BYOK)", () => {
     expect(setProviderConfig).toHaveBeenCalledWith("anthropic", {
       enabled: true,
       apiKey: "sk-ant-123",
-      baseURL: undefined,
+      baseURL: "",
     })
     await waitFor(() => expect(setDefaultProvider).toHaveBeenCalledWith("anthropic"))
   })
@@ -111,6 +134,24 @@ describe("MobileProvidersPage (BYOK)", () => {
     expect(screen.getByTestId("byok-save")).not.toBeDisabled()
   })
 
+  it.each([
+    ["key", { apiKey: "fake-stored" }, "byok-api-key"],
+    ["address", { baseURL: "https://gateway.test/v1" }, "byok-base-url"],
+  ])("clears the only stored %s", async (_field, row, input) => {
+    settingsRef.current = { defaultProvider: "openai", providerSettings: { openai: row } }
+    render(<MobileProvidersPage />)
+    fireEvent.change(screen.getByTestId(input), { target: { value: "" } })
+    fireEvent.click(screen.getByTestId("byok-save"))
+    await waitFor(() =>
+      expect(setProviderConfig).toHaveBeenCalledWith(
+        "openai",
+        expect.objectContaining({ apiKey: "", baseURL: "" })
+      )
+    )
+    // Nothing is left to run on, so it is not made the default again.
+    expect(setDefaultProvider).not.toHaveBeenCalled()
+  })
+
   it("loads the stored key when switching providers", () => {
     settingsRef.current = {
       defaultProvider: "anthropic",
@@ -119,5 +160,49 @@ describe("MobileProvidersPage (BYOK)", () => {
     render(<MobileProvidersPage />)
     fireEvent.change(screen.getByTestId("byok-provider"), { target: { value: "openai" } })
     expect(screen.getByTestId("byok-api-key")).toHaveValue("sk-oai")
+  })
+
+  it("waits for the settings, so a page opened early cannot save over the stored key", async () => {
+    settingsRef.current = null
+    const { rerender } = render(<MobileProvidersPage />)
+    expect(screen.queryByTestId("byok-save")).not.toBeInTheDocument()
+
+    settingsRef.current = {
+      defaultProvider: "openai",
+      providerSettings: { openai: { apiKey: "fake-stored" } },
+    }
+    rerender(<MobileProvidersPage />)
+    expect(screen.getByTestId("byok-api-key")).toHaveValue("fake-stored")
+    fireEvent.change(screen.getByTestId("byok-base-url"), {
+      target: { value: "https://gateway.test/v1" },
+    })
+    fireEvent.click(screen.getByTestId("byok-save"))
+    await waitFor(() =>
+      expect(setProviderConfig).toHaveBeenCalledWith("openai", {
+        enabled: true,
+        apiKey: "fake-stored",
+        baseURL: "https://gateway.test/v1",
+      })
+    )
+  })
+
+  it("keeps an address saved without a key, and leaves the default alone", async () => {
+    render(<MobileProvidersPage />)
+    fireEvent.change(screen.getByTestId("byok-provider"), { target: { value: "openai" } })
+    fireEvent.change(screen.getByTestId("byok-base-url"), {
+      target: { value: "https://gateway.test/v1" },
+    })
+    fireEvent.click(screen.getByTestId("byok-save"))
+    await waitFor(() => expect(screen.getByTestId("byok-save")).toHaveTextContent(/^Saved$/))
+    expect(setProviderConfig.mock.calls).toEqual([
+      ["openai", { apiKey: "", baseURL: "https://gateway.test/v1" }],
+    ])
+    expect(setDefaultProvider).not.toHaveBeenCalled()
+  })
+
+  it("opens on a provider it offers when the default is not one of them", () => {
+    settingsRef.current = { defaultProvider: "custom-elsewhere", providerSettings: {} }
+    render(<MobileProvidersPage />)
+    expect(screen.getByTestId("byok-provider")).toHaveValue("anthropic")
   })
 })

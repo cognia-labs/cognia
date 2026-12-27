@@ -28,6 +28,7 @@ export default defineHostModule({
   // IM turns run goals, Squads, workflows and slash commands, recall memory
   // and the twin. Nothing below imports the connectors back.
   dependsOn: [
+    "ai",
     "audio",
     "background-tasks",
     "collab",

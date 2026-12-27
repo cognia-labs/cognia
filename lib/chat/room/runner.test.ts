@@ -136,6 +136,14 @@ jest.mock("@/lib/ai/agent/team/primary-router", () => ({
   selectPrimaryResponder: async ({ sticky }: { sticky?: { id: string } }) => sticky,
 }))
 
+const mockRecordOutcome = jest.fn()
+jest.mock("@/lib/claude/provider-telemetry", () => ({
+  beginProviderAttempt: (identity: { providerId: string }) => ({
+    succeeded: (usage: unknown) => mockRecordOutcome({ ...identity, usage }),
+    failed: (failure: unknown) => mockRecordOutcome({ ...identity, failure }),
+    signsInWith: () => undefined,
+  }),
+}))
 import {
   ACTIVITY_STALE_MS,
   RoomRunner,
@@ -156,16 +164,19 @@ const BEE: Character = { id: "b", name: "Bee" } as Character
 
 const assistantFrame = (sub: string, id: string, text: string): ClaudeEvent =>
   ({ type: "event", sessionId: sub, event: { type: "assistant", message: { id, text } } }) as never
-const resultFrame = (sub: string): ClaudeEvent =>
+const resultFrame = (sub: string, extra: Record<string, unknown> = {}): ClaudeEvent =>
   ({
     type: "event",
     sessionId: sub,
-    event: { type: "result", subtype: "success", duration_ms: 5 },
+    event: { type: "result", subtype: "success", duration_ms: 5, ...extra },
   }) as never
 const toolStartFrame = (sub: string, name: string, input: Record<string, unknown>): ClaudeEvent =>
   ({ type: "event", sessionId: sub, event: { type: "tool_start", name, input } }) as never
-const endedFrame = (sub: string, error: string | null = null): ClaudeEvent =>
-  ({ type: "session_ended", sessionId: sub, error }) as never
+const endedFrame = (
+  sub: string,
+  error: string | null = null,
+  extra: Record<string, unknown> = {}
+): ClaudeEvent => ({ type: "session_ended", sessionId: sub, error, ...extra }) as never
 const permissionFrame = (sub: string, toolName = "Bash"): ClaudeEvent =>
   ({
     type: "permission_request",
@@ -225,6 +236,7 @@ function createWorld(init: { session?: Partial<ChatSession>; team?: Partial<Team
       /** How many rows the room held when this member was started. */
       rowsAtStart: number
     }[],
+    leases: [] as { sessionId: string; memberSessionId: string }[],
     interrupt: [] as string[],
     close: [] as string[],
     approve: [] as unknown[][],
@@ -302,7 +314,10 @@ function createWorld(init: { session?: Partial<ChatSession>; team?: Partial<Team
     },
     execution: {
       isAtCapacity: () => false,
-      runWithExecutionLease: (_request, run) => run(),
+      runWithExecutionLease: (request, run) => {
+        calls.leases.push(request)
+        return run()
+      },
       releaseChatLease: jest.fn(),
       acquireChatLease: async () => undefined,
       slotKeyForTurn: () => undefined,
@@ -324,7 +339,11 @@ function createWorld(init: { session?: Partial<ChatSession>; team?: Partial<Team
       runTurnMemory,
       buildUtilityLlmClient: () => null,
       runTitleTask: async () => undefined,
-      resolveProviderAttemptOptions: async () => ({}),
+      prepareRoutedAttempt: async ({ previous, candidate }) => ({
+        ...previous,
+        provider: candidate.providerId,
+        model: candidate.modelId,
+      }),
       pendingRecoveryPhase: () => null,
       applySdkSubagentBridge: () => undefined,
       recordChatToolApprovalDecision: async () => undefined,
@@ -530,51 +549,186 @@ describe("a linear turn", () => {
     expect(binding).toHaveBeenCalledWith(expect.any(Array), expect.any(Array), "member-run")
     binding.mockClear()
   })
-  it("retries a member with the selected fallback model and recomputed execution limits", async () => {
-    const w = createWorld({ team: { members: [{ characterId: "a" }] } })
-    w.deps.ai.resolveSendOptions = async () =>
+  describe("a member's routed attempts", () => {
+    const routed = (...ids: string[]) =>
       ({
-        provider: "initial",
-        model: "initial-model",
-        modelParams: { maxOutputTokens: 256 },
-        compaction: { enabled: true, contextWindow: 200000 },
+        provider: ids[0],
+        model: "m",
+        execution: { runtimeAdapter: "ai-sdk", route: { kind: "direct" } },
         routingPlan: {
           decisionId: "retry",
-          orderedCandidates: [
-            { providerId: "initial", modelId: "initial-model" },
-            { providerId: "next", modelId: "fallback-model" },
-          ],
+          orderedCandidates: ids.map((providerId) => ({ providerId, modelId: "m" })),
         },
       }) as never
-    const resolveAttempt = jest.fn(async () => ({
-      modelParams: { maxOutputTokens: 256 },
-      compaction: { enabled: true, contextWindow: 32000 } as SendOptions["compaction"],
-    }))
-    w.deps.ai.resolveProviderAttemptOptions = resolveAttempt
-    let attempts = 0
-    w.scripts.set("a", (sub, emit) => {
-      if (attempts++ === 0) emit(endedFrame(sub, "rate limit exceeded"))
-      else {
-        emit(assistantFrame(sub, "retried", "success"))
-        emit(resultFrame(sub))
-        emit(endedFrame(sub))
-      }
-    })
-    await w.runner.send("hello", { sessionId: ROOM })
-    expect(resolveAttempt).toHaveBeenCalledWith(
-      "next",
-      expect.anything(),
-      "fallback-model",
-      expect.objectContaining({
-        modelParams: { maxOutputTokens: 256 },
-        compaction: { enabled: true, contextWindow: 200000 },
+    const routedWorld = (...ids: string[]) => {
+      const w = createWorld({
+        team: { members: [{ characterId: "a" }] },
+        session: { projectId: "p-1" },
       })
-    )
-    expect(w.calls.sendPrompt[1].options).toMatchObject({
-      provider: "next",
-      model: "fallback-model",
-      modelParams: { maxOutputTokens: 256 },
-      compaction: { enabled: true, contextWindow: 32000 },
+      w.deps.ai.resolveSendOptions = async () => routed(...ids)
+      return w
+    }
+    const providersOf = (w: ReturnType<typeof createWorld>) =>
+      w.calls.sendPrompt.map((call) => call.options.provider)
+    const runOf = (w: ReturnType<typeof createWorld>) =>
+      w.db.get(ROOM)?.findLast((message) => message.role === "assistant")?.metadata?.run
+
+    beforeEach(() => mockRecordOutcome.mockClear())
+
+    it("moves to the next candidate, prepared for it, and records both outcomes", async () => {
+      const w = routedWorld("first", "second")
+      const prepare = jest.spyOn(w.deps.ai, "prepareRoutedAttempt")
+      let attempts = 0
+      w.scripts.set("a", (sub, emit) => {
+        if (attempts++ === 0) {
+          return emit(
+            endedFrame(sub, "upstream connect error", { httpStatus: 429, retryAfterMs: 9 })
+          )
+        }
+        emit(assistantFrame(sub, "answer", "done"))
+        emit(resultFrame(sub, { usage: { input_tokens: 3, output_tokens: 2 } }))
+        emit(endedFrame(sub))
+      })
+      await w.runner.send("hello", { sessionId: ROOM })
+
+      expect(providersOf(w)).toEqual(["first", "second"])
+      expect(prepare).toHaveBeenCalledWith(
+        expect.objectContaining({
+          candidate: expect.objectContaining({ providerId: "second", modelId: "m" }),
+          previous: expect.objectContaining({ provider: "first" }),
+          character: expect.objectContaining({ id: "a" }),
+          surface: "team",
+        })
+      )
+      // The first runtime is closed before the second starts in the same session.
+      expect(w.calls.close).toHaveLength(2)
+      expect(mockRecordOutcome.mock.calls.map(([outcome]) => outcome)).toEqual([
+        expect.objectContaining({
+          providerId: "first",
+          modelId: "m",
+          surface: "agent-team",
+          failure: expect.objectContaining({
+            errorClass: "rate-limit",
+            httpStatus: 429,
+            retryAfterMs: 9,
+          }),
+        }),
+        expect.objectContaining({
+          providerId: "second",
+          usage: expect.objectContaining({ inputTokens: 3, outputTokens: 2 }),
+        }),
+      ])
+      expect(runOf(w)).toMatchObject({
+        providerId: "second",
+        modelId: "m",
+        requestedProviderId: "first",
+        fallback: { fromProviderId: "first", reason: "fallback-transient:rate-limit", attempts: 1 },
+      })
+    })
+
+    it.each([
+      ["a plugin's refusal", "blocked by policy", { code: "plugin_interceptor_refused" }],
+      ["an invalid request", "invalid_request_error: 400 bad request", { httpStatus: 400 }],
+    ])("does not take %s to another provider", async (_name, error, extra) => {
+      const w = routedWorld("first", "second")
+      w.scripts.set("a", (sub, emit) => emit(endedFrame(sub, error, extra)))
+      await w.runner.send("hello", { sessionId: ROOM })
+      expect(providersOf(w)).toEqual(["first"])
+      expect(w.diagnostics).toHaveLength(1)
+    })
+
+    it("asks nobody else once a reply is on screen or the user has stopped the turn", async () => {
+      const answered = routedWorld("first", "second")
+      answered.scripts.set("a", (sub, emit) => {
+        emit(assistantFrame(sub, "partial", "half of"))
+        emit(endedFrame(sub, "503 overloaded"))
+      })
+      await answered.runner.send("hello", { sessionId: ROOM })
+      expect(providersOf(answered)).toEqual(["first"])
+
+      mockRecordOutcome.mockClear()
+      const stopped = routedWorld("first", "second")
+      stopped.scripts.set("a", () => void stopped.runner.stopMember(ROOM, "a"))
+      await stopped.runner.send("hello", { sessionId: ROOM })
+      expect(providersOf(stopped)).toEqual(["first"])
+      expect(mockRecordOutcome.mock.calls).toEqual([
+        [expect.objectContaining({ failure: expect.objectContaining({ kind: "ended" }) })],
+      ])
+    })
+
+    it("reports a send that never went out as it is and holds it against no provider", async () => {
+      const w = routedWorld("first", "second")
+      w.deps.ipc.sendPrompt = async () => {
+        throw new Error("the runtime is gone")
+      }
+      await w.runner.send("hello", { sessionId: ROOM })
+      expect(w.diagnostics).toEqual([
+        expect.objectContaining({ message: expect.stringContaining("the runtime is gone") }),
+      ])
+      expect(mockRecordOutcome.mock.calls).toEqual([
+        [expect.objectContaining({ failure: expect.objectContaining({ kind: "ended" }) })],
+      ])
+    })
+
+    it("keeps the requested model when the provider answers under a dated name", async () => {
+      const w = routedWorld("first", "second")
+      w.scripts.set("a", (sub, emit) => {
+        emit(assistantFrame(sub, "answer", "done"))
+        emit(resultFrame(sub, { served_by: { provider_id: "first", model_id: "m-2024-08-06" } }))
+        emit(endedFrame(sub))
+      })
+      await w.runner.send("hello", { sessionId: ROOM })
+      expect(runOf(w)).toMatchObject({
+        providerId: "first",
+        modelId: "m",
+        reportedModelId: "m-2024-08-06",
+      })
+      expect(runOf(w)).not.toHaveProperty("fallback")
+      expect(w.calls.usage).toEqual([
+        expect.objectContaining({ providerId: "first", model: "m", projectId: "p-1" }),
+      ])
+    })
+
+    it("leaves the previous reply alone when an attempt fails before it wrote one", async () => {
+      const w = routedWorld("first")
+      const before = {
+        id: "earlier",
+        role: "assistant" as const,
+        parts: [{ type: "text" as const, text: "an earlier answer" }],
+        metadata: { senderId: "b", run: { providerId: "other", modelId: "old" } },
+      }
+      w.seed([before])
+      w.scripts.set("a", (sub, emit) => {
+        emit(
+          resultFrame(sub, { subtype: "error_during_execution", is_error: true, uuid: "failed" })
+        )
+        emit(endedFrame(sub, "503 overloaded"))
+      })
+      await w.runner.send("hello", { sessionId: ROOM })
+      expect(w.db.get(ROOM)?.[0]).toEqual(before)
+      expect(w.calls.usage).toEqual([
+        expect.objectContaining({ messageId: "failed", providerId: "first", characterId: "a" }),
+      ])
+    })
+
+    it("leaves the price to the price table when Claude Code ran another provider's model", async () => {
+      const w = routedWorld("deepseek")
+      w.deps.ai.resolveSendOptions = async () =>
+        ({
+          ...(routed("deepseek") as object),
+          execution: { runtimeAdapter: "claude-agent-sdk", route: { kind: "direct" } },
+        }) as never
+      w.scripts.set("a", (sub, emit) => {
+        emit(assistantFrame(sub, "answer", "done"))
+        emit(resultFrame(sub, { total_cost_usd: 1.23, usage: { input_tokens: 3 } }))
+        emit(endedFrame(sub))
+      })
+      await w.runner.send("hello", { sessionId: ROOM })
+      expect(w.calls.usage).toEqual([expect.objectContaining({ costAuthority: false })])
+      expect(mockRecordOutcome.mock.calls[0][0].usage).toMatchObject({
+        inputTokens: 3,
+        totalCostUsd: undefined,
+      })
     })
   })
 
@@ -597,6 +751,15 @@ describe("a linear turn", () => {
     expect(w.store.get(ROOM)).toEqual(persisted)
     expect(w.status.get(ROOM)).toBe("idle")
     expect([...w.memberStatus.values()]).toEqual([])
+  })
+
+  it("admits each member under the room, and says whose turn it is", async () => {
+    const w = createWorld()
+    await w.runner.send("hi", { sessionId: ROOM })
+    expect(w.calls.leases.map(({ sessionId }) => sessionId)).toEqual([ROOM, ROOM])
+    expect(w.calls.leases.map(({ memberSessionId }) => memberSessionId)).toEqual(
+      w.calls.sendPrompt.map(({ sub }) => sub)
+    )
   })
 
   it("retains continuation and picked-member provenance on the new room instruction", async () => {

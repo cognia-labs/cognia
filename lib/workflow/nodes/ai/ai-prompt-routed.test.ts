@@ -2,12 +2,10 @@ import {
   defaultRoutedPromptDeps,
   runRoutedPrompt,
   workflowNodeLedger,
-  type ResolvedCreds,
   type RoutedPromptDeps,
   type RoutingSelection,
 } from "./ai-prompt-routed"
 import type { LlmClient } from "@/lib/twin/distill/llm"
-import type { ProviderOutcome } from "@/lib/claude/provider-telemetry"
 
 // `defaultRoutedPromptDeps` resolves its collaborators through dynamic
 // imports; mock each module so the production wiring can be exercised
@@ -17,28 +15,23 @@ jest.mock("@cognia/provider-routing/build-preview-engine", () => ({
   buildRoutingEngine: jest.fn(),
 }))
 jest.mock("@/lib/twin/distill/llm", () => ({ createLlmClient: jest.fn() }))
-jest.mock("@/lib/ai/provider-consumption", () => ({
-  resolveFeatureProvider: jest.fn(),
-  createProviderSettingsSnapshot: jest.fn(() => ({})),
-}))
-jest.mock("@/lib/claude/provider-telemetry", () => ({
-  recordProviderOutcome: jest.fn(),
-}))
-jest.mock("@/stores/settings/circuit-breaker-store", () => ({
-  useCircuitBreakerStore: { getState: jest.fn(() => ({ getState: jest.fn() })) },
-}))
-jest.mock("@cognia/provider-core/providers/model-pricing", () => ({
-  estimateCallCostUsd: jest.fn(),
-}))
 jest.mock("@/lib/router-fusion/gate/utility-ledger", () => ({
   ledgerUtilityCalls: jest.fn((client: unknown, input: unknown) => ({ ledgered: client, input })),
 }))
 
+jest.mock("@/lib/ai/routing/provider-credential", () => ({
+  ...jest.requireActual("@/lib/ai/routing/provider-credential"),
+  recordCredentialVerdict: jest.fn(async () => undefined),
+}))
+
+import { recordCredentialVerdict } from "@/lib/ai/routing/provider-credential"
 import { getSettings } from "@/lib/db/settings"
 import { buildRoutingEngine } from "@cognia/provider-routing/build-preview-engine"
 import { createLlmClient } from "@/lib/twin/distill/llm"
 import { ledgerUtilityCalls } from "@/lib/router-fusion/gate/utility-ledger"
 import { RouterFusionRefusalError } from "@/lib/router-fusion/gate/faults"
+import { RunBudgetError } from "@/lib/execution/run-ledger"
+import { useHealthMetricsStore } from "@/stores/settings/health-metrics-store"
 
 const WORKFLOW_LEDGER = {
   surface: "agentsWorkflows" as const,
@@ -71,11 +64,20 @@ function failClient(message: string): LlmClient {
   }
 }
 
-function makeDeps(overrides: Partial<RoutedPromptDeps> = {}): {
-  deps: RoutedPromptDeps
-  outcomes: ProviderOutcome[]
-} {
-  const outcomes: ProviderOutcome[] = []
+/** What the shared provider telemetry learned: successes and failures per deployment. */
+function outcomes(): Record<string, [ok: number, failed: number]> {
+  const { buckets, getDeploymentMetrics } = useHealthMetricsStore.getState()
+  return Object.fromEntries(
+    Object.keys(buckets).map((key) => {
+      const { totalSuccesses, totalErrors } = getDeploymentMetrics(key)
+      return [key, [totalSuccesses, totalErrors]]
+    })
+  )
+}
+
+beforeEach(() => useHealthMetricsStore.getState().resetAll())
+
+function makeDeps(overrides: Partial<RoutedPromptDeps> = {}): { deps: RoutedPromptDeps } {
   const orderedCandidates = [
     { providerId: "p1", modelId: "m1" },
     { providerId: "p2", modelId: "m2" },
@@ -97,22 +99,26 @@ function makeDeps(overrides: Partial<RoutedPromptDeps> = {}): {
     replayPolicy: "pre-commit-only",
     createdAt: 1,
   }
-  const creds: ResolvedCreds = { protocol: "openai", apiKey: "k" }
   const deps: RoutedPromptDeps = {
     selectRoute: jest.fn().mockResolvedValue(route),
-    resolveCreds: jest.fn().mockResolvedValue(creds),
+    resolveConfig: ({ providerId, modelId }) => ({
+      provider: providerId,
+      protocol: "openai",
+      model: modelId,
+      apiKey: "k",
+    }),
     makeClient: jest.fn(() => okClient("hello")),
-    recordOutcome: (o) => outcomes.push(o),
-    getCircuitBreakerState: () => "closed",
-    estimateCostUsd: jest.fn().mockResolvedValue(0.001),
-    now: (() => {
-      let t = 1000
-      return () => (t += 50)
-    })(),
+    estimateCostUsd: jest.fn(() => 0.001),
+    policy: () => ({}),
     ...overrides,
   }
-  return { deps, outcomes }
+  return { deps }
 }
+
+const usableOnly =
+  (usable: string): RoutedPromptDeps["resolveConfig"] =>
+  ({ providerId, modelId }) =>
+    providerId === usable ? { provider: providerId, model: modelId, apiKey: "k" } : null
 
 const baseInput = {
   modelAlias: "fast",
@@ -122,7 +128,7 @@ const baseInput = {
 
 describe("runRoutedPrompt", () => {
   it("returns the primary provider's completion with usage + cost", async () => {
-    const { deps, outcomes } = makeDeps()
+    const { deps } = makeDeps()
     const out = await runRoutedPrompt({ ...baseInput }, deps)
 
     expect(out.provider).toBe("p1")
@@ -132,47 +138,37 @@ describe("runRoutedPrompt", () => {
     expect(out.costUsd).toBe(0.001)
     expect(out.attempts).toBe(1)
     expect(out.routingReason).toBe("alias-match")
-    expect(outcomes).toEqual([
-      expect.objectContaining({
-        providerId: "p1",
-        ok: true,
-        modelId: "m1",
-        tokensUsed: 15,
-        estimatedCostUsd: 0.001,
-      }),
-    ])
+    expect(outcomes()).toEqual({ "p1::m1": [1, 0] })
   })
 
-  it("forwards apiFlavor from resolved credentials into createLlmClient", async () => {
+  it("applies the alias's own defaults where the node sets nothing", async () => {
+    const { deps } = makeDeps()
+    const plan = await deps.selectRoute({ promptText: "" })
     const makeClient = jest.fn(() => okClient("hello"))
-    const { deps } = makeDeps({
-      resolveCreds: jest.fn().mockResolvedValue({
-        protocol: "openai",
-        apiKey: "k",
-        baseURL: "https://gateway.example/v1",
-        apiFlavor: "responses",
+    const withDefaults = makeDeps({
+      selectRoute: async () => ({
+        ...plan!,
+        parameterDefaults: { temperature: 0.1, maxTokens: 9 },
       }),
       makeClient,
-    })
-
-    await runRoutedPrompt({ ...baseInput }, deps)
-
-    expect(makeClient).toHaveBeenCalledWith(
-      expect.objectContaining({
-        provider: "openai",
-        model: "m1",
-        apiKey: "k",
-        baseURL: "https://gateway.example/v1",
-        apiFlavor: "responses",
-      }),
-      // The app's own provider id, not the SDK protocol: the ledger prices it.
-      { providerId: "p1", modelId: "m1" }
-    )
+    }).deps
+    await runRoutedPrompt({ ...baseInput }, withDefaults)
+    await runRoutedPrompt({ ...baseInput, temperature: 0.7 }, withDefaults)
+    expect(makeClient.mock.calls).toEqual([
+      [
+        expect.objectContaining({ defaultTemperature: 0.1, defaultMaxTokens: 9 }),
+        { providerId: "p1", modelId: "m1" },
+      ],
+      [
+        expect.objectContaining({ defaultTemperature: 0.7, defaultMaxTokens: 9 }),
+        expect.anything(),
+      ],
+    ])
   })
 
   it("skips a candidate the ledger refused without counting it against the provider", async () => {
     const log = jest.fn()
-    const { deps, outcomes } = makeDeps({
+    const { deps } = makeDeps({
       makeClient: jest.fn((_config, deployment: { providerId: string }) =>
         deployment.providerId === "p1"
           ? refusingClient("DATA_CLASS_NOT_ALLOWED")
@@ -182,21 +178,39 @@ describe("runRoutedPrompt", () => {
     const out = await runRoutedPrompt({ ...baseInput, log }, deps)
     expect(out).toMatchObject({ provider: "p2", completion: "via p2", attempts: 1 })
     // Nothing was sent to p1, so its health metrics learn nothing from it.
-    expect(outcomes.map((o) => o.providerId)).toEqual(["p2"])
+    expect(outcomes()).toEqual({ "p2::m2": [1, 0] })
     expect(log).toHaveBeenCalledWith(
       "warn",
-      expect.stringContaining("p1 (refused by Router + Fusion: DATA_CLASS_NOT_ALLOWED)")
+      expect.stringContaining("p1 (refused: DATA_CLASS_NOT_ALLOWED)")
     )
   })
 
-  it("raises the refusal, not retryable, when every candidate was refused", async () => {
-    const { deps, outcomes } = makeDeps({
-      makeClient: jest.fn(() => refusingClient("RUN_BUDGET_EXHAUSTED")),
+  it.each([
+    ["a spent ledger budget", () => new RouterFusionRefusalError("RUN_BUDGET_EXHAUSTED", "spent")],
+    ["a spent run budget", () => new RunBudgetError("budget_exhausted")],
+  ])("ends on %s: no other candidate may spend it either", async (_name, refuse) => {
+    const makeClient = jest.fn(() => ({
+      ...okClient(""),
+      complete: jest.fn().mockRejectedValue(refuse()),
+    }))
+    const { deps } = makeDeps({ makeClient })
+    await expect(runRoutedPrompt({ ...baseInput }, deps)).rejects.toMatchObject({
+      name: refuse().name,
+      retryable: false,
     })
-    const failure = await runRoutedPrompt({ ...baseInput }, deps).catch((error: unknown) => error)
-    expect(failure).toBeInstanceOf(RouterFusionRefusalError)
-    expect(failure).toMatchObject({ code: "RUN_BUDGET_EXHAUSTED", retryable: false })
-    expect(outcomes).toEqual([])
+    expect(makeClient).toHaveBeenCalledTimes(1)
+    expect(outcomes()).toEqual({})
+  })
+
+  it("raises the refusal, not retryable, when every candidate was refused for itself", async () => {
+    const makeClient = jest.fn(() => refusingClient("PRICE_UNKNOWN"))
+    const { deps } = makeDeps({ makeClient })
+    await expect(runRoutedPrompt({ ...baseInput }, deps)).rejects.toMatchObject({
+      code: "PRICE_UNKNOWN",
+      retryable: false,
+    })
+    expect(makeClient).toHaveBeenCalledTimes(3)
+    expect(outcomes()).toEqual({})
   })
 
   it("walks the fallback chain when the primary fails and records both outcomes", async () => {
@@ -204,7 +218,7 @@ describe("runRoutedPrompt", () => {
       m1: failClient("boom 500"),
       m2: okClient("from p2"),
     }
-    const { deps, outcomes } = makeDeps({
+    const { deps } = makeDeps({
       makeClient: jest.fn((cfg) => clients[cfg.model]),
     })
     const log = jest.fn()
@@ -213,10 +227,7 @@ describe("runRoutedPrompt", () => {
     expect(out.provider).toBe("p2")
     expect(out.completion).toBe("from p2")
     expect(out.attempts).toBe(2)
-    expect(outcomes.map((o) => [o.providerId, o.ok])).toEqual([
-      ["p1", false],
-      ["p2", true],
-    ])
+    expect(outcomes()).toEqual({ "p1::m1": [0, 1], "p2::m2": [1, 0] })
     expect(log).toHaveBeenCalledWith("warn", expect.stringContaining("p1 failed"))
   })
 
@@ -232,14 +243,14 @@ describe("runRoutedPrompt", () => {
     }
     const second = okClient("must not be asked")
     const makeClient = jest.fn((cfg: { model: string }) => (cfg.model === "m1" ? first : second))
-    const { deps, outcomes } = makeDeps({ makeClient })
+    const { deps } = makeDeps({ makeClient })
     await expect(
       runRoutedPrompt({ ...baseInput, signal: controller.signal }, deps)
     ).rejects.toThrow("step cancelled")
     expect(makeClient).toHaveBeenCalledTimes(1)
     expect(second.complete).not.toHaveBeenCalled()
     // An abort is not a provider failure.
-    expect(outcomes).toEqual([])
+    expect(outcomes()).toEqual({})
   })
 
   it("sends nothing when the caller already stopped", async () => {
@@ -252,14 +263,14 @@ describe("runRoutedPrompt", () => {
     expect(deps.makeClient).not.toHaveBeenCalled()
   })
 
-  it("does not start a request after cancellation during credential resolution", async () => {
+  it("does not start a request after cancellation during route selection", async () => {
     const controller = new AbortController()
-    const { deps } = makeDeps({
-      resolveCreds: async () => {
-        controller.abort(new Error("stopped during resolution"))
-        return { protocol: "openai" }
-      },
-    })
+    const { deps } = makeDeps()
+    const plan = await deps.selectRoute({ promptText: "" })
+    deps.selectRoute = async () => {
+      controller.abort(new Error("stopped during resolution"))
+      return plan
+    }
     await expect(
       runRoutedPrompt({ ...baseInput, signal: controller.signal }, deps)
     ).rejects.toThrow("stopped during resolution")
@@ -268,7 +279,7 @@ describe("runRoutedPrompt", () => {
 
   it("does not publish late deltas or switch provider when the source ignores cancellation", async () => {
     const controller = new AbortController()
-    const { deps, outcomes } = makeDeps({
+    const { deps } = makeDeps({
       makeClient: jest.fn(() => ({
         complete: jest.fn(),
         stream: async function* () {
@@ -284,57 +295,73 @@ describe("runRoutedPrompt", () => {
     ).rejects.toThrow("stopped")
     expect(onDelta.mock.calls).toEqual([["first"]])
     expect(deps.makeClient).toHaveBeenCalledTimes(1)
-    expect(outcomes).toEqual([])
+    expect(outcomes()).toEqual({})
   })
 
   it("keeps the completed answer when local pricing fails", async () => {
-    const { deps, outcomes } = makeDeps({
-      estimateCostUsd: jest.fn().mockRejectedValueOnce(new Error("pricing unavailable")),
+    const { deps } = makeDeps({
+      estimateCostUsd: jest.fn(() => {
+        throw new Error("pricing unavailable")
+      }),
     })
     const result = await runRoutedPrompt({ ...baseInput }, deps)
     expect(result).toMatchObject({ provider: "p1", completion: "hello", attempts: 1 })
     expect(result.costUsd).toBeUndefined()
     expect(deps.makeClient).toHaveBeenCalledTimes(1)
-    expect(outcomes.map((o) => [o.providerId, o.ok])).toEqual([["p1", true]])
+    expect(outcomes()).toEqual({ "p1::m1": [1, 0] })
   })
 
   it("keeps a completed fallback when the skipped-provider log throws", async () => {
-    const { deps, outcomes } = makeDeps({
-      getCircuitBreakerState: (id) => (id === "p1" ? "open" : "closed"),
-    })
+    const { deps } = makeDeps({ resolveConfig: usableOnly("p2") })
     const log = jest.fn().mockImplementationOnce(() => {
       throw new Error("log failure")
     })
     const result = await runRoutedPrompt({ ...baseInput, log }, deps)
     expect(result).toMatchObject({ provider: "p2", completion: "hello", attempts: 1 })
     expect(deps.makeClient).toHaveBeenCalledTimes(1)
-    expect(outcomes.map((o) => [o.providerId, o.ok])).toEqual([["p2", true]])
+    expect(outcomes()).toEqual({ "p2::m2": [1, 0] })
   })
 
   it("skips providers with missing credentials instead of aborting the walk", async () => {
     const { deps } = makeDeps({
-      resolveCreds: jest.fn(async (id: string) =>
-        id === "p1" ? null : { protocol: "openai" as const, apiKey: "k" }
-      ),
+      resolveConfig: usableOnly("p2"),
       makeClient: jest.fn(() => okClient("via p2")),
+      // One fallback may be sent. A candidate without a key does not use it up.
+      policy: () => ({ maxFallbackAttempts: 1 }),
     })
     const log = jest.fn()
     const out = await runRoutedPrompt({ ...baseInput, log }, deps)
 
-    expect(out.provider).toBe("p2")
-    expect(log).toHaveBeenCalledWith("warn", expect.stringContaining("p1 (no credentials)"))
+    expect(out).toMatchObject({ provider: "p2", attempts: 1 })
+    expect(log).toHaveBeenCalledWith("warn", expect.stringContaining("p1 (no usable credentials)"))
   })
 
-  it("skips providers whose circuit breaker is open", async () => {
+  it("holds a refused key against the key the call was made with", async () => {
     const { deps } = makeDeps({
-      getCircuitBreakerState: (id) => (id === "p1" ? "open" : "closed"),
-      makeClient: jest.fn(() => okClient("via p2")),
+      makeClient: jest.fn(() => failClient("401 invalid api key")),
+      policy: () => ({ fallbackEnabled: false }),
     })
-    const log = jest.fn()
-    const out = await runRoutedPrompt({ ...baseInput, log }, deps)
+    await expect(runRoutedPrompt({ ...baseInput }, deps)).rejects.toThrow(/invalid api key/)
+    expect(recordCredentialVerdict).toHaveBeenCalledWith(
+      "p1",
+      { key: "k" },
+      expect.objectContaining({ refused: true })
+    )
+  })
 
-    expect(out.provider).toBe("p2")
-    expect(log).toHaveBeenCalledWith("warn", expect.stringContaining("circuit open"))
+  it("stays on the first model when the user turned fallback off", async () => {
+    const makeClient = jest.fn(() => failClient("HTTP 503"))
+    const { deps } = makeDeps({ makeClient, policy: () => ({ fallbackEnabled: false }) })
+    await expect(runRoutedPrompt({ ...baseInput }, deps)).rejects.toThrow(/503/)
+    expect(makeClient).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not take a request the provider calls invalid to another one", async () => {
+    const makeClient = jest.fn(() => failClient("400 invalid_request_error: bad schema"))
+    const { deps } = makeDeps({ makeClient })
+    await expect(runRoutedPrompt({ ...baseInput }, deps)).rejects.toThrow(/bad schema/)
+    expect(makeClient).toHaveBeenCalledTimes(1)
+    expect(outcomes()).toEqual({})
   })
 
   it("throws a non-retryable error when no route exists", async () => {
@@ -348,19 +375,18 @@ describe("runRoutedPrompt", () => {
   })
 
   it("throws a non-retryable error when no provider in the chain has credentials", async () => {
-    const { deps } = makeDeps({ resolveCreds: jest.fn().mockResolvedValue(null) })
+    const { deps } = makeDeps({ resolveConfig: () => null })
     await expect(runRoutedPrompt({ ...baseInput }, deps)).rejects.toThrow(/no usable provider/)
   })
 
   it("aggregates errors when every provider fails", async () => {
-    const { deps, outcomes } = makeDeps({
+    const { deps } = makeDeps({
       makeClient: jest.fn(() => failClient("rate limit")),
     })
     await expect(runRoutedPrompt({ ...baseInput }, deps)).rejects.toThrow(
       /all providers failed[\s\S]*p1:m1[\s\S]*p2:m2[\s\S]*p3:m3/
     )
-    expect(outcomes.every((o) => !o.ok)).toBe(true)
-    expect(outcomes).toHaveLength(3)
+    expect(outcomes()).toEqual({ "p1::m1": [0, 1], "p2::m2": [0, 1], "p3::m3": [0, 1] })
   })
 
   it("streams deltas through onDelta when the client supports stream()", async () => {
@@ -451,6 +477,48 @@ describe("runRoutedPrompt", () => {
       settings,
     })
     expect(client).toEqual({ ledgered: raw, input: expect.anything() })
+  })
+
+  it("sends each attempt with its provider's own connection and prices cached tokens", async () => {
+    getSettingsMock.mockResolvedValue({
+      customProviders: [
+        {
+          id: "relay",
+          providerId: "relay",
+          name: "Relay",
+          enabled: true,
+          apiKey: "relay-key",
+          baseURL: "https://relay.example/v1",
+          apiProtocol: "openai",
+          apiFlavor: "responses",
+          customHeaders: { "x-team": "blue" },
+          customModels: ["m"],
+          customModelMetadata: {
+            m: { pricing: { promptPer1M: 10, completionPer1M: 0, cachedInputPer1M: 1 } },
+          },
+        },
+      ],
+    })
+    buildRoutingEngineMock.mockReturnValue({ planRoute: jest.fn() })
+    const deps = await defaultRoutedPromptDeps({ ledger: WORKFLOW_LEDGER })
+    const deployment = { providerId: "relay", modelId: "m" }
+
+    expect(deps.resolveConfig(deployment)).toMatchObject({
+      provider: "relay",
+      protocol: "openai",
+      model: "m",
+      apiKey: "relay-key",
+      baseURL: "https://relay.example/v1",
+      apiFlavor: "responses",
+      headers: { "x-team": "blue" },
+    })
+    expect(deps.resolveConfig({ providerId: "groq", modelId: "x" })).toBeNull()
+    expect(
+      deps.estimateCostUsd(deployment, { inputTokens: 1e6, cacheReadInputTokens: 1e6 })
+    ).toBeCloseTo(11)
+    expect(
+      deps.estimateCostUsd({ providerId: "relay", modelId: "other" }, { inputTokens: 1 })
+    ).toBeUndefined()
   })
 
   it("uses the plan's single primary only once", async () => {

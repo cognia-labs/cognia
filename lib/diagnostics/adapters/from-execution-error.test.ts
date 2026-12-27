@@ -7,7 +7,9 @@ import {
   FrozenModelBindingError,
 } from "@/lib/ai/agent/execution/agent-execution-handle"
 
-import { ProviderResolutionError } from "@/lib/ai/provider-resolution-error"
+import { RoutingNoCandidatesError } from "@cognia/provider-routing"
+import { modelNotChosenError, ProviderResolutionError } from "@/lib/ai/provider-resolution-error"
+import { toDiagnostic } from "@/lib/diagnostics/to-diagnostic"
 
 import { diagnoseDegradedReason, diagnoseExecutionError } from "./from-execution-error"
 
@@ -50,6 +52,34 @@ describe("diagnoseExecutionError", () => {
       code: "providerMisconfigured",
       message: 'Provider "anthropic" is not configured.',
       meta: { providerId: "anthropic", extra: { resolutionCode: "no_candidates" } },
+    })
+  })
+
+  it("asks for a model where nothing chose one", () => {
+    expect(diagnoseExecutionError(modelNotChosenError())?.code).toBe("modelRequired")
+  })
+
+  it("tells an alias with no provider left from a server fault", () => {
+    const error = new RoutingNoCandidatesError("fast", [
+      { reasonCode: "provider-unavailable", count: 2 },
+    ])
+    expect(diagnoseExecutionError(error)).toEqual({
+      code: "routingNoCandidates",
+      meta: { extra: { alias: "fast", rejected: "provider-unavailable: 2" } },
+    })
+    const shown = toDiagnostic(error, { source: "chat" })
+    expect(shown).toMatchObject({ code: "routingNoCandidates", retryable: false, message: "" })
+    expect(shown.actions.map(({ kind }) => kind)).toEqual(["open-settings"])
+  })
+
+  it("says that Auto stayed on the plan, when a key is all that was left", () => {
+    const rejected = [
+      { reasonCode: "circuit-open" as const, count: 1 },
+      { reasonCode: "keeps-plan" as const, count: 2 },
+    ]
+    expect(diagnoseExecutionError(new RoutingNoCandidatesError("auto", rejected))).toEqual({
+      code: "autoKeepsPlan",
+      meta: { extra: { alias: "auto", rejected: "circuit-open: 1, keeps-plan: 2" } },
     })
   })
 

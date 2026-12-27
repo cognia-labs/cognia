@@ -27,6 +27,8 @@ import {
 import { onProtocolAdapterRegistryChange } from "@/lib/ai/agent/external/protocol-adapter"
 import { findRuntimeByKey, runtimeRefKey } from "@/lib/ai/agent/runtime-catalog/types"
 import { listAgentRuntimes } from "@/lib/ai/agent/runtime-catalog/catalog"
+import { useMobileRuntimeMode } from "@/lib/runtime/standalone-mode"
+import { isStandaloneWebviewExecution } from "@/lib/runtime/standalone-webview"
 import type { AgentRuntimeCatalogInput } from "@/lib/ai/agent/runtime-catalog/catalog"
 import type { AgentRuntimeDescriptor } from "@/lib/ai/agent/runtime-catalog/types"
 import type { ExternalAgentValiditySnapshot } from "@cognia/plugin-contract/types/agent/external-agent"
@@ -79,7 +81,9 @@ export function catalogInputFromState(input: {
   external: Pick<ExternalAgentState, "agents" | "agentValidity">
   hostConfigs: readonly ExternalAgentConfigRecord[]
   describeWarning?: AgentRuntimeCatalogInput["describeWarning"]
+  standaloneClaudeBlockedReason?: string
 }): AgentRuntimeCatalogInput {
+  const standaloneWebview = isStandaloneWebviewExecution()
   return {
     externalAgents: Object.values(input.external.agents ?? {}).map(hydrateAgentConfig),
     agentValidity: input.external.agentValidity,
@@ -92,6 +96,10 @@ export function catalogInputFromState(input: {
     // Host still reporting its features as grounds to rewrite the user's
     // chosen agent back to the built-in lane on every launch.
     runtimeSupportsExternalAgents: externalAgentProcessPlane(PROCESS_PLANE_COMMANDS.spawn),
+    ...(standaloneWebview ? { standaloneWebview: true } : {}),
+    ...(input.standaloneClaudeBlockedReason
+      ? { standaloneClaudeBlockedReason: input.standaloneClaudeBlockedReason }
+      : {}),
     ...(input.describeWarning ? { describeWarning: input.describeWarning } : {}),
   }
 }
@@ -111,6 +119,8 @@ export function useAgentRuntimeCatalog(sessionId?: string): AgentRuntimeCatalogS
   const runtimeRef = useLaneRuntimeRef(sessionId)
   const storedAgents = useExternalAgentStore((s) => s.agents)
   const agentValidity = useExternalAgentStore((s) => s.agentValidity)
+  // Re-evaluate standalone gating when mobile onboarding selects paired vs standalone.
+  useMobileRuntimeMode()
   const { configs: hostConfigs, unavailable: hostUnavailable } = useHostExternalAgentConfigs()
 
   // A plugin-contributed protocol adapter can register or unregister at any
@@ -126,6 +136,7 @@ export function useAgentRuntimeCatalog(sessionId?: string): AgentRuntimeCatalogS
       external: { agents: storedAgents, agentValidity },
       hostConfigs: hostUnavailable ? [] : hostConfigs,
       describeWarning: makeWarningDescriber(t),
+      standaloneClaudeBlockedReason: t("standaloneClaudeRequiresHost"),
     })
   )
 

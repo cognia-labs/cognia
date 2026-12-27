@@ -55,6 +55,7 @@ import {
   mergeRetrievalSourcesIntoLastAssistant,
   mergeTwinSourcesIntoLastAssistant,
   mergeWebSearchSourcesIntoLastAssistant,
+  type UsageInfo,
 } from "@/lib/chat/sdk-message-adapter"
 import { shouldGenerateTitle, isPlaceholderTitle } from "@/lib/ai/generation/run-title-task"
 import { markTitleFailed, clearTitleRetry } from "@/lib/ai/generation/title-retry"
@@ -112,7 +113,8 @@ import {
   buildCompletedRunMetadata,
   buildRoutingRunMetadata,
 } from "@/lib/chat/message-run-metadata"
-import { servedRouteOfResult } from "@/lib/ai/chat/sdk-event-mapper"
+import { answeredDeployment, answeredRunMetadata } from "@/lib/chat/answered-deployment"
+import { unansweredTurnUsageId } from "@/lib/chat/turn-reply"
 import type {
   ApprovalDecision,
   ApprovalResponseOptions,
@@ -148,8 +150,13 @@ import {
 } from "@/lib/chat/branch-regen"
 import { SessionCoalescingRegistry } from "@/lib/chat/stream-coalescing"
 import { renderWorkingSetForCompaction } from "@/lib/chat/working-set"
-import { RoutingAttemptController } from "@cognia/provider-routing"
-import { DEFAULT_ROUTING_CONFIG } from "@cognia/provider-types/model-mapping"
+import { RunAndCaptureError } from "@/lib/ai/agent/execution/capture-types"
+import { sessionEndError } from "@/lib/ai/routing/attempt-failure"
+import { routingAttemptPolicy } from "@/lib/ai/routing/attempt-policy"
+import { credentialOfSend } from "@/lib/ai/routing/provider-credential"
+import { runRoutedAttempts, type RoutedAttempt } from "@/lib/ai/routing/run-attempts"
+import { turnCostAuthority } from "@/lib/usage/turn-cost-authority"
+import { extractUsage } from "@/lib/usage/usage-info"
 import {
   resolveRoomSettings,
   buildRoomInstructionsSection,
@@ -258,17 +265,17 @@ type ResolverMap = Map<string, SubResolver>
 
 interface SubResolverCtx {
   senderId: string
-  providerId?: string
-  model?: string
-  requestedProviderId?: string
-  requestedModelId?: string
-  fallbackReason?: string
-  fallbackAttempts?: number
+  projectId?: string
   startedAt: number
   extraMetadata?: Record<string, unknown>
   postProcessText?: (text: string) => string
+  /** What the current attempt was sent with. */
   options: SendOptions
-  onRoutingCommit?: () => void
+  /** The deployment the member's turn was first sent to. */
+  requested: Pick<SendOptions, "provider" | "model">
+  attempt?: RoutedAttempt
+  /** What the current attempt reported using. */
+  usage?: UsageInfo
 }
 
 interface PendingBranchTag {
@@ -339,6 +346,7 @@ function skipsUserTurn(opts: RoomSendOptions): boolean {
   return Boolean(opts.skipPersistUserTurn || opts.steerDrain)
 }
 
+const interruption = () => Object.assign(new Error("Interrupted"), { name: "AbortError" })
 const isInterruption = (err: unknown): boolean =>
   err instanceof Error && err.message === "Interrupted"
 
@@ -1106,7 +1114,7 @@ export class RoomRunner {
       } catch {
         /* best effort */
       }
-      r.reject(new Error("Interrupted"))
+      r.reject(interruption())
     }
   }
 
@@ -1396,7 +1404,7 @@ export class RoomRunner {
       } catch {
         /* best effort */
       }
-      r.reject(new Error("Interrupted"))
+      r.reject(interruption())
     }
   }
 
@@ -1826,102 +1834,111 @@ export class RoomRunner {
       let opts: SendOptions = {
         ...baseOpts,
         ...(finalSystemPrompt ? { systemPrompt: finalSystemPrompt } : {}),
+        // This host runner is entered by the desktop composer or authenticated paired UI.
+        // Each member turn needs its own entry record before its first tool call.
+        ...(executionRunId ? { turnId: executionRunId } : {}),
       }
-      const plan = baseOpts.routingPlan
+      const plan = opts.routingPlan
       const settings = sinks.settings.read()
-      const controller = plan
-        ? new RoutingAttemptController(
-            plan,
-            settings?.routingConfig?.maxFallbackAttempts ??
-              DEFAULT_ROUTING_CONFIG.maxFallbackAttempts
-          )
-        : undefined
-      let candidate = controller?.begin()
-
       const ctx: SubResolverCtx = {
         senderId: character.id,
-        providerId: opts.provider,
-        model: opts.model,
+        projectId: session.projectId,
         startedAt: deps.now(),
         extraMetadata: messageMetadata,
         postProcessText,
-        options: baseOpts,
-        onRoutingCommit: () => controller?.commit(),
+        options: opts,
+        requested: { provider: opts.provider, model: opts.model },
       }
       this.subCtx.set(sub, ctx)
 
-      let lastError: unknown
-      // This host runner is entered by the desktop composer or authenticated paired UI.
-      // Each member turn needs its own entry record before its first tool call.
-      if (executionRunId) {
-        opts = { ...opts, turnId: executionRunId }
-        ctx.options = { ...ctx.options, turnId: executionRunId }
-      }
-      do {
+      let sendError: unknown
+      const send = async () => {
+        ctx.options = opts
+        ctx.usage = undefined
         const done = new Promise<void>((resolve, reject) => {
           this.resolvers.set(sub, { resolve, reject })
         })
+        // A turn stopped while it is still going out has nobody waiting for its end.
+        done.catch(() => {})
+        let sent = false
         try {
           await deps.execution.runWithExecutionLease(
             {
               kind: "team",
               label: `${character.name} · ${opts.model ?? opts.provider ?? "provider"}`,
               sessionId,
+              memberSessionId: sub,
               providerId: opts.provider,
               providerLimit: opts.providerConcurrencyLimit,
               exempt: true,
             },
             async () => {
               await deps.ipc.sendPrompt(sub, memberContent, opts)
+              sent = true
               await done
             }
           )
-          controller?.complete()
-          executionFailed = false
-          return
         } catch (error) {
-          lastError = error
-          if (error instanceof Error && error.message === "Interrupted") {
-            controller?.cancel()
-            throw error
-          }
-          const next = controller?.failAndAdvance() ?? null
-          if (!next || !settings) throw error
-          candidate = next
-          const attempt = await deps.ai.resolveProviderAttemptOptions(
-            next.providerId,
-            settings,
-            next.modelId,
-            opts
-          )
-          opts = {
-            ...opts,
-            provider: next.providerId,
-            model: next.modelId,
-            providerCredentials: attempt.providerCredentials,
-            protocolAdapterSpec: attempt.protocolAdapterSpec,
-            modelParams: attempt.modelParams,
-            providerConcurrencyLimit: attempt.concurrentLimit,
-            ...(attempt.compaction ? { compaction: attempt.compaction } : {}),
-            fallbackModel: undefined,
-            aliasResolution: opts.aliasResolution
-              ? {
-                  ...opts.aliasResolution,
-                  resolvedTo: { providerId: next.providerId, modelId: next.modelId },
-                }
-              : undefined,
-          }
-          ctx.requestedProviderId ??= ctx.providerId
-          ctx.requestedModelId ??= ctx.model
-          ctx.fallbackReason = "fallback-transient"
-          ctx.fallbackAttempts = (ctx.fallbackAttempts ?? 0) + 1
-          ctx.model = next.modelId
-          ctx.providerId = next.providerId
+          if (sent) throw error
+          // No provider was asked, so none failed.
+          sendError = error
+          throw new RunAndCaptureError(String(error), "send_failed")
         } finally {
           this.resolvers.delete(sub)
         }
-      } while (candidate)
-      throw lastError instanceof Error ? lastError : new Error("Room chat has no routing candidate")
+      }
+      try {
+        if (plan && settings) {
+          const stopped = () => this.interrupted.has(sessionId) || this.memberStops.has(sub)
+          await runRoutedAttempts({
+            plan,
+            policy: routingAttemptPolicy({
+              settings,
+              plan,
+              alias: opts.aliasResolution,
+              session,
+              character,
+            }),
+            sessionId,
+            spanId: opts.spanId,
+            record: {
+              attemptKey: sub,
+              surface: "agent-team",
+              usageOf: () =>
+                ctx.usage && turnCostAuthority(opts) === false
+                  ? { ...ctx.usage, totalCostUsd: undefined }
+                  : ctx.usage,
+            },
+            mayContinue: async () => {
+              // The next attempt reuses the member's session, on a new runtime.
+              await deps.ipc.closeSession(sub).catch(() => undefined)
+              return !stopped()
+            },
+            attempt: async (candidate, attempt) => {
+              if (ctx.attempt) {
+                opts = await deps.ai.prepareRoutedAttempt({
+                  candidate,
+                  previous: opts,
+                  settings,
+                  surface: "team",
+                  sessionId,
+                  session,
+                  character,
+                })
+                if (stopped()) throw interruption()
+              }
+              ctx.attempt = attempt
+              attempt.signsInWith(credentialOfSend(opts))
+              await send()
+            },
+          })
+        } else {
+          await send()
+        }
+      } catch (error) {
+        throw sendError ?? error
+      }
+      executionFailed = false
     } finally {
       try {
         if (executionRunId) await deps.execution.finishMemberRun?.(executionRunId, executionFailed)
@@ -1962,7 +1979,7 @@ export class RoomRunner {
         sinks.approvals.onEnded?.(evt.sessionId)
         const r = this.resolvers.get(evt.sessionId)
         if (r) {
-          if (evt.error) r.reject(new Error(evt.error))
+          if (evt.error) r.reject(sessionEndError(evt))
           else r.resolve()
         }
         return
@@ -2081,25 +2098,34 @@ export class RoomRunner {
           console.warn("sdkSubagentBridge (room) failed", err)
         }
 
-        if (sdkResult) {
-          const servedRoute = servedRouteOfResult(sdkResult)
-          const servedProvider = servedRoute?.providerId ?? ctx?.providerId
-          const servedModel = servedRoute?.modelId ?? ctx?.model
-          const lastAssistant = [...nextMessages].reverse().find((m) => m.role === "assistant")
-          if (lastAssistant) {
+        const answered = sdkResult ? answeredDeployment(ctx?.options, sdkResult) : undefined
+        if (sdkResult && answered) {
+          if (ctx) ctx.usage = extractUsage(sdkResult, "accounting") ?? undefined
+          // Only what this member wrote is its reply: before it come the others'.
+          const reply = nextMessages
+            .slice(baseLength)
+            .findLast((message) => message.role === "assistant")
+          const messageId =
+            reply?.id ??
+            unansweredTurnUsageId(sdkResult, ctx?.options.turnId, ctx?.attempt?.fallbacks)
+          if (messageId) {
+            const costAuthority = turnCostAuthority(ctx?.options)
             await deps.db
               .recordResultUsage({
                 sessionId: teamSessionId,
-                messageId: lastAssistant.id,
+                messageId,
                 characterId: senderId,
-                model: servedModel,
-                ...(servedProvider ? { providerId: servedProvider } : {}),
+                model: answered.modelId,
+                ...(answered.providerId ? { providerId: answered.providerId } : {}),
+                ...(ctx?.projectId ? { projectId: ctx.projectId } : {}),
+                ...(costAuthority !== undefined ? { costAuthority } : {}),
                 result: sdkResult,
               })
               .catch((err) => {
                 console.warn("recordResultUsage (room) failed", err)
               })
           }
+          if (!reply) return
         }
 
         bindPersonalMessageChanges(teamMsgs, nextMessages, ctx?.options.turnId)
@@ -2113,7 +2139,7 @@ export class RoomRunner {
             (message) => message.role === "assistant" && !existingIds.has(message.id)
           )
         ) {
-          ctx?.onRoutingCommit?.()
+          ctx?.attempt?.commit("assistant")
         }
         const pendingBranch = this.pendingBranchTags.get(teamSessionId)
         const pendingEditOwner = this.pendingEditOwners.get(teamSessionId)
@@ -2221,40 +2247,15 @@ export class RoomRunner {
           tagged = attachInteractiveGrounding(tagged, ctx?.options)
           const completedAt = deps.now()
           const result = sdkResult as unknown as { duration_ms?: number; subtype?: string }
-          const servedRoute = servedRouteOfResult(sdkResult)
-          const finalProviderId = servedRoute?.providerId ?? ctx?.providerId
-          const finalModelId = servedRoute?.modelId ?? ctx?.model
-          const requestedProviderId =
-            ctx?.requestedProviderId ??
-            (servedRoute?.providerId && servedRoute.providerId !== ctx?.providerId
-              ? ctx?.providerId
-              : undefined)
-          const requestedModelId =
-            ctx?.requestedModelId ??
-            (servedRoute?.modelId && servedRoute.modelId !== ctx?.model ? ctx?.model : undefined)
-          const switched = Boolean(
-            ctx?.fallbackReason ||
-            (requestedModelId &&
-              (requestedModelId !== finalModelId || requestedProviderId !== finalProviderId))
-          )
           tagged = attachRunMetadataToLastAssistant(
             tagged,
             buildCompletedRunMetadata({
-              providerId: finalProviderId,
-              modelId: finalModelId,
-              ...(requestedProviderId ? { requestedProviderId } : {}),
-              ...(requestedModelId ? { requestedModelId } : {}),
-              ...(servedRoute?.modelId ? { reportedModelId: servedRoute.modelId } : {}),
-              ...(switched
-                ? {
-                    fallback: {
-                      ...(requestedProviderId ? { fromProviderId: requestedProviderId } : {}),
-                      ...(requestedModelId ? { fromModelId: requestedModelId } : {}),
-                      reason: ctx?.fallbackReason ?? "fallback-transient",
-                      attempts: Math.max(1, ctx?.fallbackAttempts ?? 1),
-                    },
-                  }
-                : {}),
+              ...answeredRunMetadata(ctx?.options, answered ?? {}, {
+                requestedProviderId: ctx?.requested.provider,
+                requestedModelId: ctx?.requested.model,
+                attempts: ctx?.attempt?.fallbacks ?? 0,
+                reason: ctx?.attempt?.reason,
+              }),
               startedAt: ctx?.startedAt,
               completedAt,
               reportedDurationMs: result.duration_ms,

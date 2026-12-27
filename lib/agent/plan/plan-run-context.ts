@@ -40,6 +40,11 @@ export interface PlanRunContext {
    * directory to exclude anyone from.
    */
   readonly executionRoot?: string
+  /**
+   * The run whose tool call or workflow waits for the plan. Undefined for a plan
+   * started beside its conversation, whose turn does not wait for it.
+   */
+  readonly callerRunId?: string
   readonly writer: PlanRunStepWriter
 }
 

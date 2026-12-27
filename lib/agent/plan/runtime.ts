@@ -1017,12 +1017,14 @@ class PlanRuntime {
    * chat hook can drive turns; until then every executable plan runs through
    * this orchestrated path.
    *
+   * A caller that waits for the plan names its own run as `callerRunId`.
+   *
    * Returns the terminal status + run output, or null when the plan is missing
    * or not in a runnable state.
    */
   async runPlan(
     planId: string,
-    opts: { signal?: AbortSignal; client?: LlmClient } = {}
+    opts: { signal?: AbortSignal; client?: LlmClient; callerRunId?: string } = {}
   ): Promise<{ status: PlanStatus; output?: unknown } | null> {
     const plan = await getPlan(planId)
     if (!plan) return null
@@ -1058,7 +1060,7 @@ class PlanRuntime {
       throw err
     }
 
-    const unregisterContext = await this.registerOwnRunContext(runId, executing)
+    const unregisterContext = await this.registerOwnRunContext(runId, executing, opts.callerRunId)
     try {
       const result = await runWorkflow({
         workflow: synthResult.workflow,
@@ -1145,7 +1147,11 @@ class PlanRuntime {
    * Register the context the plan's own run reads (`action.plan.step.dispatch`
    * looks it up by run id). Returns its unregister.
    */
-  private async registerOwnRunContext(runId: string, plan: AgentPlan): Promise<() => void> {
+  private async registerOwnRunContext(
+    runId: string,
+    plan: AgentPlan,
+    callerRunId?: string
+  ): Promise<() => void> {
     const [planRunCtx, { resolvePlanExecutionRoot }] = await Promise.all([
       import("./plan-run-context"),
       import("./step-workspace"),
@@ -1159,6 +1165,7 @@ class PlanRuntime {
       plan,
       ...(plan.characterId ? { characterId: plan.characterId } : {}),
       ...(executionRoot ? { executionRoot: executionRoot.root } : {}),
+      ...(callerRunId ? { callerRunId } : {}),
       writer: {
         setStepStatus: async (stepId, status, patch) => {
           await this.setStepStatus(plan.id, stepId, status, patch)

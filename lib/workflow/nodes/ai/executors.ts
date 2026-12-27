@@ -4,7 +4,9 @@ import { generateTextEmbedding } from "@cognia/provider-embedding/multimodal-emb
 // parseStructured / buildJsonInstruction live in ./structured so the
 // ai.prompt module can share them without a circular import.
 import { parseStructured } from "./structured"
-import { coerceToType, nonRetryable, resolveNodeApiKey } from "../shared/executor-support"
+import { coerceToType, nonRetryable } from "../shared/executor-support"
+import { embeddingRequestUrl } from "@/lib/ai/llm-request-url"
+import { AI_KEY_SLOT, requireStepKey } from "@/lib/workflow/credentials/step-key"
 import { guardWorkflowEgress } from "@/lib/workflow/runtime/egress-guard"
 import { runAiPromptFusionAction } from "./fusion-action"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
@@ -411,7 +413,12 @@ registerNodeExecutor({
         requestedMode: params.piiGate,
         value: text,
       })
-      const apiKey = await resolveNodeApiKey(ctx, params.apiKey)
+      let apiKey = params.apiKey || ""
+      let baseURL: string | undefined
+      if (!apiKey && ctx.credentialRefs?.[AI_KEY_SLOT]) {
+        baseURL = embeddingRequestUrl(provider)
+        apiKey = await requireStepKey(ctx, AI_KEY_SLOT, baseURL)
+      }
       const { generateEmbedding } = await import("@cognia/vector/embedding")
       const result = await generateEmbedding(
         guarded.value,
@@ -419,8 +426,9 @@ registerNodeExecutor({
           provider,
           model,
           dimensions: dimension,
+          ...(baseURL ? { baseURL } : {}),
         } as Parameters<typeof generateEmbedding>[1],
-        apiKey ?? ""
+        apiKey
       )
       return {
         output: {

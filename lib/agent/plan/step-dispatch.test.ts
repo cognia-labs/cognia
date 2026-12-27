@@ -31,6 +31,12 @@ jest.mock("@/lib/execution/acting-authority", () => ({
 }))
 import { startToolExecutionRun, finishToolExecutionRun } from "@/lib/execution/acting-authority"
 
+const readCallerSessionMock = jest.fn(async (runId?: string) => (runId ? "chat" : undefined))
+jest.mock("@/lib/execution/run-tree", () => ({
+  ...jest.requireActual("@/lib/execution/run-tree"),
+  readCallerSession: (runId?: string) => readCallerSessionMock(runId),
+}))
+
 const executeAgentMock = jest.fn()
 jest.mock("@/lib/ai/agent/agent-executor", () => ({
   executeAgent: (...a: unknown[]) => executeAgentMock(...a),
@@ -113,28 +119,10 @@ jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
   getPluginEventHooks: () => mcpHooks,
 }))
 
-const dispatchTeammateMock = jest.fn()
-jest.mock("@/lib/squads/teammate/dispatch-teammate", () => ({
-  dispatchTeammate: (...a: unknown[]) => dispatchTeammateMock(...a),
-}))
-
-const createPlanTeammateRunContextMock = jest.fn()
-jest.mock("./plan-teammate-context", () => ({
-  createPlanTeammateRunContext: (...a: unknown[]) => createPlanTeammateRunContextMock(...a),
-}))
-
-let storeStateMock: {
-  teams: Record<
-    string,
-    { id: string; name: string; teammateIds: string[]; config: Record<string, unknown> }
-  >
-  teammates: Record<
-    string,
-    { id: string; name: string; role: string; config: Record<string, unknown> }
-  >
-}
-jest.mock("@/stores/squads/agent-team-store/store", () => ({
-  useAgentTeamStore: { getState: () => storeStateMock },
+const runTeammateStepMock = jest.fn()
+jest.mock("@/lib/squads/squad/plan-teammate-step", () => ({
+  ...jest.requireActual<object>("@/lib/squads/squad/plan-teammate-step"),
+  runTeammateStep: (...a: unknown[]) => runTeammateStepMock(...a),
 }))
 
 function step(over: Partial<PlanStep> = {}): PlanStep {
@@ -200,8 +188,7 @@ beforeEach(() => {
   executeWorkflowVersionMock.mockReset()
   resolvePluginToolByNameMock.mockReset()
   invokePluginToolMock.mockReset()
-  dispatchTeammateMock.mockReset()
-  createPlanTeammateRunContextMock.mockReset()
+  runTeammateStepMock.mockReset()
   invokeMcpToolMock.mockReset()
   mcpHooks.dispatchMCPServerConnect.mockReset()
   mcpHooks.dispatchMCPToolCall.mockReset()
@@ -218,6 +205,19 @@ describe("planApprovalKey", () => {
 })
 
 describe("dispatchPlanStepNode — agent_turn", () => {
+  it("names the conversation whose tool call waits for the plan", async () => {
+    executeAgentMock.mockResolvedValue({ text: "did it", channel: "sidecar" })
+    const { ctx } = makeCtx(
+      step({ kind: "agent_turn", params: { kind: "agent_turn", prompt: "go" } })
+    )
+    await dispatchPlanStepNode({ ...ctx, callerRunId: "execution:tool:t1" }, "s1", signal)
+    expect(readCallerSessionMock).toHaveBeenCalledWith("execution:tool:t1")
+    expect(executeAgentMock).toHaveBeenCalledWith(
+      "go",
+      expect.objectContaining({ calledFrom: "chat" })
+    )
+  })
+
   it("runs executeAgent tool-enabled as the plan character and marks completed", async () => {
     executeAgentMock.mockResolvedValue({ text: "did it", channel: "sidecar" })
     const { ctx, calls } = makeCtx(
@@ -231,6 +231,7 @@ describe("dispatchPlanStepNode — agent_turn", () => {
         toolsEnabled: true,
         characterId: "char_1",
         executionIdentity: { runId: expect.stringMatching(/^plan-step:/) },
+        calledFrom: null,
       })
     )
     expect(calls.map((c) => c.status)).toEqual(["in_progress", "completed"])
@@ -685,122 +686,86 @@ describe("dispatchPlanStepNode — mcp_tool_call", () => {
 })
 
 describe("dispatchPlanStepNode — teammate_dispatch", () => {
-  function dispatchStep(
-    over: Partial<{ teamId: string; teammateId: string; spawnPrompt: string }> = {}
-  ) {
+  const output = { text: "result", taskId: "task1", teamRunId: "run1", teammateId: "tm1" }
+  function dispatchStep(over: Partial<PlanStep> = {}, params: object = {}) {
     return step({
       kind: "teammate_dispatch",
-      params: {
-        kind: "teammate_dispatch",
-        teamId: over.teamId ?? "team1",
-        teammateId: over.teammateId,
-        spawnPrompt: over.spawnPrompt,
-      },
+      params: { kind: "teammate_dispatch", teamId: "team1", ...params },
+      ...over,
     })
   }
 
-  beforeEach(() => {
-    storeStateMock = {
-      teams: { team1: { id: "team1", name: "T", teammateIds: ["tm1"], config: {} } },
-      teammates: { tm1: { id: "tm1", name: "Worker", role: "teammate", config: {} } },
-    }
-    createPlanTeammateRunContextMock.mockReturnValue({ runId: "r1", teamId: "team1" })
-  })
-
-  it("dispatches one teammate turn and completes with its text", async () => {
-    dispatchTeammateMock.mockResolvedValue({
-      text: "result",
-      teammateId: "tm1",
-      teammateName: "Worker",
-      channel: "text",
-    })
-    const { ctx, calls } = makeCtx(dispatchStep({ spawnPrompt: "do x" }))
+  it("hands the step to the team and completes with its text", async () => {
+    runTeammateStepMock.mockResolvedValue(output)
+    const { ctx, calls } = makeCtx(dispatchStep({}, { teammateId: "tm1", spawnPrompt: "do x" }))
     const res = await dispatchPlanStepNode(ctx, "s1", signal)
-    expect(res.output).toMatchObject({ text: "result", teammateId: "tm1", channel: "text" })
-    expect(createPlanTeammateRunContextMock).toHaveBeenCalledWith(
-      expect.objectContaining({ runId: "r1", team: expect.objectContaining({ id: "team1" }) })
+    expect(res.output).toEqual(output)
+    expect(runTeammateStepMock).toHaveBeenCalledWith(
+      ctx,
+      expect.objectContaining({ id: "s1" }),
+      { teamId: "team1", teammateId: "tm1" },
+      "do x",
+      expect.any(AbortSignal)
     )
-    expect(dispatchTeammateMock).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
-        taskId: "s1",
-        prompt: "do x",
-        recordToStore: false,
-        validateOutput: true,
-      })
-    )
-    expect(calls[1].status).toBe("completed")
+    expect(calls[1]).toMatchObject({ status: "completed", patch: { result: "result" } })
   })
 
   it("derives the prompt from the step when spawnPrompt is absent", async () => {
-    dispatchTeammateMock.mockResolvedValue({
-      text: "ok",
-      teammateId: "tm1",
-      teammateName: "Worker",
-      channel: "text",
-    })
-    const { ctx } = makeCtx(
-      step({
-        kind: "teammate_dispatch",
-        title: "Title",
-        description: "Desc",
-        params: { kind: "teammate_dispatch", teamId: "team1" },
-      })
-    )
+    runTeammateStepMock.mockResolvedValue(output)
+    const { ctx } = makeCtx(dispatchStep({ title: "Title", description: "Desc" }))
     await dispatchPlanStepNode(ctx, "s1", signal)
-    expect(dispatchTeammateMock).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ prompt: "Title\n\nDesc" })
-    )
+    expect(runTeammateStepMock.mock.calls[0][3]).toBe("Title\n\nDesc")
   })
 
-  it("is non-retryable when the team is not loaded", async () => {
-    storeStateMock.teams = {}
-    const { ctx } = makeCtx(dispatchStep())
-    await expect(dispatchPlanStepNode(ctx, "s1", signal)).rejects.toMatchObject({
-      retryable: false,
-    })
-    expect(dispatchTeammateMock).not.toHaveBeenCalled()
-  })
-
-  it("is non-retryable when a named teammate is missing", async () => {
-    const { ctx } = makeCtx(dispatchStep({ teammateId: "ghost" }))
-    await expect(dispatchPlanStepNode(ctx, "s1", signal)).rejects.toMatchObject({
-      retryable: false,
-    })
-  })
-
-  it("is non-retryable when the team has no resolvable teammates", async () => {
-    storeStateMock.teammates = {}
-    const { ctx } = makeCtx(dispatchStep())
-    await expect(dispatchPlanStepNode(ctx, "s1", signal)).rejects.toMatchObject({
-      retryable: false,
-    })
-  })
-
-  it("keeps a no-available-teammate failure retryable", async () => {
-    const err = new Error("dispatchTeammate: no available teammate")
-    dispatchTeammateMock.mockRejectedValue(err)
+  it("marks the step failed and passes the team's error on", async () => {
+    const err = new Error("busy")
+    runTeammateStepMock.mockRejectedValue(err)
     const { ctx, calls } = makeCtx(dispatchStep())
     await expect(dispatchPlanStepNode(ctx, "s1", signal)).rejects.toBe(err)
-    expect((err as { retryable?: boolean }).retryable).toBeUndefined()
     expect(calls[1].status).toBe("failed")
   })
 
-  it("threads the abort signal into dispatchTeammate", async () => {
-    dispatchTeammateMock.mockResolvedValue({
-      text: "ok",
-      teammateId: "tm1",
-      teammateName: "Worker",
-      channel: "text",
-    })
-    const ac = new AbortController()
-    const { ctx } = makeCtx(dispatchStep())
-    await dispatchPlanStepNode(ctx, "s1", ac.signal)
-    expect(dispatchTeammateMock).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ signal: ac.signal })
+  it("stops the team's work when the plan is stopped", async () => {
+    const controller = new AbortController()
+    runTeammateStepMock.mockImplementation(
+      (...args: unknown[]) =>
+        new Promise((_resolve, reject) => {
+          const stop = args[4] as AbortSignal
+          stop.addEventListener("abort", () => reject(new DOMException("stopped", "AbortError")))
+          controller.abort()
+        })
     )
+    const { ctx } = makeCtx(dispatchStep())
+    await expect(dispatchPlanStepNode(ctx, "s1", controller.signal)).rejects.toMatchObject({
+      name: "AbortError",
+    })
+  })
+
+  it("gives one team one step at a time, and different teams theirs at once", async () => {
+    __resetExecutionBrokerForTesting(new ExecutionBroker())
+    let running = 0
+    let most = 0
+    runTeammateStepMock.mockImplementation(async () => {
+      running += 1
+      most = Math.max(most, running)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      running -= 1
+      return output
+    })
+    const run = (teamId: string) =>
+      dispatchPlanStepNode(makeCtx(dispatchStep({}, { teamId })).ctx, "s1", signal)
+    await Promise.all([run("team1"), run("team1")])
+    expect(most).toBe(1)
+    await Promise.all([run("team1"), run("team2")])
+    expect(most).toBe(2)
+  })
+
+  it("is non-retryable without a team", async () => {
+    const { ctx } = makeCtx(dispatchStep({ params: undefined }))
+    await expect(dispatchPlanStepNode(ctx, "s1", signal)).rejects.toMatchObject({
+      retryable: false,
+    })
+    expect(runTeammateStepMock).not.toHaveBeenCalled()
   })
 })
 
@@ -1091,29 +1056,5 @@ describe("dispatchPlanStepNode — a plan of a conversation in an SSH workspace"
     await expect(dispatchPlanStepNode(ctx, "s1", signal)).rejects.toThrow(/database closed/)
     expect(executeAgentMock).not.toHaveBeenCalled()
     expect(calls[1]).toMatchObject({ status: "failed" })
-  })
-
-  it("dispatches a teammate in the remote folder, its context bound to it", async () => {
-    jest.mocked(getSession).mockResolvedValue(remoteRow as never)
-    storeStateMock = {
-      teams: { team1: { id: "team1", name: "T", teammateIds: ["tm1"], config: {} } },
-      teammates: { tm1: { id: "tm1", name: "Worker", role: "teammate", config: {} } },
-    }
-    createPlanTeammateRunContextMock.mockReturnValue({ runId: "r1", teamId: "team1" })
-    dispatchTeammateMock.mockResolvedValue({
-      text: "remote teammate",
-      teammateId: "tm1",
-      teammateName: "Worker",
-      channel: "sidecar",
-    })
-    const { ctx } = makeCtx(
-      step({ kind: "teammate_dispatch", params: { kind: "teammate_dispatch", teamId: "team1" } })
-    )
-    await expect(dispatchPlanStepNode(ctx, "s1", signal)).resolves.toMatchObject({
-      output: { text: "remote teammate" },
-    })
-    expect(createPlanTeammateRunContextMock).toHaveBeenCalledWith(
-      expect.objectContaining({ remoteWorkspace: BINDING })
-    )
   })
 })

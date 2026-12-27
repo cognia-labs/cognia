@@ -9,6 +9,7 @@
  */
 
 import type { DiagnosticCode, DiagnosticMeta } from "@cognia/diagnostics"
+import { RoutingNoCandidatesError } from "@cognia/provider-routing/provider-routing-engine"
 import {
   AgentCapabilityUnsatisfiedError,
   AgentHostUnavailableError,
@@ -22,7 +23,7 @@ import { ProviderResolutionError } from "@/lib/ai/provider-resolution-error"
 
 export interface ExecutionDiagnosis {
   code: DiagnosticCode
-  message: string
+  message?: string
   meta: DiagnosticMeta
 }
 
@@ -61,17 +62,28 @@ export function diagnoseExecutionError(err: unknown): ExecutionDiagnosis | null 
     return { code: "frozenModelBinding", message: err.message, meta: {} }
   }
   // Not the execution layer's own, but thrown at the same point — before any
-  // spend — and just as structured. Missing key, disabled provider and "none
-  // set up" all have one remedy, the provider settings, which is exactly what
-  // `providerMisconfigured` offers.
+  // spend — and just as structured. A model nobody chose is `modelRequired`.
+  // Missing key, disabled provider and "none set up" all have one remedy, the
+  // provider settings, which is exactly what `providerMisconfigured` offers.
   if (err instanceof ProviderResolutionError) {
     return {
-      code: "providerMisconfigured",
+      code: err.nextAction === "select_default_model" ? "modelRequired" : "providerMisconfigured",
       message: err.message,
       meta: {
         ...(err.providerId ? { providerId: err.providerId } : {}),
         ...(err.code ? { extra: { resolutionCode: err.code } } : {}),
       },
+    }
+  }
+  // No message: it is English and lists reason codes. The code's own localized
+  // text names the remedy, and a report keeps the alias and the reasons.
+  if (err instanceof RoutingNoCandidatesError) {
+    const rejected = err.rejected.map(({ reasonCode, count }) => `${reasonCode}: ${count}`)
+    // Something could serve it, and Auto would not bill a key for it.
+    const keepsPlan = err.rejected.some(({ reasonCode }) => reasonCode === "keeps-plan")
+    return {
+      code: keepsPlan ? "autoKeepsPlan" : "routingNoCandidates",
+      meta: { extra: { alias: err.alias, rejected: rejected.join(", ") } },
     }
   }
   return null

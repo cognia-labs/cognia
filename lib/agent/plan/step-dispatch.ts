@@ -11,8 +11,8 @@
  * (`lib/runtime/approval-bus`), `sub_workflow` (formal admission of the
  * published version the plan was approved against, `executeWorkflowVersion`),
  * `tool_call` (a single plugin-registered tool via `invokePluginTool`), and
- * `teammate_dispatch` (one teammate turn via the team subsystem's
- * `dispatchTeammate`, adapted through `createPlanTeammateRunContext`).
+ * `teammate_dispatch` (one task of a Squad's teammate,
+ * `lib/squads/squad/plan-teammate-step`).
  */
 
 import type {
@@ -21,7 +21,6 @@ import type {
   WorkflowRunRow,
 } from "@cognia/plugin-contract/types/workflow/visual"
 import type { PlanStep } from "@cognia/plugin-contract/types/agent/plan"
-import type { AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { PlanRunContext } from "./plan-run-context"
 import type { SessionSshWorkspaceBinding } from "@cognia/plugin-contract/types/execution-context"
 import { planStepPrompt } from "./steps"
@@ -215,6 +214,7 @@ async function runStepWork(
       const turn = async (turnSignal: AbortSignal) => {
         const { startToolExecutionRun, finishToolExecutionRun } =
           await import("@/lib/execution/acting-authority")
+        const { readCallerSession } = await import("@/lib/execution/run-tree")
         const entry = await startToolExecutionRun(runCtx.plan.sessionId, {
           parentRunId: `execution:plan:${runCtx.plan.id}`,
           title: step.title,
@@ -229,6 +229,7 @@ async function runStepWork(
           )
           const result = await executeAgent(history.messages[0].content, {
             executionIdentity: { runId: executionRunId },
+            calledFrom: (await readCallerSession(runCtx.callerRunId)) ?? null,
             toolsEnabled: true,
             ...(runCtx.characterId ? { characterId: runCtx.characterId } : {}),
             ...(remoteWorkspace ? { remoteWorkspace } : cwd ? { cwd } : {}),
@@ -244,7 +245,8 @@ async function runStepWork(
       // Every step of a run shares one directory, so `maxConcurrency > 1` puts
       // two tool-enabled agents in the same checkout. The slot serializes the
       // ones that write; steps with no directory take none and stay parallel.
-      const result = await runStepInSlot(runCtx, cwd, signal, turn)
+      const { slotKeyForPath } = await import("@/lib/execution/slot-key")
+      const result = await runStepInSlot(runCtx, slotKeyForPath(cwd), signal, turn)
       return { value: { text: result.text, channel: result.channel }, summary: result.text }
     }
 
@@ -497,60 +499,18 @@ async function runStepWork(
         throw nonRetryable("teammate_dispatch step requires params.teamId")
       }
       const { teamId, teammateId, spawnPrompt } = step.params
-      const { useAgentTeamStore } = await import("@/stores/squads/agent-team-store/store")
-      const state = useAgentTeamStore.getState()
-      const team = state.teams[teamId]
-      if (!team) {
-        // Team definitions persist across restart (Scheduler Phase D); a miss
-        // means the team was never created or was deleted.
-        throw nonRetryable(
-          `teammate_dispatch: team '${teamId}' is not loaded — create the team before dispatching to it`
+      const { runTeammateStep, squadSlotKey } =
+        await import("@/lib/squads/squad/plan-teammate-step")
+      const output = await runStepInSlot(runCtx, squadSlotKey(teamId), signal, (stepSignal) =>
+        runTeammateStep(
+          runCtx,
+          step,
+          { teamId, ...(teammateId ? { teammateId } : {}) },
+          spawnPrompt?.trim() || stepPrompt(step),
+          stepSignal
         )
-      }
-      let teammates: AgentTeammate[]
-      if (teammateId) {
-        const tm = state.teammates[teammateId]
-        if (!tm) throw nonRetryable(`teammate_dispatch: teammate '${teammateId}' not found`)
-        teammates = [tm]
-      } else {
-        teammates = (team.teammateIds ?? [])
-          .map((id) => state.teammates[id])
-          .filter((t): t is AgentTeammate => t !== undefined)
-      }
-      if (teammates.length === 0) {
-        throw nonRetryable(`teammate_dispatch: team '${teamId}' has no resolvable teammates`)
-      }
-      // A plan of a conversation in a lightweight SSH workspace dispatches its
-      // teammate in that folder, as its other steps run there.
-      const remoteWorkspace = await planRemoteWorkspace(runCtx)
-      const [{ createPlanTeammateRunContext }, { dispatchTeammate }] = await Promise.all([
-        import("./plan-teammate-context"),
-        import("@/lib/squads/teammate/dispatch-teammate"),
-      ])
-      const teamCtx = createPlanTeammateRunContext({
-        runId: runCtx.runId,
-        team,
-        teammates,
-        personalExecutionRunId: `execution:plan:${runCtx.plan.id}`,
-        ...(remoteWorkspace ? { remoteWorkspace } : {}),
-      })
-      const result = await dispatchTeammate(teamCtx, {
-        taskId: step.id,
-        prompt: spawnPrompt?.trim() || stepPrompt(step),
-        signal,
-        validateOutput: true,
-        recordToStore: false,
-      })
-      return {
-        value: {
-          text: result.text,
-          teammateId: result.teammateId,
-          teammateName: result.teammateName,
-          channel: result.channel,
-          usage: result.usage,
-        },
-        summary: result.text,
-      }
+      )
+      return { value: output, summary: output.text }
     }
 
     default: {
@@ -641,9 +601,10 @@ export async function dispatchPlanStepNode(
 }
 
 /**
- * Run a step's work holding the execution slot for its directory.
+ * Run a step's work holding the execution slot of what it works in: a
+ * directory, or a Squad.
  *
- * Without a directory there is nothing to exclude anyone from, so the work runs
+ * Without one there is nothing to exclude anyone from, so the work runs
  * directly — inventing a slot would queue steps that never conflict.
  *
  * The lease's signal is combined with the run's own: a paused or cancelled plan
@@ -651,16 +612,12 @@ export async function dispatchPlanStepNode(
  */
 async function runStepInSlot<T>(
   runCtx: PlanRunContext,
-  cwd: string | undefined,
+  slotKey: string | undefined,
   signal: AbortSignal,
   work: (signal: AbortSignal) => Promise<T>
 ): Promise<T> {
-  const [{ slotKeyForPath }, { combineAbortSignals, runWithExecutionLease }] = await Promise.all([
-    import("@/lib/execution/slot-key"),
-    import("@/lib/execution/admit"),
-  ])
-  const slotKey = slotKeyForPath(cwd)
   if (!slotKey) return work(signal)
+  const { combineAbortSignals, runWithExecutionLease } = await import("@/lib/execution/admit")
 
   return runWithExecutionLease(
     {

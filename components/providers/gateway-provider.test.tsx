@@ -2,6 +2,12 @@ import { render, act } from "@testing-library/react"
 import { GatewayProvider } from "./gateway-provider"
 import { notifySubscriptionChanged } from "@/lib/subscription/core/subscription-events"
 import { notifyGatewaySnapshotChanged } from "@/lib/gateway/snapshot-events"
+import { bumpProviderCatalogRevision } from "@cognia/provider-core/providers/catalog-revision"
+import { useRefusedSignInStore } from "@/stores/settings/refused-sign-in-store"
+import {
+  resetProviderRoutingRuntimeAdaptersForTesting,
+  setProviderRoutingRuntimeAdapters,
+} from "@cognia/provider-routing/runtime-adapters"
 
 const mockGetStatus = jest.fn()
 const mockGetConfig = jest.fn()
@@ -72,25 +78,18 @@ jest.mock("@/lib/db/provider-profiles", () => ({
   listTransportProfiles: jest.fn().mockResolvedValue([]),
 }))
 
-// Stubbed so the deps `overrides` the provider assembles can be inspected. The
-// stub engine's `selectProvider` returns undefined, which `resolveGatewayDecision`
-// maps to `[]` — the same answer the real engine gives for an unmatched alias.
+// Wrapped so the deps `overrides` the provider assembles can be inspected. The
+// publisher keeps the real dependencies.
 type EngineOverrides = { getInFlight: (id: string) => number }
 
 // Args are declared so `mock.calls[…][1]` is typed as the overrides object.
-const mockBuildEngine = jest.fn((_settings: unknown, _overrides?: EngineOverrides) => ({
-  selectProvider: () => undefined,
-}))
-/** Chat-plane in-flight, as the renderer's own store would report it. */
-const mockBuildDeps = jest.fn((_settings: unknown) => ({
-  getInFlight: (id: string) => (id === "openai" ? 2 : 0),
-}))
+const mockBuildEngine = jest.fn((_settings: unknown, _overrides?: EngineOverrides) => ({}))
 jest.mock("@cognia/provider-routing/build-preview-engine", () => ({
-  // Referenced lazily inside the arrows — a direct reference in the factory
+  ...jest.requireActual<object>("@cognia/provider-routing/build-preview-engine"),
+  // Referenced lazily inside the arrow — a direct reference in the factory
   // body would hit the hoisted-mock TDZ.
-  buildRoutingEngine: (settings: unknown, overrides?: EngineOverrides) =>
-    mockBuildEngine(settings, overrides),
-  buildRoutingEngineDeps: (settings: unknown) => mockBuildDeps(settings),
+  buildRoutingEngine: (settings: unknown, options?: { overrides?: EngineOverrides }) =>
+    mockBuildEngine(settings, options?.overrides),
 }))
 
 /** Drive the decide round-trip and hand back the deps overrides it built. */
@@ -124,7 +123,8 @@ const settingsState = {
       },
     ],
     routingConfig: { strategy: "least-busy", maxFallbackAttempts: 2 },
-    autoRouting: { dataPolicy: "local-only" },
+    autoRouting: { enabled: true, dataPolicy: { locality: "any" } } as Record<string, unknown>,
+    routingFallbackEnabled: true,
     routerFusion: undefined as { enabled: boolean; surfaces: Record<string, boolean> } | undefined,
   },
 }
@@ -156,7 +156,8 @@ describe("GatewayProvider", () => {
     // `decideWith` reads `mock.calls.at(-1)`, so a stale call from a previous
     // test would be read as this one's.
     mockBuildEngine.mockClear()
-    mockBuildDeps.mockClear()
+    resetProviderRoutingRuntimeAdaptersForTesting()
+    setProviderRoutingRuntimeAdapters({ getInFlight: (id) => (id === "openai" ? 2 : 0) })
     mockResolveDecision.mockClear()
     for (const k of Object.keys(handlers)) delete handlers[k]
     settingsState.settings.routingConfig.maxFallbackAttempts = 2
@@ -417,6 +418,47 @@ describe("GatewayProvider", () => {
     )
   })
 
+  it.each([
+    ["the data policy", { autoRouting: { enabled: true, excludedProviders: ["openai"] } }],
+    ["the default model", { defaultModel: "gpt-4o" }],
+    ["the fallback switch", { routingFallbackEnabled: false }],
+    ["difficulty routing", { difficultyRouting: { enabled: true, threshold: 0.4 } }],
+  ])("publishes again when %s changes", async (_name, change) => {
+    const original = settingsState.settings
+    const view = render(<GatewayProvider />)
+    await flushPublication()
+    mockPushSnapshot.mockClear()
+    settingsState.settings = { ...original, ...change } as typeof original
+    try {
+      view.rerender(<GatewayProvider />)
+      await flushPublication()
+      expect(mockPushSnapshot).toHaveBeenCalledTimes(1)
+    } finally {
+      settingsState.settings = original
+    }
+  })
+
+  it("publishes once for a burst of changes to the model lists", async () => {
+    render(<GatewayProvider />)
+    await flushPublication()
+    mockPushSnapshot.mockClear()
+    for (let i = 0; i < 5; i += 1) bumpProviderCatalogRevision()
+    await flushPublication()
+    expect(mockPushSnapshot).toHaveBeenCalledTimes(1)
+  })
+
+  it("publishes again when a sign-in was refused, or is good again", async () => {
+    render(<GatewayProvider />)
+    await flushPublication()
+    mockPushSnapshot.mockClear()
+    act(() => useRefusedSignInStore.getState().refuse("codex", "sign-in"))
+    await flushPublication()
+    expect(mockPushSnapshot).toHaveBeenCalledTimes(1)
+    act(() => useRefusedSignInStore.getState().forget("codex"))
+    await flushPublication()
+    expect(mockPushSnapshot).toHaveBeenCalledTimes(2)
+  })
+
   it("re-publishes at once when a Router + Fusion gateway switch changes", async () => {
     // Otherwise a lane the user just turned on would stay off at the gateway
     // until the next periodic push.
@@ -554,14 +596,13 @@ describe("GatewayProvider", () => {
     expect(overrides?.getInFlight("openai")).toBe(2)
   })
 
-  it("passes the live auto-routing data policy into the decision resolver", async () => {
+  it("decides under the settings that are live when the request comes", async () => {
     render(<GatewayProvider />)
     await decideWith({ requestId: "r-policy", model: "some-alias" })
     expect(mockResolveDecision).toHaveBeenCalledWith(
       expect.objectContaining({ requestId: "r-policy" }),
       expect.any(Object),
-      undefined,
-      "local-only"
+      settingsState.settings
     )
   })
 

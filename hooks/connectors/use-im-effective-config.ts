@@ -36,6 +36,7 @@
 
 import { useLiveQuery } from "dexie-react-hooks"
 
+import { useModelSelectionSettings } from "@/hooks/ai/use-model-settings"
 import { platformScopeOf } from "@/lib/chat/room/kind"
 import { resolveImEffectiveConfig } from "@/lib/connectors/effective-config"
 import { resolveBinding } from "@/lib/connectors/policy-resolve"
@@ -65,6 +66,7 @@ export function useImEffectiveConfig(
   input: UseImEffectiveConfigInput
 ): ImEffectiveConfig | undefined {
   const { adapterId, override } = input
+  const autoIsOff = useModelSelectionSettings().autoRouting?.enabled !== true
   return useLiveQuery<ImEffectiveConfig | undefined>(async () => {
     if (typeof window === "undefined" || !adapterId) return undefined
     const db = getDb()
@@ -93,9 +95,10 @@ export function useImEffectiveConfig(
         modeSource: binding.modeSource,
       },
       session,
+      autoIsOff,
       ...(scope ? { scope } : {}),
     })
     // `override` is depended on by identity: Dexie hands back a fresh object on
     // every write, so a re-resolve is exactly what a changed row should cause.
-  }, [adapterId, override])
+  }, [adapterId, override, autoIsOff])
 }

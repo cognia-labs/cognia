@@ -75,12 +75,9 @@ jest.mock("@/lib/policy/action-review/chat-tool-channel", () => ({
   recordChatToolApprovalDecision: jest.fn(),
 }))
 jest.mock("@/lib/usage/compaction-metrics", () => ({ pendingRecoveryPhase: jest.fn(() => 2) }))
-const resolveProviderAttemptOptions = jest.fn(async () => ({ concurrentLimit: 3 }))
-const applyProviderAttemptLimits = jest.fn(() => ({}))
-jest.mock("@/lib/ai/providers/provider-attempt-options", () => ({
-  resolveProviderAttemptOptions: (...args: unknown[]) =>
-    resolveProviderAttemptOptions(...(args as [])),
-  applyProviderAttemptLimits: (...args: unknown[]) => applyProviderAttemptLimits(...(args as [])),
+const prepareRoutedAttempt = jest.fn(async () => ({ provider: "next" }))
+jest.mock("@/lib/ai/routing/prepare-attempt", () => ({
+  prepareRoutedAttempt: (...args: unknown[]) => prepareRoutedAttempt(...(args as [])),
 }))
 const applySdkSubagentBridge = jest.fn()
 jest.mock("@/lib/chat/sdk-subagent-bridge", () => ({
@@ -155,7 +152,13 @@ it("routes admission through the broker, the lease helper and the slot key", asy
   expect(finishToolExecutionRun).toHaveBeenCalledWith("member-run", false)
   expect(deps.execution.isAtCapacity("ai-turn", "room-1")).toBe(true)
   expect(isAtCapacity).toHaveBeenCalledWith("ai-turn", "room-1")
-  const request = { kind: "team", label: "l", sessionId: "room-1", exempt: true } as const
+  const request = {
+    kind: "team",
+    label: "l",
+    sessionId: "room-1",
+    memberSessionId: "member",
+    exempt: true,
+  } as const
   await expect(deps.execution.runWithExecutionLease(request, async () => "ran")).resolves.toBe(
     "ran"
   )
@@ -210,40 +213,12 @@ describe("Host source authority binding (real Dexie)", () => {
   })
 })
 
-it("loads the provider attempt options and the subagent bridge lazily", async () => {
+it("prepares a member's fallback with the shared resolver and loads the subagent bridge lazily", async () => {
   const deps = createProductionRoomDeps()
-  await expect(deps.ai.resolveProviderAttemptOptions("openai", {} as never)).resolves.toEqual({
-    concurrentLimit: 3,
-  })
+  await expect(deps.ai.prepareRoutedAttempt({} as never)).resolves.toEqual({ provider: "next" })
   deps.ai.applySdkSubagentBridge({ type: "assistant" } as never, "room-1")
   await new Promise((resolve) => setTimeout(resolve, 0))
   expect(applySdkSubagentBridge).toHaveBeenCalledWith({ type: "assistant" }, "room-1")
-})
-
-it("passes the Room fallback model and previous output cap to runtime limit resolution", async () => {
-  const deps = createProductionRoomDeps()
-  const settings = {} as never
-  const previous = {
-    modelParams: { maxOutputTokens: 256 },
-    compaction: { enabled: true, contextWindow: 200000 },
-  } as never
-  await deps.ai.resolveProviderAttemptOptions("example:api", settings, "selected-model", previous)
-  expect(resolveProviderAttemptOptions).toHaveBeenCalledWith(
-    "example:api",
-    settings,
-    undefined,
-    false,
-    "selected-model"
-  )
-  expect(applyProviderAttemptLimits).toHaveBeenCalledWith(
-    expect.objectContaining({
-      provider: "example:api",
-      model: "selected-model",
-      compaction: { enabled: true, contextWindow: 200000 },
-    }),
-    settings,
-    256
-  )
 })
 
 it("never lets a bridge failure escape the room loop", async () => {

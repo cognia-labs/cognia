@@ -17,13 +17,14 @@
  * `jsonSchema` param is a shape HINT only. `ai.classify` / `ai.extract`
  * delegate here and inherit the contract.
  *
- * Explicit mode keeps a deliberate echo-stub when credentials are missing (so
- * half-configured workflows still run end-to-end); routed mode has NO stub — a
+ * Explicit mode keeps a deliberate echo-stub when no key is configured (so
+ * half-configured workflows still run end-to-end), but fails when the key bound
+ * to the step is not on this machine; routed mode has NO stub — a
  * missing route or missing keys is a hard, descriptive error. The stub never
  * enforces the schema (there is no model to auto-fix).
  */
 
-import { resolveNodeApiKey } from "../shared/executor-support"
+import { llmRequestUrl } from "@/lib/ai/llm-request-url"
 import { budgetedLlmClient } from "@/lib/execution/run-budget-rail"
 import { workflowExecutionRunId } from "@/lib/execution/workflow-bridge"
 import type { HostStepUsage, StepUsageTokens } from "@/lib/workflow/runs/step-cost"
@@ -34,6 +35,7 @@ import type {
 import type { ApiFlavor } from "@cognia/provider-types/provider"
 import { LOCAL_PROVIDER_NAMES } from "@cognia/provider-types/local-provider"
 import type { PiiGateMode } from "./pii-gate"
+import { AI_KEY_SLOT, requireStepKey, siteBoundFetch } from "@/lib/workflow/credentials/step-key"
 import { guardWorkflowEgress } from "@/lib/workflow/runtime/egress-guard"
 import { buildJsonInstruction, parseStructured } from "./structured"
 import { runStructuredTurn, type SchemaViolationMode } from "./structured-turn"
@@ -346,8 +348,20 @@ export async function executeAiPrompt(ctx: StepExecutionContext): Promise<StepEx
   }
 
   // ── explicit mode (direct credentials + streaming + usage reporting) ─────
-  const apiKey = await resolveNodeApiKey(ctx, params.apiKey)
   const provider = params.provider?.trim() || undefined
+  let baseURL = params.baseURL || undefined
+  let apiKey = params.apiKey || undefined
+  let keyFetch: typeof globalThis.fetch | undefined
+  // A step that is bound to a key never falls back to the stub: the run would
+  // succeed with made-up text on every machine that lacks the key.
+  if (!apiKey && provider && model && ctx.credentialRefs?.[AI_KEY_SLOT]) {
+    const url = llmRequestUrl({ provider, model, baseURL })
+    apiKey = await requireStepKey(ctx, AI_KEY_SLOT, url)
+    if (url) {
+      baseURL = url
+      keyFetch = siteBoundFetch(url)
+    }
+  }
   // A node's provider is free text: a local server answers without a key.
   const keylessLocal = Boolean(
     provider && (LOCAL_PROVIDER_NAMES as readonly string[]).includes(provider.toLowerCase())
@@ -385,10 +399,11 @@ export async function executeAiPrompt(ctx: StepExecutionContext): Promise<StepEx
     provider: provider as Parameters<typeof createLlmClient>[0]["provider"],
     model,
     ...(apiKey ? { apiKey } : {}),
-    baseURL: params.baseURL,
+    baseURL,
     apiFlavor: params.apiFlavor,
     headers: params.headers,
     defaultTemperature: params.temperature,
+    ...(keyFetch ? { fetch: keyFetch } : {}),
   })
   // Router + Fusion reserves and settles each call — the auto-fix retry
   // included — when the `agentsWorkflows` switch is on (ADR-0188). Off, the default, `ledgerUtilityCalls` returns `built` itself.

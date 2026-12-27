@@ -1,49 +1,42 @@
 /**
  * Routed execution path for `ai.prompt` (`mode: "routed"`).
  *
- * Instead of a hardcoded provider+model+apiKey, the node consults the
- * ADR-0043 provider-routing engine (model-alias mappings, strategy, health /
- * circuit / budget signals) and walks the mapping's fallback chain on
- * failure. Every attempt feeds `recordProviderOutcome` so workflow traffic
- * trains the same health metrics, rate window, and daily-cost rollup the
- * chat path uses.
+ * Instead of a hardcoded provider+model+apiKey, the node asks the ADR-0043
+ * provider-routing engine for its candidates and lets the shared attempt runner
+ * (`lib/ai/routing/run-attempts.ts`) walk them: the same switch, retry rules,
+ * data policy and provider telemetry as every other routed surface.
  *
  * All collaborators are injectable for tests; `defaultRoutedPromptDeps()`
- * wires the production singletons lazily so headless runs (no hydrated
- * stores) degrade to priority-order routing instead of crashing.
+ * wires the production ones lazily.
  *
  * Every attempt is ledgered (ADR-0188): the production `makeClient` wraps
  * each candidate's client with `ledgerUtilityCalls`, so each attempt — the
  * primary and every fallback — is its own reservation, sent with no hidden SDK
  * retries and settled from its own usage. The caller names the surface (e.g.
  * `agentsWorkflows` for a workflow node or Agent feature). Off — the default —
- * the client is returned as it
- * was built. A candidate the ledger refuses (its data class, its budget) is
- * skipped like one with no credentials: nothing was sent, and it says nothing
- * about the provider's health.
+ * the client is returned as it was built. A candidate the ledger refuses for
+ * itself (its data class, its price) is passed over like one with no key; a
+ * spent budget ends the prompt.
  */
 
 import type { StepUsageTokens } from "@/lib/workflow/runs/step-cost"
 import type { LlmClient, LlmConfig } from "@/lib/twin/distill/llm"
-import type { ModelMappingEntry } from "@cognia/provider-types/model-mapping"
-import type { ProviderOutcome } from "@/lib/claude/provider-telemetry"
-import type { CircuitBreakerStateValue } from "@cognia/provider-types/circuit-breaker"
-import type { ApiFlavor } from "@cognia/provider-types/provider"
-import type { RoutingPlan, RoutingSurface } from "@cognia/provider-types/auto-router"
-import { RoutingAttemptController } from "@cognia/provider-routing/routing-attempt-controller"
+import type { CostTokens } from "@/lib/usage/pricing"
+import { RoutingNoCandidatesError } from "@cognia/provider-routing/provider-routing-engine"
+import type { RoutingAttemptPolicy } from "@cognia/provider-routing/routing-attempt-controller"
+import type {
+  RouteCandidate,
+  RoutingPlan,
+  RoutingSurface,
+} from "@cognia/provider-types/auto-router"
 import type { RouterFusionSurface } from "@cognia/router-fusion/settings/switches"
-import { isRefusal, type RouterFusionRefusalError } from "@/lib/router-fusion/gate/faults"
 import type { UtilityRunOrigin } from "@/lib/router-fusion/gate/utility-ledger"
 import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
+import { ProviderResolutionError } from "@/lib/ai/provider-resolution-error"
+import { runRoutedAttempts } from "@/lib/ai/routing/run-attempts"
 import { budgetedLlmClient } from "@/lib/execution/run-budget-rail"
-import { RunBudgetError } from "@/lib/execution/run-ledger"
 
-export interface ResolvedCreds {
-  protocol: LlmConfig["provider"]
-  apiKey?: string
-  baseURL?: string
-  apiFlavor?: ApiFlavor
-}
+type Deployment = Pick<RouteCandidate, "providerId" | "modelId">
 
 export type RoutingSelection = RoutingPlan
 
@@ -54,24 +47,16 @@ export interface RoutedPromptDeps {
     promptText: string
     estimatedInputTokens?: number
   }) => Promise<RoutingSelection | null>
-  /** Resolve credentials for one provider; null when unusable (no config). */
-  resolveCreds: (providerId: string) => Promise<ResolvedCreds | null>
+  /** Null when the provider has no key here, or only the sidecar speaks its protocol. */
+  resolveConfig: (deployment: Deployment) => LlmConfig | null
   /**
    * Build the client for one attempt. `deployment` is the app's own provider
-   * id and model (the config carries only the SDK protocol), which is what the
-   * ledger prices and polices.
+   * id and model, which is what the ledger prices and polices.
    */
-  makeClient: (config: LlmConfig, deployment: { providerId: string; modelId: string }) => LlmClient
-  recordOutcome: (outcome: ProviderOutcome) => void
-  getCircuitBreakerState: (providerId: string) => CircuitBreakerStateValue
-  estimateCostUsd: (input: {
-    providerId: string
-    modelId: string
-    inputTokens: number
-    outputTokens: number
-  }) => Promise<number | undefined>
-  now: () => number
-  maxFallbackAttempts?: number
+  makeClient: (config: LlmConfig, deployment: Deployment) => LlmClient
+  /** `undefined` when the model has no known price. */
+  estimateCostUsd: (deployment: Deployment, usage: CostTokens) => number | undefined
+  policy: (plan: RoutingPlan) => RoutingAttemptPolicy
 }
 
 export interface RoutedPromptInput {
@@ -159,21 +144,15 @@ export async function defaultRoutedPromptDeps(
       import("@/lib/router-fusion/gate/utility-ledger"),
     ])
   const settings = await getSettings()
-  const engine = buildRoutingEngine(settings)
-  const { resolveFeatureProvider, createProviderSettingsSnapshot } =
-    await import("@/lib/ai/provider-consumption")
-  const snapshot = createProviderSettingsSnapshot({
-    defaultProvider: settings.defaultProvider,
-    providerSettings: settings.providerSettings as Parameters<
-      typeof createProviderSettingsSnapshot
-    >[0]["providerSettings"],
-    customProviders: settings.customProviders as Parameters<
-      typeof createProviderSettingsSnapshot
-    >[0]["customProviders"],
+  const { credentialState } = await import("@/lib/ai/routing/provider-credential")
+  // This node calls its models itself, with a key, and never through Claude Code.
+  const engine = buildRoutingEngine(settings, {
+    overrides: { getCredential: (id) => credentialState(settings, id, { engine: "ai-sdk" }) },
   })
-  const { recordProviderOutcome } = await import("@/lib/claude/provider-telemetry")
-  const { useCircuitBreakerStore } = await import("@/stores/settings/circuit-breaker-store")
-  const { estimateCallCostUsd } = await import("@cognia/provider-core/providers/model-pricing")
+  const { resolveDeploymentLlmConfig } = await import("@/lib/ai/renderer-llm-client")
+  const { costFromTokensUsd, resolveModelPricingUsd } = await import("@/lib/usage/pricing")
+  const { routingAttemptPolicy } = await import("@/lib/ai/routing/attempt-policy")
+  const { routingPolicy } = await import("@/lib/ai/routing/routing-policy")
 
   return {
     selectRoute: async ({ modelAlias, promptText, estimatedInputTokens }) => {
@@ -191,50 +170,20 @@ export async function defaultRoutedPromptDeps(
             toolCount: 0,
             messageCount: 1,
           },
-          candidateAliases: settings.autoRouting?.candidateAliases,
-          thresholds: settings.autoRouting?.thresholds,
-          strategy: settings.routingConfig?.strategy,
-          dataPolicy: settings.autoRouting?.dataPolicy,
-          shadowMode: settings.autoRouting?.shadowMode,
+          ...routingPolicy(settings),
         })
-      } catch {
-        // RoutingNoCandidatesError: alias matched but every deployment is
-        // unavailable — same "no route" outcome for the workflow node.
+      } catch (error) {
+        // Nothing may serve it now, and the error says why.
+        if (error instanceof RoutingNoCandidatesError) {
+          throw nonRetryable(`ai.prompt (routed): ${error.message}`)
+        }
         return null
       }
       if (!result) return null
       return result
     },
-    resolveCreds: async (providerId) => {
-      const resolution = resolveFeatureProvider(
-        {
-          featureId: "workflow-ai-prompt",
-          routeProfile: "general-text",
-          selectionMode: "explicit-provider",
-          providerId,
-          fallbackMode: "none",
-        },
-        snapshot
-      )
-      if (resolution.kind !== "resolved") return null
-      // Plugin-contributed protocol ids execute only in the sidecar's
-      // declarative adapter — the workflow node's renderer client can't run
-      // them, so treat the route as creds-unresolved (next candidate tries).
-      if (
-        !["anthropic", "openai", "azure", "google", "mistral", "cohere"].includes(
-          resolution.protocol
-        )
-      ) {
-        return null
-      }
-      return {
-        protocol: resolution.protocol as
-          "anthropic" | "openai" | "azure" | "google" | "mistral" | "cohere",
-        apiKey: resolution.apiKey,
-        baseURL: resolution.baseURL,
-        apiFlavor: resolution.apiFlavor,
-      }
-    },
+    resolveConfig: ({ providerId, modelId }) =>
+      resolveDeploymentLlmConfig(settings, providerId, modelId, "workflow-ai-prompt"),
     // One ledgered client per attempt: each attempt is its own reservation.
     // `settings` is the row this function just read, on either host.
     makeClient: (config, deployment) => {
@@ -254,18 +203,11 @@ export async function defaultRoutedPromptDeps(
         }
       )
     },
-    recordOutcome: recordProviderOutcome,
-    getCircuitBreakerState: (id) => useCircuitBreakerStore.getState().getState(id),
-    estimateCostUsd: async (input) =>
-      estimateCallCostUsd({
-        ...input,
-        settings: {
-          providerSettings: settings.providerSettings,
-          customProviders: settings.customProviders,
-        },
-      }),
-    now: () => Date.now(),
-    maxFallbackAttempts: settings.routingConfig?.maxFallbackAttempts ?? 3,
+    estimateCostUsd: ({ providerId, modelId }, usage) => {
+      const pricing = resolveModelPricingUsd(providerId, modelId, { settings })
+      return pricing ? costFromTokensUsd(usage, pricing) : undefined
+    },
+    policy: (plan) => routingAttemptPolicy({ settings, plan, engine: "ai-sdk" }),
   }
 }
 
@@ -294,151 +236,117 @@ export async function runRoutedPrompt(
     )
   }
 
-  const chain: ModelMappingEntry[] = route.orderedCandidates
-  const controller = new RoutingAttemptController(route, deps.maxFallbackAttempts ?? 3, deps.now)
   const skipped: string[] = []
   const errors: string[] = []
-  const refusals: Array<RouterFusionRefusalError | RunBudgetError> = []
   let attempts = 0
-  let entry = controller.begin()
-  while (entry) {
-    input.signal?.throwIfAborted()
-    if (deps.getCircuitBreakerState(entry.providerId) === "open") {
-      skipped.push(`${entry.providerId} (circuit open)`)
-      entry = controller.failAndAdvance()
-      continue
-    }
-    const creds = await deps.resolveCreds(entry.providerId)
-    input.signal?.throwIfAborted()
-    if (!creds) {
-      skipped.push(`${entry.providerId} (no credentials)`)
-      entry = controller.failAndAdvance()
-      continue
-    }
-    attempts++
-    const started = deps.now()
-    let client: LlmClient
-    let completion: string
-    try {
-      client = deps.makeClient(
-        {
-          provider: creds.protocol,
-          model: entry.modelId,
-          apiKey: creds.apiKey ?? "",
-          baseURL: creds.baseURL,
-          apiFlavor: creds.apiFlavor,
-          defaultTemperature: input.temperature,
-        },
-        { providerId: entry.providerId, modelId: entry.modelId }
-      )
-      completion = await complete(client, input, () => controller.commit())
-    } catch (err) {
-      if (input.signal?.aborted) throw input.signal.reason ?? err
-      // The run tree's ledger: a spent budget or a passed deadline ends the
-      // step for every candidate; an unpriced model leaves the next one to try.
-      if (err instanceof RunBudgetError) {
-        if (err.reason !== "pricing_unknown") throw err
-        attempts--
-        refusals.push(err)
-        skipped.push(`${entry.providerId} (no price under the run's USD budget)`)
-        entry = controller.failAndAdvance()
-        continue
-      }
-      if (isRefusal(err)) {
-        // The ledger refused before anything was sent: not an attempt, and not
-        // a provider failure the health metrics should learn from.
-        attempts--
-        refusals.push(err)
-        skipped.push(`${entry.providerId} (refused by Router + Fusion: ${err.code})`)
-        entry = controller.failAndAdvance()
-        continue
-      }
-      const message = err instanceof Error ? err.message : String(err)
-      deps.recordOutcome({
-        providerId: entry.providerId,
-        ok: false,
-        latencyMs: deps.now() - started,
-        modelId: entry.modelId,
-        errorMessage: message,
-      })
-      errors.push(`${entry.providerId}:${entry.modelId} → ${message}`)
-      const next = controller.failAndAdvance()
-      if (next) {
-        input.log("warn", `ai.prompt (routed): ${entry.providerId} failed, trying next provider`)
-      }
-      entry = next
-      continue
-    }
-
-    // The provider has answered. Local pricing and diagnostics cannot reopen
-    // the candidate walk or turn a successful provider into a failed one.
-    controller.complete()
-    const latencyMs = deps.now() - started
-    const usage = client.getUsageSnapshot?.() ?? {
-      inputTokens: 0,
-      outputTokens: 0,
-      totalTokens: 0,
-    }
-    const booked = client.getLedgerBookedUsage?.()
-    let costUsd: number | undefined
-    try {
-      costUsd = await deps.estimateCostUsd({
-        providerId: entry.providerId,
-        modelId: entry.modelId,
-        inputTokens: usage.inputTokens,
-        outputTokens: usage.outputTokens,
-      })
-    } catch {
-      console.warn("ai.prompt: pricing unavailable for the completed request")
-    }
-    try {
-      deps.recordOutcome({
-        providerId: entry.providerId,
-        ok: true,
-        latencyMs,
-        modelId: entry.modelId,
-        tokensUsed: usage.totalTokens,
-        estimatedCostUsd: costUsd,
-      })
-      if (skipped.length > 0) {
-        input.log("warn", `ai.prompt (routed): skipped ${skipped.join(", ")}`)
-      }
-    } catch {
-      console.warn("ai.prompt: failed to report the completed request")
-    }
-    return {
-      provider: entry.providerId,
-      model: entry.modelId,
-      completion,
-      usage,
-      costUsd,
-      ...(booked &&
-      booked.totalTokens + (booked.cacheReadTokens ?? 0) + (booked.cacheCreationTokens ?? 0) > 0
-        ? { ledgerBookedUsage: booked }
-        : {}),
-      attempts,
-      routingReason: route.reasonCodes.join(", "),
+  const reportSkipped = () => {
+    if (skipped.length > 0) {
+      input.log("warn", `ai.prompt (routed): skipped ${skipped.join(", ")}`)
     }
   }
 
-  if (skipped.length > 0) {
-    input.log("warn", `ai.prompt (routed): skipped ${skipped.join(", ")}`)
-  }
-  if (attempts === 0 && refusals.length > 0) {
-    // Every candidate that could run was refused: the refusal is the answer,
-    // and retrying the step would be refused again.
-    const [refusal] = refusals
-    ;(refusal as Error & { retryable?: boolean }).retryable = false
-    throw refusal
-  }
-  if (attempts === 0) {
+  let answered: Omit<RoutedPromptOutput, "attempts" | "routingReason"> & { cost: CostTokens }
+  try {
+    answered = await runRoutedAttempts({
+      plan: route,
+      policy: deps.policy(route),
+      signal: input.signal,
+      record: {
+        surface: "workflow",
+        attemptKey: `ai-prompt:${globalThis.crypto.randomUUID()}`,
+        usageOf: ({ cost }) => cost,
+      },
+      onFailure: ({ providerId, modelId }, failure) => {
+        if (failure.kind === "provider") {
+          attempts += 1
+          errors.push(`${providerId}:${modelId} → ${failure.message}`)
+          input.log("warn", `ai.prompt (routed): ${providerId} failed: ${failure.message}`)
+        } else if (failure.kind === "unsent") {
+          skipped.push(`${providerId} (${failure.message})`)
+        }
+      },
+      attempt: async ({ providerId, modelId }, { commit, signsInWith }) => {
+        input.signal?.throwIfAborted()
+        const deployment = { providerId, modelId }
+        const config = deps.resolveConfig(deployment)
+        if (!config) {
+          throw new ProviderResolutionError({
+            providerId,
+            code: "missing_credential",
+            nextAction: "add_api_key",
+            reason: "no usable credentials",
+          })
+        }
+        signsInWith({ key: config.apiKey })
+        const client = deps.makeClient(
+          {
+            ...config,
+            defaultTemperature: input.temperature ?? route.parameterDefaults?.temperature,
+            defaultMaxTokens: route.parameterDefaults?.maxTokens,
+          },
+          deployment
+        )
+        const completion = await complete(client, input, () => commit("text-delta"))
+        const usage = client.getUsageSnapshot?.() ?? {
+          inputTokens: 0,
+          outputTokens: 0,
+          totalTokens: 0,
+        }
+        const booked = client.getLedgerBookedUsage?.()
+        return {
+          provider: providerId,
+          model: modelId,
+          completion,
+          usage,
+          cost: {
+            inputTokens: usage.inputTokens,
+            outputTokens: usage.outputTokens,
+            cacheReadInputTokens: usage.cacheReadTokens ?? 0,
+            cacheCreationInputTokens: usage.cacheCreationTokens ?? 0,
+          },
+          ...(booked &&
+          booked.totalTokens + (booked.cacheReadTokens ?? 0) + (booked.cacheCreationTokens ?? 0) > 0
+            ? { ledgerBookedUsage: booked }
+            : {}),
+        }
+      },
+    })
+  } catch (error) {
+    if (input.signal?.aborted) throw input.signal.reason ?? error
+    reportSkipped()
+    if (errors.length > 0) {
+      throw new Error(`ai.prompt (routed): all providers failed.\n${errors.join("\n")}`, {
+        cause: error,
+      })
+    }
+    // Nothing was sent. Asking again gets the same answer.
+    if (!(error instanceof ProviderResolutionError)) {
+      throw Object.assign(error instanceof Error ? error : new Error(String(error)), {
+        retryable: false,
+      })
+    }
     throw nonRetryable(
       `ai.prompt (routed): no usable provider in the chain ` +
-        `[${chain.map((candidate) => candidate.providerId).join(" → ")}]. ` +
+        `[${route.orderedCandidates.map((candidate) => candidate.providerId).join(" → ")}]. ` +
         `Configure API keys in Settings → Providers.`
     )
   }
-  throw new Error(`ai.prompt (routed): all providers failed.\n${errors.join("\n")}`)
+
+  const { cost, ...reply } = answered
+  // The provider has answered. Local pricing and diagnostics cannot undo that.
+  let costUsd: number | undefined
+  try {
+    costUsd = deps.estimateCostUsd({ providerId: reply.provider, modelId: reply.model }, cost)
+    reportSkipped()
+  } catch {
+    console.warn("ai.prompt: failed to report the completed request")
+  }
+  return {
+    ...reply,
+    costUsd,
+    attempts: attempts + 1,
+    routingReason: route.reasonCodes.join(", "),
+  }
 }
 
 /** Stream when both sides support it; fall back to one-shot complete(). */
