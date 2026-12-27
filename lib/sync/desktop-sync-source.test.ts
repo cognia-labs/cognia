@@ -11,6 +11,7 @@ import {
   SYNC_TABLE_SOURCES,
 } from "@/lib/data-governance/table-catalog"
 import { getDb } from "@/lib/db/schema"
+import { DELTA_PAGE_ROWS } from "./delta"
 import type { SyncableTable } from "./types"
 import { invoke as tauriInvoke } from "@tauri-apps/api/core"
 import { listen as tauriListen } from "@tauri-apps/api/event"
@@ -2611,6 +2612,56 @@ describe("the Bot control plane projections", () => {
 
     expect(delta.rows.map((row) => (row as { id: string }).id)).toEqual(["bdl_1"])
   })
+
+  it.each([
+    {
+      table: "botEventDeliveries" as const,
+      row: (id: string, updatedAt: number): unknown => delivery({ id, dedupKey: id, updatedAt }),
+    },
+    {
+      table: "executionRunBindings" as const,
+      row: (id: string, updatedAt: number): unknown => ({ id, runId: id, updatedAt }),
+    },
+  ])(
+    "reads only the page it sends of $table, and no row when nothing changed (P07)",
+    async ({ table, row }) => {
+      const store = getDb().table(table)
+      await store.clear()
+      const total = DELTA_PAGE_ROWS * 3
+      // Ten rows share the instant the first page would be cut in.
+      const changedAt = (i: number) =>
+        Math.abs(i - DELTA_PAGE_ROWS) <= 5 ? DELTA_PAGE_ROWS : i + 1
+      await store.bulkPut(
+        Array.from({ length: total }, (_, i) => row(`r${String(i).padStart(5, "0")}`, changedAt(i)))
+      )
+      let read = 0
+      const count = (value: unknown) => {
+        read++
+        return value
+      }
+      store.hook("reading", count)
+      try {
+        const seen: string[] = []
+        let since = 0
+        for (let more = true; more;) {
+          read = 0
+          const delta = await readDexieDelta(table, since)
+          expect(read).toBeLessThanOrEqual(DELTA_PAGE_ROWS + 1)
+          seen.push(...delta.rows.map((sent) => (sent as { id: string }).id))
+          since = delta.next_since
+          more = delta.has_more === true
+        }
+        expect(seen).toHaveLength(total)
+        expect(new Set(seen).size).toBe(total)
+        read = 0
+        expect((await readDexieDelta(table, since)).rows).toEqual([])
+        expect(read).toBe(0)
+      } finally {
+        store.hook("reading").unsubscribe(count)
+        await store.clear()
+      }
+    }
+  )
 })
 
 it("handles rejected native unregister promises during source teardown", async () => {

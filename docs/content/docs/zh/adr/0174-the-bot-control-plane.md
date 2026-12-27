@@ -146,7 +146,7 @@ IM `/automation pause|resume|cancel|status` 控制当前 conversation 的独立 
 这些记在这里，而不是留给下一个人去发现。
 
 1. **companion 无法回答 Bot 审批。** `executionRunInterrupts` 不在 `COMPANION_SYNC_PROTOCOL_TABLE_NAMES` 里，在 `lib/sync/` 和 `companion_api/` 中也零引用。唯一渲染 `bot_approval` 中断的界面是桌面的注意力面板。手机可以武装触发器、启动运行、重放死信，但不能审批。
-2. **`botEventDeliveries` 没有 `updatedAt` 索引。** 其他每一张被状态投影的表都有。加索引意味着每个现存数据库都要重置，仅为镜像增加索引不值得付出重置成本，所以跨端读取是按 `receivedAt` 开窗的有界扫描加内存过滤。它是整个同步集里最贵的一次读。
+2. **已于 2026-12-27 解决：`botEventDeliveries` 曾经没有 `updatedAt` 索引**，每次跨端拉取都要扫描整张表，没有任何变化时也一样。表结构版本 294 增加了该索引。增加索引本来就不需要此处曾写的数据库重置。
 3. **`bots:read` 与 `bots:execute` 按决定仍未实现。** 每个 `ctx.bots` 方法都门控在 `agent:control` 上；这两个更细的权限仍只在 `types/plugin/plugin.ts` 出现一次，全树再无第二处。日后引入这套词表是增量式的：catalog 的 `requiredPermissions` 增长，`agent:control` 再被接受一个小版本。
 4. **WeCom 与 DingTalk 有一条未建的第二传输。** 两个平台都提供 HTTP 回调，这里只实现了它们的 gateway 路径。`SINGLE_TRANSPORT_PLATFORMS` 把这记为 `unbuilt` 而不是平台限制，因为它是一个有明确实现路径的 backlog 项，而且 WeCom 的方案已经为 WeChat OA 实现过了。
 

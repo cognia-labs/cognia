@@ -449,7 +449,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 293
+export const CURRENT_SCHEMA_VERSION = 294
 
 /** Multi-entry index for a manifest containing several frozen prompt variants. */
 export function promptEvidenceKeys(manifest: EvalExperimentRow["manifest"]): string[] {
@@ -1246,8 +1246,9 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   hostStateActions:
     "&[hostGeneration+actionId], channel, hostSeq, outcome, dispatchState, broadcastState, summaryState, asideContextRetirement.clearedAt, createdAt, updatedAt",
   accountSyncOutbox: "&[table+rowId], table, state",
+  // v294: paired devices follow the work by when it last changed.
   botEventDeliveries:
-    "&id, &dedupKey, eventId, installationId, triggerId, status, [status+nextAttemptAt], [status+receivedAt], [installationId+status], [installationId+receivedAt], [installationId+status+receivedAt], concurrencyKey, correlation, runId, leaseExpiresAt, receivedAt, settledAt",
+    "&id, &dedupKey, eventId, installationId, triggerId, status, [status+nextAttemptAt], [status+receivedAt], [installationId+status], [installationId+receivedAt], [installationId+status+receivedAt], concurrencyKey, correlation, runId, leaseExpiresAt, receivedAt, settledAt, updatedAt",
   notifications:
     "&id, createdAt, updatedAt, source, level, readState, dedupeKey, groupKey, correlationId, snoozedUntil, expiresAt, logicalKey, scopeKey, [readState+createdAt], [source+createdAt]",
   gatewayRequestLog: "&id, at, status, model, keyId, sessionId, [keyId+at], [sessionId+at]",
@@ -1347,6 +1348,8 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   // v293: what an open workflow editor holds and has not saved. See
   // `lib/workflow/editor/unsaved-edits.ts`.
   workflowUnsavedEdits: "&workflowId, updatedAt",
+  // v294: read by its last change, as `botEventDeliveries` above. Never pruned.
+  executionRunBindings: `${SCHEMA_V240.executionRunBindings}, updatedAt`,
 }
 
 // Encryption, clock allocation and capture all await work before issuing a

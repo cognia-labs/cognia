@@ -108,6 +108,34 @@ it("keeps hook reads inside each write and queues independent reads behind it", 
   }
 })
 
+it("v294 finds what changed since a cursor without reading the rest", async () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(294)
+  const name = "changed-since-indexes-v294"
+  const previous = new Dexie(name)
+  const without = (table: string) => CURRENT_SCHEMA[table]!.replace(", updatedAt", "")
+  previous.version(293).stores({
+    ...CURRENT_SCHEMA,
+    botEventDeliveries: without("botEventDeliveries"),
+    executionRunBindings: without("executionRunBindings"),
+  })
+  await previous.open()
+  for (const table of ["botEventDeliveries", "executionRunBindings"])
+    await previous.table(table).bulkPut([
+      { id: "old", dedupKey: "old", updatedAt: 10 },
+      { id: "new", dedupKey: "new", updatedAt: 20 },
+    ])
+  previous.close()
+  const current = new CogniaDB(name)
+  try {
+    await current.open()
+    for (const table of ["botEventDeliveries", "executionRunBindings"])
+      expect(await current.table(table).where("updatedAt").above(10).primaryKeys()).toEqual(["new"])
+  } finally {
+    current.close()
+    await Dexie.delete(name)
+  }
+})
+
 it("v293 keeps one copy of unsaved edits per workflow", () => {
   expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(293)
   expect(CURRENT_SCHEMA.workflowUnsavedEdits).toBe("&workflowId, updatedAt")

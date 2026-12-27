@@ -343,11 +343,10 @@ These are recorded here rather than left for the next person to discover.
    `lib/sync/` or `companion_api/`. The only surface that renders a
    `bot_approval` interrupt is the desktop attention panel. A phone can arm a
    trigger, start a run and replay a dead letter, and cannot approve.
-2. **`botEventDeliveries` has no `updatedAt` index.** Every other status-projected
-   table has one. Adding it would reset every existing database, which a mirror
-   does not justify, so the cross-device read is a bounded window scan on
-   `receivedAt` filtered in memory. It is the most expensive read in the sync
-   set.
+2. **Resolved 2026-12-27: `botEventDeliveries` had no `updatedAt` index**, so
+   every cross-device pull scanned the whole table, even when nothing had
+   changed. Schema version 294 adds the index. An added index never needed the
+   database reset this entry used to name.
 3. **`bots:read` and `bots:execute` remain unimplemented by decision.** Every
    `ctx.bots` method is gated on `agent:control`; the two finer permissions
    still appear once in `types/plugin/plugin.ts` and nowhere else.

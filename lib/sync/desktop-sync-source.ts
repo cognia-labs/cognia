@@ -1418,21 +1418,16 @@ function readBotInstallationsDelta(
 }
 
 /**
- * Deliveries changed since the cursor.
- *
- * `botEventDeliveries` has no `updatedAt` index (see `lib/db/schema.ts`), and
- * a status change moves `updatedAt` without touching `receivedAt`, so this
- * filters `updatedAt` in memory. It walks every row the Host still holds
- * rather than a `receivedAt` window: the Host keeps a settled row until 14
- * days after it SETTLED (and tombstones it then), so a delivery held past the
- * window by a paused installation and completed today is still the Host's,
- * and a client cut off at its arrival never heard it finished. The table is
- * that retention window already, which `pruneSettledBotDeliveries` also walks.
+ * Deliveries changed since the cursor, by when they last changed and not by
+ * when they arrived: the Host keeps a settled row until 14 days after it
+ * SETTLED (and tombstones it then), so a delivery held past that by a paused
+ * installation and completed today is still the Host's, and a client cut off
+ * at its arrival never heard it finished.
  */
 function readBotEventDeliveriesDelta(since: number): Promise<SyncDelta<BotDeliveryProjectionRow>> {
   return readTableDelta("botEventDeliveries", since, {
-    read: async (db) =>
-      (await db.botEventDeliveries.toArray()).filter((row) => row.updatedAt > since),
+    read: (db, limit) =>
+      db.botEventDeliveries.where("updatedAt").above(since).limit(limit).toArray(),
     serves: (row) => row.syncedFromHost !== true,
     wire: projectBotDeliveryRow,
     pageRows: DELTA_PAGE_ROWS,
@@ -1442,10 +1437,10 @@ function readBotEventDeliveriesDelta(since: number): Promise<SyncDelta<BotDelive
 // ── The Inbox sidebar's host-only tables ─────────────────────────────────
 //
 // Five tables the Inbox reads that a thin client could only ever see empty.
-// Each carries a different notion of "changed", so each cursor is its own:
-// none of them has an indexed `updatedAt` except deployments, and adding an
-// index means a schema reset for every existing database, which a mirror is
-// not worth. The two scans below are bounded the same way the tables are.
+// Each carries a different notion of "changed", so each cursor is its own.
+// Contacts and callback bindings are still scanned: their "changed" is worked
+// out from two fields, and the one is as large as the address book, the other
+// as what the daily cleanup leaves.
 
 /**
  * Usage a cold client pulls: the 90 days both sides keep (`sessionUsage`
@@ -1581,19 +1576,12 @@ function readSessionFoldersDelta(since: number): Promise<SyncDelta<SessionFolder
  * Run-to-conversation delivery bindings behind the delegation chips.
  *
  * `updatedAt` is required on the row and stamped by every writer
- * (`updateExecutionRunBinding` fills it in when a patch omits it), but it is
- * not indexed, so this scans. One row exists per run a conversation
- * delegated, which bounds the table by run history, not by traffic. Never
- * deleted, so no tombstones.
+ * (`updateExecutionRunBinding` fills it in when a patch omits it). One row
+ * exists per run a conversation delegated and none is pruned, so the table
+ * grows with the run history. Never deleted, so no tombstones.
  */
 function readExecutionRunBindingsDelta(since: number): Promise<SyncDelta<ExecutionRunBinding>> {
-  return readTableDelta("executionRunBindings", since, {
-    read: (db) =>
-      db.executionRunBindings
-        .filter((row) => Number(row.updatedAt ?? row.createdAt ?? 0) > since)
-        .toArray(),
-    pageRows: DELTA_PAGE_ROWS,
-  })
+  return readUpdatedDelta("executionRunBindings", since, { pageRows: DELTA_PAGE_ROWS })
 }
 
 /** Goal events one pull carries at most; a page boundary never splits a timestamp. */
