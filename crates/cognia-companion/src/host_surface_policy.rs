@@ -254,10 +254,10 @@ mod tests {
                     "unreviewed execution candidate {arm}");
             }
         }
-        for arm in ["shell_exec", "sandbox_exec", "canvas_run_python", "acp_terminal_create", "ssh_terminal_spawn", "plugin_cli_exec", "run_agent_hook", "scheduled_task_run_now", "scheduler_run_task_now", "git_commit", "remote_desktop_session_open", "siwc_spawn_app_server", "browser_local_start", "plugin_set_enabled", "plugin_cogset_activate"] {
+        for arm in ["shell_exec", "sandbox_exec", "canvas_run_python", "acp_terminal_create", "ssh_terminal_spawn", "plugin_cli_exec", "run_agent_hook", "scheduled_task_run_now", "scheduler_run_task_now", "git_commit", "remote_desktop_session_open", "siwc_spawn_app_server", "browser_local_start", "plugin_set_enabled", "plugin_cogset_activate", "ssh_exec_command", "ssh_exec_job_start"] {
             assert!(execution.contains(arm), "{arm}");
         }
-        for arm in ["terminal_host_status", "terminal_complete_paths", "plugin_list", "workflow_run_list", "execution_run_get", "host_runtime_status", "plugin_install_origin_record"] {
+        for arm in ["terminal_host_status", "terminal_complete_paths", "plugin_list", "workflow_run_list", "execution_run_get", "host_runtime_status", "plugin_install_origin_record", "ssh_exec_job_list", "ssh_exec_cancel"] {
             assert!(!execution.contains(arm), "control-plane command {arm}");
         }
     }

@@ -10,8 +10,8 @@
 //! A `resync`, a `prev` that is not this Host's cursor, an unknown change kind
 //! and a reconnect after an outage all flush the standing authority: it
 //! forgets every cached answer and re-checks everyone active. While the
-//! stream is down, the five-second cache and the 30-second sweep keep
-//! correctness; the stream only makes a change land sooner.
+//! stream is down, new execution stays frozen and a separate 10-second
+//! sweep continues to check active members and workspace runs.
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -136,17 +136,17 @@ impl CursorFile {
 /// recorder.
 #[async_trait::async_trait]
 pub trait StandingSink: Send + Sync {
-    async fn notice(&self, change: &StandingChange);
-    async fn flush(&self);
+    async fn notice(&self, change: &StandingChange) -> bool;
+    async fn flush(&self) -> bool;
 }
 
 #[async_trait::async_trait]
 impl StandingSink for crate::standing::StandingAuthority {
-    async fn notice(&self, change: &StandingChange) {
-        crate::standing::StandingAuthority::notice(self, change).await;
+    async fn notice(&self, change: &StandingChange) -> bool {
+        crate::standing::StandingAuthority::notice(self, change).await
     }
-    async fn flush(&self) {
-        crate::standing::StandingAuthority::flush(self).await;
+    async fn flush(&self) -> bool {
+        self.resync().await
     }
 }
 
@@ -190,9 +190,13 @@ where
                 Err(error) => return Ended::Fault(format!("unreadable standing frame: {error}")),
             };
             for step in steps {
-                match step {
+                let applied = match step {
                     Step::Flush => sink.flush().await,
                     Step::Notice(change) => sink.notice(&change).await,
+                };
+                if !applied {
+                    position.cursor = before;
+                    return Ended::Fault("standing resync required".into());
                 }
             }
             if position.cursor != before {
@@ -214,24 +218,31 @@ where
 /// Follow the plane's stream for the life of the process. Started by a
 /// multi-tenant Host that has a collaboration plane configured.
 pub fn spawn(data_dir: PathBuf) -> tokio::task::JoinHandle<()> {
+    crate::standing::stream_offline("standing_stream_connecting");
     tokio::spawn(async move {
+        struct Connection;
+        impl Drop for Connection {
+            fn drop(&mut self) {
+                crate::standing::stream_offline("standing_stream_disconnected");
+            }
+        }
         let cursor = CursorFile::in_data_dir(&data_dir);
         let mut position = StreamPosition { cursor: cursor.load() };
         let authority = crate::standing::authority();
         let mut backoff = BACKOFF_FIRST;
-        let mut connected_before = false;
         loop {
             match crate::workspace_access::open_standing_changes(position.cursor).await {
                 Ok(response) => {
                     // Whatever changed while this Host was not listening may
                     // have been pruned before it reconnected.
-                    if connected_before {
-                        authority.flush().await;
-                    }
-                    connected_before = true;
+                    let _connection = Connection;
                     let opened = tokio::time::Instant::now();
                     let before = position.cursor;
-                    let ended = pump(response.bytes_stream(), &mut position, &cursor, authority, SILENCE_LIMIT).await;
+                    let ended = if StandingSink::flush(authority).await {
+                        pump(response.bytes_stream(), &mut position, &cursor, authority, SILENCE_LIMIT).await
+                    } else {
+                        Ended::Fault("standing resync incomplete".into())
+                    };
                     log::info!("standing stream ended: {ended:?}");
                     // Only a connection that worked earns a quick retry: one
                     // that fails at once would otherwise reconnect, and flush,
@@ -271,11 +282,13 @@ mod tests {
 
     #[async_trait::async_trait]
     impl StandingSink for Recorder {
-        async fn notice(&self, change: &StandingChange) {
+        async fn notice(&self, change: &StandingChange) -> bool {
             self.0.lock().push(format!("{:?}:{}:{}", change.kind, change.org, change.user.clone().unwrap_or_default()));
+            true
         }
-        async fn flush(&self) {
+        async fn flush(&self) -> bool {
             self.0.lock().push("flush".into());
+            true
         }
     }
 
@@ -322,6 +335,27 @@ mod tests {
         // No cursor at all: the first change cannot chain.
         let mut fresh = StreamPosition::default();
         assert_eq!(fresh.accept(change(2, 1, "org_resumed").trim().as_bytes()).unwrap()[0], Step::Flush);
+    }
+
+    #[tokio::test]
+    async fn incomplete_resync_or_notice_cannot_advance_the_cursor() {
+        struct Unavailable;
+        #[async_trait::async_trait]
+        impl StandingSink for Unavailable {
+            async fn notice(&self, _: &StandingChange) -> bool { false }
+            async fn flush(&self) -> bool { false }
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let cursor = CursorFile::in_data_dir(directory.path());
+        cursor.store(4).unwrap();
+        let mut position = StreamPosition { cursor: Some(4) };
+        for frame in [change(5, 4, "offboarded"), change(8, 6, "role_changed"),
+            "{\"type\":\"resync\",\"seq\":25}\n".to_owned()] {
+            let ended = pump(chunks(&[&frame]), &mut position, &cursor, &Unavailable, SILENCE_LIMIT).await;
+            assert!(matches!(ended, Ended::Fault(_)));
+            assert_eq!(position.cursor, Some(4));
+            assert_eq!(cursor.load(), Some(4));
+        }
     }
 
     #[tokio::test]

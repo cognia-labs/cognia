@@ -2263,7 +2263,12 @@ mod tests {
         assert_eq!(runtime.calls.load(Ordering::SeqCst), 4);
 
         // An arbitrary plugin callback may legally return the exact auth DTO.
-        // Exercise the canonical request hash, migration, replay and operation lookup.
+        // Current stores classify results by command, never by the shape of
+        // the reply. A Host-owned secret stays hidden across a restart.
+        let auth_operation: String = database
+            .query_row("SELECT operation_id FROM idempotency_records", [], |row| row.get(0))
+            .unwrap();
+        assert!(store.operation("tenant-a", "device-a", &auth_operation).unwrap().is_none());
         let callback = ExecutionRequest::new(
             "plugin_invoke_js_callback",
             json!({
@@ -2279,38 +2284,41 @@ mod tests {
         ));
         let opaque = json!({"authorizationEpoch":"opaque","configured":false,"accessToken":"callback-value",
             "refreshToken":null,"refreshRevision":null,"accountLabel":null,"scopes":[]});
-        database.execute("INSERT INTO idempotency_records
-            (tenant_id,device_id,idempotency_key,request_hash,operation_id,status,receipt_json,created_at,updated_at)
-            VALUES (?1,?2,?3,?4,'legacy-callback','succeeded',?5,?6,?6)",rusqlite::params![
-            callback.principal.tenant_id,callback.principal.device_id,callback.idempotency_key,hash,
-            json!({"httpStatus":200,"result":opaque}).to_string(),unix_time_secs()]).unwrap();
-        database
-            .execute(
-                "DELETE FROM security_migrations WHERE key='connector-private-receipts-v2'",
-                [],
-            )
-            .unwrap();
-        let upgraded = SecurityStore::open(&path).unwrap();
-        install_security_store(Some(upgraded.clone()));
-        assert!(upgraded
-            .operation("tenant-a", "device-a", "legacy-callback")
-            .unwrap()
-            .is_none());
+        let initial = execute_receipted_request(&store, &callback, &hash, unix_time_secs(), async {
+            Ok(opaque.clone())
+        })
+        .await
+        .unwrap();
+        let ExecutionOutcome::Completed { operation_id: Some(callback_id), replayed: false, .. } = initial else {
+            panic!("the plugin callback must produce a new durable receipt");
+        };
+        let reopened = SecurityStore::open(&path).unwrap();
+        install_security_store(Some(reopened.clone()));
+        assert!(reopened.operation("tenant-a", "device-a", &auth_operation).unwrap().is_none());
+        for (tenant, device) in [("tenant-a", "device-b"), ("tenant-b", "device-a")] {
+            assert!(reopened.operation(tenant, device, &callback_id).unwrap().is_none());
+        }
         let outcome = execute(&state, callback.clone()).await.unwrap();
         assert!(
             matches!(outcome,ExecutionOutcome::Completed{replayed:true,result,..} if result==opaque)
         );
-        assert!(upgraded
-            .operation("tenant-a", "device-a", "legacy-callback")
-            .unwrap()
-            .is_some());
+        assert!(reopened.operation("tenant-a", "device-a", &callback_id).unwrap().is_some());
         let mut changed = callback.clone();
         changed.args["entry"] = json!("changed");
         assert_eq!(
             execute(&state, changed).await.unwrap_err().status_code(),
             StatusCode::CONFLICT
         );
-        database.execute("UPDATE idempotency_records SET status='host-semantic',receipt_cipher=NULL,receipt_owner=NULL WHERE operation_id='legacy-callback'",[]).unwrap();
+        reopened
+            .bind_host_semantic_request(
+                &callback.principal.tenant_id,
+                &callback.principal.device_id,
+                &receipt_idempotency_key(&callback).unwrap(),
+                &hash,
+                unix_time_secs(),
+            )
+            .unwrap();
+        assert!(reopened.operation("tenant-a", "device-a", &callback_id).unwrap().is_none());
         let error = execute(&state, callback).await.unwrap_err();
         assert_eq!(error.status_code(), StatusCode::GONE);
         assert_eq!(error.code, "receipt_unavailable");

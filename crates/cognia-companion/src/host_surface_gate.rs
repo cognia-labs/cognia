@@ -48,7 +48,10 @@ impl From<Refusal> for Problem {
 #[async_trait::async_trait]
 pub trait StandingProvider: Send + Sync {
     fn person(&self, principal: &DeviceContext) -> Result<Person, Refusal>;
-    /// Admission standing, at most five seconds old ([`crate::standing::Freshness::Cached`]).
+    async fn run_grant(&self, _binding: &PlacementBinding, _recipient: &str, _device: &str,
+        _action: cognia_tenant_auth::private_actions::PrivateAction)
+        -> Option<cognia_tenant_auth::private_actions::ExplicitResourceGrant> { None }
+    /// Admission standing. Live execution decisions always ask the plane.
     async fn actions(&self, person: &Person, workspace: Option<&str>) -> Result<Vec<String>, Refusal>;
     /// Organization standing asked now ([`crate::standing::Freshness::Fresh`]):
     /// execution and organization-policy writes must see a departure at once.
@@ -95,6 +98,11 @@ static LIVE: LiveStanding = LiveStanding;
 
 #[async_trait::async_trait]
 impl StandingProvider for LiveStanding {
+    async fn run_grant(&self, binding: &PlacementBinding, recipient: &str, device: &str,
+        action: cognia_tenant_auth::private_actions::PrivateAction)
+        -> Option<cognia_tenant_auth::private_actions::ExplicitResourceGrant> {
+        crate::workspace_access::run_grant(binding, recipient, device, action).await
+    }
     async fn fresh_actions(&self, person: &Person) -> Result<Vec<String>, Refusal> {
         crate::standing::authority().actions(person, None, crate::standing::Freshness::Fresh).await
     }
@@ -105,7 +113,11 @@ impl StandingProvider for LiveStanding {
     }
 
     async fn actions(&self, person: &Person, workspace: Option<&str>) -> Result<Vec<String>, Refusal> {
-        crate::standing::authority().actions(person, workspace, crate::standing::Freshness::Cached).await
+        let mut actions = crate::standing::authority().actions(person, workspace, crate::standing::Freshness::Fresh).await?;
+        // Organization roles cannot act as platform operators. This also
+        // excludes unscoped event streams and claiming unassigned mounts.
+        actions.retain(|action| action != "host.global-surfaces");
+        Ok(actions)
     }
 }
 
@@ -118,14 +130,19 @@ fn bound_device_person(
     store: &crate::security_store::SecurityStore,
     principal: &DeviceContext,
 ) -> Result<Person, Refusal> {
+    bound_device_keys(store, &principal.scope, &principal.tenant_id, &principal.device_id)
+}
+
+fn bound_device_keys(store: &crate::security_store::SecurityStore, scope: &str, tenant: &str, device: &str)
+    -> Result<Person, Refusal> {
     let unbound = || forbidden("host_principal_unbound");
     // Management routes label a DPoP-proved device as owner. That label does
     // not give it the loopback service principal's authority.
-    if !matches!(principal.scope.as_str(), "device" | "owner") {
+    if !matches!(scope, "device" | "owner") {
         return Err(unbound());
     }
     let binding = store
-        .active_oidc_device_person(&principal.tenant_id, &principal.device_id)
+        .active_oidc_device_person(tenant, device)
         .map_err(|_| unbound())?
         .ok_or_else(unbound)?;
     Ok(Person {
@@ -164,9 +181,121 @@ pub fn execution_available() -> bool {
     availability(deployment_mode(), execution_enabled(), crate::environment_pool::installed().is_some())
 }
 
+pub(crate) fn require_execution_path(personal: bool) -> Result<(), &'static str> {
+    if deployment_mode() != DeploymentMode::MultiTenant { return Ok(()); }
+    if !crate::standing::execution_ready() { return Err("standing_stream_frozen"); }
+    use cognia_sandbox_pool::capability_proof::CapabilityPath;
+    let flags = cognia_core::deployment::OrgCapabilitySwitches::from_env();
+    let path = if personal {
+        if !flags.personal_execution { return Err("personal_execution_disabled"); }
+        CapabilityPath::PersonalExecution
+    } else {
+        if !flags.workspace_execution { return Err("workspace_execution_disabled"); }
+        CapabilityPath::WorkspaceExecution
+    };
+    cognia_sandbox_pool::boot::require_active_proof(path).map_err(|_| "execution_isolation_unavailable")
+}
+
+/// A task cancelled while waiting for the plane has not handed execution
+/// to the provider. Its matching release also fences a delayed commit.
+struct PendingPermit(Option<PlacementBinding>);
+
+impl PendingPermit {
+    async fn cancel(&mut self) {
+        let Some(binding) = self.0.as_ref() else { return };
+        match cognia_external_agent::spawn_authority::settle_execution(binding).await {
+            Ok(()) => self.0 = None,
+            Err(error) => log::warn!("unused permit settlement pending: {error}"),
+        }
+    }
+}
+
+impl Drop for PendingPermit {
+    fn drop(&mut self) {
+        if let Some(binding) = self.0.take() {
+            tokio::spawn(async move {
+                if let Err(error) = cognia_external_agent::spawn_authority::settle_execution(&binding).await {
+                    log::warn!("cancelled permit settlement pending: {error}");
+                }
+            });
+        }
+    }
+}
+
+/// Commit authority called by the actual runtime after queueing and image
+/// preparation. Recheck every authority used for the prepared placement.
+pub async fn commit_execution(admission: ExecutionAdmission,
+    charge: cognia_external_agent::spawn_authority::ExecutionCharge) -> Result<(), &'static str> {
+    use crate::auth_lease::{ExecutionPermit, RUN_AUTH_RENEW_INTERVAL};
+    let b = &admission.binding;
+    let personal = person_execution_owner(b).is_some();
+    let actor = Person { org: b.org_id.clone(), user: b.actor_user_id.clone() };
+    let revision = {
+        let gate = STANDING_ADMISSION_GATE.lock();
+        if gate.is_frozen() { return Err("standing_stream_frozen"); }
+        gate.revocation_watermark(&actor.org, &actor.user).max(1)
+    };
+    let started = Instant::now();
+    let current = tokio::time::timeout(RUN_AUTH_RENEW_INTERVAL,
+        LIVE.actions(&actor, (!personal).then_some(b.workspace_id.as_str()))).await
+        .map_err(|_| "host_authority_unavailable")?.map_err(|e| e.code)?;
+    if !personal && !admission.actions.iter().all(|a| current.contains(a)) {
+        return Err("execution_standing_changed");
+    }
+    if !execution_enabled() { return Err("execution_disabled"); }
+    require_execution_path(personal)?;
+    let host = std::env::var("COGNIA_DEPLOYMENT_ID").map_err(|_| "host_identity_missing")?;
+    if host.trim().is_empty() || std::env::var("COGNIA_COLLAB_ORG_ID").as_deref() != Ok(&b.org_id) {
+        return Err("host_org_mismatch");
+    }
+    use cognia_sandbox_pool::capability_proof::CapabilityPath;
+    let path = if personal { CapabilityPath::PersonalExecution } else { CapabilityPath::WorkspaceExecution };
+    let proof = || cognia_sandbox_pool::boot::verify_execution_proof(path, &charge)
+        .map_err(|_| "execution_isolation_unavailable");
+    proof()?;
+    let mut pending = PendingPermit(Some(b.clone()));
+    let confirmed = match crate::workspace_access::reserve_execution(b, &charge).await {
+        Ok(confirmed) => confirmed,
+        Err(code) => {
+            if matches!(code, "execution_authority_unavailable" | "execution_authority_malformed") {
+                pending.cancel().await;
+            } else {
+                // Explicit refusals, including a duplicate operation, give
+                // this request no authority to release the original run.
+                pending.0 = None;
+            }
+            return Err(code);
+        }
+    };
+    let permit = ExecutionPermit {
+        permit_id: confirmed.permit_id, org_id: b.org_id.clone(), subject_id: b.actor_user_id.clone(),
+        host_id: confirmed.host_id, operation_id: b.run_id.clone(), request_digest: confirmed.request_digest,
+        auth_revision: revision, expires_at: started + RUN_AUTH_RENEW_INTERVAL,
+    };
+    let outcome = (|| {
+        proof()?;
+        if !crate::standing::execution_ready() { return Err("standing_stream_frozen"); }
+        let mut gate = STANDING_ADMISSION_GATE.lock();
+        if personal && !PERSON_EXECUTION_LEASES.lock().values().any(|l| &l.binding == b
+            && l.auth_lease.is_valid_at(Instant::now(), revision)) {
+            return Err("person_lease_inactive");
+        }
+        gate.consume_permit(&permit, &host, &admission.binding.scratch_path(), Instant::now())
+    })();
+    if outcome.is_ok() {
+        pending.0 = None;
+        if !personal {
+            crate::standing::authority().track_workspace(actor, b.workspace_id.clone());
+        }
+    } else {
+        pending.cancel().await;
+    }
+    outcome
+}
+
 /// P6d probes the local driver only; remote providers cannot attest mounts.
 pub async fn person_execution_available() -> bool {
-    if !execution_enabled() { return false; }
+    if !execution_enabled() || require_execution_path(true).is_err() { return false; }
     let Some(pool) = crate::environment_pool::installed() else { return false; };
     let status = match pool.providers.as_ref() {
         Some(providers) => match providers.member("local") {
@@ -236,84 +365,106 @@ pub fn validate_host_service_identity(
 struct PersonExecutionLease {
     binding: PlacementBinding,
     auth_lease: crate::auth_lease::RunAuthLease,
-    keep: Arc<dyn Fn() -> bool + Send + Sync>,
+    keep: Arc<dyn Fn(i64) -> bool + Send + Sync>,
     revoke: Arc<dyn Fn() + Send + Sync>,
 }
 static PERSON_EXECUTION_LEASES: Lazy<Mutex<HashMap<String, PersonExecutionLease>>> = Lazy::new(Default::default);
 pub fn person_execution_lease_bind(id: &str, binding: &PlacementBinding,
-    keep: Arc<dyn Fn() -> bool + Send + Sync>, revoke: Arc<dyn Fn() + Send + Sync>) -> Result<(), &'static str> {
-    let now = Instant::now();
-    let watermark = {
-        let gate = STANDING_ADMISSION_GATE.lock();
-        if gate.is_frozen() {
-            return Err("standing_stream_frozen");
-        }
-        gate.revocation_watermark(&binding.org_id, &binding.actor_user_id).max(1)
-    };
-    let auth_lease = crate::auth_lease::RunAuthLease::issue(
-        id,
-        binding.org_id.clone(),
-        binding.actor_user_id.clone(),
-        watermark,
-        now,
-        now,
-        None,
-    )?;
+    keep: Arc<dyn Fn(i64) -> bool + Send + Sync>, revoke: Arc<dyn Fn() + Send + Sync>) -> Result<(), &'static str> {
+    let gate = STANDING_ADMISSION_GATE.lock();
+    if gate.is_frozen() { return Err("standing_stream_frozen"); }
     let mut leases = PERSON_EXECUTION_LEASES.lock();
     if leases.contains_key(id) { return Err("credential_delivery_refused"); }
+    let now = Instant::now();
+    let revision = gate.revocation_watermark(&binding.org_id, &binding.actor_user_id).max(1);
+    let auth_lease = crate::auth_lease::RunAuthLease::issue(id, &binding.org_id,
+        &binding.actor_user_id, revision, now, now, None)?;
+    if !keep(auth_lease.remaining_at(Instant::now()).as_millis() as i64) {
+        return Err("credential_delivery_refused");
+    }
     leases.insert(id.into(), PersonExecutionLease { binding: binding.clone(), auth_lease, keep, revoke });
     Ok(())
 }
+
+/// A local check never moves the authorization horizon. Only the supervisor's
+/// fresh, generation-matched response may do that.
 pub fn person_execution_lease_refresh(id: &str, binding: &PlacementBinding) -> bool {
-    let now = Instant::now();
-    let (frozen, watermark) = {
-        let gate = STANDING_ADMISSION_GATE.lock();
-        (
-            gate.is_frozen(),
-            gate.revocation_watermark(&binding.org_id, &binding.actor_user_id).max(1),
-        )
-    };
-    if frozen {
-        return false;
-    }
-    let keep = {
-        let mut leases = PERSON_EXECUTION_LEASES.lock();
-        let Some(lease) = leases.get_mut(id).filter(|lease| lease.binding == *binding) else {
-            return false;
-        };
-        if !lease.auth_lease.is_valid_at(now, watermark) {
-            leases.remove(id);
-            return false;
-        }
-        // Renew bounded Q1 lease window on verified standing refresh while preserving its auth_revision.
-        if let Ok(renewed) = crate::auth_lease::RunAuthLease::issue(
-            id,
-            binding.org_id.clone(),
-            binding.actor_user_id.clone(),
-            lease.auth_lease.auth_revision,
-            now,
-            now,
-            None,
-        ) {
-            lease.auth_lease = renewed;
-        }
-        lease.keep.clone()
-    };
-    keep()
+    update_lease(id, binding, None)
 }
+
+fn update_lease(id: &str, binding: &PlacementBinding, query: Option<Instant>) -> bool {
+    let removed = {
+        let gate = STANDING_ADMISSION_GATE.lock();
+        let mut leases = PERSON_EXECUTION_LEASES.lock();
+        let Some(lease) = leases.get_mut(id).filter(|l| &l.binding == binding) else { return false };
+        let now = Instant::now();
+        let watermark = gate.revocation_watermark(&binding.org_id, &binding.actor_user_id);
+        if !gate.is_frozen() && lease.auth_lease.is_valid_at(now, watermark) {
+            let Some(start) = query else { return true };
+            if start < lease.auth_lease.issued_at { return true; }
+            if let Ok(next) = crate::auth_lease::RunAuthLease::issue(id, &binding.org_id,
+                &binding.actor_user_id, lease.auth_lease.auth_revision, start, now, None) {
+                let ttl = next.remaining_at(Instant::now()).as_millis() as i64;
+                if ttl > 0 && (lease.keep)(ttl) {
+                    lease.auth_lease = next;
+                    return true;
+                }
+            }
+        }
+        leases.remove(id)
+    };
+    if let Some(lease) = removed { (lease.revoke)(); }
+    false
+}
+
+/// Start at bind time, including time queued for a sandbox. Filesystem
+/// measurements and lifecycle locks cannot delay authorization renewal.
+pub fn supervise_person_execution(id: String, binding: PlacementBinding) {
+    tokio::spawn(async move {
+        let person = Person { org: binding.org_id.clone(), user: binding.actor_user_id.clone() };
+        let interval = crate::auth_lease::RUN_AUTH_RENEW_INTERVAL;
+        // Schedule from the previous start. A slow authority response
+        // must not shift every subsequent renewal towards the deadline.
+        let mut next = tokio::time::Instant::now() + interval;
+        loop {
+            tokio::time::sleep_until(next).await;
+            next = tokio::time::Instant::now() + interval;
+            if !person_execution_lease_refresh(&id, &binding) { break; }
+            let started = Instant::now();
+            if !matches!(tokio::time::timeout(interval, LIVE.fresh_actions(&person)).await, Ok(Ok(_))) {
+                person_execution_lease_revoke(&id, &binding);
+                break;
+            }
+            if !update_lease(&id, &binding, Some(started)) { break; }
+        }
+    });
+}
+
 pub fn person_execution_lease_revoke(id: &str, binding: &PlacementBinding) {
     let lease = {
         let mut leases = PERSON_EXECUTION_LEASES.lock();
         if leases.get(id).is_some_and(|lease| lease.binding == *binding) { leases.remove(id) } else { None }
     };
-    if let Some(lease) = lease {
-        STANDING_ADMISSION_GATE.lock().record_revocation(
-            &lease.binding.org_id,
-            &lease.binding.actor_user_id,
-            lease.auth_lease.auth_revision.saturating_add(1),
-        );
-        (lease.revoke)();
-    }
+    if let Some(lease) = lease { (lease.revoke)(); }
+}
+
+/// Only an authoritative departure advances the subject watermark.
+pub(crate) fn revoke_member_leases(org: &str, user: Option<&str>) {
+    let removed = {
+        let mut gate = STANDING_ADMISSION_GATE.lock();
+        let mut leases = PERSON_EXECUTION_LEASES.lock();
+        let mut subjects = std::collections::BTreeSet::new();
+        if let Some(user) = user { subjects.insert(user.to_owned()); }
+        let removed: Vec<_> = leases.extract_if(|_, lease| lease.binding.org_id == org
+            && user.is_none_or(|u| u == lease.binding.actor_user_id)).collect();
+        subjects.extend(removed.iter().map(|(_, l)| l.binding.actor_user_id.clone()));
+        for subject in subjects {
+            let next = gate.revocation_watermark(org, &subject).max(1).saturating_add(1);
+            gate.record_revocation(org, &subject, next);
+        }
+        removed
+    };
+    for (_, lease) in removed { (lease.revoke)(); }
 }
 
 /// The people with a live sandboxed run on this Host (ADR-0253 §3 sweep).
@@ -336,30 +487,62 @@ pub fn forget_run_stop_reason(id: &str) {
     RUN_STOP_REASONS.lock().remove(id);
 }
 
+/// A run may already exist in the backend before its record is durable.
+/// Consult both indexes, taking actual placement only from the live backend.
+/// Incomplete inventory still permits stopping positively identified runs.
+async fn live_workspace_bindings(directory: &std::path::Path,
+    backend: &dyn cognia_external_agent::exec_backend::ExecBackend) -> (Vec<(String, PlacementBinding)>, bool) {
+    use cognia_external_agent::process::ExternalAgentProcessState::{Starting, Stopped, Failed};
+    let path = directory.join("companion/execution-bindings.json");
+    let records = tokio::task::spawn_blocking(move || ExecutionBindings(path).read()).await;
+    let mut ids: std::collections::HashSet<_> = backend.list().await.into_iter().collect();
+    let mut complete = false;
+    if let Ok(Ok(records)) = records {
+        ids.extend(records.keys().filter_map(|key| key.strip_prefix("external-agent:").map(str::to_owned)));
+        complete = true;
+    }
+    let mut runs = Vec::new();
+    for id in ids {
+        if matches!(backend.status(&id).await, None | Some(Stopped | Failed)) { continue; }
+        // RunnerReservation exposes a starting id during image preparation,
+        // before there is a placement. It must still pass commit_execution.
+        // Recheck status so an already running, unreadable placement fails.
+        let info = backend.get_info(&id).await;
+        if (info.is_err() || info.as_ref().is_ok_and(|value|
+            value.pointer("/placement/kind").and_then(Value::as_str) == Some("waiting")))
+            && matches!(backend.status(&id).await, None | Some(Starting | Stopped | Failed)) { continue; }
+        let binding = info.ok().and_then(|info| info.pointer("/placement/binding").cloned())
+            .and_then(|value| serde_json::from_value::<PlacementBinding>(value).ok());
+        match binding {
+            Some(binding) if person_execution_owner(&binding).is_none() => runs.push((id, binding)),
+            None => complete = false,
+            _ => {}
+        }
+    }
+    (runs, complete)
+}
+
 /// ADR-0253 §3 `workspace_removed`: stop the runs `user` placed in
 /// `workspace`, each recorded as `revoked_during_run`. Their other runs and
 /// every other person's run in that workspace go on. Returns the stopped ids.
 pub async fn stop_workspace_executions(directory: &std::path::Path, backend: &dyn cognia_external_agent::exec_backend::ExecBackend,
     org: &str, user: &str, workspace: &str, timeout: Duration) -> Result<Vec<String>, &'static str> {
-    let placed = |binding: &PlacementBinding| binding.org_id == org && binding.actor_user_id == user && binding.workspace_id == workspace;
-    let path = directory.join("companion/execution-bindings.json");
-    let records = tokio::task::spawn_blocking(move || ExecutionBindings(path).read())
-        .await.map_err(|_| "execution_binding_store_unavailable")?.map_err(|refusal| refusal.code)?;
-    let ids: Vec<String> = records.iter().filter(|(_, binding)| placed(binding))
-        .filter_map(|(key, _)| key.strip_prefix("external-agent:").map(str::to_owned)).collect();
     tokio::time::timeout(timeout, async {
         use cognia_external_agent::process::ExternalAgentProcessState::{Stopped, Failed};
-        let mut stopped = Vec::new();
-        for id in ids {
+        use futures_util::StreamExt;
+        let (runs, complete) = live_workspace_bindings(directory, backend).await;
+        let placed = runs.into_iter().filter(|(_, binding)|
+            binding.org_id == org && binding.actor_user_id == user && binding.workspace_id == workspace);
+        let mut stops = futures_util::stream::iter(placed).map(|(id, expected)| async move {
             let _run = person_execution_run_lock(&id).lock_owned().await;
-            if matches!(backend.status(&id).await, None | Some(Stopped | Failed)) { continue; }
-            // The live generation must still be the recorded placement: a
-            // replacement under the same id is someone else's run.
+            if matches!(backend.status(&id).await, None | Some(Stopped | Failed)) { return Ok(None); }
+            // Neither a reused agent id nor a replacement of the same owner
+            // may be stopped using a check for the previous generation.
             let info = backend.get_info(&id).await.map_err(|_| "execution_binding_store_unavailable")?;
             let binding = info.pointer("/placement/binding").cloned()
-                .and_then(|value| serde_json::from_value::<PlacementBinding>(value).ok());
-            if !binding.as_ref().is_some_and(placed) { continue; }
-            // Read by the run's exit event, which also removes it.
+                .and_then(|value| serde_json::from_value::<PlacementBinding>(value).ok())
+                .ok_or("execution_binding_store_unavailable")?;
+            if binding != expected { return Ok(None); }
             RUN_STOP_REASONS.lock().insert(id.clone(), crate::standing::REVOKED_DURING_RUN);
             if backend.kill(&id).await.is_err() {
                 forget_run_stop_reason(&id);
@@ -368,33 +551,31 @@ pub async fn stop_workspace_executions(directory: &std::path::Path, backend: &dy
             while !matches!(backend.status(&id).await, None | Some(Stopped | Failed)) {
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
-            stopped.push(id);
+            Ok(Some(id))
+        }).buffer_unordered(8);
+        let mut stopped = Vec::new();
+        let mut failed = (!complete).then_some("execution_binding_store_unavailable");
+        while let Some(result) = stops.next().await {
+            match result {
+                Ok(Some(id)) => stopped.push(id),
+                Ok(None) => {}
+                Err(code) => failed = Some(code),
+            }
         }
-        Ok(stopped)
+        failed.map_or(Ok(stopped), Err)
     }).await.map_err(|_| "execution_stop_timeout")?
 }
 
 /// Every live run placed in an organization workspace, as the person who
-/// placed it and the workspace (ADR-0253 §3): what the standing sweep and a
-/// reconnect re-check per workspace, so a `workspace_removed` notice the Host
-/// never received still stops the run. Person-partition runs are left out —
-/// their standing is the person's organization standing, checked separately.
+/// placed it and the workspace (ADR-0253 §3).
 pub async fn active_workspace_placements(directory: &std::path::Path,
-    backend: &dyn cognia_external_agent::exec_backend::ExecBackend) -> Result<Vec<(crate::host_surface_gate::Person, String)>, &'static str> {
-    use cognia_external_agent::process::ExternalAgentProcessState::{Stopped, Failed};
-    let path = directory.join("companion/execution-bindings.json");
-    let records = tokio::task::spawn_blocking(move || ExecutionBindings(path).read())
-        .await.map_err(|_| "execution_binding_store_unavailable")?.map_err(|refusal| refusal.code)?;
-    let mut placements = Vec::new();
-    for (key, binding) in records {
-        let Some(id) = key.strip_prefix("external-agent:") else { continue };
-        if person_execution_owner(&binding).is_some() { continue; }
-        if matches!(backend.status(id).await, None | Some(Stopped | Failed)) { continue; }
-        placements.push((Person { org: binding.org_id, user: binding.actor_user_id }, binding.workspace_id));
-    }
+    backend: &dyn cognia_external_agent::exec_backend::ExecBackend) -> crate::standing::WorkspaceInventory {
+    let (runs, complete) = live_workspace_bindings(directory, backend).await;
+    let mut placements: Vec<_> = runs.into_iter().map(|(_, binding)|
+        (Person { org: binding.org_id, user: binding.actor_user_id }, binding.workspace_id)).collect();
     placements.sort_by(|a, b| (&a.0.org, &a.0.user, &a.1).cmp(&(&b.0.org, &b.0.user, &b.1)));
     placements.dedup();
-    Ok(placements)
+    crate::standing::WorkspaceInventory { placements, complete }
 }
 
 /// P6d ownership is derived from a Host binding, never from event/request ids.
@@ -443,6 +624,14 @@ pub async fn authorize_channel(capability: &str, execution: bool, principal: &De
 async fn authorize_entry(capability: &str, arm: Option<&str>, execution_channel: bool,
     principal: &DeviceContext, workspace: Option<&str>) -> Result<(), Problem> {
     let enabled = execution_enabled();
+    if deployment_mode() == DeploymentMode::MultiTenant && !crate::jwt::is_service_scope(Some(&principal.scope)) {
+        let flags = cognia_core::deployment::OrgCapabilitySwitches::from_env();
+        let policy = POLICY.as_ref().map_err(|_| Problem::from(forbidden("host_surface_forbidden")))?;
+        if !flags.org_data && (policy.get(capability).is_some_and(|e| e.class == SurfaceClass::HostData)
+            || arm.is_some_and(|cmd| policy.person_host_state_capability(cmd).is_some())) {
+            return Err(unavailable("org_data_disabled").into());
+        }
+    }
     let result = if channel_execution_refused(deployment_mode(), enabled, execution_channel) {
         Err(unavailable("execution_isolation_unavailable"))
     } else {
@@ -593,6 +782,10 @@ impl EventsAudience {
 /// issued and again while the stream lives, so a demotion or departure takes
 /// effect without a reconnect.
 pub async fn events_audience(principal: &DeviceContext) -> Result<EventsAudience, Problem> {
+    if deployment_mode() == DeploymentMode::MultiTenant && !crate::jwt::is_service_scope(Some(&principal.scope))
+        && !cognia_core::deployment::OrgCapabilitySwitches::from_env().org_data {
+        return Err(unavailable("org_data_disabled").into());
+    }
     let result = events_audience_with(deployment_mode(), execution_enabled(),
         crate::environment_pool::installed().is_some(), &LIVE, principal,
         crate::person_partition::fleet().is_some()).await;
@@ -625,6 +818,10 @@ pub async fn person_partition(capability: &str, command: &str, principal: &Devic
     }
     if !partitioned_caller(principal) { return Ok(None); }
     let policy = POLICY.as_ref().map_err(|_| Problem::with_status(StatusCode::FORBIDDEN, "host_surface_forbidden", "invalid Host policy"))?;
+    if crate::browser_gateway::is_browser_rpc(command) {
+        let person = person_data_standing(&LIVE, principal).await.map_err(Problem::from)?;
+        return Ok(Some(person.partition()));
+    }
     let partition_host_state = crate::person_partition::fleet().is_some()
         && policy.person_host_state_capability(command).is_some();
     if policy.command_overrides.contains_key(command)
@@ -811,8 +1008,7 @@ impl WorkspaceMounts {
             let root = cognia_external_agent::person_workspace::person_workspace_path(policy, &person.local_account_id)
                 .map_err(|_| forbidden("workspace_mount_forbidden"))?;
             let canonical = root.canonicalize().map_err(|_| forbidden("workspace_mount_forbidden"))?;
-            let base = policy.workspaces_dir().canonicalize().map_err(|_| forbidden("workspace_mount_forbidden"))?;
-            if canonical != base.join("persons").join(&person.local_account_id) { return Err(forbidden("workspace_mount_forbidden")); }
+            if canonical != root { return Err(forbidden("workspace_mount_forbidden")); }
             cognia_external_agent::person_workspace::person_workspace_cwd(&canonical, Some(cwd))
                 .map_err(|_| forbidden("workspace_mount_forbidden"))?;
             return Ok(canonical);
@@ -836,7 +1032,8 @@ impl WorkspaceMounts {
             // canonicalization and the daemon's bind. Mount the assigned root.
             Some(root) if cwd == std::path::Path::new(root) => Ok(cwd),
             Some(_) => Err(forbidden("workspace_mount_forbidden")),
-            None if decision.has("host.global-surfaces") => Ok(cwd),
+            None if decision.binding.shared_workspace_root(&base).is_ok_and(|root| root == cwd) => Ok(cwd),
+            None if decision.has("host.global-surfaces") && deployment_mode() != DeploymentMode::MultiTenant => Ok(cwd),
             None => Err(forbidden("workspace_unresolved")),
         }
     }
@@ -917,10 +1114,50 @@ async fn resolve_execution_admission(provider: &dyn StandingProvider, lookup: &d
         None if creating => PlacementBinding { org_id: person.org.clone(), workspace_id: workspace.clone(), actor_user_id: person.user.clone(), run_id: uuid::Uuid::new_v4().to_string() },
         None => return Err(forbidden("workspace_unresolved")),
     };
-    // Actor B uses B's current standing, never A's historical permissions.
-    let actions = provider.actions(&person, Some(&workspace)).await?;
+    authorize_bound_execution(provider, command, &principal.device_id, &person, binding).await
+}
+
+/// Reading the current device link again prevents a queued operation from
+/// retaining the previous person's authority after re-pairing or withdrawal.
+pub async fn recheck_device_control(command: &str, device_id: &str, tenant_id: Option<&str>,
+    scope: Option<&str>, binding: &PlacementBinding) -> Result<(), Problem> {
+    if deployment_mode() == DeploymentMode::SingleUser { return Ok(()); }
+    let store = crate::security_store::security_store()
+        .ok_or_else(|| forbidden("host_principal_unbound"))?;
+    let person = bound_device_keys(&store, scope.unwrap_or_default(), tenant_id.unwrap_or_default(), device_id)?;
+    authorize_bound_execution(&LIVE, command, device_id, &person, binding.clone()).await?;
+    Ok(())
+}
+
+async fn authorize_bound_execution(provider: &dyn StandingProvider, command: &str, device: &str,
+    person: &Person, binding: PlacementBinding) -> Result<ExecutionAdmission, Refusal> {
+    if person_execution_owner(&binding).is_some() || binding.org_id != person.org {
+        return Err(forbidden("host_surface_forbidden"));
+    }
+    let actions = provider.actions(person, Some(&binding.workspace_id)).await?;
     let admission = ExecutionAdmission { binding, actions };
     admission.workspace_read_only().map_err(forbidden)?;
+    use cognia_tenant_auth::private_actions::{PrivateAction, PrivateResourceCaller};
+    let action = match command {
+        "kill_external_agent" => PrivateAction::StopRun,
+        "send_to_external_agent" => PrivateAction::AppendInput,
+        _ => PrivateAction::ReadPrivateContent,
+    };
+    if admission.binding.actor_user_id == person.user {
+        authorize_private_resource_surface(&PrivateResourceCaller::ResourceOwner { device_within_scope: true }, action)?;
+    } else {
+        if !matches!(command, "get_external_agent_status" | "kill_external_agent") {
+            return Err(forbidden("private_resource_action_forbidden"));
+        }
+        let grant = provider.run_grant(&admission.binding, &person.user, device, action)
+            .await.ok_or_else(|| forbidden("private_resource_action_forbidden"))?;
+        authorize_private_resource_surface(&PrivateResourceCaller::ExplicitGrantee {
+            grant: &grant, caller_org_id: &person.org, caller_user_id: &person.user,
+            caller_device_id: device, target_resource_id: &admission.binding.run_id,
+            target_generation: grant.resource_generation, desktop_kind: None,
+            now_ms: chrono::Utc::now().timestamp_millis(),
+        }, action)?;
+    }
     Ok(admission)
 }
 
@@ -948,6 +1185,10 @@ pub async fn persist_execution_binding(state: &crate::SharedState, command: &str
     let directory = state.runtime.execution_binding_root(state);
     let base = state.runtime.execution_workspace_base(state);
     let policy = state.runtime.execution_spawn_policy(state);
+    let workspace = person_execution_owner(&decision.binding).is_none().then(|| (
+        Person { org: decision.binding.org_id.clone(), user: decision.binding.actor_user_id.clone() },
+        decision.binding.workspace_id.clone(),
+    ));
     let key = record_id(command, args).map(|id| record_key(command, id));
     let cwd = cwd.to_owned();
     let result = tokio::task::spawn_blocking(move || {
@@ -958,7 +1199,11 @@ pub async fn persist_execution_binding(state: &crate::SharedState, command: &str
         ExecutionBindings(directory.join("companion/execution-bindings.json"))
             .insert(&key, &decision.binding)
     }).await.unwrap_or_else(|_| Err(unavailable("execution_binding_store_unavailable")));
-    result.map_err(Problem::from)
+    result.map_err(Problem::from)?;
+    if let Some((person, workspace)) = workspace {
+        crate::standing::authority().track_workspace(person, workspace);
+    }
+    Ok(())
 }
 
 /// Host lifecycle cleanup uses the exact generation captured at spawn. This
@@ -1135,6 +1380,8 @@ pub fn person_remove_execution_records(directory: &std::path::Path, person: &cra
     Ok(())
 }
 
+/// Admission for the two container dispatch paths and their recorded controls.
+/// The typed decision is scoped over dispatch; it never enters request args.
 pub(crate) fn member_desktop_command(name: &str) -> bool {
     matches!(name, "managed_desktop_quote" | "managed_desktop_authorize"
         | "managed_desktop_create" | "managed_desktop_list" | "managed_desktop_health"
@@ -1155,8 +1402,6 @@ pub(crate) async fn authorize_member_viewer(principal: &DeviceContext, attaching
     Ok(())
 }
 
-/// Admission for the two container dispatch paths and their recorded controls.
-/// The typed decision is scoped over dispatch; it never enters request args.
 pub async fn authorize_execution(state: &crate::SharedState, capability: &str, command: &str,
     principal: &DeviceContext, args: &Value) -> Result<Option<ExecutionAdmission>, Problem> {
     // P6d execution arms take partition admission; P6c remains tool-less.
@@ -1191,6 +1436,18 @@ pub async fn authorize_execution(state: &crate::SharedState, capability: &str, c
         authorize_member_viewer(principal, false).await?;
         return Ok(None);
     }
+    if crate::browser_gateway::is_browser_rpc(command) && partitioned_caller(principal) {
+        // The browser gateway resolves the session's trusted workspace and
+        // validates standing there. It runs inside the caller's fleet scope.
+        if !cfg!(feature = "workspace-runtime-exec") || !execution_enabled()
+            || !cognia_core::deployment::OrgCapabilitySwitches::from_env().org_data
+            || crate::person_partition::fleet().is_none() {
+            return Err(unavailable("execution_isolation_unavailable").into());
+        }
+        require_execution_path(false).map_err(|code| Problem::from(unavailable(code)))?;
+        person_data_standing(&LIVE, principal).await.map_err(Problem::from)?;
+        return Ok(None);
+    }
     let container = matches!(command, "spawn_external_agent" | "environment_task_shell_exec");
     let recorded = record_command(command);
     let brain = host_brain_execution(capability, command);
@@ -1211,6 +1468,7 @@ pub async fn authorize_execution(state: &crate::SharedState, capability: &str, c
             return Err(unavailable("execution_isolation_unavailable"));
         }
         if container {
+            require_execution_path(false).map_err(unavailable)?;
             state.runtime.prune_execution_bindings(state).await
                 .map_err(|problem| unavailable(if problem.code == "execution_binding_store_full" { "execution_binding_store_full" } else { "execution_binding_store_unavailable" }))?;
         }
@@ -1253,11 +1511,26 @@ mod tests {
         async fn list(&self) -> Vec<String> { self.0.lock().keys().cloned().collect() }
         async fn is_running(&self, _: &str) -> Result<bool, String> { unreachable!() }
         async fn get_info(&self, id: &str) -> Result<Value, String> {
+            if id == "unpublished" { return Err("pending".into()); }
             Ok(json!({ "placement": { "binding": self.0.lock().get(id).ok_or("unknown")?.1 } }))
         }
         async fn set_running(&self, _: &str) -> Result<(), String> { unreachable!() }
         async fn set_failed(&self, _: &str) -> Result<(), String> { unreachable!() }
         fn kind(&self) -> &'static str { "adr0253-runs" }
+    }
+
+    #[tokio::test]
+    async fn a_queued_reservation_does_not_freeze_its_own_commit() {
+        let temp = tempfile::tempdir().unwrap();
+        let backend = Runs(Mutex::new(HashMap::from([("unpublished".into(), (
+            ExternalAgentProcessState::Starting,
+            PlacementBinding { org_id: "org_queue".into(), workspace_id: "ws_a".into(), actor_user_id: "ada".into(), run_id: "r".into() },
+        ))])));
+        let queue = active_workspace_placements(temp.path(), &backend).await;
+        assert!(queue.complete);
+        assert!(queue.placements.is_empty());
+        backend.0.lock().get_mut("unpublished").unwrap().0 = ExternalAgentProcessState::Running;
+        assert!(!active_workspace_placements(temp.path(), &backend).await.complete);
     }
 
     #[tokio::test]
@@ -1313,9 +1586,27 @@ mod tests {
             store.insert(&format!("external-agent:{id}"), binding).unwrap();
             backend.0.lock().insert(id.to_string(), (state.clone(), binding.clone()));
         }
-        let placements = active_workspace_placements(temp.path(), &backend).await.unwrap();
+        let inventory = active_workspace_placements(temp.path(), &backend).await;
+        assert!(inventory.complete);
         let person = |user: &str| Person { org: "org_f38".into(), user: user.into() };
-        assert_eq!(placements, vec![(person("usr_ada"), "ws_a".to_string()), (person("usr_bob"), "ws_b".to_string())]);
+        assert_eq!(inventory.placements, vec![(person("usr_ada"), "ws_a".to_string()), (person("usr_bob"), "ws_b".to_string())]);
+        // A lost binding write and a damaged ledger must not hide a live
+        // placement from either the sweep or the stop path.
+        std::fs::remove_file(&store.0).unwrap();
+        let missing = active_workspace_placements(temp.path(), &backend).await;
+        assert_eq!(missing.placements, inventory.placements);
+        std::fs::write(&store.0, b"{").unwrap();
+        let damaged = active_workspace_placements(temp.path(), &backend).await;
+        assert!(!damaged.complete);
+        assert_eq!(damaged.placements, inventory.placements);
+        assert!(stop_workspace_executions(temp.path(), &backend, "org_f38", "usr_ada", "ws_a",
+            Duration::from_secs(1)).await.is_err());
+        for id in ["f38-ada-a", "f38-ada-a-again"] {
+            assert_eq!(backend.0.lock()[id].0, ExternalAgentProcessState::Stopped);
+            forget_run_stop_reason(id);
+        }
+        assert_eq!(backend.0.lock()["f38-bob-b"].0, ExternalAgentProcessState::Running);
+        assert_eq!(backend.0.lock()["f38-member"].0, ExternalAgentProcessState::Running);
     }
 
     #[tokio::test]
@@ -1391,10 +1682,54 @@ mod tests {
         let person = crate::person_partition::PersonPartition::new("org_adr0253_lease".into(), "usr_adr0253_lease".into());
         let binding = PlacementBinding { org_id: person.org_id.clone(), workspace_id: format!("person:{}", person.local_account_id),
             actor_user_id: person.user_id.clone(), run_id: "adr0253-lease".into() };
-        person_execution_lease_bind("adr0253-lease", &binding, Arc::new(|| true), Arc::new(|| {})).unwrap();
+        person_execution_lease_bind("adr0253-lease", &binding, Arc::new(|_| true), Arc::new(|| {})).unwrap();
         assert!(person_execution_lease_people().contains(&person));
         person_execution_lease_revoke("adr0253-lease", &binding);
         assert!(!person_execution_lease_people().contains(&person));
+    }
+
+    #[test]
+    fn terminal_lease_cleanup_does_not_revoke_siblings_or_drop_expired_callbacks() {
+        let first = PlacementBinding { org_id: "org_parallel_cleanup".into(), workspace_id: "person:a".into(),
+            actor_user_id: "usr_a".into(), run_id: "first".into() };
+        let second = PlacementBinding { run_id: "second".into(), ..first.clone() };
+        let revoked = Arc::new(AtomicUsize::new(0));
+        for (id, binding) in [("parallel-first", &first), ("parallel-second", &second)] {
+            let hit = revoked.clone();
+            person_execution_lease_bind(id, binding, Arc::new(|_| true), Arc::new(move || { hit.fetch_add(1, Ordering::SeqCst); })).unwrap();
+        }
+        person_execution_lease_revoke("parallel-first", &first);
+        assert!(person_execution_lease_refresh("parallel-second", &second));
+        PERSON_EXECUTION_LEASES.lock().get_mut("parallel-second").unwrap().auth_lease.expires_at = Instant::now();
+        assert!(!person_execution_lease_refresh("parallel-second", &second));
+        person_execution_lease_revoke("parallel-second", &second);
+        assert_eq!(revoked.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    #[ignore = "real timer, crosses the original 30 second authorization horizon"]
+    async fn healthy_renewals_outlive_the_initial_deadline_and_outage_revokes_once() {
+        let org = "org_long_lease";
+        let standing = crate::standing::test_support::Installed::new(org);
+        let member = crate::person_partition::PersonPartition::new(org.into(), "usr_long".into());
+        let binding = PlacementBinding { org_id: org.into(), workspace_id: format!("person:{}", member.local_account_id),
+            actor_user_id: member.user_id, run_id: "long".into() };
+        let revoked = Arc::new(AtomicUsize::new(0));
+        let hit = revoked.clone();
+        person_execution_lease_bind("long", &binding, Arc::new(|ttl| ttl > 0 && ttl <= 30_000),
+            Arc::new(move || { hit.fetch_add(1, Ordering::SeqCst); })).unwrap();
+        supervise_person_execution("long".into(), binding.clone());
+        tokio::time::sleep(Duration::from_secs(32)).await;
+        assert!(person_execution_lease_refresh("long", &binding));
+        standing.refuse("host_authority_unavailable");
+        tokio::time::timeout(Duration::from_secs(12), async {
+            while revoked.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }).await.unwrap();
+        assert!(!person_execution_lease_refresh("long", &binding));
+        person_execution_lease_revoke("long", &binding);
+        assert_eq!(revoked.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -1402,7 +1737,7 @@ mod tests {
         let first = PlacementBinding { org_id:"org_p6e_hooks".into(),workspace_id:"person:p6e".into(),actor_user_id:"usr_p6e".into(),run_id:"first".into() };
         let second = PlacementBinding { run_id:"second".into(),..first.clone() };
         let revoked = Arc::new(AtomicUsize::new(0)); let hit = revoked.clone();
-        person_execution_lease_bind("p6e-hooks",&first,Arc::new(|| true),Arc::new(move || { hit.fetch_add(1,Ordering::SeqCst); })).unwrap();
+        person_execution_lease_bind("p6e-hooks",&first,Arc::new(|_| true),Arc::new(move || { hit.fetch_add(1,Ordering::SeqCst); })).unwrap();
         assert!(person_execution_lease_refresh("p6e-hooks",&first));
         assert!(!person_execution_lease_refresh("p6e-hooks",&second));
         person_execution_lease_revoke("p6e-hooks",&second); assert_eq!(revoked.load(Ordering::SeqCst),0);
@@ -1422,7 +1757,7 @@ mod tests {
             store.insert(&format!("external-agent:{id}"), &binding).unwrap();
             let revoked = Arc::new(AtomicUsize::new(0));
             let hit = revoked.clone();
-            person_execution_lease_bind(&id, &binding, Arc::new(|| true), Arc::new(move || { hit.fetch_add(1, Ordering::SeqCst); })).unwrap();
+            person_execution_lease_bind(&id, &binding, Arc::new(|_| true), Arc::new(move || { hit.fetch_add(1, Ordering::SeqCst); })).unwrap();
             if reaped {
                 prune_execution_records(root.path().into(), Arc::new(cognia_external_agent::exec_backend::DisabledExecBackend)).await.unwrap();
             } else {
@@ -1681,6 +2016,26 @@ mod tests {
     }
 
     #[test]
+    fn first_project_mount_requires_the_provisioned_root_for_this_org_and_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let roots = WorkspaceMounts::new(base.join("bindings.json"), Some(base.clone()));
+        let mut a = ExecutionAdmission { binding: p4_binding(), actions: vec!["execution.request".into()] };
+        let path = base.join(a.binding.workspace_subpath());
+        std::fs::create_dir_all(&path).unwrap();
+        let supplied = path.to_str().unwrap();
+        roots.authorize(&a, supplied).unwrap();
+        a.binding.org_id.push('b');
+        assert!(roots.authorize(&a, supplied).is_err());
+        a.binding = p4_binding();
+        a.binding.workspace_id.push('b');
+        assert!(roots.authorize(&a, supplied).is_err());
+        a.binding = p4_binding();
+        roots.persist(&a, supplied).unwrap();
+        roots.authorize(&a, supplied).unwrap();
+    }
+
+    #[test]
     fn p4_workspace_roots_need_host_authority_and_cannot_be_borrowed_by_another_workspace() {
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path().canonicalize().unwrap();
@@ -1783,10 +2138,21 @@ mod tests {
         assert!(store.read().unwrap().is_empty(), "admission itself creates no record");
         store.insert(&record_key("spawn_external_agent", "existing"), &p4_binding()).unwrap();
         let args = json!({"agentId":"existing", "workspaceId":"forged"});
-        let other_actor = resolve_execution_admission(&provider, &store, "get_external_agent_status", &args, &device("device")).await.unwrap();
-        assert_eq!(other_actor.binding.actor_user_id, "usr_owner");
+        for command in ["get_external_agent_status", "send_to_external_agent", "kill_external_agent"] {
+            assert_eq!(resolve_execution_admission(&provider, &store, command, &args, &device("device"))
+                .await.unwrap_err().code, "private_resource_action_forbidden");
+        }
+        store.insert(&record_key("spawn_external_agent", "own"), &admitted.binding).unwrap();
+        let own = json!({"agentId":"own"});
+        assert_eq!(resolve_execution_admission(&provider, &store, "get_external_agent_status", &own,
+            &device("device")).await.unwrap().binding, admitted.binding);
         assert!(provider.workspaces.lock().iter().all(|workspace| workspace.as_deref() == Some("workspace-real")));
         let denied = Fake { result: 1, calls: AtomicUsize::new(0), workspaces: Mutex::new(vec![]) };
+        let actor = provider.person(&device("device")).unwrap();
+        assert_eq!(authorize_bound_execution(&denied, "kill_external_agent", "device", &actor, admitted.binding.clone())
+            .await.unwrap_err().code, "execution_request_forbidden");
+        assert_eq!(authorize_bound_execution(&provider, "kill_external_agent", "device", &actor, p4_binding())
+            .await.unwrap_err().code, "private_resource_action_forbidden");
         assert_eq!(resolve_execution_admission(&denied, &store, "get_external_agent_status", &args, &device("device")).await.unwrap_err().code, "execution_request_forbidden");
         for args in [json!({"workspaceId":"workspace-real", "config":{"id":"new", "sandbox":{"binding":null}}}),
             json!({"workspaceId":"workspace-real", "placement":{"binding":{"orgId":"org_a"}}, "owner":"task"})] {
@@ -1949,7 +2315,7 @@ mod tests {
         }
         let reads: Vec<_> = manifest["commands"].as_array().unwrap().iter()
             .filter(|command| command["capability"] == "client.read").collect();
-        assert_eq!(reads.len(), 17, "review the read inventory when the manifest changes");
+        assert_eq!(reads.len(), 20, "review the read inventory when the manifest changes");
         assert!(reads.iter().all(|command| refused.contains(command["arm"].as_str().unwrap())));
         assert_eq!(refused.len(), 53, "61 data arms minus eight Host-global overrides");
         assert_eq!(provider.calls.load(Ordering::SeqCst), 0, "standing cannot authorize an unpartitioned store");

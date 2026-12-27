@@ -2,7 +2,7 @@
 //! admission freezing, and three-way service identity separation
 //! (ADR-0272 §3.3–§3.4, F06/F07/S01, Q1).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -155,7 +155,7 @@ pub struct StandingAdmissionGate {
     /// Per `(org_id, subject_id)` local revocation revision watermark.
     revocation_watermarks: HashMap<(String, String), u64>,
     /// Permits already consumed (prevents replay of stale/duplicate permits).
-    consumed_permits: HashSet<String>,
+    consumed_permits: HashMap<String, Instant>,
     /// Active run leases supervised independently of the 45s stream silence timeout.
     active_leases: HashMap<String, RunAuthLease>,
     /// Frozen on `prev` discontinuity, stream disconnect, or OS sleep/resume until resync.
@@ -242,9 +242,11 @@ impl StandingAdmissionGate {
         if permit.auth_revision < watermark {
             return Err("permit_revoked_before_commit");
         }
-        if !self.consumed_permits.insert(permit.permit_id.clone()) {
+        self.consumed_permits.retain(|_, deadline| *deadline > now);
+        if self.consumed_permits.contains_key(&permit.permit_id) {
             return Err("permit_already_consumed");
         }
+        self.consumed_permits.insert(permit.permit_id.clone(), permit.expires_at);
         Ok(())
     }
 

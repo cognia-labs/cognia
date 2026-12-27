@@ -180,7 +180,12 @@ pub fn person_environment_spec(admission: &cognia_sandbox_pool::admission::Envir
         bundle: SpecBundle { digest: bundle.digest.clone(), release_tag: bundle.release_tag.clone(), pinned: false },
         isolation: IsolationRequirement { minimum: entry.effective_floor.max(IsolationTier::Gvisor) },
         size_class_id: entry.entry.size_class_ids.first().ok_or("execution_isolation_unavailable")?.clone(),
-        lifecycle: SandboxLifecycleKind::Ephemeral, user: SpecUser::default(), container_env: Default::default(),
+        lifecycle: SandboxLifecycleKind::Ephemeral,
+        user: SpecUser { declared: Some(DeclaredUser {
+            uid: Some(cognia_sandbox_pool::capability_proof::SANDBOX_NON_ROOT_UID),
+            name: None, from: DeclaredUserSource::ContainerUser,
+        }) },
+        container_env: Default::default(),
         remote_env: Default::default(), workspace_folder: None, lifecycle_timeout_ms: None,
         lifecycle_commands: LifecycleCommands::default(), forward_ports: vec![],
         egress: EgressSpec { tier: EgressTier::Off, preset_ids: vec![], approved_domains: vec![] },
@@ -989,6 +994,8 @@ mod tests {
     fn p6e_host_placement_uses_baseline_bundle_floor_and_no_egress() {
         let pool = person_pool_test_support(vec![IsolationTier::Gvisor]);
         let value = person_environment_spec(&pool.admission).unwrap();
+        assert_eq!(value["user"]["declared"]["uid"], 10001);
+        assert!(value["user"]["declared"]["name"].is_null());
         let spec: cognia_environment::spec::EnvironmentSpec = serde_json::from_value(value).unwrap();
         spec.validate_with_digest().unwrap();
         let baseline = pool.admission.baseline();

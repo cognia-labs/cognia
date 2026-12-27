@@ -100,9 +100,27 @@ async fn caller_in_mode(mode: DeploymentMode, args: &Value, principal: &DeviceCo
     Ok(authority)
 }
 
-/// Signed device requests need only their verified org binding and live
-/// org.policy.manage standing. No Host consent or admin lease is involved.
+/// Organization management is not a standing grant to private content or
+/// to the Host's provider credentials. Run at admission and again at dispatch.
+fn governance(command: &str, principal: &DeviceContext) -> Result<(), Problem> {
+    use cognia_tenant_auth::private_actions::{PrivateResourceCaller, PrivateAction};
+    if crate::jwt::is_service_scope(Some(&principal.scope)) {
+        return crate::host_surface_gate::validate_host_service_identity(
+            crate::auth_lease::ServiceIdentityKind::InternalPlatformService, false, false, true
+        ).map_err(Problem::from);
+    }
+    let action = match command {
+        "org_member_usage_get" => PrivateAction::QuotaRead,
+        "org_usage_cap_set" | "org_member_usage_cap_set" => PrivateAction::QuotaWrite,
+        _ => return Err(Problem::with_status(StatusCode::FORBIDDEN,
+            "host_surface_forbidden", "platform operator required")),
+    };
+    crate::host_surface_gate::authorize_private_resource_surface(
+        &PrivateResourceCaller::OrgAdminDefault, action).map_err(Problem::from)
+}
+
 pub async fn authorize_request(_state: &SharedState, request: &crate::remote_execution::ExecutionRequest) -> Result<(), Problem> {
+    governance(&request.command, &request.principal)?;
     caller(&request.args, &request.principal).await.map(|_| ())
 }
 
@@ -131,6 +149,8 @@ pub async fn dispatch(command: &str, args: Value, device: &str, tenant: Option<&
 
 async fn dispatch_in_mode(mode: DeploymentMode, command: &str, args: Value, device: &str, tenant: Option<&str>, scope: Option<&str>) -> Result<Value, (StatusCode, Json<RpcError>)> {
     let principal = DeviceContext { device_id: device.into(), tenant_id: tenant.unwrap_or_default().into(), scope: scope.unwrap_or_default().into(), granted_scopes: vec![], authorization_capabilities: None };
+    governance(command, &principal).map_err(|problem|
+        (problem.status_code(), Json(RpcError::new(problem.code, problem.detail))))?;
     let (org, user) = caller_in_mode(mode, &args, &principal).await.map_err(|problem|
         (problem.status_code(), Json(RpcError::new(problem.code, problem.detail))))?;
     if matches!(command, "org_member_usage_get" | "org_usage_cap_set" | "org_member_usage_cap_set") {
@@ -503,6 +523,20 @@ mod tests {
         assert_eq!(refusal.status_code(), StatusCode::CONFLICT);
         assert!(require_mode(DeploymentMode::MultiTenant).is_ok());
         assert!(!COMMANDS.contains(&"host_provider_credential_set"));
+    }
+
+    #[test]
+    fn organization_managers_only_receive_private_quota_controls() {
+        for scope in ["device", "owner"] {
+            for command in ["org_member_usage_get", "org_usage_cap_set", "org_member_usage_cap_set"] {
+                governance(command, &principal(scope)).unwrap();
+            }
+            for command in ["org_model_credential_list", "org_model_credential_set",
+                "org_model_credential_delete", "org_agent_policy_get", "org_agent_policy_set"] {
+                assert!(governance(command, &principal(scope)).is_err());
+                governance(command, &principal("service")).unwrap();
+            }
+        }
     }
 
     fn principal(scope: &str) -> DeviceContext {

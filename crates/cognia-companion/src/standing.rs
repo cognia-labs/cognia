@@ -24,7 +24,7 @@
 //! `revoked_during_run` and stops their brain, and brain start refuses them
 //! until a lookup that began after the revocation finds them a member again.
 //! A refusal found by any lookup acts at once; a notice from the stream only
-//! makes the lookup happen sooner. The 30-second sweep re-checks everyone this
+//! makes the lookup happen sooner. The 10-second sweep re-checks everyone this
 //! Host is doing something for, so a missed notice is bounded.
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -34,6 +34,7 @@ use std::time::{Duration, Instant};
 use once_cell::sync::Lazy;
 use parking_lot::{Mutex, RwLock};
 use serde_json::json;
+use tokio::time::Instant as Deadline;
 
 use crate::host_surface_gate::{map_authority_error, AdmissionCache, Person, Refusal};
 
@@ -51,7 +52,7 @@ pub enum Freshness {
 pub const REVOKED_DURING_RUN: &str = "revoked_during_run";
 
 /// How often everyone this Host acts for is re-checked.
-pub const SWEEP_INTERVAL: Duration = Duration::from_secs(30);
+pub const SWEEP_INTERVAL: Duration = crate::auth_lease::RUN_AUTH_RENEW_INTERVAL;
 
 /// Revocations kept at once. An evicted one only loses its race fence: brain
 /// start still asks the plane, which still refuses.
@@ -118,6 +119,14 @@ impl SocketClosure {
     }
 }
 
+/// On a partial inventory the visible placements still need a standing
+/// decision. A failed scan can never retire previously known placements.
+#[derive(Default)]
+pub struct WorkspaceInventory {
+    pub placements: Vec<(Person, String)>,
+    pub complete: bool,
+}
+
 /// What the Host does when a person's standing ends (ADR-0253 §3). Installed
 /// by the multi-tenant server, which owns the brains, the chat runtime and the
 /// execution backend. A Host without one (a desktop, unit tests) still closes
@@ -131,22 +140,48 @@ pub trait DepartureEnforcer: Send + Sync {
     /// brain. `code` is the standing refusal that caused it.
     async fn depart(&self, person: &Person, code: &'static str);
     /// Cancel `person`'s runs placed in `workspace`; their other work goes on.
-    async fn workspace_removed(&self, person: &Person, workspace: &str);
+    async fn workspace_removed(&self, person: &Person, workspace: &str) -> Result<(), &'static str>;
     /// Every (person, workspace) with a live run placed in an organization
     /// workspace on this Host. The sweep and a reconnect re-check each pair's
     /// workspace standing, so a `workspace_removed` notice the Host missed
     /// still stops the run.
-    async fn active_workspaces(&self) -> Vec<(Person, String)>;
+    async fn active_workspaces(&self) -> WorkspaceInventory;
 }
 
-static ENFORCER: RwLock<Option<Arc<dyn DepartureEnforcer>>> = RwLock::new(None);
+#[derive(Default)]
+struct Monitoring {
+    enforcer: Option<Arc<dyn DepartureEnforcer>>,
+    synced: bool,
+    last_sweep: Option<Deadline>,
+}
+
+impl Monitoring {
+    fn ready(&self) -> bool {
+        self.enforcer.is_some() && self.synced
+            && self.last_sweep.is_some_and(|at| at.elapsed() < 2 * SWEEP_INTERVAL)
+    }
+}
+
+static MONITOR: Lazy<RwLock<Monitoring>> = Lazy::new(Default::default);
 
 pub fn install_enforcer(enforcer: Option<Arc<dyn DepartureEnforcer>>) {
-    *ENFORCER.write() = enforcer;
+    *MONITOR.write() = Monitoring { enforcer, ..Monitoring::default() };
 }
 
 fn enforcer() -> Option<Arc<dyn DepartureEnforcer>> {
-    ENFORCER.read().clone()
+    MONITOR.read().enforcer.clone()
+}
+
+/// Require both a live periodic monitor and an authoritative resync of the
+/// current connection. In particular a listener can come up before either.
+pub fn execution_ready() -> bool {
+    MONITOR.read().ready() && !crate::host_surface_gate::standing_admission_gate().lock().is_frozen()
+}
+
+pub(crate) fn stream_offline(reason: &'static str) {
+    let mut monitor = MONITOR.write();
+    monitor.synced = false;
+    crate::host_surface_gate::standing_admission_gate().lock().freeze(reason);
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -186,6 +221,9 @@ pub struct StandingAuthority {
     closures: tokio::sync::broadcast::Sender<SocketClosure>,
     /// People with an open device socket, counted.
     present: Arc<Mutex<HashMap<Person, usize>>>,
+    /// Retain active and newly admitted placements across inventory outages.
+    /// A successful scan may retire entries older than the start of that scan.
+    workspaces: Mutex<HashMap<(Person, String), Deadline>>,
 }
 
 static AUTHORITY: Lazy<StandingAuthority> = Lazy::new(StandingAuthority::new);
@@ -204,6 +242,7 @@ impl StandingAuthority {
             revoked: tokio::sync::watch::channel(0).0,
             closures: tokio::sync::broadcast::channel(256).0,
             present: Arc::new(Mutex::new(HashMap::new())),
+            workspaces: Mutex::new(HashMap::new()),
         }
     }
 
@@ -214,22 +253,25 @@ impl StandingAuthority {
     pub async fn actions(&self, person: &Person, workspace: Option<&str>, freshness: Freshness) -> Result<Vec<String>, Refusal> {
         let key = (person.clone(), workspace.map(str::to_string));
         let started = Instant::now();
-        let epoch = self.epoch.load(Ordering::SeqCst);
         if freshness == Freshness::Cached {
             if let Some(result) = self.cache.lock().get(&key, started) {
                 return result;
             }
         }
-        let result = lookup(person, workspace).await;
-        {
-            // Measured from the request's start, so a slow upstream never
-            // extends stale authority by its latency; an invalidation since
-            // then keeps it out entirely.
+        // Invalidation also fences an in-flight caller. Retry once because
+        // this process-wide epoch can change for an unrelated member.
+        let mut retried = false;
+        let (epoch, result) = loop {
+            let epoch = self.epoch.load(Ordering::SeqCst);
+            let result = lookup(person, workspace).await;
             let mut cache = self.cache.lock();
             if self.epoch.load(Ordering::SeqCst) == epoch {
-                cache.insert(key, started, Instant::now(), result.clone());
+                cache.insert(key.clone(), started, Instant::now(), result.clone());
+                break (epoch, result);
             }
-        }
+            if retried { return Err(unavailable()); }
+            retried = true;
+        };
         if workspace.is_none() {
             self.observe(person, &result, epoch);
         }
@@ -237,6 +279,7 @@ impl StandingAuthority {
         // not lift it: the caller is refused like everyone after it.
         match (result, self.revocation(person)) {
             (Ok(_), Some(code)) => Err(revoked_refusal(code)),
+            (Ok(_), _) if self.epoch.load(Ordering::SeqCst) != epoch => Err(unavailable()),
             (result, _) => result,
         }
     }
@@ -266,6 +309,7 @@ impl StandingAuthority {
         match result {
             Ok(_) => {
                 let mut revocations = self.revocations.lock();
+                if self.epoch.load(Ordering::SeqCst) != epoch { return; }
                 if revocations.people.get(person).is_some_and(|rev| rev.epoch <= epoch) {
                     revocations.people.remove(person);
                 }
@@ -318,6 +362,7 @@ impl StandingAuthority {
             revocations.bound();
         }
         // Model access ends now, whatever is still running.
+        crate::host_surface_gate::revoke_member_leases(&person.org, Some(&person.user));
         crate::org_policy::person_revoke_member(&person.org, Some(&person.user));
         self.revoked.send_modify(|generation| *generation = generation.wrapping_add(1));
         let _ = self.closures.send(SocketClosure::Person(person.clone()));
@@ -340,13 +385,22 @@ impl StandingAuthority {
             revocations.orgs.insert(org.to_string(), Revocation { code, epoch });
             revocations.bound();
         }
+        // Fleet includes members with only a run, using the live lease list.
+        // Snapshot them before draining that list.
+        let departures = enforcer().map(|enforcer| {
+            let mut people = enforcer.active_people();
+            people.retain(|p| p.org == org);
+            people.sort_by(|a, b| a.user.cmp(&b.user));
+            people.dedup();
+            (enforcer, people)
+        });
+        crate::host_surface_gate::revoke_member_leases(org, None);
         crate::org_policy::person_revoke_member(org, None);
         self.revoked.send_modify(|generation| *generation = generation.wrapping_add(1));
         let _ = self.closures.send(SocketClosure::Org(org.to_string()));
         crate::audit::record("org_standing_revoked", "standing-authority", "service", "deny",
             json!({ "orgId": org, "code": code }));
-        if let Some(enforcer) = enforcer() {
-            let people: Vec<Person> = enforcer.active_people().into_iter().filter(|person| person.org == org).collect();
+        if let Some((enforcer, people)) = departures {
             for person in people {
                 let enforcer = enforcer.clone();
                 spawn(async move { enforcer.depart(&person, code).await });
@@ -396,95 +450,168 @@ impl StandingAuthority {
     /// Apply one reported change (ADR-0253 §3). A notice only invalidates and
     /// asks again: a change replayed after the person was re-added acts on
     /// what the plane says now, not on the old row.
-    pub async fn notice(&self, change: &StandingChange) {
+    pub async fn notice(&self, change: &StandingChange) -> bool {
         let person = change.user.as_ref().map(|user| Person { org: change.org.clone(), user: user.clone() });
+        let deadline = Deadline::now() + SWEEP_INTERVAL;
         match (change.kind, person) {
             (ChangeKind::Offboarded, Some(person)) => {
                 self.invalidate_person(&person);
-                let _ = self.actions(&person, None, Freshness::Fresh).await;
+                self.recheck(vec![person], deadline).await
             }
-            (ChangeKind::RoleChanged, Some(person)) => self.invalidate_person(&person),
+            (ChangeKind::RoleChanged, Some(person)) => {
+                self.invalidate_person(&person);
+                true
+            }
             (ChangeKind::WorkspaceRemoved, Some(person)) => {
                 self.invalidate_person(&person);
-                let Some(workspace) = change.workspace.as_deref() else { return };
-                self.recheck_workspace(&person, workspace).await;
+                let Some(workspace) = change.workspace.clone() else { return false };
+                let Some(enforcer) = enforcer() else { return false };
+                self.check_placements(enforcer, vec![(person, workspace)], deadline).await
             }
             (ChangeKind::OrgSuspended, _) => {
                 self.invalidate_org(&change.org);
-                let people: Vec<Person> = self.active_people().into_iter().filter(|person| person.org == change.org).collect();
-                self.recheck(people).await;
+                let people = self.active_people().into_iter().filter(|p| p.org == change.org).collect();
+                self.recheck(people, deadline).await
             }
-            (ChangeKind::OrgResumed, _) => self.invalidate_org(&change.org),
-            // A person-scoped kind without a person cannot be applied to
-            // anyone; drop what is cached for the organization instead.
-            (_, None) => self.invalidate_org(&change.org),
+            (ChangeKind::OrgResumed, _) => {
+                self.invalidate_org(&change.org);
+                true
+            }
+            // A partial notice requires a full resync before acknowledgment.
+            (_, None) => {
+                self.invalidate_org(&change.org);
+                false
+            }
         }
     }
 
-    /// The stream lost its place (resync, gap, reconnect): forget everything
-    /// and re-check everyone active, and every workspace a live run was placed
-    /// in — a `workspace_removed` notice lost with the gap is found here.
-    pub async fn flush(&self) {
+    /// The stream lost its place. Forget everything and re-check everyone
+    /// and every workspace. The caller may advance its cursor only on success.
+    pub async fn flush(&self) -> bool {
         self.invalidate_all();
-        self.recheck(self.active_people()).await;
-        self.recheck_workspaces().await;
+        self.sweep().await
     }
 
-    /// One sweep: re-check everyone active and every workspace a live run was
-    /// placed in, asking the plane now. A missed notice of either kind is
-    /// bounded by [`SWEEP_INTERVAL`].
-    pub async fn sweep(&self) {
-        self.recheck(self.active_people()).await;
-        self.recheck_workspaces().await;
+    pub(crate) async fn resync(&self) -> bool {
+        stream_offline("standing_stream_gap");
+        let Some(current) = enforcer() else { return false };
+        if !self.flush().await { return false; }
+        let mut monitor = MONITOR.write();
+        if !monitor.enforcer.as_ref().is_some_and(|e| Arc::ptr_eq(&current, e)) { return false; }
+        monitor.synced = true;
+        crate::host_surface_gate::standing_admission_gate().lock().clear_freeze_after_authoritative_resync();
+        true
     }
 
-    /// Ask the plane, now, whether `person` may still execute in `workspace`;
-    /// if not, stop their runs placed there. A lookup that cannot answer
-    /// (`host_authority_unavailable`) stops nothing: the next sweep asks again.
-    async fn recheck_workspace(&self, person: &Person, workspace: &str) {
-        let standing = self.actions(person, Some(workspace), Freshness::Fresh).await;
-        let lost = match &standing {
-            Ok(actions) => !actions.iter().any(|action| action == "execution.request"),
-            Err(refusal) => matches!(refusal.code, "person_not_member" | "org_suspended" | "host_surface_forbidden"),
+    /// Include a launch even before its binding appears in an inventory scan.
+    pub fn track_workspace(&self, person: Person, workspace: String) {
+        self.workspaces.lock().insert((person, workspace), Deadline::now());
+    }
+
+    /// A single absolute deadline covers enumeration, queueing and all
+    /// requests. A slow first batch cannot extend later placements' authority.
+    pub async fn sweep(&self) -> bool {
+        self.sweep_until(Deadline::now() + SWEEP_INTERVAL).await
+    }
+
+    async fn sweep_until(&self, deadline: Deadline) -> bool {
+        let (members, workspaces) = tokio::join!(
+            self.recheck(self.active_people(), deadline),
+            self.recheck_workspaces(deadline),
+        );
+        members && workspaces
+    }
+
+    async fn recheck_workspaces(&self, deadline: Deadline) -> bool {
+        let Some(enforcer) = enforcer() else { return false };
+        let started = Deadline::now();
+        let WorkspaceInventory { placements: active, complete } =
+            tokio::time::timeout_at(deadline, enforcer.active_workspaces()).await.unwrap_or_default();
+        let placements = {
+            let mut known = self.workspaces.lock();
+            if complete {
+                // Never erase a concurrent admission or a newer scan.
+                known.retain(|_, at| *at >= started);
+            } else {
+                log::warn!("standing sweep could not confirm active workspace placements");
+            }
+            known.extend(active.into_iter().map(|key| (key, Deadline::now())));
+            known.keys().cloned().collect()
         };
-        if lost {
-            if let Some(enforcer) = enforcer() {
-                enforcer.workspace_removed(person, workspace).await;
+        // Even during an inventory outage, previously known placements still
+        // have to prove standing by the same deadline.
+        self.check_placements(enforcer, placements, deadline).await && complete
+    }
+
+    async fn check_placements(&self, enforcer: Arc<dyn DepartureEnforcer>,
+        placements: Vec<(Person, String)>, deadline: Deadline) -> bool {
+        use futures_util::StreamExt;
+        let mut checks = futures_util::stream::iter(placements)
+            .map(|(person, workspace)| async move {
+                let result = self.check_until(&person, Some(&workspace), deadline).await;
+                (person, workspace, result)
+            }).buffer_unordered(8);
+        let mut complete = true;
+        let mut stops = Vec::new();
+        while let Some((person, workspace, result)) = checks.next().await {
+            complete &= authoritative(&result);
+            if !matches!(result, Ok(actions) if actions.iter().any(|a| a == "execution.request")) {
+                // Start each stop independently. A slow backend must not stall
+                // the remaining lookups, or be cancelled at the deadline.
+                let enforcer = enforcer.clone();
+                stops.push(tokio::spawn(async move {
+                    enforcer.workspace_removed(&person, &workspace).await
+                }));
             }
         }
+        for stop in stops {
+            complete &= matches!(tokio::time::timeout_at(deadline, stop).await, Ok(Ok(Ok(()))));
+        }
+        complete
     }
 
-    async fn recheck_workspaces(&self) {
-        use futures_util::StreamExt;
-        let Some(enforcer) = enforcer() else { return };
-        let placements = enforcer.active_workspaces().await;
-        futures_util::stream::iter(placements)
-            .for_each_concurrent(8, |(person, workspace)| async move {
-                self.recheck_workspace(&person, &workspace).await;
-            })
-            .await;
+    async fn check_until(&self, person: &Person, workspace: Option<&str>,
+        deadline: Deadline) -> Result<Vec<String>, Refusal> {
+        if Deadline::now() >= deadline { return Err(unavailable()); }
+        let result = tokio::time::timeout_at(deadline, self.actions(person, workspace, Freshness::Fresh))
+            .await.map_err(|_| unavailable())?;
+        if Deadline::now() >= deadline { return Err(unavailable()); }
+        result
     }
 
-    async fn recheck(&self, people: Vec<Person>) {
+    async fn recheck(&self, people: Vec<Person>, deadline: Deadline) -> bool {
         use futures_util::StreamExt;
         futures_util::stream::iter(people)
-            .for_each_concurrent(8, |person| async move {
-                let _ = self.actions(&person, None, Freshness::Fresh).await;
-            })
-            .await;
+            .map(|person| async move { authoritative(&self.check_until(&person, None, deadline).await) })
+            .buffer_unordered(8)
+            .fold(true, |ok, fresh| async move { ok && fresh })
+            .await
     }
 
-    /// Run the sweep every [`SWEEP_INTERVAL`] for the life of the process.
+    /// Run independently of the stream, even while the stream reconnects.
     pub fn spawn_sweep(&'static self) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(SWEEP_INTERVAL);
-            ticker.tick().await;
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 ticker.tick().await;
-                self.sweep().await;
+                let started = Deadline::now();
+                let fresh = self.sweep_until(started + SWEEP_INTERVAL).await;
+                MONITOR.write().last_sweep = fresh.then_some(started);
             }
         })
     }
+}
+
+fn authoritative(result: &Result<Vec<String>, Refusal>) -> bool {
+    match result {
+        Ok(_) => true,
+        Err(refusal) => matches!(refusal.code, "person_not_member" | "org_suspended"),
+    }
+}
+
+fn unavailable() -> Refusal {
+    Refusal { status: axum::http::StatusCode::SERVICE_UNAVAILABLE, code: "host_authority_unavailable" }
 }
 
 fn revoked_refusal(code: &'static str) -> Refusal {
@@ -607,11 +734,12 @@ mod tests {
         async fn depart(&self, person: &Person, code: &'static str) {
             if person.org == self.org { self.departed.lock().push((person.clone(), code)); }
         }
-        async fn workspace_removed(&self, person: &Person, workspace: &str) {
+        async fn workspace_removed(&self, person: &Person, workspace: &str) -> Result<(), &'static str> {
             if person.org == self.org { self.workspaces.lock().push((person.clone(), workspace.into())); }
+            Ok(())
         }
-        async fn active_workspaces(&self) -> Vec<(Person, String)> {
-            self.placements.clone()
+        async fn active_workspaces(&self) -> WorkspaceInventory {
+            WorkspaceInventory { placements: self.placements.clone(), complete: true }
         }
     }
 
@@ -629,6 +757,77 @@ mod tests {
         for _ in 0..20 {
             tokio::task::yield_now().await;
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cold_start_disconnect_and_a_stalled_sweep_all_refuse_execution() {
+        let org = "org_standing_ready";
+        let mut monitor = Monitoring::default();
+        assert!(!monitor.ready());
+        monitor.enforcer = Some(Arc::new(Recorder {
+            org, active: vec![], departed: Mutex::default(), workspaces: Mutex::default(), placements: vec![],
+        }));
+        assert!(!monitor.ready());
+        monitor.last_sweep = Some(Deadline::now());
+        assert!(!monitor.ready());
+        monitor.synced = true;
+        assert!(monitor.ready());
+        monitor.synced = false;
+        assert!(!monitor.ready());
+        monitor.synced = true;
+        tokio::time::advance(2 * SWEEP_INTERVAL).await;
+        assert!(!monitor.ready());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_deadline_covers_slow_inventory_and_every_queued_placement() {
+        struct SlowScan(Mutex<Vec<String>>);
+        #[async_trait::async_trait]
+        impl DepartureEnforcer for SlowScan {
+            fn active_people(&self) -> Vec<Person> { vec![] }
+            async fn depart(&self, _: &Person, _: &'static str) { panic!("no membership refusal"); }
+            async fn workspace_removed(&self, _: &Person, workspace: &str) -> Result<(), &'static str> {
+                self.0.lock().push(workspace.into());
+                Ok(())
+            }
+            async fn active_workspaces(&self) -> WorkspaceInventory {
+                std::future::pending().await
+            }
+        }
+        let _turn = ENFORCER_TURN.lock().await;
+        let recorder = Arc::new(SlowScan(Mutex::default()));
+        install_enforcer(Some(recorder.clone()));
+        let _installed = Installed;
+        let authority = StandingAuthority::new();
+        for n in 0..25 {
+            authority.track_workspace(person("org_standing_deadline", "usr_ada"), format!("ws_{n}"));
+        }
+        let started = Deadline::now();
+        assert!(!authority.flush().await);
+        settle().await;
+        assert_eq!(started.elapsed(), SWEEP_INTERVAL);
+        assert_eq!(recorder.0.lock().len(), 25);
+        assert_eq!(authority.workspaces.lock().len(), 25);
+    }
+
+    #[tokio::test]
+    async fn resync_requires_an_enforcer_and_authoritative_membership() {
+        let _turn = ENFORCER_TURN.lock().await;
+        let org = "org_standing_failure";
+        let standing = test_support::Installed::new(org);
+        let authority = StandingAuthority::new();
+        assert!(!authority.flush().await);
+        let ada = person(org, "usr_ada");
+        install_enforcer(Some(Arc::new(Recorder {
+            org, active: vec![ada.clone()], departed: Mutex::default(), workspaces: Mutex::default(), placements: vec![],
+        })));
+        let _installed = Installed;
+        standing.refuse("host_authority_unavailable");
+        assert!(!authority.flush().await);
+        assert_eq!(authority.revocation(&ada), None);
+        standing.refuse("person_not_member");
+        assert!(authority.flush().await);
+        assert_eq!(authority.revocation(&ada), Some("person_not_member"));
     }
 
     #[tokio::test]
@@ -705,6 +904,10 @@ mod tests {
         authority.revoke(&ada, "person_not_member");
         authority.observe(&ada, &Ok(vec![]), before);
         assert_eq!(authority.revocation(&ada), Some("person_not_member"));
+        let before_invalidation = authority.epoch.load(Ordering::SeqCst);
+        authority.invalidate_person(&ada);
+        authority.observe(&ada, &Ok(vec![]), before_invalidation);
+        assert_eq!(authority.revocation(&ada), Some("person_not_member"));
         // Whoever asked is refused too, not handed the stale member answer.
         assert_eq!(authority.partition_revocation(&ada.partition()), Some("person_not_member"));
         authority.observe(&ada, &Ok(vec![]), authority.epoch.load(Ordering::SeqCst));
@@ -744,7 +947,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_workspace_removal_cancels_only_when_the_plane_confirms_it() {
+    async fn a_workspace_removal_stops_on_denial_or_failed_renewal() {
         let _turn = ENFORCER_TURN.lock().await;
         let org = "org_standing_workspace";
         let standing = test_support::Installed::new(org);
@@ -757,10 +960,10 @@ mod tests {
         // The stand-in answers a member with no actions: execution is gone.
         authority.notice(&change).await;
         assert_eq!(recorder.workspaces.lock().clone(), vec![(ada.clone(), "ws_a".to_string())]);
-        // The plane cannot say: nothing is cancelled on a guess.
+        // Unavailable standing cannot renew execution authority.
         standing.refuse("host_authority_unavailable");
         authority.notice(&change).await;
-        assert_eq!(recorder.workspaces.lock().len(), 1);
+        assert_eq!(recorder.workspaces.lock().len(), 2);
         assert!(recorder.departed.lock().is_empty());
         assert_eq!(authority.revocation(&ada), None);
     }
@@ -791,10 +994,10 @@ mod tests {
         assert_eq!(recorder.workspaces.lock().clone(), vec![(ada.clone(), "ws_a".to_string())]);
         authority.flush().await;
         assert_eq!(recorder.workspaces.lock().len(), 2);
-        // A plane that cannot answer stops nothing on a guess.
+        // Failure to renew fences only the affected workspace.
         standing.refuse("host_authority_unavailable");
-        authority.sweep().await;
-        assert_eq!(recorder.workspaces.lock().len(), 2);
+        assert!(!authority.sweep().await);
+        assert_eq!(recorder.workspaces.lock().len(), 3);
         // The workspace check never departs the person from the organization.
         assert!(recorder.departed.lock().is_empty());
     }

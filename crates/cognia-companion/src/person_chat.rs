@@ -15,6 +15,15 @@ pub fn person_command_allowed(command: &str) -> bool {
 pub fn person_caller(principal: &DeviceContext, command: &str) -> Result<PersonPartition, cognia_problem::Problem> {
     let denied = || cognia_problem::Problem::with_status(axum::http::StatusCode::FORBIDDEN,
         "host_surface_forbidden", "host_surface_forbidden");
+    if crate::deployment::deployment_mode() == crate::deployment::DeploymentMode::MultiTenant {
+        let flags = cognia_core::deployment::OrgCapabilitySwitches::from_env();
+        match command {
+            "agent_send" | "person_model_ticket_mint" if !flags.model_chat => return Err(denied()),
+            "person_agent_lease_prepare" | "spawn_external_agent" | "send_to_external_agent"
+                if !flags.personal_execution => return Err(denied()),
+            _ => {}
+        }
+    }
     if principal.scope != "person-brain" || !person_command_allowed(command) {
         log::warn!("person brain command refused: {command:?} is outside the closed partition channel (scope {})", principal.scope);
         return Err(denied());

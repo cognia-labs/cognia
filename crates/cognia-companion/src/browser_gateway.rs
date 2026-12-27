@@ -72,6 +72,8 @@ pub struct BrowserSessionSummary {
     pub id: String,
     pub chat_session_id: String,
     pub workspace_id: String,
+    #[serde(skip)]
+    member_scope: Option<MemberBrowserScope>,
     pub backend: BrowserBackend,
     pub state: String,
     pub pages: Vec<BrowserPageSummary>,
@@ -399,15 +401,27 @@ impl BrowserGateway {
         &self,
         input: EnsureBrowserSession,
     ) -> Result<BrowserSessionSummary, BrowserGatewayError> {
+        if member_browser_mode() {
+            return Err(browser_scope_denied());
+        }
+        self.ensure_scoped_session(input, None)
+    }
+
+    fn ensure_scoped_session(
+        &self,
+        input: EnsureBrowserSession,
+        member_scope: Option<MemberBrowserScope>,
+    ) -> Result<BrowserSessionSummary, BrowserGatewayError> {
+        let runtime_id = member_scope
+            .as_ref()
+            .map(|scope| scope.partition_key.as_str())
+            .unwrap_or(&input.workspace_id);
         let _mutation = self.session_mutations.lock();
         let owner_chat = input
             .parent_chat_session_id
             .as_deref()
             .unwrap_or(&input.chat_session_id);
-        let chat_key = format!(
-            "{}\0{}\0{}",
-            input.tenant_id, input.workspace_id, owner_chat
-        );
+        let chat_key = format!("{}\0{}\0{}", input.tenant_id, runtime_id, owner_chat);
         let existing_id = self.session_ids_by_chat.lock().get(&chat_key).cloned();
         if let Some(id) = existing_id {
             let existing = self
@@ -420,7 +434,7 @@ impl BrowserGateway {
                     summary.state.as_str(),
                     "creating" | "ready" | "recovering" | "closing"
                 ) {
-                    if device_id != input.device_id {
+                    if device_id != input.device_id || summary.member_scope != member_scope {
                         return Err(BrowserGatewayError::new(
                             "browser_session_forbidden",
                             "browser session belongs to another device",
@@ -437,7 +451,7 @@ impl BrowserGateway {
             .values()
             .filter(|record| {
                 record.tenant_id == input.tenant_id
-                    && record.summary.workspace_id == input.workspace_id
+                    && record.summary.runtime_id() == runtime_id
                     && !matches!(record.summary.state.as_str(), "closed" | "failed")
             })
             .count();
@@ -448,10 +462,7 @@ impl BrowserGateway {
             ));
         }
         if let Some(profile_id) = input.profile_id.as_deref() {
-            let profile_key = format!(
-                "{}\0{}\0{}",
-                input.tenant_id, input.workspace_id, profile_id
-            );
+            let profile_key = format!("{}\0{}\0{}", input.tenant_id, runtime_id, profile_id);
             if self.profile_owners.lock().contains_key(&profile_key) {
                 return Err(BrowserGatewayError::new(
                     "browser_profile_in_use",
@@ -465,6 +476,7 @@ impl BrowserGateway {
             id: id.clone(),
             chat_session_id: owner_chat.to_string(),
             workspace_id: input.workspace_id.clone(),
+            member_scope: member_scope.clone(),
             backend: input.backend,
             state: "creating".into(),
             pages: Vec::new(),
@@ -506,10 +518,7 @@ impl BrowserGateway {
         self.session_ids_by_chat.lock().insert(chat_key, id.clone());
         if let Some(profile_id) = input.profile_id {
             self.profile_owners.lock().insert(
-                format!(
-                    "{}\0{}\0{}",
-                    input.tenant_id, input.workspace_id, profile_id
-                ),
+                format!("{}\0{}\0{}", input.tenant_id, runtime_id, profile_id),
                 id,
             );
         }
@@ -700,10 +709,10 @@ impl BrowserGateway {
 
     #[cfg(feature = "workspace-runtime-exec")]
     fn is_stream_active(&self, session_id: &str) -> bool {
-        self.sessions
-            .lock()
-            .get(session_id)
-            .is_some_and(|record| !matches!(record.summary.state.as_str(), "closed" | "failed"))
+        self.sessions.lock().get(session_id).is_some_and(|record| {
+            record.summary.scope_active()
+                && !matches!(record.summary.state.as_str(), "closed" | "failed")
+        })
     }
 
     #[cfg(feature = "workspace-runtime-exec")]
@@ -1136,14 +1145,22 @@ impl WorkspaceRuntimeBrowserControl {
         &self,
         workspace_id: &str,
     ) -> Result<WorkspaceRuntimeEndpoint, BrowserGatewayError> {
-        if let Some(endpoint) = self.endpoints.lock().get(workspace_id).cloned() {
-            return Ok(endpoint);
+        if !member_browser_mode() {
+            if let Some(endpoint) = self.endpoints.lock().get(workspace_id).cloned() {
+                return Ok(endpoint);
+            }
         }
         let endpoint = self
             .locator
             .locate(workspace_id)
             .await
             .map_err(|error| BrowserGatewayError::new("browser_runtime_unavailable", error))?;
+        if member_browser_mode() {
+            if endpoint.partition_key.as_deref() != Some(workspace_id) {
+                return Err(browser_scope_denied());
+            }
+            return Ok(endpoint);
+        }
         self.endpoints
             .lock()
             .insert(workspace_id.to_string(), endpoint.clone());
@@ -1219,6 +1236,9 @@ impl WorkspaceRuntimeBrowserControl {
             })?;
         let _initialization = initialization.lock().await;
         let summary = gateway().session_for_principal(tenant_id, device_id, &summary.id)?;
+        if !summary.scope_active() {
+            return Err(browser_scope_denied());
+        }
         if !matches!(summary.state.as_str(), "creating" | "ready") {
             return Err(BrowserGatewayError::new(
                 "browser_session_not_ready",
@@ -1239,7 +1259,7 @@ impl WorkspaceRuntimeBrowserControl {
         }
         let created = self
             .call(
-                &summary.workspace_id,
+                summary.runtime_id(),
                 "browser.session.create",
                 create_payload,
             )
@@ -1278,12 +1298,12 @@ impl WorkspaceRuntimeBrowserControl {
         )?;
         if !already_ready {
             if let Err(error) = self
-                .start_streams(ready.workspace_id.clone(), ready.id.clone())
+                .start_streams(ready.runtime_id().to_string(), ready.id.clone())
                 .await
             {
                 let _ = self
                     .call(
-                        &ready.workspace_id,
+                        ready.runtime_id(),
                         "browser.session.close",
                         json!({ "sessionId": ready.id }),
                     )
@@ -1386,6 +1406,45 @@ impl WorkspaceRuntimeBrowserControl {
             .await
             .map_err(|error| BrowserGatewayError::new("browser_runtime_error", error))?;
 
+        if member_browser_mode() {
+            let (tenant, device) = gateway()
+                .sessions
+                .lock()
+                .get(&session_id)
+                .map(|record| (record.tenant_id.clone(), record.device_id.clone()))
+                .ok_or_else(browser_scope_denied)?;
+            let client = Arc::clone(&self.client);
+            let bound = endpoint.clone();
+            let id = session_id.clone();
+            // Capture and event pumps can outlive the last viewer. Keep their
+            // admission current even when no device is sending browser RPCs.
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    if !gateway().sessions.lock().contains_key(&id) {
+                        break;
+                    }
+                    if browser_socket_session(
+                        &tenant,
+                        &device,
+                        &id,
+                        crate::standing::Freshness::Cached,
+                    )
+                    .await
+                    .is_err()
+                    {
+                        gateway().mark_failed(&id);
+                        let _ = client
+                            .control(&bound, "browser.session.close", json!({"sessionId": id}))
+                            .await;
+                        break;
+                    }
+                    if !gateway().is_stream_active(&id) {
+                        break;
+                    }
+                }
+            });
+        }
         let media_client = Arc::clone(&self.client);
         let media_endpoint = endpoint.clone();
         let media_session = session_id.clone();
@@ -1482,6 +1541,9 @@ impl WorkspaceRuntimeBrowserControl {
                 );
                 match next {
                     Ok(Some((sequence, bytes))) => {
+                        if !gateway().is_stream_active(&media_session) {
+                            break;
+                        }
                         cursor = sequence;
                         failures = 0;
                         let frame = parse_media_frame_sequence(&bytes)
@@ -1584,6 +1646,9 @@ impl WorkspaceRuntimeBrowserControl {
                     let started = tokio::time::Instant::now();
                     match input_client.events(&endpoint, event_cursor).await {
                         Ok(events) => {
+                            if !gateway().is_stream_active(&input_session) {
+                                break;
+                            }
                             let had_events = !events.is_empty();
                             for event in events {
                                 event_cursor = event_cursor.max(event.sequence);
@@ -1707,7 +1772,7 @@ pub fn install_workspace_runtime_control_from_env() -> Result<bool, String> {
             for summary in gateway().drain_expired() {
                 let _ = reaper_control
                     .call(
-                        &summary.workspace_id,
+                        summary.runtime_id(),
                         "browser.session.close",
                         json!({ "sessionId": summary.id }),
                     )
@@ -1920,113 +1985,201 @@ fn runtime_session_response(
     Ok(response)
 }
 
-/// Enforce multi-tenant per-member browser scoping before dispatching any browser RPC (ADR-0272 §4.3).
-/// Fails closed when scoped coordinates (`orgId`, `memberId`, `workspaceId`, `runId`,
-/// `sessionGeneration`) are omitted or mismatch the active person partition.
-fn enforce_multi_tenant_browser_rpc_scope(
+fn member_browser_mode() -> bool {
+    crate::deployment::deployment_mode() == crate::deployment::DeploymentMode::MultiTenant
+}
+
+fn browser_scope_denied() -> BrowserGatewayError {
+    BrowserGatewayError::new(
+        "browser_session_forbidden",
+        "browser session requires current person and workspace authorization",
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MemberBrowserScope {
+    partition_key: String,
+    account_id: String,
+    volume: (u64, u64),
+}
+
+impl MemberBrowserScope {
+    fn current(&self) -> bool {
+        cognia_external_agent::person_workspace::person_volume_generation(&self.account_id)
+            == Some(self.volume)
+    }
+}
+
+impl BrowserSessionSummary {
+    fn runtime_id(&self) -> &str {
+        self.member_scope
+            .as_ref()
+            .map(|scope| scope.partition_key.as_str())
+            .unwrap_or(&self.workspace_id)
+    }
+
+    fn scope_active(&self) -> bool {
+        match &self.member_scope {
+            Some(scope) => member_browser_mode() && scope.current(),
+            None => !member_browser_mode(),
+        }
+    }
+}
+
+fn reject_client_authority(args: &Value) -> Result<(), BrowserGatewayError> {
+    if [
+        "authority",
+        "targetPartitionKey",
+        "partition",
+        "expectedRunId",
+        "expectedSessionGeneration",
+        "presentedRunId",
+        "presentedSessionGeneration",
+        "sessionGeneration",
+        "memberId",
+        "orgId",
+        "ticketAudience",
+        "partitionTicket",
+        "partitionKey",
+        "usingSingletonFallback",
+    ]
+    .iter()
+    .any(|field| args.get(*field).is_some())
+    {
+        return Err(browser_scope_denied());
+    }
+    Ok(())
+}
+
+/// Bind the endpoint to the device's active OIDC person. The workspace in
+/// an existing session always wins over routing hints from the renderer.
+async fn authorize_browser_workspace(
+    tenant_id: &str,
+    device_id: &str,
+    workspace: &str,
+    session: Option<&BrowserSessionSummary>,
+    freshness: crate::standing::Freshness,
+) -> Result<MemberBrowserScope, BrowserGatewayError> {
+    let flags = cognia_core::deployment::OrgCapabilitySwitches::from_env();
+    if !flags.org_data || !flags.workspace_execution {
+        return Err(BrowserGatewayError::new(
+            "browser_disabled",
+            "organization workspace execution is disabled",
+        ));
+    }
+    let store = crate::security_store::security_store().ok_or_else(browser_scope_denied)?;
+    let binding = store
+        .active_oidc_device_person(tenant_id, device_id)
+        .ok()
+        .flatten()
+        .ok_or_else(browser_scope_denied)?;
+    let partition = crate::person_partition::PersonPartition::of(&binding);
+    if crate::person_partition::current().is_some_and(|active| active != partition) {
+        return Err(browser_scope_denied());
+    }
+    let volume = cognia_external_agent::person_workspace::person_volume_generation(
+        &partition.local_account_id,
+    )
+    .ok_or_else(browser_scope_denied)?;
+    let partition_key =
+        cognia_external_agent::workspace_runtime_backend::member_runtime_partition_key(
+            &partition.org_id,
+            &partition.user_id,
+            workspace,
+            volume.1,
+        )
+        .map_err(|_| browser_scope_denied())?;
+    let scope = MemberBrowserScope {
+        partition_key,
+        account_id: partition.local_account_id,
+        volume,
+    };
+    if session.is_some_and(|session| {
+        session.workspace_id != workspace || session.member_scope.as_ref() != Some(&scope)
+    }) {
+        return Err(browser_scope_denied());
+    }
+    let person = crate::host_surface_gate::Person {
+        org: partition.org_id,
+        user: partition.user_id,
+    };
+    let actions = crate::standing::authority()
+        .actions(&person, Some(workspace), freshness)
+        .await
+        .map_err(|_| browser_scope_denied())?;
+    if !actions.iter().any(|a| a == "workspace.read")
+        || !actions.iter().any(|a| a == "execution.request")
+        || !scope.current()
+        || store
+            .active_oidc_device_person(tenant_id, device_id)
+            .ok()
+            .flatten()
+            != Some(binding)
+    {
+        return Err(browser_scope_denied());
+    }
+    Ok(scope)
+}
+
+#[cfg(feature = "workspace-runtime-exec")]
+async fn browser_rpc_scope(
     name: &str,
     args: &Value,
     tenant_id: &str,
-) -> Result<(), BrowserGatewayError> {
-    if crate::deployment::deployment_mode() != crate::deployment::DeploymentMode::MultiTenant {
-        return Ok(());
+    device_id: &str,
+) -> Result<Option<MemberBrowserScope>, BrowserGatewayError> {
+    if !member_browser_mode() {
+        return Ok(None);
     }
-    if name == "agent.kill-all" {
-        return Err(BrowserGatewayError::new(
-            "agent_kill_all_forbidden_in_multi_tenant",
-            "multi-tenant browser gateway call refused: agent_kill_all_forbidden_in_multi_tenant",
-        ));
+    reject_client_authority(args)?;
+    if matches!(name, "browser_recording_control" | "browser_recording_ref") {
+        return Err(browser_scope_denied());
     }
-    let person = crate::person_partition::current();
-    let workspace_id = args
-        .get("workspaceId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|v| !v.is_empty());
-    let using_singleton = args
-        .get("usingSingletonFallback")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-        || (name != "browser_runtime_status" && workspace_id.is_none());
-    let expected = ScopedBrowserEndpointKey {
-        org_id: person
-            .as_ref()
-            .map(|p| p.org_id.clone())
-            .unwrap_or_else(|| tenant_id.to_string()),
-        member_id: person
-            .as_ref()
-            .map(|p| p.user_id.clone())
-            .unwrap_or_default(),
-        workspace_id: workspace_id.unwrap_or_default().to_string(),
-        run_id: args
-            .get("expectedRunId")
-            .or_else(|| args.get("runId"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-        session_generation: args
-            .get("expectedSessionGeneration")
-            .or_else(|| args.get("sessionGeneration"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
+    let session = match name {
+        "browser_runtime_status"
+        | "browser_capability"
+        | "browser_session_ensure"
+        | "browser_profile_delete" => None,
+        _ => Some(gateway().session_for_principal(
+            tenant_id,
+            device_id,
+            &required_string(args, "browserSessionId")?,
+        )?),
     };
-    let presented = ScopedBrowserEndpointKey {
-        org_id: args
-            .get("orgId")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-        member_id: args
-            .get("memberId")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-        workspace_id: workspace_id.unwrap_or_default().to_string(),
-        run_id: args
-            .get("presentedRunId")
-            .or_else(|| args.get("runId"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-        session_generation: args
-            .get("presentedSessionGeneration")
-            .or_else(|| args.get("sessionGeneration"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
+    let workspace = match session.as_ref() {
+        Some(session) if args.get("workspaceId").is_none() => session.workspace_id.clone(),
+        _ => required_string(args, "workspaceId")?,
     };
-    // Require non-empty authenticated coordinates for state-mutating / session RPCs.
-    if name != "browser_runtime_status"
-        && name != "browser_capability"
-        && (presented.org_id.is_empty()
-            || presented.member_id.is_empty()
-            || presented.run_id.is_empty()
-            || presented.session_generation == 0)
-    {
-        return Err(BrowserGatewayError::new(
-            "browser_endpoint_scope_mismatch",
-            "multi-tenant browser gateway call requires explicit orgId, memberId, workspaceId, runId, and sessionGeneration",
-        ));
+    authorize_browser_workspace(
+        tenant_id,
+        device_id,
+        &workspace,
+        session.as_ref(),
+        crate::standing::Freshness::Fresh,
+    )
+    .await
+    .map(Some)
+}
+
+pub(crate) async fn browser_socket_session(
+    tenant_id: &str,
+    device_id: &str,
+    session_id: &str,
+    freshness: crate::standing::Freshness,
+) -> Result<BrowserSessionSummary, BrowserGatewayError> {
+    if !member_browser_mode() {
+        return gateway().session_for_account(tenant_id, session_id);
     }
-    let audience = match args.get("ticketAudience").and_then(Value::as_str) {
-        Some("observe_only") | Some("observe") => BrowserTicketAudience::Observe,
-        Some("agent_turn") => BrowserTicketAudience::AgentTurn,
-        Some("control") => BrowserTicketAudience::Control,
-        _ if name == "browser_runtime_status" || name == "browser_capability" => {
-            BrowserTicketAudience::Observe
-        }
-        _ => BrowserTicketAudience::Observe,
-    };
-    let action = match name {
-        "browser_runtime_status" | "browser_capability" => "status.read",
-        other => other,
-    };
-    validate_scoped_browser_gateway_call(&expected, &presented, audience, action, using_singleton)
-        .map_err(|code| {
-            BrowserGatewayError::new(
-                code,
-                format!("multi-tenant browser gateway call refused: {code}"),
-            )
-        })
+    let session = gateway().session_for_principal(tenant_id, device_id, session_id)?;
+    authorize_browser_workspace(
+        tenant_id,
+        device_id,
+        &session.workspace_id,
+        Some(&session),
+        freshness,
+    )
+    .await?;
+    Ok(session)
 }
 
 #[cfg(feature = "workspace-runtime-exec")]
@@ -2036,10 +2189,18 @@ pub async fn dispatch_browser_rpc(
     tenant_id: &str,
     device_id: &str,
 ) -> Result<Value, BrowserGatewayError> {
-    enforce_multi_tenant_browser_rpc_scope(name, &args, tenant_id)?;
     if name == "browser_runtime_status" {
+        let scope = browser_rpc_scope(name, &args, tenant_id, device_id).await?;
         let workspace_id = args.get("workspaceId").and_then(Value::as_str);
-        return serde_json::to_value(browser_runtime_status(workspace_id).await).map_err(|error| {
+        let mut status = browser_runtime_status(
+            scope
+                .as_ref()
+                .map(|s| s.partition_key.as_str())
+                .or(workspace_id),
+        )
+        .await;
+        status.workspace_id = workspace_id.map(str::to_string);
+        return serde_json::to_value(status).map_err(|error| {
             BrowserGatewayError::new("browser_status_serialize", error.to_string())
         });
     }
@@ -2060,16 +2221,27 @@ async fn dispatch_workspace_browser_rpc(
     tenant_id: &str,
     device_id: &str,
 ) -> Result<Value, BrowserGatewayError> {
+    let scope = browser_rpc_scope(name, &args, tenant_id, device_id).await?;
     if name == "browser_capability" {
         if args.get("userEnabled").and_then(Value::as_bool) != Some(true) {
             return Ok(json!({ "capabilities": [] }));
         }
         let workspace_id = required_string(&args, "workspaceId")?;
-        control.probe(&workspace_id).await?;
+        control
+            .probe(
+                scope
+                    .as_ref()
+                    .map(|s| s.partition_key.as_str())
+                    .unwrap_or(&workspace_id),
+            )
+            .await?;
         return Ok(json!({
             "capabilities": ["browser"],
             "backend": "remote-chromium",
-            "operations": BROWSER_RPC_COMMANDS.iter().filter(|name|crate::command_manifest::descriptor(name).is_some()).collect::<Vec<_>>(),
+            "operations": BROWSER_RPC_COMMANDS.iter().filter(|&&name| {
+                crate::command_manifest::descriptor(name).is_some()
+                    && (scope.is_none() || !matches!(name, "browser_recording_control" | "browser_recording_ref"))
+            }).collect::<Vec<_>>(),
             "runtimeHealthy": true
         }));
     }
@@ -2097,21 +2269,24 @@ async fn dispatch_workspace_browser_rpc(
             .unwrap_or_default();
         let default_proxy = std::env::var("COGNIA_WORKSPACE_BROWSER_PROXY").ok();
         let proxy = parse_proxy_config(&args, default_proxy.as_deref())?;
-        let summary = gateway().ensure_session(EnsureBrowserSession {
-            tenant_id: tenant_id.to_string(),
-            device_id: device_id.to_string(),
-            chat_session_id: required_string(&args, "chatSessionId")?,
-            parent_chat_session_id: args
-                .get("parentChatSessionId")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            workspace_id: required_string(&args, "workspaceId")?,
-            backend,
-            profile_id: args
-                .get("profileId")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-        })?;
+        let summary = gateway().ensure_scoped_session(
+            EnsureBrowserSession {
+                tenant_id: tenant_id.to_string(),
+                device_id: device_id.to_string(),
+                chat_session_id: required_string(&args, "chatSessionId")?,
+                parent_chat_session_id: args
+                    .get("parentChatSessionId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                workspace_id: required_string(&args, "workspaceId")?,
+                backend,
+                profile_id: args
+                    .get("profileId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            },
+            scope,
+        )?;
         return control
             .ensure_runtime_session(summary, tenant_id, device_id, grants, proxy)
             .await;
@@ -2122,6 +2297,7 @@ async fn dispatch_workspace_browser_rpc(
         // sign-ins and site storage the cloud browser kept for it. Forgetting
         // the profile on the client without this left all of it on the server.
         let workspace_id = required_string(&args, "workspaceId")?;
+        let workspace_id = scope.map(|s| s.partition_key).unwrap_or(workspace_id);
         let profile_id = required_string(&args, "profileId")?;
         if gateway().profile_in_use(tenant_id, &workspace_id, &profile_id) {
             return Err(BrowserGatewayError::new(
@@ -2141,6 +2317,9 @@ async fn dispatch_workspace_browser_rpc(
 
     let session_id = required_string(&args, "browserSessionId")?;
     let summary = gateway().session_for_principal(tenant_id, device_id, &session_id)?;
+    if summary.member_scope != scope || !summary.scope_active() {
+        return Err(browser_scope_denied());
+    }
     if !matches!(
         name,
         "browser_read_console" | "browser_read_network" | "browser_pages" | "browser_session_get"
@@ -2167,7 +2346,7 @@ async fn dispatch_workspace_browser_rpc(
         let _initialization = initialization.lock().await;
         control
             .call(
-                &summary.workspace_id,
+                summary.runtime_id(),
                 "browser.session.close",
                 json!({ "sessionId": session_id }),
             )
@@ -2206,12 +2385,15 @@ async fn dispatch_workspace_browser_rpc(
     } else {
         None
     };
+    if !summary.scope_active() {
+        return Err(browser_scope_denied());
+    }
     let result = control
-        .call(&summary.workspace_id, operation, payload)
+        .call(summary.runtime_id(), operation, payload)
         .await?;
     drop(writer);
     if browser_operation_refreshes_pages(name) {
-        if let Ok(endpoint) = control.located_endpoint(&summary.workspace_id).await {
+        if let Ok(endpoint) = control.located_endpoint(summary.runtime_id()).await {
             WorkspaceRuntimeBrowserControl::refresh_pages(
                 control.client.as_ref(),
                 &endpoint,
@@ -2227,10 +2409,12 @@ async fn dispatch_workspace_browser_rpc(
 pub async fn dispatch_browser_rpc(
     name: &str,
     args: Value,
-    account_id: &str,
+    _account_id: &str,
     _device_id: &str,
 ) -> Result<Value, BrowserGatewayError> {
-    enforce_multi_tenant_browser_rpc_scope(name, &args, account_id)?;
+    if member_browser_mode() {
+        reject_client_authority(&args)?;
+    }
     if name == "browser_runtime_status" {
         let workspace_id = args.get("workspaceId").and_then(Value::as_str);
         return serde_json::to_value(browser_runtime_status(workspace_id).await).map_err(|error| {
@@ -2281,7 +2465,14 @@ pub async fn browser_ws_handler(
     // Same-account multi-device viewing: any authorized device belonging to the
     // session's account may subscribe to live frames/events and explicitly take
     // over human control; cross-account requests still fail with forbidden.
-    match gateway().session_for_account(&identity.tenant_id, &session_id) {
+    match browser_socket_session(
+        &identity.tenant_id,
+        &identity.device_id,
+        &session_id,
+        crate::standing::Freshness::Fresh,
+    )
+    .await
+    {
         Ok(_) => ws
             .max_frame_size(MAX_BROWSER_WS_FRAME_BYTES)
             .max_message_size(MAX_BROWSER_WS_FRAME_BYTES)
@@ -2333,6 +2524,19 @@ async fn handle_browser_socket(
             .await;
         return;
     }
+    let Ok(authorized) = browser_socket_session(
+        &tenant_id,
+        &device_id,
+        &session_id,
+        crate::standing::Freshness::Cached,
+    )
+    .await
+    else {
+        let _ = socket
+            .send(super::ws_common::close_policy("browser_session_forbidden"))
+            .await;
+        return;
+    };
     let viewer_count = match gateway().enter_viewer(&session_id) {
         Ok(count) => count,
         Err(_) => {
@@ -2414,6 +2618,12 @@ async fn handle_browser_socket(
                 }
             }
             _ = authorization.tick() => {
+                if member_browser_mode() && browser_socket_session(
+                    &tenant_id, &device_id, &session_id, crate::standing::Freshness::Cached,
+                ).await.is_err() {
+                    let _ = socket.send(super::ws_common::close_policy("browser_session_forbidden")).await;
+                    break;
+                }
                 // Expiration also broadcasts a lease change to idle viewers.
                 gateway().current_lease(&session_id);
                 if !super::web_origin::allows_live_origin(origin.as_deref()) {
@@ -2431,6 +2641,7 @@ async fn handle_browser_socket(
                 }
             }
             event = events.recv() => {
+                if !authorized.scope_active() { break; }
                 match event {
                     Ok(payload) => {
                         let outgoing = json!({ "version": 1, "type": "event", "payload": payload });
@@ -2446,7 +2657,7 @@ async fn handle_browser_socket(
                 }
             }
             changed = frames.changed() => {
-                if changed.is_err() { break; }
+                if changed.is_err() || !authorized.scope_active() { break; }
                 let frame = frames.borrow_and_update().clone();
                 if let Some(frame) = frame {
                     if socket.send(Message::Binary(frame)).await.is_err() {
@@ -2473,12 +2684,15 @@ async fn handle_browser_socket(
                             "control.takeover" | "input" => async {
                                 let control = RUNTIME_CONTROL.get().ok_or_else(|| BrowserGatewayError::new(
                                     "browser_disabled","Workspace runtime is unavailable"))?;
-                                let session = gateway().session_for_account(&tenant_id, &session_id)?;
+                                if member_browser_mode() { reject_client_authority(&payload)?; }
+                                let session = browser_socket_session(
+                                    &tenant_id, &device_id, &session_id, crate::standing::Freshness::Fresh,
+                                ).await?;
                                 if kind == "control.takeover" {
-                                    control.take_control(&session.workspace_id, &session_id, &device_id).await.map(|lease| json!({"lease":lease}))
+                                    control.take_control(session.runtime_id(), &session_id, &device_id).await.map(|lease| json!({"lease":lease}))
                                 } else {
                                     let epoch = payload.get("epoch").and_then(Value::as_u64).unwrap_or_default();
-                                    control.send_input(&session.workspace_id,&session_id,&device_id,epoch,payload.get("input").cloned().unwrap_or(Value::Null)).await
+                                    control.send_input(session.runtime_id(),&session_id,&device_id,epoch,payload.get("input").cloned().unwrap_or(Value::Null)).await
                                 }
                             }.await,
                             _ => Err(BrowserGatewayError::new("browser_message_unknown", "unknown browser message")),
@@ -2620,6 +2834,51 @@ mod tests {
             BrowserGateway::with_clock(move || clock.load(Ordering::Relaxed)),
             now,
         )
+    }
+
+    #[test]
+    fn member_sessions_do_not_reuse_chat_profiles_or_serialize_runtime_coordinates() {
+        let (gateway, _) = fixture();
+        let input = EnsureBrowserSession {
+            tenant_id: "tenant".into(),
+            device_id: "device".into(),
+            chat_session_id: "chat".into(),
+            parent_chat_session_id: None,
+            workspace_id: "project".into(),
+            backend: BrowserBackend::RemoteChromium,
+            profile_id: Some("profile".into()),
+        };
+        let create = |key: &str| {
+            gateway
+                .ensure_scoped_session(
+                    input.clone(),
+                    Some(MemberBrowserScope {
+                        partition_key: key.into(),
+                        account_id: "private".into(),
+                        volume: (1, 1),
+                    }),
+                )
+                .unwrap()
+        };
+        let a = create("partition-a");
+        assert_eq!(a, create("partition-a"));
+        assert_ne!(a.id, create("partition-b").id);
+        assert!(gateway.profile_in_use("tenant", "partition-a", "profile"));
+        assert!(!gateway.profile_in_use("tenant", "project", "profile"));
+        let wire = serde_json::to_value(&a).unwrap();
+        assert_eq!(wire["workspaceId"], "project");
+        assert!(!wire.to_string().contains("partition-a"));
+        assert!(!a.scope_active());
+        for field in [
+            "authority",
+            "partitionTicket",
+            "expectedRunId",
+            "ticketAudience",
+            "partitionKey",
+            "sessionGeneration",
+        ] {
+            assert!(reject_client_authority(&json!({(field): "forged"})).is_err());
+        }
     }
 
     #[tokio::test]
@@ -3213,6 +3472,7 @@ mod tests {
     impl WorkspaceRuntimeLocator for MockRuntimeLocator {
         async fn locate(&self, workspace_id: &str) -> Result<WorkspaceRuntimeEndpoint, String> {
             Ok(WorkspaceRuntimeEndpoint {
+                partition_key: None,
                 base_url: format!("http://runtime/{workspace_id}"),
                 secret: "test-secret".into(),
             })

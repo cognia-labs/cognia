@@ -372,7 +372,34 @@ pub async fn standing_actions(
     user_id: &str,
 ) -> Result<Vec<String>, WorkspaceAccessError> {
     let config = CollabServiceConfig::from_env().ok_or(WorkspaceAccessError::NotConfigured)?;
-    standing_actions_with(&config, org_id, workspace_id, user_id).await
+    let actions = standing_actions_with(&config, org_id, workspace_id, user_id).await?;
+    if crate::deployment::deployment_mode() == crate::deployment::DeploymentMode::MultiTenant {
+        let partition = crate::person_partition::PersonPartition::new(org_id.into(), user_id.into());
+        let version = cognia_external_agent::person_workspace::person_volume_generation(&partition.local_account_id);
+        if version.is_some() || workspace_id.is_some() {
+            require_current_partition(&config, org_id, user_id, version).await?;
+        }
+    }
+    Ok(actions)
+}
+
+/// Only a typed retirement from the scoped plane constitutes a withdrawal.
+/// A missing route, an old plane, or a malformed reply is an outage.
+async fn require_current_partition(config: &CollabServiceConfig, org_id: &str, user_id: &str,
+    version: Option<(u64, u64)>) -> Result<(), WorkspaceAccessError> {
+    #[derive(Deserialize)]
+    struct PartitionStatus { current: bool }
+    let org = OrgId::parse(org_id)
+        .map_err(|error| WorkspaceAccessError::InvalidTarget(error.to_string()))?;
+    let endpoint = format!("{}/internal/v1/orgs/{}/execution/partition", config.base_url, org.as_str());
+    let status: PartitionStatus = collab_client(&endpoint)?.post(endpoint)
+        .bearer_auth(&config.credential)
+        .json(&serde_json::json!({"ownerId":user_id,"version":version}))
+        .send().await.and_then(|response| response.error_for_status())
+        .map_err(|error| WorkspaceAccessError::Unreachable(error.to_string()))?
+        .json().await.map_err(|error| WorkspaceAccessError::Unreachable(error.to_string()))?;
+    if !status.current { return Err(WorkspaceAccessError::Upstream { status: 404 }); }
+    Ok(())
 }
 
 /// [`standing_actions`] against an explicit config (tests point it at a local
@@ -697,6 +724,70 @@ pub async fn require_environment_authority(
         ));
     }
     Ok(ApprovalAuthority::WorkspaceMaintainer)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CommittedPlacement {
+    pub permit_id: String,
+    pub host_id: String,
+    pub request_digest: String,
+}
+
+async fn capacity_request(binding: &cognia_external_agent::spawn_authority::PlacementBinding,
+    op: &str, body: serde_json::Value) -> Result<reqwest::Response, &'static str> {
+    let config = CollabServiceConfig::from_env().ok_or("execution_authority_unavailable")?;
+    let org = OrgId::parse(&binding.org_id).map_err(|_| "invalid_org_id")?;
+    let endpoint = format!("{}/internal/v1/orgs/{}/execution/{}", config.base_url, org.as_str(), op);
+    let response = collab_client(&endpoint).map_err(|_| "execution_authority_unavailable")?
+        .post(endpoint).bearer_auth(config.credential).json(&body).send().await
+        .map_err(|_| "execution_authority_unavailable")?;
+    match response.status().as_u16() {
+        200..=299 => Ok(response),
+        409 => Err("execution_capacity_conflict"),
+        403 => Err("execution_standing_changed"),
+        _ => Err("execution_authority_unavailable"),
+    }
+}
+
+pub(crate) async fn run_grant(
+    binding: &cognia_external_agent::spawn_authority::PlacementBinding,
+    recipient: &str, device: &str, action: cognia_tenant_auth::private_actions::PrivateAction,
+) -> Option<cognia_tenant_auth::private_actions::ExplicitResourceGrant> {
+    let config = CollabServiceConfig::from_env()?;
+    let org = OrgId::parse(&binding.org_id).ok()?;
+    let endpoint = format!("{}/internal/v1/orgs/{}/run-grants", config.base_url, org.as_str());
+    let response = collab_client(&endpoint).ok()?.post(endpoint).bearer_auth(config.credential)
+        .json(&serde_json::json!({"operation":"check","runId":binding.run_id,
+            "ownerId":binding.actor_user_id,"recipientId":recipient,"deviceId":device,"action":action}))
+        .send().await.ok()?.error_for_status().ok()?;
+    let grant: cognia_tenant_auth::private_actions::ExplicitResourceGrant = response.json().await.ok()?;
+    (grant.issuer_user_id == binding.actor_user_id && grant.resource_generation > 0).then_some(grant)
+}
+
+pub(crate) async fn reserve_execution(binding: &cognia_external_agent::spawn_authority::PlacementBinding,
+    charge: &cognia_external_agent::spawn_authority::ExecutionCharge) -> Result<CommittedPlacement, &'static str> {
+    let partition = crate::person_partition::PersonPartition::new(binding.org_id.clone(), binding.actor_user_id.clone());
+    let personal = crate::host_surface_gate::person_execution_owner(binding).is_some();
+    let version = cognia_external_agent::person_workspace::person_volume_generation(&partition.local_account_id);
+    if personal && version.is_none() { return Err("person_partition_unavailable"); }
+    let workspace = (!personal).then_some(&binding.workspace_id);
+    let response = capacity_request(binding, "commit", serde_json::json!({
+        "ownerId":binding.actor_user_id, "workspaceId":workspace, "partitionId":partition.local_account_id,
+        "version":version, "operationId":binding.run_id, "requestDigest":binding.scratch_path(), "charge":charge,
+    })).await?;
+    response.json().await.map_err(|_| "execution_authority_malformed")
+}
+
+pub async fn settle_execution(binding: cognia_external_agent::spawn_authority::PlacementBinding) -> Result<(), &'static str> {
+    let response = capacity_request(&binding, "release", serde_json::json!({
+        "ownerId":binding.actor_user_id, "operationId":binding.run_id, "requestDigest":binding.scratch_path(),
+    })).await?;
+    let receipt: serde_json::Value = response.json().await.map_err(|_| "execution_authority_malformed")?;
+    if receipt.get("settled").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Err("execution_authority_malformed");
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -340,6 +340,34 @@ mod tests {
         );
     }
 
+    /// The room type comes from cognia-services, so the gate that compares the
+    /// contract with the Rust sources cannot read it. Its version field was
+    /// dropped there while the contract still required it, and every invitation
+    /// with a relay room was answered with a 500.
+    #[test]
+    fn the_command_contract_accepts_a_real_relay_room() {
+        let (issue, _host) = mint_pairing_room("wss://relay.test/signaling", 1_000, 5_000);
+        let contract =
+            cognia_headless_contract::HeadlessContract::embedded().expect("embedded contract");
+        let answer = serde_json::json!({
+            "invitation": "cgn_inv_a",
+            "expiresAtMs": 6_000,
+            "baseUrl": "https://host.example:7443",
+            "fingerprint": "ab",
+            "appVersion": "1.0.0",
+            "hostId": "host-a",
+            "tenantId": "tenant-a",
+            "relay": issue,
+            "invitationKind": "owner",
+        });
+        assert_eq!(
+            contract
+                .validate_output("companion_create_owner_invitation", &answer)
+                .map_err(|error| format!("{error:?}")),
+            Ok(())
+        );
+    }
+
     #[test]
     fn minted_room_is_self_certifying_and_hands_out_a_jwk() {
         let (issue, host) = mint_pairing_room("wss://relay.test/signaling", 1_000, 5_000);

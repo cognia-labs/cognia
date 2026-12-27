@@ -165,40 +165,75 @@ async fn harden_internal_response(request: Request, next: Next) -> Response {
 pub use cognia_companion_connectivity::DEFAULT_PORT;
 const MAX_DRAIN_DURATION: Duration = Duration::from_secs(300);
 const SECURITY_STORE_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(60);
-static DRAINING: AtomicBool = AtomicBool::new(false);
-static WRITES_PAUSED: AtomicBool = AtomicBool::new(false);
-static ACTIVE_MUTATIONS: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether this process takes new writes, and how many it is handling.
+struct WriteBarrier {
+    draining: AtomicBool,
+    paused: AtomicBool,
+    active: AtomicUsize,
+}
+
+impl WriteBarrier {
+    const fn new() -> Self {
+        Self {
+            draining: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            active: AtomicUsize::new(0),
+        }
+    }
+
+    fn accepts_writes(&self) -> bool {
+        !self.draining.load(Ordering::SeqCst) && !self.paused.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(not(test))]
+fn write_barrier() -> &'static WriteBarrier {
+    static BARRIER: WriteBarrier = WriteBarrier::new();
+    &BARRIER
+}
+
+/// One barrier per test thread. With a shared one, a test that drains or
+/// pauses the server gets a 503 answered to every write another test sends
+/// at that moment.
+#[cfg(test)]
+fn write_barrier() -> &'static WriteBarrier {
+    thread_local! {
+        static BARRIER: &'static WriteBarrier = Box::leak(Box::new(WriteBarrier::new()));
+    }
+    BARRIER.with(|barrier| *barrier)
+}
 
 pub fn is_draining() -> bool {
-    DRAINING.load(Ordering::SeqCst)
+    write_barrier().draining.load(Ordering::SeqCst)
 }
 
 pub fn begin_draining() {
-    DRAINING.store(true, Ordering::SeqCst);
+    write_barrier().draining.store(true, Ordering::SeqCst);
 }
 
 /// Mutating requests the companion API is handling right now.
 pub fn active_mutations() -> usize {
-    ACTIVE_MUTATIONS.load(Ordering::SeqCst)
+    write_barrier().active.load(Ordering::SeqCst)
 }
 
 pub fn is_accepting_writes() -> bool {
-    !DRAINING.load(Ordering::SeqCst) && !WRITES_PAUSED.load(Ordering::SeqCst)
+    write_barrier().accepts_writes()
 }
 
-pub struct WritePauseGuard;
+pub struct WritePauseGuard(&'static WriteBarrier);
 
 impl Drop for WritePauseGuard {
     fn drop(&mut self) {
-        WRITES_PAUSED.store(false, Ordering::SeqCst);
+        self.0.paused.store(false, Ordering::SeqCst);
     }
 }
 
-pub struct ActiveMutationGuard;
+pub struct ActiveMutationGuard(&'static WriteBarrier);
 
 impl Drop for ActiveMutationGuard {
     fn drop(&mut self) {
-        ACTIVE_MUTATIONS.fetch_sub(1, Ordering::SeqCst);
+        self.0.active.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -208,24 +243,27 @@ impl Drop for ActiveMutationGuard {
 /// (`remote_execution`) so connected WebRTC/relay/A2A/ACP writes honor the
 /// exact same backup/upgrade quiesce fence as HTTP requests.
 pub fn try_acquire_mutation_guard() -> Result<ActiveMutationGuard, cognia_problem::Problem> {
-    if !is_accepting_writes() {
+    let barrier = write_barrier();
+    if !barrier.accepts_writes() {
         return Err(draining_problem());
     }
-    ACTIVE_MUTATIONS.fetch_add(1, Ordering::SeqCst);
-    let guard = ActiveMutationGuard;
-    if !is_accepting_writes() {
+    barrier.active.fetch_add(1, Ordering::SeqCst);
+    let guard = ActiveMutationGuard(barrier);
+    if !barrier.accepts_writes() {
         return Err(draining_problem());
     }
     Ok(guard)
 }
 
 pub async fn pause_writes() -> Result<WritePauseGuard, String> {
-    WRITES_PAUSED
+    let barrier = write_barrier();
+    barrier
+        .paused
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .map_err(|_| "server writes are already paused".to_string())?;
-    let guard = WritePauseGuard;
+    let guard = WritePauseGuard(barrier);
     let deadline = tokio::time::Instant::now() + MAX_DRAIN_DURATION;
-    while ACTIVE_MUTATIONS.load(Ordering::SeqCst) != 0 {
+    while barrier.active.load(Ordering::SeqCst) != 0 {
         if tokio::time::Instant::now() >= deadline {
             return Err("timed out waiting for active mutations to drain".into());
         }
@@ -236,7 +274,7 @@ pub async fn pause_writes() -> Result<WritePauseGuard, String> {
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn set_draining_for_test(value: bool) {
-    DRAINING.store(value, Ordering::SeqCst);
+    write_barrier().draining.store(value, Ordering::SeqCst);
 }
 
 // ---------------------------------------------------------------------------
@@ -303,7 +341,7 @@ pub async fn spawn_server(
     tls: TlsMaterial,
     state: SharedState,
 ) -> Result<ServerHandle, CompanionServerError> {
-    DRAINING.store(false, Ordering::SeqCst);
+    write_barrier().draining.store(false, Ordering::SeqCst);
     // rustls 0.23 needs an explicit crypto provider before building any TLS
     // config; install one idempotently in case the server is spawned from a
     // context that never ran `main.rs` (tests, headless entry points).
@@ -2511,5 +2549,25 @@ mod tests {
         assert!(is_accepting_writes());
         let after = try_acquire_mutation_guard().expect("accepts writes after pause drops");
         drop(after);
+    }
+
+    /// The drained state stays with the test that set it, and a guard that
+    /// ends on another thread still releases the barrier it was taken from.
+    #[test]
+    fn a_draining_test_never_refuses_the_writes_of_a_test_beside_it() {
+        let guard = try_acquire_mutation_guard().expect("accepts writes before draining");
+        let _reset = DrainingReset;
+        set_draining_for_test(true);
+        assert!(try_acquire_mutation_guard().is_err());
+
+        std::thread::spawn(move || {
+            assert!(!is_draining());
+            assert!(try_acquire_mutation_guard().is_ok());
+            drop(guard);
+        })
+        .join()
+        .unwrap();
+        assert!(is_draining());
+        assert_eq!(active_mutations(), 0);
     }
 }

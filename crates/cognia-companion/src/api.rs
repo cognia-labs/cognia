@@ -2559,12 +2559,22 @@ async fn socket_ticket_handler(
         // their own frames; `ws.rs` holds the connection to that audience.
         super::host_surface_gate::events_audience(&principal).await?;
     } else if crate::deployment::deployment_mode() == crate::deployment::DeploymentMode::MultiTenant
-        && matches!(request.channel, SocketChannel::RemoteDesktop) {
-        // The same rule as for the DataChannel: a member, and their own viewer.
+        && matches!(request.channel, SocketChannel::Browser | SocketChannel::RemoteDesktop) {
         let session = request.session_id.as_deref().unwrap_or_default();
-        super::host_surface_gate::authorize_member_viewer(&principal, true).await?;
-        super::ws_remote_desktop::validate_assistance_ws_attach(session, Some(&access.tenant_id), &access.sub)
-            .map_err(|code| api_error(StatusCode::FORBIDDEN, code, "viewer binding required"))?;
+        if matches!(request.channel, SocketChannel::Browser) {
+            if !super::host_surface_gate::execution_enabled()
+                || !cognia_core::deployment::OrgCapabilitySwitches::from_env().org_data
+                || super::host_surface_gate::require_execution_path(false).is_err() {
+                return Err(api_error(StatusCode::FORBIDDEN, "browser_disabled", "member browser unavailable"));
+            }
+            super::browser_gateway::browser_socket_session(&access.tenant_id, &access.sub,
+                session, super::standing::Freshness::Fresh).await
+                .map_err(|e| api_error(StatusCode::FORBIDDEN, e.code, e.message))?;
+        } else {
+            super::host_surface_gate::authorize_member_viewer(&principal, true).await?;
+            super::ws_remote_desktop::validate_assistance_ws_attach(session, Some(&access.tenant_id), &access.sub)
+                .map_err(|code| api_error(StatusCode::FORBIDDEN, code, "viewer binding required"))?;
+        }
     } else {
         super::host_surface_gate::authorize_channel(required_capability, request.channel.execution(), &principal).await?;
     }
