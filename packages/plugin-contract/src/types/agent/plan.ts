@@ -34,7 +34,7 @@ import type { WorkflowDependencyBinding } from "../workflow/deployment"
  * this discriminator.
  *
  *   agent_turn        → an in-session turn by the main agent (visible, conversational)
- *   teammate_dispatch → delegate to a teammate / subagent — reuses `dispatchTeammate`
+ *   teammate_dispatch → one task for a teammate, as a run of its Squad (`runTeammateStep`)
  *   tool_call         → a specific plugin-registered tool invocation with fixed input
  *   mcp_tool_call     → a single MCP server tool invocation — reuses `lib/mcp/invoke`
  *   sub_workflow      → admit the published workflow version the plan was approved

@@ -1110,6 +1110,8 @@ export type SendOptions = {
      * and costs no money. Set where the credential is chosen; no engine reads it.
      */
     plan?: true
+    /** An account signs the request in, not a key saved with the provider. No engine reads it. */
+    account?: true
     bedrockAuthMode?: import("@cognia/provider-types").BedrockAuthMode
     region?: string
     accessKeyId?: string
