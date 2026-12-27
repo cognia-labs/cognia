@@ -5,7 +5,9 @@ import {
   detectDevServers,
   localPathFromAddress,
   serveLocalFile,
+  servedLocalFiles,
   stopLocalFile,
+  subscribeServedLocalFiles,
 } from "./local-content-client"
 
 const call = transport.call as jest.Mock
@@ -22,6 +24,30 @@ it("serves and stops local files through the Rust loopback server", async () => 
   call.mockResolvedValueOnce(undefined)
   await stopLocalFile("abc")
   expect(call).toHaveBeenLastCalledWith("browser_local_file_stop", { root: "abc" })
+})
+
+it("remembers what it serves until the user stops it", async () => {
+  const listener = jest.fn()
+  const unsubscribe = subscribeServedLocalFiles(listener)
+  call.mockResolvedValueOnce({ url: "http://127.0.0.1:5000/a/", root: "a" })
+  await serveLocalFile("/tmp/site")
+  // Serving the same root again replaces its row instead of adding one.
+  call.mockResolvedValueOnce({ url: "http://127.0.0.1:5000/a/x.html", root: "a" })
+  await serveLocalFile("/tmp/site/x.html")
+  expect(servedLocalFiles()).toEqual([
+    { url: "http://127.0.0.1:5000/a/x.html", root: "a", path: "/tmp/site/x.html" },
+  ])
+  expect(listener).toHaveBeenCalledTimes(2)
+
+  call.mockRejectedValueOnce(new Error("busy"))
+  await expect(stopLocalFile("a")).rejects.toThrow("busy")
+  expect(servedLocalFiles()).toHaveLength(1)
+
+  unsubscribe()
+  call.mockResolvedValueOnce(undefined)
+  await stopLocalFile("a")
+  expect(servedLocalFiles()).toEqual([])
+  expect(listener).toHaveBeenCalledTimes(2)
 })
 
 it("lists detected dev servers", async () => {

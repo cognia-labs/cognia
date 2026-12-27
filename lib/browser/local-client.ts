@@ -35,10 +35,28 @@ export const LOCAL_BROWSER_EVENTS = {
   install: "browser-local://install",
 } as const
 
+/**
+ * Whose copy of Chromium local sessions launch: Cognia's own download, or a
+ * build another tool already keeps on this computer. Only `cognia` can be
+ * uninstalled from here; a shared build is never changed or removed.
+ */
+export type ChromiumSource = "cognia" | "playwright" | "puppeteer" | "agent-browser"
+
+/** Product names, identical in every locale. */
+export const SHARED_CHROMIUM_NAMES: Record<Exclude<ChromiumSource, "cognia">, string> = {
+  playwright: "Playwright",
+  puppeteer: "Puppeteer",
+  "agent-browser": "agent-browser",
+}
+
 export interface LocalBrowserStatus {
+  /** Some Chromium is ready to launch, Cognia's own or a shared one. */
   installed: boolean
   installing: boolean
   chromiumVersion: string | null
+  chromiumSource: ChromiumSource | null
+  /** The executable local sessions launch. */
+  chromiumPath: string | null
   running: boolean
   runtimeStaged: boolean
   error: string | null

@@ -11,17 +11,16 @@
  * running the fallback `resolveDesktopBackend` picked.
  */
 
-import { CheckIcon, CopyIcon, DownloadIcon, Loader2Icon, RefreshCwIcon } from "lucide-react"
+import { CheckIcon, CopyIcon, RefreshCwIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { useState } from "react"
 
+import { LocalChromiumInstall } from "@/components/browser/local-chromium-install"
 import { Button } from "@/components/ui/button"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
-import { Progress } from "@/components/ui/progress"
 import type { LocalBrowserState } from "@/hooks/browser/use-local-browser"
 import type { BrowserBackend, BrowserBackendDecision } from "@/lib/browser/backend-availability"
 import type { UserChromeCandidate } from "@/lib/browser/local-client"
-import { formatBytes } from "@/lib/storage/usage"
 import { writeClipboardText } from "@/lib/tauri/clipboard"
 
 /** Where Chrome 144+ lets the user enable remote debugging for itself. */
@@ -177,59 +176,6 @@ export function BrowserBackendSwitcher({
             </>
           )}
         </div>
-      )}
-    </div>
-  )
-}
-
-/** Install Chromium, with live progress from `browser-local://install`. */
-export function LocalChromiumInstall({ local }: { local: LocalBrowserState }) {
-  const t = useTranslations("browserLocal.backend")
-  const progress = local.progress
-  if (local.status && !local.status.runtimeStaged) {
-    return <p className="text-xs text-muted-foreground">{t("runtimeMissing")}</p>
-  }
-  const installing = local.busy || local.status?.installing || progress?.phase === "downloading"
-  const percent =
-    progress?.totalBytes && progress.totalBytes > 0
-      ? Math.min(100, Math.round(((progress.receivedBytes ?? 0) / progress.totalBytes) * 100))
-      : null
-  return (
-    <div className="flex flex-col gap-1.5 text-xs" data-testid="browser-chromium-install">
-      <p className="text-muted-foreground">{t("chromiumHint")}</p>
-      {installing || progress?.phase === "extracting" ? (
-        <div className="space-y-1" role="status" aria-live="polite">
-          <p className="flex items-center gap-1.5 font-medium">
-            <Loader2Icon className="size-3 animate-spin" aria-hidden />
-            {t("installing")}
-          </p>
-          {percent !== null && (
-            <Progress value={percent} className="h-1" aria-label={t("install")} />
-          )}
-          <p className="text-muted-foreground">
-            {progress?.phase === "extracting"
-              ? t("installExtracting")
-              : progress?.totalBytes
-                ? t("installProgress", {
-                    received: formatBytes(progress.receivedBytes ?? 0),
-                    total: formatBytes(progress.totalBytes),
-                  })
-                : t("installProgressUnknown", {
-                    received: formatBytes(progress?.receivedBytes ?? 0),
-                  })}
-          </p>
-        </div>
-      ) : (
-        <Button size="sm" className="h-7 self-start text-xs" onClick={() => void local.install()}>
-          <DownloadIcon className="size-3" />
-          {t("install")}
-        </Button>
-      )}
-      {progress?.phase === "done" && <p className="text-muted-foreground">{t("installDone")}</p>}
-      {(progress?.phase === "failed" || local.error) && (
-        <p className="text-destructive" role="alert">
-          {t("installFailed", { message: progress?.message ?? local.error ?? "" })}
-        </p>
       )}
     </div>
   )

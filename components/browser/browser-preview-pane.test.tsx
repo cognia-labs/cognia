@@ -153,6 +153,8 @@ jest.mock("@/hooks/browser/use-local-browser", () => ({
       installed: mockLocalInstalled,
       installing: false,
       chromiumVersion: null,
+      chromiumSource: mockLocalInstalled ? "cognia" : null,
+      chromiumPath: null,
       running: false,
       runtimeStaged: true,
       error: null,
@@ -198,8 +200,8 @@ jest.mock("@/components/browser/vault/browser-autofill-prompt", () => ({
 }))
 // On the desktop the empty state offers detected local content instead of
 // guessed ports; stand in with one dev server it "found".
-jest.mock("@/components/browser/local-content/browser-local-content-picker", () => ({
-  BrowserLocalContentPicker: ({ onOpen }: { onOpen: (url: string) => void }) => (
+jest.mock("@/components/browser/browser-local-previews", () => ({
+  BrowserLocalPreviews: ({ onOpen }: { onOpen: (url: string) => void }) => (
     <button type="button" onClick={() => onOpen("http://localhost:5173")}>
       localhost:5173
     </button>

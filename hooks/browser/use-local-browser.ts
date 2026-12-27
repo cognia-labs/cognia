@@ -2,7 +2,7 @@
 
 /**
  * The desktop's local browser runtime as the pane and Settings see it
- * (ADR-0201): whether the managed Chromium is installed, the live install
+ * (ADR-0201): whether a Chromium is ready and whose copy it is, the live install
  * progress, and which of the user's own browsers can be attached.
  *
  * Every read goes through `lib/browser/local-client.ts`; off the desktop there
@@ -156,7 +156,8 @@ export function useLocalBrowser({ enabled }: UseLocalBrowserOptions = {}): Local
         setStatus(next)
         setProgress(null)
       }
-      return !next.installed
+      // A shared build may take over: only Cognia's own copy is removed.
+      return next.chromiumSource !== "cognia"
     } catch (cause) {
       if (mountedRef.current) setError(errorText(cause))
       return false

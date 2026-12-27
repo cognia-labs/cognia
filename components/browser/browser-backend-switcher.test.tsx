@@ -31,6 +31,8 @@ const STATUS = {
   installed: false,
   installing: false,
   chromiumVersion: null,
+  chromiumSource: null,
+  chromiumPath: null,
   running: false,
   runtimeStaged: true,
   error: null,
@@ -156,56 +158,6 @@ describe("BrowserBackendSwitcher", () => {
     renderSwitcher({ preference: "local-chromium", local: state })
     fireEvent.click(screen.getByRole("button", { name: "Install Chromium" }))
     expect(state.install).toHaveBeenCalled()
-  })
-
-  it("shows install progress and failures", () => {
-    renderSwitcher({
-      preference: "local-chromium",
-      local: local({
-        busy: true,
-        progress: { phase: "downloading", receivedBytes: 1024, totalBytes: 2048 },
-      }),
-    })
-    expect(screen.getByText("Downloading Chromium… 1.0 KB of 2.0 KB")).toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: "Install Chromium" })).toBeNull()
-  })
-
-  it("shows unpacking, unknown totals and errors", () => {
-    const { unmount } = render(
-      <BrowserBackendSwitcher
-        decision={decision()}
-        preference="local-chromium"
-        onPreferenceChange={jest.fn()}
-        local={local({ progress: { phase: "extracting" } })}
-        userChromeBrowser={null}
-        onUserChromeBrowserChange={jest.fn()}
-      />
-    )
-    expect(screen.getByText("Unpacking Chromium…")).toBeInTheDocument()
-    unmount()
-    renderSwitcher({
-      preference: "local-chromium",
-      local: local({ busy: true, progress: { phase: "downloading", receivedBytes: 10 } }),
-    })
-    expect(screen.getByText("Downloading Chromium… 10 B")).toBeInTheDocument()
-  })
-
-  it("reports a failed install", () => {
-    renderSwitcher({
-      preference: "local-chromium",
-      local: local({ progress: { phase: "failed", message: "offline" } }),
-    })
-    expect(screen.getByRole("alert")).toHaveTextContent("Chromium could not be installed: offline")
-  })
-
-  it("says so when the build has no runtime", () => {
-    renderSwitcher({
-      preference: "local-chromium",
-      local: local({ status: { ...STATUS, runtimeStaged: false } }),
-    })
-    expect(
-      screen.getByText("This build does not include the local browser runtime.")
-    ).toBeInTheDocument()
   })
 
   it("guides the user to enable remote debugging and re-checks", async () => {

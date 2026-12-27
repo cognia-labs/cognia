@@ -285,6 +285,30 @@ describe("secrets", () => {
     })
   })
 
+  it("asks for a site-bound secret with the page that is open", async () => {
+    const engine = engineMock({
+      getPage: jest.fn().mockResolvedValue({ url: "https://a.example/login", title: "" }),
+    })
+    const secretFor = jest.fn(async () => "hunter2")
+    const res = await replayFlow(flow([secretStep]), engine, { secretFor })
+    expect(res.ok).toBe(true)
+    expect(secretFor).toHaveBeenCalledWith("PASSWORD", "https://a.example/login")
+    expect(engine.act).toHaveBeenCalledWith("e7", "fill", {
+      text: "hunter2",
+      humanProvidedSecret: true,
+    })
+  })
+
+  it("fails the step when a site-bound secret is refused", async () => {
+    const engine = engineMock({
+      getPage: jest.fn().mockResolvedValue({ url: "https://evil.example/", title: "" }),
+    })
+    const secretFor = jest.fn().mockRejectedValue(new Error("another site"))
+    const res = await replayFlow(flow([secretStep]), engine, { secretFor })
+    expect(res.steps[0].error).toBe("another site")
+    expect(engine.act).not.toHaveBeenCalled()
+  })
+
   it("fails loudly when the secret was not supplied", async () => {
     const engine = engineMock()
     const res = await replayFlow(flow([secretStep]), engine)

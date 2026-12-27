@@ -24,12 +24,42 @@ export interface DevServer {
   title: string | null
 }
 
-export function serveLocalFile(path: string): Promise<LocalFileServe> {
-  return transport.call<LocalFileServe>("browser_local_file_serve", { path })
+/** A file or folder this window is serving, with the path the user named. */
+export interface ServedLocalFile extends LocalFileServe {
+  path: string
 }
 
-export function stopLocalFile(root: string): Promise<void> {
-  return transport.call<void>("browser_local_file_stop", { root })
+let served: readonly ServedLocalFile[] = []
+const servedListeners = new Set<() => void>()
+
+function setServed(next: readonly ServedLocalFile[]): void {
+  served = next
+  for (const listener of servedListeners) listener()
+}
+
+/**
+ * What {@link serveLocalFile} is serving, oldest first. Kept here rather than in
+ * the view that opened it: Rust serves a file until the app exits or
+ * {@link stopLocalFile} is called, and opening one replaces that view.
+ */
+export function servedLocalFiles(): readonly ServedLocalFile[] {
+  return served
+}
+
+export function subscribeServedLocalFiles(listener: () => void): () => void {
+  servedListeners.add(listener)
+  return () => servedListeners.delete(listener)
+}
+
+export async function serveLocalFile(path: string): Promise<LocalFileServe> {
+  const result = await transport.call<LocalFileServe>("browser_local_file_serve", { path })
+  setServed([...served.filter((item) => item.root !== result.root), { ...result, path }])
+  return result
+}
+
+export async function stopLocalFile(root: string): Promise<void> {
+  await transport.call<void>("browser_local_file_stop", { root })
+  setServed(served.filter((item) => item.root !== root))
 }
 
 export function detectDevServers(): Promise<DevServer[]> {

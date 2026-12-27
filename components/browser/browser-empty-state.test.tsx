@@ -3,10 +3,10 @@
  */
 import { fireEvent, render, screen } from "@testing-library/react"
 
-jest.mock("@/components/browser/local-content/browser-local-content-picker", () => ({
-  BrowserLocalContentPicker: ({ onOpen }: { onOpen: (url: string) => void }) => (
+jest.mock("@/components/browser/browser-local-previews", () => ({
+  BrowserLocalPreviews: ({ onOpen }: { onOpen: (url: string) => void }) => (
     <button type="button" onClick={() => onOpen("http://127.0.0.1:4321/")}>
-      picker
+      previews
     </button>
   ),
 }))
@@ -59,19 +59,19 @@ describe("recent pages", () => {
 })
 
 describe("on the desktop", () => {
-  it("shows the detected-local-content picker instead of guessed ports", () => {
+  it("lists what runs on this computer instead of guessed ports", () => {
     const onOpen = jest.fn()
     render(<BrowserEmptyState onOpen={onOpen} desktop />)
     for (const url of QUICK_OPEN_URLS) {
       expect(screen.queryByRole("button", { name: new URL(url).host })).toBeNull()
     }
-    fireEvent.click(screen.getByRole("button", { name: "picker" }))
+    fireEvent.click(screen.getByRole("button", { name: "previews" }))
     expect(onOpen).toHaveBeenCalledWith("http://127.0.0.1:4321/")
   })
 
   it("keeps the guessed ports on the web shell", () => {
     render(<BrowserEmptyState onOpen={jest.fn()} desktop={false} />)
-    expect(screen.queryByRole("button", { name: "picker" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "previews" })).toBeNull()
     expect(screen.getByRole("button", { name: "localhost:3000" })).toBeInTheDocument()
   })
 })

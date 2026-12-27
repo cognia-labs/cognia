@@ -29,6 +29,8 @@ const STATUS = {
   installed: false,
   installing: false,
   chromiumVersion: null,
+  chromiumSource: null,
+  chromiumPath: null,
   running: false,
   runtimeStaged: true,
   error: null,
@@ -131,6 +133,27 @@ it("uninstalls and clears progress", async () => {
     expect(await result.current.uninstall()).toBe(false)
   })
   expect(result.current.error).toBe("locked")
+})
+
+it("counts as uninstalled when another tool's Chromium takes over", async () => {
+  const shared = {
+    ...STATUS,
+    installed: true,
+    chromiumVersion: "156",
+    chromiumSource: "playwright",
+    chromiumPath: "/pw/Chromium",
+  }
+  client.uninstall.mockResolvedValueOnce(shared)
+  const { result } = renderHook(() => useLocalBrowser({ enabled: true }))
+  await act(async () => {
+    expect(await result.current.uninstall()).toBe(true)
+  })
+  expect(result.current.status).toEqual(shared)
+
+  client.uninstall.mockResolvedValueOnce({ ...shared, chromiumSource: "cognia" })
+  await act(async () => {
+    expect(await result.current.uninstall()).toBe(false)
+  })
 })
 
 it("surfaces a failing status read", async () => {

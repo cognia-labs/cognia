@@ -36,6 +36,12 @@ export interface ReplayOptions {
    * a credential field.
    */
   secrets?: Record<string, string>
+  /**
+   * Reads a secret field's value just before it is typed, for the page that is
+   * open at that moment. Used instead of {@link secrets} by a caller whose
+   * secrets belong to one site; it throws to fail the step.
+   */
+  secretFor?: (key: string, pageUrl: string) => Promise<string>
   /** Progress callback, fired once per step as it settles. */
   onStep?: (result: ReplayStepResult) => void
   /** Abort between steps (the pane's Stop button). */
@@ -69,9 +75,14 @@ async function act(
   if (!result.ok) throw new StepError(result.error ?? `${action} failed`)
 }
 
-function secretValue(target: RecordedTarget, secrets: Record<string, string>): string {
+async function secretValue(
+  engine: BrowserEngine,
+  target: RecordedTarget,
+  { secrets, secretFor }: ReplayOptions
+): Promise<string> {
   const key = secretKey(target)
-  const value = secrets[key]
+  if (secretFor) return secretFor(key, (await engine.getPage()).url)
+  const value = secrets?.[key]
   if (value == null) {
     throw new StepError(`missing secret "${key}" — provide it before replaying this flow`)
   }
@@ -134,7 +145,7 @@ async function runStep(
       return
     }
     case "fill": {
-      const value = step.secret ? secretValue(step.target, opts.secrets ?? {}) : step.value
+      const value = step.secret ? await secretValue(engine, step.target, opts) : step.value
       // `fill` takes `text`, not `value`: that is what the overlay reads
       // (`performAct` in overlay.injected.js) and what the canonical tool
       // contract sends (`browser_fill_form` → `{ text }`). The overlay coerces a

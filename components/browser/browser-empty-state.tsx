@@ -8,8 +8,8 @@
  * server is the whole point of the feature.
  *
  * On the desktop the three guessed ports are replaced by what is actually
- * running (ADR-0201): the local-content picker lists detected dev servers and
- * opens local files and folders. A web shell cannot look at the machine's
+ * running (ADR-0201): the local previews list detected dev servers and open
+ * local files and folders. A web shell cannot look at the machine's
  * listeners, so it keeps the common dev-server addresses as a best guess.
  */
 
@@ -17,7 +17,7 @@ import { GlobeIcon, HistoryIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
 
 import { historyLabel } from "@/components/browser/browser-history-menu"
-import { BrowserLocalContentPicker } from "@/components/browser/local-content/browser-local-content-picker"
+import { BrowserLocalPreviews } from "@/components/browser/browser-local-previews"
 import { Button } from "@/components/ui/button"
 import { isTauri } from "@/lib/tauri"
 
@@ -84,9 +84,7 @@ export function BrowserEmptyState({
         </div>
       )}
       {desktop ? (
-        <div className="w-full max-w-md">
-          <BrowserLocalContentPicker onOpen={onOpen} />
-        </div>
+        <BrowserLocalPreviews className="w-full max-w-md text-left" onOpen={onOpen} />
       ) : (
         <div className="flex flex-wrap items-center justify-center gap-2">
           <span className="text-xs text-muted-foreground">{t("empty.quickOpen")}</span>
