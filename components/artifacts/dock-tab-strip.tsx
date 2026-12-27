@@ -31,6 +31,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
 } from "react"
 import { useTranslations } from "next-intl"
@@ -325,6 +326,14 @@ interface PanelInfo {
 /** A panel's label, icon and width, whether first-party or from a plugin. */
 function usePanelInfo(): (panelId: string) => PanelInfo | null {
   const t = useTranslations()
+  // A plugin that is switched off takes its panels away. The tabs are computed
+  // from this lookup, so it has to be a new one then, or a tab would be drawn
+  // for a panel that is gone.
+  const revision = useSyncExternalStore(
+    contextPanelRegistry.subscribe,
+    contextPanelRegistry.getRevision,
+    contextPanelRegistry.getRevision
+  )
   return useCallback(
     (panelId: string) => {
       const meta = DOCK_SESSION_PANEL_META[panelId]
@@ -343,7 +352,8 @@ function usePanelInfo(): (panelId: string) => PanelInfo | null {
         preferredMode: registered.preferredMode ?? "narrow",
       }
     },
-    [t]
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `revision` stands for the registry's content
+    [t, revision]
   )
 }
 

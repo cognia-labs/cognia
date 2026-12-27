@@ -477,6 +477,28 @@ describe("DockTabStrip", () => {
       if (typeof unregister === "function") unregister()
     }
   })
+
+  it("drops the tab of a plugin panel that is unregistered while it is open", () => {
+    const panel = (id: string, label: string) =>
+      contextPanelRegistry.register({
+        id,
+        activity: "inspect",
+        labelKey: `plugin.${id}`,
+        label,
+        appliesTo: () => true,
+        renderer: () => null,
+      } as never)
+    const removals = [panel("goes", "Goes"), panel("stays", "Stays")]
+    try {
+      setPanels(["goes", "stays"], "goes")
+      renderStrip()
+      expect(screen.getAllByRole("tab")).toHaveLength(2)
+      act(() => removals[0]())
+      expect(screen.getByRole("tab")).toHaveTextContent("plugin.stays")
+    } finally {
+      for (const remove of removals) remove()
+    }
+  })
 })
 
 describe("openDockNewTab", () => {

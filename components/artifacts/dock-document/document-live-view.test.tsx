@@ -25,7 +25,7 @@ jest.mock("@/components/browser/document-viewer-browser", () => ({
 jest.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }))
 jest.mock("@/lib/tauri", () => ({ isTauri: jest.fn() }))
 jest.mock("@/hooks/browser/use-local-browser", () => ({ useLocalBrowser: jest.fn() }))
-jest.mock("@/components/browser/browser-backend-switcher", () => ({
+jest.mock("@/components/browser/local-chromium-install", () => ({
   LocalChromiumInstall: () => <button>install chromium</button>,
 }))
 const tab: DockDocumentTab = {

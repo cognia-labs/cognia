@@ -8,7 +8,7 @@ import {
   DocumentViewerBrowser,
   type DocumentLiveState,
 } from "@/components/browser/document-viewer-browser"
-import { LocalChromiumInstall } from "@/components/browser/browser-backend-switcher"
+import { LocalChromiumInstall } from "@/components/browser/local-chromium-install"
 import { Button } from "@/components/ui/button"
 import { useLocalBrowser } from "@/hooks/browser/use-local-browser"
 import { getDocsProvider } from "@/lib/docs-providers/registry"
