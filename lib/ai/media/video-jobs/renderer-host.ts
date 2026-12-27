@@ -53,6 +53,7 @@ import {
   readAppDataFile,
   writeBlobToAppData,
 } from "@/lib/tauri/app-data-files"
+import { mayCogniaPickProvider } from "@/lib/ai/routing/data-policy"
 import { useSettingsStore } from "@/stores/settings"
 import { readBlobAsArrayBuffer } from "@cognia/ocr/blob-utils"
 
@@ -316,6 +317,8 @@ export function createRendererVideoJobHost(deps: RendererVideoJobHostDeps = {}):
     store,
     now: deps.now ?? (() => Date.now()),
     getSnapshot: currentProviderSnapshot,
+    mayPickProvider: (providerId) =>
+      mayCogniaPickProvider(providerId, useSettingsStore.getState().settings),
     fetch: createPlatformFetch(),
     reachesNonCorsHosts,
     resolveStartFrame: resolveRendererStartFrame,

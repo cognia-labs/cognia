@@ -37,6 +37,7 @@ function defaultHost(): VideoJobHost {
     getSnapshot: () => {
       throw new Error("No provider settings are available to this host; pass a snapshot.")
     },
+    mayPickProvider: () => true,
     fetch: (input, init) => {
       if (!init) return fetch(input)
       const { timeout: _timeout, binaryResponse: _binary, ...rest } = init

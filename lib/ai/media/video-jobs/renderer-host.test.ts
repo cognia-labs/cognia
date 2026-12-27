@@ -31,10 +31,12 @@ jest.mock("@/lib/db/message-media", () => ({
   ...jest.requireActual("@/lib/db/message-media"),
   getMessageMedia: (...args: unknown[]) => getMessageMedia(...args),
 }))
+const autoRouting: { excludedProviders: string[] } = { excludedProviders: [] }
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: {
     getState: () => ({
       settings: {
+        autoRouting,
         defaultProvider: "google",
         providerSettings: { google: { enabled: true, apiKey: "g" } },
         customProviders: [],
@@ -230,6 +232,14 @@ describe("renderer video job host", () => {
     expect(createRendererVideoJobHost().getSnapshot()).toMatchObject({ defaultProvider: "google" })
     expect(currentVideoGenerationSettings()).toEqual({ agentTool: true, providerId: "google" })
     expect(reachableVideoProviderIds()).toEqual(["google"])
+  })
+
+  it("asks the user's data policy which provider an unnamed job may use", () => {
+    const host = createRendererVideoJobHost()
+    expect(host.mayPickProvider("google")).toBe(true)
+    autoRouting.excludedProviders = ["google"]
+    expect(host.mayPickProvider("google")).toBe(false)
+    autoRouting.excludedProviders = []
   })
 })
 

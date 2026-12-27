@@ -49,6 +49,7 @@ function setup(overrides: Partial<VideoJobEngineDeps> = {}) {
     store,
     now: () => now,
     getSnapshot: () => settings,
+    mayPickProvider: () => true,
     fetch,
     reachesNonCorsHosts: () => true,
     resolveStartFrame,

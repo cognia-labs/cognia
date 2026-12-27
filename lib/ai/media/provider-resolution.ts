@@ -60,10 +60,15 @@ function keysAreClean(value: unknown, seen: WeakSet<object> = new WeakSet()): bo
   )
 }
 
+/**
+ * `mayPick` is the user's data policy (`mayCogniaPickProvider`). It binds a
+ * choice nobody named a provider for, and never `preferredProviderId`.
+ */
 export function resolveMediaProvider(
   snapshot: ProviderSettingsSnapshot,
   modality: "image" | "video",
-  preferredProviderId?: string
+  preferredProviderId?: string,
+  mayPick: (providerId: string) => boolean = () => true
 ): ResolvedProvider {
   const supportedProviderIds =
     modality === "image" ? [...IMAGE_GENERATION_PROVIDER_IDS] : [...VIDEO_GENERATION_PROVIDER_IDS]
@@ -88,7 +93,9 @@ export function resolveMediaProvider(
       : undefined
   const candidates = preferredProviderId
     ? [preferredProviderId]
-    : (Array.from(new Set([defaultProvider, ...supportedProviderIds].filter(Boolean))) as string[])
+    : (
+        Array.from(new Set([defaultProvider, ...supportedProviderIds].filter(Boolean))) as string[]
+      ).filter(mayPick)
 
   const resolution = resolveFeatureProvider(
     {
@@ -117,12 +124,13 @@ export function resolveMediaProvider(
 /**
  * Resolve the provider a video job runs on: `preferredProviderId` when given
  * (it must be a video provider), else the default provider when it is one,
- * else the first configured video provider. Throws `UNSUPPORTED_PROVIDER` /
- * `NO_PROVIDER`.
+ * else the first configured video provider that `mayPick` allows. Throws
+ * `UNSUPPORTED_PROVIDER` / `NO_PROVIDER`.
  */
 export function resolveVideoProvider(
   snapshot: ProviderSettingsSnapshot,
-  preferredProviderId?: string
+  preferredProviderId?: string,
+  mayPick?: (providerId: string) => boolean
 ): ResolvedProvider {
-  return resolveMediaProvider(snapshot, "video", preferredProviderId)
+  return resolveMediaProvider(snapshot, "video", preferredProviderId, mayPick)
 }

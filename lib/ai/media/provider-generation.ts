@@ -592,7 +592,11 @@ function googleInteractionsVideoModel(
   }
 }
 
-export async function generateProviderImage(request: ProviderImageGenerationRequest) {
+/** `mayPick` binds the choice of a request that names no provider (`resolveMediaProvider`). */
+export async function generateProviderImage(
+  request: ProviderImageGenerationRequest,
+  mayPick?: (providerId: string) => boolean
+) {
   assertSafeMediaPrompt(request.prompt)
   if (!hasSafeMediaProviderOptions(request.providerOptions)) {
     throw new MediaGenerationError(
@@ -600,7 +604,7 @@ export async function generateProviderImage(request: ProviderImageGenerationRequ
       "Image provider options failed the outbound PII gate."
     )
   }
-  const resolved = resolveMediaProvider(request.snapshot, "image", request.providerId)
+  const resolved = resolveMediaProvider(request.snapshot, "image", request.providerId, mayPick)
   const [{ generateImage }, model] = await Promise.all([
     import("ai"),
     createProviderImageModel(resolved, request.model),

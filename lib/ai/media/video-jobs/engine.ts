@@ -94,6 +94,8 @@ export interface VideoJobEngineDeps {
   now(): number
   /** Provider settings for jobs checked outside a request (the reconciler). */
   getSnapshot(): ProviderSettingsSnapshot
+  /** The user's data policy, for a job that names no provider. */
+  mayPickProvider(providerId: string): boolean
   /** Transport for provider calls, downloads and remote cancels. */
   fetch: VideoJobFetch
   /** False on the web build, where only CORS-open providers are reachable. */
@@ -211,13 +213,13 @@ export function createVideoJobEngine(deps: VideoJobEngineDeps) {
     snapshot: ProviderSettingsSnapshot,
     providerId: string | undefined
   ): ResolvedProvider {
-    const first = resolveVideoProvider(snapshot, providerId)
+    const first = resolveVideoProvider(snapshot, providerId, deps.mayPickProvider)
     const reach = deps.reachesNonCorsHosts()
     if (providerId || isVideoProviderReachable(first.providerId as VideoProviderId, reach)) {
       return first
     }
     for (const candidate of VIDEO_GENERATION_PROVIDER_IDS) {
-      if (!isVideoProviderReachable(candidate, reach)) continue
+      if (!isVideoProviderReachable(candidate, reach) || !deps.mayPickProvider(candidate)) continue
       try {
         return resolveVideoProvider(snapshot, candidate)
       } catch {
