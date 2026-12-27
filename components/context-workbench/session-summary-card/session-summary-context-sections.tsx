@@ -30,6 +30,7 @@ import {
   useSessionWindowModel,
 } from "@/hooks/chat/use-session-context-window"
 import { isSubagentPart } from "@/lib/chat/parts-extensions"
+import { composerReadSlice, selectVisibleMessages, useChatStore } from "@/stores/chat"
 import { useOptionalCharacter, useOptionalSkillsByIds } from "@/lib/data-hooks/context"
 import { resolveEffectiveSkills, type EffectiveSkillRef } from "@/lib/db/skills"
 import { useChatSandboxState } from "@/hooks/sandbox/use-chat-sandbox-state"
@@ -98,24 +99,38 @@ export function useSummaryInspectionModel(
   _status: string
 ): SummaryInspectionModel {
   const character = useOptionalCharacter(session.characterId)
-  const { modelId, providerId } = useSessionWindowModel(session, character)
+  const { modelId, providerId } = useSessionWindowModel(session)
   const agentWindow = useAgentContextWindow(session)
+  const activeBranchByGroup = useChatStore((s) =>
+    typeof composerReadSlice === "function"
+      ? composerReadSlice(s, session.id).activeBranchByGroup
+      : undefined
+  )
+  const visibleMessages = useMemo(
+    () =>
+      typeof selectVisibleMessages === "function"
+        ? selectVisibleMessages(messages, activeBranchByGroup ?? {})
+        : messages,
+    [messages, activeBranchByGroup]
+  )
   // Match `SessionUsagePanel` & `BottomToolbar`: native runtime reports win over
   // catalog defaults, whereas a Cognia-selected model owns the next turn's window.
   const { win, breakdown, compaction, agentOwned, assistantTurns } = useSessionContextWindow({
     sessionId: session.id,
     modelId,
     providerId,
-    messages,
+    messages: visibleMessages,
     overrideMaxTokens: agentWindow?.maxTokens,
     preferOverrideMaxTokens: agentWindow?.source === "cognia",
+    selectedModelContextWindow:
+      agentWindow?.source === "cognia" ? (agentWindow.maxTokens ?? null) : undefined,
   })
 
   const costUsd = useMemo(() => {
-    const totals = sumSessionUsage(messages)
+    const totals = sumSessionUsage(visibleMessages)
     if (totals.totalCostUsd > 0) return totals.totalCostUsd
     return estimateCostFromTotals(totals, modelId, providerId) ?? 0
-  }, [messages, modelId, providerId])
+  }, [visibleMessages, modelId, providerId])
 
   // Scan across all conversation messages (matching Changes / Artifacts / Sources
   // session scope, rather than dropping earlier turns' subagents on follow-up).
@@ -201,8 +216,9 @@ export function SummaryContextSection({
   const [detailOpen, setDetailOpen] = useState(mode === "dock")
   const [expandedGroups, setExpandedGroups] = useState<string[]>([])
 
-  const hasData = model.reported || model.used > 0 || model.breakdown.groups.length > 0
+  const hasOccupancy = model.reported
   const hasBreakdownRows = model.breakdown.groups.length > 0 || model.breakdown.free !== null
+  const hasData = hasOccupancy || hasBreakdownRows
   const showCompactButton =
     model.compactionSupported && model.assistantTurns > 0 && (detailOpen || !hasBreakdownRows)
 
@@ -221,7 +237,7 @@ export function SummaryContextSection({
             <span className="text-muted-foreground">{formatUsd(model.costUsd)}</span>
           ) : null}
           <span className="font-medium text-foreground">
-            {hasData ? wholePercent.format(model.fraction) : "—"}
+            {hasOccupancy ? wholePercent.format(model.fraction) : "—"}
           </span>
         </span>
       </div>
@@ -231,7 +247,7 @@ export function SummaryContextSection({
           <div className="mt-1 flex items-center justify-between gap-2 font-mono text-[11px] tabular-nums text-muted-foreground">
             <span>
               {t("contextTokens", {
-                used: compactNumber.format(model.used),
+                used: hasOccupancy ? compactNumber.format(model.used) : "—",
                 max: compactNumber.format(model.max),
               })}
             </span>

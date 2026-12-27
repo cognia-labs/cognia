@@ -52,6 +52,7 @@ jest.mock("@/lib/data-hooks/context", () => ({
 }))
 
 jest.mock("@/stores/chat", () => ({
+  ...jest.requireActual("@/stores/chat"),
   useComposerEphemeralSkillIds: () => ["skill-b"],
 }))
 
@@ -266,6 +267,20 @@ describe("SummaryContextSection", () => {
     // Even when collapsed, empty breakdown exposes CompactNowButton directly
     rerender(<SummaryContextSection sessionId="s1" model={emptyBreakdownModel} mode="popover" />)
     expect(screen.getByTestId("compact-now-stub")).toBeInTheDocument()
+  })
+
+  it("shows em-dash instead of 0% when occupancy is unreported even if breakdown groups exist", () => {
+    const unreportedModel: SummaryInspectionModel = {
+      ...sampleModel,
+      reported: false,
+      used: 0,
+      fraction: 0,
+      costUsd: 0,
+    }
+    render(<SummaryContextSection sessionId="s1" model={unreportedModel} mode="dock" />)
+    const row = screen.getByTestId("summary-row-context")
+    expect(row).toHaveTextContent("—")
+    expect(row).not.toHaveTextContent("0%")
   })
 })
 

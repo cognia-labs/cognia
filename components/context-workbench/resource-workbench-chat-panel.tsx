@@ -9,6 +9,7 @@ import type { AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
 import { useChatScope } from "@/components/chat/chat-scope-provider"
 import { useAgentChat } from "@/hooks/chat/use-agent-chat"
 import { useSessionAsideIdentity } from "@/hooks/chat/use-session-aside-identity"
+import { useOpenSettings } from "@/hooks/chat/use-open-settings"
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 import { hostSupportsSessionResetTurns } from "@/lib/ai/agent/external/runtimes/remote/remote-host-configs"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
@@ -111,6 +112,7 @@ export function ResourceWorkbenchChatPanel({
   const { sessionId } = useChatScope()
   const { resource } = useContextWorkbench()
   const claude = useAgentChat()
+  const openSettings = useOpenSettings()
   const exportSession = useSingleExport()
   const session = useLiveQuery(() => getDb().sessions.get(sessionId), [sessionId]) ?? null
   const parentSessionId = resource.kind === "session" ? resource.sessionId : undefined
@@ -552,7 +554,7 @@ export function ResourceWorkbenchChatPanel({
             onResumeInterrupted={resumeInterrupted}
             onEditResend={editAndResend}
             onCreate={() => undefined}
-            onOpenSettings={() => undefined}
+            onOpenSettings={openSettings}
             showHeader={false}
             runtimeStrip={
               resource.kind === "session" && !unsupportedAsideLane ? (

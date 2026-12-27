@@ -1829,12 +1829,10 @@ describe("ContextWorkbench — customizable activity rail", () => {
     ])
 
     // Verify persistence: save was called with the new order
-    expect(saveSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        workbenchRail: expect.objectContaining({
-          order: expect.arrayContaining(["ai", "comments", "review"]),
-        }),
-      })
+    const edit = saveSpy.mock.calls.at(-1)?.[0]
+    const patch = typeof edit === "function" ? edit(useSettingsStore.getState().settings!) : edit
+    expect(patch?.workbenchRail?.order).toEqual(
+      expect.arrayContaining(["ai", "comments", "review"])
     )
 
     saveSpy.mockRestore()

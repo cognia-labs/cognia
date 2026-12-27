@@ -36,26 +36,64 @@ export interface ContextCompositionDonutProps {
   breakdown: ContextBreakdown
   /** Occupancy to print in the centre, already formatted ("62%" or "—"). */
   centerLabel: string
+  /**
+   * Whether window occupancy was actually reported. When `false`, the ring
+   * stays muted/empty and the sub-caption prints `— / <max>` rather than
+   * claiming `0 / <max>` with a full coloured circle.
+   */
+  reported?: boolean
+  /**
+   * Overall window fill fraction in [0, 1]. Used on the estimate path
+   * (`denominator === "attributed"`) to scale attributed slice shares into the
+   * true window fill instead of drawing a misleading 100% ring around a "12%"
+   * centre label.
+   */
+  fillFraction?: number
 }
 
 function drawable(groups: readonly ContextGroup[]): ContextGroup[] {
   return groups.filter((group) => !group.deferred && group.fraction > 0)
 }
 
-export function ContextCompositionDonut({ breakdown, centerLabel }: ContextCompositionDonutProps) {
+export function ContextCompositionDonut({
+  breakdown,
+  centerLabel,
+  reported,
+  fillFraction,
+}: ContextCompositionDonutProps) {
   const t = useTranslations("contextWorkbench.sessionUsage.composition")
   const tGroup = useTranslations("chat.composer.toolbar")
+  const isReported = reported ?? centerLabel !== "—"
   const groups = drawable(breakdown.groups)
   const label = (group: ContextGroup) =>
     group.id === "other" ? (group.rawName ?? "") : tGroup(GROUP_LABEL_KEY[group.id])
 
+  // On the live path (`denominator === "window"`), each group's `fraction` is
+  // already a share of the whole window. On the estimate path
+  // (`denominator === "attributed"`), `group.fraction` sums to 1.0 of the
+  // attributed transcript — scale by the actual window fill so a 12%-full
+  // window draws a 12% coloured arc instead of a 100% ring around "12%".
+  const scale = !isReported
+    ? 0
+    : breakdown.denominator === "attributed"
+      ? (fillFraction ??
+        (breakdown.maxTokens > 0
+          ? Math.min(1, Math.max(0, breakdown.usedTokens / breakdown.maxTokens))
+          : 0))
+      : 1
+
   // Each arc starts where the previous ones end: a prefix sum, computed
   // without mutating a render-scope variable.
-  const arcs = groups.map((group, i) => ({
-    group,
-    length: Math.max(0, group.fraction * CIRCUMFERENCE - GAP),
-    offset: groups.slice(0, i).reduce((sum, prev) => sum + prev.fraction * CIRCUMFERENCE, 0),
-  }))
+  const arcs =
+    scale > 0
+      ? groups.map((group, i) => ({
+          group,
+          length: Math.max(0, group.fraction * scale * CIRCUMFERENCE - GAP),
+          offset: groups
+            .slice(0, i)
+            .reduce((sum, prev) => sum + prev.fraction * scale * CIRCUMFERENCE, 0),
+        }))
+      : []
 
   return (
     <div className="flex items-center gap-4" data-testid="context-composition">
@@ -67,7 +105,7 @@ export function ContextCompositionDonut({ breakdown, centerLabel }: ContextCompo
           className="-rotate-90"
           role="img"
           aria-label={t("aria", {
-            used: formatTokens(breakdown.usedTokens),
+            used: isReported ? formatTokens(breakdown.usedTokens) : "—",
             max: formatTokens(breakdown.maxTokens),
           })}
         >
@@ -104,7 +142,8 @@ export function ContextCompositionDonut({ breakdown, centerLabel }: ContextCompo
             {centerLabel}
           </span>
           <span className="text-[10px] text-muted-foreground">
-            {formatTokens(breakdown.usedTokens)} / {formatTokens(breakdown.maxTokens)}
+            {isReported ? formatTokens(breakdown.usedTokens) : "—"} /{" "}
+            {formatTokens(breakdown.maxTokens)}
           </span>
         </div>
       </div>

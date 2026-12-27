@@ -57,4 +57,42 @@ describe("ContextCompositionDonut", () => {
       "Estimated from the transcript"
     )
   })
+
+  it("scales attributed estimate arcs to the real window fill fraction instead of 100%", () => {
+    const estimate = buildEstimateContextBreakdown(
+      [
+        { id: "u", role: "user", parts: [{ type: "text", text: "hello there".repeat(20) }] },
+      ] as never,
+      12_000,
+      100_000
+    )
+    const { container } = render(
+      <ContextCompositionDonut
+        breakdown={estimate}
+        centerLabel="12%"
+        reported
+        fillFraction={0.12}
+      />
+    )
+    const arc = container.querySelector('circle[data-group="userMessages"]')
+    expect(arc).not.toBeNull()
+    const dash = Number((arc?.getAttribute("stroke-dasharray") ?? "0").split(" ")[0])
+    const circumference = 2 * Math.PI * ((132 - 14) / 2)
+    // Arc should cover ~12% of the circumference, never 100%.
+    expect(dash / circumference).toBeLessThan(0.15)
+    expect(dash / circumference).toBeGreaterThan(0.08)
+  })
+
+  it("draws no arcs and shows em-dash when occupancy is unreported", () => {
+    const estimate = buildEstimateContextBreakdown(
+      [{ id: "u", role: "user", parts: [{ type: "text", text: "hello" }] }] as never,
+      0,
+      200_000
+    )
+    const { container } = render(
+      <ContextCompositionDonut breakdown={estimate} centerLabel="—" reported={false} />
+    )
+    expect(container.querySelectorAll("circle[data-group]")).toHaveLength(0)
+    expect(container).toHaveTextContent("— / 200K")
+  })
 })

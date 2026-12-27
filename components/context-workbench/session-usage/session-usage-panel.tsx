@@ -66,7 +66,6 @@ import {
   type SessionContextWindow,
 } from "@/hooks/chat/use-session-context-window"
 import { useSessionCostRank } from "@/hooks/usage/use-session-cost-rank"
-import { useOptionalCharacter } from "@/lib/data-hooks/context"
 import { useAgentContextWindow } from "@/components/chat/composer/hooks/use-agent-context-window"
 import { rankToolCounts, type SessionReport } from "@/lib/analysis/session-report"
 import type { SessionUsageSummary } from "@/lib/usage/session-analytics"
@@ -98,8 +97,7 @@ export function SessionUsagePanel({ session, messages }: SessionUsagePanelProps)
   const tJump = useTranslations("chat.jump")
   const reportMeta = useMemo(() => ({ title: session.title }), [session.title])
   const { report, loading } = useSessionReport(session.id, reportMeta)
-  const character = useOptionalCharacter(session.characterId)
-  const windowModel = useSessionWindowModel(session, character)
+  const windowModel = useSessionWindowModel(session)
   const agentContextWindow = useAgentContextWindow(session as ChatSession)
   const context = useSessionContextWindow({
     sessionId: session.id,
@@ -108,6 +106,8 @@ export function SessionUsagePanel({ session, messages }: SessionUsagePanelProps)
     providerId: windowModel.providerId,
     overrideMaxTokens: agentContextWindow?.maxTokens,
     preferOverrideMaxTokens: agentContextWindow?.source === "cognia",
+    selectedModelContextWindow:
+      agentContextWindow?.source === "cognia" ? (agentContextWindow.maxTokens ?? null) : undefined,
   })
   // A clock anchor for the rank's day window; a panel left open across
   // midnight keeps yesterday's peers, which is harmless for a percentile.
@@ -119,7 +119,10 @@ export function SessionUsagePanel({ session, messages }: SessionUsagePanelProps)
             sessionId: session.id,
             turns: report.turns,
             tokens:
-              report.totalInputTokens + report.totalOutputTokens + report.totalCacheReadTokens,
+              report.totalInputTokens +
+              report.totalOutputTokens +
+              report.totalCacheReadTokens +
+              report.totalCacheCreationTokens,
             inputTokens: report.totalInputTokens,
             outputTokens: report.totalOutputTokens,
             costUsd: report.totalCostUsd,
@@ -244,6 +247,8 @@ export function SessionUsagePanelView({
             <ContextCompositionDonut
               breakdown={breakdown}
               centerLabel={win.reported ? percent.format(win.fraction) : "—"}
+              reported={win.reported}
+              fillFraction={win.reported ? win.fraction : 0}
             />
           ) : (
             <p className="text-xs text-muted-foreground" data-testid="session-usage-window-empty">
@@ -328,7 +333,9 @@ export function SessionUsagePanelView({
                       turns={m.turns}
                       detail={t("modelDetail", {
                         turns: m.turns,
-                        tokens: formatTokens(m.inputTokens + m.outputTokens + m.cacheReadTokens),
+                        tokens: formatTokens(
+                          m.inputTokens + m.outputTokens + m.cacheReadTokens + m.cacheCreationTokens
+                        ),
                       })}
                     />
                   ))}

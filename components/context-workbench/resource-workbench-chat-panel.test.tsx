@@ -71,6 +71,10 @@ jest.mock("@/stores/agent", () => ({
   useExternalAgentStore: (selector: (state: typeof mockExternalState) => unknown) =>
     selector(mockExternalState),
 }))
+const mockOpenSettings = jest.fn()
+jest.mock("@/hooks/chat/use-open-settings", () => ({
+  useOpenSettings: () => mockOpenSettings,
+}))
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: (selector: (state: { settings: typeof mockAppSettings }) => unknown) =>
     selector({ settings: mockAppSettings }),
@@ -380,6 +384,7 @@ describe("ResourceWorkbenchChatPanel", () => {
     await user.click(screen.getByRole("button", { name: "settings" }))
     await user.click(screen.getByRole("button", { name: "exportResourceSession" }))
     expect(stop).toHaveBeenCalledWith("resource-session")
+    expect(mockOpenSettings).toHaveBeenCalled()
     expect(regenerate).toHaveBeenCalledWith("resource-session", "")
     expect(editAndResend).toHaveBeenCalledWith("m1", "edited", "resource-session", "")
     expect(exportRun).toHaveBeenCalledWith(
