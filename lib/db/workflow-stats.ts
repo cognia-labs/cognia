@@ -1,114 +1,85 @@
 /**
- * Aggregate workflow statistics for the Library dashboard. Reads from
- * `workflowRuns` (last 7 days for run counts and success rate) plus
- * non-template `workflows` (active count). A 30-second in-memory cache keeps
- * the dashboard snappy without missing recent runs by much.
- *
- * The query is intentionally tolerant — a fresh install where the dexie
- * tables are empty resolves to all-zero counts rather than throwing, so the
- * StatBar can decide to collapse itself.
+ * The library's overview. Production runs are counted from index keys, because
+ * a run row holds a whole workflow snapshot; a draft or preview run has no
+ * deployment and is absent from that index.
  */
 
-import { activeDatabaseEpoch, activeDatabaseName, getDb } from "./schema"
+import Dexie from "dexie"
 
-export interface LibraryStats {
-  /** Total run rows whose `startedAt` falls within the last 7 days. */
-  runs7d: number
-  /**
-   * Succeeded / (succeeded + failed) ratio across the last-7-day window.
-   * Excludes non-terminal (`waiting`, `running`, `pending`, `paused`) and
-   * `cancelled` runs; `null` when zero runs finished in succeeded/failed (WT-04).
-   */
+import { getDb } from "./schema"
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+export interface ProductionRunStats {
+  /** Production runs that succeeded or failed in the last 7 days. */
+  finished7d: number
+  /** The share of `finished7d` that succeeded; null when there are none. */
   successRate: number | null
-  /** Workflows that are not soft-deleted and not in the disabled state. */
-  activeWorkflows: number
-  /** Run rows whose status === "failed" and completion/start >= today 00:00 local. */
+  /** Production runs that failed since 00:00 local time, whenever they started. */
   failedToday: number
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000
-const CACHE_TTL_MS = 30_000
-
-let cache: { dbName: string; dbEpoch: number; ts: number; value: LibraryStats } | null = null
-
-export async function getLibraryStats(
-  now: number,
-  options: { bypassCache?: boolean } = {}
-): Promise<LibraryStats> {
-  // Isolate cache entries by active database name + epoch so switching paired
-  // Hosts or accounts never serves another Host's counts (WTA-09).
-  const dbName = activeDatabaseName()
-  const dbEpoch = activeDatabaseEpoch()
-  if (
-    !options.bypassCache &&
-    cache &&
-    cache.dbName === dbName &&
-    cache.dbEpoch === dbEpoch &&
-    now - cache.ts < CACHE_TTL_MS
-  ) {
-    return cache.value
-  }
-  const value = await readLibraryStats(now)
-  if (activeDatabaseName() === dbName && activeDatabaseEpoch() === dbEpoch) {
-    cache = { dbName, dbEpoch, ts: now, value }
-  }
-  return value
-}
-
-/** Test hook — clears the in-memory cache. */
-export function __resetLibraryStatsCacheForTesting(): void {
-  cache = null
-}
-
-async function readLibraryStats(now: number): Promise<LibraryStats> {
-  const sevenDaysAgo = now - 7 * DAY_MS
-  const todayStart = new Date(now)
-  todayStart.setHours(0, 0, 0, 0)
+/**
+ * A run another run started counts with the run that started it: its failure is
+ * that run's failure, and a draft may have started it.
+ */
+export async function getProductionRunStats(now: number): Promise<ProductionRunStats> {
   const db = getDb()
-
-  let runs7d = 0
-  let succeeded = 0
-  let failed = 0
-  let failedToday = 0
-  try {
-    const todayMs = todayStart.getTime()
-    const [recentRuns, completedTodayRuns] = await Promise.all([
-      db.workflowRuns.where("startedAt").aboveOrEqual(sevenDaysAgo).toArray(),
-      db.workflowRuns.where("completedAt").aboveOrEqual(todayMs).toArray(),
+  const today = new Date(now)
+  today.setHours(0, 0, 0, 0)
+  return db.transaction("r", db.workflowRuns, db.workflowDeployments, async () => {
+    const [production, childIds] = await Promise.all([
+      db.workflowDeployments.where("environment").equals("production").primaryKeys(),
+      db.workflowRuns.where("lineage.parentRunId").above("").primaryKeys(),
     ])
-    runs7d = recentRuns.length
-    const failedTodayIds = new Set<string>()
-    for (const run of recentRuns) {
-      if (run.status === "succeeded") succeeded += 1
-      else if (run.status === "failed") {
+    const isProduction = new Set(production)
+    const isChild = new Set(childIds)
+    let succeeded = 0
+    let failed = 0
+    let failedToday = 0
+    await db.workflowRuns
+      .where("[completedAt+deploymentId+status]")
+      .between([now - 7 * DAY_MS], [Dexie.maxKey])
+      .eachKey((key, { primaryKey }) => {
+        const [completedAt, deploymentId, status] = key as unknown as [number, string, string]
+        if (!isProduction.has(deploymentId) || isChild.has(primaryKey)) return
+        if (status === "succeeded") succeeded += 1
+        if (status !== "failed") return
         failed += 1
-        if ((run.completedAt ?? run.startedAt) >= todayMs) failedTodayIds.add(run.id)
-      }
+        if (completedAt >= today.getTime()) failedToday += 1
+      })
+    const finished7d = succeeded + failed
+    return {
+      finished7d,
+      successRate: finished7d === 0 ? null : succeeded / finished7d,
+      failedToday,
     }
-    // Also count runs that started >7d ago (e.g., long waiting approval) and
-    // failed today via the `completedAt` index.
-    for (const run of completedTodayRuns) {
-      if (run.status === "failed") failedTodayIds.add(run.id)
-    }
-    failedToday = failedTodayIds.size
-  } catch {
-    // Table may not exist (fresh install / older schema). Silently no-op so
-    // the dashboard collapses rather than erroring.
-  }
+  })
+}
 
-  let activeWorkflows = 0
-  try {
-    const list = await db.workflows.toArray()
-    for (const wf of list) {
-      if (wf.isTemplate) continue
-      activeWorkflows += 1
-    }
-  } catch {
-    // Same fallback: tolerate missing/empty workflows table.
-  }
+export interface WorkflowInventory {
+  /** Workflows with an active production deployment. */
+  deployed: number
+  /** The other workflows. Templates are neither. */
+  drafts: number
+}
 
-  const completedOutcomes = succeeded + failed
-  const successRate = completedOutcomes === 0 ? null : succeeded / completedOutcomes
-
-  return { runs7d, successRate, activeWorkflows, failedToday }
+export async function getWorkflowInventory(): Promise<WorkflowInventory> {
+  const db = getDb()
+  const [workflows, deployments] = await db.transaction(
+    "r",
+    db.workflows,
+    db.workflowDeployments,
+    () =>
+      Promise.all([
+        db.workflows.toArray(),
+        db.workflowDeployments.where("environment").equals("production").toArray(),
+      ])
+  )
+  const live = new Set(
+    deployments.filter(({ status }) => status === "active").map(({ workflowId }) => workflowId)
+  )
+  const own = workflows.filter(({ isTemplate }) => !isTemplate)
+  const deployed = own.filter(({ id }) => live.has(id)).length
+  return { deployed, drafts: own.length - deployed }
 }

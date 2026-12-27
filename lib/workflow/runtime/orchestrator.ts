@@ -66,6 +66,7 @@ import {
 import { releaseRegisteredRunResources } from "./run-resources"
 import { declareRunBudget, RunBudgetError } from "@/lib/execution/run-ledger"
 import { BUDGET_EXHAUSTED_CODE, type RunBudgetLogData } from "@/lib/workflow/runs/budget-summary"
+import { dependencyLockFields } from "@/lib/workflow/versioning/locked-versions"
 import {
   CAPABILITY_MISSING_CODE_PREFIX,
   formatPreflightFailures,
@@ -474,9 +475,7 @@ async function driveWorkflowRun(
           deploymentId: executionBinding.deploymentId,
           deploymentRevision: executionBinding.deploymentRevision,
           executionBinding,
-          ...(executionBinding.dependencyLock
-            ? { dependencyLock: executionBinding.dependencyLock }
-            : {}),
+          ...dependencyLockFields(executionBinding.dependencyLock),
         }
       : {}),
     traceId,

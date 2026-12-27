@@ -25,6 +25,7 @@ import {
   deriveWorkflowDependencyManifest,
   workflowVersionDigest,
 } from "@/lib/workflow/versioning/version-snapshot"
+import { dependencyLockFields } from "@/lib/workflow/versioning/locked-versions"
 import { knowledgeBaseRevisions } from "./knowledge-revisions"
 import type {
   WorkflowEntrypoint,
@@ -464,7 +465,7 @@ export async function executeDeployedWorkflow(
     ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
     runId: proposedRunId,
     status: "admitted",
-    dependencyLock,
+    ...dependencyLockFields(dependencyLock),
     ...(input.retry
       ? {
           retryOfRunId: input.retry.retryOfRunId,
@@ -524,7 +525,7 @@ export async function executeDeployedWorkflow(
     deploymentId: resolved.deployment.id,
     deploymentRevision: resolved.deployment.revision,
     executionBinding,
-    dependencyLock,
+    ...dependencyLockFields(dependencyLock),
     status: "pending",
     triggerKind: trigger.kind,
     ...(trigger.triggerId ? { triggerId: trigger.triggerId } : {}),

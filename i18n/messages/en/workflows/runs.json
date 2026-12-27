@@ -18,7 +18,6 @@
       "exhausted": "Stopped: budget spent",
       "line": "Budget: {spent} of {limit}"
     },
-    "export": "Export",
     "formalRetryUnavailable": "This draft-era run has no immutable version and can only be replayed in local debug mode.",
     "hostUnreachable": {
       "description": "This run lives on your desktop, which isn't reachable right now. It loads once the connection is back.",
@@ -129,11 +128,6 @@
     "empty": {
       "description": "Click <strong>Run</strong> in the editor toolbar, or attach a trigger that fires automatically.",
       "title": "No runs yet"
-    },
-    "export": {
-      "button": "Export",
-      "csv": "Export as CSV",
-      "json": "Export as JSON"
     },
     "filter": {
       "allStatuses": "All statuses",
@@ -290,5 +284,21 @@
     "historyGone": "Can't continue from this step. The results of these steps are gone: {steps}.",
     "runAll": "Run it all again",
     "stepInLoop": "This step runs once per item of a loop, so a run can't start at it. Start from the loop instead."
+  },
+  "export": {
+    "button": "Export",
+    "full": "Full content (JSON)…",
+    "summary": "Summary (JSON)",
+    "summaryCsv": "Summary (CSV)",
+    "confirm": {
+      "action": "Export full content",
+      "cancel": "Cancel",
+      "definition": "the workflow as it ran, with its prompts, code and step settings",
+      "description": "The file holds everything that was recorded. Check who will see it before you share it. It contains:",
+      "events": "{count, plural, one {# log entry} other {# log entries}} with what each step read and wrote",
+      "produced": "what it put out, and the text of its errors",
+      "started": "what started it: trigger data and inputs",
+      "title": "Export the full content of {count, plural, one {# run} other {# runs}}?"
+    }
   }
 }

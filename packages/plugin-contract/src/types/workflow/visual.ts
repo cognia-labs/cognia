@@ -1244,6 +1244,8 @@ export interface WorkflowRunRow {
   securityContext?: WorkflowRunSecurityContext
   /** Immutable child workflow/index versions resolved before formal admission. */
   dependencyLock?: import("./deployment").WorkflowDependencyLock
+  /** Every version `dependencyLock` pins, at any depth. Indexed. */
+  lockedVersionIds?: string[]
   /**
    * Owning workspace id — Workspace isolation column (Dexie v86). Workflow
    * DEFINITIONS stay profile-shared; only their RUN history is per-project.

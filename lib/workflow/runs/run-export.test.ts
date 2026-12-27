@@ -1,5 +1,12 @@
 /** @jest-environment jsdom */
-import { downloadRunExport, downloadRunsCsv, downloadRunsJson, runsToCsv } from "./run-export"
+import {
+  downloadRunExport,
+  downloadRunsCsv,
+  downloadRunsJson,
+  runsToCsv,
+  summarizeRunForExport,
+  summarizeStepsForExport,
+} from "./run-export"
 import {
   DEFAULT_WORKFLOW_SETTINGS,
   type WorkflowRunEventRow,
@@ -27,27 +34,94 @@ function run(patch: Partial<WorkflowRunRow> & Pick<WorkflowRunRow, "id">): Workf
   }
 }
 
-describe("runsToCsv", () => {
-  it("emits a header and one row per run", () => {
-    const csv = runsToCsv([
-      run({ id: "r1", status: "succeeded", startedAt: 0, completedAt: 1500 }),
-      run({ id: "r2", status: "failed", startedAt: 0, error: { message: "boom" } }),
+/** Text that belongs to a run's content and never to its summary. */
+const SECRET = "customer 4711"
+
+const failedRun = run({
+  id: "r2",
+  status: "failed",
+  versionId: "wfv_1",
+  triggerPayload: { note: SECRET },
+  input: SECRET,
+  output: { text: SECRET },
+  startedAt: 0,
+  completedAt: 1500,
+  error: { message: `no such ${SECRET}`, stack: SECRET, nodeId: "s1", code: "timeout" },
+  workflowSnapshot: {
+    ...run({ id: "x" }).workflowSnapshot,
+    nodes: [
+      {
+        id: "s1",
+        type: "io.http.request",
+        position: { x: 0, y: 0 },
+        data: { label: "Call", params: { url: SECRET } },
+      },
+    ],
+  } as never,
+})
+
+const failedEvents: WorkflowRunEventRow[] = [
+  {
+    id: "e1",
+    runId: "r2",
+    ts: 10,
+    type: "step_started",
+    stepId: "s1",
+    payload: { stepExecutionId: "x1", attempt: 1, inputs: { url: SECRET } },
+  },
+  {
+    id: "e2",
+    runId: "r2",
+    ts: 40,
+    type: "step_failed",
+    stepId: "s1",
+    payload: { stepExecutionId: "x1", attempt: 1, name: "TypeError", message: SECRET },
+  },
+]
+
+describe("run summaries (WF64)", () => {
+  it("say how a run went without what it read or wrote", () => {
+    const summary = summarizeRunForExport(failedRun)
+    expect(summary).toMatchObject({
+      id: "r2",
+      versionId: "wfv_1",
+      status: "failed",
+      completedAt: "1970-01-01T00:00:01.500Z",
+      durationMs: 1500,
+      errorType: "timeout",
+      errorStepId: "s1",
+    })
+    const steps = summarizeStepsForExport(failedRun, failedEvents)
+    expect(steps).toEqual([
+      {
+        stepId: "s1",
+        type: "io.http.request",
+        status: "failed",
+        attempt: 1,
+        startedAt: "1970-01-01T00:00:00.010Z",
+        durationMs: 30,
+        errorType: "TypeError",
+      },
     ])
-    const lines = csv.split("\n")
-    expect(lines[0]).toBe("id,status,triggerKind,startedAt,completedAt,durationMs,error")
-    expect(lines[1]).toBe(
-      "r1,succeeded,trigger.manual,1970-01-01T00:00:00.000Z,1970-01-01T00:00:01.500Z,1500,"
+    expect(JSON.stringify([summary, steps]) + runsToCsv([failedRun])).not.toContain(SECRET)
+  })
+
+  it("name a failure that has no code", () => {
+    expect(summarizeRunForExport(run({ id: "r", error: { message: SECRET } })).errorType).toBe(
+      "error"
     )
-    expect(lines[2]).toBe("r2,failed,trigger.manual,1970-01-01T00:00:00.000Z,,,boom")
   })
 
-  it("quotes cells containing commas, quotes, or newlines", () => {
-    const csv = runsToCsv([run({ id: "r1", error: { message: 'a,b "c"\nd' } })])
-    expect(csv.split("\n").slice(1).join("\n")).toContain('"a,b ""c""')
+  it("list one run per line", () => {
+    expect(runsToCsv([run({ id: "r1", completedAt: 1500 }), failedRun]).split("\n")).toEqual([
+      "id,versionId,status,triggerKind,startedAt,completedAt,durationMs,errorType,errorStepId",
+      "r1,,succeeded,trigger.manual,1970-01-01T00:00:00.000Z,1970-01-01T00:00:01.500Z,1500,,",
+      "r2,wfv_1,failed,trigger.manual,1970-01-01T00:00:00.000Z,1970-01-01T00:00:01.500Z,1500,timeout,s1",
+    ])
   })
 
-  it("handles an empty run set (header only)", () => {
-    expect(runsToCsv([])).toBe("id,status,triggerKind,startedAt,completedAt,durationMs,error")
+  it("quote a cell with a comma, a quote or a newline", () => {
+    expect(runsToCsv([run({ id: 'a,b "c"\nd' })])).toContain('"a,b ""c""\nd"')
   })
 })
 
@@ -82,16 +156,40 @@ describe("download helpers", () => {
     expect(revoked).toEqual(["blob:mock"])
   })
 
-  it("downloadRunsJson triggers a .json download", () => {
-    downloadRunsJson([run({ id: "r1" })], "Flow")
-    expect(created).toEqual(["Flow-runs.json"])
-  })
+  it("writes the summary or everything, and names the file after which it is", async () => {
+    const blobs: Blob[] = []
+    ;(URL as { createObjectURL: unknown }).createObjectURL = (blob: Blob) => {
+      blobs.push(blob)
+      return "blob:mock"
+    }
+    // jsdom's Blob has no `text()`.
+    const written = (index: number) =>
+      new Promise<{ content: string; runs: { output?: unknown }[]; exportMetadata: unknown }>(
+        (resolve) => {
+          const reader = new FileReader()
+          reader.onload = () => resolve(JSON.parse(String(reader.result)))
+          reader.readAsText(blobs[index])
+        }
+      )
+    const log = { completeness: "complete", source: "local", exportedEventCount: 2 } as const
 
-  it("downloadRunExport names the file after the run id", () => {
-    const events: WorkflowRunEventRow[] = [
-      { id: "e1", runId: "r1", ts: 1, type: "step_started", stepId: "s1" },
-    ]
-    downloadRunExport(run({ id: "r1" }), events, "Flow")
-    expect(created).toEqual(["Flow-run-r1.json"])
+    downloadRunsJson([failedRun], "Flow", "summary")
+    downloadRunsJson([failedRun], "Flow", "full")
+    downloadRunExport(failedRun, failedEvents, "Flow", log, "summary")
+    downloadRunExport(failedRun, failedEvents, "Flow", log, "full")
+
+    expect(created).toEqual([
+      "Flow-runs.json",
+      "Flow-runs-full.json",
+      "Flow-run-r2.json",
+      "Flow-run-r2-full.json",
+    ])
+    expect(await written(0)).toMatchObject({ content: "summary", runs: [{ id: "r2" }] })
+    expect((await written(1)).runs[0].output).toEqual({ text: SECRET })
+    const summary = await written(2)
+    expect(summary).toMatchObject({ content: "summary", steps: [{ stepId: "s1" }] })
+    expect(summary.exportMetadata).toEqual(log)
+    expect(JSON.stringify(summary)).not.toContain(SECRET)
+    expect(await written(3)).toMatchObject({ content: "full", events: failedEvents })
   })
 })

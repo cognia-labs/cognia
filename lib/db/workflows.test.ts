@@ -11,7 +11,9 @@ import {
   deleteAllRunsForWorkflow,
   finishWorkflowDeletion,
   listChildWorkflowRuns,
+  listFilteredWorkflowRuns,
   queryWorkflowRunListPage,
+  summarizeWorkflowRunHistory,
   WorkflowCleanupError,
   WorkflowSaveConflictError,
   acknowledgeRun,
@@ -42,6 +44,7 @@ import {
   type WorkflowRunRow,
 } from "@cognia/plugin-contract/types/workflow/visual"
 import { publishWorkflow } from "@/lib/workflow/publish/publish-workflow"
+import type { RunListFilters } from "@/lib/workflow/runs/run-list-filter"
 
 jest.mock("@/lib/workflow/runtime/webhook-bridge", () => ({
   syncWorkflowTriggers: jest.fn(async () => undefined),
@@ -998,86 +1001,146 @@ describe("schemaVersion 2 funnel", () => {
       }
     )
 
-    it("queryWorkflowRunListPage bounds reads to the requested page while computing exact counts (R02-06)", async () => {
+    const ALL_RUNS = { status: "all", triggerKind: "all", window: "all", query: "" } as const
+
+    it("pages the run list newest first and counts every match (R02-06)", async () => {
       for (let i = 0; i < 12; i += 1) {
         await seedRun(`r_${i}`, "wf_page", {
           status: i % 3 === 0 ? "failed" : "succeeded",
+          triggerKind: i % 2 === 0 ? "trigger.cron" : "trigger.manual",
           startedAt: 1_000 + i * 10,
           completedAt: 1_005 + i * 10,
         })
       }
-      const page = await queryWorkflowRunListPage({
-        workflowId: "wf_page",
-        filters: { status: "all", triggerKind: "all", window: "all", query: "" },
-        now: 10_000,
-        limit: 5,
-      })
-      expect(page.visible).toHaveLength(5)
-      expect(page.visible[0].id).toBe("r_11")
-      expect(page.totalForWorkflow).toBe(12)
-      expect(page.matchedTotal).toBe(12)
-      expect(page.summary.total).toBe(12)
-      expect(page.summary.failed).toBe(4)
-      expect(page.summary.succeeded).toBe(8)
-      expect(page.summary.successRate).toBeCloseTo(8 / 12)
-    })
-
-    it("queryWorkflowRunListPage excludes waiting runs from successRate in both unfiltered and filtered queries (WT-04)", async () => {
-      await seedRun("r_ok", "wf_rate", {
-        status: "succeeded",
-        startedAt: 2_000,
-        completedAt: 2_100,
-      })
-      await seedRun("r_wait", "wf_rate", {
-        status: "waiting",
-        startedAt: 2_050,
-      })
-
-      const unfiltered = await queryWorkflowRunListPage({
-        workflowId: "wf_rate",
-        filters: { status: "all", triggerKind: "all", window: "all", query: "" },
-        now: 10_000,
-        limit: 50,
-      })
-      expect(unfiltered.summary).toMatchObject({
-        total: 2,
-        succeeded: 1,
-        failed: 0,
-        successRate: 1,
-      })
-
-      const filtered = await queryWorkflowRunListPage({
-        workflowId: "wf_rate",
-        filters: { status: "all", triggerKind: "all", window: "24h", query: "" },
-        now: 10_000,
-        limit: 50,
-      })
-      expect(filtered.summary).toMatchObject({
-        total: 2,
-        succeeded: 1,
-        failed: 0,
-        successRate: 1,
-      })
-    })
-
-    it("listChildWorkflowRuns avoids scanning the full workflowRuns table (R02-08)", async () => {
-      await seedRun("parent_1", "wf_parent", { startedAt: 5_000, completedAt: 6_000 })
-      await seedRun("child_1", "wf_child", {
-        startedAt: 5_100,
-        completedAt: 5_500,
-        lineage: { rootRunId: "parent_1", parentRunId: "parent_1", parentStepId: "sub" },
-      })
-      await seedRun("unrelated_old", "wf_other", { startedAt: 100, completedAt: 200 })
-
-      const toArraySpy = jest.spyOn(getDb().workflowRuns, "toArray")
-      try {
-        const parent = (await getDb().workflowRuns.get("parent_1"))!
-        const children = await listChildWorkflowRuns(parent)
-        expect(children.map((c) => c.id)).toEqual(["child_1"])
-        expect(toArraySpy).not.toHaveBeenCalled()
-      } finally {
-        toArraySpy.mockRestore()
+      await seedRun("other", "wf_page_other", { startedAt: 5_000 })
+      const list = async (filters: Partial<RunListFilters>, limit = 2) => {
+        const page = await queryWorkflowRunListPage({
+          workflowId: "wf_page",
+          filters: { ...ALL_RUNS, ...filters },
+          now: 10_000,
+          limit,
+        })
+        expect(page.totalForWorkflow).toBe(12)
+        return [page.visible.map(({ id }) => id), page.matchedTotal]
       }
+      expect(await list({}, 3)).toEqual([["r_11", "r_10", "r_9"], 12])
+      expect(await list({ status: "failed" })).toEqual([["r_9", "r_6"], 4])
+      expect(await list({ triggerKind: "trigger.cron" })).toEqual([["r_10", "r_8"], 6])
+      expect(await list({ status: "failed", triggerKind: "trigger.cron" })).toEqual([
+        ["r_6", "r_0"],
+        2,
+      ])
+      expect(await list({ query: "r_1" })).toEqual([["r_11", "r_10"], 3])
+      expect(await list({ status: "running" })).toEqual([[], 0])
+    })
+
+    it("limits the list to a time window (WF66)", async () => {
+      const now = 40 * 24 * 60 * 60 * 1000
+      const hour = 60 * 60 * 1000
+      await seedRun("recent_failed", "wf_window", { status: "failed", startedAt: now - hour })
+      await seedRun("recent", "wf_window", { startedAt: now - 2 * hour })
+      await seedRun("old_failed", "wf_window", { status: "failed", startedAt: now - 100 * hour })
+      const list = async (filters: Partial<RunListFilters>) =>
+        (
+          await queryWorkflowRunListPage({
+            workflowId: "wf_window",
+            filters: { ...ALL_RUNS, ...filters },
+            now,
+            limit: 50,
+          })
+        ).visible.map(({ id }) => id)
+      expect(await list({ window: "24h" })).toEqual(["recent_failed", "recent"])
+      expect(await list({ window: "24h", status: "failed" })).toEqual(["recent_failed"])
+      expect(await list({ window: "7d", status: "failed" })).toEqual([
+        "recent_failed",
+        "old_failed",
+      ])
+    })
+
+    it("summarizes the whole history, not the rows a page shows (WF62)", async () => {
+      await seedRun("slow", "wf_sum", {
+        triggerKind: "trigger.cron",
+        startedAt: 1_000,
+        completedAt: 1_900,
+      })
+      await seedRun("quick", "wf_sum", { startedAt: 2_000, completedAt: 2_100 })
+      await seedRun("lost", "wf_sum", { status: "failed", startedAt: 3_000, completedAt: 3_200 })
+      await seedRun("waiting", "wf_sum", { status: "waiting", startedAt: 4_000 })
+      const summarize = (filters: Partial<RunListFilters>) =>
+        summarizeWorkflowRunHistory({
+          workflowId: "wf_sum",
+          filters: { ...ALL_RUNS, ...filters },
+          now: 10_000,
+        })
+
+      // A run that is not finished counts, but in neither the rate nor the mean (WT-04).
+      expect(await summarize({})).toEqual({
+        summary: { total: 4, succeeded: 2, failed: 1, successRate: 2 / 3, avgDurationMs: 400 },
+        triggerKinds: ["trigger.cron", "trigger.manual"],
+      })
+      // The filter options stay what the history offers.
+      expect(await summarize({ status: "failed" })).toEqual({
+        summary: { total: 1, succeeded: 0, failed: 1, successRate: 0, avgDurationMs: 200 },
+        triggerKinds: ["trigger.cron", "trigger.manual"],
+      })
+      expect(
+        (
+          await summarizeWorkflowRunHistory({
+            workflowId: "wf_none",
+            filters: ALL_RUNS,
+            now: 0,
+          })
+        ).summary.avgDurationMs
+      ).toBeNull()
+    })
+
+    it("reads the rows of unfinished runs only to summarize (WF62, WF66)", async () => {
+      await seedRun("done", "wf_keys", { startedAt: 1_000, completedAt: 1_100 })
+      await seedRun("busy", "wf_keys", { status: "running", startedAt: 2_000 })
+      const read: string[] = []
+      const observe = (row: WorkflowRunRow) => {
+        read.push(row.id)
+        return row
+      }
+      getDb().workflowRuns.hook("reading", observe)
+      try {
+        await summarizeWorkflowRunHistory({ workflowId: "wf_keys", filters: ALL_RUNS, now: 5_000 })
+      } finally {
+        getDb().workflowRuns.hook("reading").unsubscribe(observe)
+      }
+      expect(read).toEqual(["busy"])
+    })
+
+    it("exports every run the filters match, newest first", async () => {
+      for (const id of ["a", "b", "c"]) {
+        await seedRun(id, "wf_export", {
+          status: id === "b" ? "failed" : "succeeded",
+          startedAt: id.charCodeAt(0),
+        })
+      }
+      const ids = async (filters: Partial<RunListFilters>) =>
+        (
+          await listFilteredWorkflowRuns({
+            workflowId: "wf_export",
+            filters: { ...ALL_RUNS, ...filters },
+            now: 10_000,
+          })
+        ).map(({ id }) => id)
+      expect(await ids({})).toEqual(["c", "b", "a"])
+      expect(await ids({ status: "succeeded" })).toEqual(["c", "a"])
+    })
+
+    it("lists the runs a run started, whenever they ran (R02-08, WF61)", async () => {
+      const lineage = { rootRunId: "parent_1", parentRunId: "parent_1", parentStepId: "sub" }
+      await seedRun("parent_1", "wf_parent", { startedAt: 5_000, completedAt: 6_000 })
+      await seedRun("child_late", "wf_child", { startedAt: 900_000, lineage })
+      await seedRun("child_1", "wf_child", { startedAt: 5_100, completedAt: 5_500, lineage })
+      await seedRun("unrelated", "wf_other", { startedAt: 5_200 })
+
+      expect((await listChildWorkflowRuns("parent_1")).map(({ id }) => id)).toEqual([
+        "child_1",
+        "child_late",
+      ])
     })
 
     it("rejects stale concurrent replaceWorkflow writes via optimistic expectedUpdatedAt (ADV-06)", async () => {

@@ -38,6 +38,7 @@ import {
 } from "@/lib/workflow/runtime/placed-trigger"
 import { localWorkflowHostRef } from "@/lib/workflow/runtime/local-host-ref"
 import { countUnfinishedWorkflowRuns } from "@/lib/workflow/runtime/run-admission"
+import { dependencyLockFields } from "@/lib/workflow/versioning/locked-versions"
 import {
   WORKFLOW_APP_RUN_CANCEL_KIND,
   WORKFLOW_APP_RUN_HANDOFF_KIND,
@@ -276,7 +277,7 @@ export async function admitWorkflowAppRunPlacement(
     idempotencyKey: input.idempotencyKey,
     runId,
     status: "admitted",
-    ...(release.dependencyLock ? { dependencyLock: release.dependencyLock } : {}),
+    ...dependencyLockFields(release.dependencyLock),
     placement: { hostRef: host.ref, dispatchId, state: "dispatching" },
     createdAt: now,
     updatedAt: now,

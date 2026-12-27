@@ -86,6 +86,8 @@ export interface WorkflowInvocation {
   /** How the run ended. Set with `completed`, and outlives the run's own history. */
   outcome?: import("./visual").RunStatus
   dependencyLock?: WorkflowDependencyLock
+  /** Every version `dependencyLock` pins, at any depth. Indexed. */
+  lockedVersionIds?: string[]
   retryOfRunId?: string
   retryMode?: WorkflowRetryMode
   startStepId?: string

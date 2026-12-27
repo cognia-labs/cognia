@@ -6,6 +6,12 @@
 
 import type { RunStatus, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 
+/** What the list filters and counts by: a run without its snapshot and content. */
+export type RunListEntry = Pick<
+  WorkflowRunRow,
+  "id" | "status" | "triggerKind" | "startedAt" | "completedAt"
+>
+
 /** Time window for the run-history date filter. */
 export type RunTimeWindow = "all" | "24h" | "7d" | "30d"
 
@@ -50,40 +56,28 @@ export function runWindowCutoff(window: RunTimeWindow, now: number): number {
   return window === "all" ? Number.NEGATIVE_INFINITY : now - WINDOW_MS[window]
 }
 
-/** Match one run row against the active filter facets. */
-export function matchesRunFilters(
-  run: Pick<WorkflowRunRow, "id" | "status" | "triggerKind" | "startedAt">,
-  filters: RunListFilters,
-  now: number,
-  normalizedQuery = filters.query.trim().toLowerCase(),
-  cutoff = runWindowCutoff(filters.window, now)
-): boolean {
-  if (filters.status !== "all" && run.status !== filters.status) return false
-  if (filters.triggerKind !== "all" && run.triggerKind !== filters.triggerKind) return false
-  if (run.startedAt < cutoff) return false
-  if (normalizedQuery) {
-    const hay = `${run.id} ${run.triggerKind}`.toLowerCase()
-    if (!hay.includes(normalizedQuery)) return false
-  }
-  return true
-}
-
 /**
  * Apply the status / trigger / window / text facets. `now` is injected so the
  * function stays pure and testable (no `Date.now()` inside).
  */
-export function filterRuns(
-  runs: readonly WorkflowRunRow[],
+export function filterRuns<T extends RunListEntry>(
+  runs: readonly T[],
   filters: RunListFilters,
   now: number
-): WorkflowRunRow[] {
-  const q = filters.query.trim().toLowerCase()
+): T[] {
+  const query = filters.query.trim().toLowerCase()
   const cutoff = runWindowCutoff(filters.window, now)
-  return runs.filter((run) => matchesRunFilters(run, filters, now, q, cutoff))
+  return runs.filter(
+    (run) =>
+      (filters.status === "all" || run.status === filters.status) &&
+      (filters.triggerKind === "all" || run.triggerKind === filters.triggerKind) &&
+      run.startedAt >= cutoff &&
+      (!query || `${run.id} ${run.triggerKind}`.toLowerCase().includes(query))
+  )
 }
 
 /** Distinct trigger kinds present in a run set, sorted, for the facet dropdown. */
-export function distinctTriggerKinds(runs: readonly WorkflowRunRow[]): string[] {
+export function distinctTriggerKinds(runs: readonly RunListEntry[]): string[] {
   return Array.from(new Set(runs.map((r) => r.triggerKind))).sort()
 }
 
@@ -91,7 +85,6 @@ export interface RunListSummary {
   total: number
   succeeded: number
   failed: number
-  running: number
   /**
    * Succeeded / (succeeded + failed), excluding in-progress/waiting and
    * cancelled runs, or null when zero runs reached succeeded/failed (WT-04).
@@ -101,20 +94,15 @@ export interface RunListSummary {
   avgDurationMs: number | null
 }
 
-/**
- * Cheap roll-up over run rows only (no event reads): counts, success rate, and
- * average duration of completed runs.
- */
-export function summarizeRuns(runs: readonly WorkflowRunRow[]): RunListSummary {
+/** Counts, success rate and average duration of completed runs. */
+export function summarizeRuns(runs: readonly RunListEntry[]): RunListSummary {
   let succeeded = 0
   let failed = 0
-  let running = 0
   let durationSum = 0
   let completedCount = 0
   for (const run of runs) {
     if (run.status === "succeeded") succeeded += 1
     else if (run.status === "failed") failed += 1
-    else if (run.status === "running") running += 1
     if (run.completedAt !== undefined) {
       durationSum += run.completedAt - run.startedAt
       completedCount += 1
@@ -126,7 +114,6 @@ export function summarizeRuns(runs: readonly WorkflowRunRow[]): RunListSummary {
     total,
     succeeded,
     failed,
-    running,
     successRate: completedOutcomes === 0 ? null : succeeded / completedOutcomes,
     avgDurationMs: completedCount === 0 ? null : durationSum / completedCount,
   }

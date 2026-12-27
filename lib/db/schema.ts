@@ -449,7 +449,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 291
+export const CURRENT_SCHEMA_VERSION = 292
 
 /** Multi-entry index for a manifest containing several frozen prompt variants. */
 export function promptEvidenceKeys(manifest: EvalExperimentRow["manifest"]): string[] {
@@ -1338,6 +1338,12 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   integrationEvents:
     "&id, [accountId+deliveryId], [pluginId+integrationId], accountId, subscriptionId, eventType, occurredAt, receivedAt, [projectionState+projectionDueAt], [accountId+projectionState]",
   integrationActionJobs: `${SCHEMA_V240.integrationActionJobs}, [status+createdAt], [status+nextAttemptAt]`,
+  // v292: a run row holds a whole workflow snapshot, so what the run list, the
+  // library and a version's detail count is read from index keys. A run that is
+  // not finished has no `completedAt`, and a draft run no `deploymentId`: they
+  // are absent from the indexes that name those.
+  workflowRuns: `${SCHEMA_V240.workflowRuns}, [workflowId+startedAt+completedAt+status+triggerKind], [completedAt+deploymentId+status], versionId, *lockedVersionIds, lineage.parentRunId`,
+  workflowInvocations: `${SCHEMA_V240.workflowInvocations}, *lockedVersionIds`,
 }
 
 // Encryption, clock allocation and capture all await work before issuing a

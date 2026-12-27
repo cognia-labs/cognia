@@ -107,14 +107,18 @@ export async function pruneWorkflowRunHistoryTiered(
   let removedEvents = 0
 
   for (const { id, tier } of eligible) {
-    const deleted = await db.workflowRunEvents.where("runId").equals(id).delete()
-    await db.workflowRuns.update(id, {
-      prunedAt: now,
-      prunedTier: tier,
-      prunedEventCount: deleted,
+    // The events and the note that they are gone are one write: a run whose log
+    // went without it would read as one that never logged anything.
+    const removed = await db.transaction("rw", db.workflowRuns, db.workflowRunEvents, async () => {
+      const run = await db.workflowRuns.get(id)
+      if (!run || isActiveWorkflowRunStatus(run.status) || run.prunedAt !== undefined) return null
+      const prunedEventCount = await db.workflowRunEvents.where("runId").equals(id).delete()
+      await db.workflowRuns.update(id, { prunedAt: now, prunedTier: tier, prunedEventCount })
+      return prunedEventCount
     })
+    if (removed === null) continue
     prunedRuns += 1
-    removedEvents += deleted
+    removedEvents += removed
   }
 
   return { prunedRuns, removedEvents }

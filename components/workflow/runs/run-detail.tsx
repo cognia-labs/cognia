@@ -17,7 +17,6 @@ import { useRouter } from "next/navigation"
 import Link from "next/link"
 import {
   ArrowLeftIcon,
-  DownloadIcon,
   FlaskConicalIcon,
   LayoutDashboardIcon,
   RotateCcwIcon,
@@ -50,6 +49,7 @@ import { formatDurationMs, formatRunStartedAt } from "./format"
 import { aggregateRunUsage, formatCostUsd } from "@/lib/workflow/runs/usage-aggregate"
 import { formatTokens } from "@/types/system/usage"
 import { downloadRunExport, type RunExportMetadata } from "@/lib/workflow/runs/run-export"
+import { RunExportMenu } from "./run-export-menu"
 import { RunLineage } from "./run-lineage"
 import { useRetryRun } from "./use-retry-run"
 import { workflowRunHref } from "@/lib/workflow/runs/run-href"
@@ -285,15 +285,20 @@ function RunDetailInner({
           <FlaskConicalIcon className="size-4 mr-1.5" />
           {t("reproduceInEditor")}
         </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => downloadRunExport(run, events, run.workflowSnapshot.name, exportMeta)}
-          data-testid="run-detail-export"
-        >
-          <DownloadIcon className="size-4 mr-1.5" />
-          {t("export")}
-        </Button>
+        <RunExportMenu
+          runCount={1}
+          eventCount={events.length}
+          onExport={(choice) =>
+            downloadRunExport(
+              run,
+              events,
+              run.workflowSnapshot.name,
+              exportMeta,
+              choice === "full" ? "full" : "summary"
+            )
+          }
+          testId="run-detail-export"
+        />
         {interactivePage ? (
           <interactivePage.Dialog
             source={{ kind: "workflow-run", run, events, workflowName: run.workflowSnapshot.name }}

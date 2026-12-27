@@ -4,11 +4,9 @@ import { getWorkflow } from "@/lib/db/workflows"
 import { deleteUnusedHttpCredentials } from "@/lib/workflow/credentials/unused-credentials"
 import { workflowContentOf } from "@/lib/workflow/definition/content"
 import { updateWorkflowWithPublication } from "@/lib/workflow/publish/publication-lifecycle"
+import { lockedVersionIds } from "@/lib/workflow/versioning/locked-versions"
 import { loggers } from "@cognia/logging"
-import type {
-  WorkflowDependencyLock,
-  WorkflowVersion,
-} from "@cognia/plugin-contract/types/workflow/deployment"
+import type { WorkflowVersion } from "@cognia/plugin-contract/types/workflow/deployment"
 import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 export interface WorkflowVersionReferences {
@@ -46,18 +44,6 @@ function cloneSerializable<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
 }
 
-function dependencyLockContainsVersion(
-  lock: WorkflowDependencyLock | undefined,
-  versionId: string
-): boolean {
-  if (!lock) return false
-  return Object.values(lock.workflows).some(
-    (binding) =>
-      binding.versionId === versionId ||
-      dependencyLockContainsVersion(binding.dependencyLock, versionId)
-  )
-}
-
 async function ownedVersion(
   workflowId: string,
   versionId: string,
@@ -70,6 +56,11 @@ async function ownedVersion(
   return version
 }
 
+/**
+ * What still refers to a version. The history can be long and each of its rows
+ * holds a whole workflow, so invocations, runs and conversations are counted by
+ * index. Deployments and App releases are few and read.
+ */
 export async function getWorkflowVersionDetails(
   workflowId: string,
   versionId: string,
@@ -77,46 +68,39 @@ export async function getWorkflowVersionDetails(
 ): Promise<WorkflowVersionDetails> {
   const db = getDb()
   const version = await ownedVersion(workflowId, versionId, localAccountId)
-  let directRuns = 0
-  let invocationDepLocks = 0
-  let runDepLocks = 0
-  const [versions, deployments, appReleases, directInvocations, conversations] = await Promise.all([
-    db.workflowVersions.where("workflowId").equals(workflowId).toArray(),
-    db.workflowDeployments.where("workflowId").equals(workflowId).toArray(),
-    // Scan all account app releases so a parent Workflow App release locking
-    // this sub-workflow version (directly or transitively) blocks deletion (ADV-04).
+  const [
+    versionCount,
+    deployments,
+    appReleases,
+    invocations,
+    runs,
+    conversations,
+    lockingInvocations,
+    lockingRuns,
+  ] = await Promise.all([
+    db.workflowVersions.where("workflowId").equals(workflowId).count(),
+    db.workflowDeployments.where("versionId").equals(versionId).toArray(),
+    // Every release of the account: another workflow's App may pin this version
+    // as a sub-workflow, directly or through one of its own (ADV-04).
     db.workflowAppReleases.where("accountId").equals(localAccountId).toArray(),
     db.workflowInvocations.where("versionId").equals(versionId).count(),
-    db.workflowConversations.where("accountId").equals(localAccountId).toArray(),
-    db.workflowInvocations.each((row) => {
-      if (dependencyLockContainsVersion(row.dependencyLock, versionId)) {
-        invocationDepLocks += 1
-      }
-    }),
-    db.workflowRuns.each((row) => {
-      if (row.versionId === versionId) directRuns += 1
-      if (dependencyLockContainsVersion(row.dependencyLock, versionId)) {
-        runDepLocks += 1
-      }
-    }),
+    db.workflowRuns.where("versionId").equals(versionId).count(),
+    db.workflowConversations.where("versionId").equals(versionId).count(),
+    db.workflowInvocations.where("lockedVersionIds").equals(versionId).count(),
+    db.workflowRuns.where("lockedVersionIds").equals(versionId).count(),
   ])
-  const dependencyLocks =
-    invocationDepLocks +
-    runDepLocks +
-    appReleases.filter((row) => dependencyLockContainsVersion(row.dependencyLock, versionId)).length
   const references: WorkflowVersionReferences = {
-    deployments: deployments.filter((row) => row.versionId === versionId).length,
-    appReleases: appReleases.filter(
-      (row) => row.workflowId === workflowId && row.versionId === versionId
-    ).length,
-    invocations: directInvocations,
-    runs: directRuns,
-    conversations: conversations.filter((row) => row.versionId === versionId).length,
-    dependencyLocks,
+    deployments: deployments.length,
+    appReleases: appReleases.filter((row) => row.versionId === versionId).length,
+    invocations,
+    runs,
+    conversations,
+    dependencyLocks:
+      lockingInvocations +
+      lockingRuns +
+      appReleases.filter((row) => lockedVersionIds(row.dependencyLock).includes(versionId)).length,
   }
-  const currentEnvironments = deployments
-    .filter((row) => row.versionId === versionId)
-    .map((row) => row.environment)
+  const currentEnvironments = deployments.map((row) => row.environment)
   const deleteBlockers = [
     ...(references.deployments ? ["deployment pointer"] : []),
     ...(references.appReleases ? ["app release"] : []),
@@ -124,7 +108,7 @@ export async function getWorkflowVersionDetails(
     ...(references.runs ? ["run history"] : []),
     ...(references.conversations ? ["conversation"] : []),
     ...(references.dependencyLocks ? ["dependency lock"] : []),
-    ...(versions.length <= 1 ? ["last version"] : []),
+    ...(versionCount <= 1 ? ["last version"] : []),
   ]
   return {
     version,

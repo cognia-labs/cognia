@@ -4,17 +4,10 @@ import { httpCredentialIdsOf } from "@/lib/credentials/http-credential"
 import { deleteHttpCredential } from "@/lib/credentials/http-credential-store"
 import { getDb } from "@/lib/db/schema"
 import { ACTIVE_WORKFLOW_RUN_STATUSES } from "@/lib/workflow/runtime/run-admission"
-import type { WorkflowDependencyLock } from "@cognia/plugin-contract/types/workflow/deployment"
+import { lockedVersionIds } from "@/lib/workflow/versioning/locked-versions"
 import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 type KeyHolder = Pick<VisualWorkflow, "credentials" | "nodes">
-
-function lockedVersionIds(lock: WorkflowDependencyLock | undefined): string[] {
-  return Object.values(lock?.workflows ?? {}).flatMap((binding) => [
-    binding.versionId,
-    ...lockedVersionIds(binding.dependencyLock),
-  ])
-}
 
 /**
  * `used`: the keys something stored can still send. `stranded`: the keys of

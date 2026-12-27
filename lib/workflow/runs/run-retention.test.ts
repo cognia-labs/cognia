@@ -136,4 +136,32 @@ describe("pruneWorkflowRunHistoryTiered (Gap 4)", () => {
       removedEvents: 0,
     })
   })
+
+  it("keeps the log when the note that it is gone cannot be written (WF65)", async () => {
+    const now = 200 * DAY
+    const workflow = await createWorkflow({ name: "Interrupted cleanup" })
+    await getDb().workflowRuns.put(
+      makeRun("r_ok_old", workflow, { status: "succeeded", completedAt: now - 40 * DAY })
+    )
+    await getDb().workflowRunEvents.put({
+      id: "evt_old",
+      runId: "r_ok_old",
+      sequence: 1,
+      ts: now - 40 * DAY,
+      type: "step_completed",
+    })
+    const fail = () => {
+      throw new Error("disk full")
+    }
+    getDb().workflowRuns.hook("updating", fail)
+    try {
+      await expect(pruneWorkflowRunHistoryTiered(now)).rejects.toThrow("disk full")
+    } finally {
+      getDb().workflowRuns.hook("updating").unsubscribe(fail)
+    }
+    expect(await getDb().workflowRunEvents.count()).toBe(1)
+    expect((await getDb().workflowRuns.get("r_ok_old"))?.prunedAt).toBeUndefined()
+
+    expect(await pruneWorkflowRunHistoryTiered(now)).toEqual({ prunedRuns: 1, removedEvents: 1 })
+  })
 })

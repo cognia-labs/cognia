@@ -19,7 +19,6 @@ import Link from "next/link"
 import {
   ArrowLeftIcon,
   ChevronRightIcon,
-  DownloadIcon,
   FilterXIcon,
   MoreHorizontalIcon,
   PlayCircleIcon,
@@ -34,14 +33,17 @@ import {
   clearTerminalRunsForWorkflow,
   deleteTerminalWorkflowRuns,
   deleteWorkflowRun,
+  getWorkflow,
   listFilteredWorkflowRuns,
   queryWorkflowRunListPage,
+  summarizeWorkflowRunHistory,
 } from "@/lib/db/workflows"
 import { cancelWorkflowRun } from "@/lib/workflow/runtime/cancel-run"
 import { isQueuedWorkflowRun } from "@/lib/workflow/runtime/run-queue"
 import { isActiveWorkflowRunStatus } from "@/lib/workflow/runtime/run-admission"
-import type { RunStatus, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
+import type { RunStatus } from "@cognia/plugin-contract/types/workflow/visual"
 import { WorkflowHandoffPanel } from "./handoff-panel"
+import { RunExportMenu, type RunExportChoice } from "./run-export-menu"
 import { useRetryRun } from "./use-retry-run"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -147,20 +149,17 @@ export function RunList({ workflowId }: { workflowId: string }) {
     () => queryWorkflowRunListPage({ workflowId, filters, now, limit: visibleCount }),
     [workflowId, filters, now, visibleCount]
   )
+  // Over the whole history, so it stays the same however many rows are loaded.
+  const history = useLiveQuery(
+    () => summarizeWorkflowRunHistory({ workflowId, filters, now }),
+    [workflowId, filters, now]
+  )
 
   const visible = page?.visible ?? []
   const totalForWorkflow = page?.totalForWorkflow ?? 0
   const matchedTotal = page?.matchedTotal ?? 0
-  const triggerKinds = page?.triggerKinds ?? []
-  const summary = page?.summary ?? {
-    total: 0,
-    succeeded: 0,
-    failed: 0,
-    running: 0,
-    successRate: null,
-    avgDurationMs: null,
-  }
-  const workflowName = page?.workflowName ?? workflowId
+  const triggerKinds = history?.triggerKinds ?? []
+  const summary = history?.summary
   const filterActive = isRunFilterActive(filters)
 
   const deletableVisible = visible.filter((r) => !isActiveWorkflowRunStatus(r.status))
@@ -196,16 +195,14 @@ export function RunList({ workflowId }: { workflowId: string }) {
   // every run, so an over-specific query does not read as "no history".
   const activeQuery = filters.query.trim()
 
-  const handleExport = (format: "json" | "csv") => {
-    const runExport = (rows: readonly WorkflowRunRow[]) => {
-      if (format === "json") downloadRunsJson(rows, workflowName)
-      else downloadRunsCsv(rows, workflowName)
-    }
-    if (visible.length >= matchedTotal) {
-      runExport(visible)
-      return
-    }
-    void listFilteredWorkflowRuns({ workflowId, filters, now }).then(runExport)
+  const handleExport = async (choice: RunExportChoice) => {
+    const [rows, workflow] = await Promise.all([
+      listFilteredWorkflowRuns({ workflowId, filters, now }),
+      getWorkflow(workflowId),
+    ])
+    const name = workflow?.name ?? rows[0]?.workflowSnapshot.name ?? workflowId
+    if (choice === "summary-csv") downloadRunsCsv(rows, name)
+    else downloadRunsJson(rows, name, choice)
   }
 
   const confirmDelete = async () => {
@@ -281,22 +278,12 @@ export function RunList({ workflowId }: { workflowId: string }) {
           <p className="text-sm text-muted-foreground">{t("description")}</p>
         </div>
         {totalForWorkflow > 0 ? (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm" data-testid="runs-export">
-                <DownloadIcon className="size-4 sm:mr-1.5" />
-                <span className="hidden sm:inline">{t("export.button")}</span>
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={() => handleExport("json")}>
-                {t("export.json")}
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => handleExport("csv")}>
-                {t("export.csv")}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <RunExportMenu
+            runCount={matchedTotal}
+            csv
+            onExport={(choice) => void handleExport(choice)}
+            testId="runs-export"
+          />
         ) : null}
         {totalForWorkflow > 0 ? (
           <Button
@@ -319,17 +306,23 @@ export function RunList({ workflowId }: { workflowId: string }) {
             className="grid grid-cols-2 gap-px border-b bg-border @sm/run-list:grid-cols-4"
             data-hairline-grid
           >
-            <StatCell label={t("stats.total")} value={String(summary.total)} />
+            <StatCell label={t("stats.total")} value={String(matchedTotal)} />
             <StatCell
               label={t("stats.successRate")}
               value={
-                summary.successRate === null ? "—" : `${Math.round(summary.successRate * 100)}%`
+                typeof summary?.successRate === "number"
+                  ? `${Math.round(summary.successRate * 100)}%`
+                  : "—"
               }
             />
-            <StatCell label={t("stats.failed")} value={String(summary.failed)} />
+            <StatCell label={t("stats.failed")} value={String(summary?.failed ?? "—")} />
             <StatCell
               label={t("stats.avgDuration")}
-              value={summary.avgDurationMs === null ? "—" : formatDurationMs(summary.avgDurationMs)}
+              value={
+                typeof summary?.avgDurationMs === "number"
+                  ? formatDurationMs(summary.avgDurationMs)
+                  : "—"
+              }
             />
           </div>
 

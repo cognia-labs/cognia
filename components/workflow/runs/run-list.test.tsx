@@ -260,20 +260,55 @@ describe("RunList", () => {
     await screen.findByTestId("runs-export")
     const u = user()
     await u.click(screen.getByTestId("runs-export"))
-    await u.click(await screen.findByText("Export as JSON"))
-    expect(downloadRunsJsonMock).toHaveBeenCalledTimes(1)
+    await u.click(await screen.findByText("Summary (JSON)"))
+    await waitFor(() => expect(downloadRunsJsonMock).toHaveBeenCalledTimes(1))
+    expect(downloadRunsJsonMock).toHaveBeenCalledWith(
+      [expect.objectContaining({ id: "r1" })],
+      snapshot.name,
+      "summary"
+    )
+
+    await u.click(screen.getByTestId("runs-export"))
+    await u.click(await screen.findByText("Full content (JSON)…"))
+    await u.click(await screen.findByTestId("runs-export-confirm-full"))
+    await waitFor(() =>
+      expect(downloadRunsJsonMock.mock.calls.map((call) => call[2])).toEqual(["summary", "full"])
+    )
   })
 
   it("windows with load more past the page size", async () => {
     for (let i = 0; i < 55; i += 1) {
-      await seedRun(`r${i}`, { startedAt: 1000 + i })
+      await seedRun(`r${i}`, {
+        startedAt: 1000 + i,
+        ...(i === 0 ? { completedAt: 2000 } : {}),
+      })
     }
     wrap()
     const loadMore = await screen.findByTestId("runs-load-more")
     // 55 total, 50 shown → 5 remaining.
     expect(loadMore).toHaveTextContent("5")
+    // The stats cover the five rows that are not loaded (WF62).
+    await waitFor(() =>
+      expect(screen.getByText("Avg duration").parentElement).toHaveTextContent("1.00 s")
+    )
     await user().click(loadMore)
     await waitFor(() => expect(screen.queryByTestId("runs-load-more")).not.toBeInTheDocument())
+  })
+
+  it("offers a trigger kind that only an older page has (WF62)", async () => {
+    for (let i = 0; i < 51; i += 1) {
+      await seedRun(`r${i}`, {
+        startedAt: 1000 + i,
+        ...(i === 0 ? { triggerKind: "trigger.cron" } : {}),
+      })
+    }
+    wrap()
+    await screen.findByTestId("runs-load-more")
+    expect(screen.queryByTestId("runs-actions-r0")).not.toBeInTheDocument()
+    await screen.findByRole("option", { name: "trigger.cron", hidden: true })
+    await selectOption(screen.getByTestId("runs-filter-trigger"), "trigger.cron")
+    expect(await screen.findByTestId("runs-actions-r0")).toBeInTheDocument()
+    expect(screen.queryByTestId("runs-actions-r50")).not.toBeInTheDocument()
   })
 
   it("shows a filtered-empty state when no runs match", async () => {
@@ -345,8 +380,8 @@ describe("RunList", () => {
     await screen.findByTestId("runs-export")
     const u = user()
     await u.click(screen.getByTestId("runs-export"))
-    await u.click(await screen.findByText("Export as CSV"))
-    expect(downloadRunsCsvMock).toHaveBeenCalledTimes(1)
+    await u.click(await screen.findByText("Summary (CSV)"))
+    await waitFor(() => expect(downloadRunsCsvMock).toHaveBeenCalledTimes(1))
   })
 
   it("keeps active runs intact when clearing history (R02-01)", async () => {

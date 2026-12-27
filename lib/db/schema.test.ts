@@ -108,6 +108,55 @@ it("keeps hook reads inside each write and queues independent reads behind it", 
   }
 })
 
+it("v292 counts runs and the versions they hold without reading a run", async () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(292)
+  const name = "workflow-run-keys-v292"
+  const previous = new Dexie(name)
+  previous.version(291).stores({
+    ...CURRENT_SCHEMA,
+    workflowRuns:
+      "&id, workflowId, [status+startedAt+workflowId], startedAt, completedAt, [workflowId+startedAt], [workflowId+status+startedAt], [workflowId+acknowledgedAt], projectId, [projectId+startedAt], triggeredBySource, [triggeredBySource+startedAt], triggerKind, [syncActivityAt+id]",
+    workflowInvocations:
+      "&id, &[accountId+entrypoint+deploymentId+caller+idempotencyKey], deploymentId, versionId, runId, status, createdAt",
+  })
+  await previous.open()
+  const run = { workflowId: "w1", triggerKind: "trigger.cron", startedAt: 10 }
+  await previous.table("workflowRuns").bulkPut([
+    { ...run, id: "draft", status: "succeeded", completedAt: 15 },
+    { ...run, id: "live", status: "failed", completedAt: 20, deploymentId: "d1", versionId: "v1" },
+    { ...run, id: "open", status: "running", deploymentId: "d1", lineage: { parentRunId: "live" } },
+  ])
+  previous.close()
+  const current = new CogniaDB(name)
+  try {
+    await current.open()
+    const runs = current.workflowRuns
+    const keys: unknown[] = []
+    await runs
+      .where("[workflowId+startedAt+completedAt+status+triggerKind]")
+      .between(["w1"], ["w1", Dexie.maxKey])
+      .eachKey((key) => keys.push(key))
+    expect(keys).toEqual([
+      ["w1", 10, 15, "succeeded", "trigger.cron"],
+      ["w1", 10, 20, "failed", "trigger.cron"],
+    ])
+    expect(
+      await runs
+        .where("[completedAt+deploymentId+status]")
+        .between([0], [Dexie.maxKey])
+        .primaryKeys()
+    ).toEqual(["live"])
+    expect(await runs.where("versionId").equals("v1").primaryKeys()).toEqual(["live"])
+    expect(await runs.where("lineage.parentRunId").equals("live").primaryKeys()).toEqual(["open"])
+    await runs.update("open", { lockedVersionIds: ["v2", "v3"] })
+    expect(await runs.where("lockedVersionIds").equals("v3").primaryKeys()).toEqual(["open"])
+    expect(CURRENT_SCHEMA.workflowInvocations?.split(", ")).toContain("*lockedVersionIds")
+  } finally {
+    current.close()
+    await Dexie.delete(name)
+  }
+})
+
 it("v291 reads owed work by its state and keeps the events of one delivery apart", async () => {
   expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(291)
   const name = "trigger-delivery-indexes-v291"

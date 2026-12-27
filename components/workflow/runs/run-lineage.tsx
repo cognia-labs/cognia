@@ -36,8 +36,8 @@ export function RunLineage({
     return new Map(rows.flatMap((row) => (row ? [[row.id, row.workflowId] as const] : [])))
   }, [key])
   const children = useLiveQuery(
-    async () => (onHost ? [] : listChildWorkflowRuns(run)),
-    [run.id, run.startedAt, run.completedAt, onHost]
+    async () => (onHost ? [] : listChildWorkflowRuns(run.id)),
+    [run.id, onHost]
   )
 
   const linkTo = (runId: string, label: string): ReactNode => {

@@ -14,8 +14,7 @@ import {
   AccountContentCipher,
   activateAccountContentCipher,
 } from "@/lib/accounts/content-cipher"
-import { __resetLibraryStatsCacheForTesting } from "@/lib/db/workflow-stats"
-import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
+import type { VisualWorkflow, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { LibraryStatBar } from "./library-stat-bar"
 
 jest.setTimeout(30_000)
@@ -40,7 +39,6 @@ const dbFixture = createRecreatedDbTestFixture()
 beforeAll(dbFixture.initialize)
 afterAll(dbFixture.dispose)
 beforeEach(async () => {
-  __resetLibraryStatsCacheForTesting()
   __resetAccountContentCipherForTesting()
   await dbFixture.restore()
   await getDb().workflowRuns.clear()
@@ -48,34 +46,44 @@ beforeEach(async () => {
 })
 
 afterAll(() => {
-  __resetLibraryStatsCacheForTesting()
   __resetAccountContentCipherForTesting()
   __resetDbForTesting()
 })
 
+const PRODUCTION = {
+  id: "prod",
+  accountId: "acc_bar",
+  workflowId: "wf_bar",
+  environment: "production",
+  versionId: "v1",
+  revision: 1,
+  status: "active",
+  createdAt: 0,
+  updatedAt: 0,
+} as const
+
+function finished(id: string, status: "succeeded" | "failed"): WorkflowRunRow {
+  const now = Date.now()
+  return {
+    id,
+    workflowId: "wf_bar",
+    status,
+    triggerKind: "trigger.manual",
+    triggerPayload: {},
+    startedAt: now - 1000,
+    completedAt: now - 500,
+    deploymentId: "prod",
+    workflowSnapshot: SNAPSHOT,
+  }
+}
+
 describe("LibraryStatBar", () => {
-  it("reactively updates displayed stats when new runs finish (WTA-09, WT-04)", async () => {
-    const now = Date.now()
+  it("shows how production does, over a stated number of runs, as runs finish (WF63, WTA-09)", async () => {
+    await getDb().workflows.put(SNAPSHOT)
+    await getDb().workflowDeployments.put(PRODUCTION)
     await getDb().workflowRuns.bulkPut([
-      {
-        id: "r1",
-        workflowId: "wf_bar",
-        status: "succeeded",
-        triggerKind: "trigger.manual",
-        triggerPayload: {},
-        startedAt: now - 1000,
-        completedAt: now - 500,
-        workflowSnapshot: SNAPSHOT,
-      },
-      {
-        id: "r2",
-        workflowId: "wf_bar",
-        status: "waiting",
-        triggerKind: "trigger.manual",
-        triggerPayload: {},
-        startedAt: now - 400,
-        workflowSnapshot: SNAPSHOT,
-      },
+      finished("r1", "succeeded"),
+      { ...finished("draft", "failed"), deploymentId: undefined },
     ])
 
     render(
@@ -84,25 +92,20 @@ describe("LibraryStatBar", () => {
       </NextIntlClientProvider>
     )
 
-    // 1 succeeded + 1 waiting => successRate 1 (100%, waiting excluded from denominator).
-    const rateCard = (await screen.findByText("Success rate")).parentElement!
-    expect(rateCard).toHaveTextContent(/100%|1$/)
+    const card = (label: string) => screen.getByText(label).parentElement!
+    await screen.findByText("Production success rate (7d)")
+    expect(card("Production success rate (7d)")).toHaveTextContent(/(100%|1)of 1 finished/)
+    expect(card("Deployed")).toHaveTextContent("1")
+    expect(card("Drafts")).toHaveTextContent("0")
+    expect(card("Production failures today")).toHaveTextContent("0")
 
-    // Adding a failed run reactively updates the mounted bar to 0.5 / 50%.
-    await getDb().workflowRuns.put({
-      id: "r3",
-      workflowId: "wf_bar",
-      status: "failed",
-      triggerKind: "trigger.manual",
-      triggerPayload: {},
-      startedAt: now - 200,
-      completedAt: now,
-      workflowSnapshot: SNAPSHOT,
-    })
+    await getDb().workflowRuns.put(finished("r2", "failed"))
+    await waitFor(() =>
+      expect(card("Production success rate (7d)")).toHaveTextContent(/(50%|0\.5)of 2 finished/)
+    )
+    expect(card("Production failures today")).toHaveTextContent("1")
 
-    await waitFor(() => expect(rateCard).toHaveTextContent(/50%|0\.5$/))
-
-    // Switching to an empty Host DB while mounted immediately clears Host A's stats (WTA-09).
+    // An empty Host database has nothing to show.
     await act(async () => {
       activateAccountDatabase("acc_bar", "host_empty")
       const cipher = await AccountContentCipher.fromRawKey(
@@ -115,6 +118,6 @@ describe("LibraryStatBar", () => {
       await getDb().workflowRuns.clear()
       await getDb().workflows.clear()
     })
-    await waitFor(() => expect(screen.queryByText("Success rate")).toBeNull())
+    await waitFor(() => expect(screen.queryByText("Deployed")).toBeNull())
   })
 })

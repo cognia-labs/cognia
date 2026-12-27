@@ -79884,10 +79884,11 @@
         "updated": "Recently updated"
       },
       "statBar": {
-        "activeWorkflows": "Active workflows",
-        "failedToday": "Failed today",
-        "runs7d": "Runs (7d)",
-        "successRate": "Success rate"
+        "deployed": "Deployed",
+        "drafts": "Drafts",
+        "failedToday": "Production failures today",
+        "successRate": "Production success rate (7d)",
+        "successRateOf": "{count, plural, =0 {no finished runs} one {of # finished run} other {of # finished runs}}"
       },
       "subtitle": "Visual orchestrations across triggers, AI, and connectors.",
       "tag": {
@@ -82258,7 +82259,6 @@
           "exhausted": "Stopped: budget spent",
           "line": "Budget: {spent} of {limit}"
         },
-        "export": "Export",
         "formalRetryUnavailable": "This draft-era run has no immutable version and can only be replayed in local debug mode.",
         "hostUnreachable": {
           "description": "This run lives on your desktop, which isn't reachable right now. It loads once the connection is back.",
@@ -82317,6 +82317,22 @@
         },
         "totalCost": "{cost} est.",
         "totalTokens": "{tokens} tok"
+      },
+      "export": {
+        "button": "Export",
+        "confirm": {
+          "action": "Export full content",
+          "cancel": "Cancel",
+          "definition": "the workflow as it ran, with its prompts, code and step settings",
+          "description": "The file holds everything that was recorded. Check who will see it before you share it. It contains:",
+          "events": "{count, plural, one {# log entry} other {# log entries}} with what each step read and wrote",
+          "produced": "what it put out, and the text of its errors",
+          "started": "what started it: trigger data and inputs",
+          "title": "Export the full content of {count, plural, one {# run} other {# runs}}?"
+        },
+        "full": "Full content (JSON)…",
+        "summary": "Summary (JSON)",
+        "summaryCsv": "Summary (CSV)"
       },
       "graph": {
         "failed": "Failed",
@@ -82381,11 +82397,6 @@
         "empty": {
           "description": "Click <strong>Run</strong> in the editor toolbar, or attach a trigger that fires automatically.",
           "title": "No runs yet"
-        },
-        "export": {
-          "button": "Export",
-          "csv": "Export as CSV",
-          "json": "Export as JSON"
         },
         "filter": {
           "allStatuses": "All statuses",

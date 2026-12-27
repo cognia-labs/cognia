@@ -79884,10 +79884,11 @@
         "updated": "最近修改"
       },
       "statBar": {
-        "activeWorkflows": "活跃工作流",
-        "failedToday": "今日失败",
-        "runs7d": "近 7 天运行",
-        "successRate": "成功率"
+        "deployed": "已部署",
+        "drafts": "草稿",
+        "failedToday": "今日生产失败",
+        "successRate": "生产成功率（7 天）",
+        "successRateOf": "{count, plural, =0 {没有已结束的运行} other {共 # 次已结束的运行}}"
       },
       "subtitle": "围绕触发器、AI 和连接器的可视化编排。",
       "tag": {
@@ -82258,7 +82259,6 @@
           "exhausted": "已停止：预算用尽",
           "line": "预算：已用 {spent}，上限 {limit}"
         },
-        "export": "导出",
         "formalRetryUnavailable": "该草稿时期的运行没有不可变版本，只能在本地调试模式重放。",
         "hostUnreachable": {
           "description": "此运行保存在桌面端，当前无法连接。连接恢复后会自动加载。",
@@ -82317,6 +82317,22 @@
         },
         "totalCost": "{cost} 估算",
         "totalTokens": "{tokens} tok"
+      },
+      "export": {
+        "button": "导出",
+        "confirm": {
+          "action": "导出完整内容",
+          "cancel": "取消",
+          "definition": "当时执行的工作流，包括提示词、代码和步骤设置",
+          "description": "文件会包含运行记录的全部内容，分享前请确认谁会看到它。其中有：",
+          "events": "{count} 条日志，包括每个步骤的输入和输出",
+          "produced": "运行的输出和错误原文",
+          "started": "启动时的数据：触发内容和输入",
+          "title": "导出 {count} 次运行的完整内容？"
+        },
+        "full": "完整内容（JSON）…",
+        "summary": "摘要（JSON）",
+        "summaryCsv": "摘要（CSV）"
       },
       "graph": {
         "failed": "失败",
@@ -82381,11 +82397,6 @@
         "empty": {
           "description": "在编辑器工具栏中点击<strong>运行</strong>，或绑定一个自动触发的触发器。",
           "title": "暂无运行记录"
-        },
-        "export": {
-          "button": "导出",
-          "csv": "导出为 CSV",
-          "json": "导出为 JSON"
         },
         "filter": {
           "allStatuses": "全部状态",

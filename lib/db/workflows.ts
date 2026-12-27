@@ -23,10 +23,11 @@ import type { WorkflowMutationResult } from "@/lib/workflow/publish/publication-
 export { WorkflowSaveConflictError } from "@/lib/workflow/publish/save-conflict-error"
 import { isActiveWorkflowRunStatus } from "@/lib/workflow/runtime/run-admission"
 import {
-  isRunFilterActive,
-  matchesRunFilters,
+  distinctTriggerKinds,
+  filterRuns,
   runWindowCutoff,
   summarizeRuns,
+  type RunListEntry,
   type RunListFilters,
   type RunListSummary,
 } from "@/lib/workflow/runs/run-list-filter"
@@ -678,230 +679,142 @@ export async function deleteAllRunsForWorkflow(workflowId: string): Promise<numb
   return outcome.deletedCount
 }
 
+interface WorkflowRunListQuery {
+  workflowId: string
+  filters: RunListFilters
+  now: number
+}
+
+/**
+ * Every run of a workflow as the list counts and filters it, newest first. A
+ * row holds a whole workflow snapshot, so a finished run is read from the keys
+ * of an index and only the few others from their rows.
+ */
+async function readRunListEntries(workflowId: string): Promise<RunListEntry[]> {
+  const { workflowRuns } = getDb()
+  const entries = new Map<string, RunListEntry>()
+  const [ids] = await Promise.all([
+    workflowRuns.where("workflowId").equals(workflowId).primaryKeys(),
+    workflowRuns
+      .where("[workflowId+startedAt+completedAt+status+triggerKind]")
+      .between([workflowId], [workflowId, Dexie.maxKey])
+      .eachKey((key, { primaryKey: id }) => {
+        const [, startedAt, completedAt, status, triggerKind] = key as unknown as [
+          string,
+          number,
+          number,
+          RunListEntry["status"],
+          RunListEntry["triggerKind"],
+        ]
+        entries.set(id, { id, startedAt, completedAt, status, triggerKind })
+      }),
+  ])
+  const unfinished = await workflowRuns.bulkGet(ids.filter((id) => !entries.has(id)))
+  for (const run of unfinished) if (run) entries.set(run.id, run)
+  return [...entries.values()].sort(
+    (a, b) => b.startedAt - a.startedAt || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
+  )
+}
+
+/** The runs a status and a time window select, answered by an index alone. */
+function runsInIndexRange({ workflowId, filters, now }: WorkflowRunListQuery) {
+  const cutoff = runWindowCutoff(filters.window, now)
+  const since = cutoff === Number.NEGATIVE_INFINITY ? Dexie.minKey : cutoff
+  const { workflowRuns } = getDb()
+  return filters.status === "all"
+    ? workflowRuns
+        .where("[workflowId+startedAt]")
+        .between([workflowId, since], [workflowId, Dexie.maxKey], true, true)
+    : workflowRuns
+        .where("[workflowId+status+startedAt]")
+        .between(
+          [workflowId, filters.status, since],
+          [workflowId, filters.status, Dexie.maxKey],
+          true,
+          true
+        )
+}
+
 export interface WorkflowRunListPageResult {
   visible: WorkflowRunRow[]
   totalForWorkflow: number
   matchedTotal: number
-  summary: RunListSummary
-  triggerKinds: string[]
-  workflowName: string
 }
 
 /**
- * Bounded, index-backed query for the workflow Runs page (R02-06).
- *
- * When no filter is active, reads only `limit` rows from `[workflowId+startedAt]`
- * in reverse order and computes exact total / status counts from the existing
- * `[workflowId+status]` index — avoiding deserializing thousands of historical
- * `workflowSnapshot` blobs on initial paint.
+ * One page of the run list, newest first, and how many runs match in all. Only
+ * the rows it shows are read. What the list says about the history as a whole
+ * comes from {@link summarizeWorkflowRunHistory}.
  */
-export async function queryWorkflowRunListPage(input: {
-  workflowId: string
-  filters: RunListFilters
-  now: number
-  limit: number
-}): Promise<WorkflowRunListPageResult> {
+export async function queryWorkflowRunListPage(
+  input: WorkflowRunListQuery & { limit: number }
+): Promise<WorkflowRunListPageResult> {
   const { workflowId, filters, now } = input
   const limit = Math.max(1, input.limit)
-  const db = getDb()
-
-  return db.transaction("r", db.workflowRuns, db.workflows, async () => {
-    const totalForWorkflow = await db.workflowRuns.where("workflowId").equals(workflowId).count()
-    if (totalForWorkflow === 0) {
-      const wf = await db.workflows.get(workflowId)
-      return {
-        visible: [],
-        totalForWorkflow: 0,
-        matchedTotal: 0,
-        summary: {
-          total: 0,
-          succeeded: 0,
-          failed: 0,
-          running: 0,
-          successRate: null,
-          avgDurationMs: null,
-        },
-        triggerKinds: [],
-        workflowName: wf?.name ?? workflowId,
-      }
-    }
-
-    if (!isRunFilterActive(filters)) {
-      const [indexedVisible, succeeded, failed, running] = await Promise.all([
-        db.workflowRuns
-          .where("[workflowId+startedAt]")
-          .between([workflowId, Dexie.minKey], [workflowId, Dexie.maxKey], true, true)
-          .reverse()
-          .limit(limit)
-          .toArray(),
-        db.workflowRuns.where("[workflowId+status]").equals([workflowId, "succeeded"]).count(),
-        db.workflowRuns.where("[workflowId+status]").equals([workflowId, "failed"]).count(),
-        db.workflowRuns.where("[workflowId+status]").equals([workflowId, "running"]).count(),
+  const { workflowRuns } = getDb()
+  return getDb().transaction("r", workflowRuns, async () => {
+    const totalForWorkflow = await workflowRuns.where("workflowId").equals(workflowId).count()
+    if (filters.triggerKind === "all" && filters.query.trim() === "") {
+      const [visible, matchedTotal] = await Promise.all([
+        runsInIndexRange(input).reverse().limit(limit).toArray(),
+        runsInIndexRange(input).count(),
       ])
-
-      // Preserve legacy rows missing `startedAt` only when the compound index
-      // returned fewer rows than expected.
-      let visible = indexedVisible
-      if (visible.length < Math.min(limit, totalForWorkflow)) {
-        const all = await db.workflowRuns.where("workflowId").equals(workflowId).toArray()
-        all.sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))
-        visible = all.slice(0, limit)
-      }
-
-      const pageSummary = summarizeRuns(visible)
-      const triggerSet = new Set<string>()
-      for (const row of visible) {
-        if (row.triggerKind) triggerSet.add(row.triggerKind)
-      }
-      const workflowName =
-        visible[0]?.workflowSnapshot?.name ??
-        (await db.workflows.get(workflowId))?.name ??
-        workflowId
-
-      const completedOutcomes = succeeded + failed
-      return {
-        visible,
-        totalForWorkflow,
-        matchedTotal: totalForWorkflow,
-        summary: {
-          total: totalForWorkflow,
-          succeeded,
-          failed,
-          running,
-          successRate: completedOutcomes === 0 ? null : succeeded / completedOutcomes,
-          avgDurationMs: pageSummary.avgDurationMs,
-        },
-        triggerKinds: Array.from(triggerSet).sort(),
-        workflowName,
-      }
+      return { visible, totalForWorkflow, matchedTotal }
     }
-
-    // Filtered path: narrow by startedAt window on the compound index and
-    // retain only `limit` full rows while accumulating exact summary counts.
-    const cutoff = runWindowCutoff(filters.window, now)
-    const lowerBound = cutoff === Number.NEGATIVE_INFINITY ? Dexie.minKey : cutoff
-    const q = filters.query.trim().toLowerCase()
-    const visible: WorkflowRunRow[] = []
-    const triggerSet = new Set<string>()
-    let matchedTotal = 0
-    let succeeded = 0
-    let failed = 0
-    let running = 0
-    let durationSum = 0
-    let completedCount = 0
-
-    await db.workflowRuns
-      .where("[workflowId+startedAt]")
-      .between([workflowId, lowerBound], [workflowId, Dexie.maxKey], true, true)
-      .reverse()
-      .each((row) => {
-        if (row.triggerKind) triggerSet.add(row.triggerKind)
-        if (!matchesRunFilters(row, filters, now, q, cutoff)) return
-        matchedTotal += 1
-        if (row.status === "succeeded") succeeded += 1
-        else if (row.status === "failed") failed += 1
-        else if (row.status === "running") running += 1
-        if (row.completedAt !== undefined) {
-          durationSum += row.completedAt - row.startedAt
-          completedCount += 1
-        }
-        if (visible.length < limit) visible.push(row)
-      })
-
-    if (filters.triggerKind !== "all") triggerSet.add(filters.triggerKind)
-    const workflowName =
-      visible[0]?.workflowSnapshot?.name ?? (await db.workflows.get(workflowId))?.name ?? workflowId
-
-    const completedOutcomes = succeeded + failed
+    const matched = filterRuns(await readRunListEntries(workflowId), filters, now)
+    const rows = await workflowRuns.bulkGet(matched.slice(0, limit).map(({ id }) => id))
     return {
-      visible,
+      visible: rows.filter((row) => row !== undefined),
       totalForWorkflow,
-      matchedTotal,
-      summary: {
-        total: matchedTotal,
-        succeeded,
-        failed,
-        running,
-        successRate: completedOutcomes === 0 ? null : succeeded / completedOutcomes,
-        avgDurationMs: completedCount === 0 ? null : durationSum / completedCount,
-      },
-      triggerKinds: Array.from(triggerSet).sort(),
-      workflowName,
+      matchedTotal: matched.length,
     }
   })
 }
 
-/** Load every run matching the active filters (used on-demand by Export). */
-export async function listFilteredWorkflowRuns(input: {
-  workflowId: string
-  filters: RunListFilters
-  now: number
-}): Promise<WorkflowRunRow[]> {
-  const { workflowId, filters, now } = input
-  const cutoff = runWindowCutoff(filters.window, now)
-  const lowerBound = cutoff === Number.NEGATIVE_INFINITY ? Dexie.minKey : cutoff
-  const q = filters.query.trim().toLowerCase()
-  const out: WorkflowRunRow[] = []
-  await getDb()
-    .workflowRuns.where("[workflowId+startedAt]")
-    .between([workflowId, lowerBound], [workflowId, Dexie.maxKey], true, true)
-    .reverse()
-    .each((row) => {
-      if (matchesRunFilters(row, filters, now, q, cutoff)) out.push(row)
-    })
-  return out
+export interface WorkflowRunHistorySummary {
+  /** Over every run the filters match, however many the list shows. */
+  summary: RunListSummary
+  /** Every trigger kind in the workflow's history, whatever the filters. */
+  triggerKinds: string[]
 }
 
-const CHILD_RUN_WINDOW_SLACK_MS = 60_000
+export async function summarizeWorkflowRunHistory({
+  workflowId,
+  filters,
+  now,
+}: WorkflowRunListQuery): Promise<WorkflowRunHistorySummary> {
+  const { workflowRuns } = getDb()
+  const entries = await getDb().transaction("r", workflowRuns, () => readRunListEntries(workflowId))
+  return {
+    summary: summarizeRuns(filterRuns(entries, filters, now)),
+    triggerKinds: distinctTriggerKinds(entries),
+  }
+}
+
+/** Load every run matching the active filters (used on-demand by Export). */
+export async function listFilteredWorkflowRuns({
+  workflowId,
+  filters,
+  now,
+}: WorkflowRunListQuery): Promise<WorkflowRunRow[]> {
+  const { workflowRuns } = getDb()
+  return getDb().transaction("r", workflowRuns, async () => {
+    const matched = filterRuns(await readRunListEntries(workflowId), filters, now)
+    const rows = await workflowRuns.bulkGet(matched.map(({ id }) => id))
+    return rows.filter((row) => row !== undefined)
+  })
+}
+
 const MAX_CHILD_RUNS_LISTED = 200
 
-/**
- * Find child workflow runs spawned by `parentRun` without scanning the full
- * `workflowRuns` table (R02-08). Uses the indexed `executionRuns.parentRunId`
- * table first and supplements with a time-bounded `[startedAt]` window on
- * `workflowRuns` for mirrors/tests without canonical execution rows.
- */
-export async function listChildWorkflowRuns(
-  parentRun: Pick<WorkflowRunRow, "id" | "startedAt" | "completedAt">
-): Promise<WorkflowRunRow[]> {
-  const db = getDb()
-  const byId = new Map<string, WorkflowRunRow>()
-
-  // 1. O(log N) lookup via canonical executionRuns.parentRunId index.
-  const execParentId = `execution:workflow:${parentRun.id}`
-  const execChildren = await db.executionRuns
-    .where("parentRunId")
-    .equals(execParentId)
+/** The workflow runs `parentRunId` started, oldest first. */
+export async function listChildWorkflowRuns(parentRunId: string): Promise<WorkflowRunRow[]> {
+  const children = await getDb()
+    .workflowRuns.where("lineage.parentRunId")
+    .equals(parentRunId)
     .limit(MAX_CHILD_RUNS_LISTED)
     .toArray()
-  const sourceIds = execChildren
-    .map((child) => child.sourceId)
-    .filter((id): id is string => typeof id === "string" && id.length > 0)
-  if (sourceIds.length > 0) {
-    const rows = await db.workflowRuns.bulkGet(sourceIds)
-    for (const row of rows) {
-      if (row && row.lineage?.parentRunId === parentRun.id) {
-        byId.set(row.id, row)
-      }
-    }
-  }
-
-  // 2. Bounded time-window fallback on indexed `startedAt` (never full-table scan).
-  const lower = Math.max(0, (parentRun.startedAt ?? 0) - CHILD_RUN_WINDOW_SLACK_MS)
-  const upper =
-    parentRun.completedAt !== undefined
-      ? parentRun.completedAt + CHILD_RUN_WINDOW_SLACK_MS
-      : Dexie.maxKey
-  await db.workflowRuns
-    .where("startedAt")
-    .between(lower, upper, true, true)
-    .filter((candidate) => candidate.lineage?.parentRunId === parentRun.id)
-    .limit(MAX_CHILD_RUNS_LISTED)
-    .each((row) => {
-      byId.set(row.id, row)
-    })
-
-  return [...byId.values()].sort((a, b) => a.startedAt - b.startedAt)
+  return children.sort((a, b) => a.startedAt - b.startedAt)
 }
 
 /**

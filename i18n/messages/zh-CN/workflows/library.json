@@ -226,10 +226,11 @@
     "updated": "最近修改"
   },
   "statBar": {
-    "activeWorkflows": "活跃工作流",
-    "failedToday": "今日失败",
-    "runs7d": "近 7 天运行",
-    "successRate": "成功率"
+    "deployed": "已部署",
+    "drafts": "草稿",
+    "failedToday": "今日生产失败",
+    "successRate": "生产成功率（7 天）",
+    "successRateOf": "{count, plural, =0 {没有已结束的运行} other {共 # 次已结束的运行}}"
   },
   "subtitle": "围绕触发器、AI 和连接器的可视化编排。",
   "tag": {

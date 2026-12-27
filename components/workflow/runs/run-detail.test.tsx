@@ -7,6 +7,7 @@
  */
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { toast } from "sonner"
 import enMessages from "@/i18n/messages/en.json"
@@ -666,7 +667,8 @@ describe("RunDetail", () => {
       expect(await screen.findByTestId("run-detail-log-banner")).toHaveTextContent(/47/)
       expect(screen.getByTestId("run-budget")).toHaveTextContent("Budget: — of $10.00")
 
-      fireEvent.click(screen.getByTestId("run-detail-export"))
+      await userEvent.click(screen.getByTestId("run-detail-export"))
+      await userEvent.click(await screen.findByText("Summary (JSON)"))
       expect(createdBlobs).toHaveLength(1)
       const blobText = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader()

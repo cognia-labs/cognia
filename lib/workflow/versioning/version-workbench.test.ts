@@ -7,6 +7,9 @@ import { createWorkflow, getWorkflow, updateWorkflow } from "@/lib/db/workflows"
 import { parseWorkflowImport, parseWorkflowsImport } from "@/lib/workflow/editor/workflow-json"
 import { publishWorkflow } from "@/lib/workflow/publish/publish-workflow"
 import { WorkflowSaveConflictError } from "@/lib/workflow/publish/save-conflict-error"
+import type { WorkflowInvocation } from "@cognia/plugin-contract/types/workflow/deployment"
+import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
+import { dependencyLockFields } from "./locked-versions"
 import {
   deleteWorkflowVersion,
   exportWorkflowVersion,
@@ -182,7 +185,7 @@ describe("workflow version workbench", () => {
       deploymentRevision: 1,
       versionId: parentRelease.versionId,
       status: "completed",
-      dependencyLock: {
+      ...dependencyLockFields({
         workflows: {
           child: {
             workflowId: child.id,
@@ -192,7 +195,7 @@ describe("workflow version workbench", () => {
           },
         },
         indexes: {},
-      },
+      }),
       createdAt: 30,
       updatedAt: 30,
     })
@@ -203,6 +206,41 @@ describe("workflow version workbench", () => {
     await getDb().workflowInvocations.delete("invocation_1")
     await expect(deleteWorkflowVersion(child.id, childFirst.versionId)).resolves.toBeUndefined()
     expect(await getDb().workflowVersions.get(childFirst.versionId)).toBeUndefined()
+  })
+
+  it("counts what refers to a version without reading runs or invocations (WF69)", async () => {
+    const workflow = await createWorkflow({ name: "Used", nodes: [], edges: [] })
+    const first = await publishWorkflow(workflow.id, 10)
+    const second = await publishWorkflow(workflow.id, 20)
+    const pinned = { lockedVersionIds: [first.versionId] }
+    const row = { workflowId: workflow.id, status: "succeeded", startedAt: 1 }
+    await getDb().workflowRuns.bulkPut([
+      { ...row, id: "ran_first", versionId: first.versionId },
+      { ...row, id: "ran_second", versionId: second.versionId },
+      { ...row, id: "pinned_first", versionId: second.versionId, ...pinned },
+    ] as WorkflowRunRow[])
+    await getDb().workflowInvocations.bulkPut([
+      { id: "i1", versionId: first.versionId },
+      { id: "i2", versionId: second.versionId, ...pinned },
+    ] as WorkflowInvocation[])
+    const read = jest.fn(<T>(value: T) => value)
+    const tables = [getDb().workflowRuns, getDb().workflowInvocations]
+    tables.forEach((table) => table.hook("reading", read))
+    try {
+      const details = await getWorkflowVersionDetails(workflow.id, first.versionId)
+      expect(details.references).toEqual({
+        deployments: 0,
+        appReleases: 0,
+        invocations: 1,
+        runs: 1,
+        conversations: 0,
+        dependencyLocks: 2,
+      })
+      expect(details.deleteBlockers).toEqual(["invocation", "run history", "dependency lock"])
+    } finally {
+      tables.forEach((table) => table.hook("reading").unsubscribe(read))
+    }
+    expect(read).not.toHaveBeenCalled()
   })
 
   it("refuses to delete a sub-workflow version still pinned by another workflow's production App release (ADV-04)", async () => {

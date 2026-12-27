@@ -135,7 +135,6 @@ describe("summarizeRuns", () => {
       total: 4,
       succeeded: 2,
       failed: 1,
-      running: 1,
       successRate: 2 / 3,
       avgDurationMs: 200, // (100+300+200)/3
     })
@@ -159,7 +158,6 @@ describe("summarizeRuns", () => {
       total: 0,
       succeeded: 0,
       failed: 0,
-      running: 0,
       successRate: null,
       avgDurationMs: null,
     })

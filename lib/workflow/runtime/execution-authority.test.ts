@@ -648,14 +648,17 @@ describe("ExecutionAuthority", () => {
       payload: {},
     })
 
-    const row = await getDb().workflowRuns.get(execution.runId)
-    expect(
-      (
-        row as typeof row & {
-          dependencyLock?: { workflows: Record<string, { versionId: string }> }
-        }
-      )?.dependencyLock?.workflows["child-step"]
-    ).toMatchObject({ workflowId: child.id, versionId: childPublication.versionId })
+    const [row, invocation] = await Promise.all([
+      getDb().workflowRuns.get(execution.runId),
+      getDb().workflowInvocations.get(execution.invocationId),
+    ])
+    expect(row?.dependencyLock?.workflows["child-step"]).toMatchObject({
+      workflowId: child.id,
+      versionId: childPublication.versionId,
+    })
+    // Both name the pinned version where an index finds it (WF69).
+    expect(row?.lockedVersionIds).toEqual([childPublication.versionId])
+    expect(invocation?.lockedVersionIds).toEqual([childPublication.versionId])
   })
 
   it("rejects dependency cycles before creating run state", async () => {

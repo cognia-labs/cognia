@@ -1,13 +1,16 @@
 /**
- * Export helpers for workflow runs. The CSV/JSON serializers are pure (unit
- * tested); the `download*` wrappers trigger a browser download, reusing the
- * Blob-anchor pattern from `lib/workflow/editor/workflow-json.ts`.
+ * Export of workflow runs. A summary says how runs went: status, times, version
+ * and the kind of failure. It carries nothing a run read or wrote, so it can be
+ * handed to someone who helps. The full content is a separate choice.
+ *
+ * The serializers are pure; `download*` hand the result to the browser.
  */
 
 import type {
   WorkflowRunEventRow,
   WorkflowRunRow,
 } from "@cognia/plugin-contract/types/workflow/visual"
+import { groupStepExecutions } from "./step-executions"
 
 function safeFileName(name: string): string {
   return name.replace(/[^a-z0-9-_]+/gi, "_") || "workflow"
@@ -21,33 +24,83 @@ function csvCell(value: string): string {
   return value
 }
 
-const CSV_HEADERS = [
+const isoTime = (ms: number): string => new Date(ms).toISOString()
+
+/**
+ * The kind of failure without its text: a message can quote what a step was
+ * given. An engine failure has a code; of a step only the error's class is known.
+ */
+function errorTypeOf(error: { code?: unknown; name?: unknown } | undefined): string | undefined {
+  if (!error) return undefined
+  const type = [error.code, error.name].find((value) => typeof value === "string" && value !== "")
+  return (type as string | undefined) ?? "error"
+}
+
+export function summarizeRunForExport(run: WorkflowRunRow) {
+  return {
+    id: run.id,
+    workflowId: run.workflowId,
+    versionId: run.versionId,
+    deploymentRevision: run.deploymentRevision,
+    status: run.status,
+    triggerKind: run.triggerKind,
+    startedAt: isoTime(run.startedAt),
+    completedAt: run.completedAt === undefined ? undefined : isoTime(run.completedAt),
+    durationMs: run.completedAt === undefined ? undefined : run.completedAt - run.startedAt,
+    attempt: run.attempt,
+    errorType: errorTypeOf(run.error),
+    errorStepId: run.error?.nodeId,
+  }
+}
+
+/** Each execution of each step: what it was, how long it took, how it ended. */
+export function summarizeStepsForExport(
+  run: WorkflowRunRow,
+  events: readonly WorkflowRunEventRow[]
+) {
+  const byStep = new Map<string, WorkflowRunEventRow[]>()
+  for (const event of events) {
+    if (!event.stepId) continue
+    const own = byStep.get(event.stepId)
+    if (own) own.push(event)
+    else byStep.set(event.stepId, [event])
+  }
+  const typeOf = new Map(run.workflowSnapshot.nodes.map((node) => [node.id, node.type]))
+  return [...byStep].flatMap(([stepId, own]) =>
+    groupStepExecutions(own).executions.map((execution) => ({
+      stepId,
+      type: typeOf.get(stepId),
+      status: execution.status,
+      attempt: execution.attempt,
+      iterationIndex: execution.iterationIndex,
+      startedAt: isoTime(execution.firstTs),
+      durationMs: execution.terminal ? execution.terminal.ts - execution.firstTs : undefined,
+      errorType: execution.failed
+        ? errorTypeOf((execution.failed.payload ?? {}) as { code?: unknown; name?: unknown })
+        : undefined,
+    }))
+  )
+}
+
+const CSV_COLUMNS = [
   "id",
+  "versionId",
   "status",
   "triggerKind",
   "startedAt",
   "completedAt",
   "durationMs",
-  "error",
+  "errorType",
+  "errorStepId",
 ] as const
 
-/** Serialize runs to CSV (newest order preserved from the caller). */
+/** One line per run, in the order given. */
 export function runsToCsv(runs: readonly WorkflowRunRow[]): string {
-  const lines = [CSV_HEADERS.join(",")]
-  for (const run of runs) {
-    const duration = run.completedAt !== undefined ? String(run.completedAt - run.startedAt) : ""
-    const row = [
-      run.id,
-      run.status,
-      run.triggerKind,
-      new Date(run.startedAt).toISOString(),
-      run.completedAt !== undefined ? new Date(run.completedAt).toISOString() : "",
-      duration,
-      run.error?.message ?? "",
-    ]
-    lines.push(row.map((c) => csvCell(c)).join(","))
-  }
-  return lines.join("\n")
+  const lines = runs.map((run) => {
+    const summary = summarizeRunForExport(run)
+    return CSV_COLUMNS.map((column) => csvCell(String(summary[column] ?? ""))).join(",")
+  })
+  return [CSV_COLUMNS.join(","), ...lines].join("\n")
 }
 
 function triggerDownload(content: string, fileName: string, mime: string): void {
@@ -67,12 +120,21 @@ export function downloadRunsCsv(runs: readonly WorkflowRunRow[], workflowName: s
   triggerDownload(runsToCsv(runs), `${safeFileName(workflowName)}-runs.csv`, "text/csv")
 }
 
-/** Download the given runs as pretty-printed JSON. */
-export function downloadRunsJson(runs: readonly WorkflowRunRow[], workflowName: string): void {
-  triggerDownload(
-    JSON.stringify(runs, null, 2),
-    `${safeFileName(workflowName)}-runs.json`,
-    "application/json"
+function downloadJson(value: unknown, fileName: string): void {
+  triggerDownload(JSON.stringify(value, null, 2), fileName, "application/json")
+}
+
+export type RunExportContent = "summary" | "full"
+
+/** Download the given runs as JSON. */
+export function downloadRunsJson(
+  runs: readonly WorkflowRunRow[],
+  workflowName: string,
+  content: RunExportContent
+): void {
+  downloadJson(
+    { content, runs: content === "full" ? runs : runs.map(summarizeRunForExport) },
+    `${safeFileName(workflowName)}-runs${content === "full" ? "-full" : ""}.json`
   )
 }
 
@@ -88,23 +150,23 @@ export interface RunExportMetadata {
   prunedEventCount?: number
 }
 
-/**
- * Download a single run's full envelope (run row + event log) as JSON,
- * optionally carrying log completeness metadata when exported from a paired
- * or bounded view (ADV-11, R02-08).
- */
+/** Download one run with its steps, and how much of its log that covers. */
 export function downloadRunExport(
   run: WorkflowRunRow,
   events: readonly WorkflowRunEventRow[],
   workflowName: string,
-  meta?: RunExportMetadata
+  exportMetadata: RunExportMetadata,
+  content: RunExportContent
 ): void {
-  const payload = meta
-    ? { version: 1 as const, run, events, exportMetadata: meta }
-    : { version: 1 as const, run, events }
-  triggerDownload(
-    JSON.stringify(payload, null, 2),
-    `${safeFileName(workflowName)}-run-${safeFileName(run.id)}.json`,
-    "application/json"
+  downloadJson(
+    content === "full"
+      ? { content, run, events, exportMetadata }
+      : {
+          content,
+          run: summarizeRunForExport(run),
+          steps: summarizeStepsForExport(run, events),
+          exportMetadata,
+        },
+    `${safeFileName(workflowName)}-run-${safeFileName(run.id)}${content === "full" ? "-full" : ""}.json`
   )
 }
