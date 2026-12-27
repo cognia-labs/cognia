@@ -5,7 +5,7 @@
  * pins the behavior:
  *
  * - `circuit`        — drop entries whose breaker is open / provider disabled
- * - `context-window` — drop entries that can't fit the input; if NOTHING
+ * - `context-window` — drop entries known not to fit the input; if NOTHING
  *                      fits, re-order by window desc + `windowFallback` note
  *                      (the engine bypasses the strategy on that note)
  * - `rate-limit`     — drop entries at their constraint's RPM/TPM ceiling;
@@ -38,14 +38,13 @@ export const contextWindowFilter: DeploymentFilter = {
     const getWindow = ctx.getContextWindow
     const estimate = req.estimatedInputTokens
     if (estimate === undefined || !getWindow) return { candidates: [...candidates] }
-    const fits = candidates.filter((e) => estimate <= getWindow(e.providerId, e.modelId))
+    const windowOf = (e: DeploymentCandidate) => getWindow(e.providerId, e.modelId) ?? Infinity
+    const fits = candidates.filter((e) => estimate <= windowOf(e))
     if (fits.length > 0) return { candidates: fits }
     // Nothing fits — never dead-end. Fall back to the largest-window entries
     // (the least likely to fail); window size dominates every other signal,
     // so the engine bypasses the strategy on this note.
-    const sorted = [...candidates].sort(
-      (a, b) => getWindow(b.providerId, b.modelId) - getWindow(a.providerId, a.modelId)
-    )
+    const sorted = [...candidates].sort((a, b) => windowOf(b) - windowOf(a))
     return { candidates: sorted, notes: { windowFallback: true } }
   },
 }

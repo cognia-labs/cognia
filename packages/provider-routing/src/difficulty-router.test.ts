@@ -45,6 +45,18 @@ describe("scoreDifficulty", () => {
     expect(scoreDifficulty("")).toBe(0)
     expect(scoreDifficulty("请推理并证明这个算法的复杂度,然后给出优化方案")).toBeGreaterThan(0.2)
   })
+
+  it("counts sentences the same in Chinese and English punctuation", () => {
+    const structure = (text: string) => deterministicDifficulty({ text }).signals.structure
+    expect(structure("a! b? c. d! e? f.")).toBe(0.1)
+    expect(structure("一！二？三。四！五？六。")).toBe(0.1)
+    expect(structure("一！二？三。")).toBe(0)
+  })
+
+  it("reads nothing into blank text, with or without the request's other signals", () => {
+    expect(scoreDifficulty(" \n ")).toBe(0)
+    expect(deterministicDifficulty({ text: " \n " }).score).toBe(0)
+  })
 })
 
 describe("classifyRoutingTask", () => {
@@ -95,7 +107,8 @@ describe("classifyRoutingTask", () => {
       classifyRoutingTask({
         text: "plain",
         taskHints: { category: "research" },
-        requirements: { vision: true, minContextTokens: 64_000 },
+        estimatedInputTokens: 64_000,
+        requirements: { vision: true },
       })
     ).toMatchObject({
       category: "research",

@@ -2,8 +2,31 @@ import {
   classifyProviderError,
   classifyProviderErrorInfo,
   extractRetryAfterMs,
+  isCredentialRefused,
   isTransientErrorClass,
 } from "./error-classifier"
+
+describe("isCredentialRefused", () => {
+  it.each([
+    ["HTTP error", 401],
+    ["Incorrect API key provided: sk-***", undefined],
+    ["Incorrect API key provided: sk-***", 403],
+    ["your api key has expired", undefined],
+    ["401 Unauthorized", undefined],
+  ])("holds %p (%p) against the key", (message, status) => {
+    expect(isCredentialRefused(message, status)).toBe(true)
+  })
+
+  it.each([
+    // One model or region is closed to a key that works elsewhere.
+    ["This model is not available in your region", 403],
+    ["403 Forbidden: authentication scope is missing for this model", undefined],
+    ["rate limit reached", 429],
+    ["read ECONNRESET", undefined],
+  ])("does not hold %p (%p) against it", (message, status) => {
+    expect(isCredentialRefused(message, status)).toBe(false)
+  })
+})
 
 describe("classifyProviderError", () => {
   it.each([
@@ -33,6 +56,12 @@ describe("classifyProviderError", () => {
     ["connect ETIMEDOUT 1.2.3.4:443", "timeout"],
     ["network error: ECONNRESET", "network"],
     ["fetch failed", "network"],
+    ["TypeError: Failed to fetch", "network"],
+    ["Load failed", "network"],
+    ["error sending request for url (https://api.example/v1)", "network"],
+    ["connection closed before message completed", "network"],
+    ["Connection reset by peer (os error 54)", "network"],
+    ["socket hang up", "network"],
     ["502 Bad Gateway", "server-error"],
     ["upstream provider_error", "server-error"],
     ["model is overloaded, try again later", "server-error"],

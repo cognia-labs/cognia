@@ -38,36 +38,36 @@ const COMPLEXITY_KEYWORDS: ReadonlyArray<RegExp> = [
   /\bmath\b|\bcalculus\b|\bderivative\b|数学|微积分|导数/i,
 ]
 
+/** What the text alone says about difficulty. Blank text says nothing. */
+function textSignals(
+  text: string
+): Pick<RoutingDifficultySignals, "length" | "code" | "keywords" | "structure"> {
+  if (!text.trim()) return { length: 0, code: 0, keywords: 0, structure: 0 }
+
+  // Capped so keyword stuffing saturates.
+  let keywordHits = 0
+  for (const pattern of COMPLEXITY_KEYWORDS) {
+    if (pattern.test(text)) keywordHits++
+  }
+  const sentences = text.split(/[.!?。！？]+/).filter((part) => part.trim().length > 0)
+
+  return {
+    // Long prompts usually carry more context and constraints.
+    length: Math.min(text.length / 2000, 1) * 0.3,
+    // Fenced blocks are a strong signal, inline code a weak one.
+    code: /```/.test(text) ? 0.25 : /`[^`\n]+`/.test(text) ? 0.1 : 0,
+    keywords: Math.min(keywordHits * 0.15, 0.3),
+    structure: sentences.length > 5 ? 0.1 : 0,
+  }
+}
+
 /**
  * Score a prompt's difficulty into [0, 1]. Deterministic and cheap
  * (O(text length), no awaits).
  */
 export function scoreDifficulty(text: string): number {
-  if (!text.trim()) return 0
-  let score = 0
-
-  // Length: long prompts usually carry more context/constraints.
-  score += Math.min(text.length / 2000, 1) * 0.3
-
-  // Code: fenced blocks are a strong signal, inline code a weak one.
-  if (/```/.test(text)) {
-    score += 0.25
-  } else if (/`[^`\n]+`/.test(text)) {
-    score += 0.1
-  }
-
-  // Reasoning keywords, capped so keyword stuffing saturates.
-  let keywordHits = 0
-  for (const pattern of COMPLEXITY_KEYWORDS) {
-    if (pattern.test(text)) keywordHits++
-  }
-  score += Math.min(keywordHits * 0.15, 0.3)
-
-  // Structural complexity: many sentences/questions.
-  const sentences = text.split(/[.!?。!?]+/).filter((s) => s.trim().length > 0)
-  if (sentences.length > 5) score += 0.1
-
-  return Math.min(1, score)
+  const signals = textSignals(text)
+  return Math.min(1, signals.length + signals.code + signals.keywords + signals.structure)
 }
 
 /** Empty contribution set — the shape every signal path starts from. */
@@ -104,10 +104,9 @@ export interface DeterministicDifficultyInput {
 /**
  * Score difficulty from every signal the request already carries.
  *
- * `scoreDifficulty(text)` stays exactly as it was — four callers depend on the
- * one-argument form, and the text-only score is still the backbone here. What
- * this adds is the context the router already had and never read: attachments,
- * thread depth, tool reach, and the effort the user explicitly asked for.
+ * The text signals are the ones `scoreDifficulty` uses. This adds what the text
+ * cannot say: attachments, thread depth, tool reach, and the effort the user
+ * asked for.
  *
  * Still O(text) with no awaits. The <40ms budget is a property of the code
  * shape, not of a timer — which is why it is asserted structurally rather than
@@ -117,18 +116,7 @@ export function deterministicDifficulty(input: DeterministicDifficultyInput): {
   score: number
   signals: RoutingDifficultySignals
 } {
-  const text = input.text ?? ""
-  const signals: RoutingDifficultySignals = { ...NO_SIGNALS }
-
-  signals.length = Math.min(text.length / 2000, 1) * 0.3
-  signals.code = /```/.test(text) ? 0.25 : /`[^`\n]+`/.test(text) ? 0.1 : 0
-  let keywordHits = 0
-  for (const pattern of COMPLEXITY_KEYWORDS) {
-    if (pattern.test(text)) keywordHits++
-  }
-  signals.keywords = text.trim() ? Math.min(keywordHits * 0.15, 0.3) : 0
-  const sentences = text.split(/[.!?。!?]+/).filter((part) => part.trim().length > 0)
-  signals.structure = sentences.length > 5 ? 0.1 : 0
+  const signals: RoutingDifficultySignals = { ...NO_SIGNALS, ...textSignals(input.text ?? "") }
 
   // A non-text modality is more than a capability requirement: reading a
   // screenshot or a document is a harder task than answering the same sentence.
@@ -193,37 +181,21 @@ export function isAmbiguousDifficulty(
 }
 
 /**
- * Choose an Auto alias from the configured low-to-high ladder. Missing tiers
- * degrade toward cheaper enabled aliases first, then climb to the next
- * available tier. This is shared by the planner and the compatibility export
- * under `lib/routing/auto-tier`.
+ * The configured low-to-high tiers in the order Auto tries them for a score:
+ * the matching tier, then cheaper ones, then stronger ones.
  */
-export function pickAutoAlias(
+export function orderAutoAliases(
   score: number,
   candidateAliases: readonly string[],
-  thresholds: { balanced: number; powerful: number },
-  availableAliases: ReadonlySet<string>
-): string | undefined {
-  if (candidateAliases.length === 0) return undefined
+  thresholds: { balanced: number; powerful: number }
+): string[] {
+  const top = candidateAliases.length - 1
   const target =
-    score < thresholds.balanced
-      ? 0
-      : score < thresholds.powerful
-        ? Math.min(1, candidateAliases.length - 1)
-        : candidateAliases.length - 1
-  const present = (index: number): string | undefined => {
-    const alias = candidateAliases[index]?.toLowerCase()
-    return alias && availableAliases.has(alias) ? alias : undefined
-  }
-  for (let index = target; index >= 0; index--) {
-    const alias = present(index)
-    if (alias) return alias
-  }
-  for (let index = target + 1; index < candidateAliases.length; index++) {
-    const alias = present(index)
-    if (alias) return alias
-  }
-  return undefined
+    score < thresholds.balanced ? 0 : score < thresholds.powerful ? Math.min(1, top) : top
+  return [
+    ...candidateAliases.slice(0, target + 1).reverse(),
+    ...candidateAliases.slice(target + 1),
+  ].map((alias) => alias.toLowerCase())
 }
 
 function classifyCategory(text: string, hints?: RoutingTaskHints): TaskCategory {
@@ -280,9 +252,7 @@ export function classifyRoutingTask(input: {
     requiresVision: Boolean(input.requirements?.vision || hasImage),
     requiresCreativity: category === "creative",
     requiresCoding,
-    requiresLongContext:
-      estimatedInputTokens > 32_000 ||
-      Boolean(input.requirements?.minContextTokens && input.requirements.minContextTokens > 32_000),
+    requiresLongContext: estimatedInputTokens > 32_000,
     estimatedInputTokens,
     estimatedOutputTokens: requiresReasoning || requiresCoding ? 4096 : 1024,
     confidence: Math.min(

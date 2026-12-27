@@ -1,8 +1,12 @@
 /**
- * Pure executor for an ordered deployment-filter chain. The engine resolves
- * filter ids → filters (skipping unknown ids) and this runs them in order,
- * merging notes. A throwing filter is skipped — one broken plugin filter can
+ * Executor for an ordered deployment-filter chain, built-in and plugin. The
+ * engine resolves filter ids → filters (skipping unknown ids) and this runs
+ * them in order, merging notes. A throwing or slow filter is skipped — one broken plugin filter can
  * never break dispatch — and an early-emptied list short-circuits.
+ *
+ * A filter may remove and reorder candidates, never add one: the engine checked
+ * the ones it handed out against the data policy, billing and the breaker, and
+ * nothing checks the list again.
  */
 
 import type {
@@ -46,34 +50,26 @@ async function withTimeout<T>(value: T | Promise<T>, timeoutMs: number): Promise
   }
 }
 
-/** Run `chain` over `candidates`; returns survivors + merged notes. */
-export function runFilterChain(
-  chain: ReadonlyArray<DeploymentFilter>,
-  candidates: ReadonlyArray<DeploymentCandidate>,
-  req: FilterRequest,
-  ctx: FilterContext
-): FilterOutcome {
-  let working: DeploymentCandidate[] = [...candidates]
-  const notes: FilterNotes = {}
-  const prunedBy: string[] = []
-  for (const filter of chain) {
-    if (working.length === 0) break
-    try {
-      const outcome = filter.filter(working, req, ctx)
-      if (outcome.candidates.length < working.length) prunedBy.push(filter.id)
-      working = outcome.candidates
-      mergeNotes(notes, outcome.notes)
-    } catch {
-      // A filter must not throw (contract); skip it so dispatch survives.
-      continue
-    }
-  }
-  if (prunedBy.length > 0) notes.prunedBy = prunedBy
-  return { candidates: working, notes }
+/**
+ * What a filter answered, as the entries it was given, in its order. `added` is
+ * whether it named one it was not given.
+ */
+function survivorsOf(
+  answer: readonly DeploymentCandidate[],
+  given: readonly DeploymentCandidate[]
+): { survivors: DeploymentCandidate[]; added: boolean } {
+  const left = [...given]
+  const survivors = answer.flatMap((candidate) => {
+    const index = left.findIndex(
+      (entry) => entry.providerId === candidate.providerId && entry.modelId === candidate.modelId
+    )
+    return index < 0 ? [] : left.splice(index, 1)
+  })
+  return { survivors, added: survivors.length < answer.length }
 }
 
-/** Canonical chain runner used by planRoute; supports JS and Python plugins. */
-export async function runFilterChainAsync(
+/** Run `chain` over `candidates`; returns the survivors and merged notes. */
+export async function runFilterChain(
   chain: ReadonlyArray<DeploymentFilter>,
   candidates: ReadonlyArray<DeploymentCandidate>,
   req: FilterRequest,
@@ -106,8 +102,15 @@ export async function runFilterChainAsync(
         ]
         continue
       }
-      if (outcome.candidates.length < working.length) prunedBy.push(filter.id)
-      working = outcome.candidates
+      const { survivors, added } = survivorsOf(outcome.candidates, working)
+      if (added) {
+        notes.filterErrors = [
+          ...(notes.filterErrors ?? []),
+          { filterId: filter.id, kind: "invalid" },
+        ]
+      }
+      if (survivors.length < working.length) prunedBy.push(filter.id)
+      working = survivors
       mergeNotes(notes, outcome.notes)
     } catch (error) {
       notes.filterErrors = [

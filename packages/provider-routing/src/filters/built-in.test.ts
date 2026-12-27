@@ -54,7 +54,7 @@ describe("circuitFilter", () => {
 
 describe("contextWindowFilter", () => {
   const windows: Record<string, number> = { "a:m1": 8000, "b:m2": 200000 }
-  const getContextWindow = (pid: string, mid: string) => windows[`${pid}:${mid}`] ?? 0
+  const getContextWindow = (pid: string, mid: string) => windows[`${pid}:${mid}`]
 
   it("passes through without an estimate or without the dep", () => {
     expect(
@@ -72,6 +72,16 @@ describe("contextWindowFilter", () => {
       ctx({ getContextWindow })
     )
     expect(out.candidates.map((e) => e.providerId)).toEqual(["b"])
+    expect(out.notes).toBeUndefined()
+  })
+
+  it("keeps a candidate whose window nobody declared", () => {
+    const out = contextWindowFilter.filter(
+      [...entries, { providerId: "c", modelId: "m3" }],
+      { ...req, estimatedInputTokens: 500000 },
+      ctx({ getContextWindow })
+    )
+    expect(out.candidates.map((e) => e.providerId)).toEqual(["c"])
     expect(out.notes).toBeUndefined()
   })
 

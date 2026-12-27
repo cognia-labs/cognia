@@ -6,35 +6,20 @@
  *  - the engine that picks a single provider:model from a strategy
  *  - the fallback executor that drives the chain
  *  - default tier mappings (fast/balanced/powerful/reasoning)
- *  - in-memory registry helpers wrapping persisted ModelMapping[]
  *  - built-in routing presets (Budget / Performance / Reliability)
  */
 
-export { resolveModelAlias, pickTopEntry, type ProviderHealthMetricsLite } from "./alias-resolver"
+export { findEnabledMapping, distributeEntries } from "./alias-resolver"
 
 export {
   ProviderRoutingEngine,
   RoutingNoCandidatesError,
   isProviderAllowedByDataPolicy,
-  type ProviderRoutingInfo,
+  type PlanRouteRequest,
   type RoutingEngineDeps,
-  type RoutingResult,
 } from "./provider-routing-engine"
 
-export {
-  generateDefaultMappings,
-  getTierDisplayName,
-  getDefaultTierAliases,
-} from "./default-mappings"
-
-export {
-  createMappingRegistry,
-  findMappingByAlias,
-  listAliases,
-  addMapping,
-  removeMapping,
-  updateMapping,
-} from "./model-mapping-registry"
+export { generateDefaultMappings, refreshDefaultMappings } from "./default-mappings"
 
 export {
   BUDGET_PRESET,
@@ -42,7 +27,7 @@ export {
   RELIABILITY_PRESET,
   BUILT_IN_PRESETS,
   getBuiltInPreset,
-  adaptPresetToEnabledProviders,
+  adaptPresetToProviders,
 } from "./built-in-presets"
 
 export {
@@ -71,8 +56,12 @@ export {
   listDeploymentFilters,
 } from "./filter-registry"
 
-export { runFilterChain } from "./run-filter-chain"
-export { RoutingAttemptController } from "./routing-attempt-controller"
+export {
+  RoutingAttemptController,
+  fallbackReasonOf,
+  type RoutingAttemptCursor,
+  type RoutingAttemptPolicy,
+} from "./routing-attempt-controller"
 
 export {
   circuitFilter,

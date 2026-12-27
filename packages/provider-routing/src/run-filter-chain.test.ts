@@ -1,4 +1,4 @@
-import { runFilterChain, runFilterChainAsync } from "./run-filter-chain"
+import { runFilterChain } from "./run-filter-chain"
 import type {
   DeploymentFilter,
   FilterContext,
@@ -39,18 +39,19 @@ function dropProvider(id: string, providerId: string): DeploymentFilter {
 }
 
 describe("runFilterChain", () => {
-  it("runs filters in order and reports which ones pruned", () => {
-    const out = runFilterChain(
+  it("runs filters in order and reports which ones pruned", async () => {
+    const out = await runFilterChain(
       [dropProvider("f1", "a"), dropProvider("f2", "ghost")],
       entries,
       req,
-      ctx()
+      ctx(),
+      50
     )
     expect(out.candidates.map((e) => e.providerId)).toEqual(["b", "c"])
     expect(out.notes?.prunedBy).toEqual(["f1"]) // f2 pruned nothing
   })
 
-  it("merges notes across filters", () => {
+  it("merges notes across filters", async () => {
     const noteA: DeploymentFilter = {
       id: "a",
       filter: (candidates) => ({ candidates: [...candidates], notes: { windowFallback: true } }),
@@ -62,24 +63,24 @@ describe("runFilterChain", () => {
         notes: { affinityPinned: "a::m1", overBudget: [{ providerId: "a", spend: 2, budget: 1 }] },
       }),
     }
-    const out = runFilterChain([noteA, noteB], entries, req, ctx())
+    const out = await runFilterChain([noteA, noteB], entries, req, ctx(), 50)
     expect(out.notes?.windowFallback).toBe(true)
     expect(out.notes?.affinityPinned).toBe("a::m1")
     expect(out.notes?.overBudget).toHaveLength(1)
   })
 
-  it("skips a throwing filter and keeps going", () => {
+  it("skips a throwing filter and keeps going", async () => {
     const boom: DeploymentFilter = {
       id: "boom",
       filter: () => {
         throw new Error("filter exploded")
       },
     }
-    const out = runFilterChain([boom, dropProvider("f", "a")], entries, req, ctx())
+    const out = await runFilterChain([boom, dropProvider("f", "a")], entries, req, ctx(), 50)
     expect(out.candidates.map((e) => e.providerId)).toEqual(["b", "c"])
   })
 
-  it("short-circuits once the list is empty", () => {
+  it("short-circuits once the list is empty", async () => {
     const calls: string[] = []
     const dropAll: DeploymentFilter = { id: "all", filter: () => ({ candidates: [] }) }
     const spy: DeploymentFilter = {
@@ -89,19 +90,39 @@ describe("runFilterChain", () => {
         return { candidates: [...candidates] }
       },
     }
-    const out = runFilterChain([dropAll, spy], entries, req, ctx())
+    const out = await runFilterChain([dropAll, spy], entries, req, ctx(), 50)
     expect(out.candidates).toEqual([])
     expect(calls).toEqual([])
   })
 
-  it("does not mutate the input candidate list", () => {
+  it("lets a filter reorder and remove, and never add", async () => {
+    const weighted = [{ ...entries[0], weight: 3 }, entries[1], entries[2]]
+    const adder: DeploymentFilter = {
+      id: "adder",
+      filter: () => ({
+        candidates: [
+          { providerId: "excluded", modelId: "m" },
+          { providerId: "c", modelId: "m3" },
+          { providerId: "a", modelId: "m1", weight: 99 },
+        ],
+      }),
+    }
+    const out = await runFilterChain([adder], weighted, req, ctx(), 50)
+    expect(out.candidates).toEqual([entries[2], { ...entries[0], weight: 3 }])
+    expect(out.notes).toEqual({
+      filterErrors: [{ filterId: "adder", kind: "invalid" }],
+      prunedBy: ["adder"],
+    })
+  })
+
+  it("does not mutate the input candidate list", async () => {
     const input = [...entries]
-    runFilterChain([dropProvider("f", "a")], input, req, ctx())
+    await runFilterChain([dropProvider("f", "a")], input, req, ctx(), 50)
     expect(input).toHaveLength(3)
   })
 })
 
-describe("runFilterChainAsync", () => {
+describe("runFilterChain with contributed filters", () => {
   it("awaits asynchronous filters, merges notes, and records pruning", async () => {
     const asyncFilter: DeploymentFilter = {
       id: "async",
@@ -112,7 +133,7 @@ describe("runFilterChainAsync", () => {
       }),
     }
 
-    const out = await runFilterChainAsync([asyncFilter], entries, req, ctx(), 50)
+    const out = await runFilterChain([asyncFilter], entries, req, ctx(), 50)
 
     expect(out.candidates.map((entry) => entry.providerId)).toEqual(["b", "c"])
     expect(out.notes).toMatchObject({ prunedBy: ["async"], windowFallback: true })
@@ -167,7 +188,7 @@ describe("runFilterChainAsync", () => {
       kind: "error",
     },
   ])("keeps the safe candidate list after $name", async ({ filter, kind }) => {
-    const out = await runFilterChainAsync([filter], entries, req, ctx(), 50)
+    const out = await runFilterChain([filter], entries, req, ctx(), 50)
 
     expect(out.candidates).toEqual(entries)
     expect(out.notes?.filterErrors).toEqual([{ filterId: filter.id, kind }])
@@ -180,7 +201,7 @@ describe("runFilterChainAsync", () => {
       filterAsync: () => new Promise(() => undefined),
     }
 
-    const out = await runFilterChainAsync([slow, dropProvider("next", "a")], entries, req, ctx(), 1)
+    const out = await runFilterChain([slow, dropProvider("next", "a")], entries, req, ctx(), 1)
 
     expect(out.candidates.map((entry) => entry.providerId)).toEqual(["b", "c"])
     expect(out.notes?.filterErrors).toEqual([{ filterId: "slow", kind: "timeout" }])
@@ -200,7 +221,7 @@ describe("runFilterChainAsync", () => {
       filterAsync: async () => undefined,
     } as unknown as DeploymentFilter
 
-    const out = await runFilterChainAsync([contributed, invalid], entries, req, ctx(), 50)
+    const out = await runFilterChain([contributed, invalid], entries, req, ctx(), 50)
 
     expect(out.notes?.filterErrors).toEqual([
       { filterId: "nested", kind: "error" },
@@ -212,7 +233,7 @@ describe("runFilterChainAsync", () => {
     const next = jest.fn((candidates: ReadonlyArray<ModelMappingEntry>) => ({
       candidates: [...candidates],
     }))
-    const out = await runFilterChainAsync(
+    const out = await runFilterChain(
       [
         {
           id: "all",

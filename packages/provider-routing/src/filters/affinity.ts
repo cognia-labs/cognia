@@ -15,7 +15,22 @@ import {
   deploymentKeyOfEntry,
   parseDeploymentKey,
 } from "@cognia/provider-types/deployment"
-import type { DeploymentFilter, FilterOutcome } from "@cognia/provider-types/deployment-filter"
+import type {
+  DeploymentCandidate,
+  DeploymentFilter,
+  FilterOutcome,
+} from "@cognia/provider-types/deployment-filter"
+
+/**
+ * Whether `entry` is the deployment a session is pinned to. A provider-only pin
+ * (`providerId::*`, recorded when the served model was unknown) matches any
+ * model of that provider.
+ */
+export function matchesDeploymentPin(entry: DeploymentCandidate, pinned: string): boolean {
+  if (deploymentKeyOfEntry(entry) === pinned) return true
+  const parsed = parseDeploymentKey(pinned)
+  return parsed?.modelId === DEPLOYMENT_MODEL_WILDCARD && parsed.providerId === entry.providerId
+}
 
 export const affinityFilter: DeploymentFilter = {
   id: "affinity",
@@ -25,17 +40,7 @@ export const affinityFilter: DeploymentFilter = {
     if (!req.sessionId || !ctx.getSessionDeployment) return passthrough
     const pinned = ctx.getSessionDeployment(req.sessionId)
     if (!pinned) return passthrough
-    let idx = candidates.findIndex((e) => deploymentKeyOfEntry(e) === pinned)
-    if (idx < 0) {
-      // A provider-only pin (`providerId::*`, recorded when the served turn's
-      // modelId was unknown) matches any candidate of that provider — without
-      // this, such a pin would never `===`-match a concrete entry and
-      // stickiness would silently no-op.
-      const parsed = parseDeploymentKey(pinned)
-      if (parsed?.modelId === DEPLOYMENT_MODEL_WILDCARD) {
-        idx = candidates.findIndex((e) => e.providerId === parsed.providerId)
-      }
-    }
+    const idx = candidates.findIndex((entry) => matchesDeploymentPin(entry, pinned))
     // Pin targets a deployment outside this alias's pool — leave it alone
     // (the session may interleave aliases; the pin stays for the right one).
     if (idx < 0) return passthrough

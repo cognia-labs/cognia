@@ -1,3 +1,4 @@
+import { DEFAULT_SEMANTIC_TOOL_ROUTING as sharedDefaults } from "@cognia/provider-types/tool-route"
 import {
   DEFAULT_DIFFICULTY_ROUTING,
   DEFAULT_SEMANTIC_TOOL_ROUTING,
@@ -6,10 +7,11 @@ import {
   type ToolRouteRecord,
 } from "./routing-types"
 
-describe("provider-routing local routing types", () => {
+describe("provider-routing shared routing types", () => {
   it("exports semantic tool routing defaults", () => {
     const settings: SemanticToolRoutingSettings = DEFAULT_SEMANTIC_TOOL_ROUTING
 
+    expect(settings).toBe(sharedDefaults)
     expect(settings.enabled).toBe(false)
     expect(settings.activationToolCount).toBe(24)
     expect(settings.topK).toBe(12)
@@ -23,7 +25,7 @@ describe("provider-routing local routing types", () => {
     expect(settings.threshold).toBe(0.5)
   })
 
-  it("models persisted tool routes locally", () => {
+  it("models persisted tool routes", () => {
     const route: ToolRouteRecord = {
       id: "user:tool:search",
       kind: "tool",

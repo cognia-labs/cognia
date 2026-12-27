@@ -1,137 +1,126 @@
-import {
-  generateDefaultMappings,
-  getDefaultTierAliases,
-  getTierDisplayName,
-} from "./default-mappings"
-import type { CatalogRepository } from "@cognia/provider-core/providers/catalog-repository"
+import type { ModelMapping } from "@cognia/provider-types/model-mapping"
+import type { CustomProviderSettings } from "@cognia/provider-types/provider"
+import { generateDefaultMappings, refreshDefaultMappings, tierEntries } from "./default-mappings"
+import type { TierRankingInput } from "./tier-ranking"
 
-const repository: CatalogRepository = {
-  listProviders: () => [],
-  getModel: () => undefined,
-  listOfferings: () => [],
-  resolveAlias: () => undefined,
-  resolveOffering: () => undefined,
-  getActiveRevision: async () => undefined,
-  stageRevision: async () => {},
-  activateRevision: async () => {},
-  registerContribution: () => () => {},
-  searchModels: (query = {}) => {
-    const reasoning = query.capabilities?.includes("reasoning")
-    const model = {
-      id: reasoning ? "creator:reason" : "creator:fast",
-      name: reasoning ? "Reason" : "Fast",
-      creator: "creator",
-      modalities: { input: ["text" as const], output: ["text" as const] },
-      capabilities: reasoning
-        ? { streaming: true, tools: true, reasoning: true }
-        : { streaming: true, tools: true },
-      lifecycle: "active" as const,
-      provenance: {},
-    }
-    return [
-      {
-        model,
-        offerings: ["groq", "openai", "anthropic"].map((providerRef) => ({
-          id: `${providerRef}:${model.id}`,
-          providerRef,
-          deploymentRef: providerRef,
-          modelRef: model.id,
-          upstreamId: `${model.name.toLocaleLowerCase()}-v1`,
-          endpointType: "chat-completions" as const,
-          lifecycle: "active" as const,
-          available: true,
-          source: { kind: "bundled" as const, id: "test" },
-        })),
-      },
-    ]
-  },
-}
+const PRICES: Record<string, number> = { mid: 5, small: 1, large: 20 }
+
+const provider = (id: string, over: Partial<CustomProviderSettings> = {}) =>
+  ({
+    id,
+    name: id,
+    enabled: true,
+    defaultModel: "mid",
+    customModels: ["small", "large"],
+    ...over,
+  }) as CustomProviderSettings
+
+const inputOf = (...customProviders: CustomProviderSettings[]): TierRankingInput => ({
+  sources: { customProviders },
+  providerIds: customProviders.map(({ id }) => id),
+  priceOf: (_providerId, modelId) => PRICES[modelId],
+})
+
+const modelsOf = (mappings: ModelMapping[], alias: string) =>
+  mappings
+    .find((mapping) => mapping.alias === alias)
+    ?.providers.map(({ providerId, modelId }) => `${providerId}/${modelId}`)
 
 describe("generateDefaultMappings", () => {
-  it("returns no mappings when no providers are enabled", () => {
-    expect(generateDefaultMappings([], repository)).toEqual([])
-    expect(generateDefaultMappings(new Set<string>(), repository)).toEqual([])
+  it("returns no mappings when no provider offers a model", () => {
+    expect(generateDefaultMappings(inputOf())).toEqual([])
+    expect(
+      generateDefaultMappings(inputOf(provider("a", { defaultModel: "", customModels: [] })))
+    ).toEqual([])
   })
 
-  it("returns one mapping per tier that has at least one enabled provider", () => {
-    const result = generateDefaultMappings(["groq"], repository)
-    expect(result.map((m) => m.alias)).toEqual([
+  it("fills one mapping per tier from the models on offer", () => {
+    const mappings = generateDefaultMappings(inputOf(provider("a")))
+    expect(mappings.map((mapping) => mapping.alias)).toEqual([
       "fast",
       "balanced",
       "powerful",
       "reasoning",
       "coding",
     ])
-    const fast = result[0]
-    expect(fast.providers).toHaveLength(1)
-    expect(fast.providers[0].providerId).toBe("groq")
+    expect(modelsOf(mappings, "fast")).toEqual(["a/small", "a/mid", "a/large"])
+    expect(modelsOf(mappings, "balanced")).toEqual(["a/mid", "a/large", "a/small"])
+    expect(modelsOf(mappings, "powerful")).toEqual(["a/large", "a/mid", "a/small"])
   })
 
-  it("filters entries within each tier to only enabled providers", () => {
-    const result = generateDefaultMappings(["openai", "anthropic"], repository)
-    const fast = result.find((m) => m.alias === "fast")
-    expect(fast).toBeDefined()
+  it("draws only from the providers it was given", () => {
+    const input = inputOf(provider("a"), provider("b"))
+    const mappings = generateDefaultMappings({ ...input, providerIds: ["b"] })
     expect(
-      fast!.providers.map((p) => p.providerId).every((p) => ["openai", "anthropic"].includes(p))
-    ).toBe(true)
+      mappings.flatMap((mapping) => mapping.providers.map((entry) => entry.providerId))
+    ).toEqual(expect.not.arrayContaining(["a"]))
   })
 
-  it("seeds well-formed ModelMapping rows", () => {
-    const result = generateDefaultMappings(["openai"], repository)
-    expect(result.length).toBeGreaterThan(0)
-    for (const m of result) {
-      expect(typeof m.id).toBe("string")
-      expect(m.id.length).toBeGreaterThan(0)
-      expect(typeof m.alias).toBe("string")
-      expect(m.distribution).toBe("priority")
-      expect(m.enabled).toBe(true)
-      expect(m.isDefault).toBe(true)
-      expect(typeof m.createdAt).toBe("number")
-      expect(typeof m.updatedAt).toBe("number")
-      expect(m.providers.length).toBeGreaterThan(0)
-      for (const p of m.providers) {
-        expect(typeof p.providerId).toBe("string")
-        expect(typeof p.modelId).toBe("string")
-      }
+  it("seeds well-formed rows with ids of their own", () => {
+    const mappings = generateDefaultMappings(inputOf(provider("a")))
+    expect(new Set(mappings.map((mapping) => mapping.id)).size).toBe(mappings.length)
+    for (const mapping of mappings) {
+      expect(mapping).toMatchObject({ distribution: "priority", enabled: true, isDefault: true })
+      expect(mapping.createdAt).toBe(mapping.updatedAt)
     }
   })
 
-  it("accepts both array and Set inputs", () => {
-    const arr = generateDefaultMappings(["openai", "groq"], repository)
-    const set = generateDefaultMappings(new Set(["openai", "groq"]), repository)
-    expect(arr.map((m) => m.alias).sort()).toEqual(set.map((m) => m.alias).sort())
-  })
-
-  it("omits tiers where no enabled provider matches", () => {
-    // 'cohere' isn't listed in any default tier — result must be empty.
-    expect(generateDefaultMappings(["cohere"], repository)).toEqual([])
-  })
-
-  it("issues unique ids across mappings", () => {
-    const result = generateDefaultMappings(
-      ["openai", "anthropic", "google", "deepseek"],
-      repository
+  it("leaves out a model the user kept out of Auto", () => {
+    const mappings = generateDefaultMappings(
+      inputOf(provider("a", { autoExcludedModels: ["small"] }))
     )
-    const ids = result.map((m) => m.id)
-    expect(new Set(ids).size).toBe(ids.length)
+    expect(modelsOf(mappings, "fast")).toEqual(["a/mid", "a/large"])
   })
 })
 
-describe("getTierDisplayName", () => {
-  it("returns the canonical display name for known tiers", () => {
-    expect(getTierDisplayName("fast")).toBe("Fast")
-    expect(getTierDisplayName("balanced")).toBe("Balanced")
-    expect(getTierDisplayName("powerful")).toBe("Powerful")
-    expect(getTierDisplayName("reasoning")).toBe("Reasoning")
-  })
-
-  it("falls back to the alias itself for unknown tiers", () => {
-    expect(getTierDisplayName("custom")).toBe("custom")
+describe("tierEntries", () => {
+  it("keeps a tier short", () => {
+    const many = provider("a", { customModels: Array.from({ length: 30 }, (_, i) => `m-${i}x`) })
+    expect(tierEntries("fast", inputOf(many))).toHaveLength(8)
+    expect(tierEntries("fast", inputOf(many), 2)).toHaveLength(2)
   })
 })
 
-describe("getDefaultTierAliases", () => {
-  it("returns the list of tier aliases supported by the seed catalog", () => {
-    expect(getDefaultTierAliases()).toEqual(["fast", "balanced", "powerful", "reasoning", "coding"])
+describe("refreshDefaultMappings", () => {
+  const before = generateDefaultMappings(inputOf(provider("a")))
+  const withB = inputOf(provider("a"), provider("b"))
+
+  it("fills an untouched default again when the providers change", () => {
+    const after = refreshDefaultMappings(before, withB)
+    expect(modelsOf(after, "balanced")).toEqual(
+      expect.arrayContaining(["a/mid", "b/mid", "b/small"])
+    )
+    expect(after.map((mapping) => mapping.id)).toEqual(before.map((mapping) => mapping.id))
+    // Still untouched, so the next change of providers reaches it as well.
+    expect(after.every((mapping) => mapping.updatedAt === mapping.createdAt)).toBe(true)
+  })
+
+  it("returns the same array when nothing changes", () => {
+    expect(refreshDefaultMappings(before, inputOf(provider("a")))).toBe(before)
+  })
+
+  it("leaves an edited default, a user's own alias and a deleted tier alone", () => {
+    const edited: ModelMapping = {
+      ...before.find((mapping) => mapping.alias === "fast")!,
+      providers: [{ providerId: "a", modelId: "large" }],
+      updatedAt: before[0].createdAt + 1,
+    }
+    const own: ModelMapping = {
+      ...before.find((mapping) => mapping.alias === "balanced")!,
+      isDefault: false,
+      providers: [{ providerId: "a", modelId: "small" }],
+    }
+    const after = refreshDefaultMappings([edited, own], withB)
+    expect(after).toHaveLength(2)
+    expect(after[0]).toBe(edited)
+    expect(after[1]).toBe(own)
+  })
+
+  it("empties a tier nobody can fill, and fills it again later", () => {
+    const off = provider("a", { allModelsDisabled: true })
+    const empty = refreshDefaultMappings(before, inputOf(off))
+    expect(empty.map((mapping) => mapping.providers)).toEqual(before.map(() => []))
+    expect(refreshDefaultMappings(empty, inputOf(off))).toBe(empty)
+    expect(refreshDefaultMappings(empty, inputOf(provider("a")))).toEqual(before)
   })
 })

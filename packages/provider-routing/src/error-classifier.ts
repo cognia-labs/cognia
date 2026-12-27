@@ -35,13 +35,18 @@ const CONTENT_POLICY_PATTERNS: ReadonlyArray<RegExp> = [
   /safety (?:system|filter|setting)/i,
 ]
 
-const AUTH_PATTERNS: ReadonlyArray<RegExp> = [
-  /unauthori[sz]ed/i,
+/** The key itself is the problem, whatever the status says. */
+const REFUSED_KEY_PATTERNS: ReadonlyArray<RegExp> = [
   /invalid[_ -]?(?:x-)?api[_ -]?key/i,
   // A rejected key worded without a status: OpenAI's "Incorrect API key
   // provided", and gateways' "API key is invalid." / "… has expired".
   /incorrect api[_ -]?key/i,
   /\bapi[_ -]?key (?:is |was |has been |has )?(?:invalid|incorrect|expired|revoked|not valid)\b/i,
+]
+
+const AUTH_PATTERNS: ReadonlyArray<RegExp> = [
+  /unauthori[sz]ed/i,
+  ...REFUSED_KEY_PATTERNS,
   /missing[_ ]credential/i,
   /\b40[13]\b/,
   /authentication/i,
@@ -60,8 +65,12 @@ const TIMEOUT_PATTERNS: ReadonlyArray<RegExp> = [/timed? ?out/i, /ETIMEDOUT/]
 
 const NETWORK_PATTERNS: ReadonlyArray<RegExp> = [
   /\bnetwork\b/i,
-  /ECONNRESET|ECONNREFUSED|ENOTFOUND/,
-  /fetch failed/i,
+  /ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EPIPE|ENETUNREACH|EHOSTUNREACH/,
+  // The same failure in Node's, Chrome's and Safari's words, then reqwest's.
+  /fetch failed|failed to fetch|\bload failed\b/i,
+  /error sending request/i,
+  /connection (?:was |has been )?(?:reset|refused|closed|aborted)/i,
+  /socket hang up/i,
 ]
 
 const SERVER_ERROR_PATTERNS: ReadonlyArray<RegExp> = [
@@ -211,3 +220,16 @@ export function isTransientErrorClass(errorClass: ProviderErrorClass): boolean {
 }
 
 export type { ProviderErrorClass }
+
+/**
+ * Whether the provider refused the credential itself, so the same one will fail
+ * again. A 403 usually refuses one model or region and says nothing about the key.
+ */
+export function isCredentialRefused(message: string, httpStatus?: number): boolean {
+  if (classifyProviderErrorInfo(message, { httpStatus }).errorClass !== "auth") return false
+  return (
+    httpStatus === 401 ||
+    REFUSED_KEY_PATTERNS.some((pattern) => pattern.test(message)) ||
+    (httpStatus === undefined && /\b401\b|unauthori[sz]ed/i.test(message))
+  )
+}

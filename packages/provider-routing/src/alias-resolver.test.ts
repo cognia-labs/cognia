@@ -1,27 +1,26 @@
-import { resolveModelAlias, pickTopEntry, type ProviderHealthMetricsLite } from "./alias-resolver"
-import type {
-  ModelMapping,
-  ModelMappingEntry,
-  ModelMappingRegistry,
-} from "@cognia/provider-types/model-mapping"
+import {
+  distributeEntries,
+  findEnabledMapping,
+  isRoutedChoice,
+  isRoutingPlaceholderModel,
+  meetsEntryConditions,
+  spreadsRequests,
+} from "./alias-resolver"
+import type { ModelMapping, ModelMappingEntry } from "@cognia/provider-types/model-mapping"
 
 function entry(
   providerId: string,
-  modelId: string,
+  modelId = "m",
   extras: Partial<ModelMappingEntry> = {}
 ): ModelMappingEntry {
   return { providerId, modelId, ...extras }
 }
 
-function mapping(
-  alias: string,
-  providers: ModelMappingEntry[],
-  extras: Partial<ModelMapping> = {}
-): ModelMapping {
+function mapping(alias: string, extras: Partial<ModelMapping> = {}): ModelMapping {
   return {
     id: `m-${alias}`,
     alias,
-    providers,
+    providers: [entry("groq")],
     distribution: "priority",
     enabled: true,
     createdAt: 1,
@@ -30,172 +29,169 @@ function mapping(
   }
 }
 
-function registry(mappings: ModelMapping[], enabled = true): ModelMappingRegistry {
-  return { mappings, enabled }
-}
+const providersOf = (entries: readonly ModelMappingEntry[]) =>
+  entries.map((item) => item.providerId)
 
-describe("resolveModelAlias", () => {
-  it("returns not-found when the registry is globally disabled", () => {
-    const reg = registry([mapping("fast", [entry("groq", "llama")])], false)
-    const result = resolveModelAlias("fast", reg)
-    expect(result.found).toBe(false)
-    expect(result.entries).toEqual([])
+describe("isRoutingPlaceholderModel", () => {
+  it("flags the literal 'auto' case-insensitively", () => {
+    expect(isRoutingPlaceholderModel("auto", undefined)).toBe(true)
+    expect(isRoutingPlaceholderModel("AUTO", [])).toBe(true)
+    expect(isRoutingPlaceholderModel("Auto", undefined)).toBe(true)
   })
 
-  it("returns not-found when the alias does not match any mapping", () => {
-    const reg = registry([mapping("fast", [entry("groq", "llama")])])
-    const result = resolveModelAlias("missing", reg)
-    expect(result.found).toBe(false)
-    expect(result.entries).toEqual([])
+  it("flags an enabled alias name and ignores a disabled one", () => {
+    const mappings = [mapping("fast"), mapping("cheap", { enabled: false })]
+    expect(isRoutingPlaceholderModel("fast", mappings)).toBe(true)
+    expect(isRoutingPlaceholderModel("FAST", mappings)).toBe(true)
+    expect(isRoutingPlaceholderModel("cheap", mappings)).toBe(false)
   })
 
-  it("ignores disabled mappings", () => {
-    const reg = registry([mapping("fast", [entry("groq", "llama")], { enabled: false })])
-    expect(resolveModelAlias("fast", reg).found).toBe(false)
+  it("leaves concrete model ids and undefined alone", () => {
+    const mappings = [mapping("fast")]
+    expect(isRoutingPlaceholderModel("gpt-4o", mappings)).toBe(false)
+    expect(isRoutingPlaceholderModel("claude-haiku-4-5", undefined)).toBe(false)
+    expect(isRoutingPlaceholderModel(undefined, mappings)).toBe(false)
+  })
+})
+
+describe("isRoutedChoice", () => {
+  const settings = {
+    customProviders: [
+      { id: "relay", name: "Relay", enabled: true, baseURL: "https://r.example", models: ["fast"] },
+    ] as never,
+    modelMappings: [mapping("fast")],
+  }
+
+  it("routes an alias saved alone or beside a provider that has no such model", () => {
+    expect(isRoutedChoice({ model: "fast" }, settings)).toBe(true)
+    expect(isRoutedChoice({ model: "fast", providerId: "openai" }, settings)).toBe(true)
+    expect(isRoutedChoice({ model: "auto", providerId: "openai" }, settings)).toBe(true)
   })
 
-  it("matches aliases case-insensitively", () => {
-    const reg = registry([mapping("Fast", [entry("groq", "llama")])])
-    const result = resolveModelAlias("FAST", reg)
-    expect(result.found).toBe(true)
-    expect(result.entries).toEqual([entry("groq", "llama")])
+  it("keeps a model picked under the provider that offers it", () => {
+    expect(isRoutedChoice({ model: "fast", providerId: "relay" }, settings)).toBe(false)
+    expect(isRoutedChoice({ model: "gpt-5" }, settings)).toBe(false)
+  })
+})
+
+describe("findEnabledMapping", () => {
+  const fast = mapping("Fast")
+
+  it("finds an alias in any letter case", () => {
+    expect(findEnabledMapping("FAST", [fast])).toBe(fast)
   })
 
-  it("returns priority-ordered entries unchanged for priority distribution", () => {
-    const entries = [entry("openai", "gpt-4o"), entry("anthropic", "claude-sonnet-4-20250514")]
-    const reg = registry([mapping("balanced", entries)])
-    const result = resolveModelAlias("balanced", reg)
-    expect(result.found).toBe(true)
-    expect(result.entries).toEqual(entries)
-    // The result should be a fresh array (resolver clones it)
-    expect(result.entries).not.toBe(entries)
+  it("skips a disabled mapping for an enabled one of the same name", () => {
+    const off = mapping("fast", { id: "off", enabled: false })
+    expect(findEnabledMapping("fast", [off])).toBeUndefined()
+    expect(findEnabledMapping("fast", [off, fast])).toBe(fast)
   })
 
-  it("includes the parameterDefaults from the mapping", () => {
-    const reg = registry([
-      mapping("coding", [entry("anthropic", "claude")], {
-        parameterDefaults: { temperature: 0.1 },
-      }),
-    ])
-    const result = resolveModelAlias("coding", reg)
-    expect(result.parameterDefaults).toEqual({ temperature: 0.1 })
+  it("finds nothing without mappings or under another name", () => {
+    expect(findEnabledMapping("fast", undefined)).toBeUndefined()
+    expect(findEnabledMapping("slow", [fast])).toBeUndefined()
+  })
+})
+
+describe("meetsEntryConditions", () => {
+  const limited = entry("a", "m", { conditions: { maxCostPer1M: 5, maxLatencyMs: 1000 } })
+
+  it.each([
+    ["within both limits", { costPer1M: 5, latencyMs: 1000 }, true],
+    ["too dear", { costPer1M: 5.01, latencyMs: 10 }, false],
+    ["too slow", { costPer1M: 1, latencyMs: 1001 }, false],
+    ["with nothing measured", {}, true],
+    ["too slow at an unknown price", { latencyMs: 2000 }, false],
+  ])("answers for an entry %s", (_name, metrics, expected) => {
+    expect(meetsEntryConditions(limited, metrics)).toBe(expected)
   })
 
-  describe("condition filtering", () => {
-    const conditioned: ModelMapping = mapping("fast", [
-      entry("openai", "gpt-4o", { conditions: { maxCostPer1M: 1.0 } }),
-      entry("groq", "llama", { conditions: { maxLatencyMs: 200 } }),
-      entry("anthropic", "claude", {
-        conditions: { maxCostPer1M: 5, maxLatencyMs: 1000 },
-      }),
-      // Entry without conditions always survives
-      entry("deepseek", "v4-flash"),
-    ])
-    const reg = registry([conditioned])
+  it("lets an entry without conditions through at any cost", () => {
+    expect(meetsEntryConditions(entry("a"), { costPer1M: 999, latencyMs: 9999 })).toBe(true)
+  })
+})
 
-    it("drops entries whose cost exceeds maxCostPer1M", () => {
-      const metrics: Record<string, ProviderHealthMetricsLite> = {
-        "openai:gpt-4o": { costPer1M: 2.5 },
+describe("distributeEntries", () => {
+  it("keeps a priority mapping's order in a list of its own", () => {
+    const entries = [entry("a"), entry("b")]
+    const ordered = distributeEntries(mapping("p"), entries)
+    expect(ordered).toEqual(entries)
+    expect(ordered).not.toBe(entries)
+  })
+
+  describe("round-robin", () => {
+    it("starts one entry later with every request and keeps the rest as fallbacks", () => {
+      const rotating = mapping("rr", { id: "rr-turns", distribution: "round-robin" })
+      const entries = [entry("a"), entry("b"), entry("c")]
+      const turns = Array.from({ length: 4 }, () =>
+        providersOf(distributeEntries(rotating, entries))
+      )
+      expect(turns).toEqual([
+        ["a", "b", "c"],
+        ["b", "c", "a"],
+        ["c", "a", "b"],
+        ["a", "b", "c"],
+      ])
+    })
+
+    it("counts each mapping on its own", () => {
+      const entries = [entry("a"), entry("b")]
+      const one = mapping("one", { id: "rr-one", distribution: "round-robin" })
+      const two = mapping("two", { id: "rr-two", distribution: "round-robin" })
+      distributeEntries(one, entries)
+      expect(providersOf(distributeEntries(two, entries))).toEqual(["a", "b"])
+      expect(providersOf(distributeEntries(one, entries))).toEqual(["b", "a"])
+    })
+
+    it("goes on when fewer entries can take the request", () => {
+      const rotating = mapping("rr", { id: "rr-short", distribution: "round-robin" })
+      for (let turn = 0; turn < 2; turn += 1) {
+        distributeEntries(rotating, [entry("a"), entry("b"), entry("c")])
       }
-      const result = resolveModelAlias("fast", reg, metrics)
-      expect(result.entries.find((e) => e.providerId === "openai")).toBeUndefined()
-      expect(result.entries.find((e) => e.providerId === "deepseek")).toBeDefined()
-    })
-
-    it("drops entries whose latency exceeds maxLatencyMs", () => {
-      const metrics: Record<string, ProviderHealthMetricsLite> = {
-        "groq:llama": { latencyMs: 800 },
-      }
-      const result = resolveModelAlias("fast", reg, metrics)
-      expect(result.entries.find((e) => e.providerId === "groq")).toBeUndefined()
-    })
-
-    it("keeps entries within both cost and latency limits", () => {
-      const metrics: Record<string, ProviderHealthMetricsLite> = {
-        "anthropic:claude": { costPer1M: 4, latencyMs: 500 },
-      }
-      const result = resolveModelAlias("fast", reg, metrics)
-      expect(result.entries.find((e) => e.providerId === "anthropic")).toBeDefined()
-    })
-
-    it("keeps entries when no metrics are provided for them", () => {
-      const result = resolveModelAlias("fast", reg, {})
-      // No metrics for any of them = nothing filtered out
-      expect(result.entries).toHaveLength(4)
-    })
-
-    it("ignores conditions when the entry has none", () => {
-      const metrics: Record<string, ProviderHealthMetricsLite> = {
-        "deepseek:v4-flash": { costPer1M: 999, latencyMs: 9999 },
-      }
-      const result = resolveModelAlias("fast", reg, metrics)
-      // deepseek has no conditions block, so it should survive any metrics
-      expect(result.entries.find((e) => e.providerId === "deepseek")).toBeDefined()
+      expect(providersOf(distributeEntries(rotating, [entry("a"), entry("b")]))).toEqual(["a", "b"])
+      expect(providersOf(distributeEntries(rotating, [entry("a")]))).toEqual(["a"])
+      expect(distributeEntries(rotating, [])).toEqual([])
     })
   })
 
-  describe("weighted distribution", () => {
-    it("returns a clone for a single-entry weighted mapping", () => {
-      const single = [entry("openai", "gpt-4o", { weight: 5 })]
-      const reg = registry([mapping("solo", single, { distribution: "weighted" })])
-      const result = resolveModelAlias("solo", reg)
-      expect(result.entries).toEqual(single)
-      expect(result.entries).not.toBe(single)
-    })
+  describe("weighted", () => {
+    const weighted = mapping("w", { distribution: "weighted" })
+    afterEach(() => jest.restoreAllMocks())
 
-    it("distributes weighted entries across all candidates over many runs", () => {
-      const entries = [
-        entry("openai", "a", { weight: 1 }),
-        entry("anthropic", "b", { weight: 100 }),
-      ]
-      const reg = registry([mapping("w", entries, { distribution: "weighted" })])
-
-      const firstPicks = new Map<string, number>()
-      for (let i = 0; i < 200; i++) {
-        const result = resolveModelAlias("w", reg)
-        const top = result.entries[0]
-        firstPicks.set(top.providerId, (firstPicks.get(top.providerId) ?? 0) + 1)
+    it("draws the lead in proportion to the weights and keeps every entry", () => {
+      const entries = [entry("rare", "m", { weight: 1 }), entry("usual", "m", { weight: 9 })]
+      const random = jest.spyOn(Math, "random")
+      const leadAt = (value: number) => {
+        random.mockReturnValue(value)
+        const ordered = distributeEntries(weighted, entries)
+        expect(ordered).toHaveLength(2)
+        return ordered[0].providerId
       }
-
-      // The high-weight entry should dominate the first slot.
-      expect(firstPicks.get("anthropic") ?? 0).toBeGreaterThan(firstPicks.get("openai") ?? 0)
-      // Both entries should still be reachable (tail of the shuffle).
-      const all = new Set<string>()
-      for (let i = 0; i < 50; i++) {
-        for (const e of resolveModelAlias("w", reg).entries) {
-          all.add(e.providerId)
-        }
-      }
-      expect(all.size).toBe(2)
+      expect(leadAt(0.05)).toBe("rare")
+      expect(leadAt(0.11)).toBe("usual")
+      expect(leadAt(0.99)).toBe("usual")
     })
 
-    it("falls back to declaration order when every weight is zero", () => {
-      const entries = [entry("first", "a", { weight: 0 }), entry("second", "b", { weight: 0 })]
-      const reg = registry([mapping("z", entries, { distribution: "weighted" })])
-      const result = resolveModelAlias("z", reg)
-      expect(result.entries.map((e) => e.providerId)).toEqual(["first", "second"])
+    it("treats a missing weight as 1", () => {
+      const random = jest.spyOn(Math, "random")
+      random.mockReturnValue(0.49)
+      expect(distributeEntries(weighted, [entry("a"), entry("b")])[0].providerId).toBe("a")
+      random.mockReturnValue(0.51)
+      expect(distributeEntries(weighted, [entry("a"), entry("b")])[0].providerId).toBe("b")
     })
 
-    it("treats missing weights as 1", () => {
-      const entries = [entry("a", "1"), entry("b", "2")]
-      const reg = registry([mapping("e", entries, { distribution: "weighted" })])
-      // No exception — and both entries appear in the result.
-      const result = resolveModelAlias("e", reg)
-      expect(result.entries).toHaveLength(2)
+    it("keeps the written order when every weight is zero", () => {
+      const entries = [entry("a", "m", { weight: 0 }), entry("b", "m", { weight: 0 })]
+      expect(providersOf(distributeEntries(weighted, entries))).toEqual(["a", "b"])
     })
   })
 })
 
-describe("pickTopEntry", () => {
-  it("returns the first entry when present", () => {
-    const result = {
-      found: true,
-      entries: [entry("openai", "gpt-4o"), entry("anthropic", "claude")],
-    }
-    expect(pickTopEntry(result)).toEqual(entry("openai", "gpt-4o"))
-  })
-
-  it("returns null when the entries list is empty", () => {
-    expect(pickTopEntry({ found: false, entries: [] })).toBeNull()
+describe("spreadsRequests", () => {
+  it("is true for the distributions that pick the lead themselves", () => {
+    expect(spreadsRequests(mapping("a", { distribution: "weighted" }))).toBe(true)
+    expect(spreadsRequests(mapping("a", { distribution: "round-robin" }))).toBe(true)
+    expect(spreadsRequests(mapping("a"))).toBe(false)
+    expect(spreadsRequests(undefined)).toBe(false)
   })
 })

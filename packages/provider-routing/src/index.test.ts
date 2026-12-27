@@ -1,41 +1,27 @@
 import {
   BUILT_IN_PRESETS,
+  distributeEntries,
+  findEnabledMapping,
   getBuiltInPreset,
   makeTelemetrySnapshot,
-  pickTopEntry,
-  resolveModelAlias,
 } from "./index"
-import type {
-  ModelMapping,
-  ModelMappingEntry,
-  ModelMappingRegistry,
-} from "@cognia/provider-types/model-mapping"
+import type { ModelMapping } from "@cognia/provider-types/model-mapping"
 
-function entry(providerId: string, modelId: string): ModelMappingEntry {
-  return { providerId, modelId }
-}
-
-function mapping(alias: string, providers: ModelMappingEntry[]): ModelMapping {
-  return {
-    id: alias,
-    alias,
-    providers,
-    distribution: "priority",
-    enabled: true,
-    createdAt: 1,
-    updatedAt: 1,
-  }
+const fast: ModelMapping = {
+  id: "fast",
+  alias: "fast",
+  providers: [{ providerId: "groq", modelId: "llama" }],
+  distribution: "priority",
+  enabled: true,
+  createdAt: 1,
+  updatedAt: 1,
 }
 
 describe("provider-routing package barrel", () => {
   it("re-exports alias resolution helpers", () => {
-    const registry: ModelMappingRegistry = {
-      enabled: true,
-      mappings: [mapping("fast", [entry("groq", "llama")])],
-    }
-
-    const resolved = resolveModelAlias("fast", registry)
-    expect(pickTopEntry(resolved)).toEqual(entry("groq", "llama"))
+    const mapping = findEnabledMapping("Fast", [fast])!
+    expect(mapping).toBe(fast)
+    expect(distributeEntries(mapping, mapping.providers)).toEqual(fast.providers)
   })
 
   it("re-exports presets and strategy telemetry helpers", () => {

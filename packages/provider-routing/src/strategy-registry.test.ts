@@ -8,7 +8,11 @@ import {
 } from "./strategy-registry"
 import { leastBusySelector, makeTelemetrySnapshot } from "./strategies/built-in"
 import { ProviderRoutingEngine } from "./provider-routing-engine"
-import type { ModelMappingEntry, ModelMappingRegistry } from "@cognia/provider-types/model-mapping"
+import {
+  DEFAULT_ROUTING_CONFIG,
+  type ModelMappingEntry,
+  type ModelMapping,
+} from "@cognia/provider-types/model-mapping"
 import type { RoutingStrategySelector } from "@cognia/provider-types/routing-strategy"
 
 const entriesOf = (...providerIds: string[]): ModelMappingEntry[] =>
@@ -20,11 +24,12 @@ describe("strategy-registry", () => {
   })
 
   it("resolves every built-in id and lists them first", () => {
-    for (const id of ["quality", "cost", "speed", "balanced", "adaptive", "least-busy"]) {
+    const builtIns = ["reliability", "quality", "cost", "speed", "balanced", "adaptive"]
+    for (const id of [...builtIns, "least-busy"]) {
       expect(getRoutingStrategy(id)?.id).toBe(id)
     }
     const listed = listRoutingStrategies()
-    expect(listed.slice(0, 6).every((s) => s.builtIn)).toBe(true)
+    expect(listed.slice(0, 7).every((s) => s.builtIn)).toBe(true)
   })
 
   it("registers customs, lists them with plugin tags, and unregisters by plugin", () => {
@@ -89,28 +94,22 @@ describe("engine ↔ registry integration", () => {
     __resetRoutingStrategiesForTesting()
   })
 
-  const registry: ModelMappingRegistry = {
-    enabled: true,
-    mappings: [
-      {
-        id: "m1",
-        alias: "fast",
-        enabled: true,
-        providers: entriesOf("a", "b", "c"),
-      },
-    ],
-  } as unknown as ModelMappingRegistry
+  const mappings: ModelMapping[] = [
+    {
+      id: "m1",
+      alias: "fast",
+      distribution: "priority",
+      enabled: true,
+      providers: entriesOf("a", "b", "c"),
+      createdAt: 1,
+      updatedAt: 1,
+    },
+  ]
 
-  const makeEngine = (getInFlight?: (id: string) => number) =>
+  const plan = (strategy: string, getInFlight?: (id: string) => number) =>
     new ProviderRoutingEngine(
-      registry,
-      {
-        strategy: "quality",
-        allowPerRequestOverride: true,
-        providerConstraints: [],
-        requestTimeoutMs: 30000,
-        maxFallbackAttempts: 3,
-      } as never,
+      mappings,
+      { ...DEFAULT_ROUTING_CONFIG, strategy: "quality" },
       {
         getHealthMetrics: () => undefined,
         getCircuitBreakerState: () => "closed",
@@ -118,36 +117,31 @@ describe("engine ↔ registry integration", () => {
         getPricing: () => undefined,
         getInFlight,
       }
-    )
+    ).planRoute({ surface: "chat", selection: { kind: "alias", alias: "fast" }, strategy })
 
-  it("routes through a registered custom strategy via override", () => {
+  it("routes through a registered custom strategy when a request names it", async () => {
     registerRoutingStrategy({
       id: "pick-last",
       select: (entries) => entries[entries.length - 1] ?? null,
     })
-    const result = makeEngine().selectProvider({
-      model: "fast",
-      override: { modelAlias: "fast", strategy: "pick-last" as never },
-    })
-    expect(result?.providerId).toBe("c")
-    expect(result?.strategy).toBe("pick-last")
+    const result = await plan("pick-last")
+    expect(result.selected.providerId).toBe("c")
+    expect(result.strategy).toBe("pick-last")
+    // The rest of the alias stays in order behind the pick.
+    expect(result.orderedCandidates.map((candidate) => candidate.providerId)).toEqual([
+      "c",
+      "a",
+      "b",
+    ])
   })
 
-  it("least-busy override consults the engine's in-flight dep", () => {
+  it("hands least-busy the engine's in-flight counts", async () => {
     const counts: Record<string, number> = { a: 5, b: 0, c: 2 }
-    const result = makeEngine((id) => counts[id] ?? 0).selectProvider({
-      model: "fast",
-      override: { modelAlias: "fast", strategy: "least-busy" as never },
-    })
-    expect(result?.providerId).toBe("b")
+    expect((await plan("least-busy", (id) => counts[id] ?? 0)).selected.providerId).toBe("b")
   })
 
-  it("an unknown strategy id and a throwing selector both degrade to the first entry", () => {
-    const unknown = makeEngine().selectProvider({
-      model: "fast",
-      override: { modelAlias: "fast", strategy: "ghost-strategy" as never },
-    })
-    expect(unknown?.providerId).toBe("a")
+  it("falls back to the first entry for an unknown strategy and a throwing one", async () => {
+    expect((await plan("ghost-strategy")).selected.providerId).toBe("a")
 
     registerRoutingStrategy({
       id: "boom",
@@ -155,10 +149,6 @@ describe("engine ↔ registry integration", () => {
         throw new Error("selector exploded")
       },
     })
-    const throwing = makeEngine().selectProvider({
-      model: "fast",
-      override: { modelAlias: "fast", strategy: "boom" as never },
-    })
-    expect(throwing?.providerId).toBe("a")
+    expect((await plan("boom")).selected.providerId).toBe("a")
   })
 })

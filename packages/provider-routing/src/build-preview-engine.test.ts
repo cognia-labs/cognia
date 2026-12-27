@@ -5,16 +5,24 @@
 import {
   buildRoutingEngine,
   buildRoutingEngineDeps,
-  getRoutingCatalogSnapshot,
+  tierRankingInput,
+  type RoutingEngineSettings,
 } from "./build-preview-engine"
+import { RoutingNoCandidatesError } from "./provider-routing-engine"
 import {
   resetProviderRoutingRuntimeAdaptersForTesting,
   setProviderRoutingRuntimeAdapters,
 } from "./runtime-adapters"
 import type { CircuitBreakerStateValue } from "@cognia/provider-types/circuit-breaker"
+import { getModelContextWindow } from "@cognia/provider-types/context-window"
 import type { ProviderHealthMetrics } from "@cognia/provider-types/health-metrics"
+import type { RoutingRequest } from "@cognia/provider-types/auto-router"
 import type { ModelMapping } from "@cognia/provider-types/model-mapping"
-import type { UserProviderSettings } from "@cognia/provider-types/provider"
+import type { CustomProviderSettings, UserProviderSettings } from "@cognia/provider-types/provider"
+import {
+  __resetOpenRouterCatalogCacheForTesting,
+  primeOpenRouterCatalogCache,
+} from "@cognia/provider-core/providers/openrouter-catalog-sync"
 import {
   getProviderDefinition,
   registerProviderDefinition,
@@ -72,8 +80,20 @@ const mapping = (alias: string, providers: ModelMapping["providers"]): ModelMapp
   updatedAt: 1,
 })
 
+const viaAlias = (alias: string): RoutingRequest => ({
+  surface: "chat",
+  selection: { kind: "alias", alias },
+})
+
+/** The provider an alias goes to under these settings. */
+const servedBy = async (engine: ReturnType<typeof buildRoutingEngine>, alias = "fast") =>
+  (await engine.planRoute(viaAlias(alias))).selected.providerId
+
 const ps = (id: string, enabled = true): UserProviderSettings =>
   ({ providerId: id, enabled, defaultModel: "" }) as UserProviderSettings
+
+const custom = (id: string, over: Partial<CustomProviderSettings> = {}) =>
+  ({ id, name: id, enabled: true, defaultModel: "", ...over }) as CustomProviderSettings
 
 const health = (
   providerId: string,
@@ -105,10 +125,8 @@ let providerRate: Record<string, { rpm: number; tpm: number }>
 let deploymentRate: Record<string, { rpm: number; tpm: number }>
 let providerInFlight: Record<string, number>
 let deploymentInFlight: Record<string, number>
-let providerConfigs: Record<string, unknown>
 let circuitEnabled: boolean
 let circuitSettings: Record<string, unknown>
-let configUpdates: Array<[string, unknown]>
 
 beforeEach(() => {
   resetProviderRoutingRuntimeAdaptersForTesting()
@@ -121,25 +139,18 @@ beforeEach(() => {
   deploymentRate = {}
   providerInFlight = {}
   deploymentInFlight = {}
-  providerConfigs = {}
   circuitEnabled = false
   circuitSettings = {}
-  configUpdates = []
   setProviderRoutingRuntimeAdapters({
     getHealthMetrics: (id) => providerHealth[id],
     getDeploymentHealth: (key) => deploymentHealth[key],
     getCircuitBreakerState: (id) => providerCircuit[id] ?? "closed",
     getDeploymentCircuitBreakerState: (key) => deploymentCircuit[key] ?? "closed",
-    isCircuitBreakerAvailable: (id) => (providerCircuit[id] ?? "closed") !== "open",
     getTodaySpend: (id) => todaySpend[id] ?? 0,
     getRate: (id) => providerRate[id] ?? { rpm: 0, tpm: 0 },
     getDeploymentRate: (key) => deploymentRate[key] ?? { rpm: 0, tpm: 0 },
     getInFlight: (id) => providerInFlight[id] ?? 0,
     getDeploymentInFlight: (key) => deploymentInFlight[key] ?? 0,
-    updateCircuitConfig: (providerId, config) => {
-      configUpdates.push([providerId, config])
-      providerConfigs[providerId] = config
-    },
     setCircuitBreakerEnabled: (enabled) => {
       circuitEnabled = enabled
     },
@@ -155,7 +166,7 @@ afterEach(() => {
 })
 
 describe("buildRoutingEngine", () => {
-  it("resolves an alias through the live engine (quality = first entry)", () => {
+  it("resolves an alias through the live engine (quality = first entry)", async () => {
     const engine = buildRoutingEngine({
       modelMappings: [
         mapping("fast", [
@@ -165,25 +176,27 @@ describe("buildRoutingEngine", () => {
       ],
       routingConfig: {
         strategy: "quality",
-        allowPerRequestOverride: true,
         providerConstraints: [],
-        requestTimeoutMs: 30000,
         maxFallbackAttempts: 3,
       },
       providerSettings: { groq: ps("groq"), openai: ps("openai") },
       customProviders: [],
     })
-    const result = engine.selectProvider({ model: "fast" })
-    expect(result?.providerId).toBe("groq")
-    expect(result?.fallbackEntries).toHaveLength(1)
+    const plan = await engine.planRoute(viaAlias("fast"))
+    expect(plan.orderedCandidates.map((candidate) => candidate.providerId)).toEqual([
+      "groq",
+      "openai",
+    ])
   })
 
-  it("returns null for an unknown alias without provider/model fallthrough", () => {
+  it("refuses an alias the settings do not define", async () => {
     const engine = buildRoutingEngine({ modelMappings: [] })
-    expect(engine.selectProvider({ model: "nope" })).toBeNull()
+    await expect(engine.planRoute(viaAlias("nope"))).rejects.toBeInstanceOf(
+      RoutingNoCandidatesError
+    )
   })
 
-  it("lets a deps override steer least-busy away from a loaded provider", () => {
+  it("lets a deps override steer least-busy away from a loaded provider", async () => {
     // The inbound gateway needs this: its own in-flight load lives in the Rust
     // process, not in the renderer store the default deps read, so it folds the
     // per-request counts in here. Without the override least-busy sees 0
@@ -197,9 +210,7 @@ describe("buildRoutingEngine", () => {
       ],
       routingConfig: {
         strategy: "least-busy" as const,
-        allowPerRequestOverride: true,
         providerConstraints: [],
-        requestTimeoutMs: 30000,
         maxFallbackAttempts: 3,
       },
       providerSettings: { groq: ps("groq"), openai: ps("openai") },
@@ -207,16 +218,16 @@ describe("buildRoutingEngine", () => {
     }
 
     // Baseline: nothing in flight → first entry wins.
-    expect(buildRoutingEngine(settings).selectProvider({ model: "fast" })?.providerId).toBe("groq")
+    expect(await servedBy(buildRoutingEngine(settings))).toBe("groq")
 
     // groq reported busy → least-busy must move to openai.
     const steered = buildRoutingEngine(settings, {
-      getInFlight: (id) => (id === "groq" ? 7 : 0),
+      overrides: { getInFlight: (id) => (id === "groq" ? 7 : 0) },
     })
-    expect(steered.selectProvider({ model: "fast" })?.providerId).toBe("openai")
+    expect(await servedBy(steered)).toBe("openai")
   })
 
-  it("merges overrides over the store deps instead of replacing them", () => {
+  it("merges overrides over the store deps instead of replacing them", async () => {
     // If `{ ...deps, ...overrides }` ever regressed to just `overrides`, every
     // other dep would go undefined and the engine would silently fall back to
     // its permissive defaults — disabling the enabled-flag, breaker, cost and
@@ -234,19 +245,17 @@ describe("buildRoutingEngine", () => {
         ],
         routingConfig: {
           strategy: "least-busy" as const,
-          allowPerRequestOverride: true,
           providerConstraints: [],
-          requestTimeoutMs: 30000,
           maxFallbackAttempts: 3,
         },
         providerSettings: { groq: ps("groq"), openai: ps("openai", false) },
         customProviders: [],
       },
-      { getInFlight: (id) => (id === "groq" ? 7 : 0) }
+      { overrides: { getInFlight: (id) => (id === "groq" ? 7 : 0) } }
     )
     // `isProviderAvailable` came from the store deps, so the disabled provider
     // is filtered out and busy-but-enabled groq still wins.
-    expect(engine.selectProvider({ model: "fast" })?.providerId).toBe("groq")
+    expect(await servedBy(engine)).toBe("groq")
   })
 })
 
@@ -371,86 +380,76 @@ describe("buildRoutingEngineDeps", () => {
   })
 
   it("keeps manual custom overrides while subscription metadata follows account discovery", () => {
-    const base = {
-      providerSettings: {
-        custom: {
-          ...ps("custom"),
-          discoveredModels: [{ id: "m", contextLength: 64000, supportsVision: false }],
-        },
+    const provider = custom("custom", {
+      defaultModel: "m",
+      discoveredModels: [{ id: "m", contextLength: 64000, supportsVision: false }],
+      customModelMetadata: {
+        m: { id: "m", contextLength: 128000, maxOutputTokens: 1000, supportsVision: true },
       },
-      customProviders: [
-        {
-          id: "custom",
-          defaultModel: "m",
-          customModelMetadata: {
-            m: { contextLength: 128000, maxOutputTokens: 1000, supportsVision: true },
-          },
-        },
-      ],
-    }
-    const manual = buildRoutingEngineDeps(base)
+    })
+    const manual = buildRoutingEngineDeps({ customProviders: [provider] })
     expect(manual.getContextWindow?.("custom", "m")).toBe(127000)
     expect(manual.getCapabilities?.("custom", "m")?.vision).toBe(true)
     const subscription = buildRoutingEngineDeps({
-      ...base,
-      customProviders: [{ ...base.customProviders[0], subscription: {} }],
+      customProviders: [{ ...provider, subscription: {} }],
     })
     expect(subscription.getContextWindow?.("custom", "m")).toBe(63000)
     expect(subscription.getCapabilities?.("custom", "m")?.vision).toBe(false)
   })
 
-  it("refreshes the memoized catalog when a plugin is registered or removed", () => {
-    const settings = { providerSettings: { [dynamicProviderId]: ps(dynamicProviderId) } }
-    const absent = getRoutingCatalogSnapshot(settings)
-    registerSubscriptionModel()
-    const active = getRoutingCatalogSnapshot(settings)
-    expect(active).not.toBe(absent)
-    expect(active.candidates).toContainEqual({
-      providerId: dynamicProviderId,
-      modelId: "account-model",
-    })
-    unregisterProvider(dynamicProviderId)
-    expect(getRoutingCatalogSnapshot(settings).candidates).not.toContainEqual({
-      providerId: dynamicProviderId,
-      modelId: "account-model",
-    })
+  it("follows a catalog that changes under the same settings", () => {
+    const settings = {
+      providerSettings: {
+        [dynamicProviderId]: ps(dynamicProviderId),
+        openrouter: ps("openrouter"),
+      },
+    }
+    const deps = buildRoutingEngineDeps(settings)
+    const offered = (modelId: string) =>
+      deps.listCandidates!("fast").some((candidate) => candidate.modelId === modelId)
+    try {
+      expect(offered("account-model")).toBe(false)
+      registerSubscriptionModel()
+      expect(offered("account-model")).toBe(true)
+      unregisterProvider(dynamicProviderId)
+      expect(offered("account-model")).toBe(false)
+
+      const live = (id: string, extra = {}) => ({
+        id: "singleton" as const,
+        fetchedAt: 1,
+        source: "remote" as const,
+        models: [{ id, supportsVision: true, contextLength: 32_000, ...extra }],
+      })
+      primeOpenRouterCatalogCache(live("first/model"))
+      expect(offered("first/model")).toBe(true)
+      expect(deps.getCapabilities!("openrouter", "first/model")).toMatchObject({
+        vision: true,
+        streaming: true,
+        contextTokens: 32_000,
+      })
+      primeOpenRouterCatalogCache(live("second/model", { supportsEmbedding: true }))
+      expect(offered("first/model")).toBe(false)
+      expect(offered("second/model")).toBe(false)
+    } finally {
+      __resetOpenRouterCatalogCacheForTesting()
+    }
   })
 
   it("marks uncatalogued custom provider models as streaming-capable", () => {
     const deps = buildRoutingEngineDeps({
-      customProviders: [
-        {
-          id: "my-gateway",
-          enabled: true,
-          defaultModel: "custom-model",
-        },
-      ],
+      customProviders: [custom("my-gateway", { defaultModel: "custom-model" })],
     })
 
     expect(deps.getCapabilities?.("my-gateway", "custom-model")).toEqual({ streaming: true })
-  })
-
-  it("memoizes the provider catalog for one immutable settings snapshot", () => {
-    const settings = {
-      providerSettings: {
-        openai: { ...ps("openai"), defaultModel: "gpt-4o" },
-      },
-      customProviders: [],
-    }
-    const first = getRoutingCatalogSnapshot(settings)
-    const second = getRoutingCatalogSnapshot(settings)
-    const refreshed = getRoutingCatalogSnapshot({ ...settings })
-
-    expect(second).toBe(first)
-    expect(refreshed).not.toBe(first)
-    expect(first.candidates).toContainEqual({ providerId: "openai", modelId: "gpt-4o" })
+    // The same for a local engine, whose panel stores no capabilities at all.
+    expect(deps.getCapabilities?.("ollama", "llama3.1")).toEqual({ streaming: true })
   })
 
   it("projects discovered and custom capability metadata into live deps", () => {
     const deps = buildRoutingEngineDeps({
       providerSettings: {
-        discovered: {
-          ...ps("discovered"),
+        openai: {
+          ...ps("openai"),
           discoveredModels: [
             {
               id: "vision-tools",
@@ -468,7 +467,8 @@ describe("buildRoutingEngineDeps", () => {
           providerId: "custom",
           enabled: true,
           defaultModel: "custom-model",
-          models: [{ id: "custom-model" }],
+          models: ["custom-model"],
+          discoveredModels: [{ id: "custom-model", contextLength: 32_000, maxOutputTokens: 1_000 }],
           customModelMetadata: {
             "custom-model": {
               capabilities: {
@@ -482,13 +482,13 @@ describe("buildRoutingEngineDeps", () => {
       ] as never,
     })
 
-    expect(deps.listCandidates?.()).toEqual(
+    expect(deps.listCandidates?.("balanced")).toEqual(
       expect.arrayContaining([
-        { providerId: "discovered", modelId: "vision-tools" },
+        { providerId: "openai", modelId: "vision-tools" },
         { providerId: "custom", modelId: "custom-model" },
       ])
     )
-    expect(deps.getCapabilities?.("discovered", "vision-tools")).toMatchObject({
+    expect(deps.getCapabilities?.("openai", "vision-tools")).toMatchObject({
       tools: true,
       vision: true,
       streaming: false,
@@ -498,14 +498,20 @@ describe("buildRoutingEngineDeps", () => {
       tools: true,
       vision: true,
       streaming: true,
+      contextTokens: 32_000,
     })
-    expect(deps.getCapabilities?.("custom", "unknown")).toBeUndefined()
+    expect(deps.getContextWindow?.("custom", "custom-model")).toBe(31_000)
+    // Nothing is known of it, which is not the same as knowing it cannot.
+    expect(deps.getCapabilities?.("custom", "unknown")).toEqual({ streaming: true })
   })
 
-  it("identifies local providers through the existing provider registry", () => {
-    const deps = buildRoutingEngineDeps({})
-    expect(deps.isLocalProvider?.("ollama")).toBe(true)
-    expect(deps.isLocalProvider?.("openai")).toBe(false)
+  it("decides locality by the address the settings give", () => {
+    expect(buildRoutingEngineDeps({}).isLocalProvider?.("ollama")).toBe(true)
+    expect(
+      buildRoutingEngineDeps({
+        providerSettings: { ollama: { ...ps("ollama"), baseURL: "https://gpu.example.com" } },
+      }).isLocalProvider?.("ollama")
+    ).toBe(false)
   })
 
   it("treats a provider with an explicit enabled:false as unavailable", () => {
@@ -541,10 +547,7 @@ describe("buildRoutingEngineDeps", () => {
 
   it("resolves a usable context window (raw minus reserve, never negative)", () => {
     const deps = buildRoutingEngineDeps({})
-    const win = deps.getContextWindow?.("openai", "gpt-4o")
-    // gpt-4o: 128000 raw, 8000 reserve heuristic.
-    expect(win).toBeGreaterThan(100000)
-    expect(win).toBeLessThan(128000)
+    expect(deps.getContextWindow?.("openai", "gpt-4o")).toBe(120_000)
   })
 
   it("reports no-info health metrics for an unseen provider", () => {
@@ -572,11 +575,53 @@ describe("buildRoutingEngineDeps", () => {
     expect(() => deps.releaseSessionDeployment?.("never-pinned")).not.toThrow()
   })
 
-  it("treats an OPEN circuit breaker as unavailable regardless of settings", () => {
-    providerCircuit.openai = "open"
-    const deps = buildRoutingEngineDeps({ providerSettings: { openai: ps("openai") } })
-    expect(deps.getCircuitBreakerState("openai")).toBe("open")
-    expect(deps.isProviderAvailable("openai")).toBe(false)
+  it("keeps a provider whose one model has tripped, and only skips that model", async () => {
+    deploymentCircuit["openai::gpt-4o-mini"] = "open"
+    const settings = {
+      providerSettings: { openai: ps("openai") },
+      modelMappings: [
+        mapping("fast", [
+          { providerId: "openai", modelId: "gpt-4o-mini" },
+          { providerId: "openai", modelId: "gpt-4o" },
+        ]),
+      ],
+    }
+    expect(buildRoutingEngineDeps(settings).isProviderAvailable("openai")).toBe(true)
+    for (const request of [viaAlias("fast"), { surface: "chat", selection: { kind: "auto" } }]) {
+      const plan = await buildRoutingEngine(settings).planRoute(request as RoutingRequest)
+      expect(plan.selected).toMatchObject({ providerId: "openai", modelId: "gpt-4o" })
+      expect(plan.rejected).toEqual([{ reasonCode: "circuit-open", count: 1 }])
+    }
+  })
+
+  it("runs no model the user turned off, unless it is named by hand", async () => {
+    const settings = {
+      providerSettings: {
+        anthropic: ps("anthropic", false),
+        openai: { ...ps("openai"), enabledModels: ["gpt-4o"], defaultModel: "gpt-4o" },
+      },
+      modelMappings: [
+        mapping("fast", [
+          { providerId: "openai", modelId: "gpt-4o-mini" },
+          { providerId: "openai", modelId: "not-in-any-list" },
+          { providerId: "openai", modelId: "gpt-4o" },
+        ]),
+      ],
+    }
+    const engine = buildRoutingEngine(settings)
+    const served = async (selection: RoutingRequest["selection"]) =>
+      (await engine.planRoute({ surface: "chat", selection })).orderedCandidates.map(
+        ({ modelId }) => modelId
+      )
+    expect(await served({ kind: "alias", alias: "fast" })).toEqual(["gpt-4o"])
+    expect(await served({ kind: "auto" })).toEqual(["gpt-4o"])
+    const manual = { kind: "manual", providerId: "openai", modelId: "gpt-4o-mini" } as const
+    expect(await served(manual)).toEqual(["gpt-4o-mini"])
+
+    // An open provider that only does not list a model has not turned it off.
+    const open = { ...settings, providerSettings: { openai: ps("openai") } }
+    const plan = await buildRoutingEngine(open).planRoute(viaAlias("fast"))
+    expect(plan.orderedCandidates).toHaveLength(3)
   })
 
   it("treats a disabled custom provider as unavailable", () => {
@@ -589,11 +634,23 @@ describe("buildRoutingEngineDeps", () => {
     expect(deps.isProviderAvailable("off")).toBe(false)
   })
 
-  it("uses the catalog maxOutputTokens as the reserve when smaller than the heuristic", () => {
-    const deps = buildRoutingEngineDeps({})
-    // Unknown model id → heuristic window (100k default minus 2k reserve).
-    const win = deps.getContextWindow?.("custom", "totally-unknown-model")
-    expect(win).toBe(98_000)
+  it("guesses an undeclared window only when asked, as every other reader does", () => {
+    const deps = buildRoutingEngineDeps({
+      customProviders: [
+        custom("relay", { discoveredModels: [{ id: "input-only", maxInputTokens: 30_000 }] }),
+      ],
+    })
+    const windowOf = (id: string) => deps.getContextWindow?.("relay", id)
+    const guessOf = (id: string) => deps.getContextWindow?.("relay", id, { guess: true })
+    for (const id of ["claude-opus-5", "gpt-5.5", "gemini-4-pro", "totally-unknown-model"]) {
+      expect(windowOf(id)).toBeUndefined()
+      expect(guessOf(id)).toBe(getModelContextWindow(id) - 8_000)
+    }
+    // The answer does not take the whole of a small window.
+    expect(guessOf("gpt-4")).toBe(5_461)
+    // A declared input limit is no guess.
+    expect(windowOf("input-only")).toBe(30_000)
+    expect(guessOf("input-only")).toBe(30_000)
   })
 
   it("returns zero spend/rate for fresh stores", () => {
@@ -602,50 +659,20 @@ describe("buildRoutingEngineDeps", () => {
     expect(deps.getRate?.("nobody")).toEqual({ rpm: 0, tpm: 0 })
   })
 
-  it("builds an engine from completely empty settings (no mappings, no config)", () => {
-    const engine = buildRoutingEngine({})
-    expect(engine.selectProvider({ model: "anything" })).toBeNull()
-  })
-
-  it("falls back to DEFAULT_ROUTING_CONFIG when settings carry none", () => {
+  it("falls back to DEFAULT_ROUTING_CONFIG when settings carry none", async () => {
     const engine = buildRoutingEngine({
       modelMappings: [mapping("fast", [{ providerId: "groq", modelId: "llama" }])],
       providerSettings: { groq: ps("groq") },
     })
     // balanced (the default strategy) still resolves the single entry.
-    expect(engine.selectProvider({ model: "fast" })?.providerId).toBe("groq")
-  })
-})
-
-describe("applyCircuitConfigOverrides (P3.3)", () => {
-  it("merges per-provider circuit overrides into the breaker store, skipping disabled rows", async () => {
-    const { applyCircuitConfigOverrides } = await import("./build-preview-engine")
-    applyCircuitConfigOverrides([
-      {
-        providerId: "openai",
-        enabled: true,
-        circuitConfig: { failureThreshold: 2, cooldownMs: 5000 },
-      },
-      { providerId: "no-config", enabled: true },
-      {
-        providerId: "disabled",
-        enabled: false,
-        circuitConfig: { failureThreshold: 1 },
-      },
-    ])
-    expect(configUpdates).toEqual([["openai", { failureThreshold: 2, cooldownMs: 5000 }]])
-    // Empty list is a fast no-op.
-    applyCircuitConfigOverrides([])
-    expect(configUpdates).toHaveLength(1)
+    expect(await servedBy(engine)).toBe("groq")
   })
 })
 
 describe("applyCircuitBreakerSettings", () => {
   const baseConfig = {
     strategy: "balanced" as const,
-    allowPerRequestOverride: true,
     providerConstraints: [],
-    requestTimeoutMs: 30000,
     maxFallbackAttempts: 3,
   }
 
@@ -681,42 +708,197 @@ describe("applyCircuitBreakerSettings", () => {
     applyCircuitBreakerSettings(baseConfig)
     expect(circuitEnabled).toBe(true)
   })
-
-  it("still applies per-provider constraint overrides", async () => {
-    const { applyCircuitBreakerSettings } = await import("./build-preview-engine")
-    applyCircuitBreakerSettings({
-      ...baseConfig,
-      circuitBreaker: { enabled: true },
-      providerConstraints: [
-        { providerId: "openai", enabled: true, circuitConfig: { failureThreshold: 1 } },
-      ],
-    })
-    expect(providerConfigs.openai).toEqual({ failureThreshold: 1 })
-  })
 })
 
 it("keeps SIWC outside implicit candidates and mapping availability while allowing an explicit primary", () => {
-  const settings = {
+  const settings: RoutingEngineSettings = {
     customProviders: [
-      {
-        id: "siwc",
-        name: "ChatGPT",
-        apiProtocol: "chatgpt-siwc",
-        enabled: true,
-        defaultModel: "m",
-        customModels: ["m"],
-      },
+      custom("siwc", { apiProtocol: "chatgpt-siwc", defaultModel: "m", customModels: ["m"] }),
     ],
     providerSettings: {},
   }
   const implicit = buildRoutingEngineDeps(settings)
   expect(implicit.isProviderAvailable("siwc")).toBe(false)
-  expect(implicit.listCandidates?.().some((candidate) => candidate.providerId === "siwc")).toBe(
-    false
-  )
+  expect(
+    implicit.listCandidates?.("fast").some((candidate) => candidate.providerId === "siwc")
+  ).toBe(false)
   const explicit = buildRoutingEngineDeps(settings, { explicitProviderId: "siwc" })
   expect(explicit.isProviderAvailable("siwc")).toBe(true)
-  expect(explicit.listCandidates?.().some((candidate) => candidate.providerId === "siwc")).toBe(
-    false
-  )
+  expect(
+    explicit.listCandidates?.("fast").some((candidate) => candidate.providerId === "siwc")
+  ).toBe(false)
+})
+
+describe("which providers a route may use", () => {
+  const settings: RoutingEngineSettings = {
+    defaultProvider: "groq",
+    providerSettings: {
+      openai: ps("openai"),
+      groq: ps("groq"),
+      deepseek: ps("deepseek"),
+      mistral: ps("mistral", false),
+      "gone-plugin:api": ps("gone-plugin:api"),
+      "removed-custom": ps("removed-custom"),
+    },
+  }
+
+  /** `anthropic` and every provider not named here have no answer. */
+  const signedIn = (answers: Record<string, "ready" | "needs_setup">) =>
+    setProviderRoutingRuntimeAdapters({
+      getProviderReadiness: (providerId) => answers[providerId] ?? "unknown",
+    })
+
+  it("lists the ready ones first, the default provider leading, and drops what cannot run", () => {
+    signedIn({ openai: "ready", groq: "ready", deepseek: "needs_setup" })
+    const input = tierRankingInput(settings)
+    expect(input.providerIds).toEqual(["groq", "openai", "anthropic"])
+    expect([...input.unconfirmed!]).toEqual(["anthropic"])
+  })
+
+  it("keeps an unanswered default behind the providers known to be ready", () => {
+    signedIn({ openai: "ready" })
+    const input = tierRankingInput(settings)
+    expect(input.providerIds).toEqual(["openai", "groq", "anthropic", "deepseek"])
+    expect([...input.unconfirmed!]).toEqual(["groq", "anthropic", "deepseek"])
+  })
+
+  it("does not lead Auto with a cheaper model of a provider that may not be signed in", async () => {
+    signedIn({ xai: "ready" })
+    const engine = buildRoutingEngine({ providerSettings: { xai: ps("xai") } })
+    const plan = await engine.planRoute({
+      surface: "chat",
+      selection: { kind: "auto" },
+      promptText: "hi",
+    })
+    expect(plan.selected.providerId).toBe("xai")
+    expect(plan.orderedCandidates.map((candidate) => candidate.providerId)).toContain("anthropic")
+  })
+
+  it.each([
+    ["one that needs a key", "deepseek", false],
+    ["one that is switched off", "mistral", false],
+    ["a removed custom provider", "removed-custom", false],
+    ["an unloaded plugin's", "gone-plugin:api", false],
+    ["one nobody asked about", "anthropic", true],
+    ["a ready one", "openai", true],
+  ])("answers availability for %s", (_name, providerId, available) => {
+    signedIn({ openai: "ready", groq: "ready", deepseek: "needs_setup" })
+    expect(buildRoutingEngineDeps(settings).isProviderAvailable(providerId)).toBe(available)
+  })
+
+  it("sends an alias past a provider that was never set up", async () => {
+    signedIn({ openai: "ready", groq: "needs_setup" })
+    const engine = buildRoutingEngine({
+      ...settings,
+      modelMappings: [
+        mapping("fast", [
+          { providerId: "removed-custom", modelId: "m" },
+          { providerId: "groq", modelId: "llama-3.3-70b-versatile" },
+          { providerId: "openai", modelId: "gpt-4o-mini" },
+        ]),
+      ],
+    })
+    const plan = await engine.planRoute(viaAlias("fast"))
+    expect(plan.orderedCandidates.map((candidate) => candidate.providerId)).toEqual(["openai"])
+    expect(plan.rejected).toEqual([{ reasonCode: "provider-unavailable", count: 2 }])
+  })
+
+  it("sends Auto to the only provider with a key, with and without tiers", async () => {
+    signedIn({ openai: "ready", anthropic: "needs_setup" })
+    const onlyOpenAI = { providerSettings: { openai: ps("openai") } }
+    for (const promptText of ["hi", "Prove this theorem step by step, then optimize the proof."]) {
+      const plan = await buildRoutingEngine(onlyOpenAI).planRoute({
+        surface: "chat",
+        selection: { kind: "auto" },
+        promptText,
+        requirements: { streaming: true },
+      })
+      expect(plan.selected.providerId).toBe("openai")
+    }
+  })
+
+  it("routes to a discovered local model although its panel stores no capabilities", async () => {
+    const engine = buildRoutingEngine({
+      modelMappings: [mapping("balanced", [{ providerId: "ollama", modelId: "llama3.1" }])],
+      providerSettings: {
+        ollama: { ...ps("ollama"), discoveredModels: [{ id: "llama3.1" }] },
+      },
+    })
+    const plan = await engine.planRoute({
+      ...viaAlias("balanced"),
+      requirements: { streaming: true, tools: false },
+    })
+    expect(plan.selected).toMatchObject({ providerId: "ollama", modelId: "llama3.1" })
+  })
+
+  it("routes an alias to a model outside the provider's default", async () => {
+    const engine = buildRoutingEngine({
+      modelMappings: [mapping("fast", [{ providerId: "openai", modelId: "gpt-4o-mini" }])],
+      providerSettings: { openai: { ...ps("openai"), defaultModel: "gpt-4o" } },
+    })
+    const plan = await engine.planRoute({
+      ...viaAlias("fast"),
+      requirements: { streaming: true, tools: true },
+    })
+    expect(plan.selected.modelId).toBe("gpt-4o-mini")
+  })
+
+  describe("a manual pick", () => {
+    const pick = (providerId: string): RoutingRequest => ({
+      surface: "chat",
+      selection: { kind: "manual", providerId, modelId: "m" },
+    })
+
+    it.each(["deepseek", "anthropic"])("may name %s, set up or not", async (providerId) => {
+      signedIn({ deepseek: "needs_setup" })
+      const plan = await buildRoutingEngine(settings).planRoute(pick(providerId))
+      expect(plan.selected).toMatchObject({ providerId, modelId: "m" })
+    })
+
+    it.each(["mistral", "removed-custom", "gone-plugin:api"])(
+      "refuses %s, which is switched off or gone",
+      async (providerId) => {
+        signedIn({ [providerId]: "ready" })
+        await expect(
+          buildRoutingEngine(settings).planRoute(pick(providerId))
+        ).rejects.toMatchObject({
+          message: expect.stringMatching(/^No viable provider for /),
+          rejected: [{ reasonCode: "provider-unavailable", count: 1 }],
+        })
+      }
+    )
+
+    it("may name a custom provider while it is switched on", async () => {
+      const plan = await buildRoutingEngine({ customProviders: [custom("mine")] }).planRoute(
+        pick("mine")
+      )
+      expect(plan.selected.providerId).toBe("mine")
+      await expect(
+        buildRoutingEngine({ customProviders: [custom("mine", { enabled: false })] }).planRoute(
+          pick("mine")
+        )
+      ).rejects.toBeInstanceOf(RoutingNoCandidatesError)
+    })
+  })
+
+  it("keeps a model out of Auto's candidates and not out of an alias", async () => {
+    const engine = buildRoutingEngine({
+      modelMappings: [mapping("mine", [{ providerId: "openai", modelId: "gpt-4o" }])],
+      providerSettings: {
+        openai: {
+          ...ps("openai"),
+          enabledModels: ["gpt-4o", "gpt-4o-mini"],
+          autoExcludedModels: ["gpt-4o"],
+        },
+        anthropic: ps("anthropic", false),
+      },
+    })
+    const auto = await engine.planRoute({
+      surface: "chat",
+      selection: { kind: "auto" },
+      promptText: "hi",
+    })
+    expect(auto.orderedCandidates.map((candidate) => candidate.modelId)).toEqual(["gpt-4o-mini"])
+    expect((await engine.planRoute(viaAlias("mine"))).selected.modelId).toBe("gpt-4o")
+  })
 })
