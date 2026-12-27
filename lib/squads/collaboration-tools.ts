@@ -1236,12 +1236,7 @@ export async function runTeamTool(
       const answer = await runSquadTaskTool(name, args, member, desk, {
         tell: (toId, content, taskId) => tellPeer(d, caller, { toId, content, taskId }),
       })
-      const live = getTeamRunContext(caller.runId!)
-      return await visibleTeamToolResult(
-        caller,
-        answer,
-        live?.personalExecutionRunId ?? `execution:team:${caller.runId}`
-      )
+      return await visibleTeamToolResult(caller, answer, `execution:team:${caller.runId}`)
     }
     switch (name) {
       case TEAM_TOOL_NAMES.sendMessage: {

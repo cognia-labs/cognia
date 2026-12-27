@@ -74,13 +74,12 @@ describe("TeamRunContext registry", () => {
     expect(claim?.releaseReservation).toBe(releaseReservation)
   })
 
-  it("uses the Host plan root for adapted team prompts and the real source root for summaries", async () => {
-    const ctx = { ...fakeCtx("plan-workflow"), personalExecutionRunId: "execution:plan:p" }
-    await visibleTeamDerivedText(ctx, "artifact", "summary", ["source-root"])
+  it("reads for the team's run what the source's run says about its text", async () => {
+    await visibleTeamDerivedText(fakeCtx("reader"), "artifact", "summary", ["source-root"])
     expect(preparePersonalDerivedHistory).toHaveBeenLastCalledWith(
       undefined,
       [{ id: "summary", content: "artifact" }],
-      { executionRunId: "execution:plan:p", runIds: ["source-root"] }
+      { executionRunId: "execution:team:reader", runIds: ["source-root"] }
     )
   })
 

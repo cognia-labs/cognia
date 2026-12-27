@@ -741,25 +741,6 @@ describe("dispatchPlanStepNode — teammate_dispatch", () => {
     })
   })
 
-  it("gives one team one step at a time, and different teams theirs at once", async () => {
-    __resetExecutionBrokerForTesting(new ExecutionBroker())
-    let running = 0
-    let most = 0
-    runTeammateStepMock.mockImplementation(async () => {
-      running += 1
-      most = Math.max(most, running)
-      await new Promise((resolve) => setTimeout(resolve, 5))
-      running -= 1
-      return output
-    })
-    const run = (teamId: string) =>
-      dispatchPlanStepNode(makeCtx(dispatchStep({}, { teamId })).ctx, "s1", signal)
-    await Promise.all([run("team1"), run("team1")])
-    expect(most).toBe(1)
-    await Promise.all([run("team1"), run("team2")])
-    expect(most).toBe(2)
-  })
-
   it("is non-retryable without a team", async () => {
     const { ctx } = makeCtx(dispatchStep({ params: undefined }))
     await expect(dispatchPlanStepNode(ctx, "s1", signal)).rejects.toMatchObject({

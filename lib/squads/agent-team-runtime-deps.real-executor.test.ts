@@ -15,6 +15,7 @@ import { buildAgentTeamRuntimeDeps } from "./agent-team-runtime-deps"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import type { AppSettings } from "@cognia/agent-config-types"
 import type { AgentTeam, AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
+import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { LOCAL_PERSON_RUN, startToolExecutionRun } from "@/lib/execution/acting-authority"
 import {
@@ -108,11 +109,9 @@ beforeEach(async () => {
   await dbFixture.restore()
   __resetTeamRunContextForTesting()
   const root = await startToolExecutionRun("team-1", { localAuthorization: LOCAL_PERSON_RUN })
-  registerTeamRunContext({
-    runId: "provider-resolution-test",
-    teamId: "team-1",
-    personalExecutionRunId: root.id,
-  } as TeamRunContext)
+  const runId = "provider-resolution-test"
+  await getDb().executionRuns.put({ ...root, id: `execution:team:${runId}` })
+  registerTeamRunContext({ runId, teamId: "team-1" } as TeamRunContext)
   jest.clearAllMocks()
   useAgentTeamStore.getState().reset()
   const store = useAgentTeamStore.getState()

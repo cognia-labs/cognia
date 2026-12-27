@@ -19,7 +19,6 @@ export interface ActiveSquadRunWorkspace {
   teamId: string
   durableEnvironment?: TeamRunContext["durableEnvironment"]
   workspaceController?: TeamRunContext["workspaceController"]
-  personalExecutionRunId?: string
 }
 
 const activeRuns = new Map<string, ActiveSquadRunWorkspace>()

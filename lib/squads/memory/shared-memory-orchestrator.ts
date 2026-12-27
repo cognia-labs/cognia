@@ -269,7 +269,7 @@ export async function readDependencyResultsForRun(
     ctx.teamId,
     results.map((result) => ({ ...result, key: `task:${result.taskId}` })),
     {
-      executionRunId: ctx.personalExecutionRunId ?? `execution:team:${ctx.runId}`,
+      executionRunId: `execution:team:${ctx.runId}`,
     }
   )
   return entries.map((entry, index) => {

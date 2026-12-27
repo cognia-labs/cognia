@@ -313,6 +313,7 @@ const REVIEWED_SITES: Record<string, string> = {
     "filterSharedMemoryEntriesForRun:1;preparePersonalDerivedHistory:1",
   "lib/squads/room-handoff/decide.ts": "preparePersonalDerivedHistory:1",
   "lib/squads/room-handoff/transcript.ts": "listMessages:1",
+  "lib/squads/squad/plan-teammate-step.ts": "preparePersonalDerivedHistory:1",
   "lib/squads/team-run-context.ts": "preparePersonalDerivedHistory:2;visibleTeamDerivedText:1",
   "lib/squads/teammate/child-controls.ts": "steerSession:2",
   "lib/squads/teammate/dispatch-teammate.ts":
@@ -678,6 +679,10 @@ const FILTER_BOUNDARIES: Record<string, string[]> = {
   ],
   "lib/squads/durable/replan-checkpoint.ts": ["readDependencyResultsForRun"],
   "lib/squads/ledger/progress-ledger.ts": ["readDependencyResultsForRun"],
+  "lib/squads/squad/plan-teammate-step.ts": [
+    "preparePersonalDerivedHistory",
+    "executionRunId: `execution:plan:${runCtx.planId}`",
+  ],
   "lib/squads/workflow-nodes/index.ts": ["visibleTeamDerivedText"],
   "lib/squads/workflow-nodes/team-ops.ts": ["preparePersonalDerivedHistory"],
   "lib/squads/collaboration-tools.ts": [

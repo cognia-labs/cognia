@@ -984,7 +984,6 @@ it("runs reconciliation judging under the Squad Host run", async () => {
   )
   getTeamRunContext.mockReturnValue({
     runId: "run-1",
-    personalExecutionRunId: "execution:team:owner",
     team: { config: {} },
     workspaceController: { reconcile },
   })
@@ -995,7 +994,7 @@ it("runs reconciliation judging under the Squad Host run", async () => {
     accounting: expect.objectContaining({ onModelCall: expect.any(Function) }),
   })
   expect(startToolExecutionRun).toHaveBeenCalledWith(undefined, {
-    parentRunId: "execution:team:owner",
+    parentRunId: "execution:team:run-1",
     title: "Squad reconcile judge",
   })
   expect(finishToolExecutionRun).toHaveBeenCalledWith("judge-child", false)

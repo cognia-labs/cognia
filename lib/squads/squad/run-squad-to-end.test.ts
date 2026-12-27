@@ -21,6 +21,8 @@ const STARTED: StartSquadRunResult = {
   executionRunId: "execution:team:run_team_1",
 }
 
+const RESTARTED = { runId: "run_team_2", executionRunId: "execution:team:run_team_2" }
+
 function deps(patch: Partial<RunSquadToEndDeps> = {}) {
   const start = jest.fn(async (_input: StartSquadRunInput) => STARTED)
   const awaitSettlement = jest.fn(
@@ -30,7 +32,18 @@ function deps(patch: Partial<RunSquadToEndDeps> = {}) {
   const stop = jest.fn(async (_runId: string) => ({ ok: true }))
   const lifecycleResult = jest.fn((_runId: string): { reason?: string } | undefined => undefined)
   const recoveryReason = jest.fn(async (_runId: string): Promise<string | undefined> => undefined)
-  const all = { start, awaitSettlement, stop, lifecycleResult, recoveryReason, ...patch }
+  const replacement = jest.fn(
+    async (_runId: string): Promise<typeof RESTARTED | undefined> => undefined
+  )
+  const all = {
+    start,
+    awaitSettlement,
+    stop,
+    lifecycleResult,
+    recoveryReason,
+    replacement,
+    ...patch,
+  }
   return all as typeof all & Required<RunSquadToEndDeps>
 }
 
@@ -71,6 +84,38 @@ describe("runSquadToEnd", () => {
       }),
     })
     await expect(runSquadToEnd(INPUT, {}, unreadable)).resolves.not.toHaveProperty("reason")
+  })
+
+  it("goes on with the run a person started in its place, and stops that one", async () => {
+    const controller = new AbortController()
+    const ends: ExecutionRunStatus[] = ["cancelled", "completed"]
+    const followed = deps({
+      awaitSettlement: jest.fn(async () => ends.shift()!),
+      replacement: jest.fn(async () => RESTARTED),
+    })
+    await expect(runSquadToEnd(INPUT, {}, followed)).resolves.toEqual({
+      start: { ...STARTED, ...RESTARTED },
+      status: "completed",
+      outcome: "completed",
+    })
+    expect(followed.replacement).toHaveBeenCalledTimes(1)
+    expect(followed.replacement).toHaveBeenCalledWith("run_team_1", "t1")
+
+    // A caller that leaves while the new run is being started still stops it.
+    const left = deps({
+      awaitSettlement: jest.fn(async (_id: string, options: { signal?: AbortSignal }) => {
+        options.signal?.throwIfAborted()
+        return "cancelled" as const
+      }),
+      replacement: jest.fn(async () => {
+        controller.abort(new Error("caller left"))
+        return RESTARTED
+      }),
+    })
+    await expect(runSquadToEnd(INPUT, { signal: controller.signal }, left)).rejects.toThrow(
+      "caller left"
+    )
+    expect(left.stop).toHaveBeenLastCalledWith("run_team_2")
   })
 
   it("stops that exact run when its caller aborts while it runs", async () => {

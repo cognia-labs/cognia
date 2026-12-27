@@ -445,7 +445,7 @@ function publishTaskResult(
       { id: accepted.taskId, title: accepted.title },
       accepted.text,
       accepted.writer,
-      teamCtx.personalExecutionRunId ?? `execution:team:${teamCtx.runId}`
+      `execution:team:${teamCtx.runId}`
     )
   } catch {
     /* never fail a completed task on a blackboard write */
@@ -928,7 +928,7 @@ export async function reconcileTeamRun(ctx: StepExecutionContext): Promise<StepE
             const { startToolExecutionRun, finishToolExecutionRun } =
               await import("@/lib/execution/acting-authority")
             const entry = await startToolExecutionRun(undefined, {
-              parentRunId: teamCtx.personalExecutionRunId ?? `execution:team:${teamCtx.runId}`,
+              parentRunId: `execution:team:${teamCtx.runId}`,
               title: "Squad reconcile judge",
             })
             let failed = true

@@ -29,9 +29,9 @@ async function visibleTeamNodeOutput(
   output: Record<string, unknown>
 ): Promise<Record<string, unknown>> {
   const consumer = getTeamRunContext(ctx.runId)
-  const executionRunId =
-    consumer?.personalExecutionRunId ??
-    (consumer ? `execution:team:${consumer.runId}` : `execution:workflow:${ctx.runId}`)
+  const executionRunId = consumer
+    ? `execution:team:${consumer.runId}`
+    : `execution:workflow:${ctx.runId}`
   const content = JSON.stringify(output)
   const history = await preparePersonalDerivedHistory(
     undefined,
@@ -265,9 +265,9 @@ export async function runTeamDelegate(ctx: StepExecutionContext): Promise<StepEx
   const parentRunId = workflowExecutionRunId(ctx.runId)
   const consumingTeam = getTeamRunContext(ctx.runId)
   const host = {
-    executionRunId:
-      consumingTeam?.personalExecutionRunId ??
-      (consumingTeam ? `execution:team:${consumingTeam.runId}` : `execution:workflow:${ctx.runId}`),
+    executionRunId: consumingTeam
+      ? `execution:team:${consumingTeam.runId}`
+      : `execution:workflow:${ctx.runId}`,
     awaited: params.awaitCompletion !== false,
   }
   let launched: {

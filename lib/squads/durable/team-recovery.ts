@@ -35,7 +35,7 @@ import {
 } from "@/lib/db/agent-team-runtime"
 import { getDb } from "@/lib/db/schema"
 import { agentTeamExecutionRunId } from "@/lib/execution/agent-team-bridge"
-import { getExecutionRun } from "@/lib/db/execution-runs"
+import { getExecutionRun, INTERRUPT_CLAIM_MAX_AGE_MS } from "@/lib/db/execution-runs"
 import { isTerminalTeamStatus } from "@cognia/agent-orchestration/rules"
 import { parkActiveSquadRun } from "../squad/squad-run-records"
 import type { AgentTeamRunRecord } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
@@ -238,6 +238,15 @@ async function listRecoveryInterrupts(runId: string): Promise<ExecutionRunInterr
     .equals(agentTeamExecutionRunId(runId))
     .toArray()
   return rows.filter((row) => row.type === "team_recovery")
+}
+
+/** Whether somebody's answer to the run's recovery question is being carried out. */
+export async function isRecoveryUnderWay(runId: string): Promise<boolean> {
+  const abandoned = Date.now() - INTERRUPT_CLAIM_MAX_AGE_MS
+  return (await listRecoveryInterrupts(runId)).some(
+    ({ status, decidingClaim: claim }) =>
+      status === "pending" && claim !== undefined && (claim.renewedAt ?? claim.at) > abandoned
+  )
 }
 
 /**

@@ -777,17 +777,13 @@ it("passes the unique live Squad Host run to lead completions", async () => {
     channel: "text" as const,
     toolsAvailable: false,
   }))
-  registerTeamRunContext({
-    runId: "live-lead",
-    teamId: team.id,
-    personalExecutionRunId: "execution:team:owner",
-  } as never)
+  registerTeamRunContext({ runId: "live-lead", teamId: team.id } as never)
   try {
     const { runLeadPlanning } = buildAgentTeamRuntimeDeps({ executeAgent, readSettings })
     await runLeadPlanning!({ team, lead, signal: new AbortController().signal })
     expect(executeAgent).toHaveBeenCalledWith(
       expect.any(String),
-      expect.objectContaining({ executionIdentity: { runId: "execution:team:owner" } })
+      expect.objectContaining({ executionIdentity: { runId: "execution:team:live-lead" } })
     )
   } finally {
     unregisterTeamRunContext("live-lead")

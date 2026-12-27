@@ -499,16 +499,13 @@ async function runStepWork(
         throw nonRetryable("teammate_dispatch step requires params.teamId")
       }
       const { teamId, teammateId, spawnPrompt } = step.params
-      const { runTeammateStep, squadSlotKey } =
-        await import("@/lib/squads/squad/plan-teammate-step")
-      const output = await runStepInSlot(runCtx, squadSlotKey(teamId), signal, (stepSignal) =>
-        runTeammateStep(
-          runCtx,
-          step,
-          { teamId, ...(teammateId ? { teammateId } : {}) },
-          spawnPrompt?.trim() || stepPrompt(step),
-          stepSignal
-        )
+      const { runTeammateStep } = await import("@/lib/squads/squad/plan-teammate-step")
+      const output = await runTeammateStep(
+        runCtx,
+        step,
+        { teamId, ...(teammateId ? { teammateId } : {}) },
+        spawnPrompt?.trim() || stepPrompt(step),
+        signal
       )
       return { value: output, summary: output.text }
     }
@@ -601,8 +598,7 @@ export async function dispatchPlanStepNode(
 }
 
 /**
- * Run a step's work holding the execution slot of what it works in: a
- * directory, or a Squad.
+ * Run a step's work holding the execution slot of the directory it works in.
  *
  * Without one there is nothing to exclude anyone from, so the work runs
  * directly — inventing a slot would queue steps that never conflict.

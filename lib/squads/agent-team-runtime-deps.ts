@@ -247,13 +247,8 @@ export function buildAgentTeamRuntimeDeps(
       const teamContext = getTeamRunContextForTeam(team.id)
       const { getInflightTeamRunId } = await import("./agent-team-runtime")
       const inflight = teamContext ? undefined : getInflightTeamRunId(team.id)
-      const runId =
-        teamContext?.personalExecutionRunId ??
-        (teamContext
-          ? agentTeamExecutionRunId(teamContext.runId)
-          : inflight
-            ? agentTeamExecutionRunId(inflight)
-            : undefined)
+      const liveRunId = teamContext?.runId ?? inflight
+      const runId = liveRunId ? agentTeamExecutionRunId(liveRunId) : undefined
       const send = (accounting?: TurnMeter) =>
         executeAgent(fields.prompt, {
           ...(runId ? { executionIdentity: { runId } } : {}),

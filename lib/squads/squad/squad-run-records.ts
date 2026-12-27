@@ -119,30 +119,13 @@ export async function createSquadRunRecords(seed: SquadRunSeed): Promise<SquadRu
         throw new Error(`Squad run ${seed.runId} belongs to another Squad`)
       }
       if (!existingRun && !existingExecution && seed.parentRunId) {
-        const replacements = await db.executionRuns
-          .where("parentRunId")
-          .equals(seed.parentRunId)
-          .toArray()
-        // A run's `team` children are its replacements and the Squad runs it
-        // launched (`launchedByRunId`). A replacement runs the same Squad; a
-        // launched run never does, because a Squad cannot delegate to itself.
-        let replacement: ExecutionRun | undefined
-        let run: AgentTeamRunRecord | undefined
-        for (const row of replacements.filter((candidate) => candidate.kind === "team")) {
-          const candidate = await db.agentTeamRuns.get(row.sourceId)
-          if (!candidate) throw new Error("Squad replacement history is incomplete")
-          if (candidate.teamId !== seed.teamId) continue
-          replacement = row
-          run = candidate
-          break
-        }
-        if (replacement && run) {
+        const replacement = await findSquadRunReplacement(seed.parentRunId, seed.teamId)
+        if (replacement) {
           return {
-            runId: run.id,
-            executionRunId: replacement.id,
+            runId: replacement.run.id,
+            executionRunId: replacement.executionRun.id,
             created: false,
-            run,
-            executionRun: replacement,
+            ...replacement,
           }
         }
       }
@@ -339,6 +322,27 @@ export async function createSquadRunRecords(seed: SquadRunSeed): Promise<SquadRu
     }
     throw error
   })
+}
+
+/**
+ * The run that was started in place of a Squad's earlier one, a restart or a retry.
+ *
+ * A run's `team` children are its replacements and the Squad runs it launched
+ * (`launchedByRunId`). A replacement runs the same Squad; a launched run never
+ * does, because a Squad cannot delegate to itself.
+ */
+export async function findSquadRunReplacement(
+  executionRunId: string,
+  teamId: string
+): Promise<Pick<SquadRunRecords, "run" | "executionRun"> | undefined> {
+  const db = getDb()
+  const children = await db.executionRuns.where("parentRunId").equals(executionRunId).toArray()
+  for (const executionRun of children.filter((child) => child.kind === "team")) {
+    const run = await db.agentTeamRuns.get(executionRun.sourceId)
+    if (!run) throw new Error("Squad replacement history is incomplete")
+    if (run.teamId === teamId) return { run, executionRun }
+  }
+  return undefined
 }
 
 /**

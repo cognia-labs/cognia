@@ -100,8 +100,6 @@ export interface TeamTwinSummary {
 
 export interface TeamRunContext {
   readonly workflowWorkspace?: import("@/lib/task-workspace/remote-workflow").WorkflowSquadRef
-  /** Host-owned root when this context adapts another runtime, such as a plan. */
-  readonly personalExecutionRunId?: string
   readonly knowledgeAccess?: import("@/lib/knowledge-base/runtime/progressive-reading").KnowledgeReadingAccess
   readonly runId: string
   readonly teamId: string
@@ -253,10 +251,8 @@ export interface TeamRunContext {
    * The lightweight SSH workspace the run works in (ADR-0082, 2026-12-17
    * amendment), frozen at launch. A Squad run carries the controller of its
    * member worktrees (the same object as `workspaceController`), and each
-   * member's session is bound to its own worktree on the host. A plan's
-   * one-shot teammate dispatch carries none: its teammate works in the
-   * conversation's folder itself, as the plan's other steps do. Either way the
-   * session has the `ssh_workspace_*` tools and no local ones.
+   * member's session is bound to its own worktree on the host. The session has
+   * the `ssh_workspace_*` tools and no local ones.
    */
   readonly remoteWorkspace?: {
     binding: import("@cognia/plugin-contract/types/execution-context").SessionSshWorkspaceBinding
@@ -315,7 +311,7 @@ export async function prepareTeamDerivedHistory(
   sourceRunIds?: readonly string[]
 ) {
   const { preparePersonalDerivedHistory } = await import("@/lib/execution/personal-visibility")
-  const executionRunId = ctx.personalExecutionRunId ?? `execution:team:${ctx.runId}`
+  const executionRunId = `execution:team:${ctx.runId}`
   const history = await preparePersonalDerivedHistory(undefined, [{ id, content: text }], {
     runIds: sourceRunIds ?? [executionRunId],
     executionRunId,

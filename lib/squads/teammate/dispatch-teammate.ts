@@ -437,9 +437,7 @@ async function runToolEnabled(
   const executorStops: Promise<void>[] = []
   try {
     execution = await startToolExecutionRun(session.id, {
-      ...(teamCtx.runId
-        ? { parentRunId: teamCtx.personalExecutionRunId ?? `execution:team:${teamCtx.runId}` }
-        : {}),
+      ...(teamCtx.runId ? { parentRunId: `execution:team:${teamCtx.runId}` } : {}),
     })
     if (teamCtx.workflowWorkspace) {
       const { bindRemoteWorkflowChild } = await import("@/lib/task-workspace/remote-workflow")
@@ -890,7 +888,7 @@ async function runExternalBacked(
   const { startToolExecutionRun, finishToolExecutionRun } =
     await import("@/lib/execution/acting-authority")
   const entry = await startToolExecutionRun(undefined, {
-    parentRunId: teamCtx.personalExecutionRunId ?? `execution:team:${teamCtx.runId}`,
+    parentRunId: `execution:team:${teamCtx.runId}`,
     title: "External teammate turn",
   })
   // ADR-0269 §4: a teammate of a run a person named places and (re)starts
@@ -1234,7 +1232,7 @@ async function runTextOnly(
   signal.throwIfAborted()
   const visible = await visibleTeamTurn(teamCtx, prompt, systemPrompt, "teammate-text")
   const result = await executeAgent(visible.prompt, {
-    parentRunId: teamCtx.personalExecutionRunId ?? `execution:team:${teamCtx.runId}`,
+    parentRunId: `execution:team:${teamCtx.runId}`,
     systemPrompt: visible.systemPrompt,
     // The same pair the tool rail runs on. A budget alias picks its own
     // provider; an explicit 0 temperature is a choice and is kept.
@@ -2070,7 +2068,7 @@ export async function dispatchTeammate(
         })
         const { resolveRunAuthority } = await import("@/lib/execution/run-authority")
         const remoteAuthority = await resolveRunAuthority({
-          parentRunId: teamCtx.personalExecutionRunId ?? `execution:team:${teamCtx.runId}`,
+          parentRunId: `execution:team:${teamCtx.runId}`,
         })
         const remotePolicy = encodeRemoteWorkerPolicy(
           remoteCeiling,
@@ -2668,7 +2666,7 @@ export async function dispatchTeammate(
             environment.profile,
             taskWorkspaceRoot,
             {
-              executionRunId: teamCtx.personalExecutionRunId ?? `execution:team:${teamCtx.runId}`,
+              executionRunId: `execution:team:${teamCtx.runId}`,
             },
             combinedSignal
           )
@@ -3023,7 +3021,7 @@ export async function dispatchTeammate(
             ...(teamCtx.twinDeps ? { twinDeps: teamCtx.twinDeps } : {}),
             source: "team",
             personalContext: {
-              executionRunId: teamCtx.personalExecutionRunId ?? `execution:team:${teamCtx.runId}`,
+              executionRunId: `execution:team:${teamCtx.runId}`,
             },
           })
           textSystemPrompt = injected.systemPrompt

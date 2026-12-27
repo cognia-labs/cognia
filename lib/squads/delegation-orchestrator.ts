@@ -201,7 +201,7 @@ async function acquireDelegationWorkspace(
       let prepared = env.preparedByRepository.get(primary.repositoryId)
       if (!prepared) {
         prepared = await env.adapter.prepare(env.profile, sourceRoot, {
-          executionRunId: activeRun.personalExecutionRunId ?? `execution:team:${activeRun.runId}`,
+          executionRunId: `execution:team:${activeRun.runId}`,
         })
         env.preparedByRepository.set(primary.repositoryId, prepared)
       }

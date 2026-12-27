@@ -6,7 +6,8 @@
  * `startSquadRun` stays the only launch (ADR-0252 §5) and is fire-and-forget.
  * This waits on the run's execution row, which only a terminal status ends:
  * a run that parks for a person is still running for its caller, and the
- * caller resumes waiting when the person lets it go on. A caller's abort
+ * caller resumes waiting when the person lets it go on. When the person starts
+ * it over instead, the run that takes its place is waited for. A caller's abort
  * stops the run through the one control machine.
  *
  * A refused start throws `SquadRunRefusedError`, carrying the refusal, so a
@@ -15,12 +16,21 @@
  */
 
 import type { ExecutionRunStatus } from "@cognia/plugin-contract/types/execution/run"
+
+import { sleep } from "@/lib/sync/scheduling"
+
 import type { StartSquadRunDeps, StartSquadRunInput, StartSquadRunResult } from "./start-squad-run"
 
 export type SquadRunOutcome = "completed" | "failed" | "cancelled"
 
+interface RunIds {
+  runId: string
+  executionRunId: string
+}
+
 export interface SquadRunEnd {
-  start: StartSquadRunResult & { runId: string; executionRunId: string }
+  /** The launch, naming the run that ended: the last one, when a person started it over. */
+  start: StartSquadRunResult & RunIds
   /** The execution row's terminal status. */
   status: ExecutionRunStatus
   outcome: SquadRunOutcome
@@ -57,6 +67,8 @@ export interface RunSquadToEndDeps {
     options: { signal?: AbortSignal }
   ) => Promise<ExecutionRunStatus>
   stop?: (runId: string) => Promise<unknown>
+  /** The run a person started in place of a stopped one. */
+  replacement?: (runId: string, squadId: string) => Promise<RunIds | undefined>
   /** The lifecycle's result for runs that ended in this process. */
   lifecycleResult?: (runId: string) => { reason?: string } | undefined
   /** The durable run's parked reason, read after it ended. */
@@ -76,6 +88,21 @@ async function defaultAwaitSettlement(executionRunId: string, options: { signal?
 async function defaultStop(runId: string) {
   const { controlSquadRun } = await import("../durable/durable-control")
   return controlSquadRun({ runId }, "stop")
+}
+
+const RECOVERY_POLL_MS = 250
+
+/** A restart stops the old run before the new one exists, so one under way is waited for. */
+async function defaultReplacement(runId: string, squadId: string): Promise<RunIds | undefined> {
+  const [{ isRecoveryUnderWay }, { findSquadRunReplacement }, { agentTeamExecutionRunId }] =
+    await Promise.all([
+      import("../durable/team-recovery"),
+      import("./squad-run-records"),
+      import("@/lib/execution/agent-team-bridge"),
+    ])
+  while (await isRecoveryUnderWay(runId)) await sleep(RECOVERY_POLL_MS)
+  const next = await findSquadRunReplacement(agentTeamExecutionRunId(runId), squadId)
+  return next && { runId: next.run.id, executionRunId: next.executionRun.id }
 }
 
 async function defaultRecoveryReason(runId: string) {
@@ -98,7 +125,7 @@ export async function runSquadToEnd(
   if (!result.started || !result.runId || !result.executionRunId) {
     throw new SquadRunRefusedError(result)
   }
-  const start = result as SquadRunEnd["start"]
+  let start = result as SquadRunEnd["start"]
   const stop = deps.stop ?? defaultStop
   const stopRun = () => {
     void stop(start.runId).catch(() => undefined)
@@ -106,10 +133,16 @@ export async function runSquadToEnd(
   signal?.addEventListener("abort", stopRun, { once: true })
   let status: ExecutionRunStatus
   try {
-    if (signal?.aborted) stopRun()
-    status = await (deps.awaitSettlement ?? defaultAwaitSettlement)(start.executionRunId, {
-      ...(signal ? { signal } : {}),
-    })
+    for (;;) {
+      if (signal?.aborted) stopRun()
+      status = await (deps.awaitSettlement ?? defaultAwaitSettlement)(start.executionRunId, {
+        ...(signal ? { signal } : {}),
+      })
+      if (status !== "cancelled") break
+      const next = await (deps.replacement ?? defaultReplacement)(start.runId, input.squadId)
+      if (!next) break
+      start = { ...start, ...next }
+    }
   } finally {
     signal?.removeEventListener("abort", stopRun)
   }
