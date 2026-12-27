@@ -14,12 +14,19 @@
 
 import type { AppSettings } from "@cognia/agent-config-types"
 import { resolveModelDisplayName, resolveModelMeta } from "@/lib/ai/model-options"
-import { getAllProviders } from "@cognia/provider-types/provider"
+import {
+  getAllProviders,
+  type CustomProviderSettings,
+  type UserProviderSettings,
+} from "@cognia/provider-types/provider"
 import {
   createProviderSettingsSnapshot,
   resolveFeatureProvider,
   type ProviderSettingsSnapshotInput,
 } from "@/lib/ai/provider-resolution"
+import { llmRequestUrl } from "@/lib/ai/llm-request-url"
+import { credentialState, GATEWAY_TURN, isPlanPaid } from "@/lib/ai/routing/provider-credential"
+import { routingPolicy } from "@/lib/ai/routing/routing-policy"
 import type {
   GatewayAliasSnapshot,
   GatewayProviderSnapshot,
@@ -27,7 +34,9 @@ import type {
   GatewaySnapshotModelMetadata,
   GatewayRotationStrategy,
   GatewayRouterFusionSwitches,
+  GatewayRoutingPolicySnapshotV2,
   GatewayRoutingSnapshot,
+  GatewaySnapshotEntry,
   GatewaySubscriptionAccountSnapshot,
   GatewaySubscriptionWindow,
   GatewayTransportSnapshot,
@@ -36,10 +45,29 @@ import type {
   AccountSummary,
   ProviderLimits,
 } from "@cognia/plugin-contract/types/subscription/index"
-import type { ModelMapping } from "@cognia/provider-types/model-mapping"
-import type { RoutingStrategy } from "@cognia/provider-types/auto-router"
-import { getCatalogModelMetadata } from "@/lib/ai/providers/models-dev-sync"
-import { mergePricingLayers, resolveModelPricingUsd } from "@/lib/usage/pricing"
+import { DEFAULT_CIRCUIT_BREAKER_CONFIG } from "@cognia/provider-types/circuit-breaker"
+import { deploymentKeyOfEntry } from "@cognia/provider-types/deployment"
+import {
+  DEFAULT_ROUTING_CONFIG,
+  type ModelMappingEntry,
+} from "@cognia/provider-types/model-mapping"
+import { sameEndpointOrigin } from "@cognia/provider-core/providers/endpoint-origin"
+import {
+  buildRoutingEngineDeps,
+  isSiwcRoutingProvider,
+} from "@cognia/provider-routing/build-preview-engine"
+import {
+  isModelSetRestricted,
+  listEnabledProviderIds,
+  offeredModelIds,
+  resolveModelMetadata,
+} from "@cognia/provider-routing/provider-model-catalog"
+import {
+  isLocalProvider,
+  isProviderUsable,
+  resolveProviderState,
+} from "@cognia/provider-routing/provider-state"
+import { mergePricingLayers } from "@/lib/usage/pricing"
 import {
   deploymentModelPricingSchema,
   type DeploymentModelPricing,
@@ -47,20 +75,26 @@ import {
 import { getProviderRoutingRuntimeAdapters } from "@cognia/provider-routing/runtime-adapters"
 import { effectiveSurface } from "@cognia/router-fusion/settings/switches"
 
-export interface SnapshotSettingsSlice {
-  defaultProvider?: string
-  providerSettings?: ProviderSettingsSnapshotInput["providerSettings"]
-  customProviders?: ProviderSettingsSnapshotInput["customProviders"]
-  modelMappings?: ModelMapping[]
-  routingConfig?: {
-    strategy?: RoutingStrategy | (string & {})
-    maxFallbackAttempts?: number
-    providerConstraints?: import("@cognia/provider-types/model-mapping").ProviderConstraint[]
-    circuitBreaker?: import("@cognia/provider-types/model-mapping").RoutingCircuitBreakerSettings
-  }
-  /** Read for the Router + Fusion surface switches the gateway serves (ADR-0188 D36). */
-  routerFusion?: AppSettings["routerFusion"]
-}
+/**
+ * The settings a snapshot is built from. `gateway-provider` publishes again when
+ * one of them changes, so a field read here has to be named here.
+ */
+export const SNAPSHOT_SETTINGS = [
+  "defaultProvider",
+  "defaultModel",
+  "defaultAccountIds",
+  "providerSettings",
+  "customProviders",
+  "modelMappings",
+  "routingConfig",
+  "routingFallbackEnabled",
+  "autoRouting",
+  "difficultyRouting",
+  // The Router + Fusion surface switches the gateway serves (ADR-0188 D36).
+  "routerFusion",
+] as const satisfies readonly (keyof AppSettings)[]
+
+export type SnapshotSettingsSlice = Partial<Pick<AppSettings, (typeof SNAPSHOT_SETTINGS)[number]>>
 
 function protocolAuth(
   protocol: string
@@ -79,18 +113,14 @@ function withProtocolAuth(
   return { ...rest, ...protocolAuth(protocol) }
 }
 
-/**
- * Pull model ids off a custom-provider entry. The lean resolver type
- * (`RichCustomProviderEntry`) doesn't expose them, but the rich
- * `CustomProviderSettings` rows the settings store holds carry
- * `customModels` / `models` — read them defensively.
- */
-function extractCustomModels(custom: unknown): string[] {
-  const c = custom as { customModels?: unknown[]; models?: unknown[] }
-  const raw = c.customModels ?? c.models ?? []
-  return raw
-    .map((m) => (typeof m === "string" ? m : ((m as { id?: string }).id ?? "")))
-    .filter(Boolean)
+function settingsRow(
+  slice: SnapshotSettingsSlice,
+  providerId: string
+): (Partial<UserProviderSettings> & Partial<CustomProviderSettings>) | undefined {
+  return (
+    slice.customProviders?.find((provider) => provider.id === providerId) ??
+    slice.providerSettings?.[providerId]
+  )
 }
 
 /** Project the shared metadata resolver without compatibility defaults. */
@@ -99,13 +129,7 @@ export function gatewayModelMetadata(
   providerId: string,
   modelId: string
 ): GatewayModelMetadata {
-  const settings = slice as Pick<AppSettings, "providerSettings" | "customProviders">
-  const meta = resolveModelMeta(
-    providerId,
-    modelId,
-    settings.providerSettings,
-    settings.customProviders
-  )
+  const meta = resolveModelMeta(providerId, modelId, slice.providerSettings, slice.customProviders)
   const fields = [
     "contextLength",
     "maxInputTokens",
@@ -125,8 +149,8 @@ export function gatewayModelMetadata(
     name: resolveModelDisplayName(
       providerId,
       modelId,
-      settings.providerSettings,
-      settings.customProviders
+      slice.providerSettings,
+      slice.customProviders
     ),
     ...Object.fromEntries(
       fields.flatMap((field) => (meta[field] === undefined ? [] : [[field, meta[field]]]))
@@ -145,10 +169,8 @@ export function gatewayModelPricing(
   providerId: string,
   modelId: string
 ): DeploymentModelPricing | undefined {
-  const settings = slice as Pick<AppSettings, "providerSettings" | "customProviders">
-  const custom = settings.customProviders?.find((entry) => entry.id === providerId)
-  const discovered =
-    custom?.discoveredModels ?? settings.providerSettings?.[providerId]?.discoveredModels
+  const custom = slice.customProviders?.find((entry) => entry.id === providerId)
+  const discovered = settingsRow(slice, providerId)?.discoveredModels
   const merged = mergePricingLayers([
     custom?.customModelMetadata?.[modelId]?.pricing,
     discovered?.find((model) => model.id === modelId)?.pricing,
@@ -208,7 +230,7 @@ function extractRotationPool(
   rotationEnabled: boolean
   rotationStrategy?: GatewayRotationStrategy
 } | null {
-  const raw = (slice.providerSettings?.[id] ?? slice.customProviders?.find((p) => p.id === id)) as
+  const raw = settingsRow(slice, id) as
     | { apiKeys?: unknown; apiKeyRotationEnabled?: unknown; apiKeyRotationStrategy?: unknown }
     | undefined
   if (!raw?.apiKeyRotationEnabled) return null
@@ -233,16 +255,39 @@ function withPoolFallbackKey<T extends { apiKey?: string; apiKeys?: unknown }>(r
   return pool.length > 0 ? { ...row, apiKey: pool[0] } : row
 }
 
-/** Provider ids referenced by any enabled alias, plus every configured one. */
+/**
+ * Every configured provider and every one an enabled alias names, then the ones
+ * that are on without a settings row, as Anthropic is.
+ */
 function providerIdsToPublish(slice: SnapshotSettingsSlice): string[] {
   const ids = new Set<string>()
   for (const id of Object.keys(slice.providerSettings ?? {})) ids.add(id)
   for (const custom of slice.customProviders ?? []) ids.add(custom.id)
   for (const mapping of slice.modelMappings ?? []) {
-    if (!mapping.enabled) continue
+    if (mapping.enabled === false) continue
     for (const entry of mapping.providers) ids.add(entry.providerId)
   }
+  for (const id of listEnabledProviderIds(slice)) ids.add(id)
   return [...ids]
+}
+
+/** Vendors whose own SDK knows their address, so the settings ask for none. */
+const VENDORS_WITH_AN_ADDRESS: ReadonlySet<string> = new Set([
+  "anthropic",
+  "cohere",
+  "google",
+  "mistral",
+  "openai",
+])
+
+/**
+ * The address to send a provider's key to. Only a vendor gets its official one:
+ * a custom provider, a relay or an imitation of a vendor's protocol without an
+ * address must not have its key sent to that vendor.
+ */
+function publishedBaseUrl(id: string, configured: string | undefined, isCustom: boolean): string {
+  if (configured || isCustom || !VENDORS_WITH_AN_ADDRESS.has(id)) return configured ?? ""
+  return llmRequestUrl({ provider: id, model: "" }) ?? ""
 }
 
 /**
@@ -290,30 +335,20 @@ function buildProviders(slice: SnapshotSettingsSlice): GatewayProviderSnapshot[]
       snapshot
     )
     if (resolution.kind !== "resolved") {
-      const configured =
-        slice.customProviders?.find((p) => p.id === id) ?? slice.providerSettings?.[id]
       out.push({
         id,
         protocol: "openai",
         baseUrl: "",
         enabled: false,
+        locality: localityOf(slice, id),
+        billing: billingOf(slice, id),
         models: [],
-        ...(configured?.enabled === false ? { credentialFallbackAllowed: false } : {}),
+        ...(settingsRow(slice, id)?.enabled === false ? { credentialFallbackAllowed: false } : {}),
       })
       continue
     }
-    const custom = slice.customProviders?.find((p) => p.id === id)
-    const models = [
-      ...new Set([
-        ...(custom ? extractCustomModels(custom) : []),
-        ...(getAllProviders()[id]?.models?.map((model) => model.id) ?? []),
-        ...((
-          (slice as AppSettings).customProviders?.find((entry) => entry.id === id)
-            ?.discoveredModels ?? (slice as AppSettings).providerSettings?.[id]?.discoveredModels
-        )?.map((model) => model.id) ?? []),
-        ...(resolution.model ? [resolution.model] : []),
-      ]),
-    ]
+    const isCustom = slice.customProviders?.some((provider) => provider.id === id) ?? false
+    const models = offeredModelIds(id, settingsRow(slice, id))
     // Attach the upstream multi-account pool so the gateway rotates / fails over
     // across the same accounts the chat pipeline does.
     const pool = extractRotationPool(slice, id)
@@ -334,7 +369,7 @@ function buildProviders(slice: SnapshotSettingsSlice): GatewayProviderSnapshot[]
             },
           }
         : {}),
-      baseUrl: resolution.baseURL ?? "",
+      baseUrl: publishedBaseUrl(id, resolution.baseURL, isCustom),
       ...(resolution.apiKey ? { apiKey: resolution.apiKey } : {}),
       ...(pool
         ? {
@@ -344,70 +379,234 @@ function buildProviders(slice: SnapshotSettingsSlice): GatewayProviderSnapshot[]
           }
         : {}),
       enabled: true,
+      locality: localityOf(slice, id),
+      billing: billingOf(slice, id),
       models,
     })
   }
   return out
 }
 
+function billingOf(slice: SnapshotSettingsSlice, providerId: string): "subscription" | "metered" {
+  return isPlanPaid(slice, providerId, GATEWAY_TURN) ? "subscription" : "metered"
+}
+
+function localityOf(slice: SnapshotSettingsSlice, providerId: string): "local" | "remote" {
+  return isLocalProvider(providerId, slice) ? "local" : "remote"
+}
+
+/** `undefined` for a number that says nothing, which JSON would turn into null. */
+function known(value: number | undefined): number | undefined {
+  return value !== undefined && Number.isFinite(value) && value >= 0 ? value : undefined
+}
+
+/** The gateway reads whole milliseconds, and refuses a snapshot with anything else. */
+function milliseconds(value: number | null | undefined): number | undefined {
+  const rounded = Math.round(value ?? NaN)
+  return Number.isSafeInteger(rounded) && rounded > 0 ? rounded : undefined
+}
+
+type EntryPublisher = (
+  entry: ModelMappingEntry,
+  window?: { guess?: boolean }
+) => GatewaySnapshotEntry
+
+/**
+ * What the routing engine would read about an entry while it plans a request,
+ * from the same sources. A fact nobody knows stays absent. Only the catalog,
+ * whose models nobody chose, publishes a window guessed from the id, as the
+ * engine reads it.
+ */
+function entryPublisher(
+  slice: SnapshotSettingsSlice,
+  generatedAtMs: number,
+  profileMeta?: SnapshotProfileMeta
+): EntryPublisher {
+  const deps = buildRoutingEngineDeps(slice)
+  const runtime = getProviderRoutingRuntimeAdapters()
+  const cooldownMs =
+    slice.routingConfig?.circuitBreaker?.cooldownMs ?? DEFAULT_CIRCUIT_BREAKER_CONFIG.cooldownMs
+  // Without the breaker, which closes by itself and is published with an end.
+  const isAvailable = (providerId: string) =>
+    profileMeta?.byLegacyId[providerId]?.enabled !== false &&
+    !isSiwcRoutingProvider(slice, providerId) &&
+    isProviderUsable(
+      resolveProviderState(providerId, slice, (id) => runtime.getProviderReadiness(id, slice))
+    )
+
+  return ({ providerId, modelId, weight, conditions }, window) => {
+    const key = deploymentKeyOfEntry({ providerId, modelId })
+    const provider = runtime.getHealthMetrics(providerId)
+    const health = (key ? runtime.getDeploymentHealth(key) : undefined) ?? provider
+    const price = resolveModelMetadata(providerId, modelId, slice).pricing
+    const { reasoning: _reasoning, ...capabilities } =
+      deps.getCapabilities?.(providerId, modelId) ?? {}
+    // A refused key holds its models up as an open breaker does, until it is replaced.
+    // A refused credential waits for the user, not for the clock. Its replacement
+    // publishes a new snapshot.
+    const circuitOpenUntilMs = credentialState(slice, providerId, GATEWAY_TURN).refused
+      ? Number.MAX_SAFE_INTEGER
+      : key !== null && runtime.getDeploymentCircuitBreakerState(key) === "open"
+        ? milliseconds(generatedAtMs + cooldownMs)
+        : undefined
+    const deploymentId = profileMeta?.byLegacyId[providerId]?.deploymentId
+    return {
+      providerId,
+      modelId,
+      ...(deploymentId ? { deploymentId } : {}),
+      available: isAvailable(providerId) && !deps.isModelTurnedOff?.(providerId, modelId),
+      ...(deps.isAutoCandidate?.(providerId, modelId) === false ? { autoExcluded: true } : {}),
+      capabilities: {
+        ...capabilities,
+        contextTokens: known(deps.getContextWindow?.(providerId, modelId, window)),
+      },
+      pricingPer1M: known(deps.getPricing(providerId, modelId)),
+      inputPer1M: known(price?.promptPer1M),
+      outputPer1M: known(price?.completionPer1M),
+      latencyMs: known(provider?.latencyP50 || undefined),
+      ...(health
+        ? {
+            health: {
+              requests: health.totalRequests,
+              successRate: known(health.successRate) ?? 0,
+              latencyMs: known(health.latencyP95 || health.latencyP50 || undefined),
+              lastErrorAtMs: milliseconds(health.lastErrorAt),
+            },
+          }
+        : {}),
+      ...(circuitOpenUntilMs !== undefined ? { circuitOpenUntilMs } : {}),
+      ...(weight !== undefined ? { weight } : {}),
+      ...(conditions ? { conditions } : {}),
+    }
+  }
+}
+
 function buildAliases(
   slice: SnapshotSettingsSlice,
-  profileMeta?: SnapshotProfileMeta
+  publish: EntryPublisher
 ): GatewayAliasSnapshot[] {
-  const runtime = getProviderRoutingRuntimeAdapters()
   return (slice.modelMappings ?? [])
-    .filter((m) => m.enabled && m.providers.length > 0)
-    .map((m) => ({
-      alias: m.alias,
-      distribution: m.distribution,
+    .filter((mapping) => mapping.enabled !== false && mapping.providers.length > 0)
+    .map((mapping) => ({
+      alias: mapping.alias,
+      distribution: mapping.distribution,
       // Mapping entries are already in priority order; weighted mappings still
-      // expose the same set (the gateway walks them top-down as a chain).
-      entries: m.providers.map((e) => {
-        const catalog = getCatalogModelMetadata(e.providerId, e.modelId)
-        const profileCapabilities = profileMeta?.byLegacyId[e.providerId]?.models[e.modelId]
-        const pricing = resolveModelPricingUsd(e.providerId, e.modelId)
-        const deploymentId = profileMeta?.byLegacyId[e.providerId]?.deploymentId
-        const health = deploymentId
-          ? (runtime.getDeploymentHealth(deploymentId) ?? runtime.getHealthMetrics(e.providerId))
-          : runtime.getHealthMetrics(e.providerId)
-        const pricingPer1M = Math.max(pricing?.promptPer1M ?? 0, pricing?.completionPer1M ?? 0)
-        const capabilities = {
-          ...(catalog?.supportsTools !== undefined ? { tools: catalog.supportsTools } : {}),
-          ...(catalog?.supportsVision !== undefined ? { vision: catalog.supportsVision } : {}),
-          ...(catalog?.supportsStructuredOutput !== undefined
-            ? { structuredOutput: catalog.supportsStructuredOutput }
-            : {}),
-          ...(catalog?.supportsStreaming !== undefined
-            ? { streaming: catalog.supportsStreaming }
-            : {}),
-          ...(catalog?.contextLength !== undefined ? { contextTokens: catalog.contextLength } : {}),
-          ...profileCapabilities,
-        }
+      // expose the same set.
+      entries: mapping.providers.map((entry) => publish(entry)),
+      ...(mapping.isDefault ? { isDefault: true } : {}),
+      ...(mapping.parameterDefaults ? { parameterDefaults: mapping.parameterDefaults } : {}),
+    }))
+}
+
+/** Every model Auto may use, with the order each tier tries them in. */
+function buildCatalog(
+  slice: SnapshotSettingsSlice,
+  publish: EntryPublisher
+): NonNullable<GatewayRoutingPolicySnapshotV2["auto"]["catalog"]> {
+  const { listCandidates } = buildRoutingEngineDeps(slice)
+  const entries: GatewaySnapshotEntry[] = []
+  const positions = new Map<string, number>()
+  const rank = (tier: "fast" | "balanced" | "powerful") =>
+    (listCandidates?.(tier) ?? []).map((entry) => {
+      const id = JSON.stringify([entry.providerId, entry.modelId])
+      let position = positions.get(id)
+      if (position === undefined) {
+        position = entries.push(publish(entry, { guess: true })) - 1
+        positions.set(id, position)
+      }
+      return position
+    })
+  return { entries, fast: rank("fast"), balanced: rank("balanced"), powerful: rank("powerful") }
+}
+
+/** Local midnight after `now`: a daily budget starts over then. */
+function nextLocalMidnight(now: number): number {
+  const day = new Date(now)
+  return new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1).getTime()
+}
+
+/** More than any alias lists. A larger setting would not fit the field. */
+const MAX_FALLBACK_ATTEMPTS = 1_000
+
+/** The routing settings in the form the gateway's planner executes. */
+function buildRoutingPolicy(
+  slice: SnapshotSettingsSlice,
+  generatedAtMs: number,
+  policyRevision: string,
+  providerIds: ReadonlySet<string>,
+  publish: EntryPublisher
+): GatewayRoutingPolicySnapshotV2 {
+  const { autoRouting, routingConfig } = slice
+  const runtime = getProviderRoutingRuntimeAdapters()
+  const policy = routingPolicy(slice as AppSettings)
+  const { enabled, threshold, strongModel, weakModel } = slice.difficultyRouting ?? {}
+  const categoryAliases = Object.fromEntries(
+    Object.entries(autoRouting?.categoryAliases ?? {}).filter(
+      (entry): entry is [string, string] => typeof entry[1] === "string" && entry[1] !== ""
+    )
+  )
+  const maxCostCents = known(autoRouting?.maxCostPerRequest)
+  const maxFallbacks = known(routingConfig?.maxFallbackAttempts)
+  return {
+    schemaVersion: 2,
+    policyRevision,
+    auto: {
+      modelId: "auto",
+      strategy: policy.strategy ?? DEFAULT_ROUTING_CONFIG.strategy,
+      candidateAliases: policy.candidateAliases?.filter(Boolean) ?? [],
+      ...(policy.thresholds ? { thresholds: policy.thresholds } : {}),
+      ...(Object.keys(categoryAliases).length > 0 ? { categoryAliases } : {}),
+      catalog: buildCatalog(slice, publish),
+      fallback: {
+        ...(policy.autoFallback?.alias ? { alias: policy.autoFallback.alias } : {}),
+        entries: (policy.autoFallback?.entries ?? []).map((entry) => publish(entry)),
+      },
+      ...(enabled && known(threshold) !== undefined && strongModel && weakModel
+        ? { difficulty: { threshold: threshold!, strong: strongModel, weak: weakModel } }
+        : {}),
+    },
+    maxFallbackAttempts:
+      slice.routingFallbackEnabled === false
+        ? 0
+        : Math.min(
+            Math.floor(maxFallbacks ?? DEFAULT_ROUTING_CONFIG.maxFallbackAttempts),
+            MAX_FALLBACK_ATTEMPTS
+          ),
+    dataPolicy: {
+      locality: policy.dataPolicy?.locality ?? "any",
+      ...(policy.dataPolicy?.allowedProviderIds
+        ? { allowedProviderIds: policy.dataPolicy.allowedProviderIds }
+        : {}),
+      excludedProviderIds: [
+        ...new Set([
+          ...(policy.dataPolicy?.excludedProviderIds ?? []),
+          ...(autoRouting?.excludedProviders ?? []),
+        ]),
+      ],
+    },
+    ...(autoRouting?.preferredProviders?.length
+      ? { preferredProviders: autoRouting.preferredProviders }
+      : {}),
+    ...(maxCostCents !== undefined ? { maxCostPerRequestUsd: maxCostCents / 100 } : {}),
+    ...(routingConfig?.filterChain ? { filterChain: routingConfig.filterChain } : {}),
+    // A limit of a provider that is gone limits nothing.
+    providerConstraints: (routingConfig?.providerConstraints ?? [])
+      .filter(({ providerId }) => providerIds.has(providerId))
+      .map((constraint) => {
+        const rate = runtime.getRate(constraint.providerId)
         return {
-          providerId: e.providerId,
-          modelId: e.modelId,
-          ...(profileMeta?.byLegacyId[e.providerId]?.deploymentId
-            ? { deploymentId: profileMeta.byLegacyId[e.providerId].deploymentId }
-            : {}),
-          ...(profileMeta?.byLegacyId[e.providerId]?.enabled !== undefined
-            ? { available: profileMeta.byLegacyId[e.providerId].enabled }
-            : {}),
-          ...(profileMeta?.byLegacyId[e.providerId]?.region
-            ? {
-                locality:
-                  profileMeta.byLegacyId[e.providerId].region === "local" ? "local" : "remote",
-              }
-            : {}),
-          ...(Object.keys(capabilities).length > 0 ? { capabilities } : {}),
-          ...(pricingPer1M > 0 ? { pricingPer1M } : {}),
-          ...(health?.latencyP50 !== undefined ? { latencyMs: health.latencyP50 } : {}),
-          ...(health?.successRate !== undefined ? { successRate: health.successRate } : {}),
-          ...(e.weight !== undefined ? { weight: e.weight } : {}),
-          ...(e.conditions ? { conditions: e.conditions } : {}),
+          providerId: constraint.providerId,
+          enabled: constraint.enabled,
+          maxRequestsPerMinute: constraint.maxRequestsPerMinute,
+          maxTokensPerMinute: constraint.maxTokensPerMinute,
+          dailyCostBudget: constraint.dailyCostBudget,
+          currentRequestsPerMinute: rate.rpm,
+          currentTokensPerMinute: rate.tpm,
+          currentDailyCost: runtime.getTodaySpend(constraint.providerId),
+          dailyCostResetsAtMs: nextLocalMidnight(generatedAtMs),
         }
       }),
-      ...(m.parameterDefaults ? { parameterDefaults: m.parameterDefaults } : {}),
-    }))
+  }
 }
 
 /**
@@ -423,12 +622,7 @@ export interface SnapshotProfileMeta {
     {
       deploymentId: string
       enabled?: boolean
-      region?: string
-      models: Record<
-        string,
-        NonNullable<import("@/types/gateway").GatewaySnapshotEntry["capabilities"]>
-      >
-      transport?: import("@/types/gateway").GatewayTransportSnapshot
+      transport?: GatewayTransportSnapshot
     }
   >
 }
@@ -458,68 +652,19 @@ export function buildGatewaySnapshot(
         : {}),
     }
   })
-  const aliases = buildAliases(slice, profileMeta)
-  const preferredAutoAliases = ["fast", "balanced", "powerful"].filter((alias) =>
-    aliases.some((candidate) => candidate.alias.toLowerCase() === alias)
-  )
-  const candidateAliases =
-    preferredAutoAliases.length > 0 ? preferredAutoAliases : aliases.map((alias) => alias.alias)
-  const requestedStrategy = slice.routingConfig?.strategy ?? "reliability"
-  const builtInStrategies = new Set([
-    "reliability",
-    "quality",
-    "cost",
-    "speed",
-    "balanced",
-    "adaptive",
-    "least-busy",
-    "difficulty",
-  ])
-  const strategy = builtInStrategies.has(requestedStrategy) ? requestedStrategy : "reliability"
-  const runtime = getProviderRoutingRuntimeAdapters()
+  const publish = entryPublisher(slice, generatedAtMs, profileMeta)
 
   return {
     providers,
-    aliases,
+    aliases: buildAliases(slice, publish),
     generatedAtMs,
-    ...(candidateAliases.length > 0
-      ? {
-          routingPolicy: {
-            schemaVersion: 2 as const,
-            policyRevision: String(profileMeta?.profileVersion ?? generatedAtMs),
-            auto: {
-              modelId: "auto",
-              strategy,
-              candidateAliases,
-              ...(strategy !== requestedStrategy ? { strategyUnavailable: requestedStrategy } : {}),
-              thresholds: { balanced: 0.34, powerful: 0.67 },
-            },
-            maxFallbackAttempts: slice.routingConfig?.maxFallbackAttempts ?? 3,
-            tierAliases: Object.fromEntries(
-              ["fast", "balanced", "powerful"].flatMap((tier) =>
-                candidateAliases.includes(tier) ? [[tier, tier]] : []
-              )
-            ),
-            ...(slice.routingConfig?.providerConstraints
-              ? {
-                  providerConstraints: slice.routingConfig.providerConstraints.map((constraint) => {
-                    const rate = runtime.getRate(constraint.providerId)
-                    return {
-                      ...constraint,
-                      currentRequestsPerMinute: rate.rpm,
-                      currentTokensPerMinute: rate.tpm,
-                      currentDailyCost: runtime.getTodaySpend(constraint.providerId),
-                      circuitOpen: !runtime.isCircuitBreakerAvailable(constraint.providerId),
-                    }
-                  }),
-                }
-              : {}),
-            ...(slice.routingConfig?.circuitBreaker
-              ? { circuitBreaker: slice.routingConfig.circuitBreaker }
-              : {}),
-          },
-        }
-      : {}),
+    routingPolicy: buildRoutingPolicy(
+      slice,
+      generatedAtMs,
+      String(profileMeta?.profileVersion ?? generatedAtMs),
+      new Set(providers.map((provider) => provider.id)),
+      publish
+    ),
     // R3: versioned + authority-stamped so the Rust CAS check can reject
     // stale/conflicting publishers instead of last-writer-wins.
     ...(profileMeta !== undefined
@@ -575,29 +720,6 @@ export async function loadSnapshotProfileMeta(): Promise<SnapshotProfileMeta | u
     byLegacyId[legacy] = {
       deploymentId: deployment.id,
       enabled: deployment.enabled,
-      region: deployment.region,
-      models: Object.fromEntries(
-        deployment.models.map((model) => [
-          model.id,
-          {
-            ...(model.userOverride?.capabilities?.tools !== undefined
-              ? { tools: model.userOverride.capabilities.tools }
-              : {}),
-            ...(model.userOverride?.capabilities?.attachments !== undefined
-              ? { vision: model.userOverride.capabilities.attachments }
-              : {}),
-            ...(model.userOverride?.capabilities?.structuredOutput !== undefined
-              ? { structuredOutput: model.userOverride.capabilities.structuredOutput }
-              : {}),
-            ...(model.userOverride?.capabilities?.streaming !== undefined
-              ? { streaming: model.userOverride.capabilities.streaming }
-              : {}),
-            ...(model.userOverride?.limits?.context !== undefined
-              ? { contextTokens: model.userOverride.limits.context }
-              : {}),
-          },
-        ])
-      ),
       ...(transport
         ? {
             transport: {
@@ -627,6 +749,27 @@ export type VaultCredentialResolver = (providerId: string) => Promise<{
   protocol?: string
   apiFlavor?: "chat" | "responses"
 } | null>
+
+/**
+ * Headers for an account's requests: its own, over the provider's when both
+ * are served by one server. Elsewhere the provider's stay behind, they may
+ * carry a credential of the address they were entered for.
+ */
+function accountStaticHeaders(
+  credential: { baseURL: string; headers?: Record<string, string> },
+  provider: { baseUrl?: string; transport?: GatewayTransportSnapshot } | undefined
+): [string, string][] {
+  const headers = new Map(
+    (sameEndpointOrigin(credential.baseURL, provider?.baseUrl)
+      ? (provider?.transport?.staticHeaders ?? [])
+      : []
+    ).map(([name, value]) => [name.toLowerCase(), value])
+  )
+  for (const [name, value] of Object.entries(credential.headers ?? {})) {
+    if (!name.toLowerCase().startsWith("x-cognia-")) headers.set(name.toLowerCase(), value)
+  }
+  return [...headers.entries()]
+}
 
 /**
  * Fill in subscription-vault credentials the plain provider-settings path
@@ -676,27 +819,22 @@ export async function enrichSnapshotWithSubscriptionCreds(
         providers[existing] = { ...providers[existing], enabled: false }
       continue
     }
-    const headers = new Map(
-      (prev?.transport?.staticHeaders ?? []).map(([name, value]) => [name.toLowerCase(), value])
-    )
-    for (const [name, value] of Object.entries(cred.headers ?? {})) {
-      if (!name.toLowerCase().startsWith("x-cognia-")) headers.set(name.toLowerCase(), value)
-    }
+    const staticHeaders = accountStaticHeaders(cred, prev)
     const transport =
-      headers.size > 0
+      staticHeaders.length > 0
         ? {
             ...protocolAuth(cred.protocol ?? prev?.protocol ?? "openai"),
             ...(cred.protocol && cred.protocol !== prev?.protocol ? {} : prev?.transport),
-            staticHeaders: [...headers.entries()],
+            staticHeaders,
           }
-        : prev?.transport
+        : prev?.transport && { ...prev.transport, staticHeaders: undefined }
     if (existing !== undefined) {
       providers[existing] = {
         ...providers[existing],
         apiKey: cred.apiKey,
         ...(cred.protocol ? { protocol: cred.protocol } : {}),
         ...(cred.apiFlavor ? { apiFlavor: cred.apiFlavor } : {}),
-        baseUrl: cred.baseURL || providers[existing].baseUrl,
+        baseUrl: cred.baseURL,
         enabled: true,
         ...(transport ? { transport } : {}),
       }
@@ -726,6 +864,8 @@ export interface SubscriptionPoolSource {
   rotationEnabled: boolean
   manualCredential?: boolean
   plan?: string
+  /** The provider's own address, which its `transport` headers were entered for. */
+  baseUrl?: string
   transport?: GatewayTransportSnapshot
 }
 
@@ -828,11 +968,7 @@ export async function enrichSnapshotWithSubscriptionPools(
           : null
       const protocol = credential.protocol ?? previous.protocol
       if (!["openai", "responses", "anthropic", "google", "gemini"].includes(protocol)) continue
-      const headers = new Map(
-        (source.transport?.staticHeaders ?? []).map(([name, value]) => [name.toLowerCase(), value])
-      )
-      for (const [name, value] of Object.entries(credential.headers ?? {}))
-        if (!name.toLowerCase().startsWith("x-cognia-")) headers.set(name.toLowerCase(), value)
+      const staticHeaders = accountStaticHeaders(credential, source)
       accounts.push({
         accountId: summary.id,
         apiKey: credential.apiKey,
@@ -842,7 +978,7 @@ export async function enrichSnapshotWithSubscriptionPools(
         transport: {
           ...protocolAuth(protocol),
           ...source.transport,
-          ...(headers.size ? { staticHeaders: [...headers.entries()] } : {}),
+          staticHeaders: staticHeaders.length ? staticHeaders : undefined,
         },
         ...(summary.expiresAtMs > 0 ? { expiresAtMs: summary.expiresAtMs } : {}),
         lastUsedAtMs: Number.isFinite(summary.lastUsedAtMs) ? Math.max(0, summary.lastUsedAtMs) : 0,
@@ -938,18 +1074,17 @@ export async function buildEnrichedGatewaySnapshot(
         ),
     ].map((provider) => {
       const definition = definitions.find((entry) => entry.id === provider.id)
+      const row = settingsRow(settings, provider.id)
       const models = [
         ...new Set([
-          ...provider.models,
-          ...(getAllProviders()[provider.id]?.models?.map((model) => model.id) ?? []),
-          ...(definition?.models ?? []),
-          ...(settings.providerSettings?.[provider.id]?.discoveredModels?.map(
-            (model) => model.id
-          ) ?? []),
+          ...offeredModelIds(provider.id, row),
+          // The plan's own list, unless the user chose from it.
+          ...(isModelSetRestricted(row) ? [] : (definition?.models ?? [])),
         ]),
       ]
       return {
         ...provider,
+        billing: billingOf(settings, provider.id),
         models,
         modelMetadata: models.map((model) => snapshotModelMetadata(settings, provider.id, model)),
       }
@@ -970,6 +1105,7 @@ export async function buildEnrichedGatewaySnapshot(
         rotationEnabled: options.subscriptionRotationProviderIds?.includes(providerId) ?? false,
         selectedAccountId: settings.defaultAccountIds?.[vaultProviderId],
         manualCredential: !!baseProvider?.apiKey,
+        baseUrl: baseProvider?.baseUrl,
         transport: baseProvider?.transport,
         ...(providerId === "opencode-go"
           ? { plan: "go" }

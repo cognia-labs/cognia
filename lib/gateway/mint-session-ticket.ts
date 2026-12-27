@@ -28,9 +28,9 @@ import {
   gatewayGetStatus,
   gatewayGetConfig,
   gatewayMintRouteTicket,
+  gatewayPrepareLocalTask,
   gatewayPushSnapshot,
-  gatewayRevokeRouteTicket,
-  gatewayStart,
+  gatewayReleaseLocalTask,
 } from "@/lib/tauri/gateway"
 import type { GatewayRoutingSnapshot, GatewayModelMetadata } from "@/types/gateway"
 
@@ -40,6 +40,11 @@ export interface MintSessionTicketInput {
   executionFingerprint: string
   /** The model the turn will ask for — decides which candidates are frozen. */
   model: string
+  /**
+   * The provider the turn was planned on. Only that pair is frozen then; without
+   * it the ticket may use every provider that lists the model.
+   */
+  providerId?: string
   routePolicy: string
 }
 
@@ -51,41 +56,66 @@ export interface MintedSessionTicket {
   secret: string
 }
 
+/** Whether the published data policy lets Cognia choose this provider itself. */
+function mayChoose(
+  { routingPolicy }: GatewayRoutingSnapshot,
+  provider: GatewayRoutingSnapshot["providers"][number]
+): boolean {
+  const policy = routingPolicy?.dataPolicy
+  if (!policy) return true
+  if (policy.excludedProviderIds?.includes(provider.id)) return false
+  if (policy.allowedProviderIds && !policy.allowedProviderIds.includes(provider.id)) return false
+  return policy.locality !== "local-only" || provider.locality === "local"
+}
+
 /**
- * Candidates the gateway can actually serve for `model`, ordered.
+ * Candidates the gateway can actually serve for `model`, ordered. TypeScript
+ * twin of `candidates_for_model` in `route_planner.rs`.
  *
  * Mint rejects any candidate the current snapshot cannot serve
  * (`TicketError::UnknownCandidate`), so this resolves against the same
  * snapshot the provider publishes rather than guessing. An alias contributes
- * its ordered entries; a bare / `provider:model` id falls back to whichever
- * enabled providers list it.
+ * its available entries in order and a bare id whichever enabled providers list
+ * it, both within the data policy. `provider:model` and an explicit `providerId` are the
+ * caller's own choice, which the policy does not bind.
  */
 export function candidatesForModel(
   snapshot: GatewayRoutingSnapshot,
-  model: string
+  model: string,
+  providerId?: string
 ): Array<{ deploymentId: string; modelId: string }> {
-  const deploymentFor = (providerId: string): string | undefined =>
-    snapshot.providers.find((provider) => provider.id === providerId)?.deploymentId ?? providerId
+  const enabled = snapshot.providers.filter((provider) => provider.enabled)
+  const candidate = (provider: (typeof enabled)[number], modelId: string) => ({
+    deploymentId: provider.deploymentId ?? provider.id,
+    modelId,
+  })
+  const named = (id: string, modelId: string) =>
+    enabled
+      .filter((provider) => provider.id === id && provider.models.includes(modelId))
+      .map((provider) => candidate(provider, modelId))
+  if (providerId) return named(providerId, model)
 
-  const alias = snapshot.aliases.find((entry) => entry.alias === model)
+  const alias = snapshot.aliases.find((entry) => entry.alias.toLowerCase() === model.toLowerCase())
   if (alias) {
     return alias.entries.flatMap((entry) => {
-      const deploymentId = deploymentFor(entry.providerId)
-      return deploymentId ? [{ deploymentId, modelId: entry.modelId }] : []
+      if (entry.available === false) return []
+      const provider = enabled.find(({ id }) => id === entry.providerId)
+      return provider && mayChoose(snapshot, provider) ? [candidate(provider, entry.modelId)] : []
     })
   }
 
-  // Match the longest registered prefix: plugin provider ids themselves
-  // contain colons, and a model id may contain them too.
-  const pinned = snapshot.providers
-    .filter((provider) => model.startsWith(`${provider.id}:`))
-    .sort((a, b) => b.id.length - a.id.length)[0]
-  const bareModel = pinned ? model.slice(pinned.id.length + 1) : model
-  return snapshot.providers.flatMap((provider) => {
-    if (!provider.enabled || (pinned && provider.id !== pinned.id)) return []
-    if (!provider.models.includes(bareModel)) return []
-    return [{ deploymentId: provider.deploymentId ?? provider.id, modelId: bareModel }]
-  })
+  // Provider ids and model ids may both contain a colon: a model listed under
+  // the whole name comes first, then the longest provider id it starts with.
+  const listing = enabled.filter((provider) => provider.models.includes(model))
+  if (listing.length === 0) {
+    const pinned = snapshot.providers
+      .filter(({ id }) => model.startsWith(`${id}:`) && model.length > id.length + 1)
+      .sort((a, b) => b.id.length - a.id.length)[0]
+    return pinned ? named(pinned.id, model.slice(pinned.id.length + 1)) : []
+  }
+  return listing
+    .filter((provider) => mayChoose(snapshot, provider))
+    .map((provider) => candidate(provider, model))
 }
 
 /** `loopback` binds 127.0.0.1; `lan` still answers there, so both dial local. */
@@ -116,19 +146,9 @@ export async function mintSessionRouteTicket(
     if (!live) return undefined
 
     const profileMeta = await loadSnapshotProfileMeta().catch(() => undefined)
-    const snapshot = buildGatewaySnapshot(
-      {
-        defaultProvider: live.defaultProvider,
-        providerSettings: live.providerSettings,
-        customProviders: live.customProviders,
-        modelMappings: live.modelMappings,
-        routingConfig: live.routingConfig,
-      },
-      Date.now(),
-      profileMeta
-    )
+    const snapshot = buildGatewaySnapshot(live, Date.now(), profileMeta)
 
-    const candidates = candidatesForModel(snapshot, input.model)
+    const candidates = candidatesForModel(snapshot, input.model, input.providerId)
     if (candidates.length === 0) return undefined
 
     const minted = await gatewayMintRouteTicket({
@@ -236,6 +256,7 @@ export async function prepareExternalAgentGatewayRoute(
     modelMetadataById: Record<string, GatewayModelMetadata>
     ownerAccountId: string | null
     binding: { providerId: string; modelId: string; accountId: string | null }
+    leaseHandle?: string
     revoke?: () => Promise<void>
     signal?: AbortSignal
     assertCurrent?: () => void
@@ -325,23 +346,11 @@ export async function prepareExternalAgentGatewayRoute(
         throw new Error("Cognia account or model settings changed while preparing the task")
     }
     assertCurrent()
-    let status = remoteScope ? undefined : await gatewayGetStatus()
+    const status = remoteScope ? undefined : await gatewayGetStatus()
     if (status?.accountRequired && (!ownerAccountId || status.ownerAccountId !== ownerAccountId))
       throw new Error("Unlock the Cognia account before starting the gateway task")
     const accountGeneration = status?.accountGeneration
-    if (!remoteScope && !status?.running) {
-      await gatewayStart()
-      status = await gatewayGetStatus()
-    }
     assertCurrent()
-    if (!remoteScope && (!status?.running || status.boundPort === null))
-      throw new Error("The Cognia gateway listener is unavailable")
-    if (
-      !remoteScope &&
-      (status?.accountGeneration !== accountGeneration ||
-        (status?.accountRequired && status.ownerAccountId !== ownerAccountId))
-    )
-      throw new Error("Cognia account changed while starting the gateway")
     const profileMeta = await publisher.loadSnapshotProfileMeta()
     const snapshot = await publisher.buildEnrichedGatewaySnapshot(settings, Date.now(), profileMeta)
     assertCurrent()
@@ -666,8 +675,15 @@ export async function prepareExternalAgentGatewayRoute(
     assertCurrent()
     if (!pushed?.accepted)
       throw new Error("The Cognia gateway rejected the current provider snapshot")
-    const minted = await gatewayMintRouteTicket(
-      {
+    const requestId =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `local-task-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+    const prepared = await gatewayPrepareLocalTask({
+      requestId,
+      expectedOwnerAccountId: ownerAccountId ?? null,
+      ...(accountGeneration !== undefined ? { expectedAccountGeneration: accountGeneration } : {}),
+      mint: {
         sessionId: input.sessionId,
         executionFingerprint: contentDigest({
           executionFingerprint: input.executionFingerprint,
@@ -700,22 +716,25 @@ export async function prepareExternalAgentGatewayRoute(
         ],
         ...(input.budget ? { budget: input.budget } : {}),
       },
-      { required: true }
-    )
+    })
+    const releaseLease = async () => {
+      await gatewayReleaseLocalTask({
+        leaseHandle: prepared.leaseHandle,
+        expectedAccountGeneration: prepared.accountGeneration,
+      })
+    }
     try {
       assertCurrent()
-      const after = await gatewayGetStatus()
-      if (
-        after.accountGeneration !== accountGeneration ||
-        !after.running ||
-        after.boundPort !== status!.boundPort
-      )
+      if (accountGeneration !== undefined && prepared.accountGeneration !== accountGeneration) {
         throw new Error("Cognia gateway ownership changed while preparing the task")
+      }
       assertCurrent()
       return {
-        endpoint: endpointFor(status!.boundPort!),
-        ticketId: minted.ticket.ticketId,
-        secret: minted.secret,
+        endpoint: endpointFor(prepared.boundPort),
+        ticketId: prepared.ticketId,
+        secret: prepared.secret,
+        leaseHandle: prepared.leaseHandle,
+        revoke: releaseLease,
         model: input.modelId,
         modelMetadata,
         modelMetadataById,
@@ -727,7 +746,7 @@ export async function prepareExternalAgentGatewayRoute(
         },
       }
     } catch (error) {
-      await gatewayRevokeRouteTicket(minted.ticket.ticketId)
+      await releaseLease().catch(() => {})
       throw error
     }
   } finally {

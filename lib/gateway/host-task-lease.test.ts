@@ -1,3 +1,4 @@
+import type { GatewayModelMetadata } from "@cognia/agent-contracts/gateway-task"
 import { buildLocalHostFeatureManifest } from "@/lib/platform/host-feature-manifest"
 const mockCall = jest.fn()
 jest.mock("@/lib/tauri", () => ({
@@ -53,23 +54,26 @@ describe("acquireHostTaskLease", () => {
 
   it("negotiates plan support, forwards the plan and returns each model's own metadata", async () => {
     const modelPlan = { additionalModels: ["child"], modelBindings: { haiku: "child" } }
+    const child = {
+      id: "child",
+      supportsReasoning: true,
+      contextLength: 32000,
+      supportsDecisions: false,
+      supportedEndpoints: ["/v1/chat/completions"],
+    } satisfies GatewayModelMetadata
     mockCall
       .mockResolvedValueOnce(buildLocalHostFeatureManifest({ platform: "headless" }))
       .mockResolvedValueOnce(
         prepared({
           modelMetadataById: {
             "stub-model": { id: "stub-model", contextLength: 64000 },
-            child: { id: "child", supportsReasoning: true, contextLength: 32000 },
+            child: { ...child, pricing: { promptPer1M: 1 } },
           },
         })
       )
     const lease = await acquireHostTaskLease({ ...input, modelPlan })
     expect(mockCall.mock.calls[1][1].request.modelPlan).toEqual(modelPlan)
-    expect(lease.modelMetadataById.child).toEqual({
-      id: "child",
-      supportsReasoning: true,
-      contextLength: 32000,
-    })
+    expect(lease.modelMetadataById.child).toStrictEqual(child)
     mockCall.mockResolvedValue(true)
     await lease.revoke()
   })
@@ -191,6 +195,24 @@ describe("acquireHostTaskLease", () => {
 })
 
 describe("hostTaskModelMetadata", () => {
+  it("retains decision support and the advertised endpoint list within the snapshot limit", () => {
+    for (const supportedEndpoints of [[], Array(32).fill("/api/v1/systemone")]) {
+      const model = { id: "m", supportsDecisions: true, supportedEndpoints }
+      expect(hostTaskModelMetadata("m", model)).toStrictEqual(model)
+    }
+  })
+
+  it.each([
+    { supportedEndpoints: "/api/v1/systemone" },
+    { supportedEndpoints: ["/v1/chat/completions", 123] },
+    { supportedEndpoints: ["  "] },
+    { supportedEndpoints: Array(33).fill("/api/v1/systemone") },
+  ])("drops invalid endpoint lists and decision flags", ({ supportedEndpoints }) => {
+    expect(
+      hostTaskModelMetadata("m", { id: "m", supportsDecisions: "true", supportedEndpoints })
+    ).toStrictEqual({ id: "m" })
+  })
+
   it("copies known facts by name and drops anything else", () => {
     expect(
       hostTaskModelMetadata("m", {

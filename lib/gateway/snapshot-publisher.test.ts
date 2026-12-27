@@ -1,16 +1,44 @@
 import {
+  buildEnrichedGatewaySnapshot,
   buildGatewaySnapshot,
   enrichSnapshotWithSubscriptionCreds,
   enrichSnapshotWithSubscriptionPools,
   gatewayModelMetadata,
   loadSnapshotProfileMeta,
+  type SnapshotProfileMeta,
   type SnapshotSettingsSlice,
 } from "./snapshot-publisher"
 import type { GatewayRoutingSnapshot } from "@/types/gateway"
-import type { ModelMapping } from "@cognia/provider-types/model-mapping"
+import {
+  DEFAULT_ROUTING_CONFIG,
+  type ModelMapping,
+  type RoutingConfig,
+} from "@cognia/provider-types/model-mapping"
+import {
+  EMPTY_PROVIDER_HEALTH_METRICS,
+  type ProviderHealthMetrics,
+} from "@cognia/provider-types/health-metrics"
+import type { CustomProviderSettings, UserProviderSettings } from "@cognia/provider-types/provider"
 import type { AccountSummary } from "@cognia/plugin-contract/types/subscription/index"
+import {
+  resetProviderRoutingRuntimeAdaptersForTesting,
+  setProviderRoutingRuntimeAdapters,
+} from "@cognia/provider-routing/runtime-adapters"
+import type { AppSettings } from "@cognia/agent-config-types"
 import * as profiles from "@/lib/db/provider-profiles"
+import {
+  registerPluginSubscriptionProvider,
+  unregisterSubscriptionProvidersByPlugin,
+} from "@/lib/subscription/core/provider-registry"
 
+let mockAccounts: Record<string, boolean> = {}
+jest.mock("@/lib/ai/provider-availability", () => {
+  const actual = jest.requireActual("@/lib/ai/provider-availability")
+  return {
+    ...actual,
+    getProviderSignIns: () => ({ ...actual.getProviderSignIns(), accounts: mockAccounts }),
+  }
+})
 jest.mock("@/lib/db/provider-profiles", () => ({
   getProfileMeta: jest.fn(),
   listDeploymentProfiles: jest.fn(),
@@ -84,6 +112,7 @@ describe("subscription account snapshot projection", () => {
           providerId: "codex",
           vaultProviderId: "codex",
           rotationEnabled: true,
+          baseUrl: "https://two.invalid/v1",
           transport: { authScheme: "bearer", staticHeaders: [["x-tenant", "tenant"]] },
         },
       ],
@@ -135,6 +164,12 @@ describe("subscription account snapshot projection", () => {
         ],
       },
       quotaObservedAtMs: 9500,
+    })
+    // The provider's headers belong to its own address, which only "two" shares.
+    expect(pool.accounts[0]).toMatchObject({
+      apiKey: "key-one",
+      baseUrl: "https://one.invalid/v1",
+      transport: { staticHeaders: [["chatgpt-account-id", "one"]] },
     })
     expect(pool.accounts[0].windows).toEqual([
       { id: "session", usedPct: 100, resetAtMs: 20_000 },
@@ -229,67 +264,6 @@ const mapping = (
 })
 
 describe("buildGatewaySnapshot", () => {
-  it("projects remote deployment overrides and a named alias outside the auto tiers", () => {
-    const snapshot = buildGatewaySnapshot(
-      {
-        modelMappings: [mapping("custom", [{ providerId: "openai", modelId: "gpt-4o" }])],
-        routingConfig: { strategy: "my-plugin" },
-      },
-      1,
-      {
-        profileVersion: 2,
-        byLegacyId: {
-          openai: {
-            deploymentId: "remote",
-            region: "eu",
-            enabled: false,
-            models: { "gpt-4o": { tools: false, contextTokens: 4096 } },
-          },
-        },
-      }
-    )
-    expect(snapshot.aliases[0].entries[0]).toMatchObject({
-      locality: "remote",
-      available: false,
-      capabilities: { tools: false, contextTokens: 4096 },
-    })
-    expect(snapshot.routingPolicy?.auto).toMatchObject({
-      candidateAliases: ["custom"],
-      strategy: "reliability",
-      strategyUnavailable: "my-plugin",
-    })
-  })
-  it("publishes constraint counters and circuit-breaker policy with local deployments", () => {
-    const snapshot = buildGatewaySnapshot(
-      {
-        modelMappings: [
-          mapping("fast", [
-            { providerId: "openai", modelId: "gpt-4o", conditions: { maxLatencyMs: 1000 } },
-          ]),
-        ],
-        routingConfig: {
-          providerConstraints: [{ providerId: "openai", enabled: true }],
-          circuitBreaker: { enabled: true },
-        },
-      } as SnapshotSettingsSlice,
-      1,
-      {
-        profileVersion: 1,
-        byLegacyId: {
-          openai: { deploymentId: "local", enabled: true, region: "local", models: {} },
-        },
-      }
-    )
-    expect(snapshot.aliases[0].entries[0]).toMatchObject({ locality: "local", available: true })
-    expect(snapshot.routingPolicy?.providerConstraints?.[0]).toMatchObject({
-      providerId: "openai",
-      currentRequestsPerMinute: 0,
-      currentTokensPerMinute: 0,
-      currentDailyCost: 0,
-      circuitOpen: false,
-    })
-    expect(snapshot.routingPolicy?.circuitBreaker).toEqual({ enabled: true })
-  })
   it("stamps the injected timestamp", () => {
     expect(buildGatewaySnapshot({}, 999).generatedAtMs).toBe(999)
   })
@@ -363,7 +337,6 @@ describe("buildGatewaySnapshot", () => {
       byLegacyId: {
         openai: {
           deploymentId: "openai",
-          models: {},
           transport: {
             authScheme: "bearer",
             staticHeaders: [["x-tenant", "t1"]],
@@ -398,12 +371,10 @@ describe("buildGatewaySnapshot", () => {
       byLegacyId: {
         google: {
           deploymentId: "google",
-          models: {},
           transport: { authScheme: "bearer", staticHeaders: [["x-tenant", "t1"]] },
         },
         openai: {
           deploymentId: "openai",
-          models: {},
           transport: { authScheme: "custom-header", authHeaderName: "x-goog-api-key" },
         },
       },
@@ -427,6 +398,16 @@ describe("buildGatewaySnapshot", () => {
     const snap = buildGatewaySnapshot(slice, 1)
     const openai = snap.providers.find((p) => p.id === "openai")
     expect(openai).toMatchObject({ protocol: "openai", apiKey: "sk-o", enabled: true })
+  })
+
+  it("publishes an alias stored without a switch, which is on in the app too", () => {
+    const { enabled: _enabled, ...unswitched } = mapping("fast", [
+      { providerId: "ghost", modelId: "m" },
+    ])
+    const slice = { modelMappings: [unswitched] } as unknown as SnapshotSettingsSlice
+    const snap = buildGatewaySnapshot(slice, 1)
+    expect(snap.aliases.map(({ alias }) => alias)).toEqual(["fast"])
+    expect(snap.providers.map(({ id }) => id)).toContain("ghost")
   })
 
   it("emits an unresolved provider as enabled:false (UI can still see it)", () => {
@@ -463,6 +444,23 @@ describe("buildGatewaySnapshot", () => {
     expect(acme?.models).toEqual(["acme-1", "acme-2"])
   })
 
+  it("carries a model the user added to a built-in provider by its id", () => {
+    const slice = {
+      providerSettings: {
+        openai: {
+          providerId: "openai",
+          enabled: true,
+          apiKey: "sk-o",
+          defaultModel: "",
+          customModels: ["my-deployment"],
+        },
+      },
+    } as unknown as SnapshotSettingsSlice
+    const models = buildGatewaySnapshot(slice, 1).providers.find((p) => p.id === "openai")?.models
+    expect(models).toContain("my-deployment")
+    expect(models!.length).toBeGreaterThan(5)
+  })
+
   it("publishes only enabled aliases, preserving entry order", () => {
     const slice: SnapshotSettingsSlice = {
       modelMappings: [
@@ -489,6 +487,7 @@ describe("buildGatewaySnapshot", () => {
       {
         modelMappings: [weighted],
         routingConfig: {
+          ...DEFAULT_ROUTING_CONFIG,
           strategy: "least-busy",
           maxFallbackAttempts: 4,
         },
@@ -508,48 +507,6 @@ describe("buildGatewaySnapshot", () => {
         { providerId: "groq", modelId: "llama", weight: 3 },
         { providerId: "openai", modelId: "gpt-4o-mini", weight: 1 },
       ],
-    })
-  })
-
-  it("projects deployment availability and capabilities into routing entries", () => {
-    const snap = buildGatewaySnapshot(
-      { modelMappings: [mapping("vision", [{ providerId: "openai", modelId: "gpt-v" }])] },
-      7,
-      {
-        profileVersion: 7,
-        byLegacyId: {
-          openai: {
-            deploymentId: "deployment-openai",
-            enabled: true,
-            region: "local",
-            models: {
-              "gpt-v": { tools: true, vision: true, streaming: true, contextTokens: 128_000 },
-            },
-          },
-        },
-      }
-    )
-
-    expect(snap.aliases[0].entries[0]).toMatchObject({
-      deploymentId: "deployment-openai",
-      available: true,
-      locality: "local",
-      capabilities: { tools: true, vision: true, streaming: true, contextTokens: 128_000 },
-    })
-  })
-
-  it("degrades unsupported strategies explicitly to reliability", () => {
-    const snap = buildGatewaySnapshot(
-      {
-        modelMappings: [mapping("fast", [{ providerId: "groq", modelId: "llama" }])],
-        routingConfig: { strategy: "plugin:private-selector" },
-      },
-      9
-    )
-
-    expect(snap.routingPolicy?.auto).toMatchObject({
-      strategy: "reliability",
-      strategyUnavailable: "plugin:private-selector",
     })
   })
 
@@ -628,7 +585,7 @@ describe("loadSnapshotProfileMeta", () => {
     await expect(loadSnapshotProfileMeta()).resolves.toBeUndefined()
   })
 
-  it("projects account-owned model overrides and transport headers without credentials", async () => {
+  it("projects the deployment switch and transport headers without credentials", async () => {
     jest
       .mocked(profiles.getProfileMeta)
       .mockResolvedValue({ profileVersion: 7 } as Awaited<
@@ -639,27 +596,12 @@ describe("loadSnapshotProfileMeta", () => {
         id: "deployment",
         legacyProviderId: "opencode",
         enabled: false,
-        region: "local",
         transportProfileRef: "relay",
-        models: [
-          {
-            id: "m",
-            userOverride: {
-              capabilities: {
-                tools: false,
-                attachments: true,
-                structuredOutput: true,
-                streaming: false,
-              },
-              limits: { context: 8192 },
-            },
-          },
-          { id: "plain" },
-        ],
+        models: [],
       },
       { id: "unmapped", enabled: true, transportProfileRef: "missing", models: [] },
       { id: "simple", enabled: true, transportProfileRef: "bearer", models: [] },
-    ] as Awaited<ReturnType<typeof profiles.listDeploymentProfiles>>)
+    ] as unknown as Awaited<ReturnType<typeof profiles.listDeploymentProfiles>>)
     jest.mocked(profiles.listTransportProfiles).mockResolvedValue([
       {
         id: "relay",
@@ -676,17 +618,6 @@ describe("loadSnapshotProfileMeta", () => {
         opencode: {
           deploymentId: "deployment",
           enabled: false,
-          region: "local",
-          models: {
-            m: {
-              tools: false,
-              vision: true,
-              structuredOutput: true,
-              streaming: false,
-              contextTokens: 8192,
-            },
-            plain: {},
-          },
           transport: {
             authScheme: "custom-header",
             authHeaderName: "x-token",
@@ -709,21 +640,30 @@ describe("enrichSnapshotWithSubscriptionCreds", () => {
     generatedAtMs: 1,
   })
 
-  it("keeps the configured relay when the vault has no endpoint override", async () => {
+  it("leaves the row's headers behind when an account is served from another address", async () => {
     const result = await enrichSnapshotWithSubscriptionCreds(
       snap([
         {
-          id: "opencode",
+          id: "commandcode",
           protocol: "openai",
-          baseUrl: "https://configured.test/v1",
+          baseUrl: "https://gateway.corp.test/v1",
           enabled: false,
           models: [],
+          transport: {
+            authScheme: "bearer",
+            staticHeaders: [["x-gateway-token", "FAKE-CORP-TOKEN"]],
+          },
         },
       ]),
-      ["opencode"],
-      async () => ({ apiKey: "vault-key", baseURL: "" })
+      ["commandcode"],
+      async () => ({ apiKey: "FAKE-ACCOUNT", baseURL: "https://api.commandcode.ai/provider/v1" })
     )
-    expect(result.providers[0].baseUrl).toBe("https://configured.test/v1")
+    expect(result.providers[0]).toMatchObject({
+      apiKey: "FAKE-ACCOUNT",
+      baseUrl: "https://api.commandcode.ai/provider/v1",
+      transport: { authScheme: "bearer" },
+    })
+    expect(JSON.stringify(result)).not.toContain("FAKE-CORP-TOKEN")
   })
 
   it("preserves an explicit provider disable when a vault credential exists", async () => {
@@ -731,7 +671,7 @@ describe("enrichSnapshotWithSubscriptionCreds", () => {
       {
         providerSettings: {
           opencode: { providerId: "opencode", enabled: false, apiKey: "" },
-        } as SnapshotSettingsSlice["providerSettings"],
+        } as unknown as SnapshotSettingsSlice["providerSettings"],
       },
       1
     )
@@ -740,7 +680,8 @@ describe("enrichSnapshotWithSubscriptionCreds", () => {
       .mockResolvedValue({ apiKey: "vault-key", baseURL: "https://relay.test/v1" })
     const result = await enrichSnapshotWithSubscriptionCreds(base, ["opencode"], resolve)
     expect(result.providers.find((p) => p.id === "opencode")?.enabled).toBe(false)
-    expect(resolve).not.toHaveBeenCalled()
+    // Anthropic is on without a settings row and is still asked for.
+    expect(resolve).not.toHaveBeenCalledWith("opencode")
   })
 
   it("preserves a disabled deployment profile when enriching credentials", async () => {
@@ -748,12 +689,12 @@ describe("enrichSnapshotWithSubscriptionCreds", () => {
       {
         providerSettings: {
           opencode: { providerId: "opencode", enabled: true, apiKey: "" },
-        } as SnapshotSettingsSlice["providerSettings"],
+        } as unknown as SnapshotSettingsSlice["providerSettings"],
       },
       1,
       {
         profileVersion: 1,
-        byLegacyId: { opencode: { deploymentId: "d", enabled: false, models: {} } },
+        byLegacyId: { opencode: { deploymentId: "d", enabled: false } },
       }
     )
     const result = await enrichSnapshotWithSubscriptionCreds(base, ["opencode"], async () => ({
@@ -769,7 +710,7 @@ describe("enrichSnapshotWithSubscriptionCreds", () => {
         {
           id: "opencode",
           protocol: "openai",
-          baseUrl: "",
+          baseUrl: "https://relay.test/v1",
           enabled: false,
           models: [],
           transport: {
@@ -881,6 +822,63 @@ it("enriches a configured generic subscription with its declared protocol", asyn
     enabled: true,
   })
 })
+describe("what a provider's requests are paid with", () => {
+  afterEach(() => unregisterSubscriptionProvidersByPlugin("example"))
+
+  it("is published for configured providers and for a plan without a settings row", async () => {
+    const plan = (id: string) =>
+      registerPluginSubscriptionProvider(
+        {
+          id,
+          name: id,
+          baseUrl: "https://example.com/v1",
+          protocol: "openai",
+          models: ["test-model"],
+          billingMode: "subscription",
+        },
+        "example"
+      )
+    const configured = plan("configured")
+    const signedInOnly = plan("signed-in-only")
+    const { providers } = await buildEnrichedGatewaySnapshot(
+      {
+        providerSettings: {
+          openai: { providerId: "openai", enabled: true, apiKey: "not-a-key" },
+          groq: { providerId: "groq", enabled: true },
+          [configured]: { providerId: configured, enabled: true },
+        },
+      } as unknown as AppSettings,
+      1,
+      undefined,
+      { subscriptionRotationProviderIds: [signedInOnly] }
+    )
+    const billing = Object.fromEntries(providers.map((entry) => [entry.id, entry.billing]))
+    expect(billing).toMatchObject({
+      openai: "metered",
+      groq: "metered",
+      [configured]: "subscription",
+      [signedInOnly]: "subscription",
+    })
+  })
+
+  it("is the plan for a ChatGPT sign-in, and the key when one is saved", () => {
+    const billingOf = (row: object) =>
+      buildGatewaySnapshot(
+        {
+          providerSettings: {
+            codex: { providerId: "codex", enabled: true, defaultModel: "m", ...row },
+          },
+        },
+        1
+      ).providers.find(({ id }) => id === "codex")?.billing
+    expect(billingOf({})).toBe("metered")
+    mockAccounts = { codex: true }
+    expect(billingOf({})).toBe("subscription")
+    expect(billingOf({ apiKey: "not-a-key" })).toBe("metered")
+    mockAccounts = {}
+  })
+})
+
 it("does not leave a managed subscription enabled when its vault is unavailable", async () => {
   const snapshot = {
     providers: [
@@ -1067,5 +1065,349 @@ it("projects supportedEndpoints and supportsDecisions into gateway model metadat
     supportedEndpoints: ["/api/v1/systemone"],
     supportsStreaming: false,
     supportsVision: true,
+  })
+})
+
+const customProvider = (id: string, fields: Partial<CustomProviderSettings> = {}) =>
+  ({
+    id,
+    providerId: id,
+    isCustom: true,
+    customName: id,
+    apiProtocol: "openai",
+    baseURL: `https://${id}.example.test/v1`,
+    apiKey: `key-${id}`,
+    enabled: true,
+    customModels: ["m"],
+    ...fields,
+  }) as CustomProviderSettings
+
+const builtIn = (id: string, fields: Partial<UserProviderSettings> = {}) => ({
+  [id]: { providerId: id, apiKey: `key-${id}`, enabled: true, ...fields } as UserProviderSettings,
+})
+
+const routing = (fields: Partial<RoutingConfig>): RoutingConfig => ({
+  ...DEFAULT_ROUTING_CONFIG,
+  ...fields,
+})
+
+const health = (fields: Partial<ProviderHealthMetrics>): ProviderHealthMetrics => ({
+  ...EMPTY_PROVIDER_HEALTH_METRICS,
+  providerId: "p",
+  ...fields,
+})
+
+describe("where a published key is sent", () => {
+  const baseUrl = (slice: SnapshotSettingsSlice, id: string) =>
+    buildGatewaySnapshot(slice, 1).providers.find((provider) => provider.id === id)?.baseUrl
+
+  it.each([
+    ["openai", "https://api.openai.com/v1"],
+    ["anthropic", "https://api.anthropic.com/v1"],
+    ["google", "https://generativelanguage.googleapis.com/v1beta"],
+    ["mistral", "https://api.mistral.ai/v1"],
+  ])("uses the official address of %s when only a key is entered", (id, url) => {
+    expect(baseUrl({ providerSettings: builtIn(id) }, id)).toBe(url)
+  })
+
+  it("keeps the address the user entered", () => {
+    const providerSettings = builtIn("openai", { baseURL: "https://relay.example.test/v1" })
+    expect(baseUrl({ providerSettings }, "openai")).toBe("https://relay.example.test/v1")
+  })
+
+  it.each(["openai", "anthropic", "google"] as const)(
+    "never sends the key of a custom %s-protocol provider to the vendor",
+    (apiProtocol) => {
+      const customProviders = [customProvider("relay", { apiProtocol, baseURL: "" })]
+      expect(baseUrl({ customProviders }, "relay") ?? "").toBe("")
+    }
+  )
+})
+
+describe("models a provider is published with", () => {
+  const models = (row: Partial<UserProviderSettings>) =>
+    buildGatewaySnapshot({ providerSettings: builtIn("openai", row) }, 1).providers.find(
+      (provider) => provider.id === "openai"
+    )?.models
+
+  it("is exactly the set the user turned on", () => {
+    expect(models({ enabledModels: ["gpt-4o"], defaultModel: "gpt-4o" })).toEqual(["gpt-4o"])
+  })
+
+  it("is empty when the user turned every model off", () => {
+    expect(models({ allModelsDisabled: true })).toEqual([])
+  })
+})
+
+describe("what an entry carries for the planner", () => {
+  afterEach(() => resetProviderRoutingRuntimeAdaptersForTesting())
+
+  const metadata = {
+    m: {
+      contextLength: 64_000,
+      maxOutputTokens: 1_000,
+      supportsVision: false,
+      supportsTools: true,
+      pricing: { promptPer1M: 2, completionPer1M: 6 },
+    },
+    free: { pricing: { promptPer1M: 0, completionPer1M: 0 } },
+  } as unknown as CustomProviderSettings["customModelMetadata"]
+
+  const entries = (slice: SnapshotSettingsSlice = {}, profile?: SnapshotProfileMeta) =>
+    buildGatewaySnapshot(
+      {
+        customProviders: [
+          customProvider("acme", {
+            customModels: ["m", "free", "plain"],
+            customModelMetadata: metadata,
+          }),
+        ],
+        modelMappings: [
+          mapping("fast", [
+            { providerId: "acme", modelId: "m" },
+            { providerId: "acme", modelId: "free" },
+            { providerId: "acme", modelId: "plain" },
+          ]),
+        ],
+        ...slice,
+      },
+      10_000,
+      profile
+    ).aliases[0].entries
+
+  it("reads the user's own model details, and says nothing about what is not declared", () => {
+    const [declared, , plain] = entries()
+    expect(declared.capabilities).toMatchObject({ tools: true, vision: false, streaming: true })
+    // The window minus the room the answer needs.
+    expect(declared.capabilities?.contextTokens).toBe(63_000)
+    expect(plain.capabilities?.tools).toBeUndefined()
+    expect(plain.capabilities?.vision).toBeUndefined()
+    // The planner takes a window it is given as known, and would refuse the pair.
+    expect(plain.capabilities?.contextTokens).toBeUndefined()
+  })
+
+  it("publishes a price of zero as a price, and no price as unknown", () => {
+    const [declared, free, plain] = entries()
+    expect(declared).toMatchObject({ pricingPer1M: 4, inputPer1M: 2, outputPer1M: 6 })
+    expect(free).toMatchObject({ pricingPer1M: 0, inputPer1M: 0, outputPer1M: 0 })
+    expect(plain.pricingPer1M).toBeUndefined()
+  })
+
+  it("has no latency or health for a provider nothing was measured on", () => {
+    expect(entries()[0].latencyMs).toBeUndefined()
+    expect(entries()[0].health).toBeUndefined()
+    setProviderRoutingRuntimeAdapters({ getHealthMetrics: () => health({}) })
+    expect(entries()[0].latencyMs).toBeUndefined()
+    expect(entries()[0].health).toEqual({
+      requests: 0,
+      successRate: 1,
+      latencyMs: undefined,
+      lastErrorAtMs: undefined,
+    })
+  })
+
+  it("prefers the health of the model over that of its provider", () => {
+    setProviderRoutingRuntimeAdapters({
+      getHealthMetrics: () => health({ totalRequests: 90, successRate: 0.9, latencyP50: 400 }),
+      getDeploymentHealth: (key) =>
+        key === "acme::m"
+          ? health({ totalRequests: 5, successRate: 0.2, latencyP95: 900, lastErrorAt: 77 })
+          : undefined,
+    })
+    const [sick, healthy] = entries()
+    expect(sick.health).toEqual({
+      requests: 5,
+      successRate: 0.2,
+      latencyMs: 900,
+      lastErrorAtMs: 77,
+    })
+    expect(healthy.health).toMatchObject({ requests: 90, successRate: 0.9 })
+  })
+
+  it("publishes an open breaker with an end, so a request can close it again", () => {
+    setProviderRoutingRuntimeAdapters({
+      getDeploymentCircuitBreakerState: (key) => (key === "acme::m" ? "open" : "closed"),
+    })
+    const routingConfig = routing({
+      circuitBreaker: { enabled: true, cooldownMs: 5_000 } as RoutingConfig["circuitBreaker"],
+    })
+    const [open, closed] = entries({ routingConfig })
+    expect(open).toMatchObject({ available: true, circuitOpenUntilMs: 15_000 })
+    expect(closed.circuitOpenUntilMs).toBeUndefined()
+  })
+
+  it("keeps a provider whose key was refused out until the key changes", () => {
+    const refused = { usageCount: 1, errorCount: 1, lastUsed: 1, refusedAt: 1 }
+    const [entry] = entries({
+      customProviders: [
+        customProvider("acme", { apiKey: "bad", apiKeyUsageStats: { bad: refused } }),
+      ],
+    })
+    expect(entry).toMatchObject({ available: true, circuitOpenUntilMs: Number.MAX_SAFE_INTEGER })
+  })
+
+  it("marks a provider that cannot be used, and one whose sign-in nobody checked as usable", () => {
+    expect(entries()[0].available).toBe(true)
+    setProviderRoutingRuntimeAdapters({ getProviderReadiness: () => "needs_setup" })
+    expect(entries()[0].available).toBe(false)
+    resetProviderRoutingRuntimeAdaptersForTesting()
+    const disabled = { deploymentId: "d", enabled: false }
+    expect(entries({}, { profileVersion: 1, byLegacyId: { acme: disabled } })[0]).toMatchObject({
+      deploymentId: "d",
+      available: false,
+    })
+  })
+
+  it("asks the breaker about the model, not about its provider", () => {
+    const asked: string[] = []
+    setProviderRoutingRuntimeAdapters({
+      getDeploymentCircuitBreakerState: (key) => {
+        asked.push(key)
+        return "closed"
+      },
+    })
+    entries()
+    expect(asked.length).toBeGreaterThan(0)
+    expect(asked.filter((key) => key.endsWith("::*"))).toEqual([])
+  })
+
+  it("marks a model the user turned off as unavailable, wherever an alias names it", () => {
+    const customProviders = [customProvider("acme", { enabledModels: ["m"], defaultModel: "m" })]
+    expect(
+      entries({ customProviders }).map(({ modelId, available }) => [modelId, available])
+    ).toEqual([
+      ["m", true],
+      ["free", false],
+      ["plain", false],
+    ])
+  })
+
+  it("marks the models the user keeps out of Auto", () => {
+    const customProviders = [
+      customProvider("acme", { customModels: ["m", "free"], autoExcludedModels: ["free"] }),
+    ]
+    expect(entries({ customProviders }).map((entry) => entry.autoExcluded)).toEqual([
+      undefined,
+      true,
+      undefined,
+    ])
+  })
+})
+
+describe("the routing policy the gateway follows", () => {
+  afterEach(() => resetProviderRoutingRuntimeAdaptersForTesting())
+
+  const customProviders = [
+    customProvider("cloud"),
+    customProvider("home", { baseURL: "http://127.0.0.1:11434/v1" }),
+  ]
+  const policyOf = (slice: SnapshotSettingsSlice, now = 1) =>
+    buildGatewaySnapshot({ customProviders, ...slice }, now).routingPolicy!
+  // Provider ids are typed as the built-in names, and a custom one is as valid.
+  const auto = (fields: object) =>
+    ({ enabled: true, ...fields }) as NonNullable<SnapshotSettingsSlice["autoRouting"]>
+
+  it("says which providers stay on this network", () => {
+    const { providers } = buildGatewaySnapshot({ customProviders }, 1)
+    const locality = Object.fromEntries(providers.map((entry) => [entry.id, entry.locality]))
+    expect(locality).toMatchObject({ cloud: "remote", home: "local" })
+  })
+
+  it("always carries the data policy, with both exclusion lists as one", () => {
+    expect(policyOf({}).dataPolicy).toEqual({ locality: "any", excludedProviderIds: [] })
+    expect(
+      policyOf({
+        autoRouting: auto({
+          excludedProviders: ["cloud", "groq"],
+          dataPolicy: {
+            locality: "local-only",
+            allowedProviderIds: ["home"],
+            excludedProviderIds: ["cloud"],
+          },
+        }),
+      }).dataPolicy
+    ).toEqual({
+      locality: "local-only",
+      allowedProviderIds: ["home"],
+      excludedProviderIds: ["cloud", "groq"],
+    })
+  })
+
+  it("carries thresholds, tiers, categories, preferences and the price ceiling", () => {
+    const strong = { providerId: "cloud", modelId: "m" }
+    const weak = { providerId: "home", modelId: "m" }
+    const policy = policyOf({
+      autoRouting: auto({
+        thresholds: { balanced: 0.2, powerful: 0.5 },
+        candidateAliases: ["smart"],
+        categoryAliases: { coding: "smart" },
+        fallbackTier: "fast",
+        preferredProviders: ["home"],
+        maxCostPerRequest: 25,
+      }),
+      difficultyRouting: { enabled: true, threshold: 0.4, strongModel: strong, weakModel: weak },
+    })
+    expect(policy.auto).toMatchObject({
+      strategy: "reliability",
+      thresholds: { balanced: 0.2, powerful: 0.5 },
+      candidateAliases: ["smart"],
+      categoryAliases: { coding: "smart" },
+      fallback: { alias: "fast" },
+      difficulty: { threshold: 0.4, strong, weak },
+    })
+    expect(policy).toMatchObject({ preferredProviders: ["home"], maxCostPerRequestUsd: 0.25 })
+  })
+
+  it("publishes a plugin's strategy by name, for the gateway to say it cannot run it", () => {
+    const strategy = "plugin:private-selector" as RoutingConfig["strategy"]
+    expect(policyOf({ routingConfig: routing({ strategy }) }).auto.strategy).toBe(strategy)
+  })
+
+  it("lists every model Auto may use once, ranked for each tier", () => {
+    const { catalog } = policyOf({
+      autoRouting: auto({}),
+      providerSettings: { anthropic: { enabled: false } as UserProviderSettings },
+    }).auto
+    expect(catalog?.entries.map((entry) => entry.providerId).sort()).toEqual(["cloud", "home"])
+    // Nobody chose these models, so the size their ids usually mean counts.
+    expect(catalog?.entries.map((entry) => entry.capabilities?.contextTokens)).toEqual([
+      120_000, 120_000,
+    ])
+    for (const tier of ["fast", "balanced", "powerful"] as const) {
+      expect([...catalog![tier]].sort()).toEqual([0, 1])
+    }
+  })
+
+  it("allows no fallback when the user turned fallback off", () => {
+    expect(policyOf({}).maxFallbackAttempts).toBe(3)
+    expect(policyOf({ routingFallbackEnabled: false }).maxFallbackAttempts).toBe(0)
+  })
+
+  it("publishes a limit with what was used and when the day starts over", () => {
+    setProviderRoutingRuntimeAdapters({
+      getRate: () => ({ rpm: 4, tpm: 900 }),
+      getTodaySpend: () => 1.5,
+    })
+    const now = new Date(2026, 5, 10, 18, 30).getTime()
+    const constraint = { providerId: "cloud", enabled: true, maxRequestsPerMinute: 10 }
+    const gone = { providerId: "removed", enabled: true, maxRequestsPerMinute: 1 }
+    const { providerConstraints } = policyOf(
+      {
+        routingConfig: routing({
+          providerConstraints: [constraint, gone] as RoutingConfig["providerConstraints"],
+        }),
+      },
+      now
+    )
+    expect(providerConstraints).toEqual([
+      expect.objectContaining({
+        providerId: "cloud",
+        maxRequestsPerMinute: 10,
+        currentRequestsPerMinute: 4,
+        currentTokensPerMinute: 900,
+        currentDailyCost: 1.5,
+        dailyCostResetsAtMs: new Date(2026, 5, 11).getTime(),
+      }),
+    ])
   })
 })

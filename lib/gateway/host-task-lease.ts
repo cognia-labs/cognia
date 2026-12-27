@@ -81,6 +81,7 @@ const METADATA_FLAGS = [
   "supportsVideo",
   "supportsStreaming",
   "supportsStructuredOutput",
+  "supportsDecisions",
 ] as const
 
 /**
@@ -101,6 +102,14 @@ export function hostTaskModelMetadata(
   for (const key of METADATA_FLAGS) {
     const value = raw[key]
     if (typeof value === "boolean") metadata[key] = value
+  }
+  const endpoints = raw.supportedEndpoints
+  if (
+    Array.isArray(endpoints) &&
+    endpoints.length <= 32 &&
+    endpoints.every((item) => typeof item === "string" && item.trim().length > 0)
+  ) {
+    metadata.supportedEndpoints = [...endpoints]
   }
   return metadata
 }

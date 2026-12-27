@@ -10,8 +10,13 @@
 
 import { RoutingNoCandidatesError } from "@cognia/provider-routing/provider-routing-engine"
 import type { ProviderRoutingEngine } from "@cognia/provider-routing/provider-routing-engine"
+import type {
+  RoutingCapabilityRequirements,
+  RoutingTaskHints,
+} from "@cognia/provider-types/auto-router"
+import { withinBilling } from "@/lib/ai/routing/attempt-policy"
+import { routingPolicy } from "@/lib/ai/routing/routing-policy"
 import type { GatewayAccountScope, GatewaySnapshotEntry } from "@/types/gateway"
-import type { RoutingDataPolicy } from "@cognia/provider-types/auto-router"
 
 export const GATEWAY_ROUTING_DEADLINE_MS = 800
 
@@ -20,6 +25,11 @@ export interface GatewayDecideRequest extends GatewayAccountScope {
   model: string
   promptText?: string | null
   estimatedInputTokens?: number | null
+  /** What the request body needs of a model, such as tools or vision. */
+  requirements?: RoutingCapabilityRequirements | null
+  taskHints?: RoutingTaskHints | null
+  /** The caller asked for this request to stay on the user's own network. */
+  localOnly?: boolean | null
   /** Gateway-derived affinity key (W1.3) — lets the routing engine's
    * session-affinity filter stick this conversation to one deployment. */
   sessionId?: string | null
@@ -31,29 +41,39 @@ export interface GatewayDecideRequest extends GatewayAccountScope {
 }
 
 /**
- * Compute the ordered candidate entries for a decide request. Returns `[]`
- * when the model isn't an alias (the gateway's snapshot resolution handles
- * `provider:model` / bare ids) or when every candidate is unavailable.
+ * Compute the ordered candidate entries for a decide request, under the routing
+ * settings a chat turn follows. Returns `[]` when the model is neither `auto` nor
+ * an alias (the gateway's snapshot resolution handles `provider:model` and bare
+ * ids) or when every candidate is unavailable.
  */
 export async function resolveGatewayDecision(
   req: GatewayDecideRequest,
   engine: ProviderRoutingEngine,
-  deadlineMs = GATEWAY_ROUTING_DEADLINE_MS,
-  dataPolicy?: RoutingDataPolicy
+  settings: Parameters<typeof routingPolicy>[0],
+  deadlineMs = GATEWAY_ROUTING_DEADLINE_MS
 ): Promise<GatewaySnapshotEntry[]> {
+  const policy = routingPolicy(settings)
   let plan
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     plan = await Promise.race([
       engine.planRoute({
         surface: "gateway",
-        selection: { kind: "alias", alias: req.model },
+        selection:
+          req.model.toLowerCase() === "auto"
+            ? { kind: "auto" }
+            : { kind: "alias", alias: req.model },
+        ...policy,
+        ...(req.localOnly
+          ? { dataPolicy: { ...policy.dataPolicy, locality: "local-only" as const } }
+          : {}),
+        ...(req.requirements ? { requirements: req.requirements } : {}),
+        ...(req.taskHints ? { taskHints: req.taskHints } : {}),
         ...(req.promptText ? { promptText: req.promptText } : {}),
         ...(req.estimatedInputTokens != null
           ? { estimatedInputTokens: req.estimatedInputTokens }
           : {}),
         ...(req.sessionId ? { sessionId: req.sessionId } : {}),
-        dataPolicy,
       }),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error("gateway-routing-deadline")), deadlineMs)
@@ -72,5 +92,8 @@ export async function resolveGatewayDecision(
   } finally {
     if (timer) clearTimeout(timer)
   }
-  return plan.orderedCandidates.map(({ providerId, modelId }) => ({ providerId, modelId }))
+  const candidates = plan.mayChangePayer
+    ? plan.orderedCandidates
+    : withinBilling(settings, plan.orderedCandidates)
+  return candidates.map(({ providerId, modelId }) => ({ providerId, modelId }))
 }

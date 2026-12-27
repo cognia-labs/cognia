@@ -19,6 +19,8 @@ jest.mock("@/lib/ai/agent/execution/feature-flags", () => ({
 const configMock = jest.fn()
 const statusMock = jest.fn()
 const mintMock = jest.fn()
+const prepareLocalTaskMock = jest.fn()
+const releaseLocalTaskMock = jest.fn()
 const pushMock = jest.fn()
 const revokeMock = jest.fn()
 const startMock = jest.fn()
@@ -26,6 +28,8 @@ jest.mock("@/lib/tauri/gateway", () => ({
   gatewayGetStatus: () => statusMock(),
   gatewayGetConfig: () => configMock(),
   gatewayStart: () => startMock(),
+  gatewayPrepareLocalTask: (req: { mint: unknown }) => prepareLocalTaskMock(req),
+  gatewayReleaseLocalTask: (...args: unknown[]) => releaseLocalTaskMock(...args),
   gatewayPushSnapshot: (...args: unknown[]) => pushMock(...args),
   gatewayRevokeRouteTicket: (...args: unknown[]) => revokeMock(...args),
   gatewayMintRouteTicket: (...args: unknown[]) => mintMock(...args),
@@ -158,6 +162,22 @@ beforeEach(() => {
   }))
   activeAccountMock.mockResolvedValue({ activeAccountId: "active-a" })
   mintMock.mockResolvedValue({ ticket: { ticketId: "tkt_1" }, secret: "sk-ticket" })
+  prepareLocalTaskMock.mockReset()
+  releaseLocalTaskMock.mockReset()
+  releaseLocalTaskMock.mockResolvedValue(true)
+  prepareLocalTaskMock.mockImplementation(
+    async (req: { mint: unknown; expectedAccountGeneration?: number }) => {
+      const legacy = await mintMock(req.mint, { required: true })
+      return {
+        ticketId: legacy.ticket.ticketId,
+        secret: legacy.secret,
+        boundPort: 49152,
+        accountGeneration: req.expectedAccountGeneration ?? 1,
+        leaseHandle: `ltl-${legacy.ticket.ticketId}`,
+        claimDeadlineMs: Date.now() + 30_000,
+      }
+    }
+  )
 })
 
 describe("candidatesForModel", () => {
@@ -190,6 +210,14 @@ describe("candidatesForModel", () => {
     ])
   })
 
+  it("puts no model the user turned off on a ticket for an alias", () => {
+    const entry = { providerId: "anthropic", modelId: "claude-opus-5" }
+    const alias = (available: boolean) =>
+      snapshot({ aliases: [{ alias: "fast", entries: [{ ...entry, available }] }] })
+    expect(candidatesForModel(alias(true), "fast")).toHaveLength(1)
+    expect(candidatesForModel(alias(false), "fast")).toEqual([])
+  })
+
   it("matches a bare model id against every enabled provider that lists it", () => {
     expect(candidatesForModel(snapshot(), "claude-opus-5")).toEqual([
       { deploymentId: "dep_anthropic", modelId: "claude-opus-5" },
@@ -201,6 +229,83 @@ describe("candidatesForModel", () => {
       { deploymentId: "dep_anthropic", modelId: "claude-opus-5" },
     ])
     expect(candidatesForModel(snapshot(), "openai:claude-opus-5")).toEqual([])
+  })
+
+  const second = {
+    id: "openai",
+    protocol: "openai",
+    baseUrl: "https://api.openai.com",
+    enabled: true,
+    models: ["claude-opus-5", "gpt-5"],
+    deploymentId: "dep_openai",
+  }
+  const governed = (
+    dataPolicy: NonNullable<GatewayRoutingSnapshot["routingPolicy"]>["dataPolicy"],
+    providers: GatewayRoutingSnapshot["providers"] = [snapshot().providers[0]!, second]
+  ) =>
+    snapshot({
+      providers,
+      aliases: [
+        {
+          alias: "Fast",
+          entries: [
+            { providerId: "anthropic", modelId: "claude-opus-5" },
+            { providerId: "openai", modelId: "gpt-5" },
+          ],
+        },
+      ],
+      routingPolicy: { dataPolicy } as GatewayRoutingSnapshot["routingPolicy"],
+    })
+
+  it("freezes only the provider the turn was planned on", () => {
+    const both = snapshot({ providers: [snapshot().providers[0]!, second] })
+    expect(candidatesForModel(both, "claude-opus-5")).toHaveLength(2)
+    expect(candidatesForModel(both, "claude-opus-5", "openai")).toEqual([
+      { deploymentId: "dep_openai", modelId: "claude-opus-5" },
+    ])
+    expect(candidatesForModel(both, "gpt-5", "anthropic")).toEqual([])
+  })
+
+  it("finds an alias in any case and leaves out its disabled providers", () => {
+    const providers = [snapshot().providers[0]!, { ...second, enabled: false }]
+    expect(candidatesForModel(governed(undefined, providers), "fast")).toEqual([
+      { deploymentId: "dep_anthropic", modelId: "claude-opus-5" },
+    ])
+  })
+
+  it.each([
+    ["excluded", { locality: "any" as const, excludedProviderIds: ["openai"] }, "anthropic"],
+    [
+      "not on the allow list",
+      { locality: "any" as const, allowedProviderIds: ["openai"] },
+      "openai",
+    ],
+  ])("never picks a provider that is %s, unless it is named", (_name, policy, left) => {
+    const snap = governed({ excludedProviderIds: [], ...policy })
+    const leftOver = expect.objectContaining({ deploymentId: `dep_${left}` })
+    expect(candidatesForModel(snap, "fast")).toEqual([leftOver])
+    expect(candidatesForModel(snap, "claude-opus-5")).toEqual([leftOver])
+    for (const id of ["anthropic", "openai"]) {
+      expect(candidatesForModel(snap, `${id}:claude-opus-5`)).toHaveLength(1)
+      expect(candidatesForModel(snap, "claude-opus-5", id)).toHaveLength(1)
+    }
+  })
+
+  it("keeps to local providers when the policy says so", () => {
+    const policy = { locality: "local-only" as const, excludedProviderIds: [] }
+    const local = { ...second, locality: "local" as const }
+    expect(candidatesForModel(governed(policy), "fast")).toEqual([])
+    expect(candidatesForModel(governed(policy, [snapshot().providers[0]!, local]), "fast")).toEqual(
+      [{ deploymentId: "dep_openai", modelId: "gpt-5" }]
+    )
+  })
+
+  it("takes a listed model id with a colon over a provider id it starts with", () => {
+    const relay = { ...second, id: "relay", deploymentId: "dep_relay", models: ["openai:gpt-5"] }
+    const snap = snapshot({ providers: [second, relay] })
+    expect(candidatesForModel(snap, "openai:gpt-5")).toEqual([
+      { deploymentId: "dep_relay", modelId: "openai:gpt-5" },
+    ])
   })
 
   it("skips disabled providers, which mint would reject as unservable", () => {
@@ -247,6 +352,28 @@ describe("mintSessionRouteTicket", () => {
       }),
       expect.any(Number),
       undefined
+    )
+  })
+
+  it("hands the publisher the whole settings, data policy included", async () => {
+    await mintSessionRouteTicket(INPUT)
+    expect(buildSnapshotMock.mock.calls[0]![0]).toBe(settingsState.settings)
+  })
+
+  it("mints for the planned provider alone when the caller names it", async () => {
+    const providers = ["anthropic", "bedrock"].map((id) => ({
+      ...snapshot().providers[0]!,
+      id,
+      deploymentId: `dep_${id}`,
+    }))
+    buildSnapshotMock.mockReturnValue(snapshot({ providers }))
+    await mintSessionRouteTicket({ ...INPUT, providerId: "bedrock" })
+    expect(mintMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        candidates: [{ deploymentId: "dep_bedrock", modelId: "claude-opus-5" }],
+        credentialAffinity: "session-sticky",
+        allowAuthFailover: false,
+      })
     )
   })
 
@@ -567,7 +694,7 @@ describe("required external agent gateway leases", () => {
       ingressProtocol: "openai-responses",
     })
     expect(result).toMatchObject({
-      endpoint: "http://127.0.0.1:8317/v1",
+      endpoint: "http://127.0.0.1:49152/v1",
       ticketId: "tkt_1",
       secret: "sk-ticket",
       model: input.modelId,
@@ -755,37 +882,72 @@ describe("required external agent gateway leases", () => {
     await expect(prepareExternalAgentGatewayRoute(input)).rejects.toThrow("disabled")
   })
 
-  it("starts the listener and rejects an account generation change", async () => {
-    statusMock
-      .mockResolvedValue({ running: true, boundPort: 8317, accountGeneration: 1 })
-      .mockResolvedValueOnce({ running: false, boundPort: null, accountGeneration: 1 })
-    await prepareExternalAgentGatewayRoute(input)
-    expect(startMock).toHaveBeenCalledTimes(1)
-    statusMock
-      .mockResolvedValueOnce({ running: true, boundPort: 8317, accountGeneration: 1 })
-      .mockResolvedValueOnce({ running: true, boundPort: 8317, accountGeneration: 2 })
+  it("acquires the isolated local task listener when manual gateway is stopped without calling gatewayStart, and rejects an account generation change", async () => {
+    statusMock.mockResolvedValue({ running: false, boundPort: null, accountGeneration: 1 })
+    const route = await prepareExternalAgentGatewayRoute(input)
+    expect(startMock).not.toHaveBeenCalled()
+    expect(prepareLocalTaskMock).toHaveBeenCalledTimes(1)
+    expect(route.endpoint).toBe("http://127.0.0.1:49152/v1")
+    await route.revoke?.()
+    expect(releaseLocalTaskMock).toHaveBeenCalledWith({
+      leaseHandle: "ltl-tkt_1",
+      expectedAccountGeneration: 1,
+    })
+
+    prepareLocalTaskMock.mockResolvedValueOnce({
+      ticketId: "tkt_stale",
+      secret: "sk-ticket",
+      boundPort: 49152,
+      accountGeneration: 2,
+      leaseHandle: "ltl-stale",
+      claimDeadlineMs: Date.now() + 30_000,
+    })
+    statusMock.mockResolvedValueOnce({ running: false, boundPort: null, accountGeneration: 1 })
     await expect(prepareExternalAgentGatewayRoute(input)).rejects.toThrow("ownership changed")
-    expect(revokeMock).toHaveBeenCalledWith("tkt_1")
+    expect(releaseLocalTaskMock).toHaveBeenCalledWith({
+      leaseHandle: "ltl-stale",
+      expectedAccountGeneration: 2,
+    })
   })
 
-  it("revokes a lease if cancellation or local-account switch wins the mint race", async () => {
+  it("releases a lease if cancellation or local-account switch wins the prepare race", async () => {
     const controller = new AbortController()
-    mintMock.mockImplementationOnce(async () => {
+    prepareLocalTaskMock.mockImplementationOnce(async () => {
       controller.abort()
-      return { ticket: { ticketId: "cancelled" }, secret: "secret" }
+      return {
+        ticketId: "cancelled",
+        secret: "secret",
+        boundPort: 49152,
+        accountGeneration: 1,
+        leaseHandle: "ltl-cancelled",
+        claimDeadlineMs: Date.now() + 30_000,
+      }
     })
     await expect(
       prepareExternalAgentGatewayRoute({ ...input, signal: controller.signal })
     ).rejects.toThrow()
-    expect(revokeMock).toHaveBeenCalledWith("cancelled")
-    mintMock.mockImplementationOnce(async () => {
+    expect(releaseLocalTaskMock).toHaveBeenCalledWith({
+      leaseHandle: "ltl-cancelled",
+      expectedAccountGeneration: 1,
+    })
+    prepareLocalTaskMock.mockImplementationOnce(async () => {
       accountState.unlockedAccountId = "local-b"
-      return { ticket: { ticketId: "switched" }, secret: "secret" }
+      return {
+        ticketId: "switched",
+        secret: "secret",
+        boundPort: 49152,
+        accountGeneration: 1,
+        leaseHandle: "ltl-switched",
+        claimDeadlineMs: Date.now() + 30_000,
+      }
     })
     await expect(prepareExternalAgentGatewayRoute(input)).rejects.toThrow(
       "account or model settings changed"
     )
-    expect(revokeMock).toHaveBeenCalledWith("switched")
+    expect(releaseLocalTaskMock).toHaveBeenCalledWith({
+      leaseHandle: "ltl-switched",
+      expectedAccountGeneration: 1,
+    })
   })
 
   it("allows a catalog-declared local OpenAI endpoint that requires no API key", async () => {
