@@ -1027,14 +1027,23 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
           // An absent row is still an explicit Off policy. Native outbound
           // traffic stays Uninitialized until this acknowledgement arrives,
           // preventing boot-time requests from racing ahead as direct calls.
-          await applyProxyToRust(s.networkProxy)
+          const refusal = await applyProxyToRust(s.networkProxy).then(
+            () => null,
+            (error: unknown) => ({ error })
+          )
           // Fire-and-forget: when mode is `auto`, re-probe local proxies and
-          // adopt the current port without blocking boot.
-          void maybeAutoDetectProxy()
+          // adopt the current port without blocking boot. That also repairs an
+          // automatic endpoint the native side has just refused.
+          void maybeAutoDetectProxy().then((adopted) => {
+            // Outgoing requests are now blocked rather than silently bypassing
+            // the policy. Surface the failure so the user can repair settings.
+            if (refusal && !adopted) reportProxyFailure(refusal.error)
+          })
+          if (refusal) {
+            settingsLog.warn("Applying network proxy settings to Rust host failed.", refusal)
+          }
         } catch (err) {
           settingsLog.warn("Applying network proxy settings to Rust host failed.", { error: err })
-          // Outgoing requests are now blocked rather than silently bypassing
-          // the policy. Surface the failure so the user can repair settings.
           reportProxyFailure(err)
         }
       } catch (err) {

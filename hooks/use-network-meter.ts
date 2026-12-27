@@ -37,6 +37,7 @@ import {
   type NetworkCounters,
   type Throughput,
 } from "@/lib/network/net-meter"
+import { onNetworkPathChange } from "@/lib/network/proxy-events"
 import { DEFAULT_SIGNALING_URL } from "@/lib/signaling/types"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { loggers } from "@cognia/logging"
@@ -65,7 +66,7 @@ export interface NetworkMeter {
   /** Where latency is measured to, or `null` when there is nowhere to go. */
   target: LatencyTarget | null
   latency: LatencySample | null
-  /** Oldest → newest probes against the current target. */
+  /** Oldest → newest probes against the current target, along the current path. */
   latencyHistory: LatencySample[]
 }
 
@@ -129,7 +130,12 @@ export function useNetworkMeter({ enabled }: { enabled: boolean }): NetworkMeter
       return
     }
     let cancelled = false
+    let inFlight = false
     const tick = async () => {
+      // Reads that pile up behind a slow one would answer out of order, and a
+      // rate between those is no rate.
+      if (inFlight) return
+      inFlight = true
       try {
         const next = await readNetworkCounters()
         if (cancelled) return
@@ -148,6 +154,8 @@ export function useNetworkMeter({ enabled }: { enabled: boolean }): NetworkMeter
         log.warn("interface counter read failed", {
           error: error instanceof Error ? error.message : String(error),
         })
+      } finally {
+        inFlight = false
       }
     }
     void tick()
@@ -157,6 +165,17 @@ export function useNetworkMeter({ enabled }: { enabled: boolean }): NetworkMeter
       clearInterval(timer)
     }
   }, [active])
+
+  // How many times requests started to take another path. A probe belongs to the
+  // path it went along: another proxy or network is another round trip.
+  const [path, setPath] = useState(0)
+  useEffect(() => {
+    if (!enabled) return
+    return onNetworkPathChange(() => {
+      setPath((count) => count + 1)
+      setLatencyState({ url: null, history: [] })
+    })
+  }, [enabled])
 
   useEffect(() => {
     if (!active || !targetUrl) return
@@ -192,7 +211,7 @@ export function useNetworkMeter({ enabled }: { enabled: boolean }): NetworkMeter
       cancelled = true
       clearInterval(timer)
     }
-  }, [active, targetUrl])
+  }, [active, targetUrl, path])
 
   // Probes against a previous target describe a different hop.
   const latencyHistory = latencyState.url === targetUrl ? latencyState.history : []

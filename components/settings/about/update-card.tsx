@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react"
 import { useLocale, useTranslations } from "next-intl"
+import Link from "next/link"
 import { toast } from "sonner"
 import {
   DownloadIcon,
@@ -29,6 +30,7 @@ import { Separator } from "@/components/ui/separator"
 import { Switch } from "@/components/ui/switch"
 import { loggers } from "@cognia/logging"
 import { isCapacitor, isTauri } from "@/lib/tauri"
+import { isProxyActive } from "@/lib/network/proxy-config"
 import { detectOsFamily } from "@/lib/platform/os"
 import { openExternal } from "@/lib/tauri/opener"
 import {
@@ -115,6 +117,7 @@ export function UpdateCard({ platformOverride, osFamilyOverride }: UpdateCardPro
   const rawUpdateSettings = useSettingsStore((s) => s.settings?.updates)
   const rawUpdateCenter = useSettingsStore((s) => s.settings?.updateCenter)
   const lastUpdateCheckAt = useSettingsStore((s) => s.settings?.lastUpdateCheckAt)
+  const networkProxyActive = useSettingsStore((s) => isProxyActive(s.settings?.networkProxy))
   const save = useSettingsStore((s) => s.save)
   const saveUpdateSettings = useSettingsStore((s) => s.saveUpdateSettings)
   const updateSettings = resolveUpdateSettings(rawUpdateSettings)
@@ -643,6 +646,15 @@ export function UpdateCard({ platformOverride, osFamilyOverride }: UpdateCardPro
             data-testid="update-use-proxy-toggle"
           />
         </PreferenceRow>
+        {/* Off does not mean direct: the updater refuses to go around the proxy. */}
+        {networkProxyActive && !updateSettings.useProxy && (
+          <p className="pb-2 text-xs text-destructive" role="status" data-testid="update-proxy-off">
+            {t("updates.useProxyRefused")}{" "}
+            <Link className="underline underline-offset-2" href="/settings?section=network">
+              {t("updates.openNetworkSettings")}
+            </Link>
+          </p>
+        )}
       </div>
       <DesktopActiveWorkDialog
         summary={pendingActiveWork?.summary ?? null}

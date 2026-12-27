@@ -39,6 +39,7 @@ import {
   THROUGHPUT_INTERVAL_MS,
   useNetworkMeter,
 } from "./use-network-meter"
+import { notifyNetworkProxyApplied } from "@/lib/network/proxy-events"
 import { DEFAULT_SIGNALING_URL } from "@/lib/signaling/types"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { relayHealthUrl } from "@/lib/signaling/relay-health"
@@ -186,6 +187,48 @@ describe("useNetworkMeter", () => {
       jest.advanceTimersByTime(LATENCY_INTERVAL_MS * 3)
     })
     expect(probeLatency).toHaveBeenCalledTimes(1)
+  })
+
+  it("never stacks a counter read on a slow one", async () => {
+    let answer: (value: unknown) => void = () => {}
+    readNetworkCounters.mockImplementation(() => new Promise((resolve) => (answer = resolve)))
+    const { result } = renderHook(() => useNetworkMeter({ enabled: true }))
+    const tick = () =>
+      act(async () => {
+        jest.advanceTimersByTime(THROUGHPUT_INTERVAL_MS)
+      })
+    await tick()
+    await tick()
+    expect(readNetworkCounters).toHaveBeenCalledTimes(1)
+    await act(async () => answer(counters(0, 0, 1_000)))
+    await tick()
+    expect(readNetworkCounters).toHaveBeenCalledTimes(2)
+    await act(async () => answer(counters(4_000, 0, 3_000)))
+    expect(result.current.throughput?.rxBps).toBe(2_000)
+  })
+
+  it("starts over when requests take another path to the same target", async () => {
+    readNetworkCounters.mockResolvedValue(counters(0, 0, 1))
+    const { result } = renderHook(() => useNetworkMeter({ enabled: true }))
+    await flush()
+    await act(async () => {
+      jest.advanceTimersByTime(LATENCY_INTERVAL_MS)
+    })
+    await flush()
+    expect(result.current.latencyHistory.map((s) => s.latencyMs)).toEqual([120, 120])
+
+    let answerOld: (value: unknown) => void = () => {}
+    probeLatency.mockReturnValueOnce(new Promise((resolve) => (answerOld = resolve)))
+    await act(async () => {
+      jest.advanceTimersByTime(LATENCY_INTERVAL_MS)
+    })
+    probeLatency.mockResolvedValue(sample(300))
+    act(() => notifyNetworkProxyApplied())
+    // Nothing of the old path is left, and the new one is measured at once.
+    expect(result.current.latencyHistory).toEqual([])
+    await flush()
+    await act(async () => answerOld(sample(1)))
+    expect(result.current.latencyHistory.map((s) => s.latencyMs)).toEqual([300])
   })
 
   it("pauses while hidden and starts a fresh baseline on return", async () => {

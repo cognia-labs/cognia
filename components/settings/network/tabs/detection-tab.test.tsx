@@ -2,24 +2,26 @@
  * @jest-environment jsdom
  */
 
-import { render, screen, fireEvent, act, waitFor } from "@testing-library/react"
+import { render, screen, fireEvent, act, cleanup, waitFor } from "@testing-library/react"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
 }))
 
-const saveMock = jest.fn().mockResolvedValue(undefined)
-let mockedSettings: Record<string, unknown> = {}
-
-jest.mock("@/stores/settings", () => ({
-  useSettingsStore: <T,>(
-    selector: (s: { settings: typeof mockedSettings; save: typeof saveMock }) => T
-  ) => selector({ settings: mockedSettings, save: saveMock }),
-}))
-
-jest.mock("@/stores/network-proxy", () => ({
-  applyProxyToRust: jest.fn().mockResolvedValue(undefined),
-}))
+let mockSettings: Record<string, unknown> | undefined
+const saveMock = jest.fn()
+jest.mock("@/stores/settings/settings-store", () => {
+  const state = () => ({
+    settings: { networkProxy: mockSettings },
+    save: async (change: (row: object) => object) =>
+      saveMock(change({ networkProxy: mockSettings })),
+  })
+  return {
+    useSettingsStore: Object.assign(<T,>(selector: (s: unknown) => T) => selector(state()), {
+      getState: state,
+    }),
+  }
+})
 
 jest.mock("@tauri-apps/api/core", () => ({
   invoke: jest.fn(),
@@ -30,12 +32,6 @@ jest.mock("@/lib/tauri", () => ({
 }))
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const networkProxyModule = require("@/stores/network-proxy") as {
-  applyProxyToRust: jest.Mock
-}
-const applyProxyToRustMock = networkProxyModule.applyProxyToRust
-
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const tauriCoreModule = require("@tauri-apps/api/core") as { invoke: jest.Mock }
 const invokeMock = tauriCoreModule.invoke
 
@@ -43,6 +39,7 @@ const invokeMock = tauriCoreModule.invoke
 const tauriModule = require("@/lib/tauri") as { isTauri: jest.Mock }
 const isTauriMock = tauriModule.isTauri
 
+import { DEFAULT_NETWORK_PROXY_SETTINGS } from "@/types/network/proxy"
 import { NetworkDetectionTab } from "./detection-tab"
 
 /** Render inside act so the mount-time auto-scan settles before assertions. */
@@ -54,17 +51,23 @@ async function mount() {
 
 beforeEach(() => {
   saveMock.mockClear()
-  applyProxyToRustMock.mockClear()
   invokeMock.mockClear()
   isTauriMock.mockReturnValue(true)
   invokeMock.mockResolvedValue([])
-  mockedSettings = {}
+  mockSettings = undefined
 })
 
 describe("NetworkDetectionTab", () => {
   it("auto-scans on mount without a button click", async () => {
     invokeMock.mockResolvedValue([
-      { kind: "http", host: "127.0.0.1", port: 8080, label: "HTTP proxy @ 127.0.0.1:8080" },
+      {
+        kind: "http",
+        protocol: "http",
+        verified: true,
+        host: "127.0.0.1",
+        port: 8080,
+        label: "HTTP proxy @ 127.0.0.1:8080",
+      },
     ])
     await mount()
     expect(invokeMock).toHaveBeenCalledWith("proxy_detect")
@@ -99,6 +102,8 @@ describe("NetworkDetectionTab", () => {
     invokeMock.mockResolvedValue([
       {
         kind: "clash",
+        protocol: "http",
+        verified: true,
         host: "127.0.0.1",
         port: 7890,
         label: "Clash mixed @ 127.0.0.1:7890",
@@ -117,22 +122,59 @@ describe("NetworkDetectionTab", () => {
     expect(patch.networkProxy.mode).toBe("auto")
     expect(patch.networkProxy.host).toBe("127.0.0.1")
     expect(patch.networkProxy.port).toBe(7890)
-    expect(applyProxyToRustMock).toHaveBeenCalled()
   })
 
-  it("maps SOCKS5 candidates to the socks5 protocol", async () => {
+  it("stores the protocol the handshake proved, not one guessed from the brand", async () => {
     invokeMock.mockResolvedValue([
-      { kind: "socks5", host: "127.0.0.1", port: 1080, label: "SOCKS5 @ 127.0.0.1:1080" },
+      {
+        kind: "clash",
+        protocol: "socks5",
+        verified: true,
+        host: "127.0.0.1",
+        port: 7891,
+        label: "Clash @ 127.0.0.1:7891",
+        version: "1.18.0",
+      },
     ])
     await mount()
-    await waitFor(() => {
-      expect(screen.getByText("SOCKS5 @ 127.0.0.1:1080")).toBeInTheDocument()
-    })
+    expect(await screen.findByText("SOCKS5")).toBeInTheDocument()
     await act(async () => {
       fireEvent.click(screen.getByText("detection.apply"))
     })
-    const patch = saveMock.mock.calls[0][0]
-    expect(patch.networkProxy.protocol).toBe("socks5")
+    expect(saveMock.mock.calls[0][0].networkProxy).toMatchObject({
+      mode: "auto",
+      protocol: "socks5",
+      port: 7891,
+    })
+  })
+
+  it("marks an endpoint as in use only when protocol and mode match too", async () => {
+    const found = { kind: "http", protocol: "http", verified: true, host: "127.0.0.1", port: 7890 }
+    invokeMock.mockResolvedValue([{ ...found, label: "Local proxy" }])
+    const stored = { ...DEFAULT_NETWORK_PROXY_SETTINGS, host: "127.0.0.1", port: 7890 }
+    for (const [settings, inUse] of [
+      [{ ...stored, mode: "auto", protocol: "http" }, true],
+      [{ ...stored, mode: "auto", protocol: "socks5" }, false],
+      [{ ...stored, mode: "manual", protocol: "http" }, false],
+    ] as const) {
+      mockSettings = settings
+      await mount()
+      const button = screen.getByText("detection.apply")
+      if (inUse) expect(button).toBeDisabled()
+      else expect(button).toBeEnabled()
+      cleanup()
+    }
+  })
+
+  it("says what an unproven endpoint is missing", async () => {
+    const found = { kind: "http", protocol: "http", verified: false, host: "10.0.0.1" }
+    invokeMock.mockResolvedValue([
+      { ...found, port: 1, label: "Locked", authRequired: true },
+      { ...found, port: 2, label: "Unproven" },
+    ])
+    await mount()
+    expect(await screen.findByText("detection.authRequired")).toBeInTheDocument()
+    expect(screen.getByText("detection.unverified")).toBeInTheDocument()
   })
 
   it("renders the error card when invoke rejects", async () => {
@@ -147,6 +189,8 @@ describe("NetworkDetectionTab", () => {
     invokeMock.mockResolvedValue([
       {
         kind: "http",
+        protocol: "http",
+        verified: true,
         host: "127.0.0.1",
         port: 7897,
         label: "Clash Verge Rev @ 127.0.0.1:7897",
@@ -170,6 +214,8 @@ describe("NetworkDetectionTab", () => {
     invokeMock.mockResolvedValue([
       {
         kind: "clash",
+        protocol: "http",
+        verified: true,
         host: "127.0.0.1",
         port: 7890,
         label: "FlClash @ 127.0.0.1:7890",
@@ -188,9 +234,16 @@ describe("NetworkDetectionTab", () => {
     expect(screen.getByText("v1.18.0")).toBeInTheDocument()
   })
 
-  it("renders legacy candidates without client fields exactly as before", async () => {
+  it("renders candidates no client claims without client details", async () => {
     invokeMock.mockResolvedValue([
-      { kind: "http", host: "127.0.0.1", port: 8080, label: "HTTP proxy @ 127.0.0.1:8080" },
+      {
+        kind: "http",
+        protocol: "http",
+        verified: true,
+        host: "127.0.0.1",
+        port: 8080,
+        label: "HTTP proxy @ 127.0.0.1:8080",
+      },
     ])
     await mount()
     await waitFor(() => {

@@ -9,6 +9,9 @@
  *     endpoints count as reachable, not a false-negative red error)
  *   - DNS / TCP / TLS setup times of a separate connection to the same target
  *   - One-click batch probe across common endpoints
+ *
+ * A result belongs to the target and the network path it was measured on: it
+ * names the target, and it is dropped when the path changes.
  */
 
 import { useEffect, useRef, useState } from "react"
@@ -22,6 +25,7 @@ import { Card, CardContent } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 
+import { onNetworkPathChange } from "@/lib/network/proxy-events"
 import { isTauri } from "@/lib/tauri"
 import type { ExtendedProxyTestResult } from "@/types/network/proxy"
 
@@ -71,16 +75,29 @@ export function NetworkTestTab() {
   const [url, setUrl] = useState(PROXY_TEST_PRESETS[0].url)
   const [running, setRunning] = useState(false)
   const [batchRunning, setBatchRunning] = useState(false)
-  const [result, setResult] = useState<ExtendedProxyTestResult | null>(null)
+  const [result, setResult] = useState<{ url: string; outcome: ExtendedProxyTestResult } | null>(
+    null
+  )
+  /** The path changed while a test was running, so its answer was not shown. */
+  const [interrupted, setInterrupted] = useState(false)
   const [batchResults, setBatchResults] = useState<
     Array<{ id: string; label: string; url: string; result: ExtendedProxyTestResult }>
   >([])
-  const mountedRef = useRef(true)
+  /** Counts path changes; -1 once the tab is gone. */
+  const path = useRef(0)
+  const testing = useRef(0)
 
   useEffect(() => {
-    mountedRef.current = true
+    path.current = 0
+    const stop = onNetworkPathChange(() => {
+      path.current += 1
+      setResult(null)
+      setBatchResults([])
+      setInterrupted(testing.current > 0)
+    })
     return () => {
-      mountedRef.current = false
+      stop()
+      path.current = -1
     }
   }, [])
 
@@ -92,39 +109,52 @@ export function NetworkTestTab() {
     } catch (e) {
       return {
         ok: false,
-        latencyMs: 0,
         reachability: "transport-failed",
         error: String(e),
       }
     }
   }
 
+  /** Run `test` and show what it found, unless the path changed under it. */
+  const measure = async <T,>(test: () => Promise<T>, show: (outcome: T) => void) => {
+    const startedOn = path.current
+    setInterrupted(false)
+    testing.current += 1
+    try {
+      const outcome = await test()
+      if (path.current === startedOn) show(outcome)
+    } finally {
+      testing.current -= 1
+    }
+  }
+
   const run = async () => {
     if (!isTauri()) return
+    const target = url.trim()
     setRunning(true)
     setResult(null)
-    try {
-      const outcome = await probeUrl(url)
-      if (mountedRef.current) setResult(outcome)
-    } finally {
-      if (mountedRef.current) setRunning(false)
-    }
+    await measure(
+      () => probeUrl(target),
+      (outcome) => setResult({ url: target, outcome })
+    )
+    setRunning(false)
   }
 
   const runBatch = async () => {
     if (!isTauri()) return
     setBatchRunning(true)
-    try {
-      const rows = await Promise.all(
-        PROXY_TEST_PRESETS.map(async (preset) => ({
-          ...preset,
-          result: await probeUrl(preset.url),
-        }))
-      )
-      if (mountedRef.current) setBatchResults(rows)
-    } finally {
-      if (mountedRef.current) setBatchRunning(false)
-    }
+    setBatchResults([])
+    await measure(
+      () =>
+        Promise.all(
+          PROXY_TEST_PRESETS.map(async (preset) => ({
+            ...preset,
+            result: await probeUrl(preset.url),
+          }))
+        ),
+      setBatchResults
+    )
+    setBatchRunning(false)
   }
 
   const statusHeading = (r: ExtendedProxyTestResult): string => {
@@ -184,46 +214,66 @@ export function NetworkTestTab() {
 
       {!isTauri() && <p className="text-xs text-muted-foreground">{t("test.webUnsupported")}</p>}
 
+      {interrupted && (
+        <p className="text-xs text-muted-foreground" role="status" data-testid="proxy-test-stale">
+          {t("test.interrupted")}
+        </p>
+      )}
+
       {result && (
         <Card>
           <CardContent className="space-y-2 p-4">
             <div className="flex items-center gap-2">
-              {result.ok ? (
+              {result.outcome.ok ? (
                 <CheckCircle2Icon className="size-4 text-primary" />
               ) : (
                 <AlertTriangleIcon className="size-4 text-destructive" />
               )}
-              <span className="text-sm font-medium">{statusHeading(result)}</span>
+              <span className="text-sm font-medium">{statusHeading(result.outcome)}</span>
             </div>
             <div className="grid grid-cols-2 gap-2 text-xs">
-              {result.status !== undefined && (
+              <div className="col-span-2">
+                <span className="text-muted-foreground">{t("test.targetLabel")}: </span>
+                <span className="font-mono break-all" data-testid="proxy-test-target">
+                  {result.url}
+                </span>
+              </div>
+              {result.outcome.status !== undefined && (
                 <div>
                   <span className="text-muted-foreground">{t("test.statusLabel")}: </span>
-                  <span className="font-mono">{result.status}</span>
+                  <span className="font-mono">{result.outcome.status}</span>
                 </div>
               )}
-              <div>
-                <span className="text-muted-foreground">{t("test.latencyMs")}: </span>
-                <span className="font-mono">{result.latencyMs} ms</span>
+              <div data-testid="proxy-test-latency">
+                <span className="text-muted-foreground">
+                  {t(result.outcome.error ? "test.failedAfter" : "test.latencyMs")}:{" "}
+                </span>
+                <span className="font-mono">{msOrDash(result.outcome.latencyMs)}</span>
               </div>
-              {result.route?.kind === "proxy" && (
+              {result.outcome.route?.kind === "proxy" && (
                 <div className="col-span-2">
                   <span className="text-muted-foreground">{t("test.proxyUrl")}: </span>
                   <span className="font-mono break-all">
-                    {result.route.protocol}://{result.route.host}:{result.route.port}
+                    {result.outcome.route.protocol}://{result.outcome.route.host}:
+                    {result.outcome.route.port}
                   </span>
                 </div>
               )}
-              {result.route?.kind === "direct" && (
+              {result.outcome.route?.kind === "direct" && (
                 <div className="col-span-2 text-muted-foreground">{t("test.directConnection")}</div>
               )}
-              {result.error && (
-                <div className="col-span-2 text-destructive break-all">
-                  <span>{result.error}</span>
+              {result.outcome.error && (
+                <div className="col-span-2 space-y-1 text-destructive">
+                  {result.outcome.failure && (
+                    <p data-testid="proxy-test-failure">
+                      {t(`test.failureKind.${result.outcome.failure}`)}
+                    </p>
+                  )}
+                  <p className="break-all">{result.outcome.error}</p>
                 </div>
               )}
             </div>
-            <TimingBreakdownBar result={result} />
+            <TimingBreakdownBar result={result.outcome} />
           </CardContent>
         </Card>
       )}
@@ -244,8 +294,15 @@ export function NetworkTestTab() {
                   {row.result.status !== undefined && (
                     <span className="font-mono text-muted-foreground">{row.result.status}</span>
                   )}
+                  {row.result.failure && (
+                    <span className="text-muted-foreground">
+                      {t(`test.failureKind.${row.result.failure}`)}
+                    </span>
+                  )}
                 </div>
-                <span className="font-mono text-muted-foreground">{row.result.latencyMs} ms</span>
+                <span className="font-mono text-muted-foreground">
+                  {msOrDash(row.result.latencyMs)}
+                </span>
               </div>
             ))}
           </CardContent>

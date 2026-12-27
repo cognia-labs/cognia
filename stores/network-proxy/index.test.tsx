@@ -206,6 +206,44 @@ describe("applyProxyToRust", () => {
     expect(tauriCore.invoke).toHaveBeenCalledTimes(2)
   })
 
+  it("pushes the earlier policy again after the one in between was refused", async () => {
+    tauri.isTauri.mockReturnValue(true)
+    const on = (port: number) => ({
+      ...DEFAULT_NETWORK_PROXY_SETTINGS,
+      mode: "manual" as const,
+      host: "127.0.0.1",
+      port,
+    })
+    const refused = jest.fn()
+    window.addEventListener("cognia:network-proxy-refused", refused)
+    tauriCore.invoke.mockResolvedValueOnce(undefined)
+    await proxyStore.applyProxyToRust(on(8080))
+    tauriCore.invoke.mockRejectedValueOnce(new Error("PROXY_INVALID_CONFIG"))
+    await expect(proxyStore.applyProxyToRust(on(0))).rejects.toThrow("PROXY_INVALID_CONFIG")
+    expect(refused).toHaveBeenCalledTimes(1)
+    tauriCore.invoke.mockResolvedValueOnce(undefined)
+    await proxyStore.applyProxyToRust(on(8080))
+
+    expect(tauriCore.invoke.mock.calls.map(([, args]) => args.input.port)).toEqual([8080, 0, 8080])
+    expect(refused).toHaveBeenCalledTimes(1)
+    window.removeEventListener("cognia:network-proxy-refused", refused)
+  })
+
+  it("hands policies over in the order they were saved, however slow the first is", async () => {
+    tauri.isTauri.mockReturnValue(true)
+    let finishFirst: () => void = () => {}
+    tauriCore.invoke
+      .mockReturnValueOnce(new Promise<void>((resolve) => (finishFirst = resolve)))
+      .mockResolvedValue(undefined)
+    const first = proxyStore.applyProxyToRust({ ...DEFAULT_NETWORK_PROXY_SETTINGS, port: 1 })
+    const second = proxyStore.applyProxyToRust({ ...DEFAULT_NETWORK_PROXY_SETTINGS, port: 2 })
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(tauriCore.invoke).toHaveBeenCalledTimes(1)
+    finishFirst()
+    await Promise.all([first, second])
+    expect(tauriCore.invoke.mock.calls.map(([, args]) => args.input.port)).toEqual([1, 2])
+  })
+
   it("surfaces errors so callers can block unsafe outbound traffic", async () => {
     tauri.isTauri.mockReturnValue(true)
     tauriCore.invoke.mockRejectedValue(new Error("boom"))
@@ -280,77 +318,182 @@ describe("maybeAutoDetectProxy", () => {
     expect(tauriCore.invoke).not.toHaveBeenCalled()
   })
 
-  it("adopts the top candidate when it differs from the stored host/port", async () => {
+  /** A store whose `save` really merges, and an IPC that answers per command. */
+  function setUp(np: Partial<typeof DEFAULT_NETWORK_PROXY_SETTINGS>, candidates: object[]) {
     tauri.isTauri.mockReturnValue(true)
-    const saveSpy = jest.fn().mockResolvedValue(undefined)
+    const patches: unknown[] = []
     useSettingsStore.setState({
-      settings: baseSettings({ mode: "auto", host: "127.0.0.1", port: 1111 }),
+      settings: baseSettings(np),
       loaded: true,
-      save: saveSpy,
-    })
-    tauriCore.invoke.mockResolvedValue([
-      {
-        kind: "socks5",
-        host: "127.0.0.1",
-        port: 1080,
-        label: "SOCKS @ 1080",
-        verified: true,
-        verification: "socks5-connect",
+      save: async (change) => {
+        const current = useSettingsStore.getState().settings!
+        const patch = typeof change === "function" ? change(current) : change
+        patches.push(patch)
+        const next = { ...current, ...patch }
+        useSettingsStore.setState({ settings: next })
+        if (patch.networkProxy) await proxyStore.applyProxyToRust(next.networkProxy).catch(() => {})
       },
-    ])
-    await proxyStore.maybeAutoDetectProxy()
-    expect(tauriCore.invoke).toHaveBeenCalledWith("proxy_detect")
-    expect(saveSpy).toHaveBeenCalled()
-    const patch = saveSpy.mock.calls[0][0]
-    expect(patch.networkProxy.host).toBe("127.0.0.1")
-    expect(patch.networkProxy.port).toBe(1080)
-    expect(patch.networkProxy.protocol).toBe("socks5")
-    expect(patch.networkProxy.mode).toBe("auto")
+    })
+    tauriCore.invoke.mockImplementation(async (command: string) =>
+      command === "proxy_detect" ? candidates : undefined
+    )
+    return patches
+  }
+  const local = (patch: object = {}) => ({
+    kind: "http",
+    protocol: "http",
+    host: "127.0.0.1",
+    port: 7890,
+    label: "local",
+    verified: true,
+    ...patch,
   })
 
-  it("does not re-save when the top candidate matches the stored host/port", async () => {
-    tauri.isTauri.mockReturnValue(true)
-    const saveSpy = jest.fn().mockResolvedValue(undefined)
-    useSettingsStore.setState({
-      settings: baseSettings({ mode: "auto", host: "127.0.0.1", port: 7890 }),
-      loaded: true,
-      save: saveSpy,
+  it.each([
+    ["another port", { port: 1111, protocol: "http" as const }, local()],
+    // What a brand was found as says nothing about what it speaks.
+    [
+      "another protocol on the same address",
+      { port: 7891, protocol: "http" as const },
+      local({ kind: "clash", protocol: "socks5", port: 7891 }),
+    ],
+  ])("adopts an endpoint with %s", async (_, stored, candidate) => {
+    setUp({ mode: "auto", host: "127.0.0.1", ...stored }, [candidate])
+    await expect(proxyStore.maybeAutoDetectProxy()).resolves.toBe(true)
+    expect(proxyStore.getNetworkProxy()).toMatchObject({
+      mode: "auto",
+      protocol: candidate.protocol,
+      port: candidate.port,
+      lastDetectedAt: expect.any(Number),
     })
-    tauriCore.invoke.mockResolvedValue([
-      {
-        kind: "http",
-        host: "127.0.0.1",
-        port: 7890,
-        label: "HTTP @ 7890",
-        verified: true,
-        verification: "http-connect",
-      },
-    ])
-    await proxyStore.maybeAutoDetectProxy()
-    expect(saveSpy).not.toHaveBeenCalled()
   })
 
-  it("leaves the config untouched when detection finds nothing", async () => {
-    tauri.isTauri.mockReturnValue(true)
-    const saveSpy = jest.fn().mockResolvedValue(undefined)
-    useSettingsStore.setState({
-      settings: baseSettings({ mode: "auto", host: "1.2.3.4", port: 9 }),
-      loaded: true,
-      save: saveSpy,
+  it("stays with the stored endpoint while it answers, whatever else does", async () => {
+    const patches = setUp({ mode: "auto", host: "localhost", port: 7890 }, [
+      local({ port: 8080 }),
+      local(),
+    ])
+    await expect(proxyStore.maybeAutoDetectProxy()).resolves.toBe(false)
+    expect(patches).toEqual([])
+  })
+
+  it("adopts only proven endpoints, and keeps a stored one that asks for credentials", async () => {
+    const locked = local({ verified: false, authRequired: true })
+    const unproven = local({ port: 3128, verified: false })
+    const patches = setUp({ mode: "auto", host: "1.2.3.4", port: 9 }, [locked, unproven])
+    await expect(proxyStore.maybeAutoDetectProxy()).resolves.toBe(false)
+    expect(patches).toEqual([])
+
+    setUp({ mode: "auto", host: "127.0.0.1", port: 7890, username: "alice" }, [
+      local({ port: 8080 }),
+      locked,
+    ])
+    await expect(proxyStore.maybeAutoDetectProxy()).resolves.toBe(false)
+    expect(proxyStore.getNetworkProxy().port).toBe(7890)
+  })
+
+  it("leaves what the user saved during a slow scan alone", async () => {
+    setUp({ mode: "auto", host: "127.0.0.1", port: 1111 }, [])
+    let answer: (candidates: object[]) => void = () => {}
+    tauriCore.invoke.mockImplementation((command: string) =>
+      command === "proxy_detect"
+        ? new Promise((resolve) => (answer = resolve))
+        : Promise.resolve(undefined)
+    )
+    const scan = proxyStore.maybeAutoDetectProxy()
+    await proxyStore.saveNetworkProxy({ mode: "off", bypass: ["mine.test"] })
+    answer([local()])
+    await expect(scan).resolves.toBe(false)
+    expect(proxyStore.getNetworkProxy()).toMatchObject({
+      mode: "off",
+      port: 1111,
+      bypass: ["mine.test"],
     })
-    tauriCore.invoke.mockResolvedValue([])
-    await proxyStore.maybeAutoDetectProxy()
-    expect(saveSpy).not.toHaveBeenCalled()
+
+    // An edit that is not about the endpoint survives next to the new endpoint.
+    await proxyStore.saveNetworkProxy({ mode: "auto" })
+    const second = proxyStore.maybeAutoDetectProxy()
+    await proxyStore.saveNetworkProxy({ bypass: ["later.test"] })
+    answer([local()])
+    await expect(second).resolves.toBe(true)
+    expect(proxyStore.getNetworkProxy()).toMatchObject({ port: 7890, bypass: ["later.test"] })
   })
 
   it("swallows detection errors so the caller never throws", async () => {
-    tauri.isTauri.mockReturnValue(true)
-    useSettingsStore.setState({
-      settings: baseSettings({ mode: "auto" }),
-      loaded: true,
-    })
+    setUp({ mode: "auto" }, [])
     tauriCore.invoke.mockRejectedValue(new Error("boom"))
-    await expect(proxyStore.maybeAutoDetectProxy()).resolves.toBeUndefined()
+    await expect(proxyStore.maybeAutoDetectProxy()).resolves.toBe(false)
+  })
+
+  describe("enableAutoProxy", () => {
+    it("stores the mode together with the endpoint it found", async () => {
+      const patches = setUp({}, [local()])
+      await expect(proxyStore.enableAutoProxy()).resolves.toBe("detected")
+      expect(patches).toHaveLength(1)
+      expect(proxyStore.getNetworkProxy()).toMatchObject({ mode: "auto", port: 7890 })
+      expect(tauriCore.invoke).toHaveBeenCalledWith("proxy_apply", expect.anything())
+    })
+
+    it("changes nothing without an endpoint, and keeps a usable stored one", async () => {
+      const patches = setUp({}, [])
+      await expect(proxyStore.enableAutoProxy()).resolves.toBe("not-found")
+      expect(patches).toEqual([])
+
+      setUp({ mode: "manual", host: "10.0.0.1", port: 3128 }, [])
+      await expect(proxyStore.enableAutoProxy()).resolves.toBe("kept")
+      expect(proxyStore.getNetworkProxy()).toMatchObject({ mode: "auto", host: "10.0.0.1" })
+    })
+
+    it("gives way to a later choice, and rejects when the scan failed", async () => {
+      setUp({}, [local()])
+      await expect(proxyStore.enableAutoProxy(() => false)).resolves.toBe("superseded")
+      expect(proxyStore.getNetworkProxy().mode).toBe("off")
+      tauriCore.invoke.mockRejectedValue(new Error("ipc"))
+      await expect(proxyStore.enableAutoProxy()).rejects.toThrow("ipc")
+      expect(proxyStore.getNetworkProxy().mode).toBe("off")
+    })
+  })
+
+  it("tells a policy in force from one that was only stored", async () => {
+    setUp({}, [])
+    await expect(proxyStore.saveNetworkProxy({ mode: "off" })).resolves.toBe(true)
+    tauriCore.invoke.mockRejectedValue(new Error("PROXY_INVALID_CONFIG"))
+    await expect(proxyStore.saveNetworkProxy({ mode: "manual" })).resolves.toBe(false)
+    expect(proxyStore.getNetworkProxy().mode).toBe("manual")
+  })
+})
+
+describe("updateProxyPassword", () => {
+  const change = jest.mocked(applyProxyPasswordMutation)
+
+  it("reports the keyring and the policy as two facts", async () => {
+    tauri.isTauri.mockReturnValue(true)
+    tauriCore.invoke.mockResolvedValue(undefined)
+    change.mockResolvedValueOnce(true)
+    await expect(proxyStore.updateProxyPassword({ kind: "replace", value: "x" })).resolves.toEqual({
+      configured: true,
+      applied: true,
+    })
+    // The settings did not change, but the credential did.
+    expect(tauriCore.invoke).toHaveBeenCalledTimes(1)
+
+    change.mockResolvedValueOnce(false)
+    tauriCore.invoke.mockRejectedValue(new Error("PROXY_CREDENTIAL_UNAVAILABLE"))
+    await expect(proxyStore.updateProxyPassword({ kind: "clear" })).resolves.toEqual({
+      configured: false,
+      applied: false,
+    })
+  })
+
+  it("rejects when the keyring did, and where there is none to change", async () => {
+    tauri.isTauri.mockReturnValue(true)
+    change.mockRejectedValueOnce(new Error("locked"))
+    await expect(proxyStore.updateProxyPassword({ kind: "clear" })).rejects.toThrow("locked")
+    expect(tauriCore.invoke).not.toHaveBeenCalled()
+
+    tauri.isTauri.mockReturnValue(false)
+    await expect(proxyStore.updateProxyPassword({ kind: "clear" })).rejects.toThrow()
+    await expect(proxyStore.hasProxyPassword()).resolves.toBe(false)
   })
 })
 

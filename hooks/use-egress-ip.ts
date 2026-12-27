@@ -4,7 +4,9 @@
  * This machine's public address, kept current while `enabled`.
  *
  * The lookup ends with the component, the switch, and the proxy configuration
- * or connection it was made for; after such a change it runs again.
+ * or connection it was made for. After such a change a lookup along the active
+ * route runs again. One that goes around the proxy does not: each of those shows
+ * the services this machine's own address, which the user agreed to once.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react"
@@ -21,10 +23,16 @@ export interface EgressIp {
 export function useEgressIp({
   enabled,
   bypassProxy = false,
+  onOutdated,
 }: {
   enabled: boolean
   /** Go around the proxy. Only after the user asked for it: it shows their own address. */
   bypassProxy?: boolean
+  /**
+   * The answer was about another network and is gone. With `bypassProxy` nothing
+   * is asked again until the caller enables the hook anew. Keep it stable.
+   */
+  onOutdated?: () => void
 }): EgressIp {
   const [answer, setAnswer] = useState<IpInfoResult | null>(null)
   const [asking, setAsking] = useState(false)
@@ -50,13 +58,15 @@ export function useEgressIp({
     const stop = onIpInfoReset(() => {
       // The answer on screen is about another network.
       setAnswer(null)
-      ask(true)
+      if (bypassProxy) lookup.current?.abort()
+      else ask(true)
+      onOutdated?.()
     })
     return () => {
       stop()
       lookup.current?.abort()
     }
-  }, [enabled, ask])
+  }, [enabled, ask, bypassProxy, onOutdated])
 
   const refresh = useCallback(() => {
     setAsking(true)

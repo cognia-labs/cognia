@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 
 jest.mock("@/lib/platform/os", () => ({ detectOsFamily: jest.fn(() => "windows") }))
 jest.mock("@/lib/tauri/opener", () => ({ openExternal: jest.fn(async () => {}) }))
@@ -397,6 +397,32 @@ describe("<UpdateCard />", () => {
     expect(saveUpdateSettingsMock).toHaveBeenNthCalledWith(3, { useProxy: false })
     expect(saveUpdateSettingsMock).toHaveBeenNthCalledWith(4, { checkIntervalMinutes: 60 })
     expect(saveUpdateSettingsMock).toHaveBeenNthCalledWith(5, { requestTimeoutSeconds: 60 })
+  })
+
+  it("says that updates are refused, not direct, with the proxy on and this switch off", () => {
+    const networkProxy = { mode: "manual", protocol: "http", host: "127.0.0.1", port: 7890 }
+    const refusal = () => screen.queryByTestId("update-proxy-off")
+    for (const [proxy, useProxy, refused] of [
+      [networkProxy, false, true],
+      [networkProxy, true, false],
+      [{ ...networkProxy, mode: "off" }, false, false],
+    ] as const) {
+      settingsState.settings = {
+        updates: { ...defaultUpdateSettings, useProxy },
+        networkProxy: proxy,
+      }
+      const { unmount } = render(<UpdateCard />)
+      if (refused) {
+        expect(refusal()).toBeInTheDocument()
+        expect(within(refusal()!).getByRole("link")).toHaveAttribute(
+          "href",
+          "/settings?section=network"
+        )
+      } else {
+        expect(refusal()).not.toBeInTheDocument()
+      }
+      unmount()
+    }
   })
 
   it("downloads immediately after a manual check when auto-download is enabled", async () => {

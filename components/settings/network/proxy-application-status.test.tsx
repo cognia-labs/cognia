@@ -12,8 +12,10 @@ jest.mock("next-intl", () => ({
 }))
 
 const getProxyRuntimeStatus = jest.fn<Promise<ProxyActiveStatus>, []>()
+const applyProxyToRust = jest.fn<Promise<void>, []>()
 jest.mock("@/stores/network-proxy", () => ({
   getProxyRuntimeStatus: () => getProxyRuntimeStatus(),
+  applyProxyToRust: () => applyProxyToRust(),
 }))
 
 const restartSidecar = jest.fn<Promise<void>, []>()
@@ -21,8 +23,11 @@ jest.mock("@/lib/native/local-runtime", () => ({
   restartSidecar: () => restartSidecar(),
 }))
 
-import { NETWORK_PROXY_APPLIED_EVENT } from "@/lib/network/proxy-events"
-import { PENDING_REFRESH_MS, ProxyApplicationStatus } from "./proxy-application-status"
+import {
+  NETWORK_PROXY_APPLIED_EVENT,
+  NETWORK_PROXY_REFUSED_EVENT,
+} from "@/lib/network/proxy-events"
+import { STATUS_REFRESH_MS, ProxyApplicationStatus } from "./proxy-application-status"
 
 const READY: ProxyActiveStatus = {
   state: "ready",
@@ -46,6 +51,7 @@ const pending = (): ProxyActiveStatus => ({
 beforeEach(() => {
   getProxyRuntimeStatus.mockReset()
   restartSidecar.mockReset().mockResolvedValue(undefined)
+  applyProxyToRust.mockReset().mockResolvedValue(undefined)
 })
 
 afterEach(() => {
@@ -152,10 +158,26 @@ describe("ProxyApplicationStatus", () => {
     expect(await screen.findByText("restartFailed")).toBeInTheDocument()
   })
 
-  it("re-reads after a native apply and while an owner is pending", async () => {
+  it("offers to apply again instead of a restart while the policy is blocked", async () => {
+    getProxyRuntimeStatus.mockResolvedValue({ ...pending(), state: "blocked" })
+    render(<ProxyApplicationStatus />)
+    expect(await screen.findByText("pendingBlockedHint")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "restart" })).not.toBeInTheDocument()
+
+    applyProxyToRust.mockRejectedValueOnce(new Error("still locked"))
+    fireEvent.click(screen.getByRole("button", { name: "retry" }))
+    await waitFor(() => expect(getProxyRuntimeStatus).toHaveBeenCalledTimes(2))
+
+    getProxyRuntimeStatus.mockResolvedValue(pending())
+    fireEvent.click(screen.getByRole("button", { name: "retry" }))
+    expect(await screen.findByRole("button", { name: "restart" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "retry" })).not.toBeInTheDocument()
+  })
+
+  it("re-reads after a policy was applied or refused, and while it is on screen", async () => {
     jest.useFakeTimers()
     getProxyRuntimeStatus.mockResolvedValue(READY)
-    render(<ProxyApplicationStatus />)
+    const { unmount } = render(<ProxyApplicationStatus />)
     await act(async () => {})
     expect(getProxyRuntimeStatus).toHaveBeenCalledTimes(1)
 
@@ -163,20 +185,43 @@ describe("ProxyApplicationStatus", () => {
     await act(async () => {
       window.dispatchEvent(new Event(NETWORK_PROXY_APPLIED_EVENT))
     })
-    expect(getProxyRuntimeStatus).toHaveBeenCalledTimes(2)
     expect(screen.getByText("ownerState.pending")).toBeInTheDocument()
 
+    getProxyRuntimeStatus.mockResolvedValue({ ...READY, state: "blocked" })
+    await act(async () => {
+      window.dispatchEvent(new Event(NETWORK_PROXY_REFUSED_EVENT))
+    })
+    expect(screen.getByText("policy.blocked")).toBeInTheDocument()
+
+    // A process started and ended without any policy change.
     getProxyRuntimeStatus.mockResolvedValue(READY)
     await act(async () => {
-      jest.advanceTimersByTime(PENDING_REFRESH_MS)
+      jest.advanceTimersByTime(STATUS_REFRESH_MS)
     })
-    expect(getProxyRuntimeStatus).toHaveBeenCalledTimes(3)
     expect(screen.getByText("ownerState.notRunning")).toBeInTheDocument()
 
-    // Nothing pending any more: no further polling.
+    const visibility = jest.spyOn(document, "visibilityState", "get").mockReturnValue("hidden")
+    getProxyRuntimeStatus.mockClear()
     await act(async () => {
-      jest.advanceTimersByTime(PENDING_REFRESH_MS * 3)
+      jest.advanceTimersByTime(STATUS_REFRESH_MS * 3)
     })
-    expect(getProxyRuntimeStatus).toHaveBeenCalledTimes(3)
+    expect(getProxyRuntimeStatus).not.toHaveBeenCalled()
+    visibility.mockRestore()
+    unmount()
+    jest.advanceTimersByTime(STATUS_REFRESH_MS)
+    expect(getProxyRuntimeStatus).not.toHaveBeenCalled()
+  })
+
+  it("does not let an older read overwrite a newer one", async () => {
+    let answerFirst: (status: ProxyActiveStatus) => void = () => {}
+    getProxyRuntimeStatus
+      .mockReturnValueOnce(new Promise((resolve) => (answerFirst = resolve)))
+      .mockResolvedValue({ ...READY, state: "blocked" })
+    render(<ProxyApplicationStatus />)
+    await act(async () => {
+      window.dispatchEvent(new Event(NETWORK_PROXY_REFUSED_EVENT))
+    })
+    await act(async () => answerFirst(READY))
+    expect(screen.getByText("policy.blocked")).toBeInTheDocument()
   })
 })

@@ -8,6 +8,7 @@ import type {
   ProxyCandidate,
   ProxyCandidateSource,
   ProxyClientId,
+  ProxyProtocol,
   ProxyRuntimeStatus,
   ProxyTestResult,
 } from "@cognia/plugin-contract/types/network/proxy"
@@ -19,9 +20,19 @@ export type ExtendedProxyClientId =
 /** Host-extended evidence layer union including OS system proxy & boot ENV (N2). */
 export type ExtendedProxyCandidateSource = ProxyCandidateSource | "system" | "env"
 
-export interface ExtendedProxyCandidate extends Omit<ProxyCandidate, "client" | "source"> {
+export interface ExtendedProxyCandidate extends Omit<
+  ProxyCandidate,
+  "client" | "source" | "verified" | "verification"
+> {
   client?: ExtendedProxyClientId
   source?: ExtendedProxyCandidateSource
+  /** What the endpoint proved to speak. `kind` only says how it was found. */
+  protocol: ProxyProtocol
+  /** Whether it opened a tunnel. Automatic mode never adopts one that did not. */
+  verified: boolean
+  verification?: ProxyCandidate["verification"]
+  /** It is a proxy and wants credentials, which a probe does not have. */
+  authRequired?: boolean
 }
 
 export interface SystemProxyEndpoint {
@@ -45,8 +56,21 @@ export interface SystemProxySnapshot {
 export type ProxyTestReachability =
   "reachable" | "auth-required" | "proxy-auth-required" | "http-error" | "transport-failed"
 
-export interface ExtendedProxyTestResult extends ProxyTestResult {
+/** The step at which a test request that got no answer stopped. */
+export type ProxyTestFailure =
+  | "timed-out"
+  | "proxy-unreachable"
+  | "proxy-auth-required"
+  | "proxy-refused"
+  | "name-not-resolved"
+  | "target-unreachable"
+  | "tls-failed"
+
+export interface ExtendedProxyTestResult extends Omit<ProxyTestResult, "latencyMs"> {
+  /** Absent when the request was never sent. */
+  latencyMs?: number
   reachability?: ProxyTestReachability
+  failure?: ProxyTestFailure
   /** Stages of a separate connection to the target, not parts of `latencyMs`. */
   dnsMs?: number
   tcpMs?: number

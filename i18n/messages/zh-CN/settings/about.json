@@ -168,8 +168,10 @@
     "updateInstallFailed": "安装更新失败：{error}",
     "updateNoLongerAvailable": "更新已不可用。",
     "updateRelaunchFailed": "无法重启应用：{error}",
-    "useProxyDescription": "通过当前启用的全局网络代理检查并下载更新。",
-    "useProxyLabel": "使用网络代理"
+    "useProxyDescription": "检查和下载更新时使用网络代理。关闭后不会改为直连：代理开启期间，更新会被拒绝。",
+    "useProxyLabel": "使用网络代理",
+    "useProxyRefused": "网络代理开启而此项关闭时，更新会被拒绝。",
+    "openNetworkSettings": "打开网络设置"
   },
   "versionCard": {
     "build": "构建号",

@@ -7,6 +7,7 @@ import { waitFor } from "@testing-library/react"
 import {
   NETWORK_PROXY_APPLIED_EVENT,
   notifyNetworkProxyApplied,
+  notifyNetworkProxyRefused,
   onNetworkPathChange,
 } from "./proxy-events"
 
@@ -29,13 +30,16 @@ describe("onNetworkPathChange", () => {
       expect(listener).toHaveBeenCalled()
     })
     listener.mockClear()
-    window.dispatchEvent(new Event(NETWORK_PROXY_APPLIED_EVENT))
-    expect(listener).toHaveBeenCalledTimes(1)
+    notifyNetworkProxyApplied()
+    // A refused policy blocks, which is another path as well.
+    notifyNetworkProxyRefused()
+    expect(listener).toHaveBeenCalledTimes(2)
 
     stop()
     window.dispatchEvent(new Event("online"))
-    window.dispatchEvent(new Event(NETWORK_PROXY_APPLIED_EVENT))
-    expect(listener).toHaveBeenCalledTimes(1)
+    notifyNetworkProxyApplied()
+    notifyNetworkProxyRefused()
+    expect(listener).toHaveBeenCalledTimes(2)
   })
 
   it("leaves nothing subscribed when stopped before the subscription is ready", async () => {

@@ -52467,6 +52467,7 @@
         "mobileStoreBadge": "应用商店",
         "mobileStoreDescription": "主应用二进制更新由 App Store 或 Google Play 签名分发；插件、技能与角色包可直接在更新中心管理。",
         "mobileStoreTitle": "由系统应用商店交付更新",
+        "openNetworkSettings": "打开网络设置",
         "relaunchAfterInstallDescription": "安装后立即重启。在 Windows 上，安装程序仍可能自动关闭应用。",
         "relaunchAfterInstallLabel": "安装后重启",
         "requestTimeoutDescription": "获取更新清单和更新包时允许等待的最长时间。",
@@ -52485,8 +52486,9 @@
         "updateInstallFailed": "安装更新失败：{error}",
         "updateNoLongerAvailable": "更新已不可用。",
         "updateRelaunchFailed": "无法重启应用：{error}",
-        "useProxyDescription": "通过当前启用的全局网络代理检查并下载更新。",
-        "useProxyLabel": "使用网络代理"
+        "useProxyDescription": "检查和下载更新时使用网络代理。关闭后不会改为直连：代理开启期间，更新会被拒绝。",
+        "useProxyLabel": "使用网络代理",
+        "useProxyRefused": "网络代理开启而此项关闭时，更新会被拒绝。"
       },
       "versionCard": {
         "build": "构建号",
@@ -62664,6 +62666,7 @@
           "outdatedCount": "{total} 个中有 {outdated} 个仍在使用之前的策略",
           "pending": "仍在使用之前的策略"
         },
+        "pendingBlockedHint": "它仍在使用之前的策略。正在运行的任务会用旧策略执行完，新任务会被拒绝，直到代理设置恢复可用。",
         "pendingHint": "策略变更时它正在执行任务，因此没有被重启。下次启动时会切换到当前策略。",
         "policy": {
           "blocked": "已阻断——新请求会被拒绝",
@@ -62674,10 +62677,17 @@
         "restartCancel": "取消",
         "restartConfirm": "重启",
         "restartDescription": "正在运行的 Agent 任务会被停止，之后可以重试。下一次任务将使用当前代理策略。",
-        "restartFailed": "无法重启 Agent 引擎。",
+        "restartFailed": "无法确认 Agent 引擎已经停止，它可能仍在使用之前的策略运行。",
         "restartTitle": "重启 Agent 引擎？",
+        "retry": "重新应用",
         "title": "策略生效范围",
         "unavailable": "无法读取原生代理状态。"
+      },
+      "autoMode": {
+        "failed": "查找本地代理失败，设置未改动。",
+        "kept": "没有本地代理应答，因此保留 {endpoint}。下次启动应用时会再次检查。",
+        "not-found": "没有本地代理应答，设置未改动。请启动代理软件后重新选择「自动检测」，或在「手动配置」中填写地址。",
+        "scanning": "正在查找本地代理。在有代理应答之前，当前设置继续生效。"
       },
       "candidates": {
         "clash": "Clash / Mihomo",
@@ -62687,6 +62697,7 @@
       "description": "将本桌面应用发起的出站 HTTP、HTTPS 和 WebSocket 请求经本地代理转发 —— Clash Verge、Mihomo、V2Ray、Shadowsocks 或任意 HTTP/SOCKS5 代理。移动端与浏览器会话使用各自的系统设置。",
       "detection": {
         "apply": "应用",
+        "authRequired": "需要用户名和密码。应用后请到「通用」中填写。",
         "button": "立即检测",
         "controllerSecured": "控制台 API 需要密钥",
         "currentBadge": "当前使用",
@@ -62705,12 +62716,14 @@
         "subheading": "自动扫描 OS 系统代理、环境变量、活跃 TUN/VPN 隧道、10+ 主流客户端（Clash Verge Rev、FlClash、Mihomo、Surge、sing-box、v2rayN、Proxyman 等）与常见回环端口。",
         "tunBannerBody": "活跃虚拟隧道：{tunnels}。即使未填写本地代理端口，系统流量也可能已通过隧道转发。",
         "tunBannerTitle": "检测到透明代理 / VPN 隧道运行中",
+        "unverified": "可以连接，但没有建立测试隧道。",
         "webUnsupported": "自动检测仅支持 Tauri 桌面端。"
       },
       "form": {
         "addBypass": "添加",
         "bypass": "绕过列表",
-        "bypassHint": "命中以下主机或域名后缀的请求直接走直连。以「.」开头表示匹配域名后缀，例如「.internal」。",
+        "bypassError": "以下规则无法用绕过列表表示，未添加：{rules}",
+        "bypassHint": "命中以下规则的请求不经过代理：主机名或 IP 地址；「.internal」匹配该域名及其子域；「*.internal」只匹配子域；也可以填网段，例如 10.0.0.0/8。主机后加「:端口」则只匹配该端口。",
         "clearPassword": "清除已保存密码",
         "host": "主机",
         "hostError": {
@@ -62726,6 +62739,10 @@
         "password": "密码",
         "passwordConfiguredPlaceholder": "密码已配置",
         "passwordKeyringError": "无法在安全存储中更新代理密码。",
+        "passwordNotice": {
+          "cleared": "密码已删除。带用户名的代理需要密码，在填写新密码或清空用户名之前，请求会保持阻断。",
+          "saved": "密码已保存，但代理设置仍被拒绝，原因见上方状态。"
+        },
         "port": "端口",
         "portError": "请输入 1–65535 之间的端口。",
         "protocol": "协议",
@@ -62736,7 +62753,7 @@
       },
       "ipInfo": {
         "compare": "对比直连出口",
-        "compareHint": "上面的查询经过你的代理。对比会额外绕过代理发送一次请求，查询服务会看到本机的真实地址。",
+        "compareHint": "上面的查询经过你的代理。对比会绕过代理查询一次，依次询问各个查询服务，直到其中一个应答，被询问的服务都会看到本机的真实地址。网络变化后需要重新点击。",
         "copyDiagnostics": "复制脱敏网络诊断",
         "copyFailed": "无法复制网络诊断信息。",
         "copySuccess": "已复制脱敏网络诊断信息。",
@@ -62789,11 +62806,17 @@
         "off": "直连，所有代理设置无效。"
       },
       "modeLabel": "代理模式",
+      "readOnly": "这些设置只控制桌面应用自身的连接，只能在桌面应用中修改。当前设备使用系统或浏览器的网络设置。",
       "systemSummary": {
+        "droppedRules": "以下系统绕过规则在这里没有完全对应的写法：{rules}",
         "followSystem": "同步系统代理",
         "followSystemDone": "已从操作系统设置同步代理。",
         "followSystemNone": "未检测到已启用的操作系统代理。",
+        "followSystemRefused": "系统代理已保存，但应用无法让它生效，原因见下方状态。",
         "osProxyActive": "系统代理：{endpoint}（{source}）",
+        "pacOnly": "系统使用自动配置脚本（PAC）。本应用无法执行其中的规则，请在「手动配置」中填写代理。",
+        "pacWithEndpoint": "系统还使用了自动配置脚本（PAC），其中的规则不会被同步。",
+        "snapshotHint": "同步只复制当前的值，之后系统设置的变化不会自动跟随。",
         "source": {
           "env": "系统环境变量",
           "linux-gsettings": "Linux 系统代理",
@@ -62801,6 +62824,7 @@
           "none": "无",
           "windows-registry": "Windows 系统代理"
         },
+        "splitByTarget": "系统为不同类型的目标设置了不同的代理。本应用只使用一个代理，因此只会同步 {endpoint}。",
         "tunnels": "活跃 VPN/TUN：{tunnels}"
       },
       "tabs": {
@@ -62815,7 +62839,18 @@
         "batchRun": "一键全测",
         "batchRunning": "探测中…",
         "directConnection": "直连，未应用代理。",
+        "failedAfter": "失败前耗时",
         "failure": "失败",
+        "failureKind": {
+          "name-not-resolved": "无法解析目标域名。",
+          "proxy-auth-required": "代理需要有效的用户名和密码。",
+          "proxy-refused": "代理有应答，但没有为目标建立连接。",
+          "proxy-unreachable": "无法连接到代理本身。",
+          "target-unreachable": "无法直接连接到目标。",
+          "timed-out": "测试超时。",
+          "tls-failed": "已连接，但与目标的安全握手失败。"
+        },
+        "interrupted": "测试期间网络或代理发生了变化，结果已丢弃，请重新测试。",
         "latencyMs": "延迟",
         "presetsLabel": "快捷测试目标",
         "proxyAuthRequired": "代理需要认证（HTTP 407）",
@@ -62824,9 +62859,10 @@
         "running": "发送中…",
         "segments": "DNS {dns} · TCP {tcp} · TLS {tls}",
         "segmentsHint": "这是另一条测试连接的建立耗时，不包含在上面的延迟里。",
-        "segmentsProxyHint": "这是另一条测试连接的建立耗时：DNS 和 TCP 包括连接代理和建立隧道，TLS 针对目标站点。它们不包含在上面的延迟里。",
+        "segmentsProxyHint": "这是另一条测试连接的建立耗时：DNS 是代理自身地址的解析，TCP 包括连接代理和建立隧道，TLS 针对目标站点。它们不包含在上面的延迟里。",
         "statusLabel": "HTTP 状态码",
         "success": "可达",
+        "targetLabel": "测试目标",
         "urlLabel": "测试 URL",
         "webUnsupported": "实时连通性测试仅支持 Tauri 桌面端。"
       },

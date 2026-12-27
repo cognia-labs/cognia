@@ -72,3 +72,22 @@ it("drops the answer and asks again when the network changes", async () => {
   expect(signalOf(2).aborted).toBe(true)
   expect(reset).toBeNull()
 })
+
+it("does not go around the proxy again on its own when the network changes", async () => {
+  const onOutdated = jest.fn()
+  const { result, rerender } = renderHook(
+    (props: { enabled: boolean }) => useEgressIp({ ...props, bypassProxy: true, onOutdated }),
+    { initialProps: { enabled: true } }
+  )
+  act(() => reset!())
+  expect(signalOf(0).aborted).toBe(true)
+  expect(onOutdated).toHaveBeenCalledTimes(1)
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+  await answers[0]!("203.0.113.7")
+  expect(result.current.result).toBeNull()
+
+  rerender({ enabled: false })
+  rerender({ enabled: true })
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+  expect(fetchMock).toHaveBeenLastCalledWith(expect.objectContaining({ bypassProxy: true }))
+})

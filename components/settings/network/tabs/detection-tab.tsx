@@ -8,8 +8,8 @@
  * The scan runs automatically once when the tab mounts (the tab is literally
  * labeled "Auto-detect") — the "Detect now" button re-runs it on demand.
  *
- * Picking a candidate writes the corresponding host/port/protocol back into
- * `networkProxy` (mode flips to `auto`) and pushes the new config to Rust.
+ * Picking a candidate stores its host/port/protocol with mode `auto`. The
+ * protocol is the one its handshake proved, never a guess from the brand.
  */
 
 import { useEffect, useRef, useState } from "react"
@@ -22,40 +22,17 @@ import { Card, CardContent } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Skeleton } from "@/components/ui/skeleton"
 
-import { useSettingsStore } from "@/stores/settings"
-import { applyProxyToRust } from "@/stores/network-proxy"
+import { isEndpointInUse, saveNetworkProxy, useNetworkProxy } from "@/stores/network-proxy"
 import { useNetworkSnapshot } from "@/hooks/use-network-snapshot"
 import { isTauri } from "@/lib/tauri"
-import {
-  DEFAULT_NETWORK_PROXY_SETTINGS,
-  type ExtendedProxyCandidate,
-  type NetworkProxySettings,
-  type ProxyProtocol,
-} from "@/types/network/proxy"
+import type { ExtendedProxyCandidate } from "@/types/network/proxy"
 
-function candidateToProtocol(kind: ExtendedProxyCandidate["kind"]): ProxyProtocol {
-  if (kind === "socks5") return "socks5"
-  return "http" // both "http" and "clash" map to HTTP
-}
-
-function buildAppliedConfig(
-  current: NetworkProxySettings,
-  candidate: ExtendedProxyCandidate
-): NetworkProxySettings {
-  return {
-    ...current,
-    mode: "auto",
-    protocol: candidateToProtocol(candidate.kind),
-    host: candidate.host,
-    port: candidate.port,
-    lastDetectedAt: Date.now(),
-  }
-}
+const adopt = ({ protocol, host, port }: ExtendedProxyCandidate) =>
+  saveNetworkProxy({ mode: "auto", protocol, host, port, lastDetectedAt: Date.now() })
 
 export function NetworkDetectionTab() {
   const t = useTranslations("settings.network")
-  const settings = useSettingsStore((s) => s.settings?.networkProxy)
-  const save = useSettingsStore((s) => s.save)
+  const cfg = useNetworkProxy()
   const { snapshot: netSnapshot } = useNetworkSnapshot()
 
   const [candidates, setCandidates] = useState<ExtendedProxyCandidate[] | null>(null)
@@ -71,8 +48,6 @@ export function NetworkDetectionTab() {
       mountedRef.current = false
     }
   }, [])
-
-  const cfg: NetworkProxySettings = settings ?? DEFAULT_NETWORK_PROXY_SETTINGS
 
   // Quick status probe: one cheap HTTP call against Clash/Mihomo's default
   // controller (127.0.0.1:9090), so the tab can say "a Clash core is
@@ -121,12 +96,6 @@ export function NetworkDetectionTab() {
     void runDetect()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-
-  const apply = async (candidate: ExtendedProxyCandidate) => {
-    const next = buildAppliedConfig(cfg, candidate)
-    await save({ networkProxy: next })
-    void applyProxyToRust(next)
-  }
 
   const activeTunnels = netSnapshot.activeTunnels
 
@@ -195,13 +164,12 @@ export function NetworkDetectionTab() {
       {!running && candidates && candidates.length > 0 && (
         <div className="space-y-2">
           {candidates.map((candidate, idx) => {
-            const isCurrent =
-              cfg.host === candidate.host && cfg.port === candidate.port && cfg.mode !== "off"
+            const isCurrent = isEndpointInUse(cfg, candidate)
             return (
               <Card key={`${candidate.host}:${candidate.port}:${idx}`}>
                 <CardContent className="flex items-center justify-between p-3">
                   <div className="flex items-center gap-3">
-                    <Badge variant="outline">{candidate.kind.toUpperCase()}</Badge>
+                    <Badge variant="outline">{candidate.protocol.toUpperCase()}</Badge>
                     {candidate.clientName && (
                       <Badge variant="secondary">{candidate.clientName}</Badge>
                     )}
@@ -216,6 +184,15 @@ export function NetworkDetectionTab() {
                       {candidate.version && (
                         <span className="text-xs text-muted-foreground">v{candidate.version}</span>
                       )}
+                      {!candidate.verified && (
+                        <span className="text-xs text-destructive">
+                          {t(
+                            candidate.authRequired
+                              ? "detection.authRequired"
+                              : "detection.unverified"
+                          )}
+                        </span>
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
@@ -228,7 +205,7 @@ export function NetworkDetectionTab() {
                         {t("detection.currentBadge")}
                       </span>
                     )}
-                    <Button size="sm" onClick={() => apply(candidate)} disabled={isCurrent}>
+                    <Button size="sm" onClick={() => void adopt(candidate)} disabled={isCurrent}>
                       {t("detection.apply")}
                     </Button>
                   </div>

@@ -7,13 +7,14 @@
  * - Immediate loading Skeleton on mount (fixes N4 15s blank-screen bug).
  * - Direct vs active proxy egress comparison on Tauri when a proxy is active
  *   (N5), sent only when asked for: it goes around the proxy, so the provider
- *   sees this machine's own address.
+ *   sees this machine's own address. The two routes succeed and fail on their
+ *   own, and a change of network ends the comparison instead of repeating it.
  * - Local interfaces (kind + LAN IPv4/IPv6), active TUN/VPN tunnels, DNS
  *   servers, and one-click redacted network diagnostics copy (N5 / N6 / N11).
  * - Strictly gated behind `networkProxy.ipLookupEnabled` for public IP lookup.
  */
 
-import { useState } from "react"
+import { useCallback, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { AlertTriangleIcon, ClipboardCopyIcon, GlobeIcon, RefreshCwIcon } from "lucide-react"
@@ -25,43 +26,45 @@ import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 
-import { useEgressIp } from "@/hooks/use-egress-ip"
+import { useEgressIp, type EgressIp } from "@/hooks/use-egress-ip"
 import { useNetworkSnapshot } from "@/hooks/use-network-snapshot"
-import type { IpInfo } from "@/lib/network/ip-info"
+import type { IpInfoResult } from "@/lib/network/ip-info"
 import { isProxyActive } from "@/lib/network/proxy-config"
 import { redactDiagnosticsText, redactIpAddress } from "@/lib/security/redact-diagnostics"
 import { isTauri } from "@/lib/platform/detect"
 import { writeClipboardText } from "@/lib/tauri/clipboard"
-import { useSettingsStore } from "@/stores/settings"
-import { DEFAULT_NETWORK_PROXY_SETTINGS, type NetworkProxySettings } from "@/types/network/proxy"
+import { saveNetworkProxy, useNetworkProxy } from "@/stores/network-proxy"
 
 export function NetworkIpInfoTab() {
   const t = useTranslations("settings.network")
-  const settings = useSettingsStore((s) => s.settings?.networkProxy)
-  const save = useSettingsStore((s) => s.save)
+  const cfg = useNetworkProxy()
   const { snapshot: netSnapshot, refresh: refreshSnapshot } = useNetworkSnapshot()
 
-  const cfg: NetworkProxySettings = settings ?? DEFAULT_NETWORK_PROXY_SETTINGS
   const enabled = cfg.ipLookupEnabled
   const canCompare = enabled && isTauri() && isProxyActive(cfg)
-  const [comparing, setComparing] = useState(false)
+  const [compareAsked, setCompareAsked] = useState(false)
+  const comparing = canCompare && compareAsked
+  const endComparison = useCallback(() => setCompareAsked(false), [])
 
   const active = useEgressIp({ enabled })
-  const direct = useEgressIp({ enabled: canCompare && comparing, bypassProxy: true })
+  const direct = useEgressIp({
+    enabled: comparing,
+    bypassProxy: true,
+    onOutdated: endComparison,
+  })
 
   const refresh = () => {
     active.refresh()
-    if (canCompare && comparing) direct.refresh()
+    if (comparing) direct.refresh()
     void refreshSnapshot()
   }
 
   const toggle = async (next: boolean) => {
-    if (!next) setComparing(false)
-    await save({ networkProxy: { ...cfg, ipLookupEnabled: next } })
+    if (!next) endComparison()
+    await saveNetworkProxy({ ipLookupEnabled: next })
   }
 
-  const { result } = active
-  const info = result?.ok ? result.info : null
+  const info = active.result?.ok ? active.result.info : null
   const directInfo = direct.result?.ok ? direct.result.info : null
   const loading = active.loading || direct.loading
 
@@ -129,11 +132,6 @@ export function NetworkIpInfoTab() {
             <div className="flex items-center gap-2">
               <GlobeIcon className="size-4 text-muted-foreground" />
               <p className="text-sm font-medium">{t("ipInfo.heading")}</p>
-              {result?.ok && result.provider && (
-                <Badge variant="outline" className="text-[11px]">
-                  {t("ipInfo.providerBadge", { provider: result.provider })}
-                </Badge>
-              )}
             </div>
             <div className="flex items-center gap-2">
               <Button
@@ -158,44 +156,26 @@ export function NetworkIpInfoTab() {
             </div>
           </div>
 
-          {active.loading && !info && (
-            <div className="space-y-2" data-testid="ip-info-loading">
-              <p className="text-xs text-muted-foreground">{t("ipInfo.loading")}</p>
-              <Skeleton className="h-36 w-full" />
-            </div>
-          )}
-
-          {!active.loading && result && !result.ok && (
-            <Card>
-              <CardContent className="flex items-center gap-2 p-4 text-sm text-destructive">
-                <AlertTriangleIcon className="size-4" />
-                <span data-testid="ip-info-error">
-                  {t("ipInfo.error", { error: result.error })}
-                </span>
-              </CardContent>
-            </Card>
-          )}
-
-          {info && (
-            <div className={directInfo ? "grid grid-cols-1 gap-3 lg:grid-cols-2" : "space-y-3"}>
-              <IpSummaryCard
-                title={t("ipInfo.proxiedCardTitle")}
-                badge={t("ipInfo.proxiedCardBadge")}
-                info={info}
+          <div className={comparing ? "grid grid-cols-1 gap-3 lg:grid-cols-2" : "space-y-3"}>
+            <EgressColumn
+              title={t("ipInfo.proxiedCardTitle")}
+              badge={t("ipInfo.proxiedCardBadge")}
+              egress={active}
+              failure={(error) => t("ipInfo.error", { error })}
+              t={t}
+              testId="ip-info"
+            />
+            {comparing && (
+              <EgressColumn
+                title={t("ipInfo.directCardTitle")}
+                badge={t("ipInfo.directCardBadge")}
+                egress={direct}
+                failure={(error) => t("ipInfo.directError", { error })}
                 t={t}
-                testId="ip-info"
+                testId="ip-info-direct"
               />
-              {directInfo && (
-                <IpSummaryCard
-                  title={t("ipInfo.directCardTitle")}
-                  badge={t("ipInfo.directCardBadge")}
-                  info={directInfo}
-                  t={t}
-                  testId="ip-info-direct"
-                />
-              )}
-            </div>
-          )}
+            )}
+          </div>
 
           {canCompare && !comparing && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3">
@@ -205,17 +185,12 @@ export function NetworkIpInfoTab() {
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() => setComparing(true)}
+                onClick={() => setCompareAsked(true)}
                 data-testid="ip-info-compare"
               >
                 {t("ipInfo.compare")}
               </Button>
             </div>
-          )}
-          {direct.result && !direct.result.ok && !direct.loading && (
-            <p className="text-xs text-destructive" data-testid="ip-info-direct-error">
-              {t("ipInfo.directError", { error: direct.result.error })}
-            </p>
           )}
         </>
       )}
@@ -278,27 +253,76 @@ export function NetworkIpInfoTab() {
   )
 }
 
-function IpSummaryCard({
+/** What one route says about itself, whatever the other one says. */
+function EgressColumn({
   title,
   badge,
-  info,
+  egress: { result, loading },
+  failure,
   t,
   testId,
 }: {
   title: string
   badge: string
-  info: IpInfo
-  t: (key: string) => string
+  egress: EgressIp
+  failure: (error: string) => string
+  t: ReturnType<typeof useTranslations>
+  testId: string
+}) {
+  if (!result) {
+    return loading ? (
+      <div className="space-y-2" data-testid={`${testId}-loading`}>
+        <p className="text-xs text-muted-foreground">{t("ipInfo.loading")}</p>
+        <Skeleton className="h-36 w-full" />
+      </div>
+    ) : null
+  }
+  if (!result.ok) {
+    return (
+      <Card>
+        <CardContent className="space-y-2 p-4">
+          <span className="text-xs font-medium">{title}</span>
+          <div className="flex items-center gap-2 text-sm text-destructive">
+            <AlertTriangleIcon className="size-4 shrink-0" />
+            <span className="min-w-0 break-words" data-testid={`${testId}-error`}>
+              {failure(result.error)}
+            </span>
+          </div>
+        </CardContent>
+      </Card>
+    )
+  }
+  return <IpSummaryCard title={title} badge={badge} result={result} t={t} testId={testId} />
+}
+
+function IpSummaryCard({
+  title,
+  badge,
+  result: { info, provider },
+  t,
+  testId,
+}: {
+  title: string
+  badge: string
+  result: Extract<IpInfoResult, { ok: true }>
+  t: ReturnType<typeof useTranslations>
   testId: string
 }) {
   return (
     <Card>
       <CardContent className="space-y-3 p-4">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs font-medium">{title}</span>
-          <Badge variant="secondary" className="text-[10px]">
-            {badge}
-          </Badge>
+          <div className="flex flex-wrap items-center gap-1">
+            {provider && (
+              <Badge variant="outline" className="text-[10px]">
+                {t("ipInfo.providerBadge", { provider })}
+              </Badge>
+            )}
+            <Badge variant="secondary" className="text-[10px]">
+              {badge}
+            </Badge>
+          </div>
         </div>
         <dl className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2" data-testid={testId}>
           <IpField label={t("ipInfo.fields.ip")} value={info.ip} mono />

@@ -13,13 +13,13 @@
  * protocol, WebSocket toggle, bypass list) persist immediately since they
  * don't suffer the same lag.
  *
- * Every committed change writes a partial `networkProxy` patch via
- * `useSettingsStore` and mirrors the result into the Rust process via
- * `applyProxyToRust` (no-op on web).
+ * Every change goes through `saveNetworkProxy`, which stores it and puts it in
+ * force. The policy belongs to the desktop app's own process, so everywhere
+ * else the form is read-only.
  */
 
 import { useTranslations } from "next-intl"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -38,20 +38,24 @@ import { toast } from "sonner"
 
 import { ProxyApplicationStatus } from "@/components/settings/network/proxy-application-status"
 import { useNetworkSnapshot } from "@/hooks/use-network-snapshot"
+import { isMainAppWindow } from "@/lib/platform/window-role"
 import { isTauri } from "@/lib/tauri"
-import { useSettingsStore } from "@/stores/settings"
 import {
-  applyProxyToRust,
-  getProxyRuntimeStatus,
+  enableAutoProxy,
+  hasProxyPassword,
+  saveNetworkProxy,
   updateProxyPassword,
+  useNetworkProxy,
+  type AutoProxyOutcome,
 } from "@/stores/network-proxy"
-import {
-  DEFAULT_NETWORK_PROXY_SETTINGS,
-  type NetworkProxySettings,
-  type ProxyMode,
-  type ProxyProtocol,
+import type {
+  ProxyMode,
+  ProxyProtocol,
+  SystemProxyEndpoint,
+  SystemProxySnapshot,
 } from "@/types/network/proxy"
 import {
+  importBypassEntries,
   validateProxyHost,
   validateProxyPort,
   type ProxyHostRejection,
@@ -60,17 +64,41 @@ import {
 const MODE_VALUES: ProxyMode[] = ["off", "manual", "auto"]
 const PROTOCOL_VALUES: ProxyProtocol[] = ["http", "https", "socks5"]
 
+/** The endpoint a sync copies. The app has one proxy for every kind of target. */
+function endpointToSync(
+  snapshot: SystemProxySnapshot | null | undefined
+): (SystemProxyEndpoint & { protocol: ProxyProtocol }) | null {
+  if (!snapshot?.enabled) return null
+  // The "HTTPS" row of a system names the proxy for https:// targets, which is
+  // itself spoken to in HTTP.
+  const web = snapshot.https ?? snapshot.http
+  if (web) return { ...web, protocol: "http" }
+  return snapshot.socks ? { ...snapshot.socks, protocol: "socks5" } : null
+}
+
+/** Whether the system sends different kinds of targets to different proxies. */
+function splitsByTarget({ http, https, socks }: SystemProxySnapshot): boolean {
+  const places = [http, https, socks].filter((row) => row !== undefined)
+  return new Set(places.map((row) => `${row.host}:${row.port}`)).size > 1
+}
+
 export function NetworkGeneralTab() {
   const t = useTranslations("settings.network")
-  const settings = useSettingsStore((s) => s.settings?.networkProxy)
-  const save = useSettingsStore((s) => s.save)
-
-  const cfg: NetworkProxySettings = settings ?? DEFAULT_NETWORK_PROXY_SETTINGS
+  const cfg = useNetworkProxy()
+  const editable = isTauri() && isMainAppWindow()
   const { snapshot: netSnapshot } = useNetworkSnapshot()
   const sysProxy = netSnapshot.systemProxy
   const activeTunnels = netSnapshot.activeTunnels
 
   const [bypassDraft, setBypassDraft] = useState("")
+  const [bypassError, setBypassError] = useState<string | null>(null)
+  /** Rules of the last system sync that this app's list cannot express. */
+  const [droppedRules, setDroppedRules] = useState<string[]>([])
+
+  /** Which mode choice is the latest: a scan started by an earlier one gives way. */
+  const modeChoice = useRef(0)
+  const [scanning, setScanning] = useState(false)
+  const [autoNotice, setAutoNotice] = useState<AutoProxyOutcome | "failed" | null>(null)
 
   // Local drafts for the free-text fields. Kept out of the store while typing
   // so the controlled inputs don't lag behind the async Dexie write.
@@ -83,6 +111,8 @@ export function NetworkGeneralTab() {
   const [passwordIntent, setPasswordIntent] = useState<"keep" | "replace">("keep")
   const [credentialConfigured, setCredentialConfigured] = useState(false)
   const [credentialError, setCredentialError] = useState(false)
+  /** The password was changed, and the proxy settings were refused all the same. */
+  const [credentialNotice, setCredentialNotice] = useState<"saved" | "cleared" | null>(null)
 
   // Re-sync drafts whenever the persisted values change from *outside* this
   // tab (Detection-tab Apply, startup auto-detect). Firing on the concrete
@@ -95,11 +125,15 @@ export function NetworkGeneralTab() {
     setUsernameDraft(cfg.username ?? "")
   }, [cfg.host, cfg.port, cfg.username])
 
+  // Without a username no password is ever used, so the keyring is not opened
+  // just to draw this form.
+  const hasUsername = Boolean(cfg.username)
   useEffect(() => {
+    if (!editable || !hasUsername) return
     let cancelled = false
-    void getProxyRuntimeStatus()
-      .then((status) => {
-        if (!cancelled) setCredentialConfigured(status.credentialConfigured)
+    void hasProxyPassword()
+      .then((configured) => {
+        if (!cancelled) setCredentialConfigured(configured)
       })
       .catch(() => {
         if (!cancelled) setCredentialError(true)
@@ -107,12 +141,25 @@ export function NetworkGeneralTab() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [editable, hasUsername])
 
-  const persist = async (patch: Partial<NetworkProxySettings>) => {
-    const next: NetworkProxySettings = { ...cfg, ...patch }
-    await save({ networkProxy: next })
-    void applyProxyToRust(next)
+  const chooseMode = async (mode: ProxyMode) => {
+    const choice = ++modeChoice.current
+    const isLatest = () => modeChoice.current === choice
+    setAutoNotice(null)
+    setScanning(mode === "auto")
+    if (mode !== "auto") {
+      await saveNetworkProxy({ mode })
+      return
+    }
+    try {
+      const outcome = await enableAutoProxy(isLatest)
+      if (isLatest()) setAutoNotice(outcome)
+    } catch {
+      if (isLatest()) setAutoNotice("failed")
+    } finally {
+      if (isLatest()) setScanning(false)
+    }
   }
 
   // Commit helpers — only persist when the draft actually differs from the
@@ -130,99 +177,97 @@ export function NetworkGeneralTab() {
   const commitHost = () => {
     const verdict = validateProxyHost(hostDraft)
     setHostError(verdict.ok ? null : verdict.reason)
-    if (hostDraft !== cfg.host) void persist({ host: hostDraft })
+    if (hostDraft !== cfg.host) void saveNetworkProxy({ host: hostDraft })
   }
   const commitPort = () => {
-    const parsed = Number(portDraft)
-    const clamped = Math.max(0, Math.min(65535, Number.isFinite(parsed) ? Math.trunc(parsed) : 0))
+    const text = portDraft.trim()
+    const port = Number(text)
     // Empty is "unset", not an error — that is how a user clears the field.
-    setPortError(portDraft.trim().length > 0 && !validateProxyPort(clamped))
-    if (clamped !== cfg.port) void persist({ port: clamped })
+    // Anything else that is no port stays in the draft: storing the nearest
+    // valid number would send every request to a port nobody chose.
+    const valid = text === "" || (/^\d+$/.test(text) && validateProxyPort(port))
+    setPortError(!valid)
+    if (valid && port !== cfg.port) void saveNetworkProxy({ port })
   }
   const commitUsername = () => {
     const next = usernameDraft || undefined
-    if (next !== (cfg.username || undefined)) void persist({ username: next })
+    if (next !== (cfg.username || undefined)) void saveNetworkProxy({ username: next })
   }
-  const commitPassword = async () => {
-    if (passwordIntent !== "replace" || !passwordDraft) return
+  const changePassword = async (mutation: Parameters<typeof updateProxyPassword>[0]) => {
+    setCredentialNotice(null)
     try {
-      const configured = await updateProxyPassword({ kind: "replace", value: passwordDraft })
+      const { configured, applied } = await updateProxyPassword(mutation)
       setCredentialConfigured(configured)
       setPasswordDraft("")
       setPasswordIntent("keep")
       setCredentialError(false)
+      if (!applied) setCredentialNotice(configured ? "saved" : "cleared")
     } catch {
       setCredentialError(true)
     }
   }
-
-  const clearPassword = async () => {
-    try {
-      await updateProxyPassword({ kind: "clear" })
-      setCredentialConfigured(false)
-      setPasswordDraft("")
-      setPasswordIntent("keep")
-      setCredentialError(false)
-    } catch {
-      setCredentialError(true)
-    }
+  const commitPassword = async () => {
+    if (passwordIntent !== "replace" || !passwordDraft) return
+    await changePassword({ kind: "replace", value: passwordDraft })
   }
-
-  // Push the *current* config to Rust on first mount so a freshly-launched
-  // app picks up the persisted proxy without waiting for a user edit.
-  useEffect(() => {
-    void applyProxyToRust(cfg)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
 
   const addBypass = async () => {
-    const entry = bypassDraft.trim()
-    if (!entry) return
-    if (cfg.bypass.includes(entry)) {
-      setBypassDraft("")
-      return
-    }
-    await persist({ bypass: [...cfg.bypass, entry] })
-    setBypassDraft("")
+    const { entries, unsupported } = importBypassEntries(bypassDraft.split(/[,;\s]+/))
+    setBypassError(unsupported.length > 0 ? unsupported.join(", ") : null)
+    // What could not be added stays in the field to be corrected.
+    setBypassDraft(unsupported.join(", "))
+    if (entries.length === 0) return
+    await saveNetworkProxy((current) => ({
+      bypass: [...new Set([...current.bypass, ...entries])],
+    }))
   }
 
   const removeBypass = async (entry: string) => {
-    await persist({ bypass: cfg.bypass.filter((b) => b !== entry) })
+    await saveNetworkProxy((current) => ({
+      bypass: current.bypass.filter((existing) => existing !== entry),
+    }))
   }
+
+  const osEndpoint = endpointToSync(sysProxy)
 
   const syncFromOsProxy = async () => {
-    const ep = sysProxy?.enabled ? (sysProxy.https ?? sysProxy.http ?? sysProxy.socks) : undefined
-    if (!ep) {
-      toast.info(t("systemSummary.followSystemNone"))
-      return
-    }
-    const protocol: ProxyProtocol = sysProxy?.https || sysProxy?.http ? "http" : "socks5"
+    if (!osEndpoint || !sysProxy) return
+    modeChoice.current += 1
+    setScanning(false)
+    setAutoNotice(null)
+    const { entries, unsupported } = importBypassEntries(sysProxy.bypass, sysProxy.source)
     // Persist as `manual` so startup `maybeAutoDetectProxy()` (which only
     // rewrites `mode: "auto"`) never silently replaces the synced OS endpoint.
-    await persist({
+    const applied = await saveNetworkProxy((current) => ({
+      ...osEndpoint,
       mode: "manual",
-      protocol,
-      host: ep.host,
-      port: ep.port,
-      bypass: sysProxy?.bypass.length
-        ? Array.from(new Set([...cfg.bypass, ...sysProxy.bypass]))
-        : cfg.bypass,
+      bypass: [...new Set([...current.bypass, ...entries])],
       lastDetectedAt: Date.now(),
-    })
-    toast.success(t("systemSummary.followSystemDone"))
+    }))
+    setDroppedRules(unsupported)
+    if (applied) toast.success(t("systemSummary.followSystemDone"))
+    else toast.error(t("systemSummary.followSystemRefused"))
   }
 
-  const disabled = cfg.mode === "off"
-  const osEndpoint = sysProxy?.enabled ? (sysProxy.https ?? sysProxy.http ?? sysProxy.socks) : null
+  const disabled = !editable || cfg.mode === "off"
 
   return (
     <div className="space-y-6">
-      {isTauri() && (osEndpoint || activeTunnels.length > 0) && (
+      {!editable && (
+        <p
+          className="rounded-md border bg-muted/40 p-3 text-xs text-muted-foreground"
+          role="note"
+          data-testid="network-read-only"
+        >
+          {t("readOnly")}
+        </p>
+      )}
+      {editable && (osEndpoint || sysProxy?.pacUrl || activeTunnels.length > 0) && (
         <div
           className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/40 p-3 text-xs"
           data-testid="network-system-summary"
         >
-          <div className="space-y-1">
+          <div className="min-w-0 flex-1 space-y-1">
             {osEndpoint && sysProxy && (
               <p className="font-medium">
                 {t("systemSummary.osProxyActive", {
@@ -230,6 +275,21 @@ export function NetworkGeneralTab() {
                   source: t(`systemSummary.source.${sysProxy.source}`),
                 })}
               </p>
+            )}
+            {sysProxy?.pacUrl && (
+              <p className="text-muted-foreground" data-testid="network-system-pac">
+                {t(osEndpoint ? "systemSummary.pacWithEndpoint" : "systemSummary.pacOnly")}
+              </p>
+            )}
+            {osEndpoint && sysProxy && splitsByTarget(sysProxy) && (
+              <p className="text-muted-foreground" data-testid="network-system-split">
+                {t("systemSummary.splitByTarget", {
+                  endpoint: `${osEndpoint.host}:${osEndpoint.port}`,
+                })}
+              </p>
+            )}
+            {osEndpoint && (
+              <p className="text-muted-foreground">{t("systemSummary.snapshotHint")}</p>
             )}
             {activeTunnels.length > 0 && (
               <p className="text-muted-foreground">
@@ -250,6 +310,15 @@ export function NetworkGeneralTab() {
               {t("systemSummary.followSystem")}
             </Button>
           )}
+          {droppedRules.length > 0 && (
+            <p
+              className="w-full text-destructive"
+              role="status"
+              data-testid="network-dropped-rules"
+            >
+              {t("systemSummary.droppedRules", { rules: droppedRules.join(", ") })}
+            </p>
+          )}
         </div>
       )}
       <ProxyApplicationStatus />
@@ -257,8 +326,9 @@ export function NetworkGeneralTab() {
       <div className="space-y-2">
         <Label className="text-sm">{t("modeLabel")}</Label>
         <RadioGroup
-          value={cfg.mode}
-          onValueChange={(v) => persist({ mode: v as ProxyMode })}
+          value={scanning ? "auto" : cfg.mode}
+          onValueChange={(v) => void chooseMode(v as ProxyMode)}
+          disabled={!editable}
           className="flex flex-col gap-2"
         >
           {MODE_VALUES.map((m) => (
@@ -269,6 +339,22 @@ export function NetworkGeneralTab() {
             </label>
           ))}
         </RadioGroup>
+        {scanning && (
+          <p className="text-xs text-muted-foreground" role="status">
+            {t("autoMode.scanning")}
+          </p>
+        )}
+        {(autoNotice === "kept" || autoNotice === "not-found" || autoNotice === "failed") && (
+          <p
+            className={
+              autoNotice === "kept" ? "text-xs text-muted-foreground" : "text-xs text-destructive"
+            }
+            role={autoNotice === "kept" ? "status" : "alert"}
+            data-testid="network-auto-notice"
+          >
+            {t(`autoMode.${autoNotice}`, { endpoint: `${cfg.host}:${cfg.port}` })}
+          </p>
+        )}
       </div>
 
       {/* Protocol */}
@@ -276,7 +362,7 @@ export function NetworkGeneralTab() {
         <Label className="text-sm">{t("form.protocol")}</Label>
         <Select
           value={cfg.protocol}
-          onValueChange={(v) => persist({ protocol: v as ProxyProtocol })}
+          onValueChange={(v) => void saveNetworkProxy({ protocol: v as ProxyProtocol })}
           disabled={disabled}
         >
           <SelectTrigger className="w-48">
@@ -318,9 +404,8 @@ export function NetworkGeneralTab() {
         <div className="space-y-2">
           <Label className="text-sm">{t("form.port")}</Label>
           <Input
-            type="number"
-            min={0}
-            max={65535}
+            // Not `type="number"`: it reports "12x" as empty, which would clear the port.
+            inputMode="numeric"
             value={portDraft}
             onChange={(e) => setPortDraft(e.target.value)}
             onBlur={commitPort}
@@ -386,7 +471,7 @@ export function NetworkGeneralTab() {
               variant="ghost"
               size="sm"
               disabled={disabled}
-              onClick={() => void clearPassword()}
+              onClick={() => void changePassword({ kind: "clear" })}
               aria-label={t("form.clearPassword")}
             >
               {t("form.clearPassword")}
@@ -395,6 +480,11 @@ export function NetworkGeneralTab() {
           {credentialError && (
             <p role="alert" className="text-xs text-destructive">
               {t("form.passwordKeyringError")}
+            </p>
+          )}
+          {credentialNotice && (
+            <p role="status" className="text-xs text-muted-foreground">
+              {t(`form.passwordNotice.${credentialNotice}`)}
             </p>
           )}
         </div>
@@ -408,7 +498,7 @@ export function NetworkGeneralTab() {
         </div>
         <Switch
           checked={cfg.proxyWebsockets}
-          onCheckedChange={(v) => persist({ proxyWebsockets: v })}
+          onCheckedChange={(v) => void saveNetworkProxy({ proxyWebsockets: v })}
           disabled={disabled}
           aria-label={t("form.proxyWebsocketsLabel")}
         />
@@ -431,11 +521,18 @@ export function NetworkGeneralTab() {
               }
             }}
             aria-label={t("form.bypass")}
+            aria-invalid={bypassError !== null}
+            aria-describedby={bypassError ? "proxy-bypass-error" : undefined}
           />
-          <Button onClick={addBypass} disabled={disabled || !bypassDraft.trim()}>
+          <Button onClick={() => void addBypass()} disabled={disabled || !bypassDraft.trim()}>
             {t("form.addBypass")}
           </Button>
         </div>
+        {bypassError && (
+          <p id="proxy-bypass-error" role="alert" className="text-xs text-destructive">
+            {t("form.bypassError", { rules: bypassError })}
+          </p>
+        )}
         <div className="flex flex-wrap gap-2 pt-1">
           {cfg.bypass.map((entry) => (
             <Badge

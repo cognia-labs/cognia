@@ -24,6 +24,7 @@ const invokeMock = tauriCoreModule.invoke
 const tauriModule = require("@/lib/tauri") as { isTauri: jest.Mock }
 const isTauriMock = tauriModule.isTauri
 
+import { notifyNetworkProxyApplied } from "@/lib/network/proxy-events"
 import { NetworkTestTab } from "./test-tab"
 
 beforeEach(() => {
@@ -93,6 +94,59 @@ describe("NetworkTestTab", () => {
     await waitFor(() => {
       expect(screen.getByText(/boom/)).toBeInTheDocument()
     })
+    // Nothing was sent, so there is no time to show.
+    expect(screen.getByTestId("proxy-test-latency")).toHaveTextContent("test.failedAfter: —")
+  })
+
+  it("names the step that failed, and tells a real 0 ms from an unknown time", async () => {
+    invokeMock.mockResolvedValueOnce({
+      ok: false,
+      latencyMs: 0,
+      error: "error sending request",
+      failure: "proxy-refused",
+      errorCode: "PROXY_CONNECT_FAILED",
+    })
+    render(<NetworkTestTab />)
+    await act(async () => {
+      fireEvent.click(screen.getByText("test.run"))
+    })
+    expect(screen.getByTestId("proxy-test-failure")).toHaveTextContent(
+      "test.failureKind.proxy-refused"
+    )
+    expect(screen.getByTestId("proxy-test-latency")).toHaveTextContent("test.failedAfter: 0 ms")
+  })
+
+  it("keeps a result with the target it was measured on", async () => {
+    let answer: (result: object) => void = () => {}
+    invokeMock.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    render(<NetworkTestTab />)
+    fireEvent.click(screen.getByTestId("proxy-test-preset-github"))
+    fireEvent.click(screen.getByText("test.run"))
+    fireEvent.click(screen.getByTestId("proxy-test-preset-openai"))
+    await act(async () => answer({ ok: true, latencyMs: 9, status: 200 }))
+    expect(screen.getByLabelText("test.urlLabel")).toHaveValue("https://api.openai.com/v1/models")
+    expect(screen.getByTestId("proxy-test-target")).toHaveTextContent("https://api.github.com")
+  })
+
+  it("drops results of the path before, shown or still on their way", async () => {
+    invokeMock.mockResolvedValueOnce({ ok: true, latencyMs: 9, status: 200 })
+    render(<NetworkTestTab />)
+    await act(async () => {
+      fireEvent.click(screen.getByText("test.run"))
+    })
+    expect(screen.getByTestId("proxy-test-target")).toBeInTheDocument()
+    act(() => notifyNetworkProxyApplied())
+    expect(screen.queryByTestId("proxy-test-target")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("proxy-test-stale")).not.toBeInTheDocument()
+
+    let answer: (result: object) => void = () => {}
+    invokeMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    fireEvent.click(screen.getByText("test.run"))
+    act(() => notifyNetworkProxyApplied())
+    await act(async () => answer({ ok: true, latencyMs: 9, status: 200 }))
+    expect(screen.queryByTestId("proxy-test-target")).not.toBeInTheDocument()
+    expect(screen.getByTestId("proxy-test-stale")).toBeInTheDocument()
+    expect(screen.getByText("test.run")).toBeEnabled()
   })
 
   it("shows the web-unsupported notice and disables send when not in Tauri", () => {

@@ -166,15 +166,25 @@ describe("summarizeLatency", () => {
 
   it("reports full loss when nothing answered", () => {
     expect(summarizeLatency([{ ok: false, latencyMs: null }])).toEqual({
-      avgMs: 0,
-      minMs: 0,
-      maxMs: 0,
-      jitterMs: 0,
+      avgMs: null,
+      minMs: null,
+      maxMs: null,
+      jitterMs: null,
       lossRatio: 1,
     })
   })
 
   it("has no jitter for a single answer", () => {
-    expect(summarizeLatency([{ ok: true, latencyMs: 42 }])?.jitterMs).toBe(0)
+    expect(summarizeLatency([{ ok: true, latencyMs: 42 }])?.jitterMs).toBeNull()
+  })
+
+  it("keeps a measured 0 ms apart from a figure nobody measured", () => {
+    expect(
+      summarizeLatency([
+        { ok: true, latencyMs: 0 },
+        { ok: false, latencyMs: null },
+        { ok: true, latencyMs: 0 },
+      ])
+    ).toEqual({ avgMs: 0, minMs: 0, maxMs: 0, jitterMs: 0, lossRatio: 1 / 3 })
   })
 })

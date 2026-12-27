@@ -82,9 +82,10 @@ jest.mock("@/lib/diagnostics/bus", () => ({
 }))
 
 const applyProxyToRustMock = jest.fn()
+const maybeAutoDetectProxyMock = jest.fn()
 jest.mock("@/stores/network-proxy", () => ({
   applyProxyToRust: (...args: unknown[]) => applyProxyToRustMock(...args),
-  maybeAutoDetectProxy: jest.fn(),
+  maybeAutoDetectProxy: () => maybeAutoDetectProxyMock(),
 }))
 
 jest.mock("@/lib/plugin/messaging/message-bus", () => {
@@ -179,6 +180,7 @@ beforeEach(() => {
   jest.spyOn(console, "error").mockImplementation(() => {})
   dispatchDiagnosticMock.mockClear()
   applyProxyToRustMock.mockReset().mockResolvedValue(undefined)
+  maybeAutoDetectProxyMock.mockReset().mockResolvedValue(false)
   useSettingsStore.setState(RESET)
 })
 
@@ -664,6 +666,35 @@ describe("silent side-effect failures", () => {
     })
     expect(applyProxyToRustMock).toHaveBeenCalled()
     expect(dispatchDiagnosticMock).not.toHaveBeenCalled()
+  })
+})
+
+describe("the proxy at boot", () => {
+  const boot = async () => {
+    tauri.isTauri.mockReturnValue(true)
+    dbSettings.getSettings.mockResolvedValue(
+      baseSettings({ networkProxy: { mode: "auto", host: "", port: 0 } as never })
+    )
+    await act(async () => {
+      await useSettingsStore.getState().load()
+    })
+  }
+  const reported = () =>
+    dispatchDiagnosticMock.mock.calls.filter(([entry]) => entry.code === "proxyApplyFailed")
+
+  it("still looks for a proxy when the stored endpoint was refused", async () => {
+    applyProxyToRustMock.mockRejectedValue(new Error("PROXY_INVALID_CONFIG"))
+    maybeAutoDetectProxyMock.mockResolvedValue(true)
+    await boot()
+    expect(maybeAutoDetectProxyMock).toHaveBeenCalledTimes(1)
+    // It found one, so nothing is left to repair.
+    expect(reported()).toHaveLength(0)
+  })
+
+  it("reports the refusal when that repaired nothing", async () => {
+    applyProxyToRustMock.mockRejectedValue(new Error("PROXY_INVALID_CONFIG"))
+    await boot()
+    expect(reported()).toHaveLength(1)
   })
 })
 

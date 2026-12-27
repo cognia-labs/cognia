@@ -168,8 +168,10 @@
     "updateInstallFailed": "Update install failed: {error}",
     "updateNoLongerAvailable": "Update no longer available.",
     "updateRelaunchFailed": "Could not restart the app: {error}",
-    "useProxyDescription": "Route update checks and downloads through the active global network proxy.",
-    "useProxyLabel": "Use network proxy"
+    "useProxyDescription": "Checks and downloads go through the network proxy. Turning this off does not make them direct: while the proxy is on, updates are refused.",
+    "useProxyLabel": "Use network proxy",
+    "useProxyRefused": "Updates are refused while the network proxy is on and this is off.",
+    "openNetworkSettings": "Open network settings"
   },
   "versionCard": {
     "build": "Build number",

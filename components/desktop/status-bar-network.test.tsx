@@ -201,6 +201,9 @@ describe("StatusBarNetwork", () => {
     )
     expect(screen.getByTestId("status-network-route")).toHaveTextContent("routeDirect")
     expect(screen.getByTestId("status-network-error")).toHaveTextContent("timed out")
+    // Nothing answered, so there is no average to show, least of all 0 ms.
+    expect(screen.getByTestId("status-network-summary")).toHaveTextContent("average—")
+    expect(screen.getByTestId("status-network-summary")).not.toHaveTextContent("0 ms")
     expect(screen.getByTestId("status-network-summary")).toHaveTextContent("loss100%")
   })
 

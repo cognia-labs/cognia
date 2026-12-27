@@ -42,9 +42,12 @@ const QUALITY_DOT: Record<LatencyQuality, string> = {
   down: "bg-destructive",
 }
 
-/** Whole milliseconds — a status bar has no use for fractions of one. */
-function ms(value: number): string {
-  return `${Math.round(value)} ms`
+/**
+ * Whole milliseconds — a status bar has no use for fractions of one. A dash is
+ * a figure that was not measured, which 0 ms would hide.
+ */
+function ms(value: number | null | undefined): string {
+  return value == null ? "—" : `${Math.round(value)} ms`
 }
 
 export function StatusBarNetwork() {
@@ -165,9 +168,9 @@ export function StatusBarNetwork() {
               data-testid="status-network-segments"
             >
               {t("segments", {
-                dns: latency.dnsMs != null ? ms(latency.dnsMs) : "—",
-                tcp: latency.tcpMs != null ? ms(latency.tcpMs) : "—",
-                tls: latency.tlsMs != null ? ms(latency.tlsMs) : "—",
+                dns: ms(latency.dnsMs),
+                tcp: ms(latency.tcpMs),
+                tls: ms(latency.tlsMs),
               })}
             </p>
           ) : null}

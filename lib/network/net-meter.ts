@@ -171,12 +171,13 @@ export function latencyQuality(
   return "poor"
 }
 
+/** The figures are null when no probe was answered: nothing was measured. */
 export interface LatencySummary {
-  avgMs: number
-  minMs: number
-  maxMs: number
-  /** Mean absolute difference between consecutive samples. */
-  jitterMs: number
+  avgMs: number | null
+  minMs: number | null
+  maxMs: number | null
+  /** Mean absolute difference between consecutive samples; null for fewer than two. */
+  jitterMs: number | null
   /** Share of probes that got no answer, 0–1. */
   lossRatio: number
 }
@@ -190,14 +191,16 @@ export function summarizeLatency(
     .filter((s) => s.ok && s.latencyMs != null)
     .map((s) => s.latencyMs as number)
   const lossRatio = (history.length - values.length) / history.length
-  if (values.length === 0) return { avgMs: 0, minMs: 0, maxMs: 0, jitterMs: 0, lossRatio }
+  if (values.length === 0) {
+    return { avgMs: null, minMs: null, maxMs: null, jitterMs: null, lossRatio }
+  }
   let jitter = 0
   for (let i = 1; i < values.length; i += 1) jitter += Math.abs(values[i] - values[i - 1])
   return {
     avgMs: values.reduce((a, b) => a + b, 0) / values.length,
     minMs: Math.min(...values),
     maxMs: Math.max(...values),
-    jitterMs: values.length > 1 ? jitter / (values.length - 1) : 0,
+    jitterMs: values.length > 1 ? jitter / (values.length - 1) : null,
     lossRatio,
   }
 }

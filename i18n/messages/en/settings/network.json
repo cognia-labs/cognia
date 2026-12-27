@@ -26,10 +26,12 @@
     "restartCancel": "Cancel",
     "restartConfirm": "Restart",
     "restartDescription": "Agent turns that are running now are stopped and can be retried. The next turn starts on the current proxy policy.",
-    "restartFailed": "Couldn't restart the agent engine.",
+    "restartFailed": "Couldn't confirm that the agent engine stopped. It may still be running on the previous policy.",
     "restartTitle": "Restart the agent engine?",
     "title": "Where the policy is in effect",
-    "unavailable": "Couldn't read the native proxy state."
+    "unavailable": "Couldn't read the native proxy state.",
+    "pendingBlockedHint": "It still runs on the previous policy. Turns already running finish on it, and new ones are refused until the proxy settings are fixed.",
+    "retry": "Apply again"
   },
   "candidates": {
     "clash": "Clash / Mihomo",
@@ -57,12 +59,14 @@
     "subheading": "Checks OS system proxy, inherited env vars, active TUN/VPN tunnels, 10+ local proxy clients (Clash Verge Rev, FlClash, Mihomo, Surge, sing-box, v2rayN, Proxyman…), and common ports.",
     "tunBannerTitle": "Transparent VPN / TUN tunnel active",
     "tunBannerBody": "Detected virtual tunnel(s): {tunnels}. System-level traffic may already route through them even without a local proxy port.",
-    "webUnsupported": "Auto-detection requires the Tauri desktop app."
+    "webUnsupported": "Auto-detection requires the Tauri desktop app.",
+    "authRequired": "Wants a username and password. After applying it, enter them in General.",
+    "unverified": "Accepts connections, but did not open a test tunnel."
   },
   "form": {
     "addBypass": "Add",
     "bypass": "Bypass list",
-    "bypassHint": "Hosts and domain suffixes that should skip the proxy. Add a leading dot to match a domain suffix (e.g. \".internal\").",
+    "bypassHint": "Targets that skip the proxy: a host or IP address, \".internal\" for a domain with its subdomains, \"*.internal\" for the subdomains only, or a range such as 10.0.0.0/8. Add \":port\" to a host to match only that port.",
     "clearPassword": "Clear saved password",
     "host": "Host",
     "hostError": {
@@ -84,11 +88,16 @@
     "proxyWebsocketsHint": "Tunnel Discord Gateway, Slack Socket Mode, and other WSS connections through the proxy via HTTP CONNECT or SOCKS5. When this is off, WSS connections are refused instead of going around the proxy; only hosts on the bypass list still connect directly.",
     "proxyWebsocketsLabel": "Proxy WebSocket connections",
     "removeBypass": "Remove {entry} from bypass list",
-    "username": "Username"
+    "username": "Username",
+    "bypassError": "Not added, because the list cannot express it: {rules}",
+    "passwordNotice": {
+      "saved": "Password saved. The proxy settings were still refused; the status above shows why.",
+      "cleared": "Password removed. A proxy with a username needs one, so requests stay blocked until you enter a password or clear the username."
+    }
   },
   "ipInfo": {
     "compare": "Compare with direct connection",
-    "compareHint": "The lookup above goes through your proxy. Comparing sends one more around it, so the lookup service sees this device's own address.",
+    "compareHint": "The lookup above goes through your proxy. Comparing goes around it once and asks the lookup services in turn until one answers, so each one asked sees this device's own address. After a network change you have to ask again.",
     "copyDiagnostics": "Copy redacted network diagnostics",
     "copyFailed": "Couldn't copy network diagnostics.",
     "copySuccess": "Redacted network diagnostics copied.",
@@ -153,7 +162,13 @@
       "none": "None",
       "windows-registry": "Windows system proxy"
     },
-    "tunnels": "Active VPN/TUN: {tunnels}"
+    "tunnels": "Active VPN/TUN: {tunnels}",
+    "followSystemRefused": "The system proxy was saved, but the app could not put it into effect. The status below shows why.",
+    "pacOnly": "The system uses an automatic configuration script (PAC). This app cannot follow its rules; enter a proxy under Manual instead.",
+    "pacWithEndpoint": "The system also uses an automatic configuration script (PAC). Its rules are not copied.",
+    "splitByTarget": "The system uses different proxies for different kinds of targets. This app has one proxy, so only {endpoint} is copied.",
+    "snapshotHint": "Syncing copies the current values. Later changes in the system are not followed.",
+    "droppedRules": "These system bypass rules have no full equivalent here: {rules}"
   },
   "tabs": {
     "detection": "Auto-detect",
@@ -176,11 +191,30 @@
     "running": "Sending…",
     "segments": "DNS {dns} · TCP {tcp} · TLS {tls}",
     "segmentsHint": "Setup times of a separate test connection. They are not part of the latency above.",
-    "segmentsProxyHint": "Setup times of a separate test connection: DNS and TCP cover reaching the proxy and opening the tunnel, TLS covers the target. They are not part of the latency above.",
+    "segmentsProxyHint": "Setup times of a separate test connection: DNS is for the proxy's own address, TCP covers reaching the proxy and opening the tunnel, TLS covers the target. They are not part of the latency above.",
     "statusLabel": "HTTP status",
     "success": "Reachable",
     "urlLabel": "Test URL",
-    "webUnsupported": "Live proxy testing requires the Tauri desktop app."
+    "webUnsupported": "Live proxy testing requires the Tauri desktop app.",
+    "targetLabel": "Target",
+    "failedAfter": "Failed after",
+    "interrupted": "The network or proxy changed during the test, so its result was discarded. Run it again.",
+    "failureKind": {
+      "timed-out": "The test ran out of time.",
+      "proxy-unreachable": "The proxy itself could not be reached.",
+      "proxy-auth-required": "The proxy wants a valid username and password.",
+      "proxy-refused": "The proxy answered but did not open a connection to the target.",
+      "name-not-resolved": "The target's name could not be resolved.",
+      "target-unreachable": "The target could not be reached directly.",
+      "tls-failed": "Connected, but the secure handshake with the target failed."
+    }
   },
-  "title": "Network Proxy"
+  "title": "Network Proxy",
+  "autoMode": {
+    "scanning": "Looking for a local proxy. Your current settings stay in effect until one answers.",
+    "kept": "No local proxy answered, so {endpoint} was kept. It is checked again the next time the app starts.",
+    "not-found": "No local proxy answered, so nothing was changed. Start your proxy app and choose Auto-detected again, or enter an address under Manual.",
+    "failed": "The scan for a local proxy failed, so nothing was changed."
+  },
+  "readOnly": "These settings control the desktop app's own connections and can only be changed there. This device uses its system or browser network settings."
 }

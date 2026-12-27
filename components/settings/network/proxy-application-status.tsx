@@ -19,7 +19,7 @@
  */
 
 import { useTranslations } from "next-intl"
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 
 import {
   AlertDialog,
@@ -34,12 +34,15 @@ import {
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { restartSidecar } from "@/lib/native/local-runtime"
-import { NETWORK_PROXY_APPLIED_EVENT } from "@/lib/network/proxy-events"
-import { getProxyRuntimeStatus } from "@/stores/network-proxy"
+import { onProxyPolicyChange } from "@/lib/network/proxy-events"
+import { applyProxyToRust, getProxyRuntimeStatus } from "@/stores/network-proxy"
 import type { ProxyActiveStatus, ProxyOwnerApplication } from "@/types/network/proxy"
 
-/** How often to re-read while an owner is pending, so a restart elsewhere shows up. */
-export const PENDING_REFRESH_MS = 5_000
+/**
+ * How often to re-read while the panel is on screen. Processes start and end
+ * without telling the renderer, so an event for the policy alone is not enough.
+ */
+export const STATUS_REFRESH_MS = 5_000
 
 /** Owners the Host never restarts: a new policy reaches the next one started. */
 const NEXT_START_OWNERS = [
@@ -56,40 +59,58 @@ export function ProxyApplicationStatus() {
   const [restarting, setRestarting] = useState(false)
   const [restartFailed, setRestartFailed] = useState(false)
 
+  const [retrying, setRetrying] = useState(false)
+  /** The newest read: one that started earlier says nothing about now. */
+  const newestRead = useRef(0)
+
   const refresh = useCallback(async () => {
-    try {
-      const status = await getProxyRuntimeStatus()
-      setLoad({ kind: "ready", status })
-    } catch {
-      setLoad({ kind: "failed" })
-    }
+    const read = ++newestRead.current
+    const next = await getProxyRuntimeStatus().then(
+      (status): Load => ({ kind: "ready", status }),
+      (): Load => ({ kind: "failed" })
+    )
+    if (newestRead.current === read) setLoad(next)
   }, [])
 
   useEffect(() => {
+    const refreshWhenSeen = () => {
+      if (document.visibilityState !== "hidden") void refresh()
+    }
     // The first read is the subscription's initial snapshot, not a derived
-    // state write; later reads follow the native apply event.
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- initial native snapshot
+    // state write; later reads follow the native policy and the clock.
     void refresh()
-    const onApplied = () => void refresh()
-    window.addEventListener(NETWORK_PROXY_APPLIED_EVENT, onApplied)
-    return () => window.removeEventListener(NETWORK_PROXY_APPLIED_EVENT, onApplied)
+    const stop = onProxyPolicyChange(() => void refresh())
+    document.addEventListener("visibilitychange", refreshWhenSeen)
+    const timer = setInterval(refreshWhenSeen, STATUS_REFRESH_MS)
+    return () => {
+      stop()
+      document.removeEventListener("visibilitychange", refreshWhenSeen)
+      clearInterval(timer)
+    }
   }, [refresh])
 
   const applications = (load.kind === "ready" && load.status.applications) || []
   const agentRuntime = applications.find((row) => row.owner === "agent-runtime")
   const pending = agentRuntime?.state === "restart-pending"
-  const anyPending = applications.some((row) => row.state === "restart-pending")
   const running = NEXT_START_OWNERS.map(({ owner, label }) => {
     const rows = applications.filter((row) => row.owner === owner)
     const outdated = rows.filter((row) => row.state === "restart-pending").length
     return { owner, label, total: rows.length, outdated }
   }).filter((group) => group.total > 0)
 
-  useEffect(() => {
-    if (!anyPending) return
-    const timer = setInterval(() => void refresh(), PENDING_REFRESH_MS)
-    return () => clearInterval(timer)
-  }, [anyPending, refresh])
+  // Refused settings stay refused until something is pushed again, and a locked
+  // keyring gives no setting to change for that.
+  const retry = async () => {
+    setRetrying(true)
+    try {
+      await applyProxyToRust()
+    } catch {
+      // The refreshed status names the reason.
+    } finally {
+      setRetrying(false)
+      void refresh()
+    }
+  }
 
   const restart = async () => {
     setRestarting(true)
@@ -142,6 +163,11 @@ export function ProxyApplicationStatus() {
         {status.errorCode && (
           <span className="font-mono text-muted-foreground">{status.errorCode}</span>
         )}
+        {status.state !== "ready" && (
+          <Button size="sm" variant="outline" onClick={() => void retry()} disabled={retrying}>
+            {t("retry")}
+          </Button>
+        )}
       </div>
 
       <div className="space-y-2" data-testid="proxy-owner-agent-runtime">
@@ -151,15 +177,20 @@ export function ProxyApplicationStatus() {
         </div>
         {pending && (
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs text-muted-foreground">{t("pendingHint")}</p>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => setConfirming(true)}
-              disabled={restarting}
-            >
-              {t("restart")}
-            </Button>
+            <p className="text-xs text-muted-foreground">
+              {t(status.state === "ready" ? "pendingHint" : "pendingBlockedHint")}
+            </p>
+            {/* A new process would be refused as well, so there is nothing to restart into. */}
+            {status.state === "ready" && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setConfirming(true)}
+                disabled={restarting}
+              >
+                {t("restart")}
+              </Button>
+            )}
           </div>
         )}
         {restartFailed && (

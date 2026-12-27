@@ -12,20 +12,35 @@ jest.mock("next-intl", () => ({
 const saveMock = jest.fn().mockResolvedValue(undefined)
 let mockedSettings: Record<string, unknown> = {}
 
-jest.mock("@/stores/settings", () => ({
-  useSettingsStore: <T,>(
-    selector: (s: { settings: typeof mockedSettings; save: typeof saveMock }) => T
-  ) => selector({ settings: mockedSettings, save: saveMock }),
-}))
+jest.mock("@/stores/settings/settings-store", () => {
+  const state = () => ({
+    settings: mockedSettings,
+    save: async (change: (row: object) => object) => saveMock(change(mockedSettings)),
+  })
+  return {
+    useSettingsStore: Object.assign(<T,>(selector: (s: unknown) => T) => selector(state()), {
+      getState: state,
+    }),
+  }
+})
 
 jest.mock("@/lib/network/ip-info", () => ({
   fetchIpInfo: jest.fn(),
-  onIpInfoReset: jest.fn(() => () => {}),
+  onIpInfoReset: (listener: () => void) => {
+    mockResetListeners.add(listener)
+    return () => mockResetListeners.delete(listener)
+  },
 }))
-let tauri = false
+const mockResetListeners = new Set<() => void>()
+/** The proxy or the network changed. */
+const changePath = () =>
+  act(async () => {
+    for (const listener of [...mockResetListeners]) listener()
+  })
 jest.mock("@/lib/platform/detect", () => ({
   ...jest.requireActual("@/lib/platform/detect"),
-  isTauri: () => tauri,
+  // Modules ask at load, before anything in this file ran.
+  isTauri: jest.fn(() => false),
 }))
 let snapshot: Record<string, unknown> = {}
 jest.mock("@/hooks/use-network-snapshot", () => ({
@@ -40,6 +55,7 @@ jest.mock("@/lib/tauri/clipboard", () => ({
 const ipInfoModule = require("@/lib/network/ip-info") as { fetchIpInfo: jest.Mock }
 const fetchIpInfoMock = ipInfoModule.fetchIpInfo
 
+import { isTauri } from "@/lib/platform/detect"
 import { NetworkIpInfoTab } from "./ip-info-tab"
 import { DEFAULT_NETWORK_PROXY_SETTINGS } from "@/types/network/proxy"
 
@@ -54,7 +70,7 @@ beforeEach(() => {
   fetchIpInfoMock.mockReset()
   fetchIpInfoMock.mockResolvedValue({ ok: true, info: { ip: "1.2.3.4" } })
   mockedSettings = { networkProxy: { ...DEFAULT_NETWORK_PROXY_SETTINGS } }
-  tauri = false
+  jest.mocked(isTauri).mockReturnValue(false)
   snapshot = { interfaces: [], activeTunnels: [], systemProxy: null }
   writeClipboardText.mockClear()
 })
@@ -128,7 +144,7 @@ describe("NetworkIpInfoTab", () => {
       fetchIpInfoMock.mock.calls.filter(([options]) => options?.bypassProxy === true)
 
     beforeEach(() => {
-      tauri = true
+      jest.mocked(isTauri).mockReturnValue(true)
       mockedSettings = { networkProxy: manualProxy }
       fetchIpInfoMock.mockImplementation(async ({ bypassProxy }) =>
         bypassProxy
@@ -163,11 +179,62 @@ describe("NetworkIpInfoTab", () => {
         fireEvent.click(screen.getByTestId("ip-info-compare"))
       })
       expect(screen.getByText("203.0.113.7")).toBeInTheDocument()
+      expect(screen.getByTestId("ip-info-direct-loading")).toBeInTheDocument()
+    })
+
+    it("asks again before it goes around the proxy on another network", async () => {
+      await mount()
+      const compare = () =>
+        act(async () => {
+          fireEvent.click(screen.getByTestId("ip-info-compare"))
+        })
+      await compare()
+      expect(bypassCalls()).toHaveLength(1)
+
+      fetchIpInfoMock.mockClear()
+      await changePath()
+      await changePath()
+      expect(bypassCalls()).toHaveLength(0)
+      expect(fetchIpInfoMock).toHaveBeenCalledTimes(2)
+      expect(screen.queryByTestId("ip-info-direct")).not.toBeInTheDocument()
+
+      await compare()
+      expect(bypassCalls()).toHaveLength(1)
+      await act(async () => {
+        fireEvent.click(screen.getByLabelText("ipInfo.refresh"))
+      })
+      expect(bypassCalls()).toHaveLength(2)
+    })
+
+    it.each([
+      [true, true],
+      [true, false],
+      [false, true],
+      [false, false],
+    ])("shows each route's own outcome (proxy %s, direct %s)", async (viaProxy, around) => {
+      const answer = (ok: boolean, ip: string) =>
+        ok ? { ok, info: { ip }, provider: "ipinfo.io" } : { ok, error: `${ip} unreachable` }
+      fetchIpInfoMock.mockImplementation(async ({ bypassProxy }) =>
+        bypassProxy ? answer(around, "198.51.100.9") : answer(viaProxy, "203.0.113.7")
+      )
+      await mount()
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("ip-info-compare"))
+      })
+      for (const [testId, ok, ip] of [
+        ["ip-info", viaProxy, "203.0.113.7"],
+        ["ip-info-direct", around, "198.51.100.9"],
+      ] as const) {
+        expect(screen.getByTestId(ok ? testId : `${testId}-error`)).toHaveTextContent(ip)
+        expect(screen.queryByTestId(ok ? `${testId}-error` : testId)).not.toBeInTheDocument()
+      }
+      const services = 'ipInfo.providerBadge:{"provider":"ipinfo.io"}'
+      expect(screen.queryAllByText(services)).toHaveLength(Number(viaProxy) + Number(around))
     })
   })
 
   it("offers no comparison where there is no proxy to go around", async () => {
-    tauri = true
+    jest.mocked(isTauri).mockReturnValue(true)
     await mount()
     expect(screen.queryByTestId("ip-info-compare")).not.toBeInTheDocument()
   })

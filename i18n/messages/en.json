@@ -52467,6 +52467,7 @@
         "mobileStoreBadge": "App store",
         "mobileStoreDescription": "App binary updates are delivered through the App Store or Google Play. Open the Update Center to manage plugins, skills, and character packs.",
         "mobileStoreTitle": "Delivered by your app store",
+        "openNetworkSettings": "Open network settings",
         "relaunchAfterInstallDescription": "Restart immediately after installation. On Windows, the installer may close the app regardless.",
         "relaunchAfterInstallLabel": "Restart after installing",
         "requestTimeoutDescription": "Maximum time allowed for the manifest and package requests.",
@@ -52485,8 +52486,9 @@
         "updateInstallFailed": "Update install failed: {error}",
         "updateNoLongerAvailable": "Update no longer available.",
         "updateRelaunchFailed": "Could not restart the app: {error}",
-        "useProxyDescription": "Route update checks and downloads through the active global network proxy.",
-        "useProxyLabel": "Use network proxy"
+        "useProxyDescription": "Checks and downloads go through the network proxy. Turning this off does not make them direct: while the proxy is on, updates are refused.",
+        "useProxyLabel": "Use network proxy",
+        "useProxyRefused": "Updates are refused while the network proxy is on and this is off."
       },
       "versionCard": {
         "build": "Build number",
@@ -62664,6 +62666,7 @@
           "outdatedCount": "{outdated} of {total} still on an earlier policy",
           "pending": "Still on the previous policy"
         },
+        "pendingBlockedHint": "It still runs on the previous policy. Turns already running finish on it, and new ones are refused until the proxy settings are fixed.",
         "pendingHint": "It was running a turn when the policy changed, so it was not restarted. It switches to the current policy the next time it starts.",
         "policy": {
           "blocked": "Blocked — new requests are refused",
@@ -62674,10 +62677,17 @@
         "restartCancel": "Cancel",
         "restartConfirm": "Restart",
         "restartDescription": "Agent turns that are running now are stopped and can be retried. The next turn starts on the current proxy policy.",
-        "restartFailed": "Couldn't restart the agent engine.",
+        "restartFailed": "Couldn't confirm that the agent engine stopped. It may still be running on the previous policy.",
         "restartTitle": "Restart the agent engine?",
+        "retry": "Apply again",
         "title": "Where the policy is in effect",
         "unavailable": "Couldn't read the native proxy state."
+      },
+      "autoMode": {
+        "failed": "The scan for a local proxy failed, so nothing was changed.",
+        "kept": "No local proxy answered, so {endpoint} was kept. It is checked again the next time the app starts.",
+        "not-found": "No local proxy answered, so nothing was changed. Start your proxy app and choose Auto-detected again, or enter an address under Manual.",
+        "scanning": "Looking for a local proxy. Your current settings stay in effect until one answers."
       },
       "candidates": {
         "clash": "Clash / Mihomo",
@@ -62687,6 +62697,7 @@
       "description": "Route the outbound HTTP, HTTPS, and WebSocket requests this desktop app makes through a local proxy — Clash Verge, Mihomo, V2Ray, Shadowsocks, or any HTTP/SOCKS5 proxy. Mobile and browser sessions use their own system settings.",
       "detection": {
         "apply": "Apply",
+        "authRequired": "Wants a username and password. After applying it, enter them in General.",
         "button": "Detect now",
         "controllerSecured": "Controller API requires a secret",
         "currentBadge": "Active",
@@ -62705,12 +62716,14 @@
         "subheading": "Checks OS system proxy, inherited env vars, active TUN/VPN tunnels, 10+ local proxy clients (Clash Verge Rev, FlClash, Mihomo, Surge, sing-box, v2rayN, Proxyman…), and common ports.",
         "tunBannerBody": "Detected virtual tunnel(s): {tunnels}. System-level traffic may already route through them even without a local proxy port.",
         "tunBannerTitle": "Transparent VPN / TUN tunnel active",
+        "unverified": "Accepts connections, but did not open a test tunnel.",
         "webUnsupported": "Auto-detection requires the Tauri desktop app."
       },
       "form": {
         "addBypass": "Add",
         "bypass": "Bypass list",
-        "bypassHint": "Hosts and domain suffixes that should skip the proxy. Add a leading dot to match a domain suffix (e.g. \".internal\").",
+        "bypassError": "Not added, because the list cannot express it: {rules}",
+        "bypassHint": "Targets that skip the proxy: a host or IP address, \".internal\" for a domain with its subdomains, \"*.internal\" for the subdomains only, or a range such as 10.0.0.0/8. Add \":port\" to a host to match only that port.",
         "clearPassword": "Clear saved password",
         "host": "Host",
         "hostError": {
@@ -62726,6 +62739,10 @@
         "password": "Password",
         "passwordConfiguredPlaceholder": "Password configured",
         "passwordKeyringError": "Couldn't update the proxy password in secure storage.",
+        "passwordNotice": {
+          "cleared": "Password removed. A proxy with a username needs one, so requests stay blocked until you enter a password or clear the username.",
+          "saved": "Password saved. The proxy settings were still refused; the status above shows why."
+        },
         "port": "Port",
         "portError": "Enter a port between 1 and 65535.",
         "protocol": "Protocol",
@@ -62736,7 +62753,7 @@
       },
       "ipInfo": {
         "compare": "Compare with direct connection",
-        "compareHint": "The lookup above goes through your proxy. Comparing sends one more around it, so the lookup service sees this device's own address.",
+        "compareHint": "The lookup above goes through your proxy. Comparing goes around it once and asks the lookup services in turn until one answers, so each one asked sees this device's own address. After a network change you have to ask again.",
         "copyDiagnostics": "Copy redacted network diagnostics",
         "copyFailed": "Couldn't copy network diagnostics.",
         "copySuccess": "Redacted network diagnostics copied.",
@@ -62789,11 +62806,17 @@
         "off": "Direct connections — ignore any proxy settings."
       },
       "modeLabel": "Proxy mode",
+      "readOnly": "These settings control the desktop app's own connections and can only be changed there. This device uses its system or browser network settings.",
       "systemSummary": {
+        "droppedRules": "These system bypass rules have no full equivalent here: {rules}",
         "followSystem": "Sync from OS proxy",
         "followSystemDone": "Synced proxy from operating system settings.",
         "followSystemNone": "No enabled operating system proxy found.",
+        "followSystemRefused": "The system proxy was saved, but the app could not put it into effect. The status below shows why.",
         "osProxyActive": "OS system proxy: {endpoint} ({source})",
+        "pacOnly": "The system uses an automatic configuration script (PAC). This app cannot follow its rules; enter a proxy under Manual instead.",
+        "pacWithEndpoint": "The system also uses an automatic configuration script (PAC). Its rules are not copied.",
+        "snapshotHint": "Syncing copies the current values. Later changes in the system are not followed.",
         "source": {
           "env": "Environment variable",
           "linux-gsettings": "Linux system proxy",
@@ -62801,6 +62824,7 @@
           "none": "None",
           "windows-registry": "Windows system proxy"
         },
+        "splitByTarget": "The system uses different proxies for different kinds of targets. This app has one proxy, so only {endpoint} is copied.",
         "tunnels": "Active VPN/TUN: {tunnels}"
       },
       "tabs": {
@@ -62815,7 +62839,18 @@
         "batchRun": "Test all presets",
         "batchRunning": "Testing…",
         "directConnection": "Direct connection — no proxy applied.",
+        "failedAfter": "Failed after",
         "failure": "Failed",
+        "failureKind": {
+          "name-not-resolved": "The target's name could not be resolved.",
+          "proxy-auth-required": "The proxy wants a valid username and password.",
+          "proxy-refused": "The proxy answered but did not open a connection to the target.",
+          "proxy-unreachable": "The proxy itself could not be reached.",
+          "target-unreachable": "The target could not be reached directly.",
+          "timed-out": "The test ran out of time.",
+          "tls-failed": "Connected, but the secure handshake with the target failed."
+        },
+        "interrupted": "The network or proxy changed during the test, so its result was discarded. Run it again.",
         "latencyMs": "Latency",
         "presetsLabel": "Quick targets",
         "proxyAuthRequired": "Proxy authentication required (HTTP 407)",
@@ -62824,9 +62859,10 @@
         "running": "Sending…",
         "segments": "DNS {dns} · TCP {tcp} · TLS {tls}",
         "segmentsHint": "Setup times of a separate test connection. They are not part of the latency above.",
-        "segmentsProxyHint": "Setup times of a separate test connection: DNS and TCP cover reaching the proxy and opening the tunnel, TLS covers the target. They are not part of the latency above.",
+        "segmentsProxyHint": "Setup times of a separate test connection: DNS is for the proxy's own address, TCP covers reaching the proxy and opening the tunnel, TLS covers the target. They are not part of the latency above.",
         "statusLabel": "HTTP status",
         "success": "Reachable",
+        "targetLabel": "Target",
         "urlLabel": "Test URL",
         "webUnsupported": "Live proxy testing requires the Tauri desktop app."
       },
