@@ -11,9 +11,12 @@ import { resetPermissionGuard } from "./permission-guard"
 import { blockPluginRuntimeAccount, clearPluginRuntimeAccount } from "./account-runtime-gate"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
 import { clearPermissionRequests } from "./permission-requests"
+import { declineProcessApprovals } from "@/lib/plugin/persistent-processes/approval"
+import { clearProcessUses } from "@/lib/plugin/persistent-processes/conversations"
 import { declineEndpointRequests } from "@/lib/plugin/endpoints/request"
 import { forgetDiscoveryLeases } from "@/lib/plugin/discovery/client"
 import { resetDiscovery } from "@/lib/plugin/discovery/coordinator"
+import { clearPersistentProcesses } from "@/lib/plugin/persistent-processes/store"
 
 interface PluginAccountTeardownDependencies {
   block: (localAccountId: string) => void
@@ -35,6 +38,7 @@ function defaultDependencies(): PluginAccountTeardownDependencies {
     rejectPendingConsent: () => getPluginConsentBroker().rejectAllPending(),
     rejectPendingPermissions: () => {
       clearPermissionRequests()
+      declineProcessApprovals()
       declineEndpointRequests()
     },
     settleBoot: settlePluginManagerBoot,
@@ -48,6 +52,8 @@ function defaultDependencies(): PluginAccountTeardownDependencies {
     clearApiPermissions: clearAllPluginApiPermissions,
     disposeManager: disposePluginManager,
     clearAccount: () => {
+      clearProcessUses()
+      clearPersistentProcesses()
       resetDiscovery()
       forgetDiscoveryLeases()
       clearPluginRuntimeAccount()

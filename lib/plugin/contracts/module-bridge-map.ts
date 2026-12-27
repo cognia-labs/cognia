@@ -187,6 +187,12 @@ export interface ModuleBridgeCapabilityDescriptor {
   key: string
   /** The `PluginManifest` array field whose presence gates this bridge. */
   manifestField: keyof PluginManifest
+  /**
+   * The contribution exists only on a screen: a component, a look, a completion
+   * in a terminal view. The manager then leaves its entry module unloaded on a
+   * Host without one, where nothing could show it and it may not even import.
+   */
+  needsScreen: boolean
   /** Register every contribution for the plugin. Throws are caught by the loop. */
   register: (ctx: ModuleBridgeContext) => Promise<void>
   /**
@@ -205,6 +211,7 @@ export interface ModuleBridgeCapabilityDescriptor {
 export const MODULE_BRIDGE_CAPABILITIES = {
   "backup-destination": {
     key: "backup-destination",
+    needsScreen: false,
     manifestField: "backupDestinations",
     register: async (ctx) => {
       registerBackupDestinationsForPlugin(ctx.manifest)
@@ -213,6 +220,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
   },
   "issue-sync-provider": {
     key: "issue-sync-provider",
+    needsScreen: false,
     manifestField: "issueSyncProviders",
     register: async (ctx) => {
       registerIssueSyncProvidersForPlugin(ctx.manifest)
@@ -221,6 +229,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
   },
   "docs-provider": {
     key: "docs-provider",
+    needsScreen: false,
     manifestField: "docsProviders",
     register: async (ctx) => {
       registerDocsProvidersForPlugin(ctx.manifest)
@@ -229,6 +238,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
   },
   "link-matcher": {
     key: "link-matcher",
+    needsScreen: true,
     manifestField: "linkMatchers",
     register: async (ctx) => {
       await registerLinkMatchersForPlugin(ctx.manifest, ctx.installRoot, {
@@ -241,6 +251,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
   },
   "ai-provider": {
     key: "ai-provider",
+    needsScreen: false,
     manifestField: "aiProviders",
     register: async (ctx) => {
       await registerAiProvidersForPlugin(ctx.manifest, ctx.installRoot, { importer: ctx.importer })
@@ -250,6 +261,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
   media: {
     // OCR providers are the media-capability contribution surface.
     key: "media",
+    needsScreen: false,
     manifestField: "ocrProviders",
     register: async (ctx) => {
       await registerOcrProvidersForPlugin(ctx.manifest, ctx.installRoot, { importer: ctx.importer })
@@ -260,6 +272,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
     // ADR-0194: System-1 decision providers; python-backed entries resolve
     // through the described-contribution seam.
     key: "decision-provider",
+    needsScreen: false,
     manifestField: "decisionProviders",
     register: async (ctx) => {
       await registerDecisionProvidersForPlugin(ctx.manifest, ctx.installRoot, {
@@ -273,6 +286,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
     // Canonical field-driven capability. A plugin declaring
     // `workspaceBackends` is wired through the workspace backend registry.
     key: "workspace-backend",
+    needsScreen: false,
     manifestField: "workspaceBackends",
     register: async (ctx) => {
       await registerWorkspaceBackendsForPlugin(ctx.manifest, ctx.installRoot, {
@@ -289,6 +303,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
     // `clearMessagePartRenderersForPlugin`, so routing unregister here is
     // behaviour-identical.
     key: "message-renderer",
+    needsScreen: true,
     manifestField: "messageRenderers",
     register: async (ctx) => {
       await registerMessageRenderersForPlugin(ctx.manifest, ctx.installRoot, {
@@ -303,6 +318,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
     // consulted), so a plugin shipping an MCP tool needs this separate seam to
     // render its own result richly.
     key: "tool-renderer",
+    needsScreen: true,
     manifestField: "toolRenderers",
     register: async (ctx) => {
       await registerToolRenderersForPlugin(ctx.manifest, ctx.installRoot, {
@@ -316,6 +332,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
     // plugin's loaded exports (factory lookup by name) rather than a per-entry
     // importer. The manager supplies `moduleExports` from the loader's cache.
     key: "connectors",
+    needsScreen: false,
     manifestField: "connectors",
     register: async (ctx) => {
       const bridge = await moduleBridge("connectors")
@@ -328,6 +345,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
   },
   integrations: {
     key: "integrations",
+    needsScreen: false,
     manifestField: "integrations",
     register: async (ctx) => {
       await registerIntegrationsForPlugin(
@@ -341,6 +359,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
   },
   fonts: {
     key: "fonts",
+    needsScreen: true,
     manifestField: "fonts",
     register: async (ctx) => {
       await applyPluginFonts({
@@ -356,6 +375,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
   },
   wallpapers: {
     key: "wallpapers",
+    needsScreen: true,
     manifestField: "wallpapers",
     register: async (ctx) => {
       const resolved = new Map<string, string>()
@@ -384,6 +404,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
   },
   "composer-decoration": {
     key: "composer-decoration",
+    needsScreen: true,
     manifestField: "composerDecorations",
     register: async (ctx) => {
       const resolved = new Map<string, string>()
@@ -427,6 +448,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
   },
   "ambient-effect": {
     key: "ambient-effect",
+    needsScreen: true,
     manifestField: "ambientEffects",
     register: async (ctx) => {
       applyPluginAmbientEffects({
@@ -442,6 +464,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
     // Pure in-memory registry (no async/import) — registered so theme packs
     // (and `applyDensityPresetVars`) can resolve presets by name.
     key: "density-preset",
+    needsScreen: true,
     manifestField: "densityPresets",
     register: async (ctx) => {
       registerDensityPresetsForPlugin(ctx.pluginId, ctx.manifest.densityPresets ?? [])
@@ -458,6 +481,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
     // (lib/plugin/messaging/chat-middleware/feature-flag.ts), so wiring this never
     // changes default chat behaviour.
     key: "chat-middleware",
+    needsScreen: false,
     manifestField: "chatMiddlewares",
     register: async (ctx) => {
       await registerChatMiddlewaresForPlugin(ctx.manifest, ctx.installRoot, {
@@ -476,6 +500,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
     // invocation instead of a positional list. Python hooks are bridged
     // before the module bridges run, so the hook lookup here is decisive.
     key: "commands",
+    needsScreen: false,
     manifestField: "commands",
     register: async (ctx) => {
       registerCommandsForPlugin(ctx.manifest, {
@@ -492,6 +517,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
     // → the modal store's lazy declared-modal registry. The component is not
     // imported until the modal is actually opened.
     key: "modal-mount",
+    needsScreen: true,
     manifestField: "modalMounts",
     register: async (ctx) => {
       await registerModalMountsForPlugin(ctx.manifest, ctx.installRoot, {
@@ -509,6 +535,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
     // providers feed the integrated terminal's inline ghost text. Permission
     // gate: `terminal:completion`.
     key: "terminal-completion",
+    needsScreen: true,
     manifestField: "terminalCompletionProviders",
     register: async (ctx) => {
       await registerTerminalCompletionProvidersForPlugin(ctx.manifest, ctx.installRoot, {
@@ -526,6 +553,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
     // every selector call, so a broken custom strategy degrades to chain order
     // instead of breaking dispatch.
     key: "routing-strategy",
+    needsScreen: false,
     manifestField: "routingStrategies",
     register: async (ctx) => {
       await registerRoutingStrategiesForPlugin(ctx.manifest, ctx.installRoot, {
@@ -544,6 +572,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
     // instead of breaking dispatch; users opt filters into the chain via
     // `RoutingConfig.filterChain`.
     key: "deployment-filter",
+    needsScreen: false,
     manifestField: "deploymentFilters",
     register: async (ctx) => {
       await registerDeploymentFiltersForPlugin(ctx.manifest, ctx.installRoot, {
@@ -562,6 +591,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
     // build-options forwards the spec to the sidecar per-send; the sidecar
     // executes it without ever loading plugin code.
     key: "protocol-adapter",
+    needsScreen: false,
     manifestField: "protocolAdapters",
     register: async (ctx) => {
       await registerProtocolAdaptersForPlugin(ctx.manifest, ctx.installRoot, {
@@ -580,6 +610,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
     // resolves the adapter via `protocolAdapterRegistry.create(protocol)`, so a
     // contributed adapter is indistinguishable from a built-in once registered.
     key: "external-agent-adapter",
+    needsScreen: false,
     manifestField: "externalAgentAdapters",
     register: async (ctx) => {
       await registerExternalAgentAdaptersForPlugin(ctx.manifest, ctx.installRoot, {
@@ -598,6 +629,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
     // agent's on-disk session-history importer with no host change. Stateless —
     // disable is a plain registry removal (no live agents to tear down).
     key: "session-importer",
+    needsScreen: false,
     manifestField: "sessionImporters",
     register: async (ctx) => {
       await registerSessionImportersForPlugin(ctx.manifest, ctx.installRoot, {
@@ -612,6 +644,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
     // `manifest.discoverySources[]` (ADR-0279): what another tool on this Host
     // already knows, for the device page and the worktree list.
     key: "discovery-source",
+    needsScreen: false,
     manifestField: "discoverySources",
     register: async (ctx) => {
       await registerDiscoverySourcesForPlugin(ctx.manifest, ctx.installRoot, {
@@ -627,6 +660,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
     // (source "manifest"). Data rows rather than lazy factories; disable
     // deletes them — hence the async unregister.
     key: "tool-route",
+    needsScreen: false,
     manifestField: "toolRoutes",
     register: async (ctx) => {
       await registerToolRoutesForPlugin(ctx.manifest, ctx.installRoot)
@@ -641,6 +675,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
     // context-provider registry under `${pluginId}:${id}` and consumed by
     // `resolveContextContributions` (agent-sdk).
     key: "context-provider",
+    needsScreen: false,
     manifestField: "contextProviders",
     register: async (ctx) => {
       await registerContextProvidersForPlugin(ctx.manifest, ctx.installRoot, {
@@ -653,6 +688,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
   },
   "context-panel": {
     key: "context-panel",
+    needsScreen: true,
     manifestField: "contextPanels",
     register: async (ctx) => {
       await registerContextPanelsForPlugin(ctx.manifest, ctx.installRoot, {
@@ -667,6 +703,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
     // scheduler store, idempotent across restarts. Disable deletes them — hence
     // the async unregister.
     key: "scheduler",
+    needsScreen: false,
     manifestField: "scheduledTasks",
     register: async (ctx) => {
       await registerScheduledTasksForPlugin(ctx.manifest)
@@ -680,6 +717,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
     // each `manifest.views[]` entry and registers a resolved view into the
     // tree-view registry; the container panel renders them.
     key: "view",
+    needsScreen: true,
     manifestField: "views",
     register: async (ctx) => {
       await registerViewsForPlugin(ctx.manifest, ctx.installRoot, { importer: ctx.importer })
@@ -693,6 +731,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
     // body (inline or imported), wraps it with a CSP from networkAccess, and
     // registers the srcDoc; the container panel renders it in a sandboxed iframe.
     key: "webview",
+    needsScreen: true,
     manifestField: "webviews",
     register: async (ctx) => {
       // `hasPermission` is forwarded for the editor RPC server the bridge
@@ -712,6 +751,7 @@ export const MODULE_BRIDGE_CAPABILITIES = {
     // imports for `executor: "handler"`; a python plugin gets a synthesized
     // handler through the shared python-backed seam instead.
     key: "bot",
+    needsScreen: false,
     manifestField: "bots",
     register: async (ctx) => {
       await registerBotsForPlugin(ctx.manifest, ctx.installRoot, { importer: ctx.importer })

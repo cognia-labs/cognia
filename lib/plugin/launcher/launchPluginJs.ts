@@ -59,6 +59,7 @@ export function nodePermissionSupport(permission: PluginPermission): NodePermiss
   if (
     permission === "shell:execute" ||
     permission === "process:spawn" ||
+    permission === "process:persistent" ||
     permission === "endpoint:program"
   ) {
     return { available: false, reason: "subprocess-broker-missing" }

@@ -58,6 +58,11 @@ import {
   releaseWorkspace,
   walkHandle,
 } from "@/lib/plugin/workspace/acquire"
+import {
+  forgetIssuedRoot,
+  forgetIssuedRoots,
+  noteIssuedRoot,
+} from "@/lib/plugin/workspace/issued-roots"
 import type { PluginWorkspaceAPI } from "@cognia/plugin-contract/lib/plugin/api/workspace-api"
 export type { PluginWorkspaceAPI } from "@cognia/plugin-contract/lib/plugin/api/workspace-api"
 
@@ -124,13 +129,15 @@ export function createWorkspaceAPI(
         async () => {
           if (spec.kind === "bot-run") {
             requirePermissions("filesystem:write", "git:write", "integrations:read")
-            return acquireBotWorkspace(
+            const handle = await acquireBotWorkspace(
               pluginId,
               spec,
               defaultAcquireDeps(pluginId, openWorkspaceRoots)
             )
+            noteIssuedRoot(pluginId, handle)
+            return handle
           }
-          return acquireWorkspace(spec, {
+          const handle = await acquireWorkspace(spec, {
             ...defaultAcquireDeps(pluginId, openWorkspaceRoots),
             allowedCloneHosts,
             authorizeRemote: async (remote) => {
@@ -152,6 +159,8 @@ export function createWorkspaceAPI(
               requirePermissions("git:write")
             },
           })
+          noteIssuedRoot(pluginId, handle)
+          return handle
         },
         {},
         [],
@@ -186,7 +195,12 @@ export function createWorkspaceAPI(
         await assertOwnedBotWorkspace(pluginId, handle)
         throw new Error("Bot workspaces are retained with their run for approval and recovery")
       }
-      return releaseWorkspace(handle, defaultAcquireDeps(pluginId, openWorkspaceRoots))
+      const released = await releaseWorkspace(
+        handle,
+        defaultAcquireDeps(pluginId, openWorkspaceRoots)
+      )
+      if (released) forgetIssuedRoot(pluginId, handle.root)
+      return released
     },
   }
 }
@@ -219,10 +233,11 @@ export async function openWorkspaceRoots(options?: {
 }
 
 /**
- * Drop every backend the plugin owns. Called by the plugin manager on
- * disable / unload. Safe to call multiple times.
+ * Drop every backend the plugin owns, and the checkouts the Host vouches for.
+ * Called by the plugin manager on disable / unload. Safe to call multiple times.
  */
 export function clearWorkspaceBackendsForPluginContext(pluginId: string): void {
+  forgetIssuedRoots(pluginId)
   const owned = ownedByPlugin.get(pluginId)
   if (!owned) return
   for (const id of owned) {

@@ -91,12 +91,19 @@ const sharedModuleLoaders: Record<(typeof PLUGIN_SHARED_MODULES)[number], () => 
     "@cognia/plugin-sdk": () => import("@cognia/plugin-sdk"),
     "@cognia/plugin-sdk/api/effort-surface": loadEffortSurfaceModule,
     "@cognia/plugin-ui": async () => {
-      const [ui, assets] = await Promise.all([
+      const [ui, assets, { lazy }, { loadProcessView }] = await Promise.all([
         import("@cognia/plugin-ui"),
         import("./plugin-asset-resolver"),
+        import("react"),
+        import("@/lib/plugin/persistent-processes/host-view"),
       ])
       ui.bindPluginImageAssetResolver(assets.resolvePluginImageAsset)
-      const { bindPluginImageAssetResolver: _bindHost, ...publicModule } = ui
+      ui.bindPersistentProcessView(lazy(loadProcessView))
+      const {
+        bindPluginImageAssetResolver: _bindImages,
+        bindPersistentProcessView: _bindProcesses,
+        ...publicModule
+      } = ui
       return publicModule
     },
     "lucide-react": () =>

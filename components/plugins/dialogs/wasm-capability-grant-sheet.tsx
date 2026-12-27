@@ -91,6 +91,7 @@ function groupPermissions(declared: PluginPermission[]): GroupBucket[] {
     else if (
       p === "shell:execute" ||
       p === "process:spawn" ||
+      p === "process:persistent" ||
       p === "endpoint:program" ||
       p === "python:execute" ||
       p === "agent:control"

@@ -69,6 +69,9 @@ jest.mock("@/lib/execution/acting-authority", () => ({
   finishToolExecutionRun: (...args: unknown[]) =>
     (finishToolExecutionRun as (...a: unknown[]) => unknown)(...args),
 }))
+jest.mock("@/lib/execution/run-tree", () => ({
+  readCallerSession: async (runId?: string) => runId && `caller-of-${runId}`,
+}))
 jest.mock("@/lib/db/messages", () => ({
   prepareMessageDelta: async (_sessionId: string, delta: unknown) => delta,
   commitMessageDelta: (...args: unknown[]) => {
@@ -129,6 +132,19 @@ jest.mock("@/lib/ai/agent/execution/run-and-capture", () => ({
     return (runAndCaptureAssistantReply as (...args: unknown[]) => unknown)(...a)
   },
 }))
+// What a fallback changes in the options has its own suite (prepare-attempt.test.ts).
+const prepareRoutedAttempt = jest.fn()
+jest.mock("@/lib/ai/routing/prepare-attempt", () => ({
+  prepareRoutedAttempt: (input: unknown) => prepareRoutedAttempt(input),
+}))
+jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
+  closeSession: jest.fn(async () => undefined),
+}))
+const openWorkspaceTurn = jest.fn(async (..._args: unknown[]): Promise<unknown> => null)
+jest.mock("@/lib/task-workspace/run-lease", () => ({
+  ...jest.requireActual("@/lib/task-workspace/run-lease"),
+  openSendOptionsWorkspaceTurn: (...args: unknown[]) => openWorkspaceTurn(...args),
+}))
 
 import { PluginAgentTurnError, runPluginAgentTurn } from "./agent-turn"
 import {
@@ -166,6 +182,7 @@ beforeEach(() => {
   runAndCaptureAssistantReply.mockResolvedValue({ text: "done", messageId: "m1" })
   parkOutcome.mockResolvedValue({ kind: "expired" })
   recordSurfaceUsage.mockResolvedValue(null)
+  getSettings.mockResolvedValue({ theme: "dark" })
   __resetClaimedTurnUsageForTesting()
 })
 
@@ -181,6 +198,16 @@ describe("runPluginAgentTurn", () => {
     expect(startToolExecutionRun.mock.invocationCallOrder[0]).toBeLessThan(
       resolveSendOptions.mock.invocationCallOrder[0]
     )
+  })
+
+  it("names the conversation that waits for it, and nobody when the plugin runs it alone", async () => {
+    await runTurn(base, { ...caller, parentRunId: "chat-turn" })
+    await runTurn(base, caller)
+    expect(
+      runAndCaptureAssistantReply.mock.calls.map(
+        (args: unknown[]) => (args[3] as { execution?: unknown }).execution
+      )
+    ).toEqual([{ calledFrom: "caller-of-chat-turn" }, { calledFrom: undefined }])
   })
 
   it("parks a permission ask and reports needs_approval when nobody answers", async () => {
@@ -682,6 +709,141 @@ describe("runPluginAgentTurn usage booking", () => {
   it("books nothing when the turn reported no usage at all", async () => {
     await runTurn(base, { ...botCaller, usage: booking })
     expect(recordSurfaceUsage).not.toHaveBeenCalled()
+  })
+})
+
+describe("a turn whose route has another candidate", () => {
+  const candidates = ["anthropic", "groq"].map((providerId) => ({ providerId, modelId: "m" }))
+  const usage = { inputTokens: 8, outputTokens: 2 }
+  const unavailable = () => Object.assign(new Error("HTTP 503"), { status: 503 })
+  const providersAsked = () =>
+    runAndCaptureAssistantReply.mock.calls.map(
+      (call) => (call as unknown as [string, string, { provider: string }])[2].provider
+    )
+  type Capture = {
+    onEvent?: (event: unknown) => void
+    onSdkEvent: (event: unknown) => void
+    onSdkSessionId: (id: string) => Promise<void>
+  }
+
+  beforeEach(() => {
+    getSettings.mockResolvedValue({
+      providerSettings: { anthropic: { providerId: "anthropic", enabled: true, apiKey: "FAKE" } },
+    } as never)
+    resolveSendOptions.mockResolvedValue({
+      cwd: "/repo",
+      provider: "anthropic",
+      model: "m",
+      turnId: "turn-9",
+      routingPlan: {
+        decisionId: "d",
+        requested: { kind: "alias", alias: "fast" },
+        orderedCandidates: candidates,
+        selected: candidates[0],
+        reasonCodes: [],
+        rejected: [],
+      },
+    })
+    prepareRoutedAttempt.mockReset().mockImplementation(({ candidate, previous }) => ({
+      ...previous,
+      provider: candidate.providerId,
+      model: candidate.modelId,
+    }))
+  })
+
+  it("stores the one answer it gave, and books what each provider spent", async () => {
+    runAndCaptureAssistantReply.mockImplementationOnce(async (...args: unknown[]) => {
+      const cap = args[3] as Capture
+      await cap.onSdkSessionId("conversation-of-anthropic")
+      cap.onEvent?.({ type: "usage", usage: { inputTokens: 40, outputTokens: 0 } })
+      cap.onSdkEvent({
+        type: "assistant",
+        uuid: "thought",
+        message: {
+          id: "thought",
+          role: "assistant",
+          content: [{ type: "thinking", thinking: "Hm", signature: "s" }],
+        },
+      })
+      throw unavailable()
+    })
+    runAndCaptureAssistantReply.mockResolvedValueOnce({
+      text: "from groq",
+      messageId: "m2",
+      sdkSessionId: "conversation-of-groq",
+      usage,
+    } as never)
+    await expect(
+      runTurn(base, { ...caller, usage: { operationId: "op", sessionId: "bot:run_1" } })
+    ).resolves.toMatchObject({ text: "from groq", status: "completed" })
+
+    expect(providersAsked()).toEqual(["anthropic", "groq"])
+    expect(commitMessageDelta.mock.calls.slice(1)).toEqual([
+      [
+        "sess-new",
+        {
+          upserts: [
+            expect.objectContaining({
+              id: "m2",
+              parts: [{ type: "text", text: "from groq", state: "done" }],
+            }),
+          ],
+        },
+      ],
+    ])
+    // Each engine gets back the conversation it holds, never the other's.
+    expect(recordSidecarConversation.mock.calls).toEqual([
+      ["sess-new", "claude-agent-sdk", "conversation-of-anthropic"],
+      ["sess-new", "ai-sdk", "conversation-of-groq"],
+    ])
+    expect(
+      recordSurfaceUsage.mock.calls.map(([row]) => {
+        const { operationId, usage } = row as { operationId: string; usage: { providerId: string } }
+        return [operationId, usage]
+      })
+    ).toEqual([
+      [
+        "op:entry-run:1",
+        expect.objectContaining({ providerId: "anthropic", inputTokens: 40, turnId: "turn-9" }),
+      ],
+      ["op", expect.objectContaining({ providerId: "groq", inputTokens: 8, turnId: "turn-9" })],
+    ])
+  })
+
+  it("does not take the end of a replaced attempt for the end of the turn", async () => {
+    const confirmStop = jest.fn()
+    const settle = jest.fn(async () => undefined)
+    openWorkspaceTurn.mockImplementationOnce(async (options) => ({
+      options,
+      lease: { settle },
+      executorStop: Promise.resolve(),
+      confirmStop,
+    }))
+    runAndCaptureAssistantReply.mockImplementationOnce(async (...args: unknown[]) => {
+      ;(args[3] as Capture).onSdkEvent({ type: "result", subtype: "error_during_execution" })
+      throw unavailable()
+    })
+    const { RunAndCaptureError } = await import("@/lib/ai/agent/execution/capture-types")
+    runAndCaptureAssistantReply.mockRejectedValueOnce(
+      new RunAndCaptureError("lost the runtime", "control_lost")
+    )
+    await expect(runTurn(base)).rejects.toThrow("lost the runtime")
+    expect(providersAsked()).toEqual(["anthropic", "groq"])
+    expect(settle).toHaveBeenCalledWith("failed", expect.any(Promise))
+    // Nothing proves that the second runtime is gone from the working folder.
+    expect(confirmStop).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["text", { type: "text-delta", delta: "Hel" }],
+    ["a tool call", { type: "tool-call", toolName: "Bash", input: {} }],
+  ])("does not answer a second time after %s", async (_name, event) => {
+    runAndCaptureAssistantReply.mockImplementationOnce(async (...args: unknown[]) => {
+      ;(args[3] as Capture).onEvent?.(event)
+      throw unavailable()
+    })
+    await expect(runTurn(base)).rejects.toThrow("HTTP 503")
+    expect(providersAsked()).toEqual(["anthropic"])
   })
 })
 

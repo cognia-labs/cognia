@@ -11,6 +11,7 @@ import {
 jest.mock("./workspace-root", () => ({ getActiveWorkspaceRoot: jest.fn(() => "/workspace") }))
 import type { E2BBackend, WorkspaceHandle } from "@/lib/github/workspace"
 import { defaultAcquireDeps, type AcquireDeps } from "../workspace/acquire"
+import { issuedRoots } from "../workspace/issued-roots"
 import { getPermissionGuard, resetPermissionGuard } from "../security/permission-guard"
 import { getPluginConsentBroker, resetPluginConsentBroker } from "../security/consent-broker"
 
@@ -145,6 +146,38 @@ describe("workspace consumer surface", () => {
       /not inside a workspace the user has opened/
     )
     await expect(api.acquire({ kind: "current-project" })).rejects.toThrow(/no workspace is open/)
+  })
+
+  it("vouches for a checkout it made until it is released or the plugin stops", async () => {
+    getPermissionGuard().grant("p", "git:write")
+    const deps: AcquireDeps = {
+      openRoots: () => ["/workspace"],
+      repoCacheDir: async () => "/cache",
+      removeRepoCache: async () => true,
+      clone: jest.fn(async () => "/cache"),
+      headOf: async () => null,
+    }
+    jest.mocked(defaultAcquireDeps).mockReturnValue(deps)
+    const consent = jest.spyOn(getPluginConsentBroker(), "request").mockResolvedValue(true)
+    try {
+      const api = createWorkspaceAPI("p", { permissions: ["git:write"] })
+      const local = await api.acquire({ kind: "local-path", path: "/workspace/a" })
+      expect(local.root).toBe("/workspace/a")
+      expect(issuedRoots("p")).toEqual([])
+      const clone = await api.acquire({ kind: "git-url", url: "https://github.com/o/r.git" })
+      expect(issuedRoots("p")).toEqual(["/cache"])
+      await api.release(clone)
+      expect(issuedRoots("p")).toEqual([])
+      await api.acquire({ kind: "git-url", url: "https://github.com/o/r.git" })
+      clearWorkspaceBackendsForPluginContext("p")
+      expect(issuedRoots("p")).toEqual([])
+    } finally {
+      consent.mockRestore()
+      resetPermissionGuard()
+      jest
+        .mocked(defaultAcquireDeps)
+        .mockImplementation(jest.requireActual("../workspace/acquire").defaultAcquireDeps)
+    }
   })
 
   it("releasing a non-ephemeral handle never deletes the user's project", async () => {

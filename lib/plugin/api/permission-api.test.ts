@@ -100,9 +100,9 @@ describe("Permission API", () => {
     // `ctx.permissions` does not exist in a Python plugin, so the Host must not
     // ask through it whether a declared panel may be shown.
     initializePluginPermissions(testPluginId, ["sync:run"])
-    getPermissionGuard().registerPlugin(testPluginId, ["endpoint:program"])
+    getPermissionGuard().registerPlugin(testPluginId, ["process:persistent"])
     expect(pluginHoldsPermission(testPluginId, "sync:run")).toBe(true)
-    expect(pluginHoldsPermission(testPluginId, "endpoint:program")).toBe(true)
+    expect(pluginHoldsPermission(testPluginId, "process:persistent")).toBe(true)
     expect(pluginHoldsPermission(testPluginId, "git:write")).toBe(false)
     expect(pluginHoldsPermission("somebody-else", "sync:run")).toBe(false)
   })

@@ -1,6 +1,6 @@
 /**
  * Installing, updating and removing a plugin on the Host this client is paired
- * to (ADR-0258 §4).
+ * to, and trusting its unsandboxed code there (ADR-0258 §4).
  *
  * A phone or a web page runs no plugin and holds no package: its `plugins` rows
  * mirror the Host's. So a package change here is a request to that Host, which
@@ -28,6 +28,7 @@ import {
 } from "@/lib/runtime/operation-availability"
 import { getRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
 import { getRuntimeTargetScopeKey } from "@/lib/runtime/runtime-target-context"
+import { transport } from "@/lib/tauri"
 import { HostConsentRequiredError } from "@/lib/tauri/admin-lease"
 import {
   createInteractiveApprovalScope,
@@ -38,13 +39,15 @@ import { askForHostApproval, canAskForHostApproval } from "./host-approval-promp
 import { PluginInstallCancelledError, throwIfInstallCancelled } from "./install-cancellation"
 
 /** An update is an install of the newer commit. */
-export type PluginPackageChange = "install" | "uninstall"
+export type PluginPackageChange = "install" | "uninstall" | "trust"
 
-type PairedPackageCommand = "plugin_install_from_github" | "plugin_uninstall"
+type PairedPackageCommand =
+  "plugin_install_from_github" | "plugin_uninstall" | "plugin_frontend_trust_set"
 
 const COMMANDS: Record<PluginPackageChange, PairedPackageCommand> = {
   install: "plugin_install_from_github",
   uninstall: "plugin_uninstall",
+  trust: "plugin_frontend_trust_set",
 }
 
 /** Why a package cannot be changed from here. Keys of `plugins.compatibility.packageBlocked`. */
@@ -283,6 +286,30 @@ export async function installGithubPluginOnHost(
 export async function uninstallPluginOnHost(pluginId: string, purgeData: boolean): Promise<void> {
   try {
     await callHost("plugin_uninstall", { pluginId, ...(purgeData ? { purgeData } : {}) })
+  } finally {
+    await pullPlugins()
+  }
+}
+
+/** Whether the Host trusts `pluginId` to run its unsandboxed code there. */
+export async function readFrontendTrustOnHost(pluginId: string): Promise<boolean> {
+  const answer = await transport.call<{ trusted: boolean }>("plugin_frontend_trust_get", {
+    pluginId,
+  })
+  return answer.trusted
+}
+
+/**
+ * Have the Host trust `pluginId`'s unsandboxed code, or stop trusting it, which
+ * also stops the plugin there. Resolves with what the Host now holds.
+ */
+export async function setFrontendTrustOnHost(pluginId: string, trusted: boolean): Promise<boolean> {
+  try {
+    const answer = await callHost<{ trusted: boolean }>("plugin_frontend_trust_set", {
+      pluginId,
+      trusted,
+    })
+    return answer.trusted
   } finally {
     await pullPlugins()
   }

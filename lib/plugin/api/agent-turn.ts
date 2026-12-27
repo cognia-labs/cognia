@@ -34,7 +34,10 @@
 import { isPermissionMode, meetPermissionMode } from "@cognia/agent-contracts/permission-lattice"
 import { bindPersonalMessageRun } from "@/lib/execution/personal-marks"
 import { bindPersonalEgressOptions } from "@/lib/execution/personal-egress"
-import { RunAndCaptureError } from "@/lib/ai/agent/execution/capture-types"
+import {
+  RunAndCaptureError,
+  type RunAndCaptureResult,
+} from "@/lib/ai/agent/execution/capture-types"
 import {
   PluginAgentTurnError,
   type PluginAgentTurnRequest,
@@ -60,12 +63,14 @@ import {
 import { registerCaptureResponder } from "@/lib/ai/agent/execution/hitl/approval-registry"
 import { registerAgentRunController } from "@/lib/execution/control-handlers"
 import { getExecutionClockSignal } from "@/lib/execution/execution-clock"
+import { readCallerSession } from "@/lib/execution/run-tree"
 import { startToolExecutionRun, finishToolExecutionRun } from "@/lib/execution/acting-authority"
 import { applySdkEvent, sdkMediaPart, type UsageInfo } from "@/lib/chat/sdk-message-adapter"
 import { applyExternalAgentEventToParts } from "@/lib/ai/agent/external/session/event-to-parts"
 import type { UIMessage } from "ai"
 import type { A2UIPart, SourcesPart } from "@/lib/chat/parts-extensions"
 import { claimTurnUsage, trackCaptureUsage } from "@/lib/usage/claimed-turn-usage"
+import { turnCostAuthority } from "@/lib/usage/turn-cost-authority"
 import { withSessionTurnLock } from "@/lib/execution/session-turn-lock"
 import { createMutex, type Mutex } from "@cognia/primitives"
 import { sha256Hex } from "@/lib/share/hash"
@@ -287,7 +292,7 @@ async function bookTurnUsage(
   booking: PluginAgentTurnUsageBooking,
   sendOptions: Pick<SendOptions, "model" | "provider" | "turnId">,
   usage: UsageInfo | undefined,
-  costAuthority = false
+  costAuthority: boolean | undefined
 ): Promise<void> {
   if (!usage) return
   try {
@@ -364,14 +369,21 @@ export async function runPluginAgentTurn(
     throw new PluginAgentTurnError("runPluginAgentTurn requires a host-attributed caller identity")
   }
 
-  const [{ resolveCharacterById }, sessionsDb, { getSettings }, { resolveSendOptions }, runner] =
-    await Promise.all([
-      import("@/lib/db/characters"),
-      import("@/lib/db/sessions"),
-      import("@/lib/db/settings"),
-      import("@/lib/claude/build-options"),
-      import("@/lib/ai/agent/execution/run-and-capture"),
-    ])
+  const [
+    { resolveCharacterById },
+    sessionsDb,
+    { getSettings },
+    { resolveSendOptions },
+    runner,
+    { runRoutedCapture },
+  ] = await Promise.all([
+    import("@/lib/db/characters"),
+    import("@/lib/db/sessions"),
+    import("@/lib/db/settings"),
+    import("@/lib/claude/build-options"),
+    import("@/lib/ai/agent/execution/run-and-capture"),
+    import("@/lib/ai/routing/run-attempts"),
+  ])
 
   const character = await resolveCharacterById(request.characterId)
   if (!character) {
@@ -477,13 +489,14 @@ export async function runPluginAgentTurn(
       const appSettings = await getSettings().catch(() => undefined)
       // The Host execution record must exist before history-bearing preambles
       // are resolved. A Bot/plugin request cannot declare its own readers.
+      // Once the turn is sent, these are the options of its latest attempt.
       let sendOptions: SendOptions = { turnId: crypto.randomUUID() }
       const origin = source.kind === "bot" ? "bot" : "plugin"
       const projectId = options.usage?.projectId ?? session?.projectId
       // Claimed before the send: the desktop chat runtime ingests this session's
       // stream too, and must leave the turn to the row booked below.
       const booking = options.usage
-      const usageTracker = booking ? trackCaptureUsage() : undefined
+      let usageTracker = booking ? trackCaptureUsage() : undefined
       sendOptions.turnId ??= crypto.randomUUID()
       const dispatchTurnId = sendOptions.turnId
       const userMessageId = operationId
@@ -501,7 +514,6 @@ export async function runPluginAgentTurn(
       const turnDb = getDb()
       let consumedGeneration = session?.engineSession?.generation
       let consumedInvalidation = session?.engineSession?.invalidated
-      const rail = sidecarEngineOfOptions(sendOptions)
       // Set only when the engine actually receives this turn. Middleware may
       // answer without dispatch; the engine history then lacks this turn.
       let engineDispatched = false
@@ -509,6 +521,7 @@ export async function runPluginAgentTurn(
       let resumeWrites = Promise.resolve()
       const saveResumeId = (id: string) => {
         latestResumeId = id
+        const rail = sidecarEngineOfOptions(sendOptions)
         resumeWrites = resumeWrites.then(async () => {
           if (getDb() !== turnDb)
             throw new PluginAgentTurnError("runPluginAgentTurn: database changed")
@@ -523,7 +536,7 @@ export async function runPluginAgentTurn(
         void resumeWrites.catch(() => undefined)
         return resumeWrites
       }
-      let result: Awaited<ReturnType<typeof runner.runAndCaptureAssistantReply>>
+      let result: RunAndCaptureResult
       let transcript: UIMessage[] = []
       let externalParts: UIMessage["parts"] = []
       let projectionError: unknown
@@ -721,15 +734,46 @@ export async function runPluginAgentTurn(
         })
         const effectiveSendOptions = workspaceTurn?.options ?? sendOptions
         let settledSuccess = false
+        // The runtime said that the latest attempt is over.
+        let attemptEnded = false
+        let attemptsSent = 0
         try {
-          result = await runner.runAndCaptureAssistantReply(
+          const routed = await runRoutedCapture({
             sessionId,
-            prompt,
-            effectiveSendOptions,
-            {
+            options: effectiveSendOptions,
+            settings: appSettings,
+            surface: "plugin",
+            session,
+            character,
+            send: async (attempt, capture) => {
+              // An attempt that is replaced leaves its bill and nothing else.
+              if (attemptsSent > 0) {
+                if (booking)
+                  await bookTurnUsage(
+                    {
+                      ...booking,
+                      operationId: `${booking.operationId}:${entry?.id}:${attemptsSent}`,
+                    },
+                    sendOptions,
+                    usageTracker?.resolve(),
+                    turnCostAuthority(sendOptions)
+                  )
+                usageTracker = booking ? trackCaptureUsage() : undefined
+                transcript = []
+                externalParts = []
+                projectionError = undefined
+                latestResumeId = undefined
+                attemptEnded = false
+              }
+              attemptsSent += 1
+              sendOptions = attempt
+              return runner.runAndCaptureAssistantReply(sessionId, prompt, attempt, capture)
+            },
+            capture: {
+              execution: { calledFrom: await readCallerSession(options.parentRunId) },
               currentMessageId: userMessageId,
               onSdkEvent: (event) => {
-                if (event.type === "result") workspaceTurn?.confirmStop()
+                if (event.type === "result") attemptEnded = true
                 try {
                   transcript = applySdkEvent(transcript, event).messages
                 } catch (error) {
@@ -737,7 +781,7 @@ export async function runPluginAgentTurn(
                 }
               },
               onExternalEvent: (event) => {
-                if (event.type === "session_end") workspaceTurn?.confirmStop()
+                if (event.type === "session_end") attemptEnded = true
                 try {
                   externalParts = applyExternalAgentEventToParts(externalParts, event, {
                     sessionId,
@@ -774,9 +818,10 @@ export async function runPluginAgentTurn(
                   ? { policyGrants: options.outboundPolicyGrants }
                   : {}),
               },
-              ...(usageTracker ? { onEvent: usageTracker.observe } : {}),
-            }
-          )
+              ...(booking ? { onEvent: (event) => usageTracker?.observe(event) } : {}),
+            },
+          })
+          result = routed.result
           workspaceTurn?.confirmStop()
           settledSuccess = true
           if (workspaceTurn) {
@@ -788,10 +833,11 @@ export async function runPluginAgentTurn(
             const isAbortOrTimeout =
               Boolean(turnController.signal.aborted || request.signal?.aborted) ||
               (isCaptureErr && (turnError.code === "aborted" || turnError.timedOut === true))
-            // R3-2 + R3-3: only confirm stop on pre-dispatch failure or genuine
-            // non-aborted, non-timeout `RunAndCaptureError` (never duck-type
+            // R3-2 + R3-3: only confirm stop when the runtime reported its end, on
+            // pre-dispatch failure or genuine non-aborted, non-timeout `RunAndCaptureError` (never duck-type
             // arbitrary `.code` errors like ETIMEDOUT/ECONNRESET).
             const isDeterministicStop =
+              attemptEnded ||
               !engineDispatched ||
               (!isAbortOrTimeout &&
                 isCaptureErr &&
@@ -979,8 +1025,7 @@ export async function runPluginAgentTurn(
                     ? {
                         usageBooking: {
                           booking: { ...booking },
-                          costAuthority:
-                            sendOptions.execution?.runtimeAdapter === "claude-agent-sdk",
+                          costAuthority: turnCostAuthority(sendOptions),
                           sendOptions: {
                             model: sendOptions.model,
                             provider: sendOptions.provider,
@@ -1008,7 +1053,12 @@ export async function runPluginAgentTurn(
               const resumeId = engineHistoryStale
                 ? undefined
                 : (result.sdkSessionId ?? latestResumeId)
-              if (resumeId) await sessionsDb.recordSidecarConversation(sessionId, rail, resumeId)
+              if (resumeId)
+                await sessionsDb.recordSidecarConversation(
+                  sessionId,
+                  sidecarEngineOfOptions(sendOptions),
+                  resumeId
+                )
               await stampSessionLastMessage(sessionId, {
                 parts: lastAssistant.parts,
                 createdAt: createdAt + transcript.length - 1,
@@ -1094,7 +1144,7 @@ export async function runPluginAgentTurn(
             booking,
             sendOptions,
             usageTracker?.resolve(),
-            sendOptions.execution?.runtimeAdapter === "claude-agent-sdk"
+            turnCostAuthority(sendOptions)
           )
         // Transports may wrap beforeSend errors as send_failed. Preserve the
         // cancellation established at the locked logical-message boundary.
@@ -1109,7 +1159,7 @@ export async function runPluginAgentTurn(
           booking,
           sendOptions,
           usageTracker?.resolve(result.usage),
-          sendOptions.execution?.runtimeAdapter === "claude-agent-sdk"
+          turnCostAuthority(sendOptions)
         )
 
       return bindPersonalEgressOptions<PluginAgentTurnResult>(

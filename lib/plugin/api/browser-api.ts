@@ -144,6 +144,15 @@ export interface CreateBrowserAPIOptions {
 }
 
 /**
+ * Show a page that the Host itself serves or runs, in the side browser. Returns
+ * false when this window has none. `openPane` is the one for an address that a
+ * plugin or an agent chose: it checks whether the address may be opened.
+ */
+export function openHostPage(url: string): boolean {
+  return requestBrowserUrl(url)
+}
+
+/**
  * Host-owned browser router, consent snapshot, pane requests and annotation persistence.
  *
  * Every engine handed out goes through the submission gate (ADR-0239 phase

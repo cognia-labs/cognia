@@ -50,6 +50,7 @@ const permissionMapping: Record<string, PluginAPIPermission[]> = {
   "clipboard:write": ["clipboard:write" as PluginAPIPermission],
   "shell:execute": ["shell:execute"],
   "process:spawn": ["process:spawn" as PluginAPIPermission],
+  "process:persistent": ["process:persistent" as PluginAPIPermission],
   "endpoint:program": ["endpoint:program" as PluginAPIPermission],
   "endpoint:http": ["endpoint:http" as PluginAPIPermission],
   "endpoint:mcp": ["endpoint:mcp" as PluginAPIPermission],

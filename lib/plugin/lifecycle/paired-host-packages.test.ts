@@ -40,6 +40,10 @@ const mockSync = jest.fn(async (_options: unknown) => {})
 jest.mock("@/lib/sync/companion-sync", () => ({
   runSyncDown: (options: unknown) => mockSync(options),
 }))
+const mockRead = jest.fn(async (_command: string, _args: unknown) => ({ trusted: true }))
+jest.mock("@/lib/tauri", () => ({
+  transport: { call: (command: string, args: unknown) => mockRead(command, args) },
+}))
 let mockTarget = "host-a"
 jest.mock("@/lib/runtime/runtime-target-context", () => ({
   getRuntimeTargetScopeKey: () => mockTarget,
@@ -64,6 +68,8 @@ import {
   PairedHostPackageError,
   pairedHostRuntimeProfile,
   pluginPackageRoute,
+  readFrontendTrustOnHost,
+  setFrontendTrustOnHost,
   uninstallPluginOnHost,
 } from "./paired-host-packages"
 
@@ -77,7 +83,13 @@ function paired(over: Partial<RuntimeSnapshot> = {}, host: object = {}): Runtime
     host: {
       compatible: true,
       platform: "headless",
-      operations: ["plugin_install_from_github", "plugin_uninstall", "host_admin_lease_issue"],
+      operations: [
+        "plugin_install_from_github",
+        "plugin_uninstall",
+        "plugin_frontend_trust_get",
+        "plugin_frontend_trust_set",
+        "host_admin_lease_issue",
+      ],
       grants: ["host.admin"],
       ...host,
     },
@@ -279,5 +291,33 @@ describe("uninstallPluginOnHost", () => {
     mockCall.mockRejectedValue(Object.assign(new Error("required by b"), { code: "internal" }))
     await expect(uninstallPluginOnHost("demo", false)).rejects.toThrow("required by b")
     expect(mockCall).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("trusting a plugin on the Host", () => {
+  it("reads what the Host holds without asking for an approval", async () => {
+    await expect(readFrontendTrustOnHost("placed")).resolves.toBe(true)
+    expect(mockRead).toHaveBeenCalledWith("plugin_frontend_trust_get", { pluginId: "placed" })
+    expect(mockAuthorize).not.toHaveBeenCalled()
+  })
+
+  it("changes it with an approval of its own, then reads the rows again", async () => {
+    mockCall.mockResolvedValue({ trusted: true })
+    await expect(setFrontendTrustOnHost("placed", true)).resolves.toBe(true)
+    expect(mockScopes).toHaveBeenCalledWith(["plugin_frontend_trust_set"])
+    expect(mockAuthorize).toHaveBeenCalledTimes(1)
+    expect(mockCall).toHaveBeenCalledWith("plugin_frontend_trust_set", {
+      pluginId: "placed",
+      trusted: true,
+    })
+    expect(mockSync).toHaveBeenCalledWith({ only: ["plugins"] })
+  })
+
+  it("is refused before it is sent to a Host that cannot do it", async () => {
+    setRuntimeSnapshot(paired({}, { operations: ["plugin_uninstall", "host_admin_lease_issue"] }))
+    await expect(setFrontendTrustOnHost("placed", true)).rejects.toMatchObject({
+      reason: "hostTooOld",
+    })
+    expect(mockCall).not.toHaveBeenCalled()
   })
 })

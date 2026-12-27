@@ -44,6 +44,56 @@ describe("unpackHostCallArgs", () => {
   })
 })
 
+describe("a process that a Python tool starts", () => {
+  const start = jest.fn(async (..._args: unknown[]) => ({ instanceId: "i1" }))
+  const ask = (method: string, args: unknown[], invocationId?: string) =>
+    routePythonHostRequest(
+      { ...frame(method, { args }), ...(invocationId ? { invocationId } : {}) },
+      { getContext: () => contextWith({ persistentProcesses: { start, get: start } }) }
+    )
+  beforeEach(() => start.mockClear())
+
+  it("belongs to the tool call that asks for it", async () => {
+    await ask("persistentProcesses.start", ["api"], "call-1")
+    await ask("persistentProcesses.start", ["api", { params: { a: 1 } }], "call-2")
+    await ask("persistentProcesses.start", ["api", { invocationId: "own" }], "call-3")
+    await ask("persistentProcesses.start", ["api", null])
+    expect(start.mock.calls).toEqual([
+      ["api", { invocationId: "call-1" }],
+      ["api", { params: { a: 1 }, invocationId: "call-2" }],
+      ["api", { invocationId: "own" }],
+      ["api", null],
+    ])
+  })
+
+  it("is the only call that is given the id", async () => {
+    await ask("persistentProcesses.get", ["i1"], "call-1")
+    expect(start).toHaveBeenCalledWith("i1")
+  })
+
+  it("says why it was refused", async () => {
+    const refusal = Object.assign(new Error("The start was not agreed to"), {
+      name: "PersistentProcessError",
+      reason: "approval_declined",
+    })
+    start.mockRejectedValueOnce(refusal)
+    await expect(ask("persistentProcesses.start", ["api"])).resolves.toEqual({
+      ok: false,
+      error: "approval_declined: The start was not agreed to",
+    })
+    start.mockRejectedValueOnce(Object.assign(new Error("disk full"), { reason: "other" }))
+    await expect(ask("persistentProcesses.start", ["api"])).resolves.toEqual({
+      ok: false,
+      error: "disk full",
+    })
+  })
+
+  it("cannot be followed with a callback, only by waiting for it", async () => {
+    const outcome = await ask("persistentProcesses.onChange", [])
+    expect(outcome).toMatchObject({ ok: false, error: expect.stringContaining("callback") })
+  })
+})
+
 describe("routePythonHostRequest", () => {
   it("invokes a namespaced method and returns its result", async () => {
     const run = jest.fn().mockResolvedValue({ text: "ok" })

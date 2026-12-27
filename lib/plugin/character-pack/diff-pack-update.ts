@@ -13,6 +13,8 @@
  *        touched it → write `overlay[f]` (may be undefined when the new
  *        pack version dropped the field).
  *      • else → diverged → preserve, record in `preserved[]`.
+ *      The model fields are one choice: a changed model keeps its provider,
+ *      whatever provider the new pack version moves to.
  *   3. When `row.pristineSnapshot` is undefined (legacy v48 clone), every
  *      pack-managed field falls into the overwrite bucket because we have
  *      no baseline to compare against. The dialog renders a "no baseline"
@@ -25,6 +27,7 @@
  */
 
 import type { Character, PackPristineSnapshot, SendOptions } from "@cognia/agent-config-types"
+import { AGENT_MODEL_FIELDS, sameAgentModels } from "@cognia/agent-config-types/agent-models"
 import type {
   PluginCharacterAvatarImage,
   PluginCharacterDef,
@@ -90,6 +93,8 @@ const PACK_MANAGED_FIELDS = [
   "persona",
   "voiceProfile",
 ] as const satisfies ReadonlyArray<keyof PackPristineSnapshot>
+
+const MODEL_FIELDS: ReadonlySet<string> = new Set(AGENT_MODEL_FIELDS)
 
 export type PackManagedField = (typeof PACK_MANAGED_FIELDS)[number]
 
@@ -166,6 +171,9 @@ export function diffPackUpdate(row: Character, overlay: PluginCharacterDef): Pac
   const preserved: PackUpdateFieldChange[] = []
   const willOverwrite: PackUpdateFieldChange[] = []
 
+  const modelsUnchanged = sameAgentModels(row, nextSnapshot)
+  const modelsUntouched = baseline !== undefined && sameAgentModels(row, baseline)
+
   for (const field of PACK_MANAGED_FIELDS) {
     if (USER_OWNED_CHARACTER_FIELDS.has(field as keyof Character)) continue
     const current = (row as unknown as Record<string, unknown>)[field]
@@ -173,7 +181,8 @@ export function diffPackUpdate(row: Character, overlay: PluginCharacterDef): Pac
 
     // No-op fast path: row matches the next-snapshot byte-for-byte. No
     // overwrite, no preserve — the field already reflects the latest pack.
-    if (deepEqual(current, next)) continue
+    const isModelField = MODEL_FIELDS.has(field)
+    if (deepEqual(current, next) || (isModelField && modelsUnchanged)) continue
 
     if (noBaseline) {
       // Without a baseline we cannot tell user edits from outdated copies;
@@ -184,7 +193,7 @@ export function diffPackUpdate(row: Character, overlay: PluginCharacterDef): Pac
     }
 
     const baselineValue = (baseline as Record<string, unknown>)[field]
-    if (deepEqual(current, baselineValue)) {
+    if (isModelField ? modelsUntouched : deepEqual(current, baselineValue)) {
       // User hasn't touched it since the last clone / apply-update; safe
       // to overwrite from the latest overlay.
       overwrites[field as keyof Character] = next as never

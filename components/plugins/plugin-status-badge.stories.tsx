@@ -16,6 +16,9 @@ export const Enabled: Story = {}
 export const Disabled: Story = { args: { enabled: false } }
 export const Loading: Story = { args: { loading: true } }
 export const Suspended: Story = { args: { status: "suspended" } }
+export const NotRunning: Story = {
+  args: { lifecycle: { intent: "enabled", actual: "inactive" } },
+}
 export const Error: Story = { args: { status: "error" } }
 
 export const AllStates: Story = {
@@ -25,6 +28,11 @@ export const AllStates: Story = {
       <PluginStatusPill status="active" enabled={false} />
       <PluginStatusPill status="active" enabled loading />
       <PluginStatusPill status="suspended" enabled />
+      <PluginStatusPill
+        status="active"
+        enabled
+        lifecycle={{ intent: "enabled", actual: "inactive" }}
+      />
       <PluginStatusPill status="error" enabled />
     </div>
   ),

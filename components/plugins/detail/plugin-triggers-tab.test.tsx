@@ -20,6 +20,8 @@ function renderTab(pluginId: string) {
   )
 }
 
+const emit = async () => ({ accepted: true, dispatchId: "dispatch-1" }) as const
+
 function makeRegistration(pluginId: string, kind: string): TriggerRegistration {
   return {
     kind,
@@ -59,7 +61,7 @@ describe("PluginTriggersTab", () => {
       workflowId: "wf-1",
       triggerId: "root-1",
       params: {},
-      emit: () => undefined,
+      emit,
       signal: new AbortController().signal,
       logger: {
         debug: () => undefined,
@@ -72,7 +74,7 @@ describe("PluginTriggersTab", () => {
       workflowId: "wf-2",
       triggerId: "root-2",
       params: {},
-      emit: () => undefined,
+      emit,
       signal: new AbortController().signal,
       logger: {
         debug: () => undefined,
@@ -94,7 +96,7 @@ describe("PluginTriggersTab", () => {
       workflowId: "wf-bar",
       triggerId: "root-bar",
       params: {},
-      emit: () => undefined,
+      emit,
       signal: new AbortController().signal,
       logger: {
         debug: () => undefined,
@@ -116,7 +118,7 @@ describe("PluginTriggersTab", () => {
         workflowId: "wf-1",
         triggerId: "root-1",
         params: {},
-        emit: () => undefined,
+        emit,
         signal: new AbortController().signal,
         logger: {
           debug: () => undefined,

@@ -18,7 +18,6 @@
 import { useCallback } from "react"
 import { useTranslations } from "next-intl"
 
-import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
 import { PYTHON_DEPENDENCIES_NOT_READY_PATTERN } from "@/lib/plugin/python/dependencies-not-ready"
 
 export type PluginErrorCode =
@@ -173,9 +172,6 @@ export function usePluginErrorMessage(): (error: unknown) => string {
     (error: unknown) => {
       const classified = classifyPluginError(error)
       if (classified.code === null) return classified.message
-      // The Permissions section trusts a plugin on this device's own Host only.
-      if (classified.code === "frontendTrust" && isMirroredPluginClient())
-        return t("hostFrontendTrust")
       return t(classified.code, classified.values)
     },
     [t]

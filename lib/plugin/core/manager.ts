@@ -266,7 +266,7 @@ import {
   completePluginActivationProgress,
   failPluginActivationProgress,
 } from "@/stores/plugin-runtime/plugin-activation-progress-store"
-import { pluginHasApiPermission } from "@/lib/plugin/api/permission-api"
+import { pluginHasApiPermission, pluginHoldsPermission } from "@/lib/plugin/api/permission-api"
 import { getPermissionGuard } from "@/lib/plugin/security/permission-guard"
 import { subscribePluginSecurityPosture } from "@/lib/plugin/security/security-posture"
 import { postureChangesFixedNetworkSurface } from "@/lib/plugin/core/plugin-network-allowlist"
@@ -352,6 +352,7 @@ import {
   MODULE_BRIDGE_CAPABILITIES,
   MODULE_BRIDGE_CAPABILITY_KEYS,
 } from "@/lib/plugin/contracts/module-bridge-map"
+import { pluginHostHasScreen } from "@/lib/plugin/contracts/governed-context"
 import { createPluginAssetResolver } from "@/lib/plugin/core/plugin-asset-resolver"
 import { invalidateConfigComponentForPlugin } from "@/lib/plugin/bridge/config-component-bridge"
 // Skill detach still calls unregisterSkillsByPlugin directly after the
@@ -360,8 +361,21 @@ import { invalidateConfigComponentForPlugin } from "@/lib/plugin/bridge/config-c
 import { unregisterSkillsByPlugin } from "@/lib/plugin/registries/skill-registry"
 import { refreshAllPackWarnings } from "@/lib/plugin/registries/character-pack-registry"
 import { invokeCancellable } from "./cancellable-invoke"
+import { declineProcessApprovals } from "@/lib/plugin/persistent-processes/approval"
 import { endpointDeclareRequest } from "@/lib/plugin/endpoints/native"
 import { declineEndpointRequests } from "@/lib/plugin/endpoints/request"
+import {
+  declarePersistentProcesses,
+  persistentProcessesSupported,
+  releasePersistentProcesses,
+} from "@/lib/plugin/persistent-processes/client"
+import { PERSISTENT_PROCESS_PERMISSION } from "@/lib/plugin/persistent-processes/start"
+import {
+  followPersistentProcesses,
+  hasLivePersistentProcess,
+  noteProcessRecord,
+  refreshPersistentProcesses,
+} from "@/lib/plugin/persistent-processes/store"
 import { assertPluginManifestParity, findPluginManifestParityIssues } from "./manifest-parity"
 import { PLUGIN_MANIFEST_CONTRIBUTIONS } from "@cognia/plugin-contract/contracts/catalog"
 import {
@@ -1192,6 +1206,12 @@ export class PluginManager {
   }
   private warnedActivationEvents: Set<string> = new Set()
   private syncedShellAllowlists: Set<string> = new Set()
+  /**
+   * Plugins that are taken down only to be started again. Their persistent
+   * processes go on (ADR-0277): the next load declares them again, and the Host
+   * ends the ones whose declaration changed.
+   */
+  private keepingProcesses: Set<string> = new Set()
   private activationSpecCache = new WeakMap<PluginManifest, ParsedActivationSpec>()
   private activationPatternCache = new Map<string, RegExp>()
   private idleSweepTimer: ReturnType<typeof setInterval> | null = null
@@ -1868,10 +1888,12 @@ export class PluginManager {
     for (const consumerId of consumerIds) {
       const lifecycle = await this.getPluginLifecycleState(consumerId)
       if (lifecycle.intent === "disabled" || lifecycle.actual !== "active") continue
-      await this.withLifecycleLock(consumerId, async () => {
-        await this.disablePluginInner(consumerId, "optional-service-draining")
-        await this.enablePluginInner(consumerId, "optional-service-changed")
-      })
+      await this.withLifecycleLock(consumerId, () =>
+        this.keepPersistentProcesses(consumerId, async () => {
+          await this.disablePluginInner(consumerId, "optional-service-draining")
+          await this.enablePluginInner(consumerId, "optional-service-changed")
+        })
+      )
       await this.notifyServiceConsumers(consumerId)
       await this.flushOptionalServiceConsumers(consumerId)
     }
@@ -1892,10 +1914,12 @@ export class PluginManager {
         if (consumerId === providerPluginId) continue
         const lifecycle = await this.getPluginLifecycleState(consumerId)
         if (lifecycle.intent === "disabled" || lifecycle.actual !== "active") continue
-        await this.withLifecycleLock(consumerId, async () => {
-          await this.disablePluginInner(consumerId, "optional-service-available")
-          await this.enablePluginInner(consumerId, "optional-service-changed")
-        })
+        await this.withLifecycleLock(consumerId, () =>
+          this.keepPersistentProcesses(consumerId, async () => {
+            await this.disablePluginInner(consumerId, "optional-service-available")
+            await this.enablePluginInner(consumerId, "optional-service-changed")
+          })
+        )
         await this.notifyServiceConsumers(consumerId)
       }
     } finally {
@@ -2152,13 +2176,15 @@ export class PluginManager {
       const plugin = usePluginStore.getState().plugins[pluginId]
       if (!plugin) throw new Error(`Plugin not found: ${pluginId}`)
       const shouldReactivate = plugin.status === "enabled" || plugin.status === "suspended"
-      if (shouldReactivate) {
-        await this.disablePlugin(pluginId, `${reason}-quiesce`)
-      }
-      await this.unloadPlugin(pluginId)
-      if (shouldReactivate && (await this.lifecycleState.read(pluginId)).intent !== "disabled") {
-        await this.enablePlugin(pluginId, reason)
-      }
+      await this.keepPersistentProcesses(pluginId, async () => {
+        if (shouldReactivate) {
+          await this.disablePlugin(pluginId, `${reason}-quiesce`)
+        }
+        await this.unloadPlugin(pluginId)
+        if (shouldReactivate && (await this.lifecycleState.read(pluginId)).intent !== "disabled") {
+          await this.enablePlugin(pluginId, reason)
+        }
+      })
     } finally {
       this.releasePluginRuntimeGraph(reservation)
     }
@@ -5139,6 +5165,7 @@ export class PluginManager {
       await this.syncShellAllowlistToHost(pluginId, plugin.manifest.shellCommands || [])
       await this.syncEffectiveNetworkAllowlistToHost(pluginId, plugin.manifest, false)
       await this.syncEndpointsToHost(pluginId, plugin.manifest)
+      const persistentProcesses = await this.declarePersistentProcesses(pluginId, plugin.manifest)
 
       // Browser builtins have no native load step. Host APIs invoked during
       // activate() still require their identity in the native status ledger.
@@ -5278,6 +5305,7 @@ export class PluginManager {
       const context = createFullPluginContext(plugin, this, {
         enableDebug,
         shellSpawn: await this.supportsShellSpawn(plugin.manifest.permissions ?? []),
+        persistentProcesses,
         generation: this.activationLeases.get(pluginId)?.generation ?? 0,
       })
       this.contexts.set(pluginId, context)
@@ -5310,11 +5338,11 @@ export class PluginManager {
         })
       }
 
-      if (plugin.manifest.extensions?.length) {
+      if (plugin.manifest.extensions?.length && pluginHostHasScreen()) {
         const result = await registerExtensionsForPlugin(plugin.manifest, plugin.path ?? "", {
           importer: (entry) => this.loader.importEntry(entry, pluginId, plugin.path),
           hasPermission: (permission) =>
-            context.permissions.hasPermission(permission as PluginPermission),
+            pluginHoldsPermission(pluginId, permission as PluginPermission),
         })
         if (result.errors.length > 0) {
           for (const extensionError of result.errors) {
@@ -5370,7 +5398,7 @@ export class PluginManager {
         registerDeclaredInterceptors(pluginId, interceptors, {
           generation: this.activationLeases.get(pluginId)?.generation ?? 0,
           hasPermission: (permission) =>
-            context.permissions.hasPermission(permission as PluginPermission),
+            pluginHoldsPermission(pluginId, permission as PluginPermission),
         })
       }
 
@@ -5797,6 +5825,7 @@ export class PluginManager {
           error: cleanupError,
         })
       })
+      await this.releasePersistentProcesses(plugin.manifest)
       this.contexts.delete(pluginId)
       this.unregisterPluginHooks(pluginId)
       store.setPluginError(pluginId, String(error))
@@ -5911,6 +5940,7 @@ export class PluginManager {
       const { suspendPluginExternalServices } = await import("@/lib/external-services/lifecycle")
       await suspendPluginExternalServices(pluginId)
       await this.cancelIntegrationJobsOnDisable(pluginId)
+      await this.releasePersistentProcesses(plugin.manifest)
       store.setPluginStatus?.(pluginId, "disabled")
       await this.syncBackendStatus(pluginId, "disabled")
       await this.setActualState(pluginId, "inactive", { dirty: undefined, lastError: undefined })
@@ -5946,7 +5976,9 @@ export class PluginManager {
         await this.safeDispatchLifecycleHook(pluginId, "onDisable")
 
         // Fully deactivate runtime resources for deterministic cleanup.
-        await this.deactivatePluginRuntime(pluginId, { unloadModule: true })
+        await this.deactivatePluginRuntime(pluginId, { unloadModule: true }).finally(() =>
+          this.releasePersistentProcesses(plugin.manifest)
+        )
         if (this.runtimeServicesEnabled()) {
           this.serviceRegistry.removeProvider(
             pluginId,
@@ -6071,7 +6103,9 @@ export class PluginManager {
           // Inner variant — we already hold this plugin's lifecycle lock (W6.4).
           await this.disablePluginInner(pluginId, "unload", options)
         } else {
-          await this.deactivatePluginRuntime(pluginId, { unloadModule: true })
+          await this.deactivatePluginRuntime(pluginId, { unloadModule: true }).finally(() =>
+            this.releasePersistentProcesses(plugin.manifest)
+          )
           await this.unregisterPluginContributions(pluginId)
         }
 
@@ -6219,6 +6253,9 @@ export class PluginManager {
           // Inner variant — we already hold this plugin's lifecycle lock (W6.4).
           await this.unloadPluginInner(pluginId)
         }
+
+        // Before its files go: a process may run from them.
+        await this.releasePersistentProcesses(plugin.manifest, true)
 
         // Drop plugin-provided i18n bundles in case disable didn't run (e.g.,
         // direct uninstall from "installed" state). Idempotent.
@@ -6582,6 +6619,8 @@ export class PluginManager {
       if (plugin.status !== "enabled") continue
       if (plugin.manifest.idleSuspend !== true) continue
       const id = plugin.manifest.id
+      // A suspended plugin has no panel, and its process would have no face.
+      if (hasLivePersistentProcess(id)) continue
       const lastUsedAt =
         (typeof getPluginLastUsedAt === "function" ? getPluginLastUsedAt(id) : undefined) ??
         plugin.lastUsedAt
@@ -6977,6 +7016,87 @@ export class PluginManager {
           site: "manager.syncShellAllowlistToHost",
           message: "Could not push the shell-command allowlist to the host.",
           expected: !this.canInvokeNativeHost(),
+        },
+        error
+      )
+    }
+  }
+
+  /**
+   * Hand the declared persistent processes to the desktop Host, after the
+   * permissions they need (ADR-0277). Whether the plugin can start any here.
+   */
+  private async declarePersistentProcesses(
+    pluginId: string,
+    manifest: PluginManifest
+  ): Promise<boolean> {
+    const declarations = manifest.persistentProcesses ?? []
+    if (declarations.length === 0 || !(await persistentProcessesSupported())) return false
+    try {
+      await followPersistentProcesses()
+      const records = await declarePersistentProcesses(
+        pluginId,
+        declarations,
+        manifest.networkAccess?.processes ?? []
+      )
+      records.forEach(noteProcessRecord)
+      return true
+    } catch (error) {
+      recordSilentFailure(
+        pluginId,
+        {
+          site: "manager.declarePersistentProcesses",
+          message: "Could not hand the persistent processes to the host.",
+          expected: false,
+        },
+        error
+      )
+      return false
+    }
+  }
+
+  /** Run a teardown that is followed by a new start without ending the processes. */
+  private async keepPersistentProcesses(pluginId: string, run: () => Promise<void>): Promise<void> {
+    this.keepingProcesses.add(pluginId)
+    try {
+      await run()
+    } finally {
+      this.keepingProcesses.delete(pluginId)
+      const plugin = usePluginStore.getState().plugins[pluginId]
+      // It did not come back, so nothing owns the processes any more.
+      if (plugin && plugin.status !== "enabled" && plugin.manifest.persistentProcesses?.length) {
+        await this.releasePersistentProcesses(plugin.manifest)
+        await revokePluginPermission(pluginId, PERSISTENT_PROCESS_PERMISSION).catch(() => undefined)
+      }
+    }
+  }
+
+  /**
+   * Stop the plugin's persistent processes. `forget` also drops their rows, their
+   * output and what the user agreed to. The native side cannot tell a disabled
+   * plugin from a suspended one, so it has to be told.
+   */
+  private async releasePersistentProcesses(
+    manifest: PluginManifest,
+    forget = false
+  ): Promise<void> {
+    const pluginId = manifest.id
+    if (this.keepingProcesses.has(pluginId) && !forget) return
+    declineProcessApprovals(pluginId)
+    if (!manifest.persistentProcesses?.length && !hasLivePersistentProcess(pluginId)) return
+    if (!(await persistentProcessesSupported())) return
+    try {
+      await releasePersistentProcesses(pluginId, forget)
+      if (forget) {
+        await refreshPersistentProcesses()
+      }
+    } catch (error) {
+      recordSilentFailure(
+        pluginId,
+        {
+          site: "manager.releasePersistentProcesses",
+          message: "Could not stop the persistent processes of the plugin.",
+          expected: false,
         },
         error
       )
@@ -7726,6 +7846,10 @@ export class PluginManager {
       )
     }
 
+    // Taking this grant back ends the processes, and the plugin is about to
+    // start again and get the same grant.
+    if (this.keepingProcesses.has(pluginId)) permissionSet.delete(PERSISTENT_PROCESS_PERMISSION)
+
     const revokeFailures: Array<{ permission: string; error: unknown }> = []
     for (const permission of permissionSet) {
       try {
@@ -8126,7 +8250,8 @@ export class PluginManager {
       resolveAsset: await createPluginAssetResolver(pluginId),
       moduleExports: bindPluginCallbacks(pluginId, this.loader.getModuleExports(pluginId) ?? {}),
       pluginContext: this.contexts.get(pluginId),
-      hasPermission: (permission: string) => context.permissions.hasPermission(permission as never),
+      hasPermission: (permission: string) =>
+        pluginHoldsPermission(pluginId, permission as PluginPermission),
       registerAgentTool: (tool: PluginTool) => {
         this.registry.registerTool(pluginId, tool)
         if (this.registry.getTool(tool.name) !== tool) return () => {}
@@ -8147,7 +8272,7 @@ export class PluginManager {
       ["themes", "themes"],
       ["theme-pack", "themePacks"],
     ] as const) {
-      if (!plugin.manifest[field]?.length) continue
+      if (!plugin.manifest[field]?.length || !pluginHostHasScreen()) continue
       try {
         const bridge = await moduleBridge(capability)
         if (!bridge) throw new Error(`no module answers the ${capability} module bridge`)
@@ -8160,7 +8285,7 @@ export class PluginManager {
       const descriptor = MODULE_BRIDGE_CAPABILITIES[cap]
       const entries = plugin.manifest[descriptor.manifestField] as
         ReadonlyArray<unknown> | undefined
-      if (!entries?.length) continue
+      if (!entries?.length || (descriptor.needsScreen && !pluginHostHasScreen())) continue
       try {
         await descriptor.register(moduleBridgeCtx)
       } catch (err) {
@@ -8336,11 +8461,13 @@ export class PluginManager {
             access: def.access,
             pathParams: def.confinedPathParams,
           },
-          execute: async (toolArgs: Record<string, unknown>, _context: PluginToolContext) => {
+          execute: async (toolArgs: Record<string, unknown>, context: PluginToolContext) => {
             const { executeCliTool } = await import("@/lib/plugin/cli-tools/execute-cli-tool")
             return executeCliTool(pluginId, def, toolArgs, {
               pluginPath: plugin.path ?? "",
               requiresBinaries,
+              invocationId: context.invocationId,
+              signal: context.signal,
             })
           },
         }
@@ -8991,7 +9118,15 @@ export class PluginManager {
           execute: async (args: Record<string, unknown>, context: PluginToolContext) => {
             return this.invokeNativeHost(
               "plugin_python_call_tool",
-              { pluginId, generation: pythonGeneration, toolName: toolDef.name, args },
+              {
+                pluginId,
+                generation: pythonGeneration,
+                toolName: toolDef.name,
+                args,
+                // Comes back with the `ctx` calls of the tool, so that the Host
+                // knows which conversation and workspace they are for.
+                ...(context.invocationId ? { invocationId: context.invocationId } : {}),
+              },
               context.signal
             )
           },

@@ -163,6 +163,7 @@ export const PERMISSION_GROUPS: Record<string, PluginPermission[]> = {
   dangerous: [
     "shell:execute",
     "process:spawn",
+    "process:persistent",
     "endpoint:program",
     "python:execute",
     "terminal:spawn",
@@ -187,6 +188,7 @@ export const PERMISSION_DESCRIPTIONS: Record<PluginPermission, string> = {
   notification: "Show system notifications",
   "shell:execute": "Execute shell commands",
   "process:spawn": "Spawn child processes",
+  "process:persistent": "Keep the processes it declares running in the background",
   "endpoint:program": "Run the programs that you add for it",
   "endpoint:http": "Send requests to the addresses that you add for it",
   "endpoint:mcp": "Use the MCP services that you add for it",
@@ -368,6 +370,7 @@ export const DANGEROUS_PERMISSIONS: PluginPermission[] = [
   "hooks:chat-intercept",
   "shell:execute",
   "process:spawn",
+  "process:persistent",
   "endpoint:program",
   "python:execute",
   "debug:control",
@@ -443,14 +446,17 @@ export const DANGEROUS_PERMISSIONS: PluginPermission[] = [
 
 /**
  * Dangerous permissions whose calls ask on their own, with more to say than the
- * generic prompt has. They start in the silent tier. A person who chooses "ask"
- * is asked each time.
+ * generic prompt has. `ctx.persistentProcesses.start` shows the command, the
+ * directory and the ports of a declared process and remembers the answer for
+ * that place (ADR-0277), so a prompt before every call would only repeat it.
+ * They start in the silent tier. A person who chooses "ask" is asked each time.
  *
  * `endpoint:program` runs nothing until the user has picked the program in the
  * Host's dialog, which says that the plugin may run it with any arguments
  * (ADR-0279).
  */
 export const SELF_ASKING_PERMISSIONS: ReadonlySet<PluginPermission> = new Set<PluginPermission>([
+  "process:persistent",
   "endpoint:program",
 ])
 
@@ -839,6 +845,11 @@ export class PermissionGuard {
   /** Append an already-authorized, non-decision usage event to the audit log. */
   recordUsage(pluginId: string, permission: PluginPermission, context?: string): void {
     this.audit(pluginId, permission, "check", true, context)
+  }
+
+  /** Log a call that another check than the grant refused, such as its own dialog. */
+  recordRefusal(pluginId: string, permission: PluginPermission, context?: string): void {
+    this.audit(pluginId, permission, "deny", false, context)
   }
 
   checkMultiple(pluginId: string, permissions: PluginPermission[]): boolean {

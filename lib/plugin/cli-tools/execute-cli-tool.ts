@@ -10,7 +10,9 @@
  *      resolution (workspace-bounded for `param` cwds), the
  *      `confinedPathParams` containment check, and stdin validation. All
  *      pure validation, run BEFORE consent so a malformed call fails fast
- *      and the prompt can quote the exact rendered command.
+ *      and the prompt can quote the exact rendered command. The workspace is
+ *      the invocation's own (`invocation-root.ts`), read once: the cwd, the
+ *      containment check, the prompt, the spawn and the audit row all use it.
  *   ② `cli:execute` permission via the guard + consent broker (defense in
  *      depth — `invokePluginTool` gates the plugin's declared permission
  *      set too, but this executor must hold on every path it's reachable
@@ -51,7 +53,7 @@ import {
   CliTemplateError,
 } from "./template"
 import { bindCliToolPluginRoot } from "./plugin-root-binding"
-import { getActiveWorkspaceRoot } from "@/lib/plugin/api/workspace-root"
+import { resolveInvocationRoot } from "@/lib/plugin/core/invocation-root"
 
 const CLI_EXECUTE: PluginPermission = "cli:execute"
 
@@ -93,6 +95,10 @@ export interface ExecuteCliToolContext {
   pluginPath: string
   /** Manifest `requires.binaries` declarations. */
   requiresBinaries: PluginBinaryRequirement[]
+  /** The Host's id for this call, which its working directory is bound to. */
+  invocationId?: string
+  /** Aborts when the call is cancelled or this attempt timed out. */
+  signal?: AbortSignal
 }
 
 export interface CliToolDeps {
@@ -120,7 +126,7 @@ export interface CliToolDeps {
   }) => Promise<CliBinaryEvaluation>
   invokeExec: (request: Record<string, unknown>) => Promise<CliExecWireResult>
   appendAudit: (row: AutomationAuditLogRow) => Promise<void>
-  getWorkspaceRoot: () => string | undefined
+  getWorkspaceRoot: (invocationId: string | undefined) => Promise<string | undefined>
   now: () => number
 }
 
@@ -170,7 +176,7 @@ async function defaultDeps(): Promise<CliToolDeps> {
     appendAudit: async (row) => {
       await getDb().automationAuditLog.add(row)
     },
-    getWorkspaceRoot: getActiveWorkspaceRoot,
+    getWorkspaceRoot: resolveInvocationRoot,
     now: () => Date.now(),
   }
 }
@@ -253,9 +259,9 @@ function makeAuditId(now: number): string {
 function confinementBase(
   def: PluginCliToolDef,
   ctx: ExecuteCliToolContext,
-  deps: CliToolDeps
+  workspaceRoot: string | undefined
 ): string | undefined {
-  return def.cwd?.kind === "plugin-dir" ? ctx.pluginPath : deps.getWorkspaceRoot()
+  return def.cwd?.kind === "plugin-dir" ? ctx.pluginPath : workspaceRoot
 }
 
 /**
@@ -298,15 +304,16 @@ export async function executeCliTool(
   let env: Record<string, string>
   let cwd: string | undefined
   let stdinValue: string | undefined
+  const workspaceRoot = await deps.getWorkspaceRoot(ctx.invocationId)
   try {
     const bound = bindCliToolPluginRoot(def, ctx.pluginPath)
     env = bound.env
     argv = buildArgv(bound.argv, args)
     cwd = resolveCwd(def.cwd, args, {
       pluginPath: ctx.pluginPath,
-      workspaceRoot: deps.getWorkspaceRoot(),
+      workspaceRoot,
     })
-    assertConfinedPathParams(args, def.confinedPathParams, confinementBase(def, ctx, deps))
+    assertConfinedPathParams(args, def.confinedPathParams, confinementBase(def, ctx, workspaceRoot))
     if (def.stdin) {
       const value = args[def.stdin.param]
       if (typeof value !== "string") {
@@ -337,6 +344,15 @@ export async function executeCliTool(
   // ③ binary resolution + trust (filesystem probing stays post-consent)
   const program = await resolveBinary(deps, pluginId, def, ctx)
 
+  // A prompt can be answered after the call was cancelled or its attempt timed
+  // out. The spawned process cannot be called back, so it must not start.
+  if (ctx.signal?.aborted) {
+    throw new CliToolExecutionError(
+      "execution-failed",
+      `CLI tool ${def.name} was cancelled before it ran`
+    )
+  }
+
   // ⑤ spawn
   const started = deps.now()
   let wire: CliExecWireResult
@@ -353,12 +369,12 @@ export async function executeCliTool(
       maxOutputBytes: def.maxOutputBytes ?? null,
     })
   } catch (error) {
-    await audit(deps, pluginId, program, argv, started, String(error))
+    await audit(deps, pluginId, program, argv, cwd, started, String(error))
     throw new CliToolExecutionError("execution-failed", String(error))
   }
 
   // ⑦ audit (best-effort)
-  await audit(deps, pluginId, program, argv, started, null)
+  await audit(deps, pluginId, program, argv, cwd, started, null)
 
   // ⑥ exit-code policy + parsing
   if (wire.timedOut) {
@@ -388,6 +404,7 @@ async function audit(
   pluginId: string,
   program: string,
   argv: string[],
+  cwd: string | undefined,
   started: number,
   error: string | null
 ): Promise<void> {
@@ -402,7 +419,7 @@ async function audit(
       processName: program.split(/[\\/]/).pop() ?? null,
       windowTitle: null,
       decision: "allow",
-      reason: "cliTools invocation",
+      reason: cwd ? `cliTools invocation (cwd: ${cwd})` : "cliTools invocation",
       durationMs: Math.max(0, now - started),
       error,
     })

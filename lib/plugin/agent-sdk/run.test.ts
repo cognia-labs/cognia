@@ -58,7 +58,12 @@ interface MockLaunchInput {
   surface: string
   signal?: AbortSignal
   stop?: () => void | Promise<void>
-  target: { label: string; engine: { run: (signal: AbortSignal) => Promise<unknown> } }
+  target: {
+    label: string
+    engine: {
+      run: (signal: AbortSignal, executionIdentity?: { runId: string }) => Promise<unknown>
+    }
+  }
 }
 const mockLaunchChildRun = jest.fn(async (input: MockLaunchInput) => {
   if (input.signal?.aborted) return { started: false as const, reason: "cancelled" }
@@ -234,7 +239,6 @@ describe("runPluginAgent", () => {
       appendSystem: "A",
       model: "m",
       provider: "openai",
-      defaultProvider: "openai",
       grantSource: { kind: "plugin" },
       toolsEnabled: true,
       allowedTools: ["web_fetch"],
@@ -838,6 +842,22 @@ it.each([false, true])(
     )
   }
 )
+
+it("names the conversation that waits for the run", async () => {
+  mockRendererTurn.mockResolvedValueOnce(baseResult)
+  mockLaunchChildRun.mockImplementationOnce(async (input) => ({
+    started: true as const,
+    childId: input.childId,
+    executionRunId: "execution:job:agent-3",
+    outcome: input.target.engine.run(new AbortController().signal, {
+      runId: "execution:job:agent-3",
+    }) as never,
+  }))
+  await runPluginAgent("hi", {}, { agentId: "agent-3" })
+  expect(mockRendererTurn.mock.calls[0][1]).toMatchObject({
+    executionIdentity: { runId: "execution:job:agent-3" },
+  })
+})
 
 it.each([false, true])("retains the Host parent after an await (streamed=%s)", async (streamed) => {
   await withPluginExecutionContext(

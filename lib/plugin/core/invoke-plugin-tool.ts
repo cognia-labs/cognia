@@ -30,6 +30,7 @@
 
 import { copyPersonalOperation } from "@/lib/execution/personal-operation"
 import { withPluginExecutionContext, withPluginContentDispatch } from "./invocation-identity"
+import { captureInvocationRoot, openInvocationRoot } from "./invocation-root"
 import { resolvePluginRuntimeConfig } from "./config-references"
 import { allowsOcrToolCall } from "@/lib/claude/ocr-tool-gate"
 import type {
@@ -96,14 +97,26 @@ export interface InvokePluginToolOptions {
   project?: PluginProjectAPI
   /** Abort signal threaded into `PluginToolContext.signal`. */
   signal?: AbortSignal
-  /** Chat/workflow session id surfaced to the tool. */
+  /** Chat/workflow session id surfaced to the tool. Requires a turn that runs. */
   sessionId?: string
+  /**
+   * The conversation whose panel makes the call, for a click outside of any
+   * turn. The call works in that conversation's directory and claims none of its
+   * runtime placement, so the caller checks that the conversation runs here.
+   */
+  surfaceSessionId?: string
   /** Host-owned reporter for the exact calling turn. */
   reportProgress?: PluginToolContext["reportProgress"]
   /** Message id surfaced to the tool. */
   messageId?: string
   /** Immutable sandbox placement binding surfaced to the tool. */
   sandboxRuntimeRef?: string
+  /**
+   * Directory the call works in, for a Host caller bound to a workspace rather
+   * than a conversation; `null` when that workspace has no folder. Without it
+   * the seam resolves one (`invocation-root.ts`).
+   */
+  workspaceRoot?: string | null
   /**
    * Attempt `onTool:<name>` lazy activation when the plugin is not
    * enabled. Defaults to `true` (mirrors the chat agent's behavior).
@@ -374,6 +387,8 @@ async function invokeBoundPluginTool(
   }
 
   const deps = depsOverride ?? (await defaultDeps())
+  // Before activation and consent: both can outlast a project switch.
+  const invocationRoot = captureInvocationRoot(options)
 
   let manager: ReturnType<InvokePluginToolDeps["getManager"]>
   try {
@@ -428,7 +443,18 @@ async function invokeBoundPluginTool(
   // does the same on command invocation).
   manager.recordPluginToolUse?.(pluginId)
 
-  const tool = manager.getRegistry().getTool(toolName)
+  let tool = manager.getRegistry().getTool(toolName)
+  if (tool?.pluginId !== pluginId) {
+    // What a manifest or a Python module declares is registered under the
+    // plugin's id. A manifest that names such a tool (`startTool`,
+    // `activateTool`) writes the name as it was declared.
+    const qualified = `${pluginId}:${toolName}`
+    const declared = manager.getRegistry().getTool(qualified)
+    if (declared) {
+      tool = declared
+      toolName = qualified
+    }
+  }
   // Ownership check: a caller naming plugin A must not execute plugin B's
   // tool just because the bare name matched in the shared registry.
   if (!tool || tool.pluginId !== pluginId) {
@@ -623,6 +649,7 @@ async function invokeBoundPluginTool(
     successThreshold: cfg.breaker.successThreshold,
   })
 
+  const closeInvocationRoot = openInvocationRoot(operationId, invocationRoot, options)
   const startedAt = monotonicNow()
   try {
     // ── The execution, wrapped (`tool.execute`, ADR-0189) ────────────────
@@ -750,5 +777,7 @@ async function invokeBoundPluginTool(
     const failure = executionFailure(err, pluginId, toolName)
     recordToolExecution(pluginId, toolName, startedAt, failure.code)
     throw failure
+  } finally {
+    closeInvocationRoot()
   }
 }

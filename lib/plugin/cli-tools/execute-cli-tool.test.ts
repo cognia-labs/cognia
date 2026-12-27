@@ -54,7 +54,7 @@ function makeDeps(overrides: Partial<CliToolDeps> = {}) {
     appendAudit: jest.fn(async (row) => {
       audits.push(row)
     }),
-    getWorkspaceRoot: () => "C:/work/repo",
+    getWorkspaceRoot: async () => "C:/work/repo",
     now: () => 1000,
     ...overrides,
   }
@@ -175,6 +175,56 @@ describe("executeCliTool", () => {
     __setCliToolDepsForTesting(deps)
     await executeCliTool("p", { ...TOOL, cwd: { kind: "workspace" } }, { pattern: "needle" }, CTX)
     expect(permissionReasons[0]).toContain("(cwd: C:/work/repo)")
+  })
+
+  it("reads the invocation's directory once and uses it everywhere, across a project switch", async () => {
+    let open = "C:/work/feature-worktree"
+    const getWorkspaceRoot = jest.fn(async (_invocationId: string | undefined) => open)
+    const { deps, invocations, permissionReasons, audits } = makeDeps({ getWorkspaceRoot })
+    deps.checkPermission = jest.fn(async (_pluginId: string, reason: string) => {
+      permissionReasons.push(reason)
+      open = "C:/work/other-project"
+      return true
+    })
+    __setCliToolDepsForTesting(deps)
+
+    await executeCliTool(
+      "p",
+      { ...TOOL, cwd: { kind: "workspace" }, confinedPathParams: ["pattern"] },
+      { pattern: "C:/work/feature-worktree/src" },
+      { ...CTX, invocationId: "call-1" }
+    )
+
+    expect(getWorkspaceRoot.mock.calls).toEqual([["call-1"]])
+    expect(permissionReasons[0]).toContain("(cwd: C:/work/feature-worktree)")
+    expect(invocations[0]).toMatchObject({ cwd: "C:/work/feature-worktree" })
+    expect(audits[0].reason).toBe("cliTools invocation (cwd: C:/work/feature-worktree)")
+  })
+
+  it("refuses a workspace tool whose invocation has no directory", async () => {
+    const { deps, invocations } = makeDeps({ getWorkspaceRoot: async () => undefined })
+    __setCliToolDepsForTesting(deps)
+    await expect(
+      executeCliTool("p", { ...TOOL, cwd: { kind: "workspace" } }, { pattern: "x" }, CTX)
+    ).rejects.toMatchObject({ code: "template" })
+    expect(deps.checkPermission).not.toHaveBeenCalled()
+    expect(invocations).toHaveLength(0)
+  })
+
+  it("does not spawn when the call was cancelled while the prompt was open", async () => {
+    const controller = new AbortController()
+    const { deps, invocations, audits } = makeDeps({
+      checkPermission: jest.fn(async () => {
+        controller.abort()
+        return true
+      }),
+    })
+    __setCliToolDepsForTesting(deps)
+    await expect(
+      executeCliTool("p", TOOL, { pattern: "x" }, { ...CTX, signal: controller.signal })
+    ).rejects.toMatchObject({ code: "execution-failed" })
+    expect(invocations).toHaveLength(0)
+    expect(audits).toHaveLength(0)
   })
 
   it("fails template validation before asking for consent", async () => {

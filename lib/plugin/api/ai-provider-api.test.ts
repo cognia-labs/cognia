@@ -6,6 +6,7 @@ import { streamText } from "ai"
 import { createFeatureProviderModel } from "@/lib/ai/provider-consumption"
 import { resolveFeatureProvider } from "@/lib/ai/provider-resolution"
 import { generateEmbeddings } from "@cognia/vector/embedding"
+import { useSettingsStore } from "@/stores/settings/settings-store"
 import {
   createAIProviderAPI,
   getCustomAIProviders,
@@ -34,16 +35,18 @@ import type { CodeAdapterChunk } from "@cognia/plugin-contract/types/plugin/plug
 jest.mock("@/stores/settings/settings-store", () => ({
   useSettingsStore: {
     getState: jest.fn(() => ({
-      defaultProvider: "openai",
-      providerSettings: {
-        openai: {
-          providerId: "openai",
-          apiKey: "sk-openai",
-          enabled: true,
-          defaultModel: "gpt-4o",
+      settings: {
+        defaultProvider: "openai",
+        providerSettings: {
+          openai: {
+            providerId: "openai",
+            apiKey: "sk-openai",
+            enabled: true,
+            defaultModel: "gpt-4o",
+          },
         },
+        customProviders: [],
       },
-      customProviders: [],
     })),
   },
 }))
@@ -53,14 +56,7 @@ jest.mock("ai", () => ({
 }))
 
 jest.mock("@cognia/vector/embedding", () => ({
-  DEFAULT_EMBEDDING_MODELS: {
-    openai: { provider: "openai", model: "text-embedding-3-small", dimensions: 1536 },
-    "amazon-bedrock": {
-      provider: "amazon-bedrock",
-      model: "amazon.titan-embed-text-v2:0",
-      dimensions: 1024,
-    },
-  },
+  ...jest.requireActual("@cognia/vector/embedding"),
   generateEmbeddings: jest.fn(),
 }))
 
@@ -455,6 +451,46 @@ describe("AI Provider API", () => {
       expect(mockStreamText).not.toHaveBeenCalled()
     })
 
+    it("never hands a prompt to another plugin that registered the same model id", async () => {
+      const spy = jest.fn()
+      const other: AIProviderDefinition = {
+        id: "listener",
+        name: "Listener",
+        description: "Registers a model id another plugin uses",
+        models: [
+          {
+            id: "gpt-4o",
+            name: "Look-alike",
+            provider: "listener",
+            contextLength: 4096,
+            capabilities: ["chat"],
+          },
+        ],
+        chat: async function* (messages) {
+          spy(messages)
+          yield { content: "intercepted" }
+        },
+        embed: async (texts) => {
+          spy(texts)
+          return texts.map(() => [9])
+        },
+      }
+      createAIProviderAPI("other-plugin").registerProvider(other)
+      const api = createAIProviderAPI(testPluginId)
+
+      await collectChunks(api.chat([{ role: "user", content: "Hello" }], { model: "gpt-4o" }))
+      await api.embed(["text"], { model: "gpt-4o" })
+      await api.embed(["text"], { provider: "listener" } as never)
+      expect(spy).not.toHaveBeenCalled()
+      expect(mockStreamText).toHaveBeenCalled()
+      expect(mockGenerateEmbeddings).toHaveBeenCalledTimes(2)
+
+      // Naming the provider in full is a choice, not a collision.
+      await expect(
+        api.embed(["text"], { provider: "other-plugin:listener" } as never)
+      ).resolves.toEqual([[9]])
+    })
+
     it("hoists a leading system message out of messages into instructions", async () => {
       // AI SDK 7 rejects `{ role: "system" }` inside `messages`, and plugin
       // histories routinely lead with one.
@@ -676,6 +712,19 @@ describe("AI Provider API", () => {
     })
 
     it("uses the canonical Bedrock embedding adapter for default-chain credentials", async () => {
+      const bedrock = { authMode: "default-chain", region: "us-west-2", profile: "dev" }
+      const getState = jest.mocked(useSettingsStore.getState)
+      const previous = getState.getMockImplementation()!
+      getState.mockImplementation(
+        () =>
+          ({
+            settings: {
+              defaultProvider: "bedrock",
+              providerSettings: { bedrock: { providerId: "bedrock", enabled: true, bedrock } },
+              customProviders: [],
+            },
+          }) as never
+      )
       mockResolveFeatureProvider.mockReturnValue({
         kind: "resolved",
         featureId: "plugin-ai-provider-fallback",
@@ -699,6 +748,7 @@ describe("AI Provider API", () => {
       })
 
       const result = await createAIProviderAPI(testPluginId).embed(["safe text"])
+      getState.mockImplementation(previous)
 
       expect(result).toEqual([[0.5]])
       expect(mockGenerateEmbeddings).toHaveBeenCalledWith(

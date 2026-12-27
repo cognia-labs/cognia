@@ -76,6 +76,30 @@ function makeCtx(manifest: PluginManifest): ModuleBridgeContext {
   }
 }
 
+describe("contributions a Host without a screen leaves unloaded", () => {
+  it("are the ones only a screen shows", () => {
+    const descriptors: ModuleBridgeCapabilityDescriptor[] = Object.values(
+      MODULE_BRIDGE_CAPABILITIES
+    )
+    const onScreen = descriptors.filter((descriptor) => descriptor.needsScreen)
+    expect(onScreen.map((descriptor) => descriptor.manifestField).sort()).toEqual([
+      "ambientEffects",
+      "composerDecorations",
+      "contextPanels",
+      "densityPresets",
+      "fonts",
+      "linkMatchers",
+      "messageRenderers",
+      "modalMounts",
+      "terminalCompletionProviders",
+      "toolRenderers",
+      "views",
+      "wallpapers",
+      "webviews",
+    ])
+  })
+})
+
 describe("MODULE_BRIDGE_CAPABILITIES", () => {
   // jsdom does not polyfill `fetch`; the font bridge references the global
   // (defaulting `fetchImpl`) even when there are no files to fetch. In the

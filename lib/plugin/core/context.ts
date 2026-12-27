@@ -35,6 +35,7 @@ import dynamic from "next/dynamic"
 import { getPluginRateLimiter } from "@/lib/plugin/security/rate-limiter"
 import {
   assertNetworkRequestAllowed,
+  reachesOwnProcess,
   hostFromUrl,
   matchHost,
   type NetworkHttpMethod,
@@ -43,6 +44,8 @@ import { sanitizePluginNetworkEgress } from "@/lib/plugin/api/plugin-pii-gate"
 import { resolvePluginRuntimeConfig } from "./config-references"
 import { effectivePluginNetworkAccess } from "./plugin-user-overrides"
 import { createEndpointsAPI, ENDPOINT_PERMISSIONS } from "@/lib/plugin/endpoints/api"
+import { createPersistentProcessesAPI } from "@/lib/plugin/persistent-processes/api"
+import { processRecordsOf } from "@/lib/plugin/persistent-processes/store"
 import { resolveNetworkCredentials } from "@/lib/plugin/api/network-credentials"
 import { getActivePluginDbSync } from "@/lib/plugin/dexie/plugin-db-manager"
 import { proxyFetch, readBrowserResponseBytes } from "@/lib/network/proxy-fetch"
@@ -66,6 +69,7 @@ import type {
   PluginFileSystemAPI,
   PluginClipboardAPI,
   PluginEndpointsAPI,
+  PluginPersistentProcessesAPI,
   PluginShellAPI,
   PluginDatabaseAPI,
   PluginShortcutsAPI,
@@ -297,6 +301,14 @@ import { PLUGIN_RESOURCE_EFFECTS } from "./resource-effects"
 import { resolvePluginApiPlatform, withGovernedPluginContext } from "../contracts/governed-context"
 import { pluginApiRuntimeForType } from "../contracts/interface-catalog"
 
+interface PluginContextOptions {
+  enableDebug?: boolean
+  generation?: number
+  shellSpawn?: boolean
+  /** The desktop Host took the plugin's `persistentProcesses` over. */
+  persistentProcesses?: boolean
+}
+
 // =============================================================================
 // Create Plugin Context
 // =============================================================================
@@ -304,7 +316,7 @@ import { pluginApiRuntimeForType } from "../contracts/interface-catalog"
 export function createPluginContext(
   plugin: Plugin,
   manager: PluginManager,
-  options?: { enableDebug?: boolean; generation?: number; shellSpawn?: boolean }
+  options?: PluginContextOptions
 ): PluginBaseContext {
   const pluginId = plugin.manifest.id
   beginPluginEgressInstance(pluginId)
@@ -354,6 +366,18 @@ export function createPluginContext(
       SHELL_GUARD_MAP,
       undefined,
       ["spawn"]
+    ),
+    // `start` asks with its own dialog, so no call needs the generic prompt.
+    persistentProcesses: guardNativeApi(
+      pluginId,
+      createPersistentProcessesAPI({
+        id: pluginId,
+        manifest: plugin.manifest,
+        path: plugin.path,
+      }),
+      PERSISTENT_PROCESSES_GUARD_MAP,
+      undefined,
+      Object.keys(PERSISTENT_PROCESSES_GUARD_MAP) as Array<keyof PluginPersistentProcessesAPI>
     ),
     // The user has already picked every target in the Host's dialog, so a call
     // needs no prompt. `list` and `request` cover all three permissions and
@@ -418,7 +442,7 @@ export function createPluginContext(
 export function createFullPluginContext(
   plugin: Plugin,
   manager: PluginManager,
-  options?: { enableDebug?: boolean; generation?: number; shellSpawn?: boolean }
+  options?: PluginContextOptions
 ): PluginContext {
   const pluginId = plugin.manifest.id
 
@@ -862,7 +886,10 @@ export function createFullPluginContext(
     chat: createChatAPI(pluginId, (permission) =>
       permissionsAPI.hasPermission(permission as never)
     ),
-    capabilities: createCapabilitiesAPI({ shellSpawn: options?.shellSpawn }),
+    capabilities: createCapabilitiesAPI({
+      shellSpawn: options?.shellSpawn,
+      persistentProcesses: options?.persistentProcesses,
+    }),
     git: createGitAPI(pluginId),
     goals: createGoalAPI(pluginId),
     hooks: createHooksAPI(pluginId),
@@ -931,9 +958,6 @@ export function createFullPluginContext(
       // is still per-namespace `shadow`, so this changes what is recorded, not
       // what is allowed.
       runtime: pluginApiRuntimeForType(plugin.manifest.type),
-      declaresHeadless: ["supported", "degraded"].includes(
-        plugin.manifest.runtimeCompatibility?.headless?.availability ?? ""
-      ),
       canStageWorkflowProposal: () =>
         plugin.source === "builtin" && canStageRemoteWorkflowProposal(pluginId),
       hasPermission: (permission) => permissionsAPI.hasPermission(permission),
@@ -2065,6 +2089,19 @@ const SHELL_GUARD_MAP: Partial<Record<keyof PluginShellAPI, PluginPermission>> =
   spawn: "process:spawn",
 }
 
+const PERSISTENT_PROCESSES_GUARD_MAP: Record<keyof PluginPersistentProcessesAPI, PluginPermission> =
+  {
+    start: "process:persistent",
+    waitUntilReady: "process:persistent",
+    get: "process:persistent",
+    list: "process:persistent",
+    stop: "process:persistent",
+    readOutput: "process:persistent",
+    write: "process:persistent",
+    onChange: "process:persistent",
+    openPreview: "process:persistent",
+  }
+
 const ENDPOINTS_GUARD_MAP: Partial<Record<keyof PluginEndpointsAPI, PluginPermission>> = {
   run: ENDPOINT_PERMISSIONS.program,
   fetch: ENDPOINT_PERMISSIONS.http,
@@ -2191,13 +2228,15 @@ function createNetworkAPI(
         onLiteralCredential: (position, name) => literals.add(`${position}:${name}`),
       }
     )
-    assertNetworkRequestAllowed(
-      pluginId,
-      egress.url,
-      method,
-      networkAccess,
-      getPluginSecurityPosture()
-    )
+    if (!reachesOwnProcess(egress.url, method, networkAccess, processRecordsOf(pluginId))) {
+      assertNetworkRequestAllowed(
+        pluginId,
+        egress.url,
+        method,
+        networkAccess,
+        getPluginSecurityPosture()
+      )
+    }
     if (fileContentPolicy) {
       if (fileContentPolicy !== "allow") {
         throw new Error("network:upload file content is blocked; set fileContentPolicy to allow")

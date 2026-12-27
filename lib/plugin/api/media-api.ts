@@ -31,6 +31,7 @@ import {
 import type { ProviderImageGenerationRequest } from "@/lib/ai/media/provider-generation"
 import { getVideoJobEngine, getVideoJobHost } from "@/lib/ai/media/video-jobs/host"
 import { ensureRendererVideoJobHost } from "@/lib/ai/media/video-jobs/renderer-host"
+import { mayCogniaPickProvider } from "@/lib/ai/routing/data-policy"
 import { readBlobAsArrayBuffer } from "@cognia/ocr/blob-utils"
 import {
   registerPluginMediaAsset,
@@ -512,6 +513,11 @@ function getMediaAIProviderSuggestion(): string {
   return "Configure and enable an image-capable provider (OpenAI, xAI, Together AI, Fireworks, or DeepInfra) in Settings -> Providers."
 }
 
+/** The user's data policy, for a plugin's request that names no provider. */
+function mayPickProvider(providerId: string): boolean {
+  return mayCogniaPickProvider(providerId, useSettingsStore.getState().settings)
+}
+
 function currentProviderSettingsSnapshot() {
   const settings = useSettingsStore.getState()
   return createProviderSettingsSnapshot({
@@ -528,7 +534,7 @@ function resolveConfiguredImageProvider(): ResolvedImageProviderConfig {
   const candidateProviderIds = uniqueStrings([
     isImageEditProvider(settings.defaultProvider || "") ? settings.defaultProvider : undefined,
     ...IMAGE_EDIT_PROVIDER_IDS,
-  ]) as ImageEditProviderId[]
+  ]).filter(mayPickProvider) as ImageEditProviderId[]
 
   let blockedReason: string | undefined
   let blockedDetails: unknown
@@ -1286,7 +1292,7 @@ export function createMediaAPI(pluginId: string, _manager: PluginManager): Plugi
           const { generateProviderImage } = await import("@/lib/ai/media/provider-generation")
           assertCurrent()
           request.abortSignal?.throwIfAborted()
-          const result = await generateProviderImage(request)
+          const result = await generateProviderImage(request, mayPickProvider)
           return dataUrlToImageData(`data:${result.image.mediaType};base64,${result.image.base64}`)
         })
       },

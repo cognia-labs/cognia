@@ -900,7 +900,9 @@ describe("Media Registry", () => {
           model: "seedream-5-0-260128",
           aspectRatio: "16:9",
           snapshot: expect.objectContaining({ defaultProvider: "openai" }),
-        })
+        }),
+        // An unnamed request asks the user's data policy before a provider is picked.
+        expect.any(Function)
       )
 
       await api.ai.generateImage("Merge these references", {
@@ -923,7 +925,8 @@ describe("Media Registry", () => {
           seed: 12,
           providerOptions: { bytedance: { watermark: false } },
           abortSignal: expect.any(AbortSignal),
-        })
+        }),
+        expect.any(Function)
       )
     })
 
@@ -1137,6 +1140,25 @@ describe("Media Registry", () => {
         })
       )
       expect(body.image.url).toMatch(/^data:image\/png;base64,/)
+    })
+
+    it("edits with a provider the data policy allows when the plugin names none", async () => {
+      mockImageEditResponse()
+      const providerSettings = {
+        openai: { providerId: "openai", apiKey: "sk-openai", enabled: true },
+        xai: { providerId: "xai", apiKey: "sk-xai", enabled: true, defaultModel: "grok-2-image" },
+      }
+      mockUseSettingsStoreGetState.mockReturnValue({
+        defaultProvider: "openai",
+        providerSettings,
+        customProviders: [],
+        settings: { providerSettings, autoRouting: { excludedProviders: ["openai"] } },
+      })
+      const api = createMediaAPI(testPluginId, {} as never)
+
+      await api.ai.removeBackground(createTestImageData())
+
+      expect((proxyFetch as jest.Mock).mock.calls[0][0]).toBe("https://api.x.ai/v1/images/edits")
     })
 
     it("throws a structured provider error when xAI receives a mask edit request", async () => {

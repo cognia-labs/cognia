@@ -30,6 +30,7 @@ import { PluginCapabilityBudget } from "./plugin-capability-budget"
 import { PluginContributedTab } from "./plugin-contributed-tab"
 import { PluginTriggersTab } from "./plugin-triggers-tab"
 import { PluginCliToolsSection } from "./plugin-cli-tools-section"
+import { PluginPersistentProcessesSection } from "./plugin-persistent-processes-section"
 import { PluginPiPackagesSection } from "./plugin-pi-packages-section"
 
 /** Runtime contribution groups the tab shows elsewhere. */
@@ -143,6 +144,11 @@ export function PluginDetailCapabilities({ pluginId }: { pluginId: string }) {
       )}
 
       <PluginCliToolsSection manifest={plugin.manifest as unknown as PluginManifest} />
+
+      <PluginPersistentProcessesSection
+        pluginId={pluginId}
+        manifest={plugin.manifest as unknown as PluginManifest}
+      />
 
       <PluginPiPackagesSection
         pluginId={pluginId}

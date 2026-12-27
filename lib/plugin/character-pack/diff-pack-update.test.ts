@@ -229,4 +229,30 @@ describe("diffPackUpdate", () => {
     expect(diff.nextSnapshot.voiceProfile?.voiceId).toBe("alloy")
     expect(diff.nextSnapshot.persona?.tone).toBe("warm")
   })
+
+  describe("the models of an agent", () => {
+    const baseline = buildPristineSnapshot(makeOverlay({ model: "gpt", providerId: "openai" }))
+    const moved = makeOverlay({ model: "claude", providerId: "anthropic" })
+
+    it("keeps the provider with a model the user changed", () => {
+      const row = { ...makeRow(), ...baseline, model: "gpt-mini", pristineSnapshot: baseline }
+      const diff = diffPackUpdate(row, moved)
+      expect(diff.overwrites).not.toHaveProperty("model")
+      expect(diff.overwrites).not.toHaveProperty("providerId")
+      expect(diff.preserved.map(({ field }) => field)).toEqual(["model", "providerId"])
+    })
+
+    it("moves an untouched model with its provider, wherever the row stores it", () => {
+      const row = makeRow({
+        providerId: "openai",
+        modelRouting: { execute: "gpt" },
+        pristineSnapshot: baseline,
+      })
+      expect(diffPackUpdate(row, moved).overwrites).toMatchObject({
+        model: "claude",
+        providerId: "anthropic",
+        modelRouting: undefined,
+      })
+    })
+  })
 })

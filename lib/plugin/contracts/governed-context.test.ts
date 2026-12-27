@@ -1,5 +1,10 @@
-import { recordPluginApiAudit } from "./interface-catalog"
-import { PluginApiPolicyError, withGovernedPluginContext } from "./governed-context"
+import { listPluginApiMethodContracts, recordPluginApiAudit } from "./interface-catalog"
+import {
+  PluginApiPolicyError,
+  SCREEN_ONLY_CALLS,
+  pluginHostHasScreen,
+  withGovernedPluginContext,
+} from "./governed-context"
 import { detectPlatform, isCliHost } from "@/lib/platform/detect"
 
 jest.mock("@/lib/platform/detect", () => ({
@@ -366,26 +371,54 @@ describe("remoteDesktop web and mobile compatibility (ADR-0234)", () => {
   })
 })
 
-describe("screen registrations on a headless Host", () => {
-  const registrar = (declaresHeadless: boolean, platform: "headless" | "web" = "headless") => {
-    const registerMany = jest.fn((_items: unknown[]) => () => {})
-    const openWindow = jest.fn()
+describe("pluginHostHasScreen", () => {
+  afterEach(() => {
+    jest.mocked(detectPlatform).mockReturnValue("web")
+    jest.mocked(isCliHost).mockReturnValue(false)
+  })
+
+  it.each([
+    ["web", false, true],
+    ["tauri", false, true],
+    ["mobile", false, true],
+    ["headless", false, false],
+    // The CLI resolves to "web" (see `isCliHost`) and still has no page.
+    ["web", true, false],
+  ] as const)("on %s (CLI: %s) is %s", (platform, cli, expected) => {
+    jest.mocked(detectPlatform).mockReturnValue(platform)
+    jest.mocked(isCliHost).mockReturnValue(cli)
+    expect(pluginHostHasScreen()).toBe(expected)
+  })
+})
+
+describe("calls for a screen part this runtime does not have", () => {
+  const on = (platform: "desktop" | "headless" | "mobile" | "web") => {
+    const register = jest.fn((_items: unknown) => () => {})
+    const act = jest.fn()
     const ctx = withGovernedPluginContext(
-      { quickActions: { registerMany }, window: { create: openWindow } },
-      { pluginId: "demo", platform, declaresHeadless, hasPermission: () => true }
+      {
+        contextPanels: { register, setBadge: act, reveal: act },
+        glance: { update: act },
+        quickActions: { registerMany: register },
+        shortcuts: { register },
+        terminal: { registerCommandSafetyRule: register },
+        tray: { register },
+        window: { create: act },
+      },
+      { pluginId: "demo", platform, hasPermission: () => true }
     )
-    return { ctx, registerMany, openWindow }
+    return { ctx, register, act }
   }
 
   beforeEach(() => audit.mockClear())
 
-  it("does nothing for a plugin that declares headless support, and says so in the audit", () => {
-    const { ctx, registerMany } = registrar(true)
+  it("does nothing for a registration, and says so in the audit", () => {
+    const { ctx, register } = on("headless")
 
     const dispose = ctx.quickActions.registerMany([{ id: "open" }])
 
     expect(dispose()).toBeUndefined()
-    expect(registerMany).not.toHaveBeenCalled()
+    expect(register).not.toHaveBeenCalled()
     expect(audit).toHaveBeenCalledTimes(1)
     expect(audit).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -396,22 +429,86 @@ describe("screen registrations on a headless Host", () => {
     )
   })
 
-  it("still refuses a plugin that does not declare it", () => {
-    const { ctx } = registrar(false)
-    expect(() => ctx.quickActions.registerMany([])).toThrow(
-      'cannot call "quickActions.registerMany": platform'
-    )
+  it("skips keeping a part up to date that was never added", () => {
+    const { ctx, act } = on("headless")
+    expect(ctx.contextPanels.setBadge("panel", 3)).toBe(false)
+    expect(ctx.glance.update("module", null)).toBeUndefined()
+    expect(act).not.toHaveBeenCalled()
+  })
+
+  it("treats a tab without a tray and a phone without shortcuts the same way", () => {
+    const web = on("web")
+    web.ctx.tray.register({ id: "t" })()
+    web.ctx.shortcuts.register({ id: "s" })
+    const phone = on("mobile")
+    phone.ctx.shortcuts.register({ id: "s" })()
+    expect(web.register).toHaveBeenCalledTimes(1)
+    expect(web.register).toHaveBeenCalledWith({ id: "s" })
+    expect(phone.register).not.toHaveBeenCalled()
   })
 
   it("still refuses a call that would have to do something on a screen", () => {
-    const { ctx, openWindow } = registrar(true)
+    const { ctx, act } = on("headless")
     expect(() => ctx.window.create()).toThrow('cannot call "window.create": platform')
-    expect(openWindow).not.toHaveBeenCalled()
+    expect(() => ctx.contextPanels.reveal()).toThrow('cannot call "contextPanels.reveal": platform')
+    expect(act).not.toHaveBeenCalled()
+  })
+
+  it("never drops a safety rule in silence", () => {
+    expect(() => on("headless").ctx.terminal.registerCommandSafetyRule([])).toThrow(
+      'cannot call "terminal.registerCommandSafetyRule": platform'
+    )
+  })
+
+  it("keeps the permission check where the screen part exists", () => {
+    const ctx = withGovernedPluginContext(
+      { contextPanels: { register: jest.fn() } },
+      { pluginId: "demo", platform: "web", hasPermission: () => false }
+    )
+    expect(() => ctx.contextPanels.register()).toThrow("permission")
   })
 
   it("registers normally where there is a screen", () => {
-    const { ctx, registerMany } = registrar(true, "web")
+    const { ctx, register } = on("web")
     ctx.quickActions.registerMany([{ id: "open" }])
-    expect(registerMany).toHaveBeenCalledTimes(1)
+    expect(register).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("every registration and listener a runtime can lack", () => {
+  // Skipping one of these would hide a loss.
+  const REFUSED: Record<string, string> = {
+    "canvas.onCanvasChange": "the Host holds canvases and would not report their changes",
+    "canvas.onContentChange": "the Host holds canvases and would not report their changes",
+    "externalAgents.onChange": "the Host has external agents and would not report their changes",
+    "fs.watch": "the plugin waits for file changes that never come",
+    "git.onStatusChange": "the Host has repositories and would not report their changes",
+    "media.utils.registerCatalogAsset": "answers with the asset it made",
+    "perf.subscribe": "the plugin waits for measurements that never come",
+    "persistentProcesses.onChange": "the plugin waits for processes that cannot run here",
+    "recorder.onEvent": "recording is what the plugin is for",
+    "recorder.publishAvailability": "would announce a recorder that is not there",
+    "recorder.subscribeAvailability": "recording is what the plugin is for",
+    "remoteDesktop.registerProvider": "a session would be offered without its provider",
+    "terminal.onData": "the Host has terminals and would not pass on their output",
+    "terminal.registerCommandSafetyRule": "commands would run unchecked",
+    "theme.registerCustomTheme": "answers with the id of the theme it made",
+  }
+
+  it("is either skipped or refused for a reason", () => {
+    const lacking = listPluginApiMethodContracts()
+      .filter((method) => (method.platforms ?? method.namespace.platforms).length < 4)
+      .filter(
+        (method) =>
+          method.resourceEffect.kind === "returned-disposer" ||
+          /^(register|on[A-Z]|subscribe)/.test(method.id.split(".").at(-1)!)
+      )
+      .map((method) => method.id)
+    // `setBadge` and `update` keep a skipped part up to date.
+    const skipped = Object.keys(SCREEN_ONLY_CALLS).filter(
+      (id) => !["contextPanels.setBadge", "glance.update"].includes(id)
+    )
+    expect(lacking.filter((id) => !skipped.includes(id) && !(id in REFUSED))).toEqual([])
+    expect(skipped.filter((id) => !lacking.includes(id) || id in REFUSED)).toEqual([])
   })
 })

@@ -15,7 +15,7 @@ import {
   generateEmbedding,
   generateEmbeddings,
   DEFAULT_EMBEDDING_MODELS,
-  resolveEmbeddingApiKey,
+  embeddingConnection,
   type EmbeddingProvider,
 } from "@cognia/vector/embedding"
 import { createPluginSystemLogger } from "../core/logger"
@@ -31,7 +31,6 @@ import type {
   CollectionStats,
 } from "@cognia/plugin-contract/types/plugin/plugin"
 import { nanoid } from "nanoid"
-import type { UserProviderSettings } from "@cognia/provider-types"
 
 /**
  * Create the Vector API for a plugin
@@ -41,16 +40,29 @@ export function createVectorAPI(pluginId: string): PluginVectorAPI {
   let store: IVectorStore | null = null
   let storeFingerprint: string | null = null
 
+  /** The embedder the vector settings name, on its provider row's connection. */
+  const resolveEmbedder = () => {
+    const { settings } = useVectorStore.getState()
+    const provider = (settings.embeddingProvider || "openai") as EmbeddingProvider
+    const defaults = DEFAULT_EMBEDDING_MODELS[provider]
+    const { apiKey, ...connection } = embeddingConnection(
+      provider,
+      useSettingsStore.getState().providerSettings ?? {}
+    )
+    return {
+      config: {
+        provider,
+        model: settings.embeddingModel || defaults.model,
+        dimensions: defaults.dimensions,
+        ...connection,
+      },
+      apiKey,
+    }
+  }
+
   const getStore = async (): Promise<IVectorStore> => {
-    const settings = useSettingsStore.getState()
-    const providerSettings = (settings.providerSettings || {}) as Record<
-      string,
-      UserProviderSettings
-    >
     const vectorSettings = useVectorStore.getState().settings
-    const embeddingProvider = (vectorSettings.embeddingProvider || "openai") as EmbeddingProvider
-    const embeddingApiKey = resolveEmbeddingApiKey(embeddingProvider, providerSettings)
-    const embeddingDefaults = DEFAULT_EMBEDDING_MODELS[embeddingProvider]
+    const embedder = resolveEmbedder()
 
     const provider = vectorSettings.provider || "native"
     // ADR-0022: cloud providers are addressed by configId only. The
@@ -59,61 +71,19 @@ export function createVectorAPI(pluginId: string): PluginVectorAPI {
       provider === "native"
         ? undefined
         : (vectorSettings as unknown as Record<string, string | undefined>)[`${provider}ConfigId`]
-    const embeddingModel = vectorSettings.embeddingModel || embeddingDefaults.model
-    const bedrock =
-      embeddingProvider === "amazon-bedrock" ? providerSettings.bedrock?.bedrock : undefined
-    const nextFingerprint = JSON.stringify([
-      provider,
-      configId,
-      embeddingProvider,
-      embeddingModel,
-      embeddingDefaults.dimensions,
-      embeddingApiKey,
-      bedrock,
-    ])
+    const nextFingerprint = JSON.stringify([provider, configId, embedder])
     if (store && storeFingerprint === nextFingerprint) return store
 
     store = createVectorStore({
       provider,
-      embeddingConfig: {
-        provider: embeddingProvider,
-        model: embeddingModel,
-        dimensions: embeddingDefaults.dimensions,
-        bedrock,
-      },
-      embeddingApiKey,
+      embeddingConfig: embedder.config,
+      embeddingApiKey: embedder.apiKey,
       configId,
       native: {},
     })
     storeFingerprint = nextFingerprint
 
     return store
-  }
-
-  const getEmbeddingConfig = () => {
-    const settings = useSettingsStore.getState()
-    const providerSettings = (settings.providerSettings || {}) as Record<
-      string,
-      UserProviderSettings
-    >
-    const vectorSettings = useVectorStore.getState().settings
-    const embeddingProvider = (vectorSettings.embeddingProvider || "openai") as EmbeddingProvider
-    const embeddingDefaults = DEFAULT_EMBEDDING_MODELS[embeddingProvider]
-    return {
-      provider: embeddingProvider,
-      model: vectorSettings.embeddingModel || embeddingDefaults.model,
-      dimensions: embeddingDefaults.dimensions,
-      bedrock:
-        embeddingProvider === "amazon-bedrock" ? providerSettings.bedrock?.bedrock : undefined,
-    }
-  }
-
-  const getApiKey = (provider: EmbeddingProvider) => {
-    const settings = useSettingsStore.getState()
-    return resolveEmbeddingApiKey(
-      provider,
-      (settings.providerSettings || {}) as Record<string, UserProviderSettings>
-    )
   }
 
   // Prefix collection names with plugin ID to avoid conflicts
@@ -184,7 +154,7 @@ export function createVectorAPI(pluginId: string): PluginVectorAPI {
       return {
         name,
         documentCount: info.documentCount,
-        dimensions: info.dimension || getEmbeddingConfig().dimensions || 0,
+        dimensions: info.dimension || resolveEmbedder().config.dimensions || 0,
         createdAt: info.createdAt ? new Date(info.createdAt) : new Date(),
         lastUpdated: info.updatedAt ? new Date(info.updatedAt) : new Date(),
       }
@@ -330,16 +300,14 @@ export function createVectorAPI(pluginId: string): PluginVectorAPI {
     embed: async (text: string): Promise<number[]> => {
       // PII red-line: embedding sends the text to the configured embedder.
       assertNoLeakingPii(pluginId, "ctx.vector.embed", [text])
-      const config = getEmbeddingConfig()
-      const apiKey = getApiKey(config.provider)
+      const { config, apiKey } = resolveEmbedder()
       const result = await generateEmbedding(text, config, apiKey)
       return result.embedding
     },
 
     embedBatch: async (texts: string[]): Promise<number[][]> => {
       assertNoLeakingPii(pluginId, "ctx.vector.embedBatch", texts)
-      const config = getEmbeddingConfig()
-      const apiKey = getApiKey(config.provider)
+      const { config, apiKey } = resolveEmbedder()
       const result = await generateEmbeddings(texts, config, apiKey)
       return result.embeddings
     },

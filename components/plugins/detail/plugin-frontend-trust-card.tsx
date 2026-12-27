@@ -15,17 +15,18 @@
 // does not pin): it runs with real file, network and process access, so it
 // starts only once the user trusts it.
 //
+// On a paired device the trust is the Host's, so the switch reads it there and
+// changes it there, with the approval any plugin change on a Host needs.
+//
 // Rendered as a flat callout (left amber rule, heading, text, switch) at the
 // top of the Permissions tab, never as a bordered card.
 
-import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { ShieldAlert } from "lucide-react"
 
 import { Switch } from "@/components/ui/switch"
 import { Label } from "@/components/ui/label"
-import { getPluginManager } from "@/lib/plugin/core/manager"
-import { isMirroredPluginClient } from "@/lib/plugin/core/mirrored-client"
+import { usePluginFrontendTrust } from "@/hooks/plugins/use-plugin-frontend-trust"
 import {
   isInherentlyTrustedFrontendSource,
   runsRendererCode,
@@ -50,31 +51,20 @@ export function PluginFrontendTrustCard({
   const t = useTranslations("plugins.detail.frontendTrust")
   const vscode = type === "vscode-extension"
   // Only renderer-JS plugins and unsigned VS Code extensions from an
-  // untrusted source need an explicit grant. Computed before the state init
-  // so `getPluginManager()` (heavy singleton) is touched only when this card
-  // will actually render.
+  // untrusted source need an explicit grant.
   const applicable =
     !isInherentlyTrustedFrontendSource(source) &&
-    (vscode ? !signedByOpenVsx : runsRendererCode(type)) &&
-    // The Host it runs on keeps the grant: a paired device gives it when it
-    // installs the plugin there, and a switch over this device's own list
-    // would change nothing.
-    !isMirroredPluginClient()
-  const key = (name: "title" | "description" | "blockedHint" | "switchAria") =>
-    vscode ? (`vscode.${name}` as const) : name
-  const [trusted, setTrusted] = useState(() =>
-    applicable ? getPluginManager().isFrontendTrusted(pluginId) : false
+    (vscode ? !signedByOpenVsx : runsRendererCode(type))
+  const key = (
+    name: "title" | "description" | "hostDescription" | "blockedHint" | "switchAria"
+  ) => (vscode ? (`vscode.${name}` as const) : name)
+  const { trusted, onHost, pending, blockedText, error, setTrusted } = usePluginFrontendTrust(
+    pluginId,
+    applicable
   )
 
   if (!applicable) {
     return null
-  }
-
-  const onToggle = (next: boolean) => {
-    // Fire-and-forget: revoking also disables a running plugin behind the
-    // manager's lifecycle lock; the switch reflects the grant immediately.
-    void getPluginManager().setFrontendTrust(pluginId, next)
-    setTrusted(next)
   }
 
   // A flat callout, not a card: the Permissions tab owns the pane, so a boxed
@@ -94,18 +84,28 @@ export function PluginFrontendTrustCard({
               {t(key("title"))}
             </Label>
           </div>
-          <p className="text-xs text-muted-foreground">{t(key("description"))}</p>
-          {!trusted ? (
+          <p className="text-xs text-muted-foreground">
+            {t(key(onHost ? "hostDescription" : "description"))}
+          </p>
+          {trusted === false ? (
             <p className="text-xs font-medium text-amber-600 dark:text-amber-400">
               {t(key("blockedHint"))}
+            </p>
+          ) : null}
+          {blockedText ? <p className="text-xs text-muted-foreground">{blockedText}</p> : null}
+          {error ? (
+            <p role="alert" className="text-xs text-destructive">
+              {error}
             </p>
           ) : null}
         </div>
         <Switch
           id={SWITCH_ID}
           className="mt-0.5 shrink-0"
-          checked={trusted}
-          onCheckedChange={onToggle}
+          checked={trusted === true}
+          disabled={trusted === null || pending || blockedText !== null}
+          onCheckedChange={setTrusted}
+          aria-busy={pending}
           aria-label={t(key("switchAria"))}
         />
       </div>

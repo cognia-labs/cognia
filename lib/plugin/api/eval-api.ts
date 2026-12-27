@@ -97,6 +97,7 @@ async function buildTarget(args: PluginRunDatasetArgs): Promise<TargetSpec> {
   return {
     kind: "chat",
     label: args.model,
+    ...(args.provider ? { providerId: args.provider } : {}),
     model: args.model,
     ...(args.characterId ? { characterId: args.characterId } : {}),
     ...(args.cwd ? { cwd: args.cwd } : {}),
@@ -122,6 +123,7 @@ export function createEvalAPI(): PluginEvalAPI {
       const result = await runEvalService({
         ...(args.forceDeterministic ? { forceDeterministic: true } : {}),
         ...(args.judgeModel ? { judgeModel: args.judgeModel } : {}),
+        ...(args.judgeModel && args.judgeProvider ? { judgeProvider: args.judgeProvider } : {}),
         ...(args.signal ? { signal: args.signal } : {}),
         datasetId: args.datasetId,
         config: {
@@ -164,6 +166,7 @@ export function createEvalAPI(): PluginEvalAPI {
         setId: args.setId,
         appSettings: await loadEvalAppSettings(),
         ...(args.judgeModel ? { judgeModel: args.judgeModel } : {}),
+        ...(args.judgeModel && args.judgeProvider ? { judgeProvider: args.judgeProvider } : {}),
         ...(args.signal ? { signal: args.signal } : {}),
       })
       return {

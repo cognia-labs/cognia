@@ -156,6 +156,10 @@ function readDefault(
   }
 }
 
+function ownProviders(pluginId: string): AIProviderDefinition[] {
+  return [...customProviders.values()].filter(({ id }) => id.startsWith(`${pluginId}:`))
+}
+
 /**
  * Create the AI Provider API for a plugin
  */
@@ -306,15 +310,16 @@ export function createAIProviderAPI(pluginId: string): PluginAIProviderAPI {
         "ctx.ai.chat",
         messages.map((m) => m.content)
       )
-      // Check for custom provider first. A plugin's own registered provider is
-      // host-independent: it runs in-process and bills nothing of the user's,
-      // so it resolves before the host runtime.
-      for (const provider of customProviders.values()) {
-        if (options?.model && provider.models.some((m) => m.id === options.model)) {
-          // Use this custom provider
-          yield* provider.chat(messages, options)
-          return
-        }
+      // A plugin's own registered provider is host-independent: it runs
+      // in-process and bills nothing of the user's, so it resolves before the
+      // host runtime. Another plugin's never does: a model id anyone can
+      // register is no permission to read this plugin's prompts.
+      const own = ownProviders(pluginId).find((provider) =>
+        provider.models.some((model) => model.id === options?.model)
+      )
+      if (own) {
+        yield* own.chat(messages, options)
+        return
       }
 
       yield* hostRuntime(pluginId, options).chat(messages, options)
@@ -322,25 +327,16 @@ export function createAIProviderAPI(pluginId: string): PluginAIProviderAPI {
 
     embed: async (texts: string[], options?: AIEmbedOptions): Promise<number[][]> => {
       assertNoLeakingPii(pluginId, "ctx.ai.embed", texts)
-      // Only route to a custom provider when the caller explicitly requested
-      // one of its models (or named that provider); otherwise another plugin
-      // registering an embed-capable provider would silently hijack host embeddings.
-      const requestedModel = options?.model
-      const requestedProvider = (options as (AIEmbedOptions & { provider?: string }) | undefined)
-        ?.provider
-      if (requestedModel || requestedProvider) {
-        for (const provider of customProviders.values()) {
-          if (!provider.embed) continue
-          const matchesProvider =
-            requestedProvider !== undefined &&
-            (provider.id === requestedProvider || provider.id.endsWith(`:${requestedProvider}`))
-          const matchesModel =
-            requestedModel !== undefined && provider.models.some((m) => m.id === requestedModel)
-          if (matchesProvider || matchesModel) {
-            return provider.embed(texts, options)
-          }
-        }
-      }
+      // A plugin's own provider answers for its model or its short id. Another
+      // plugin's answers only when named in full.
+      const { model, provider: named } = (options ?? {}) as AIEmbedOptions & { provider?: string }
+      const target =
+        ownProviders(pluginId).find(
+          (provider) =>
+            provider.embed &&
+            (provider.id === `${pluginId}:${named}` || provider.models.some((m) => m.id === model))
+        ) ?? (named ? customProviders.get(named) : undefined)
+      if (target?.embed) return target.embed(texts, options)
 
       return hostRuntime(pluginId, options).embed(texts, options)
     },

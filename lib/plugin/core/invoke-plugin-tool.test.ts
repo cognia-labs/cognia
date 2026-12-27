@@ -28,12 +28,18 @@ jest.mock("@/lib/boot/capabilities", () => ({
   getBootProfile: () => mockGetBootProfile(),
 }))
 
+const mockActiveRoot = jest.fn<string | undefined, []>(() => "/open/project")
+jest.mock("@/lib/plugin/api/workspace-root", () => ({
+  getActiveWorkspaceRoot: () => mockActiveRoot(),
+}))
+
 import type {
   PluginPermission,
   PluginResilienceConfig,
   PluginTool,
 } from "@cognia/plugin-contract/types/plugin/index"
 
+import { resolveInvocationRoot } from "./invocation-root"
 import { __resetRegistryForTesting } from "@/lib/plugin/resilience/breaker-registry"
 import {
   registerInterceptor,
@@ -481,6 +487,19 @@ describe("invokePluginTool", () => {
     expect(execute).not.toHaveBeenCalled()
   })
 
+  it("runs a click in a conversation's panel without a turn of it", async () => {
+    const execute = jest.fn().mockResolvedValue("ok")
+    __setInvokePluginToolDepsForTesting(makeDeps({ tools: [makeTool({ execute })] }))
+
+    await invokePluginTool("plug-a", "demo_tool", {}, { surfaceSessionId: "idle-session" })
+
+    // It is no call of a turn, so the tool is not told that it is one.
+    expect(execute).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ sessionId: undefined, sandboxRuntimeRef: undefined })
+    )
+  })
+
   it("reads the current privacy setting after the consent prompt", async () => {
     const state: FakePluginState = {
       status: "enabled",
@@ -621,6 +640,24 @@ describe("invokePluginTool", () => {
     __setInvokePluginToolDepsForTesting(makeDeps({ tools: [] }))
 
     await expectInvocationError(invokePluginTool("plug-a", "missing", {}), "tool-not-found")
+  })
+
+  it("finds a declared tool by the name it was declared with", async () => {
+    const execute = jest.fn().mockResolvedValue("started")
+    const foreign = jest.fn()
+    __setInvokePluginToolDepsForTesting(
+      makeDeps({
+        tools: [
+          makeTool({ name: "plug-a:start_server", execute }),
+          makeTool({ name: "start_server", pluginId: "plug-b", execute: foreign }),
+        ],
+      })
+    )
+    await expect(invokePluginTool("plug-a", "start_server", {})).resolves.toMatchObject({
+      result: "started",
+      toolName: "plug-a:start_server",
+    })
+    expect(foreign).not.toHaveBeenCalled()
   })
 
   it("throws tool-not-found when the registry entry belongs to a different plugin", async () => {
@@ -865,6 +902,84 @@ describe("invokePluginTool", () => {
     expect(identities[0]).not.toHaveLength(0)
     expect(identities[1]).toBe(identities[0])
     expect(identities[2]).not.toBe(identities[0])
+  })
+
+  describe("invocation directory", () => {
+    const retrying = (config: DepsConfig) =>
+      makeDeps({
+        plugins: {
+          "plug-a": {
+            status: "enabled",
+            permissions: ["shell:execute"],
+            resilience: { retryable: true, maxRetries: 1 },
+          },
+        },
+        ...config,
+      })
+
+    afterEach(() => mockActiveRoot.mockReturnValue("/open/project"))
+
+    it("keeps the directory of the call across consent, a project switch and a retry", async () => {
+      const roots: Array<string | undefined> = []
+      const execute = jest.fn(async (_args: unknown, context: { invocationId?: string }) => {
+        roots.push(await resolveInvocationRoot(context.invocationId))
+        mockActiveRoot.mockReturnValue("/switched/again")
+        if (roots.length === 1) throw new Error("ECONNRESET")
+        return "done"
+      })
+      const deps = retrying({
+        tiers: { "shell:execute": "confirm" },
+        tools: [makeTool({ execute })],
+      })
+      const guard = deps.getGuard()
+      __setInvokePluginToolDepsForTesting({
+        ...deps,
+        getGuard: () => ({
+          ...guard,
+          checkWithConsent: async (...args) => {
+            mockActiveRoot.mockReturnValue("/switched/while/asking")
+            return guard.checkWithConsent(...args)
+          },
+        }),
+      })
+
+      await invokePluginTool("plug-a", "demo_tool", {})
+
+      expect(roots).toEqual(["/open/project", "/open/project"])
+    })
+
+    it("prefers the directory a Host caller resolved, and honours a workspace without one", async () => {
+      const roots: Array<string | undefined> = []
+      const execute = jest.fn(async (_args: unknown, context: { invocationId?: string }) => {
+        roots.push(await resolveInvocationRoot(context.invocationId))
+      })
+      __setInvokePluginToolDepsForTesting(makeDeps({ tools: [makeTool({ execute })] }))
+
+      await invokePluginTool("plug-a", "demo_tool", {}, { workspaceRoot: "/run/workspace" })
+      await invokePluginTool("plug-a", "demo_tool", {}, { workspaceRoot: null })
+
+      expect(roots).toEqual(["/run/workspace", undefined])
+    })
+
+    it("closes the directory when the call settles, on success and on failure", async () => {
+      const ids: string[] = []
+      const execute = jest
+        .fn()
+        .mockImplementationOnce(async (_args: unknown, context: { invocationId: string }) => {
+          ids.push(context.invocationId)
+        })
+        .mockImplementationOnce(async (_args: unknown, context: { invocationId: string }) => {
+          ids.push(context.invocationId)
+          throw new Error("boom")
+        })
+      __setInvokePluginToolDepsForTesting(makeDeps({ tools: [makeTool({ execute })] }))
+
+      await invokePluginTool("plug-a", "demo_tool", {})
+      await expect(invokePluginTool("plug-a", "demo_tool", {})).rejects.toThrow("boom")
+
+      expect(ids).toHaveLength(2)
+      for (const id of ids) await expect(resolveInvocationRoot(id)).resolves.toBeUndefined()
+    })
   })
 
   it("does not re-run the permission consent gate on a retry", async () => {

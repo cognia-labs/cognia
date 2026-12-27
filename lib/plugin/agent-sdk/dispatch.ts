@@ -148,6 +148,8 @@ export interface HostDispatchSubagentOptions extends PluginDispatchSubagentOptio
    * host derives it from the conversation the run belongs to.
    */
   _remoteWorkspace?: SessionSshWorkspaceBinding
+  /** The conversation whose tool call waits for this run, `null` for a background one. */
+  _calledFrom?: string | null
 }
 
 /**
@@ -406,6 +408,7 @@ export async function dispatchSubagent(
       // session (instead of the legacy silent auto-deny against the unopened
       // ephemeral session).
       ...(options._approvalRoute ? { approvalRoute: options._approvalRoute } : {}),
+      ...(options._calledFrom !== undefined ? { calledFrom: options._calledFrom } : {}),
       // Only thread a dispatch context when this child is allowed to nest — that
       // is what re-exposes `dispatch_agent` to it (gated by depth in build-options).
       ...(def.allowNesting && typeof effectiveMaxDepth === "number"
@@ -455,10 +458,13 @@ export async function dispatchSubagent(
           import("@/lib/ai/agent/execution/resolve-agent-execution-spec"),
           import("@/lib/ai/agent/execution/feature-flags"),
         ])
-      const { isTauri } = await import("@/lib/tauri")
+      const [{ isTauri }, { isHeadlessHost }] = await Promise.all([
+        import("@/lib/tauri"),
+        import("@/lib/platform/detect"),
+      ])
       const base = {
         surface: "plugin" as const,
-        environment: { isTauri: isTauri(), isHeadlessHost: false },
+        environment: { isTauri: isTauri(), isHeadlessHost: isHeadlessHost() },
         flags: getAgentExecutionFlags(),
       }
       const parent = resolveAgentExecutionSpec({ ...base, legacy: { toolsEnabled: true } }).spec
@@ -711,7 +717,16 @@ async function runExternalSubagent(
     // An always-on Host starts the subagent in its project's runtime
     // environment (ADR-0224); a refusal stops it before it starts.
     const { placeDispatchedAgent } = await import("@/lib/sandbox/host-agent-placement")
-    await placeDispatchedAgent(agentId, options.cwd, manager)
+    const parentCeiling = options._sessionId
+      ? (
+          await import("@/lib/ai/agent/execution/delegation/dispatch-context-registry")
+        ).getResolvedPermissionCeiling(options._sessionId)
+      : undefined
+    await placeDispatchedAgent(agentId, options.cwd, manager, {
+      ...(parentCeiling?.projectId ? { projectId: parentCeiling.projectId } : {}),
+      ...(parentCeiling?.environmentId ? { environmentId: parentCeiling.environmentId } : {}),
+      ...(options.cwd ? { projectPath: options.cwd } : {}),
+    })
 
     const effectiveBinding =
       cogniaModel === undefined && pinned
@@ -869,15 +884,25 @@ export async function dispatchSubagentAsChildRun(
   // belongs to, never the caller's: a plugin naming one would reach a machine
   // its conversation never worked on. A conversation whose row cannot be read
   // refuses the dispatch rather than starting a child with the local tools.
-  const { _remoteWorkspace: _claimed, ...callerOptions }: HostDispatchSubagentOptions = options
+  const {
+    _remoteWorkspace: _claimed,
+    _calledFrom: _claimedCaller,
+    ...callerOptions
+  }: HostDispatchSubagentOptions = options
   const { readConversationRemoteWorkspace } =
     await import("@/lib/workspace/remote-workspace-inheritance")
   const remoteWorkspace = placement.sessionId
     ? await readConversationRemoteWorkspace(placement.sessionId)
     : null
-  const childOptions: HostDispatchSubagentOptions = remoteWorkspace
-    ? { ...callerOptions, _remoteWorkspace: remoteWorkspace }
-    : callerOptions
+  const childOptions: HostDispatchSubagentOptions = {
+    ...callerOptions,
+    ...(remoteWorkspace ? { _remoteWorkspace: remoteWorkspace } : {}),
+    ...(options.background
+      ? { _calledFrom: null }
+      : placement.sessionId
+        ? { _calledFrom: placement.sessionId }
+        : {}),
+  }
   const { launchChildRun } = await import("@/lib/execution/launch-child-run")
   let result: PluginSubagentDispatchResult | undefined
   let thrown: { error: unknown } | undefined

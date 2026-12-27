@@ -1,9 +1,12 @@
 import type { PluginMarketplaceEntry } from "@/hooks/plugins/use-plugin-marketplace"
 import {
+  cogpackFields,
   githubEntrySource,
   matchesQuery,
+  pluginEntryFields,
   pluginEntryKey,
   pluginEntrySource,
+  presetFields,
 } from "./entry-identity"
 
 const entry = (over: Record<string, unknown> = {}) =>
@@ -51,4 +54,20 @@ it("matchesQuery takes any field, and everything for an empty query", () => {
   expect(matchesQuery("", [undefined])).toBe(true)
   expect(matchesQuery("pdf", [undefined, "A PDF reader"])).toBe(true)
   expect(matchesQuery("pdf", [undefined, "Notes"])).toBe(false)
+})
+
+it("searches a catalog's plugins, bundles and Cogpacks by what each of them shows", () => {
+  const finds = (query: string, fields: Array<string | undefined>) => matchesQuery(query, fields)
+  const pdf = pluginEntryFields(entry({ description: "Reads files", author: "Acme" }))
+  expect(["pdf", "reads", "acme"].every((query) => finds(query, pdf))).toBe(true)
+
+  const bundle = presetFields({
+    name: "Office",
+    description: "Everyday work",
+    members: [entry({ name: "Sheets" }) as never],
+  })
+  expect(["office", "everyday", "sheets"].every((query) => finds(query, bundle))).toBe(true)
+
+  const pack = cogpackFields({ name: "Starter", description: "First steps", catalogId: "acme/hub" })
+  expect(["starter", "steps", "acme/hub"].every((query) => finds(query, pack))).toBe(true)
 })

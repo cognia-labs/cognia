@@ -1,5 +1,8 @@
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
-import { collectPluginRuntimeProfileDiagnostics } from "./runtime-compatibility"
+import {
+  collectPluginRuntimeProfileDiagnostics,
+  declaredRuntimeCompatibility,
+} from "./runtime-compatibility"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
@@ -14,6 +17,38 @@ function manifest(patch: Partial<PluginManifest> = {}): PluginManifest {
     ...patch,
   }
 }
+
+describe("declaredRuntimeCompatibility", () => {
+  const browser = { availability: "supported" } as const
+  const tauri = { availability: "degraded", reason: "Native only" } as const
+  const headless = { availability: "blocked" } as const
+
+  it("prefers what the manifest says about the profile itself", () => {
+    const declared = manifest({ runtimeCompatibility: { browser, tauri, headless } })
+    expect(declaredRuntimeCompatibility(declared, "headless")).toEqual({ compatibility: headless })
+    expect(declaredRuntimeCompatibility(declared, "tauri")).toEqual({ compatibility: tauri })
+  })
+
+  it.each([
+    ["mobile", {}, "browser", browser],
+    ["headless", {}, "browser", browser],
+    ["headless", { type: "python" }, "tauri", tauri],
+    ["headless", { engines: { node: ">=20" } }, "tauri", tauri],
+  ] as const)("reads %s of %j from %s", (profile, patch, inheritedFrom, compatibility) => {
+    expect(
+      declaredRuntimeCompatibility(
+        manifest({ ...patch, runtimeCompatibility: { browser, tauri } }),
+        profile
+      )
+    ).toEqual({ compatibility, inheritedFrom })
+  })
+
+  it("inherits nothing for a browser or the desktop", () => {
+    const declared = manifest({ runtimeCompatibility: { headless } })
+    expect(declaredRuntimeCompatibility(declared, "browser")).toEqual({})
+    expect(declaredRuntimeCompatibility(declared, "tauri")).toEqual({})
+  })
+})
 
 describe("collectPluginRuntimeProfileDiagnostics", () => {
   it.each([

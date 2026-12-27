@@ -140,9 +140,7 @@ function toExecuteConfig(
     ...(options.system ? { systemPrompt: options.system } : {}),
     ...(options.appendSystem ? { appendSystem: options.appendSystem } : {}),
     ...(options.model ? { model: options.model } : {}),
-    // `provider` is the per-run override both rails honour; `defaultProvider`
-    // alone only fed the text rail's snapshot, so the tool rail ignored it.
-    ...(options.provider ? { provider: options.provider, defaultProvider: options.provider } : {}),
+    ...(options.provider ? { provider: options.provider } : {}),
     grantSource: { kind: "plugin", ...(pluginId ? { id: pluginId } : {}) },
     ...(capabilityGrants ? { capabilityGrants } : {}),
     ...(options.tools && options.tools.length > 0 ? { tools: options.tools.map(toAgentTool) } : {}),

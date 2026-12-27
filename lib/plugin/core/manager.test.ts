@@ -23,6 +23,13 @@ import "fake-indexeddb/auto"
 import type { Transaction } from "dexie"
 import { __setPluginSecurityPostureForTesting } from "@/lib/plugin/security/security-posture"
 import { PLUGIN_ENABLE_FAILED_EVENT, PLUGIN_ERROR_EVENT } from "@/lib/plugin/error-bus"
+import type { PluginCapabilitiesAPI } from "@/lib/plugin/api/capabilities-api"
+import { __resetPersistentProcessSupportForTesting } from "@/lib/plugin/persistent-processes/client"
+import {
+  __resetPersistentProcessStoreForTesting,
+  noteProcessRecord,
+} from "@/lib/plugin/persistent-processes/store"
+import { processRecord } from "@/lib/plugin/persistent-processes/test-record"
 
 jest.mock("@/lib/db/characters", () => ({
   ...jest.requireActual("@/lib/db/characters"),
@@ -255,7 +262,11 @@ jest.mock("@/lib/slash-commands/registry", () => ({
 }))
 
 jest.mock("@/lib/context-workbench/panel-registry", () => ({
-  contextPanelRegistry: { unregisterPlugin: jest.fn(), refresh: jest.fn() },
+  contextPanelRegistry: {
+    register: jest.fn(() => () => {}),
+    unregisterPlugin: jest.fn(),
+    refresh: jest.fn(),
+  },
 }))
 
 // IndexedDB isn't available in this unit-test environment; the bridge would
@@ -417,6 +428,7 @@ describe("PluginManager", () => {
     revokeAll: jest.fn(),
     resetRevocations: jest.fn(),
     isRevoked: jest.fn((_id: string, _perm: string) => false),
+    check: jest.fn((_id: string, _perm: string) => false),
     grant: jest.fn(),
     revoke: jest.fn(),
     getPluginPermissions: jest.fn(() => [] as string[]),
@@ -6551,6 +6563,64 @@ describe("PluginManager", () => {
     })
   })
 
+  describe("contextPanels contributions", () => {
+    it("registers the panels of a plugin whose runtime has no ctx.permissions", async () => {
+      // A Python plugin's context refuses `permissions.hasPermission`. Whether
+      // its panel may be shown is the Host's own question.
+      const id = "panel-python"
+      const refuse = jest.fn(() => {
+        throw new Error(`Plugin "${id}" cannot call "permissions.hasPermission": runtime`)
+      })
+      const store = {
+        plugins: {
+          [id]: {
+            manifest: {
+              ...createManifest(id),
+              type: "python",
+              pythonMain: "main.py",
+              capabilities: ["python", "context-panel"],
+              permissions: ["extension:ui", "session:read"],
+              contextPanels: [
+                {
+                  id: "notes",
+                  label: "Notes",
+                  kind: "a2ui",
+                  surface: "notes:{resourceKey}",
+                  activateTool: "show_notes",
+                  activity: "inspect",
+                  resourceKinds: ["session"],
+                },
+              ],
+            } as unknown as Plugin["manifest"],
+            status: "loaded",
+            source: "local",
+            path: "/plugins/panel-python",
+            config: {},
+          } as Plugin,
+        } as Record<string, Plugin>,
+        enablePlugin: jest.fn(async (pluginId: string) => {
+          store.plugins[pluginId] = { ...store.plugins[pluginId], status: "enabled" }
+        }),
+      }
+      mockGetState.mockReturnValue(store)
+      mockGuard.check.mockImplementation((pluginId) => pluginId === id)
+      const manager = new PluginManager({ pluginDirectory: "/plugins" })
+      ;(manager as unknown as { contexts: Map<string, unknown> }).contexts.set(id, {
+        permissions: { hasPermission: refuse },
+      })
+      ;(
+        manager as unknown as { loader: { isLoaded: (pluginId: string) => boolean } }
+      ).loader.isLoaded = jest.fn(() => true)
+      ;(contextPanelRegistry.register as jest.Mock).mockClear()
+
+      await manager.enablePlugin(id)
+      mockGuard.check.mockReset().mockReturnValue(false)
+
+      expect(refuse).not.toHaveBeenCalled()
+      expect(contextPanelRegistry.register).toHaveBeenCalledTimes(1)
+    })
+  })
+
   describe("cliTools contributions", () => {
     const createCliPlugin = (): Plugin => ({
       manifest: {
@@ -6628,6 +6698,7 @@ describe("PluginManager", () => {
         timedOut: false,
         truncated: false,
       }))
+      const getWorkspaceRoot = jest.fn(async (_invocationId: string | undefined) => "C:/work/repo")
       __setCliToolDepsForTesting({
         checkPermission: jest.fn(async () => true),
         requestBinaryConsent: jest.fn(async () => true),
@@ -6645,14 +6716,18 @@ describe("PluginManager", () => {
         })),
         invokeExec,
         appendAudit: jest.fn(async () => undefined),
-        getWorkspaceRoot: () => "C:/work/repo",
+        getWorkspaceRoot,
         now: () => 1,
       })
       try {
-        const result = (await registered.execute({ pattern: "needle" }, {})) as {
-          output: unknown
-        }
+        const result = (await registered.execute(
+          { pattern: "needle" },
+          { invocationId: "call-1" }
+        )) as { output: unknown }
         expect(result.output).toBe("hit")
+        // The wrapper hands on which call this is, so the executor can run in
+        // that call's directory.
+        expect(getWorkspaceRoot).toHaveBeenCalledWith("call-1")
         expect(invokeExec).toHaveBeenCalledWith(
           expect.objectContaining({
             pluginId: "ripgrep-tools",
@@ -6735,7 +6810,7 @@ describe("PluginManager", () => {
           truncated: false,
         })),
         appendAudit: jest.fn(async () => undefined),
-        getWorkspaceRoot: () => undefined,
+        getWorkspaceRoot: async () => undefined,
         now: () => 1,
       })
       try {
@@ -7162,6 +7237,51 @@ describe("PluginManager", () => {
       expect(listPluginWallpapers().some((w) => w.pluginId === "mb-plugin")).toBe(true)
       // …and the bespoke theme-pack wiring registered the pack.
       expect(listThemePacks().some((p) => p.pluginId === "mb-plugin")).toBe(true)
+    })
+
+    it("leaves the parts only a screen shows unloaded on a Host without one", async () => {
+      ;(globalThis as Record<string, unknown>).__COGNIA_HEADLESS__ = true
+      const plugin = createWallpaperPlugin("loaded")
+      plugin.manifest.runtimeCompatibility = { browser: { availability: "supported" } }
+      plugin.manifest.views = [
+        { id: "list", containerId: "main", type: "react", entry: "ui/list.js", export: "List" },
+      ] as PluginManifest["views"]
+      plugin.manifest.aiProviders = [
+        {
+          id: "provider",
+          label: "Provider",
+          kind: "llm",
+          entry: "providers/factory.js",
+          export: "createProvider",
+        },
+      ]
+      const store = {
+        plugins: { "mb-plugin": plugin } as Record<string, Plugin>,
+        enablePlugin: jest.fn(async (pluginId: string) => {
+          store.plugins[pluginId] = { ...store.plugins[pluginId], status: "enabled" }
+        }),
+      }
+      mockGetState.mockReturnValue(store)
+      const manager = new PluginManager({ pluginDirectory: "", runtimeProfile: "headless" })
+      ;(manager as unknown as { contexts: Map<string, unknown> }).contexts.set("mb-plugin", {
+        permissions: { hasPermission: () => true },
+      })
+      const registerProvider = jest
+        .spyOn(MODULE_BRIDGE_CAPABILITIES["ai-provider"], "register")
+        .mockResolvedValue(undefined)
+      const registerView = jest.spyOn(MODULE_BRIDGE_CAPABILITIES.view, "register")
+      ;(manager as unknown as { loader: { isLoaded: () => boolean } }).loader.isLoaded = () => true
+      try {
+        await manager.enablePlugin("mb-plugin")
+        expect(store.plugins["mb-plugin"].status).toBe("enabled")
+        expect(registerProvider).toHaveBeenCalledTimes(1)
+        expect(registerView).not.toHaveBeenCalled()
+        expect(listPluginWallpapers()).toEqual([])
+        expect(listThemePacks()).toEqual([])
+      } finally {
+        registerProvider.mockRestore()
+        registerView.mockRestore()
+      }
     })
 
     it("binds lazy module imports to the plugin id and install root", async () => {
@@ -8223,6 +8343,31 @@ describe("PluginManager", () => {
         { ...address, execution: { id } },
         { ...address, execution: { id, cancel: true } },
       ])
+    })
+
+    it("tells a Python tool call which invocation it is, when it has one", async () => {
+      const store = createLoadStore(createTypedPlugin("py-plugin", "python"))
+      mockGetState.mockReturnValue(store)
+      mockInvoke.mockImplementation(async (cmd: string) => {
+        if (cmd === "plugin_python_load") {
+          return { tool_count: 1, hook_count: 0, generation: "python-gen-1" }
+        }
+        if (cmd === "plugin_python_get_tools") {
+          return [{ name: "serve", description: "", parameters: {} }]
+        }
+        return undefined
+      })
+      const manager = new PluginManager({ pluginDirectory: "/plugins", enablePython: true })
+      await manager.loadPythonPlugin("py-plugin")
+      const tool = (store.registerPluginTool as jest.Mock).mock
+        .calls[0][1] as import("@cognia/plugin-contract/types/plugin").PluginTool
+
+      await tool.execute({}, { config: {}, invocationId: "call-1" })
+      await tool.execute({}, { config: {} })
+      const ids = mockInvoke.mock.calls
+        .filter(([cmd]) => cmd === "plugin_python_call_tool")
+        .map(([, args]) => (args as { invocationId?: string }).invocationId)
+      expect(ids).toEqual(["call-1", undefined])
     })
 
     it("loadPythonPlugin registers declared @hook handlers as call_hook RPCs", async () => {
@@ -9312,6 +9457,167 @@ describe("PluginManager", () => {
       expect(mockInvoke).toHaveBeenCalledWith("plugin_set_status", {
         pluginId: plugin.manifest.id,
         status: "loaded",
+      })
+    })
+
+    describe("persistent processes", () => {
+      const declaration = {
+        id: "api",
+        label: "API",
+        scope: "workspace" as const,
+        program: { kind: "workspace" as const, relPaths: ["bin/serve"] },
+        argv: [{ port: "http" }],
+        ports: [{ name: "http" }],
+        ready: { kind: "listen" as const, port: "http" },
+      }
+      const access = { process: "api", port: "http", methods: ["GET" as const], paths: ["/"] }
+      const native = (command: string) =>
+        mockInvoke.mock.calls.filter(([name]) => name === `plugin_persistent_process_${command}`)
+      let supported: boolean
+
+      beforeEach(() => {
+        __resetPersistentProcessSupportForTesting()
+        __resetPersistentProcessStoreForTesting()
+        supported = true
+        mockCanUseTauriInvoke.mockReturnValue(true)
+        mockInvoke.mockReset().mockImplementation(async (command) => {
+          if (command === "plugin_persistent_process_supported") return supported
+          if (command === "plugin_persistent_process_declare") return []
+          return undefined
+        })
+        // The event bridge does not exist here. The records come from the calls.
+        jest.spyOn(console, "warn").mockImplementation(() => undefined)
+      })
+      afterEach(() => jest.mocked(console.warn).mockRestore())
+
+      const owner = (id: string, status: Plugin["status"] = "enabled") => {
+        const plugin = createTypedPlugin(id, "frontend")
+        plugin.source = "dev"
+        plugin.status = status
+        plugin.manifest.permissions = ["process:persistent"]
+        plugin.manifest.persistentProcesses = [declaration]
+        plugin.manifest.networkAccess = { processes: [access] }
+        return plugin
+      }
+      const useStore = (plugin: Plugin) => {
+        const id = plugin.manifest.id
+        const set = (status: Plugin["status"]) => {
+          store.plugins[id] = { ...store.plugins[id], status }
+        }
+        const store = {
+          ...createLoadStore(plugin),
+          disablePlugin: jest.fn(async () => set("disabled")),
+          unloadPlugin: jest.fn(async () => set("installed")),
+          setPluginStatus: jest.fn((_id: string, status: Plugin["status"]) => set(status)),
+          unregisterPluginTool: jest.fn(),
+          unregisterPluginComponent: jest.fn(),
+          unregisterPluginMode: jest.fn(),
+          unregisterPluginCommand: jest.fn(),
+        }
+        mockGetState.mockReturnValue(store)
+        return store
+      }
+
+      it.each([true, false])(
+        "are declared after the grants and before activation (supported: %s)",
+        async (available) => {
+          supported = available
+          const plugin = owner("serves", "installed")
+          mockGetState.mockReturnValue(createLoadStore(plugin))
+          mockGuard.getTier.mockReturnValue("silent")
+          const manager = new PluginManager({ pluginDirectory: "/plugins" })
+          let seen: boolean | undefined
+          const activate = jest.fn((context: { capabilities: PluginCapabilitiesAPI }) => {
+            expect(native("declare")).toHaveLength(available ? 1 : 0)
+            seen = context.capabilities.persistentProcesses
+          })
+          const loader = (
+            manager as unknown as { loader: { load: jest.Mock; isLoaded: jest.Mock } }
+          ).loader
+          loader.load = jest.fn(async () => ({ manifest: plugin.manifest, activate }))
+          loader.isLoaded = jest.fn(() => false)
+          await manager.loadPlugin("serves")
+          expect(seen).toBe(available)
+          if (!available) return
+          expect(native("declare")[0][1]).toEqual({
+            pluginId: "serves",
+            declarations: [declaration],
+            networkRules: [access],
+          })
+          expect(mockTransportCall).toHaveBeenCalledWith(
+            "plugin_permission_grant",
+            expect.objectContaining({ permission: "process:persistent" })
+          )
+        }
+      )
+
+      it.each(["enabled", "suspended"] as const)("end with a %s plugin", async (status) => {
+        useStore(owner("serves", status))
+        await new PluginManager({ pluginDirectory: "/plugins" }).disablePlugin("serves")
+        expect(native("release").map(([, args]) => args)).toEqual([
+          { pluginId: "serves", forget: false },
+        ])
+      })
+
+      it("cost a plugin that declares none no call", async () => {
+        const plugin = createTypedPlugin("plain", "frontend")
+        plugin.status = "enabled"
+        useStore(plugin)
+        await new PluginManager({ pluginDirectory: "/plugins" }).disablePlugin("plain")
+        expect(native("release")).toEqual([])
+      })
+
+      it("go on through a reload, and their grant is not taken back", async () => {
+        const store = useStore(owner("serves"))
+        const manager = new PluginManager({ pluginDirectory: "/plugins" })
+        jest.spyOn(manager, "enablePlugin").mockImplementation(async () => {
+          store.plugins.serves = { ...store.plugins.serves, status: "enabled" }
+        })
+        mockTransportCall.mockClear()
+        await manager.reloadPlugin("serves")
+        expect(native("release")).toEqual([])
+        const revoked = mockTransportCall.mock.calls.filter(
+          ([command]) => command === "plugin_permission_revoke"
+        )
+        expect(revoked.map(([, args]) => (args as { permission: string }).permission)).toEqual([])
+      })
+
+      it("end after a reload that the plugin does not survive", async () => {
+        useStore(owner("serves"))
+        const manager = new PluginManager({ pluginDirectory: "/plugins" })
+        jest.spyOn(manager, "enablePlugin").mockRejectedValue(new Error("broken build"))
+        await expect(manager.reloadPlugin("serves")).rejects.toThrow("broken build")
+        expect(native("release")).toHaveLength(1)
+        expect(mockTransportCall).toHaveBeenCalledWith(
+          "plugin_permission_revoke",
+          expect.objectContaining({ pluginId: "serves", permission: "process:persistent" })
+        )
+      })
+
+      it("keep their plugin from being suspended as idle", async () => {
+        const plugin = owner("serves")
+        plugin.manifest.idleSuspend = true
+        plugin.lastUsedAt = 1
+        mockGetState.mockReturnValue(createLoadStore(plugin))
+        const manager = new PluginManager({ pluginDirectory: "/plugins" })
+        const suspend = jest.spyOn(manager, "suspendPlugin").mockResolvedValue(undefined)
+        noteProcessRecord(processRecord({ ownerId: "serves" }))
+        await expect(manager.suspendIdlePlugins()).resolves.toEqual([])
+        noteProcessRecord(processRecord({ ownerId: "serves", state: "exited", revision: 2 }))
+        await expect(manager.suspendIdlePlugins()).resolves.toEqual(["serves"])
+        expect(suspend).toHaveBeenCalledTimes(1)
+      })
+
+      it("are forgotten with an uninstalled plugin, also when nothing is declared any more", async () => {
+        const manager = new PluginManager({ pluginDirectory: "/plugins" }) as unknown as {
+          releasePersistentProcesses: (manifest: PluginManifest, forget: boolean) => Promise<void>
+        }
+        const plugin = createTypedPlugin("serves", "frontend")
+        noteProcessRecord(processRecord({ ownerId: "serves" }))
+        await manager.releasePersistentProcesses(plugin.manifest, true)
+        expect(native("release").map(([, args]) => args)).toEqual([
+          { pluginId: "serves", forget: true },
+        ])
       })
     })
 

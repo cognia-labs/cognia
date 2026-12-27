@@ -18,6 +18,7 @@
 
 import { PLUGIN_API_NAMESPACE_CONTRACTS } from "@cognia/plugin-contract/contracts/catalog"
 import { decodeBase64, encodeBase64 } from "@cognia/plugin-contract/lib/share/encoding"
+import type { PersistentProcessErrorShape } from "@cognia/plugin-contract/types/plugin/index"
 import type { PluginContext } from "@cognia/plugin-contract/types/plugin/plugin"
 
 /** One plugin → host RPC frame, as it arrives from the Rust runtime. */
@@ -30,6 +31,11 @@ export interface PythonHostRequestFrame {
   /** Dotted path into the context, e.g. `agent.run`, `agent.sessions.send`. */
   method: string
   params: unknown
+  /**
+   * The tool call that asks, as the plugin's process names it. A call that the
+   * Host has not opened, or that is over, stands for no workspace.
+   */
+  invocationId?: string
 }
 
 /** What the router decided; the caller writes it back over the wire. */
@@ -72,6 +78,32 @@ export function unpackHostCallArgs(params: unknown): unknown[] {
     return record.args
   }
   return [record]
+}
+
+/**
+ * Calls whose options name the tool call that they belong to, with the position
+ * of the options. A Python tool does not see that id, so the router adds it:
+ * with two tool calls at once the Host could not tell otherwise whose workspace
+ * is meant.
+ */
+const INVOCATION_OPTIONS: ReadonlyMap<string, number> = new Map([["persistentProcesses.start", 1]])
+
+function nameInvocation(method: string, args: unknown[], invocationId: string | undefined): void {
+  const position = INVOCATION_OPTIONS.get(method)
+  if (position === undefined || !invocationId) return
+  const options = args[position] ?? {}
+  // Anything else is refused by the call itself.
+  if (!isTraversable(options)) return
+  args[position] = { ...options, invocationId: options.invocationId ?? invocationId }
+}
+
+/** Only the text of an error crosses to Python, so its reason has to be in it. */
+function describeFailure(error: unknown): string {
+  if (!(error instanceof Error)) return String(error)
+  const { reason } = error as Partial<PersistentProcessErrorShape>
+  return error.name === "PersistentProcessError" && reason
+    ? `${reason}: ${error.message}`
+    : error.message
 }
 
 interface PythonStream {
@@ -293,12 +325,13 @@ export async function routePythonHostRequest(
         args[1] = decodeBase64(content.$bytes)
       else throw new TypeError("fs.writeBinary requires a byte sequence")
     }
+    nameInvocation(frame.method, args, frame.invocationId)
     const result = await (fn as (...args: unknown[]) => unknown).apply(holder, args)
     if (frame.method === "fs.readBinary" && result instanceof Uint8Array)
       return { ok: true, result: { $bytes: encodeBase64(result) } }
     return { ok: true, result: toWireValue(await collapseAsyncIterable(result)) }
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    return { ok: false, error: describeFailure(error) }
   }
 }
 

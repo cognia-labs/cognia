@@ -81,6 +81,7 @@ jest.mock("@/lib/plugin/dexie/migration-runner", () => ({
 jest.mock("@/lib/plugin/dexie/bridge", () => ({
   applyPluginTables: jest.fn(async () => undefined),
   removePluginTables: jest.fn(async () => undefined),
+  settlePluginTables: jest.fn(async () => undefined),
 }))
 
 import { usePluginStore } from "@/stores/plugin-runtime"

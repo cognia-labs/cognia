@@ -35,15 +35,22 @@ const DEFAULT_IMPORTER: NonNullable<ContextPanelBridgeOptions["importer"]> = (en
   import(/* @vite-ignore */ /* webpackIgnore: true */ entry)
 
 /**
- * RPC servers attached for webview-backed panels, torn down on unregister so a
- * disabled plugin's frames stop reaching the context-panel API.
+ * What a plugin's panels hold outside of the registry, torn down on unregister:
+ * the RPC servers of webview-backed panels, so that a disabled plugin's frames
+ * stop reaching the context-panel API, and the badge listeners of process panels.
  */
-const webviewRpcDisposers = new Map<string, Array<() => void>>()
+const panelDisposers = new Map<string, Array<() => void>>()
 
-function disposeWebviewRpc(pluginId: string): void {
-  const disposers = webviewRpcDisposers.get(pluginId)
+function ownDisposers(pluginId: string): Array<() => void> {
+  const disposers = panelDisposers.get(pluginId) ?? []
+  panelDisposers.set(pluginId, disposers)
+  return disposers
+}
+
+function disposePanels(pluginId: string): void {
+  const disposers = panelDisposers.get(pluginId)
   if (!disposers) return
-  webviewRpcDisposers.delete(pluginId)
+  panelDisposers.delete(pluginId)
   for (const dispose of disposers) dispose()
 }
 
@@ -68,7 +75,7 @@ export async function registerContextPanelsForPlugin(
   if (defs.length === 0) return { registered: 0, errors: [] }
 
   contextPanelRegistry.unregisterPlugin(manifest.id)
-  disposeWebviewRpc(manifest.id)
+  disposePanels(manifest.id)
   const importer = options.importer ?? DEFAULT_IMPORTER
   const errors: ContextPanelBridgeError[] = []
   let registered = 0
@@ -95,6 +102,20 @@ export async function registerContextPanelsForPlugin(
         const { createChatContextPanelRenderer } =
           await import("@/components/plugins/plugin-declarative-context-panel")
         exported = createChatContextPanelRenderer(manifest.id, def)
+      } else if (def.kind === "process") {
+        const [{ conversationOfResource, createProcessContextPanelRenderer }, processes] =
+          await Promise.all([
+            import("@/components/plugins/processes/process-context-panel"),
+            import("@/lib/plugin/persistent-processes/conversations"),
+          ])
+        exported = createProcessContextPanelRenderer(manifest.id, def)
+        getBadge = (resource) => {
+          const sessionId = conversationOfResource(resource)
+          return sessionId ? processes.processBadge(sessionId, manifest.id, def.process) : undefined
+        }
+        ownDisposers(manifest.id).push(
+          processes.onProcessBadgeChange(() => contextPanelRegistry.refresh())
+        )
       } else if (def.webview) {
         const [{ createContextPanelWebviewRenderer }, { attachContextPanelWebviewRpc }] =
           await Promise.all([
@@ -108,9 +129,7 @@ export async function registerContextPanelsForPlugin(
         const release = attachContextPanelWebviewRpc(manifest.id, def.webview, {
           hasPermission: options.hasPermission,
         })
-        const disposers = webviewRpcDisposers.get(manifest.id) ?? []
-        disposers.push(release)
-        webviewRpcDisposers.set(manifest.id, disposers)
+        ownDisposers(manifest.id).push(release)
       } else {
         if (!def.entry || !def.export) {
           throw new Error("React context panels require both entry and export")
@@ -162,6 +181,9 @@ export async function registerContextPanelsForPlugin(
         // author's to decline: without it the panel mounts with no session and
         // renders an empty pane. Every other kind keeps the manifest's answer.
         requiresChatScope: def.kind === "chat" ? true : def.requiresChatScope,
+        // The process belongs to the conversation. An artifact in front of it
+        // changes nothing.
+        scope: def.kind === "process" ? "session" : undefined,
         preferredMode: def.preferredMode,
         retention: def.retention ?? "stateful",
         renderer: markPluginSynchronousRenderer(manifest.id, exported),
@@ -193,5 +215,5 @@ export async function registerContextPanelsForPlugin(
 
 export function unregisterContextPanelsForPlugin(pluginId: string): void {
   contextPanelRegistry.unregisterPlugin(pluginId)
-  disposeWebviewRpc(pluginId)
+  disposePanels(pluginId)
 }

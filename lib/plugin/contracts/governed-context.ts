@@ -14,6 +14,11 @@ export function resolvePluginApiPlatform(): PluginApiPlatform {
   return platform === "tauri" ? "desktop" : platform
 }
 
+/** Whether this runtime can show anything. The headless Host and the CLI have no page. */
+export function pluginHostHasScreen(): boolean {
+  return resolvePluginApiPlatform() !== "headless"
+}
+
 /**
  * Host-side platform compatibility extensions over the pinned plugin-contract
  * catalog.
@@ -30,25 +35,57 @@ const HOST_SUPPORTED_PLATFORMS: Readonly<Record<string, readonly PluginApiPlatfo
   "remoteDesktop.registerProvider": ["web", "mobile"],
 }
 
+const nothingToDispose = () => () => {}
+const nothing = () => undefined
+
 /**
- * Registrations that only add something to a screen. A plugin that declares
- * headless support usually makes them next to its tools and jobs, so refusing
- * them there would stop the whole plugin. They do nothing instead. Each one
- * returns a plain disposer.
+ * Calls that only add something to a screen, or only watch one, and what they
+ * answer where this runtime has no such screen part: a Host without a display,
+ * a browser tab without a tray, a phone without keyboard shortcuts.
+ *
+ * Plugins usually make them next to their tools and jobs, so refusing one there
+ * stopped the whole plugin, whether or not its author had thought of that
+ * runtime. Nothing is lost by skipping them, and the audit still records each.
+ *
+ * A call stays refused when skipping it would hide a loss: it acts on a screen
+ * or needs an answer (`window.create`), it watches something the Host may well
+ * have but does not serve here (`git.onStatusChange`), or others rely on it
+ * (`terminal.registerCommandSafetyRule`). The test beside this file makes every
+ * registration and listener in the catalog take one of the two sides.
  */
-const SCREEN_REGISTRATIONS: ReadonlySet<string> = new Set([
-  "contextMenu.register",
-  "contextMenu.registerMany",
-  "contextPanels.register",
-  "glance.register",
-  "messagePart.registerPartRenderer",
-  "quickActions.register",
-  "quickActions.registerMany",
-  "shortcuts.register",
-  "shortcuts.registerMany",
-  "tray.register",
-  "tray.registerMany",
-])
+export const SCREEN_ONLY_CALLS: Readonly<Record<string, () => unknown>> = {
+  "a2ui.registerComponent": nothing,
+  "a2ui.registerTemplate": nothing,
+  "chat.registerLinkMatcher": nothingToDispose,
+  "contextMenu.register": nothingToDispose,
+  "contextMenu.registerMany": nothingToDispose,
+  "contextPanels.onDidChangeActiveContext": nothingToDispose,
+  "contextPanels.onDidChangeVisibility": nothingToDispose,
+  "contextPanels.onDidChangeWorkbenchState": nothingToDispose,
+  "contextPanels.register": nothingToDispose,
+  // Answers whether the panel exists.
+  "contextPanels.setBadge": () => false,
+  "editor.onDidChangeActiveEditor": nothingToDispose,
+  "glance.onVisibilityChange": nothingToDispose,
+  "glance.register": nothingToDispose,
+  "glance.update": nothing,
+  "media.effects.register": nothing,
+  "media.filters.register": nothing,
+  "media.transitions.register": nothing,
+  "messagePart.registerPartRenderer": nothingToDispose,
+  "notifications.onAction": nothingToDispose,
+  "pet.onEvent": nothingToDispose,
+  "quickActions.register": nothingToDispose,
+  "quickActions.registerMany": nothingToDispose,
+  "shortcuts.register": nothingToDispose,
+  "shortcuts.registerMany": nothingToDispose,
+  "terminal.registerCompletionProvider": nothingToDispose,
+  "theme.applyScopedColors": nothingToDispose,
+  "theme.onThemeChange": nothingToDispose,
+  "tray.register": nothingToDispose,
+  "tray.registerMany": nothingToDispose,
+  "uri.registerHandler": nothingToDispose,
+}
 
 export class PluginApiPolicyError extends Error {
   constructor(
@@ -121,8 +158,6 @@ export interface GovernedPluginContextOptions {
   runtime?: PluginApiRuntime
   platform?: PluginApiPlatform
   hasPermission(permission: PluginPermission): boolean
-  /** The manifest says the plugin runs headless, fully or in part. */
-  declaresHeadless?: boolean
   /** Host proof for the private proposal queue, checked on every call. */
   canStageWorkflowProposal?(): boolean
 }
@@ -188,14 +223,8 @@ export function withGovernedPluginContext<T extends object>(
 
           if (!decision.allowed && (decision.mode === "active" || decision.reason === "unmapped")) {
             finish("denied", decision.reason.toUpperCase())
-            if (
-              decision.reason === "platform" &&
-              platform === "headless" &&
-              options.declaresHeadless &&
-              SCREEN_REGISTRATIONS.has(methodId)
-            ) {
-              return () => {}
-            }
+            const skipped = SCREEN_ONLY_CALLS[methodId]
+            if (decision.reason === "platform" && skipped) return skipped()
             throw new PluginApiPolicyError(
               options.pluginId,
               methodId,

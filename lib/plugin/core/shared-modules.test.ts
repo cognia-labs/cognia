@@ -96,7 +96,9 @@ describe("createPluginRequire", () => {
     const kit = req("@cognia/plugin-ui") as Record<string, unknown>
     expect(typeof kit.Button).toBe("function")
     expect(typeof kit.cn).toBe("function")
+    expect(typeof kit.PersistentProcessView).toBe("function")
     expect(kit).not.toHaveProperty("bindPluginImageAssetResolver")
+    expect(kit).not.toHaveProperty("bindPersistentProcessView")
   })
 
   it("hands back the host lucide registry", async () => {

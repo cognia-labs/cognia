@@ -54,6 +54,7 @@ jest.mock("@/lib/plugin/security/permission-guard", () => ({
   },
 }))
 
+import { withPluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 import { NoPlannerModelError, createPlanAPI } from "./plan-api"
 
 beforeEach(() => {
@@ -124,6 +125,15 @@ describe("createPlanAPI", () => {
     buildRendererLlmClient.mockReturnValue(configured ? client : null)
     await createPlanAPI("p").run("p1")
     expect(runtime.runPlan).toHaveBeenCalledWith("p1", configured ? { client } : {})
+  })
+
+  it("tells the plan which tool call waits for it", async () => {
+    getPlan.mockResolvedValue({ id: "p1", sessionId: "ses" })
+    buildRendererLlmClient.mockReturnValue(null)
+    await withPluginExecutionContext("p", { executionRunId: "execution:tool:t1" }, () =>
+      createPlanAPI("p").run("p1")
+    )
+    expect(runtime.runPlan).toHaveBeenCalledWith("p1", { callerRunId: "execution:tool:t1" })
   })
 
   it("passes a step result through as a patch and omits it when absent", async () => {

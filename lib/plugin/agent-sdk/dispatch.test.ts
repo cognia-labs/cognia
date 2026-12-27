@@ -549,7 +549,9 @@ describe("dispatchSubagent — external backing (A2)", () => {
     await expect(dispatchSubagent(externalDef, "build it", { cwd: "/repo" })).rejects.toThrow(
       "environment refused"
     )
-    expect(placeDispatchedAgentMock).toHaveBeenCalledWith("ext-9", "/repo", expect.anything())
+    expect(placeDispatchedAgentMock).toHaveBeenCalledWith("ext-9", "/repo", expect.anything(), {
+      projectPath: "/repo",
+    })
     expect(externalExecute).not.toHaveBeenCalled()
   })
 
@@ -1085,6 +1087,17 @@ describe("dispatchSubagentAsChildRun", () => {
     expect(mockLaunchChildRun).toHaveBeenCalledWith(
       expect.objectContaining({ parentRunId: "execution:tool:t1", sessionId: "s1", surface: "mcp" })
     )
+    expect(mockExecute.mock.calls.at(-1)![1]).toMatchObject({ calledFrom: "s1" })
+
+    // The job row names the conversation too, but nobody waits for this one.
+    mockExecute.mockResolvedValueOnce({ text: "ok", channel: "text" } as never)
+    await dispatchSubagentAsChildRun(
+      subagent,
+      "p",
+      { background: true },
+      { surface: "mcp", sessionId: "s1" }
+    )
+    expect(mockExecute.mock.calls.at(-1)![1]).toMatchObject({ calledFrom: null })
   })
 
   it("throws what dispatchSubagent throws, after the run settles", async () => {

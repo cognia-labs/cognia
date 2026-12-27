@@ -1,7 +1,6 @@
 import { streamText } from "ai"
 import { generateEmbeddings } from "@cognia/vector/embedding"
 import { createFeatureProviderModel } from "@/lib/ai/provider-consumption"
-import { resolveFeatureProvider } from "@/lib/ai/provider-resolution"
 import {
   activatePluginRuntimeAccount,
   blockPluginRuntimeAccount,
@@ -15,23 +14,16 @@ import {
   truncatedStreamModel,
 } from "@/lib/ai/webview-stream-fixtures"
 
+import type { PluginHostRuntime } from "./host-runtime"
 import { createRendererHostRuntime } from "./renderer-host-runtime"
 
+const OPENAI = {
+  defaultProvider: "openai",
+  providerSettings: { openai: { apiKey: "sk-openai", enabled: true, defaultModel: "gpt-4o" } },
+}
+let mockSettings: Record<string, unknown> = OPENAI
 jest.mock("@/stores/settings/settings-store", () => ({
-  useSettingsStore: {
-    getState: jest.fn(() => ({
-      defaultProvider: "openai",
-      providerSettings: {
-        openai: {
-          providerId: "openai",
-          apiKey: "sk-openai",
-          enabled: true,
-          defaultModel: "gpt-4o",
-        },
-      },
-      customProviders: {},
-    })),
-  },
+  useSettingsStore: { getState: () => ({ settings: mockSettings }) },
 }))
 
 jest.mock("ai", () => ({ streamText: jest.fn() }))
@@ -44,6 +36,7 @@ jest.mock("@/lib/plugin/bridge/agent-tool-dispatch", () => ({
 }))
 
 jest.mock("@cognia/vector/embedding", () => ({
+  embeddingConnection: jest.requireActual("@cognia/vector/embedding").embeddingConnection,
   generateEmbeddings: jest.fn(async () => ({ embeddings: [[0.1, 0.2]] })),
   // Mirrors the shape the real catalog exports (built from
   // `RAG_EMBEDDING_PROVIDERS`). `anthropic` is deliberately absent — that is
@@ -59,22 +52,12 @@ jest.mock("@cognia/vector/embedding", () => ({
   },
 }))
 
-jest.mock("@/lib/ai/provider-resolution", () => ({
-  resolveFeatureProvider: jest.fn(() => ({
-    kind: "resolved",
-    providerId: "openai",
-    apiKey: "sk-openai",
-    modelId: "gpt-4o",
-  })),
-  createProviderSettingsSnapshot: jest.fn((value: unknown) => value),
-}))
 jest.mock("@/lib/ai/provider-consumption", () => ({
   createFeatureProviderModel: jest.fn(() => ({ id: "gpt-4o" })),
 }))
 
 const mockStreamText = streamText as jest.Mock
 const mockEmbeddings = generateEmbeddings as jest.Mock
-const mockResolve = resolveFeatureProvider as jest.Mock
 const mockModel = createFeatureProviderModel as jest.Mock
 
 function textStream(chunks: string[]) {
@@ -87,15 +70,17 @@ function textStream(chunks: string[]) {
   }
 }
 
+async function drainChat(options?: Parameters<PluginHostRuntime["chat"]>[1]) {
+  const runtime = createRendererHostRuntime({ pluginId: "p" })
+  for await (const _ of runtime.chat([{ role: "user", content: "hi" }], options)) {
+    // drain
+  }
+}
+
 beforeEach(() => {
   jest.clearAllMocks()
   activatePluginRuntimeAccount("account-a")
-  mockResolve.mockReturnValue({
-    kind: "resolved",
-    providerId: "openai",
-    apiKey: "sk-openai",
-    modelId: "gpt-4o",
-  })
+  mockSettings = OPENAI
   mockModel.mockReturnValue({ id: "gpt-4o" })
 })
 
@@ -164,15 +149,87 @@ describe("chat", () => {
   })
 
   it("throws a structured NO_PROVIDER_AVAILABLE error when nothing resolves", async () => {
-    mockResolve.mockReturnValue({ kind: "unresolved", reason: "no key", nextAction: "add_api_key" })
+    // The default has no key. Anthropic has one, and is not what was chosen.
+    mockSettings = {
+      defaultProvider: "openai",
+      providerSettings: {
+        openai: { enabled: true },
+        anthropic: { enabled: true, apiKey: "sk-ant" },
+      },
+    }
+    await expect(drainChat()).rejects.toMatchObject({
+      code: "NO_PROVIDER_AVAILABLE",
+      suggestion: expect.stringContaining("API key"),
+    })
+    expect(mockStreamText).not.toHaveBeenCalled()
+  })
+
+  it("runs on a custom default provider with its own key, address and headers", async () => {
+    mockStreamText.mockReturnValue(textStream([]))
+    mockSettings = {
+      defaultProvider: "relay",
+      defaultModel: "house-model",
+      providerSettings: { openai: { enabled: true, apiKey: "sk-openai" } },
+      customProviders: [
+        {
+          id: "relay",
+          name: "Relay",
+          baseURL: "https://relay.example.com/v1",
+          apiKey: "sk-relay",
+          customHeaders: { "x-tenant": "acme" },
+        },
+      ],
+    }
+    await drainChat()
+    expect(mockModel).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: "relay",
+        model: "house-model",
+        apiKey: "sk-relay",
+        baseURL: "https://relay.example.com/v1",
+        headers: { "x-tenant": "acme" },
+      }),
+      expect.anything()
+    )
     const runtime = createRendererHostRuntime({ pluginId: "p" })
-    await expect(
-      (async () => {
-        for await (const _ of runtime.chat([{ role: "user", content: "hi" }])) {
-          // drain
-        }
-      })()
-    ).rejects.toMatchObject({ code: "NO_PROVIDER_AVAILABLE" })
+    expect([runtime.getDefaultProvider(), runtime.getDefaultModel()]).toEqual([
+      "relay",
+      "house-model",
+    ])
+  })
+
+  it("runs the model the plugin asked for on a provider that offers it", async () => {
+    mockStreamText.mockReturnValue(textStream([]))
+    mockSettings = {
+      ...OPENAI,
+      providerSettings: {
+        ...OPENAI.providerSettings,
+        deepseek: { enabled: true, apiKey: "sk-ds" },
+      },
+    }
+    await drainChat({ model: "gpt-5" })
+    expect(mockModel).toHaveBeenLastCalledWith(
+      expect.objectContaining({ providerId: "openai", model: "gpt-5" }),
+      expect.anything()
+    )
+    await drainChat({ model: "deepseek-v4-pro" })
+    expect(mockModel).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        providerId: "deepseek",
+        model: "deepseek-v4-pro",
+        apiKey: "sk-ds",
+      }),
+      expect.anything()
+    )
+  })
+
+  it("sends nothing the data policy rules out", async () => {
+    mockSettings = {
+      ...OPENAI,
+      autoRouting: { enabled: false, dataPolicy: { locality: "local-only" } },
+    }
+    await expect(drainChat()).rejects.toThrow(/data policy/)
+    expect(mockModel).not.toHaveBeenCalled()
   })
 
   // The REAL `streamText` on the webview runtime `ctx.ai.chat` serves plugins
@@ -265,10 +322,6 @@ describe("embed", () => {
     expect(mockEmbeddings).not.toHaveBeenCalled()
     const controller = new AbortController()
     await runtime.embed(["a"], { signal: controller.signal })
-    expect(mockResolve).toHaveBeenCalledWith(
-      expect.objectContaining({ routeProfile: "embedding" }),
-      expect.anything()
-    )
     expect(mockEmbeddings).toHaveBeenCalledWith(
       ["a"],
       expect.objectContaining({ abortSignal: controller.signal }),
@@ -286,8 +339,32 @@ describe("embed", () => {
     )
   })
 
+  it("embeds through a relay row's own address and headers", async () => {
+    const row = {
+      enabled: true,
+      apiKey: "relay-key",
+      baseURL: "https://relay.example/v1",
+      customHeaders: { "X-Tenant": "a" },
+    }
+    mockSettings = { defaultProvider: "openai", providerSettings: { openai: row } }
+    await createRendererHostRuntime({ pluginId: "p" }).embed(["a"])
+    expect(mockEmbeddings).toHaveBeenCalledWith(
+      ["a"],
+      expect.objectContaining({ baseURL: row.baseURL, headers: row.customHeaders }),
+      "relay-key"
+    )
+  })
+
   it("maps Bedrock to the embedding catalog after loading the adapter", async () => {
-    mockResolve.mockReturnValue({ kind: "resolved", providerId: "bedrock", apiKey: "" })
+    mockSettings = {
+      defaultProvider: "bedrock",
+      providerSettings: {
+        bedrock: {
+          enabled: true,
+          bedrock: { authMode: "default-chain", region: "us-west-2" },
+        },
+      },
+    }
     const runtime = createRendererHostRuntime({ pluginId: "p" })
     await expect(runtime.embed(["a"])).resolves.toEqual([[0.1, 0.2]])
     expect(mockEmbeddings).toHaveBeenCalledWith(
@@ -302,9 +379,38 @@ describe("embed", () => {
   })
 
   it("refuses a provider with no embedding model instead of guessing one", async () => {
-    mockResolve.mockReturnValue({ kind: "resolved", providerId: "anthropic", apiKey: "sk-a" })
+    mockSettings = {
+      defaultProvider: "anthropic",
+      providerSettings: { anthropic: { enabled: true, apiKey: "sk-a" } },
+    }
     const runtime = createRendererHostRuntime({ pluginId: "p" })
     await expect(runtime.embed(["a"])).rejects.toMatchObject({ code: "NO_PROVIDER_AVAILABLE" })
+  })
+
+  it("embeds on another provider only when the default has no embeddings and the policy allows it", async () => {
+    const connected = {
+      anthropic: { enabled: true, apiKey: "sk-a" },
+      openai: { enabled: true },
+      google: { enabled: true, apiKey: "sk-g" },
+    }
+    const runtime = createRendererHostRuntime({ pluginId: "p" })
+
+    // The default can embed but has no key: an error, not Google.
+    mockSettings = { defaultProvider: "openai", providerSettings: connected }
+    await expect(runtime.embed(["a"])).rejects.toMatchObject({ code: "NO_PROVIDER_AVAILABLE" })
+
+    mockSettings = { defaultProvider: "anthropic", providerSettings: connected }
+    await runtime.embed(["a"])
+    expect(mockEmbeddings).toHaveBeenLastCalledWith(
+      ["a"],
+      expect.objectContaining({ provider: "google" }),
+      "sk-g"
+    )
+
+    mockEmbeddings.mockClear()
+    mockSettings = { ...mockSettings, autoRouting: { excludedProviders: ["google"] } }
+    await expect(runtime.embed(["a"])).rejects.toMatchObject({ code: "NO_PROVIDER_AVAILABLE" })
+    expect(mockEmbeddings).not.toHaveBeenCalled()
   })
 })
 
@@ -403,7 +509,7 @@ it("settles a reservation without dispatch if the account locks during admission
 it("holds the reservation when a plugin abandons a stream after one chunk", async () => {
   const unknown = jest.fn()
   mockReserve.mockResolvedValue({ kind: "granted", handle: { maxOutputTokens: 20, unknown } })
-  mockResolve.mockReturnValue({ kind: "resolved", providerId: "openai", model: "fixture" })
+  mockSettings = { ...OPENAI, defaultModel: "fixture" }
   mockStreamText.mockReturnValue(textStream(["a", "b"]))
   const runtime = createRendererHostRuntime({ pluginId: "p" })
   for await (const chunk of runtime.chat([{ role: "user", content: "hi" }], { maxTokens: 50 })) {

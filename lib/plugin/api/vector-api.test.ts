@@ -124,11 +124,7 @@ jest.mock("@cognia/vector/embedding", () => ({
   generateEmbeddings: jest.fn(async (texts, _config, _apiKey) => ({
     embeddings: texts.map(() => [0.1, 0.2, 0.3, 0.4, 0.5]),
   })),
-  resolveEmbeddingApiKey: jest.fn(
-    (provider: string, providerSettings: Record<string, { apiKey?: string }>) => {
-      return provider === "openai" ? providerSettings?.openai?.apiKey || "" : ""
-    }
-  ),
+  embeddingConnection: jest.requireActual("@cognia/vector/embedding").embeddingConnection,
 }))
 
 // Mock logger
@@ -409,6 +405,29 @@ describe("Vector API", () => {
           bedrock: { authMode: "default-chain", region: "us-west-2", profile: "dev" },
         }),
         ""
+      )
+    })
+
+    it("sends a relay's key to the relay, for direct calls and for the store", async () => {
+      const { useSettingsStore } = jest.requireMock("@/stores/settings/settings-store")
+      const { generateEmbedding } = jest.requireMock("@cognia/vector/embedding")
+      const relay = {
+        apiKey: "relay-key",
+        baseURL: "https://relay.example/v1",
+        customHeaders: { "X-Tenant": "a" },
+      }
+      const connection = expect.objectContaining({
+        baseURL: relay.baseURL,
+        headers: relay.customHeaders,
+      })
+      useSettingsStore.getState.mockReturnValueOnce({ providerSettings: { openai: relay } })
+      await createVectorAPI(testPluginId).embed("Hello")
+      expect(generateEmbedding).toHaveBeenLastCalledWith("Hello", connection, "relay-key")
+
+      useSettingsStore.getState.mockReturnValueOnce({ providerSettings: { openai: relay } })
+      await createVectorAPI(testPluginId).createCollection("relayed")
+      expect(createVectorStore).toHaveBeenLastCalledWith(
+        expect.objectContaining({ embeddingConfig: connection, embeddingApiKey: "relay-key" })
       )
     })
   })

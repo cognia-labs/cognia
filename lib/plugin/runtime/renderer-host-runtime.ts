@@ -5,7 +5,7 @@
  *
  * It owns nothing of its own: search/fetch policy comes from
  * `resolveWebToolDeps()` (the same snapshot the agent's promoted web built-ins
- * use) and model resolution from `lib/ai/provider-consumption`. Keeping it a
+ * use) and model resolution from `lib/ai/background-model`. Keeping it a
  * thin adapter is the point — a second copy of either policy is exactly the
  * drift this whole refactor removes.
  *
@@ -21,10 +21,19 @@ import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import { partitionPrompt } from "@/lib/ai/prompt-partition"
 import { createTextStreamTerminal } from "@/lib/ai/text-stream-terminal"
 import { webviewSafeTelemetry } from "@/lib/ai/webview-safe-telemetry"
+import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
+import {
+  pickBackgroundModel,
+  resolveBackgroundConnection,
+  type BackgroundConnection,
+} from "@/lib/ai/background-model"
 import {
   createProviderSettingsSnapshot,
   resolveFeatureProvider,
 } from "@/lib/ai/provider-resolution"
+import type { ModelPair } from "@/lib/ai/routing/auto-model-resolution"
+import { mayCogniaPickProvider } from "@/lib/ai/routing/data-policy"
+import { browserDirectHeaders, getStreamingFetch } from "@/lib/runtime/streaming-fetch"
 import {
   isRagEmbeddingProvider,
   type RagEmbeddingProvider,
@@ -98,43 +107,63 @@ export function createNoProviderAvailableError(
   })
 }
 
-function resolveBuiltInProviderFallback(
-  routeProfile: "general-text" | "embedding" = "general-text"
-) {
-  const settings = useSettingsStore.getState()
-  const builtInProviderIds = Object.keys(settings.providerSettings || {}).filter(
-    (id) => routeProfile !== "embedding" || embeddingProviderId(id) !== null
-  )
-  const preferredBuiltInProvider = builtInProviderIds.includes(settings.defaultProvider)
-    ? settings.defaultProvider
-    : undefined
+const FEATURE_ID = "plugin-ai-provider-fallback"
 
+/**
+ * The model a plugin's chat runs on: the one it asks for, else the app default.
+ * A default that cannot run is an error, never another vendor.
+ */
+function resolveChatConnection(model: string | undefined): BackgroundConnection {
+  const connection = resolveBackgroundConnection({
+    settings: useSettingsStore.getState().settings,
+    featureId: FEATURE_ID,
+    override: { model },
+  })
+  if (connection.kind === "refused") {
+    throw createNoProviderAvailableError(connection.message, connection.nextAction, connection)
+  }
+  return connection
+}
+
+/**
+ * The provider plugin embeddings run on: the app default when it has embedding
+ * models, else the first connected one that does. Nobody named that one, so the
+ * data policy applies.
+ */
+function resolveEmbeddingProvider(): RagEmbeddingProvider {
+  const { settings } = useSettingsStore.getState()
+  const appDefault = resolveAppDefaultModel(settings).provider
+  const candidates =
+    appDefault && embeddingProviderId(appDefault)
+      ? [appDefault]
+      : Object.keys(settings?.providerSettings ?? {}).filter(embeddingProviderId)
   const resolution = resolveFeatureProvider(
     {
-      featureId: "plugin-ai-provider-fallback",
-      routeProfile,
-      selectionMode: preferredBuiltInProvider ? "explicit-provider" : "supported-providers",
-      providerId: preferredBuiltInProvider,
-      supportedProviders: builtInProviderIds,
-      fallbackMode: preferredBuiltInProvider ? "ordered" : "first-eligible",
-      fallbackProviderOrder: preferredBuiltInProvider
-        ? builtInProviderIds.filter((providerId) => providerId !== preferredBuiltInProvider)
-        : undefined,
+      featureId: FEATURE_ID,
+      routeProfile: "embedding",
+      selectionMode: "supported-providers",
+      supportedProviders: candidates.filter((id) => mayCogniaPickProvider(id, settings)),
+      fallbackMode: "none",
       executionMode: "direct-model",
       proxyMode: "preferred",
     },
     createProviderSettingsSnapshot({
-      defaultProvider: settings.defaultProvider,
-      providerSettings: settings.providerSettings,
-      customProviders: settings.customProviders,
+      defaultProvider: undefined,
+      providerSettings: settings?.providerSettings,
+      customProviders: settings?.customProviders,
     })
   )
-
   if (resolution.kind !== "resolved") {
     throw createNoProviderAvailableError(resolution.reason, resolution.nextAction, resolution)
   }
+  return embeddingProviderId(resolution.providerId)!
+}
 
-  return resolution
+/** What a plugin's chat would run on right now, or `null` when nothing may. */
+function defaultChatModel(): ModelPair | null {
+  const { settings } = useSettingsStore.getState()
+  const pick = settings && pickBackgroundModel({ settings })
+  return pick?.kind === "picked" ? pick : null
 }
 
 async function* streamBuiltInChat(
@@ -143,14 +172,17 @@ async function* streamBuiltInChat(
 ): AsyncIterable<AIChatChunk> {
   const assertAccount = capturePluginAccountGuard()
   assertAccount()
-  const resolution = resolveBuiltInProviderFallback()
+  const connection = resolveChatConnection(options?.model)
   const [{ streamText }, { createFeatureProviderModel }] = await Promise.all([
     import("ai"),
     import("@/lib/ai/provider-consumption"),
   ])
   assertAccount()
   options?.signal?.throwIfAborted()
-  const model = createFeatureProviderModel(resolution)
+  const model = createFeatureProviderModel(connection, {
+    fetch: getStreamingFetch(),
+    headers: browserDirectHeaders(connection.protocol),
+  })
   // Plugin-supplied histories routinely lead with a system turn; AI SDK 7
   // rejects `{ role: "system" }` inside `messages`, so hoist it into the
   // top-level instructions option.
@@ -187,9 +219,9 @@ async function* streamBuiltInChat(
     binding: {
       surface: "utilityLedger",
       origin: "utility",
-      featureId: "plugin-ai-provider-fallback",
-      providerId: resolution.providerId,
-      modelId: resolution.model ?? model.modelId,
+      featureId: FEATURE_ID,
+      providerId: connection.providerId,
+      modelId: connection.model,
       workspaceId: null,
     },
     prompt: messages.map((message) => message.content).join("\n"),
@@ -264,21 +296,18 @@ async function embedWithBuiltInProvider(
   options?.signal?.throwIfAborted()
   const assertAccount = capturePluginAccountGuard()
   assertAccount()
-  const resolution = resolveBuiltInProviderFallback("embedding")
-  const embeddingProvider = embeddingProviderId(resolution.providerId)
-  if (!embeddingProvider) {
-    throw createNoProviderAvailableError(
-      `Built-in provider ${resolution.providerId} does not expose an embedding model for plugin fallback.`,
-      "open_provider_settings",
-      resolution
-    )
-  }
+  const embeddingProvider = resolveEmbeddingProvider()
 
   // Plugin startup only needs the provider catalog. Load the SDK on first use.
-  const { DEFAULT_EMBEDDING_MODELS, generateEmbeddings } = await import("@cognia/vector/embedding")
+  const { DEFAULT_EMBEDDING_MODELS, embeddingConnection, generateEmbeddings } =
+    await import("@cognia/vector/embedding")
   assertAccount()
   options?.signal?.throwIfAborted()
   const defaults = DEFAULT_EMBEDDING_MODELS[embeddingProvider]
+  const { apiKey, ...connection } = embeddingConnection(
+    embeddingProvider,
+    useSettingsStore.getState().settings?.providerSettings ?? {}
+  )
   const result = await generateEmbeddings(
     texts,
     {
@@ -286,10 +315,9 @@ async function embedWithBuiltInProvider(
       model: defaults.model,
       dimensions: defaults.dimensions,
       abortSignal: options?.signal,
-      baseURL: resolution.baseURL,
-      bedrock: resolution.bedrock,
+      ...connection,
     },
-    resolution.apiKey || ""
+    apiKey
   )
   return result.embeddings
 }
@@ -328,10 +356,7 @@ export function createRendererHostRuntime(_request: PluginHostRuntimeRequest): P
     chat: (messages: AIChatMessage[], options?: AIChatOptions) =>
       streamBuiltInChat(messages, options),
     embed: embedWithBuiltInProvider,
-    getDefaultProvider: () => useSettingsStore.getState().defaultProvider,
-    getDefaultModel: () => {
-      const settings = useSettingsStore.getState()
-      return settings.providerSettings?.[settings.defaultProvider]?.defaultModel || "gpt-4o"
-    },
+    getDefaultProvider: () => defaultChatModel()?.providerId ?? "",
+    getDefaultModel: () => defaultChatModel()?.modelId ?? "",
   }
 }

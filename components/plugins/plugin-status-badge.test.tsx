@@ -90,6 +90,34 @@ describe("PluginStatusPill", () => {
     expect(screen.getByText("disabled")).toBeInTheDocument()
   })
 
+  it("does not call a stopped plugin enabled because its switch is still on", () => {
+    const { container, rerender } = render(
+      <PluginStatusPill
+        status="discovered"
+        enabled={true}
+        lifecycle={{ intent: "enabled", actual: "inactive" }}
+      />
+    )
+    expect(screen.getByText("notRunning")).toBeInTheDocument()
+    expect(container.querySelector('[data-status="not-running"]')).not.toBeNull()
+    rerender(
+      <PluginStatusPill
+        status="discovered"
+        enabled={true}
+        lifecycle={{ intent: "enabled", actual: "active" }}
+      />
+    )
+    expect(screen.getByText("enabled")).toBeInTheDocument()
+    rerender(
+      <PluginStatusPill
+        status="discovered"
+        enabled={true}
+        lifecycle={{ intent: "auto", actual: "inactive" }}
+      />
+    )
+    expect(screen.getByText("enabled")).toBeInTheDocument()
+  })
+
   it("renders the suspended variant when idle-suspended (status suspended, still enabled)", () => {
     render(<PluginStatusPill status="suspended" enabled={true} />)
     expect(screen.getByText("suspended")).toBeInTheDocument()

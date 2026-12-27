@@ -5,6 +5,13 @@ import {
   PluginManager,
 } from "@/lib/plugin/core/manager"
 import { teardownPluginAccountRuntime } from "./account-isolation"
+import { clearPluginRuntimeAccount } from "./account-runtime-gate"
+import {
+  mountProcessApprovalHost,
+  requestProcessApproval,
+} from "@/lib/plugin/persistent-processes/approval"
+import { noteProcessRecord, processRecordsOf } from "@/lib/plugin/persistent-processes/store"
+import { processRecord } from "@/lib/plugin/persistent-processes/test-record"
 import {
   clearPermissionRequests,
   requestPluginPermission,
@@ -42,6 +49,37 @@ it("B02: cancels pending permission prompts before unloading runtimes", async ()
   } finally {
     unsubscribe()
     clearPermissionRequests()
+  }
+})
+
+it("closes the process dialog and forgets the account's processes", async () => {
+  const unmount = mountProcessApprovalHost()
+  noteProcessRecord(processRecord())
+  const pending = requestProcessApproval({
+    pluginId: "demo",
+    declarationId: "api",
+    label: "API",
+    command: "serve",
+    directory: "/work",
+    scope: "workspace",
+    ports: [],
+    passEnv: [],
+    exposure: "loopback",
+    opensInput: false,
+    remembers: true,
+    onlyExposure: false,
+  })
+  try {
+    await teardownPluginAccountRuntime("acct_a", {
+      settleBoot: jest.fn(),
+      runtimePluginIds: () => [],
+      disposeManager: jest.fn(),
+    })
+    await expect(pending).resolves.toBe(false)
+    expect(processRecordsOf("demo")).toEqual([])
+  } finally {
+    unmount()
+    clearPluginRuntimeAccount()
   }
 })
 

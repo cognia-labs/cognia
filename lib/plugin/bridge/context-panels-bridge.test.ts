@@ -4,6 +4,9 @@ import {
   attachWebviewPoster,
   dispatchWebviewMessage,
 } from "@/lib/plugin/registries/webview-registry"
+import { clearProcessUses, noteProcessUse } from "@/lib/plugin/persistent-processes/conversations"
+import { noteProcessRecord } from "@/lib/plugin/persistent-processes/store"
+import { processRecord } from "@/lib/plugin/persistent-processes/test-record"
 import type { PluginManifest } from "@cognia/plugin-contract/types/plugin/index"
 import {
   registerContextPanelsForPlugin,
@@ -407,4 +410,57 @@ it("R11 declared panel badge preserves synchronous cold refusal", async () => {
   } finally {
     restore()
   }
+})
+
+describe("a process panel", () => {
+  const manifest = {
+    ...pythonManifest,
+    id: "server-plugin",
+    permissions: ["extension:ui", "session:read", "artifact:read", "process:persistent"],
+    contextPanels: [
+      {
+        id: "server",
+        kind: "process",
+        process: "api",
+        resourceKinds: ["session", "artifact"],
+        activity: "preview-run",
+        labelKey: "panel.server",
+        label: "Server",
+      },
+    ],
+  } as unknown as PluginManifest
+  const session = { kind: "session" as const, sessionId: "s1", capabilities: [] }
+  const panel = () =>
+    contextPanelRegistry.resolve(session).find(({ id }) => id === "server-plugin:server")
+  const record = processRecord({ ownerId: "server-plugin" })
+
+  afterEach(() => {
+    unregisterContextPanelsForPlugin("server-plugin")
+    clearProcessUses()
+  })
+
+  it("belongs to the conversation, and marks its tab when an agent starts the process", async () => {
+    const importer = jest.fn()
+    const result = await registerContextPanelsForPlugin(manifest, "/plugins/server", {
+      importer,
+      hasPermission: () => true,
+    })
+    expect(result).toEqual({ registered: 1, errors: [] })
+    expect(importer).not.toHaveBeenCalled()
+    expect(panel()?.scope).toBe("session")
+    expect(panel()?.getBadge?.(session)).toBe(0)
+
+    const drawn = jest.fn()
+    const unsubscribe = contextPanelRegistry.subscribe(drawn)
+    noteProcessRecord(record)
+    noteProcessUse("s1", record)
+    expect(drawn).toHaveBeenCalled()
+    expect(panel()?.getBadge?.(session)).toBe(1)
+
+    unregisterContextPanelsForPlugin("server-plugin")
+    drawn.mockClear()
+    noteProcessUse("s2", record)
+    expect(drawn).not.toHaveBeenCalled()
+    unsubscribe()
+  })
 })

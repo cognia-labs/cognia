@@ -381,6 +381,114 @@ describe("PluginLoader", () => {
       )
     })
 
+    describe("on a Host without a screen", () => {
+      const runtime = globalThis as Record<string, unknown>
+      beforeEach(() => {
+        runtime.__COGNIA_HEADLESS__ = true
+      })
+      afterEach(() => {
+        delete runtime.__COGNIA_HEADLESS__
+      })
+
+      it.each([
+        [{ headless: { availability: "supported", entrypoint: "dist/host.js" } }, "dist/host.js"],
+        [{ headless: { availability: "supported" } }, "index.js"],
+        // A screen's own entry says nothing about a Host without one.
+        [{ browser: { availability: "supported", entrypoint: "dist/browser.js" } }, "index.js"],
+      ] as const)("loads the entry the manifest gives it: %j", async (compatibility, entry) => {
+        const plugin = createMockPlugin("split-plugin")
+        plugin.manifest.main = "index.js"
+        plugin.manifest.runtimeCompatibility = compatibility
+        const frontendImporter = jest.fn().mockResolvedValue({ activate: jest.fn() })
+
+        await new PluginLoader({ frontendImporter }).load(plugin)
+
+        expect(frontendImporter).toHaveBeenCalledTimes(1)
+        expect(frontendImporter).toHaveBeenCalledWith(
+          `/plugins/split-plugin/${entry}`,
+          "split-plugin",
+          expect.any(Function)
+        )
+      })
+
+      it("gives a contribution that names main the entry that runs there", async () => {
+        const plugin = createMockPlugin("split-plugin")
+        plugin.manifest.main = "index.js"
+        plugin.manifest.runtimeCompatibility = {
+          headless: { availability: "supported", entrypoint: "dist/host.js" },
+        }
+        const running = { activate: jest.fn(), handler: jest.fn() }
+        const frontendImporter = jest.fn().mockResolvedValue(running)
+        const splitLoader = new PluginLoader({ frontendImporter })
+        await splitLoader.load(plugin)
+
+        for (const entry of ["index.js", "dist/host.js"]) {
+          await expect(
+            splitLoader.importEntry(
+              `/plugins/split-plugin/${entry}`,
+              "split-plugin",
+              "/plugins/split-plugin"
+            )
+          ).resolves.toBe(running)
+        }
+        expect(frontendImporter).toHaveBeenCalledTimes(1)
+      })
+
+      it("loads a built-in's own entry by its pinned hash, and refuses an unpinned one", async () => {
+        const manifest = {
+          ...createMockManifest("split-builtin"),
+          main: "index.js",
+          runtimeCompatibility: {
+            headless: { availability: "supported" as const, entrypoint: "dist/host.js" },
+          },
+        }
+        const asset = {
+          url: "/builtin/main.cjs",
+          sha256: "main-hash",
+          sharedModules: [],
+          resourcesUrl: "/builtin/resources",
+          entryHashes: { "dist/host.js": "host-hash" } as Record<string, string>,
+        }
+        const registry = jest
+          .spyOn(builtinRegistry, "getBrowserBuiltinRegistryEntry")
+          .mockReturnValue({
+            manifest,
+            path: "builtin://split-builtin",
+            compatibilityDiagnostics: [],
+            asset,
+          })
+        const plugin = {
+          manifest,
+          path: "builtin://split-builtin",
+          source: "builtin",
+          status: "installed",
+          config: {},
+        } as Plugin
+        builtinAssetModule.fetchAndVerifyBrowserBuiltinAsset.mockResolvedValueOnce(
+          "module.exports = { default: { activate() {} }, side: 'host' }"
+        )
+        try {
+          await loader.load(plugin)
+          expect(builtinAssetModule.fetchAndVerifyBrowserBuiltinAsset).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+              url: "/builtin/resources/dist/host.js",
+              sha256: "host-hash",
+            }),
+            undefined
+          )
+          expect(loader.getModuleExports("split-builtin")).toMatchObject({ side: "host" })
+
+          await loader.unload("split-builtin")
+          asset.entryHashes = {}
+          await expect(loader.load(plugin)).rejects.toThrow(
+            "no verified artifact: split-builtin/dist/host.js"
+          )
+        } finally {
+          registry.mockRestore()
+        }
+      })
+    })
+
     it("launches Node-target JavaScript plugins through the Node permission executor", async () => {
       const plugin = createMockPlugin("node-plugin")
       plugin.manifest.engines = { node: ">=24" }

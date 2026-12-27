@@ -105,6 +105,15 @@ export function PluginStatusPill({
       </Badge>
     )
   }
+  // Switched on, yet stopped by something other than the switch: its trust was
+  // withdrawn, or it went idle. A plugin nobody switched on starts on demand.
+  if (lifecycle?.intent === "enabled" && lifecycle.actual === "inactive") {
+    return (
+      <Badge variant="outline" className={cn("text-xs", className)} data-status="not-running">
+        {t("notRunning")}
+      </Badge>
+    )
+  }
   return (
     <Badge variant="secondary" className={cn("text-xs", className)}>
       {t("enabled")}

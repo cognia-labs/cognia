@@ -12,7 +12,10 @@ import type {
 } from "@cognia/plugin-contract/types/plugin/index"
 import { TimeoutError, withTimeout } from "@cognia/primitives"
 import { recordSilentFailure } from "../contracts/diagnostics-store"
-import { getBrowserBuiltinRegistryEntry } from "./browser-builtin-registry"
+import {
+  getBrowserBuiltinRegistryEntry,
+  type BrowserBuiltinAsset,
+} from "./browser-builtin-registry"
 import { fetchAndVerifyBrowserBuiltinAsset } from "./browser-builtin-assets"
 import { getWasmRuntimeGeneration, loadWasmDefinition, unloadWasmPlugin } from "./wasm-loader"
 import {
@@ -96,12 +99,43 @@ function resolveRuntimeEntry(pluginPath: string, entry: string | undefined): str
   return resolvePluginPath(pluginPath, entry)
 }
 
+/**
+ * The entry for this runtime. A plugin whose screen code cannot be imported
+ * without a page gives a Host without one its own, through
+ * `runtimeCompatibility.headless.entrypoint`.
+ */
 function selectRuntimeEntry(manifest: PluginManifest): string | undefined {
   const platform = detectPlatform()
-  if (platform === "headless") return manifest.main
   const runtime = platform === "web" ? "browser" : platform
   const override = manifest.runtimeCompatibility?.[runtime]?.entrypoint
   return override && override !== "node" ? override : manifest.main
+}
+
+/**
+ * Whether a contribution's entry is the module that activates here. One that
+ * names `main` means that module on every runtime, also where the runtime's own
+ * entry replaces `main`.
+ */
+function isRunningEntry(manifest: PluginManifest, relativeEntry: string): boolean {
+  const entry = normalizePluginRelativePath(relativeEntry)
+  return [manifest.main, selectRuntimeEntry(manifest)].some(
+    (candidate) => candidate && normalizePluginRelativePath(candidate) === entry
+  )
+}
+
+/** The compiled, hash-pinned file behind one entry of a built-in. */
+function builtinEntryAsset(
+  asset: BrowserBuiltinAsset | undefined,
+  manifest: PluginManifest,
+  relativeEntry: string
+): BrowserBuiltinAsset {
+  const entry = normalizePluginRelativePath(relativeEntry)
+  if (asset && manifest.main && entry === normalizePluginRelativePath(manifest.main)) return asset
+  const sha256 = asset?.entryHashes?.[entry]
+  if (!asset?.resourcesUrl || !sha256) {
+    throw new Error(`Browser builtin entry has no verified artifact: ${manifest.id}/${entry}`)
+  }
+  return { ...asset, url: resolvePluginPath(asset.resourcesUrl, entry), sha256 }
 }
 
 function hasPermission(manifest: PluginManifest, permission: PluginPermission): boolean {
@@ -308,18 +342,10 @@ export class PluginLoader {
         ? getBrowserBuiltinRegistryEntry(manifest.id)
         : undefined
       if (builtinRegistryEntry?.asset) {
-        const code = await fetchAndVerifyBrowserBuiltinAsset(
-          builtinRegistryEntry.asset,
-          this.builtinAssetFetcher
-        )
-        await primeSharedModules([
-          ...builtinRegistryEntry.asset.sharedModules,
-          ...sharedModulesReferencedBy(code),
-        ])
-        const moduleExports = await this.evaluatePluginCode(
-          code,
-          builtinRegistryEntry.asset.url,
-          this.createPluginChunkLoader(manifest.id, pluginPath)
+        const moduleExports = await this.evaluateBuiltinEntry(
+          manifest.id,
+          pluginPath,
+          builtinEntryAsset(builtinRegistryEntry.asset, manifest, selectRuntimeEntry(manifest)!)
         )
         const definition = this.extractDefinition(moduleExports, manifest)
         this.loadedModules.set(manifest.id, {
@@ -640,6 +666,20 @@ export class PluginLoader {
     }
   }
 
+  private async evaluateBuiltinEntry(
+    pluginId: string,
+    pluginRoot: string,
+    asset: BrowserBuiltinAsset
+  ): Promise<unknown> {
+    const code = await fetchAndVerifyBrowserBuiltinAsset(asset, this.builtinAssetFetcher)
+    await primeSharedModules([...asset.sharedModules, ...sharedModulesReferencedBy(code)])
+    return this.evaluatePluginCode(
+      code,
+      asset.url,
+      this.createPluginChunkLoader(pluginId, pluginRoot)
+    )
+  }
+
   private async importInstalledEntry(
     pluginId: string,
     pluginRoot: string,
@@ -650,32 +690,24 @@ export class PluginLoader {
     // Re-importing that entry creates an unactivated generation under Node
     // and fetch/eval loaders. Dedicated secondary/library entries stay fresh.
     const loaded = this.loadedModules.get(pluginId)
-    const main = loaded?.definition.manifest && selectRuntimeEntry(loaded.definition.manifest)
-    if (main && normalizePluginRelativePath(relativeEntry) === normalizePluginRelativePath(main)) {
-      return loaded!.exports
+    if (loaded?.definition.manifest && isRunningEntry(loaded.definition.manifest, relativeEntry)) {
+      return loaded.exports
     }
     if (pluginRoot.startsWith("builtin://")) {
       const entry = normalizePluginRelativePath(relativeEntry)
       const builtin = getBrowserBuiltinRegistryEntry(pluginId)
       if (!builtin) throw new Error(`Unknown browser builtin plugin: ${pluginId}`)
-      if (builtin.manifest.main && entry === normalizePluginRelativePath(builtin.manifest.main)) {
+      if (isRunningEntry(builtin.manifest, entry)) {
         const restoredExports = this.loadedModules.get(pluginId)?.exports
         if (restoredExports) return restoredExports
         await this.loadFrontendModule(builtin.manifest, pluginRoot)
         return this.loadedModules.get(pluginId)!.exports
       }
-      const asset = builtin.asset
-      const hash = asset?.entryHashes?.[entry]
-      if (!asset?.resourcesUrl || !hash) {
-        throw new Error(`Browser builtin entry has no verified artifact: ${pluginId}/${entry}`)
-      }
-      const url = resolvePluginPath(asset.resourcesUrl, entry)
-      const code = await fetchAndVerifyBrowserBuiltinAsset(
-        { ...asset, url, sha256: hash },
-        this.builtinAssetFetcher
+      return this.evaluateBuiltinEntry(
+        pluginId,
+        pluginRoot,
+        builtinEntryAsset(builtin.asset, builtin.manifest, entry)
       )
-      await primeSharedModules([...asset.sharedModules, ...sharedModulesReferencedBy(code)])
-      return this.evaluatePluginCode(code, url, this.createPluginChunkLoader(pluginId, pluginRoot))
     }
     if (!isTauri()) {
       const loadChunk = this.createPluginChunkLoader(pluginId, pluginRoot)

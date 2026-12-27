@@ -34,6 +34,11 @@ it("reports shellSpawn only when the host advertised a managed backend", () => {
   expect(createCapabilitiesAPI({ shellSpawn: true }).shellSpawn).toBe(true)
 })
 
+it("reports persistentProcesses only when the host took the declarations over", () => {
+  expect(createCapabilitiesAPI().persistentProcesses).toBe(false)
+  expect(createCapabilitiesAPI({ persistentProcesses: true }).persistentProcesses).toBe(true)
+})
+
 it("exposes live enumerable getters so dynamic host transitions reflect immediately", () => {
   const caps = createCapabilitiesAPI()
   const desc = Object.getOwnPropertyDescriptor(caps, "secretsBackend")

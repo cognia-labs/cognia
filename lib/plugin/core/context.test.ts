@@ -2973,6 +2973,57 @@ describe("createPluginContext", () => {
       )
     })
 
+    it("reaches a port of the plugin's own process, and no other loopback address", async () => {
+      resetPermissionGuard()
+      getPermissionGuard().registerPlugin("test-plugin", ["network:fetch"])
+      mockIsTauri.mockReturnValue(true)
+      const mockInvoke = invoke as jest.MockedFunction<typeof invoke>
+      mockInvoke.mockResolvedValue(okEnvelope({ ok: true, status: 200, data: {} }))
+      const { noteProcessRecord, clearPersistentProcesses } = jest.requireActual<
+        typeof import("@/lib/plugin/persistent-processes/store")
+      >("@/lib/plugin/persistent-processes/store")
+      const { processRecord } = jest.requireActual<
+        typeof import("@/lib/plugin/persistent-processes/test-record")
+      >("@/lib/plugin/persistent-processes/test-record")
+      const context = createPluginContext(
+        createMockPlugin({
+          manifest: {
+            ...mockManifest,
+            networkAccess: {
+              processes: [{ process: "api", port: "http", methods: ["GET"], paths: ["/status"] }],
+            },
+          },
+        }),
+        mockManager
+      )
+      const ask = () => context.network.get("http://127.0.0.1:41001/status")
+      try {
+        await expect(ask()).rejects.toThrow()
+        noteProcessRecord(processRecord({ ownerId: "other-plugin", instanceId: "theirs" }))
+        await expect(ask()).rejects.toThrow()
+        noteProcessRecord(processRecord({ ownerId: "test-plugin" }))
+        await expect(ask()).resolves.toMatchObject({ status: 200 })
+        await expect(context.network.get("http://127.0.0.1:41001/admin")).rejects.toThrow()
+        await expect(context.network.get("http://127.0.0.1:41002/status")).rejects.toThrow()
+      } finally {
+        clearPersistentProcesses()
+      }
+    })
+
+    it("guards every method of persistentProcesses with its permission", () => {
+      resetPermissionGuard()
+      getPermissionGuard().registerPlugin("test-plugin", ["process:spawn"])
+      const { persistentProcesses } = createPluginContext(createMockPlugin(), mockManager)
+      // Its own keys, so that a method that is added cannot be left out here.
+      const methods = Object.keys(persistentProcesses) as Array<keyof typeof persistentProcesses>
+      expect(methods).toEqual(expect.arrayContaining(["start", "waitUntilReady", "write"]))
+      for (const method of methods) {
+        expect(() => (persistentProcesses[method] as (id: string) => unknown)("x")).toThrow(
+          PermissionError
+        )
+      }
+    })
+
     it("passes an explicit upload file-content policy to the native gateway", async () => {
       resetPermissionGuard()
       getPermissionGuard().registerPlugin("test-plugin", ["network:upload"])
@@ -4990,6 +5041,7 @@ describe("python host-call parity (ADR-0145)", () => {
         "logger",
         "nodeRuntime",
         "notifications",
+        "persistentProcesses",
         // ADR-0236: a python plugin declares its model-facing wording as Prompt
         // Center slots and resolves the user's edit of it, as plain data.
         "prompts",

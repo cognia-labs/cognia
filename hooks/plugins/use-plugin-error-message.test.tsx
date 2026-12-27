@@ -4,11 +4,6 @@
 
 import { renderHook } from "@testing-library/react"
 
-const isMirrored = jest.fn(() => false)
-jest.mock("@/lib/plugin/core/mirrored-client", () => ({
-  isMirroredPluginClient: () => isMirrored(),
-}))
-
 import { classifyPluginError, usePluginErrorMessage } from "./use-plugin-error-message"
 import { PairedHostPackageError } from "@/lib/plugin/lifecycle/paired-host-packages"
 import { PluginDataSnapshotDeclinedError } from "@/lib/plugin/dexie/migration-runner"
@@ -138,15 +133,12 @@ describe("classifyPluginError", () => {
 })
 
 describe("usePluginErrorMessage", () => {
-  it("sends a paired device to a new install, not to a switch the Host never reads", () => {
+  it("sends an untrusted plugin to the switch in its Permissions section", () => {
     const untrusted = new Error(
       'Cannot load plugin "a": it runs un-sandboxed JavaScript in the renderer and comes from …'
     )
     const { result } = renderHook(() => usePluginErrorMessage())
     expect(result.current(untrusted)).toMatch(/Permissions section/)
-    isMirrored.mockReturnValue(true)
-    expect(result.current(untrusted)).toMatch(/Install it again from this device/)
-    isMirrored.mockReturnValue(false)
   })
 
   it("renders the localized sentence for a known failure", () => {

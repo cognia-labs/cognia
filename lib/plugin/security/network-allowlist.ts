@@ -19,6 +19,10 @@
  *   - otherwise the host must equal, or be a subdomain of, an entry
  */
 
+import type {
+  PersistentProcessState,
+  PluginProcessAccessRule,
+} from "@cognia/plugin-contract/types/plugin/plugin-persistent-process"
 import { evaluateFetchTarget } from "@cognia/network-guard"
 
 /** Host security posture (see `pluginSecurityPosture` setting). */
@@ -30,6 +34,8 @@ export interface NetworkAllowlist {
   reasoning?: string
   rules?: NetworkAccessRule[]
   literalCredentials?: "observe" | "inspect"
+  /** Ports of the plugin's own persistent processes ({@link reachesOwnProcess}). */
+  processes?: PluginProcessAccessRule[]
 }
 
 export type NetworkHttpMethod = "GET" | "POST" | "PUT" | "DELETE" | "PATCH" | "HEAD" | "OPTIONS"
@@ -559,6 +565,54 @@ export function evaluateNetworkRequest(
   return rule
     ? { allowed: true, reason: "host-match", rule }
     : { allowed: false, reason: "port-denied" }
+}
+
+/** What {@link reachesOwnProcess} needs to know about a persistent process. */
+export interface ReachableProcess {
+  declarationId: string
+  state: PersistentProcessState
+  ports: Readonly<Record<string, number>>
+}
+
+/**
+ * Whether the request goes to a port that the Host assigned to one of the
+ * plugin's own persistent processes, and `networkAccess.processes` admits it
+ * (ADR-0277). `processes` holds only the plugin's own instances.
+ *
+ * This is the one way to a loopback address, which every other rule refuses. It
+ * covers exactly `http://127.0.0.1`, because the process was only shown to own
+ * the port there, and only while it is up: before that, another program may be
+ * listening. Mirrors `request_allowed` in
+ * `crates/cognia-plugin-runtime/src/persistent_processes.rs`; both sides run
+ * `protocol/persistent-process-fixtures.json`.
+ */
+export function reachesOwnProcess(
+  url: string,
+  method: string,
+  networkAccess: Pick<NetworkAllowlist, "processes"> | undefined,
+  processes: readonly ReachableProcess[]
+): boolean {
+  const rules = networkAccess?.processes
+  if (!rules?.length || processes.length === 0) return false
+  let target: URL
+  try {
+    target = new URL(url)
+  } catch {
+    return false
+  }
+  if (target.protocol !== "http:" || target.hostname !== "127.0.0.1") return false
+  const port = target.port ? Number(target.port) : 80
+  return rules.some(
+    (rule) =>
+      rule.methods.some((candidate) => candidate.toUpperCase() === method.toUpperCase()) &&
+      rule.paths.some((pattern) => wildcardPathMatches(target.pathname, pattern)) &&
+      processes.some(
+        (process) =>
+          process.declarationId === rule.process &&
+          (process.state === "ready" || process.state === "unhealthy") &&
+          process.ports[rule.port] === port
+      )
+  )
 }
 
 /** Thrown by {@link assertEgressAllowed} when an egress target is not allowed. */

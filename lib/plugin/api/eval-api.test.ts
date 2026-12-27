@@ -208,3 +208,22 @@ it("accepts a pinned version and an explicit judge override", async () => {
     })
   )
 })
+
+it("runs the target and the judge on the providers a plugin names", async () => {
+  await createEvalAPI().runDataset({
+    datasetId: "d",
+    model: "gpt-4o",
+    provider: "relay",
+    judgeModel: "judge-2",
+    judgeProvider: "anthropic",
+  })
+  expect((await import("@/lib/ai/eval/service")).runEvalService).toHaveBeenCalledWith(
+    expect.objectContaining({
+      judgeModel: "judge-2",
+      judgeProvider: "anthropic",
+      config: expect.objectContaining({
+        targets: [expect.objectContaining({ model: "gpt-4o", providerId: "relay" })],
+      }),
+    })
+  )
+})

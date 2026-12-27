@@ -25,6 +25,7 @@ import {
   bindPersonalOperationOrigin,
   personalOperationScope,
 } from "@/lib/execution/personal-operation"
+import { getExecutionBroker } from "@/lib/execution/broker"
 import { withPluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 import type {
   PluginToolExecRequest,
@@ -475,7 +476,9 @@ export async function handlePluginToolExec(
   hostDeps: PluginToolExecHostDeps = {}
 ): Promise<PluginToolExecResponse> {
   try {
-    return await runPluginToolExec(request, hostDeps)
+    return await getExecutionBroker().waitFor(request.sessionId, () =>
+      runPluginToolExec(request, hostDeps)
+    )
   } finally {
     // ADR-0239: an outbound call's authorization covers what it delivers
     // while it runs, and ends when it returns.

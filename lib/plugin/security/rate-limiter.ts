@@ -77,6 +77,9 @@ export const DEFAULT_RATE_LIMITS: Record<string, RateLimitConfig> = {
   "fs:delete": { capacity: 30, refillPerSecond: 0.5 },
   "shell:execute": { capacity: 10, refillPerSecond: 0.2 },
   "process:spawn": { capacity: 5, refillPerSecond: 0.1 },
+  // Starting again is how a plugin finds a process that runs already, so this
+  // only stops a loop. New processes are limited by their number per plugin.
+  "process:persistent": { capacity: 20, refillPerSecond: 0.5 },
   // One read of a discovery source can take several calls, one per page or
   // per repository.
   "endpoint:program": { capacity: 60, refillPerSecond: 1 },

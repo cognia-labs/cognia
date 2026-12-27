@@ -61,6 +61,12 @@ describe("evaluatePluginEnableGate", () => {
     )
   })
 
+  it("inherits the reason on a Host without a screen by the rule that blocks it", () => {
+    const gate = evaluatePluginEnableGate({ ...desktopOnly, type: "frontend" }, "headless")
+    expect(gate.blocked).toBe(true)
+    expect(gate.authorReason).toBe("Needs the native shell")
+  })
+
   it("never blocks on the desktop profile", () => {
     expect(evaluatePluginEnableGate(desktopOnly, "tauri").blocked).toBe(false)
   })

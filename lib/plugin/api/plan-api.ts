@@ -24,6 +24,7 @@ import { getSession } from "@/lib/db/sessions"
 import { getSettings } from "@/lib/db/settings"
 import { buildRendererLlmClient } from "@/lib/ai/renderer-llm-client"
 import { useSettingsStore } from "@/stores/settings/settings-store"
+import { pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 import { createGuardedAPI } from "@/lib/plugin/security/permission-guard"
 import type { PluginPlanAPI } from "@cognia/plugin-contract/lib/plugin/api/plan-api"
 export type { PluginPlanAPI } from "@cognia/plugin-contract/lib/plugin/api/plan-api"
@@ -64,8 +65,12 @@ export function createPlanAPI(pluginId: string): PluginPlanAPI {
       return started ? { strategy: started.strategy, status: started.status } : null
     },
     run: async (planId) => {
+      const callerRunId = pluginExecutionContext(pluginId)?.executionRunId
       const client = await buildPlanRepairClient(await getPlan(planId), "plugin-plan-repair")
-      return runtime.runPlan(planId, { ...(client ? { client } : {}) })
+      return runtime.runPlan(planId, {
+        ...(client ? { client } : {}),
+        ...(callerRunId ? { callerRunId } : {}),
+      })
     },
     pause: (planId) => runtime.pausePlan(planId),
     resume: (planId) => runtime.resumePlan(planId),

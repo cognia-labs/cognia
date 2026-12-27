@@ -345,7 +345,7 @@ it("preserves Host-only no-run producer fences through the completion authority"
 })
 
 it("a plugin session owns a child row and leaves the invoking chat caps unchanged", async () => {
-  const owner = await startToolExecutionRun(undefined, {
+  const owner = await startToolExecutionRun("chat", {
     localAuthorization: LOCAL_PERSON_RUN,
     authority: { schemaVersion: 1, permissionMode: "plan", tools: { deny: ["Bash"] } },
   })

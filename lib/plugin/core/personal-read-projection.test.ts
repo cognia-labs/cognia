@@ -26,6 +26,7 @@ it("P1 session reads and subscriptions withhold real marked rows with no persona
     {
       id: "secret",
       sessionId: "p1",
+      createdAt: 1,
       role: "assistant",
       parts: [{ type: "text", text: "private transcript" }],
       metadata: { personalMarkVersion: 1, toolResult: "private attachment" },
@@ -33,6 +34,7 @@ it("P1 session reads and subscriptions withhold real marked rows with no persona
     {
       id: "clean",
       sessionId: "p1-clean",
+      createdAt: 1,
       role: "user",
       parts: [{ type: "text", text: "public text" }],
       metadata: { personalMarkVersion: 1 },

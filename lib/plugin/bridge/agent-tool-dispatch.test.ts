@@ -12,6 +12,7 @@ jest.mock("@/lib/execution/personal-sink", () => ({
  */
 
 import { __resetPluginTelemetryForTesting } from "@/lib/plugin/telemetry/recorder"
+import { getExecutionBroker } from "@/lib/execution/broker"
 import { hostCommandExecution } from "@/lib/plugin/core/invocation-identity"
 import { MODULE_TOOLS } from "@/lib/modules/generated/tools"
 import type { ModuleToolFamily, ModuleToolsEntry } from "@/lib/modules/manifest-types"
@@ -271,6 +272,29 @@ afterEach(async () => {
 })
 
 describe("handlePluginToolExec", () => {
+  it("lends the calling turn's place in a full provider lane while the tool runs", async () => {
+    const broker = getExecutionBroker()
+    const lane = { label: "leg", providerId: "p", providerLimit: 1 }
+    const chat = await broker.acquire({ kind: "chat", sessionId: "session-1", ...lane })
+    __setPluginToolResolverForTesting({
+      getTool: () => ({
+        pluginId: "some-plugin",
+        execute: async () => {
+          const child = await broker.acquire({
+            kind: "subagent",
+            sessionId: "child",
+            calledFrom: "session-1",
+            ...lane,
+          })
+          child.release("ok")
+          return "done"
+        },
+      }),
+    })
+    expect(await handlePluginToolExec(makeRequest({}))).toMatchObject({ result: "done" })
+    chat.release("ok")
+  })
+
   it("refuses an out-of-scope operation before a registry tool can claim it", async () => {
     const { remoteWorkflowSession } = await import("@/lib/task-workspace/remote-workflow")
     jest.mocked(remoteWorkflowSession).mockReturnValueOnce({

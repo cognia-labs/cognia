@@ -20,7 +20,8 @@ export type { PluginCapabilitiesAPI } from "@cognia/plugin-contract/lib/plugin/a
 
 export function createCapabilitiesAPI({
   shellSpawn = false,
-}: { shellSpawn?: boolean } = {}): PluginCapabilitiesAPI {
+  persistentProcesses = false,
+}: { shellSpawn?: boolean; persistentProcesses?: boolean } = {}): PluginCapabilitiesAPI {
   // Use live enumerable getters so dynamic remote/companion host transitions
   // reflect immediately on `ctx.capabilities.secretsBackend` / `tauri` /
   // `platform` while keeping object spread and destructuring fully compatible.
@@ -29,6 +30,7 @@ export function createCapabilitiesAPI({
       return isTauri()
     },
     shellSpawn,
+    persistentProcesses,
     get mobile() {
       return detectNativePlatform() === "mobile"
     },

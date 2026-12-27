@@ -1,6 +1,7 @@
 import type {
   ExtensionCompatibilityDiagnostic,
   PluginManifest,
+  PluginRuntimeCompatibilityTarget,
   PluginRuntimeProfile,
 } from "@cognia/plugin-contract/types/plugin/index"
 import {
@@ -76,26 +77,40 @@ export function collectPluginRuntimeProfileDiagnostics(
   return [...declared, ...derived]
 }
 
+/**
+ * What the manifest says about one profile, and the profile it was read from
+ * when the manifest leaves that one out. A phone runs what a browser runs. A
+ * Host without a screen runs what the desktop's Node side or a browser runs,
+ * whichever the plugin is built for.
+ *
+ * The one place that decides this. The manager asks once, before a plugin
+ * loads; whatever it lets start may then run in full, and the parts that need a
+ * screen are skipped (`SCREEN_ONLY_CALLS`, `needsScreen`), not judged again.
+ */
+export function declaredRuntimeCompatibility(
+  manifest: PluginManifest,
+  runtimeProfile: PluginRuntimeProfile
+): { compatibility?: PluginRuntimeCompatibilityTarget; inheritedFrom?: "browser" | "tauri" } {
+  const declared = manifest.runtimeCompatibility
+  const own = declared?.[runtimeProfile]
+  if (own) return { compatibility: own }
+  if (runtimeProfile === "mobile")
+    return { compatibility: declared?.browser, inheritedFrom: "browser" }
+  if (runtimeProfile !== "headless") return {}
+  const nativeOrNodeTarget =
+    manifest.type !== "frontend" ||
+    Boolean(manifest.engines?.node || declared?.tauri?.entrypoint === "node")
+  const inheritedFrom = nativeOrNodeTarget ? "tauri" : "browser"
+  return { compatibility: declared?.[inheritedFrom], inheritedFrom }
+}
+
 function collectDeclaredDiagnostics(
   manifest: PluginManifest,
   runtimeProfile: PluginRuntimeProfile
 ): ExtensionCompatibilityDiagnostic[] {
-  const compatibilityMap = manifest.runtimeCompatibility
-  let compatibility = compatibilityMap?.[runtimeProfile]
-  let fallbackSurface: "browser" | "tauri" | undefined
+  const { compatibility, inheritedFrom } = declaredRuntimeCompatibility(manifest, runtimeProfile)
 
-  if (!compatibility && runtimeProfile === "mobile") {
-    fallbackSurface = "browser"
-    compatibility = compatibilityMap?.browser
-  } else if (!compatibility && runtimeProfile === "headless") {
-    const nativeOrNodeTarget =
-      manifest.type !== "frontend" ||
-      Boolean(manifest.engines?.node || compatibilityMap?.tauri?.entrypoint === "node")
-    fallbackSurface = nativeOrNodeTarget ? "tauri" : "browser"
-    compatibility = compatibilityMap?.[fallbackSurface]
-  }
-
-  const fallbackNote = fallbackSurface ? ` (inherited from ${fallbackSurface} compatibility)` : ""
+  const fallbackNote = inheritedFrom ? ` (inherited from ${inheritedFrom} compatibility)` : ""
   if (!compatibility) {
     if (runtimeProfile === "tauri") return []
     return [

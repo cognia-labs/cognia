@@ -1,7 +1,7 @@
 /**
  * Covers the default dependency wiring of executeCliTool (no test
  * override): guard + broker + detect-cli + policy + Tauri invoke + Dexie
- * audit + workspace-root lookup all resolve through their real module
+ * audit + invocation-root lookup all resolve through their real module
  * seams (mocked here at the module boundary).
  */
 
@@ -51,19 +51,7 @@ jest.mock("@/lib/db/schema", () => ({
   getDb: () => ({ automationAuditLog: { add: auditAddMock } }),
 }))
 
-jest.mock("@/stores/project/project-store", () => ({
-  useProjectStore: {
-    getState: () => ({
-      activeProjectId: "p1",
-      projects: [{ id: "p1", roots: [{ path: "C:/work/repo", isPrimary: true }] }],
-    }),
-  },
-}))
-
-jest.mock("@/lib/workspace/roots", () => ({
-  primaryRootOf: (project: { roots?: Array<{ path: string }> }) => project.roots?.[0],
-}))
-
+import { openInvocationRoot } from "@/lib/plugin/core/invocation-root"
 import { executeCliTool } from "./execute-cli-tool"
 import type { PluginCliToolDef } from "@cognia/plugin-contract/types/plugin/index"
 
@@ -77,13 +65,19 @@ const TOOL: PluginCliToolDef = {
 }
 
 describe("executeCliTool default deps", () => {
-  it("wires guard, detect, invoke, audit, and the workspace root", async () => {
+  it("wires guard, detect, invoke, audit, and the invocation root", async () => {
+    const close = openInvocationRoot("call-1", async () => "C:/work/repo")
     const result = await executeCliTool(
       "ripgrep-tools",
       TOOL,
       { pattern: "x" },
-      { pluginPath: "C:/plugins/rg", requiresBinaries: [{ name: "rg" }] }
+      {
+        pluginPath: "C:/plugins/rg",
+        requiresBinaries: [{ name: "rg" }],
+        invocationId: "call-1",
+      }
     )
+    close()
     expect(result.output).toBe("found")
     expect(checkWithConsentMock).toHaveBeenCalledWith(
       "ripgrep-tools",
@@ -97,7 +91,7 @@ describe("executeCliTool default deps", () => {
       expect.objectContaining({
         request: expect.objectContaining({
           program: "C:/bin/rg.exe",
-          // cwd policy "workspace" resolved through the project store seam.
+          // cwd policy "workspace" resolved from the running invocation.
           cwd: "C:/work/repo",
         }),
       })

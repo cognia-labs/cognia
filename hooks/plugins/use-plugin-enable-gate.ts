@@ -20,7 +20,10 @@
 import { useSyncExternalStore } from "react"
 import { useTranslations } from "next-intl"
 
-import { collectPluginRuntimeProfileDiagnostics } from "@/lib/plugin/core/runtime-compatibility"
+import {
+  collectPluginRuntimeProfileDiagnostics,
+  declaredRuntimeCompatibility,
+} from "@/lib/plugin/core/runtime-compatibility"
 import { pairedHostRuntimeProfile } from "@/lib/plugin/lifecycle/paired-host-packages"
 import { isMirroredPluginClient } from "@/lib/plugin/core/set-plugin-enabled-for-host"
 import type {
@@ -61,17 +64,8 @@ export interface PluginEnableGateEvaluation {
 }
 
 function readAuthorReason(manifest: PluginManifest, profile: PluginRuntimeProfile): string | null {
-  const map = manifest.runtimeCompatibility as
-    Partial<Record<PluginRuntimeProfile, { reason?: unknown }>> | undefined
-  const own = map?.[profile]?.reason
-  if (typeof own === "string" && own.trim()) return own.trim()
-  // Mobile inherits browser compatibility when it declares none of its own —
-  // the same fallback the collector applies.
-  if (profile === "mobile" && !map?.mobile) {
-    const inherited = map?.browser?.reason
-    if (typeof inherited === "string" && inherited.trim()) return inherited.trim()
-  }
-  return null
+  const reason: unknown = declaredRuntimeCompatibility(manifest, profile).compatibility?.reason
+  return typeof reason === "string" && reason.trim() ? reason.trim() : null
 }
 
 /** Pure half of the gate — exported for non-React callers and tests. */

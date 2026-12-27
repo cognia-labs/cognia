@@ -14,8 +14,44 @@ import {
   normalizeAllowlistDomain,
   PluginEgressError,
   PluginNetworkPolicyError,
+  reachesOwnProcess,
   type NetworkAllowlist,
+  type ReachableProcess,
 } from "./network-allowlist"
+import fixtures from "../../../protocol/persistent-process-fixtures.json"
+
+// The desktop Host runs the same cases in `persistent_processes.rs`.
+describe("reachesOwnProcess", () => {
+  const { rules, processes, requests } = fixtures.access
+  const access = { processes: rules } as NetworkAllowlist
+  const running = processes as unknown as ReachableProcess[]
+
+  it.each(requests.map((request) => [request.method, request.url, request.allowed] as const))(
+    "%s %s: %s",
+    (method, url, allowed) => {
+      expect(reachesOwnProcess(url, method, access, running)).toBe(allowed)
+      // No other rule opens a loopback address, so this is the only way there.
+      expect(evaluateNetworkRequest(url, "GET", { ...access, allowedDomains: ["*"] }).allowed).toBe(
+        url.includes("example.com")
+      )
+    }
+  )
+
+  it("admits nothing without a rule or without a process", () => {
+    const { method, url } = requests[0]
+    expect(reachesOwnProcess(url, method, undefined, running)).toBe(false)
+    expect(reachesOwnProcess(url, method, access, [])).toBe(false)
+    expect(reachesOwnProcess("not a url", method, access, running)).toBe(false)
+  })
+
+  it("survives the person's edits and the strict posture, which are about other hosts", () => {
+    const edited = applyNetworkAllowlistOverrides(
+      { ...access, allowedDomains: ["*", "a.example"] },
+      { added: [], removed: ["a.example"] }
+    )
+    expect(applySecurityPostureToNetworkAccess(edited, "strict")?.processes).toBe(access.processes)
+  })
+})
 
 describe("hasNetworkAccessWidened", () => {
   const scoped: NetworkAllowlist = {

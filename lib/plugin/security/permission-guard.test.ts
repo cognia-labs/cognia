@@ -943,6 +943,29 @@ describe("standing decisions (A12)", () => {
       createPermissionGuard({ confirmDangerousByDefault: false }).getDefaultTier("shell:execute")
     ).toBe("silent")
   })
+
+  it("leave the question to a permission that asks on its own", () => {
+    const guard = createPermissionGuard()
+    guard.registerPlugin("p", ["process:persistent", "process:spawn"])
+    // Still shown as dangerous before the install.
+    expect(DANGEROUS_PERMISSIONS).toContain("process:persistent")
+    expect(guard.getDefaultTier("process:persistent")).toBe("silent")
+    expect(guard.getTier("p", "process:persistent")).toBe("silent")
+    expect(guard.getTier("p", "process:spawn")).toBe("confirm")
+    guard.setTier("p", "process:persistent", "confirm")
+    expect(guard.getTier("p", "process:persistent")).toBe("confirm")
+  })
+
+  it("log a call that its own dialog refused as refused", () => {
+    const guard = createPermissionGuard()
+    guard.registerPlugin("p", ["process:persistent"])
+    guard.recordRefusal("p", "process:persistent", "start api refused: approval_declined")
+    expect(guard.getAuditLog({ pluginId: "p" }).at(-1)).toMatchObject({
+      allowed: false,
+      action: "deny",
+      context: "start api refused: approval_declined",
+    })
+  })
 })
 
 describe("strict security posture", () => {
