@@ -10,12 +10,13 @@ export default defineHostModule({
   kind: "module",
   stage: "stable",
   acceptance: { realSmoke: "pending" },
-  // The published-app portal route and the app, conversation and stats data
-  // files only workflow reads.
+  // The published-app portal route and the app, conversation, invocation and
+  // stats data files only workflow reads.
   owns: [
     "app/(app)/portal/",
     "lib/db/workflow-apps.ts",
     "lib/db/workflow-conversations.ts",
+    "lib/db/workflow-invocations.ts",
     "lib/db/workflow-stats.ts",
   ],
   // What the engine, the editor and the built-in node families build on (G4
@@ -137,6 +138,8 @@ export default defineHostModule({
     // "Use" on a plugin's template; without it the template library opens.
     "workflow-from-template?",
   ],
+  // What an open editor holds and has not saved (`./editor/unsaved-edits.ts`).
+  tables: ["workflowUnsavedEdits"],
   // The companion pulls of the definitions and folders a paired client mirrors,
   // which hold back a row the client's queued Host write has not landed for yet.
   syncHandlers: {
