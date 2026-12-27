@@ -1,0 +1,40 @@
+# Copy the directory beside tenant-template, set the namespace and replace the
+# example origins. Supply collabOrgId, collabUrl, logtoIssuer and logtoAudience.
+# Provision cognia-secrets (COGNIA_MASTER_KEY, SHARE_UPLOAD_SECRET,
+# COGNIA_HOST_PUBLIC_KEY, COGNIA_COLLAB_SERVICE_CREDENTIAL), backup Secrets
+# and explicit authority/backup egress destinations before applying.
+#
+# For isolated Kubernetes execution render the runners/ overlay INSTEAD.
+# Never set a namespace on that outer overlay: it spans both planes.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: cognia-tenant-change-me
+resources:
+  - ../../base
+  - namespace.yaml
+configMapGenerator:
+  - name: cognia-config
+    literals:
+      - deploymentMode=multi-tenant
+      - execution=disabled
+      - runnerExplicitSpecOnly=true
+      - publicUrl=https://cognia-change-me.example.com
+      - signalingUrl=ws://signaling:7892/signaling
+      - publicSignalingUrl=wss://cognia-change-me.example.com/signaling
+      - workspaceRootsDir=/workspace-roots
+      - personBrainsMax=8
+      - personWorkspaceMaxBytes=5368709120
+      - sandboxCpuMillis=8000
+      - sandboxMemoryMib=16384
+      - sandboxMaxSessions=16
+      - sandboxStorageMib=40960
+      # - collabOrgId=org_CHANGE_ME
+      # - collabUrl=https://collab.example.com
+      # - logtoIssuer=https://logto.example.com/oidc
+      # - logtoAudience=https://cognia-change-me.example.com/api
+      # - logtoRequiredScopes=brain:rpc
+generatorOptions:
+  disableNameSuffixHash: true
+patches:
+  - path: server.yaml
+  - path: control-network.yaml

@@ -306,9 +306,8 @@ spec:
                   optional: true
             # ── k8s exec backend (ADR-0059 R13, runner Pods) — inert unless
             # the tenant overlay sets execBackend=kubernetes and applies the
-            # runners patch (workspaces PVC + mount). Downward API pins
-            # runner pods to this pod's namespace/node so an RWO workspaces
-            # PVC can be shared.
+            # isolated runners overlay. Execution uses an independent PVC
+            # and its own scheduling constraints.
             - name: COGNIA_EXEC_BACKEND
               valueFrom:
                 configMapKeyRef:
@@ -362,16 +361,6 @@ spec:
                   name: cognia-config
                   key: runnerNamespace
                   optional: true
-            - name: COGNIA_RUNNER_NODE_NAME
-              valueFrom:
-                fieldRef:
-                  fieldPath: spec.nodeName
-            # Single-user fallback only; disabled automatically in multi-tenant
-            # mode (ADR-0272 F13) so control-plane pod specs/secrets are never read.
-            - name: COGNIA_SERVER_POD_NAME
-              valueFrom:
-                fieldRef:
-                  fieldPath: metadata.name
             # ADR-0085 shared browser — default-off, and still requires the
             # user's experiment toggle before capability advertisement.
             - name: COGNIA_REMOTE_BROWSER_ENABLED

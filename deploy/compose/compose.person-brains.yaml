@@ -1,0 +1,13 @@
+# Add to the organization deployment only after delegating a private cgroup v2
+# subtree to the Host. It must be inside this container's cgroup namespace,
+# allow the Host uid to migrate its own children, and support cpu/memory/pids.
+# Never pass the host cgroup root. The Host checks the filesystem and every
+# worker limit, and refuses startup when the delegation is not usable.
+services:
+  cognia-server:
+    volumes:
+      - type: bind
+        source: ${COGNIA_PERSON_CGROUP_HOST_DIR:?set the delegated worker subtree}
+        target: /run/cognia-person-cgroups
+        bind:
+          create_host_path: false

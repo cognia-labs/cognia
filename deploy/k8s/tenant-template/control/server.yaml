@@ -1,0 +1,73 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: cognia-server
+spec:
+  template:
+    spec:
+      containers:
+        - name: cognia-server
+          env:
+            - name: COGNIA_ORG_DEPLOYMENT_PROFILE
+              value: "true"
+            - name: COGNIA_DEPLOYMENT_ID
+              valueFrom:
+                fieldRef: { fieldPath: metadata.namespace }
+            - name: COGNIA_HOST_PUBLIC_KEY
+              valueFrom:
+                secretKeyRef: { name: cognia-secrets, key: COGNIA_HOST_PUBLIC_KEY }
+            - name: COGNIA_DEPLOYMENT_MODE
+              valueFrom:
+                configMapKeyRef: { name: cognia-config, key: deploymentMode, optional: false }
+            - name: COGNIA_EXECUTION
+              valueFrom:
+                configMapKeyRef: { name: cognia-config, key: execution, optional: false }
+            - name: COGNIA_COLLAB_SERVICE_CREDENTIAL
+              valueFrom:
+                secretKeyRef:
+                  { name: cognia-secrets, key: COGNIA_COLLAB_SERVICE_CREDENTIAL, optional: false }
+            - name: COGNIA_COLLAB_ORG_ID
+              valueFrom:
+                configMapKeyRef: { name: cognia-config, key: collabOrgId, optional: false }
+            - name: COGNIA_COLLAB_URL
+              valueFrom:
+                configMapKeyRef: { name: cognia-config, key: collabUrl, optional: false }
+            - name: COGNIA_LOGTO_ISSUER
+              valueFrom:
+                configMapKeyRef: { name: cognia-config, key: logtoIssuer, optional: false }
+            - name: COGNIA_LOGTO_AUDIENCE
+              valueFrom:
+                configMapKeyRef: { name: cognia-config, key: logtoAudience, optional: false }
+            - name: COGNIA_WORKSPACE_RUNTIME_URL_TEMPLATE
+              value: http://workspace-runtime-{workspaceId}:27910
+            - name: COGNIA_PERSON_CGROUP_ROOT
+              value: /run/cognia-person-cgroups
+            - name: COGNIA_WORKSPACES_DIR
+              value: /workspaces
+            - name: COGNIA_PRIVATE_VOLUMES_DIR
+              value: /private-volumes
+          volumeMounts:
+            - name: host-workspaces
+              mountPath: /workspaces
+            - name: workspace-roots
+              mountPath: /workspace-roots
+            - name: private-volumes
+              mountPath: /private-volumes
+  # StatefulSet volumeClaimTemplates is replaced as a whole. Keep data.
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 10Gi } }
+    - metadata: { name: host-workspaces }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 20Gi } }
+    - metadata: { name: workspace-roots }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 20Gi } }
+    - metadata: { name: private-volumes }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 40Gi } }

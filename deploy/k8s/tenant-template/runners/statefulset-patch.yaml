@@ -1,7 +1,3 @@
-# Enables the k8s exec backend on cognia-server (ADR-0059 R13): mounts the
-# shared workspaces PVC and tells the backend where the workspace root lives.
-# COGNIA_EXEC_BACKEND / COGNIA_RUNNER_IMAGE / COGNIA_WORKSPACES_VOLUME come
-# from the cognia-config ConfigMap (see the tenant kustomization.yaml).
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -12,12 +8,32 @@ spec:
       containers:
         - name: cognia-server
           env:
-            - name: COGNIA_WORKSPACES_DIR
-              value: /workspaces
+            - name: COGNIA_ORG_WORKSPACE_EXECUTION_ENABLED
+              value: "false"
+            - name: COGNIA_KUBE_PROVISIONING_REQUESTS_DIR
+              value: /run/cognia/requests
+            - name: COGNIA_ISOLATION_PROOFS_DIR
+              value: /run/cognia/proofs
           volumeMounts:
-            - name: workspaces
-              mountPath: /workspaces
+            - name: provisioning-requests
+              mountPath: /run/cognia/requests
+            - name: baseline
+              mountPath: /etc/cognia
+              readOnly: true
+            - name: proofs
+              mountPath: /run/cognia/proofs
+              readOnly: true
       volumes:
-        - name: workspaces
-          persistentVolumeClaim:
-            claimName: cognia-workspaces
+        - name: provisioning-requests
+          emptyDir:
+            medium: Memory
+            sizeLimit: 4Mi
+        - name: baseline
+          configMap:
+            name: cognia-environment-baseline
+            items:
+              - key: environment-baseline.json
+                path: environment-baseline.json
+        - name: proofs
+          secret:
+            secretName: cognia-isolation-proofs

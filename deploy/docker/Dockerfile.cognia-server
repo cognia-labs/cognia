@@ -390,8 +390,8 @@ RUN apt-get update \
 # execution root there.
 RUN groupadd --system --gid 10001 cognia \
     && useradd --system --uid 10001 --gid cognia --home-dir /data --shell /usr/sbin/nologin cognia \
-    && mkdir -p /data /data/workspaces /data/pi-home/.pi/agent /workspaces/default \
-    && chown -R cognia:cognia /data /workspaces
+    && mkdir -p /data /data/workspaces /data/pi-home/.pi/agent /workspaces/default /workspace-roots /private-volumes \
+    && chown -R cognia:cognia /data /workspaces /workspace-roots /private-volumes
 
 COPY --from=builder /work/target/release/cognia-server /usr/local/bin/cognia-server
 COPY --from=builder /work/target/release/cognia /usr/local/bin/cognia

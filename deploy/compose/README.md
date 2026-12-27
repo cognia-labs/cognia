@@ -280,13 +280,10 @@ use `--apply` only to repair the reported standing in batches.
 
 ## Multiple instances on one host
 
-Every instance is one directory with its own `.env`, and **`COGNIA_INSTANCE`**
-is the single knob that keeps instances apart. It names the compose project
-(so volumes, networks and container names get their own prefix), the T2
-`<instance>_workspaces` volume, and the runner ownership label the server
-stamps on the agent containers it creates (`COGNIA_DEPLOYMENT_ID`). Host
-ports are all overridable; container ports never change, so the Caddyfile,
-healthchecks and the smoke script stay as they are.
+Keep a separate `.env` per instance. `COGNIA_INSTANCE` sets the default
+Compose project. The **effective project name**, including a `-p` override,
+scopes volumes, networks, container names, the Docker proxy and the runner
+ownership label (`COGNIA_DEPLOYMENT_ID`). Remap published ports per instance.
 
 ```bash
 # second instance, published beside the first
@@ -303,12 +300,9 @@ docker compose --env-file ~/cognia-beta/.env --profile server up -d --wait
 
 Rules that follow from how the pieces are scoped:
 
-- **Do not rely on `docker compose -p <name>` alone.** It renames the
-  project but not the T2 workspaces volume or the ownership label, so two
-  instances would share agent workspaces and reap each other's runners.
-  `COGNIA_INSTANCE` is what both derive from. `.env` is read from the
-  directory the compose file lives in, so pass `--env-file` for any instance
-  that is not the default one.
+- The organization overlay requires `COGNIA_INSTANCE` to match the effective
+  project. Use `--env-file` for a separate instance and a unique project on
+  each daemon. Never reuse one project for a second Host.
 - **`COGNIA_BIND_ADDRESS=127.0.0.1`** keeps a secondary instance off the
   public interface when your own proxy fronts it.
 - **`COGNIA_TRUSTED_PROXIES`** (default `caddy`) names the reverse proxies
@@ -320,7 +314,7 @@ Rules that follow from how the pieces are scoped:
   Docker network: direct clients of the published port reach the server from
   that network too.
 - **Shared Docker daemon (T2).** Every runner container carries
-  `cognia.deployment=<COGNIA_INSTANCE>`. The boot-time orphan sweep removes
+  `cognia.deployment=<effective-project>`. The boot-time orphan sweep removes
   only containers with the same value, so instance A restarting never
   touches instance B's live agents. Containers created by a build that
   predates the label are left alone and logged at debug level; remove them by
@@ -601,7 +595,7 @@ providers file. A person's start waits at most 10 minutes.
 
 ### Experimental shared browser
 
-The `remote-browser` profile adds a persistent `workspace-runtime-default`
+For single-user T2, the `remote-browser` profile adds a persistent `workspace-runtime-default`
 container for the `default` workspace. It runs both external-agent children
 and Playwright Chromium behind a private, secret-authenticated protocol; no
 runtime, Playwright, or CDP port is published to the host. The runtime mounts
@@ -1837,6 +1831,209 @@ receipts and operation documents, then destroys the key and metadata; rejoining
 creates a new data generation. Operation reads check the device's current verified
 person and organization standing before reading a partitioned receipt. Legacy
 single-user and non-partitioned receipt keys, storage schema and wire stay unchanged.
+
+## Organization Host and person workers
+
+Layer `compose.org-multi-tenant.yaml` last over the base, T2 and runtime
+environment files as shown in its header. Provide a stable
+`COGNIA_HOST_PUBLIC_KEY`, the single-organization collab credential, org ID,
+collab URL, OIDC issuer and audience. Set `COGNIA_DEPLOYMENT_MODE=multi-tenant`
+also for optional overlays and `COGNIA_WORKSPACE_ROOTS_DIR=/workspace-roots`.
+Execution and feature flags start disabled. Mount operator-issued, root-owned
+proofs read-only from `COGNIA_ISOLATION_PROOFS_DIR` (default `./secrets/proofs`).
+Use fresh dedicated persistent volumes supporting advisory locks. Before an
+upgrade or restore, stop the old Host, back up all volumes together, verify
+tenant, public key and deployment ownership, and migrate populated legacy
+trees through an audited restore. Never discard ownership markers to bypass a
+refusal.
+
+### Authority, capacity and proof requirements
+
+Run the collaboration server with its PostgreSQL store and migrations through
+`0034_execution_workspace.sql`. The in-memory store cannot issue execution
+permits. Supply `COLLAB_MULTI_TENANT_HOST_CREDENTIALS` as an array of objects
+with `credentialSha256`, `orgId`, `hostId`, `allowedVerbs`, `expiresAtMs` and
+`revoked`. The digest identifies a dedicated bearer credential provisioned on
+that Host. Match `hostId` to `COGNIA_DEPLOYMENT_ID` and the Compose project
+name. Grant only the verbs needed for the installed features.
+
+| Feature                                | Verbs                                                                      |
+| -------------------------------------- | -------------------------------------------------------------------------- |
+| Device and member validation           | `device_person.bind`, `standing.read`, `standing.stream`, `partition.bind` |
+| Workspace access and roster            | `workspace_access.read`, `org_people.read`                                 |
+| Self-hosted execution                  | `execution.commit`, `execution.release`                                    |
+| Checking an explicit project run grant | `run_grants.check`                                                         |
+
+Set `COLLAB_EXECUTION_LIMITS` to a JSON object keyed by organization ID.
+Each entry contains `maxRuns`, `maxMemberRuns`, `org` and `member`. Both
+resource objects require `cpuMillis`, `memoryMib`, `pids`, `storageMib` and
+`inodes`. Set positive ceilings from the physical budget. Account separately
+for retained disks, system processes, backups and other clusters. See the
+[isolated test policy](../../docs/evidence/2026-12-18-multi-user-host-and-cloud-desktop-isolation.md)
+for the shape. Its tiny quotas are for a concurrency test.
+
+Use an independent ext4 filesystem per writable root, visible to the Host
+and Docker at the same physical location. Pre-mount each whole filesystem
+before starting the services. Ordinary directories on one named volume
+will fail verification. Do not mount aliases or submounts below these roots.
+
+| Data           | Mount under the corresponding Host volume                                                          |
+| -------------- | -------------------------------------------------------------------------------------------------- |
+| Brain          | `persons/<account>/ep<epoch>_gen<generation>` beneath the Host data directory                      |
+| Personal task  | `/private-volumes/<orgHash>/<account>_ep<epoch>_gen<generation>` with a writable `workspace` child |
+| Shared project | `/workspace-roots/<orgHash>/<workspaceHash>`                                                       |
+
+Hashes are lowercase hex SHA-256 of the exact UTF-8 IDs. The account is
+`pb_` followed by the first 24 hex characters of SHA-256 over the organization
+ID, a zero byte and the subject ID. The Host user must own the work area.
+Use at most 100000 inodes and the configured byte ceiling for brain and task
+disks. Use the smaller of the task ceiling and the admitted volume size for
+personal task disks. A project disk must fit its size class on writable runs.
+Bind the canonical absolute **Host** path of each mount above to its original
+filesystem ID at provisioning. Place `disks.json` in the Host's read-only
+proofs directory. Use a regular file of at most 1 MiB, owned by root, with
+no group or world write permission on the file or directory. For example,
+replace the example deployment, path and ID below with the provisioned values.
+
+```json
+{
+  "deploymentId": "team-a",
+  "volumes": [{ "path": "/workspace-roots/<orgHash>/<workspaceHash>", "fsid": "123456789" }]
+}
+```
+
+Read the nonzero decimal ID as a string with
+`python3 -c 'import os,sys; print(os.statvfs(sys.argv[1]).f_fsid)' /actual/mount`
+on the trusted Linux provisioner. Assign each filesystem a unique identity.
+Never clone a disk with its identity intact or rebuild the inventory from
+whatever happens to be mounted on restart. Publish changes atomically. Keep
+mounts fixed during use and cleanup. The Host refuses a duplicate ID or path,
+a different deployment, missing evidence or an unexpected disk. Leave each
+old entry and disk available until its pending cleanup has been confirmed.
+After removal and rejoining, activate the new generation on the original home
+Host before starting workspace-only runs. Do not reassign the previous disk.
+
+Use `ephemeral` compute for organization runs. Their data remains on the
+dedicated disks. On the Linux Docker host provision an empty `.cognia-probe`
+area on each execution volume with an independent limit of 32 MiB and
+4096 inodes, owned by UID 10001. Run the operator probe from the repository
+root for each enabled path every 120 seconds and after each Host restart.
+Supply the current exclusive volume lease generation and pinned baseline.
+
+```bash
+node crates/cognia-sandbox-pool/probe-organization.mjs personalExecution "$COGNIA_DEPLOYMENT_ID" "$GENERATION" "$BASELINE" "$COGNIA_ISOLATION_PROOFS_DIR"
+node crates/cognia-sandbox-pool/probe-organization.mjs workspaceExecution "$COGNIA_DEPLOYMENT_ID" "$GENERATION" "$BASELINE" "$COGNIA_ISOLATION_PROOFS_DIR"
+```
+
+Keep the proof directory root-owned and read-only in the Host. An outdated
+or mismatched proof blocks a launch. Desktop and assistance require their
+own provider evidence. The bundled E2B adapter cannot provide it. Keep
+those capabilities disabled.
+
+Run owners can use `POST /v1/orgs/{org_id}/run-grants` with the existing
+collaboration grant. Use `operation: "listOwn"` for shareable project run IDs.
+An `issue` request provides `runId`, `recipientId`, `deviceId`, `purpose`,
+`ttlSeconds` (1 through 900) and `actions` limited to `private.content.read`
+and `private.run.stop`. The recipient uses `confirm` with the returned
+`grantId`. The owner uses `revoke` with that ID. An organization role does
+not approve a request on the owner's behalf.
+
+If admission or reconciliation fails, disable new execution, preserve the
+volume lock records and `execution-settlements`, and reconcile live resources
+with the collaboration ledger. Never free resources by elapsed time alone.
+Replaying a confirmed deletion is idempotent. An uncertain launch or missing
+disk requires operator verification before reuse.
+
+For person workers install the full Linux Host image with Bubblewrap. The
+runtime security profile must allow unprivileged user, mount, PID and network
+namespaces and read-only bind mounts within the new user namespace. Keep
+no-new-privileges and the container capability drops. Use a runtime that
+delegates a private cgroup v2 subtree to UID 10001 within the container's
+cgroup namespace. Place the Host in a sibling leaf under the same delegated
+parent, leave internal nodes empty and enable `+cpu +memory +pids` in
+`cgroup.subtree_control` at each parent including the worker root. Grant the
+Host child creation, process migration at the common ancestor and access to
+the worker control files including `cgroup.kill` and `memory.swap.max`. Set
+`COGNIA_PERSON_CGROUP_HOST_DIR` to the delegated worker root and add
+`-f compose.person-brains.yaml`. Never bind the system cgroup root. Kubernetes
+requires equivalent runtime delegation at `/run/cognia-person-cgroups`.
+
+Verify in staging that each new member generation has a separate mount tree
+and network namespace, only its own writable member directory, a loopback
+relay to the Host, and a separate cgroup limited to one CPU, 512 MiB memory,
+zero swap and 96 processes. Remove delegation and verify launch fails. Stock
+container profiles that block namespace creation or cgroup migration cannot
+run these workers. There is no unsandboxed retry. The cloud persons smoke
+also requires delegation even though workspace execution is disabled. Append
+`-f compose.person-brains.e2e.yaml` to the web-headless E2E Compose files on
+the delegated Linux runner and set `COGNIA_PERSON_CGROUP_HOST_DIR` there.
+
+### Member browser runtimes
+
+The organization overlay removes `workspace-runtime-default`, including when
+the `remote-browser` profile is active. Generate one additive overlay for each
+approved organization, user ID, workspace ID and current private data
+generation from the Host. Use a fresh directory outside the checkout on
+the Docker host. For example, from `deploy/compose`, run
+
+```bash
+node member-runtime.mjs /srv/cognia/ada-7 org_acme usr_ada project 7
+node member-runtime.mjs /srv/cognia/bob-3 org_acme usr_bob project 3
+```
+
+Before startup, mount a **fresh dedicated Linux ext4 filesystem** on the
+`disk/` directory created in each output directory. Use separate devices
+or fully reserved logical volumes, one per member, workspace and generation.
+Use the filesystem root, no subdirectory binds, aliases, nested mounts or
+shared writers. Persist mounts across reboots and keep the backing storage
+fixed while running. The default ceilings per disk are 5 GiB and 131072
+inodes. Set the ext4 inode count when formatting the fresh device. To change
+the limits, set `COGNIA_PERSON_WORKSPACE_MAX_BYTES` and
+`COGNIA_WORKSPACE_RUNTIME_MAX_INODES` to positive integers. Budget the
+browser disk separately from the person's task volume and reserve additional
+space for runtime logs. The local container log driver rotates at 10 MiB
+with three files. Temporary home and /tmp each have 64 MiB and 4096 inodes.
+
+On each freshly mounted disk, verify the device and filesystem, then install
+the generated ownership marker **once**. For example, as root on a Docker
+host without UID remapping, provision Ada's new disk with
+
+```bash
+set -eu
+dir=/srv/cognia/ada-7
+findmnt --mountpoint "$dir/disk" --types ext4
+df -B1 "$dir/disk"
+df -i "$dir/disk"
+test -z "$(find "$dir/disk" -mindepth 1 -maxdepth 1 ! -name lost+found -print -quit)"
+chown root:root "$dir/disk"
+chmod 0755 "$dir/disk"
+install -o root -g root -m 0444 "$dir/disk-owner" "$dir/disk/.cognia-runtime-owner"
+install -d -o 10001 -g 10001 -m 0700 "$dir/disk/org_acme"
+```
+
+Repeat with Bob's own path and marker. With UID remapping, use the host IDs
+corresponding to container root and 10001. The runtime checks the mount,
+total bytes and inodes, protected marker and private directory permissions
+before listening. Missing mounts, ordinary Docker volumes and mismatched
+markers prevent startup. Never relabel an existing member disk. For the
+startup integration test, generate a separate throwaway fixture with
+`node member-runtime.mjs NEW_DIR org alice ws 1`, prepare the mount and
+`org` directory as above and run the workspace-runtime tests as UID 10001
+with `COGNIA_TEST_MEMBER_RUNTIME_VOLUME` set to the absolute path of that
+mount. Ensure the test UID can traverse the fixture's parent directories
+without exposing the operator credential directory.
+
+Set `COGNIA_REMOTE_BROWSER_ENABLED=true` and pin the approved
+`COGNIA_WORKSPACE_RUNTIME_IMAGE` by digest. Append
+`-f /srv/cognia/ada-7/member.compose.json -f /srv/cognia/bob-3/member.compose.json`
+to the organization Compose file list, then start with both `--profile server`
+and `--profile remote-browser`. Use the same overlay list for updates. Each
+runtime has one private volume, its own network shared only with this Host
+and a new random credential. Protect each output directory and the output
+of `docker compose config`, which expands the runtime environment. Never
+copy those files between Hosts. Keep the shared agent-bundle overlay off.
+Stop and remove the old runtime and revoke its credential before retiring
+a generation. Provision the replacement with the new generation.
 
 ## Member desktops on an organization's Host
 

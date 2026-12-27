@@ -33,11 +33,8 @@ rules:
     resources: [pods]
     verbs: [create, get, list, watch, delete]
   - apiGroups: [""]
-    resources: [pods/exec, pods/attach]
+    resources: [pods/attach]
     verbs: [create, get]
-  - apiGroups: [""]
-    resources: [pods/log]
-    verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -51,6 +48,7 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: cognia-server
+    namespace: cognia-control
 ---
 apiVersion: v1
 kind: ResourceQuota

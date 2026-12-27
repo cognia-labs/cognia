@@ -1,0 +1,9 @@
+# Add to the web-headless-e2e stack for the cloud persons smoke. It requires
+# the same operator-provided cgroup v2 delegation as a production Host.
+services:
+  cognia-server-cloud:
+    extends:
+      file: compose.person-brains.yaml
+      service: cognia-server
+    environment:
+      COGNIA_PERSON_CGROUP_ROOT: /run/cognia-person-cgroups

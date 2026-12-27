@@ -1,0 +1,76 @@
+# Kubernetes 1.30+. The outer overlay sets the names, namespace selector,
+# approved image and RuntimeClass from the same values the controller reads.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: cognia-exec
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - operations: [CREATE, UPDATE]
+        apiGroups: [""]
+        apiVersions: [v1]
+        resources: [pods, pods/ephemeralcontainers]
+  variables:
+    - name: agent
+      expression: object.spec.containers[0]
+  validations:
+    - expression: >-
+        size(object.spec.containers) == 1 &&
+        (!has(object.spec.initContainers) || size(object.spec.initContainers) == 0) &&
+        (!has(object.spec.ephemeralContainers) || size(object.spec.ephemeralContainers) == 0) &&
+        variables.agent.name == 'agent' &&
+        variables.agent.image.matches('^.+@sha256:[0-9a-f]{64}$')
+      message: Run a single digest-pinned agent container
+    - expression: variables.agent.image == 'approved-image'
+      message: Only the approved runner image may start
+    - expression: object.spec.runtimeClassName == 'approved-runtime'
+      message: Use the configured sandbox runtime
+    - expression: >-
+        object.spec.serviceAccountName == 'default' &&
+        object.spec.automountServiceAccountToken == false &&
+        (!has(object.spec.imagePullSecrets) ||
+          object.spec.imagePullSecrets.all(s, s.name == 'exec-registry-pull')) &&
+        !has(variables.agent.envFrom) &&
+        (!has(variables.agent.env) || variables.agent.env.all(e, !has(e.valueFrom)))
+      message: No API tokens or secret references
+    - expression: >-
+        object.spec.securityContext.runAsNonRoot &&
+        object.spec.securityContext.runAsUser == 10001 &&
+        object.spec.securityContext.runAsGroup == 10001 &&
+        object.spec.securityContext.seccompProfile.type == 'RuntimeDefault' &&
+        variables.agent.securityContext.readOnlyRootFilesystem &&
+        !variables.agent.securityContext.allowPrivilegeEscalation &&
+        !has(variables.agent.securityContext.capabilities.add) &&
+        'ALL' in variables.agent.securityContext.capabilities.drop
+      message: Runner security context must be restricted
+    - expression: >-
+        object.spec.volumes.all(v,
+          (v.name == 'workspace' && has(v.persistentVolumeClaim) &&
+            v.persistentVolumeClaim.claimName == 'cognia-workspaces') ||
+          (v.name.startsWith('tmpfs-') && has(v.emptyDir) && v.emptyDir.medium == 'Memory')) &&
+        variables.agent.volumeMounts.all(m,
+          (m.name == 'workspace' && m.mountPath == '/workspace' &&
+            has(m.subPath) && m.subPath.matches('^[a-zA-Z0-9_-][a-zA-Z0-9_./-]*$') &&
+            !m.subPath.split('/').exists(s, s == '..' || s == '.' || s == '')) ||
+          (m.name.startsWith('tmpfs-') && m.mountPath in ['/tmp', '/home/cognia'])) &&
+        !has(variables.agent.volumeDevices)
+      message: Only workspace subpaths and private memory-backed scratch mounts are allowed
+    - expression: >-
+        (!has(object.spec.nodeName) || object.spec.nodeName == '') &&
+        object.spec.nodeSelector['cognia.dev/plane'] == 'execution' &&
+        variables.agent.resources.limits.all(k, k in ['cpu', 'memory', 'ephemeral-storage']) &&
+        variables.agent.resources.requests.all(k, k in ['cpu', 'memory', 'ephemeral-storage'])
+      message: Use the execution node pool and standard bounded compute resources
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: cognia-exec
+spec:
+  policyName: cognia-exec
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels: { kubernetes.io/metadata.name: cognia-exec }

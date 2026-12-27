@@ -49,6 +49,9 @@ spec:
           # Kubelet prepares PVC ownership through fsGroup. No root bootstrap.
           command: ["/usr/bin/tini", "--", "node", "/opt/cognia-runtime/src/main.mjs"]
           env:
+            - name: COGNIA_DEPLOYMENT_MODE
+              valueFrom:
+                configMapKeyRef: { name: cognia-config, key: deploymentMode }
             - name: COGNIA_WORKSPACE_ID
               value: ${WORKSPACE_ID}
             - name: COGNIA_WORKSPACE_RUNTIME_SECRET

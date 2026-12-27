@@ -17,7 +17,7 @@
 # through cognia-docker-proxy (crates/cognia-docker-proxy), which reads
 # request bodies, not just URLs:
 #   - a container is created only with this deployment's labels
-#     (cognia.owner, cognia.deployment = COGNIA_INSTANCE);
+#     (cognia.owner, cognia.deployment = COMPOSE_PROJECT_NAME);
 #   - it mounts only the workspaces volume and this deployment's agent bundle
 #     volumes (plus tmpfs), never a host path;
 #   - no privileged mode, no host network, PID, IPC, UTS, user or cgroup
@@ -50,8 +50,8 @@ services:
       COGNIA_DEPLOYMENT_MODE: ${COGNIA_DEPLOYMENT_MODE:-single-user}
       # Both must match cognia-server's: they are the labels and the volume
       # the proxy admits.
-      COGNIA_DEPLOYMENT_ID: ${COGNIA_INSTANCE:-cognia}
-      COGNIA_WORKSPACES_VOLUME: ${COGNIA_INSTANCE:-cognia}_workspaces
+      COGNIA_DEPLOYMENT_ID: ${COMPOSE_PROJECT_NAME:?Compose project name required}
+      COGNIA_WORKSPACES_VOLUME: ${COMPOSE_PROJECT_NAME:?Compose project name required}_workspaces
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - cognia_docker_proxy_socket:/run/cognia-docker-proxy
@@ -98,12 +98,12 @@ services:
       # ADR-0272 F04: explicit 7-variable quota passthrough (preserve unset COGNIA_WORKSPACE_ROOTS_DIR
       # so workspace_root_unconfigured fail-closed behavior is never masked).
       COGNIA_WORKSPACE_ROOTS_DIR: ${COGNIA_WORKSPACE_ROOTS_DIR:-}
-      COGNIA_PERSON_BRAINS_MAX: ${COGNIA_PERSON_BRAINS_MAX:-8}
-      COGNIA_PERSON_WORKSPACE_MAX_BYTES: ${COGNIA_PERSON_WORKSPACE_MAX_BYTES:-5368709120}
-      COGNIA_SANDBOX_CPU_MILLIS: ${COGNIA_SANDBOX_CPU_MILLIS:-8000}
-      COGNIA_SANDBOX_MEMORY_MIB: ${COGNIA_SANDBOX_MEMORY_MIB:-16384}
-      COGNIA_SANDBOX_MAX_SESSIONS: ${COGNIA_SANDBOX_MAX_SESSIONS:-16}
-      COGNIA_SANDBOX_STORAGE_MIB: ${COGNIA_SANDBOX_STORAGE_MIB:-40960}
+      COGNIA_PERSON_BRAINS_MAX: ${COGNIA_PERSON_BRAINS_MAX-8}
+      COGNIA_PERSON_WORKSPACE_MAX_BYTES: ${COGNIA_PERSON_WORKSPACE_MAX_BYTES-5368709120}
+      COGNIA_SANDBOX_CPU_MILLIS: ${COGNIA_SANDBOX_CPU_MILLIS-8000}
+      COGNIA_SANDBOX_MEMORY_MIB: ${COGNIA_SANDBOX_MEMORY_MIB-16384}
+      COGNIA_SANDBOX_MAX_SESSIONS: ${COGNIA_SANDBOX_MAX_SESSIONS-16}
+      COGNIA_SANDBOX_STORAGE_MIB: ${COGNIA_SANDBOX_STORAGE_MIB-40960}
       # Workspaces live on a named volume shared with the runners. BOTH vars
       # matter: COGNIA_WORKSPACES_DIR is where cognia-server sees the tree;
       # COGNIA_WORKSPACES_VOLUME tells the backend to mount runner workspaces
@@ -111,7 +111,7 @@ services:
       # a host path — the /workspaces path only exists inside this container,
       # so a host bind would hand every runner an empty directory.
       COGNIA_WORKSPACES_DIR: /workspaces
-      COGNIA_WORKSPACES_VOLUME: ${COGNIA_INSTANCE:-cognia}_workspaces
+      COGNIA_WORKSPACES_VOLUME: ${COMPOSE_PROJECT_NAME:?Compose project name required}_workspaces
       # A task's working copies live on the same volume (ADR-0224 A8), so the
       # container its tools run in can mount the copy the task runs on. Under
       # the data directory they would sit on another volume no runner sees.
@@ -142,6 +142,7 @@ services:
       dockerfile: services/workspace-runtime/Dockerfile
     environment:
       COGNIA_WORKSPACE_ID: default
+      COGNIA_DEPLOYMENT_MODE: ${COGNIA_DEPLOYMENT_MODE:-single-user}
       # No `:?` here: compose interpolates the whole file before it filters
       # profiles, so a required marker made the documented T2 command fail
       # even with the remote-browser profile off. The runtime itself refuses
@@ -190,14 +191,11 @@ services:
 
 volumes:
   cognia_workspaces:
-    # Explicit name so COGNIA_WORKSPACES_VOLUME above matches it byte for byte
-    # (compose would otherwise prefix the key with the project name). Both
-    # derive from COGNIA_INSTANCE, so a second instance on the same daemon
-    # gets its own workspaces volume instead of sharing this one. Using
-    # `docker compose -p` alone does NOT rename it: set COGNIA_INSTANCE.
-    name: ${COGNIA_INSTANCE:-cognia}_workspaces
+    # The effective Compose project includes -p and COMPOSE_PROJECT_NAME
+    # overrides. Keep the legacy <project>_workspaces name for existing Hosts.
+    name: ${COMPOSE_PROJECT_NAME:?Compose project name required}_workspaces
   cognia_workspace_roots:
-    name: ${COGNIA_INSTANCE:-cognia}_workspace_roots
+    name: ${COMPOSE_PROJECT_NAME:?Compose project name required}_workspace_roots
   cognia_docker_proxy_socket:
   cognia_browser_profiles_default:
   cognia_runtime_secrets:

@@ -1,8 +1,7 @@
 # Cognia k8s deployment (ADR-0059 D9 — T3 topology)
 
-Kustomize tree for running the self-host suite on Kubernetes. One tenant =
-one namespace stamped from `tenant-template/`; the shared services
-(signaling, share) live once in the base.
+Kustomize tree for running the self-host suite on Kubernetes. Each tenant has
+one control namespace and an optional dedicated execution namespace.
 
 ```
 cluster/          # cluster-scoped prerequisites (RuntimeClasses)
@@ -32,7 +31,7 @@ COGNIA_SMOKE_EXEC="kubectl -n cognia-kind exec -i cognia-server-0 --" \
   node scripts/smoke/compose-smoke.mjs --tier server
 ```
 
-## Production notes (docs-only in D9)
+## Production notes
 
 - **Public URL is mandatory**: the base wires `COGNIA_PUBLIC_URL` from the
   `cognia-config` ConfigMap key `publicUrl` (kustomize `configMapGenerator`
@@ -43,10 +42,9 @@ COGNIA_SMOKE_EXEC="kubectl -n cognia-kind exec -i cognia-server-0 --" \
   `publicSignalingUrl` from `publicUrl` as
   `wss://<public-host>/signaling`. The base Ingress sends that path to the
   `signaling:7892` Service before the `/` fallback to `cognia-server`.
-- **Sandboxed runtime**: apply `cluster/runtimeclass-gvisor.yaml` (or kata)
-  and set `runtimeClassName: gvisor` on the cognia-server pod spec via the
-  tenant overlay. Runner pods inherit it. Requires containerd + runsc on the
-  nodes — see the gVisor install docs; NOT provisioned by these manifests.
+- **Sandboxed runtime**. Install runsc and `cluster/runtimeclass-gvisor.yaml`
+  on the execution pool. Label isolated nodes `cognia.dev/plane=execution`.
+  The runner uses an explicit RuntimeClass and separate pull credentials.
 - **TLS/ACME**: terminate at your ingress controller (cert-manager +
   ingress-nginx or Caddy ingress), re-proxying to the cognia-server Service
   over its self-signed HTTPS exactly like `deploy/compose/Caddyfile` does.
@@ -63,50 +61,55 @@ COGNIA_SMOKE_EXEC="kubectl -n cognia-kind exec -i cognia-server-0 --" \
   stamping more tenants (one namespace + one PVC each), not by raising
   `replicas`. The rolling update terminates the old pod before the new one
   starts, which is the only order the lock permits.
-- **Runner pods and shared namespaces**: every runner pod carries
-  `cognia.deployment=<id>` and the boot-time orphan sweep only deletes pods
-  with the same value. The id defaults to one persisted under the tenant's
-  data PVC; set `COGNIA_DEPLOYMENT_ID` (label-safe, ≤63 chars) when you want
-  a readable one. One tenant per namespace already isolates the sweep; the
-  label is what keeps it correct if two servers ever share a namespace.
-- **Master key**: each tenant needs a `cognia-secrets` Secret with
-  `COGNIA_MASTER_KEY` (64 hex). Rotation: `kubectl exec ... -- cognia-server
-rotate-master-key --new-key ...`, then update the Secret.
-- **Runners (T2-in-T3)**: external agents run as **runner Pods** via the k8s
-  exec backend (`COGNIA_EXEC_BACKEND=kubernetes`, `k8s-exec` build feature —
-  in the published `cognia-server` images). Enable per tenant: uncomment the
-  `runners/` resource + patch + the `execBackend`/`runnerImage`/
-  `workspacesPvc` literals in `tenant-template/kustomization.yaml`. Each
-  agent gets one pod (agent as the container's only process, stdio over pod
-  attach), mounting ONLY its workspace as a `subPath` of the shared
-  `cognia-workspaces` PVC. Runner pods are pinned to the server's node
-  (downward API) so an RWO PVC works; with RWX storage the pinning is
-  unnecessary. Runner pods meet the `restricted` Pod Security level: uid/gid
-  10001 with `runAsNonRoot`, the `RuntimeDefault` seccomp profile, no
-  privilege escalation and every capability dropped. A runner pod takes the
-  server pod's `runtimeClassName` (so the gvisor patch covers runners too)
-  unless `COGNIA_RUNNER_RUNTIME_CLASS` names another, and always the server
-  pod's image pull secrets (`COGNIA_SERVER_POD_NAME`, downward API). Each
-  runner pod is limited to 10 GiB of ephemeral storage
-  (`COGNIA_RUNNER_EPHEMERAL_STORAGE_MB`). A pod that does not start is
-  reported with its scheduling or container reason and deleted. Not mapped
-  from the Docker flavor by design: a custom seccomp profile (use the gvisor
-  RuntimeClass), pids limit (kubelet config), network mode (NetworkPolicy in
-  `guardrails.yaml`). The pods-create/attach Role in
-  `base/cognia-server-rbac.yaml` is attached via the `cognia-server`
-  ServiceAccount and is inert while the backend is off.
-- **Restricting outbound traffic**: NetworkPolicies only add up, so a stricter
-  policy beside `default-egress` restricts nothing. Replace or delete
-  `default-egress` in the tenant overlay instead. The opt-in
-  `components/egress-deny-metadata` component does this to keep pods away
-  from cloud instance metadata (169.254.0.0/16, `fd00:ec2::254`,
-  `fd20:ce::254`), while still allowing DNS and every in-cluster pod by
-  selector. Before enabling it on a self-hosted Cilium cluster, set
-  `policyCIDRMatchMode: nodes` or allow the `kube-apiserver` entity: an
-  ipBlock does not match the apiserver's host-network nodes there, and
-  cognia-server could not create runner pods. Workloads that use EKS Pod
-  Identity or GKE Workload Identity lose that link-local agent.
-- **Persistent shared-browser runtimes (experimental)**: create the aggregate
+- **Control plane**. Render `kubectl kustomize deploy/k8s/tenant-template`
+  for a multi-tenant Host with execution disabled. Set the namespace,
+  `collabOrgId`, `collabUrl`, `logtoIssuer`, `logtoAudience` and origins in
+  `control/kustomization.yaml`. Provision the backup Secrets and a tenant-only
+  `cognia-secrets` with `COGNIA_MASTER_KEY` (64 hex), `SHARE_UPLOAD_SECRET`,
+  `COGNIA_HOST_PUBLIC_KEY` and `COGNIA_COLLAB_SERVICE_CREDENTIAL`. Add explicit
+  authority, backup and, for runners, API server egress to
+  `control/control-network.yaml`. Verify NetworkPolicy enforcement in the
+  actual CNI. Person workers require the Linux namespace and cgroup delegation
+  described in [the Compose guide](../compose/README.md#organization-host-and-person-workers).
+- **Runner infrastructure staging**. Both tenant overlays keep execution disabled,
+  omit the Kubernetes backend switch and leave token automount off. The
+  multi-tenant sandbox pool currently requires a Docker provider. Use the
+  [Compose organization profile](../compose/README.md#organization-host-and-person-workers)
+  with its restricted proxy for enabled execution. Keep Kubernetes execution
+  disabled until the pool supports native provisioning. To inspect staged
+  resources, render `kubectl kustomize deploy/k8s/tenant-template/runners` on Kubernetes 1.30+
+  with ValidatingAdmissionPolicy enabled. Keep the outer overlay free of a
+  namespace transformer. Set a unique `runnerNamespace` distinct from control,
+  replace the image digest with the approved immutable runner image and
+  provision `exec-registry-pull` and isolated RWX storage in that namespace.
+  The execution Role grants Pod lifecycle and attach to the control ServiceAccount.
+  The execution namespace denies ingress and egress. Verify server-side
+  admission denies a different image, a Secret mount and an unexpected claim
+  before enabling execution. Never grant Pod creation in control.
+- **Snapshot and quota prerequisites**. Provide the Host's
+  `cognia-environment-baseline` ConfigMap (`environment-baseline.json`) and
+  `cognia-isolation-proofs` Secret. A trusted external provisioner must stage
+  the authorized snapshot on the execution-side `cognia-workspaces` claim and
+  verify the actual PID, inode and storage ceilings. This overlay does not
+  install a provisioner. Before Pod creation the backend atomically writes a
+  request (maximum 16 KiB) on the 4 MiB memory volume at
+  `/run/cognia/requests/kube-<requestId>.json`. A trusted sidecar running as
+  UID 10001 can watch a read-only mount of that volume. It must check the
+  request's expiry and placement against its own authority before staging.
+  Publish fresh root-owned `workspaceExecution.json` and `kube-<digest>.json`
+  under `/run/cognia/proofs` through the operator's separate proof channel.
+  Use the basename of `PlacementBinding::scratch_path` for the digest. Echo the
+  request's unique `requestId` in the run receipt. The remaining fields are
+  `provedAtMs` (at or after `requestedAtMs`), `expiresAtMs` (at most 30 seconds later), the serialized
+  `binding`, `hostId`, `namespace`, `runtimeClass`, `image`, `claim`, `subPath`,
+  `snapshotReady`, `hardLimitsVerified`, `pids`, `inodes`, `workspaceStorageMiB`
+  and `ephemeralStorageMiB`. The Host removes the request after a response,
+  cancellation or ten-second timeout. Use a read-only proof volume with
+  prompt updates if Secret projection exceeds that deadline. Missing, stale,
+  replayed or mismatched evidence blocks Pod creation.
+- **Single-user shared-browser runtimes (experimental)**. Organization Hosts
+  require separately provisioned member runtimes and cannot share this
+  workspace-only template. For a single-user Host, create the aggregate
   per-tenant secret first (`kubectl -n <tenant> create secret generic
 workspace-runtime-secrets --from-literal=<workspace-id>=<32+ char secret>`),
   then render `workspace-runtime-template.yaml` with `WORKSPACE_ID=<id>

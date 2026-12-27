@@ -48,13 +48,19 @@ services:
     image: ${COGNIA_DOCKER_PROXY_IMAGE:-ghcr.io/cognia-labs/cognia-docker-proxy:latest}
     environment:
       COGNIA_DOCKER_PROXY_ROLE: compose-service
+      COGNIA_DOCKER_PROXY_REQUIRE_UNIX: "true"
+      COGNIA_DOCKER_PROXY_ALLOWED_UIDS: "0"
+      COGNIA_DOCKER_PROXY_SOCKET_MODE: "0600"
       COGNIA_DOCKER_PROXY_LISTEN: unix:///run/cognia-host-updates-docker/docker.sock
       COGNIA_DOCKER_PROXY_UPSTREAM: unix:///var/run/docker.sock
-      COGNIA_DOCKER_PROXY_COMPOSE_PROJECT: ${COGNIA_INSTANCE:-cognia}
+      COGNIA_DOCKER_PROXY_COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME:?Compose project name required}
       COGNIA_DOCKER_PROXY_COMPOSE_SERVICE: cognia-server
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - host_updates_docker:/run/cognia-host-updates-docker
+    cpus: 0.5
+    mem_limit: 256m
+    pids_limit: 128
     read_only: true
     cap_drop: [ALL]
     security_opt:
@@ -66,7 +72,7 @@ services:
     image: ${COGNIA_DEPLOY_AGENT_IMAGE:-ghcr.io/cognia-labs/cognia-deploy-agent:latest}
     command: ["host-updates", "run"]
     environment:
-      COGNIA_HOST_UPDATES_PROJECT: ${COGNIA_INSTANCE:-cognia}
+      COGNIA_HOST_UPDATES_PROJECT: ${COMPOSE_PROJECT_NAME:?Compose project name required}
       COGNIA_DEPLOYMENT_MODE: ${COGNIA_DEPLOYMENT_MODE:-single-user}
       # ADR-0272 §4.1: disabled by default in multi-tenant mode; enforce rollback floor >= v0.20.0.
       COGNIA_HOST_UPDATES_ALLOW_MULTI_TENANT: ${COGNIA_HOST_UPDATES_ALLOW_MULTI_TENANT:-false}

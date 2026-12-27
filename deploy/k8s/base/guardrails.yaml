@@ -65,6 +65,8 @@ spec:
       default:
         cpu: 500m
         memory: 512Mi
+        ephemeral-storage: 2Gi
       defaultRequest:
         cpu: 100m
         memory: 128Mi
+        ephemeral-storage: 128Mi

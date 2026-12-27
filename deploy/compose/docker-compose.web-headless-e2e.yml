@@ -165,6 +165,9 @@ services:
   # people of one org into it: each gets their own person-brain partition.
   cognia-server-cloud:
     profiles: [web-headless-e2e]
+    cpus: 4.0
+    mem_limit: 8g
+    pids_limit: 512
     image: ${COGNIA_SERVER_IMAGE:-ghcr.io/cognia-labs/cognia-server:latest-full}
     depends_on:
       signaling:
@@ -182,6 +185,11 @@ services:
       COGNIA_MASTER_KEY: ${COGNIA_CLOUD_MASTER_KEY:-}
       COGNIA_PUBLIC_URL: https://127.0.0.1:27894
       COGNIA_DEPLOYMENT_MODE: multi-tenant
+      COGNIA_DEPLOYMENT_ID: ${COMPOSE_PROJECT_NAME:?Compose project name required}-cloud
+      COGNIA_HOST_PUBLIC_KEY: ed25519:web-headless-e2e-cloud
+      COGNIA_COLLAB_ORG_ID: ${COGNIA_SMOKE_PERSONS_ORG_ID:-org_smoke-persons}
+      COGNIA_ORG_DATA_ENABLED: "true"
+      COGNIA_ORG_MODEL_CHAT_ENABLED: "true"
       # Control plane only: a multi-tenant Host refuses to boot with execution
       # on and no gVisor/VM sandbox baseline, which CI runners do not have.
       COGNIA_EXECUTION: disabled

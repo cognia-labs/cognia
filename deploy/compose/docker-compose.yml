@@ -120,6 +120,8 @@ services:
       # container image (ADR-0182). Store only its SHA-256 here. Blank means
       # no Host has that authority, and those routes answer 401.
       COLLAB_INTERNAL_SERVICE_CREDENTIAL_SHA256: ${COLLAB_INTERNAL_SERVICE_CREDENTIAL_SHA256:-}
+      COLLAB_MULTI_TENANT_HOST_CREDENTIALS: ${COLLAB_MULTI_TENANT_HOST_CREDENTIALS:-}
+      COLLAB_EXECUTION_LIMITS: ${COLLAB_EXECUTION_LIMITS:-}
       # Which organizations each of those credentials may query: a JSON object
       # mapping each hash to org ids, or ["*"] for every organization and the
       # deployment-wide shared-chat metrics. Required once any credential is
@@ -227,7 +229,8 @@ services:
       # this server creates carries it, and the boot-time orphan sweep only
       # removes containers with the same value, so two instances sharing one
       # Docker daemon never reap each other's live agents.
-      COGNIA_DEPLOYMENT_ID: ${COGNIA_INSTANCE:-cognia}
+      COGNIA_DEPLOYMENT_ID: ${COMPOSE_PROJECT_NAME:?Compose project name required}
+      COGNIA_HOST_PUBLIC_KEY: ${COGNIA_HOST_PUBLIC_KEY:-}
       # The proxies whose X-Forwarded-For names the client (comma-separated
       # addresses, CIDRs or hostnames). Without it every browser behind Caddy
       # shares Caddy's pre-auth rate-limit bucket. Name only the proxy itself:
@@ -252,12 +255,12 @@ services:
       COGNIA_EXECUTION: ${COGNIA_EXECUTION:-enabled}
       # ADR-0272 F04: 7 multi-tenant quota variables (passed through cleanly across overlays).
       COGNIA_WORKSPACE_ROOTS_DIR: ${COGNIA_WORKSPACE_ROOTS_DIR:-}
-      COGNIA_PERSON_BRAINS_MAX: ${COGNIA_PERSON_BRAINS_MAX:-8}
-      COGNIA_PERSON_WORKSPACE_MAX_BYTES: ${COGNIA_PERSON_WORKSPACE_MAX_BYTES:-5368709120}
-      COGNIA_SANDBOX_CPU_MILLIS: ${COGNIA_SANDBOX_CPU_MILLIS:-}
-      COGNIA_SANDBOX_MEMORY_MIB: ${COGNIA_SANDBOX_MEMORY_MIB:-}
-      COGNIA_SANDBOX_MAX_SESSIONS: ${COGNIA_SANDBOX_MAX_SESSIONS:-}
-      COGNIA_SANDBOX_STORAGE_MIB: ${COGNIA_SANDBOX_STORAGE_MIB:-}
+      COGNIA_PERSON_BRAINS_MAX: ${COGNIA_PERSON_BRAINS_MAX-8}
+      COGNIA_PERSON_WORKSPACE_MAX_BYTES: ${COGNIA_PERSON_WORKSPACE_MAX_BYTES-5368709120}
+      COGNIA_SANDBOX_CPU_MILLIS: ${COGNIA_SANDBOX_CPU_MILLIS-}
+      COGNIA_SANDBOX_MEMORY_MIB: ${COGNIA_SANDBOX_MEMORY_MIB-}
+      COGNIA_SANDBOX_MAX_SESSIONS: ${COGNIA_SANDBOX_MAX_SESSIONS-}
+      COGNIA_SANDBOX_STORAGE_MIB: ${COGNIA_SANDBOX_STORAGE_MIB-}
       COGNIA_LOGTO_ISSUER: ${COGNIA_LOGTO_ISSUER:-}
       COGNIA_LOGTO_AUDIENCE: ${COGNIA_LOGTO_AUDIENCE:-}
       COGNIA_LOGTO_WEB_CLIENT_ID: ${COGNIA_LOGTO_WEB_CLIENT_ID:-}

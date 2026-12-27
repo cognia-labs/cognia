@@ -14,7 +14,41 @@
 name: ${COGNIA_INSTANCE:?set COGNIA_INSTANCE to a unique organization host deployment id}
 
 services:
+  # No named mounts or daemon access. Resolve -p before either the pool proxy
+  # or the Host can start, even when COGNIA_INSTANCE was set in an old .env.
+  check-org-deployment:
+    profiles: [server]
+    image: ${COGNIA_SERVER_IMAGE:-ghcr.io/cognia-labs/cognia-server:latest-full}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        test "$$COGNIA_DEPLOYMENT_ID" = "$$COGNIA_INSTANCE" || {
+          echo "COGNIA_INSTANCE must equal the effective Compose project" >&2
+          exit 1
+        }
+        test "$$COGNIA_WORKSPACE_ROOTS_DIR" = /workspace-roots || {
+          echo "COGNIA_WORKSPACE_ROOTS_DIR must match the /workspace-roots volume" >&2
+          exit 1
+        }
+    environment:
+      COGNIA_DEPLOYMENT_ID: ${COMPOSE_PROJECT_NAME:?Compose project name required}
+      COGNIA_INSTANCE: ${COGNIA_INSTANCE:?set COGNIA_INSTANCE}
+      COGNIA_WORKSPACE_ROOTS_DIR: ${COGNIA_WORKSPACE_ROOTS_DIR:?set COGNIA_WORKSPACE_ROOTS_DIR}
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 8
+    restart: "no"
+
+  # A workspace-wide runtime cannot serve a person. Provision a separate
+  # service, secret and volume per partition with member-runtime.mjs.
+  workspace-runtime-default: !reset null
+
   docker-proxy:
+    depends_on:
+      check-org-deployment:
+        condition: service_completed_successfully
     environment:
       COGNIA_DEPLOYMENT_MODE: multi-tenant
       COGNIA_DOCKER_PROXY_REQUIRE_UNIX: "true"
@@ -22,18 +56,28 @@ services:
       COGNIA_DOCKER_PROXY_ALLOWED_UIDS: ${COGNIA_DOCKER_PROXY_ALLOWED_UIDS:-10001}
       COGNIA_DOCKER_PROXY_SOCKET_MODE: ${COGNIA_DOCKER_PROXY_SOCKET_MODE:-0666}
       COGNIA_DOCKER_PROXY_RUNTIMES: ${COGNIA_DOCKER_PROXY_RUNTIMES:-runsc}
-      COGNIA_DEPLOYMENT_ID: ${COGNIA_INSTANCE:?set COGNIA_INSTANCE}
-      COGNIA_WORKSPACES_VOLUME: ${COGNIA_INSTANCE:?set COGNIA_INSTANCE}_workspaces
+      COGNIA_DEPLOYMENT_ID: ${COMPOSE_PROJECT_NAME:?Compose project name required}
+      COGNIA_WORKSPACES_VOLUME: ${COMPOSE_PROJECT_NAME:?Compose project name required}_workspaces
 
   cognia-server:
+    depends_on:
+      check-org-deployment:
+        condition: service_completed_successfully
     environment:
+      COGNIA_INSTANCE: ${COGNIA_INSTANCE:?set COGNIA_INSTANCE}
+      COGNIA_HOST_PUBLIC_KEY: ${COGNIA_HOST_PUBLIC_KEY:?set the stable Host public key}
       COGNIA_DEPLOYMENT_MODE: multi-tenant
       COGNIA_ORG_DEPLOYMENT_PROFILE: "true"
+      COGNIA_WORKSPACE_RUNTIME_URL_TEMPLATE: http://workspace-runtime-{workspaceId}:27910
+      COGNIA_WORKSPACE_RUNTIME_SECRET_DIR: /run/secrets
+      COGNIA_WORKSPACE_RUNTIME_WORKSPACES: ""
       COGNIA_EXECUTION: ${COGNIA_EXECUTION:-disabled}
-      COGNIA_DEPLOYMENT_ID: ${COGNIA_INSTANCE:?set COGNIA_INSTANCE}
-      COGNIA_WORKSPACES_VOLUME: ${COGNIA_INSTANCE:?set COGNIA_INSTANCE}_workspaces
+      COGNIA_DEPLOYMENT_ID: ${COMPOSE_PROJECT_NAME:?Compose project name required}
+      COGNIA_WORKSPACES_VOLUME: ${COMPOSE_PROJECT_NAME:?Compose project name required}_workspaces
       COGNIA_WORKSPACE_ROOTS_DIR: ${COGNIA_WORKSPACE_ROOTS_DIR:?set COGNIA_WORKSPACE_ROOTS_DIR for dedicated multi-tenant workspace roots}
-      COGNIA_PRIVATE_VOLUMES_DIR: ${COGNIA_PRIVATE_VOLUMES_DIR:-/private-volumes}
+      COGNIA_PRIVATE_VOLUMES_DIR: /private-volumes
+      COGNIA_ISOLATION_PROOFS_DIR: /run/cognia/proofs
+      COGNIA_PERSON_CGROUP_ROOT: /run/cognia-person-cgroups
       COGNIA_LOGTO_ISSUER: ${COGNIA_LOGTO_ISSUER:?set COGNIA_LOGTO_ISSUER for multi-tenant OIDC}
       COGNIA_LOGTO_AUDIENCE: ${COGNIA_LOGTO_AUDIENCE:?set COGNIA_LOGTO_AUDIENCE for multi-tenant OIDC}
       COGNIA_COLLAB_URL: ${COGNIA_COLLAB_URL:?set COGNIA_COLLAB_URL for organization standing authority}
@@ -49,11 +93,10 @@ services:
       COGNIA_ORG_ASSISTANCE_INPUT_ENABLED: ${COGNIA_ORG_ASSISTANCE_INPUT_ENABLED:-false}
       COGNIA_ORG_ASSISTANCE_TRANSFER_ENABLED: ${COGNIA_ORG_ASSISTANCE_TRANSFER_ENABLED:-false}
       COGNIA_RESUME_AFTER_RESTART: "false"
-      COGNIA_ISOLATION_PROOFS_DIR: /run/cognia/proofs
     volumes:
       - cognia_private_volumes:/private-volumes
       - ${COGNIA_ISOLATION_PROOFS_DIR:-./secrets/proofs}:/run/cognia/proofs:ro
 
 volumes:
   cognia_private_volumes:
-    name: ${COGNIA_INSTANCE:?set COGNIA_INSTANCE}_private_volumes
+    name: ${COMPOSE_PROJECT_NAME:?Compose project name required}_private_volumes

@@ -1,0 +1,45 @@
+# Replace both additive catch-all policies from the personal base. The only
+# external ingress is from namespaces explicitly marked for ingress control.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+spec:
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              cognia.dev/ingress-access: "true"
+      ports:
+        - { port: 27890, protocol: TCP }
+        - { port: 7892, protocol: TCP }
+        - { port: 8787, protocol: TCP }
+    - from:
+        - podSelector:
+            matchLabels: { app: cognia-server }
+      ports:
+        - { port: 7892, protocol: TCP }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-egress
+spec:
+  podSelector:
+    matchLabels: { app: cognia-server }
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+          podSelector:
+            matchLabels: { k8s-app: kube-dns }
+      ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
+    - to:
+        - podSelector:
+            matchLabels: { app: signaling }
+      ports:
+        - { port: 7892, protocol: TCP }
+    # Add the tenant's exact OIDC, collab, backup and (for runners) API
+    # endpoints here. Keep DNS and destination selectors specific to the CNI.

@@ -17,5 +17,7 @@ COPY --from=builder /src/target/release/cognia-docker-proxy /usr/local/bin/cogni
 # id differs per host. Compose drops every capability, mounts the root
 # filesystem read-only and sets no-new-privileges: uid 0 keeps only the
 # socket's owner permission, which is the one thing this process needs.
+# Seed the private socket volume before the Host can create one-use tickets.
+RUN install -d -m 0770 -o 0 -g 10001 /run/cognia-docker-proxy
 EXPOSE 2375
 ENTRYPOINT ["/usr/local/bin/cognia-docker-proxy"]

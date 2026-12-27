@@ -1,0 +1,58 @@
+# Stages resources only. Keep execution off until the Host pool supports a
+# native Kubernetes provider. Before deploying, set exact API egress in
+# ../control/control-network.yaml, and configuring the execution-side storage class.
+# Keep this overlay free of a namespace transformer. Its base supplies the
+# control namespace, and the component uses runnerNamespace for execution.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../control
+  - pvc.yaml
+patches:
+  - path: statefulset-patch.yaml
+  - target:
+      kind: ConfigMap
+      name: cognia-config
+    patch: |-
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: cognia-config
+      data:
+        execution: disabled
+        runnerNamespace: cognia-tenant-change-me-exec
+        runnerRuntimeClass: gvisor
+        runnerImagePullSecrets: exec-registry-pull
+        runnerImage: ghcr.io/cognia-labs/cognia-runner@sha256:REPLACE_WITH_APPROVED_DIGEST
+        workspacesPvc: cognia-workspaces
+        environmentBaselineFile: /etc/cognia/environment-baseline.json
+components:
+  - ../../components/execution-namespace
+replacements:
+  - source: { kind: ConfigMap, name: cognia-config, fieldPath: metadata.namespace }
+    targets:
+      - select: { kind: RoleBinding, name: cognia-exec-runner-controller }
+        fieldPaths: [subjects.0.namespace]
+  - source: { kind: ConfigMap, name: cognia-config, fieldPath: data.runnerNamespace }
+    targets:
+      - select: { kind: Namespace, name: cognia-exec }
+        fieldPaths: [metadata.name]
+      - select: { namespace: cognia-exec }
+        fieldPaths: [metadata.namespace]
+      - select: { kind: ValidatingAdmissionPolicy }
+        fieldPaths: [metadata.name]
+      - select: { kind: ValidatingAdmissionPolicyBinding }
+        fieldPaths:
+          - metadata.name
+          - spec.policyName
+          - spec.matchResources.namespaceSelector.matchLabels.[kubernetes.io/metadata.name]
+  - source: { kind: ConfigMap, name: cognia-config, fieldPath: data.runnerImage }
+    targets:
+      - select: { kind: ValidatingAdmissionPolicy }
+        fieldPaths: [spec.validations.1.expression]
+        options: { delimiter: "'", index: 1 }
+  - source: { kind: ConfigMap, name: cognia-config, fieldPath: data.runnerRuntimeClass }
+    targets:
+      - select: { kind: ValidatingAdmissionPolicy }
+        fieldPaths: [spec.validations.2.expression]
+        options: { delimiter: "'", index: 1 }
