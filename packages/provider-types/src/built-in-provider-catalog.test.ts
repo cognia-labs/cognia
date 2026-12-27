@@ -234,7 +234,7 @@ describe("built-in provider catalog", () => {
       supportsTools: true,
       supportsVision: true,
       supportsReasoning: true,
-      pricing: { promptPer1M: 3, completionPer1M: 15 },
+      pricing: { promptPer1M: 2, completionPer1M: 10 },
     })
   })
 

@@ -130,6 +130,42 @@ export function isDecisionOnlyModel(
   return endpoints.every((ep) => /\/(?:systemone|decisions)$/i.test(ep.trim().replace(/\/+$/, "")))
 }
 
+/**
+ * Whether a model answers chat requests, as far as its metadata says. Live
+ * lists mix in embedding and decision models, which reject a chat turn.
+ */
+export function isChatModel(
+  model:
+    | Pick<
+        ProviderModelDiscoveryEntry,
+        "supportedEndpoints" | "supportsDecisions" | "supportsEmbedding"
+      >
+    | undefined
+): boolean {
+  return model?.supportsEmbedding !== true && !isDecisionOnlyModel(model)
+}
+
+const modelIndexes = new WeakMap<readonly { id: string }[], ReadonlyMap<string, { id: string }>>()
+
+/**
+ * `models.find((model) => model.id === id)` with an index kept per array. Model
+ * lists run to thousands of entries and are looked up once per entry, so the
+ * array must be treated as immutable: a change is a new array.
+ */
+export function findModelById<T extends { id: string }>(
+  models: readonly T[] | undefined,
+  id: string
+): T | undefined {
+  if (!models) return undefined
+  let index = modelIndexes.get(models)
+  if (!index) {
+    const next = new Map<string, T>()
+    for (const model of models) if (model?.id && !next.has(model.id)) next.set(model.id, model)
+    modelIndexes.set(models, (index = next))
+  }
+  return index.get(id) as T | undefined
+}
+
 // Alias for component usage
 export type Model = ModelConfig
 
@@ -214,54 +250,11 @@ export interface OAuthConfig {
    * `input.refreshToken` and `input.clientId`.
    */
   refresh?: OAuthRefreshConfig
-  /**
-   * RFC 8628 device-code login, for providers that cannot use a browser
-   * redirect (or that only publish this flow). The user is shown a code and a
-   * URL, and the client polls until they finish in their browser.
-   */
-  deviceCode?: OAuthDeviceCodeConfig
 }
 
 export interface OAuthRefreshConfig extends OAuthExchangeConfig {
   /** Defaults to the provider's `tokenUrl`. */
   url?: string
-}
-
-/**
- * An RFC 8628 device-code login.
- *
- * `pollUrl` defaults to the provider's `tokenUrl`. Both response maps use the
- * same dot-path form as {@link OAuthExchangeConfig.response}, rooted at
- * `body`.
- */
-export interface OAuthDeviceCodeConfig {
-  /** Endpoint that mints a device code and the user-facing verification URL. */
-  deviceCodeUrl: string
-  /** Endpoint polled until the user finishes. Defaults to `tokenUrl`. */
-  pollUrl?: string
-  scope?: string
-  /**
-   * Grant type sent on each poll. Defaults to the RFC 8628 value
-   * `urn:ietf:params:oauth:grant-type:device_code`.
-   */
-  grantType?: string
-  headers?: Record<string, OAuthRuleValue>
-  /** Extra body fields on the device-code request, beyond `client_id`/`scope`. */
-  deviceCodeParams?: Record<string, OAuthRuleValue>
-  /**
-   * Where to read the device-code response fields. Defaults to the RFC names:
-   * `device_code`, `user_code`, `verification_uri`, `interval`, `expires_in`.
-   */
-  deviceCodeResponse?: OAuthDeviceCodeResponseMap
-}
-
-export interface OAuthDeviceCodeResponseMap {
-  deviceCode?: string
-  userCode?: string
-  verificationUri?: string
-  verificationUriComplete?: string
-  intervalSeconds?: string
-  expiresInSeconds?: string
 }
 
 /**
@@ -348,6 +341,8 @@ export interface ApiKeyUsageStats {
   lastUsed: number
   errorCount: number
   lastError?: string
+  /** When the provider last refused this key. Gone once it accepts the key again. */
+  refusedAt?: number
 }
 
 export type ProviderVerificationStatus = "unverified" | "verified" | "stale"
@@ -431,9 +426,22 @@ export interface UserProviderSettings {
   enabled: boolean
   discoveredModels?: ProviderModelDiscoveryEntry[]
   discoveredModelsLastFetched?: number
-  // Model selection – whitelist of model IDs the user wants active.
-  // undefined / empty = all models enabled (backwards compatible).
+  /**
+   * The models the user limited this provider to. Absent or empty means every
+   * model the provider has, which is how rows saved before
+   * {@link allModelsDisabled} read.
+   */
   enabledModels?: string[]
+  /** Every model is switched off. Wins over {@link enabledModels}. */
+  allModelsDisabled?: boolean
+  /** Models that stay selectable by hand while Auto leaves them alone. */
+  autoExcludedModels?: string[]
+  /**
+   * Model ids the user typed in, for models the provider's own list does not
+   * name (an Azure deployment, a Bedrock inference profile, one just released).
+   * They belong to "every model" like the listed ones.
+   */
+  customModels?: string[]
   // Multi-API Key support
   apiKeys?: string[]
   apiKeyRotationEnabled?: boolean
@@ -456,15 +464,9 @@ export interface UserProviderSettings {
   verificationFingerprint?: string
   verificationMessage?: string
   // Health monitoring
-  lastHealthCheck?: number
   healthStatus?: "healthy" | "degraded" | "error" | "unknown"
-  quotaUsed?: number
-  quotaLimit?: number
-  rateLimitRemaining?: number
   // OpenRouter-specific settings
   openRouterSettings?: OpenRouterProviderSettings
-  // CLIProxyAPI-specific settings
-  cliProxyAPISettings?: CLIProxyAPIProviderSettings
   // Provider-specific parameter configuration
   /** Provider-level inference parameter defaults */
   inferenceDefaults?: ProviderInferenceDefaults
@@ -476,46 +478,11 @@ export interface UserProviderSettings {
   advancedParams?: Record<string, unknown>
 }
 
-// CLIProxyAPI-specific extended settings
-export interface CLIProxyAPIProviderSettings {
-  // Server configuration
-  host?: string
-  port?: number
-  // Management API
-  managementKey?: string
-  allowRemoteManagement?: boolean
-  // Routing strategy
-  routingStrategy?: "round-robin" | "fill-first"
-  // Request retry settings
-  requestRetry?: number
-  maxRetryInterval?: number
-  // Quota exceeded behavior
-  quotaExceededSwitchProject?: boolean
-  quotaExceededSwitchPreviewModel?: boolean
-  // Streaming settings
-  streamingKeepaliveSeconds?: number
-  streamingBootstrapRetries?: number
-  // WebUI settings
-  webUIEnabled?: boolean
-  webUILastOpened?: number
-  // Usage statistics
-  usageStatisticsEnabled?: boolean
-  // Connection status
-  lastHealthCheck?: number
-  connectionStatus?: "connected" | "disconnected" | "error"
-  serverVersion?: string
-  // Available models from server
-  availableModels?: string[]
-  modelsLastFetched?: number
-}
-
 // OpenRouter-specific extended settings
 export interface OpenRouterProviderSettings {
   // Provisioning API key for key management
   provisioningApiKey?: string
-  // BYOK (Bring Your Own Key) configurations
-  byokKeys?: BYOKKeyEntry[]
-  // Provider ordering for fallback control
+  // Which of OpenRouter's providers may answer a chat, see `openRouterBody`
   providerOrdering?: {
     enabled: boolean
     allowFallbacks: boolean
@@ -532,19 +499,6 @@ export interface OpenRouterProviderSettings {
   siteUrl?: string
   siteName?: string
 }
-
-// BYOK key entry for OpenRouter
-export interface BYOKKeyEntry {
-  id: string
-  provider: BYOKProvider
-  config: string // JSON stringified config for complex providers
-  alwaysUse: boolean
-  enabled: boolean
-  name?: string
-}
-
-export type BYOKProvider =
-  "openai" | "anthropic" | "google" | "azure" | "bedrock" | "vertex" | "mistral" | "cohere" | "groq"
 
 /**
  * The three protocols custom providers can speak out of the box.
@@ -666,22 +620,6 @@ export interface CustomProviderSettings extends UserProviderSettings {
   models: string[]
 }
 
-/**
- * Per-(provider:model) usage entry for the cost tab. Persisted as a
- * flat list under `AppSettings.providerUsageStats`.
- */
-export interface ProviderModelUsageEntry {
-  /** ISO timestamp of the call. */
-  at: string
-  modelId: string
-  promptTokens: number
-  completionTokens: number
-  /** Estimated cost in the `pricing.currency` of the model (default USD). */
-  estimatedCost: number
-  /** Whether the call succeeded; failed calls still count toward usage. */
-  ok: boolean
-}
-
 /** UI state for the providers settings page (sidebar filters / view mode). */
 export interface ProviderUIPreferences {
   /** Last provider opened in the settings detail pane. */
@@ -701,12 +639,6 @@ export interface ProviderUIPreferences {
   categoryFilter?: string
   /** Sort order for the sidebar list. */
   sortBy?: "name" | "status" | "lastUsed"
-  /**
-   * @deprecated Selection of the retired provider-level compare dialog. Kept
-   * only so persisted rows keep parsing; nothing reads or writes it. Use
-   * {@link ProviderUIPreferences.comparisonModelKeys}.
-   */
-  comparisonProviderIds?: string[]
   /**
    * Model comparison selection, as `${providerId}:${modelId}` keys (max 4).
    * Restored when the compare pane reopens.
@@ -1831,7 +1763,7 @@ const INLINE_PROVIDERS: Record<string, ProviderConfig> = {
         supportsAudio: false,
         supportsVideo: false,
         supportsStreaming: true,
-        pricing: { promptPer1M: 0.4, completionPer1M: 0.4 },
+        pricing: { promptPer1M: 0.59, completionPer1M: 0.79, cachedInputPer1M: 0.295 },
       },
       {
         id: "deepseek/deepseek-chat",
@@ -1842,7 +1774,7 @@ const INLINE_PROVIDERS: Record<string, ProviderConfig> = {
         supportsAudio: false,
         supportsVideo: false,
         supportsStreaming: true,
-        pricing: { promptPer1M: 0.14, completionPer1M: 0.28 },
+        pricing: { promptPer1M: 0.2574, completionPer1M: 1.0287 },
       },
       {
         id: "qwen/qwen-2.5-72b-instruct",
@@ -1853,7 +1785,7 @@ const INLINE_PROVIDERS: Record<string, ProviderConfig> = {
         supportsAudio: false,
         supportsVideo: false,
         supportsStreaming: true,
-        pricing: { promptPer1M: 0.35, completionPer1M: 0.4 },
+        pricing: { promptPer1M: 0.36, completionPer1M: 0.4 },
       },
     ],
   },
@@ -2192,7 +2124,6 @@ const INLINE_PROVIDERS: Record<string, ProviderConfig> = {
         supportsAudio: false,
         supportsVideo: false,
         supportsStreaming: true,
-        pricing: { promptPer1M: 0, completionPer1M: 0 }, // Free tier available
       },
       {
         id: "DeepSeek-R1-Distill-Llama-70B",
@@ -2203,7 +2134,6 @@ const INLINE_PROVIDERS: Record<string, ProviderConfig> = {
         supportsAudio: false,
         supportsVideo: false,
         supportsStreaming: true,
-        pricing: { promptPer1M: 0, completionPer1M: 0 },
       },
       {
         id: "Qwen2.5-72B-Instruct",
@@ -2214,7 +2144,6 @@ const INLINE_PROVIDERS: Record<string, ProviderConfig> = {
         supportsAudio: false,
         supportsVideo: false,
         supportsStreaming: true,
-        pricing: { promptPer1M: 0, completionPer1M: 0 },
       },
     ],
   },
@@ -2426,27 +2355,26 @@ export function getProviderConfig(providerId: string): ProviderConfig | undefine
   return PROVIDERS[providerId]
 }
 
+let mergedProviders: {
+  dynamic: Record<string, ProviderConfig>
+  all: Record<string, ProviderConfig>
+} | null = null
+
 /**
  * Returns the full provider map: inline PROVIDERS merged with any
  * dynamic providers registered at runtime by plugins via
  * `lib/ai/providers/provider-loader`. Dynamic entries spread last so
  * they win on id collision.
- */
-export function getAllProviders(): Record<string, ProviderConfig> {
-  return { ...PROVIDERS, ...getDynamicProviders() }
-}
-
-/**
- * Every known provider id, built-in and dynamic.
  *
- * Cheaper than `Object.keys(getAllProviders())`, which allocates a merged copy
- * of every `ProviderConfig` just to read its keys. Used by Character Pack
- * `requires.providers` validation, which runs on every registry change.
+ * Read per model on hot paths, so the merged map is kept until the dynamic
+ * registry hands over a new object. Callers must not write to it.
  */
-export function listAllProviderIds(): string[] {
-  const ids = new Set<string>(Object.keys(PROVIDERS))
-  for (const id of Object.keys(getDynamicProviders())) ids.add(id)
-  return [...ids]
+export function getAllProviders(): Readonly<Record<string, ProviderConfig>> {
+  const dynamic = getDynamicProviders()
+  if (mergedProviders?.dynamic !== dynamic) {
+    mergedProviders = { dynamic, all: { ...PROVIDERS, ...dynamic } }
+  }
+  return mergedProviders.all
 }
 
 /**
@@ -2457,7 +2385,7 @@ export function listAllProviderIds(): string[] {
  * dependency is on the provider existing, not on it being signed in.
  */
 export function hasProvider(providerId: string): boolean {
-  return providerId in PROVIDERS || providerId in getDynamicProviders()
+  return providerId in getAllProviders()
 }
 
 // ============================================================================

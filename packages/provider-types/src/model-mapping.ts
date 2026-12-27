@@ -97,32 +97,6 @@ export interface ModelMapping {
   updatedAt: number
 }
 
-/** The full model mapping registry state */
-export interface ModelMappingRegistry {
-  /** All model mappings keyed by alias */
-  mappings: ModelMapping[]
-  /** Whether the mapping system is enabled globally */
-  enabled: boolean
-}
-
-/** Default registry state */
-export const DEFAULT_MODEL_MAPPING_REGISTRY: ModelMappingRegistry = {
-  mappings: [],
-  enabled: true,
-}
-
-/** Result of resolving a model alias */
-export interface AliasResolutionResult {
-  /** Whether an alias was found */
-  found: boolean
-  /** The resolved provider:model entries in priority order (filtered by conditions and circuit breaker) */
-  entries: ModelMappingEntry[]
-  /** The original mapping if found */
-  mapping?: ModelMapping
-  /** Parameter defaults from the mapping */
-  parameterDefaults?: ModelMappingParameterDefaults
-}
-
 /** Per-provider constraint for routing */
 export interface ProviderConstraint {
   providerId: string
@@ -134,11 +108,6 @@ export interface ProviderConstraint {
   dailyCostBudget?: number
   /** Priority level (lower = higher priority) */
   priority?: number
-  /**
-   * Per-provider circuit-breaker override (allowed_fails / cooldown_time
-   * analog) merged onto the global breaker defaults for this provider.
-   */
-  circuitConfig?: Partial<CircuitBreakerConfig>
   /** Whether this constraint is active */
   enabled: boolean
 }
@@ -147,12 +116,8 @@ export interface ProviderConstraint {
 export interface RoutingConfig {
   /** Active routing strategy */
   strategy: RoutingStrategy
-  /** Per-request strategy override allowed */
-  allowPerRequestOverride: boolean
   /** Per-provider constraints */
   providerConstraints: ProviderConstraint[]
-  /** Request timeout in ms before triggering fallback */
-  requestTimeoutMs: number
   /** Maximum fallback attempts */
   maxFallbackAttempts: number
   /** Time budget for one asynchronous plugin selector or filter. */
@@ -173,9 +138,7 @@ export interface RoutingConfig {
 /** Default routing config */
 export const DEFAULT_ROUTING_CONFIG: RoutingConfig = {
   strategy: "reliability",
-  allowPerRequestOverride: true,
   providerConstraints: [],
-  requestTimeoutMs: 30000,
   maxFallbackAttempts: 3,
   pluginTimeoutMs: 250,
   // Reliability default: the breaker ships ENABLED with conservative

@@ -51,7 +51,7 @@ export interface FilterNotes {
   affinityPinned?: string
   /** Filter ids that pruned at least one candidate (preview panel). */
   prunedBy?: string[]
-  /** Filters skipped because they timed out, threw, or returned invalid data. */
+  /** Filters that timed out, threw, returned invalid data or added a candidate. */
   filterErrors?: Array<{ filterId: string; kind: "timeout" | "error" | "invalid" }>
 }
 
@@ -60,10 +60,13 @@ export interface FilterContext {
   telemetry: RoutingTelemetrySnapshot
   /** Breaker state for one candidate (deployment-level when wired). */
   getCircuitBreakerState: (candidate: DeploymentCandidate) => CircuitBreakerStateValue
-  /** Provider configured + enabled + breaker not open at provider level. */
+  /** The provider is switched on and can be signed in to. The breaker is asked per candidate. */
   isAvailable: (candidate: DeploymentCandidate) => boolean
-  /** Usable input window for a provider:model pair (absent → check skipped). */
-  getContextWindow?: (providerId: string, modelId: string) => number
+  /**
+   * Usable input window for a provider:model pair (absent → check skipped).
+   * Undefined when nobody declared one, which does not mean it is too small.
+   */
+  getContextWindow?: (providerId: string, modelId: string) => number | undefined
   /** Provider-level trailing-minute rate (constraint ceilings are per provider). */
   getRate?: (providerId: string) => { rpm: number; tpm: number }
   /** Deployment-level trailing-minute rate (plugin filters). */
@@ -80,7 +83,10 @@ export interface FilterContext {
   now: () => number
 }
 
-/** A filter's verdict: surviving candidates + optional notes. */
+/**
+ * A filter's verdict: surviving candidates + optional notes. It may remove and
+ * reorder what it was given; a candidate it adds is dropped.
+ */
 export interface FilterOutcome {
   candidates: DeploymentCandidate[]
   notes?: FilterNotes

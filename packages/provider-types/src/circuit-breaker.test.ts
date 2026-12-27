@@ -3,7 +3,6 @@ import {
   DEFAULT_MAX_COOLDOWN_MS,
   DEFAULT_MIN_REQUEST_VOLUME,
   INITIAL_CIRCUIT_BREAKER_STATE,
-  type CircuitBreakerStoreState,
 } from "./circuit-breaker"
 
 describe("circuit breaker defaults", () => {
@@ -28,22 +27,5 @@ describe("circuit breaker defaults", () => {
       blockedCount: 0,
     })
     expect(INITIAL_CIRCUIT_BREAKER_STATE.lastTransitionAt).toEqual(expect.any(Number))
-  })
-})
-
-describe("CircuitBreakerStoreState contract", () => {
-  it("allows provider and deployment level availability checks", () => {
-    const store: Pick<
-      CircuitBreakerStoreState,
-      "getState" | "getDeploymentState" | "isAvailable" | "isDeploymentAvailable"
-    > = {
-      getState: () => "closed",
-      getDeploymentState: () => "half-open",
-      isAvailable: () => true,
-      isDeploymentAvailable: () => true,
-    }
-
-    expect(store.getState("openai")).toBe("closed")
-    expect(store.getDeploymentState("openai::gpt-4o")).toBe("half-open")
   })
 })

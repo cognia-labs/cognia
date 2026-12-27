@@ -450,7 +450,12 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsStreaming: true,
         supportsReasoning: true,
         recommendedFor: ["coding"],
-        pricing: { promptPer1M: 5, completionPer1M: 30, cachedInputPer1M: 0.5 },
+        pricing: {
+          promptPer1M: 5,
+          completionPer1M: 30,
+          cachedInputPer1M: 0.5,
+          cacheCreationPer1M: 6.25,
+        },
       },
       {
         id: "gpt-5.6-terra",
@@ -463,7 +468,12 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsVideo: false,
         supportsStreaming: true,
         supportsReasoning: true,
-        pricing: { promptPer1M: 2.5, completionPer1M: 15, cachedInputPer1M: 0.25 },
+        pricing: {
+          promptPer1M: 2,
+          completionPer1M: 12,
+          cachedInputPer1M: 0.2,
+          cacheCreationPer1M: 2.5,
+        },
       },
       {
         id: "gpt-5.6-luna",
@@ -476,7 +486,12 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsVideo: false,
         supportsStreaming: true,
         supportsReasoning: true,
-        pricing: { promptPer1M: 1, completionPer1M: 6, cachedInputPer1M: 0.1 },
+        pricing: {
+          promptPer1M: 0.2,
+          completionPer1M: 1.2,
+          cachedInputPer1M: 0.02,
+          cacheCreationPer1M: 0.25,
+        },
       },
     ],
   },
@@ -520,7 +535,12 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsStreaming: true,
         supportsReasoning: true,
         recommendedFor: ["coding"],
-        pricing: { promptPer1M: 4, completionPer1M: 20 },
+        pricing: {
+          promptPer1M: 4,
+          completionPer1M: 20,
+          cachedInputPer1M: 0.2,
+          cacheCreationPer1M: 5,
+        },
       },
       {
         id: "claude-sonnet-5-5",
@@ -535,7 +555,12 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsStreaming: true,
         supportsReasoning: true,
         recommendedFor: ["coding"],
-        pricing: { promptPer1M: 2, completionPer1M: 10 },
+        pricing: {
+          promptPer1M: 2,
+          completionPer1M: 10,
+          cachedInputPer1M: 0.1,
+          cacheCreationPer1M: 2.5,
+        },
       },
       {
         // Base rates apply through 100K input tokens; longer prompts cost 5x.
@@ -568,8 +593,12 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsVideo: false,
         supportsStreaming: true,
         supportsReasoning: true,
-        recommendedFor: ["coding"],
-        pricing: { promptPer1M: 8, completionPer1M: 40 },
+        pricing: {
+          promptPer1M: 8,
+          completionPer1M: 40,
+          cachedInputPer1M: 0.2,
+          cacheCreationPer1M: 10,
+        },
       },
       {
         id: "claude-fable-5-1",
@@ -583,7 +612,12 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsStreaming: true,
         supportsReasoning: true,
         recommendedFor: ["coding"],
-        pricing: { promptPer1M: 10, completionPer1M: 50 },
+        pricing: {
+          promptPer1M: 10,
+          completionPer1M: 50,
+          cachedInputPer1M: 0.25,
+          cacheCreationPer1M: 12.5,
+        },
       },
       {
         id: "claude-fable-5",
@@ -639,7 +673,12 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsStreaming: true,
         supportsReasoning: true,
         recommendedFor: ["coding"],
-        pricing: { promptPer1M: 3, completionPer1M: 15 },
+        pricing: {
+          promptPer1M: 2,
+          completionPer1M: 10,
+          cachedInputPer1M: 0.2,
+          cacheCreationPer1M: 2.5,
+        },
       },
       {
         id: "claude-haiku-4-5-20251001",
@@ -862,7 +901,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsAudio: false,
         supportsVideo: false,
         supportsReasoning: true,
-        pricing: { promptPer1M: 1.74, completionPer1M: 3.48, cachedInputPer1M: 0.0145 },
+        pricing: { promptPer1M: 1.32, completionPer1M: 3.96, cachedInputPer1M: 0.044 },
       },
       {
         id: "deepseek-v4-flash",
@@ -875,7 +914,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsAudio: false,
         supportsVideo: false,
         supportsReasoning: true,
-        pricing: { promptPer1M: 0.14, completionPer1M: 0.28, cachedInputPer1M: 0.0028 },
+        pricing: { promptPer1M: 0.3, completionPer1M: 1.2, cachedInputPer1M: 0.006 },
       },
       {
         id: "deepseek-r1-0528",
@@ -1021,7 +1060,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsStreaming: true,
         supportsAudio: false,
         supportsVideo: false,
-        pricing: { promptPer1M: 4, completionPer1M: 12 },
+        pricing: { promptPer1M: 0.7, completionPer1M: 2.1, cachedInputPer1M: 0.07 },
       },
       {
         id: "mistral-small-latest",
@@ -1574,7 +1613,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsStreaming: true,
         supportsReasoning: true,
         recommendedFor: ["coding"],
-        pricing: { promptPer1M: 1.74, completionPer1M: 3.48 },
+        pricing: { promptPer1M: 0.66, completionPer1M: 1.98, cachedInputPer1M: 0.022 },
       },
       {
         id: "deepseek-v4-flash",
@@ -1626,7 +1665,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsVideo: false,
         supportsStreaming: true,
         supportsReasoning: true,
-        pricing: { promptPer1M: 1.74, completionPer1M: 3.48 },
+        pricing: { promptPer1M: 0.435, completionPer1M: 0.87, cachedInputPer1M: 0.003625 },
       },
     ],
   },
@@ -1732,7 +1771,12 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsStreaming: true,
         supportsReasoning: true,
         recommendedFor: ["coding"],
-        pricing: { promptPer1M: 5, completionPer1M: 30, cachedInputPer1M: 0.5 },
+        pricing: {
+          promptPer1M: 5,
+          completionPer1M: 30,
+          cachedInputPer1M: 0.5,
+          cacheCreationPer1M: 6.25,
+        },
       },
       {
         id: "gpt-5.6-terra",
@@ -1746,7 +1790,12 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsStreaming: true,
         supportsReasoning: true,
         recommendedFor: ["coding"],
-        pricing: { promptPer1M: 2.5, completionPer1M: 15, cachedInputPer1M: 0.25 },
+        pricing: {
+          promptPer1M: 2,
+          completionPer1M: 12,
+          cachedInputPer1M: 0.2,
+          cacheCreationPer1M: 2.5,
+        },
       },
       {
         id: "gpt-5.6-luna",
@@ -1760,7 +1809,12 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsStreaming: true,
         supportsReasoning: true,
         recommendedFor: ["coding"],
-        pricing: { promptPer1M: 1, completionPer1M: 6, cachedInputPer1M: 0.1 },
+        pricing: {
+          promptPer1M: 0.2,
+          completionPer1M: 1.2,
+          cachedInputPer1M: 0.02,
+          cacheCreationPer1M: 0.25,
+        },
       },
       {
         id: "gpt-5.5",
@@ -1873,7 +1927,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsAudio: false,
         supportsVideo: false,
         supportsEmbedding: true,
-        pricing: { promptPer1M: 0.1, completionPer1M: 0 },
+        pricing: { promptPer1M: 0.12, completionPer1M: 0 },
       },
     ],
   },
@@ -2415,7 +2469,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsStreaming: true,
         supportsAudio: false,
         supportsVideo: false,
-        pricing: { promptPer1M: 0.35, completionPer1M: 0.4 },
+        pricing: { promptPer1M: 0.36, completionPer1M: 0.4 },
       },
       {
         id: "deepseek-ai/DeepSeek-R1",
@@ -2440,7 +2494,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsStreaming: true,
         supportsAudio: false,
         supportsVideo: false,
-        pricing: { promptPer1M: 0.1, completionPer1M: 0.3 },
+        pricing: { promptPer1M: 0.05, completionPer1M: 0.08 },
       },
     ],
     compatibility: {
@@ -2912,7 +2966,12 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsAudio: false,
         supportsVideo: false,
         supportsStreaming: true,
-        pricing: { promptPer1M: 0.3, completionPer1M: 1.2 },
+        pricing: {
+          promptPer1M: 0.3,
+          completionPer1M: 1.2,
+          cachedInputPer1M: 0.06,
+          cacheCreationPer1M: 0.375,
+        },
       },
       {
         id: "MiniMax-M2.7-highspeed",
@@ -2923,7 +2982,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsAudio: false,
         supportsVideo: false,
         supportsStreaming: true,
-        pricing: { promptPer1M: 0.3, completionPer1M: 1.2 },
+        pricing: { promptPer1M: 0.6, completionPer1M: 2.4 },
       },
       {
         id: "MiniMax-M2.5",
@@ -2934,7 +2993,12 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsAudio: false,
         supportsVideo: false,
         supportsStreaming: true,
-        pricing: { promptPer1M: 0.15, completionPer1M: 1.2 },
+        pricing: {
+          promptPer1M: 0.3,
+          completionPer1M: 1.2,
+          cachedInputPer1M: 0.03,
+          cacheCreationPer1M: 0.375,
+        },
       },
       {
         id: "MiniMax-M2.5-highspeed",
@@ -2945,7 +3009,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsAudio: false,
         supportsVideo: false,
         supportsStreaming: true,
-        pricing: { promptPer1M: 0.3, completionPer1M: 2.4 },
+        pricing: { promptPer1M: 0.6, completionPer1M: 2.4 },
       },
       {
         id: "MiniMax-M2.1",
@@ -2956,7 +3020,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsAudio: false,
         supportsVideo: false,
         supportsStreaming: true,
-        pricing: { promptPer1M: 0.27, completionPer1M: 0.95 },
+        pricing: { promptPer1M: 0.3, completionPer1M: 1.2 },
         recommendedFor: ["coding"],
       },
       {
@@ -2968,7 +3032,12 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsAudio: false,
         supportsVideo: false,
         supportsStreaming: true,
-        pricing: { promptPer1M: 0.27, completionPer1M: 0.95 },
+        pricing: {
+          promptPer1M: 0.6,
+          completionPer1M: 2.4,
+          cachedInputPer1M: 0.03,
+          cacheCreationPer1M: 0.375,
+        },
       },
       {
         id: "MiniMax-M2",
@@ -2979,7 +3048,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsAudio: false,
         supportsVideo: false,
         supportsStreaming: true,
-        pricing: { promptPer1M: 0.255, completionPer1M: 1.0 },
+        pricing: { promptPer1M: 0.3, completionPer1M: 1.2 },
         recommendedFor: ["coding"],
       },
     ],
@@ -3345,7 +3414,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsAudio: false,
         supportsVideo: false,
         supportsStreaming: true,
-        pricing: { promptPer1M: 2.4, completionPer1M: 9.6 },
+        pricing: { promptPer1M: 2.4, completionPer1M: 9.6, currency: "CNY" },
       },
       {
         id: "qwen-plus",
@@ -3357,7 +3426,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsAudio: false,
         supportsVideo: false,
         supportsStreaming: true,
-        pricing: { promptPer1M: 0.8, completionPer1M: 2.0 },
+        pricing: { promptPer1M: 0.8, completionPer1M: 2, currency: "CNY" },
       },
       {
         id: "qwen-turbo",
@@ -3369,7 +3438,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsAudio: false,
         supportsVideo: false,
         supportsStreaming: true,
-        pricing: { promptPer1M: 0.3, completionPer1M: 0.6 },
+        pricing: { promptPer1M: 0.3, completionPer1M: 0.6, currency: "CNY" },
       },
       {
         id: "qwen-long",
@@ -3381,7 +3450,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsAudio: false,
         supportsVideo: false,
         supportsStreaming: true,
-        pricing: { promptPer1M: 0.5, completionPer1M: 2.0 },
+        pricing: { promptPer1M: 0.5, completionPer1M: 2, currency: "CNY" },
       },
     ],
   },
@@ -3434,7 +3503,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsAudio: false,
         supportsVideo: false,
         supportsStreaming: true,
-        pricing: { promptPer1M: 0.8, completionPer1M: 2.0 },
+        pricing: { promptPer1M: 0.8, completionPer1M: 2, currency: "CNY" },
       },
       {
         id: "doubao-lite-128k",
@@ -3446,7 +3515,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsAudio: false,
         supportsVideo: false,
         supportsStreaming: true,
-        pricing: { promptPer1M: 0.3, completionPer1M: 0.6 },
+        pricing: { promptPer1M: 0.3, completionPer1M: 0.6, currency: "CNY" },
       },
       {
         id: "doubao-vision-pro-32k",
@@ -3458,7 +3527,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsAudio: false,
         supportsVideo: false,
         supportsStreaming: true,
-        pricing: { promptPer1M: 2.0, completionPer1M: 4.0 },
+        pricing: { promptPer1M: 2, completionPer1M: 4, currency: "CNY" },
       },
     ],
   },
@@ -3547,7 +3616,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsAudio: false,
         supportsVideo: false,
         supportsStreaming: true,
-        pricing: { promptPer1M: 1.43, completionPer1M: 1.43 },
+        pricing: { promptPer1M: 1, completionPer1M: 1, currency: "CNY" },
       },
       {
         id: "glm-4-flash",
@@ -3559,7 +3628,7 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsAudio: false,
         supportsVideo: false,
         supportsStreaming: true,
-        pricing: { promptPer1M: 0.14, completionPer1M: 0.14 },
+        pricing: { promptPer1M: 0, completionPer1M: 0 },
       },
       {
         id: "glm-4-flashx",
@@ -3630,10 +3699,10 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsVideo: false,
         supportsReasoning: true,
         pricing: {
-          promptPer1M: 2,
-          completionPer1M: 10,
-          cachedInputPer1M: 0.2,
-          cacheCreationPer1M: 2.5,
+          promptPer1M: 2.2,
+          completionPer1M: 11,
+          cachedInputPer1M: 0.22,
+          cacheCreationPer1M: 2.75,
         },
       },
       {
@@ -3682,7 +3751,12 @@ const CATALOG_ENTRIES: Record<BuiltInProviderId, BuiltInProviderCatalogEntry> = 
         supportsStreaming: true,
         supportsAudio: false,
         supportsVideo: false,
-        pricing: { promptPer1M: 2, completionPer1M: 8 },
+        pricing: {
+          promptPer1M: 2.5,
+          completionPer1M: 12.5,
+          cachedInputPer1M: 0.625,
+          cacheCreationPer1M: 2.5,
+        },
       },
     ],
   },

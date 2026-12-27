@@ -132,10 +132,17 @@ test("isMisroutedToOpenAi flags an aggregator that would hit OpenAI, sparing gen
   assert.equal(isMisroutedToOpenAi("openai", undefined), false)
   assert.equal(isMisroutedToOpenAi("codex", "https://api.openai.com/v1"), false)
   assert.ok(OPENAI_HOST_PROVIDERS.has("openai") && OPENAI_HOST_PROVIDERS.has("codex"))
-  // Non-openai protocols and unknown/custom ids are never flagged.
+  // Non-openai protocols are never flagged.
   assert.equal(isMisroutedToOpenAi("anthropic", undefined), false)
-  assert.equal(isMisroutedToOpenAi("my-self-hosted", undefined), false)
   assert.equal(isMisroutedToOpenAi(undefined, undefined), false)
+})
+
+test("isMisroutedToOpenAi flags a custom provider that lost its address, not one pointed at OpenAI", () => {
+  assert.equal(isMisroutedToOpenAi("my-self-hosted", undefined), true)
+  assert.equal(isMisroutedToOpenAi("my-self-hosted", "  "), true)
+  assert.equal(isMisroutedToOpenAi("my-self-hosted", "http://localhost:1234/v1"), false)
+  // A second OpenAI account saved as a custom provider: the user typed this.
+  assert.equal(isMisroutedToOpenAi("openai-work", "https://api.openai.com/v1"), false)
 })
 
 test("decideOpenAiEndpointFlavor: explicit apiFlavor always wins (unlocks Azure/gateway/custom)", () => {

@@ -1,7 +1,10 @@
 import {
   BUILTIN_API_PROTOCOLS,
   PROVIDERS,
+  findModelById,
   getAllProviders,
+  hasProvider,
+  isChatModel,
   getModelConfig,
   getProviderConfig,
   catalogEntryToProviderConfig,
@@ -11,6 +14,62 @@ import {
   getBuiltInProviderCatalog,
   type BuiltInProviderCatalogEntry,
 } from "./built-in-provider-catalog"
+
+import { setDynamicProviderRegistry } from "./dynamic-provider-registry"
+import type { ProviderConfig } from "./provider"
+
+describe("the merged provider map", () => {
+  afterEach(() => setDynamicProviderRegistry(() => ({})))
+
+  it("is one object until the dynamic registry hands over another", () => {
+    let dynamic: Record<string, ProviderConfig> = {}
+    setDynamicProviderRegistry(() => dynamic)
+    const before = getAllProviders()
+    expect(getAllProviders()).toBe(before)
+    expect(hasProvider("demo:api")).toBe(false)
+
+    dynamic = { "demo:api": { id: "demo:api" } as ProviderConfig }
+    expect(getAllProviders()).not.toBe(before)
+    expect(getAllProviders()["demo:api"]).toBe(dynamic["demo:api"])
+    expect(getAllProviders().openai).toBe(PROVIDERS.openai)
+    expect(hasProvider("demo:api")).toBe(true)
+    expect(Object.keys(getAllProviders())).toEqual([...Object.keys(PROVIDERS), "demo:api"])
+  })
+})
+
+describe("findModelById", () => {
+  it("finds the first model with that id", () => {
+    const models = [{ id: "a", name: "first" }, { id: "b" }, { id: "a", name: "second" }]
+    expect(findModelById(models, "a")).toBe(models[0])
+    expect(findModelById(models, "c")).toBeUndefined()
+    expect(findModelById(undefined, "a")).toBeUndefined()
+  })
+
+  it("scans a list once, however many models are looked up in it", () => {
+    let reads = 0
+    const models = Array.from({ length: 1000 }, (_, index) => ({
+      get id() {
+        reads += 1
+        return `m${index}`
+      },
+    }))
+    findModelById(models, "m999")
+    const scanned = reads
+    for (let index = 0; index < 1000; index += 1) findModelById(models, `m${index}`)
+    expect(reads).toBe(scanned)
+  })
+})
+
+describe("isChatModel", () => {
+  it("rejects only what is known to answer something else", () => {
+    expect(isChatModel(undefined)).toBe(true)
+    expect(isChatModel({})).toBe(true)
+    expect(isChatModel({ supportsEmbedding: false })).toBe(true)
+    expect(isChatModel({ supportedEndpoints: ["/v1/chat/completions"] })).toBe(true)
+    expect(isChatModel({ supportsEmbedding: true })).toBe(false)
+    expect(isChatModel({ supportedEndpoints: ["/v1/decisions"] })).toBe(false)
+  })
+})
 
 describe("provider catalog fallback", () => {
   it("returns built-in provider and model configs", () => {

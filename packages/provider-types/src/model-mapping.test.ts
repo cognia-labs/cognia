@@ -1,23 +1,10 @@
-import {
-  DEFAULT_MODEL_MAPPING_REGISTRY,
-  DEFAULT_ROUTING_CONFIG,
-  type AliasResolutionResult,
-  type ModelMapping,
-} from "./model-mapping"
-
-describe("DEFAULT_MODEL_MAPPING_REGISTRY", () => {
-  it("starts enabled with no mappings", () => {
-    expect(DEFAULT_MODEL_MAPPING_REGISTRY).toEqual({ mappings: [], enabled: true })
-  })
-})
+import { DEFAULT_ROUTING_CONFIG, type ModelMapping } from "./model-mapping"
 
 describe("DEFAULT_ROUTING_CONFIG", () => {
   it("defaults to reliability with bounded plugin and fallback attempts", () => {
     expect(DEFAULT_ROUTING_CONFIG).toEqual({
       strategy: "reliability",
-      allowPerRequestOverride: true,
       providerConstraints: [],
-      requestTimeoutMs: 30000,
       maxFallbackAttempts: 3,
       pluginTimeoutMs: 250,
       // Reliability default: breaker ships enabled with conservative thresholds.
@@ -49,9 +36,8 @@ describe("model mapping contracts", () => {
       },
       retryPolicy: { "rate-limit": { maxRetries: 2 } },
     }
-    const result: AliasResolutionResult = { found: true, entries: mapping.providers, mapping }
 
-    expect(result.mapping?.specialFallbacks?.contextWindowExceeded?.[0].providerId).toBe("google")
-    expect(result.mapping?.retryPolicy?.["rate-limit"]?.maxRetries).toBe(2)
+    expect(mapping.specialFallbacks?.contextWindowExceeded?.[0].providerId).toBe("google")
+    expect(mapping.retryPolicy?.["rate-limit"]?.maxRetries).toBe(2)
   })
 })

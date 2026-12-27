@@ -1,8 +1,7 @@
 /**
  * Circuit Breaker type definitions
  * Per-deployment circuit breaker state machine for failure prevention
- * (`providerId::modelId[::keyId]` keys — see `types/provider/deployment.ts`),
- * with provider-level reads reduced across deployments for back-compat.
+ * (`providerId::modelId[::keyId]` keys — see `types/provider/deployment.ts`).
  */
 
 /** Circuit breaker states */
@@ -86,12 +85,11 @@ export const INITIAL_CIRCUIT_BREAKER_STATE: CircuitBreakerState = {
   blockedCount: 0,
 }
 
-/** A single deployment's circuit breaker with config and state */
+/** A single deployment's circuit breaker. Its rules are the settings in force when it is read. */
 export interface ProviderCircuitBreaker {
   providerId: string
   /** Store key (`providerId::modelId[::keyId]`) this breaker tracks. */
   deploymentKey: string
-  config: CircuitBreakerConfig
   state: CircuitBreakerState
 }
 
@@ -113,20 +111,8 @@ export interface CircuitBreakerFailureOptions extends CircuitBreakerRecordOption
 export interface CircuitBreakerStoreState {
   /** Circuit breakers keyed by deployment key (`providerId::modelId[::keyId]`) */
   breakers: Record<string, ProviderCircuitBreaker>
-  /** Per-provider config overrides applied to all (incl. future) deployments */
-  providerConfigs: Record<string, Partial<CircuitBreakerConfig>>
-  /**
-   * Provider-level read, reduced across the provider's deployments: best
-   * state wins (closed > half-open > open) so one tripped model does not
-   * blackhole the whole provider.
-   */
-  getState: (providerId: string) => CircuitBreakerStateValue
   /** State for one deployment (`closed` when untracked). */
   getDeploymentState: (deploymentKey: string) => CircuitBreakerStateValue
-  /** Check if a provider is available (any deployment not open) */
-  isAvailable: (providerId: string) => boolean
-  /** Check if a single deployment is available (circuit not open) */
-  isDeploymentAvailable: (deploymentKey: string) => boolean
   /** Record a successful request */
   recordSuccess: (providerId: string, opts?: CircuitBreakerRecordOptions) => void
   /** Record a failed request */
@@ -135,6 +121,4 @@ export interface CircuitBreakerStoreState {
   resetBreaker: (providerId: string) => void
   /** Reset all circuit breakers */
   resetAll: () => void
-  /** Update config for a provider (applies to all its deployments) */
-  updateConfig: (providerId: string, config: Partial<CircuitBreakerConfig>) => void
 }

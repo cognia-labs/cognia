@@ -78,6 +78,18 @@ describe("stripProviderSecrets", () => {
     expect(stripped.lastVerifiedAt).toBeUndefined()
   })
 
+  it("drops the sign-in state together with the token it describes", () => {
+    const stripped = stripProviderSecrets({ ...fullRow(), oauthExpiresAt: 9 })
+    expect(stripped).not.toHaveProperty("oauthConnected")
+    expect(stripped).not.toHaveProperty("oauthExpiresAt")
+  })
+
+  it("keeps a number whose name only looks like a credential", () => {
+    expect(
+      stripProviderSecrets({ advancedParams: { max_tokens: 4096, auth_token: SECRET } })
+    ).toEqual({ advancedParams: { max_tokens: 4096 } })
+  })
+
   it("removes the headers field entirely when only credential headers were set", () => {
     const stripped = stripProviderSecrets({ customHeaders: { "x-api-key": SECRET } }) as Record<
       string,

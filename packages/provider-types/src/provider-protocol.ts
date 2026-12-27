@@ -131,26 +131,28 @@ export const OPENAI_HOST_PROVIDERS: ReadonlySet<string> = Object.freeze(
 )
 
 /**
- * True when dispatching the (already openai-protocol) built-in provider
- * `providerId` against `baseURL` would WRONGLY reach OpenAI. The base URL was
- * dropped somewhere upstream (stale renderer build, a base-URL-less custom row
- * shadowing a built-in id, a config round-trip that lost it), so the openai
- * client would fall back to `api.openai.com` and SEND THIS PROVIDER'S KEY (e.g.
- * an `sk-or-…` OpenRouter key) TO OPENAI — a credential leak that surfaces as a
- * misleading "Incorrect API key" error. Drift-free: it needs no per-provider
- * base-URL table, only the protocol map and the `*.openai.com` host check.
+ * True when dispatching the (already openai-protocol) provider `providerId`
+ * against `baseURL` would WRONGLY reach OpenAI. The base URL was dropped
+ * somewhere upstream (stale renderer build, a base-URL-less custom row, a
+ * config round-trip that lost it), so the openai client would fall back to
+ * `api.openai.com` and SEND THIS PROVIDER'S KEY (e.g. an `sk-or-…` OpenRouter
+ * key) TO OPENAI: a credential leak that surfaces as a misleading "Incorrect
+ * API key" error. It needs no per-provider base-URL table, only the protocol
+ * map and the `*.openai.com` host check.
  *
- * Returns false for genuine OpenAI / Codex (their host IS openai), for non-
- * openai protocols, and for unknown/custom ids (which carry their own protocol
- * + base URL and are the user's responsibility).
+ * A custom id is misrouted when it has no base URL. An OpenAI address the user
+ * typed for it is a second OpenAI account and stays allowed. Returns false for
+ * genuine OpenAI / Codex, whose host IS OpenAI, and for built-in ids of another
+ * protocol.
  */
 export function isMisroutedToOpenAi(
   providerId: string | null | undefined,
   baseURL?: string | null
 ): boolean {
   if (!providerId || OPENAI_HOST_PROVIDERS.has(providerId)) return false
-  if (resolveProviderProtocol(providerId) !== "openai") return false
-  return isGenuineOpenAiEndpoint(baseURL)
+  const protocol = resolveProviderProtocol(providerId)
+  if (protocol === null) return !baseURL?.trim()
+  return protocol === "openai" && isGenuineOpenAiEndpoint(baseURL)
 }
 
 /**

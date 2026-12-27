@@ -58,6 +58,7 @@ describe("Provider visual metadata", () => {
       "sambanova",
       "zhipu",
       "minimax",
+      "xiaomi-mimo",
       "ollama",
       "lmstudio",
       "vllm",

@@ -34,25 +34,41 @@ const TOP_LEVEL_SECRET_FIELDS = [
 
 /**
  * Top-level fields that are not credentials but only describe the credentials
- * this machine holds: an export without keys drops them, persistence keeps
- * them. The fingerprint is a digest since contract v3; older rows embedded the
- * raw key and are upgraded before they are persisted.
+ * this machine holds or tested: an export without keys drops them, persistence
+ * keeps them. The fingerprint is a digest since contract v3; older rows embedded
+ * the raw key and are upgraded before they are persisted.
  */
-const EXPORT_ONLY_DROPPED_FIELDS = ["currentKeyIndex", "verificationFingerprint"] as const
+export const CREDENTIAL_STATE_FIELDS = [
+  "currentKeyIndex",
+  "oauthConnected",
+  "oauthExpiresAt",
+  "verificationFingerprint",
+  "verificationStatus",
+  "lastVerifiedAt",
+  "verificationMessage",
+] as const
 
 /**
- * Verification is a statement about the credentials this machine tested. Once
- * those credentials are removed the claim no longer describes the row.
+ * Every top-level field that was entered for, or learned at, the one address a
+ * row sends to. A row pointed at another server starts without all of them.
  */
-const VERIFICATION_FIELDS = ["verificationStatus", "lastVerifiedAt", "verificationMessage"] as const
+export const ADDRESS_BOUND_FIELDS = [
+  ...TOP_LEVEL_SECRET_FIELDS,
+  ...CREDENTIAL_STATE_FIELDS,
+  "apiKeyRotationEnabled",
+  "customHeaders",
+  "apiProtocol",
+  "apiFlavor",
+] as const
 
 const BEDROCK_SECRET_FIELDS = ["apiKey", "accessKeyId", "secretAccessKey", "sessionToken"] as const
 
 /** Nested objects whose listed fields are credentials. */
 const NESTED_SECRET_FIELDS: ReadonlyArray<readonly [string, readonly string[]]> = [
   ["bedrock", BEDROCK_SECRET_FIELDS],
-  // Every BYOK entry IS a credential (its `config` holds the upstream key).
+  // Nothing writes or reads `byokKeys` any more, but stored rows still hold vendor keys there.
   ["openRouterSettings", ["provisioningApiKey", "byokKeys"]],
+  // Nothing writes this one any more, but stored rows still hold the key.
   ["cliProxyAPISettings", ["managementKey"]],
 ]
 
@@ -83,8 +99,9 @@ export function isCredentialHeaderName(name: string): boolean {
   return CREDENTIAL_HEADER_RE.test(name)
 }
 
+/** A switch or a number is a setting (`max_tokens`), never a credential. */
 function isCredentialParamEntry(key: string, value: unknown): boolean {
-  return CREDENTIAL_PARAM_RE.test(key) && typeof value !== "boolean"
+  return CREDENTIAL_PARAM_RE.test(key) && typeof value !== "boolean" && typeof value !== "number"
 }
 
 /** Split a free-form parameter tree, recording removed leaves under `prefix`. */
@@ -203,8 +220,7 @@ export function stripProviderSecrets<T>(row: T): T {
   if (!isRecord(row)) return row
   const out = { ...(splitProviderSecrets(row).publicRow as Record<string, unknown>) }
 
-  for (const field of EXPORT_ONLY_DROPPED_FIELDS) delete out[field]
-  for (const field of VERIFICATION_FIELDS) delete out[field]
+  for (const field of CREDENTIAL_STATE_FIELDS) delete out[field]
 
   if ("customHeaders" in out) {
     const headers = out.customHeaders
@@ -228,4 +244,25 @@ export function stripProviderCollectionSecrets<T>(collection: T): T {
   return Object.fromEntries(
     Object.entries(collection).map(([id, row]) => [id, stripProviderSecrets(row)])
   ) as T
+}
+
+/**
+ * The active key of a row's key pool: the slot rotation last used
+ * (`currentKeyIndex`) when it holds a key, otherwise the first non-blank one.
+ */
+export function pooledCredential(row: unknown): string | undefined {
+  if (!row || typeof row !== "object") return undefined
+  const { apiKeys, currentKeyIndex } = row as { apiKeys?: unknown; currentKeyIndex?: unknown }
+  if (!Array.isArray(apiKeys)) return undefined
+  const keys = apiKeys.filter((key): key is string => typeof key === "string")
+  if (
+    typeof currentKeyIndex === "number" &&
+    Number.isInteger(currentKeyIndex) &&
+    currentKeyIndex >= 0 &&
+    currentKeyIndex < keys.length &&
+    keys[currentKeyIndex].trim()
+  ) {
+    return keys[currentKeyIndex].trim()
+  }
+  return keys.find((key) => key.trim())?.trim()
 }

@@ -11,10 +11,8 @@ import type {
   ModelMappingSpecialFallbacks,
 } from "./model-mapping"
 import type { FilterNotes } from "./deployment-filter"
-import type { AgentModeType } from "./agent-mode"
 
 // Routing mode - how the router decides which model to use
-export type RoutingMode = "rule-based" | "llm-based" | "hybrid"
 
 // Routing strategy - what to optimize for
 export type RoutingStrategy =
@@ -67,7 +65,8 @@ export type ModelRoutingSelection =
       modelId: string
       deploymentId?: string
     }
-  | { kind: "alias"; alias: string }
+  /** `forAuto`: Cognia asks for the alias, not the user, so models kept out of Auto do not count. */
+  | { kind: "alias"; alias: string; forAuto?: boolean }
   | { kind: "auto" }
 
 export interface RoutingCapabilityRequirements {
@@ -78,7 +77,6 @@ export interface RoutingCapabilityRequirements {
   reasoning?: boolean
   structuredOutput?: boolean
   streaming?: boolean
-  minContextTokens?: number
 }
 
 export interface RoutingCandidateCapabilities {
@@ -105,7 +103,7 @@ export interface RoutingTaskHints {
   /**
    * How many turns deep the thread is. A long thread is a different task from
    * the same words typed cold: more context to hold, more prior constraints to
-   * respect. The field existed on `RoutingContext` and was never read.
+   * respect.
    */
   messageCount?: number
   /**
@@ -181,33 +179,31 @@ export interface RoutingRequest {
   /**
    * Provider preference applied to `auto` and `alias` selections: `preferred`
    * providers are stable-sorted ahead of the rest before the strategy runs,
-   * `excluded` providers join the hard-constraint exclusion set. When absent
-   * the engine reads them from the runtime adapter `getAutoRoutingPolicy()`
-   * (same pattern as `judge`).
+   * `excluded` providers join the hard-constraint exclusion set.
    */
   providerPreference?: { preferred?: string[]; excluded?: string[] }
   /**
    * Soft per-request cost ceiling in USD. Candidates whose estimated cost
    * exceeds the cap are dropped; if that empties the list, the original list
-   * survives sorted by estimate and the plan reports `costCap.exceeded`. When
-   * absent the engine reads it from the runtime adapter
-   * `getAutoRoutingPolicy()` (same pattern as `judge`).
+   * survives sorted by estimate and the plan reports `costCap.exceeded`.
    */
   maxCostPerRequestUsd?: number
   /**
    * Task-category → alias overrides for the `auto` selection: when the local
    * classifier's category has a configured, enabled alias, Auto routes through
-   * it instead of the difficulty tier ladder. When absent the engine reads
-   * them from the runtime adapter `getAutoRoutingPolicy()` (same pattern as
-   * `judge`).
+   * it instead of the difficulty tier ladder.
    */
   categoryAliases?: Partial<Record<TaskCategory, string>>
   /** Difficulty cut points used to choose the configured Auto alias tier. */
   thresholds?: { balanced: number; powerful: number }
   sessionId?: string
   strategy?: RoutingStrategy | (string & {})
-  /** Compare the awaited decision with the synchronous compatibility path. */
-  shadowMode?: boolean
+  /**
+   * What an `auto` selection falls back to when neither its tiers nor any
+   * offered model can serve the request: a tier alias, then these pairs in
+   * order. The same constraints apply to them.
+   */
+  autoFallback?: { alias?: string; entries?: ModelMappingEntry[] }
   /**
    * Second-opinion layer for the ambiguous middle.
    *
@@ -231,9 +227,15 @@ export type RoutingReasonCode =
   | "reliability-first"
   | "capability-required"
   | "context-window"
+  /** Over the price or latency limit of its alias entry. */
+  | "entry-condition"
   | "data-policy"
   | "provider-unavailable"
   | "circuit-open"
+  /** The provider refused this key or sign-in, and it has not changed since. */
+  | "credential-refused"
+  /** Billed to a key, while the first choice is on a plan that is only held up. */
+  | "keeps-plan"
   | "rate-limited"
   | "budget-exceeded"
   | "plugin-timeout"
@@ -270,13 +272,29 @@ export interface RouteCandidate extends ModelMappingEntry {
 export interface RoutingPlan {
   decisionId: string
   surface: RoutingSurface
+  /** What was asked for, never rewritten to what was found. */
   requested: ModelRoutingSelection
+  /** The alias whose entries were used, when an alias served the request. */
+  resolvedAlias?: string
   strategy: RoutingStrategy | (string & {})
   selected: RouteCandidate
   /** Primary is always index 0; remaining entries are attempted in order. */
   orderedCandidates: RouteCandidate[]
   reasonCodes: RoutingReasonCode[]
   rejected: Array<{ reasonCode: RoutingReasonCode; count: number }>
+  /** The first choice, when nothing but an outage or a refused credential kept the request from it. */
+  passedOver?: {
+    providerId: string
+    modelId: string
+    reasonCode: RoutingReasonCode
+    /** A plan would have paid for it, and a metered key pays for the one used instead. */
+    startsBilling?: true
+  }
+  /**
+   * The user wrote this list of models and asked for it by name, so the turn may
+   * move from a plan to a metered key. Auto and Cognia's own tiers never do.
+   */
+  mayChangePayer?: true
   classification?: TaskClassification
   parameterDefaults?: ModelMappingParameterDefaults
   specialFallbacks?: ModelMappingSpecialFallbacks
@@ -292,22 +310,8 @@ export interface RoutingPlan {
    * proceeded anyway (the cap is advisory, never a dead end).
    */
   costCap?: { capUsd: number; estimatedUsd?: number; exceeded: boolean }
-  shadowComparison?: {
-    differs: boolean
-    selected: { providerId: string; modelId: string }
-  }
   replayPolicy: "pre-commit-only"
   createdAt: number
-}
-
-export type RoutingAttemptPhase =
-  "planned" | "inFlight" | "committed" | "completed" | "failed" | "cancelled"
-
-export interface RoutingAttemptState {
-  decisionId: string
-  phase: RoutingAttemptPhase
-  candidateIndex: number
-  committedAt?: number
 }
 
 /** Legacy strong/weak difficulty policy normalized into the unified router. */
@@ -321,16 +325,6 @@ export interface DifficultyRoutingSettings {
 export const DEFAULT_DIFFICULTY_ROUTING: DifficultyRoutingSettings = {
   enabled: false,
   threshold: 0.5,
-}
-
-// Model capabilities for filtering
-export interface ModelCapabilities {
-  supportsVision: boolean
-  supportsTools: boolean
-  supportsStreaming: boolean
-  supportsReasoning: boolean
-  contextLength: number
-  maxOutputTokens?: number
 }
 
 // Task classification result
@@ -348,28 +342,6 @@ export interface TaskClassification {
   estimatedInputTokens: number
   estimatedOutputTokens: number
   confidence: number // 0-1, how confident the classifier is
-  agentModeHint?: AgentModeType // Suggested agent mode if applicable
-}
-
-// Model selection result
-export interface ModelSelection {
-  provider: ProviderName
-  model: string
-  tier: ModelTier
-  reason: string
-  routingMode: RoutingMode
-  routingLatency: number
-  classification: TaskClassification
-  alternatives?: Array<{
-    provider: ProviderName
-    model: string
-    reason: string
-  }>
-  estimatedCost?: {
-    inputCost: number
-    outputCost: number
-    totalCost: number
-  }
 }
 
 // Router model configuration for LLM-based routing
@@ -379,42 +351,16 @@ export interface RouterModelConfig {
   priority: number // Lower = higher priority
 }
 
-// Model tier configuration
-export interface TierModelEntry {
-  provider: ProviderName
-  model: string
-  priority?: number
-  capabilities?: Partial<ModelCapabilities>
-}
-
 // Auto router settings stored in settings store
 export interface AutoRouterSettings {
   // Enable/disable auto routing
   enabled: boolean
-
-  // Routing mode preference
-  /**
-   * Dormant (ADR-0043): persisted for backward compatibility and read
-   * by nothing. `judge.enabled`/`judge.uncertaintyBand` replace it — the
-   * deterministic score always runs; the only "mode" left is whether the
-   * optional second opinion is consulted.
-   */
-  routingMode: RoutingMode
 
   // Routing strategy
   strategy: RoutingStrategy
 
   // Show routing decisions in UI
   showRoutingIndicator: boolean
-
-  // Allow user to override routing decisions
-  /**
-   * Dormant (ADR-0043): persisted for backward compatibility and read
-   * by nothing. Concrete session models are always hard overrides
-   * (`selection.kind === "manual"`), so there is nothing left for a flag to
-   * allow.
-   */
-  allowOverride: boolean
 
   // Preferred providers (priority order)
   preferredProviders: ProviderName[]
@@ -424,19 +370,6 @@ export interface AutoRouterSettings {
 
   // Cost limit per request (in USD cents)
   maxCostPerRequest?: number
-
-  // Custom tier overrides
-  /**
-   * Dormant (ADR-0043): persisted for backward compatibility and read
-   * by nothing. Tier models are `modelMappings` aliases named in
-   * `candidateAliases`.
-   */
-  customTierModels?: {
-    fast?: TierModelEntry[]
-    balanced?: TierModelEntry[]
-    powerful?: TierModelEntry[]
-    reasoning?: TierModelEntry[]
-  }
 
   // Router model for LLM-based routing
   routerModel?: RouterModelConfig
@@ -468,8 +401,6 @@ export interface AutoRouterSettings {
   categoryAliases?: Partial<Record<TaskCategory, string>>
   /** Difficulty cut points for the alias tiers. */
   thresholds: { balanced: number; powerful: number }
-  /** Compute and trace decisions without dispatching them. */
-  shadowMode: boolean
   /**
    * Second-opinion difficulty judge (ADR-0043).
    *
@@ -492,14 +423,11 @@ export type AutoRoutingSettings = AutoRouterSettings
 // Default auto router settings
 export const DEFAULT_AUTO_ROUTER_SETTINGS: AutoRouterSettings = {
   enabled: false,
-  routingMode: "rule-based",
   strategy: "reliability",
   showRoutingIndicator: true,
-  allowOverride: true,
   preferredProviders: [],
   excludedProviders: [],
   maxCostPerRequest: undefined,
-  customTierModels: undefined,
   routerModel: undefined,
   enableCache: true,
   cacheTTL: 300, // 5 minutes
@@ -510,91 +438,9 @@ export const DEFAULT_AUTO_ROUTER_SETTINGS: AutoRouterSettings = {
   candidateAliases: ["fast", "balanced", "powerful"],
   categoryAliases: {},
   thresholds: { balanced: 0.34, powerful: 0.67 },
-  shadowMode: true,
-  // Off by default. Shadow mode is the intended rollout path: publish the
-  // decisions, mine `routing.shadow_diff` with `analyzeRoutingCalibration`,
-  // then turn the layer on with evidence rather than optimism.
+  // Off by default: turning Auto on never starts spending model calls on
+  // classification by itself.
   judge: { enabled: false, uncertaintyBand: 0.08, timeoutMs: 400 },
 }
 
 export const DEFAULT_AUTO_ROUTING = DEFAULT_AUTO_ROUTER_SETTINGS
-
-// Routing decision cache entry
-export interface RoutingCacheEntry {
-  key: string
-  selection: ModelSelection
-  timestamp: number
-  hitCount: number
-}
-
-// Routing statistics
-export interface RoutingStats {
-  totalRequests: number
-  byTier: Record<ModelTier, number>
-  byProvider: Record<string, number>
-  byCategory: Record<TaskCategory, number>
-  avgLatency: number
-  cacheHitRate: number
-  estimatedCostSaved: number
-}
-
-// Context for routing decisions
-export interface RoutingContext {
-  // Current session context
-  sessionId?: string
-  messageCount?: number
-  previousModels?: string[]
-
-  // Agent mode context
-  agentMode?: AgentModeType
-  agentTools?: string[]
-
-  // Attachment context
-  hasImages?: boolean
-  hasDocuments?: boolean
-  hasCode?: boolean
-
-  // User preferences
-  userPreferredProvider?: ProviderName
-  userPreferredTier?: ModelTier
-
-  // Performance hints
-  preferFastResponse?: boolean
-  preferHighQuality?: boolean
-
-  // Skill context for skill-aware routing
-  activeSkillCategories?: string[]
-  activeSkillCount?: number
-}
-
-// Per-request routing override options
-export interface RequestRoutingOverride {
-  /** Override the global routing strategy for this request */
-  strategy?: RoutingStrategy
-  /** Use a specific model alias instead of direct provider:model */
-  modelAlias?: string
-  /** Force a specific provider (bypasses routing) */
-  forceProvider?: ProviderName
-  /** Force a specific model (bypasses routing) */
-  forceModel?: string
-  /** Timeout override in ms for this request */
-  timeoutMs?: number
-}
-
-// Routing event for analytics
-export interface RoutingEvent {
-  timestamp: number
-  input: string
-  classification: TaskClassification
-  selection: ModelSelection
-  context?: RoutingContext
-  userOverride?: {
-    provider: ProviderName
-    model: string
-    reason?: string
-  }
-  feedback?: {
-    satisfied: boolean
-    comment?: string
-  }
-}

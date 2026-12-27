@@ -10,7 +10,9 @@ import type { ProviderConfig } from "./provider"
  */
 export type DynamicProviderRegistry = () => Record<string, ProviderConfig>
 
-let _getDynamicProviders: DynamicProviderRegistry = () => ({})
+const NONE: Record<string, ProviderConfig> = {}
+
+let _getDynamicProviders: DynamicProviderRegistry = () => NONE
 
 /** Wire the host's dynamic-provider source. Called once at app boot. */
 export function setDynamicProviderRegistry(fn: DynamicProviderRegistry): void {
