@@ -23,6 +23,7 @@ import { createTextStreamTerminal } from "@/lib/ai/text-stream-terminal"
 import { webviewSafeTelemetry } from "@/lib/ai/webview-safe-telemetry"
 import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
 import {
+  announceBackgroundBilling,
   pickBackgroundModel,
   resolveBackgroundConnection,
   type BackgroundConnection,
@@ -122,6 +123,7 @@ function resolveChatConnection(model: string | undefined): BackgroundConnection 
   if (connection.kind === "refused") {
     throw createNoProviderAvailableError(connection.message, connection.nextAction, connection)
   }
+  announceBackgroundBilling(connection)
   return connection
 }
 

@@ -2196,10 +2196,6 @@ export async function runChatSend(
     tRouting("overBudgetToast", v)
   )
 
-  // A route that left the user's first choice: which sign-in to look at, and
-  // that a key pays from here on.
-  if (sendOptions.routingPlan) announcePlan(sendOptions.routingPlan, sessionId)
-
   // Advisory capability drop — the chosen reasoning effort was silently
   // dropped because the resolved model can't honour it. Surface once per
   // model so the setting doesn't vanish without feedback; never blocks.
@@ -5030,6 +5026,9 @@ export async function runChatSend(
     })
     // The host owns the turn now; its `session_ended` seals the run.
     routerFusionAwaitingDispatch = false
+    // A route that left the user's first choice: which sign-in to look at, and
+    // that a key pays from here on.
+    if (sendOptions.routingPlan) announcePlan(sendOptions.routingPlan, sessionId)
     if (durableLeaseLost) return true
     // The live handoff won this turn. Recording it keeps the periodic
     // pending-work sweep from dispatching the same accepted input again.
