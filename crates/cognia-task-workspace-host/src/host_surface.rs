@@ -84,6 +84,9 @@ pub fn install(data_dir: PathBuf) -> Result<Arc<TaskWorkspaceService>, String> {
             .ok()
             .flatten()
     }));
+    config.roots_in_use = Some(cognia_task_workspace::RootsInUse::new(
+        cognia_jobs::host::roots_in_use,
+    ));
     config.code_snapshot_max_bytes = cognia_task_workspace::code_snapshot_max_bytes_from(
         std::env::var(cognia_task_workspace::CODE_SNAPSHOT_MAX_BYTES_ENV)
             .ok()
@@ -1748,10 +1751,23 @@ async fn rollback_workspace_branch(
         .map_err(|error| error.to_string())
 }
 
+/// End what the Host keeps running in a workspace that is about to go. Before
+/// the removal, because a running process would go on writing into it, and
+/// would keep a port of its lease.
+async fn release_workspace_processes(workspace_id: &str, forget: bool) -> Result<(), String> {
+    let id = workspace_id.to_string();
+    let record = blocking(move |service| service.get_managed_workspace(&id)).await?;
+    if let Some(record) = record {
+        cognia_jobs::host::release_root(Path::new(&record.execution_root), forget).await;
+    }
+    Ok(())
+}
+
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn task_workspace_managed_archive(
     workspace_id: String,
 ) -> Result<WorkspaceRecord, String> {
+    release_workspace_processes(&workspace_id, false).await?;
     blocking(move |service| service.archive_managed_workspace(&workspace_id)).await
 }
 
@@ -1764,6 +1780,7 @@ pub async fn task_workspace_managed_restore(
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn task_workspace_managed_delete(workspace_id: String) -> Result<(), String> {
+    release_workspace_processes(&workspace_id, true).await?;
     blocking(move |service| service.delete_managed_workspace(&workspace_id)).await
 }
 
@@ -1832,6 +1849,7 @@ pub async fn git_worktree_remove_checked(
         )
     })
     .await?;
+    cognia_jobs::host::release_root(Path::new(&path), true).await;
     let remove_res = cognia_git::worktree::remove_checked(
         &repo_path,
         &path,

@@ -12,15 +12,15 @@
 //! - `pull_image` is a no-op: the kubelet pulls declaratively; a missing
 //!   image shows up as the pod never reaching `Running` (timeout below),
 //!   never as a create-time 404 — `RunnerRunError::ImageMissing` is unused.
-//! - `RunnerSpec.seccomp_json` / `pids_limit` / `network_mode` are ignored:
-//!   the k8s answers are a RuntimeClass (gvisor/kata — see
-//!   `deploy/k8s/cluster/`), kubelet PID limits, and NetworkPolicy
-//!   (`deploy/k8s/base/guardrails.yaml`).
+//! - Runner isolation uses a RuntimeClass, kubelet PID limits and execution
+//!   NetworkPolicy. Multi-tenant placement also requires a per-run receipt
+//!   binding the enforced PID and filesystem limits to the staged snapshot.
 //! - The pod meets the `restricted` Pod Security level: uid/gid
 //!   [`RUNNER_UID`] with `runAsNonRoot`, the `RuntimeDefault` seccomp profile,
 //!   no privilege escalation, every capability dropped. It carries an
 //!   ephemeral-storage limit beside CPU and memory.
-//! - Unless `COGNIA_RUNNER_RUNTIME_CLASS` names one, a runner pod takes the
+//! - Only single-user legacy runners inherit from the server pod. Without
+//!   `COGNIA_RUNNER_RUNTIME_CLASS`, such a runner pod takes the
 //!   server pod's RuntimeClass, and always its image pull secrets: the server
 //!   reads its own pod once ([`SERVER_POD_NAME_ENV`]), so a server moved onto
 //!   gVisor or a private registry takes its agents with it.
@@ -57,9 +57,8 @@ use super::container_backend::{RunnerMount, RunnerSpec};
 /// Namespace runner pods are created in (default: the server pod's own
 /// namespace via the downward API / in-cluster default).
 pub const RUNNER_NAMESPACE_ENV: &str = "COGNIA_RUNNER_NAMESPACE";
-/// Node to pin runner pods to (downward API `spec.nodeName`). Required in
-/// practice when the workspaces PVC is RWO — runner and server must share
-/// the node to share the volume. Leave unset with RWX storage.
+/// Legacy single-user node pin. Explicit isolated runners use the execution
+/// node selector and may never bypass the scheduler via nodeName.
 pub const RUNNER_NODE_NAME_ENV: &str = "COGNIA_RUNNER_NODE_NAME";
 /// runtimeClassName for runner pods (e.g. `gvisor`). Unset, a runner pod takes
 /// the server pod's own runtime class, so a server moved onto gVisor never
@@ -138,14 +137,8 @@ impl KubeRunnerOptions {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let is_multi_tenant = non_empty("COGNIA_DEPLOYMENT_MODE")
-            .map(|v| {
-                matches!(
-                    v.to_ascii_lowercase().as_str(),
-                    "multi-tenant" | "multi_tenant" | "multitenant" | "cloud"
-                )
-            })
-            .unwrap_or(false);
+        let is_multi_tenant = cognia_core::deployment::deployment_mode()
+            == cognia_core::deployment::DeploymentMode::MultiTenant;
         let explicit_spec_only = is_multi_tenant
             || non_empty(RUNNER_EXPLICIT_SPEC_ONLY_ENV)
                 .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
@@ -178,7 +171,18 @@ impl KubeRunnerOptions {
                 "runner_namespace_must_differ_from_control_namespace: {RUNNER_NAMESPACE_ENV} ({exec_ns:?}) must name a dedicated execution namespace distinct from control namespace {control_namespace:?}"
             ));
         }
-        if self.runtime_class.as_deref().unwrap_or("").trim().is_empty() {
+        if self.node_name.is_some() {
+            return Err(format!(
+                "runner_node_pin_forbidden: unset {RUNNER_NODE_NAME_ENV}"
+            ));
+        }
+        if self
+            .runtime_class
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .is_empty()
+        {
             return Err(format!(
                 "runner_runtime_class_required_in_multi_tenant: set explicit {RUNNER_RUNTIME_CLASS_ENV} (e.g. gvisor) instead of inheriting from control pod"
             ));
@@ -376,13 +380,36 @@ pub fn runner_pod_manifest(spec: &RunnerSpec, opts: &KubeRunnerOptions) -> Resul
         );
     }
     if opts.explicit_spec_only {
-        if !spec.image.contains("@sha256:") {
+        if !spec
+            .image
+            .split_once("@sha256:")
+            .is_some_and(|(image, digest)| {
+                !image.is_empty()
+                    && !image.contains('@')
+                    && digest.len() == 64
+                    && digest
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+        {
             return Err(format!(
                 "runner_image_digest_required: multi-tenant Kubernetes runner image {:?} must be digest-pinned (@sha256:...)",
                 spec.image
             ));
         }
-        if opts.runtime_class.as_deref().unwrap_or("").trim().is_empty() {
+        if opts.node_name.is_some()
+            || !spec.cap_add.is_empty()
+            || !spec.cap_drop.iter().any(|cap| cap == "ALL")
+        {
+            return Err("runner_explicit_security_context_required".into());
+        }
+        if opts
+            .runtime_class
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .is_empty()
+        {
             return Err(
                 "runner_runtime_class_required_in_multi_tenant: explicit runtimeClassName is required"
                     .to_string(),
@@ -400,7 +427,7 @@ pub fn runner_pod_manifest(spec: &RunnerSpec, opts: &KubeRunnerOptions) -> Resul
                 .to_string(),
         );
     }
-    let tmpfs: Vec<&str> = spec
+    let mut tmpfs: Vec<&str> = spec
         .tmpfs
         .iter()
         .map(|entry| {
@@ -433,6 +460,23 @@ pub fn runner_pod_manifest(spec: &RunnerSpec, opts: &KubeRunnerOptions) -> Resul
         Some(RunnerMount::ReadOnly { .. }) => unreachable!("source_mount unwraps read-only mounts"),
     };
 
+    if opts.explicit_spec_only {
+        if claim != "cognia-workspaces" || sub_path.is_none() {
+            return Err("runner_execution_pvc_subpath_required".into());
+        }
+        if tmpfs
+            .iter()
+            .any(|path| !matches!(*path, "/tmp" | "/home/cognia"))
+        {
+            return Err("runner_unapproved_scratch_mount".into());
+        }
+        for path in ["/tmp", "/home/cognia"] {
+            if !tmpfs.contains(&path) {
+                tmpfs.push(path);
+            }
+        }
+    }
+
     let merged_env =
         super::container_backend::merge_runner_workspace_env(&spec.env, &spec.workspace_env);
     let env: Vec<Value> = merged_env
@@ -443,19 +487,22 @@ pub fn runner_pod_manifest(spec: &RunnerSpec, opts: &KubeRunnerOptions) -> Resul
         })
         .collect();
 
-    let memory_mi = (spec.memory_bytes / (1024 * 1024)).max(1);
-    let milli_cpu = (spec.nano_cpus / 1_000_000).max(1);
+    let memory_mi = (spec.memory_bytes.max(1) as u64).div_ceil(1024 * 1024);
+    let milli_cpu = (spec.nano_cpus.max(1) as u64).div_ceil(1_000_000);
 
     let mut volume_mount = json!({
         "name": "workspace",
         "mountPath": super::container_backend::WORKSPACE_TARGET,
     });
     if let Some(sub) = &sub_path {
-        let clean = crate::opaque_mount::validate_confined_relative_subpath(std::path::Path::new(sub))
-            .map_err(|code| format!("invalid kubernetes workspace subPath {sub:?}: {code}"))?;
+        let clean =
+            crate::opaque_mount::validate_confined_relative_subpath(std::path::Path::new(sub))
+                .map_err(|code| format!("invalid kubernetes workspace subPath {sub:?}: {code}"))?;
         volume_mount["subPath"] = json!(clean.to_string_lossy().as_ref());
     }
-    if read_only { volume_mount["readOnly"] = json!(true); }
+    if read_only {
+        volume_mount["readOnly"] = json!(true);
+    }
     let mut volume_mounts = vec![volume_mount];
     let mut volumes = vec![json!({
         "name": "workspace",
@@ -484,7 +531,7 @@ pub fn runner_pod_manifest(spec: &RunnerSpec, opts: &KubeRunnerOptions) -> Resul
         }
         security_context["capabilities"] = Value::Object(capabilities);
     }
-    if spec.read_only_rootfs {
+    if spec.read_only_rootfs || opts.explicit_spec_only {
         security_context["readOnlyRootFilesystem"] = json!(true);
     }
 
@@ -523,6 +570,10 @@ pub fn runner_pod_manifest(spec: &RunnerSpec, opts: &KubeRunnerOptions) -> Resul
             "seccompProfile": { "type": "RuntimeDefault" },
         },
     });
+    if opts.explicit_spec_only {
+        pod_spec["nodeSelector"] = json!({ "cognia.dev/plane": "execution" });
+        pod_spec["enableServiceLinks"] = json!(false);
+    }
     if let Some(node) = &opts.node_name {
         pod_spec["nodeName"] = json!(node);
     }
@@ -587,6 +638,178 @@ fn sanitize_label_value(value: &str) -> String {
     }
 }
 
+/// ResourceQuota alone cannot prove a kubelet PID ceiling, a staged member
+/// snapshot or write-time byte and inode enforcement. Require the operator's
+/// placement-specific receipt and charge the measured ceilings, including
+/// scratch space, at the same commit point as standing.
+#[cfg(any(test, feature = "k8s-exec"))]
+fn approved_charge(
+    spec: &RunnerSpec,
+    options: &KubeRunnerOptions,
+    binding: &crate::spawn_authority::PlacementBinding,
+    receipt: &Value,
+    now: u64,
+) -> Result<crate::spawn_authority::ExecutionCharge, &'static str> {
+    let invalid = "kube_execution_capacity_unverified";
+    let positive = |key: &str| receipt[key].as_i64().filter(|v| *v > 0).ok_or(invalid);
+    let start = receipt["provedAtMs"].as_u64().ok_or(invalid)?;
+    let expiry = receipt["expiresAtMs"].as_u64().ok_or(invalid)?;
+    let Some(RunnerMount::Volume {
+        volume,
+        subpath: Some(sub),
+    }) = spec.mount.as_ref().map(RunnerMount::source_mount)
+    else {
+        return Err(invalid);
+    };
+    let deployment = spec
+        .labels
+        .get(super::container_backend::DEPLOYMENT_LABEL)
+        .ok_or(invalid)?;
+    if start > now
+        || expiry <= now
+        || expiry.saturating_sub(start) > 30_000
+        || receipt["binding"] != json!(binding)
+        || receipt["hostId"] != deployment.as_str()
+        || receipt["namespace"].as_str() != Some(options.namespace.as_deref().ok_or(invalid)?)
+        || receipt["runtimeClass"].as_str()
+            != Some(options.runtime_class.as_deref().ok_or(invalid)?)
+        || receipt["image"] != spec.image
+        || receipt["claim"] != volume.as_str()
+        || receipt["subPath"] != sub.as_str()
+        || receipt["snapshotReady"] != true
+        || receipt["hardLimitsVerified"] != true
+        || positive("pids")? != spec.pids_limit
+        || receipt["ephemeralStorageMiB"].as_u64() != Some(options.ephemeral_storage_mib)
+        || spec.memory_bytes <= 0
+        || spec.nano_cpus <= 0
+    {
+        return Err(invalid);
+    }
+    Ok(crate::spawn_authority::ExecutionCharge {
+        evidence: crate::spawn_authority::ExecutionEvidence::Kubernetes,
+        cpu_millis: (spec.nano_cpus as u64).div_ceil(1_000_000) as i64,
+        memory_mib: (spec.memory_bytes as u64).div_ceil(1024 * 1024) as i64,
+        pids: spec.pids_limit,
+        storage_mib: positive("ephemeralStorageMiB")?
+            .checked_add(positive("workspaceStorageMiB")?)
+            .ok_or(invalid)?,
+        inodes: positive("inodes")?,
+    })
+}
+
+/// Publish only placement coordinates and quota requirements. The operator
+/// watches this private, size-limited tmpfs, validates snapshot entitlement,
+/// then returns the nonce in the separately protected proof mount. The guard
+/// unlinks the request on success, timeout and task cancellation.
+#[cfg(any(test, feature = "k8s-exec"))]
+async fn request_execution_receipt(
+    dir: &std::path::Path,
+    spec: &RunnerSpec,
+    options: &KubeRunnerOptions,
+    binding: &crate::spawn_authority::PlacementBinding,
+    wait: std::time::Duration,
+    mut read: impl FnMut() -> Result<Value, String>,
+) -> Result<Value, String> {
+    let unavailable = || "kube_provisioning_unavailable".to_string();
+    if !dir.is_absolute() || dir.canonicalize().ok().as_deref() != Some(dir) {
+        return Err(unavailable());
+    }
+    let Some(RunnerMount::Volume {
+        volume,
+        subpath: Some(sub),
+    }) = spec.mount.as_ref().map(RunnerMount::source_mount)
+    else {
+        return Err(unavailable());
+    };
+    let host = spec
+        .labels
+        .get(super::container_backend::DEPLOYMENT_LABEL)
+        .ok_or_else(unavailable)?;
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| unavailable())?
+        .as_millis() as u64;
+    let body = serde_json::to_vec(&json!({
+        "requestId": request_id,
+        "requestedAtMs": now,
+        "expiresAtMs": now + wait.as_millis() as u64,
+        "binding": binding,
+        "hostId": host,
+        "namespace": options.namespace.as_deref().ok_or_else(unavailable)?,
+        "runtimeClass": options.runtime_class.as_deref().ok_or_else(unavailable)?,
+        "image": spec.image,
+        "claim": volume,
+        "subPath": sub,
+        "pids": spec.pids_limit,
+        "nanoCpus": spec.nano_cpus,
+        "memoryBytes": spec.memory_bytes,
+        "ephemeralStorageMiB": options.ephemeral_storage_mib,
+    }))
+    .map_err(|_| unavailable())?;
+    if body.len() > 16384 {
+        return Err(unavailable());
+    }
+    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|_| unavailable())?;
+    std::io::Write::write_all(&mut file, &body).map_err(|_| unavailable())?;
+    let path = dir.join(format!("kube-{request_id}.json"));
+    file.into_temp_path()
+        .persist_noclobber(&path)
+        .map_err(|_| unavailable())?;
+    let _cleanup = tempfile::TempPath::try_from_path(path).map_err(|_| unavailable())?;
+    tokio::time::timeout(wait, async {
+        loop {
+            if let Ok(receipt) = read() {
+                if receipt["requestId"] == request_id
+                    && receipt["provedAtMs"].as_u64().is_some_and(|v| v >= now)
+                {
+                    return receipt;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .map_err(|_| "kube_provisioning_timeout".into())
+}
+
+#[cfg(feature = "k8s-exec")]
+fn execution_receipt(binding: &crate::spawn_authority::PlacementBinding) -> Result<Value, String> {
+    let unavailable = || "kube_execution_receipt_unavailable".to_string();
+    let root = std::env::var_os("COGNIA_ISOLATION_PROOFS_DIR")
+        .map(std::path::PathBuf::from)
+        .ok_or_else(unavailable)?;
+    if !root.is_absolute() || root.canonicalize().ok().as_ref() != Some(&root) {
+        return Err(unavailable());
+    }
+    let name = binding.scratch_path();
+    let digest = name.strip_prefix("/scratch/").ok_or_else(unavailable)?;
+    let source = root
+        .join(format!("kube-{digest}.json"))
+        .canonicalize()
+        .map_err(|_| unavailable())?;
+    if !source.starts_with(&root) || !source.is_file() {
+        return Err(unavailable());
+    }
+    let file = std::fs::File::open(&source).map_err(|_| unavailable())?;
+    let meta = file.metadata().map_err(|_| unavailable())?;
+    if !meta.is_file() || meta.len() > 16384 {
+        return Err(unavailable());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let dir = root.metadata().map_err(|_| unavailable())?;
+        if (dir.mode() | meta.mode()) & 0o022 != 0 || dir.uid() != 0 || meta.uid() != 0 {
+            return Err(unavailable());
+        }
+    }
+    #[cfg(not(unix))]
+    return Err(unavailable());
+    #[cfg(unix)]
+    serde_json::from_reader(file).map_err(|_| unavailable())
+}
+
 // ---------------------------------------------------------------------------
 // Kube implementation (feature `k8s-exec`)
 // ---------------------------------------------------------------------------
@@ -633,6 +856,8 @@ pub mod kube_api {
             let opts = KubeRunnerOptions::from_env()?;
             let config = kube::Config::incluster()
                 .map_err(|e| format!("kubernetes exec mode requires in-cluster config: {e}"))?;
+            // Even a pre-spawn orphan sweep must never touch control Pods.
+            opts.validate_multi_tenant_isolation(&config.default_namespace)?;
             let namespace = opts
                 .namespace
                 .clone()
@@ -779,11 +1004,51 @@ pub mod kube_api {
                 .expect("runner_pod_manifest always sets a name");
             let pods = self.pods();
 
+            let admission = crate::spawn_authority::execution_admission();
+            if let Some(admission) = admission.as_ref() {
+                let requests = std::env::var_os("COGNIA_KUBE_PROVISIONING_REQUESTS_DIR")
+                    .ok_or_else(|| RunnerRunError::Other("kube_provisioning_unavailable".into()))?;
+                let receipt = super::request_execution_receipt(
+                    std::path::Path::new(&requests),
+                    &spec,
+                    &opts,
+                    &admission.binding,
+                    Duration::from_secs(10),
+                    || super::execution_receipt(&admission.binding),
+                )
+                .await
+                .map_err(RunnerRunError::Other)?;
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|e| RunnerRunError::Other(e.to_string()))?
+                    .as_millis() as u64;
+                let charge =
+                    super::approved_charge(&spec, &opts, &admission.binding, &receipt, now)
+                        .map_err(|code| RunnerRunError::Other(code.into()))?;
+                crate::spawn_authority::recheck_execution(admission, charge)
+                    .await
+                    .map_err(|code| RunnerRunError::Other(code.into()))?;
+            } else if cognia_core::deployment::deployment_mode()
+                == cognia_core::deployment::DeploymentMode::MultiTenant
+            {
+                return Err(RunnerRunError::Other("execution_admission_required".into()));
+            }
             // An admission refusal (a Pod Security level, a quota) arrives
             // here with the API server's reason.
             pods.create(&PostParams::default(), &pod)
                 .await
                 .map_err(|e| RunnerRunError::Other(format!("pod create failed: {e}")))?;
+
+            if let Some(decision) = &admission {
+                let id = format!("pod:{}/{}", self.namespace, name);
+                if let Err(code) = crate::spawn_authority::remember_container(id, decision.binding.clone()).await {
+                    // A failed journal write cannot turn into a usable runner.
+                    if self.remove(&name).await.is_ok() {
+                        let _ = crate::spawn_authority::settle_execution(&decision.binding).await;
+                    }
+                    return Err(RunnerRunError::Other(code.into()));
+                }
+            }
 
             // From here the pod exists. Whatever fails before it becomes a
             // runner deletes it: the caller only learns of a runner it got.
@@ -812,7 +1077,9 @@ pub mod kube_api {
                 Ok((attached, stdin, stdout, stderr))
             };
             let (_attached, mut stdin_writer, mut stdout_reader, mut stderr_reader) =
-                delete_on_failure(&name, started, || delete_now(&pods, &name))
+                delete_on_failure(&name, started, || async {
+                    if admission.is_some() { self.remove(&name).await } else { delete_now(&pods, &name).await }
+                })
                     .await
                     .map_err(RunnerRunError::Other)?;
 
@@ -865,6 +1132,7 @@ pub mod kube_api {
                 };
                 tokio::join!(out, err);
                 let code = terminated_exit_code(&pods_for_status, &status_name).await;
+                // Only confirmed physical deletion can release capacity.
                 let _ = event_tx.send(RunnerEvent::Exited { code });
             });
 
@@ -931,17 +1199,34 @@ pub mod kube_api {
                 .map_err(|e| format!("pod list failed: {e}"))
         }
 
+        async fn confirmed_absent(&self, container_id: &str) {
+            let key = format!("pod:{}/{}", self.namespace, container_id);
+            if let Err(code) = crate::spawn_authority::container_removed(key, None).await {
+                log::warn!("runner settlement pending: {code}");
+            }
+        }
+
         async fn remove(&self, container_id: &str) -> Result<(), String> {
             match self
                 .pods()
                 .delete(container_id, &DeleteParams::default())
                 .await
             {
-                Ok(_) => Ok(()),
-                // Idempotent: an already-gone pod is success.
-                Err(kube::Error::Api(status)) if status.code == 404 => Ok(()),
-                Err(e) => Err(format!("pod delete failed: {e}")),
+                Ok(_) => {
+                    // An accepted DELETE can leave a terminating Pod behind.
+                    let pods = self.pods();
+                    tokio::time::timeout(Duration::from_secs(30), async {
+                        while pods.get_opt(container_id).await.map_err(|e| e.to_string())?.is_some() {
+                            tokio::time::sleep(Duration::from_millis(200)).await;
+                        }
+                        Ok::<_, String>(())
+                    }).await.map_err(|_| "pod removal pending".to_string())??;
+                }
+                Err(kube::Error::Api(status)) if status.code == 404 => {}
+                Err(e) => return Err(format!("pod delete failed: {e}")),
             }
+            self.confirmed_absent(container_id).await;
+            Ok(())
         }
     }
 
@@ -1195,11 +1480,25 @@ mod tests {
 
     #[test]
     fn p4_kubernetes_workspace_read_only_is_additive() {
-        let original = RunnerMount::Volume { volume: "workspaces".into(), subpath: Some("task".into()) };
+        let original = RunnerMount::Volume {
+            volume: "workspaces".into(),
+            subpath: Some("task".into()),
+        };
         let legacy = runner_pod_manifest(&spec(original.clone()), &opts()).unwrap();
-        let readonly = runner_pod_manifest(&spec(RunnerMount::ReadOnly { mount: Box::new(original) }), &opts()).unwrap();
-        assert!(legacy["spec"]["containers"][0]["volumeMounts"][0].get("readOnly").is_none());
-        assert_eq!(readonly["spec"]["containers"][0]["volumeMounts"][0]["readOnly"], true);
+        let readonly = runner_pod_manifest(
+            &spec(RunnerMount::ReadOnly {
+                mount: Box::new(original),
+            }),
+            &opts(),
+        )
+        .unwrap();
+        assert!(legacy["spec"]["containers"][0]["volumeMounts"][0]
+            .get("readOnly")
+            .is_none());
+        assert_eq!(
+            readonly["spec"]["containers"][0]["volumeMounts"][0]["readOnly"],
+            true
+        );
     }
 
     #[test]
@@ -1429,6 +1728,108 @@ mod tests {
         std::env::remove_var(RUNNER_EXPLICIT_SPEC_ONLY_ENV);
     }
 
+    #[tokio::test]
+    async fn kube_handoff_publishes_scoped_request_and_removes_it_even_on_timeout() {
+        let mut options = opts();
+        options.namespace = Some("exec".into());
+        options.runtime_class = Some("gvisor".into());
+        let spec = spec(RunnerMount::Volume {
+            volume: "cognia-workspaces".into(),
+            subpath: Some("run-snapshot".into()),
+        });
+        let binding = crate::spawn_authority::PlacementBinding {
+            org_id: "org".into(),
+            workspace_id: "workspace".into(),
+            actor_user_id: "user".into(),
+            run_id: "run".into(),
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let result = request_execution_receipt(
+            &dir,
+            &spec,
+            &options,
+            &binding,
+            std::time::Duration::from_secs(1),
+            || {
+                let request = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap();
+                let body: Value =
+                    serde_json::from_slice(&std::fs::read(request.path()).unwrap()).unwrap();
+                assert_eq!(body["binding"], json!(binding));
+                assert_eq!(body["subPath"], "run-snapshot");
+                assert_eq!(body["namespace"], "exec");
+                assert_eq!(body["pids"], spec.pids_limit);
+                assert!(body.get("env").is_none());
+                Ok(json!({"requestId": body["requestId"], "provedAtMs": body["requestedAtMs"]}))
+            },
+        )
+        .await;
+        assert!(result.is_ok());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let replay = request_execution_receipt(
+            &dir,
+            &spec,
+            &options,
+            &binding,
+            std::time::Duration::from_millis(10),
+            || result.clone(),
+        )
+        .await;
+        assert_eq!(replay.unwrap_err(), "kube_provisioning_timeout");
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn kube_capacity_binds_the_verified_workspace_and_all_hard_limits() {
+        let mut options = opts();
+        options.namespace = Some("exec".into());
+        options.runtime_class = Some("gvisor".into());
+        let mut spec = spec(RunnerMount::Volume {
+            volume: "cognia-workspaces".into(),
+            subpath: Some("task".into()),
+        });
+        spec.nano_cpus += 1;
+        spec.memory_bytes += 1;
+        let binding = crate::spawn_authority::PlacementBinding {
+            org_id: "org".into(),
+            workspace_id: "workspace".into(),
+            actor_user_id: "user".into(),
+            run_id: "run".into(),
+        };
+        let mut receipt = json!({
+            "provedAtMs": 2, "expiresAtMs": 30002, "hostId": "test-deployment",
+            "namespace": "exec", "runtimeClass": "gvisor", "image": spec.image,
+            "claim": "cognia-workspaces", "subPath": "task", "binding": binding,
+            "snapshotReady": true, "hardLimitsVerified": true, "pids": 512,
+            "inodes": 2048, "workspaceStorageMiB": 1024, "ephemeralStorageMiB": 10240
+        });
+        let charge = approved_charge(&spec, &options, &binding, &receipt, 10).unwrap();
+        assert_eq!(charge.evidence, crate::spawn_authority::ExecutionEvidence::Kubernetes);
+        assert_eq!(
+            (charge.cpu_millis, charge.memory_mib, charge.storage_mib),
+            (1501, 2049, 11264)
+        );
+        assert_eq!((charge.pids, charge.inodes), (512, 2048));
+        assert!(approved_charge(&spec, &options, &binding, &receipt, 30002).is_err());
+        for key in [
+            "pids",
+            "inodes",
+            "image",
+            "subPath",
+            "snapshotReady",
+            "hardLimitsVerified",
+        ] {
+            let mut missing = receipt.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            assert!(
+                approved_charge(&spec, &options, &binding, &missing, 10).is_err(),
+                "{key}"
+            );
+        }
+        receipt["binding"]["actor_user_id"] = json!("another");
+        assert!(approved_charge(&spec, &options, &binding, &receipt, 10).is_err());
+    }
+
     #[test]
     fn f13_multi_tenant_enforces_split_namespace_explicit_runtime_and_digest_image() {
         let mut mt = opts();
@@ -1453,7 +1854,7 @@ mod tests {
 
         // Untagged/non-digest image is refused in multi-tenant explicit-spec mode
         let untagged = spec(RunnerMount::Volume {
-            volume: "v".into(),
+            volume: "cognia-workspaces".into(),
             subpath: Some("ws".into()),
         });
         assert!(runner_pod_manifest(&untagged, &mt)
@@ -1466,6 +1867,40 @@ mod tests {
         let manifest = runner_pod_manifest(&pinned, &mt).unwrap();
         assert_eq!(manifest["spec"]["runtimeClassName"], "gvisor");
         assert_eq!(manifest["spec"]["automountServiceAccountToken"], false);
-        assert_eq!(manifest["spec"]["imagePullSecrets"][0]["name"], "exec-registry-pull");
+        assert_eq!(
+            manifest["spec"]["imagePullSecrets"][0]["name"],
+            "exec-registry-pull"
+        );
+        assert_eq!(
+            manifest["spec"]["nodeSelector"]["cognia.dev/plane"],
+            "execution"
+        );
+        assert_eq!(
+            manifest["spec"]["containers"][0]["securityContext"]["readOnlyRootFilesystem"],
+            true
+        );
+        assert_eq!(
+            manifest["spec"]["containers"][0]["volumeMounts"][1]["mountPath"],
+            "/tmp"
+        );
+        assert_eq!(
+            manifest["spec"]["containers"][0]["volumeMounts"][2]["mountPath"],
+            "/home/cognia"
+        );
+        mt.node_name = Some("control-node".into());
+        assert!(mt.validate_multi_tenant_isolation("cognia-ctrl").is_err());
+        mt.node_name = None;
+        let mut unsafe_spec = pinned.clone();
+        unsafe_spec.image = "invalid@sha256:short".into();
+        assert!(runner_pod_manifest(&unsafe_spec, &mt).is_err());
+        unsafe_spec = pinned.clone();
+        unsafe_spec.cap_add.push("NET_ADMIN".into());
+        assert!(runner_pod_manifest(&unsafe_spec, &mt).is_err());
+        unsafe_spec = pinned;
+        unsafe_spec.mount = Some(RunnerMount::Volume {
+            volume: "cognia-workspaces".into(),
+            subpath: None,
+        });
+        assert!(runner_pod_manifest(&unsafe_spec, &mt).is_err());
     }
 }

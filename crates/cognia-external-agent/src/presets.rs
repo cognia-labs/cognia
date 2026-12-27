@@ -326,7 +326,30 @@ impl SpawnPolicy {
         crate::native_bridge::validate_network_requirement(&config).map_err(PolicyViolation)?;
         crate::mcp_config_file::validate_target(&config.command, &config.args, &config.env)
             .map_err(PolicyViolation)?;
-        config.cwd = Some(self.validate_cwd(config.cwd.as_deref())?);
+        // Only the in-process admission and its exact stamped placement
+        // may select a private root. Filesystem RPCs never enter this branch.
+        let admission = crate::spawn_authority::execution_admission();
+        let personal = admission.as_ref().and_then(|decision| {
+            decision.binding.workspace_id.strip_prefix("person:").map(|account| (&decision.binding, account))
+        });
+        config.cwd = Some(if let Some((binding, account)) = personal {
+            let denied = || PolicyViolation("workspace_mount_forbidden".into());
+            if config.sandbox.as_ref().and_then(|p| p.binding()) != Some(binding) { return Err(denied()); }
+            let root = crate::person_workspace::person_workspace_path(self, account).map_err(|_| denied())?;
+            if root.canonicalize().map_err(|_| denied())? != root { return Err(denied()); }
+            crate::person_workspace::person_workspace_cwd(&root, config.cwd.as_deref())
+                .map_err(|_| denied())?.to_string_lossy().into_owned()
+        } else if let Some((decision, base)) = admission.as_ref().zip(std::env::var_os("COGNIA_WORKSPACE_ROOTS_DIR")) {
+            if config.sandbox.as_ref().and_then(|p| p.binding()) != Some(&decision.binding) {
+                return Err(PolicyViolation("workspace_mount_forbidden".into()));
+            }
+            let root = decision.binding.shared_workspace_root(std::path::Path::new(&base))
+                .map_err(|code| PolicyViolation(code.into()))?;
+            if config.cwd.as_deref().is_some_and(|cwd| cwd != "." && std::path::Path::new(cwd) != root) {
+                return Err(PolicyViolation("workspace_mount_forbidden".into()));
+            }
+            root.to_string_lossy().into_owned()
+        } else { self.validate_cwd(config.cwd.as_deref())? });
         crate::launch_profile::LaunchProfile::of(&config.env).map_err(PolicyViolation)?;
         let (env, dropped) =
             filter_env_with_additions(std::mem::take(&mut config.env), &self.operator_env);
@@ -513,6 +536,15 @@ impl SpawnPolicy {
                 requested.display()
             ))
         })?;
+        if canonical.starts_with(root.join("persons")) || canonical.starts_with(root.join(".private-volumes")) {
+            return Err(PolicyViolation("workspace_mount_forbidden".into()));
+        }
+        if let Some(private) = std::env::var_os(crate::opaque_mount::PRIVATE_VOLUMES_DIR_ENV) {
+            let private = std::fs::canonicalize(private).map_err(|_| PolicyViolation("workspace_mount_forbidden".into()))?;
+            if canonical.starts_with(&private) || private.starts_with(&canonical) {
+                return Err(PolicyViolation("workspace_mount_forbidden".into()));
+            }
+        }
         if canonical.starts_with(&root) {
             return Ok(canonical.display().to_string());
         }
@@ -1761,6 +1793,22 @@ mod tests {
             proj.join("missing").display().to_string(),
         ] {
             assert!(p.validate_workspace_path(&refused).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn workspace_root_validation_excludes_private_and_retired_partition_trees() {
+        let temp = tempfile::tempdir().unwrap();
+        let policy = SpawnPolicy::new(temp.path().into(), false);
+        for directory in ["persons", ".private-volumes"] {
+            let private = temp.path().join(directory).join("member");
+            std::fs::create_dir_all(&private).unwrap();
+            assert!(policy.validate_workspace_root(private.to_str().unwrap()).is_err());
+            #[cfg(unix)] {
+                let alias = temp.path().join(format!("alias-{directory}"));
+                std::os::unix::fs::symlink(&private, &alias).unwrap();
+                assert!(policy.validate_workspace_path(alias.to_str().unwrap()).is_err());
+            }
         }
     }
 

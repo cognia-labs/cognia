@@ -1587,6 +1587,70 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return run_rotate_master_key(&dir, new_key.as_deref());
     }
 
+    // One tenant owns one Headless data volume and exactly one live server
+    // process. The OS releases this advisory lock after a crash, while the
+    // retained metadata file explains the previous owner during recovery.
+    // Acquire before TLS generation, supervisors, or public listeners mutate
+    // state; administrative offline commands remain intentionally lock-free.
+    let _tenant_lease = matches!(&cli.command, CliCommand::Serve { .. })
+        .then(|| -> Result<cognia_server::tenant_lease::HeadlessTenantLease, String> {
+            let raw_mode = std::env::var(cognia_core::deployment::DEPLOYMENT_MODE_ENV).ok();
+            let org_profile_declared = std::env::var("COGNIA_ORG_DEPLOYMENT_PROFILE")
+                .ok()
+                .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+                .unwrap_or(false);
+            let mode = cognia_core::deployment::mode_from(raw_mode.as_deref());
+            // Both modes serialize first boot, including marker creation. Keep the
+            // bootstrap lock through acquisition of the long-lived tenant lease.
+            std::fs::create_dir_all(&dir).map_err(|e| format!("create data directory: {e}"))?;
+            let bootstrap = std::fs::OpenOptions::new().create(true).truncate(false)
+                .read(true).write(true).open(dir.join("headless-bootstrap.lock"))
+                .map_err(|e| format!("open deployment boot lock: {e}"))?;
+            bootstrap.try_lock().map_err(|e| format!("concurrent Host bootstrap: {e}"))?;
+            // ADR-0272 F01: verify or stamp the permanent volume deployment mode marker.
+            cognia_core::deployment::verify_or_stamp_deployment_marker(
+                &dir,
+                mode,
+                org_profile_declared,
+                raw_mode.as_deref(),
+            )?;
+            let tenant_id = configured_local_account_id(
+                cli.local_account_id.clone(), std::env::var("COGNIA_LOCAL_ACCOUNT_ID").ok(),
+            ).unwrap_or_else(|| HEADLESS_LOCAL_ACCOUNT_ID.to_string());
+            if mode == cognia_core::deployment::DeploymentMode::MultiTenant {
+                // ADR-0272 F02: acquire OS lock + immutable physical volume ownership record.
+                let configured = |key: &str| std::env::var(key).ok()
+                    .map(|value| value.trim().to_owned()).filter(|value| !value.is_empty());
+                let strict = org_profile_declared ||
+                    cognia_sandbox_pool::boot::ExecutionSetting::parse(
+                        std::env::var("COGNIA_EXECUTION").ok().as_deref()
+                    )? != cognia_sandbox_pool::boot::ExecutionSetting::Disabled;
+                if strict {
+                    cognia_core::deployment::MultiTenantQuotaVars::from_lookup(
+                        |key| std::env::var(key).ok(), true, None,
+                    )?;
+                }
+                let required = |key: &str, fallback: &str| configured(key)
+                    .or_else(|| (!strict).then(|| fallback.to_string()))
+                    .ok_or_else(|| format!("{key} is required for an organization Host"));
+                let tenant_id = required("COGNIA_COLLAB_ORG_ID", &tenant_id)?;
+                let deployment_id = required("COGNIA_DEPLOYMENT_ID", &tenant_id)?;
+                let host_public_key = required("COGNIA_HOST_PUBLIC_KEY", &deployment_id)?;
+                cognia_server::tenant_lease::acquire_exclusive_volume(
+                    &dir,
+                    &cognia_server::tenant_lease::VolumeClaim {
+                        tenant_id: &tenant_id,
+                        deployment_id: &deployment_id,
+                        host_public_key: &host_public_key,
+                        deployment_mode: mode.as_str(),
+                    },
+                )
+            } else {
+                cognia_server::tenant_lease::acquire(&dir, &tenant_id)
+            }
+        })
+        .transpose()?;
+
     // Strict secret-store init (ADR-0059 R9): master key from
     // COGNIA_MASTER_KEY(_FILE), fatal without one, keyring + legacy
     // migration disabled. MUST precede any secret access — the companion
@@ -1620,69 +1684,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(format!("local account binding failed: {error}").into());
     }
 
-    // Secrets a device sealed here do not outlive its revocation, including
-    // one made by this binary's `devices revoke-device` while the server was
-    // down or beside it (ADR-0224).
-    if matches!(&cli.command, CliCommand::Serve { .. }) {
+    if let Some(lease) = &_tenant_lease {
+        if let Some(owner) = lease.ownership() {
+            cognia_sandbox_pool::boot::install_proof_context(&owner.deployment_id, owner.generation)?;
+            cognia_external_agent::spawn_authority::install_commit_authority(
+                |admission, charge| Box::pin(cognia_companion::host_surface_gate::commit_execution(admission, charge)),
+                |binding| Box::pin(cognia_companion::workspace_access::settle_execution(binding)),
+            )?;
+            cognia_external_agent::spawn_authority::start_settlement_replay(
+                &dir, &owner.deployment_id, &owner.volume_id, owner.generation,
+            )?;
+        }
+        // Cleanup must never precede exclusive ownership of this volume.
         let swept = cognia_companion::device_lifecycle::sweep_revoked_host_device_secrets();
         if swept > 0 {
             log::info!("removed the host secrets of {swept} revoked device(s)");
         }
-        // Likewise their signaling registrations: a revocation whose cleanup
-        // never finished must not leave one for the next run to carry.
         let swept = cognia_companion::device_lifecycle::sweep_stale_signaling_registrations();
         if swept > 0 {
             log::info!("removed the signaling registrations of {swept} revoked device(s)");
         }
-    }
-
-    // One tenant owns one Headless data volume and exactly one live server
-    // process. The OS releases this advisory lock after a crash, while the
-    // retained metadata file explains the previous owner during recovery.
-    // Acquire before TLS generation, supervisors, or public listeners mutate
-    // state; administrative offline commands remain intentionally lock-free.
-    let _tenant_lease = matches!(&cli.command, CliCommand::Serve { .. })
-        .then(|| -> Result<cognia_server::tenant_lease::HeadlessTenantLease, String> {
-            let raw_mode = std::env::var(cognia_core::deployment::DEPLOYMENT_MODE_ENV).ok();
-            let org_profile_declared = std::env::var("COGNIA_ORG_DEPLOYMENT_PROFILE")
-                .ok()
-                .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-                .unwrap_or(false);
-            let mode = cognia_core::deployment::mode_from(raw_mode.as_deref());
-            // ADR-0272 F01: verify or stamp the permanent volume deployment mode marker.
-            cognia_core::deployment::verify_or_stamp_deployment_marker(
-                &dir,
-                mode,
-                org_profile_declared,
-                raw_mode.as_deref(),
-            )?;
-            let tenant_id = cognia_companion::host_identity::current_tenant_or_unbound();
-            if mode == cognia_core::deployment::DeploymentMode::MultiTenant {
-                // ADR-0272 F02: acquire OS lock + immutable physical volume ownership record.
-                let deployment_id = std::env::var("COGNIA_DEPLOYMENT_ID")
-                    .or_else(|_| std::env::var("COGNIA_INSTANCE"))
-                    .unwrap_or_else(|_| tenant_id.clone());
-                let host_public_key = cognia_server::tenant_lease::volume_host_key(
-                    std::env::var("COGNIA_HOST_PUBLIC_KEY").ok(),
-                    &deployment_id,
-                );
-                cognia_server::tenant_lease::acquire_exclusive_volume(
-                    &dir,
-                    &cognia_server::tenant_lease::VolumeClaim {
-                        tenant_id: &tenant_id,
-                        deployment_id: &deployment_id,
-                        host_public_key: &host_public_key,
-                        deployment_mode: mode.as_str(),
-                    },
-                )
-            } else {
-                cognia_server::tenant_lease::acquire(&dir, &tenant_id)
-            }
-        })
-        .transpose()?;
-    if let Some(owner) = _tenant_lease.as_ref().and_then(|lease| lease.ownership()) {
-        // A capability receipt counts for this volume's Host and generation.
-        cognia_sandbox_pool::boot::install_proof_context(&owner.deployment_id, owner.generation)?;
     }
 
     let tls_material = tls::ensure_certificate(&dir)?;
@@ -3080,7 +3101,7 @@ async fn run_serve(
         renderer: None,
         runtime: cognia_companion_rpc::companion_runtime::headless(),
         idempotency: Arc::new(idempotency),
-        event_bus: EventBus::new(),
+        event_bus: EventBus::for_this_boot(),
         sync_bridge: SyncBridge::new(),
         desktop_messages_bridge: DesktopMessagesBridge::new(),
         desktop_writes_bridge: DesktopWritesBridge::new(),
@@ -3567,12 +3588,12 @@ async fn run_serve(
                     ),
                 }
                 // ADR-0253 §2–§3: re-check everyone this Host acts for every
-                // 30 seconds, and follow the plane's standing changes.
+                // 10 seconds, and follow the plane's standing changes.
                 cognia_companion::standing::authority().spawn_sweep();
                 if cognia_companion::workspace_access::CollabServiceConfig::from_env().is_some() {
                     cognia_companion::standing_stream::spawn(data_dir.clone());
                 } else {
-                    log::warn!("no collaboration plane configured; member standing is re-checked every 30 seconds only");
+                    log::warn!("no collaboration plane configured, member execution stays disabled");
                 }
             }
             let supervisor = brain::BrainSupervisor::new(config, Arc::clone(&shared));
@@ -3690,10 +3711,8 @@ async fn run_serve(
             let _ = services.gateway.stop();
             kill_sidecar(services.sidecar.clone()).await;
         }
-        if let Some(supervisor) = cognia_jobs::host::supervisor() {
-            if let Err(error) = supervisor.shutdown().await {
-                log::warn!("jobs: headless shutdown failed: {error}");
-            }
+        if let Err(error) = cognia_jobs::host::shutdown().await {
+            log::warn!("jobs: headless shutdown failed: {error}");
         }
         // Ends every live WebDAV/SFTP session and the file-share tunnel.
         if let Some(file_share) = cognia_file_share::service::get() {

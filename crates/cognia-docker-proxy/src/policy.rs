@@ -47,6 +47,7 @@ const UNCONFINED_SECURITY_OPTS: [&str; 4] = [
 /// server may create and drive.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PoolPolicy {
+    pub multi_tenant: bool,
     /// `COGNIA_DEPLOYMENT_ID`: the `cognia.deployment` label value.
     pub deployment_id: String,
     /// `COGNIA_WORKSPACES_VOLUME`: the one named volume a workspace mounts.
@@ -61,6 +62,7 @@ pub struct PoolPolicy {
 impl PoolPolicy {
     pub fn new(deployment_id: impl Into<String>, workspaces_volume: impl Into<String>) -> Self {
         Self {
+            multi_tenant: false,
             runner_network: "bridge".into(),
             seccomp_profile: None,
             deployment_id: deployment_id.into(),
@@ -453,7 +455,11 @@ fn check_mount(policy: &PoolPolicy, mount: &Value) -> Result<(), String> {
         "tmpfs" => Ok(()),
         "volume" => {
             let source = mount.get("Source").and_then(Value::as_str).unwrap_or("");
-            if source != policy.workspaces_volume
+            let private = policy.multi_tenant && source == format!("{}_private_volumes", policy.deployment_id);
+            let project = if policy.multi_tenant {
+                source == format!("{}_workspace_roots", policy.deployment_id)
+            } else { source == policy.workspaces_volume };
+            if !project && !private
                 && !source.starts_with(&policy.bundle_volume_prefix())
             {
                 return Err(format!(
@@ -479,6 +485,82 @@ pub(crate) fn capability_name(raw: &str) -> String {
         .strip_prefix("CAP_")
         .map(str::to_string)
         .unwrap_or(upper)
+}
+
+/// Generic staging helpers only see bundle volumes. An organization
+/// workspace requires the exact non-root runsc envelope and a one-use
+/// authorization for the entire body, consumed separately by the proxy.
+pub(crate) fn workspace_mount<'a>(policy: &PoolPolicy, body: &'a Value) -> Option<&'a Value> {
+    body.pointer("/HostConfig/Mounts")?.as_array()?.iter().find(|mount| {
+        let source = mount["Source"].as_str().unwrap_or_default();
+        source == policy.workspaces_volume || source == format!("{}_private_volumes", policy.deployment_id)
+            || source == format!("{}_workspace_roots", policy.deployment_id)
+    })
+}
+
+fn check_organization(policy: &PoolPolicy, body: &Value) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    let Some(mount) = workspace_mount(policy, body) else {
+        if body["Labels"].get("cognia.execution-binding").is_some() {
+            return Err("organization launch requires its workspace mount".into());
+        }
+        return Ok(());
+    };
+    let host = &body["HostConfig"];
+    let digest = body["Image"].as_str().and_then(|s| s.split_once("@sha256:"));
+    let hash = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !digest.is_some_and(|(image, id)| !image.is_empty() && hash(id))
+        || body["User"] != "10001:10001" || host["Runtime"] != "runsc"
+        || host["NetworkMode"] != "none" || host["ReadonlyRootfs"] != true
+        || host["LogConfig"]["Type"] != "none"
+        || !host["SecurityOpt"].as_array().is_some_and(|opts| opts.iter().any(|o| o == "no-new-privileges:true"))
+        || ["Memory", "NanoCpus", "PidsLimit"].iter().any(|key| host[*key].as_i64().unwrap_or(0) <= 0)
+        || body["Volumes"].as_array().is_some_and(|dirs| !dirs.is_empty())
+        || !body["Labels"]["cognia.mount-ticket"].as_str().is_some_and(|v| v.len() == 32 && v.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return Err("organization sandbox confinement or mount ticket missing".into());
+    }
+    require_empty(host.as_object().ok_or("invalid HostConfig")?, "CapAdd")?;
+    let mounts = host["Mounts"].as_array().ok_or("missing mounts")?;
+    if mounts.len() != 2 || mount["Target"] != "/workspace"
+        || !mounts.iter().any(|m| m["Source"].as_str().is_some_and(|s| s.starts_with(&policy.bundle_volume_prefix()))
+            && m["ReadOnly"] == true && m["Target"] == "/cognia") {
+        return Err("organization sandbox must mount only one workspace and a read-only bundle".into());
+    }
+    let tmp = host["Tmpfs"].as_object().ok_or("bounded tmpfs required")?;
+    if tmp.len() != 3 || !tmp.contains_key("/run") || !tmp.contains_key("/tmp")
+        || !tmp.keys().any(|k| k.strip_prefix("/scratch/").is_some_and(hash))
+        || tmp.values().any(|v| !["size=", "nr_inodes="].iter().all(|key|
+            v.as_str().is_some_and(|raw| raw.split(',').any(|opt| opt.strip_prefix(key)
+                .and_then(|n| n.parse::<u64>().ok()).is_some_and(|n| n > 0))))) {
+        return Err("bounded organization tmpfs required".into());
+    }
+    let path = mount["VolumeOptions"]["Subpath"].as_str().ok_or("scoped workspace subpath required")?;
+    if path.contains('\\') || path.split('/').any(|segment| matches!(segment, "" | "." | "..")) {
+        return Err("invalid workspace subpath".into());
+    }
+    let binding: Value = serde_json::from_str(body["Labels"]["cognia.execution-binding"].as_str()
+        .ok_or("execution binding required")?).map_err(|_| "invalid execution binding")?;
+    let org = binding["orgId"].as_str().ok_or("organization identity required")?;
+    let workspace = binding["workspaceId"].as_str().ok_or("workspace identity required")?;
+    let private = mount["Source"] == format!("{}_private_volumes", policy.deployment_id);
+    if let Some(account) = workspace.strip_prefix("person:") {
+        let actor = binding["actorUserId"].as_str().ok_or("actor identity required")?;
+        let expected = hex::encode(Sha256::digest(format!("{org}\0{actor}").as_bytes()));
+        let parts: Vec<_> = path.split('/').collect();
+        let valid_generation = parts.get(1).and_then(|p| p.strip_prefix(&format!("{account}_ep")))
+            .and_then(|tail| tail.split_once("_gen"))
+            .is_some_and(|(ep, generation)| [ep, generation].iter().all(|n| n.parse::<u64>().is_ok_and(|n| n > 0)));
+        if !private || account != format!("pb_{}", &expected[..24]) || parts.len() != 3
+            || parts[0] != hex::encode(Sha256::digest(org.as_bytes())) || !valid_generation || parts[2] != "workspace" {
+            return Err("personal volume does not match execution binding".into());
+        }
+    } else if private || mount["Source"] != format!("{}_workspace_roots", policy.deployment_id)
+        || workspace.is_empty() || org.is_empty()
+        || path != format!("{}/{}", hex::encode(Sha256::digest(org.as_bytes())),
+            hex::encode(Sha256::digest(workspace.as_bytes()))) {
+        return Err("project cannot mount a personal volume".into());
+    }
+    Ok(())
 }
 
 /// `POST /containers/create`.
@@ -595,6 +677,7 @@ pub fn check_container_create(policy: &PoolPolicy, body: &Value) -> Result<(), S
         }
         Some(_) => return Err("HostConfig.Mounts must be an array".to_string()),
     }
+    if policy.multi_tenant { check_organization(policy, body)?; }
     Ok(())
 }
 
@@ -1107,6 +1190,45 @@ mod tests {
         }
         let tmpfs = with_host("Mounts", json!([{ "Type": "tmpfs", "Target": "/scratch" }]));
         assert_eq!(check_container_create(&policy(), &tmpfs), Ok(()));
+    }
+
+    #[test]
+    fn organization_mount_requires_nonroot_bounded_writes_and_member_matched_subpath() {
+        use sha2::{Digest, Sha256};
+        let mut policy = policy();
+        policy.multi_tenant = true;
+        let mut body = pool_agent_body();
+        assert!(check_container_create(&policy, &body).is_err());
+        body["Image"] = json!(format!("runner@sha256:{}", "a".repeat(64)));
+        body["User"] = json!("10001:10001");
+        body["HostConfig"]["ReadonlyRootfs"] = json!(true);
+        body["HostConfig"]["CapAdd"] = json!([]);
+        body["HostConfig"]["LogConfig"] = json!({"Type":"none"});
+        body["HostConfig"]["Mounts"][1]["Target"] = json!("/cognia");
+        let options = "size=100,nr_inodes=10";
+        body["HostConfig"]["Tmpfs"] = json!({"/tmp":options, "/run":options,
+            (format!("/scratch/{}", "a".repeat(64))): options});
+        let account = format!("pb_{}", &hex::encode(Sha256::digest(b"org\0actor"))[..24]);
+        let part = format!("{}/{}_ep1_gen2/workspace", hex::encode(Sha256::digest(b"org")), account);
+        body["Labels"]["cognia.execution-binding"] = json!(json!({"workspaceId":format!("person:{account}"),
+            "actorUserId":"actor","orgId":"org","runId":"r"}).to_string());
+        body["Labels"]["cognia.mount-ticket"] = json!("a".repeat(32));
+        body["HostConfig"]["Mounts"][0]["Source"] = json!("dep1_private_volumes");
+        body["HostConfig"]["Mounts"][0]["VolumeOptions"]["Subpath"] = json!(part);
+        assert_eq!(check_container_create(&policy, &body), Ok(()));
+        let mut project = body.clone();
+        project["Labels"]["cognia.execution-binding"] = json!(json!({"workspaceId":"ws_a",
+            "actorUserId":"actor","orgId":"org","runId":"r"}).to_string());
+        project["HostConfig"]["Mounts"][0]["Source"] = json!("dep1_workspace_roots");
+        project["HostConfig"]["Mounts"][0]["VolumeOptions"]["Subpath"] =
+            json!(format!("{}/{}", hex::encode(Sha256::digest(b"org")), hex::encode(Sha256::digest(b"ws_a"))));
+        assert_eq!(check_container_create(&policy, &project), Ok(()));
+        project["HostConfig"]["Mounts"][0]["VolumeOptions"]["Subpath"] = json!("someone-else");
+        assert!(check_container_create(&policy, &project).is_err());
+        for invalid in ["", "../workspace", "persons", &part.replace("_ep1_", "_ep0_"), &part.replace("pb_", "pb_b")] {
+            body["HostConfig"]["Mounts"][0]["VolumeOptions"]["Subpath"] = json!(invalid);
+            assert!(check_container_create(&policy, &body).is_err());
+        }
     }
 
     #[test]

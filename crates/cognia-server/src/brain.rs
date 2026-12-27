@@ -37,6 +37,8 @@
 //! config, so the URL is withheld from the child unless the org id is set too
 //! (see [`withhold_unpaired_collab_url`]).
 
+mod person_isolation;
+
 use std::borrow::Cow;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -737,8 +739,9 @@ impl BrainSupervisor {
             // This spawn satisfies any restart an admin asked for.
             self.restart_requested.store(false, Ordering::SeqCst);
             match self.spawn_once().await {
-                Ok((child, generation, startup)) => {
+                Ok((child, generation, startup, isolation)) => {
                     let outcome = self.supervise_child(child, generation, &mut shutdown, startup).await;
+                    drop(isolation);
                     match outcome {
                         ChildOutcome::Refused => {
                             self.park(BrainParkReason::Refused, &mut shutdown).await
@@ -935,6 +938,7 @@ impl BrainSupervisor {
             tokio::process::Child,
             Option<cognia_companion::person_partition::PersonChildGeneration>,
             StartupEvidence,
+            Option<person_isolation::Isolation>,
         ),
         String,
     > {
@@ -957,7 +961,11 @@ impl BrainSupervisor {
         let decision = self
             .claim_startup_decision()
             .and_then(|decision| serde_json::to_string(&decision).ok());
-        let mut bun = if self.bun_disabled.load(Ordering::SeqCst) {
+        // An isolated worker uses the immutable Node executable in its
+        // mount namespace. Never probe or launch an alternate host runtime.
+        let isolate = self.person && cognia_core::deployment::deployment_mode()
+            == cognia_core::deployment::DeploymentMode::MultiTenant;
+        let mut bun = if isolate || self.bun_disabled.load(Ordering::SeqCst) {
             None
         } else {
             match tokio::task::spawn_blocking(move || config.preferred_bun())
@@ -986,14 +994,28 @@ impl BrainSupervisor {
                 .person_authority
                 .as_ref()
                 .and_then(|authority| authority.begin_child());
+            if isolate {
+                verify_person_data_disk(&self.config.data_dir)?;
+            }
             let startup = StartupEvidence::capture();
             let token = self.mint_token()?;
-            let mut cmd = Command::new(&executable);
+            let (mut cmd, isolation) = if isolate {
+                let (cmd, guard) = person_isolation::Isolation::prepare(
+                    &self.config.data_dir,
+                    &self.config.local_account_id,
+                    &self.config.entry,
+                    self.config.node_extra_ca_certs.as_deref(),
+                    &self.config.server_url,
+                )?;
+                (cmd, Some(guard))
+            } else {
+                (Command::new(&executable), None)
+            };
             if let Some(runtime) = &bun {
                 cmd.args(runtime.kind.launch_args());
             }
             cognia_exec_sandbox::proc_group::apply_process_group(&mut cmd);
-            if self.person_authority.is_some() {
+            if self.person_authority.is_some() && !isolate {
                 // ADR-0272 F05: person brains never inherit the parent Host environment
                 // (COGNIA_MASTER_KEY, collab service credentials, Docker/SSH/cloud secrets)
                 // or any open parent file descriptors >= 3.
@@ -1037,6 +1059,19 @@ impl BrainSupervisor {
             for (k, v) in self.child_env(&token).await {
                 cmd.env(k, v);
             }
+            if isolate {
+                // Paths on the Host are unreachable inside the new mount
+                // namespace. Do not mirror member output to operator logs.
+                cmd.env("PATH", "/usr/local/bin")
+                    .env("NODE_ENV", "production")
+                    .env("LANG", "C.UTF-8")
+                    .env("HOME", "/member")
+                    .env("TMPDIR", "/tmp")
+                    .env("COGNIA_DATA_DIR", "/member")
+                    .env("NODE_EXTRA_CA_CERTS", "/run/cognia/tls.pem")
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+            }
             if self.is_stopping() {
                 return Err("brain startup cancelled by shutdown".into());
             }
@@ -1049,7 +1084,7 @@ impl BrainSupervisor {
             match cmd.spawn() {
                 Ok(child) => {
                     self.bun_active.store(bun.is_some(), Ordering::SeqCst);
-                    return Ok((child, generation, startup));
+                    return Ok((child, generation, startup, isolation));
                 }
                 Err(error) if bun.is_some() => {
                     log::warn!("brain: Bun spawn failed: {error}; falling back to Node");
@@ -1286,6 +1321,14 @@ impl BrainSupervisor {
         outcome
     }
 
+}
+
+/// The worker's data disk and the agent's project volume are separate.
+pub(crate) fn verify_person_data_disk(root: &std::path::Path) -> Result<(), &'static str> {
+    use cognia_external_agent::person_workspace::*;
+    let bytes = person_workspace_max_bytes().map_err(|_| "person_workspace_unavailable")?;
+    verify_storage_limit(root, bytes, PERSON_WORKSPACE_ENTRY_LIMIT as u64)
+        .map_err(|_| "person_data_disk_unverified")
 }
 
 /// Minimal allowlisted environment for a multi-tenant person brain (ADR-0272 F05).

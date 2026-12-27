@@ -126,15 +126,44 @@ fn find_trusted_bwrap(is_file: impl Fn(&std::path::Path) -> bool) -> Option<Path
 }
 
 #[cfg(target_os = "linux")]
+fn ensure_private_empty_dir() -> Result<PathBuf, String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let uid = unsafe { libc::geteuid() };
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let empty = base.join(format!("cognia-sandbox-empty-{uid}"));
+    if let Ok(meta) = std::fs::symlink_metadata(&empty) {
+        if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != uid {
+            return Err(format!(
+                "refusing unsafe sandbox empty placeholder directory {}",
+                empty.display()
+            ));
+        }
+    } else {
+        std::fs::create_dir_all(&empty)
+            .map_err(|error| format!("failed to create sandbox empty directory: {error}"))?;
+    }
+    std::fs::set_permissions(&empty, std::fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("failed to chmod sandbox empty directory: {error}"))?;
+    Ok(empty)
+}
+
+#[cfg(target_os = "linux")]
 fn render_launch(args: &Args) -> Result<Vec<String>, String> {
     let bwrap = find_trusted_bwrap(|candidate| candidate.is_file()).ok_or_else(|| {
         "bubblewrap is required at /usr/bin/bwrap or /bin/bwrap for strict sandbox hosting"
             .to_string()
     })?;
-    let empty = std::env::temp_dir().join("cognia-sandbox-empty");
-    std::fs::create_dir_all(&empty)
-        .map_err(|error| format!("failed to create sandbox empty directory: {error}"))?;
+    let empty = ensure_private_empty_dir()?;
     let mut launch = bwrap_prefix(&bwrap.to_string_lossy(), &args.scope, &empty);
+    if args.isolated && matches!(args.scope.network, NetworkPolicy::Off) {
+        // Already unshared via bwrap_prefix; also ensure new session & cleared
+        // host runtime socket dirs are never exposed when isolated.
+        launch.splice(1..1, ["--unshare-cgroup-try".to_string()]);
+    }
     launch.extend(args.target.clone());
     Ok(launch)
 }
@@ -194,7 +223,32 @@ fn render_launch(_args: &Args) -> Result<Vec<String>, String> {
     ))
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
+fn exec_launch(mut launch: Vec<String>) -> Result<(), String> {
+    use cognia_exec_sandbox::seccomp;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+
+    // Attach the baseline seccomp-bpf filter for On and Off network modes
+    // (Allowlist installs its supervisor filter via AgentSupervisor::prepare).
+    let filter = seccomp::build_filter()?;
+    let filter_fd = seccomp::park_program(&filter).map_err(|error| error.to_string())?;
+    launch.splice(1..1, ["--seccomp".into(), seccomp::SECCOMP_FD.to_string()]);
+
+    let (program, args) = launch
+        .split_first()
+        .ok_or_else(|| "sandbox renderer returned an empty command".to_string())?;
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args);
+    seccomp::attach_program_fd(&mut cmd, filter_fd.as_raw_fd());
+    let error = cmd.exec();
+    drop(filter_fd);
+    Err(format!(
+        "failed to exec sandbox launcher {program}: {error}"
+    ))
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
 fn exec_launch(launch: Vec<String>) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
 

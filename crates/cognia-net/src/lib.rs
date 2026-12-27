@@ -22,17 +22,21 @@
 //! - [`net_meter`] — interface byte counters and a connection-reusing HTTP
 //!   latency probe for the desktop status bar's network readout.
 //! - [`listeners`] — listening TCP sockets of this machine with the process that
-//!   owns them, for dev-server discovery and plugin endpoints.
+//!   owns them, for dev-server discovery and persistent processes.
+//! - [`loopback_http`] — one plain HTTP request to a port on this machine, for
+//!   health checks of persistent processes.
 //! - [`egress`] — pure allowlist/destination checks and the never-exceptable
 //!   cloud metadata endpoints, shared by every egress filter.
 
 pub mod egress;
 pub mod guarded_http;
+pub mod held_ports;
 pub mod http_client;
 pub mod http_download;
 pub mod inbound_policy;
 mod line_framer;
 pub mod listeners;
+pub mod loopback_http;
 pub mod ndjson_stream;
 pub mod net_meter;
 mod net_system;

@@ -121,6 +121,7 @@ pub fn is_renderer_op(op: &str) -> bool {
 /// Session fields only the host may set.
 const HOST_OWNED_SESSION_FIELDS: &[&str] = &[
     "cdpEndpoint",
+    "executablePath",
     "extensionPaths",
     "downloadsDir",
     "uploadRoots",
@@ -164,6 +165,8 @@ pub struct SessionCreateContext {
     pub downloads_dir: String,
     /// Enabled extensions (local sessions only).
     pub extension_paths: Vec<String>,
+    /// The Chromium to launch (local sessions only), found by [`crate::chromium`].
+    pub chromium_executable: Option<String>,
     /// The user's Chrome endpoint (user-chrome sessions only), resolved in Rust.
     pub cdp_endpoint: Option<String>,
     /// Directories uploads may come from (both kinds): only
@@ -174,7 +177,7 @@ pub struct SessionCreateContext {
 
 /// Rewrite a renderer `browser.session.create` payload: drop host-owned
 /// fields, then set `kind`, `downloadsDir`, `uploadRoots`, and per kind `profileId` +
-/// `extensionPaths` (local) or `cdpEndpoint` (user-chrome).
+/// `extensionPaths` + `executablePath` (local) or `cdpEndpoint` (user-chrome).
 pub fn prepare_session_create(
     payload: Value,
     context: &SessionCreateContext,
@@ -214,6 +217,13 @@ pub fn prepare_session_create(
     );
     match kind {
         SessionKind::Local => {
+            let executable = context.chromium_executable.clone().ok_or_else(|| {
+                ClientError::new(
+                    "chromium_not_installed",
+                    "install Chromium before opening a local session",
+                )
+            })?;
+            object.insert("executablePath".into(), Value::String(executable));
             let profile = object
                 .get("profileId")
                 .and_then(Value::as_str)
@@ -256,6 +266,7 @@ mod document_viewer_tests {
     fn context() -> SessionCreateContext {
         SessionCreateContext {
             extension_paths: vec!["/extensions/enabled".into()],
+            chromium_executable: Some("/chromium/chrome".into()),
             cdp_endpoint: Some("http://localhost:9222".into()),
             ..SessionCreateContext::default()
         }
@@ -962,6 +973,7 @@ mod tests {
         let context = SessionCreateContext {
             downloads_dir: "/Users/u/Downloads".into(),
             extension_paths: vec!["/ext/a".into()],
+            chromium_executable: Some("/chromium/chrome".into()),
             cdp_endpoint: Some("ws://127.0.0.1:9222/devtools/browser/x".into()),
             upload_roots: vec!["/Users/u".into(), "/data/browser/uploads".into()],
         };
@@ -971,6 +983,7 @@ mod tests {
                 "headless": false,
                 "cdpEndpoint": "ws://evil",
                 "extensionPaths": ["/tmp/evil"],
+                "executablePath": "/tmp/evil",
                 "downloadsDir": "/tmp",
                 "uploadRoots": ["/"],
             }),
@@ -987,21 +1000,34 @@ mod tests {
                 "uploadRoots": ["/Users/u", "/data/browser/uploads"],
                 "profileId": "default",
                 "extensionPaths": ["/ext/a"],
+                "executablePath": "/chromium/chrome",
             })
         );
     }
 
     #[test]
     fn session_create_keeps_a_named_profile() {
-        let prepared = prepare_session_create(
-            json!({"kind": "local", "profileId": "work"}),
-            &SessionCreateContext::default(),
-        )
-        .unwrap();
+        let context = SessionCreateContext {
+            chromium_executable: Some("/chromium/chrome".into()),
+            ..SessionCreateContext::default()
+        };
+        let prepared =
+            prepare_session_create(json!({"kind": "local", "profileId": "work"}), &context)
+                .unwrap();
         assert_eq!(prepared["profileId"], "work");
-        let empty = prepare_session_create(Value::Null, &SessionCreateContext::default()).unwrap();
+        let empty = prepare_session_create(Value::Null, &context).unwrap();
         assert_eq!(empty["profileId"], "default");
         assert_eq!(empty["kind"], "local");
+    }
+
+    #[test]
+    fn a_local_session_needs_a_chromium_to_launch() {
+        let error = prepare_session_create(
+            json!({"kind": "local", "executablePath": "/tmp/evil"}),
+            &SessionCreateContext::default(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "chromium_not_installed");
     }
 
     #[test]
@@ -1009,6 +1035,7 @@ mod tests {
         let context = SessionCreateContext {
             downloads_dir: "/d".into(),
             extension_paths: vec!["/ext/a".into()],
+            chromium_executable: Some("/chromium/chrome".into()),
             cdp_endpoint: Some("ws://127.0.0.1:9222/devtools/browser/x".into()),
             upload_roots: vec!["/home/u".into()],
         };
@@ -1022,6 +1049,7 @@ mod tests {
             "ws://127.0.0.1:9222/devtools/browser/x"
         );
         assert!(prepared.get("extensionPaths").is_none());
+        assert!(prepared.get("executablePath").is_none());
         assert!(prepared.get("profileId").is_none());
         assert_eq!(prepared["uploadRoots"], json!(["/home/u"]));
 

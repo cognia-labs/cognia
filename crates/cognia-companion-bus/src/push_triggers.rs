@@ -142,10 +142,10 @@ pub fn push_body_for_channel(
             "A workflow is waiting for your input",
             "有个工作流在等你填写",
         ),
-        // Every paired phone gets this one, not only the phone the step is for.
-        "workflow://step-pending" => say(
-            "A workflow step is waiting for one of your devices",
-            "有个工作流步骤在等你的一台设备执行",
+        // Only the device the step is for gets this one (`push_targets_for`).
+        STEP_PENDING_CHANNEL => say(
+            "A workflow step is waiting for this device",
+            "有个工作流步骤在等这台设备执行",
         ),
         // Not a channel this table pushes: never show its code.
         _ => say("Something new in Cognia", "Cognia 有新动态"),
@@ -201,10 +201,7 @@ pub fn push_data_for_channel(
                 out.insert(key.into(), serde_json::Value::String(value.to_string()));
             }
         }
-        out.insert(
-            "source".into(),
-            serde_json::Value::String("remote-session".into()),
-        );
+        file_as_waiting_on_a_person(&mut out, "session", raw.get("dedupeKey"));
         return out;
     }
     if channel == RUN_APPROVAL_PENDING_CHANNEL {
@@ -223,22 +220,12 @@ pub fn push_data_for_channel(
                 out.insert(key.into(), serde_json::Value::String(value.to_string()));
             }
         }
-        // The phone's notification center files a push by `source` (one of
-        // its known sources), groups it by `notificationId`, and a run parked
-        // on a person is worth more than an info row.
         let source = if raw.get("href").and_then(|v| v.as_str()) == Some("/scheduler") {
             "scheduler"
         } else {
             "system"
         };
-        out.insert("source".into(), serde_json::Value::String(source.into()));
-        out.insert("level".into(), serde_json::Value::String("warning".into()));
-        if let Some(key) = raw.get("dedupeKey").and_then(|v| v.as_str()) {
-            out.insert(
-                "notificationId".into(),
-                serde_json::Value::String(key.to_string()),
-            );
-        }
+        file_as_waiting_on_a_person(&mut out, source, raw.get("dedupeKey"));
         return out;
     }
     if channel != AUTOMATION_CONSENT_CHANNEL {
@@ -248,14 +235,29 @@ pub fn push_data_for_channel(
     if let Some(id) = raw.get("id").and_then(|v| v.as_str()) {
         out.insert("id".into(), serde_json::Value::String(id.to_string()));
     }
-    out.insert(
-        "source".into(),
-        serde_json::Value::String("automation".into()),
-    );
+    file_as_waiting_on_a_person(&mut out, "system", raw.get("id"));
     // The consent sheet is mounted app-wide (`mobile-shell-wrapper.tsx`), so
     // any route brings it up; the deep link only has to foreground the app.
     out.insert("href".into(), serde_json::Value::String("/".into()));
     out
+}
+
+/// How the phone's notification center files a push that asks someone to decide:
+/// under `source`, grouped by `notificationId`, above an info row.
+///
+/// `source` has to be one the phone knows (`NOTIFICATION_SOURCES` in
+/// `packages/plugin-contract/src/types/notifications/index.ts`). It files any
+/// other under its messages.
+fn file_as_waiting_on_a_person(
+    out: &mut serde_json::Map<String, serde_json::Value>,
+    source: &str,
+    id: Option<&serde_json::Value>,
+) {
+    out.insert("source".into(), source.into());
+    out.insert("level".into(), "warning".into());
+    if let Some(id) = id.and_then(|v| v.as_str()) {
+        out.insert("notificationId".into(), id.into());
+    }
 }
 
 /// Every channel a backgrounded phone is woken for. The desktop registers one
@@ -282,8 +284,9 @@ pub const PUSH_TRIGGER_CHANNELS: &[&str] = &[
     // Ids only — the phone fetches the form via `workflow_human_input_list`.
     "workflow://human-input-pending",
     // ADR-0061 — a remote step is waiting on a device. Ids only; the
-    // request params ride the WS frame the device receives on open.
-    "workflow://step-pending",
+    // request params ride the WS frame the device receives on open. Addressed
+    // to that device (`push_targets_for`).
+    STEP_PENDING_CHANNEL,
     // Host computer-use is blocked on a HITL consent decision. Without this
     // the prompt reached foreground devices only, so a backgrounded phone
     // never saw it and the broker fail-closed on timeout — i.e. remote
@@ -326,24 +329,20 @@ pub async fn fan_out_push(
         .ok()
         .and_then(|v: serde_json::Value| v.as_object().cloned())
         .unwrap_or_default();
-    // A channel may name the devices the event is for. `Some(vec![])`
-    // and `None` are different answers: the first means "the Host
-    // computed the audience and it is empty", the second means "this
-    // event is account-wide". Only the second broadcasts.
-    let targets = push_targets_for(channel, &raw_data);
     fan_out_push_to(
         &registry,
         &dispatchers,
         eligibility,
         channel,
         &raw_data,
-        targets.as_deref(),
+        None,
     )
     .await;
 }
 
-/// [`fan_out_push`] for a caller that has already worked out the audience:
-/// `Some` names the devices, `None` is every device in `registry`.
+/// [`fan_out_push`] for a caller that limits who may hear of the event: `Some`
+/// names the devices, `None` is every device in `registry`. An event addressed
+/// to some of them reaches only those.
 pub async fn fan_out_push_to(
     registry: &crate::push::PushTokenRegistry,
     dispatchers: &crate::push::DispatcherSet,
@@ -352,6 +351,19 @@ pub async fn fan_out_push_to(
     raw_data: &serde_json::Map<String, serde_json::Value>,
     targets: Option<&[String]>,
 ) {
+    // `Some(vec![])` and `None` are different answers: the first means "the Host
+    // computed the audience and it is empty", the second means "this event is
+    // account-wide". Only the second broadcasts.
+    let audience = match (targets, push_targets_for(channel, raw_data)) {
+        (None, addressed) => addressed,
+        (Some(allowed), None) => Some(allowed.to_vec()),
+        (Some(allowed), Some(addressed)) => Some(
+            addressed
+                .into_iter()
+                .filter(|device| allowed.contains(device))
+                .collect(),
+        ),
+    };
     // Body is derived from the *raw* payload (it needs the action and
     // process name); `data` is the sanitized projection that actually
     // transits the push provider.
@@ -368,7 +380,13 @@ pub async fn fan_out_push_to(
     ] {
         if let Some(d) = dispatchers.for_provider(provider) {
             let _ = registry
-                .broadcast_localized(provider, &compose, d.as_ref(), targets, eligibility)
+                .broadcast_localized(
+                    provider,
+                    &compose,
+                    d.as_ref(),
+                    audience.as_deref(),
+                    eligibility,
+                )
                 .await;
         }
     }
@@ -379,16 +397,24 @@ pub async fn fan_out_push_to(
 /// registration and the payload sanitizer must agree on it.
 pub const NEEDS_INPUT_CHANNEL: &str = "companion://needs-input";
 
+/// Channel announcing that a workflow step waits on one device.
+pub const STEP_PENDING_CHANNEL: &str = "workflow://step-pending";
+
 /// Which devices an emit is addressed to, or `None` for an account-wide event.
 ///
-/// Only the decision-prompt channel is addressed today. It is addressed because
-/// the Host already knows exactly which device holds the control attachment on
-/// that session — see `notifiableControllers` in
-/// `lib/companion/device-presence-registry.ts`, which is what fills the field.
+/// Two channels are addressed. A decision prompt, because the Host already knows
+/// exactly which device holds the control attachment on that session — see
+/// `notifiableControllers` in `lib/companion/device-presence-registry.ts`, which
+/// is what fills the field. And a remote step, which no other device will run
+/// (`lib/companion/remote-step-server.ts`).
 pub fn push_targets_for(
     channel: &str,
     raw: &serde_json::Map<String, serde_json::Value>,
 ) -> Option<Vec<String>> {
+    if channel == STEP_PENDING_CHANNEL {
+        let device = raw.get("targetDeviceId")?.as_str()?;
+        return Some(vec![device.to_string()]);
+    }
     if channel != NEEDS_INPUT_CHANNEL {
         return None;
     }
@@ -728,7 +754,9 @@ mod tests {
 
         assert_eq!(data.get("sessionId").unwrap(), "s-1");
         assert_eq!(data.get("requestId").unwrap(), "req-1");
-        assert_eq!(data.get("source").unwrap(), "remote-session");
+        assert_eq!(data.get("source").unwrap(), "session");
+        assert_eq!(data.get("level").unwrap(), "warning");
+        assert_eq!(data.get("notificationId").unwrap(), "req-1");
         assert!(data.get("toolName").is_none());
         assert!(data.get("input").is_none());
         assert!(data.get("targetDeviceIds").is_none());
@@ -757,6 +785,86 @@ mod tests {
         // upgrading the Host never silently stops delivering.
         assert_eq!(push_targets_for(NEEDS_INPUT_CHANNEL, &empty_data()), None);
         assert_eq!(push_targets_for("claude://message-added", &raw), None);
+    }
+
+    /// Any other phone would light up for a step it refuses to run.
+    #[tokio::test]
+    async fn a_step_wakes_only_the_device_it_is_for() {
+        #[derive(Default)]
+        struct Devices(std::sync::Mutex<Vec<String>>);
+        #[async_trait::async_trait]
+        impl crate::push::PushDispatcher for Devices {
+            async fn deliver(
+                &self,
+                record: &crate::push::PushTokenRecord,
+                _payload: &crate::push::PushPayload,
+            ) -> crate::push::DeliveryOutcome {
+                self.0.lock().unwrap().push(record.device_id.clone());
+                crate::push::DeliveryOutcome::Sent
+            }
+        }
+        let registry = crate::push::PushTokenRegistry::new();
+        for id in ["step-phone", "step-tablet"] {
+            registry.register(crate::push::PushTokenRecord {
+                device_id: id.into(),
+                provider: crate::push::PushProvider::Fcm,
+                token: "token".into(),
+                app_version: None,
+                device_locale: None,
+                registered_at: 0,
+            });
+        }
+        let dispatchers = crate::push::DispatcherSet::new();
+        let woken = std::sync::Arc::new(Devices::default());
+        dispatchers.set_fcm(woken.clone());
+        let step =
+            r#"{"requestId":"s-1","runId":"r","workflowId":"w","targetDeviceId":"step-tablet"}"#;
+        fan_out_push(
+            registry.clone(),
+            dispatchers.clone(),
+            &Everyone,
+            STEP_PENDING_CHANNEL,
+            step,
+        )
+        .await;
+        assert_eq!(*woken.0.lock().unwrap(), ["step-tablet"]);
+
+        // A caller's own limit still holds: the step is for a device outside it.
+        let data = serde_json::from_str(step).unwrap();
+        let allowed = ["step-phone".to_string()];
+        fan_out_push_to(
+            &registry,
+            &dispatchers,
+            &Everyone,
+            STEP_PENDING_CHANNEL,
+            &data,
+            Some(&allowed),
+        )
+        .await;
+        assert_eq!(woken.0.lock().unwrap().len(), 1);
+    }
+
+    /// The phone files a source it does not know under its messages.
+    #[test]
+    fn a_push_that_asks_for_a_decision_names_a_source_the_phone_knows() {
+        let contract =
+            include_str!("../../../packages/plugin-contract/src/types/notifications/index.ts");
+        let (_, known) = contract
+            .split_once("export const NOTIFICATION_SOURCES")
+            .expect("the contract lists the sources");
+        let (known, _) = known.split_once("] as const").expect("the list ends");
+        for channel in [
+            NEEDS_INPUT_CHANNEL,
+            RUN_APPROVAL_PENDING_CHANNEL,
+            AUTOMATION_CONSENT_CHANNEL,
+        ] {
+            let data = push_data_for_channel(channel, &empty_data());
+            let source = data["source"].as_str().unwrap();
+            assert!(
+                known.contains(&format!("\"{source}\",")),
+                "{channel} is filed under {source}, which the phone does not know"
+            );
+        }
     }
 
     /// ADR-0131 — the inbound-IM push says WHO and WHERE, never WHAT. The
@@ -824,6 +932,12 @@ mod tests {
         let data = push_data_for_channel(AUTOMATION_CONSENT_CHANNEL, &consent_payload());
         assert_eq!(data.get("id").and_then(|v| v.as_str()), Some("consent-123"));
         assert_eq!(data.get("href").and_then(|v| v.as_str()), Some("/"));
+        assert_eq!(data.get("source").and_then(|v| v.as_str()), Some("system"));
+        assert_eq!(data.get("level").and_then(|v| v.as_str()), Some("warning"));
+        assert_eq!(
+            data.get("notificationId").and_then(|v| v.as_str()),
+            Some("consent-123")
+        );
         for leaked in ["thumbnail", "windowTitle", "commandDetail", "sessionKey"] {
             assert!(
                 !data.contains_key(leaked),

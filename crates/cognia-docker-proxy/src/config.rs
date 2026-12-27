@@ -96,6 +96,11 @@ fn pool_policy(lookup: &impl Fn(&str) -> Option<String>) -> Result<PoolPolicy, S
         required(lookup, DEPLOYMENT_ENV, WHY)?,
         required(lookup, WORKSPACES_VOLUME_ENV, WHY)?,
     );
+    policy.multi_tenant = match lookup("COGNIA_DEPLOYMENT_MODE").as_deref() {
+        Some("multi-tenant") => true,
+        None | Some("single-user") => false,
+        _ => return Err("invalid COGNIA_DEPLOYMENT_MODE".into()),
+    };
     if let Some(raw) = lookup(RUNTIMES_ENV).filter(|v| !v.trim().is_empty()) {
         let runtimes: BTreeSet<String> = raw
             .split(',')
@@ -320,6 +325,16 @@ mod tests {
             config.role,
             Role::Pool(PoolPolicy::new("dep1", "dep1_workspaces"))
         );
+    }
+
+    #[test]
+    fn organization_proxy_cannot_silently_downgrade_on_unknown_mode() {
+        let mode = |value| pool_policy(&lookup(&[
+            (DEPLOYMENT_ENV, "dep1"), (WORKSPACES_VOLUME_ENV, "w"),
+            ("COGNIA_DEPLOYMENT_MODE", value),
+        ]));
+        assert!(mode("multi-tenant").unwrap().multi_tenant);
+        assert!(mode("unknown").is_err());
     }
 
     #[test]

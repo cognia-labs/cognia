@@ -32,7 +32,7 @@ cc = "1"
 [dependencies]
 cognia-remote-desktop = { path = "../cognia-remote-desktop" }
 cognia-instrument = { path = "../cognia-instrument" }
-cognia-core = { path = "../cognia-core", features = ["workspace-env-async"] }
+cognia-core = { path = "../cognia-core", features = ["workspace-env-async", "deployment"] }
 cognia-secrets = { path = "../cognia-secrets" }
 aes-gcm = { workspace = true, features = ["aes"] }
 cognia-e2b = { path = "../cognia-e2b" }

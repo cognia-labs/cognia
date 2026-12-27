@@ -63,6 +63,50 @@ pub fn apply_close_inherited_fds(cmd: &mut Command) {
     }
 }
 
+/// Attach a one-shot filter to a private worker. Join its cgroup before
+/// executing bwrap, so even the first child cannot race host-side placement.
+#[cfg(target_os = "linux")]
+pub fn prepare_private_worker(
+    cmd: &mut Command,
+    membership: std::fs::File,
+) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    {
+        let mut fs = std::mem::MaybeUninit::<libc::statfs>::uninit();
+        // SAFETY: fstatfs initializes the structure on success.
+        if unsafe { libc::fstatfs(membership.as_raw_fd(), fs.as_mut_ptr()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if unsafe { fs.assume_init() }.f_type as u64 != libc::CGROUP2_SUPER_MAGIC as u64 {
+            return Err(std::io::Error::other("worker cgroup v2 required"));
+        }
+    }
+    let filter = crate::seccomp::park_desktop_filter()?;
+    cmd.args(["--seccomp", &filter.as_raw_fd().to_string()]);
+    // SAFETY: post-fork code uses only syscalls, with live owned descriptors.
+    // CLOEXEC preserves Rust's exec-error pipe. Only the anonymous BPF program
+    // is explicitly inherited by bwrap, which consumes it before exec.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::write(membership.as_raw_fd(), b"0".as_ptr().cast(), 1) != 1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let no_core = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            let files = libc::rlimit { rlim_cur: 1024, rlim_max: 1024 };
+            if libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC) != 0
+                || libc::fcntl(filter.as_raw_fd(), libc::F_SETFD, 0) < 0
+                || libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+                || libc::setrlimit(libc::RLIMIT_CORE, &no_core) != 0
+                || libc::setrlimit(libc::RLIMIT_NOFILE, &files) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Ok(())
+}
+
 /// Terminate the process tree led by `pid`.
 ///
 /// - On Unix: sends `SIGKILL` to the process group led by `pid`. Best-effort:
@@ -521,6 +565,14 @@ pub mod windows_job {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn worker_cannot_use_an_ordinary_file_as_a_cgroup() {
+        let mut cmd = tokio::process::Command::new("/usr/bin/bwrap");
+        let file = tempfile::tempfile().unwrap();
+        assert!(super::prepare_private_worker(&mut cmd, file).is_err());
+    }
+
     use super::*;
 
     #[test]

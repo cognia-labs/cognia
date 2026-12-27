@@ -279,27 +279,37 @@ pub fn bwrap_prefix(bwrap: &str, scope: &LaunchScope, empty_dir: &Path) -> Vec<S
     // this closes). A later bwrap bind wins.
     push_protected_binds(&mut args, &writable, &scope.readable, empty_dir);
     reopen_roots_under_shadowed_secrets(&mut args, &writable, &scope.readable);
-    for denied in &scope.denied_readable {
-        if Path::new(denied).exists() {
-            let kind = if Path::new(denied).is_file() {
+    let mut denied_sorted = scope.denied_readable.clone();
+    denied_sorted.sort_by_key(|p| Path::new(p).components().count());
+    for denied in &denied_sorted {
+        let denied_path = Path::new(denied);
+        let kind = if denied_path.exists() {
+            if denied_path.is_file() {
                 ProtKind::File
             } else {
                 ProtKind::Dir
-            };
-            push_empty_bind(&mut args, kind, empty_dir, denied);
-            for allowed in scope
-                .readable
-                .iter()
-                .filter(|allowed| Path::new(allowed).starts_with(denied) && *allowed != denied)
-            {
-                args.extend(["--ro-bind-try".into(), allowed.clone(), allowed.clone()]);
             }
-            for allowed in writable
-                .iter()
-                .filter(|allowed| Path::new(allowed).starts_with(denied) && *allowed != denied)
-            {
-                args.extend(["--bind".into(), allowed.clone(), allowed.clone()]);
-            }
+        } else if denied_path.parent().is_some_and(|parent| parent.exists()) {
+            // Even when a denied path does not yet exist on disk, mount an
+            // empty read-only directory placeholder whenever its parent exists
+            // so the sandboxed agent cannot read a file created there later.
+            ProtKind::Dir
+        } else {
+            continue;
+        };
+        push_empty_bind(&mut args, kind, empty_dir, denied);
+        for allowed in scope
+            .readable
+            .iter()
+            .filter(|allowed| Path::new(allowed).starts_with(denied) && *allowed != denied)
+        {
+            args.extend(["--ro-bind-try".into(), allowed.clone(), allowed.clone()]);
+        }
+        for allowed in writable
+            .iter()
+            .filter(|allowed| Path::new(allowed).starts_with(denied) && *allowed != denied)
+        {
+            args.extend(["--bind".into(), allowed.clone(), allowed.clone()]);
         }
     }
 
@@ -450,7 +460,12 @@ pub fn render_sbpl(scope: &LaunchScope) -> String {
     // leaving `~/.ssh` / cognia's credential store readable (the bug this
     // closes).
     push_protected_denies(&mut out, &writable);
-    for denied in &scope.denied_readable {
+    // Process denied_readable from shallowest ancestor to deepest child so an
+    // outer deny's re-allow of a carved-out workspace never overwrites a
+    // narrower child deny beneath it (SBPL is last-match-wins).
+    let mut denied_sorted = scope.denied_readable.clone();
+    denied_sorted.sort_by_key(|p| Path::new(p).components().count());
+    let emit_denied_readable = |out: &mut String, denied: &str| {
         out.push_str(&format!(
             "(deny file-read* file-write* (subpath \"{}\"))\n",
             escape_sbpl(denied)
@@ -499,6 +514,9 @@ pub fn render_sbpl(scope: &LaunchScope) -> String {
                 escape_sbpl(allowed)
             ));
         }
+    };
+    for denied in &denied_sorted {
+        emit_denied_readable(&mut out, denied);
     }
     push_secret_read_denies(&mut out, &scope.readable);
     // Anchored at $HOME and the app data directory rather than at whatever the
@@ -520,6 +538,19 @@ pub fn render_sbpl(scope: &LaunchScope) -> String {
             .map(PathBuf::from)
             .collect();
         sbpl::push_app_store_carveouts(&mut out, &declared);
+    }
+    // Re-assert explicit `denied_readable` subtrees AFTER app-store carveouts
+    // so an allow emitted for a managed workspace under `<data>/cognia` cannot
+    // re-open a nested denied subtree (e.g. sibling state or secret dir).
+    for denied in &denied_sorted {
+        if scope
+            .readable
+            .iter()
+            .chain(writable.iter())
+            .any(|declared| Path::new(denied).starts_with(declared))
+        {
+            emit_denied_readable(&mut out, denied);
+        }
     }
     // Preserve write denials inside reopened workspaces.
     push_protected_denies(&mut out, &writable);
@@ -1208,6 +1239,39 @@ mod tests {
         let profile = render_sbpl(&scope);
         assert!(
             profile.rfind(&git).unwrap() > profile.rfind(&format!("(subpath \"{root}\")")).unwrap()
+        );
+    }
+
+    #[test]
+    fn sbpl_orders_nested_denied_readable_after_ancestor_reopens_and_app_store_carveouts() {
+        let managed = std::env::temp_dir()
+            .join("cognia")
+            .join("task-workspaces")
+            .join("run-1");
+        let secret_child = managed.join("private-secrets");
+        let scope = LaunchScope {
+            cwd: managed.to_string_lossy().into_owned(),
+            writable: vec![managed.to_string_lossy().into_owned()],
+            // Deliberately pass child BEFORE ancestor to prove depth sorting.
+            denied_readable: vec![
+                secret_child.to_string_lossy().into_owned(),
+                std::env::temp_dir().join("cognia").to_string_lossy().into_owned(),
+            ],
+            ..scope()
+        };
+        let profile = render_sbpl(&scope);
+        let child_deny = format!(
+            "(deny file-read* file-write* (subpath \"{}\"))",
+            escape_sbpl(&secret_child.to_string_lossy())
+        );
+        let managed_allow = format!(
+            "(allow file-read* file-write* (subpath \"{}\"))",
+            escape_sbpl(&managed.to_string_lossy())
+        );
+        assert!(
+            profile.rfind(&child_deny).expect("child deny present")
+                > profile.rfind(&managed_allow).expect("managed allow present"),
+            "child denied_readable must land after managed workspace allow"
         );
     }
     #[test]

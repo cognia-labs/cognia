@@ -8,4 +8,6 @@
 //! `#[tauri::command]` at a crate root collides with its own macro namespace.
 
 pub mod host_surface;
+#[cfg(feature = "tauri-host")]
+pub mod workflow_port;
 pub mod workspace_env;

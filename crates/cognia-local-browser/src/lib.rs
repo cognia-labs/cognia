@@ -7,6 +7,7 @@
 //! adapters live in `src-tauri/src/browser/`.
 
 pub mod bridge;
+pub mod chromium;
 pub mod client;
 pub mod dev_servers;
 pub mod document_viewer;

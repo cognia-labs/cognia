@@ -1,16 +1,9 @@
 //! Registry of cua desktop sandboxes (ADR-0020 remote-target). Keyed by
 //! sandbox connection id.
 //!
-//! The registry deliberately owns **only the live WebSocket clients**. Docker
-//! itself owns container state, and `container_name_for_connection` derives a
-//! stable name from the connection id, so every lifecycle operation can be
-//! answered by asking Docker rather than by trusting an in-process map.
-//!
-//! That matters after an unclean exit. The previous design tracked containers
-//! in a `HashMap` and always created a new one, so a container that outlived
-//! the app left its deterministic name taken, and `docker run --name` failed
-//! forever after. The connection was permanently unstartable. Every entry
-//! point here now adopts an existing container before creating one.
+//! A connection name discovers a candidate. A separate private receipt
+//! binds the native account, Docker daemon, immutable ID and generation.
+//! Every attachment rechecks the guest against that receipt.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -24,9 +17,9 @@ use super::hardening::{
     A12ObservedContainer,
 };
 use super::lifecycle::{
-    attest_adopted, docker_create, docker_exec, docker_health, docker_inspect, docker_pause,
-    docker_read_file, docker_remove, docker_run, docker_start, docker_stop, docker_unpause,
-    resolve_port, ContainerPolicy, ContainerState, ExecOutcome, SpawnSpec,
+    docker_exec, docker_health, docker_inspect, docker_pause, docker_read_file, docker_remove,
+    docker_start, docker_stop, docker_unpause, resolve_port, ContainerPolicy, ContainerState,
+    ExecOutcome,
 };
 use super::remote_client::CuaRemoteClient;
 use crate::automation::types::{AutomationError, Result};
@@ -67,8 +60,7 @@ fn managed_target(id: &str) -> Result<(&str, u64)> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxPlacement {
     pub container_id: String,
-    /// Mapped host port for `computer-server`. Zero while the container is not
-    /// running, because Docker publishes no port until then.
+    /// A mapped host port exists only for a running, explicitly networked desktop.
     pub port: u16,
 }
 
@@ -78,6 +70,8 @@ pub struct CuaSandboxRegistry {
     pub(crate) lume_principal: Arc<parking_lot::RwLock<Option<super::lume::NativePrincipal>>>,
     /// Live driver connections only. Rebuildable at any time from Docker.
     clients: Arc<Mutex<HashMap<String, Arc<CuaRemoteClient>>>>,
+    #[cfg(test)]
+    test_clients: Arc<Mutex<HashMap<String, Arc<CuaRemoteClient>>>>,
     desktops: Arc<Mutex<DesktopConnections>>,
     // Restored by inspecting the local connection directory on main-window
     // startup. This is only a candidate list; admission and Docker state are
@@ -121,7 +115,183 @@ async fn connect_desktop_ready(
     )))?
 }
 
+/// Docker's networkless namespace cannot publish a port. Forward only the
+/// driver's authenticated WebSocket over an unprivileged, bounded exec pipe.
+/// Stop accepting connections immediately after the authentication challenge
+/// and capture. Dropping either socket terminates the corresponding child.
+async fn connect_offline(
+    id: &str,
+    token: &str,
+    timeout: Duration,
+) -> Result<(Arc<CuaRemoteClient>, u16)> {
+    use std::process::Stdio;
+    const FORWARD: &str = r#"import os,select,socket
+with socket.create_connection(("127.0.0.1",8000),timeout=3) as s:
+ s.settimeout(None)
+ while True:
+  readable,_,_=select.select([0,s],[],[])
+  if 0 in readable:
+   data=os.read(0,65536)
+   if not data: break
+   s.sendall(data)
+  if s in readable:
+   data=s.recv(65536)
+   if not data: break
+   while data: data=data[os.write(1,data):]
+"#;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .map_err(|_| backend_err("cua_loopback_unavailable"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|_| backend_err("cua_loopback_unavailable"))?
+        .port();
+    let connecting = connect_desktop_ready("127.0.0.1", port, token, timeout);
+    tokio::pin!(connecting);
+    let slots = Arc::new(tokio::sync::Semaphore::new(4));
+    loop {
+        tokio::select! {
+            result = &mut connecting => return Ok((result?, 0)),
+            accepted = listener.accept() => {
+                let (socket, _) = accepted.map_err(|_| backend_err("cua_loopback_unavailable"))?;
+                let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
+                let mut child = tokio::process::Command::new("docker")
+                    .args(["exec", "-i", "--user", super::lifecycle::DEFAULT_EXEC_USER,
+                           "--env", "COGNIA_CUA_AUTH_TOKEN=", "--env", "COGNIA_SELKIES_MASTER_TOKEN=",
+                           id, "/usr/local/bin/python3", "-I", "-c", FORWARD])
+                    .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true)
+                    .spawn().map_err(|_| backend_err("cua_loopback_exec_failed"))?;
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let (mut read, mut write) = socket.into_split();
+                    let (Some(mut input), Some(mut output)) = (child.stdin.take(), child.stdout.take()) else { return };
+                    tokio::select! {
+                        _ = tokio::io::copy(&mut read, &mut input) => {}
+                        _ = tokio::io::copy(&mut output, &mut write) => {}
+                        _ = tokio::time::sleep(Duration::from_secs(super::hardening::DEFAULT_CUA_MAX_DURATION_SECS)) => {}
+                    }
+                    let _ = child.kill().await;
+                });
+            }
+        }
+    }
+}
+
 impl CuaSandboxRegistry {
+    fn local_principal(&self) -> Result<super::lume::NativePrincipal> {
+        self.lume_principal
+            .read()
+            .clone()
+            .filter(|principal| {
+                !principal.local_account_id.is_empty()
+                    && !principal.revoked.load(std::sync::atomic::Ordering::SeqCst)
+            })
+            .ok_or_else(|| backend_err("cua_account_locked"))
+    }
+
+    /// Name lookup only discovers candidates. Every operation from here on
+    /// targets the receipt's immutable ID, including stop and removal.
+    async fn attest(
+        &self,
+        connection: &str,
+        state: &ContainerState,
+        requested: Option<(&str, &ContainerPolicy)>,
+    ) -> Result<()> {
+        let principal = self.local_principal()?;
+        let receipt = super::admission::Receipt::load(connection, &principal.local_account_id)?;
+        if receipt.expected.container_id != state.id
+            || requested
+                .is_some_and(|(image, policy)| image != receipt.image || *policy != receipt.policy)
+        {
+            return Err(backend_err("cua_owner_receipt_mismatch"));
+        }
+        if state.exec_user.as_deref() != Some(super::lifecycle::DEFAULT_EXEC_USER) {
+            return Err(backend_err("cua_exec_user_changed"));
+        }
+        let doc = super::lifecycle::inspect_document(&state.id).await?;
+        receipt.verify(&super::lifecycle::daemon_id().await?, &doc)?;
+        if principal.revoked.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(backend_err("cua_account_changed"));
+        }
+        Ok(())
+    }
+
+    async fn provision(
+        &self,
+        connection: &str,
+        image: &str,
+        policy: ContainerPolicy,
+        name: String,
+    ) -> Result<String> {
+        let principal = self.local_principal()?;
+        let receipt = super::admission::Receipt::new(
+            &principal.local_account_id,
+            super::lifecycle::daemon_id().await?,
+            image.into(),
+            policy,
+        )?;
+        let id = super::lifecycle::create_bound(connection, name, receipt).await?;
+        if principal.revoked.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(backend_err("cua_account_changed"));
+        }
+        Ok(id)
+    }
+
+    async fn connect_bound(
+        &self,
+        connection: &str,
+        state: &ContainerState,
+        timeout: Duration,
+    ) -> Result<(Arc<CuaRemoteClient>, u16)> {
+        let principal = self.local_principal()?;
+        self.attest(connection, state, None).await?;
+        let id = &state.id;
+        super::lifecycle::docker_probe_execution(id, state.exec_user.as_deref()).await?;
+        let token = super::lifecycle::docker_auth_token(id).await?;
+        let (client, port) = if state.network_mode == "none" {
+            connect_offline(id, &token, timeout).await?
+        } else {
+            let port = resolve_port(id).await?;
+            (
+                connect_desktop_ready("127.0.0.1", port, &token, timeout).await?,
+                port,
+            )
+        };
+        self.attest(connection, state, None).await?;
+        if principal.revoked.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(backend_err("cua_account_changed"));
+        }
+        self.clients
+            .lock()
+            .await
+            .insert(connection.to_owned(), client.clone());
+        self.stream_reset_on_connect(connection, id).await;
+        Ok((client, port))
+    }
+
+    async fn bring_up(&self, connection: &str, id: String) -> Result<SandboxPlacement> {
+        let state = docker_inspect(&id)
+            .await?
+            .ok_or_else(|| backend_err("sandbox disappeared during connection"))?;
+        self.attest(connection, &state, None).await?;
+        if state.paused {
+            docker_unpause(&id).await?;
+        } else if !state.running {
+            docker_start(&id).await?;
+        }
+        let (_, state) = self.require_running(connection).await?;
+        if state.id != id {
+            return Err(backend_err("cua_owner_receipt_mismatch"));
+        }
+        let (_, port) = self
+            .connect_bound(connection, &state, Duration::from_secs(60))
+            .await?;
+        Ok(SandboxPlacement {
+            container_id: id,
+            port,
+        })
+    }
+
     /// Original ids held by this registry. Never reverse Docker's lossy name
     /// normalization; inspect/admission at the frame provider filters live CUA.
     pub(crate) async fn native_connection_ids(&self) -> Vec<String> {
@@ -154,7 +324,8 @@ impl CuaSandboxRegistry {
     }
     #[cfg(test)]
     pub(crate) async fn insert_test_client(&self, id: &str, client: Arc<CuaRemoteClient>) {
-        self.clients.lock().await.insert(id.into(), client);
+        self.clients.lock().await.insert(id.into(), client.clone());
+        self.test_clients.lock().await.insert(id.into(), client);
     }
 
     pub(crate) async fn desktop_slot(
@@ -266,12 +437,10 @@ impl CuaSandboxRegistry {
             } else {
                 desktop.confirm_quiescence();
             }
-            // The found container may predate the hardened profile. Adopting
-            // it anyway would silently drop every bound the caller asked for.
-            attest_adopted(&policy, &state)?;
-            super::lifecycle::docker_attest_image(&name, image).await?;
-            let port = if state.running {
-                resolve_port(&name).await.unwrap_or(0)
+            self.attest(connection_id, &state, Some((image, &policy)))
+                .await?;
+            let port = if state.running && state.network_mode != "none" {
+                resolve_port(&state.id).await?
             } else {
                 0
             };
@@ -281,12 +450,7 @@ impl CuaSandboxRegistry {
             });
         }
         desktop.confirm_quiescence(); // Docker confirmed the old container is absent.
-        let container_id = docker_create(&SpawnSpec {
-            image: image.to_string(),
-            name,
-            policy,
-        })
-        .await?;
+        let container_id = self.provision(connection_id, image, policy, name).await?;
         Ok(SandboxPlacement {
             container_id,
             port: 0,
@@ -317,39 +481,16 @@ impl CuaSandboxRegistry {
                 } else {
                     desktop.confirm_quiescence();
                 }
-                attest_adopted(&policy, &state)?;
-                super::lifecycle::docker_attest_image(&name, image).await?;
-                if state.paused {
-                    docker_unpause(&name).await?;
-                } else if !state.running {
-                    docker_start(&name).await?;
-                }
+                self.attest(connection_id, &state, Some((image, &policy)))
+                    .await?;
                 state.id
             }
             None => {
                 desktop.confirm_quiescence();
-                docker_run(&SpawnSpec {
-                    image: image.to_string(),
-                    name: name.clone(),
-                    policy,
-                })
-                .await?
+                self.provision(connection_id, image, policy, name).await?
             }
         };
-        let state = docker_inspect(&name)
-            .await?
-            .ok_or_else(|| backend_err("sandbox disappeared during connection"))?;
-        super::lifecycle::docker_probe_execution(&name, state.exec_user.as_deref()).await?;
-        let port = resolve_port(&name).await?;
-        let token = super::lifecycle::docker_auth_token(&name).await?;
-        let client =
-            connect_desktop_ready("127.0.0.1", port, &token, Duration::from_secs(60)).await?;
-        self.clients
-            .lock()
-            .await
-            .insert(connection_id.to_string(), client);
-        self.stream_reset_on_connect(connection_id, &name).await;
-        Ok(SandboxPlacement { container_id, port })
+        self.bring_up(connection_id, container_id).await
     }
 
     /// Suspend the machine with `docker pause`, keeping memory resident so the
@@ -382,29 +523,7 @@ impl CuaSandboxRegistry {
         } else {
             desktop.confirm_quiescence();
         }
-        super::lifecycle::docker_attest_stored_image(&name).await?;
-        if state.paused {
-            docker_unpause(&name).await?;
-        } else if !state.running {
-            docker_start(&name).await?;
-        }
-        let state = docker_inspect(&name)
-            .await?
-            .ok_or_else(|| backend_err("sandbox disappeared during connection"))?;
-        super::lifecycle::docker_probe_execution(&name, state.exec_user.as_deref()).await?;
-        let port = resolve_port(&name).await?;
-        let token = super::lifecycle::docker_auth_token(&name).await?;
-        let client =
-            connect_desktop_ready("127.0.0.1", port, &token, Duration::from_secs(60)).await?;
-        self.clients
-            .lock()
-            .await
-            .insert(connection_id.to_string(), client);
-        self.stream_reset_on_connect(connection_id, &name).await;
-        Ok(SandboxPlacement {
-            container_id: state.id,
-            port,
-        })
+        self.bring_up(connection_id, state.id).await
     }
 
     /// Stop the container. It keeps existing, along with everything written
@@ -418,20 +537,13 @@ impl CuaSandboxRegistry {
         let name = container_name_for_connection(connection_id)?;
         // A container that is already gone is already stopped. Reporting that
         // as a failure would leave the user unable to settle the row.
-        match docker_inspect(&name).await? {
-            None => {
-                self.native_candidates.write().remove(connection_id);
-                desktop.confirm_quiescence();
-                return Ok(());
+        if let Some(state) = docker_inspect(&name).await? {
+            self.attest(connection_id, &state, None).await?;
+            if state.paused {
+                docker_unpause(&state.id).await?;
             }
-            Some(state) if state.paused => {
-                // Docker cannot gracefully stop a frozen supervisor. Keep
-                // admission locked while unfreezing only to terminate it.
-                docker_unpause(&name).await?;
-            }
-            _ => {}
+            docker_stop(&state.id).await?;
         }
-        docker_stop(&name).await?;
         self.native_candidates.write().remove(connection_id);
         desktop.confirm_quiescence();
         Ok(())
@@ -445,12 +557,10 @@ impl CuaSandboxRegistry {
         self.clients.lock().await.remove(connection_id);
         self.stream_forget(connection_id).await;
         let name = container_name_for_connection(connection_id)?;
-        if docker_inspect(&name).await?.is_none() {
-            self.native_candidates.write().remove(connection_id);
-            desktop.confirm_quiescence();
-            return Ok(());
+        if let Some(state) = docker_inspect(&name).await? {
+            self.attest(connection_id, &state, None).await?;
+            docker_remove(&state.id).await?;
         }
-        docker_remove(&name).await?;
         self.native_candidates.write().remove(connection_id);
         desktop.confirm_quiescence();
         Ok(())
@@ -464,6 +574,12 @@ impl CuaSandboxRegistry {
             .write()
             .insert(connection_id.to_owned());
         let state = docker_inspect(&name).await?;
+        if let Some(state) = &state {
+            if let Err(error) = self.attest(connection_id, state, None).await {
+                self.native_candidates.write().remove(connection_id);
+                return Err(error);
+            }
+        }
         if !state
             .as_ref()
             .is_some_and(|state| state.running && !state.paused)
@@ -483,7 +599,9 @@ impl CuaSandboxRegistry {
         if desktop.require_quiescent().is_err() {
             return false;
         }
-        let Ok(name) = container_name_for_connection(connection_id) else { return false; };
+        let Ok((name, _)) = self.require_running(connection_id).await else {
+            return false;
+        };
         if !docker_health(&name).await {
             return false;
         }
@@ -935,23 +1053,30 @@ impl CuaSandboxRegistry {
                 return Err(backend_err("lume_account_locked"));
             }
         }
-        if let Some(client) = self.clients.lock().await.get(connection_id) {
-            if !client.is_closed() {
-                return Ok(client.clone());
-            }
+        #[cfg(test)]
+        if let Some(client) = self.test_clients.lock().await.get(connection_id) {
+            return Ok(client.clone());
         }
-        let (name, state) = self.require_running(connection_id).await?;
-        super::lifecycle::docker_probe_execution(&name, state.exec_user.as_deref()).await?;
-        let port = resolve_port(&name).await?;
-        let token = super::lifecycle::docker_auth_token(&name).await?;
-        let client =
-            connect_desktop_ready("127.0.0.1", port, &token, Duration::from_secs(30)).await?;
-        self.clients
+        let principal = self.local_principal()?;
+        let (_, state) = self.require_running(connection_id).await?;
+        let cached = self
+            .clients
             .lock()
             .await
-            .insert(connection_id.to_string(), client.clone());
-        self.stream_reset_on_connect(connection_id, &name).await;
-        Ok(client)
+            .get(connection_id)
+            .filter(|client| !client.is_closed())
+            .cloned();
+        let client = match cached {
+            Some(client) => client,
+            None => {
+                self.connect_bound(connection_id, &state, Duration::from_secs(30))
+                    .await?
+                    .0
+            }
+        };
+        Ok(client.fenced_preemptible(Arc::new(move || {
+            !principal.revoked.load(std::sync::atomic::Ordering::SeqCst)
+        })))
     }
 
     /// Drop every cached driver client at the application exit boundary.
@@ -977,12 +1102,11 @@ impl CuaSandboxRegistry {
     async fn require_container(&self, connection_id: &str) -> Result<String> {
         require_unmanaged(connection_id)?;
         let name = container_name_for_connection(connection_id)?;
-        if docker_inspect(&name).await?.is_none() {
-            return Err(backend_err(format!(
-                "sandbox '{connection_id}' has no container yet"
-            )));
-        }
-        Ok(name)
+        let state = docker_inspect(&name).await?.ok_or_else(|| {
+            backend_err(format!("sandbox '{connection_id}' has no container yet"))
+        })?;
+        self.attest(connection_id, &state, None).await?;
+        Ok(state.id)
     }
 
     /// The container name and its inspected state for a connection that must
@@ -999,8 +1123,8 @@ impl CuaSandboxRegistry {
                 "sandbox '{connection_id}' is suspended. Resume it first."
             ))),
             Some(state) if state.running => {
-                super::lifecycle::docker_attest_stored_image(&name).await?;
-                Ok((name, state))
+                self.attest(connection_id, &state, None).await?;
+                Ok((state.id.clone(), state))
             }
             Some(state) => Err(backend_err(format!(
                 "sandbox '{connection_id}' is not running (docker reports '{}')",
@@ -1060,15 +1184,8 @@ fn verify_transfer_identity(expected: &str, actual: &str) -> Result<()> {
 /// what makes adoption possible: the same connection always maps to the same
 /// container, across restarts and across app versions.
 fn require_unmanaged(connection_id: &str) -> Result<()> {
-    let is_org_remote = std::env::var("COGNIA_DEPLOYMENT_MODE")
-        .ok()
-        .map(|v| {
-            matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "multi-tenant" | "multi_tenant" | "multitenant" | "cloud"
-            )
-        })
-        .unwrap_or(false);
+    let is_org_remote = cognia_core::deployment::deployment_mode()
+        == cognia_core::deployment::DeploymentMode::MultiTenant;
     let is_managed = connection_id.starts_with("managed:");
     if is_managed {
         // Keep the canonical error code while routing through the unified A12/F12 client.local guard.

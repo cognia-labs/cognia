@@ -1,4 +1,5 @@
-//! Install, detect and remove the Chromium the local runtime drives.
+//! Install and remove Cognia's own copy of the Chromium the local runtime drives.
+//! [`crate::chromium`] decides which copy a session launches.
 //!
 //! Chromium is Playwright's Chrome-for-Testing build, downloaded on demand by
 //! the staged `playwright-core` CLI into a private directory
@@ -26,16 +27,9 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use serde::Serialize;
-use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-/// Marker Playwright writes once a browser directory is complete.
-pub const INSTALLATION_COMPLETE_MARKER: &str = "INSTALLATION_COMPLETE";
-
-/// Browsers the runtime launches. It uses `channel: "chromium"` (the full
-/// build, which also runs new-headless and extensions), so the headless shell
-/// is never downloaded (`--no-shell`).
-const REQUIRED_BROWSERS: &[&str] = &["chromium"];
+use crate::chromium::{self, ChromiumBuild};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -163,127 +157,6 @@ impl ProgressParser {
     }
 }
 
-/// One browser entry of `playwright-core/browsers.json`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PinnedBrowser {
-    pub name: String,
-    pub revision: String,
-    pub browser_version: Option<String>,
-}
-
-/// The browsers the staged `playwright-core` pins.
-pub fn read_pinned_browsers(runtime_dir: &Path) -> Vec<PinnedBrowser> {
-    let path = runtime_dir
-        .join("node_modules")
-        .join("playwright-core")
-        .join("browsers.json");
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let Ok(value) = serde_json::from_str::<Value>(&raw) else {
-        return Vec::new();
-    };
-    value
-        .get("browsers")
-        .and_then(Value::as_array)
-        .map(|browsers| {
-            browsers
-                .iter()
-                .filter_map(|browser| {
-                    Some(PinnedBrowser {
-                        name: browser.get("name")?.as_str()?.to_string(),
-                        revision: browser.get("revision")?.as_str()?.to_string(),
-                        browser_version: browser
-                            .get("browserVersion")
-                            .and_then(Value::as_str)
-                            .map(str::to_string),
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// Playwright's directory name for a browser (`chromium-headless-shell` →
-/// `chromium_headless_shell-<rev>`).
-pub fn browser_directory_name(name: &str, revision: &str) -> String {
-    format!("{}-{revision}", name.replace('-', "_"))
-}
-
-fn is_complete(dir: &Path) -> bool {
-    dir.join(INSTALLATION_COMPLETE_MARKER).is_file()
-}
-
-/// An installed Chromium.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InstalledChromium {
-    pub revision: String,
-    pub version: String,
-    pub directory: PathBuf,
-}
-
-/// The Chromium version the staged runtime expects (for the Web Store
-/// `prodversion` parameter), if the runtime is staged.
-pub fn expected_chromium_version(runtime_dir: &Path) -> Option<String> {
-    read_pinned_browsers(runtime_dir)
-        .into_iter()
-        .find(|browser| browser.name == "chromium")
-        .and_then(|browser| browser.browser_version)
-}
-
-/// What is installed under `browsers_path`.
-///
-/// When the staged runtime pins revisions, Chromium counts as installed only
-/// if every pinned required browser is complete: a leftover older revision is
-/// not something the runtime can launch. Without pins (the runtime is not
-/// staged), any complete `chromium-<rev>` directory is reported.
-pub fn installed(browsers_path: &Path, runtime_dir: &Path) -> Option<InstalledChromium> {
-    let pinned = read_pinned_browsers(runtime_dir);
-    let chromium = pinned.iter().find(|browser| browser.name == "chromium");
-    if let Some(chromium) = chromium {
-        let all_complete = pinned
-            .iter()
-            .filter(|browser| REQUIRED_BROWSERS.contains(&browser.name.as_str()))
-            .all(|browser| {
-                is_complete(
-                    &browsers_path.join(browser_directory_name(&browser.name, &browser.revision)),
-                )
-            });
-        if !all_complete {
-            return None;
-        }
-        return Some(InstalledChromium {
-            revision: chromium.revision.clone(),
-            version: chromium
-                .browser_version
-                .clone()
-                .unwrap_or_else(|| format!("r{}", chromium.revision)),
-            directory: browsers_path
-                .join(browser_directory_name("chromium", &chromium.revision)),
-        });
-    }
-    scan_installed(browsers_path)
-}
-
-/// The newest complete `chromium-<rev>` directory.
-fn scan_installed(browsers_path: &Path) -> Option<InstalledChromium> {
-    let entries = std::fs::read_dir(browsers_path).ok()?;
-    entries
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let revision = name.strip_prefix("chromium-")?.to_string();
-            let number: u64 = revision.parse().ok()?;
-            is_complete(&entry.path()).then(|| (number, revision, entry.path()))
-        })
-        .max_by_key(|(number, _, _)| *number)
-        .map(|(_, revision, directory)| InstalledChromium {
-            version: format!("r{revision}"),
-            revision,
-            directory,
-        })
-}
-
 /// The staged CLI entry.
 pub fn cli_path(runtime_dir: &Path) -> PathBuf {
     runtime_dir
@@ -331,7 +204,7 @@ pub async fn install<F>(
     runtime_dir: &Path,
     browsers_path: &Path,
     mut on_progress: F,
-) -> Result<InstalledChromium, InstallError>
+) -> Result<ChromiumBuild, InstallError>
 where
     F: FnMut(InstallProgress) + Send,
 {
@@ -403,7 +276,7 @@ where
         .wait()
         .await
         .map_err(|error| InstallError::Failed(error.to_string()))?;
-    let installed = installed(browsers_path, runtime_dir);
+    let installed = chromium::installed(browsers_path, runtime_dir);
     match (status.success(), installed) {
         (true, Some(installed)) => {
             on_progress(InstallProgress::phase(
@@ -458,27 +331,7 @@ pub async fn uninstall_async(browsers_path: PathBuf) -> Result<(), InstallError>
 mod tests {
     use super::*;
 
-    const BROWSERS_JSON: &str = r#"{
-      "browsers": [
-        {"name": "chromium", "revision": "1243", "installByDefault": true, "browserVersion": "153.0.8010.12"},
-        {"name": "chromium-headless-shell", "revision": "1243", "installByDefault": true, "browserVersion": "153.0.8010.12"},
-        {"name": "firefox", "revision": "1543", "installByDefault": true, "browserVersion": "155.0"},
-        {"name": "ffmpeg", "revision": "1011", "installByDefault": true}
-      ]
-    }"#;
-
-    fn staged_runtime() -> tempfile::TempDir {
-        let runtime = tempfile::tempdir().unwrap();
-        let core = runtime.path().join("node_modules").join("playwright-core");
-        std::fs::create_dir_all(&core).unwrap();
-        std::fs::write(core.join("browsers.json"), BROWSERS_JSON).unwrap();
-        runtime
-    }
-
-    fn complete(dir: &Path) {
-        std::fs::create_dir_all(dir).unwrap();
-        std::fs::write(dir.join(INSTALLATION_COMPLETE_MARKER), "").unwrap();
-    }
+    use crate::chromium::test_support::{executable_path, staged_runtime, write_playwright_build};
 
     #[test]
     fn strips_ansi_sequences() {
@@ -552,69 +405,10 @@ mod tests {
     }
 
     #[test]
-    fn reads_pins_and_directory_names() {
-        let runtime = staged_runtime();
-        let pinned = read_pinned_browsers(runtime.path());
-        assert_eq!(pinned.len(), 4);
-        assert_eq!(
-            expected_chromium_version(runtime.path()).as_deref(),
-            Some("153.0.8010.12")
-        );
-        assert_eq!(
-            browser_directory_name("chromium-headless-shell", "1243"),
-            "chromium_headless_shell-1243"
-        );
-        assert!(read_pinned_browsers(Path::new("/nonexistent")).is_empty());
-    }
-
-    #[test]
-    fn installed_requires_the_pinned_full_chromium_build() {
-        let runtime = staged_runtime();
-        let browsers = tempfile::tempdir().unwrap();
-        assert_eq!(installed(browsers.path(), runtime.path()), None);
-
-        complete(&browsers.path().join("chromium_headless_shell-1243"));
-        assert_eq!(
-            installed(browsers.path(), runtime.path()),
-            None,
-            "the headless shell alone is not launchable"
-        );
-
-        let incomplete = browsers.path().join("chromium-1243");
-        std::fs::create_dir_all(&incomplete).unwrap();
-        assert_eq!(installed(browsers.path(), runtime.path()), None, "no marker yet");
-
-        complete(&incomplete);
-        let found = installed(browsers.path(), runtime.path()).unwrap();
-        assert_eq!(found.revision, "1243");
-        assert_eq!(found.version, "153.0.8010.12");
-        assert_eq!(found.directory, browsers.path().join("chromium-1243"));
-    }
-
-    #[test]
-    fn an_old_revision_is_not_launchable() {
-        let runtime = staged_runtime();
-        let browsers = tempfile::tempdir().unwrap();
-        complete(&browsers.path().join("chromium-1200"));
-        assert_eq!(installed(browsers.path(), runtime.path()), None);
-    }
-
-    #[test]
-    fn without_pins_the_newest_complete_build_is_reported() {
-        let browsers = tempfile::tempdir().unwrap();
-        complete(&browsers.path().join("chromium-1100"));
-        complete(&browsers.path().join("chromium-1243"));
-        std::fs::create_dir_all(browsers.path().join("chromium-1300")).unwrap();
-        let found = installed(browsers.path(), Path::new("/nonexistent")).unwrap();
-        assert_eq!(found.revision, "1243");
-        assert_eq!(found.version, "r1243");
-    }
-
-    #[test]
     fn uninstall_removes_the_private_directory() {
         let root = tempfile::tempdir().unwrap();
         let browsers = root.path().join("chromium");
-        complete(&browsers.join("chromium-1243"));
+        write_playwright_build(&browsers, "1243");
         uninstall(&browsers).unwrap();
         assert!(!browsers.exists());
         uninstall(&browsers).unwrap();
@@ -624,7 +418,7 @@ mod tests {
     async fn uninstall_async_runs_off_the_executor() {
         let root = tempfile::tempdir().unwrap();
         let browsers = root.path().join("chromium");
-        complete(&browsers.join("chromium-1243"));
+        write_playwright_build(&browsers, "1243");
         uninstall_async(browsers.clone()).await.unwrap();
         assert!(!browsers.exists());
         uninstall_async(browsers).await.unwrap();
@@ -647,15 +441,17 @@ mod tests {
     async fn install_reports_progress_from_the_cli() {
         let runtime = staged_runtime();
         let browsers = tempfile::tempdir().unwrap();
+        let executable = executable_path(Path::new("$PLAYWRIGHT_BROWSERS_PATH/chromium-1243"));
         let script = r#"
 [ "$2" = "--no-shell" ] && [ "$3" = "chromium" ] || { echo "unexpected args: $*"; exit 9; }
 echo "Downloading Chrome for Testing 153.0.8010.12 (playwright chromium v1243) from https://x"
 echo "|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■                                        |  50% of 10 MiB"
 echo "|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■| 100% of 10 MiB"
-mkdir -p "$PLAYWRIGHT_BROWSERS_PATH/chromium-1243" "$PLAYWRIGHT_BROWSERS_PATH/chromium_headless_shell-1243"
-touch "$PLAYWRIGHT_BROWSERS_PATH/chromium-1243/INSTALLATION_COMPLETE" "$PLAYWRIGHT_BROWSERS_PATH/chromium_headless_shell-1243/INSTALLATION_COMPLETE"
+mkdir -p "$(dirname "EXECUTABLE")"
+touch "EXECUTABLE" "$PLAYWRIGHT_BROWSERS_PATH/chromium-1243/INSTALLATION_COMPLETE"
 echo "Chrome for Testing 153.0.8010.12 (playwright chromium v1243) downloaded to $PLAYWRIGHT_BROWSERS_PATH/chromium-1243"
-"#;
+"#
+        .replace("EXECUTABLE", &executable.to_string_lossy());
         std::fs::write(cli_path(runtime.path()), script).unwrap();
         let mut events = Vec::new();
         let result = install(Path::new("/bin/sh"), runtime.path(), browsers.path(), |event| {

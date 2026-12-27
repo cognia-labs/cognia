@@ -7,6 +7,9 @@ use tokio::{sync::{watch, Mutex}, task::JoinHandle};
 use crate::brain::{BrainConfig, BrainSupervisor};
 
 const METADATA_SERVICE: &str = "com.cognia.person-brains";
+// A purge removes the active account, never the generation high-water mark.
+const GENERATION_SERVICE: &str = "com.cognia.person-generations";
+const QUARANTINE_SERVICE: &str = "com.cognia.person-quarantine";
 const CONTENT_KEY_SERVICE: &str = "com.cognia.account-content";
 
 fn default_epoch() -> u64 { 1 }
@@ -23,6 +26,33 @@ struct Metadata {
     /// and nothing starts the person meanwhile.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] purging: bool,
 }
+fn metadata_for(person: &PersonPartition, service: &str) -> Result<Option<Metadata>, &'static str> {
+    let raw = cognia_secrets::secret_store::get(service, &person.local_account_id)
+        .map_err(|_| "person_storage_failed")?;
+    let metadata = raw.map(|raw| serde_json::from_str::<Metadata>(&raw))
+        .transpose().map_err(|_| "person_storage_failed")?;
+    if metadata.as_ref().is_some_and(|m| m.org != person.org_id || m.user != person.user_id
+        || m.membership_epoch == 0 || m.numeric_generation == 0) {
+        return Err("person_partition_identity_mismatch");
+    }
+    Ok(metadata)
+}
+
+fn save_metadata(person: &PersonPartition, service: &str, meta: &Metadata) -> Result<(), &'static str> {
+    let raw = serde_json::to_string(meta).map_err(|_| "person_storage_failed")?;
+    cognia_secrets::secret_store::set(service, &person.local_account_id, &raw).map_err(|_| "person_storage_failed")
+}
+
+fn brain_root(base: &std::path::Path, account: &str) -> Result<std::path::PathBuf, &'static str> {
+    if !valid_account(account) { return Err("person_partition_identity_mismatch"); }
+    let base = base.canonicalize().map_err(|_| "person_storage_failed")?;
+    let root = base.join("persons").join(account);
+    if cognia_external_agent::opaque_mount::resolve_confined_subpath(&base, &std::path::Path::new("persons").join(account)).is_err() {
+        return Err("person_storage_failed");
+    }
+    Ok(root)
+}
+
 struct Usage {
     in_flight: AtomicUsize,
     last_used_ms: AtomicI64,
@@ -184,6 +214,8 @@ impl Fleet {
                 let directory = directory.map_err(|e| e.to_string())?;
                 let account = directory.file_name().to_string_lossy().into_owned();
                 if !valid_account(&account) { continue; }
+                if !directory.file_type().map_err(|e| e.to_string())?.is_dir() { return Err("person partition is not a directory".into()); }
+                brain_root(&template.data_dir, &account)?;
                 if let Some(value) = cognia_secrets::secret_store::get(METADATA_SERVICE, &account)? {
                     let metadata: Metadata = serde_json::from_str(&value).map_err(|e| e.to_string())?;
                     let person = PersonPartition::new(metadata.org, metadata.user);
@@ -195,10 +227,15 @@ impl Fleet {
                         membership_epoch: metadata.membership_epoch,
                         data_generation: metadata.numeric_generation,
                     };
-                    if !metadata.purging
-                        && metadata.revoked_generations.contains(&physical_key.data_generation)
-                    {
-                        return Err("person partition generation revoked (cannot resurrect)".into());
+                    if !metadata.purging {
+                        let history = metadata_for(&person, GENERATION_SERVICE)?;
+                        if metadata.revoked_generations.contains(&physical_key.data_generation)
+                            || history.is_some_and(|m| m.numeric_generation >= physical_key.data_generation) {
+                            // Quarantined members may rejoin only on a new generation.
+                            continue;
+                        }
+                        cognia_external_agent::person_workspace::register_person_volume(
+                            &account, &person.org_id, physical_key.membership_epoch, physical_key.data_generation)?;
                     }
                     if let Some(generation) = metadata.data_generation {
                         uuid::Uuid::parse_str(&generation).map_err(|_| "invalid person data generation")?;
@@ -263,12 +300,10 @@ impl Fleet {
         tombstones_replayed: bool,
         keys_rotated: bool,
     ) -> Result<u64, &'static str> {
-        let revoked = cognia_secrets::secret_store::get(METADATA_SERVICE, &person.local_account_id)
-            .ok()
-            .flatten()
-            .and_then(|raw| serde_json::from_str::<Metadata>(&raw).ok())
-            .map(|m| m.revoked_generations)
-            .unwrap_or_default();
+        let mut revoked = metadata_for(person, METADATA_SERVICE)?.map(|m| m.revoked_generations).unwrap_or_default();
+        if let Some(history) = metadata_for(person, GENERATION_SERVICE)? {
+            revoked.extend(history.revoked_generations);
+        }
         validate_backup_restore(
             backup_owner,
             &person.user_id,
@@ -281,32 +316,46 @@ impl Fleet {
 
     /// Record the purge durably before anything is removed.
     fn record_purge(&self, person: &PersonPartition) -> Result<(), &'static str> {
-        let root = self.template.data_dir.join("persons").join(&person.local_account_id);
-        // The boot scan finds a recorded purge through the partition directory.
+        let root = brain_root(&self.template.data_dir, &person.local_account_id)?;
         std::fs::create_dir_all(&root).map_err(|_| "person_storage_failed")?;
         let data_generation = self.data_scopes.read().get(&person.local_account_id).map(|scope| scope.data_generation.clone());
-        let existing = cognia_secrets::secret_store::get(METADATA_SERVICE, &person.local_account_id)
-            .ok()
-            .flatten()
-            .and_then(|raw| serde_json::from_str::<Metadata>(&raw).ok());
+        let existing = metadata_for(person, METADATA_SERVICE)?.or(metadata_for(person, GENERATION_SERVICE)?);
         let membership_epoch = existing.as_ref().map_or(1, |m| m.membership_epoch);
         let numeric_generation = existing.as_ref().map_or(1, |m| m.numeric_generation);
         let mut revoked_generations = existing.map_or_else(Vec::new, |m| m.revoked_generations);
         if !revoked_generations.contains(&numeric_generation) {
             revoked_generations.push(numeric_generation);
         }
-        let metadata = serde_json::to_string(&Metadata {
-            org: person.org_id.clone(),
-            user: person.user_id.clone(),
-            data_generation,
-            membership_epoch,
-            numeric_generation,
-            revoked_generations,
-            purging: true,
-        })
-            .map_err(|_| "person_storage_failed")?;
-        cognia_secrets::secret_store::set(METADATA_SERVICE, &person.local_account_id, &metadata).map_err(|_| "person_storage_failed")
+        let metadata = Metadata {
+            org: person.org_id.clone(), user: person.user_id.clone(), data_generation,
+            membership_epoch, numeric_generation, revoked_generations, purging: true,
+        };
+        save_metadata(person, METADATA_SERVICE, &metadata)?;
+        cognia_external_agent::person_workspace::unregister_person_volume(
+            &person.local_account_id, membership_epoch, numeric_generation);
+        Ok(())
     }
+
+    // One encrypted history record survives deletion of the logical account.
+    // A quarantined key is accessible only to the recovery service.
+    fn quarantine(&self, person: &PersonPartition) -> Result<(), &'static str> {
+        let Some(mut meta) = metadata_for(person, METADATA_SERVICE)? else { return Ok(()); };
+        if meta.purging || meta.revoked_generations.contains(&meta.numeric_generation) { return Ok(()); }
+        let id = person.physical_key(meta.membership_epoch, meta.numeric_generation).envelope_key_name();
+        let key = cognia_secrets::secret_store::get(CONTENT_KEY_SERVICE, &person.local_account_id)
+            .map_err(|_| "person_storage_failed")?.ok_or("person_storage_failed")?;
+        let state = cognia_companion::person_partition::PartitionLifecycleState::enter_offboarding_quarantine(now_ms());
+        cognia_secrets::secret_store::set(QUARANTINE_SERVICE, &id, &serde_json::json!({"state":state,"key":key}).to_string())
+            .map_err(|_| "person_storage_failed")?;
+        meta.revoked_generations.push(meta.numeric_generation);
+        save_metadata(person, GENERATION_SERVICE, &meta)?;
+        save_metadata(person, METADATA_SERVICE, &meta)?;
+        cognia_external_agent::person_workspace::unregister_person_volume(
+            &person.local_account_id, meta.membership_epoch, meta.numeric_generation);
+        self.data_scopes.write().remove(&person.local_account_id);
+        cognia_secrets::secret_store::delete(CONTENT_KEY_SERVICE, &person.local_account_id).map_err(|_| "person_storage_failed")
+    }
+
     fn snapshot(entry: &Entry) -> PersonBrainStatus {
         let status = entry.supervisor.as_ref().map(|sup| sup.status());
         PersonBrainStatus {
@@ -406,31 +455,47 @@ impl Fleet {
         let existing_scope = self.data_scopes.read().get(&person.local_account_id).cloned();
         let person = person.clone();
         tokio::task::spawn_blocking(move || {
-            let root = config.data_dir.join("persons").join(&person.local_account_id);
-            std::fs::create_dir_all(&root).map_err(|_| "person_storage_failed")?;
-            let key_existed = cognia_secrets::secret_store::get(CONTENT_KEY_SERVICE, &person.local_account_id).map_err(|_| "person_storage_failed")?.is_some();
-            let key = cognia_companion_rpc::headless::get_or_create_account_content_key(&person.local_account_id).map_err(|_| "person_storage_failed")?;
-            let receipt_scope = if key_existed { existing_scope } else { None }
-                .unwrap_or_else(|| PersonReceiptScope { local_account_id: person.local_account_id.clone(), data_generation: uuid::Uuid::new_v4().to_string() });
-            let existing_meta = cognia_secrets::secret_store::get(METADATA_SERVICE, &person.local_account_id)
-                .ok()
-                .flatten()
-                .and_then(|raw| serde_json::from_str::<Metadata>(&raw).ok());
-            let revoked_generations = existing_meta
-                .as_ref()
-                .map(|m| m.revoked_generations.clone())
-                .unwrap_or_default();
-            let max_revoked = revoked_generations.iter().copied().max().unwrap_or(0);
-            let (membership_epoch, numeric_generation) = match existing_meta {
-                Some(prev) if key_existed && !revoked_generations.contains(&prev.numeric_generation) => {
-                    (prev.membership_epoch.max(1), prev.numeric_generation.max(1))
+            let base = brain_root(&config.data_dir, &person.local_account_id)?;
+            let existing = metadata_for(&person, METADATA_SERVICE)?;
+            if existing.as_ref().is_some_and(|m| m.purging) { return Err("person_purging"); }
+            let history = metadata_for(&person, GENERATION_SERVICE)?;
+            let previous = existing.as_ref().or(history.as_ref());
+            let mut revoked_generations = previous.map(|m| m.revoked_generations.clone()).unwrap_or_default();
+            if let Some(history) = &history {
+                for generation in &history.revoked_generations {
+                    if !revoked_generations.contains(generation) { revoked_generations.push(*generation); }
                 }
+            }
+            let key_existed = cognia_secrets::secret_store::get(CONTENT_KEY_SERVICE, &person.local_account_id)
+                .map_err(|_| "person_storage_failed")?.is_some();
+            let reuse = existing.as_ref().is_some_and(|meta| key_existed
+                && !revoked_generations.contains(&meta.numeric_generation)
+                && history.as_ref().is_none_or(|old| old.numeric_generation < meta.numeric_generation));
+            let (membership_epoch, numeric_generation) = match previous {
+                Some(prev) if reuse => (prev.membership_epoch, prev.numeric_generation),
                 Some(prev) => (
-                    prev.membership_epoch.saturating_add(1),
-                    prev.numeric_generation.max(max_revoked).saturating_add(1),
+                    prev.membership_epoch.max(history.as_ref().map_or(0, |m| m.membership_epoch))
+                        .checked_add(1).ok_or("person_storage_failed")?,
+                    prev.numeric_generation.max(revoked_generations.iter().copied().max().unwrap_or(0))
+                        .checked_add(1).ok_or("person_storage_failed")?,
                 ),
-                None => (1, max_revoked.saturating_add(1)),
+                None => (1, 1),
             };
+            let root = cognia_external_agent::opaque_mount::resolve_confined_subpath(
+                &config.data_dir, &std::path::Path::new("persons").join(&person.local_account_id)
+                    .join(format!("ep{membership_epoch}_gen{numeric_generation}")))
+                .map_err(|_| "person_storage_failed")?;
+            if !root.starts_with(&base) { return Err("person_storage_failed"); }
+            if cognia_core::deployment::deployment_mode() == cognia_core::deployment::DeploymentMode::MultiTenant {
+                crate::brain::verify_person_data_disk(&root)?;
+            }
+            std::fs::create_dir_all(&root).map_err(|_| "person_storage_failed")?;
+            if key_existed && !reuse && previous.is_some() {
+                cognia_secrets::secret_store::delete(CONTENT_KEY_SERVICE, &person.local_account_id).map_err(|_| "person_storage_failed")?;
+            }
+            let key = cognia_companion_rpc::headless::get_or_create_account_content_key(&person.local_account_id).map_err(|_| "person_storage_failed")?;
+            let receipt_scope = if reuse { existing_scope } else { None }
+                .unwrap_or_else(|| PersonReceiptScope { local_account_id: person.local_account_id.clone(), data_generation: uuid::Uuid::new_v4().to_string() });
             let metadata = serde_json::to_string(&Metadata {
                 org: person.org_id.clone(),
                 user: person.user_id.clone(),
@@ -441,6 +506,8 @@ impl Fleet {
                 purging: false,
             }).map_err(|_| "person_storage_failed")?;
             cognia_secrets::secret_store::set(METADATA_SERVICE, &person.local_account_id, &metadata).map_err(|_| "person_storage_failed")?;
+            cognia_external_agent::person_workspace::register_person_volume(
+                &person.local_account_id, &person.org_id, membership_epoch, numeric_generation)?;
             config.local_account_id = person.local_account_id.clone(); config.account_content_key = key; config.data_dir = root;
             Ok(Some(PreparedPerson { _lock: lock, config, receipt_scope }))
         }).await.map_err(|_| "person_storage_failed")?
@@ -523,6 +590,12 @@ impl PersonBrainFleet for Fleet {
                 Admission::Ready(guard) => break guard,
                 Admission::Prepare => {
                     prepared = self.prepare_person(person).await?;
+                    // The physical generation is known only after preparation.
+                    // Bind it at the plane before launching Node or publishing data.
+                    if prepared.is_some() {
+                        cognia_companion::standing::authority().actions(&standing_person(person), None,
+                            cognia_companion::standing::Freshness::Fresh).await.map_err(|error| error.code)?;
+                    }
                 }
                 Admission::Wait(stopped) => wait_stopped(Some(stopped)).await,
                 Admission::Probe(accounts) => {
@@ -653,28 +726,22 @@ impl cognia_companion::standing::DepartureEnforcer for Fleet {
     async fn depart(&self, person: &cognia_companion::host_surface_gate::Person, code: &'static str) {
         self.depart_person(&person.partition(), code).await;
     }
-    async fn workspace_removed(&self, person: &cognia_companion::host_surface_gate::Person, workspace: &str) {
-        let Some(records) = self.execution_records_root() else { return };
-        match cognia_companion::host_surface_gate::stop_workspace_executions(&records, self.person_exec.as_ref(),
-            &person.org, &person.user, workspace, DEPARTURE_SETTLE).await {
-            Ok(stopped) => for id in stopped {
-                cognia_companion::audit::record_async("person_run_revoked", "standing-authority", "service", "deny",
-                    serde_json::json!({"orgId":person.org,"userId":person.user,"workspaceId":workspace,"agentId":id,
-                        "kind":"sandboxed","code":cognia_companion::standing::REVOKED_DURING_RUN})).await;
-            },
-            Err(code) => log::warn!("workspace departure left runs for {}: {code}", person.user),
+    async fn workspace_removed(&self, person: &cognia_companion::host_surface_gate::Person,
+        workspace: &str) -> Result<(), &'static str> {
+        let records = self.execution_records_root().ok_or("execution_binding_store_unavailable")?;
+        let stopped = cognia_companion::host_surface_gate::stop_workspace_executions(&records, self.person_exec.as_ref(),
+            &person.org, &person.user, workspace, DEPARTURE_SETTLE).await.inspect_err(|code|
+                log::warn!("workspace departure left runs for {}: {code}", person.user))?;
+        for id in stopped {
+            cognia_companion::audit::record_async("person_run_revoked", "standing-authority", "service", "deny",
+                serde_json::json!({"orgId":person.org,"userId":person.user,"workspaceId":workspace,"agentId":id,
+                    "kind":"sandboxed","code":cognia_companion::standing::REVOKED_DURING_RUN})).await;
         }
+        Ok(())
     }
-    async fn active_workspaces(&self) -> Vec<(cognia_companion::host_surface_gate::Person, String)> {
-        let Some(records) = self.execution_records_root() else { return Vec::new() };
-        match cognia_companion::host_surface_gate::active_workspace_placements(&records, self.person_exec.as_ref()).await {
-            Ok(placements) => placements,
-            Err(code) => {
-                // Nothing is stopped on an unreadable ledger; the next sweep asks again.
-                log::warn!("standing sweep could not read workspace placements: {code}");
-                Vec::new()
-            }
-        }
+    async fn active_workspaces(&self) -> cognia_companion::standing::WorkspaceInventory {
+        let Some(records) = self.execution_records_root() else { return Default::default() };
+        cognia_companion::host_surface_gate::active_workspace_placements(&records, self.person_exec.as_ref()).await
     }
 }
 
@@ -722,6 +789,14 @@ impl Fleet {
             cognia_companion::person_chat::forget_turn_revoked(session);
         }
         self.stop_person(person).await;
+        if code == "person_not_member" {
+            let _lock = cognia_companion::host_surface_gate::person_execution_lock(&person.local_account_id).lock_owned().await;
+            if cognia_companion::standing::authority().partition_revocation(person) == Some("person_not_member") {
+                if let Err(error) = self.quarantine(person) {
+                    log::error!("person partition quarantine failed: {error}");
+                }
+            }
+        }
         cognia_companion::audit::record_async("person_standing_departure", "standing-authority", "service", "deny",
             serde_json::json!({"accountId":person.local_account_id,"code":code,"turns":chats.len(),"runs":runs.unwrap_or(0)})).await;
     }
@@ -755,7 +830,11 @@ impl Fleet {
                 code
             })?;
         let policy = cognia_external_agent::presets::SpawnPolicy::from_env(&self.template.data_dir);
-        cognia_external_agent::person_workspace::person_workspace_remove(&policy, &person.local_account_id).map_err(|_| "person_storage_failed")?;
+        let meta = metadata_for(person, METADATA_SERVICE)?.filter(|m| m.purging).ok_or("person_purging")?;
+        save_metadata(person, GENERATION_SERVICE, &meta)?;
+        cognia_external_agent::person_workspace::person_workspace_remove_generation(
+            &policy, &person.local_account_id, &person.org_id, meta.membership_epoch, meta.numeric_generation)
+            .map_err(|_| "person_storage_failed")?;
         if let Some(records) = &records {
             cognia_companion::host_surface_gate::person_remove_execution_records(records, person)?;
         }
@@ -776,18 +855,75 @@ impl Fleet {
         // remains inaccessible and may be retried idempotently.
         cognia_secrets::secret_store::delete(CONTENT_KEY_SERVICE, &person.local_account_id).map_err(|_| "person_storage_failed")?;
         self.state.push_tokens.forget_account(&person.local_account_id);
-        let root = self.template.data_dir.join("persons").join(&person.local_account_id);
-        match std::fs::remove_dir_all(&root) {
-            Ok(()) => {}, Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}, Err(_) => return Err("person_storage_failed"),
+        let root = brain_root(&self.template.data_dir, &person.local_account_id)?;
+        let generation = root.join(format!("ep{}_gen{}", meta.membership_epoch, meta.numeric_generation));
+        if cognia_core::deployment::deployment_mode() == cognia_core::deployment::DeploymentMode::MultiTenant {
+            // Never remove the mounted directory or walk the logical alias.
+            // A missing or replaced disk leaves the durable purge pending.
+            crate::brain::verify_person_data_disk(&generation)?;
+            empty_generation(&generation).map_err(|_| "person_storage_failed")?;
+        } else if generation.try_exists().map_err(|_| "person_storage_failed")? {
+            std::fs::remove_dir_all(generation).map_err(|_| "person_storage_failed")?;
+        }
+        // Preserve any independently quarantined generations. A first-generation
+        // legacy account may contain its data directly under the alias.
+        if meta.membership_epoch == 1 && meta.numeric_generation == 1
+            && cognia_core::deployment::deployment_mode() == cognia_core::deployment::DeploymentMode::SingleUser {
+            std::fs::remove_dir_all(&root).map_err(|_| "person_storage_failed")?;
+        } else {
+            match std::fs::remove_dir(&root) {
+                Ok(()) => (),
+                Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => (),
+                Err(_) => return Err("person_storage_failed"),
+            }
         }
         cognia_secrets::secret_store::delete(METADATA_SERVICE, &person.local_account_id).map_err(|_| "person_storage_failed")?;
         Ok(())
     }
 }
 
+fn empty_generation(root: &std::path::Path) -> std::io::Result<()> {
+    for child in std::fs::read_dir(root)? {
+        let child = child?;
+        #[cfg(target_os = "linux")]
+        if child.file_name() == "lost+found" {
+            use std::os::unix::fs::MetadataExt;
+            let metadata = child.metadata()?;
+            // ext4 reserves this directory for privileged filesystem recovery.
+            if metadata.is_dir() && metadata.uid() == 0 && metadata.mode() & 0o077 == 0 {
+                continue;
+            }
+        }
+        if child.file_type()?.is_dir() {
+            std::fs::remove_dir_all(child.path())?;
+        } else {
+            std::fs::remove_file(child.path())?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generation_cleanup_preserves_the_mount_and_sibling_disks() {
+        let base = tempfile::tempdir().unwrap();
+        let disk = base.path().join("ep2_gen2");
+        let old = base.path().join("ep1_gen1");
+        std::fs::create_dir_all(disk.join("home")).unwrap();
+        std::fs::write(disk.join("home/record"), b"private").unwrap();
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("record"), b"quarantined").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&old, disk.join("alias")).unwrap();
+        empty_generation(&disk).unwrap();
+        empty_generation(&disk).unwrap();
+        assert_eq!(std::fs::read_dir(&disk).unwrap().count(), 0);
+        assert_eq!(std::fs::read(old.join("record")).unwrap(), b"quarantined");
+    }
+
     use cognia_companion::ws_bridge::test_support::{lock_slot, clear_socket_for_testing, install_person_socket_for_testing};
     /// The fixtures' organization is a member everywhere: brain start asks.
     static P5_STANDING: std::sync::LazyLock<cognia_companion::host_surface_gate::person_standing_test_support::Installed> =
@@ -846,7 +982,7 @@ mod tests {
         // A live sandboxed run makes its person active, brain or not.
         let binding = cognia_external_agent::spawn_authority::PlacementBinding { org_id: ada.org_id.clone(),
             workspace_id: format!("person:{}", ada.local_account_id), actor_user_id: ada.user_id.clone(), run_id: "adr0253-enforcer".into() };
-        cognia_companion::host_surface_gate::person_execution_lease_bind("adr0253-enforcer", &binding, Arc::new(|| true), Arc::new(|| {})).unwrap();
+        cognia_companion::host_surface_gate::person_execution_lease_bind("adr0253-enforcer", &binding, Arc::new(|_| true), Arc::new(|| {})).unwrap();
         assert!(fleet.active_people().contains(&standing_person(&ada)));
         cognia_companion::host_surface_gate::person_execution_lease_revoke("adr0253-enforcer", &binding);
         assert!(!fleet.active_people().contains(&standing_person(&ada)));
@@ -905,6 +1041,8 @@ mod tests {
         let policy = cognia_external_agent::presets::SpawnPolicy::from_env(temp.path());
         let mut roots = Vec::new(); let mut bindings = serde_json::Map::new(); let mut mounts = serde_json::Map::new();
         for person in [&a,&b] {
+            cognia_external_agent::person_workspace::register_person_volume(
+                &person.local_account_id, &person.org_id, 1, 1).unwrap();
             let (root,_) = cognia_external_agent::person_workspace::person_workspace_prepare(&policy,&person.local_account_id,None,1024).unwrap();
             std::fs::write(root.join("file"),"personal data").unwrap();
             std::fs::create_dir_all(temp.path().join("persons").join(&person.local_account_id)).unwrap();
@@ -1457,6 +1595,10 @@ mod tests {
         let new_key = cognia_secrets::secret_store::get(CONTENT_KEY_SERVICE, &a.local_account_id).unwrap().unwrap();
         let new_scope = request.receipt_scope();
         assert_ne!(new_scope.data_generation, old_scope.data_generation);
+        let marker = metadata_for(&a, METADATA_SERVICE).unwrap().unwrap();
+        assert!(marker.membership_epoch > 1 && marker.numeric_generation > 1);
+        assert!(marker.revoked_generations.contains(&1));
+        assert!(root.join(format!("ep{}_gen{}", marker.membership_epoch, marker.numeric_generation)).is_dir());
         assert_ne!(new_key, key); assert!(!root.join("encrypted-data").exists());
         drop(request); fleet.shutdown().await;
         // Metadata is encrypted and survives restart, never exposed in health.

@@ -136,20 +136,15 @@ pub fn resolve_confined_subpath(root: &Path, relative: &Path) -> Result<PathBuf,
     let canonical_root = root
         .canonicalize()
         .map_err(|e| format!("cannot canonicalize root: {e}"))?;
-    let target = canonical_root.join(&clean);
-    if target.exists() {
-        let meta = std::fs::symlink_metadata(&target)
-            .map_err(|e| format!("stat target failed: {e}"))?;
-        if meta.file_type().is_symlink() {
-            return Err("symlink_escape_forbidden".into());
+    let mut target = canonical_root;
+    for component in clean.components() {
+        target.push(component);
+        match std::fs::symlink_metadata(&target) {
+            Ok(meta) if meta.file_type().is_symlink() => return Err("symlink_escape_forbidden".into()),
+            Ok(_) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(format!("stat mount component failed: {error}")),
         }
-        let canonical_target = target
-            .canonicalize()
-            .map_err(|e| format!("cannot canonicalize target: {e}"))?;
-        if !canonical_target.starts_with(&canonical_root) {
-            return Err("mount_root_escape_forbidden".into());
-        }
-        return Ok(canonical_target);
     }
     Ok(target)
 }
@@ -441,6 +436,8 @@ mod tests {
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+            std::os::unix::fs::symlink(tmp.path(), root.join("elsewhere")).unwrap();
+            assert!(resolve_confined_subpath(&root, Path::new("elsewhere/missing")).is_err());
             assert_eq!(
                 resolve_confined_subpath(&root, Path::new("link")).unwrap_err(),
                 "symlink_escape_forbidden"

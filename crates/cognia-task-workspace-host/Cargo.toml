@@ -24,10 +24,14 @@ path = "src/lib.rs"
 # watch a run through the `AppHandle` (`TauriResourceEventSink`). Off by
 # default so the crate builds and tests Tauri-free; `src-tauri` turns it on.
 default = []
-tauri-host = ["dep:tauri"]
+tauri-host = ["dep:tauri", "tokio/process", "tokio/io-util", "tokio/macros"]
 
 [dependencies]
+sha2.workspace = true
+hex.workspace = true
 cognia-task-workspace = { path = "../cognia-task-workspace" }
+# Persistent processes end with the workspace they run in (ADR-0277).
+cognia-jobs = { path = "../cognia-jobs" }
 # The shared mirror cache root and its sweep (ADR-0176).
 cognia-git-mirror = { path = "../cognia-git-mirror" }
 # `worktree::remove` behind the guarded manual removal.
@@ -56,9 +60,6 @@ rusqlite.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 cognia-secrets = { path = "../cognia-secrets", features = ["test-inmemory"] }
 tempfile.workspace = true
-# The resource-read tests pin the content digest the service reports.
-hex.workspace = true
-sha2.workspace = true
 
 [lints]
 workspace = true

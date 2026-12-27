@@ -1169,7 +1169,7 @@ pub mod sandbox {
             private_dir(root)?;
         }
         let meta = fs::symlink_metadata(root).map_err(|_| "Missing gateway rendezvous")?;
-        if !meta.is_dir() || meta.uid() != 0 || meta.mode() & 0o077 != 0 {
+        if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
             return Err("Untrusted gateway rendezvous".into());
         }
         Ok(())
@@ -1233,7 +1233,7 @@ pub mod sandbox {
                 let meta = file
                     .metadata()
                     .map_err(|_| "Cannot inspect gateway readiness")?;
-                if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o077 != 0 || meta.len() > 2
+                if !meta.is_file() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 || meta.len() > 2
                 {
                     return Err("Untrusted gateway readiness".into());
                 }
@@ -1269,7 +1269,8 @@ pub mod sandbox {
             return Err("Invalid managed gateway environment key".into());
         }
         env.extend(managed);
-        // Root owns the parent: another sandbox uid cannot redirect creation.
+        // The sandbox supervisor owns this private tmpfs. Organization
+        // supervisors use the fixed non-root identity from the first exec.
         let root = Path::new("/run/cognia-agent-task-state");
         let directory = open_dir(root, true)?;
         use std::os::fd::AsRawFd;

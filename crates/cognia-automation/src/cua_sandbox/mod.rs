@@ -21,6 +21,7 @@ use crate::automation::{
 use desktop_session::{ControlFrame, ControlLease};
 use serde::{Deserialize, Serialize};
 
+mod admission;
 pub mod desktop_session;
 pub mod frame_source;
 pub mod file_transfer;
@@ -52,9 +53,8 @@ const DEFAULT_READ_MAX_BYTES: usize = 2 * 1024 * 1024;
 /// is why the renderer records what was actually applied and refuses any later
 /// request that asks for something stricter.
 ///
-/// Every field is optional: an absent field keeps the hardened default from
-/// `ContainerPolicy::default`, and an explicit value overrides it verbatim
-/// (an empty list clears the default's entries; `0` lifts a numeric bound).
+/// Absent fields keep the hardened default. The native admission policy
+/// rejects overrides that weaken mandatory limits before Docker creation.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SandboxPolicyArgs {
@@ -106,9 +106,9 @@ impl From<Option<SandboxPolicyArgs>> for ContainerPolicy {
             _ => None,
         };
         let mut policy = ContainerPolicy {
-            network_mode: args.network_mode,
-            cpus: args.cpus,
-            memory_mb: args.memory_mb,
+            network_mode: args.network_mode.or_else(|| Some("none".into())),
+            cpus: args.cpus.or_else(|| Some(lifecycle::DEFAULT_CPUS.into())),
+            memory_mb: args.memory_mb.or(Some(lifecycle::DEFAULT_MEMORY_MB)),
             workspace_mount,
             ..ContainerPolicy::default()
         };
@@ -154,8 +154,7 @@ impl From<Option<SandboxPolicyArgs>> for ContainerPolicy {
 #[serde(rename_all = "camelCase")]
 pub struct SandboxPlacementDto {
     pub container_id: String,
-    /// Zero while the container is not running, because Docker publishes no
-    /// host port until then.
+    /// Zero for an offline or stopped machine without a published port.
     pub port: u16,
 }
 
@@ -234,6 +233,16 @@ impl From<lifecycle::ExecOutcome> for SandboxExecDto {
     }
 }
 
+#[cfg(feature = "tauri-host")]
+fn require_personal_desktop() -> std::result::Result<(), String> {
+    hardening::enforce_cua_client_local_only(
+        cognia_core::deployment::deployment_mode()
+            == cognia_core::deployment::DeploymentMode::MultiTenant,
+        false,
+    )
+    .map_err(str::to_owned)
+}
+
 /// Provision the container for `connection_id` without starting it.
 #[cfg(feature = "tauri-host")]
 #[tauri::command]
@@ -243,6 +252,7 @@ pub async fn cua_sandbox_create(
     image: String,
     policy: Option<SandboxPolicyArgs>,
 ) -> std::result::Result<SandboxPlacementDto, String> {
+    require_personal_desktop()?;
     reg.create(&connection_id, &image, policy.into())
         .await
         .map(Into::into)
@@ -259,6 +269,7 @@ pub async fn cua_sandbox_start(
     image: String,
     policy: Option<SandboxPolicyArgs>,
 ) -> std::result::Result<SandboxPlacementDto, String> {
+    require_personal_desktop()?;
     reg.start(&connection_id, &image, policy.into())
         .await
         .map(Into::into)
@@ -273,6 +284,7 @@ pub async fn cua_sandbox_suspend(
     reg: tauri::State<'_, CuaSandboxRegistry>,
     connection_id: String,
 ) -> std::result::Result<(), String> {
+    require_personal_desktop()?;
     reg.suspend(&connection_id).await.map_err(|e| e.to_string())
 }
 
@@ -282,6 +294,7 @@ pub async fn cua_sandbox_resume(
     reg: tauri::State<'_, CuaSandboxRegistry>,
     connection_id: String,
 ) -> std::result::Result<SandboxPlacementDto, String> {
+    require_personal_desktop()?;
     reg.resume(&connection_id)
         .await
         .map(Into::into)
@@ -296,6 +309,7 @@ pub async fn cua_sandbox_stop(
     reg: tauri::State<'_, CuaSandboxRegistry>,
     connection_id: String,
 ) -> std::result::Result<(), String> {
+    require_personal_desktop()?;
     reg.stop(&connection_id).await.map_err(|e| e.to_string())
 }
 
@@ -306,6 +320,7 @@ pub async fn cua_sandbox_delete(
     reg: tauri::State<'_, CuaSandboxRegistry>,
     connection_id: String,
 ) -> std::result::Result<(), String> {
+    require_personal_desktop()?;
     reg.delete(&connection_id).await.map_err(|e| e.to_string())
 }
 
@@ -316,6 +331,7 @@ pub async fn cua_sandbox_inspect(
     reg: tauri::State<'_, CuaSandboxRegistry>,
     connection_id: String,
 ) -> std::result::Result<Option<SandboxStateDto>, String> {
+    require_personal_desktop()?;
     reg.inspect(&connection_id)
         .await
         .map(|state| state.map(Into::into))
@@ -329,6 +345,7 @@ pub async fn cua_sandbox_health(
     reg: tauri::State<'_, CuaSandboxRegistry>,
     connection_id: String,
 ) -> std::result::Result<bool, String> {
+    require_personal_desktop()?;
     Ok(reg.health(&connection_id).await)
 }
 
@@ -349,6 +366,7 @@ pub async fn cua_sandbox_exec(
     session_key: Option<String>,
     character_id: Option<String>,
 ) -> std::result::Result<SandboxExecDto, String> {
+    require_personal_desktop()?;
     let env = env.unwrap_or_default();
     let timeout = Duration::from_millis(timeout_ms.unwrap_or(DEFAULT_EXEC_TIMEOUT_MS));
     crate::automation::cua_route::with_agent_identity(
@@ -379,6 +397,7 @@ pub async fn cua_sandbox_read_file(
     session_key: Option<String>,
     character_id: Option<String>,
 ) -> std::result::Result<String, String> {
+    require_personal_desktop()?;
     let max = max_bytes
         .map(|value| value as usize)
         .unwrap_or(DEFAULT_READ_MAX_BYTES);
@@ -406,6 +425,7 @@ pub async fn cua_sandbox_upload_file(
     character_id: Option<String>,
     expected_hash: Option<String>,
 ) -> std::result::Result<file_transfer::SandboxFileInfo, String> {
+    require_personal_desktop()?;
     let operation = reg.upload_file_with_hash(
         &connection_id,
         &expected_container_id,
@@ -430,6 +450,7 @@ pub async fn cua_sandbox_download_file(
     session_key: Option<String>,
     character_id: Option<String>,
 ) -> std::result::Result<file_transfer::SandboxFileDownload, String> {
+    require_personal_desktop()?;
     crate::automation::cua_route::with_agent_identity(
         session_key,
         character_id,
@@ -457,6 +478,7 @@ pub async fn cua_sandbox_desktop_capture(
     reg: tauri::State<'_, CuaSandboxRegistry>,
     connection_id: String,
 ) -> Result<ControlFrame, String> {
+    require_personal_desktop()?;
     reg.desktop_frame(&connection_id)
         .await
         .map_err(|e| e.to_string())
@@ -468,6 +490,7 @@ pub async fn cua_sandbox_desktop_acquire_control(
     connection_id: String,
     takeover: bool,
 ) -> Result<ControlLease, String> {
+    require_personal_desktop()?;
     reg.acquire_control(&connection_id, takeover)
         .await
         .inspect(|_| wake_desktop_frames(&format!("sandbox:{connection_id}")))
@@ -481,6 +504,7 @@ pub async fn cua_sandbox_desktop_renew_control(
     token: String,
     fence: u64,
 ) -> Result<ControlLease, String> {
+    require_personal_desktop()?;
     reg.renew_control(&connection_id, &token, fence)
         .await
         .map_err(|e| e.to_string())
@@ -493,6 +517,7 @@ pub async fn cua_sandbox_desktop_release_control(
     token: String,
     fence: u64,
 ) -> Result<(), String> {
+    require_personal_desktop()?;
     reg.release_control(&connection_id, &token, fence)
         .await
         .map_err(|e| e.to_string())
@@ -508,6 +533,7 @@ pub async fn cua_sandbox_desktop_input(
     point: Option<Point>,
     action: UiAction,
 ) -> Result<(), String> {
+    require_personal_desktop()?;
     reg.control_input(&connection_id, &token, fence, &frame_id, point, action)
         .await
         .inspect(|_| wake_desktop_frames(&format!("sandbox:{connection_id}")))
@@ -522,6 +548,7 @@ pub async fn cua_sandbox_desktop_stream_open(
     reg: tauri::State<'_, CuaSandboxRegistry>,
     connection_id: String,
 ) -> Result<stream::StreamGrant, String> {
+    require_personal_desktop()?;
     reg.stream_open(&connection_id)
         .await
         .map_err(|e| e.to_string())
@@ -535,6 +562,7 @@ pub async fn cua_sandbox_desktop_stream_claim(
     token: String,
     fence: u64,
 ) -> Result<stream::StreamGrant, String> {
+    require_personal_desktop()?;
     reg.stream_claim(&connection_id, &viewer_id, &token, fence)
         .await
         .map_err(|e| e.to_string())
@@ -546,6 +574,7 @@ pub async fn cua_sandbox_desktop_stream_close(
     connection_id: String,
     viewer_id: String,
 ) -> Result<(), String> {
+    require_personal_desktop()?;
     reg.stream_close(&connection_id, &viewer_id)
         .await
         .map_err(|e| e.to_string())
@@ -559,6 +588,14 @@ mod tests {
     fn absent_policy_args_mean_docker_defaults() {
         let policy: ContainerPolicy = None.into();
         assert_eq!(policy, ContainerPolicy::default());
+    }
+
+    #[test]
+    fn partial_policy_does_not_clear_cpu_memory_or_network_defaults() {
+        let policy: ContainerPolicy = Some(SandboxPolicyArgs::default()).into();
+        assert_eq!(policy.cpus.as_deref(), Some(lifecycle::DEFAULT_CPUS));
+        assert_eq!(policy.memory_mb, Some(lifecycle::DEFAULT_MEMORY_MB));
+        assert_eq!(policy.network_mode.as_deref(), Some("none"));
     }
 
     #[test]

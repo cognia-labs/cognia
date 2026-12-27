@@ -69,6 +69,10 @@ pub const PURGED_PARTITION: &str = "";
 /// Broadcast channel depth — must be a power of two per tokio's requirement.
 /// 256 slots give a comfortable burst margin before slow subscribers lag.
 const BROADCAST_CAPACITY: usize = 256;
+/// How far apart, per millisecond of start time, two buses number their frames
+/// ([`EventBus::for_this_boot`]). No Host publishes this fast for long, and the
+/// numbers stay below 2^53, so a JavaScript client reads them exactly.
+const SEQS_PER_MS: u64 = 1024;
 /// One queue per person socket. A slow reader recovers via the retained ring.
 const PERSON_QUEUE_CAPACITY: usize = 1024;
 
@@ -82,7 +86,8 @@ pub struct EventFrame {
     /// The Tauri event channel name, e.g. `"claude://message"`.
     #[serde(rename = "type")]
     pub event_type: String,
-    /// Monotonically increasing sequence number (starts at 1).
+    /// Monotonically increasing sequence number, also across Host restarts
+    /// ([`EventBus::for_this_boot`]).
     pub seq: u64,
     /// Arbitrary JSON payload from the Tauri event.
     pub payload: Value,
@@ -216,16 +221,35 @@ fn forward_person_frame(subscribers: &mut Vec<PersonSubscriber>, frame: &EventFr
     });
 }
 impl EventBus {
-    /// Create a new `EventBus` and return it wrapped in an [`Arc`].
+    /// A bus that numbers its frames from 1. Clients keep cursors across a
+    /// Host restart, so a Host serves [`EventBus::for_this_boot`] instead.
     pub fn new() -> Arc<Self> {
+        Self::numbered_after(0)
+    }
+
+    /// The bus of a running Host. It numbers its frames above every frame an
+    /// earlier bus of the Host published.
+    ///
+    /// When each start counted from 1 again, a client that came back with a
+    /// low cursor was taken for one that had seen this bus's first frames:
+    /// they were never sent, and it was not told to resync.
+    pub fn for_this_boot() -> Arc<Self> {
+        Self::started_at(now_ms())
+    }
+
+    fn started_at(now_ms: i64) -> Arc<Self> {
+        Self::numbered_after(u64::try_from(now_ms).unwrap_or(0).saturating_mul(SEQS_PER_MS))
+    }
+
+    fn numbered_after(last_seq: u64) -> Arc<Self> {
         let (tx, _) = tokio::sync::broadcast::channel(BROADCAST_CAPACITY);
         Arc::new(Self {
             tx,
             person_subscribers: Mutex::new(Vec::new()),
             buffer: Mutex::new(VecDeque::with_capacity(BUFFER_CAPACITY)),
-            seq_counter: AtomicU64::new(0),
+            seq_counter: AtomicU64::new(last_seq),
             last_prune_ms: AtomicI64::new(0),
-            evicted_through: AtomicU64::new(0),
+            evicted_through: AtomicU64::new(last_seq),
             remote_notifications: super::remote_notifications::RemoteNotificationLedger::new(),
         })
     }
@@ -460,11 +484,9 @@ impl EventBus {
     /// - `now_ms`: the current wall clock in milliseconds (split out so tests
     ///   can pass a fixed value).
     ///
-    /// Returns [`SubscribeResult::ResyncRequired`] when the oldest retained
-    /// frame is *newer* than the client's cursor but still older than the
-    /// retention window — meaning we've lost events the client expects.
-    /// In practice this fires when `since < oldest_seq_in_buffer` *and* the
-    /// buffer is non-empty (i.e. the ring has wrapped or expired those frames).
+    /// Returns [`SubscribeResult::ResyncRequired`] when a frame after the
+    /// client's cursor was dropped, or when an earlier bus issued the cursor:
+    /// the client missed events that cannot be sent again.
     pub fn subscribe(&self, since: Option<u64>, now_ms: i64) -> SubscribeResult {
         // Acquire the receiver first so we don't miss frames published between
         // snapshot and subscribe.
@@ -479,11 +501,11 @@ impl EventBus {
             Some(s) => s,
             None => high_water,
         };
-        // A cursor past every seq this bus ever assigned was issued by an
-        // earlier bus: the Host restarted and its numbering began again. Left
-        // as `Ok` with nothing to replay, the client kept that cursor and
-        // dropped every new frame as already seen until the count overtook
-        // it. Only a resync gives it the cursor of this bus.
+        // A cursor past every seq this bus ever assigned was issued by a bus
+        // with other numbering (a Host whose clock was set back, or a version
+        // that counted from 1). Left as `Ok` with nothing to replay, the client
+        // kept that cursor and dropped every new frame as already seen until
+        // the count overtook it. Only a resync gives it the cursor of this bus.
         if since_seq > high_water {
             return SubscribeResult::ResyncRequired;
         }
@@ -492,18 +514,13 @@ impl EventBus {
             self.evicted_through.fetch_max(seq, Ordering::Relaxed);
         }
 
-        // Determine the oldest retained seq.
-        let oldest_seq = buf.front().map(|f| f.seq);
-        // If the client is behind the oldest retained frame, we cannot replay
-        // faithfully — signal a full resync.
-        if since_seq > 0 {
-            if let Some(oldest) = oldest_seq {
-                if since_seq < oldest {
-                    // The oldest retained frame has a higher seq than what the
-                    // client last saw — gap detected.
-                    return SubscribeResult::ResyncRequired;
-                }
-            }
+        // A frame after the cursor is gone for good: signal a full resync. A
+        // dropped frame newer than one still held was addressed to a single
+        // device and expired early, so it costs nobody else a resync.
+        let dropped_after_cursor = since_seq < self.evicted_through.load(Ordering::Relaxed)
+            && buf.front().is_none_or(|oldest| since_seq < oldest.seq);
+        if since_seq > 0 && dropped_after_cursor {
+            return SubscribeResult::ResyncRequired;
         }
 
         // Collect frames with seq > since and ts_ms within the retention window.
@@ -1107,6 +1124,62 @@ mod tests {
             EventBus::new().subscribe(Some(1), now_ms()),
             SubscribeResult::ResyncRequired
         ));
+    }
+
+    #[test]
+    fn a_cursor_an_earlier_start_issued_requires_a_resync() {
+        let before = EventBus::started_at(1_800_000_000_000);
+        let first = before.publish("ev".into(), json!("before")).seq;
+        let last = before.publish("ev".into(), json!("before")).seq;
+        let after = EventBus::started_at(1_800_000_000_250);
+        // The restarted Host has published nothing yet, then more than the
+        // client had seen: either way the client missed what is gone.
+        for published in 0..3 {
+            for cursor in [first, last] {
+                assert!(
+                    matches!(after.subscribe(Some(cursor), now_ms()), SubscribeResult::ResyncRequired),
+                    "cursor {cursor} after {published} new frames"
+                );
+            }
+            assert!(after.publish("ev".into(), json!("after")).seq > last);
+        }
+    }
+
+    #[test]
+    fn a_cursor_of_this_start_resumes_even_before_its_first_frame() {
+        let bus = EventBus::started_at(1_800_000_000_000);
+        let SubscribeResult::Ok { replay_cursor, .. } = bus.subscribe(None, now_ms()) else {
+            panic!("a client without a cursor joins live")
+        };
+        bus.publish_ephemeral_to("oauth://callback".into(), json!({}), "device".into());
+        let missed = bus.publish("ev".into(), json!(1));
+        let SubscribeResult::Ok { replay, .. } = bus.subscribe(Some(replay_cursor), now_ms()) else {
+            panic!("nothing was dropped")
+        };
+        assert_eq!(replay.iter().map(|frame| frame.seq).collect::<Vec<_>>(), [missed.seq]);
+        // An explicit cold start still replays everything held.
+        assert!(matches!(bus.subscribe(Some(0), now_ms()),
+            SubscribeResult::Ok { replay, .. } if replay.len() == 1));
+    }
+
+    #[test]
+    fn a_cursor_behind_an_emptied_buffer_requires_a_resync() {
+        let bus = EventBus::new();
+        let seen = bus.publish("ev".into(), json!(1)).seq;
+        let missed = bus.publish("ev".into(), json!(2)).seq;
+        let later = now_ms() + RETENTION_MS + 1;
+        assert!(matches!(bus.subscribe(Some(seen), later), SubscribeResult::ResyncRequired));
+        assert!(matches!(bus.subscribe(Some(missed), later), SubscribeResult::Ok { .. }));
+    }
+
+    #[test]
+    fn a_running_host_numbers_its_frames_within_what_javascript_reads_exactly() {
+        let bus = EventBus::for_this_boot();
+        let seq = bus.publish("ev".into(), json!(1)).seq;
+        assert!(seq > 1_700_000_000_000 * SEQS_PER_MS);
+        // Still true two centuries from now.
+        let far = u64::try_from(now_ms()).unwrap() + 200 * 366 * 24 * 60 * 60 * 1000;
+        assert!(far * SEQS_PER_MS < 1 << 53);
     }
 
     // ── subscribe(Some(0)) after 5 publishes → 5-event replay ────────────────

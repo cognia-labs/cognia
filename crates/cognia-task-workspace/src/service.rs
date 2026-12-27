@@ -59,6 +59,26 @@ pub struct ServiceConfig {
     /// mirror from a private upstream repository. When `None`, fetches run
     /// unauthenticated (ADR-0176).
     pub mirror_credentials: Option<MirrorCredentials>,
+    /// Directories that something outside this service is using.
+    pub roots_in_use: Option<RootsInUse>,
+}
+
+/// Callback that names directories in use by something this service has no
+/// record of, such as a process the Host keeps running (ADR-0277). Automatic
+/// maintenance leaves the workspaces around them in place.
+#[derive(Clone)]
+pub struct RootsInUse(Arc<dyn Fn() -> Vec<PathBuf> + Send + Sync>);
+
+impl RootsInUse {
+    pub fn new(lookup: impl Fn() -> Vec<PathBuf> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(lookup))
+    }
+}
+
+impl std::fmt::Debug for RootsInUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RootsInUse(<lookup>)")
+    }
 }
 
 /// Callback that resolves a git authentication token for a mirror's upstream
@@ -102,6 +122,7 @@ impl ServiceConfig {
             execution_root: None,
             code_snapshot_max_bytes: crate::DEFAULT_CODE_SNAPSHOT_MAX_BYTES,
             mirror_credentials: None,
+            roots_in_use: None,
         }
     }
 
@@ -150,6 +171,7 @@ pub struct TaskWorkspaceService {
     /// same path, so the two never disagree in production.
     mirrors_dir: PathBuf,
     mirror_credentials: Option<MirrorCredentials>,
+    roots_in_use: Option<RootsInUse>,
     manifest_key: Vec<u8>,
     retention: Duration,
     transfers: TransferRegistry,
@@ -467,6 +489,7 @@ impl TaskWorkspaceService {
             sources_dir,
             mirrors_dir,
             mirror_credentials: config.mirror_credentials.clone(),
+            roots_in_use: config.roots_in_use.clone(),
             manifest_key: load_or_create_manifest_key(&service_dir)?,
             retention: config.retention,
             transfers: TransferRegistry::new(Duration::from_secs(5 * 60)),
@@ -3923,6 +3946,19 @@ impl TaskWorkspaceService {
         events.extend(self.maintain_integrations(started_at, policy));
         let records = self.registry.list().map_err(|error| error.to_string())?;
         let mut protected_workspace_ids = self.workspace_ids_with_unsettled_or_unapplied_tasks()?;
+        let in_use = self.roots_in_use.as_ref().map(|lookup| (lookup.0)()).unwrap_or_default();
+        if !in_use.is_empty() {
+            protected_workspace_ids.extend(
+                records
+                    .iter()
+                    .filter(|record| {
+                        Path::new(&record.execution_root)
+                            .canonicalize()
+                            .is_ok_and(|root| in_use.iter().any(|used| used.starts_with(&root)))
+                    })
+                    .map(|record| record.workspace_id.clone()),
+            );
+        }
         let directory_records = records
             .into_iter()
             .filter(managed_directory_occupies_capacity)
@@ -17704,6 +17740,50 @@ mod tests {
         assert!(Path::new(&run.execution_root).is_dir());
         assert!(!Path::new(&eligible.execution_root).exists());
         assert!(service.enforce_managed_workspace_capacity(0).is_ok());
+    }
+
+    #[test]
+    fn maintenance_leaves_a_directory_that_something_else_uses() {
+        let data = TempDir::new().unwrap();
+        let source = TempDir::new().unwrap();
+        git2::Repository::init(source.path()).unwrap();
+        seed_git_repository(source.path());
+        let used = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+        let mut config = ServiceConfig::new(data.path().into());
+        let lookup = Arc::clone(&used);
+        config.roots_in_use = Some(RootsInUse::new(move || lookup.lock().clone()));
+        let service = TaskWorkspaceService::open(config).unwrap();
+        let records = ["served", "idle"]
+            .map(|owner| maintenance_git_workspace(&service, source.path(), owner));
+        for record in &records {
+            service
+                .registry
+                .transition(
+                    &record.workspace_id,
+                    record.owner_type,
+                    record.owner_ref.as_deref(),
+                    WorkspaceState::Archived,
+                    now_ms(),
+                )
+                .unwrap();
+        }
+        service
+            .set_workspace_lifecycle_policy(crate::WorkspaceLifecyclePolicy {
+                active_directory_cap: 1,
+                ..Default::default()
+            })
+            .unwrap();
+        // The process runs in a folder of the workspace, not at its root.
+        let served = Path::new(&records[0].execution_root).canonicalize().unwrap();
+        used.lock().push(served.join("packages/app"));
+        let run = || {
+            service
+                .run_workspace_maintenance(crate::WorkspaceMaintenanceRequest { now: None })
+                .unwrap()
+                .reclaimed_workspace_ids
+        };
+        assert_eq!(run(), [records[1].workspace_id.clone()]);
+        assert!(served.is_dir());
     }
 
     #[test]

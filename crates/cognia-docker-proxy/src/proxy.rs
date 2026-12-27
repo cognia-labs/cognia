@@ -111,6 +111,10 @@ fn check_docker_keys(value: &Value) -> Result<(), String> {
         "HostConfig",
         "Labels",
         "Image",
+        "User",
+        "Tmpfs",
+        "Volumes",
+        "LogConfig",
         "Driver",
         "DriverOpts",
         "Name",
@@ -197,6 +201,36 @@ fn parse_body(bytes: &mut Bytes, empty_is: Value) -> Result<Value, String> {
     // JSON keys must not be merged a second time by the daemon's Go decoder.
     *bytes = Bytes::from(serde_json::to_vec(&body).map_err(|e| e.to_string())?);
     Ok(body)
+}
+
+/// The socket's peer UID alone cannot select a member or authorize a mount.
+/// Claim by atomic rename before checking the Host-created digest, including
+/// every label, mount, argument and resource setting. The ticket expires in
+/// 60 seconds and is never valid for a retry or a modified body.
+fn consume_mount_ticket(root: &std::path::Path, mut body: Value) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    let id = body["Labels"]["cognia.mount-ticket"].as_str()
+        .filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or("mount ticket required")?;
+    let source = root.join(format!("mount-{id}"));
+    let claim = root.join(format!("claimed-{}", uuid::Uuid::new_v4()));
+    std::fs::rename(source, &claim).map_err(|_| "mount ticket unavailable")?;
+    let result = (|| {
+        let metadata = std::fs::symlink_metadata(&claim).map_err(|_| "mount ticket unavailable")?;
+        if !metadata.is_file() || metadata.len() != 64 ||
+            !metadata.modified().ok().and_then(|time| time.elapsed().ok())
+                .is_some_and(|age| age < std::time::Duration::from_secs(60)) {
+            return Err("invalid or expired mount ticket".to_string());
+        }
+        let expected = std::fs::read_to_string(&claim).map_err(|_| "mount ticket unavailable")?;
+        body.sort_all_objects();
+        if expected != hex::encode(Sha256::digest(body.to_string().as_bytes())) {
+            return Err("mount ticket mismatch".to_string());
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_file(claim);
+    result
 }
 
 fn snapshot_image_authorized(policy: &PoolPolicy, id: &str, info: &Value) -> bool {
@@ -405,10 +439,20 @@ impl Proxy {
     ) -> Admission {
         let checked =
             match route {
-                Route::ContainerCreate => parse_body(bytes, Value::Null)
-                    .and_then(|body| check_container_create(policy, &body)),
-                Route::ExecCreate { .. } => parse_body(bytes, serde_json::json!({}))
-                    .and_then(|body| check_exec_create(&body)),
+                Route::ContainerCreate => parse_body(bytes, Value::Null).and_then(|body| {
+                    check_container_create(policy, &body)?;
+                    if policy.multi_tenant && crate::policy::workspace_mount(policy, &body).is_some() {
+                        consume_mount_ticket(std::path::Path::new("/run/cognia-docker-proxy"), body)?;
+                    }
+                    Ok(())
+                }),
+                Route::ExecCreate { .. } => parse_body(bytes, serde_json::json!({})).and_then(|body| {
+                    if policy.multi_tenant && !body["User"].is_null() && body["User"] != "10001:10001" {
+                        return Err("organization exec cannot change identity".into());
+                    }
+                    check_exec_create(&body)
+                }),
+                Route::SnapshotCommit if policy.multi_tenant => Err("snapshot quota unavailable".into()),
                 Route::SnapshotCommit => parse_body(bytes, serde_json::json!({}))
                     .and_then(|body| check_snapshot_commit(policy, parts.uri.query(), &body))
                     .map(|_| ()),
@@ -1291,6 +1335,28 @@ mod tests {
         ] {
             assert_eq!(call(&h, method, uri, None).await.0, StatusCode::FORBIDDEN);
         }
+    }
+
+    #[test]
+    fn a_mount_ticket_is_single_use_and_bound_to_the_exact_docker_request() {
+        use sha2::{Digest, Sha256};
+        let root = tempfile::tempdir().unwrap();
+        let id = "a".repeat(32);
+        let mut body = serde_json::json!({"Labels":{"cognia.mount-ticket":id}, "User":"10001:10001"});
+        body.sort_all_objects();
+        let file = root.path().join(format!("mount-{id}"));
+        let digest = hex::encode(Sha256::digest(body.to_string().as_bytes()));
+        std::fs::write(&file, &digest).unwrap();
+        assert_eq!(consume_mount_ticket(root.path(), body.clone()), Ok(()));
+        assert!(consume_mount_ticket(root.path(), body.clone()).is_err());
+        std::fs::write(&file, &digest).unwrap();
+        let mut tampered = body.clone();
+        tampered["User"] = serde_json::json!("0");
+        assert!(consume_mount_ticket(root.path(), tampered).is_err());
+        assert!(consume_mount_ticket(root.path(), body.clone()).is_err());
+        std::fs::write(&file, &digest).unwrap();
+        std::fs::File::open(&file).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+        assert!(consume_mount_ticket(root.path(), body).is_err());
     }
 
     #[test]

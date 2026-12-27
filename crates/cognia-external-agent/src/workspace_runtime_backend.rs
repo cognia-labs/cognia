@@ -35,10 +35,73 @@ pub const WORKSPACE_RUNTIME_SECRET_ENV: &str = "COGNIA_WORKSPACE_RUNTIME_SECRET"
 /// resolve: its image carries no agent CLI, and no bundle was staged into it.
 pub const WORKSPACE_RUNTIME_COMMAND_MISSING: &str = "workspace_runtime_command_missing";
 
+fn member_runtime_mode() -> bool {
+    use cognia_core::deployment::{deployment_mode, DeploymentMode};
+    deployment_mode() == DeploymentMode::MultiTenant
+}
+
+/// Wire-compatible with resolveMemberRuntimePartition in workspace-runtime.
+/// Only call with a verified person, workspace and live Host volume generation.
+pub fn member_runtime_partition_key(
+    org: &str,
+    member: &str,
+    workspace: &str,
+    generation: u64,
+) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    if !(1..=9_007_199_254_740_991).contains(&generation)
+        || [org, member, workspace].iter().any(|value| {
+            value.is_empty()
+                || value.len() > 128
+                || !value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        })
+    {
+        return Err("invalid_partition_coordinate".into());
+    }
+    let digest = hex::encode(Sha256::digest(format!(
+        "{org}\0{member}\0{workspace}\0{generation}"
+    )));
+    Ok(format!("wrt_{}_g{generation}", &digest[..24]))
+}
+
+fn valid_partition_key(key: &str) -> bool {
+    key.strip_prefix("wrt_")
+        .and_then(|rest| rest.split_once("_g"))
+        .is_some_and(|(digest, generation)| {
+            digest.len() == 24
+                && digest
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                && generation.parse::<u64>().is_ok_and(|n| {
+                    (1..=9_007_199_254_740_991).contains(&n) && n.to_string() == generation
+                })
+        })
+}
+
 #[derive(Clone)]
 pub struct WorkspaceRuntimeEndpoint {
     pub base_url: String,
     pub secret: String,
+    pub partition_key: Option<String>,
+}
+
+#[cfg(feature = "workspace-runtime-exec")]
+impl WorkspaceRuntimeEndpoint {
+    fn partition_headers(&self) -> Result<reqwest::header::HeaderMap, String> {
+        let mut headers = reqwest::header::HeaderMap::new();
+        match self.partition_key.as_deref() {
+            Some(key) if valid_partition_key(key) => {
+                let value = reqwest::header::HeaderValue::from_str(key)
+                    .map_err(|_| "invalid_partition_coordinate")?;
+                headers.insert("x-cognia-partition-key", value);
+            }
+            None if !member_runtime_mode() => {}
+            _ => return Err("runtime_partition_mismatch".into()),
+        }
+        Ok(headers)
+    }
 }
 
 /// Hand-written for the same reason as [`LoopbackWorkspaceRuntimeLocator`]'s:
@@ -134,6 +197,9 @@ impl EnvironmentWorkspaceRuntimeLocator {
     /// never resolve a runtime. The suffixed name stays as a fallback for
     /// anyone who hand-placed files to satisfy the old code.
     fn endpoint_paths(&self, workspace_id: &str) -> Result<(String, Vec<PathBuf>), String> {
+        if member_runtime_mode() {
+            return self.member_endpoint_paths(workspace_id);
+        }
         let safe = !workspace_id.is_empty()
             && workspace_id.len() <= 128
             && workspace_id
@@ -153,6 +219,26 @@ impl EnvironmentWorkspaceRuntimeLocator {
                 self.secret_dir.join(workspace_id),
                 self.secret_dir.join(format!("{workspace_id}.secret")),
             ],
+        ))
+    }
+    fn member_endpoint_paths(&self, key: &str) -> Result<(String, Vec<PathBuf>), String> {
+        if !valid_partition_key(key) || !self.url_template.contains("{workspaceId}") {
+            return Err("runtime_partition_required".into());
+        }
+        let url = url::Url::parse(&self.url_template.replace("{workspaceId}", key))
+            .map_err(|_| "runtime_partition_url_invalid")?;
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || !(url.host_str().is_some_and(|host| host.contains(key)) || url.path().contains(key))
+        {
+            return Err("runtime_partition_url_invalid".into());
+        }
+        Ok((
+            url.as_str().trim_end_matches('/').into(),
+            vec![self.secret_dir.join(key)],
         ))
     }
 }
@@ -177,10 +263,30 @@ impl WorkspaceRuntimeLocator for EnvironmentWorkspaceRuntimeLocator {
         let (base_url, secret_paths) = self.endpoint_paths(workspace_id)?;
         let mut last_error = None;
         for secret_path in &secret_paths {
-            match tokio::fs::read_to_string(secret_path).await {
+            let partition_key = member_runtime_mode().then(|| workspace_id.to_string());
+            let resolved_path = if partition_key.is_some() {
+                let root = tokio::fs::canonicalize(&self.secret_dir)
+                    .await
+                    .map_err(|_| "runtime_secret_unavailable")?;
+                let path = tokio::fs::canonicalize(secret_path)
+                    .await
+                    .map_err(|_| "runtime_secret_unavailable")?;
+                // A projected secret may use an internal version directory.
+                if !path.starts_with(&root) || path.file_name() != secret_path.file_name() {
+                    return Err("runtime_secret_partition_mismatch".into());
+                }
+                path
+            } else {
+                secret_path.clone()
+            };
+            match tokio::fs::read_to_string(resolved_path).await {
                 Ok(raw) => {
                     let secret = validate_secret(&raw, &secret_path.display().to_string())?;
-                    return Ok(WorkspaceRuntimeEndpoint { base_url, secret });
+                    return Ok(WorkspaceRuntimeEndpoint {
+                        base_url,
+                        secret,
+                        partition_key,
+                    });
                 }
                 Err(error) => last_error = Some(error),
             }
@@ -250,7 +356,11 @@ impl std::fmt::Debug for LoopbackWorkspaceRuntimeLocator {
 #[async_trait]
 impl WorkspaceRuntimeLocator for LoopbackWorkspaceRuntimeLocator {
     async fn locate(&self, _workspace_id: &str) -> Result<WorkspaceRuntimeEndpoint, String> {
+        if member_runtime_mode() {
+            return Err("shared_workspace_runtime_forbidden_for_private_run".into());
+        }
         Ok(WorkspaceRuntimeEndpoint {
+            partition_key: None,
             base_url: self.base_url.clone(),
             secret: self.secret.clone(),
         })
@@ -301,6 +411,9 @@ pub fn locator_from_env() -> Result<Option<Arc<dyn WorkspaceRuntimeLocator>>, St
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
     if let Some(base_url) = single_url {
+        if member_runtime_mode() {
+            return Err("shared_workspace_runtime_forbidden_for_private_run".into());
+        }
         let secret = std::env::var(WORKSPACE_RUNTIME_SECRET_ENV).map_err(|_| {
             format!("{WORKSPACE_RUNTIME_SECRET_ENV} is required with {WORKSPACE_RUNTIME_URL_ENV}")
         })?;
@@ -316,6 +429,13 @@ pub fn locator_from_env() -> Result<Option<Arc<dyn WorkspaceRuntimeLocator>>, St
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
+    if member_runtime_mode()
+        && url_template
+            .as_deref()
+            .is_some_and(|template| !template.contains("{workspaceId}"))
+    {
+        return Err("runtime_partition_required".into());
+    }
     match (url_template, secret_dir) {
         (Some(url_template), Some(secret_dir)) => Ok(Some(EnvironmentWorkspaceRuntimeLocator::new(
             url_template,
@@ -380,23 +500,25 @@ impl HttpWorkspaceRuntimeClient {
     }
 
     fn client_for(&self, target: &str) -> Result<reqwest::Client, String> {
+        let builder = || {
+            let builder = reqwest::Client::builder().connect_timeout(Self::CONNECT_TIMEOUT);
+            if member_runtime_mode() {
+                builder.redirect(reqwest::redirect::Policy::none())
+            } else {
+                builder
+            }
+        };
         let status = cognia_net::proxy_config::runtime_status();
         if status.state != "ready" {
-            return cognia_net::proxy_config::managed_client(
-                reqwest::Client::builder().connect_timeout(Self::CONNECT_TIMEOUT),
-                target,
-            )
-            .map_err(|error| format!("runtime proxy policy: {error}"));
+            return cognia_net::proxy_config::managed_client(builder(), target)
+                .map_err(|error| format!("runtime proxy policy: {error}"));
         }
         let key = (status.revision.clone(), Self::origin_key(target));
         if let Some(client) = self.clients.lock().get(&key).cloned() {
             return Ok(client);
         }
-        let client = cognia_net::proxy_config::managed_client(
-            reqwest::Client::builder().connect_timeout(Self::CONNECT_TIMEOUT),
-            target,
-        )
-        .map_err(|error| format!("runtime proxy policy: {error}"))?;
+        let client = cognia_net::proxy_config::managed_client(builder(), target)
+            .map_err(|error| format!("runtime proxy policy: {error}"))?;
         let mut cache = self.clients.lock();
         cache.retain(|(revision, _), _| revision == &status.revision);
         if cache.len() >= Self::MAX_POOLED_CLIENTS {
@@ -416,11 +538,17 @@ impl WorkspaceRuntimeClient for HttpWorkspaceRuntimeClient {
         operation: &str,
         payload: Value,
     ) -> Result<Value, String> {
+        if (member_runtime_mode() || endpoint.partition_key.is_some())
+            && (!operation.starts_with("browser.") || payload.get("partitionTicket").is_some())
+        {
+            return Err("runtime_member_operation_forbidden".into());
+        }
         let url = format!("{}/v1/control", endpoint.base_url.trim_end_matches('/'));
         let response = self
             .client_for(&url)?
             .post(&url)
             .timeout(Self::control_timeout(operation))
+            .headers(endpoint.partition_headers()?)
             .bearer_auth(&endpoint.secret)
             .json(&json!({
                 "version": 1,
@@ -461,6 +589,7 @@ impl WorkspaceRuntimeClient for HttpWorkspaceRuntimeClient {
             .client_for(&url)?
             .get(&url)
             .timeout(Self::POLL_TIMEOUT)
+            .headers(endpoint.partition_headers()?)
             .bearer_auth(&endpoint.secret)
             .send()
             .await
@@ -494,6 +623,7 @@ impl WorkspaceRuntimeClient for HttpWorkspaceRuntimeClient {
             .client_for(&url)?
             .get(&url)
             .timeout(Self::POLL_TIMEOUT)
+            .headers(endpoint.partition_headers()?)
             .bearer_auth(&endpoint.secret)
             .send()
             .await
@@ -526,6 +656,7 @@ impl WorkspaceRuntimeClient for HttpWorkspaceRuntimeClient {
             .client_for(&url)?
             .get(&url)
             .timeout(Self::HEALTH_TIMEOUT)
+            .headers(endpoint.partition_headers()?)
             .bearer_auth(&endpoint.secret)
             .send()
             .await
@@ -598,6 +729,9 @@ impl WorkspaceRuntimeBackend {
     }
 
     async fn endpoint(&self, workspace_id: &str) -> Result<WorkspaceRuntimeEndpoint, String> {
+        if member_runtime_mode() {
+            return Err("runtime_agent_admission_required".into());
+        }
         if let Some(endpoint) = self.endpoint_cache.lock().get(workspace_id).cloned() {
             return Ok(endpoint);
         }
@@ -811,6 +945,11 @@ impl ExecBackend for WorkspaceRuntimeBackend {
         mut config: ExternalAgentSpawnConfig,
         sink: Arc<dyn ExternalAgentEventSink>,
     ) -> Result<String, String> {
+        // This backend derives its target from a cwd. It has no person-bound
+        // admission, so it cannot enter an organization browser runtime.
+        if member_runtime_mode() {
+            return Err("runtime_agent_admission_required".into());
+        }
         if self.agents.lock().contains_key(&config.id) {
             return Err(format!("Agent {} already exists", config.id));
         }
@@ -1278,6 +1417,45 @@ mod tests {
         apply_current(ProxyConfig::default()).unwrap();
     }
 
+    #[test]
+    fn member_runtime_uses_the_node_partition_vector_and_only_its_own_secret() {
+        let key = member_runtime_partition_key("org", "alice", "project_1", 42).unwrap();
+        assert_eq!(key, "wrt_0693fb282b9a1d52360a98c6_g42");
+        for other in [
+            member_runtime_partition_key("org", "bob", "project_1", 42),
+            member_runtime_partition_key("org", "alice", "project_1", 43),
+            member_runtime_partition_key("other", "alice", "project_1", 42),
+        ] {
+            assert_ne!(other.unwrap(), key);
+        }
+        assert!(member_runtime_partition_key("org", "alice", "../project", 42).is_err());
+        assert!(member_runtime_partition_key("org", "alice", "project_1", 0).is_err());
+        let locator = EnvironmentWorkspaceRuntimeLocator::new(
+            "https://runtime.test/{workspaceId}".into(),
+            PathBuf::from("/secrets"),
+        );
+        assert_eq!(
+            locator.member_endpoint_paths(&key).unwrap(),
+            (
+                format!("https://runtime.test/{key}"),
+                vec![PathBuf::from("/secrets").join(&key)]
+            )
+        );
+        assert!(locator.member_endpoint_paths("project_1").is_err());
+        for template in [
+            "https://shared",
+            "https://shared/#{workspaceId}",
+            "https://shared/{workspaceId}/..",
+        ] {
+            assert!(EnvironmentWorkspaceRuntimeLocator::new(
+                template.into(),
+                PathBuf::from("/secrets")
+            )
+            .member_endpoint_paths(&key)
+            .is_err());
+        }
+    }
+
     #[derive(Default)]
     struct FakeLocator {
         requested: Mutex<Vec<String>>,
@@ -1288,6 +1466,7 @@ mod tests {
         async fn locate(&self, workspace_id: &str) -> Result<WorkspaceRuntimeEndpoint, String> {
             self.requested.lock().push(workspace_id.to_string());
             Ok(WorkspaceRuntimeEndpoint {
+                partition_key: None,
                 base_url: format!("http://runtime-{workspace_id}:27910"),
                 secret: "s".repeat(32),
             })

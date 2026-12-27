@@ -1,6 +1,6 @@
 # ADR-0201 — the desktop's local Chromium. Supervises the bundled
-# workspace-runtime browser service on loopback (`supervisor`), installs
-# Chromium (`installer`), talks to the service (`client`), bridges its frames and
+# workspace-runtime browser service on loopback (`supervisor`), finds the
+# Chromium it launches (`chromium`) or downloads one (`installer`), talks to the service (`client`), bridges its frames and
 # events (`bridge`), keeps the Chrome extension store (`extensions`), finds the
 # user's own Chrome (`user_chrome`), and serves local files and lists local dev
 # servers (`local_files`, `dev_servers`). Tauri-free: the command shells live in

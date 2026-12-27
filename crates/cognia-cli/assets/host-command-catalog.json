@@ -2603,7 +2603,8 @@
                 "computerUse",
                 "mcp",
                 "plugin",
-                "sandbox"
+                "sandbox",
+                "chatCopilot"
               ]
             },
             "pluginId": {
@@ -2873,7 +2874,8 @@
               "workflow",
               "computerUse",
               "mcp",
-              "plugin"
+              "plugin",
+              "chatCopilot"
             ],
             "properties": {
               "workflow": {
@@ -3126,6 +3128,56 @@
                       },
                       "additionalProperties": false
                     }
+                  }
+                },
+                "additionalProperties": false
+              },
+              "chatCopilot": {
+                "type": "object",
+                "x-cognia-wire-source": "crates/cognia-automation/src/automation/permission.rs SurfacePolicy. A null whitelist means the global one applies.",
+                "required": [
+                  "tier",
+                  "whitelist"
+                ],
+                "properties": {
+                  "tier": {
+                    "type": "string",
+                    "x-cognia-wire-source": "crates/cognia-automation/src/automation/permission.rs Tier (rename_all = camelCase).",
+                    "enum": [
+                      "off",
+                      "whitelist",
+                      "perCall"
+                    ]
+                  },
+                  "whitelist": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "x-cognia-wire-source": "crates/cognia-automation/src/automation/permission.rs Whitelist. Empty admits every target.",
+                        "required": [
+                          "processNames",
+                          "windowTitlePatterns"
+                        ],
+                        "properties": {
+                          "processNames": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "windowTitlePatterns": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "additionalProperties": false
@@ -14901,7 +14953,6 @@
                 "type": "object",
                 "x-cognia-wire-source": "cognia_signaling_core::proto::RoomDescriptor",
                 "required": [
-                  "v",
                   "roomId",
                   "roomNonce",
                   "desktopSigningKey",
@@ -14909,9 +14960,6 @@
                   "notAfter"
                 ],
                 "properties": {
-                  "v": {
-                    "type": "integer"
-                  },
                   "roomId": {
                     "type": "string"
                   },
@@ -14940,6 +14988,14 @@
           },
           "relayUnavailable": {
             "type": "string"
+          },
+          "invitationKind": {
+            "type": "string",
+            "enum": [
+              "owner",
+              "restricted"
+            ],
+            "description": "ADR-0245: what the paired device starts with. Absent means owner."
           }
         },
         "additionalProperties": false
@@ -40731,7 +40787,11 @@
             "path",
             "ours",
             "theirs",
-            "base"
+            "base",
+            "oursState",
+            "theirsState",
+            "baseState",
+            "isBinary"
           ],
           "properties": {
             "path": {
@@ -40748,6 +40808,36 @@
                 "string",
                 "null"
               ]
+            },
+            "oursState": {
+              "type": "string",
+              "enum": [
+                "text",
+                "binary",
+                "absent"
+              ],
+              "x-cognia-wire-source": "cognia-git::types::ConflictSideState"
+            },
+            "theirsState": {
+              "type": "string",
+              "enum": [
+                "text",
+                "binary",
+                "absent"
+              ],
+              "x-cognia-wire-source": "cognia-git::types::ConflictSideState"
+            },
+            "baseState": {
+              "type": "string",
+              "enum": [
+                "text",
+                "binary",
+                "absent"
+              ],
+              "x-cognia-wire-source": "cognia-git::types::ConflictSideState"
+            },
+            "isBinary": {
+              "type": "boolean"
             }
           },
           "additionalProperties": false
@@ -41012,7 +41102,8 @@
           "oldContent",
           "newContent",
           "hunks",
-          "isBinary"
+          "isBinary",
+          "contentOmitted"
         ],
         "properties": {
           "path": {
@@ -41083,6 +41174,10 @@
           },
           "isBinary": {
             "type": "boolean"
+          },
+          "contentOmitted": {
+            "type": "boolean",
+            "description": "Both full texts were too large and were left out; the hunks are complete."
           }
         },
         "additionalProperties": false,
@@ -41132,7 +41227,8 @@
           "oldContent",
           "newContent",
           "hunks",
-          "isBinary"
+          "isBinary",
+          "contentOmitted"
         ],
         "properties": {
           "path": {
@@ -41203,6 +41299,10 @@
           },
           "isBinary": {
             "type": "boolean"
+          },
+          "contentOmitted": {
+            "type": "boolean",
+            "description": "Both full texts were too large and were left out; the hunks are complete."
           }
         },
         "additionalProperties": false,
@@ -41256,7 +41356,8 @@
           "oldContent",
           "newContent",
           "hunks",
-          "isBinary"
+          "isBinary",
+          "contentOmitted"
         ],
         "properties": {
           "path": {
@@ -41327,6 +41428,10 @@
           },
           "isBinary": {
             "type": "boolean"
+          },
+          "contentOmitted": {
+            "type": "boolean",
+            "description": "Both full texts were too large and were left out; the hunks are complete."
           }
         },
         "additionalProperties": false,
@@ -42373,7 +42478,8 @@
           "required": [
             "name",
             "kind",
-            "targetHash"
+            "targetHash",
+            "fullName"
           ],
           "properties": {
             "name": {
@@ -42389,6 +42495,9 @@
               ]
             },
             "targetHash": {
+              "type": "string"
+            },
+            "fullName": {
               "type": "string"
             }
           },
@@ -43501,7 +43610,8 @@
           "required": [
             "index",
             "message",
-            "branch"
+            "branch",
+            "oid"
           ],
           "properties": {
             "index": {
@@ -43515,6 +43625,9 @@
                 "string",
                 "null"
               ]
+            },
+            "oid": {
+              "type": "string"
             }
           },
           "additionalProperties": false
@@ -43810,6 +43923,12 @@
           },
           "isMerging": {
             "type": "boolean"
+          },
+          "upstreamOid": {
+            "type": "string"
+          },
+          "publishRemote": {
+            "type": "string"
           }
         },
         "additionalProperties": false
@@ -43855,6 +43974,15 @@
           },
           "behind": {
             "type": "integer"
+          },
+          "pulled": {
+            "type": "boolean"
+          },
+          "pushed": {
+            "type": "boolean"
+          },
+          "pushError": {
+            "type": "string"
           }
         },
         "additionalProperties": false
@@ -50658,6 +50786,25 @@
               "integer",
               "null"
             ]
+          },
+          "criteria": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "description": {
+                  "type": "string"
+                },
+                "screenshotRequired": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "description",
+                "screenshotRequired"
+              ],
+              "additionalProperties": false
+            }
           }
         },
         "required": [
@@ -50676,7 +50823,8 @@
           "errorCode",
           "createdAt",
           "updatedAt",
-          "endedAt"
+          "endedAt",
+          "criteria"
         ],
         "additionalProperties": false,
         "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/acceptance.rs"
@@ -50824,6 +50972,25 @@
               "integer",
               "null"
             ]
+          },
+          "criteria": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "description": {
+                  "type": "string"
+                },
+                "screenshotRequired": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "description",
+                "screenshotRequired"
+              ],
+              "additionalProperties": false
+            }
           }
         },
         "required": [
@@ -50842,7 +51009,8 @@
           "errorCode",
           "createdAt",
           "updatedAt",
-          "endedAt"
+          "endedAt",
+          "criteria"
         ],
         "additionalProperties": false,
         "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/acceptance.rs"
@@ -51525,6 +51693,25 @@
                     "integer",
                     "null"
                   ]
+                },
+                "criteria": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "description": {
+                        "type": "string"
+                      },
+                      "screenshotRequired": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "description",
+                      "screenshotRequired"
+                    ],
+                    "additionalProperties": false
+                  }
                 }
               },
               "required": [
@@ -51543,7 +51730,8 @@
                 "errorCode",
                 "createdAt",
                 "updatedAt",
-                "endedAt"
+                "endedAt",
+                "criteria"
               ],
               "additionalProperties": false,
               "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/acceptance.rs"
@@ -51778,6 +51966,25 @@
               "integer",
               "null"
             ]
+          },
+          "criteria": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "description": {
+                  "type": "string"
+                },
+                "screenshotRequired": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "description",
+                "screenshotRequired"
+              ],
+              "additionalProperties": false
+            }
           }
         },
         "required": [
@@ -51796,7 +52003,8 @@
           "errorCode",
           "createdAt",
           "updatedAt",
-          "endedAt"
+          "endedAt",
+          "criteria"
         ],
         "additionalProperties": false,
         "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/acceptance.rs"
@@ -51934,6 +52142,25 @@
               "integer",
               "null"
             ]
+          },
+          "criteria": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "description": {
+                  "type": "string"
+                },
+                "screenshotRequired": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "description",
+                "screenshotRequired"
+              ],
+              "additionalProperties": false
+            }
           }
         },
         "required": [
@@ -51952,7 +52179,8 @@
           "errorCode",
           "createdAt",
           "updatedAt",
-          "endedAt"
+          "endedAt",
+          "criteria"
         ],
         "additionalProperties": false,
         "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/acceptance.rs"
@@ -52368,7 +52596,7 @@
               "namespace"
             ],
             "additionalProperties": false,
-            "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
+            "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs AccountPlanBinding"
           },
           "price": {
             "type": "object",
@@ -52400,7 +52628,7 @@
               "source"
             ],
             "additionalProperties": false,
-            "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
+            "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs DesktopPrice"
           },
           "isolationMinimum": {
             "type": "string",
@@ -52472,7 +52700,7 @@
                   "protocol"
                 ],
                 "additionalProperties": false,
-                "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
+                "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs TemplateIdentity"
               },
               {
                 "type": "null"
@@ -52895,7 +53123,7 @@
               "namespace"
             ],
             "additionalProperties": false,
-            "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
+            "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs AccountPlanBinding"
           },
           "price": {
             "type": "object",
@@ -52927,7 +53155,7 @@
               "source"
             ],
             "additionalProperties": false,
-            "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
+            "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs DesktopPrice"
           },
           "isolationMinimum": {
             "type": "string",
@@ -52999,7 +53227,7 @@
                   "protocol"
                 ],
                 "additionalProperties": false,
-                "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
+                "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs TemplateIdentity"
               },
               {
                 "type": "null"
@@ -53296,7 +53524,7 @@
               "namespace"
             ],
             "additionalProperties": false,
-            "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
+            "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs AccountPlanBinding"
           },
           "price": {
             "type": "object",
@@ -53328,7 +53556,7 @@
               "source"
             ],
             "additionalProperties": false,
-            "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
+            "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs DesktopPrice"
           },
           "isolationMinimum": {
             "type": "string",
@@ -53400,7 +53628,7 @@
                   "protocol"
                 ],
                 "additionalProperties": false,
-                "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
+                "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs TemplateIdentity"
               },
               {
                 "type": "null"
@@ -54814,7 +55042,14 @@
           "endedAt"
         ],
         "additionalProperties": false,
-        "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/delegation.rs"
+        "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/delegation.rs",
+        "x-cognia-wire-omits": [
+          "ownerPrincipalId",
+          "accountBindingEpoch",
+          "accountBindingInstanceId",
+          "hostId",
+          "createdByPrincipalId"
+        ]
       },
       "outputTyped": true
     },
@@ -54972,7 +55207,14 @@
                 "endedAt"
               ],
               "additionalProperties": false,
-              "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/delegation.rs"
+              "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/delegation.rs",
+              "x-cognia-wire-omits": [
+                "ownerPrincipalId",
+                "accountBindingEpoch",
+                "accountBindingInstanceId",
+                "hostId",
+                "createdByPrincipalId"
+              ]
             }
           }
         },
@@ -55155,7 +55397,14 @@
           "endedAt"
         ],
         "additionalProperties": false,
-        "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/delegation.rs"
+        "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/delegation.rs",
+        "x-cognia-wire-omits": [
+          "ownerPrincipalId",
+          "accountBindingEpoch",
+          "accountBindingInstanceId",
+          "hostId",
+          "createdByPrincipalId"
+        ]
       },
       "outputTyped": true
     },
@@ -56497,7 +56746,7 @@
                 "namespace"
               ],
               "additionalProperties": false,
-              "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
+              "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs AccountPlanBinding"
             },
             "price": {
               "type": "object",
@@ -56529,7 +56778,7 @@
                 "source"
               ],
               "additionalProperties": false,
-              "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
+              "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs DesktopPrice"
             },
             "isolationMinimum": {
               "type": "string",
@@ -56601,7 +56850,7 @@
                     "protocol"
                   ],
                   "additionalProperties": false,
-                  "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
+                  "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs TemplateIdentity"
                 },
                 {
                   "type": "null"
@@ -58325,7 +58574,7 @@
               "namespace"
             ],
             "additionalProperties": false,
-            "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
+            "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs AccountPlanBinding"
           },
           "price": {
             "type": "object",
@@ -58357,7 +58606,7 @@
               "source"
             ],
             "additionalProperties": false,
-            "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
+            "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs DesktopPrice"
           },
           "isolationMinimum": {
             "type": "string",
@@ -58429,7 +58678,7 @@
                   "protocol"
                 ],
                 "additionalProperties": false,
-                "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
+                "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs TemplateIdentity"
               },
               {
                 "type": "null"
@@ -62366,7 +62615,7 @@
                       "protocol"
                     ],
                     "additionalProperties": false,
-                    "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
+                    "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs TemplateIdentity"
                   },
                   {
                     "type": "null"
@@ -62494,7 +62743,7 @@
                     "protocol"
                   ],
                   "additionalProperties": false,
-                  "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
+                  "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs TemplateIdentity"
                 },
                 {
                   "type": "null"
@@ -69278,6 +69527,94 @@
       "outputTyped": true
     },
     {
+      "name": "plugin_frontend_trust_get",
+      "category": "extensions",
+      "resource": "plugin",
+      "target": "execution",
+      "operation": "read",
+      "capability": "host.observe",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "summary": "plugin_frontend_trust_get (host.observe)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "zod-contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "pluginId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "pluginId"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "x-cognia-wire-source": "lib/plugin/lifecycle/host-frontend-trust.ts applyHostFrontendTrust: whether the Host runs the plugin's unsandboxed code, after the change when one was asked for.",
+        "required": [
+          "trusted"
+        ],
+        "properties": {
+          "trusted": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "plugin_frontend_trust_set",
+      "category": "extensions",
+      "resource": "plugin",
+      "target": "execution",
+      "operation": "write",
+      "capability": "host.admin",
+      "risk": "critical",
+      "approval": "interactive",
+      "idempotency": "required",
+      "summary": "plugin_frontend_trust_set (host.admin)",
+      "description": "Loopback service-token command. Target: execution; risk: critical.",
+      "inputSchemaSource": "zod-contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "pluginId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "trusted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "pluginId",
+          "trusted"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "x-cognia-wire-source": "lib/plugin/lifecycle/host-frontend-trust.ts applyHostFrontendTrust: whether the Host runs the plugin's unsandboxed code, after the change when one was asked for.",
+        "required": [
+          "trusted"
+        ],
+        "properties": {
+          "trusted": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputTyped": true
+    },
+    {
       "name": "plugin_get_capabilities",
       "category": "extensions",
       "resource": "plugin",
@@ -71654,6 +71991,9 @@
           "generation": {
             "type": "string"
           },
+          "invocationId": {
+            "type": "string"
+          },
           "execution": {
             "type": "object",
             "required": [
@@ -71674,6 +72014,9 @@
             "type": "string"
           },
           "tool_name": {
+            "type": "string"
+          },
+          "invocation_id": {
             "type": "string"
           }
         },
@@ -77471,7 +77814,10 @@
                       "type": "string"
                     }
                   },
-                  "additionalProperties": false
+                  "additionalProperties": false,
+                  "x-cognia-wire-omits": [
+                    "packageDigest"
+                  ]
                 }
               },
               "isolate": {
@@ -77519,6 +77865,9 @@
               }
             },
             "additionalProperties": false,
+            "x-cognia-wire-omits": [
+              "unreadable"
+            ],
             "description": "Absent before the Host's plugin runtime claimed this start's decision."
           },
           "next": {
@@ -77592,7 +77941,10 @@
                       "type": "string"
                     }
                   },
-                  "additionalProperties": false
+                  "additionalProperties": false,
+                  "x-cognia-wire-omits": [
+                    "packageDigest"
+                  ]
                 }
               },
               "isolate": {
@@ -77639,7 +77991,10 @@
                 "additionalProperties": false
               }
             },
-            "additionalProperties": false
+            "additionalProperties": false,
+            "x-cognia-wire-omits": [
+              "unreadable"
+            ]
           },
           "plugins": {
             "type": "object",
@@ -79370,7 +79725,7 @@
       "outputSchemaSource": "contract",
       "outputSchema": {
         "type": "object",
-        "x-cognia-wire-source": "src-tauri/src/pi_extension.rs PiExtensionVerdict",
+        "x-cognia-wire-source": "crates/cognia-sidecar/src/pi_extension.rs PiExtensionVerdict",
         "description": "Whether the bundled Cognia Pi extension on this Host is the one Cognia shipped. Pi ships no permission prompts of its own, so the extension that applies Cognia's matrix to its native read/edit/write/bash tools is a precondition for a session, not a diagnostic. Every refusing status is reported distinctly because \"never shipped\", \"tampered\" and \"unpinned\" are different sentences to whoever has to fix it.",
         "required": [
           "status"
@@ -114656,7 +115011,7 @@
       "outputSchemaSource": "contract",
       "outputSchema": {
         "type": "object",
-        "x-cognia-wire-source": "crate::terminal_host_bridge::TerminalHostStatus (serde rename_all = camelCase). `descriptor` is skipped for the remote arms — provisioning a device descriptor has no remote path.",
+        "x-cognia-wire-source": "cognia_terminal::host_client::TerminalHostStatus (serde rename_all = camelCase). `descriptor` is skipped for the remote arms — provisioning a device descriptor has no remote path.",
         "required": [
           "running",
           "endpoint",
@@ -114711,7 +115066,10 @@
             "additionalProperties": false
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "x-cognia-wire-omits": [
+          "descriptor"
+        ]
       },
       "outputTyped": true
     },
@@ -114734,7 +115092,7 @@
       "outputSchemaSource": "contract",
       "outputSchema": {
         "type": "object",
-        "x-cognia-wire-source": "crate::terminal_host_bridge::TerminalHostStatus (serde rename_all = camelCase). `descriptor` is skipped for the remote arms — provisioning a device descriptor has no remote path.",
+        "x-cognia-wire-source": "cognia_terminal::host_client::TerminalHostStatus (serde rename_all = camelCase). `descriptor` is skipped for the remote arms — provisioning a device descriptor has no remote path.",
         "required": [
           "running",
           "endpoint",
@@ -114789,7 +115147,10 @@
             "additionalProperties": false
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "x-cognia-wire-omits": [
+          "descriptor"
+        ]
       },
       "outputTyped": true
     },
@@ -120819,6 +121180,147 @@
       "outputTyped": true
     },
     {
+      "name": "workflow_credential_delete",
+      "category": "automation",
+      "resource": "workflow",
+      "target": "execution",
+      "operation": "write",
+      "capability": "secret.manage",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "summary": "workflow_credential_delete (secret.manage)",
+      "description": "Loopback service-token command. Target: execution; risk: high.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^wfcred_[A-Za-z0-9_-]{16,64}$"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "null"
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "workflow_credential_set",
+      "category": "automation",
+      "resource": "workflow",
+      "target": "execution",
+      "operation": "write",
+      "capability": "secret.manage",
+      "risk": "high",
+      "approval": "interactive",
+      "idempotency": "required",
+      "summary": "workflow_credential_set (secret.manage)",
+      "description": "Loopback service-token command. Target: execution; risk: high.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "id",
+          "value",
+          "origin"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^wfcred_[A-Za-z0-9_-]{16,64}$",
+            "description": "The reference the workflow's HTTP steps hold."
+          },
+          "value": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 65536,
+            "description": "The key, or `username:password` for basic authentication."
+          },
+          "origin": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "description": "The only scheme, host and port the key is sent to."
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "null"
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "workflow_credential_status",
+      "category": "automation",
+      "resource": "workflow",
+      "target": "execution",
+      "operation": "read",
+      "capability": "workflow.run",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "summary": "workflow_credential_status (workflow.run)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "ids"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "type": "string",
+              "pattern": "^wfcred_[A-Za-z0-9_-]{16,64}$"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "description": "The keys this Host holds among the ids asked about, and the site of each. Never a key.",
+        "required": [
+          "credentials"
+        ],
+        "properties": {
+          "credentials": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "origin"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "origin": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputTyped": true
+    },
+    {
       "name": "workflow_delete",
       "category": "automation",
       "resource": "workflow",
@@ -123015,6 +123517,13 @@
           },
           "error": {
             "type": "string"
+          },
+          "remotes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Trusted remote folders, as `ssh-remote://` keys. Absent when there are none."
           }
         },
         "additionalProperties": false
@@ -123243,6 +123752,13 @@
           },
           "error": {
             "type": "string"
+          },
+          "remotes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Trusted remote folders, as `ssh-remote://` keys. Absent when there are none."
           }
         },
         "additionalProperties": false
@@ -123551,5 +124067,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "87bc0c121d7c3c3b6e69514612813e2d59846d41b0ade74e18f508a6ff7a57c7"
+  "catalogHash": "e65d4bcf741c9d480a31c92ddc5e5952f71424ffa37b73fdca4453df417431bc"
 }

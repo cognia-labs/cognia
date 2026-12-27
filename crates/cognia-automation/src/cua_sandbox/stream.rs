@@ -78,6 +78,9 @@ pub(crate) trait SelkiesApi: Send + Sync {
 /// HTTP in the app; a fake in tests.
 #[async_trait]
 pub(crate) trait StreamBackend: Send + Sync {
+    async fn admitted_id(&self, registry: &CuaSandboxRegistry, id: &str) -> Result<String> {
+        Ok(registry.require_running(id).await?.0)
+    }
     async fn endpoint(&self, container: &str) -> Result<Option<StreamEndpoint>>;
     fn api(&self, endpoint: &StreamEndpoint) -> Result<Arc<dyn SelkiesApi>>;
 }
@@ -463,10 +466,10 @@ impl CuaSandboxRegistry {
         id: &str,
         state: &mut StreamState,
     ) -> Result<Arc<dyn SelkiesApi>> {
+        let name = self.stream_backend.0.admitted_id(self, id).await?;
         if let Some(endpoint) = &state.endpoint {
             return self.stream_backend.0.api(endpoint);
         }
-        let (name, _) = self.require_running(id).await?;
         let endpoint = self
             .stream_backend
             .0
@@ -661,6 +664,9 @@ pub(crate) mod testing {
 
     #[async_trait]
     impl StreamBackend for FakeBackend {
+        async fn admitted_id(&self, _: &CuaSandboxRegistry, id: &str) -> Result<String> {
+            Ok(id.to_owned())
+        }
         async fn endpoint(&self, _container: &str) -> Result<Option<StreamEndpoint>> {
             Ok(Some(endpoint()))
         }

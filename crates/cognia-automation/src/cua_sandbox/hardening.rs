@@ -83,7 +83,10 @@ pub fn verify_a12_container_integrity(
     let mut violations = Vec::new();
 
     // 1. Ownership & immutable container identity (never adopt by name/connectionId alone)
-    if observed.account_id.as_deref() != Some(expected.account_id.as_str())
+    if expected.account_id.is_empty()
+        || expected.host_id.is_empty()
+        || expected.generation == 0
+        || observed.account_id.as_deref() != Some(expected.account_id.as_str())
         || observed.host_id.as_deref() != Some(expected.host_id.as_str())
         || observed.container_id != expected.container_id
         || observed.generation != Some(expected.generation)
@@ -92,7 +95,10 @@ pub fn verify_a12_container_integrity(
     }
 
     // 2. Immutable image digest
-    if !observed.image_digest.starts_with("sha256:")
+    if !observed
+        .image_digest
+        .strip_prefix("sha256:")
+        .is_some_and(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
         || observed.image_digest != expected.image_digest
     {
         violations.push("a12_image_digest_mismatch".into());
@@ -152,10 +158,12 @@ pub fn verify_a12_container_integrity(
     }
 
     // 8. Read-only rootfs & security options (no unconfined profiles, no-new-privileges required)
-    let has_nnp = observed
-        .security_opts
-        .iter()
-        .any(|opt| opt.starts_with("no-new-privileges"));
+    let has_nnp = observed.security_opts.iter().any(|opt| {
+        matches!(
+            opt.as_str(),
+            "no-new-privileges" | "no-new-privileges:true" | "no-new-privileges=true"
+        )
+    });
     let has_unconfined = observed.security_opts.iter().any(|opt| {
         let lower = opt.to_ascii_lowercase();
         lower.contains("unconfined") || lower.contains("label=disable")
@@ -234,6 +242,17 @@ mod tests {
             security_opts: vec!["no-new-privileges:true".into()],
         };
         (exp, obs)
+    }
+
+    #[test]
+    fn a12_refuses_disabled_no_new_privileges_and_short_image_ids() {
+        let (mut exp, mut obs) = baseline();
+        obs.security_opts = vec!["no-new-privileges=false".into()];
+        assert!(verify_a12_container_integrity(&exp, &obs).is_err());
+        obs.security_opts = vec!["no-new-privileges".into()];
+        exp.image_digest = "sha256:123".into();
+        obs.image_digest = exp.image_digest.clone();
+        assert!(verify_a12_container_integrity(&exp, &obs).is_err());
     }
 
     #[test]

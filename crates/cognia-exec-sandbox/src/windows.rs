@@ -137,6 +137,59 @@ fn filtered_wsl_bwrap() -> Vec<String> {
 ///
 /// Fails closed on `NetworkPolicy::Allowlist` (WSL2 `bwrap` has no Windows
 /// host egress proxy bridge yet; use local Docker for allowlists).
+fn is_within_mounted_tree(candidate: &str, mounted: &[&str]) -> bool {
+    let norm = |s: &str| {
+        s.replace('\\', "/")
+            .trim_end_matches('/')
+            .to_ascii_lowercase()
+    };
+    let target = norm(candidate);
+    if target.is_empty() {
+        return false;
+    }
+    mounted.iter().any(|root| {
+        let base = norm(root);
+        if base.is_empty() {
+            return false;
+        }
+        target == base
+            || (target.starts_with(&base) && target.as_bytes().get(base.len()) == Some(&b'/'))
+    })
+}
+
+fn is_unc_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    raw.starts_with(r"\\") || raw.starts_with("//")
+}
+
+fn wsl_resource_limits(policy: &SandboxPolicy) -> Option<String> {
+    let SandboxPolicy::Bash {
+        max_cpu_seconds,
+        max_memory_mb,
+        max_processes,
+        ..
+    } = policy
+    else {
+        return None;
+    };
+    let mut parts = Vec::new();
+    if *max_cpu_seconds > 0 {
+        parts.push(format!("ulimit -t {max_cpu_seconds}"));
+    }
+    if *max_memory_mb > 0 {
+        let kb = u64::from(*max_memory_mb).saturating_mul(1024);
+        parts.push(format!("ulimit -v {kb}"));
+    }
+    if *max_processes > 0 {
+        parts.push(format!("ulimit -u {max_processes}"));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("; "))
+    }
+}
+
 pub fn build_wsl_bwrap_args(
     command: &SandboxCommand,
     policy: &SandboxPolicy,
@@ -212,8 +265,20 @@ pub fn build_wsl_bwrap_args(
         args.push(wsl_scratch.clone());
         args.push(wsl_scratch);
     }
-    // Re-deny protected credential/VCS paths inside bound trees.
+    // Re-deny protected credential/VCS paths ONLY when they sit inside a tree
+    // that was actually mounted into the sandbox; binding unrelated host paths
+    // (such as `C:\Windows` or `~/.codex`) would expose host files read-only.
+    let mut mounted_trees: Vec<&str> = Vec::new();
+    mounted_trees.extend(filesystem.readable_trees.iter().map(String::as_str));
+    mounted_trees.extend(filesystem.writable_trees.iter().map(String::as_str));
+    mounted_trees.extend(filesystem.writable_files.iter().map(String::as_str));
+    if !filesystem.private_scratch.is_empty() {
+        mounted_trees.push(filesystem.private_scratch.as_str());
+    }
     for denied in &filesystem.deny_write {
+        if !is_within_mounted_tree(denied, &mounted_trees) {
+            continue;
+        }
         let dest = windows_path_to_wsl(Path::new(denied))?;
         args.extend(["--ro-bind-try".to_owned(), dest.clone(), dest]);
     }
@@ -247,6 +312,12 @@ pub fn build_wsl_bwrap_args(
         args.push(value.clone());
     }
     args.push("--".to_string());
+    if let Some(ulimits) = wsl_resource_limits(policy) {
+        args.push("/bin/sh".to_string());
+        args.push("-c".to_string());
+        args.push(format!("{ulimits}; exec \"$@\""));
+        args.push("cognia-wsl-limit".to_string());
+    }
     args.extend(command.argv.iter().cloned());
     Ok(args)
 }
@@ -694,7 +765,9 @@ impl SandboxedExec for WindowsSandboxBackend {
             runtime_reads.push(PathBuf::from(root));
         }
         if let Some(path) = std::env::var_os("PATH") {
-            runtime_reads.extend(std::env::split_paths(&path).filter(|p| p.is_absolute()));
+            runtime_reads.extend(
+                std::env::split_paths(&path).filter(|p| p.is_absolute() && !is_unc_path(p)),
+            );
         }
         let filesystem =
             FilesystemPlan::from_policy(&policy, &home, &runtime_reads, scratch.path())?;
@@ -1286,6 +1359,31 @@ printf '%s' '{{"exit_code":0,"stdout":"ok","stderr":"","duration_ms":1,"timed_ou
             .windows(2)
             .any(|w| w == ["--tmpfs", "/mnt/c/Users/alice/.ssh"]));
         assert!(off_args.windows(2).any(|w| w == ["--chdir", "/mnt/c/work"]));
+
+        // Unmounted host deny_write entries (e.g. C:\Windows or ~/.codex) must
+        // NEVER be mounted read-only into the sandbox.
+        fs.deny_write.push(r"C:\Windows".into());
+        fs.deny_write.push(r"C:\Users\alice\.codex".into());
+        let limited = SandboxPolicy::Bash {
+            writable: vec![PathBuf::from(r"C:\work")],
+            readable: vec![],
+            network: NetworkPolicy::Off,
+            max_cpu_seconds: 15,
+            max_memory_mb: 512,
+            max_processes: 32,
+        };
+        let limited_args = build_wsl_bwrap_args(&command, &limited, &fs).unwrap();
+        assert!(!limited_args.iter().any(|arg| arg == "/mnt/c/Windows"));
+        assert!(!limited_args
+            .iter()
+            .any(|arg| arg == "/mnt/c/Users/alice/.codex"));
+        assert!(limited_args
+            .iter()
+            .any(|arg| arg.contains("ulimit -t 15")
+                && arg.contains("ulimit -v 524288")
+                && arg.contains("ulimit -u 32")));
+        assert!(is_unc_path(Path::new(r"\\fileserver\share\bin")));
+        assert!(!is_unc_path(Path::new(r"C:\Windows\System32")));
 
         let on_args = build_wsl_bwrap_args(&command, &policy(NetworkPolicy::On), &fs).unwrap();
         assert!(!on_args.contains(&"--unshare-net".to_string()));

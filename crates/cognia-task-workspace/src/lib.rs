@@ -139,7 +139,7 @@ pub use sensitive::{
     SensitiveDecision, SensitiveGrant, SensitiveGrantStore,
 };
 pub use service::{
-    execution_root_from, MirrorCredentials, ServiceConfig, TaskWorkspaceService, EXECUTION_ROOT_ENV,
+    execution_root_from, MirrorCredentials, RootsInUse, ServiceConfig, TaskWorkspaceService, EXECUTION_ROOT_ENV,
 };
 pub use transfer::{
     DownloadHandle, TransferChunk, TransferRegistry, UploadHandle, MAX_TRANSFER_CHUNK_BYTES,

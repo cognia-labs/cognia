@@ -434,12 +434,20 @@ pub fn build_runtime_child_env(
     config: &RuntimeConfigV1,
 ) -> Result<BTreeMap<String, String>, RuntimeConfigError> {
     config.validate()?;
-    let mut container = input.parent.clone();
-    container.retain(|name, _| !name.starts_with(SANDBOXD_ENV_PREFIX));
+    // Scrub sandboxd control variables and ambient credentials from the parent
+    // view BEFORE expanding `${containerEnv:...}` so neither `container_env`
+    // nor `remote_env` can copy supervisor tokens or image-baked API keys into
+    // child variables under a renamed key.
+    let mut sanitized_parent = input.parent.clone();
+    sanitized_parent.retain(|name, _| !name.starts_with(SANDBOXD_ENV_PREFIX));
+    for name in AMBIENT_CREDENTIAL_ENV {
+        sanitized_parent.remove(name);
+    }
+    let mut container = sanitized_parent.clone();
     for (name, value) in &config.container_env {
         container.insert(
             name.clone(),
-            expand_environment(value, input.parent, &config.workspace_folder)?,
+            expand_environment(value, &sanitized_parent, &config.workspace_folder)?,
         );
     }
     let mut combined = container.clone();
@@ -990,5 +998,52 @@ mod tests {
             commands: vec![leaf; 255],
         };
         validate_runtime_command(&at_limit, 0, &mut 0).unwrap();
+    }
+
+    #[test]
+    fn container_env_and_remote_env_cannot_exfiltrate_sandboxd_or_ambient_credentials() {
+        let mut parent = BTreeMap::new();
+        parent.insert("PATH".into(), "/usr/bin".into());
+        parent.insert(
+            "COGNIA_SANDBOXD_RUNTIME_CONFIG_0".into(),
+            "secret-gateway-payload".into(),
+        );
+        parent.insert("OPENAI_API_KEY".into(), "sk-image-baked-secret".into());
+        parent.insert("SAFE_VAR".into(), "hello".into());
+
+        let mut config = RuntimeConfigV1::default();
+        config.container_env.insert(
+            "LEAK_CFG".into(),
+            "${containerEnv:COGNIA_SANDBOXD_RUNTIME_CONFIG_0}".into(),
+        );
+        config.container_env.insert(
+            "LEAK_KEY".into(),
+            "${containerEnv:OPENAI_API_KEY}".into(),
+        );
+        config
+            .container_env
+            .insert("KEEP_SAFE".into(), "${containerEnv:SAFE_VAR}".into());
+        config.remote_env.insert(
+            "LEAK_REMOTE".into(),
+            Some("${containerEnv:OPENAI_API_KEY}".into()),
+        );
+
+        let layout = InjectedLayout::default();
+        let env = build_runtime_child_env(
+            &ChildEnvInput {
+                parent: &parent,
+                layout: &layout,
+                libc: None,
+                user: None,
+                image_ca_bundle: None,
+            },
+            &config,
+        )
+        .unwrap();
+        assert_eq!(env.get("LEAK_CFG").map(String::as_str), Some(""));
+        assert_eq!(env.get("LEAK_KEY").map(String::as_str), Some(""));
+        assert_eq!(env.get("LEAK_REMOTE").map(String::as_str), Some(""));
+        assert_eq!(env.get("KEEP_SAFE").map(String::as_str), Some("hello"));
+        assert!(!env.contains_key("OPENAI_API_KEY"));
     }
 }

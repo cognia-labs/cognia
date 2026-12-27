@@ -9059,6 +9059,31 @@
         "additionalProperties": false
       }
     },
+    "plugin_frontend_trust_set": {
+      "inputSchemaSource": "zod-contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "pluginId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "trusted": {
+            "type": "boolean"
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "pluginId",
+          "trusted",
+          "adminLease"
+        ],
+        "additionalProperties": false
+      }
+    },
     "plugin_install_from_github": {
       "inputSchemaSource": "zod-contract",
       "inputSchema": {
@@ -13785,6 +13810,63 @@
         "properties": {
           "runId": {
             "type": "string"
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "workflow_credential_delete": {
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "id",
+          "adminLease"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^wfcred_[A-Za-z0-9_-]{16,64}$"
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "workflow_credential_set": {
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "id",
+          "value",
+          "origin",
+          "adminLease"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^wfcred_[A-Za-z0-9_-]{16,64}$",
+            "description": "The reference the workflow's HTTP steps hold."
+          },
+          "value": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 65536,
+            "description": "The key, or `username:password` for basic authentication."
+          },
+          "origin": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "description": "The only scheme, host and port the key is sent to."
           },
           "adminLease": {
             "type": "string",

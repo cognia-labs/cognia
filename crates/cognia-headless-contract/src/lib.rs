@@ -380,6 +380,60 @@ mod tests {
             .is_ok());
     }
 
+    /// Answers whose Rust types had grown fields the catalog did not list. Each
+    /// schema closes `additionalProperties`, so every such answer reached a
+    /// paired device as a 500 `contract_output_violation`, never the desktop.
+    /// `check-rpc-semantic-parity` now compares the two for every type.
+    #[test]
+    fn embedded_catalog_accepts_the_fields_its_types_grew() {
+        let contract = HeadlessContract::embedded().expect("embedded contract");
+
+        // `pair` without `--direct`: the relay path always names the kind.
+        assert!(contract
+            .validate_output(
+                "companion_create_owner_invitation",
+                &json!({
+                    "invitation": "cgn_inv_a",
+                    "expiresAtMs": 1,
+                    "baseUrl": "https://host.example:7443",
+                    "fingerprint": "ab",
+                    "appVersion": "1.0.0",
+                    "hostId": "host-a",
+                    "tenantId": "tenant-a",
+                    "relayUnavailable": "relay_unreachable",
+                    "invitationKind": "owner",
+                }),
+            )
+            .is_ok());
+
+        // A branch with an upstream carries both of the newer fields.
+        assert!(contract
+            .validate_output(
+                "git_status",
+                &json!({
+                    "branch": "dev",
+                    "upstream": "origin/dev",
+                    "ahead": 1,
+                    "behind": 0,
+                    "staged": [],
+                    "changes": [],
+                    "merge": [],
+                    "isRebasing": false,
+                    "isMerging": false,
+                    "upstreamOid": "deadbeef",
+                    "publishRemote": "origin",
+                }),
+            )
+            .is_ok());
+
+        for command in ["plugin_frontend_trust_get", "plugin_frontend_trust_set"] {
+            assert!(contract
+                .validate_output(command, &json!({ "trusted": true }))
+                .is_ok());
+            assert!(contract.validate_output(command, &json!({})).is_err());
+        }
+    }
+
     /// `git_worktree_list` must accept every field `GitWorktree` serialises.
     ///
     /// The schema declared four of them (`path`, `branch`, `head`, `isMain`)

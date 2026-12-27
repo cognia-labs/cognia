@@ -57,13 +57,10 @@ pub const STREAM_IMAGE_LABEL: &str = "cognia.cua.selkies";
 /// The defaults are the hardened profile: every field named "let Docker
 /// decide" opted into the weaker behaviour, so `Default` now spells them out
 /// explicitly and a field has to be turned OFF deliberately.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct ContainerPolicy {
-    /// `--network`. `None` leaves Docker's default bridge network, which the
-    /// published computer-server port needs — `--network none` would cut the
-    /// WebSocket the client drives the desktop through. Isolation comes from
-    /// `publish_addr` (loopback) and the exec/capability/read-only bounds
-    /// below, not from cutting the network.
+    /// Offline by default. Native IPC forwards the protected loopback
+    /// channel through Docker exec. A bridge must be selected explicitly.
     pub network_mode: Option<String>,
     /// `--cpus`, e.g. "1.5". `None` leaves the cpu allowance uncapped.
     pub cpus: Option<String>,
@@ -111,7 +108,7 @@ pub struct ContainerPolicy {
 impl Default for ContainerPolicy {
     fn default() -> Self {
         Self {
-            network_mode: None,
+            network_mode: Some("none".into()),
             cpus: Some(DEFAULT_CPUS.to_string()),
             memory_mb: Some(DEFAULT_MEMORY_MB),
             pids_limit: Some(DEFAULT_PIDS_LIMIT),
@@ -143,7 +140,7 @@ impl Default for ContainerPolicy {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceMount {
     pub host_path: String,
     pub container_path: String,
@@ -683,6 +680,120 @@ fn attest_image_response(text: &str, configured_image: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) async fn daemon_id() -> Result<String> {
+    let id = docker(&["info", "--format", "{{.ID}}"], "identify desktop daemon").await?;
+    if id.is_empty() {
+        return Err(backend_err("cua_daemon_identity_missing"));
+    }
+    Ok(id)
+}
+
+/// Never echo Docker metadata. The full inspect document contains credentials.
+pub(super) async fn inspect_document(id: &str) -> Result<serde_json::Value> {
+    super::file_transfer::validate_container_id(id)?;
+    let text = docker(
+        &["container", "inspect", "--format", "{{json .}}", id],
+        "inspect desktop admission",
+    )
+    .await?;
+    serde_json::from_str(&text).map_err(|_| backend_err("cua_inspect_invalid"))
+}
+
+pub(super) async fn create_bound(
+    connection: &str,
+    name: String,
+    mut receipt: super::admission::Receipt,
+) -> Result<String> {
+    use super::admission::{strings, GENERATION, HOST, OWNER};
+    let pinned = pinned_spec(&SpawnSpec {
+        image: receipt.image.clone(),
+        name,
+        policy: receipt.policy.clone(),
+    })
+    .await?;
+    let expected = &mut receipt.expected;
+    let mut args = create_args(&pinned.spec);
+    if expected.expected_network_mode == "none" {
+        if pinned.stream {
+            return Err(backend_err("cua_selkies_requires_explicit_bridge_network"));
+        }
+        // Docker cannot publish into the offline namespace. The driver
+        // forwards only the authenticated control channel through exec.
+        if let Some(i) = args.iter().position(|s| s == "-p") {
+            args.drain(i..i + 2);
+        }
+    } else if pinned.stream {
+        add_stream_args(&mut args, &pinned.spec.policy.publish_addr);
+    }
+    receipt.stream = pinned.stream;
+    expected.image_digest = pinned.spec.image.clone();
+    let image: serde_json::Value = serde_json::from_str(
+        &docker(
+            &[
+                "image",
+                "inspect",
+                "--format",
+                "{{json .Config}}",
+                &expected.image_digest,
+            ],
+            "inspect pinned desktop command",
+        )
+        .await?,
+    )
+    .map_err(|_| backend_err("cua_image_config_invalid"))?;
+    let mut command = strings(&image["Entrypoint"])?;
+    command.extend(strings(&image["Cmd"])?);
+    if command
+        .first()
+        .is_none_or(|s| s.is_empty() || s.starts_with('-'))
+    {
+        return Err(backend_err("cua_image_command_missing"));
+    }
+    add_image_labels(&mut args, &pinned.spec.image, &receipt.image);
+    for (label, value) in [
+        (OWNER, expected.account_id.clone()),
+        (HOST, expected.host_id.clone()),
+        (GENERATION, expected.generation.to_string()),
+    ] {
+        args.splice(
+            args.len() - 1..args.len() - 1,
+            ["--label".into(), format!("{label}={value}")],
+        );
+    }
+    // PID 1 enforces the deadline even if the Host exits. Preserve the
+    // image's argv exactly, without invoking a shell.
+    let timeout = "/usr/bin/timeout".to_string();
+    args.splice(
+        args.len() - 1..args.len() - 1,
+        ["--entrypoint".into(), timeout.clone()],
+    );
+    expected.entrypoint_cmd = vec![
+        timeout,
+        "--kill-after=10s".into(),
+        format!("{}s", super::hardening::DEFAULT_CUA_MAX_DURATION_SECS - 10),
+    ];
+    expected.entrypoint_cmd.extend(command);
+    args.extend_from_slice(&expected.entrypoint_cmd[1..]);
+    let borrowed: Vec<_> = args.iter().map(String::as_str).collect();
+    let id = create_with_private_token(&borrowed, "docker create", pinned.stream).await?;
+    super::file_transfer::validate_container_id(&id)?;
+    expected.container_id = id.clone();
+    let verified = async {
+        let document = inspect_document(&id).await?;
+        receipt.bind_home(&document)?;
+        receipt.verify(&daemon_id().await?, &document)?;
+        receipt.save(connection)
+    }
+    .await;
+    if let Err(error) = verified {
+        // Only our fresh, never-started immutable container can be removed.
+        docker_remove(&id).await?;
+        return Err(error);
+    }
+    Ok(id)
+}
+
+#[cfg(test)]
 /// Create and start the container. Returns its container id.
 pub async fn docker_run(spec: &SpawnSpec) -> Result<String> {
     let pinned = pinned_spec(spec).await?;
@@ -693,18 +804,6 @@ pub async fn docker_run(spec: &SpawnSpec) -> Result<String> {
     add_image_labels(&mut args, &pinned.spec.image, &spec.image);
     let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
     create_with_private_token(&borrowed, "docker run", pinned.stream).await
-}
-
-/// Create the container without starting it. Returns its container id.
-pub async fn docker_create(spec: &SpawnSpec) -> Result<String> {
-    let pinned = pinned_spec(spec).await?;
-    let mut args = create_args(&pinned.spec);
-    if pinned.stream {
-        add_stream_args(&mut args, &pinned.spec.policy.publish_addr);
-    }
-    add_image_labels(&mut args, &pinned.spec.image, &spec.image);
-    let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
-    create_with_private_token(&borrowed, "docker create", pinned.stream).await
 }
 
 async fn create_with_private_token(args: &[&str], what: &str, stream: bool) -> Result<String> {
@@ -1071,6 +1170,10 @@ pub async fn docker_health(container_id: &str) -> bool {
             "exec",
             "--env",
             "COGNIA_CUA_AUTH_TOKEN=",
+            "--env",
+            "COGNIA_SELKIES_MASTER_TOKEN=",
+            "--user",
+            DEFAULT_EXEC_USER,
             container_id,
             "true",
         ],
@@ -1336,6 +1439,7 @@ mod tests {
         .await
         .expect("build the bundled image before running this opt-in live test");
         let registry = CuaSandboxRegistry::default();
+        registry.set_lume_account(Some((id.clone(), uuid::Uuid::new_v4().to_string())));
         let result: Result<()> = Box::pin(async {
             registry.create(&id, BUILTIN_DESKTOP_IMAGE, ContainerPolicy::default()).await?;
             let placement = registry.start(&id, BUILTIN_DESKTOP_IMAGE, ContainerPolicy::default()).await?;
@@ -1439,6 +1543,7 @@ print('anonymous-upload-clean')
             registry.desktop_frame(&id).await?;
             registry.disconnect_all().await;
             let restarted_host = CuaSandboxRegistry::default();
+            restarted_host.set_lume_account(Some((id.clone(), uuid::Uuid::new_v4().to_string())));
             restarted_host.desktop_frame(&id).await?;
             restarted_host.stop(&id).await?;
             restarted_host.start(&id, BUILTIN_DESKTOP_IMAGE, ContainerPolicy::default()).await?;
@@ -1996,6 +2101,7 @@ sys.exit(1)
         // Opting out of a bound and adopting a matching container is honest:
         // the caller asked for the weaker profile and got exactly that.
         let relaxed = ContainerPolicy {
+            network_mode: Some("bridge".into()),
             cpus: None,
             memory_mb: None,
             pids_limit: None,

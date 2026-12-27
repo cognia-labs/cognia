@@ -2,10 +2,10 @@
 //!
 //! The desktop starts `node <runtime>/src/local-main.mjs` with the bundled,
 //! verified Node runtime, writes one JSON config line on its stdin
-//! (`{secret, profilesRoot, overlayPath, browsersPath, maxSessions, maxPages}`)
+//! (`{secret, profilesRoot, overlayPath, maxSessions, maxPages}`)
 //! and waits for `{"type":"ready","address":{address,port,…}}` on stdout. The
 //! secret is 32 fresh random bytes per process and never touches argv or the
-//! environment. `PLAYWRIGHT_BROWSERS_PATH` points at Cognia's private Chromium.
+//! environment. Each `browser.session.create` names the Chromium to launch.
 //!
 //! A crash restarts the process after an exponential backoff (capped); too many
 //! crashes in a row park the supervisor in `failed` until an explicit
@@ -204,7 +204,6 @@ pub struct SupervisorConfig {
     pub runtime_dir: PathBuf,
     pub profiles_root: PathBuf,
     pub overlay_path: PathBuf,
-    pub browsers_path: PathBuf,
     pub max_sessions: Option<u32>,
     pub max_pages: Option<u32>,
     pub ready_timeout: Duration,
@@ -220,7 +219,6 @@ impl SupervisorConfig {
             overlay_path: runtime_dir.join("src").join("overlay.injected.js"),
             runtime_dir,
             profiles_root: browser_root.join("profiles"),
-            browsers_path: browser_root.join("chromium"),
             max_sessions: None,
             max_pages: None,
             ready_timeout: Duration::from_secs(45),
@@ -240,7 +238,6 @@ impl SupervisorConfig {
             "secret": secret,
             "profilesRoot": self.profiles_root,
             "overlayPath": self.overlay_path,
-            "browsersPath": self.browsers_path,
         });
         if let Some(max_sessions) = self.max_sessions {
             value["maxSessions"] = json!(max_sessions);
@@ -705,16 +702,13 @@ async fn spawn_runtime(config: &SupervisorConfig, generation: u64) -> Result<Run
     if !entry.is_file() {
         return Err(format!("{} does not exist", entry.display()));
     }
-    for dir in [&config.profiles_root, &config.browsers_path] {
-        std::fs::create_dir_all(dir)
-            .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
-    }
+    std::fs::create_dir_all(&config.profiles_root)
+        .map_err(|error| format!("cannot create {}: {error}", config.profiles_root.display()))?;
     let secret = generate_secret();
     let mut command = Command::new(&config.node);
     command
         .arg(&entry)
         .current_dir(&config.runtime_dir)
-        .env("PLAYWRIGHT_BROWSERS_PATH", &config.browsers_path)
         .env_remove("NODE_OPTIONS")
         .env_remove("COGNIA_WORKSPACE_RUNTIME_SECRET")
         .stdin(Stdio::piped())
@@ -900,10 +894,6 @@ mod tests {
             Path::new("/data/browser/profiles").to_string_lossy().as_ref()
         );
         assert_eq!(
-            value["browsersPath"],
-            Path::new("/data/browser/chromium").to_string_lossy().as_ref()
-        );
-        assert_eq!(
             value["overlayPath"],
             Path::new("/rt/src/overlay.injected.js")
                 .to_string_lossy()
@@ -996,7 +986,6 @@ mod tests {
         const READY: &str = r#"
 read config
 printf '%s\n' "$config" > "$(dirname "$0")/config.json"
-echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" > "$(dirname "$0")/env.txt"
 echo "booting"
 echo '{"type":"ready","address":{"address":"127.0.0.1","family":"IPv4","port":45678}}'
 "#;
@@ -1023,8 +1012,6 @@ echo '{"type":"ready","address":{"address":"127.0.0.1","family":"IPv4","port":45
             )
             .unwrap();
             assert_eq!(handed["secret"], endpoint.secret.as_str());
-            let env = std::fs::read_to_string(config.runtime_dir.join("src/env.txt")).unwrap();
-            assert!(env.contains(&config.browsers_path.to_string_lossy().into_owned()));
             assert!(config.profiles_root.is_dir());
 
             supervisor.stop().await;

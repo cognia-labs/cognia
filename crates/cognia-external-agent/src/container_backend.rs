@@ -433,6 +433,56 @@ pub struct RunnerSpec {
     pub writable_dirs: Vec<String>,
 }
 
+fn docker_execution_evidence(spec: &RunnerSpec) -> Result<crate::spawn_authority::ExecutionEvidence, &'static str> {
+    // Only the final runner's image and its staged bundle label identify what
+    // the daemon will start. The proof loader validates both digests in full.
+    let invalid = "capability_proof_context_mismatch";
+    let (_, digest) = spec.image.split_once('@')
+        .filter(|(name, digest)| !name.is_empty() && digest.starts_with("sha256:"))
+        .ok_or(invalid)?;
+    let bundle = spec.labels.get("cognia.bundle-digest").ok_or(invalid)?;
+    Ok(crate::spawn_authority::ExecutionEvidence::Docker {
+        image_digest: digest.to_owned(), bundle_digest: bundle.clone(),
+    })
+}
+
+/// Called after image pulls, queue waits and daemon create/attach. A reused
+/// persistent runtime takes the same check before restart or command dispatch.
+pub async fn authorize_organization_start(spec: &RunnerSpec) -> Result<(), &'static str> {
+    use crate::spawn_authority::{execution_admission, recheck_execution, ExecutionCharge};
+    let admission = execution_admission().ok_or("placement_binding_required")?;
+    let binding = spec.labels.get("cognia.execution-binding")
+        .and_then(|raw| serde_json::from_str::<crate::spawn_authority::PlacementBinding>(raw).ok())
+        .ok_or("placement_binding_required")?;
+    if binding != admission.binding { return Err("placement_binding_mismatch"); }
+    let amount = |name| spec.labels.get(name).and_then(|value| value.parse::<u32>().ok())
+        .map(i64::from).ok_or("execution_capacity_unverified");
+    let writable = amount("cognia.writable-mib")?;
+    let ephemeral = amount("cognia.ephemeral-mib")?;
+    if ephemeral == 0 || spec.memory_bytes <= 0 || spec.nano_cpus <= 0 || spec.pids_limit <= 0 {
+        return Err("execution_capacity_unverified");
+    }
+    if let Some(account) = binding.workspace_id.strip_prefix("person:") {
+        let (epoch, generation) = crate::person_workspace::person_volume_generation(account)
+            .ok_or("person_partition_inactive")?;
+        let expected = format!("{account}_ep{epoch}_gen{generation}");
+        match spec.mount.as_ref().map(RunnerMount::source_mount) {
+            Some(RunnerMount::Volume { subpath: Some(relative), .. })
+                if relative.split('/').nth(1) == Some(expected.as_str()) => (),
+            _ => return Err("person_partition_changed"),
+        }
+    }
+    let charge = ExecutionCharge {
+        evidence: docker_execution_evidence(spec)?,
+        cpu_millis: (spec.nano_cpus as u64).div_ceil(1_000_000) as i64,
+        memory_mib: (spec.memory_bytes as u64).div_ceil(1024 * 1024) as i64,
+        pids: spec.pids_limit,
+        storage_mib: ephemeral + writable,
+        inodes: 3 * 16_384 + if writable > 0 { crate::person_workspace::PERSON_WORKSPACE_ENTRY_LIMIT as i64 } else { 0 },
+    };
+    recheck_execution(&admission, charge).await
+}
+
 /// Demuxed output of a running container (Tty:false framing).
 #[derive(Debug)]
 pub enum RunnerEvent {
@@ -512,8 +562,9 @@ async fn handoff_started_runner(
     start: impl std::future::Future<Output = Result<RunningRunner, RunnerRunError>> + Send + 'static,
 ) -> Result<RunningRunner, RunnerRunError> {
     let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+    let admission = crate::spawn_authority::execution_admission();
     tokio::spawn(async move {
-        let running = match start.await {
+        let running = match crate::spawn_authority::with_execution_admission(admission, start).await {
             Ok(running) => running,
             Err(error) => {
                 let _ = result_tx.send(Err(error));
@@ -569,6 +620,8 @@ pub trait ContainerApi: Send + Sync + 'static {
     async fn kill(&self, container_id: &str) -> Result<(), String>;
     /// Best-effort cleanup; idempotent.
     async fn remove(&self, container_id: &str) -> Result<(), String>;
+    /// A verified absence also completes cleanup when a prior DELETE lost its response.
+    async fn confirmed_absent(&self, _container_id: &str) {}
     /// Labels on one container. `Ok(None)` when the container is gone.
     ///
     /// This is what makes ownership checkable at all: without it the only
@@ -948,6 +1001,8 @@ pub async fn assert_owned(api: &Arc<dyn ContainerApi>, container_id: &str) -> Re
 pub async fn remove_owned(api: &Arc<dyn ContainerApi>, container_id: &str) -> Result<(), String> {
     if assert_owned(api, container_id).await? {
         api.remove(container_id).await?;
+    } else {
+        api.confirmed_absent(container_id).await;
     }
     Ok(())
 }
@@ -1281,12 +1336,11 @@ impl RunnerRegistry {
             // deletion: a stopped container still reserves its Docker name.
             match remove_owned(&api, &container_id).await {
                 Ok(()) => {
-                    let mut map = agents.lock();
-                    if map
-                        .get(&agent_id)
-                        .is_some_and(|entry| Arc::ptr_eq(&entry.generation, &generation))
                     {
-                        map.remove(&agent_id);
+                        let mut map = agents.lock();
+                        if map.get(&agent_id).is_some_and(|entry| Arc::ptr_eq(&entry.generation, &generation)) {
+                            map.remove(&agent_id);
+                        }
                     }
                 }
                 Err(error) => {
@@ -1763,6 +1817,7 @@ impl ExecBackend for ContainerBackend {
             armed: true,
         };
         let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+        let admission = crate::spawn_authority::execution_admission();
         tokio::spawn(async move {
             // The reservation lives in the worker, so cancel/abort can return
             // immediately without making a still-creating id reusable.
@@ -1791,7 +1846,7 @@ impl ExecBackend for ContainerBackend {
                 };
                 Ok::<_, String>(running)
             };
-            let running = match create.await {
+            let running = match crate::spawn_authority::with_execution_admission(admission, create).await {
                 Ok(running) => running,
                 Err(error) => {
                     let _ = result_tx.send(Err(error));
@@ -1963,6 +2018,9 @@ pub mod bollard_api {
         /// Shared with the per-run copies `run` makes, so a refusal one create
         /// learns holds for every later one.
         storage: Arc<StorageQuotaState>,
+        // A reservation belongs to a physical container, never a client session.
+        // All worker copies, cancellation handlers and DELETE retries share it.
+        reservations: Arc<Mutex<HashMap<String, crate::spawn_authority::PlacementBinding>>>,
     }
 
     /// The daemon's storage driver answer, read once from `/info`, and
@@ -1983,6 +2041,36 @@ pub mod bollard_api {
             format!("{}-{sequence}", default_instance_id()),
         );
         spec
+    }
+
+    // A mount handle authorizes one exact Docker request. Only a digest
+    // crosses the control-plane directory; the agent's environment does not.
+    struct MountTicket(std::path::PathBuf);
+    impl Drop for MountTicket {
+        fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+    }
+    fn issue_mount_ticket(spec: &mut RunnerSpec) -> Result<Option<MountTicket>, RunnerRunError> {
+        if !spec.labels.contains_key("cognia.execution-binding") { return Ok(None); }
+        let host = std::env::var("DOCKER_HOST").unwrap_or_default();
+        if host != "unix:///run/cognia-docker-proxy/docker.sock" {
+            return Err(RunnerRunError::Other("organization Docker requires the Unix mount broker".into()));
+        }
+        let ticket = uuid::Uuid::new_v4().simple().to_string();
+        spec.labels.insert("cognia.mount-ticket".into(), ticket.clone());
+        let path = std::path::Path::new("/run/cognia-docker-proxy").join(format!("mount-{ticket}"));
+        let mut body = serde_json::to_value(create_body_for(spec)).map_err(|e| RunnerRunError::Other(e.to_string()))?;
+        body.sort_all_objects();
+        use sha2::{Sha256, Digest};
+        use std::io::Write;
+        let digest = hex::encode(Sha256::digest(body.to_string().as_bytes()));
+        let mut file = std::fs::File::create_new(&path).map_err(|e| RunnerRunError::Other(e.to_string()))?;
+        let cleanup = MountTicket(path);
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o644)).map_err(|e| RunnerRunError::Other(e.to_string()))?;
+        }
+        file.write_all(digest.as_bytes()).map_err(|e| RunnerRunError::Other(e.to_string()))?;
+        Ok(Some(cleanup))
     }
 
     fn matches_create_attempt(
@@ -2049,6 +2137,7 @@ pub mod bollard_api {
             Ok(Arc::new(Self {
                 docker,
                 storage: Arc::default(),
+                reservations: Arc::default(),
             }))
         }
     }
@@ -2145,6 +2234,11 @@ pub mod bollard_api {
             volumes: (!spec.writable_dirs.is_empty()).then(|| spec.writable_dirs.clone()),
             host_config: Some(HostConfig {
                 mounts: Some(mounts_for(spec)),
+                // Agent output still travels through the live attach stream.
+                // Disable the daemon's otherwise unbounded duplicate log.
+                log_config: spec.labels.contains_key("cognia.execution-binding").then(|| bollard::models::HostConfigLogConfig {
+                    typ: Some("none".into()), config: None,
+                }),
                 security_opt: Some(security_opt),
                 memory: Some(spec.memory_bytes),
                 nano_cpus: Some(spec.nano_cpus),
@@ -2490,7 +2584,10 @@ pub mod bollard_api {
                 Ok(info) => Ok(Some(runtime_state(info))),
                 Err(bollard::errors::Error::DockerResponseServerError {
                     status_code: 404, ..
-                }) => Ok(None),
+                }) => {
+                    self.confirmed_absent(id).await;
+                    Ok(None)
+                }
                 Err(error) => Err(format!("inspect runtime failed: {error}")),
             }
         }
@@ -2529,7 +2626,9 @@ pub mod bollard_api {
                         attach_stderr: Some(true),
                         tty: Some(false),
                         privileged: Some(false),
-                        user: Some("0".to_string()),
+                        // Inherit the container's configured identity. Organization
+                        // bridge execs must never climb back to uid 0.
+                        user: None,
                         env: Some(merge_runner_workspace_env(&spec.env, &spec.workspace_env)),
                         cmd: Some(spec.command),
                         working_dir: Some(spec.working_dir),
@@ -2724,6 +2823,7 @@ pub mod bollard_api {
 
     impl BollardContainerApi {
         async fn run_inner(&self, mut spec: RunnerSpec) -> Result<RunningRunner, RunnerRunError> {
+            let _ticket = issue_mount_ticket(&mut spec)?;
             if spec.storage_bytes.is_some()
                 && ContainerApi::storage_quota(self).await == StorageQuota::Unsupported
             {
@@ -2805,6 +2905,22 @@ pub mod bollard_api {
                 }
             };
 
+            if spec.labels.contains_key("cognia.execution-binding") && spec.cmd.first().map(String::as_str) != Some("probe") {
+                let Some(admission) = crate::spawn_authority::execution_admission() else {
+                    return Err(self.failed_start(&container_id, "placement_binding_required".into()).await);
+                };
+                if let Err(code) = authorize_organization_start(&spec).await {
+                    return Err(self.failed_start(&container_id, code.to_string()).await);
+                }
+                // Keep the fallback until the physical removal has a durable
+                // receipt. A rebooting orphan collector recovers by Docker id.
+                self.reservations.lock().insert(container_id.clone(), admission.binding.clone());
+                if let Err(code) = crate::spawn_authority::remember_container(
+                    container_id.clone(), admission.binding,
+                ).await {
+                    return Err(self.failed_start(&container_id, code.to_owned()).await);
+                }
+            }
             if let Err(error) = self
                 .docker
                 .start_container(&container_id, None::<StartContainerOptions>)
@@ -2908,6 +3024,7 @@ pub mod bollard_api {
             let api = Arc::new(Self {
                 docker: self.docker.clone(),
                 storage: Arc::clone(&self.storage),
+                reservations: Arc::clone(&self.reservations),
             });
             let worker = Arc::clone(&api);
             let spec = stamp_create_attempt(spec);
@@ -3014,6 +3131,36 @@ pub mod bollard_api {
                     status_code: 404, ..
                 }) => Ok(()),
                 Err(e) => Err(format!("remove_container failed: {e}")),
+            }?;
+            self.confirmed_absent(container_id).await;
+            Ok(())
+        }
+
+        async fn confirmed_absent(&self, container_id: &str) {
+            if !self.reservations.lock().contains_key(container_id) {
+                if let Err(code) = crate::spawn_authority::container_removed(container_id.to_owned(), None).await {
+                    log::warn!("execution recovery requires reconciliation: {code}");
+                }
+                return;
+            }
+            settle_removed(&self.reservations, container_id, |binding| async move {
+                crate::spawn_authority::container_removed(container_id.to_owned(), Some(binding)).await
+            }).await;
+        }
+    }
+
+    async fn settle_removed<F: std::future::Future<Output = Result<(), &'static str>>>(
+        reservations: &Mutex<HashMap<String, crate::spawn_authority::PlacementBinding>>,
+        container_id: &str,
+        settle: impl FnOnce(crate::spawn_authority::PlacementBinding) -> F,
+    ) {
+        let binding = reservations.lock().get(container_id).cloned();
+        if let Some(binding) = binding {
+            // Settlement is idempotent for this exact run. Retain the binding
+            // if the authority is unavailable or this future gets cancelled.
+            match settle(binding).await {
+                Ok(()) => { reservations.lock().remove(container_id); }
+                Err(code) => log::warn!("execution settlement needs reconciliation: {code}"),
             }
         }
     }
@@ -3021,6 +3168,29 @@ pub mod bollard_api {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[tokio::test]
+        async fn confirmed_removal_retries_only_the_exact_physical_reservation() {
+            let binding = crate::spawn_authority::PlacementBinding {
+                org_id: "org_a".into(), actor_user_id: "user_a".into(),
+                workspace_id: "workspace".into(), run_id: "run-1".into(),
+            };
+            let reservations = Mutex::new(HashMap::from([
+                ("first".into(), binding.clone()),
+                ("second".into(), crate::spawn_authority::PlacementBinding {
+                    run_id: "run-2".into(), ..binding.clone()
+                }),
+            ]));
+            settle_removed(&reservations, "first", |_| async { Err("unavailable") }).await;
+            assert_eq!(reservations.lock().len(), 2);
+            settle_removed(&reservations, "first", |owned| async move {
+                assert_eq!(owned, binding);
+                Ok(())
+            }).await;
+            settle_removed(&reservations, "first", |_| async { panic!("double release") }).await;
+            assert_eq!(reservations.lock().len(), 1);
+            assert_eq!(reservations.lock()["second"].run_id, "run-2");
+        }
 
         #[test]
         fn preview_generation_tracks_daemon_restart_and_refuses_stopped_or_missing_state() {
@@ -3181,6 +3351,20 @@ pub mod bollard_api {
         }
 
         #[test]
+        fn execution_evidence_uses_the_final_image_and_staged_bundle() {
+            let mut runner = spec(None, vec![]);
+            let image_digest = format!("sha256:{}", "a".repeat(64));
+            let bundle_digest = format!("sha256:{}", "b".repeat(64));
+            runner.image = format!("registry.example/team/agent@{image_digest}");
+            assert!(docker_execution_evidence(&runner).is_err());
+            runner.labels.insert("cognia.bundle-digest".into(), bundle_digest.clone());
+            assert_eq!(docker_execution_evidence(&runner).unwrap(),
+                crate::spawn_authority::ExecutionEvidence::Docker { image_digest, bundle_digest });
+            runner.image = "registry.example/team/agent:latest".into();
+            assert!(docker_execution_evidence(&runner).is_err());
+        }
+
+        #[test]
         fn p4_read_only_bind_and_volume_mounts_reach_the_daemon() {
             for original in [RunnerMount::Bind { host_dir: "/srv/workspaces/task".into() },
                 RunnerMount::Volume { volume: "workspaces".into(), subpath: Some("task".into()) }] {
@@ -3201,6 +3385,8 @@ pub mod bollard_api {
                 }),
                 vec![],
             );
+            hardened.labels.insert("cognia.execution-binding".into(), "test-binding".into());
+            assert_eq!(create_body_for(&hardened).host_config.unwrap().log_config.unwrap().typ.as_deref(), Some("none"));
             hardened.cap_drop = vec!["ALL".into()];
             hardened.cap_add = vec!["SETUID".into(), "CHOWN".into()];
             hardened.read_only_rootfs = true;

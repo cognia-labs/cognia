@@ -1090,7 +1090,6 @@ pub fn gateway_snapshot_json(
             "candidateAliases": candidate_aliases,
             "thresholds": { "balanced": 0.34, "powerful": 0.67 },
         },
-        "tierAliases": alias_entries.keys().map(|alias| ((*alias).to_string(), (*alias).to_string())).collect::<std::collections::BTreeMap<_, _>>(),
         "maxFallbackAttempts": 3,
     }));
 

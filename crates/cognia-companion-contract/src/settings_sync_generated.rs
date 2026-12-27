@@ -25,6 +25,11 @@
 //!   STUN set belongs to the deployment, not the handset. A self-hosted STUN configured on the
 //!   host has to reach every paired client or NAT traversal silently degrades.
 //!
+//! `modelMappings` — server-authoritative (mirrored down, never accepted up).
+//!   The Host's aliases are the ones a paired client picks from, and its synced agents name
+//!   them, so they flow down. A client cannot edit them: it knows neither the Host's providers
+//!   nor what their tiers were ranked from. An alias names providers and models, never a key.
+//!
 //! `remoteBrowserEnabled` — server-authoritative (mirrored down, never accepted up).
 //!   The desktop owns the remote-browser gate (profiles + granted domains live there). The
 //!   phone only reads it to decide whether to render the remote preview pane, so it must flow

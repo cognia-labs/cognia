@@ -181,7 +181,12 @@ pub fn verify_or_stamp_deployment_marker(
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             std::fs::create_dir_all(&marker_dir)
                 .map_err(|e| format!("create marker directory {}: {e}", marker_dir.display()))?;
-            std::fs::write(&marker_path, format!("{}\n", mode.as_str()))
+            use std::io::Write;
+            std::fs::OpenOptions::new().write(true).create_new(true).open(&marker_path)
+                .and_then(|mut file| {
+                    writeln!(file, "{}", mode.as_str())?;
+                    file.sync_all()
+                })
                 .map_err(|e| format!("write deployment marker {}: {e}", marker_path.display()))?;
             Ok(())
         }
