@@ -5,6 +5,8 @@ description: "用户自带的机器（VPS、NAS、家里的 Mac mini）运行 he
 
 # ADR 0224 — 常驻 host 是用户自带的对等设备
 
+**修订：** [ADR-0281](./0281-the-host-owns-an-environment-and-a-session-picks-one)（2026-12-27）：环境定义由主机持有，设备不再发送自己的整组环境，没有默认环境的项目不使用环境。
+
 **状态：** 已接受
 **日期：** 2026-10-10
 **相关：** [ADR-0059](./0059-cloud-deployment-headless-brain)（headless brain）、[ADR-0215](./0215-one-person-one-encrypted-sync-space-many-writable-hosts)（§8 执行租约）、[ADR-0136](./0136-cross-device-placement)（放置与计时权威）、[ADR-0061](./0061-cross-device-workflow-execution)（能力词汇；P5 brain 放置）、[ADR-0170](./0170-cognia-relay-and-connectivity-center)（中继配对）、[ADR-0175](./0175-the-rpc-face-has-one-grammar-one-error-and-one-version)（单一版本）、[ADR-0182](./0182-a-project-names-the-image-it-runs-in) / [ADR-0221](./0221-a-remote-sandbox-is-a-provider-behind-the-same-seam)（沙箱）、[ADR-0174](./0174-the-bot-control-plane)（bot）、[ADR-0090](./0090-unified-agent-execution-and-gateway-compatibility)（headless 权限）、[ADR-0113](./0113-agent-team-multi-host-remote-dispatch)（worker）

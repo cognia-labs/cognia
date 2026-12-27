@@ -276,6 +276,7 @@
     "0277-the-host-runs-long-lived-processes-for-plugins",
     "0278-bots-and-squads-decide-among-themselves-and-the-host-arbitrates",
     "0279-plugins-reach-what-the-user-picked-and-show-what-other-tools-know",
-    "0280-the-terminal-ui-becomes-a-client-before-it-leaves-the-repository"
+    "0280-the-terminal-ui-becomes-a-client-before-it-leaves-the-repository",
+    "0281-the-host-owns-an-environment-and-a-session-picks-one"
   ]
 }

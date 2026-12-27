@@ -5,6 +5,8 @@ description: "A user-provided machine (a VPS, a NAS, a home Mac mini) runs the h
 
 # ADR 0224 — An always-on host is a peer the user brings
 
+**Amended by:** [ADR-0281](./0281-the-host-owns-an-environment-and-a-session-picks-one) (2026-12-27): the Host owns the definitions, devices no longer send their own set, and a project without a default uses no environment.
+
 **Status:** Accepted
 **Date:** 2026-10-10
 **Related:** [ADR-0059](./0059-cloud-deployment-headless-brain) (the headless brain), [ADR-0215](./0215-one-person-one-encrypted-sync-space-many-writable-hosts) (§8 execution leases), [ADR-0136](./0136-cross-device-placement) (placement and timing authority), [ADR-0061](./0061-cross-device-workflow-execution) (capability vocabulary; P5 brain placement), [ADR-0170](./0170-cognia-relay-and-connectivity-center) (relay pairing), [ADR-0175](./0175-the-rpc-face-has-one-grammar-one-error-and-one-version) (one version), [ADR-0182](./0182-a-project-names-the-image-it-runs-in) / [ADR-0221](./0221-a-remote-sandbox-is-a-provider-behind-the-same-seam) (sandboxes), [ADR-0174](./0174-the-bot-control-plane) (bots), [ADR-0090](./0090-unified-agent-execution-and-gateway-compatibility) (headless permission), [ADR-0113](./0113-agent-team-multi-host-remote-dispatch) (workers)

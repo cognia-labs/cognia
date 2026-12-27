@@ -5,6 +5,8 @@ description: "Uses `.cognia/workspace.json` as a repository source for setup scr
 
 # ADR 0147 — The repository declares its own workspace
 
+**Amended by:** [ADR-0281](./0281-the-host-owns-an-environment-and-a-session-picks-one) (2026-12-27): every entry point runs the same merged configuration, and the executing Host decides the network and sandbox of a setup.
+
 **Status:** Accepted
 **Date:** 2026-08-25
 **Related:** [ADR-0144](./0144-workspace-as-the-unit-of-work), [ADR-0111](./0111-managed-workspace-registry), [ADR-0090](./0090-unified-agent-execution)

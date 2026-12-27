@@ -5,6 +5,8 @@ description: "Kubernetes 与 E2B 沙箱按需创建，作为桌面端和常驻 h
 
 # ADR 0221 — 远程沙箱是同一接缝后的一个 provider
 
+**修订：** [ADR-0281](./0281-the-host-owns-an-environment-and-a-session-picks-one)（2026-12-27）：在哪里运行只由 target 决定。
+
 **状态：** 已接受
 **日期：** 2026-10-10
 **相关：** [ADR-0182](./0182-a-project-names-the-image-it-runs-in)（spec、准入与故障规则）、[ADR-0183](./0183-the-agent-is-brought-to-the-image)（bundle 与 `cognia-sandboxd`）、[ADR-0059](./0059-cloud-deployment-headless-brain)（headless host）、[ADR-0176](./0176-every-clone-shares-one-object-cache)（host 侧仓库供给）

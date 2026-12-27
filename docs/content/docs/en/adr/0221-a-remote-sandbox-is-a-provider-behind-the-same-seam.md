@@ -5,6 +5,8 @@ description: "Kubernetes and E2B sandboxes are created on demand as dispatch tar
 
 # ADR 0221 — A remote sandbox is a provider behind the same seam
 
+**Amended by:** [ADR-0281](./0281-the-host-owns-an-environment-and-a-session-picks-one) (2026-12-27): the target is the only setting for where work runs.
+
 **Status:** Accepted
 **Date:** 2026-10-10
 **Related:** [ADR-0182](./0182-a-project-names-the-image-it-runs-in) (the spec, admission and the fault rule), [ADR-0183](./0183-the-agent-is-brought-to-the-image) (the bundle and `cognia-sandboxd`), [ADR-0059](./0059-cloud-deployment-headless-brain) (the headless host), [ADR-0176](./0176-every-clone-shares-one-object-cache) (Host-side repository supply)

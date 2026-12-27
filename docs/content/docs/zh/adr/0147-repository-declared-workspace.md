@@ -5,6 +5,8 @@ description: "用 `.cognia/workspace.json` 声明随仓库分发的初始化脚�
 
 # ADR 0147 — 仓库自己声明工作区
 
+**修订：** [ADR-0281](./0281-the-host-owns-an-environment-and-a-session-picks-one)（2026-12-27）：各入口运行同一份合并后的配置，初始化能否联网、是否进沙箱由执行主机决定。
+
 **状态：** 已接受**日期：** 2026-08-25 **相关：** [ADR-0144](./0144-workspace-as-the-unit-of-work)、[ADR-0111](./0111-managed-workspace-registry)、[ADR-0090](./0090-unified-agent-execution)
 
 ## 背景

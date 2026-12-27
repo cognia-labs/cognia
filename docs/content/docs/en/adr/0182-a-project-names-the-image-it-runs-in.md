@@ -5,6 +5,8 @@ description: "Projects choose the image used for cloud and container execution. 
 
 # ADR 0182 — A project names the image it runs in
 
+**Amended by:** [ADR-0281](./0281-the-host-owns-an-environment-and-a-session-picks-one) (2026-12-27): `localContainer` and `hostProcess` are replaced by one setting for where work runs, and a repository may offer several Dev Containers.
+
 **Status:** Accepted — Step ① implemented (desktop local containers dormant); Steps ②–④ planned
 **Date:** 2026-09-15
 **Related:** [ADR-0059](./0059-cloud-deployment-headless-brain) (the T2/T3 execution plane this replaces the image choice of), [ADR-0085](./0085-cloud-shared-browser) (the persistent WorkspaceRuntime), [ADR-0147](./0147-repository-declared-workspace) (the repository file and its approval gate this extends), [ADR-0149](./0149-a-person-is-not-a-device) (the roles that approve on a shared Host), [ADR-0183](./0183-the-agent-is-brought-to-the-image) (how agent CLIs reach an arbitrary image)
