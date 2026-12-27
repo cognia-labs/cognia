@@ -12,6 +12,7 @@
     "library-plugins",
     "native-anthropic-tools",
     "network-credentials",
+    "persistent-processes",
     "pet",
     "pi-packages",
     "python-environments",

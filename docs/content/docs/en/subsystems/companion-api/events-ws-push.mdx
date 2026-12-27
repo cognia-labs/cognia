@@ -42,7 +42,8 @@ channel. If connection setup fails after the ticket is consumed, request a new t
 The event bus stores monotonically sequenced frames in a bounded ring and also broadcasts new frames
 to live subscribers. A reconnect supplies its last observed sequence. When that cursor is too old,
 the server sends `resync_required`; the client must refresh authoritative state through RPC before
-resuming incremental processing.
+resuming incremental processing. Each start of a Host numbers its frames above every earlier start,
+so a cursor from before a restart is too old as well and never passes for a current one.
 
 `subscribe` lists the optional channels a client wants besides the defaults, separated by commas. It
 applies from the first replayed frame. A `subscribe` frame does the same for the rest of the

@@ -548,6 +548,6 @@ flowchart LR
 ### 依据
 
 - 界面与授权边界：[ADR-0143](../content/docs/en/adr/0143-device-console.md)、[ADR-0153](../content/docs/en/adr/0153-the-host-obtains-the-confirmation.md)、[ADR-0245](../content/docs/en/adr/0245-a-paired-device-is-granted-workspaces-not-a-host.md)
-- 插件边界：[ADR-0155](../content/docs/en/adr/0155-plugins-reach-the-host-through-one-door.md)、[ADR-0246](../content/docs/en/adr/0246-a-business-plugin-reaches-a-service-through-a-granted-connection.md)、ADR-0277
+- 插件边界：[ADR-0155](../content/docs/en/adr/0155-plugins-reach-the-host-through-one-door.md)、[ADR-0246](../content/docs/en/adr/0246-a-business-plugin-reaches-a-service-through-a-granted-connection.md)、[ADR-0277](../content/docs/en/adr/0277-the-host-runs-long-lived-processes-for-plugins.md)
 - 发布步骤：[WORKFLOW](../development/WORKFLOW.md#external-repositories-and-releases)
 - 上游：[Orca CLI](https://orca.dev/docs/cli/reference)、[T3 Code 外部客户端](https://t3.codes/docs/outside-agents)

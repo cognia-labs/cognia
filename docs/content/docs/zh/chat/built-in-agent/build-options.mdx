@@ -97,9 +97,8 @@ flowchart TB
 | 2 | 技能解析 | `skillIds ∪ ephemeral − disabled`，去重；`recordSkillUsage` | `:350` |
 | 3 | agent mode | `activeMode` + `buildAgentModeSessionUpdate` | `:377` |
 | 4 | IM 通道覆盖 | 一次性 `readForResolution(conversationKey)` → `imOverrideRow`（`:991` 复用） | `:396` |
-| 5 | model | IM > session > member > mode > character > appDefault | `:422` |
-| 6 | provider | IM > session > character > appDefault > `"anthropic"` | `:431` |
-| 7 | 别名/路由 | `ProviderRoutingEngine.selectProvider`；盖上 `aliasResolution`/`routingDecision` | `:444` |
+| 5–6 | 模型与服务商，成对决定 | IM > session > member > mode > character > Auto 或 appDefault（`resolveEffectiveBuiltInModelSelection`） | `:422` |
+| 7 | 别名/路由 | `ProviderRoutingEngine.planRoute`；盖上 `aliasResolution`/`routingDecision` | `:444` |
 | 8 | 凭据提交 | `opts.model` / `opts.provider` / `opts.providerCredentials` | `:490` |
 
 ### 系统提示词

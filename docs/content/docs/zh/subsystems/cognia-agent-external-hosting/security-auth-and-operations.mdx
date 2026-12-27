@@ -84,6 +84,8 @@ pnpm cli:external-host:build
 
 CLI 按 defaults → user config → credentials → project config → environment → flags 加载。secret 通常存放在权限为 `0600` 的 `~/.cognia/credentials.json`。
 
+地址和 key 的组合另有规则：地址取自最高一层写了地址的配置，key 只发往它对应的地址。为该地址存储的 key 优先于 shell 中的 key。项目 config 指定的地址只使用该 config 或 shell 提供的 key，不会用到你自己存储的 key。
+
 ```bash
 # API key
 cognia-agent auth login --provider codex --api-key "$OPENAI_API_KEY"
@@ -103,6 +105,7 @@ spawn 前，已解析 credential 会映射到原生契约：
 | Anthropic `authToken` | `CLAUDE_CODE_OAUTH_TOKEN` |
 | Anthropic `apiKey` | `ANTHROPIC_API_KEY` |
 | Anthropic `baseURL` | `ANTHROPIC_BASE_URL` |
+| 随 Anthropic `apiKey` 同步的 header | `ANTHROPIC_CUSTOM_HEADERS` |
 
 父进程中的普通 `OPENAI_API_KEY` 和 `ANTHROPIC_API_KEY` 也会被允许。对于 Codex，共享 env builder 还可加入用户显式 adopt 的 Cognia active subscription account；冲突时显式 CLI credential 优先。
 

@@ -107,6 +107,17 @@ export const DEFAULT_WORKFLOW_SETTINGS = {
 
 `DEFAULT_RETRY_POLICY` (`packages/plugin-contract/src/types/workflow/visual.ts:640-645`) supplies the same retry shape standalone. `WorkflowCredentialRef` (`packages/plugin-contract/src/types/workflow/visual.ts:364-369`) stores reference identifiers only — secret values never enter a `VisualWorkflow`.
 
+### Step keys
+
+A step that needs a key keeps a reference in `data.credentialRefs[slot]`: `auth` for `io.http` (the scheme is in `params.auth`: `bearer`, `basic`, or `header` with a header name), `apiKey` for `ai.prompt`, `ai.classify`, `ai.extract` and `ai.embed`, the name in `credentialRef` for a field of `action.browser.fillForm`, and the recorded field's name for `action.browser.replayFlow`. The key itself is entered in the step and stored with `lib/credentials/http-credential-store.ts` on the machine that runs the workflow: the OS keyring on the desktop, the service secret store of a headless Host, and the encrypted browser store on the web.
+
+- **One site per key.** The key is saved together with one origin (scheme, host, port). `ctx.resolveSecret` compares it with the address the step names, so a step that goes elsewhere fails before anything is sent. A redirect does not carry the key to another site either (`authenticated-fetch.ts` for HTTP, `siteBoundFetch` in `step-key.ts` for the AI clients, both in `lib/workflow/credentials/`). A browser step checks the page that is open when it types the key.
+- **Nothing else is readable.** A reference to any other secret, such as `keyring:<namespace>:<key>`, is refused, reported as `credentialForeign` in the editor, and blocks publishing. An imported workflow therefore cannot name a secret of another part of the app.
+- **No silent fallback.** A step whose key is missing on this machine fails. `ai.prompt` only answers with stub text when no key is bound at all.
+- **Added after the egress guard.** The PII guard checks the URL, headers and body of an HTTP step as before. The key is added afterwards, and every form of it is masked in the step output and in errors.
+- **Paired clients.** The editor writes to the Host through `workflow_credential_set` and `workflow_credential_delete`, both of which need an interactive approval. `workflow_credential_status` answers which keys exist and their origin. No command returns a key, and the writes do not use the durable outbound queue, which would keep the key in IndexedDB.
+- **Deletion.** Deleting a workflow removes the keys that no other workflow refers to. Clearing all data removes all of them.
+
 The NDV editor-only shapes `NodeIoSource`, `NodeIoOutput`, `NodeIoData`, and `SchemaRow` (`packages/plugin-contract/src/types/workflow/visual.ts:647-706`) describe the inspector's input and output panels and are **not** persisted to any table. See [./ui-runs](./ui-runs) for how they are populated.
 
 ## Run rows and the immutable snapshot

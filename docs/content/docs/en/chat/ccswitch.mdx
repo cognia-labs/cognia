@@ -62,6 +62,8 @@ The existing external-agent writers operate only after explicit selection and co
 
 Active badges use composite references such as `ccswitch:claude:default`. Credential matching trims whitespace and trailing URL slashes, prefers an explicitly stored matching identity, and keeps other app types from being mistaken for the bundled SDK's provider.
 
+A switch lasts until you change the connection it registered: editing the Anthropic provider's key, address, headers or account, or activating an Anthropic account, ends it.
+
 ## Verification scope
 
 Focused Jest and Rust tests cover schema rejection, all eleven app formats, read-only database access, composite identities, import payloads, watcher ownership, and failed activation. An isolated snapshot of local records can be checked without modifying the external database.

@@ -76,14 +76,15 @@ description: "Router + Fusion 以可选子系统接入 cognia-next 的 router_fu
 - **封装路由**：`resolveSendOptions` 最后才封装路由，针对这次发送实际使用的 provider、模型和凭据。它写入 `SendOptions.ledger` 和 `routerFusion`，并删除 `fallbackModel`。只有聊天控制器会主动开启（`dispatch.routerFusionSurface === "chat"`，仅桌面端），远程会话和 host-state 的发送都不会带标记。
   - 控制器在构建发送参数之前就判断是否走 host-state（`hostStateSendEligible`，`hooks/chat/host-state-send-eligibility.ts`），并传入 `routerFusionHostState`，因此 `resolveSendOptions` 对这类轮次既不选择 fusion，也不封装。
   - 已经封装的轮次一律在本机派发，绝不交给 host，这样它的运行才会被创建。
+  - 对话比这一轮可用的所有窗口都长时仍然会路由，因为运行时会压缩它；估算时按其中窗口最大的模型在留出回答后能容纳的长度计算。
 - **创建运行**：`prepareRouterFusionSend` 在派发前一刻创建运行，同时取得 fusion 会话锁和租户预留。租户预留从现有 `costBudget` 的剩余额度中扣（D22）。持久化重放或复用的发送，会在同一部署上重新封装为新的运行。
-  - 重新封装（重试、改路由、持久化重放）使用原始轮次的路由输入，且只针对在 Cognia 自身循环上运行的轮次（以派发时的运行时为准）。路由输入放在只存在于渲染进程的 `SendOptions.routerFusionRouting` 中（IPC 之前剥离），通道从不根据 provider 猜测。
+  - 重新封装（重试、改路由、持久化重放）使用原始轮次的路由输入，且只针对在 Cognia 自身循环上运行的轮次（以派发时的运行时为准）。路由输入放在只存在于渲染进程的 `SendOptions.routerFusionRouting` 中（IPC 之前剥离），通道从不根据 provider 猜测。用套餐额度的回合没有凭证，但同样带着路由输入：它的重试和回退会再次通过硬性过滤和受限数据检查，回退到按量计费的密钥时是一个单独入账的运行。
   - 旧版本冻结的发送参数不带路由输入，会以不入账方式发出，并附带提示 `routing_inputs_missing`；这不算熔断故障。
 - **Cognia 自身循环（AI SDK 通道），chat 账本唯一封装的通道**：
   - `perLegCap = 1`，`maxRetries: 0`；
   - 每一段之前，sidecar 发出 `call_reserve_request`，等待渲染进程的 `claude_call_reserve_decision`（30 秒后视为绕过）；
   - 每一段之后，上报 `call_attempt_result`，带上 provider 原样上报的用量和该用量的口径。
-- **Claude Code 与套餐额度不封装**：Claude Code 回合保留自己的重试和备用模型；用订阅登录（`CLAUDE_CODE_OAUTH_TOKEN`、`CODEX_ACCESS_TOKEN`）的回合由套餐限额约束，所以 `sealChatRoute` 对它返回 `unledgered`。原先为 Claude Agent SDK 回合入账的 envelope 模式（D34：不重试、不设备用模型、按消息估算、PreToolUse 预算检查）已在 2026-12-07 修订中删除。级联与评审团仍通过引擎角色后端在 Claude Code 上运行。
+- **Claude Code 与套餐额度不封装**：Claude Code 回合保留自己的重试和备用模型；凭据属于套餐的回合（`providerCredentials.plan`：ChatGPT 登录，或声明按订阅计费的提供商）由套餐限额约束，所以 `sealChatRoute` 对它返回 `unledgered`，但会先确认受限数据可以发给这家提供商。判断依据是请求所带的凭据，而不是环境里登录了哪些账户：Cognia 自己的循环用不了 Claude 登录，即使已登录也会发送保存的 Anthropic 密钥，这样的回合照常封装。原先为 Claude Agent SDK 回合入账的 envelope 模式（D34：不重试、不设备用模型、按消息估算、PreToolUse 预算检查）已在 2026-12-07 修订中删除。级联与评审团仍通过引擎角色后端在 Claude Code 上运行。
 - **结束运行**：运行在轮次的 `result` 时结束，而不是 `session_ended`，因为 goal、loop、steer 的续接会先开始下一个运行。没有产出 result 的轮次由 `session_ended` 结束，`sidecar_exited` 则结束所有已登记的轮次。AI SDK 通道即使最后一段失败也会发出成功的 `result`，所以最后一段失败时，运行会降为失败（`CALL_FAILED`）。
 - **改路由（D5）**：跨 provider 的重试是一个新的、入账的运行，每个轮次最多 2 次（`MAX_LEDGERED_REROUTES`），而且只能在任何可见内容提交之前。入账轮次关闭内容策略回退链。
 - **预算闸门（D35）**：带标记的发送跳过旧的 `enforceCostBudget`；如果发送最终走了绕过路径，会再检查一次。回退为不入账的持久化重放同样会重新检查，超限时以 `cost_budget_exceeded` 失败（`lib/work-submission/stored-chat-dispatch.ts`）。
@@ -106,6 +107,7 @@ description: "Router + Fusion 以可选子系统接入 cognia-next 的 router_fu
   - `gate/utility-ledger.ts` 包装 `LlmClient`，让每次后台调用都成为一个不绑定会话的运行，包括会话标题、记忆、`/goal` 评判和工作流 `ai.prompt` 节点。
   - 包装后的客户端强制 `maxRetries: 0`，重试会是一次新的、可见的预留，而不是隐藏的第二笔账单。
   - 工具类调用归 `utilityLedger`，工作流节点归 `agentsWorkflows`。
+  - 账本不判断工具类调用的提供商是否就绪：提供商由功能自己选定，密钥也在它手里，而正在测试的密钥还不在任何设置里。功能选定之后才停用或删除的提供商会被拒绝。
   - B5 起，入账范围还包括 `ai.prompt` v1 与 v2（明确指定与路由两种）、`ai.council`、`/council` 斜杠命令、`ai.classify` / `ai.extract`，以及 `ai.ensemble` 的补全通道。
   - 工作流节点、Agent 运行、自动组队、plan 与 goal 节点、team-ops 和调度器重新规划记在 `agentsWorkflows` 上；`/council` 记在 `utilityLedger` 上，来源为 `chat`。
   - 每次路由尝试各自预留，`maxRetries: 0`。被账本拒绝的候选会被跳过；所有候选都被拒绝时抛出该拒绝。

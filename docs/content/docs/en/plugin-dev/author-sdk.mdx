@@ -69,6 +69,36 @@ After approval, scaffold new work with `cognia plugin new ... --json`, or preser
 | `wasm` | `wasmMain` and `wasm.apiVersion` | rejected | Desktop Component Model host |
 | `vscode-extension` | one of `vscodeMain`, themes, grammars, icon themes, snippets, or languages | VS Code contributions only | Declarative-only extensions do not need `vscodeMain`; code extensions do |
 
+### Running on a Host without a screen
+
+`cognia-server` and the CLI run plugins without a page. One package serves both sides: there is no separate type for a plugin with a front and a back.
+
+**Whether it runs there.** `runtimeCompatibility.headless` decides. A manifest that leaves it out inherits: a renderer-style `frontend` plugin from `browser`, a Node, Python or WASM plugin from `tauri`. Declare `headless` explicitly in a new package, and set it to `blocked` when the plugin is of no use without a screen.
+
+**What happens to the screen parts.** The Host skips them, whether or not the manifest mentions `headless`:
+
+| | On a Host without a screen |
+| --- | --- |
+| `extensions`, `views`, `webviews`, `contextPanels`, `messageRenderers`, `toolRenderers`, `modalMounts`, `linkMatchers`, `terminalCompletionProviders`, themes, fonts, wallpapers and other looks | The entry module is not loaded |
+| `ctx.contextPanels.register`, `ctx.quickActions.register`, `ctx.messagePart.registerPartRenderer` and the other registrations and listeners for a screen part | Does nothing and returns a disposer |
+| `ctx.ui.*`, `ctx.modal.*`, `ctx.window.*` and other calls that act on a screen or need an answer | Throws `PluginApiPolicyError` |
+| `ctx.terminal.registerCommandSafetyRule`, `ctx.git.onStatusChange` and others whose absence would go unnoticed | Throws `PluginApiPolicyError` |
+
+**How to split a plugin.** Keep components in their own entry files and name them in the manifest (`views`, `contextPanels`, `messageRenderers`), so the main entry never imports React components. That is enough for most plugins. When the main entry itself needs a page, give the Host its own:
+
+```json title="plugin.json"
+{
+  "main": "dist/index.js",
+  "runtimeCompatibility": {
+    "browser": { "availability": "supported" },
+    "tauri": { "availability": "supported" },
+    "headless": { "availability": "supported", "entrypoint": "dist/host.js" }
+  }
+}
+```
+
+A contribution whose `entry` names `main` then resolves to `dist/host.js` on that Host, so a Bot handler or tool shares state with the `activate()` that ran.
+
 ## UI extension requirements
 
 Query the exact UI point before writing its component. The returned `formFactor` is the host layout contract: `icon` for a square control, `row` for compact actions, `block` for a stacked band, and `panel` for an owned scrolling region. Import UI primitives from `@cognia/plugin-ui`; `cognia plugin build` keeps both it and React external so the plugin uses the host's shared React and theme. Do not import host components or use `react-dom` portals.
@@ -137,7 +167,9 @@ maximum timeout is ten minutes. After exit, unread output is retained for up
 to sixty seconds. Reading or cancelling both streams releases the handle once
 the child exits. Call `dispose()` for early cleanup. `kill()` forcibly stops
 the direct child only. Detached mode and custom signals are unsupported.
-For a program or a local server that the user has to point out, declare an
+For a server or a watcher that has to go on, declare a
+[persistent process](./persistent-processes). For a program or a local server
+that the user has to point out, declare an
 [endpoint](./endpoints-and-discovery).
 
 `PluginContext` is the complete surface the host passes to `activate` and `deactivate`: every namespace is mounted, so call `ctx.agent.registerTool(…)`, not `ctx.agent?.registerTool?.(…)` — optional chaining there only hides a failure. (`ctx.dexie` is the one optional member; it exists when the manifest declares a `dexie` block.) `ctx.config` reads the plugin's current settings on every access. Implementations and `create*API` factories remain host-only.

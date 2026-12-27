@@ -1,6 +1,6 @@
 ---
 title: Usage & Telemetry
-description: The token/cost and connector-telemetry surfaces that round out observability — lib/claude/usage.ts context-window math (1M window for Claude 4.6+), per-turn session usage (Dexie v24), Anthropic quota acquisition via passive headers + an opt-in probe, and the inbox connector telemetry ring-buffer. Three standalone data planes that feed the Subscription Usage tab and the composer context indicator, not the dashboards.
+description: The token/cost and connector-telemetry surfaces that round out observability — lib/usage/context-usage.ts context-window math (1M window for Claude 4.6+), per-turn session usage (Dexie v24), Anthropic quota acquisition via passive headers + an opt-in probe, and the inbox connector telemetry ring-buffer. Three standalone data planes that feed the Subscription Usage tab and the composer context indicator, not the dashboards.
 ---
 
 # Usage & Telemetry
@@ -9,7 +9,7 @@ description: The token/cost and connector-telemetry surfaces that round out obse
 
 <TLDR>
   Three standalone surfaces sit beside the dashboards. **Context-window math** —
-  `lib/claude/usage.ts` is the canonical util sizing the window (1M for Claude 4.6+, 200k otherwise)
+  `lib/usage/context-usage.ts` is the canonical util sizing the window (1M for Claude 4.6+, 128k for a model nobody knows)
   and computing occupancy; the composer `ContextUsageIndicator` and `/context` read it. **Per-turn
   usage** — `lib/db/session-usage.ts` persists one token/cost row per SDK result (Dexie v24);
   `lib/usage/session-analytics.ts` back-fills cost for non-SDK turns and aggregates by model/day/
@@ -22,9 +22,9 @@ description: The token/cost and connector-telemetry surfaces that round out obse
 </TLDR>
 
 <StatGrid>
-  <Stat label="Default window" value="200k" hint="DEFAULT_CONTEXT_WINDOW (usage.ts:25)" />
-  <Stat label="Large window" value="1M" hint="Claude 4.6/4.7/4.8 + [1m] builds (usage.ts:44)" />
-  <Stat label="Auto-compact" value="83.5%" hint="AUTO_COMPACT_FRACTION (usage.ts:32)" />
+  <Stat label="Default window" value="128k" hint="DEFAULT_CONTEXT_WINDOW (context-window.ts)" />
+  <Stat label="Large window" value="1M" hint="Claude 4.6+ and 5 + [1m] builds (context-window.ts)" />
+  <Stat label="Auto-compact" value="83.5%" hint="AUTO_COMPACT_FRACTION (context-usage.ts)" />
   <Stat label="Usage tables" value="3" hint="sessionUsage v24 · subscriptionUsage v20 · pluginSkillUsage v37" />
   <Stat label="Quota sources" value="2" hint="passive headers + opt-in probe" />
   <Stat label="Probe cost" value="~11 tokens" hint="10 in + 1 out per probe (usage-probe.ts)" />
@@ -32,24 +32,25 @@ description: The token/cost and connector-telemetry surfaces that round out obse
 
 ## Context-Window Math (Canonical)
 
-`lib/claude/usage.ts` is the single source of truth for context-window sizing — it owns its own
-model→window table so the composer bundle doesn't pull in the provider catalog. First-match-wins, with
-explicit `[1m]` build markers checked before family defaults:
+A declared window always wins: the provider's row, its live model list or the bundled catalog. A model
+nobody declared one for is judged by its id, from one table that the composer ring, the router, the
+Gateway snapshot and the CLI share, and 128k when the id says nothing. First-match-wins, with explicit
+`[1m]` build markers checked before family defaults. The router uses such a guess only to pick among
+models nobody chose: a pair you name is refused only for a window something declares.
 
-```ts title="lib/claude/usage.ts:44"
+```ts title="packages/provider-types/src/context-window.ts"
 const MODEL_CONTEXT_WINDOWS: Array<{ pattern: RegExp; window: number }> = [
   { pattern: /\[1m\]/i, window: 1_000_000 },
   { pattern: /[-._]1m(\b|$)/i, window: 1_000_000 },
-  { pattern: /claude-opus-4-(6|7|8)/i, window: 1_000_000 },
-  { pattern: /claude-sonnet-4-(6|7|8)/i, window: 1_000_000 },
-  { pattern: /claude-(opus|sonnet|haiku)/i, window: 200_000 },
-  { pattern: /gpt-4o/i, window: 128_000 },
-  { pattern: /gpt-4\.1/i, window: 1_000_000 },
-  { pattern: /gemini-(1\.5|2\.5|3)/i, window: 1_000_000 },
+  { pattern: /claude-opus-4[-.](6|7|8)/i, window: 1_000_000 },
+  { pattern: /claude-sonnet-4[-.](6|7|8)/i, window: 1_000_000 },
+  { pattern: /claude-(opus|sonnet|fable)-5|claude-haiku-5[-.]5/i, window: 1_000_000 },
+  { pattern: /claude(-[\d.]+)*-(opus|sonnet|haiku)/i, window: 200_000 },
+  // …GPT, o-series, Gemini and DeepSeek rows
 ]
 ```
 
-`tokensInWindow(usage)` (`:103`) sums input + output + cacheRead + cacheCreation; `contextLevel`
+`tokensInWindow(usage)` sums input + output + cacheRead + cacheCreation; `contextLevel`
 classifies the fraction (`crit ≥ 0.835`, `warn ≥ 0.6`, else `ok`); `computeContextWindowUsage` ties it
 together for the indicator. `getLatestUsage(messages)` walks tail-forward so a streaming turn doesn't
 reset the read-out.
@@ -199,7 +200,7 @@ for visual consistency.
 
 | Goal | File |
 | --- | --- |
-| Add a model's context window | `MODEL_CONTEXT_WINDOWS` in `lib/claude/usage.ts:44` |
+| Add a model's context window | `MODEL_CONTEXT_WINDOWS` in `packages/provider-types/src/context-window.ts`, and its mirror in `sidecar/src/context/compaction.ts` |
 | Change cache cost multipliers | `CACHE_READ_MULT` / `CACHE_WRITE_MULT` in `lib/usage/session-analytics.ts` |
 | Add a quota metric | `lib/subscription/anthropic/parser.ts` + `usage-analytics.ts` |
 | Add an inbox telemetry kind | `InboxTelemetryKind` + `trackInboxEvent` call sites |

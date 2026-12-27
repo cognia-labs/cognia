@@ -1,6 +1,6 @@
 ---
 title: 用量与遥测
-description: 补全可观测性的 token/成本与连接器遥测面 —— lib/claude/usage.ts 的上下文窗口计算（Claude 4.6+ 为 1M 窗口）、按轮次的会话用量（Dexie v24）、通过被动响应头 + 可选探针获取的 Anthropic 配额，以及 inbox 连接器遥测环形缓冲。这是三个独立的数据面，喂给订阅 Usage 标签页和编辑器上下文指示器，而非喂给仪表盘。
+description: 补全可观测性的 token/成本与连接器遥测面 —— lib/usage/context-usage.ts 的上下文窗口计算（Claude 4.6+ 为 1M 窗口）、按轮次的会话用量（Dexie v24）、通过被动响应头 + 可选探针获取的 Anthropic 配额，以及 inbox 连接器遥测环形缓冲。这是三个独立的数据面，喂给订阅 Usage 标签页和编辑器上下文指示器，而非喂给仪表盘。
 ---
 
 # 用量与遥测
@@ -9,7 +9,7 @@ description: 补全可观测性的 token/成本与连接器遥测面 —— lib/
 
 <TLDR>
   仪表盘之外还有三个独立的数据界面。**上下文窗口计算** ——
-  `lib/claude/usage.ts` 是规范的工具，用于计算窗口大小（Claude 4.6+ 为 1M，其余为 200k）并计算占用率；
+  `lib/usage/context-usage.ts` 是规范的工具，用于计算窗口大小（Claude 4.6+ 为 1M，未知模型为 128k）并计算占用率；
   编辑器的 `ContextUsageIndicator` 和 `/context` 都读取它。**按轮次用量** ——
   `lib/db/session-usage.ts` 为每个 SDK result 持久化一条 token/成本行（Dexie v24）；
   `lib/usage/session-analytics.ts` 为非 SDK 轮次回填成本，并按模型/日期/会话聚合，供订阅 Usage 标签页使用。
@@ -21,9 +21,9 @@ description: 补全可观测性的 token/成本与连接器遥测面 —— lib/
 </TLDR>
 
 <StatGrid>
-  <Stat label="默认窗口" value="200k" hint="DEFAULT_CONTEXT_WINDOW (usage.ts:25)" />
-  <Stat label="大窗口" value="1M" hint="Claude 4.6/4.7/4.8 + [1m] builds (usage.ts:44)" />
-  <Stat label="自动压缩" value="83.5%" hint="AUTO_COMPACT_FRACTION (usage.ts:32)" />
+  <Stat label="默认窗口" value="128k" hint="DEFAULT_CONTEXT_WINDOW (context-window.ts)" />
+  <Stat label="大窗口" value="1M" hint="Claude 4.6+ and 5 + [1m] builds (context-window.ts)" />
+  <Stat label="自动压缩" value="83.5%" hint="AUTO_COMPACT_FRACTION (context-usage.ts)" />
   <Stat label="用量表" value="3" hint="sessionUsage v24 · subscriptionUsage v20 · pluginSkillUsage v37" />
   <Stat label="配额来源" value="2" hint="被动响应头 + 可选探针" />
   <Stat label="探针开销" value="~11 tokens" hint="每次探针 10 入 + 1 出 (usage-probe.ts)" />
@@ -31,22 +31,21 @@ description: 补全可观测性的 token/成本与连接器遥测面 —— lib/
 
 ## 上下文窗口计算（规范）
 
-`lib/claude/usage.ts` 是上下文窗口尺寸计算的唯一真相源 —— 它自带一张 模型→窗口 表，这样编辑器 bundle 就不必拉入 provider 目录。首个匹配优先，并在家族默认值之前先检查显式的 `[1m]` 构建标记：
+声明过的窗口始终优先：供应商设置、实时模型列表或内置目录。没有任何地方声明窗口的模型按其 ID 判断，编辑器用量环、路由、Gateway 快照和 CLI 共用同一张表；ID 看不出来时按 128k 计算。首个匹配优先，并在家族默认值之前先检查显式的 `[1m]` 构建标记。路由只在挑选没有人指定的模型时使用这种猜测：你指定的模型只会因为声明过的窗口太小而被拒绝。
 
-```ts title="lib/claude/usage.ts:44"
+```ts title="packages/provider-types/src/context-window.ts"
 const MODEL_CONTEXT_WINDOWS: Array<{ pattern: RegExp; window: number }> = [
   { pattern: /\[1m\]/i, window: 1_000_000 },
   { pattern: /[-._]1m(\b|$)/i, window: 1_000_000 },
-  { pattern: /claude-opus-4-(6|7|8)/i, window: 1_000_000 },
-  { pattern: /claude-sonnet-4-(6|7|8)/i, window: 1_000_000 },
-  { pattern: /claude-(opus|sonnet|haiku)/i, window: 200_000 },
-  { pattern: /gpt-4o/i, window: 128_000 },
-  { pattern: /gpt-4\.1/i, window: 1_000_000 },
-  { pattern: /gemini-(1\.5|2\.5|3)/i, window: 1_000_000 },
+  { pattern: /claude-opus-4[-.](6|7|8)/i, window: 1_000_000 },
+  { pattern: /claude-sonnet-4[-.](6|7|8)/i, window: 1_000_000 },
+  { pattern: /claude-(opus|sonnet|fable)-5|claude-haiku-5[-.]5/i, window: 1_000_000 },
+  { pattern: /claude(-[\d.]+)*-(opus|sonnet|haiku)/i, window: 200_000 },
+  // …GPT, o-series, Gemini and DeepSeek rows
 ]
 ```
 
-`tokensInWindow(usage)`（`:103`）累加 input + output + cacheRead + cacheCreation；`contextLevel` 对占比进行分级（`crit ≥ 0.835`、`warn ≥ 0.6`，否则为 `ok`）；`computeContextWindowUsage` 将它们串联起来供指示器使用。`getLatestUsage(messages)` 从尾部向前遍历，因此一个正在流式输出的轮次不会重置读数。
+`tokensInWindow(usage)`累加 input + output + cacheRead + cacheCreation；`contextLevel` 对占比进行分级（`crit ≥ 0.835`、`warn ≥ 0.6`，否则为 `ok`）；`computeContextWindowUsage` 将它们串联起来供指示器使用。`getLatestUsage(messages)` 从尾部向前遍历，因此一个正在流式输出的轮次不会重置读数。
 
 `components/chat/context-usage-indicator.tsx` 是唯一的编辑器/工作流环（整合了两个旧的 `<Context>` 块 + 一个已删除的 header `ContextGauge`）。它绘制填充条，并在 `AUTO_COMPACT_FRACTION` 处标出一个自动压缩阈值标记。`components/squads/token-usage-line.tsx` 是 Agent Team 聊天的紧凑入/出/总计读数。
 
@@ -156,7 +155,7 @@ try {
 
 | 目标 | 文件 |
 | --- | --- |
-| 添加某个模型的上下文窗口 | `lib/claude/usage.ts:44` 中的 `MODEL_CONTEXT_WINDOWS` |
+| 添加某个模型的上下文窗口 | `packages/provider-types/src/context-window.ts` 中的 `MODEL_CONTEXT_WINDOWS`，以及 `sidecar/src/context/compaction.ts` 中的副本 |
 | 更改缓存成本系数 | `lib/usage/session-analytics.ts` 中的 `CACHE_READ_MULT` / `CACHE_WRITE_MULT` |
 | 添加一项配额指标 | `lib/subscription/anthropic/parser.ts` + `usage-analytics.ts` |
 | 添加一种 inbox 遥测类型 | `InboxTelemetryKind` + `trackInboxEvent` 调用点 |

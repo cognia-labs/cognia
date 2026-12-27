@@ -10,6 +10,8 @@ description: "执行 Host 为每个物理工作区根目录分配持久端口块
 **修订：** ADR-0111（托管工作区生命周期与策略）
 **相关：** ADR-0031、ADR-0059、ADR-0088、ADR-0144、ADR-0182
 
+> 2026-12-24 由 [ADR-0277](./0277-the-host-runs-long-lived-processes-for-plugins) 修订：对插件的长期进程，`PORT` 是 Host 分配给该进程的端口，不是端口块的第一个端口。`COGNIA_PORT` 和 `COGNIA_PORT_COUNT` 的含义不变。
+
 ## 背景
 
 工作区缺口 W4 指的是端口分配。目录与 Git worktree 隔离并不隔离主机网络：两个开发服务器仍可能同时尝试监听 3000 端口。托管工作区 registry 已经管理执行根目录与生命周期，但桌面会话目录和用户项目 checkout 同样会启动进程，也需要遵循同一套契约。

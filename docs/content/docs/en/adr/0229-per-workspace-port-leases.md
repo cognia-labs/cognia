@@ -10,6 +10,8 @@ description: "The execution Host assigns a durable port block to each physical w
 **Amends:** ADR-0111 (managed workspace lifecycle and policy)
 **Related:** ADR-0031, ADR-0059, ADR-0088, ADR-0144, ADR-0182
 
+> Amended 2026-12-24 by [ADR-0277](./0277-the-host-runs-long-lived-processes-for-plugins): for a persistent process of a plugin, `PORT` is the port the Host assigned to that process, not the first port of the block. `COGNIA_PORT` and `COGNIA_PORT_COUNT` keep their meaning.
+
 ## Context
 
 The W4 workspace gap is port allocation. Isolated directories and Git

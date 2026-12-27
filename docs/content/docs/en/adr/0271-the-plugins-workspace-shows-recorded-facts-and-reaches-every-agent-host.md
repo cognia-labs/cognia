@@ -188,6 +188,7 @@ The update diff and the transfer install read agent packages too.
 - **Registry:** optional. A build names one with `NEXT_PUBLIC_COGNIA_PLUGIN_REGISTRY_URL`; without it, Discover offers neither the registry source nor its rankings, and nothing is requested.
 - **Updates from GitHub:** a plugin installed from a GitHub repository is compared with the version that repository's saved catalogs list, and installs through the same staged transaction as a registry update. GitHub packages are unsigned, so automatic updates offer them and never install them. A plugin no saved catalog lists cannot be checked.
 - **Unreadable sources:** Discover names each GitHub source it could not read and why, and does not show the empty state in that case.
+- **Discover home:** the search on `/discover` covers every category there and the catalogs of the saved sources. It looks only through catalogs this session already holds, because typing must not spend GitHub's hourly request limit. A source not read yet is named with a button that reads it, and a category or source that failed is named with its reason. The registry and Open VSX are searched on the Plugins page only.
 
 ### 11. Module boundaries
 

@@ -1,0 +1,334 @@
+---
+title: Persistent processes
+description: Declare a long-lived local process, such as a dev server, a database or a watcher, and let Cognia start, show and stop it.
+---
+
+# Persistent processes
+
+`ctx.shell.spawn` is for commands that finish: it ends every child after ten
+minutes. A server or a watcher is different. Declare it in
+`persistentProcesses`, and Cognia runs it for you. It finds the program,
+assigns the ports, checks that the process is up, shows its output and its
+page beside the conversation, and stops it.
+
+The plugin never holds the process. Closing a panel, reloading the plugin or
+reloading the window does not end it. A restart or an update of Cognia hands
+it over to the new app, unless [the plugin talks to it](#talk-to-it). Quitting
+Cognia, or disabling or updating the plugin, stops it.
+
+<Callout type="warn">
+  Experimental. The contract can still change. Persistent processes run in the
+  desktop app on macOS and Linux only. Check
+  `ctx.capabilities.persistentProcesses === true` before you offer them.
+</Callout>
+
+## Declare a process
+
+```json
+{
+  "permissions": ["process:persistent"],
+  "persistentProcesses": [
+    {
+      "id": "web",
+      "label": "Dev server",
+      "scope": "workspace",
+      "program": { "kind": "workspace", "relPaths": ["node_modules/.bin/vite"] },
+      "argv": [
+        { "literal": "--host=127.0.0.1" },
+        { "literal": "--strictPort" },
+        { "port": "http", "prefix": "--port=" }
+      ],
+      "ports": [{ "name": "http" }],
+      "ready": { "kind": "http", "port": "http", "path": "/" },
+      "preview": { "port": "http" }
+    }
+  ]
+}
+```
+
+| Field                    | Meaning                                                                                                                                                                                                           |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scope`                  | `workspace` gives every workspace directory its own process. `app` gives one for the whole installation                                                                                                           |
+| `program`                | A name from `requires.binaries` (`requires`), a file in the plugin (`plugin-dir`), the first existing file in the start directory (`workspace`), or a module of the plugin's Python environment (`plugin-python`) |
+| `argv`                   | Text, parameters and port numbers. Use the form of the program that stays in the foreground                                                                                                                       |
+| `parameters`, `keyParam` | A JSON Schema for the values that `argv` uses. Every value of `keyParam` gets a process of its own. The user sees all values, so never pass a secret                                                              |
+| `ports`                  | Up to four. `preferred` is tried first, `fixed` is the only one tried. Without either, Cognia chooses. The child finds its first port in `PORT`                                                                   |
+| `ready`                  | `http`, `listen`, `output` (a regular expression) or `alive`                                                                                                                                                      |
+| `exposure`               | `network` allows the process to listen on other interfaces than loopback. Without it such a process is stopped                                                                                                    |
+| `env`, `passEnv`         | Fixed variables, and names of variables to pass on from Cognia's own environment                                                                                                                                  |
+| `stop`                   | `SIGTERM` or `SIGINT`, and up to ten seconds before the process is killed                                                                                                                                         |
+| `preview`                | The page that the panel shows                                                                                                                                                                                     |
+| `stdin`                  | `open` lets the plugin write to the process, see [Talk to it](#talk-to-it)                                                                                                                                        |
+
+A process with ports is `ready` only when a listener on the port belongs to it
+and the declared check passes. Another program that answers on the same port is
+never mistaken for yours.
+
+### A database for the whole installation
+
+```json
+{
+  "requires": { "binaries": [{ "name": "redis-server", "minVersion": "7.0.0" }] },
+  "persistentProcesses": [
+    {
+      "id": "store",
+      "label": "Data store",
+      "scope": "app",
+      "program": { "kind": "requires", "name": "redis-server" },
+      "argv": [
+        { "literal": "--bind" },
+        { "literal": "127.0.0.1" },
+        { "literal": "--port" },
+        { "port": "data" }
+      ],
+      "ports": [{ "name": "data", "preferred": 6390 }],
+      "ready": { "kind": "listen", "port": "data" },
+      "stop": { "signal": "SIGINT", "timeoutMs": 8000 }
+    }
+  ]
+}
+```
+
+A process with the scope `app` starts in a directory of its own under the
+plugin's data.
+
+### A watcher without a port
+
+```json
+{
+  "id": "types",
+  "label": "Type checker",
+  "scope": "workspace",
+  "program": { "kind": "workspace", "relPaths": ["node_modules/.bin/tsc"] },
+  "argv": [{ "literal": "--watch" }, { "literal": "--noEmit" }],
+  "ready": { "kind": "output", "pattern": "Watching for file changes" }
+}
+```
+
+### One process per value
+
+```json
+{
+  "id": "worker",
+  "label": "Worker",
+  "scope": "workspace",
+  "program": { "kind": "plugin-python", "module": "my_plugin.worker" },
+  "argv": [{ "literal": "--queue" }, { "param": "queue" }],
+  "parameters": {
+    "type": "object",
+    "properties": { "queue": { "type": "string" } },
+    "required": ["queue"]
+  },
+  "keyParam": "queue",
+  "ready": { "kind": "alive", "afterMs": 2000 }
+}
+```
+
+A text value that begins with `-` is refused, so a value never becomes a flag.
+
+## Show it beside the conversation
+
+Add a context panel of the kind `process`. It needs no code and works for every
+plugin type. The panel shows the state, the ports, the page, the output, and
+buttons to start, restart and stop.
+
+```json
+{
+  "permissions": ["process:persistent", "extension:ui", "session:read"],
+  "contextPanels": [
+    {
+      "id": "server",
+      "kind": "process",
+      "process": "web",
+      "resourceKinds": ["session"],
+      "activity": "preview-run",
+      "label": "Dev server",
+      "labelKey": "panel.server"
+    }
+  ]
+}
+```
+
+`startTool` names a tool of the plugin that the Start button calls instead of
+starting the process itself. The call works in the conversation's directory, and
+a tool that declares a `resource` parameter gets the resource on screen. A process with required
+parameters needs one, because only the plugin can choose the values. A panel for
+a `workspace` process can use the resource kinds `session`, `artifact` and
+`canvas-document`.
+
+If the plugin has a React panel of its own, place the same view inside it:
+
+```tsx
+import { PersistentProcessView } from "@cognia/plugin-ui"
+
+export function ServerPanel({ instanceId, active }: { instanceId: string; active: boolean }) {
+  return <PersistentProcessView instanceId={instanceId} active={active} />
+}
+```
+
+## Start it from code
+
+```ts
+import { definePluginTool } from "@cognia/plugin-sdk"
+
+ctx.agent.registerTool(
+  definePluginTool({
+    name: "start_dev_server",
+    definition: {
+      name: "start_dev_server",
+      description: "Start the dev server of this workspace",
+      parametersSchema: { type: "object", properties: {} },
+    },
+    execute: async (_args, context) => {
+      const server = await ctx.persistentProcesses.start("web", {
+        invocationId: context.invocationId,
+      })
+      return { state: server.state, ports: server.ports }
+    },
+  })
+)
+```
+
+Inside a tool call the workspace may be left out: the process starts where the
+call works. Everywhere else pass `workspace: { sessionId }`, a handle from
+`ctx.workspace`, or `workspace: { root }` with the `root` of a process that the
+plugin started before. The project on screen is never used as a guess.
+
+`start` resolves as soon as the process exists, so a tool does not wait for a
+slow first build. `waitUntilReady` waits for a while and returns the process as
+it is then: `ready`, `failed` with a reason, or still `starting`.
+
+```ts
+const server = await ctx.persistentProcesses.waitUntilReady(instanceId, { timeoutMs: 20_000 })
+```
+
+`onChange` follows every change:
+
+```ts
+const stopListening = ctx.persistentProcesses.onChange((process) => {
+  if (process.declarationId !== "web") return
+  if (process.state === "ready") console.log("up on", process.ports.http)
+  if (process.state === "failed") console.log(process.reason, process.detail)
+})
+```
+
+`list`, `get`, `readOutput`, `stop` and `openPreview` complete the API. A second
+`start` with the same options returns the running process. With other options it
+is refused with `running_with_other_options`: stop the process first.
+
+A refusal is a `PersistentProcessError` with a `reason`, for example
+`approval_declined`, `program_not_found`, `sandboxed_session` or
+`port_in_use`. Cognia never restarts a process on its own. When its check fails,
+the process is shown as `unhealthy` and left running.
+
+### From Python
+
+A Python plugin has the same API. A callback cannot cross to its process, so it
+uses `waitUntilReady` instead of `onChange`. The process starts in the workspace
+of the tool call that asks for it.
+
+```python
+import cognia
+
+@cognia.tool
+async def start_dev_server():
+    """Start the dev server of this workspace."""
+    processes = cognia.ctx.persistentProcesses
+    server = await processes.start("web")
+    server = await processes.waitUntilReady(server["instanceId"])
+    return {"state": server["state"], "ports": server["ports"]}
+```
+
+A refusal is a `cognia.HostCallError` whose text begins with the reason, for
+example `approval_declined: …`. A Python tool call may take two minutes. The
+question before a start and the default wait fit into that together. For a
+slower program return early, and ask again in the next call.
+
+## Talk to it
+
+Some programs take commands on standard input and answer on standard output.
+Declare `stdin: "open"`, and pick a check that does not need a first command:
+
+```json
+{
+  "id": "engine",
+  "label": "Analysis engine",
+  "scope": "workspace",
+  "program": { "kind": "plugin-python", "module": "my_plugin.engine" },
+  "argv": [],
+  "ready": { "kind": "output", "pattern": "engine ready" },
+  "stdin": "open"
+}
+```
+
+Write once it is `ready`. Add the line break that the program expects:
+
+```ts
+let offset = 0
+
+async function ask(instanceId: string, command: string): Promise<string> {
+  await ctx.persistentProcesses.write(instanceId, `${command}\n`)
+  let answer = ""
+  while (!answer.includes("\n")) {
+    const page = await ctx.persistentProcesses.readOutput(instanceId, {
+      stream: "stdout",
+      fromOffset: offset,
+      waitMs: 30_000,
+    })
+    answer += page.text
+    offset = page.nextOffset
+    if (page.ended) break
+  }
+  return answer
+}
+```
+
+- `stream: "stdout"` holds standard output alone, so an error message never lands
+  inside an answer. Cognia keeps its last 8 MiB. The panel shows both streams.
+- `waitMs` holds the answer back until there is text, for up to 30 seconds. That
+  is no limit for the program: read again.
+- Offsets begin at 0 with every start. The user can restart a process, so read
+  from 0 again when `startedAt` of the page changes.
+- Writes keep their order, and each takes up to 1 MiB. A write resolves when the
+  process has taken the text. `{ end: true }` closes the input afterwards. A
+  write after that, or to a process that has ended, is refused with
+  `input_closed`.
+- Cognia holds the other end of the pipes, so such a process ends when Cognia
+  restarts, also for an update. It is not handed over.
+- The user reads before the first start that your plugin will send input that is
+  not shown. Say in the plugin's description what it sends.
+
+## Reach its port
+
+The number of the port is not known in advance, so a network rule names the
+process and the port:
+
+```json
+{
+  "permissions": ["process:persistent", "network:fetch"],
+  "networkAccess": {
+    "processes": [{ "process": "web", "port": "http", "methods": ["GET"], "paths": ["/api/*"] }]
+  }
+}
+```
+
+The rule covers `http://127.0.0.1:<port>` while the process runs. It gives no
+access to any other local port.
+
+## What the user sees
+
+- **Before the first start** in a workspace, a dialog shows the full command, the
+  directory, the ports and the names of passed variables. A changed declaration
+  asks again. A process with `exposure: "network"` asks at every start.
+  If the plugin talks to the process, the dialog says so.
+- **While it runs**, the Job Center lists it with its plugin, ports and age.
+- **In the plugin's details** the user withdraws what they allowed.
+
+A plugin runs at most four persistent processes, and Cognia eight in total.
+Conversations that work in a sandbox or on another computer cannot start one.
+
+## Related
+
+- [ADR-0277](../adr/0277-the-host-runs-long-lived-processes-for-plugins)
+- [Context panels](./extension-points-v2)
+- [Process access with `ctx.shell`](./author-sdk)

@@ -1,41 +1,47 @@
 # WORKFLOW.md
 
-The pipeline for turning an idea into committed, gated code in cognia-next.
-
-It **orchestrates** the skills, subagents and gates that exist in this
-repository; it does not restate the rules. The Working rules in
-[`AGENTS.md`](../../AGENTS.md) (research and reuse, no simplifications,
-co-located tests, i18n, language, changesets, dormancy, the shared tree)
-govern every step below. Read AGENTS.md first; this file says _what to run
-when_.
-
-Skills live in `.agents/skills/` (shared by Codex and Claude Code; Claude Code
-sees them through `.claude/skills/`). Invoke them with `/name` in Claude Code
-or `$name` in Codex. The review and analysis subagents are defined in
-`.claude/agents/` and `.codex/agents/`. Everything named below exists in this
-repository; nothing depends on a personal plugin.
-
----
+Follow [AGENTS.md](../../AGENTS.md) throughout. Start with the [task tier](#task-tiers--what-to-skip),
+then read the sections that apply. Invoke shared skills as `$name` in Codex
+or `/name` in Claude Code. Their source lives in `.agents/skills/` and Claude
+uses symlinks in `.claude/skills/`. Keep agent definitions in `.claude/agents/`
+and `.codex/agents/` in sync.
 
 ## The pipeline (canonical, full-feature path)
 
-| #   | Stage               | Enter when…                                     | Reuse (skill / agent / gate)                                                                                                                                                               | Output                                                                         |
-| --- | ------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
-| 0   | Concurrency check   | always: other sessions share the tree           | `concurrent-tree-safety`                                                                                                                                                                   | a safe stage/commit strategy (Working rule 8)                                  |
-| 1   | Understand & reuse  | before any new code                             | [`SUBSYSTEMS.md`](SUBSYSTEMS.md) + the ADR; grep `lib/ components/ hooks/ stores/ src-tauri/ crates/`; the `Explore` and `analyze-*` agents; `context7` / `next-devtools` for library docs | proof that no equivalent exists (Working rule 1)                               |
-| 2   | Frame the problem   | the request names a fix, or the size is unclear | `evidence-driven-dev` (observations vs. guessed cause vs. proposed fix, risks → verification obligations); `map-requirement-flow` for product flows                                        | the real problem, its risks and what must be verified                          |
-| 3   | **Grill**           | a design exists, **before** planning            | `grilling`; the user can run `/grill-me`, or `/grill-with-docs` when the decision deserves an ADR (runs `domain-modeling`); `doubt-driven` (`/doubt`) to cross-examine one decision        | converged decisions; an ADR in `docs/content/docs/{en,zh}/adr/` when warranted |
-| 4   | Plan                | the design survived the grill                   | `cognia-tech-proposal` (light/standard/heavy depth)                                                                                                                                        | a plan in `docs/plans/YYYY-MM-DD-<topic>.md`                                   |
-| 5   | Build (test-first)  | executing the plan                              | the domain skills below; `jest-gotchas` before writing any test                                                                                                                            | code **plus** its co-located test (Working rule 3)                             |
-| 6   | Verify behavior     | code compiles                                   | `run`; `tauri-smoke` / `tauri-agent-debug` (desktop); `cognia-e2e` (Playwright, which shells, mock or real); `agent-browser` or the Playwright MCP for a quick look                        | evidence the flow works, not just that tests pass                              |
-| 7   | Review & preflight  | before claiming "done"                          | `preflight` (dispatches the six auditors the diff triggers); `/code-review`; `codex-agent` for an independent second review                                                                | one severity-ranked findings list; blockers fixed                              |
-| 8   | Deterministic gates | findings fixed                                  | the gate commands below                                                                                                                                                                    | gate output pasted **verbatim** (no "should pass")                             |
-| 9   | Finish              | gates green                                     | changeset when user-facing (Working rule 6); commit with `concurrent-tree-safety`'s procedure; update `SUBSYSTEMS.md`, the ADR status and the plan's status line in the same change        | a Conventional Commit containing only your paths; never `--no-verify`          |
+| #   | Stage       | Action                                                                                                                                        |
+| --- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0   | Concurrency | Identify owned paths with `concurrent-tree-safety`.                                                                                           |
+| 1   | Reuse       | Search [SUBSYSTEMS.md](SUBSYSTEMS.md), the relevant ADR and live code (Working rule 1).                                                       |
+| 2   | Frame       | Use `evidence-driven-dev` to distinguish observations, hypotheses and verification obligations. For product flows use `map-requirement-flow`. |
+| 3   | Design      | Resolve design decisions through the [grill gate](#the-grill-gate-stage-3). Stress-test a contested decision with `doubt-driven`.             |
+| 4   | Plan        | Use `cognia-tech-proposal` for reviewable designs. Update an existing plan for the same decision.                                             |
+| 5   | Build       | Reproduce first, then implement with co-located tests. See [domain skills](#tooling-to-reach-for).                                            |
+| 6   | Verify      | Exercise the changed path. Use `cognia-e2e`, `tauri-smoke`, `tauri-agent-debug` or `agent-browser` as appropriate.                            |
+| 7   | Review      | Run `preflight` for owned changes and resolve substantiated findings.                                                                         |
+| 8   | Gates       | Run the [applicable checks](#gates-stage-8) after fixes.                                                                                      |
+| 9   | Finish      | Update affected owners, ADR and delivery status. Include changesets under Working rule 6. Commit only owned paths under rule 8.               |
 
-When the evidence ledger matters (data, sync, auth, wire protocols, the three
-shells, anything hard to undo), `evidence-driven-dev` keeps it under
-`docs/evidence/` from stage 2 through stage 9, including residual risk and the
-real outcome.
+## Keep context focused
+
+Start at the symbol and caller. Use scoped `rg` for literals and table rows.
+Expand to plans, research, reports and evidence for a relevant decision or
+unresolved obligation. Confirm current behavior against the implementation.
+Ask reviewers for locations, evidence and open questions. Keep raw traces in
+`.cache/` and summarize the reproducible result in the owning record.
+
+- [no-comments](../../.agents/skills/no-comments/SKILL.md) checks changed
+  comments, including removals. Use the read-only `comment-reviewer` for an
+  independent pass on disputed constraints.
+- [no-prose](../../.agents/skills/no-prose/SKILL.md) checks changed instructions
+  against their owners. Turn repeated, enforceable corrections into checks with
+  actionable failures. Keep each judgment call where it affects a decision.
+
+For Quick work keep the plan and results in chat unless a deliverable is
+requested. Standard and Deep work use one active `evidence-driven-dev` ledger
+per problem. Link to the design from the ledger and cite verification IDs
+from the plan. Close only after checking outcomes and residuals. For a blocked
+check, retain its status, owner and next action. Never bulk-close historical
+records or infer acceptance from age.
 
 ---
 
@@ -72,7 +78,7 @@ in [Claude project settings](../../.claude/settings.json).
 - [improve-ui](../../.agents/skills/improve-ui/SKILL.md) checks one product
   surface against its governing design decisions and rendered evidence.
 
-Maintain these six skills in `.agents/skills/<name>/` with their upstream
+Maintain adapted skills in `.agents/skills/<name>/` with their upstream
 revision and license in `UPSTREAM_LICENSE`. Link `.claude/skills/<name>` to
 `../../.agents/skills/<name>`. Keep development-only additions out of
 `skills/built-in/` and the product marketplace's `skills-lock.json`.
@@ -97,10 +103,10 @@ Not every change earns the full 0–9. Pick the lightest lane that fits:
 - **Plugin**: `cognia-plugin-authoring`. First-party plugin sources change in
   cognia-plugins, not in this repository's `plugins/` copy (AGENTS.md).
 - **Performance**: `optimize-cognia-performance`.
+- **Agent instructions, skills or contributor workflows**: use the [focused review](#keep-context-focused)
+  and stage 8. Check actual discovery and exercise changed tooling.
 - **Full feature / new subsystem / architecture decision**: run all of 0–9,
   and reach for `/grill-with-docs` at stage 3 so the decision gets an ADR.
-
-When unsure, over-run rather than under-run: a clean "nothing to do" is cheap.
 
 ---
 
@@ -118,8 +124,8 @@ unexamined assumptions become rework.
 - **Map the output to this repository**:
   - ADRs go in `docs/content/docs/en/adr/` with a Chinese twin in
     `docs/content/docs/zh/adr/`, numbered max + 1 (`ls` the directory).
-  - The design and plan go in `docs/plans/`; the glossary folds into the ADR
-    or plan rather than a new top-level document.
+  - Keep design, delivery steps and glossary together in the owning plan under
+    `docs/plans/` or the ADR. Link shared material from other records.
   - A new subsystem or ADR gets its row in `SUBSYSTEMS.md`.
 - **Fold the Working rules into the interview** as design questions: what
   existing code does this reuse, where do the co-located tests go, which en and
@@ -141,11 +147,9 @@ Q&A), `codex-web-search` (current external facts), `find-skills`.
 (visual workflows); `cognia-plugin-authoring` (plugins); `jest-gotchas`
 (tests); `cognia-e2e` (E2E design).
 
-**Reviewers for stage 7**: `preflight` dispatches `test-gap-auditor`,
-`i18n-reviewer`, `static-export-auditor`, `tauri-rust-reviewer`,
-`pii-gate-auditor` and `wiring-auditor` by what the diff touches.
-`/code-review` hunts correctness bugs, `doubt-driven` attacks one decision,
-`codex-agent` gets a second model's review.
+**Reviewers for stage 7** are selected by [preflight](../../.agents/skills/preflight/SKILL.md)
+from the actual diff. Use the host's available review tools for an independent
+correctness check when applicable.
 
 **Cross-cutting reuse**: the hooks at the end of `SUBSYSTEMS.md` (PII gate,
 send options, capability grants, agent variants, quiet hours, typed topics,
@@ -155,8 +159,8 @@ node-only modules) and the module rules in [`MODULES.md`](MODULES.md).
 
 ## Gates (stage 8)
 
-Audits don't replace the real gates. Run what your change touches and paste
-the output verbatim:
+Run checks for each affected surface. Report actual results and quote relevant
+errors. Do not paste full logs by default.
 
 ```bash
 pnpm test -- <changed test files>          # narrow first; `pnpm test:changed` for everything your diff affects
@@ -166,11 +170,19 @@ pnpm audit:colocated-tests                 # any new or edited source under comp
 pnpm lint:i18n && pnpm i18n:build:check && pnpm i18n:sort:check   # .tsx or i18n/messages changed
 pnpm audit:modules                         # a manifest, a top-level directory or a cross-module import changed
 pnpm lint:static-export                    # routes, server-ish dependencies or Node built-ins changed
-pnpm lint:claude-md                        # AGENTS.md, CLAUDE.md, SUBSYSTEMS.md, agents or skills changed
+pnpm lint:claude-md                        # instructions, workflow, agents or shared skills
+node --test scripts/gates/check-claude-md.test.mjs  # instruction gate changes
+node --test .agents/skills/evidence-driven-dev/scripts/ledger.test.mjs  # ledger changes
+pnpm audit:public-entry                    # public routes or root layout
+pnpm build:packages                        # types-shim extractions (child tsconfig paths replace root paths)
+pnpm audit:slots                           # plugin slot manifest
+pnpm audit:rust-architecture               # Rust layers or app shell
+pnpm audit:sidecar-architecture            # sidecar layers or public surface
 pnpm sidecar:test && pnpm sidecar:typecheck   # sidecar/ changed
 cargo test -p <crate>                      # Rust changed (add --features tauri-host if the crate has it;
                                            # `--manifest-path src-tauri/Cargo.toml` for the app)
 pnpm docs:build                            # docs/ changed
+pnpm --filter docs typecheck                # Fumadocs collection and docs types
 pnpm test:coverage                         # opt-in: only when the user explicitly asks for a coverage check
 ```
 
@@ -181,6 +193,76 @@ on every change.
 Gate on **no new failures in the files you touched**. A failure in a file
 another session owns is pre-existing (Working rule 8): report it and move on.
 The `lint-staged` hook blocks a commit only when a staged file has errors.
+
+---
+
+## Implementation notes
+
+### App, UI and packages
+
+- The root layout supplies the document, fonts and boot scripts. Application routes
+  live in `app/(app)/`. Public routes use `PublicFrame`. The app frame supplies
+  platform chrome to `AppRuntime`, which never imports a shell. Reuse its
+  `TooltipProvider`.
+- Follow [DESIGN.md](../../DESIGN.md). Import primitives directly from
+  `components/ui/` and `components/ai-elements/`. Check existing components before
+  adding any via shadcn. Use `cn` from `@/lib/utils` and tokens from `app/globals.css`.
+  The next-intl entry is `i18n/request.ts`.
+- `@/*` resolves from the app root and `@cognia/*` from package sources.
+  See `pnpm-workspace.yaml` for members. Import the source-only
+  `@cognia/a2ui-core/<file>` by file. `packages/feishu-protocol/` is also source-only.
+- Check [Jest project routing](../../scripts/test/jest-projects.mjs) for the
+  runner that owns a test. Use `@jest-environment jsdom` for Dexie, localStorage
+  and window stubs in a Node suite.
+  For Playwright against a static export run `pnpm test:e2e:build` then
+  `pnpm test:e2e:static`.
+
+### Desktop, mobile and sidecar
+
+- Start with `pnpm dev` or `pnpm tauri dev`. After `pnpm build`, use
+  `pnpm mobile:sync` for Capacitor or `pnpm tauri:frontend:stage` for Tauri's
+  `src-tauri/resources/frontend-dist/`. Native vectors use sqlite-vec at
+  `<app_data>/cognia/vectors.sqlite`. Web uses cloud storage for vectors.
+- Follow ADR-0196 and `scripts/gates/rust-architecture.json`. Put logic in the
+  lowest owning crate. `src-tauri/src` only assembles the app. Keep command
+  shells and `AppHandle` adapters behind `tauri-host`, enabled by `src-tauri`.
+  For disposable worktrees use `pnpm rust:worktree <checkout> test -p <crate> --lib`
+  from the main checkout. Never aim nested Cargo at its target directory.
+  See [build footprints](CI_CD.md#build-targets-and-local-measurements).
+- Sidecar is a separate Node project with its own lockfile (ADR-0197).
+  Preserve root `.mjs` launcher paths. Add strict, erasable TypeScript in
+  `sidecar/src/<layer>/` with `.ts` relative imports and `import type`.
+  Runtime `link:` dependencies need a `node` export targeting compiled `dist/`.
+
+### External repositories and releases
+
+- Services and wire contracts land in [cognia-services](https://github.com/cognia-labs/cognia-services)
+  before bumping `integrations/cognia-services.json`. Align Cargo, both package
+  manifests and lockfiles with `pnpm cognia-services:check`. Use
+  `pnpm cognia-services:fetch` for suites reading the pinned sources.
+  Only `services/workspace-runtime/` stays here.
+- Release first-party plugins in [cognia-plugins](https://github.com/cognia-labs/cognia-plugins).
+  Use `pnpm cognia-plugins:pin <tag>`, `pnpm cognia-plugins:sync-mirror` and
+  `pnpm cognia-plugins:check`. Changes to plugin SDK, UI, contract sources,
+  `types/plugin`, `app/globals.css` or dependencies in `readAuthoringDependencies`
+  (`scripts/build/plugin-artifact-contract.mjs`) invalidate
+  `lib/plugin/distribution/authoring-kit.json`. Rebuild from a clean checkout.
+  Publishing on the external `authoring-kits` branch and updating its
+  `authoring-kit.lock.json` require release authorization.
+- Extend [browser operations](https://github.com/cognia-labs/cognia-browser-extension)
+  only through named `hello.features` mapped in `operationFeatures` in
+  `packages/companion-client/src/browser-agent-protocol.json`. The Host must
+  refuse unadvertised operations (ADR-0242). Marketing lives in
+  [cognia-website](https://github.com/cognia-labs/cognia-website).
+- `pnpm release:version` updates the root version, changelog and app artifacts
+  via `version:sync`. Only the root uses Changesets.
+
+### Documentation site
+
+Use [subsystem-docs](../../.agents/skills/subsystem-docs/SKILL.md) for bilingual
+content, sidebar and MDX prerender pitfalls. Docs use their own `@/*` alias, `@/lib/source`
+and `fumadocs-ui/provider/next`. Regenerate `docs/.source/` through docs tooling.
+Preview `docs/out/` with `pnpm docs:start` after building. See [docs/README.md](../README.md).
 
 ---
 

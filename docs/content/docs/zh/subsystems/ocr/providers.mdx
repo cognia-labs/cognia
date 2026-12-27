@@ -92,15 +92,15 @@ flowchart TD
   EX["extract() → callProvider<br/>index.ts:130"] --> CR["deps.credentialsResolver<br/>(provider.id, provider.credentialKeys)"]
   CR --> SEC[OcrCredentials.secrets]
   SEC --> CLOUD["cloud provider<br/>requireSecret(...)"]
-  CR --> GMK["getMainProviderKey?(providerId)"]
+  CR --> GMK["getMainProviderConnection?(providerId)"]
   GMK --> VISION["llm-vision provider<br/>reusesMainProviderKey: true"]
-  VISION -.->|anthropic-vision| KA[main Anthropic key]
-  VISION -.->|openai-vision| KO[main OpenAI key]
-  VISION -.->|gemini-vision| KG[main Gemini → Google key]
+  VISION -.->|anthropic-vision| KA[main Anthropic connection]
+  VISION -.->|openai-vision| KO[main OpenAI connection]
+  VISION -.->|gemini-vision| KG[main Gemini → Google connection]
   LOCAL["native / wasm / local-http<br/>credentialKeys: []"] -.->|no secret| NONE[no credential lookup]
 ```
 
-`OcrCredentials`（`types.ts:142`）即 `{ secrets, getMainProviderKey? }`。`getMainProviderKey` 这个逃生舱口让 vision provider 得以复用主 provider 系统，而无需索取第二个 API 密钥 ——`gemini-vision` 在解析其密钥时甚至会回退 `gemini → google`。
+`OcrCredentials` 即 `{ secrets, getMainProviderConnection? }`。`getMainProviderConnection` 让 vision provider 复用已为聊天配置好的 provider，无需再填一个 API 密钥。它把密钥与同一处保存的 base URL、请求头一起返回，页面内容只会发往该地址。`gemini-vision` 找不到 `gemini` 时会改用 `google`。
 
 <Callout type="warn" title="尚未组装任何生产环境凭据解析器">
   当前代码树中的每个 `credentialsResolver` 都是返回空 secrets 的桩 `async () => ({ secrets: {} })`

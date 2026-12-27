@@ -147,6 +147,8 @@ The `route` / `sessionId` inside `data` lets the frontend reactively open the co
 
 A workflow push carries ids and no link. `workflowPushTapHref` (`lib/workflow/runs/workflow-push-tap.ts`) picks the page from them: `/workflows?approval=` or `?form=` for a request that waits for an answer, which the page puts first and marks, and the run detail for a run that ended or a step a device runs.
 
+An unattended run's approval opens the page the Host names (`/bots`, `/scheduler`, or `/agent-runs` for a Squad or a background task) with `?approval=`, and the approvals card there puts that approval first (`lib/execution/run-approval-tap.ts`). A decision prompt and a workflow step wake only the devices they are addressed to (`push_targets_for`). A push that asks for a decision must name a source the phone knows (`NOTIFICATION_SOURCES`); any other source is filed under Messages.
+
 Key file: `lib/push/push-notifications.ts`.
 
 ## QR & Barcode

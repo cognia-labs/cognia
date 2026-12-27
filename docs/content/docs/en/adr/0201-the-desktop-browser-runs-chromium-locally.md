@@ -8,6 +8,7 @@ description: "Adds two desktop Chromium backends alongside the embedded webview.
 **Status:** Accepted
 **Amended by:** [ADR-0214](./0214-the-chat-dock-is-a-tabbed-browser-that-remembers-each-task) (localhost defaults to local Chromium; one shared local session whose pages belong to conversations)
 **Date:** 2026-09-29
+**Revised:** 2026-12-24 (a Chromium another tool already downloaded is used before one is downloaded)
 **Related:** [ADR-0055](./0055-agent-browser-loop) (agent browser loop), [ADR-0072](./0072-browser-action-recording), [ADR-0073](./0073-chromium-cookie-import) (cookie import, amended here), [ADR-0085](./0085-cloud-shared-browser) (workspace-runtime browser service, reused here), [ADR-0154](./0154-browser-companion) (unchanged: the companion extension still never drives a page), [ADR-0196](./0196-a-library-crate-links-tauri-only-when-asked) (crate placement)
 
 ## Context
@@ -37,8 +38,8 @@ the user's own Chrome.
 
 | Backend | Engine | Owns | Default for |
 | --- | --- | --- | --- |
-| `embedded` | platform webview (unchanged) | single page, injected JS | the lightweight preview: a page tab switched to it, and every page before Chromium is installed (localhost by default until ADR-0214) |
-| `local-chromium` | workspace-runtime service on loopback, Chromium from Playwright's Chrome-for-Testing build | tabs, downloads, extensions, native input, dialogs, uploads, full snapshot parity with cloud | every page once installed, localhost included since ADR-0214; user choice |
+| `embedded` | platform webview (unchanged) | single page, injected JS | the lightweight preview: a page tab switched to it, and every page while no Chromium is available (localhost by default until ADR-0214) |
+| `local-chromium` | workspace-runtime service on loopback, a full Chrome-for-Testing build: Cognia's own copy, or one another tool downloaded | tabs, downloads, extensions, native input, dialogs, uploads, full snapshot parity with cloud | every page once a Chromium is available, localhost included since ADR-0214; user choice |
 | `user-chrome` | same service, `connectOverCDP` into the user's running Chrome/Edge/Brave | the user's real profile, logins and extensions | explicit user choice |
 | `remote` | ADR-0085 cloud runtime (unchanged) | cloud / mobile / headless | non-desktop hosts |
 
@@ -51,13 +52,14 @@ the user's own Chrome.
   `127.0.0.1` on an ephemeral port, reads its 32+ byte secret from stdin (never
   argv/env), prints `{"type":"ready","address":…}` on stdout, and runs in
   **local mode**: `mode: "local"` enables `session.create` fields the cloud
-  refuses (`kind`, `headless`, `extensionPaths`, `cdpEndpoint`,
+  refuses (`kind`, `headless`, `executablePath`, `extensionPaths`, `cdpEndpoint`,
   `downloadsDir`, `uploadRoots`, `allowFileUrls`).
 - The new crate `crates/cognia-local-browser` (layer `domain`, tauri-free,
   `tauri-host` feature for command shells is not needed: shells live in
   `src-tauri/src/browser/local.rs`) owns: process supervision (bundled Node,
   restart with backoff, kill on app exit), the loopback HTTP client, the
-  Chromium installer (runs the staged `playwright-core` CLI with
+  Chromium lookup (below), the installer for Cognia's own copy (runs the staged
+  `playwright-core` CLI with
   `PLAYWRIGHT_BROWSERS_PATH=<app_data>/browser/chromium`), the extension store,
   and user-Chrome discovery.
 - The renderer never sees the runtime URL or secret. Every call goes through
@@ -73,6 +75,31 @@ the user's own Chrome.
 - Staging: `scripts/build/stage-browser-runtime.mjs` copies the runtime source,
   the shared injected overlay and `playwright-core` into
   `src-tauri/resources/browser-runtime/` in `predev`/`prebuild`.
+
+### Which Chromium runs
+
+`cognia-local-browser::chromium::find()` picks the build and Rust passes it as
+`executablePath` in `browser.session.create`. A path the renderer supplies is
+refused. The lookup reads the disk each time, so a build that another tool
+removed is never offered.
+
+1. Cognia's own copy, if it is the revision the staged `playwright-core` pins.
+2. Otherwise the complete build nearest to the pinned version, at most six major
+   versions away (the newer one on a tie), from the caches of Playwright
+   (`PLAYWRIGHT_BROWSERS_PATH`, then its default), Puppeteer
+   (`PUPPETEER_CACHE_DIR`, then `~/.cache/puppeteer`) and agent-browser
+   (`~/.agent-browser/browsers`).
+3. Otherwise none, and the UI offers the download (about 170 MB).
+
+A shared build is only launched. Cognia never writes to or deletes from another
+tool's cache, the profile and extensions stay Cognia's, and only Cognia's own
+copy can be uninstalled from Settings. Settings names the source and the path,
+and can still download a private copy.
+
+Two kinds of browser are never picked. Headless shells cannot run extensions.
+The user's installed Chrome, Edge and Brave are left to `user-chrome`: branded
+Chrome has ignored `--load-extension` since 137, so Cognia's extensions would
+silently not load.
 
 ### The user's own Chrome
 
@@ -207,7 +234,10 @@ and points at the dedicated tools.
 - Public-site automation, extensions, downloads and tabs work on the desktop
   without a cloud runtime; the embedded webview stays the zero-install default.
 - The desktop ships ~2 MB more (runtime + playwright-core); Chromium
-  (~170 MB) is downloaded only when the user installs it.
+  (~170 MB) is downloaded only when the user installs it, which a computer with
+  a usable Playwright, Puppeteer or agent-browser build does not need.
+- A shared build can change or disappear when its owner updates. The next session
+  then uses another build, or the UI offers the download.
 - Windows App-Bound (v20) data is never decrypted. Users on current Chrome for
   Windows import passwords via CSV or use `user-chrome` for logged-in sessions.
 - Password values exist only in Rust memory, the encrypted secret store, the

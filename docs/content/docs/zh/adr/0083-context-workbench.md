@@ -8,6 +8,8 @@ description: "在不删除旧能力的前提下，把 Project、Canvas、Artifac
 **状态：** Accepted  
 **日期：** 2026-07-18
 
+> 2026-12-24 由 [ADR-0277](./0277-the-host-runs-long-lived-processes-for-plugins) 修订：插件面板新增第五种类型 `process`。它由 Host 绘制，显示插件的一个长期进程的状态、预览和输出。
+
 ## 背景
 
 Project 文件、Canvas 文档、Artifact 与 Workflow 都已有实用的右侧工具，但生命周期、打开逻辑、尺寸、评论和插件行为分别实现，逐渐产生能力漂移：Project 的评论错误打开 Git review，Workflow 评论不可用，Artifact 的选择仅有 AI 提示。统一过程必须保留每项旧能力，并把各旧宿主保留一个小版本，作为独立回滚路径。

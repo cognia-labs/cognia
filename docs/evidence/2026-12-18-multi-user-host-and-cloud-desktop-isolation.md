@@ -3,12 +3,14 @@
 - Status: verifying
 - Lane: deep
 - Created: 2026-12-18
-- Updated: 2026-12-18
+- Updated: 2026-12-22
 - Related: [技术方案](../plans/2026-12-18-multi-user-host-and-cloud-desktop-isolation.md)
 
 ## Original request
 
 > 针对上面审查出来的所有问题，制定完整的修复方案，尤其是多人使用云电脑和常驻 Host 的权限、资源和数据隔离，结合现有架构考虑，确保没有遗漏，完成后再用 subagent 复查一下方案
+
+> 2026-12-21 复查后追加实施要求，修复原清单和租约回归，核对真实运行接线并再次独立复查。
 
 ## Knowledge
 
@@ -17,10 +19,10 @@
 | O1  | 基线审查有 01–14、两项产品选择和一个删除套件缺口                                         | Observed     | 2026-12-18 审查及方案第 2 节源码索引，dev d011ac0a 加工作树                                       | -          |
 | O2  | 协议 v4 工作树 1901 个命令，四组 56、20、11、3 条                                        | Verified     | 2026-12-18 读取 [命令表](../../protocol/companion-commands.json) 按 name 分组，数量会随工作树变化 | -          |
 | O3  | 原审查限定 Rust 3 通过，Chromium 315 通过，Compose 31 通过 1 跳过，Jest 392 通过 15 失败 | Observed     | 2026-12-18 原审查日志，跳过项缺 Caddy，非全量构建                                                 | -          |
-| O4  | 删除测试仍在 fixture 初始化失败                                                          | Verified     | 2026-12-18 定向复跑 15/15 失败，onBeforeRemoteTransportChange 缺失，未到业务断言                  | O3         |
+| O4  | 删除测试在原始基线 fixture 初始化失败                                                    | Verified     | 2026-12-18 定向复跑 15/15 失败，onBeforeRemoteTransportChange 缺失，未到业务断言                  | O3         |
 | G1  | 同组织成员优先，桌面及任务各自独立，按需共享                                             | Agreed       | 用户 2026-12-18 选择                                                                              | -          |
 | G2  | 管理员默认仅管额度、暂停和回收，查看内容另行授权                                         | Agreed       | 用户 2026-12-18 选择                                                                              | -          |
-| C1  | 本次交付是方案与复查，运行时修复和真实验收分开记录                                       | Observed     | 用户要求与方案范围                                                                                | -          |
+| C1  | 初版为方案，后续已进入实施，真实验收分开记录                                             | Observed     | 用户要求与方案范围                                                                                | -          |
 | A1  | 受信平台运维可与组织日常管理员分权，部署支持独立资源监护                                 | Hypothesized | 逐环境验证，条件不成立时不放行共享执行                                                            | -          |
 | Q1  | 具体授权期限、保留期、容量和延迟指标待评审                                               | Open         | 方案第 11 节 Q1–Q3                                                                                | -          |
 
@@ -50,15 +52,19 @@
 
 ## Verification obligations
 
-| ID  | Risk           | Method                      | Independence | Evidence                                                                                                                                                                                                                                                                      | Coverage                         | Status  |
-| --- | -------------- | --------------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- | ------- |
-| V1  | R1             | ID、链接、命令与台账校验    | tool         | 对照审查清单检查 17 项、18 组验收及 9 个责任工作包。107 个本地链接可解析，20 条根脚本和 runtime test 存在，命令分组 90 条一致                                                                                                                                                 | 文档覆盖关系，不验证运行时       | passed  |
-| V2  | R1, R2, R3, R4 | 分领域独立方案复查          | subagent     | 方案第 11 节。授权、云电脑和部署资源三个 subagent 先审阅，修订后均完成第二轮复核                                                                                                                                                                                              | 设计审阅，不证明生产隔离         | passed  |
-| V3  | R4             | 基线删除测试                | tool         | `lib/automation/managed-desktop-result-deletion.test.ts` 修复 transport fixture 并补 A17b（Host 切换 / standing_revoked / 错误 operationId / 崩溃恢复），19/19 通过                                                                                                           | T01 / A17a + A17b 单元回归已闭合 | passed  |
-| V3b | R1–R4          | W0–W8 代码实现与单测/门禁   | tool         | Rust 11 crates (181 passed), Jest 14 suites (243 passed), Node 2 suites (7 passed), `check-multi-user-command-policy` (90/90), `check-deploy-suite`, `i18n:build:check`, `audit:rust-architecture`, `lint:static-export`, ESLint & `tsc --noEmit` (0 errors on touched files) | 仓库内全栈代码、契约与单元门禁   | passed  |
-| V4  | R2             | A05–A08、A15 和跨端权限矩阵 | real-env     | 方案第 9 节（需目标 OIDC / PostgreSQL / 双 Host 环境）                                                                                                                                                                                                                        | 真实撤权与数据隔离               | planned |
-| V5  | R3             | A01–A04、A09–A14、A18       | real-env     | 方案第 9 节（需真实 Docker daemon / K8s / cgroup v2 环境）                                                                                                                                                                                                                    | 真实部署、争用和故障恢复         | planned |
-| V6  | R4             | A08、A12、A16–A18           | real-env     | 方案第 9 节（需真实云桌面供应商账号与账单回执）                                                                                                                                                                                                                               | 真实云资源、清理和计费           | planned |
+| ID  | Risk           | Method                      | Independence | Evidence                                                                                                                                                                                              | Coverage                                           | Status  |
+| --- | -------------- | --------------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- | ------- |
+| V1  | R1             | ID、链接、命令与台账校验    | tool         | 对照审查清单检查 17 项、18 组验收及 9 个责任工作包。107 个本地链接可解析，20 条根脚本和 runtime test 存在，命令分组 90 条一致                                                                         | 文档覆盖关系，不验证运行时                         | passed  |
+| V2  | R1, R2, R3, R4 | 分领域独立方案复查          | subagent     | 方案第 11 节。授权、云电脑和部署资源三个 subagent 先审阅，修订后均完成第二轮复核                                                                                                                      | 设计审阅，不证明生产隔离                           | passed  |
+| V3  | R4             | 基线删除测试                | tool         | `lib/automation/managed-desktop-result-deletion.test.ts` 修复 transport fixture 并补 A17b（Host 切换 / standing_revoked / 错误 operationId / 崩溃恢复），19/19 通过                                   | T01 / A17a + A17b 单元回归已闭合                   | passed  |
+| V7  | R1, R2, R3, R4 | 首轮仓库测试记录            | tool         | 2026-12-18 的单测与静态检查未覆盖真实准入和撤销，后续复查发现 F07 回归                                                                                                                                | 历史基线                                           | passed  |
+| V8  | R2, R3         | 本地 PostgreSQL 16 和 HTTP  | tool         | `crates/cognia-collab-server/tests/postgres_rls.rs` 的 `execution_capacity_and_run_grants_survive_host_reconnect` 实际运行通过。另用非表所有者和两个连接复跑 0033、0034，核对 RLS、五项容量及授权 SQL | 独立数据库、真实路由，未启动两台 Host              | passed  |
+| V9  | R2             | 租约、关闭和重连            | tool         | Cargo 执行 95 项 Host 授权、standing 和租约测试全部通过，含真实计时 40 秒回归。另用独立工具运行 8 项，32 秒时原截止已过，任务仍存活，第四次查询失败后确认撤票                                         | 生产监护代码及真实计时器，权威源和网关回调使用替身 | passed  |
+| V10 | R1, R3, R4     | 应用、部署与资源            | tool         | Jest 6 套 148 项通过。部署 44 项、组织探测 2 项、Docker 代理 51 项通过。独立构建的沙箱池测试通过 308 项，跳过 7 项真机或基准测试。workspace-runtime 306 项通过、16 项跳过。普通目录启动在监听前失败   | 15 项依赖 Chromium，1 项依赖 Linux 独立 ext4 盘    | passed  |
+| V11 | R1, R2, R3, R4 | 多轮独立接线复查            | subagent     | 复查后补监护就绪、排队授权、成员重入、启动证明、挂载检查、租约范围和核销重放。末轮复查确认错盘保护与容器名称接线                                                                                      | 仍受 X3、X4、X5 限制                               | passed  |
+| V4  | R2             | A05–A08、A15 和跨端权限矩阵 | real-env     | 方案第 9 节（需目标 OIDC / PostgreSQL / 双 Host 环境）                                                                                                                                                | 真实撤权与数据隔离                                 | planned |
+| V5  | R3             | A01–A04、A09–A14、A18       | real-env     | 方案第 9 节（需真实 Docker daemon / K8s / cgroup v2 环境）                                                                                                                                            | 真实部署、争用和故障恢复                           | planned |
+| V6  | R4             | A08、A12、A16–A18           | real-env     | 方案第 9 节（需真实云桌面供应商账号与账单回执）                                                                                                                                                       | 真实云资源、清理和计费                             | planned |
 
 ## Decisions
 
@@ -69,15 +75,75 @@
 
 ## Residual risks
 
-| ID  | Residual             | From       | Why still open                                                          | Next action                      | Status |
-| --- | -------------------- | ---------- | ----------------------------------------------------------------------- | -------------------------------- | ------ |
-| X1  | 设计复查及文档一致性 | V1, V2     | 已补权限、生命周期、额度和迁移缺口                                      | 按版本更新覆盖矩阵，保留实施验收 | closed |
-| X2  | 删除回归未受保护     | V3         | W0 修复 transport fixture 并补 A17b（19/19 通过）                       | 留 W7 真机 A17b 联调             | closed |
-| X3  | 目标环境真实隔离验收 | V4, V5, V6 | W0–W8 仓库全栈代码与单测/门禁已完成；本机无运行中 Docker/K8s/真实云账号 | 在目标环境按 P0–P4 复跑 A01–A18  | open   |
+| ID  | Residual             | From        | Why still open                                                                                           | Next action                                | Status |
+| --- | -------------------- | ----------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------ | ------ |
+| X1  | 设计复查及文档一致性 | V1, V2      | 已补权限、生命周期、额度和迁移缺口                                                                       | 按版本更新覆盖矩阵，保留实施验收           | closed |
+| X2  | 删除回归未受保护     | V3          | W0 修复 transport fixture 并补 A17b（19/19 通过）                                                        | 留 W7 真机 A17b 联调                       | closed |
+| X3  | 目标环境真实隔离验收 | V4, V5, V6  | 缺真实 Docker、K8s、组织 OIDC、云电脑和账单                                                              | 在目标环境按 P0–P4 复跑 A01–A18            | open   |
+| X4  | 供应商和编排支持     | V5, V6, V11 | 现有 E2B 个人适配器无法提供组织所需独立盘、冻结与最终账单，Kubernetes 没有合格的原生执行池               | 保持关闭，接入具备所需能力的后端再认证     | open   |
+| X5  | 存储、重入及故障恢复 | V8, V9, V11 | 每代磁盘需预置。仅有工作区的旧成员重入须先在原 Host 绑定新代际。派发结果不明或缺少物理删除证明时保留占用 | 检查物理资源、核销待处理项，验证重入及回收 | open   |
 
 ## Outcome
 
 | ID  | Signal                           | How / when measured | Result                                | Status  |
 | --- | -------------------------------- | ------------------- | ------------------------------------- | ------- |
 | M1  | 原审查全部映射，方案经过独立复查 | 定稿时检查 V1、V2   | 17 项全部映射，三组复核确认意见已纳入 | met     |
-| M2  | 真实使用符合 G1、G2              | 发布前检查 V3–V6    | 尚未实施                              | pending |
+| M2  | 真实使用符合 G1、G2              | 发布前检查 V4–V11   | 运行链路已修改，尚未通过真实全栈验收  | pending |
+
+## 2026-12-22 修复复查
+
+以下是原问题及新增租约回归的代码状态。发布仍以 V4–V6 为准。
+
+| 编号 | 运行链路和验证边界                                                                                                                                                                                                                                                |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F01  | `cognia-server/src/main.rs` 在访问数据前取得启动锁并核对部署模式。组织模板默认禁执行。                                                                                                                                                                            |
+| F02  | `tenant_lease.rs` 对数据、工作、项目及私有卷核对部署、密钥、物理卷标识与代次。旧卷需核实，禁止用删除标记恢复。                                                                                                                                                    |
+| F03  | Compose 使用专属 Unix socket 和 peer UID。代理核对部署和分区挂载，子进程仅能看到所需目录。仍需 Linux 同 UID 反例实测。                                                                                                                                            |
+| F04  | 启动校验配额配置，Compose 用非默认值渲染，执行器检查实际请求资源。                                                                                                                                                                                                |
+| F05  | person brain 启动使用 Linux Bubblewrap、受限命名空间、独立 cgroup、专用数据盘和回环中继。缺任一必要条件则拒绝启动。                                                                                                                                               |
+| F06  | 入口和提交点查最新 standing，必须已有撤权执行器、首次同步和持续监护。PG 事务消费一次性许可，主机在实际启动前复核。                                                                                                                                                |
+| F07  | 每 10 秒查询，刷新基于查询开始时间。独立监护不等待磁盘扫描。正常退出仅撤匹配运行，成员撤权另计。断流冻结新增，失联、超时或撤销收回票据。未实测宿主进程卡死。                                                                                                      |
+| F08  | 对成员分区绑定组织、用户、主机、成员代次及数据代次。离组或暂停撤旧授权并隔离旧代次，清退按代次复核实际挂载和预配的文件系统 ID。缺盘、错盘和超限时保留待清退状态。恢复旧数据须独立授权。                                                                           |
+| F09  | 组织 Docker 探测与实际执行使用非 root、只读根、无额外能力、禁网和受限临时盘。对复用同一个 agent ID 的两次运行，容器名称和临时目录均按组织、项目、发起人及运行 ID 区分。                                                                                           |
+| F10  | Linux 校验真实挂载、独立设备、受保护的 `disks.json` 中的部署和路径绑定、文件系统容量及 inode。预配方必须为克隆盘分配不同的 ID。组织运行只允许每次启动新容器，持久化仅保留在已核验的数据盘。浏览器进程在监听前核对盘归属。硬配额依赖预置专盘，不能仅配置环境变量。 |
+| F11  | 同一协作数据库为自托管执行串行预留组织与成员并发、CPU、内存、PID、存储和 inode。释放早于提交时留取消记录。确认清除后持久化核销并重试。结果不明时保持占用。尚无云厂商账单闭环。                                                                                    |
+| F12  | 本地 CUA 创建、缓存命中及恢复前重新检查实际容器身份、网络、端口和资源，保持个人专用。                                                                                                                                                                             |
+| F13  | 控制面与执行面分 namespace、RBAC、存储、配额及网络。模板渲染通过。未提供可上线的原生多租户执行池。                                                                                                                                                                |
+| F14  | 操作前按能力、部署、代次和策略读取新鲜证明。容器提交前后核对具体镜像及 bundle。个人执行、项目执行、成员桌面及协助不能互相替代。                                                                                                                                   |
+| S01  | 设备控制在生命周期锁内重验归属、工作区和授权。项目运行支持显式共享状态和停止，禁止代发输入。个人 brain 运行不可签发该授权。公开 API 支持发放、确认、撤销，尚无完整的图形操作流程。                                                                                |
+| S02  | 管理员默认无内容查看权。成员设置页、Host RPC、分配、打开、协助和回收路径核对代次和证明。未合格供应商不能领取或复用个人桌面。                                                                                                                                      |
+| T01  | 删除回归包含在 V10，覆盖错误回执、撤权、切换 Host 和恢复。供应商实机删除及核账仍待 V6。                                                                                                                                                                           |
+
+### 验证范围
+
+2026-12-22 在共享开发工作树上对 `cognia-server`、`cognia-companion`、`cognia-companion-rpc`、`cognia-docker-proxy`、`cognia-collab-server`、`cognia-external-agent` 和 `cognia-sandbox-pool` 运行 `cargo check --tests --bins`，启用了 Host 的 Docker、Kubernetes 和 workspace runtime 特性。该检查只确认编译。代理的 51 项由 Cargo 实际执行，探测脚本另有 2 项 Node 验证。独立 Rust 工具还检查了跨重启核销、同版本镜像漂移和挂载表拒绝。分区及挂载模块通过 Linux ARM64 musl 交叉编译检查，macOS 上独立执行 11 项通过，包含等规格错盘、跨代次和重复 ID。尚未在真实 Linux 专盘上执行换盘和清退。未运行全仓所有测试。
+
+额外用 Cargo 检查 Host 的 API、浏览器网关、个人分区、远程执行及桌面连接等入口，297 项通过。首次执行时一项 Lark 测试仍在访问 `458ed51c6a` 移除的旧回执迁移和字段。改用当前 `SecurityStore` 创建真实回执并重开数据库，验证私密认证不保留响应、跨设备和跨租户不可见、请求冲突和回执丢失禁止重放。仅修改测试，未引入旧版数据迁移。
+
+`cargo-test-workspace` 单独执行跨 30 秒的续租回归，并检查确实执行了该用例。`postgres-rls` 步骤为隔离测试组织设置单并发额度。已在本地检查工作流语法，未运行远端 CI。
+
+V8 使用临时 PostgreSQL 16.16、隔离 Unix socket 和真实本地 HTTP 监听。覆盖两个 Host 身份争抢同一额度、错 Host 请求、非所有者发放、未确认与已撤销授权、暂停后同设备恢复、上一代复活、重复释放、提交晚到和重启重连。测试使用本地受控凭据，未连接真实组织。对已发出的请求若既无数据库响应又未能落盘，或进程在写入回执前被强杀，仍需人工核对资源。所有未证实删除的占用应保留。
+
+### 复现实验
+
+在可创建临时数据库的隔离 PostgreSQL 16 上设置 `COLLAB_RLS_ADMIN_DATABASE_URL`。只在集成测试进程给 `COLLAB_EXECUTION_LIMITS` 配置如下小额度。
+
+```json
+{
+  "org_runquota": {
+    "org": { "cpuMillis": 20, "memoryMib": 20, "pids": 3, "storageMib": 20, "inodes": 5 },
+    "member": { "cpuMillis": 20, "memoryMib": 20, "pids": 3, "storageMib": 20, "inodes": 5 },
+    "maxRuns": 1,
+    "maxMemberRuns": 1
+  }
+}
+```
+
+```bash
+cargo test --locked -p cognia-collab-server --test postgres_rls execution_capacity_and_run_grants_survive_host_reconnect -- --ignored
+cargo test --locked -p cognia-companion --lib healthy_renewals_outlive_the_initial_deadline_and_outage_revokes_once -- --ignored
+node --test scripts/gates/check-deploy-suite.test.mjs crates/cognia-sandbox-pool/probe-organization.test.mjs
+pnpm --filter @cognia/workspace-runtime test
+```
+
+V9 的实际执行方式是独立 Rust 定时器验证。以上 Cargo 租约命令用于在完整依赖环境重放仓库用例。部署及分盘要求见 [Compose 运维说明](../../deploy/compose/README.md)。

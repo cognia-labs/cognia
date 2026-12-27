@@ -102,17 +102,18 @@ flowchart TD
   EX["extract() → callProvider<br/>index.ts:130"] --> CR["deps.credentialsResolver<br/>(provider.id, provider.credentialKeys)"]
   CR --> SEC[OcrCredentials.secrets]
   SEC --> CLOUD["cloud provider<br/>requireSecret(...)"]
-  CR --> GMK["getMainProviderKey?(providerId)"]
+  CR --> GMK["getMainProviderConnection?(providerId)"]
   GMK --> VISION["llm-vision provider<br/>reusesMainProviderKey: true"]
-  VISION -.->|anthropic-vision| KA[main Anthropic key]
-  VISION -.->|openai-vision| KO[main OpenAI key]
-  VISION -.->|gemini-vision| KG[main Gemini → Google key]
+  VISION -.->|anthropic-vision| KA[main Anthropic connection]
+  VISION -.->|openai-vision| KO[main OpenAI connection]
+  VISION -.->|gemini-vision| KG[main Gemini → Google connection]
   LOCAL["native / wasm / local-http<br/>credentialKeys: []"] -.->|no secret| NONE[no credential lookup]
 ```
 
-`OcrCredentials` (`types.ts:142`) is `{ secrets, getMainProviderKey? }`. The `getMainProviderKey` escape hatch
-is what lets the vision providers reuse the main provider system instead of asking for a second API key —
-`gemini-vision` even falls back `gemini → google` when resolving its key.
+`OcrCredentials` is `{ secrets, getMainProviderConnection? }`. `getMainProviderConnection` lets the vision
+providers reuse a provider that is already set up for chat instead of asking for a second API key. It returns the
+key together with the base URL and headers saved beside it, and the page is sent to that address only.
+`gemini-vision` falls back from `gemini` to `google`.
 
 <Callout type="warn" title="No production credentials resolver is assembled yet">
   Every `credentialsResolver` in the current tree is the empty-secrets stub `async () => ({ secrets: {} })`

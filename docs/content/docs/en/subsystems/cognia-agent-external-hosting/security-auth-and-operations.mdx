@@ -117,6 +117,11 @@ unsandboxed fallback.
 The CLI loads defaults → user config → credentials → project config → environment → flags. Secrets
 normally live in `~/.cognia/credentials.json` with mode `0600`.
 
+An address and its key are joined by one rule instead: the strongest layer that names an address sets
+it, and a key goes only to the address it was entered for. A key stored for that address wins over the
+shell's. An address set by a project config gets a key from that config or the shell, never your
+stored one.
+
 ```bash
 # API keys
 cognia-agent auth login --provider codex --api-key "$OPENAI_API_KEY"
@@ -136,6 +141,7 @@ Before spawn, resolved credentials map to native contracts:
 | Anthropic `authToken` | `CLAUDE_CODE_OAUTH_TOKEN` |
 | Anthropic `apiKey` | `ANTHROPIC_API_KEY` |
 | Anthropic `baseURL` | `ANTHROPIC_BASE_URL` |
+| Headers synced with an Anthropic `apiKey` | `ANTHROPIC_CUSTOM_HEADERS` |
 
 Plain `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` from the parent process are also allowed. For Codex,
 the shared env builder may add an explicitly adopted active Cognia subscription account. An explicit

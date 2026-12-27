@@ -107,6 +107,17 @@ export const DEFAULT_WORKFLOW_SETTINGS = {
 
 `DEFAULT_RETRY_POLICY`（`packages/plugin-contract/src/types/workflow/visual.ts:640-645`）单独提供了相同的重试结构。`WorkflowCredentialRef`（`packages/plugin-contract/src/types/workflow/visual.ts:364-369`）仅存引用标识符 —— 密钥值绝不会进入 `VisualWorkflow`。
 
+### 步骤的密钥
+
+需要密钥的步骤把引用存在 `data.credentialRefs[slot]`：`io.http` 用 `auth`（方式存在 `params.auth`：`bearer`、`basic`，或带请求头名称的 `header`），`ai.prompt`、`ai.classify`、`ai.extract` 和 `ai.embed` 用 `apiKey`，`action.browser.fillForm` 的字段用 `credentialRef` 中的名称，`action.browser.replayFlow` 用录制字段的名称。密钥本身在步骤中填写，由 `lib/credentials/http-credential-store.ts` 保存在运行工作流的机器上：桌面端用操作系统密钥环，无界面 Host 用其服务密钥库，网页端用浏览器的加密存储。
+
+- **一个密钥只对应一个网站。** 密钥与一个来源（协议、主机、端口）一起保存。`ctx.resolveSecret` 会把它与步骤给出的地址比较，步骤指向其他网站时会在发送之前失败。重定向也不会把密钥带到其他网站（HTTP 步骤见 `authenticated-fetch.ts`，AI 客户端见 `step-key.ts` 中的 `siteBoundFetch`，都在 `lib/workflow/credentials/`）。浏览器步骤在填入密钥时检查当前打开的页面。
+- **读不到其他任何密钥。** 引用其他密钥（例如 `keyring:<namespace>:<key>`）会被拒绝，编辑器中显示为 `credentialForeign`，并且不能发布。因此导入的工作流无法指名读取应用其他部分的密钥。
+- **不会悄悄回退。** 本机缺少步骤的密钥时，步骤会失败。只有完全没有绑定密钥时，`ai.prompt` 才会返回占位文本。
+- **在出站检查之后加入。** PII 检查照常检查 HTTP 步骤的 URL、请求头和请求体，之后才加入密钥；步骤输出和错误信息中密钥的各种形式都会被遮盖。
+- **配对设备。** 编辑器通过 `workflow_credential_set` 和 `workflow_credential_delete` 写入 Host，两者都需要交互式批准。`workflow_credential_status` 只回答哪些密钥存在以及对应的来源。没有任何命令返回密钥；写入也不经过持久出站队列，因为队列会把密钥留在 IndexedDB 中。
+- **删除。** 删除工作流时，会删除没有其他工作流引用的密钥。清空全部数据时会删除所有密钥。
+
 NDV 仅编辑器使用的形状 `NodeIoSource`、`NodeIoOutput`、`NodeIoData` 与 `SchemaRow`（`packages/plugin-contract/src/types/workflow/visual.ts:647-706`）描述了检查器的输入与输出面板，**不会**持久化到任何表。它们如何被填充见 [./ui-runs](./ui-runs)。
 
 ## 运行行与不可变快照

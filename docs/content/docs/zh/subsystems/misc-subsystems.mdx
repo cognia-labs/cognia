@@ -127,6 +127,8 @@ export interface PushDelivery {
 
 工作流推送只带 id，不带链接。`workflowPushTapHref`（`lib/workflow/runs/workflow-push-tap.ts`）据此选择页面：等待处理的审批或表单打开 `/workflows?approval=` 或 `?form=`，该条目排在最前并带标记；运行结束或需要设备执行的步骤打开那次运行的详情。
 
+无人值守运行的审批打开电脑指定的页面（`/bots`、`/scheduler`，小队和后台任务是 `/agent-runs`），并带上 `?approval=`，页面上的审批卡片把这一条排在最前（`lib/execution/run-approval-tap.ts`）。会话决定和工作流步骤只通知指定的设备（`push_targets_for`）。需要人决定的推送必须使用手机认识的来源（`NOTIFICATION_SOURCES`），其他来源会被归到“消息”。
+
 关键文件：`lib/push/push-notifications.ts`。
 
 ## QR & Barcode

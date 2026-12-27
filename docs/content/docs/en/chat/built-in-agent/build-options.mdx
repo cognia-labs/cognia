@@ -98,9 +98,8 @@ The exhaustive list. "Precedence" reads left-to-right, highest first.
 | 2 | Skills resolve | `skillIds ∪ ephemeral − disabled`, de-duped; `recordSkillUsage` | `:350` |
 | 3 | Agent mode | `activeMode` + `buildAgentModeSessionUpdate` | `:377` |
 | 4 | IM channel override | one-shot `readForResolution(conversationKey)` → `imOverrideRow` (reused at `:991`) | `:396` |
-| 5 | Model | IM > session > member > mode > character > appDefault | `:422` |
-| 6 | Provider | IM > session > character > appDefault > `"anthropic"` | `:431` |
-| 7 | Alias/routing | `ProviderRoutingEngine.selectProvider`; stamps `aliasResolution`/`routingDecision` | `:444` |
+| 5–6 | Model and provider, as one pair | IM > session > member > mode > character > Auto or appDefault (`resolveEffectiveBuiltInModelSelection`) | `:422` |
+| 7 | Alias/routing | `ProviderRoutingEngine.planRoute`; stamps `aliasResolution`/`routingDecision` | `:444` |
 | 8 | Credentials commit | `opts.model` / `opts.provider` / `opts.providerCredentials` | `:490` |
 
 ### System prompt

@@ -8,6 +8,8 @@ description: "Unifies the complete project, Canvas, artifact, and workflow right
 **Status:** Accepted  
 **Date:** 2026-07-18
 
+> Amended 2026-12-24 by [ADR-0277](./0277-the-host-runs-long-lived-processes-for-plugins): plugin panels get a fifth kind, `process`. The Host draws it and shows a persistent process of the plugin with its status, preview and output.
+
 ## Context
 
 Project files, Canvas documents, artifacts, and workflows each had useful right-side tools, but lifecycle, reveal, sizing, comments, and plugin behavior were implemented independently. These separate implementations caused inconsistent capabilities: project comments opened Git review, workflow comments were unavailable, and artifact selections only exposed an AI note. The consolidation must preserve every existing tool and keep each legacy host available as a one-minor-release rollback path.

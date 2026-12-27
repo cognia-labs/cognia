@@ -408,7 +408,9 @@ one bridge operation.
 
 A patch version only adds functions. A guest built against 0.2.0 or 0.2.1 loads
 unchanged; one built against 0.2.2 that imports the new function does not link
-on an older host.
+on an older host. The artifact check follows the same rule: it accepts a plugin
+set built against an earlier patch listed in `EARLIER_WIT_CONTRACTS`, whose test
+proves the current contract only added to it.
 
 ---
 

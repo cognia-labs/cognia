@@ -12,7 +12,7 @@ description: 桌面到 CLI 的文件投影、凭据边界、双向会话记录�
 | 表面 | 目标 | 触发与行为 |
 | --- | --- | --- |
 | Agent 默认值 | `~/.cognia/config.json` | 保留桌面端不拥有的 key；只投影 CLI strict schema 接受的 field |
-| Provider secret | `~/.cognia/credentials.json` | Owner-only 文件；provider API key 与受支持的 subscription credential |
+| Provider secret | `~/.cognia/credentials.json` | Owner-only 文件；已启用 provider 的 API key（连同各自的地址与 header）与受支持的 subscription credential |
 | Composer history | `~/.cognia/history.json` | 把近期 Dexie history 规范化为 CLI oldest-first 格式 |
 | MCP server | `~/.cognia/mcp.json` | 仅手动同步；复用 per-agent MCP projection 与用户选择 |
 

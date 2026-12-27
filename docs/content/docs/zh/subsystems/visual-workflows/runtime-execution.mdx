@@ -34,8 +34,8 @@ CLI、API、MCP、trigger、IM、运行历史与 Dead Letter 运维操作会先�
 | `step-executor.ts` | 228 | 单步执行：缓存、参数、重试/退避、超时 |
 | `event-log.ts` | 123 | `workflowRunEvents` 追加/列出 + `RunLogger` |
 | `idempotency.ts` | 45 | 按 `stepId` 键控的内存 memo，run 作用域 `hydrate` |
-| `secret-resolver.ts` | 35 | `SecretResolver` 接口 + `NoopSecretResolver`（web 默认） |
-| `secret-resolver-keyring.ts` | 49 | keyring 后端 resolver + `parseRef` |
+| `secret-resolver.ts` | — | `SecretResolver` 接口 + `NoopSecretResolver` |
+| `stored-key-resolver.ts` | — | 默认 resolver：只提供为工作流步骤填写的密钥，且每个密钥只用于自己的网站 |
 | `concurrency-controller.ts` | 53 | 单调非递增的 in-run 节点预算 |
 | `model-preference-controller.ts` | 55 | 单向模型降档，run 作用域 |
 | `long-step-runner.ts` | 265 | 通过事件日志做检查点/进度的长任务步骤 |
@@ -288,7 +288,7 @@ export interface ConcurrencyController { get(): number; reduceTo(n: number): voi
 
 `createConcurrencyController(initial)`（`concurrency-controller.ts:21-53`）是**单调非递增**的——当 `n >= current` 时 `reduceTo(n)` 为 no-op（`:35`）。生产者：`BudgetGuard` 的 `reduce_concurrency` 与 team 合成器的 HITL gate。两个不同旋钮：`concurrency`（并发**运行**）与 `maxConcurrency`（run 内**节点**）；运行时没有全局并发上限。
 
-密钥：`SecretResolver`（`secret-resolver.ts:13-15`）；`NoopSecretResolver`（`:22-24`）是 web / Phase-4 默认，返回 `undefined`；`createInMemoryResolver`（`:30-34`）。keyring resolver `createKeyringSecretResolver()`（`secret-resolver-keyring.ts:17-26`）从 `@/lib/keyring/index` 读取；`parseRef`（`:33-49`）接受 `keyring:ns:key` 与 `ns/key` 简写，不匹配时返回 `null`（→ `undefined`）。
+密钥：`ctx.resolveSecret(ref, url)` 交给 `SecretResolver`（`secret-resolver.ts`）。所有平台默认使用 `storedKeyResolver`（`stored-key-resolver.ts`）。它只认识用户为工作流步骤填写的密钥，并且只在目标是该密钥所属网站时才给出。其他引用（例如别的子系统存在密钥环中的条目）会在读取密钥库之前被拒绝，因为分享来的工作流可以同时决定引用和地址。参见[步骤的密钥](./data-model#步骤的密钥)。
 
 模型偏好：`createModelPreferenceController`（`model-preference-controller.ts:26-54`）持有 `{preferCheap, modelHint?}` 且只 `downshift()`（无升档，`:34-46`）；它是 run 作用域，由 AI 节点 executor 直接读取。
 
@@ -318,7 +318,7 @@ export interface ConcurrencyController { get(): number; reduceTo(n: number): voi
 - 子工作流递归深度上限（`MAX_SUBWORKFLOW_DEPTH` 10）位于 `built-ins.ts`，**不**在引擎中。
 - 单一 run 级 `AbortController` 链接到各步骤内层 `AbortController`；挂钟 `setTimeout` 调用 `ac.abort`。
 - 取消是带外的，经由 `run-cancel-registry`，表现为 `failed`。
-- 密钥 resolver 在 web 下为 no-op（`Noop`）；`tauri-bridge` 的 persist/reload/ack 在 web 下为 no-op，因此 web 崩溃恢复仅依赖 Dexie 事件日志。
+- `tauri-bridge` 的 persist/reload/ack 在 web 下为 no-op，因此 web 崩溃恢复仅依赖 Dexie 事件日志。
 - 幂等键是 `stepId`，由 `hydrate(runId)` 做 run 作用域。
 - 回边被排除在 `stepDeps` 之外，使 loop/wait 环不死锁；只有所有进入的连线都断了，步骤才会被跳过（分支重新汇聚）；确定性来自稳定的拓扑队列排序。
 

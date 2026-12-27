@@ -7,7 +7,7 @@ description: "A plugin declares the programs, HTTP addresses and MCP services it
 
 **Status:** Accepted. Experimental contract. The plan is `docs/plans/2026-12-24-device-environment-discovery.md`, the measurements are in `docs/evidence/2026-12-24-device-environment-discovery.md`.
 **Date:** 2026-12-25
-**Related:** [ADR-0143](./0143-device-console) (device page), [ADR-0153](./0153-the-host-obtains-the-confirmation) (interactive approval), [ADR-0155](./0155-plugins-reach-the-host-through-one-door) (one door for plugins), [ADR-0246](./0246-a-business-plugin-reaches-a-service-through-a-granted-connection) (granted connections)
+**Related:** [ADR-0143](./0143-device-console) (device page), [ADR-0153](./0153-the-host-obtains-the-confirmation) (interactive approval), [ADR-0155](./0155-plugins-reach-the-host-through-one-door) (one door for plugins), [ADR-0246](./0246-a-business-plugin-reaches-a-service-through-a-granted-connection) (granted connections), [ADR-0277](./0277-the-host-runs-long-lived-processes-for-plugins) (persistent processes)
 
 ## Context
 

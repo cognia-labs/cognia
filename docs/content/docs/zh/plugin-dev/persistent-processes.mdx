@@ -1,0 +1,301 @@
+---
+title: 长期进程
+description: 声明一个长期运行的本地进程，例如开发服务器、数据库或文件监视，由 Cognia 负责启动、显示和停止。
+---
+
+# 长期进程
+
+`ctx.shell.spawn` 适合会自行结束的命令：它最多让子进程运行 10 分钟。服务和文件监视不是这样。
+把它们写进 `persistentProcesses`，就由 Cognia 来运行：查找程序、分配端口、检查进程是否就绪、在会话旁边显示输出和页面，并负责停止。
+
+插件不持有进程。关闭面板、重新加载插件或重新加载窗口都不会结束它。Cognia 重启或更新时，会把进程交给新的应用，
+[插件与之通信的进程](#与进程通信)除外。退出 Cognia，或者停用、更新插件，进程就会停止。
+
+<Callout type="warn">
+  实验性功能，契约还可能改变。长期进程只能在 macOS 和 Linux
+  的桌面应用里运行。提供相关功能之前，请先检查 `ctx.capabilities.persistentProcesses === true`。
+</Callout>
+
+## 声明进程
+
+```json
+{
+  "permissions": ["process:persistent"],
+  "persistentProcesses": [
+    {
+      "id": "web",
+      "label": "Dev server",
+      "scope": "workspace",
+      "program": { "kind": "workspace", "relPaths": ["node_modules/.bin/vite"] },
+      "argv": [
+        { "literal": "--host=127.0.0.1" },
+        { "literal": "--strictPort" },
+        { "port": "http", "prefix": "--port=" }
+      ],
+      "ports": [{ "name": "http" }],
+      "ready": { "kind": "http", "port": "http", "path": "/" },
+      "preview": { "port": "http" }
+    }
+  ]
+}
+```
+
+| 字段                     | 含义                                                                                                                                                                     |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `scope`                  | `workspace` 表示每个工作区目录一个进程，`app` 表示整个应用一个进程                                                                                                       |
+| `program`                | `requires.binaries` 里的名字（`requires`）、插件里的文件（`plugin-dir`）、启动目录里第一个存在的文件（`workspace`），或插件自己的 Python 环境里的模块（`plugin-python`） |
+| `argv`                   | 文本、参数和端口号。请使用让程序留在前台的写法                                                                                                                           |
+| `parameters`、`keyParam` | `argv` 所用取值的 JSON Schema。`keyParam` 的每个取值对应一个单独的进程。用户能看到所有取值，所以不要传密钥                                                               |
+| `ports`                  | 最多 4 个。`preferred` 优先尝试，`fixed` 只尝试这一个。两者都没有时由 Cognia 选择。子进程可以从 `PORT` 读到第一个端口                                                    |
+| `ready`                  | `http`、`listen`、`output`（正则表达式）或 `alive`                                                                                                                       |
+| `exposure`               | `network` 允许进程监听本机以外的网络接口。没有声明时，这样的进程会被停止                                                                                                 |
+| `env`、`passEnv`         | 固定的环境变量，以及要从 Cognia 自身环境传入的变量名                                                                                                                     |
+| `stop`                   | `SIGTERM` 或 `SIGINT`，以及强制结束之前的等待时间，最多 10 秒                                                                                                            |
+| `preview`                | 面板显示的页面                                                                                                                                                           |
+| `stdin`                  | `open` 允许插件向进程写入内容，见[与进程通信](#与进程通信)                                                                                                               |
+
+有端口的进程，只有当端口上的监听者确实属于它，并且通过声明的检查时，才算 `ready`。
+同一端口上由其他程序作答时，不会被误认为你的进程。
+
+### 整个应用共用的数据库
+
+```json
+{
+  "requires": { "binaries": [{ "name": "redis-server", "minVersion": "7.0.0" }] },
+  "persistentProcesses": [
+    {
+      "id": "store",
+      "label": "Data store",
+      "scope": "app",
+      "program": { "kind": "requires", "name": "redis-server" },
+      "argv": [
+        { "literal": "--bind" },
+        { "literal": "127.0.0.1" },
+        { "literal": "--port" },
+        { "port": "data" }
+      ],
+      "ports": [{ "name": "data", "preferred": 6390 }],
+      "ready": { "kind": "listen", "port": "data" },
+      "stop": { "signal": "SIGINT", "timeoutMs": 8000 }
+    }
+  ]
+}
+```
+
+范围为 `app` 的进程，在插件数据目录下属于它自己的目录里启动。
+
+### 没有端口的文件监视
+
+```json
+{
+  "id": "types",
+  "label": "Type checker",
+  "scope": "workspace",
+  "program": { "kind": "workspace", "relPaths": ["node_modules/.bin/tsc"] },
+  "argv": [{ "literal": "--watch" }, { "literal": "--noEmit" }],
+  "ready": { "kind": "output", "pattern": "Watching for file changes" }
+}
+```
+
+### 每个取值一个进程
+
+```json
+{
+  "id": "worker",
+  "label": "Worker",
+  "scope": "workspace",
+  "program": { "kind": "plugin-python", "module": "my_plugin.worker" },
+  "argv": [{ "literal": "--queue" }, { "param": "queue" }],
+  "parameters": {
+    "type": "object",
+    "properties": { "queue": { "type": "string" } },
+    "required": ["queue"]
+  },
+  "keyParam": "queue",
+  "ready": { "kind": "alive", "afterMs": 2000 }
+}
+```
+
+以 `-` 开头的文本取值会被拒绝，因此取值不会变成程序的选项。
+
+## 在会话旁边显示
+
+添加一个 `process` 类型的上下文面板。它不需要代码，各种类型的插件都能用。
+面板显示状态、端口、页面和输出，并提供启动、重启和停止按钮。
+
+```json
+{
+  "permissions": ["process:persistent", "extension:ui", "session:read"],
+  "contextPanels": [
+    {
+      "id": "server",
+      "kind": "process",
+      "process": "web",
+      "resourceKinds": ["session"],
+      "activity": "preview-run",
+      "label": "Dev server",
+      "labelKey": "panel.server"
+    }
+  ]
+}
+```
+
+`startTool` 指定插件的一个工具。启动按钮会调用它，而不是直接启动进程。
+这次调用在该会话的目录里进行；工具声明了 `resource` 参数时，还会收到当前资源。
+带必填参数的进程必须指定 `startTool`，因为取值只能由插件决定。
+`workspace` 进程的面板可以使用的资源类型是 `session`、`artifact` 和 `canvas-document`。
+
+如果插件有自己的 React 面板，可以把同一个视图放进去：
+
+```tsx
+import { PersistentProcessView } from "@cognia/plugin-ui"
+
+export function ServerPanel({ instanceId, active }: { instanceId: string; active: boolean }) {
+  return <PersistentProcessView instanceId={instanceId} active={active} />
+}
+```
+
+## 从代码启动
+
+```ts
+import { definePluginTool } from "@cognia/plugin-sdk"
+
+ctx.agent.registerTool(
+  definePluginTool({
+    name: "start_dev_server",
+    definition: {
+      name: "start_dev_server",
+      description: "Start the dev server of this workspace",
+      parametersSchema: { type: "object", properties: {} },
+    },
+    execute: async (_args, context) => {
+      const server = await ctx.persistentProcesses.start("web", {
+        invocationId: context.invocationId,
+      })
+      return { state: server.state, ports: server.ports }
+    },
+  })
+)
+```
+
+在工具调用里可以不写工作区，进程会在这次调用所在的位置启动。其他情况请传入以下之一：
+`workspace: { sessionId }`、`ctx.workspace` 给出的句柄，或 `workspace: { root }`（`root` 取自插件以前启动过的进程）。
+Cognia 不会用屏幕上的项目来猜测。
+
+进程一存在，`start` 就会返回，所以工具不必等待缓慢的首次构建。`waitUntilReady` 会等待一段时间，
+然后返回进程当时的状态：`ready`、带原因的 `failed`，或者仍是 `starting`。
+
+```ts
+const server = await ctx.persistentProcesses.waitUntilReady(instanceId, { timeoutMs: 20_000 })
+```
+
+`onChange` 会跟踪每次变化：
+
+```ts
+const stopListening = ctx.persistentProcesses.onChange((process) => {
+  if (process.declarationId !== "web") return
+  if (process.state === "ready") console.log("up on", process.ports.http)
+  if (process.state === "failed") console.log(process.reason, process.detail)
+})
+```
+
+其余接口是 `list`、`get`、`readOutput`、`stop` 和 `openPreview`。用相同选项再次调用 `start`，会返回正在运行的进程。
+选项不同时会以 `running_with_other_options` 拒绝，请先停止进程。
+
+被拒绝时抛出 `PersistentProcessError`，并带有 `reason`，例如 `approval_declined`、`program_not_found`、
+`sandboxed_session` 或 `port_in_use`。Cognia 不会自行重启进程。检查失败的进程显示为 `unhealthy`，并继续运行。
+
+### 从 Python 启动
+
+Python 插件使用同一套接口。回调无法传给它的进程，所以用 `waitUntilReady` 代替 `onChange`。
+进程会在发起请求的那次工具调用所在的工作区里启动。
+
+```python
+import cognia
+
+@cognia.tool
+async def start_dev_server():
+    """Start the dev server of this workspace."""
+    processes = cognia.ctx.persistentProcesses
+    server = await processes.start("web")
+    server = await processes.waitUntilReady(server["instanceId"])
+    return {"state": server["state"], "ports": server["ports"]}
+```
+
+被拒绝时抛出 `cognia.HostCallError`，文字以原因开头，例如 `approval_declined: …`。一次 Python 工具调用最多两分钟，
+启动前的询问加上默认的等待时间不会超过它。程序启动更慢时，请提前返回，下次调用再查询。
+
+## 与进程通信
+
+有些程序从标准输入接收命令，在标准输出上回答。声明 `stdin: "open"`，并选用不需要先发命令的就绪检查：
+
+```json
+{
+  "id": "engine",
+  "label": "Analysis engine",
+  "scope": "workspace",
+  "program": { "kind": "plugin-python", "module": "my_plugin.engine" },
+  "argv": [],
+  "ready": { "kind": "output", "pattern": "engine ready" },
+  "stdin": "open"
+}
+```
+
+等进程进入 `ready` 再写入，并自行加上程序需要的换行：
+
+```ts
+let offset = 0
+
+async function ask(instanceId: string, command: string): Promise<string> {
+  await ctx.persistentProcesses.write(instanceId, `${command}\n`)
+  let answer = ""
+  while (!answer.includes("\n")) {
+    const page = await ctx.persistentProcesses.readOutput(instanceId, {
+      stream: "stdout",
+      fromOffset: offset,
+      waitMs: 30_000,
+    })
+    answer += page.text
+    offset = page.nextOffset
+    if (page.ended) break
+  }
+  return answer
+}
+```
+
+- `stream: "stdout"` 只包含标准输出，错误信息不会混进回答。Cognia 保留最后 8 MiB。面板会同时显示两个输出流。
+- `waitMs` 让读取等到有内容再返回，最长 30 秒。这不是对程序的限制，再读一次即可。
+- 每次启动后，偏移都从 0 开始。用户可以重启进程，所以当返回结果的 `startedAt` 变化时，请从 0 重新读取。
+- 写入按顺序进行，每次最多 1 MiB。进程接收完文本后，`write` 才返回。`{ end: true }` 会在写入后关闭输入。
+  之后再写，或者写给已经结束的进程，会以 `input_closed` 拒绝。
+- 管道的另一端由 Cognia 持有，所以 Cognia 重启（包括更新）时，这类进程会结束，不会移交。
+- 首次启动之前，用户会看到提示：插件将向程序发送不会显示出来的输入。请在插件说明里写明会发送什么。
+
+## 访问进程的端口
+
+端口号无法事先知道，所以网络规则写的是进程和端口的名字：
+
+```json
+{
+  "permissions": ["process:persistent", "network:fetch"],
+  "networkAccess": {
+    "processes": [{ "process": "web", "port": "http", "methods": ["GET"], "paths": ["/api/*"] }]
+  }
+}
+```
+
+规则在进程运行期间允许访问 `http://127.0.0.1:<port>`，不允许访问其他本地端口。
+
+## 用户会看到什么
+
+- **首次启动之前**，每个工作区都会出现一个对话框，显示完整命令、目录、端口和传入的变量名。声明改变后会再次询问。带 `exposure: "network"` 的进程每次启动都会询问。插件会与进程通信时，对话框会说明。
+- **运行期间**，作业中心会列出它，并显示所属插件、端口和运行时间。
+- **在插件详情里**，用户可以撤回已经同意的启动。
+
+每个插件最多同时运行 4 个长期进程，整个 Cognia 最多 8 个。在沙箱里或另一台计算机上工作的会话不能启动长期进程。
+
+## 相关内容
+
+- [ADR-0277](../adr/0277-the-host-runs-long-lived-processes-for-plugins)
+- [上下文面板](./extension-points-v2)
+- [用 `ctx.shell` 运行命令](./author-sdk)

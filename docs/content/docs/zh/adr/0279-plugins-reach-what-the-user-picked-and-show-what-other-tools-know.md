@@ -7,7 +7,7 @@ description: "插件声明想用的程序、HTTP 地址和 MCP 服务，由用�
 
 **状态：** 已接受，契约为实验性。计划见 `docs/plans/2026-12-24-device-environment-discovery.md`，实测记录见 `docs/evidence/2026-12-24-device-environment-discovery.md`。
 **日期：** 2026-12-25
-**相关：** [ADR-0143](./0143-device-console)（设备页）、[ADR-0153](./0153-the-host-obtains-the-confirmation)（交互式批准）、[ADR-0155](./0155-plugins-reach-the-host-through-one-door)（插件的唯一入口）、[ADR-0246](./0246-a-business-plugin-reaches-a-service-through-a-granted-connection)（授权连接）
+**相关：** [ADR-0143](./0143-device-console)（设备页）、[ADR-0153](./0153-the-host-obtains-the-confirmation)（交互式批准）、[ADR-0155](./0155-plugins-reach-the-host-through-one-door)（插件的唯一入口）、[ADR-0246](./0246-a-business-plugin-reaches-a-service-through-a-granted-connection)（授权连接）、[ADR-0277](./0277-the-host-runs-long-lived-processes-for-plugins)（长期进程）
 
 ## 背景
 

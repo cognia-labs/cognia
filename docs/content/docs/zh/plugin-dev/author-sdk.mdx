@@ -67,6 +67,36 @@ cognia plugin contract --plugin-type frontend --plugin-type hybrid --json
 | `wasm` | `wasmMain` 与 `wasm.apiVersion` | 拒绝 | 桌面 Component Model 宿主 |
 | `vscode-extension` | `vscodeMain`、theme、grammar、icon theme、snippet 或 language 至少一项 | 仅 VS Code contribution | 纯声明式扩展无需 `vscodeMain`；代码扩展仍需要 |
 
+### 在没有屏幕的 Host 上运行
+
+`cognia-server` 和 CLI 在没有页面的情况下运行插件。前端和后端放在同一个包里，没有单独的“前后端插件”类型。
+
+**能不能在那里运行。** 由 `runtimeCompatibility.headless` 决定。清单没有写时按规则继承：渲染类的 `frontend` 插件继承 `browser`，Node、Python 或 WASM 插件继承 `tauri`。新的包应当明确声明 `headless`；没有屏幕就没有用处的插件，声明为 `blocked`。
+
+**界面部分怎么处理。** 无论清单是否提到 `headless`，Host 都会跳过它们：
+
+| | 在没有屏幕的 Host 上 |
+| --- | --- |
+| `extensions`、`views`、`webviews`、`contextPanels`、`messageRenderers`、`toolRenderers`、`modalMounts`、`linkMatchers`、`terminalCompletionProviders`，以及主题、字体、壁纸等外观 | 不加载入口模块 |
+| `ctx.contextPanels.register`、`ctx.quickActions.register`、`ctx.messagePart.registerPartRenderer`，以及界面部分的其他注册和监听 | 不起作用，返回一个 disposer |
+| `ctx.ui.*`、`ctx.modal.*`、`ctx.window.*` 等要在屏幕上执行或需要答复的调用 | 抛出 `PluginApiPolicyError` |
+| `ctx.terminal.registerCommandSafetyRule`、`ctx.git.onStatusChange` 等，缺少了也不会被察觉的调用 | 抛出 `PluginApiPolicyError` |
+
+**怎样拆分插件。** 把组件放进各自的入口文件，并在清单中声明（`views`、`contextPanels`、`messageRenderers`），主入口就不会导入 React 组件。大多数插件做到这一步就够了。主入口本身离不开页面时，为 Host 提供单独的入口：
+
+```json title="plugin.json"
+{
+  "main": "dist/index.js",
+  "runtimeCompatibility": {
+    "browser": { "availability": "supported" },
+    "tauri": { "availability": "supported" },
+    "headless": { "availability": "supported", "entrypoint": "dist/host.js" }
+  }
+}
+```
+
+此时，`entry` 指向 `main` 的 contribution 在这台 Host 上会解析为 `dist/host.js`，因此 Bot handler 或工具与实际执行过的 `activate()` 共享状态。
+
 ## UI 扩展要求
 
 编写组件前先查询准确的 UI point。返回的 `formFactor` 是宿主布局契约：`icon` 表示方形控件，`row` 表示紧凑操作行，`block` 表示纵向堆叠区块，`panel` 表示自带滚动的完整区域。UI primitive 必须从 `@cognia/plugin-ui` 导入；`cognia plugin build` 会把它与 React 保持为 external，使插件复用宿主的 shared React 与主题。不要导入宿主组件，也不要使用 `react-dom` portal。
@@ -133,7 +163,8 @@ if (ctx.capabilities.shellSpawn === true) {
 每个插件最多同时持有 4 个进程，宿主总计最多 16 个。默认和最长运行时间均为
 10 分钟。退出后未读输出最多保留 60 秒。两个输出流均读完或取消且进程退出后，
 宿主会释放句柄。提前结束时请调用 `dispose()`。`kill()` 只强制终止直接子进程，
-不支持分离运行或自定义信号。需要用户指明位置的程序或本机服务，请声明
+不支持分离运行或自定义信号。需要一直运行的服务或文件监视，请声明
+[长期进程](./persistent-processes)。需要用户指明位置的程序或本机服务，请声明
 [接入点](./endpoints-and-discovery)。
 
 `PluginContext` 是宿主传给 `activate` 与 `deactivate` 的完整表面：每个命名空间都已挂载，所以请写 `ctx.agent.registerTool(…)`，而不是 `ctx.agent?.registerTool?.(…)`——这里的可选链只会掩盖失败。（`ctx.dexie` 是唯一的可选成员，manifest 声明了 `dexie` 块时才存在。）`ctx.config` 每次访问都读取插件当前的设置。实现与 `create*API` 工厂仍然只属于宿主。

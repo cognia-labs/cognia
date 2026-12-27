@@ -38,7 +38,7 @@ Ticket 只能使用一次且绑定路径。为 events 签发的 ticket 不能打
 | Browser | `GET /ws/browser/{session_id}?ticket=…` | 浏览器 session channel |
 | ACP | `GET /ws/acp?ticket=…` | Agent Client Protocol bridge |
 
-事件总线把单调递增序列 frame 存入有界 ring buffer，同时广播新 frame。重连时客户端传入最后收到的序号；若 cursor 已过旧，服务器发送 `resync_required`，客户端必须先通过 RPC 刷新权威状态，再继续增量处理。
+事件总线把单调递增序列 frame 存入有界 ring buffer，同时广播新 frame。重连时客户端传入最后收到的序号；若 cursor 已过旧，服务器发送 `resync_required`，客户端必须先通过 RPC 刷新权威状态，再继续增量处理。Host 每次启动后的序号都高于以往任何一次启动，因此重启前的 cursor 同样算过旧，不会被误认为当前的 cursor。
 
 `subscribe` 用逗号列出客户端在默认 channel 之外需要的可选 channel，从第一个 replay frame 起生效。`subscribe` frame 对连接的后续部分作用相同，但它到达时 replay 已经执行完，因此重连的客户端应在 URL 里写明 channel。
 

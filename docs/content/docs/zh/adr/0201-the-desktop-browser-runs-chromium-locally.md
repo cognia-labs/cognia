@@ -5,7 +5,7 @@ description: "桌面浏览器除内嵌 webview 外增加两个 Chromium 后端�
 
 # ADR 0201 — 桌面浏览器在本地运行 Chromium
 
-**状态：** 已接受**日期：** 2026-09-29 **相关：** [ADR-0055](./0055-agent-browser-loop)（agent 浏览器循环）、[ADR-0072](./0072-browser-action-recording)、[ADR-0073](./0073-chromium-cookie-import)（Cookie 导入，本 ADR 对其做了修订）、[ADR-0085](./0085-cloud-shared-browser)（工作区运行时浏览器服务，本 ADR 复用）、[ADR-0154](./0154-browser-companion)（不变：伴随端扩展仍然从不驱动页面）、[ADR-0196](./0196-a-library-crate-links-tauri-only-when-asked)（crate 归属）
+**状态：** 已接受**日期：** 2026-09-29 **修订：** 2026-12-24（先使用其他工具已下载的 Chromium，没有可用的才下载） **相关：** [ADR-0055](./0055-agent-browser-loop)（agent 浏览器循环）、[ADR-0072](./0072-browser-action-recording)、[ADR-0073](./0073-chromium-cookie-import)（Cookie 导入，本 ADR 对其做了修订）、[ADR-0085](./0085-cloud-shared-browser)（工作区运行时浏览器服务，本 ADR 复用）、[ADR-0154](./0154-browser-companion)（不变：伴随端扩展仍然从不驱动页面）、[ADR-0196](./0196-a-library-crate-links-tauri-only-when-asked)（crate 归属）
 
 ## 背景
 
@@ -21,8 +21,8 @@ OpenAI 在 2026 年发布的桌面浏览器收敛到了同样的产品形态：�
 
 | 后端 | 引擎 | 拥有 | 默认用于 |
 | --- | --- | --- | --- |
-| `embedded` | 平台 webview（不变） | 单个页面、注入的 JS | 轻量预览：切换到它的页面标签，以及安装 Chromium 之前的所有页面（ADR-0214 之前 localhost 默认用它） |
-| `local-chromium` | 回环地址上的工作区运行时服务，Chromium 来自 Playwright 的 Chrome-for-Testing 构建 | 标签页、下载、扩展、原生输入、对话框、上传、与云端完全对齐的快照 | 安装后用于所有页面，自 [ADR-0214](./0214-the-chat-dock-is-a-tabbed-browser-that-remembers-each-task) 起包括 localhost；用户可选 |
+| `embedded` | 平台 webview（不变） | 单个页面、注入的 JS | 轻量预览：切换到它的页面标签，以及没有可用 Chromium 时的所有页面（ADR-0214 之前 localhost 默认用它） |
+| `local-chromium` | 回环地址上的工作区运行时服务，使用完整的 Chrome-for-Testing 构建：Cognia 自己的副本，或其他工具已下载的构建 | 标签页、下载、扩展、原生输入、对话框、上传、与云端完全对齐的快照 | 有可用的 Chromium 后用于所有页面，自 [ADR-0214](./0214-the-chat-dock-is-a-tabbed-browser-that-remembers-each-task) 起包括 localhost；用户可选 |
 | `user-chrome` | 同一服务，通过 `connectOverCDP` 连接到用户正在运行的 Chrome/Edge/Brave | 用户的真实配置文件、登录态和扩展 | 用户显式选择 |
 | `remote` | ADR-0085 中的云端运行时（不变） | 云端 / 移动端 / 无头场景 | 非桌面宿主 |
 
@@ -30,13 +30,25 @@ OpenAI 在 2026 年发布的桌面浏览器收敛到了同样的产品形态：�
 
 ### 本地 Chromium：由桌面端运行的运行时
 
-- `services/workspace-runtime/src/local-main.mjs` 是第二个入口点，**只**承载 `RemoteChromiumService`（不含 `AgentSupervisor`），绑定 `127.0.0.1` 的一个临时端口，从 stdin 读取 32 字节以上的密钥（从不通过 argv/env），在 stdout 打印 `{"type":"ready","address":…}`，并运行在 **local 模式**下：`mode: "local"` 启用了云端会拒绝的 `session.create` 字段（`kind`、`headless`、`extensionPaths`、`cdpEndpoint`、`downloadsDir`、`uploadRoots`、`allowFileUrls`）。
-- 新 crate `crates/cognia-local-browser`（层级为 `domain`，不依赖 tauri，命令壳所需的 `tauri-host` feature 无需启用：壳层代码位于 `src-tauri/src/browser/local.rs`）负责：进程监管（内置的 Node、带退避的重启、应用退出时终止）、回环 HTTP 客户端、Chromium 安装器（运行打包好的 `playwright-core` CLI，`PLAYWRIGHT_BROWSERS_PATH=<app_data>/browser/chromium`）、扩展商店，以及用户 Chrome 发现。
+- `services/workspace-runtime/src/local-main.mjs` 是第二个入口点，**只**承载 `RemoteChromiumService`（不含 `AgentSupervisor`），绑定 `127.0.0.1` 的一个临时端口，从 stdin 读取 32 字节以上的密钥（从不通过 argv/env），在 stdout 打印 `{"type":"ready","address":…}`，并运行在 **local 模式**下：`mode: "local"` 启用了云端会拒绝的 `session.create` 字段（`kind`、`headless`、`executablePath`、`extensionPaths`、`cdpEndpoint`、`downloadsDir`、`uploadRoots`、`allowFileUrls`）。
+- 新 crate `crates/cognia-local-browser`（层级为 `domain`，不依赖 tauri，命令壳所需的 `tauri-host` feature 无需启用：壳层代码位于 `src-tauri/src/browser/local.rs`）负责：进程监管（内置的 Node、带退避的重启、应用退出时终止）、回环 HTTP 客户端、Chromium 查找（见下文）、Cognia 自有副本的安装器（运行打包好的 `playwright-core` CLI，`PLAYWRIGHT_BROWSERS_PATH=<app_data>/browser/chromium`）、扩展商店，以及用户 Chrome 发现。
 - 渲染进程永远看不到运行时的 URL 或密钥。每次调用都经过 `browser_local_rpc(op, payload)`，其 op 白名单排除了携带敏感值的 op（`browser.cookies.set`、`browser.credential.fill`）；只有 Rust 会发出这些调用。
 - 画面帧：Rust 轮询 `/v1/media/:session`，并通过 Tauri 的 `Channel<Vec<u8>>` 推送既有的 24 字节帧头 JPEG，因此 `decodeRemoteBrowserFrame` 和远程画布预览无需改动即可复用。
 - 事件：Rust 追踪 `/v1/events` 并重新以 `browser-local://event` 的形式发出（`pages.changed`、`download.updated`、`dialog.opened`、`session.closed`）。
 - 配置文件：一个持久化的 Cognia 配置文件位于 `<app_data>/browser/profiles/default`（允许命名配置文件），与 Cognia 自身 webview 的数据分离。
 - 打包：`scripts/build/stage-browser-runtime.mjs` 在 `predev`/`prebuild` 阶段把运行时源码、共享的注入覆盖层以及 `playwright-core` 复制到 `src-tauri/resources/browser-runtime/`。
+
+### 使用哪个 Chromium
+
+`cognia-local-browser::chromium::find()` 选定构建，由 Rust 作为 `executablePath` 写入 `browser.session.create`；渲染进程传来的路径会被拒绝。每次都重新读取磁盘，因此不会给出已被其他工具删除的构建。
+
+1. Cognia 自己的副本，前提是它就是打包的 `playwright-core` 所固定的修订版本。
+2. 否则，从 Playwright（先看 `PLAYWRIGHT_BROWSERS_PATH`，再看默认目录）、Puppeteer（先看 `PUPPETEER_CACHE_DIR`，再看 `~/.cache/puppeteer`）和 agent-browser（`~/.agent-browser/browsers`）的缓存中，选出与固定版本最接近的完整构建，主版本最多相差六个，距离相同时取较新的。
+3. 都没有时，界面提示下载（约 170 MB）。
+
+共享的构建只用于启动。Cognia 从不写入或删除其他工具的缓存，配置文件和扩展仍归 Cognia 所有，在设置中也只能卸载 Cognia 自己的副本。设置页会显示来源和路径，也仍可下载一份独立副本。
+
+有两类浏览器不会被选中：headless shell 无法运行扩展；用户安装的 Chrome、Edge 和 Brave 由 `user-chrome` 处理，因为品牌版 Chrome 从 137 起忽略 `--load-extension`，Cognia 的扩展会在没有提示的情况下不加载。
 
 ### 用户自己的 Chrome
 
@@ -95,7 +107,8 @@ External Bridge MCP 服务器新增了一等公民的 `browser_*` 工具，代�
 ## 后果
 
 - 公开站点自动化、扩展、下载和标签页在桌面端无需云端运行时即可工作；内嵌 webview 仍是零安装的默认选项。
-- 桌面端安装包因此多出约 2 MB（运行时 + playwright-core）；Chromium 本体（约 170 MB）只有在用户安装时才会下载。
+- 桌面端安装包因此多出约 2 MB（运行时 + playwright-core）；Chromium 本体（约 170 MB）只有在用户安装时才会下载；电脑上已有可用的 Playwright、Puppeteer 或 agent-browser 构建时无需下载。
+- 共享的构建可能随其所属工具更新而变化或消失。下一次会话会改用其他构建，或由界面提示下载。
 - Windows 的 App-Bound（v20）数据从不解密。使用当前版本 Chrome 的 Windows 用户可通过 CSV 导入密码，或使用 `user-chrome` 获取已登录的会话。
 - 密码值只存在于 Rust 内存、加密的 secret store、目标页面，以及一次显式的、经操作系统认证的查看或导出操作中。
 

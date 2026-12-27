@@ -13,7 +13,7 @@ uses and writes confined bare filenames through Tauri commands.
 | Surface | Destination | Trigger and behavior |
 | --- | --- | --- |
 | Agent defaults | `~/.cognia/config.json` | Preserves keys the desktop does not own; projects only fields accepted by the CLI's strict schema |
-| Provider secrets | `~/.cognia/credentials.json` | Owner-only file; provider API keys and supported subscription credentials |
+| Provider secrets | `~/.cognia/credentials.json` | Owner-only file; API keys of the providers that are switched on, each with its address and headers, and supported subscription credentials |
 | Composer history | `~/.cognia/history.json` | Normalizes recent Dexie history into the CLI's oldest-first format |
 | MCP servers | `~/.cognia/mcp.json` | Manual sync only; reuses the per-agent MCP projection and consent selection |
 
