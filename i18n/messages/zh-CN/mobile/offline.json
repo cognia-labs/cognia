@@ -38,7 +38,9 @@
   },
   "review": "查看",
   "staleWarning": "{count} 条消息超过 30 分钟未送达。",
+  "stateDataBehind": "部分数据还不是最新",
   "stateHostOffline": "主机离线",
   "stateNetworkOffline": "网络已断开",
-  "stateReconnecting": "正在重连主机"
+  "stateReconnecting": "正在重连主机",
+  "syncNow": "立即同步"
 }

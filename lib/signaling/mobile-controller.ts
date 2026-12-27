@@ -40,6 +40,7 @@ import {
   getCompanionConfigGeneration,
 } from "@/lib/tauri/transport-companion"
 import { resolveLanBaseUrl } from "@/lib/connectivity/lan-resolver"
+import { onHostReachable } from "@/lib/companion/host-link"
 import { buildCandidates, pickReachable } from "@/lib/connectivity/connection-strategy"
 import { refreshCompanionEndpoints } from "@/lib/connectivity/endpoint-refresh"
 import { fetchHealthz } from "@/lib/connectivity/healthz"
@@ -145,7 +146,8 @@ function isCompanionTransport(value: unknown): value is CompanionTransport {
   if (!value || typeof value !== "object") return false
   const record = value as Record<string, unknown>
   return [
-    "onConnectionStateChange",
+    "getPlaneHealth",
+    "onPlaneHealthChange",
     "getConnectionState",
     "reconnectWs",
     "isOnConnectedLan",
@@ -167,7 +169,7 @@ function isCompanionTransport(value: unknown): value is CompanionTransport {
  * until a pairing resolves, and `suspendCompanionTransport` puts it back
  * mid-pair before notifying — which re-runs this installer against the stub.
  * The runtime check says "yes, a companion build" and the cast used to say
- * "trust me, it is a CompanionTransport", so the first `onConnectionStateChange`
+ * "trust me, it is a CompanionTransport", so the first method it lacked
  * threw a TypeError inside `enterOffline` and killed the pairing that was in
  * flight. Waiting is correct rather than lossy: installing the real transport
  * notifies again, and this installer runs once more with something to drive.
@@ -384,26 +386,19 @@ export function installCompanionSignalingController(
 
   // ADR-0021 channel inventory. The pair payload carries ONE address, so the
   // set of channels a device knows about is only ever refreshed here, over an
-  // authenticated connection. Runs on each transition INTO `connected` —
-  // that's the one moment the RPC is guaranteed to be answerable, and it is
+  // authenticated connection. Runs whenever the Host answers again, which is
   // exactly when a newly-started tunnel (or a fingerprint the tunnel pairing
-  // could not carry) needs to reach the phone. Fire-and-forget: the refresher
-  // never throws, and nothing downstream waits on it.
+  // could not carry) needs to reach the phone. Not on the event socket's
+  // `connected`: a phone on the relay never gets there, and it is the one that
+  // most needs to learn a better address. Fire-and-forget: the refresher never
+  // throws, and nothing downstream waits on it.
   const runEndpointRefresh = (): void => {
     if (disposed) return
     void refreshEndpoints({ isCurrent: () => !disposed }).catch((err) => {
       signalingLog.warn("mobile-signaling-controller: endpoint refresh failed", { error: err })
     })
   }
-  const detachConnectionState = tx.onConnectionStateChange((state) => {
-    if (state !== "connected") return
-    runEndpointRefresh()
-  })
-  // `onConnectionStateChange` does not seed the listener with the current value
-  // (unlike `onTierChange`), so a controller installed while the transport is
-  // ALREADY connected would never see a transition and would never refresh —
-  // which is the common case on a warm remount. Seed it here.
-  if (tx.getConnectionState() === "connected") runEndpointRefresh()
+  const detachHostReachable = onHostReachable(tx, runEndpointRefresh)
 
   // `Dexie.liveQuery`, not a named `liveQuery` import: dexie's CJS build makes
   // `liveQuery` non-enumerable, so SWC's wildcard interop drops it the moment a
@@ -448,12 +443,12 @@ export function installCompanionSignalingController(
     }
   }
 
-  // A reachability trigger: re-resolve the LAN baseUrl FIRST (so the
-  // subsequent `applySettings` sees a truthful `isOnConnectedLan`), then
-  // re-upgrade the WebRTC tier (throttled, self-gating).
+  // A reachability trigger. The two run side by side: the WAN tier needs no
+  // address of the Host's, so it does not wait for addresses to be tried, and
+  // it stands down by itself once a LAN socket is connected. A repoint only
+  // starts that socket, so waiting for one never told the upgrade more.
   const onTrigger = async (): Promise<void> => {
-    await maybeRepointTransport()
-    await reupgrade()
+    await Promise.all([maybeRepointTransport(), reupgrade()])
   }
 
   let netUnsub: (() => void) | null = null
@@ -516,7 +511,7 @@ export function installCompanionSignalingController(
     netUnsub?.()
     resumeUnsub?.()
     appStateUnsub?.()
-    detachConnectionState()
+    detachHostReachable()
     lanAbort?.abort()
     provisioner?.stop()
   }

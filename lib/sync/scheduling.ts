@@ -130,8 +130,18 @@ export async function applyInSlices<T>(
  * browser becoming free, it is a token bucket on the other end refilling.
  *
  * Zero or negative resolves on the next macrotask rather than never, so a
- * caller can pass a computed remainder without guarding the sign.
+ * caller can pass a computed remainder without guarding the sign. An abort
+ * ends the wait early; the caller checks the signal, as it has to anyway.
  */
-export function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)))
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener("abort", finish)
+      resolve()
+    }
+    const timer = setTimeout(finish, Math.max(0, ms))
+    if (signal?.aborted) finish()
+    else signal?.addEventListener("abort", finish, { once: true })
+  })
 }

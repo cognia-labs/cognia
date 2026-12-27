@@ -3,9 +3,9 @@
  * Phase 3).
  *
  * * The desktop's own Host: the loopback WebSocket URL the session carries.
- * * A remote Host on a connected HTTPS+WS tier (`ws-lan` / `ws-tunnel`): a
- *   ticketed `/ws/remote-desktop/{sessionId}` URL.
- * * A remote Host on WebRTC or the relay multiplexer: a fresh
+ * * A remote Host this device can open a WebSocket to: a ticketed
+ *   `/ws/remote-desktop/{sessionId}` URL.
+ * * A remote Host reached over WebRTC or the relay multiplexer: a fresh
  *   `cognia.rfb` datachannel, attached to the session before it is handed
  *   over. The Host answers the attach in text, then sends the RFB banner
  *   straight away; the viewer is created later (after a React render), so the
@@ -17,6 +17,7 @@
  */
 
 import { acquireManagementChannel } from "@/lib/remote-host/management-channel"
+import type { CompanionTransport } from "@/lib/tauri/transport-companion"
 import type { Transport } from "@/lib/tauri/transport-types"
 
 import { RemoteDesktopError } from "./host-client"
@@ -41,11 +42,10 @@ export const RFB_ATTACH_TIMEOUT_MS = 15_000
 /** Largest message sent on a `cognia.rfb` channel (the Host's own cap too). */
 export const RFB_CHUNK_BYTES = 16 * 1024
 
-interface StreamCapableTransport {
-  getActiveTier?: () => string
-  remoteDesktopSocketUrl?: (sessionId: string) => Promise<string>
-  openRfbDataChannel?: () => RTCDataChannel | null
-}
+/** Absent on a transport that is no `CompanionTransport`. */
+type StreamCapableTransport = Partial<
+  Pick<CompanionTransport, "remoteDesktopRoute" | "remoteDesktopSocketUrl" | "openRfbDataChannel">
+>
 
 export interface RemoteDesktopStreamDeps {
   acquire?: (hostRef: string) => Promise<{ transport: Transport; release: () => void }>
@@ -205,15 +205,12 @@ export async function openRemoteDesktopStream(
   const lease = await (deps.acquire ?? acquireManagementChannel)(host.hostRef)
   try {
     const transport = lease.transport as Transport & StreamCapableTransport
-    const tier = transport.getActiveTier?.()
-    if ((tier === "ws-lan" || tier === "ws-tunnel") && transport.remoteDesktopSocketUrl) {
+    const route = await transport.remoteDesktopRoute?.().catch(() => null)
+    if (route === "socket" && transport.remoteDesktopSocketUrl) {
       const url = await transport.remoteDesktopSocketUrl(session.sessionId)
       return { connection: url, close: lease.release }
     }
-    if (
-      (tier === "rtc-direct" || tier === "rtc-relay" || tier === "relay") &&
-      transport.openRfbDataChannel
-    ) {
+    if (route === "peer" && transport.openRfbDataChannel) {
       const raw = transport.openRfbDataChannel()
       if (!raw) throw new RemoteDesktopError("remote_desktop_transport_unavailable")
       const channel = await attachRfbChannel(raw, session.sessionId, deps.attachTimeoutMs)
@@ -225,7 +222,7 @@ export async function openRemoteDesktopStream(
         },
       }
     }
-    // Offline or lacking an RFB channel factory.
+    // No route to the Host, or a transport that carries no stream.
     throw new RemoteDesktopError("remote_desktop_transport_unavailable")
   } catch (error) {
     lease.release()

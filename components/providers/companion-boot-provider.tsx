@@ -65,11 +65,14 @@ import {
   type PushTopicResolver,
 } from "@/lib/notifications/inbound-push"
 import {
+  assertMirrorAnswered,
+  installBehindTableRetry,
   installEventDrivenSync,
   installForegroundSync,
   installNetworkSync,
   installResumeSync,
   installWorkflowRunStatusSync,
+  recoverMirror,
   runStagedSyncDown,
   runSyncDown,
 } from "@/lib/sync/companion-sync"
@@ -106,23 +109,25 @@ import {
 } from "@/lib/runtime/operation-availability"
 import { remoteEventResyncCoordinator } from "@/lib/tauri/resync-coordinator"
 import { transport } from "@/lib/tauri/transport-instance"
+import { installCapabilityReporter } from "@/lib/companion/capability-reporter"
 import {
-  installCapabilityReporter,
-  type CapabilityReporterTransport,
-} from "@/lib/companion/capability-reporter"
+  asPlaneHealthSource,
+  onHostReachable,
+  startHostLink,
+  type PlaneHealthSource,
+} from "@/lib/companion/host-link"
 import { needsInputTapHref } from "@/lib/companion/needs-input-link"
 import { workflowPushTapHref, workflowPushTopic } from "@/lib/workflow/runs/workflow-push-tap"
 import { installRemoteStepServer } from "@/lib/companion/remote-step-server"
 import { loadCompanionConfig } from "@/lib/tauri/transport-companion"
-import type {
-  CompanionPlaneHealth,
-  ConnectionState,
-  TransportTier,
-} from "@/lib/tauri/transport-companion"
+import type { ConnectionState, TransportTier } from "@/lib/tauri/transport-companion"
 import { createWakeableSleep, waitForHostManifest } from "@/lib/companion/host-manifest-retry"
 import { getSettings } from "@/lib/db/settings"
 import { parseHostFeatureManifest } from "@/lib/platform/host-feature-manifest"
-import { installHostStateSyncForTarget } from "@/lib/sync/host-state-service"
+import {
+  installHostStateSyncForTarget,
+  type InstalledHostStateSync,
+} from "@/lib/sync/host-state-service"
 import { loggers } from "@cognia/logging"
 import {
   registerMobileHostBindingController,
@@ -556,6 +561,7 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
 
       // ADR-0245: the manifest said this device holds no Host capability.
       let manifestGrantsNothing = false
+      let hostStateSync: InstalledHostStateSync | null = null
       const loadManifest = async (): Promise<boolean> => {
         const manifestValue = await transport.call("host_feature_manifest", {})
         if (isStale()) return false
@@ -578,25 +584,34 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
         // A device that holds no Host capability can read no host-state:
         // every host-state command needs a grant it does not hold.
         if (manifestGrantsNothing) return true
-        if (manifest?.features["session.state-sync"]?.version === 1) {
+        if (manifest?.features["session.state-sync"]?.version !== 1) return true
+        if (hostStateSync) {
+          // Read again after the link was lost: a Host that restarted has a new
+          // generation, and writes against the old one's are refused.
+          await hostStateSync.resync()
+          if (isStale()) return false
+        } else {
           // See the web provider: the Host owns the host-state namespace and
           // `registeredTarget.id` is only our name for the pairing.
           const hostStateScope = manifest.schemaVersion === 2 ? manifest.hostStateScope : undefined
-          const hostStateSync = await installHostStateSyncForTarget({
+          const installed = await installHostStateSyncForTarget({
             transport,
             accountId: hostStateScope?.accountId ?? DEFAULT_LOCAL_ACCOUNT_ID,
             runtimeTargetId: hostStateScope?.runtimeTargetId ?? registeredTarget.id,
           })
           if (isStale()) {
-            hostStateSync.stop()
+            installed.stop()
             return false
           }
-          addHostCleanup(() => hostStateSync.stop())
-          updateRuntimeSnapshot({ host: runtimeHostSnapshotFromManifest(manifestValue) })
+          hostStateSync = installed
+          addHostCleanup(() => installed.stop())
           addHostCleanup(
-            remoteEventResyncCoordinator.register("host-state", () => hostStateSync.resync())
+            remoteEventResyncCoordinator.register("host-state", () => installed.resync(), {
+              owner: transport,
+            })
           )
         }
+        updateRuntimeSnapshot({ host: runtimeHostSnapshotFromManifest(manifestValue) })
         return true
       }
 
@@ -685,85 +700,138 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
           return
         }
 
+        const planes = asPlaneHealthSource(transport) ?? UNOBSERVED_PLANES
         addHostCleanup(
-          remoteEventResyncCoordinator.register("*", async () => {
-            await runSyncDown({ signal: syncAbort.signal })
+          remoteEventResyncCoordinator.register(
+            "*",
+            () => recoverMirror({ signal: syncAbort.signal }),
+            { owner: transport }
+          )
+        )
+        // Listening before the first table is read: the Host sends its
+        // invalidations to every subscriber of the stream, and one that came
+        // while nothing here listened moved the cursor past itself for good.
+        addHostCleanup(installEventDrivenSync())
+        addHostCleanup(installWorkflowRunStatusSync())
+        addHostCleanup(
+          installBehindTableRetry({
+            signal: syncAbort.signal,
+            canPull: () => planes.getPlaneHealth().rpc === "ready",
           })
         )
         // The host is linked: that is the outcome the splash waits for. The
         // first sync is shown live but never holds the overlay — see `AppSplash`.
         endMobileBootStage("host", { detail: "linked" })
-        markMobileBootSettled()
-        beginMobileBootStage("sync")
-        // After a recovered manifest the sync stage was already skipped, and
-        // reopening it un-settles the boot; the outcome is still known.
-        markMobileBootSettled()
-        try {
-          // The stage ends — and the phone goes online — once the `critical`
-          // tables have landed: preferences, characters, the chat list and its
-          // per-conversation state. Everything else keeps draining behind
-          // `whenComplete`, each stage after an idle wait, so a deep message
-          // history or a large memory store no longer holds the first screen.
-          const critical = await runStagedSyncDown({ signal: syncAbort.signal }).critical
+
+        const reportSync = (outcomes: SyncOutcome[]) => {
           if (isStale()) return
-          updateRuntimeSnapshot({ connectionState: "online" })
-          const reportSync = (outcomes: SyncOutcome[]) => {
-            if (isStale()) return
-            const failed = outcomes.flatMap((o) => (o.ok ? [] : [o.failure.table]))
-            if (failed.length === 0) {
-              endMobileBootStage("sync", { detail: "synced" })
-              return
-            }
-            endMobileBootStage("sync", { status: "failed", detail: "syncFailed" })
-            toast.error(
-              tRef.current("syncStatus.toastSyncAllPartial", {
-                failed: failed.length,
-                total: outcomes.length,
-              }),
-              {
-                action: {
-                  label: tRef.current("retryFailedTables"),
-                  onClick: () => {
-                    if (isStale()) return
-                    beginMobileBootStage("sync")
-                    markMobileBootSettled()
-                    void runSyncDown({ only: failed, signal: syncAbort.signal }).then(
-                      reportSync,
-                      () => {
-                        if (!isStale())
-                          endMobileBootStage("sync", { status: "failed", detail: "syncFailed" })
-                      }
-                    )
-                  },
-                },
-              }
-            )
+          const failed = outcomes.flatMap((o) => (o.ok ? [] : [o.failure.table]))
+          if (failed.length === 0) {
+            endMobileBootStage("sync", { detail: "synced" })
+            return
           }
-          reportSync(critical)
-        } catch (error) {
-          if (isStale()) return
           endMobileBootStage("sync", { status: "failed", detail: "syncFailed" })
-          log.warn("companion: initial sync-down failed", {
-            error: error instanceof Error ? error.message : String(error),
-          })
+          toast.error(
+            tRef.current("syncStatus.toastSyncAllPartial", {
+              failed: failed.length,
+              total: outcomes.length,
+            }),
+            {
+              action: {
+                label: tRef.current("retryFailedTables"),
+                onClick: () => {
+                  if (isStale()) return
+                  beginMobileBootStage("sync")
+                  markMobileBootSettled()
+                  void runSyncDown({ only: failed, signal: syncAbort.signal }).then(
+                    reportSync,
+                    () => {
+                      if (!isStale())
+                        endMobileBootStage("sync", { status: "failed", detail: "syncFailed" })
+                    }
+                  )
+                },
+              },
+            }
+          )
         }
+
+        /**
+         * The phone goes online once the `critical` tables have landed:
+         * preferences, characters, the chat list and its per-conversation
+         * state. Everything else keeps draining behind them, each stage after
+         * an idle wait, so a deep message history or a large memory store no
+         * longer holds the first screen.
+         */
+        const readFirstTables = async () => {
+          // After a recovered manifest the sync stage was already skipped, and
+          // reopening it un-settles the boot; the outcome is still known.
+          markMobileBootSettled()
+          beginMobileBootStage("sync")
+          markMobileBootSettled()
+          try {
+            const critical = await runStagedSyncDown({ signal: syncAbort.signal }).critical
+            assertMirrorAnswered(critical)
+            reportSync(critical)
+          } catch (error) {
+            if (!isStale()) {
+              endMobileBootStage("sync", { status: "failed", detail: "syncFailed" })
+              log.warn("companion: initial sync-down failed", {
+                error: error instanceof Error ? error.message : String(error),
+              })
+            }
+            throw error
+          }
+        }
+
+        // `start()` waits for the first round only. A round that keeps failing
+        // is retried behind it, like the manifest above.
+        await new Promise<void>((settled) => {
+          const link = startHostLink({
+            planes,
+            requiresEvents: false,
+            loadManifest,
+            // Later rounds have nothing to read: the stream replays what it
+            // missed from its cursor, or announces the gap, which
+            // `recoverMirror` answers.
+            catchUp: ({ first }) => (first ? readFirstTables() : Promise.resolve()),
+            publish: (connectionState) => {
+              if (!isStale()) updateRuntimeSnapshot({ connectionState })
+            },
+            onOnline: async ({ first }) => {
+              if (first) await installHostServices(planes)
+              settled()
+            },
+            onRefused: (refusal) => {
+              log.warn("companion: host refused the manifest", {
+                code: refusal.code,
+                error: refusal.message,
+              })
+            },
+            onRetry: ({ error, delayMs }) => {
+              log.warn("companion: connection recovery failed", {
+                error: error instanceof Error ? error.message : String(error),
+                retryInMs: delayMs,
+              })
+              settled()
+            },
+            onUnauthenticated: settled,
+          })
+          addHostCleanup(() => {
+            link.stop()
+            settled()
+          })
+        })
+      }
+
+      /** What the phone offers and asks of a Host it is linked to; installed once. */
+      const installHostServices = async (planes: PlaneHealthSource) => {
         if (isStale()) return
         addHostCleanup(installForegroundSync())
-        addHostCleanup(installEventDrivenSync())
-        addHostCleanup(installWorkflowRunStatusSync())
         addHostCleanup(await installNetworkSync())
         addHostCleanup(await installResumeSync())
 
-        const reporterTransport = transport as Partial<CapabilityReporterTransport>
-        if (
-          typeof reporterTransport.call === "function" &&
-          typeof reporterTransport.getConnectionState === "function" &&
-          typeof reporterTransport.onConnectionStateChange === "function"
-        ) {
-          addHostCleanup(
-            installCapabilityReporter(reporterTransport as CapabilityReporterTransport)
-          )
-        }
+        addHostCleanup(installCapabilityReporter({ call: transport.call.bind(transport), planes }))
         addHostCleanup(
           installRemoteStepServer({
             transport,
@@ -785,13 +853,7 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
           })
         }
         if (isStale()) return
-        if (typeof linkTransport.onConnectionStateChange === "function") {
-          addHostCleanup(
-            linkTransport.onConnectionStateChange((state) => {
-              if (state === "connected") retryPush()
-            })
-          )
-        }
+        addHostCleanup(onHostReachable(planes, () => retryPush()))
         await registerAndReportPush()
       }
       // ADR-0245: a restricted device holds no Host capability. The event
@@ -808,11 +870,8 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
         endMobileBootStage("host", { detail: "linked" })
         skipMobileBootStagesAfter("host")
         markMobileBootSettled()
-        const planeTransport = transport as Partial<PlaneHealthTransport>
-        if (
-          typeof planeTransport.getPlaneHealth === "function" &&
-          typeof planeTransport.onPlaneHealthChange === "function"
-        ) {
+        const planeTransport = asPlaneHealthSource(transport)
+        if (planeTransport) {
           updateRuntimeSnapshot({
             connectionState: grantScopedConnectionState(planeTransport.getPlaneHealth().rpc),
           })
@@ -1174,12 +1233,13 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
   return <>{children}</>
 }
 
-/** The link observers of `CompanionTransport`; absent on other transports. */
-interface PlaneHealthTransport {
-  getPlaneHealth(): CompanionPlaneHealth
-  onPlaneHealthChange(handler: (health: CompanionPlaneHealth) => void): () => void
+/** For a transport that reports no plane health: each call reports its own failure. */
+const UNOBSERVED_PLANES: PlaneHealthSource = {
+  getPlaneHealth: () => ({ rpc: "ready", events: "ready" }),
+  onPlaneHealthChange: () => () => undefined,
 }
 
+/** The link observers of `CompanionTransport`; absent on other transports. */
 interface LinkObservableTransport {
   onTierChange(handler: (tier: TransportTier) => void): () => void
   getConnectionState(): ConnectionState

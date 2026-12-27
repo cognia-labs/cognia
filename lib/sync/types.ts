@@ -206,6 +206,12 @@ export interface SyncCursorRow {
   cursor?: string
   /** Epoch ms of the last successful pull. `null` until the first success. */
   lastSyncAt: number | null
+  /**
+   * When the first pull of this table began, kept until one completes. Rows
+   * of an unfinished first pull are only as current as this: the Host may have
+   * dropped the record of deleting one of them since.
+   */
+  startedAt?: number
   /** Last failure message, retained until the next success. */
   lastError: string | null
 }

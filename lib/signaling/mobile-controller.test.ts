@@ -79,9 +79,9 @@ class FakeTransport {
   lanCheckError: Error | null = null
   /** Drives the failover sweep's "don't tear down a live connection" guard. */
   connectionState: "connected" | "reconnecting" | "offline" | "unauthenticated" = "offline"
-  /** Listeners registered by the controller's endpoint-refresh subscription. */
-  readonly connectionStateHandlers = new Set<(state: string) => void>()
-  detachConnectionStateCount = 0
+  /** What the controller's endpoint refresh follows. */
+  planeHealth: CompanionPlaneHealth = { rpc: "unknown", events: "idle" }
+  readonly planeHealthHandlers = new Set<(health: CompanionPlaneHealth) => void>()
   async enableWanTier(opts: {
     signalingUrl: string
     rtcConfiguration?: RTCConfiguration
@@ -111,17 +111,17 @@ class FakeTransport {
   getConnectionState(): string {
     return this.connectionState
   }
-  onConnectionStateChange(handler: (state: string) => void): () => void {
-    this.connectionStateHandlers.add(handler)
-    return () => {
-      this.detachConnectionStateCount++
-      this.connectionStateHandlers.delete(handler)
-    }
+  getPlaneHealth(): CompanionPlaneHealth {
+    return this.planeHealth
   }
-  /** Test helper — drive a state transition through the registered listeners. */
-  emitConnectionState(state: "connected" | "reconnecting" | "offline" | "unauthenticated"): void {
-    this.connectionState = state
-    for (const handler of this.connectionStateHandlers) handler(state)
+  onPlaneHealthChange(handler: (health: CompanionPlaneHealth) => void): () => void {
+    this.planeHealthHandlers.add(handler)
+    return () => this.planeHealthHandlers.delete(handler)
+  }
+  /** Test helper — move a plane and tell the registered listeners. */
+  emitPlaneHealth(patch: Partial<CompanionPlaneHealth>): void {
+    this.planeHealth = { ...this.planeHealth, ...patch }
+    for (const handler of this.planeHealthHandlers) handler(this.planeHealth)
   }
   reconnectWs(): void {
     this.reconnectWsCount++
@@ -129,6 +129,7 @@ class FakeTransport {
 }
 
 type Tx = import("@/lib/tauri/transport-companion").CompanionTransport
+type CompanionPlaneHealth = import("@/lib/tauri/transport-companion").CompanionPlaneHealth
 
 let storedCompanionConfig: CompanionConfig | null = null
 const testCompanionStorage: CompanionConfigStorage = {
@@ -291,7 +292,8 @@ describe("installCompanionSignalingController — transport readiness", () => {
   })
 
   it.each([
-    "onConnectionStateChange",
+    "getPlaneHealth",
+    "onPlaneHealthChange",
     "getConnectionState",
     "reconnectWs",
     "isOnConnectedLan",
@@ -451,6 +453,35 @@ describe("installCompanionSignalingController", () => {
 
     await new Promise((r) => setTimeout(r, 20))
     expect(resolveLan).not.toHaveBeenCalled()
+    uninstall()
+  })
+
+  it("does not hold the WAN tier back for addresses still being tried (C06)", async () => {
+    await pairCompanion()
+    const tx = new FakeTransport()
+    tx.connectionState = "offline"
+    let resumeHandler: () => void = () => {}
+    let nowMs = 0
+    const uninstall = installCompanionSignalingController({
+      isCapacitorOverride: true,
+      transportOverride: tx as unknown as Tx,
+      getSettingsOverride: async () => settings({ webrtcEnabled: true }),
+      resolveLanBaseUrlOverride: async () => ({ lanBaseUrl: null }),
+      // A phone that left its LAN: every known address swallows the probe.
+      probeCandidateOverride: () => new Promise(() => {}),
+      subscribeNetworkOverride: async () => () => {},
+      subscribeResumeOverride: async (handler) => {
+        resumeHandler = handler
+        return () => {}
+      },
+      nowOverride: () => nowMs,
+    })
+    await new Promise((r) => setTimeout(r, 10))
+    const before = tx.enableCalls.length
+    nowMs += 60_000
+    resumeHandler()
+    await new Promise((r) => setTimeout(r, 10))
+    expect(tx.enableCalls.length).toBe(before + 1)
     uninstall()
   })
 
@@ -1193,11 +1224,9 @@ describe("installCompanionSignalingController — channel failover", () => {
     uninstall()
   })
 
-  it("refreshes the channel inventory immediately when installed while already connected", async () => {
-    // `onConnectionStateChange` does not seed the current value, so a warm
-    // remount over a live connection would otherwise never refresh.
+  it("refreshes the channel inventory immediately when the Host answers already", async () => {
     const tx = new FakeTransport()
-    tx.connectionState = "connected"
+    tx.planeHealth = { rpc: "ready", events: "ready" }
     const refresh = jest.fn().mockResolvedValue(null)
     const { uninstall } = install(tx, { refreshEndpointsOverride: refresh })
     await new Promise((r) => setTimeout(r, 10))
@@ -1205,21 +1234,23 @@ describe("installCompanionSignalingController — channel failover", () => {
     uninstall()
   })
 
-  it("refreshes the channel inventory on each transition into connected", async () => {
+  it("refreshes the channel inventory each time the Host answers again, socket or not (C02)", async () => {
     const tx = new FakeTransport()
     const refresh = jest.fn().mockResolvedValue(null)
     const { uninstall } = install(tx, { refreshEndpointsOverride: refresh })
     await new Promise((r) => setTimeout(r, 10))
 
-    tx.emitConnectionState("reconnecting")
+    tx.emitPlaneHealth({ events: "connecting" })
     expect(refresh).not.toHaveBeenCalled()
 
-    tx.emitConnectionState("connected")
+    // Over the relay: an answered call, with no event socket.
+    tx.emitPlaneHealth({ rpc: "ready" })
     expect(refresh).toHaveBeenCalledTimes(1)
 
     uninstall()
-    expect(tx.detachConnectionStateCount).toBe(1)
-    tx.emitConnectionState("connected")
+    expect(tx.planeHealthHandlers.size).toBe(0)
+    tx.emitPlaneHealth({ rpc: "unavailable" })
+    tx.emitPlaneHealth({ rpc: "ready" })
     expect(refresh).toHaveBeenCalledTimes(1)
   })
 
@@ -1232,7 +1263,7 @@ describe("installCompanionSignalingController — channel failover", () => {
       },
     })
     await new Promise((r) => setTimeout(r, 10))
-    tx.emitConnectionState("connected")
+    tx.emitPlaneHealth({ rpc: "ready" })
     await new Promise((r) => setTimeout(r, 0))
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining("mobile-signaling-controller: endpoint refresh failed"),

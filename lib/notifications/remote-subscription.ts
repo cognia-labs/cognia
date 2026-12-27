@@ -25,7 +25,7 @@ import {
 } from "@/types/notifications"
 import { COALESCE_UNTIL_ARCHIVED } from "./dedup"
 import { notify } from "./runtime"
-import { remoteEventResyncCoordinator } from "@/lib/tauri/resync-coordinator"
+import { isResyncNotice, remoteEventResyncCoordinator } from "@/lib/tauri/resync-coordinator"
 import * as transportInstance from "@/lib/tauri/transport-instance"
 import type { Transport } from "@/lib/tauri/transport-types"
 import {
@@ -170,12 +170,13 @@ export function advanceRemoteNotificationCursor(
   }
 }
 
+/** Missed notifications are read from the saved cursor, so the stream need not wait for them. */
+const KEEPS_OWN_CURSOR = { optional: true } as const
+
 function isResyncNoticeForNotifications(raw: unknown): boolean {
-  if (!raw || typeof raw !== "object") return false
-  const frame = raw as { type?: unknown; domains?: unknown }
-  if (frame.type !== "resync_required") return false
-  if (!Array.isArray(frame.domains) || frame.domains.length === 0) return true
-  return frame.domains.some((d) => d === "*" || d === "notification")
+  if (!isResyncNotice(raw)) return false
+  if (!Array.isArray(raw.domains) || raw.domains.length === 0) return true
+  return raw.domains.some((d) => d === "*" || d === "notification")
 }
 
 interface RemoteNotificationListPage {
@@ -420,15 +421,19 @@ export function installRemoteNotificationListener(
     bindCompanion()
     let unregisterResync: (() => void) | null = null
     try {
-      unregisterResync = remoteEventResyncCoordinator.register("notification", async () => {
-        if (!boundTransport) return
-        await pullRemoteNotifications({
-          transport: boundTransport,
-          hostKey: boundHostKey,
-          notifyFn: deps.notifyFn,
-          quietIfUnseeded: true,
-        })
-      })
+      unregisterResync = remoteEventResyncCoordinator.register(
+        "notification",
+        async () => {
+          if (!boundTransport) return
+          await pullRemoteNotifications({
+            transport: boundTransport,
+            hostKey: boundHostKey,
+            notifyFn: deps.notifyFn,
+            quietIfUnseeded: true,
+          })
+        },
+        KEEPS_OWN_CURSOR
+      )
     } catch {
       // Another caller already registered the domain; `{ type: "resync_required" }` on the channel still runs catch-up.
     }
@@ -464,15 +469,19 @@ export function installRemoteNotificationListener(
   bind(getActiveRemoteTransport())
   let unregisterResync: (() => void) | null = null
   try {
-    unregisterResync = remoteEventResyncCoordinator.register("notification", async () => {
-      if (!activeRemoteRef) return
-      await pullRemoteNotifications({
-        transport: activeRemoteRef,
-        hostKey: activeHostKey,
-        notifyFn: deps.notifyFn,
-        quietIfUnseeded: true,
-      })
-    })
+    unregisterResync = remoteEventResyncCoordinator.register(
+      "notification",
+      async () => {
+        if (!activeRemoteRef) return
+        await pullRemoteNotifications({
+          transport: activeRemoteRef,
+          hostKey: activeHostKey,
+          notifyFn: deps.notifyFn,
+          quietIfUnseeded: true,
+        })
+      },
+      KEEPS_OWN_CURSOR
+    )
   } catch {
     // Domain already registered.
   }

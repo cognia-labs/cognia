@@ -99,7 +99,9 @@ function watch(): () => void {
   })
   let detachResync: (() => void) | null = null
   try {
-    detachResync = remoteEventResyncCoordinator.register("recovery", refreshHostStartupStatus)
+    detachResync = remoteEventResyncCoordinator.register("recovery", refreshHostStartupStatus, {
+      optional: true,
+    })
   } catch {
     // Another reader owns the domain's resync; the change event still reaches us.
   }

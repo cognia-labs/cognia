@@ -4749,6 +4749,94 @@ describe("WAN tier activation lifecycle", () => {
     expect(detachSubscription).toHaveBeenCalledTimes(1)
   })
 
+  describe("the tier while candidate stats are pending (C04)", () => {
+    const pendingKind = () => {
+      const answers: Array<(kind: "host" | "relay") => void> = []
+      jest
+        .spyOn(TransportRtc.prototype, "getSelectedCandidateKind")
+        .mockImplementation(() => new Promise((resolve) => answers.push(resolve)))
+      return answers
+    }
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+    it("stays offline when the peer left before its stats arrived", async () => {
+      await setConfig(wanConfig)
+      transport = new CompanionTransport()
+      const answers = pendingKind()
+      await transport.enableWanTier(options)
+      expect(answers.length).toBeGreaterThan(0)
+      stateListener("closed")
+      for (const answer of answers) answer("host")
+      await settled()
+      expect(transport.getActiveTier()).toBe("offline")
+    })
+
+    it("takes the latest of two answers, whichever arrives first", async () => {
+      await setConfig(wanConfig)
+      transport = new CompanionTransport()
+      const answers = pendingKind()
+      await transport.enableWanTier(options)
+      stateListener("open")
+      const [earlier, later] = [answers.at(-2)!, answers.at(-1)!]
+      later("relay")
+      await settled()
+      expect(transport.getActiveTier()).toBe("rtc-relay")
+      earlier("host")
+      await settled()
+      expect(transport.getActiveTier()).toBe("rtc-relay")
+    })
+  })
+
+  describe("the route a remote desktop stream opens on (C03)", () => {
+    it("is a socket on a connection that has only made calls", async () => {
+      await setConfig({ ...MOCK_CONFIG, serverFingerprint: undefined })
+      transport = new CompanionTransport()
+      expect(transport.getActiveTier()).toBe("offline")
+      await expect(transport.remoteDesktopRoute()).resolves.toBe("socket")
+    })
+
+    it("is the peer lane while that is what calls take, brought up when it is the only way", async () => {
+      await setConfig(wanConfig)
+      transport = new CompanionTransport()
+      await transport.enableWanTier(options)
+      await expect(transport.remoteDesktopRoute()).resolves.toBe("peer")
+      transport.destroy()
+
+      const pinned = {
+        ...wanConfig,
+        baseUrl: "https://192.168.1.9:27890",
+        serverFingerprint: "aa".repeat(32),
+      }
+      await setConfig(pinned)
+      transport = new CompanionTransport()
+      connect.mockClear()
+      await expect(transport.remoteDesktopRoute()).resolves.toBe("peer")
+      expect(connect).toHaveBeenCalledTimes(1)
+    })
+
+    it("is none for a Host this pairing cannot reach with a stream", async () => {
+      await setConfig({
+        ...MOCK_CONFIG,
+        baseUrl: "https://192.168.1.9:27890",
+        serverFingerprint: "aa".repeat(32),
+      })
+      transport = new CompanionTransport()
+      await expect(transport.remoteDesktopRoute()).resolves.toBeNull()
+      transport.destroy()
+      await expect(transport.remoteDesktopRoute()).resolves.toBeNull()
+    })
+  })
+
+  it("counts an answered call over the peer lane as a Host that answers (C02)", async () => {
+    await setConfig(wanConfig)
+    transport = new CompanionTransport()
+    await transport.enableWanTier(options)
+    jest.spyOn(TransportRtc.prototype, "call").mockResolvedValue({ ok: true })
+    expect(transport.getPlaneHealth().rpc).toBe("unknown")
+    await transport.call("host_feature_manifest", {})
+    expect(transport.getPlaneHealth().rpc).toBe("ready")
+  })
+
   describe("event plane over the peer lane", () => {
     let lane: ReturnType<TransportRtc["getEventStreamState"]>
     let laneChanged: Parameters<TransportRtc["onEventStreamChange"]>[0]

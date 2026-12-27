@@ -118,6 +118,22 @@ const mockTransport: Record<string, unknown> = {
   call: (...args: unknown[]) => transportCallMock(...args),
   subscribe: jest.fn().mockReturnValue(() => {}),
 }
+const updateSnapshotMock = jest.mocked(updateRuntimeSnapshot)
+
+/** Give the transport observable planes, both ready; returns how to move them. */
+function observePlanes(): (patch: { rpc?: string; events?: string }) => void {
+  let health: { rpc: string; events: string } = { rpc: "ready", events: "ready" }
+  const listeners = new Set<(health: { rpc: string; events: string }) => void>()
+  mockTransport.getPlaneHealth = () => health
+  mockTransport.onPlaneHealthChange = (listener: (next: typeof health) => void) => {
+    listeners.add(listener)
+    return () => listeners.delete(listener)
+  }
+  return (patch) => {
+    health = { ...health, ...patch }
+    for (const listener of [...listeners]) listener(health)
+  }
+}
 jest.mock("@/lib/tauri/transport-instance", () => ({
   // Getter, not a value: the factory is hoisted above `mockTransport`'s
   // initialisation, so a direct reference would hit the TDZ.
@@ -148,6 +164,8 @@ jest.mock("@/lib/db/settings", () => ({
 }))
 
 const runSyncDownMock = jest.fn()
+const behindRetryTeardown = jest.fn()
+const installBehindTableRetryMock = jest.fn((_opts: unknown) => behindRetryTeardown)
 const installForegroundSyncMock = jest.fn()
 const installEventDrivenSyncMock = jest.fn()
 const installWorkflowRunStatusSyncMock = jest.fn()
@@ -163,6 +181,15 @@ jest.mock("@/lib/sync/companion-sync", () => ({
     const critical = Promise.resolve().then(() => runSyncDownMock(...args))
     return { critical, whenComplete: critical.catch(() => []) }
   },
+  recoverMirror: async (opts: unknown) => {
+    await runSyncDownMock(opts)
+  },
+  assertMirrorAnswered: (outcomes: Array<{ ok: boolean }> | undefined) => {
+    if (outcomes?.length && !outcomes.some((outcome) => outcome.ok)) {
+      throw new Error("No mirrored table could be read")
+    }
+  },
+  installBehindTableRetry: (opts: unknown) => installBehindTableRetryMock(opts),
   installForegroundSync: () => installForegroundSyncMock(),
   installEventDrivenSync: () => installEventDrivenSyncMock(),
   installWorkflowRunStatusSync: () => installWorkflowRunStatusSyncMock(),
@@ -390,6 +417,8 @@ beforeEach(() => {
   installCapabilityReporterMock.mockClear()
   delete mockTransport.getConnectionState
   delete mockTransport.onConnectionStateChange
+  delete mockTransport.getPlaneHealth
+  delete mockTransport.onPlaneHealthChange
   __resetMobileBootForTesting()
   delete (window as { Capacitor?: unknown }).Capacitor
   delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__
@@ -1027,7 +1056,7 @@ describe("<CompanionBootProvider /> — paired", () => {
     await waitFor(() => expect(installPushBridgeMock).toHaveBeenCalledTimes(1))
   })
 
-  it("logs a warning when initial sync-down throws", async () => {
+  it("does not call itself online over a first sync that read nothing, and tries again", async () => {
     setMobile()
     hydrateMock.mockResolvedValueOnce(pairedConfig)
     runSyncDownMock.mockRejectedValueOnce(new Error("network unreachable"))
@@ -1039,8 +1068,11 @@ describe("<CompanionBootProvider /> — paired", () => {
     )
 
     await waitFor(() => expect(logWarn).toHaveBeenCalled())
-    // Listeners still install — the failure was non-fatal.
-    expect(installForegroundSyncMock).toHaveBeenCalled()
+    expect(updateSnapshotMock).not.toHaveBeenCalledWith({ connectionState: "online" })
+    // Already listening, so nothing said meanwhile is missed.
+    expect(installEventDrivenSyncMock).toHaveBeenCalled()
+    await waitFor(() => expect(installForegroundSyncMock).toHaveBeenCalled())
+    expect(updateSnapshotMock).toHaveBeenLastCalledWith({ connectionState: "online" })
   })
 
   it("logs a warning when reportPushToken fails (server doesn't ship the rpc)", async () => {
@@ -1561,11 +1593,79 @@ describe("<CompanionBootProvider /> — host bindings detail", () => {
     expect(remoteEventResyncCoordinator.hasResolverForEvent("host-state:changed")).toBe(false)
   })
 
-  it("installs the capability reporter only when the transport can report connection state", async () => {
+  it("hears invalidations before the first table is read (S02)", async () => {
     setMobile()
     hydrateMock.mockResolvedValue(pairedConfig)
-    mockTransport.getConnectionState = () => "connected"
-    mockTransport.onConnectionStateChange = () => () => {}
+    let finish: (outcomes: unknown[]) => void = () => undefined
+    runSyncDownMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        })
+    )
+    mount()
+    await waitFor(() => expect(runSyncDownMock).toHaveBeenCalledTimes(1))
+    expect(installEventDrivenSyncMock).toHaveBeenCalledTimes(1)
+    expect(installWorkflowRunStatusSyncMock).toHaveBeenCalledTimes(1)
+    expect(installForegroundSyncMock).not.toHaveBeenCalled()
+    await act(async () => finish([]))
+    await waitFor(() => expect(installForegroundSyncMock).toHaveBeenCalledTimes(1))
+    expect(installEventDrivenSyncMock).toHaveBeenCalledTimes(1)
+  })
+
+  describe("after the boot (C08)", () => {
+    const states = () =>
+      updateSnapshotMock.mock.calls
+        .map(([patch]) => (patch as { connectionState?: string }).connectionState)
+        .filter(Boolean)
+
+    it("takes online back when every carrier is gone, and returns with one", async () => {
+      setMobile()
+      hydrateMock.mockResolvedValue(pairedConfig)
+      const setPlanes = observePlanes()
+      const view = mount()
+      await waitFor(() => expect(states().at(-1)).toBe("online"))
+      const manifests = transportCallMock.mock.calls.length
+
+      transportCallMock.mockRejectedValue(new Error("no route"))
+      act(() => setPlanes({ rpc: "unavailable", events: "idle" }))
+      expect(states().at(-1)).toBe("connecting")
+
+      transportCallMock.mockResolvedValue({ schemaVersion: 2 })
+      act(() => setPlanes({ rpc: "ready", events: "ready" }))
+      await waitFor(() => expect(states().at(-1)).toBe("online"))
+      expect(transportCallMock.mock.calls.length).toBeGreaterThan(manifests)
+      // The stream replays what it missed; the tables are not read again.
+      expect(runSyncDownMock).toHaveBeenCalledTimes(1)
+
+      act(() => setPlanes({ rpc: "unauthenticated" }))
+      expect(states().at(-1)).toBe("offline")
+      view.unmount()
+      const published = states().length
+      act(() => setPlanes({ rpc: "ready" }))
+      expect(states()).toHaveLength(published)
+    })
+
+    it("re-cuts the Host state it has instead of installing a second mirror", async () => {
+      setMobile()
+      hydrateMock.mockResolvedValue(pairedConfig)
+      transportCallMock.mockResolvedValue(
+        buildLocalHostFeatureManifest({ platform: "tauri", hostId: "host-a" })
+      )
+      const setPlanes = observePlanes()
+      mount()
+      await waitFor(() => expect(states().at(-1)).toBe("online"))
+      expect(installHostStateSyncMock).toHaveBeenCalledTimes(1)
+      act(() => setPlanes({ events: "connecting" }))
+      await waitFor(() => expect(states().at(-1)).toBe("online"))
+      expect(hostStateResyncMock).toHaveBeenCalledTimes(1)
+      expect(installHostStateSyncMock).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  it("installs the capability reporter for the linked Host", async () => {
+    setMobile()
+    hydrateMock.mockResolvedValue(pairedConfig)
     mount()
     await waitFor(() => expect(installCapabilityReporterMock).toHaveBeenCalledTimes(1))
   })
@@ -1779,11 +1879,7 @@ describe("<CompanionBootProvider /> — host bindings detail", () => {
     })
 
     it("stays quiet when the computer is away, and catches up on reconnect", async () => {
-      const connectionListeners: Array<(state: string) => void> = []
-      mockTransport.onConnectionStateChange = (listener: (state: string) => void) => {
-        connectionListeners.push(listener)
-        return jest.fn()
-      }
+      const setPlanes = observePlanes()
       const view = render(tree)
       await waitFor(() => expect(mockReportedLocales).toEqual(["en"]))
       ;(toast.error as jest.Mock).mockClear()
@@ -1804,7 +1900,8 @@ describe("<CompanionBootProvider /> — host bindings detail", () => {
       expect(toast.error).not.toHaveBeenCalled()
 
       await act(async () => {
-        connectionListeners.forEach((listener) => listener("connected"))
+        setPlanes({ rpc: "unavailable" })
+        setPlanes({ rpc: "ready" })
       })
       await waitFor(() => expect(mockReportedLocales).toEqual(["en", "zh-CN", "zh-CN"]))
       expect(registerPushMock).toHaveBeenCalledTimes(1)
@@ -1814,11 +1911,7 @@ describe("<CompanionBootProvider /> — host bindings detail", () => {
   it("retries a failed Huawei token refresh on reconnect without minting another token", async () => {
     setMobile()
     hydrateMock.mockResolvedValue(pairedConfig)
-    const connectionListeners: Array<(state: string) => void> = []
-    mockTransport.onConnectionStateChange = (listener: (state: string) => void) => {
-      connectionListeners.push(listener)
-      return jest.fn()
-    }
+    const setPlanes = observePlanes()
     registerPushMock.mockResolvedValue({
       kind: "registered",
       token: "hms-first",
@@ -1835,7 +1928,8 @@ describe("<CompanionBootProvider /> — host bindings detail", () => {
     })
     await waitFor(() => expect(reportPushTokenMock).toHaveBeenCalledTimes(2))
     await act(async () => {
-      connectionListeners.forEach((listener) => listener("connected"))
+      setPlanes({ rpc: "unavailable" })
+      setPlanes({ rpc: "ready" })
     })
     await waitFor(() => expect(reportPushTokenMock).toHaveBeenCalledTimes(3))
     expect(reportPushTokenMock).toHaveBeenLastCalledWith("hms-new", "android", "hms")
@@ -2149,7 +2243,6 @@ describe("<CompanionBootProvider /> — push taps open on the Host that sent the
 })
 
 describe("<CompanionBootProvider /> — manifest retry after a boot without network", () => {
-  const updateSnapshotMock = jest.mocked(updateRuntimeSnapshot)
   const manifestCalls = () =>
     transportCallMock.mock.calls.filter(([method]) => method === "host_feature_manifest").length
   const stages = () => {
@@ -2319,7 +2412,6 @@ describe("<CompanionBootProvider /> — manifest retry after a boot without netw
 })
 
 describe("<CompanionBootProvider /> — a device that holds no Host capability (ADR-0245)", () => {
-  const updateSnapshotMock = jest.mocked(updateRuntimeSnapshot)
   const stages = () => {
     const snap = getMobileBootSnapshot()
     return {

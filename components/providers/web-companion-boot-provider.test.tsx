@@ -67,6 +67,8 @@ jest.mock("@/lib/runtime/browser-vault", () => ({
 }))
 
 const runSyncDownMock = jest.fn()
+const behindRetryTeardown = jest.fn()
+const installBehindTableRetryMock = jest.fn((_opts: unknown) => behindRetryTeardown)
 const foregroundTeardown = jest.fn()
 const eventTeardown = jest.fn()
 const installEventDrivenSyncMock = jest.fn(() => eventTeardown)
@@ -84,6 +86,15 @@ jest.mock("@/lib/sync/companion-sync", () => ({
     const critical = Promise.resolve().then(() => runSyncDownMock(...args))
     return { critical, whenComplete: critical.catch(() => []) }
   },
+  recoverMirror: async (opts: unknown) => {
+    await runSyncDownMock(opts)
+  },
+  assertMirrorAnswered: (outcomes: Array<{ ok: boolean }> | undefined) => {
+    if (outcomes?.length && !outcomes.some((outcome) => outcome.ok)) {
+      throw new Error("No mirrored table could be read")
+    }
+  },
+  installBehindTableRetry: (opts: unknown) => installBehindTableRetryMock(opts),
   installForegroundSync: () => foregroundTeardown,
   installEventDrivenSync: () => installEventDrivenSyncMock(),
   installWorkflowRunStatusSync: () => installWorkflowRunStatusSyncMock(),
@@ -1035,6 +1046,54 @@ describe("WebCompanionBootProvider", () => {
     await waitFor(() => expect(getRuntimeSnapshot().connectionState).toBe("online"))
     expect(transportCallMock).toHaveBeenCalledTimes(3)
     expect(runSyncDownMock).toHaveBeenCalledTimes(4)
+  })
+
+  describe("a link that changes after the boot", () => {
+    async function boot() {
+      hydrateMock.mockResolvedValue({
+        baseUrl: "https://cloud.example.com:7890",
+        devicePrivateKeyJwk: { kty: "EC", crv: "P-256", d: "private" },
+        deviceKeyThumbprint: "thumbprint",
+        deviceId: "dev-1",
+        serverVersion: "1.0.0",
+      })
+      render(
+        <WebCompanionBootProvider>
+          <div />
+        </WebCompanionBootProvider>
+      )
+    }
+    const setPlanes = (health: { rpc: string; events: string }) =>
+      act(() => {
+        planeHealthValue = health
+        for (const listener of [...planeHealthListeners]) listener(health)
+      })
+
+    it("stays offline when a sync from before the refusal returns (C07)", async () => {
+      let finish: () => void = () => undefined
+      runSyncDownMock.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            finish = resolve
+          })
+      )
+      await boot()
+      await waitFor(() => expect(runSyncDownMock).toHaveBeenCalledTimes(1))
+      setPlanes({ rpc: "unauthenticated", events: "ready" })
+      expect(getRuntimeSnapshot().connectionState).toBe("offline")
+      await act(async () => finish())
+      expect(getRuntimeSnapshot().connectionState).toBe("offline")
+    })
+
+    it("does not read a dropped socket as a lost Host while the relay delivers", async () => {
+      await boot()
+      await waitFor(() => expect(getRuntimeSnapshot().connectionState).toBe("online"))
+      act(() => {
+        connectionStateValue = "reconnecting"
+        for (const listener of connectionStateListeners) listener("reconnecting")
+      })
+      expect(getRuntimeSnapshot().connectionState).toBe("online")
+    })
   })
 
   it("rejects a pending restart instead of hanging when unpairing leaves standalone mode", async () => {

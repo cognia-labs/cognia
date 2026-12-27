@@ -1,16 +1,15 @@
 /**
  * Mobile-side capability reporter (ADR-0060).
  *
- * On every transition to `"connected"`, report this device's platform
- * capability manifest (`detectLocalCapabilities()`) to the paired desktop
+ * Whenever the Host answers again, report this device's platform capability
+ * manifest (`detectLocalCapabilities()`) to the paired desktop
  * via the `device_capabilities_report` RPC. The desktop persists it onto
  * the caller's `pairedDevices` row (the Rust layer injects the verified
  * `callerDeviceId` — nothing identity-shaped is sent from here).
  *
  * Reports dedupe on payload: the static per-platform baseline can only
- * change across app updates, so one successful report per connection with
- * an unchanged manifest is skipped. Failures are logged and retried on the
- * next connect — the report is a refreshable snapshot, not queued state
+ * change across app updates, so a report with an unchanged manifest is
+ * skipped. Failures are logged and retried when the Host next answers — the report is a refreshable snapshot, not queued state
  * (deliberately NOT a `MOBILE_OUTBOUND_COMMANDS` member).
  */
 
@@ -18,15 +17,14 @@ import { detectLocalCapabilities } from "@/lib/platform/capabilities"
 import { detectPlatform, type Platform } from "@/lib/platform/detect"
 import { isStandaloneChatMode } from "@/lib/runtime/standalone-mode"
 import { loggers } from "@cognia/logging"
-import type { ConnectionState } from "@/lib/tauri/transport-companion"
+import { onHostReachable, type PlaneHealthSource } from "./host-link"
 
 const log = loggers.sync
 
-/** The transport slice the reporter needs — matches `CompanionTransport`. */
-export interface CapabilityReporterTransport {
+export interface CapabilityReporterDeps {
   call(name: string, args?: Record<string, unknown>): Promise<unknown>
-  getConnectionState(): ConnectionState
-  onConnectionStateChange(handler: (state: ConnectionState) => void): () => void
+  /** The Host may be reached over the relay, where the event socket never opens. */
+  planes: PlaneHealthSource
 }
 
 export function capabilitiesForCompanionReport(
@@ -39,10 +37,10 @@ export function capabilitiesForCompanionReport(
 }
 
 /**
- * Install the reporter. Reports immediately when already connected, then on
- * every reconnect. Returns a teardown function (boot-provider cleanup shape).
+ * Install the reporter. Reports immediately when the Host answers already, then
+ * on every return. Returns a teardown function (boot-provider cleanup shape).
  */
-export function installCapabilityReporter(transport: CapabilityReporterTransport): () => void {
+export function installCapabilityReporter({ call, planes }: CapabilityReporterDeps): () => void {
   let lastReported: string | null = null
   let disposed = false
 
@@ -56,20 +54,17 @@ export function installCapabilityReporter(transport: CapabilityReporterTransport
     const payloadKey = capabilities.join(",")
     if (payloadKey === lastReported) return
     try {
-      await transport.call("device_capabilities_report", { capabilities })
+      await call("device_capabilities_report", { capabilities })
       if (!disposed) lastReported = payloadKey
     } catch (err) {
-      // Best-effort: the next connect retries. Never throws into the caller.
-      log.warn("capability report failed; will retry on next connect", {
+      // Best-effort. Never throws into the caller.
+      log.warn("capability report failed; will retry when the Host next answers", {
         error: err instanceof Error ? err.message : String(err),
       })
     }
   }
 
-  if (transport.getConnectionState() === "connected") void report()
-  const unsubscribe = transport.onConnectionStateChange((state) => {
-    if (state === "connected") void report()
-  })
+  const unsubscribe = onHostReachable(planes, () => void report())
   return () => {
     disposed = true
     unsubscribe()

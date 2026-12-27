@@ -27,6 +27,7 @@ import {
   ActivityIcon,
   AlertCircleIcon,
   CloudIcon,
+  DatabaseIcon,
   KeyRoundIcon,
   LaptopIcon,
   LinkIcon,
@@ -57,6 +58,7 @@ import { Separator } from "@/components/ui/separator"
 import { cn } from "@/lib/utils"
 import { useNetworkStatus } from "@/hooks/use-network-status"
 import { useConnectionState } from "@/hooks/companion/use-connection-state"
+import { useMirrorCatchUp } from "@/hooks/companion/use-mirror-catch-up"
 import { usePlatform } from "@/hooks/use-platform"
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 import { useExecutionHostSwitch } from "@/hooks/devices/use-execution-host-switch"
@@ -321,6 +323,7 @@ function RuntimeConnectivity({ platform }: { platform: ReturnType<typeof usePlat
   const requestOpenSettings = useUIStore((s) => s.requestOpenSettings)
   const { status } = useNetworkStatus()
   const connection = useConnectionState()
+  const mirror = useMirrorCatchUp()
   const [open, setOpen] = useState(false)
   const [tier, setTier] = useState<TransportTier | null>(null)
   const [planeHealth, setPlaneHealth] = useState<CompanionPlaneHealth | null>(null)
@@ -367,6 +370,12 @@ function RuntimeConnectivity({ platform }: { platform: ReturnType<typeof usePlat
         : t("connOnline")
 
   const triggerLabel = remoteTarget ? label : t("connectionCenter.localRuntime")
+  // The link stays "online": it is. What it does not say is that a list on
+  // screen may be short, so the glyph turns amber and the name says which.
+  const dataBehind = remoteTarget && state === "online" && mirror.behind.length > 0
+  const triggerName = dataBehind
+    ? `${triggerLabel} · ${t("connectionCenter.dataBehindTitle")}`
+    : triggerLabel
   const Icon = !remoteTarget
     ? LaptopIcon
     : state === "offline"
@@ -491,8 +500,8 @@ function RuntimeConnectivity({ platform }: { platform: ReturnType<typeof usePlat
       <PopoverTrigger asChild>
         <button
           type="button"
-          aria-label={triggerLabel}
-          title={triggerLabel}
+          aria-label={triggerName}
+          title={triggerName}
           data-testid="status-connectivity"
           className="flex h-6 shrink-0 items-center gap-1 px-2 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         >
@@ -502,7 +511,7 @@ function RuntimeConnectivity({ platform }: { platform: ReturnType<typeof usePlat
               "size-3",
               remoteTarget && state === "reconnecting" && "animate-spin text-warning",
               remoteTarget && state === "offline" && "text-destructive",
-              remoteTarget && state === "online" && "text-success"
+              remoteTarget && state === "online" && (dataBehind ? "text-warning" : "text-success")
             )}
           />
           <span className="hidden lg:inline">{triggerLabel}</span>
@@ -584,6 +593,18 @@ function RuntimeConnectivity({ platform }: { platform: ReturnType<typeof usePlat
                   }
                 />
               ) : null}
+              <ConnectionRow
+                icon={DatabaseIcon}
+                label={t("connectionCenter.data")}
+                value={
+                  mirror.behind.length > 0
+                    ? t("connectionCenter.dataBehind", { count: mirror.behind.length })
+                    : mirror.filling
+                      ? t("connectionCenter.dataFilling")
+                      : t("connectionCenter.dataCurrent")
+                }
+                title={mirror.behindNames || undefined}
+              />
               {hostRecord ? (
                 <ConnectionRow
                   icon={LinkIcon}
@@ -643,6 +664,34 @@ function RuntimeConnectivity({ platform }: { platform: ReturnType<typeof usePlat
               <p className="min-w-0 text-muted-foreground">
                 {t("connectionCenter.standaloneScope")}
               </p>
+            </div>
+          </>
+        ) : null}
+
+        {remoteTarget && mirror.behind.length > 0 ? (
+          <>
+            <Separator />
+            <div
+              className="flex items-start gap-2 p-3 text-xs"
+              role="status"
+              data-testid="connection-data-behind"
+            >
+              <DatabaseIcon className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden />
+              <div className="min-w-0 flex-1">
+                <p className="font-medium">{t("connectionCenter.dataBehindTitle")}</p>
+                <p className="mt-0.5 line-clamp-2 break-words text-muted-foreground">
+                  {mirror.behindNames}
+                </p>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                className="shrink-0"
+                disabled={mirror.retrying || state !== "online"}
+                onClick={mirror.retry}
+              >
+                {t("connectionCenter.actions.syncNow")}
+              </Button>
             </div>
           </>
         ) : null}

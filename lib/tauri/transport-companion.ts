@@ -65,7 +65,7 @@ import {
   issueSocketTicket,
   type SocketTicketRequest,
 } from "./companion-auth"
-import { remoteEventResyncCoordinator } from "./resync-coordinator"
+import { createResyncNotice, remoteEventResyncCoordinator } from "./resync-coordinator"
 import {
   RtcCarrierError,
   RtcCatalogUnsupportedError,
@@ -1037,6 +1037,7 @@ export class CompanionTransport implements Transport {
    * [`setTier`](#setTier); never set directly.
    */
   private tierCache: TransportTier = "offline"
+  private tierGeneration = 0
   /** Subscribers to tier-change notifications. */
   private tierListeners: Set<(t: TransportTier) => void> = new Set()
   /**
@@ -1478,6 +1479,17 @@ export class CompanionTransport implements Transport {
       // before the channel hard-failed, the fallback request carrying the same
       // key lets the server dedupe instead of double-executing the command.
       const idempotencyKey = isReadOnly ? undefined : (options?.idempotencyKey ?? mintedKey)
+      // An answer over the peer lane proves the RPC plane as one over HTTPS
+      // does. Without saying so, a phone reached only that way never counted
+      // as having a Host that answers.
+      const callOverRtc = async (rtc: TransportRtc): Promise<T> => {
+        signal.throwIfAborted()
+        const result = await runRtcAttempt(() =>
+          rtc.call<T>(name, args ?? {}, { idempotencyKey, deadlineAt, traceparent, signal })
+        )
+        this.setPlaneHealth({ rpc: "ready" })
+        return result
+      }
       const retryable =
         descriptor?.operation === "read" ||
         (descriptor?.idempotency === "required" && idempotencyKey !== undefined)
@@ -1503,17 +1515,7 @@ export class CompanionTransport implements Transport {
       ) {
         const rtc = await this.awaitRelayRoute(config, deadlineAt, signal)
         try {
-          signal.throwIfAborted()
-          const result = await runRtcAttempt(() =>
-            rtc.call<T>(name, args ?? {}, {
-              idempotencyKey,
-              deadlineAt,
-              traceparent,
-              signal,
-            })
-          )
-          this.setPlaneHealth({ rpc: "ready" })
-          return result
+          return await callOverRtc(rtc)
         } catch (err) {
           if (!(err instanceof RtcCarrierError)) throw err
           this.setPlaneHealth({ rpc: "unavailable" })
@@ -1523,11 +1525,7 @@ export class CompanionTransport implements Transport {
       let fellBackFromRtc = false
       if (this.preferRtc()) {
         try {
-          signal.throwIfAborted()
-          const params = args ?? {}
-          return await runRtcAttempt(() =>
-            this.rtc!.call<T>(name, params, { idempotencyKey, deadlineAt, traceparent, signal })
-          )
+          return await callOverRtc(this.rtc!)
         } catch (err) {
           if (!(err instanceof RtcCarrierError) || !retryable) throw err
           signal.throwIfAborted()
@@ -1612,17 +1610,7 @@ export class CompanionTransport implements Transport {
         )
         if ("answer" in route) return route.answer
         try {
-          signal.throwIfAborted()
-          const result = await runRtcAttempt(() =>
-            route.rtc.call<T>(name, args ?? {}, {
-              idempotencyKey,
-              deadlineAt,
-              traceparent,
-              signal,
-            })
-          )
-          this.setPlaneHealth({ rpc: "ready" })
-          return result
+          return await callOverRtc(route.rtc)
         } catch (relayError) {
           if (!(relayError instanceof RtcCarrierError)) throw relayError
           this.setPlaneHealth({ rpc: "unavailable" })
@@ -2030,6 +2018,7 @@ export class CompanionTransport implements Transport {
       relayHandshakeTimeoutMs: options.relayHandshakeTimeoutMs,
       peerConnectionFactory: options.peerConnectionFactory,
       signalingClientFactory: options.signalingClientFactory,
+      resyncSource: this,
       eventObserver: (ev) => {
         if (ev.seq > (this.highestSeq.get(ev.event) ?? 0)) {
           this.highestSeq.set(ev.event, ev.seq)
@@ -2175,10 +2164,29 @@ export class CompanionTransport implements Transport {
   }
 
   /**
+   * What a remote desktop stream to this Host can open now: a WebSocket of its
+   * own, or a channel on the peer lane, brought up first when it is the only
+   * way there. `null` when this pairing has neither.
+   *
+   * Not the tier. A connection opened for one task has made calls and nothing
+   * else, so it has no event socket and no lane, and its tier is `offline`
+   * beside a Host that has just answered.
+   */
+  public async remoteDesktopRoute(): Promise<"socket" | "peer" | null> {
+    const config = this.wsDestroyed ? null : this.config()
+    if (!config) return null
+    if (this.preferRtc()) return "peer"
+    if (!requiresNativePinnedWebSocket(config)) return "socket"
+    if (!hasRelayRoom(config)) return null
+    const deadlineAt = Date.now() + CALL_TIMEOUT_MS
+    await this.awaitRelayRoute(config, deadlineAt, new AbortController().signal)
+    return "peer"
+  }
+
+  /**
    * The ticketed WebSocket URL for one remote desktop session this device
-   * opened (ADR-0234). Only meaningful while the HTTPS+WS tier is
-   * connected (`ws-lan` / `ws-tunnel`): that is when a browser `WebSocket`
-   * can reach the Host at all.
+   * opened (ADR-0234). Only for a Host `remoteDesktopRoute` answers `socket`
+   * for: that is when a browser `WebSocket` can reach it at all.
    */
   public async remoteDesktopSocketUrl(sessionId: string): Promise<string> {
     const config = this.config()
@@ -2569,11 +2577,12 @@ export class CompanionTransport implements Transport {
    * direct-vs-relay distinction requires an async `getStats()` call; the
    * WS lan-vs-tunnel classification is synchronous (URL hostname).
    *
-   * Safe to call concurrently — overlapping invocations may settle in
-   * arbitrary order, but the cache is overwritten by the most recent
-   * computation rather than blended.
+   * Safe to call concurrently: overlapping invocations settle in any order,
+   * and only the most recent one writes. An answer about a peer that has since
+   * closed, or that a LAN socket has replaced, describes no current route.
    */
   private async recomputeTier(): Promise<void> {
+    const generation = ++this.tierGeneration
     let next: TransportTier
     // ADR-0021 LAN-first: a connected LAN WS outranks an open WebRTC peer.
     // Evaluated before the rtc branch so a stale/torn-down-pending peer
@@ -2584,6 +2593,7 @@ export class CompanionTransport implements Transport {
       next = "ws-lan"
     } else if (rtcOpen && carrier === "datachannel") {
       const kind = await this.rtc!.getSelectedCandidateKind().catch(() => "unknown" as const)
+      if (generation !== this.tierGeneration) return
       this.rtcCandidateKind = kind
       next = kind === "relay" ? "rtc-relay" : "rtc-direct"
     } else if (this.connectionState === "connected") {
@@ -3365,7 +3375,7 @@ export class CompanionTransport implements Transport {
       : ["*"]
     const cursor = frame["cursor"]
     this.wsResyncInFlight = remoteEventResyncCoordinator
-      .resolve(domains)
+      .resolve(domains, this)
       .then(() => {
         if (!Number.isSafeInteger(cursor) || (cursor as number) < 0) {
           throw new Error("resync notice omitted a valid cursor")
@@ -3383,7 +3393,7 @@ export class CompanionTransport implements Transport {
         }
         for (const handlers of this.channelHandlers.values()) {
           for (const handler of handlers) {
-            handler({ type: "resync_required", domains })
+            handler(createResyncNotice(domains))
           }
         }
         const buffered = this.wsResyncBuffer

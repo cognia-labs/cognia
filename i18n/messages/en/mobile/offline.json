@@ -38,7 +38,9 @@
   },
   "review": "Review",
   "staleWarning": "{count} messages waiting > 30 min.",
+  "stateDataBehind": "Some data is not up to date",
   "stateHostOffline": "Host offline",
   "stateNetworkOffline": "You're offline",
-  "stateReconnecting": "Reconnecting to host"
+  "stateReconnecting": "Reconnecting to host",
+  "syncNow": "Sync now"
 }

@@ -101,7 +101,7 @@ it("registers the Host's lane and consumes the supervisor's job ends", async () 
     "jobs",
     async () => undefined
   )
-  expect(resyncRegister).toHaveBeenCalledWith("jobs", expect.any(Function))
+  expect(resyncRegister).toHaveBeenCalledWith("jobs", expect.any(Function), { optional: true })
   stop()
   expect(unlistenFrames).toHaveBeenCalled()
   expect(consumerStop).toHaveBeenCalled()

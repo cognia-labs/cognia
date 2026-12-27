@@ -94,6 +94,12 @@ jest.mock("@/hooks/data", () => {
   }
 })
 
+const mirrorRetry = jest.fn()
+let mirror = { behind: [] as string[], behindNames: "", retrying: false }
+jest.mock("@/hooks/companion/use-mirror-catch-up", () => ({
+  useMirrorCatchUp: () => ({ filling: false, retry: mirrorRetry, ...mirror }),
+}))
+
 let pathname: string | null = "/me"
 jest.mock("next/navigation", () => ({
   usePathname: () => pathname,
@@ -131,6 +137,8 @@ beforeEach(() => {
   getQueueSummaryMock.mockReset().mockResolvedValue(EMPTY_SUMMARY)
   consentCode = null
   pathname = "/me"
+  mirrorRetry.mockReset()
+  mirror = { behind: [], behindNames: "", retrying: false }
   useRuntimeSnapshotMock
     .mockReset()
     .mockReturnValue({ target: { kind: "companion" }, connectionState: "online" })
@@ -458,5 +466,49 @@ describe("<OfflineBanner />", () => {
     render(<OfflineBanner />)
     await screen.findByTestId("offline-banner")
     expect(screen.queryByTestId("offline-banner-recovery")).not.toBeInTheDocument()
+  })
+})
+
+describe("<OfflineBanner /> data that is behind an online Host", () => {
+  beforeEach(() => {
+    mirror = { behind: ["messages"], behindNames: "Messages", retrying: false }
+  })
+
+  it("names what is not up to date and fetches it on request", async () => {
+    render(<OfflineBanner />)
+    const banner = await screen.findByTestId("offline-banner")
+    expect(banner).toHaveAttribute("data-behind", "true")
+    expect(banner).toHaveAttribute("data-offline", "false")
+    expect(banner).toHaveTextContent("stateDataBehind")
+    expect(banner).toHaveTextContent("Messages")
+    fireEvent.click(screen.getByTestId("offline-banner-sync-retry"))
+    expect(mirrorRetry).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not take a second request while one is running", async () => {
+    mirror = { ...mirror, retrying: true }
+    render(<OfflineBanner />)
+    expect(await screen.findByTestId("offline-banner-sync-retry")).toBeDisabled()
+  })
+
+  it("stands behind the connection, which is why the data is behind", async () => {
+    useRuntimeSnapshotMock.mockReturnValue({
+      target: { kind: "companion" },
+      connectionState: "connecting",
+    })
+    render(<OfflineBanner />)
+    const banner = await screen.findByTestId("offline-banner")
+    expect(banner).toHaveTextContent("Reconnecting")
+    expect(banner).toHaveAttribute("data-behind", "false")
+    expect(screen.queryByTestId("offline-banner-sync-retry")).not.toBeInTheDocument()
+  })
+
+  it("says nothing on a standalone target, which mirrors no Host", () => {
+    useRuntimeSnapshotMock.mockReturnValue({
+      target: { kind: "standalone" },
+      connectionState: "online",
+    })
+    render(<OfflineBanner />)
+    expect(screen.queryByTestId("offline-banner")).not.toBeInTheDocument()
   })
 })

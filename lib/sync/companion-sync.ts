@@ -34,7 +34,12 @@ import { getDb } from "@/lib/db/schema"
 import { TOMBSTONE_RETENTION_MS } from "@/lib/db/tombstones"
 import { deleteOutboundJobs } from "@/lib/db/outbound-jobs"
 import { transport } from "@/lib/tauri"
-import { getCompanionConfigGeneration, loadCompanionConfig } from "@/lib/tauri/transport-companion"
+import { isResyncNotice } from "@/lib/tauri/resync-coordinator"
+import {
+  getCompanionConfigGeneration,
+  loadCompanionConfig,
+  type CompanionTransport,
+} from "@/lib/tauri/transport-companion"
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { RunStatus } from "@cognia/plugin-contract/types/workflow/visual"
 
@@ -558,6 +563,8 @@ interface SyncState {
   /** Cursor to send on the next pull. */
   since: number
   cursor?: string
+  /** {@link SyncCursorRow.startedAt}. */
+  startedAt?: number
   /** Last failure, retained until the next success. */
   lastError: string | null
   /** A rebuild in progress ({@link SyncCursor.rebuild}); lost with the process, then begun again. */
@@ -565,6 +572,55 @@ interface SyncState {
 }
 
 const stateMap = new Map<SyncableTable, SyncState>()
+
+/**
+ * Tables whose last pull failed in a way that asking again can put right, so
+ * the mirror is behind the Host and nothing else is due to pull them. A Host
+ * that lacks the table or needs an update is not behind: it has no more to
+ * give, and `lastError` says why.
+ */
+const behindTables = new Set<SyncableTable>()
+
+const syncStateListeners = new Set<() => void>()
+
+/** Hear about every settled pull, and the mirror changing hands. */
+export function subscribeSyncStates(listener: () => void): () => void {
+  syncStateListeners.add(listener)
+  return () => syncStateListeners.delete(listener)
+}
+
+function notifySyncStates(): void {
+  for (const listener of [...syncStateListeners]) listener()
+}
+
+let behindSnapshot: readonly SyncableTable[] = []
+
+/** {@link behindTables} in registry order; the same array until it changes. */
+export function syncTablesBehind(): readonly SyncableTable[] {
+  return behindSnapshot
+}
+
+function setBehind(table: SyncableTable, behind: boolean): void {
+  if (behindTables.has(table) === behind) return
+  if (behind) behindTables.add(table)
+  else behindTables.delete(table)
+  behindSnapshot = SYNC_HANDLER_TABLES.filter((name) => behindTables.has(name))
+}
+
+function forgetMirrorState(): void {
+  stateMap.clear()
+  behindTables.clear()
+  behindSnapshot = []
+}
+
+/** Whether the same pull may succeed later with nothing changed on either side. */
+function isWorthAskingAgain(failure: SyncFailure): boolean {
+  return (
+    failure.reason !== "not_implemented" &&
+    failure.reason !== "upgrade_required" &&
+    failure.reason !== "no_host"
+  )
+}
 
 /**
  * Hydration guard — `runSyncDown` awaits this once on first invocation so
@@ -625,7 +681,8 @@ export async function ensureHydrated(): Promise<void> {
       hydratedGeneration !== generation)
   ) {
     hydratePromise = null
-    stateMap.clear()
+    forgetMirrorState()
+    notifySyncStates()
   }
   if (hydratePromise) return hydratePromise
   hydratedServerKey = serverKey
@@ -646,6 +703,7 @@ export async function ensureHydrated(): Promise<void> {
         since: table === "settings" ? 0 : row.since,
         ...(row.cursor === undefined ? {} : { cursor: row.cursor }),
         lastSyncAt: row.lastSyncAt,
+        ...(row.startedAt === undefined ? {} : { startedAt: row.startedAt }),
         // An error filed under the unpaired key was recorded while no host was
         // paired, and builds before the `no_host` outcome persisted exactly
         // that refusal. It describes no table on any host, so it is not
@@ -809,13 +867,19 @@ export function rewindSyncTable(table: SyncableTable): void {
   state.cursor = undefined
   state.rebuild = undefined
   const serverKey = hydratedServerKey ?? currentHostCursorKey()
-  void saveCursor({
+  void saveCursor(cursorRow(serverKey, table, state))
+}
+
+function cursorRow(serverKey: string, table: SyncableTable, state: SyncState): SyncCursorRow {
+  return {
     serverKey,
     table,
-    since: 0,
+    since: state.since,
+    ...(state.cursor === undefined ? {} : { cursor: state.cursor }),
     lastSyncAt: state.lastSyncAt,
+    ...(state.startedAt === undefined ? {} : { startedAt: state.startedAt }),
     lastError: state.lastError,
-  })
+  }
 }
 
 export function getSyncStateFor(table: SyncableTable): Readonly<SyncState> {
@@ -936,7 +1000,12 @@ function scheduleTablePull(
  * `lastError: "device exceeded the remote execution quota"`, and the next boot
  * repeated it because the cursor never advanced.
  */
-let quotaCooldownUntil = 0
+const quotaCooldowns = new Map<string, number>()
+
+/** The bucket a pull draws from: one per device on one Host. */
+function quotaScope(): string {
+  return `${currentHostCursorKey()}#${loadCompanionConfig()?.deviceId ?? ""}`
+}
 
 /** How many times one table will wait out a refusal before it is reported. */
 const QUOTA_RETRIES_PER_TABLE = 3
@@ -945,27 +1014,23 @@ const QUOTA_FALLBACK_WAIT_MS = 1_000
 /** Never park a table longer than this, however long the host asked for. */
 const QUOTA_MAX_WAIT_MS = 30_000
 
-async function awaitQuotaCooldown(signal?: AbortSignal): Promise<void> {
-  const remaining = quotaCooldownUntil - Date.now()
-  if (remaining <= 0 || signal?.aborted) return
-  if (!signal) {
-    await sleep(Math.min(remaining, QUOTA_MAX_WAIT_MS))
-    return
+/**
+ * Wait until `scope` may ask again. The wait is read again when it ends: a
+ * table refused meanwhile moves it for everyone, and waking on the old time
+ * would spend a request on the same refusal.
+ */
+async function awaitQuotaCooldown(scope: string, signal?: AbortSignal): Promise<void> {
+  const deadline = Date.now() + QUOTA_MAX_WAIT_MS
+  while (!signal?.aborted) {
+    const remaining = Math.min(quotaCooldowns.get(scope) ?? 0, deadline) - Date.now()
+    if (remaining <= 0) return
+    await sleep(remaining, signal)
   }
-  await new Promise<void>((resolve) => {
-    const finish = () => {
-      clearTimeout(timer)
-      signal.removeEventListener("abort", finish)
-      resolve()
-    }
-    const timer = setTimeout(finish, Math.min(remaining, QUOTA_MAX_WAIT_MS))
-    signal.addEventListener("abort", finish, { once: true })
-  })
 }
 
-function noteQuotaRefusal(failure: SyncFailure): void {
+function noteQuotaRefusal(scope: string, failure: SyncFailure): void {
   const wait = Math.min(failure.retryAfterMs ?? QUOTA_FALLBACK_WAIT_MS, QUOTA_MAX_WAIT_MS)
-  quotaCooldownUntil = Math.max(quotaCooldownUntil, Date.now() + wait)
+  quotaCooldowns.set(scope, Math.max(quotaCooldowns.get(scope) ?? 0, Date.now() + wait))
 }
 
 /**
@@ -999,11 +1064,19 @@ export const SYNC_MAX_CONCURRENT_PULLS = 6
 /** Tighter pull concurrency over the Signaling Relay tier so background sync never saturates interactive RPCs/RFB. */
 export const SYNC_RELAY_CONCURRENT_PULLS = 2
 
+/**
+ * Whether `t` currently runs over the Signaling Relay. TURN (`rtc-relay`) is a
+ * different carrier with a peer connection's own throughput.
+ */
+function isOverSignalingRelay(t: Transport | undefined): boolean {
+  return (
+    (t as Partial<Pick<CompanionTransport, "getActiveTier">> | undefined)?.getActiveTier?.() ===
+    "relay"
+  )
+}
+
 function maxConcurrentPullsFor(t: Transport): number {
-  const maybeTiered = t as { getTier?: () => string }
-  return maybeTiered.getTier?.() === "relay"
-    ? SYNC_RELAY_CONCURRENT_PULLS
-    : SYNC_MAX_CONCURRENT_PULLS
+  return isOverSignalingRelay(t) ? SYNC_RELAY_CONCURRENT_PULLS : SYNC_MAX_CONCURRENT_PULLS
 }
 
 interface PullBudget {
@@ -1050,12 +1123,14 @@ async function withPullBudget<T>(
   try {
     return await run()
   } finally {
-    const next = budget.waiting.shift()
-    if (next) next()
-    else {
-      budget.active--
-      if (budget.active === 0 && hosts.get(host) === budget) hosts.delete(host)
+    // Measured again rather than handed over one for one: the carrier may have
+    // changed since this pull started, and with it how many may run.
+    budget.active--
+    while (budget.waiting.length > 0 && budget.active < maxConcurrentPullsFor(transport)) {
+      budget.active++
+      budget.waiting.shift()!()
     }
+    if (budget.active === 0 && hosts.get(host) === budget) hosts.delete(host)
   }
 }
 
@@ -1198,6 +1273,8 @@ export function runSyncDown(opts: RunSyncDownOptions = {}): Promise<SyncOutcome[
       await ensureHydrated()
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
+      for (const { table } of handlers) setBehind(table, true)
+      notifySyncStates()
       return handlers.map(({ table }) => ({
         ok: false as const,
         failure: { table, reason: "schema" as const, message },
@@ -1228,11 +1305,22 @@ export function runSyncDown(opts: RunSyncDownOptions = {}): Promise<SyncOutcome[
         const rewindAtStart = rewindGenerations.get(table) ?? 0
         const rewound = () => (rewindGenerations.get(table) ?? 0) !== rewindAtStart
         // The Host no longer has every deletion since this client last heard
-        // from it, so the table is read again from zero and compared.
+        // from it, so the table is read again from zero and compared. A first
+        // pull that never finished counts from its start, and one that left
+        // rows without saying when it began cannot be trusted at all.
+        const mirrorsSnapshot = SNAPSHOT_MIRROR_TABLES.has(table)
+        const unfinished = state.lastSyncAt === null && requestedHostKey !== ""
+        const hasPartialRows = state.since > 0 || state.cursor !== undefined
+        const heardAt =
+          state.lastSyncAt ?? (unfinished ? (state.startedAt ?? (hasPartialRows ? 0 : null)) : null)
         const expired =
-          SNAPSHOT_MIRROR_TABLES.has(table) &&
-          state.lastSyncAt !== null &&
-          Date.now() - state.lastSyncAt >= TOMBSTONE_RETENTION_MS
+          mirrorsSnapshot && heardAt !== null && Date.now() - heardAt >= TOMBSTONE_RETENTION_MS
+        if (mirrorsSnapshot && unfinished && state.startedAt === undefined && !hasPartialRows) {
+          // On record before the first row lands, so a pull this process does
+          // not live to finish still says how old its rows are.
+          state.startedAt = Date.now()
+          void saveCursor(cursorRow(requestedHostKey, table, state))
+        }
         if (expired && !state.rebuild) {
           state.rebuild = new Set()
           state.since = 0
@@ -1245,7 +1333,8 @@ export function runSyncDown(opts: RunSyncDownOptions = {}): Promise<SyncOutcome[
         }
         // A refusal recorded by any chain parks every table, including this one,
         // before it spends a token that is not there.
-        await awaitQuotaCooldown(opts.signal)
+        const quota = quotaScope()
+        await awaitQuotaCooldown(quota, opts.signal)
         if (hostChanged()) return staleHost
         const assertCurrent = () => {
           if (hostChanged()) throw new Error("Sync scope changed")
@@ -1268,7 +1357,7 @@ export function runSyncDown(opts: RunSyncDownOptions = {}): Promise<SyncOutcome[
           attempt < QUOTA_RETRIES_PER_TABLE;
           attempt++
         ) {
-          noteQuotaRefusal(outcome.failure)
+          noteQuotaRefusal(quota, outcome.failure)
           if (outcome.failure.progress) {
             resumeCursor = {
               since: outcome.failure.progress.nextSince,
@@ -1279,7 +1368,7 @@ export function runSyncDown(opts: RunSyncDownOptions = {}): Promise<SyncOutcome[
               state.cursor = resumeCursor.cursor
             }
           }
-          await awaitQuotaCooldown(opts.signal)
+          await awaitQuotaCooldown(quota, opts.signal)
           if (hostChanged()) return staleHost
           outcome = await run(t, guardedCursor())
           if (hostChanged()) return staleHost
@@ -1300,22 +1389,18 @@ export function runSyncDown(opts: RunSyncDownOptions = {}): Promise<SyncOutcome[
           // A rebuild stopped by a held row has not compared yet.
           if (!rebuild || !outcome.result.held) {
             state.lastSyncAt = Date.now()
+            state.startedAt = undefined
             state.rebuild = undefined
           }
           state.lastError = null
         } else {
           state.lastError = outcome.failure.message
         }
+        setBehind(table, !outcome.ok && isWorthAskingAgain(outcome.failure))
+        notifySyncStates()
         // Fire-and-forget Dexie persistence so the next cold start can resume
         // from this cursor. Failures are swallowed by `cursor-store.saveCursor`.
-        void saveCursor({
-          serverKey: hydratedServerKey ?? "",
-          table,
-          since: state.since,
-          ...(state.cursor === undefined ? {} : { cursor: state.cursor }),
-          lastSyncAt: state.lastSyncAt,
-          lastError: state.lastError,
-        })
+        void saveCursor(cursorRow(hydratedServerKey ?? "", table, state))
         return outcome
       }
       return scheduleTablePull(
@@ -1356,10 +1441,12 @@ export interface StagedSyncRun {
    * `{ ok: false }` outcomes and resolve normally. Swallowing the pipeline
    * failure here would flip a client to "online" over a sync that never ran,
    * and skip the reconnect the caller schedules on exactly that rejection.
+   * {@link assertMirrorAnswered} draws the same line over the outcomes.
    */
   critical: Promise<SyncOutcome[]>
   /**
-   * Settles when every stage has drained, with the outcomes of all of them.
+   * Settles when every stage has drained, with the outcomes of all of them, or
+   * with those so far once a newer run has taken the later stages over.
    *
    * Awaiting it is for tests and for a deliberate "sync everything now"; the
    * boot path does not, which is the whole point of staging. Unlike `critical`
@@ -1382,21 +1469,18 @@ export interface StagedSyncRun {
  * for an idle moment, so they interleave with whatever the user has started
  * doing rather than competing with it.
  *
- * Re-entrant like {@link runSyncDown}: a second staged run while one is in
- * flight reuses it, so a reconnect storm cannot stack three drains onto one
- * transport.
+ * Each call is a recovery of its own and reads the critical tables again: one
+ * that joined a run from before a disconnect was told its tables were current
+ * as of a moment before the gap. A newer run takes the later stages over, and
+ * a table being pulled has at most one pull queued behind it, so a reconnect
+ * storm still cannot stack drains onto one transport.
  */
-let stagedInflight: StagedSyncRun | null = null
-let stagedScope: {
-  signal?: AbortSignal
-  host: string
-  generation: number
-  database: ReturnType<typeof getDb>
-} | null = null
+let latestStagedRun: symbol | null = null
 
 export function runStagedSyncDown(opts: RunSyncDownOptions = {}): StagedSyncRun {
+  const run = Symbol("staged sync")
+  latestStagedRun = run
   const scope = {
-    signal: opts.signal,
     host: currentHostCursorKey(),
     generation: getCompanionConfigGeneration(),
     database: getDb(),
@@ -1405,15 +1489,8 @@ export function runStagedSyncDown(opts: RunSyncDownOptions = {}): StagedSyncRun 
     !opts.signal?.aborted &&
     currentHostCursorKey() === scope.host &&
     getCompanionConfigGeneration() === scope.generation &&
-    getDb() === scope.database
-  if (
-    stagedInflight &&
-    !stagedScope?.signal?.aborted &&
-    stagedScope?.host === scope.host &&
-    stagedScope.generation === scope.generation &&
-    stagedScope.database === scope.database
-  )
-    return stagedInflight
+    getDb() === scope.database &&
+    latestStagedRun === run
 
   const critical = runSyncDown({ ...opts, stages: ["critical"] })
 
@@ -1445,13 +1522,99 @@ export function runStagedSyncDown(opts: RunSyncDownOptions = {}): StagedSyncRun 
     return outcomes
   })()
 
-  const run: StagedSyncRun = { critical, whenComplete }
-  stagedInflight = run
-  stagedScope = scope
-  void whenComplete.finally(() => {
-    if (stagedInflight === run) stagedInflight = null
-  })
-  return run
+  return { critical, whenComplete }
+}
+
+/**
+ * Throw when a run got nothing at all from a Host that may still answer. One
+ * table failing says something about that table; every table failing says the
+ * link or the database did, and a caller about to call the mirror current has
+ * to start over instead.
+ */
+export function assertMirrorAnswered(outcomes: readonly SyncOutcome[]): void {
+  if (outcomes.some((outcome) => outcome.ok)) return
+  const failure = outcomes.flatMap((outcome) =>
+    !outcome.ok && isWorthAskingAgain(outcome.failure) ? [outcome.failure] : []
+  )[0]
+  if (failure) throw new Error(`No mirrored table could be read: ${failure.message}`)
+}
+
+/**
+ * Catch the whole mirror up after the Host lost track of what this client has
+ * heard. Every table is pulled from now on, never from a full run that began
+ * before the gap. Each has its own cursor, so one that fails loses nothing by
+ * the stream moving on: it stays in {@link syncTablesBehind} and
+ * {@link installBehindTableRetry} brings it in.
+ */
+export async function recoverMirror(opts: RunSyncDownOptions = {}): Promise<void> {
+  assertMirrorAnswered(await runSyncDown({ ...opts, only: opts.only ?? SYNC_HANDLER_TABLES }))
+}
+
+/** Waits between attempts at the tables that are behind; the last one repeats. */
+export const BEHIND_RETRY_DELAYS_MS = [5_000, 15_000, 60_000, 300_000] as const
+
+export interface BehindTableRetryOptions extends RunSyncDownOptions {
+  /** Probed before each attempt. A link that is down answers nothing. */
+  canPull?: () => boolean
+}
+
+/**
+ * Pull the tables that fell behind until they catch up.
+ *
+ * A failed pull used to wait for whatever came next: an invalidation of that
+ * same table, a return to the foreground, a tap on "Sync now". On a healthy
+ * connection with a quiet Host none of them comes, and the list stayed short.
+ */
+export function installBehindTableRetry(opts: BehindTableRetryOptions = {}): () => void {
+  const { canPull = () => true, ...pullOptions } = opts
+  let disposed = false
+  let pulling = false
+  let attempt = 0
+  let known = new Set<SyncableTable>()
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const disarm = () => {
+    if (timer !== null) clearTimeout(timer)
+    timer = null
+  }
+  const arm = () => {
+    if (disposed || pulling) return
+    const behind = syncTablesBehind()
+    // A table that has just fallen behind starts the schedule over; one that
+    // keeps failing does not get to.
+    if (behind.some((table) => !known.has(table))) {
+      attempt = 0
+      disarm()
+    }
+    known = new Set(behind)
+    if (behind.length === 0) {
+      disarm()
+      return
+    }
+    if (timer !== null) return
+    const delay = BEHIND_RETRY_DELAYS_MS[Math.min(attempt, BEHIND_RETRY_DELAYS_MS.length - 1)]
+    attempt++
+    timer = setTimeout(() => {
+      timer = null
+      if (!canPull()) {
+        arm()
+        return
+      }
+      pulling = true
+      void runSyncDown({ ...pullOptions, only: syncTablesBehind() })
+        .catch(() => undefined)
+        .finally(() => {
+          pulling = false
+          arm()
+        })
+    }, delay)
+  }
+  const unsubscribe = subscribeSyncStates(arm)
+  arm()
+  return () => {
+    disposed = true
+    disarm()
+    unsubscribe()
+  }
 }
 
 /**
@@ -1494,7 +1657,14 @@ export const FOREGROUND_SYNC_RELAY_COOLDOWN_MS = 120_000
  * different signal, and there really is a gap behind it.
  */
 let foregroundHiddenSince: number | null = null
-let lastForegroundSync = 0
+/** Per Host: the pull one of them just answered says nothing about another. */
+const lastForegroundSyncs = new Map<string, number>()
+
+function foregroundCooldownMs(t: RunSyncDownOptions["transport"]): number {
+  return isOverSignalingRelay(t ?? transport)
+    ? FOREGROUND_SYNC_RELAY_COOLDOWN_MS
+    : FOREGROUND_SYNC_COOLDOWN_MS
+}
 
 /**
  * Whether this return to the foreground should pull, consuming the away time.
@@ -1503,23 +1673,13 @@ let lastForegroundSync = 0
  * it, or the first return after install) counts as away: the cooldown is what
  * keeps that from being a hole.
  */
-function foregroundCooldownMs(t: RunSyncDownOptions["transport"]): number {
-  const active = t ?? transport
-  const maybeTiered = active as { getTier?: () => string } | undefined
-  return maybeTiered?.getTier?.() === "relay"
-    ? FOREGROUND_SYNC_RELAY_COOLDOWN_MS
-    : FOREGROUND_SYNC_COOLDOWN_MS
-}
-
-function claimForegroundSync(
-  now: number,
-  cooldownMs: number = FOREGROUND_SYNC_COOLDOWN_MS
-): boolean {
+function claimForegroundSync(now: number, cooldownMs: number): boolean {
   const awayFor = foregroundHiddenSince === null ? Infinity : now - foregroundHiddenSince
   foregroundHiddenSince = null
   if (awayFor < FOREGROUND_SYNC_MIN_AWAY_MS) return false
-  if (now - lastForegroundSync < cooldownMs) return false
-  lastForegroundSync = now
+  const host = currentHostCursorKey()
+  if (now - (lastForegroundSyncs.get(host) ?? 0) < cooldownMs) return false
+  lastForegroundSyncs.set(host, now)
   return true
 }
 
@@ -1576,7 +1736,9 @@ export function installEventDrivenSync(opts: RunSyncDownOptions = {}): () => voi
     void runSyncDown({ ...opts, only })
   }
   const unsub = t.subscribe<{ table?: SyncableTable }>("sync://invalidate", (payload) => {
-    if (disposed) return
+    // The gap this announces was recovered by `recoverMirror` already. Read as
+    // an invalidation it names no table, and pulled everything a second time.
+    if (disposed || isResyncNotice(payload)) return
     const key: SyncableTable | "*" = payload?.table ?? "*"
     if (pending.has(key)) return
     // Skip tables this installer was scoped away from — no timer, no pull.
@@ -1708,14 +1870,14 @@ export function installResumeSync(
 /** Test-only — wipes the cursor map between tests. */
 export function __resetSyncStateForTests(): void {
   foregroundHiddenSince = null
-  lastForegroundSync = 0
-  stateMap.clear()
+  lastForegroundSyncs.clear()
+  forgetMirrorState()
+  syncStateListeners.clear()
   rewindGenerations.clear()
   inflight = null
   tablePulls = new WeakMap()
   pullBudgets = new WeakMap()
-  stagedInflight = null
-  stagedScope = null
+  latestStagedRun = null
   hydratePromise = null
   // Also forget which host we were hydrated for, or the next test's first
   // `ensureHydrated` would see a "host change" and wipe the tables it just
@@ -1723,6 +1885,6 @@ export function __resetSyncStateForTests(): void {
   hydratedServerKey = null
   hydratedDatabase = null
   hydratedGeneration = -1
-  quotaCooldownUntil = 0
+  quotaCooldowns.clear()
   void clearCursors()
 }

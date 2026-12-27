@@ -68,6 +68,12 @@ jest.mock("@/components/account/runtime-target-menu-section", () => ({
   RuntimeTargetMenuSection: () => <div data-testid="runtime-target-menu" />,
 }))
 
+const mockMirrorRetry = jest.fn()
+let mockMirror = { behind: [] as string[], behindNames: "", filling: false, retrying: false }
+jest.mock("@/hooks/companion/use-mirror-catch-up", () => ({
+  useMirrorCatchUp: () => ({ ...mockMirror, retry: mockMirrorRetry }),
+}))
+
 const mockGetHost = jest.fn()
 jest.mock("@/lib/companion/credential-book", () => ({
   activeAccountNamespace: () => "account-a",
@@ -133,6 +139,8 @@ beforeEach(() => {
   mockReconnectRtc.mockClear()
   mockGetHost.mockReset().mockResolvedValue(null)
   mockRunActive = false
+  mockMirror = { behind: [], behindNames: "", filling: false, retrying: false }
+  mockMirrorRetry.mockClear()
   mockDeactivate.mockClear()
   driveHost(null)
 })
@@ -231,6 +239,29 @@ describe("StatusBarConnectivity", () => {
     await waitFor(() =>
       expect(mockGetHost).toHaveBeenCalledWith({ accountNamespace: "account-a", hostId: "host-a" })
     )
+  })
+
+  it("keeps the link online while saying which data is behind, and fetches it", () => {
+    mockMirror = { ...mockMirror, behind: ["messages"], behindNames: "Messages" }
+    render(<StatusBarConnectivity />)
+    const trigger = screen.getByTestId("status-connectivity")
+    expect(trigger).toHaveTextContent("connOnline")
+    expect(trigger).toHaveAccessibleName("connOnline · connectionCenter.dataBehindTitle")
+    fireEvent.click(trigger)
+    expect(screen.getByTestId("connection-status-badge")).toHaveTextContent("connOnline")
+    const notice = screen.getByTestId("connection-data-behind")
+    expect(notice).toHaveTextContent("Messages")
+    fireEvent.click(screen.getByRole("button", { name: "connectionCenter.actions.syncNow" }))
+    expect(mockMirrorRetry).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not call a first fill still under way up to date", () => {
+    mockMirror = { ...mockMirror, filling: true }
+    render(<StatusBarConnectivity />)
+    fireEvent.click(screen.getByTestId("status-connectivity"))
+    expect(screen.getByText("connectionCenter.dataFilling")).toBeInTheDocument()
+    expect(screen.queryByText("connectionCenter.dataCurrent")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("connection-data-behind")).not.toBeInTheDocument()
   })
 
   it("reconnects both WebSocket and WebRTC transports from the popover", () => {

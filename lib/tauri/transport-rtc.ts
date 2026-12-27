@@ -55,7 +55,7 @@ import {
   type TransportBinaryResponse,
 } from "@/lib/tauri/transport-types"
 import type { CommandDescriptor } from "@/lib/tauri/command-descriptors"
-import { remoteEventResyncCoordinator } from "@/lib/tauri/resync-coordinator"
+import { createResyncNotice, remoteEventResyncCoordinator } from "@/lib/tauri/resync-coordinator"
 import {
   RelayMuxHub,
   ensureRelayMuxFrameJsonB64,
@@ -317,6 +317,8 @@ export interface TransportRtcOptions {
     cursor?: unknown
   }) => void
   resyncObserver?: (notice: { domains?: string[]; cursor?: number }) => void
+  /** The transport callers hold, when this lane is one carrier of it: whose resolvers answer a gap. */
+  resyncSource?: unknown
   /** Public signaling endpoint URL (e.g. `wss://signaling.cognia.cn/signaling`). */
   signalingUrl: string
   /** Rendezvous id minted at pair time, baked into CompanionConfig. */
@@ -690,6 +692,7 @@ export class TransportRtc {
       eventObserver: opts.eventObserver ?? (() => {}),
       subscriptionObserver: opts.subscriptionObserver ?? (() => {}),
       resyncObserver: opts.resyncObserver ?? (() => {}),
+      resyncSource: opts.resyncSource ?? this,
       signalingUrl: opts.signalingUrl,
       rendezvousId: opts.rendezvousId,
       signalingRoomDescriptor: opts.signalingRoomDescriptor,
@@ -2961,7 +2964,7 @@ export class TransportRtc {
     if (this.resyncInFlight) return
     const domains = notice.domains?.length ? notice.domains : ["*"]
     this.resyncInFlight = remoteEventResyncCoordinator
-      .resolve(domains)
+      .resolve(domains, this.opts.resyncSource)
       .then(() => {
         if (!Number.isSafeInteger(notice.cursor) || (notice.cursor ?? -1) < 0) {
           throw new Error("resync notice omitted a valid cursor")
@@ -2977,7 +2980,7 @@ export class TransportRtc {
         for (const handlers of this.channels.values()) {
           for (const handler of handlers) {
             try {
-              handler({ type: "resync_required", domains })
+              handler(createResyncNotice(domains))
             } catch (error) {
               tauriLog.warn("TransportRtc: resync handler threw", { error })
             }

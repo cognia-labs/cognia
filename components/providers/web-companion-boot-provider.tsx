@@ -18,12 +18,14 @@ import {
   hostSnapshotGrantsNothing,
 } from "@/lib/runtime/operation-availability"
 import {
+  assertMirrorAnswered,
+  installBehindTableRetry,
   installEventDrivenSync,
   installForegroundSync,
   installNetworkSync,
   installWorkflowRunStatusSync,
+  recoverMirror,
   runStagedSyncDown,
-  runSyncDown,
 } from "@/lib/sync/companion-sync"
 import {
   describeCompanionCredentialDiagnosis,
@@ -34,7 +36,6 @@ import {
 // constant so a rename cannot silently un-guard the consumer.
 import { PLACEHOLDER_WEB_COMPANION_TARGET_ID } from "@/lib/runtime/runtime-target"
 import { hydrateCompanionConfig } from "@/lib/tauri/transport-companion"
-import type { CompanionPlaneHealth } from "@/lib/tauri/transport-companion"
 import { remoteEventResyncCoordinator } from "@/lib/tauri/resync-coordinator"
 import { transport } from "@/lib/tauri"
 import { loggers } from "@cognia/logging"
@@ -47,7 +48,12 @@ import {
   notifyWebHostBindingsReady,
   registerWebHostBindingOwner,
 } from "@/lib/companion/web-host-binding-lifecycle"
-import { jitteredBackoffMs, waitForHostManifest } from "@/lib/companion/host-manifest-retry"
+import { asPlaneHealthSource, startHostLink } from "@/lib/companion/host-link"
+import {
+  createWakeableSleep,
+  waitForHostManifest,
+  type HostRefusal,
+} from "@/lib/companion/host-manifest-retry"
 
 const log = loggers.shell
 
@@ -187,16 +193,17 @@ export function WebCompanionBootProvider({ children }: { children: React.ReactNo
         },
       })
 
-      // ADR-0245: set once the manifest says this device holds no Host
-      // capability (a restricted device). Its connection then follows the RPC
-      // plane alone; the event socket's state is not its concern.
-      let grantScoped = false
+      // The socket's own state stands in only until the manifest is read. From
+      // then on one owner publishes: the host link, or the RPC plane alone for
+      // a restricted device (ADR-0245). A socket that drops beside a relay
+      // that still delivers is not a lost Host.
+      let linkOwned = false
       let manifestGrantsNothing = false
 
       const statefulTransport = asConnectionStateTransport(transport)
       if (statefulTransport) {
         const applyConnectionState = (state: CompanionConnectionState) => {
-          if (grantScoped) return
+          if (linkOwned) return
           updateRuntimeSnapshot({
             connectionState:
               state === "offline" || state === "unauthenticated" ? "offline" : "connecting",
@@ -206,7 +213,7 @@ export function WebCompanionBootProvider({ children }: { children: React.ReactNo
         cleanup.push(statefulTransport.onConnectionStateChange(applyConnectionState))
       }
 
-      const planeTransport = asPlaneHealthTransport(transport)
+      const planeTransport = asPlaneHealthSource(transport)
       if (!planeTransport) {
         updateRuntimeSnapshot({
           connectionState: "offline",
@@ -216,20 +223,8 @@ export function WebCompanionBootProvider({ children }: { children: React.ReactNo
         return
       }
 
-      let eventReady = false
-      let needsManifestRefresh = false
-      let completedRecovery = false
-      let recoveryAttempt = 0
-      let recoveryTimer: ReturnType<typeof setTimeout> | null = null
-      let recoveryInFlight: Promise<void> | null = null
-      let backgroundSyncInstalled = false
       let bindingsReady = false
       let hostStateSync: InstalledHostStateSync | null = null
-
-      cleanup.push(() => {
-        if (recoveryTimer !== null) clearTimeout(recoveryTimer)
-        recoveryTimer = null
-      })
 
       const loadManifest = async (): Promise<boolean> => {
         const manifestValue = await transport.call("host_feature_manifest", {})
@@ -282,14 +277,31 @@ export function WebCompanionBootProvider({ children }: { children: React.ReactNo
           cleanup.push(
             remoteEventResyncCoordinator.register(
               "host-state",
-              () => hostStateSync?.resync() ?? Promise.resolve()
+              () => hostStateSync?.resync() ?? Promise.resolve(),
+              { owner: transport }
             )
           )
         }
         return true
       }
 
+      const reportRefusal = (refusal: HostRefusal) => {
+        updateRuntimeSnapshot({
+          connectionState: "offline",
+          host: { compatible: false, operations: [], grants: [] },
+        })
+        log.warn("web companion: host refused the manifest", {
+          code: refusal.code,
+          error: refusal.message,
+        })
+        notifyWebHostBindingsFailed(
+          new Error(`The Host refused this client: ${refusal.message} (${refusal.code}).`)
+        )
+      }
+
       const waitForManifest = async (): Promise<boolean> => {
+        const retryWait = createWakeableSleep()
+        cleanup.push(() => retryWait.dispose())
         // Retry policy (backoff, the Host's `retryAfterMs`, stopping on a
         // non-retryable refusal) is shared with the phone's boot.
         const outcome = await waitForHostManifest({
@@ -301,34 +313,17 @@ export function WebCompanionBootProvider({ children }: { children: React.ReactNo
               error: error instanceof Error ? error.message : String(error),
             })
           },
-          sleep: (delay) =>
-            new Promise<void>((resolve) => {
-              recoveryTimer = setTimeout(() => {
-                recoveryTimer = null
-                resolve()
-              }, delay)
-            }),
+          sleep: (delay) => retryWait.sleep(delay),
         })
         if (outcome.kind === "refused") {
-          const { refusal } = outcome
-          updateRuntimeSnapshot({
-            connectionState: "offline",
-            host: { compatible: false, operations: [], grants: [] },
-          })
-          log.warn("web companion: host refused the manifest", {
-            code: refusal.code,
-            error: refusal.message,
-          })
-          notifyWebHostBindingsFailed(
-            new Error(`The Host refused this client: ${refusal.message} (${refusal.code}).`)
-          )
+          reportRefusal(outcome.refusal)
           return false
         }
         return outcome.kind === "loaded" && outcome.value
       }
 
       if (!(await waitForManifest()) || cancelled) return
-      recoveryAttempt = 0
+      linkOwned = true
 
       if (manifestGrantsNothing) {
         // ADR-0245: a restricted device holds no Host capability. The event
@@ -338,7 +333,6 @@ export function WebCompanionBootProvider({ children }: { children: React.ReactNo
         // never open. What it can reach — its granted workspaces, through the
         // workspace file commands — is plain RPC, so it is online whenever the
         // RPC plane is.
-        grantScoped = true
         cleanup.push(
           planeTransport.onPlaneHealthChange((health) => {
             updateRuntimeSnapshot({ connectionState: grantScopedConnectionState(health.rpc) })
@@ -353,104 +347,66 @@ export function WebCompanionBootProvider({ children }: { children: React.ReactNo
       }
 
       cleanup.push(
-        remoteEventResyncCoordinator.register("*", async () => {
-          await runSyncDown({ signal: syncAbort.signal })
-          await hostStateSync?.resync()
-        })
+        remoteEventResyncCoordinator.register(
+          "*",
+          () => recoverMirror({ signal: syncAbort.signal }),
+          { owner: transport }
+        )
       )
       // Subscribe before the authoritative sync so invalidations cannot fall
       // into a sync-complete/subscription-not-yet-open race window.
       cleanup.push(installEventDrivenSync())
       cleanup.push(installWorkflowRunStatusSync())
+      cleanup.push(
+        installBehindTableRetry({
+          signal: syncAbort.signal,
+          canPull: () => planeTransport.getPlaneHealth().rpc === "ready",
+        })
+      )
 
       const installBackgroundSync = async () => {
-        if (backgroundSyncInstalled || cancelled) return
-        backgroundSyncInstalled = true
         cleanup.push(installForegroundSync())
         const teardownNetworkSync = await installNetworkSync()
-        if (cancelled) {
-          teardownNetworkSync()
-          return
-        }
-        cleanup.push(teardownNetworkSync)
+        if (cancelled) teardownNetworkSync()
+        else cleanup.push(teardownNetworkSync)
       }
 
-      const scheduleRecovery = () => {
-        if (cancelled || recoveryTimer !== null || recoveryInFlight !== null || !eventReady) return
-        const delay = jitteredBackoffMs(recoveryAttempt)
-        recoveryAttempt++
-        recoveryTimer = setTimeout(() => {
-          recoveryTimer = null
-          recover()
-        }, delay)
-      }
-
-      function recover() {
-        if (cancelled || !eventReady || recoveryInFlight) return
-        if (recoveryTimer !== null) {
-          clearTimeout(recoveryTimer)
-          recoveryTimer = null
-        }
-        recoveryInFlight = (async () => {
-          updateRuntimeSnapshot({ connectionState: "connecting" })
-          if (needsManifestRefresh) {
-            if (!(await loadManifest()) || cancelled) return
-            needsManifestRefresh = false
-          }
-          // Only the `critical` stage gates "online": preferences, characters,
-          // the chat list and its per-conversation state. Awaiting the whole
-          // pull here is what kept a correctly paired client on "connecting"
-          // for as long as its largest table took, with every already-arrived
-          // row unrendered behind that state. `interactive` and `background`
-          // keep draining on the returned run, each behind an idle wait, so
-          // they interleave with the shell instead of preceding it.
-          const staged = runStagedSyncDown({ signal: syncAbort.signal })
-          await staged.critical
-          if (cancelled || !eventReady) return
-          updateRuntimeSnapshot({ connectionState: "online" })
-          completedRecovery = true
-          recoveryAttempt = 0
-          await installBackgroundSync()
-          if (!bindingsReady) {
-            bindingsReady = true
-            notifyWebHostBindingsReady()
-          }
-        })()
-          .catch((error) => {
-            if (cancelled) return
-            needsManifestRefresh = true
-            updateRuntimeSnapshot({ connectionState: "connecting" })
-            log.warn("web companion: connection recovery failed", {
-              error: error instanceof Error ? error.message : String(error),
-            })
-            scheduleRecovery()
-          })
-          .finally(() => {
-            recoveryInFlight = null
-            if (!cancelled && eventReady && needsManifestRefresh) scheduleRecovery()
-          })
-      }
-
-      const applyPlaneHealth = (health: CompanionPlaneHealth) => {
-        eventReady = health.events === "ready"
-        if (health.rpc === "unauthenticated") {
-          updateRuntimeSnapshot({ connectionState: "offline" })
+      const link = startHostLink({
+        planes: planeTransport,
+        requiresEvents: true,
+        loadManifest,
+        // Only the `critical` stage gates "online": preferences, characters,
+        // the chat list and its per-conversation state. `interactive` and
+        // `background` keep draining on the returned run, each behind an idle
+        // wait, so they interleave with the shell instead of preceding it. A
+        // table that failed on the way stays behind, says so
+        // (`useMirrorCatchUp`) and is pulled again.
+        catchUp: async () => {
+          // A grant taken away since the boot leaves nothing to read.
+          if (manifestGrantsNothing) return
+          assertMirrorAnswered(await runStagedSyncDown({ signal: syncAbort.signal }).critical)
+        },
+        publish: (connectionState) => updateRuntimeSnapshot({ connectionState }),
+        onOnline: async ({ first }) => {
+          if (first) await installBackgroundSync()
+          if (cancelled || bindingsReady) return
+          bindingsReady = true
+          notifyWebHostBindingsReady()
+        },
+        onRefused: reportRefusal,
+        onUnauthenticated: () => {
           if (!bindingsReady) {
             notifyWebHostBindingsFailed(new Error("Host authentication is required."))
           }
-          return
-        }
-        if (!eventReady || health.rpc !== "ready") {
-          if (completedRecovery) needsManifestRefresh = true
-          updateRuntimeSnapshot({ connectionState: "connecting" })
-          if (eventReady && health.rpc === "unavailable") scheduleRecovery()
-          return
-        }
-        recover()
-      }
-
-      cleanup.push(planeTransport.onPlaneHealthChange(applyPlaneHealth))
-      applyPlaneHealth(planeTransport.getPlaneHealth())
+        },
+        onRetry: ({ error, delayMs }) => {
+          log.warn("web companion: connection recovery failed", {
+            error: error instanceof Error ? error.message : String(error),
+            retryInMs: delayMs,
+          })
+        },
+      })
+      cleanup.push(() => link.stop())
     })()
 
     return () => {
@@ -469,11 +425,6 @@ interface ConnectionStateTransport {
   onConnectionStateChange(handler: (state: CompanionConnectionState) => void): () => void
 }
 
-interface PlaneHealthTransport {
-  getPlaneHealth(): CompanionPlaneHealth
-  onPlaneHealthChange(handler: (health: CompanionPlaneHealth) => void): () => void
-}
-
 function asConnectionStateTransport(value: unknown): ConnectionStateTransport | null {
   if (
     value &&
@@ -484,20 +435,6 @@ function asConnectionStateTransport(value: unknown): ConnectionStateTransport | 
     typeof value.onConnectionStateChange === "function"
   ) {
     return value as ConnectionStateTransport
-  }
-  return null
-}
-
-function asPlaneHealthTransport(value: unknown): PlaneHealthTransport | null {
-  if (
-    value &&
-    typeof value === "object" &&
-    "getPlaneHealth" in value &&
-    typeof value.getPlaneHealth === "function" &&
-    "onPlaneHealthChange" in value &&
-    typeof value.onPlaneHealthChange === "function"
-  ) {
-    return value as PlaneHealthTransport
   }
   return null
 }

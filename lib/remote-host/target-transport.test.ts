@@ -554,12 +554,14 @@ describe("the /pair Host this app is connected to", () => {
 
   it("forwards native remote desktop stream capabilities on paired companion targets (C16)", async () => {
     const getActiveTier = jest.fn(() => "ws-lan")
+    const remoteDesktopRoute = jest.fn(async () => "socket")
     const remoteDesktopSocketUrl = jest.fn(() => "wss://host.local/ws/remote-desktop/s1")
     const openRfbDataChannel = jest.fn(async () => ({ label: "cognia.rfb" }))
     const mockTransport = {
       call: jest.fn(async () => undefined) as Transport["call"],
       subscribe: () => () => undefined,
       getActiveTier,
+      remoteDesktopRoute,
       remoteDesktopSocketUrl,
       openRfbDataChannel,
     } as unknown as Transport
@@ -568,10 +570,12 @@ describe("the /pair Host this app is connected to", () => {
     })
     const forwarded = target.transport as Transport & {
       getActiveTier?: () => string
+      remoteDesktopRoute?: () => Promise<string>
       remoteDesktopSocketUrl?: (sessionId: string) => string
       openRfbDataChannel?: () => Promise<unknown>
     }
     expect(forwarded.getActiveTier?.()).toBe("ws-lan")
+    await expect(forwarded.remoteDesktopRoute?.()).resolves.toBe("socket")
     expect(forwarded.remoteDesktopSocketUrl?.("s1")).toBe("wss://host.local/ws/remote-desktop/s1")
     await expect(forwarded.openRfbDataChannel?.()).resolves.toEqual({ label: "cognia.rfb" })
     target.close()

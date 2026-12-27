@@ -73,7 +73,8 @@ export async function start(): Promise<() => void> {
     subscribe: onTauriEvent,
     listSettlements: listBackgroundJobSettlements,
     onSettled: delivery.onBackgroundJobSettled,
-    registerResync: (domain, resolver) => remoteEventResyncCoordinator.register(domain, resolver),
+    registerResync: (domain, resolver) =>
+      remoteEventResyncCoordinator.register(domain, resolver, { optional: true }),
     warn: (message, error) => console.warn(message, error),
   })
 

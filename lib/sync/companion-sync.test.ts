@@ -12,6 +12,8 @@ jest.mock("@/lib/tauri/transport-companion", () => ({
   getCompanionConfigGeneration: () => companionGeneration,
 }))
 
+import { createResyncNotice } from "@/lib/tauri/resync-coordinator"
+import type { TransportTier } from "@/lib/tauri/transport-companion"
 import type { Transport } from "@/lib/tauri/transport-types"
 
 import { getDb, whenSeeded } from "@/lib/db/schema"
@@ -21,23 +23,30 @@ import {
   COMPANION_SYNC_DOMAINS,
   __resetSyncStateForTests,
   SYNC_HANDLER_TABLES,
+  BEHIND_RETRY_DELAYS_MS,
+  installBehindTableRetry,
   installEventDrivenSync,
   EVENT_SYNC_COALESCE_MS,
   FOREGROUND_SYNC_COOLDOWN_MS,
   FOREGROUND_SYNC_MIN_AWAY_MS,
+  FOREGROUND_SYNC_RELAY_COOLDOWN_MS,
   installForegroundSync,
   installNetworkSync,
   installResumeSync,
   installWorkflowRunStatusSync,
   getSyncStateFor,
+  recoverMirror,
   rewindSyncTable,
   runSyncDown,
   runStagedSyncDown,
   snapshotSyncStates,
+  subscribeSyncStates,
   SYNC_MAX_CONCURRENT_PULLS,
+  SYNC_RELAY_CONCURRENT_PULLS,
   SYNC_STAGES,
   SYNC_TABLE_DEPENDENCIES,
   SYNC_TABLE_STAGES,
+  syncTablesBehind,
   syncTablesForStage,
 } from "./companion-sync"
 import { SYNC_TABLE_SOURCES } from "@/lib/data-governance/table-catalog"
@@ -64,6 +73,15 @@ function makeTransport(): Transport {
     call: jest.fn(),
     subscribe: jest.fn(() => () => {}),
   }
+}
+
+/** As the real `CompanionTransport` names its carrier (P02). */
+function makeTieredTransport(tier: () => TransportTier): Transport {
+  return Object.assign(makeTransport(), { getActiveTier: tier })
+}
+
+async function settle(ticks = 12): Promise<void> {
+  for (let i = 0; i < ticks; i++) await new Promise((resolve) => setTimeout(resolve, 0))
 }
 
 beforeEach(() => {
@@ -223,6 +241,53 @@ describe("a client away longer than the Host keeps its deletions (S08)", () => {
     expect(cursors[2].rebuild).toBeUndefined()
   })
 
+  describe("whose first pull never finished (S06)", () => {
+    const DAY = 86_400_000
+
+    /** A first pull that landed one page, then lost its Host. */
+    async function interrupted() {
+      companionConfig = { deviceId: "device-a", targetId: "host-a", accountId: "acct" }
+      await whenSeeded()
+      await getDb().issues.clear()
+      const row = (id: string) => hostRow("issues", id)
+      const pull = (transport: Transport) => runSyncDown({ transport, only: ["issues"] })
+      const cursor = () => getDb().hostSyncCursors.where("table").equals("issues").first()
+      await pull(hostAnswering([[row("gone"), row("kept")], new Error("relay dropped"), []]))
+      await settle()
+      const saved = (await cursor())!
+      __resetSyncStateForTests()
+      await settle()
+      const ids = async () =>
+        ((await getDb().issues.toCollection().primaryKeys()) as string[]).sort()
+      return { row, pull, saved, cursor, ids }
+    }
+
+    it("goes on from its page while the Host still knows every deletion", async () => {
+      const { row, pull, saved, cursor } = await interrupted()
+      expect(saved).toMatchObject({ since: 1, lastSyncAt: null, startedAt: expect.any(Number) })
+      await getDb().hostSyncCursors.put({ ...saved, startedAt: Date.now() - 89 * DAY })
+      const rest = hostAnswering([[row("second")]])
+      await pull(rest)
+      expect((rest.call as jest.Mock).mock.calls[0][1]).toMatchObject({ since: 1 })
+      await settle()
+      const done = await cursor()
+      expect(done).toMatchObject({ lastSyncAt: expect.any(Number) })
+      expect(done?.startedAt).toBeUndefined()
+    })
+
+    it.each([
+      ["began too long ago", { startedAt: Date.now() - 91 * DAY }],
+      ["does not say when it began", { startedAt: undefined }],
+    ])("is read again from zero and compared when it %s", async (_name, change) => {
+      const { row, pull, saved, ids } = await interrupted()
+      await getDb().hostSyncCursors.put({ ...saved, ...change })
+      const again = hostAnswering([[row("kept")], [row("second")]])
+      expect(await pull(again)).toMatchObject([{ ok: true }])
+      expect((again.call as jest.Mock).mock.calls[0][1]).toMatchObject({ since: 0 })
+      expect(await ids()).toEqual(["kept", "second"])
+    })
+  })
+
   it("never removes a row on a first pull, whatever stamp it carries", async () => {
     await whenSeeded()
     await getDb().issues.clear()
@@ -366,18 +431,67 @@ describe("runStagedSyncDown", () => {
     expect(order).toEqual(["sessions", "messages", "memories"])
   })
 
-  it("reuses an in-flight staged run instead of stacking a second drain", () => {
-    const transport = makeTransport()
-    const handlers = [
-      {
-        table: "sessions" as const,
-        stage: "critical" as const,
-        run: jest.fn(async () => makeOkOutcome("sessions")),
-      },
-    ]
-    const first = runStagedSyncDown({ transport, handlers })
-    const second = runStagedSyncDown({ transport, handlers })
-    expect(second).toBe(first)
+  describe("a second recovery while the first still drains (S08)", () => {
+    /** The Host's version of the chat list, and which one each pull read. */
+    function hostWithVersion() {
+      const host = { version: 1 }
+      const read: number[] = []
+      let openMessages: () => void = () => undefined
+      const messagesGate = new Promise<void>((resolve) => {
+        openMessages = resolve
+      })
+      const run = {
+        sessions: jest.fn(async () => {
+          read.push(host.version)
+          return makeOkOutcome("sessions", 1, host.version)
+        }),
+        messages: jest.fn(async () => {
+          await messagesGate
+          return makeOkOutcome("messages")
+        }),
+        memories: jest.fn(async () => makeOkOutcome("memories")),
+      }
+      const handlers = [
+        { table: "sessions" as const, stage: "critical" as const, run: run.sessions },
+        { table: "messages" as const, stage: "interactive" as const, run: run.messages },
+        { table: "memories" as const, stage: "background" as const, run: run.memories },
+      ]
+      return { host, read, run, handlers, openMessages }
+    }
+
+    it("reads the critical tables again after the first had finished them", async () => {
+      const { host, read, run, handlers, openMessages } = hostWithVersion()
+      const transport = makeTransport()
+      const first = runStagedSyncDown({ transport, handlers })
+      await first.critical
+      await settle()
+
+      host.version = 2
+      const second = runStagedSyncDown({ transport, handlers })
+      await second.critical
+      expect(read).toEqual([1, 2])
+      expect(getSyncStateFor("sessions")).toMatchObject({ since: 2 })
+
+      openMessages()
+      await expect(first.whenComplete).resolves.toHaveLength(2)
+      await expect(second.whenComplete).resolves.toHaveLength(3)
+      // The newer run took the later stages over.
+      expect(run.memories).toHaveBeenCalledTimes(1)
+    })
+
+    it("does not join critical tables still being read from before the gap", async () => {
+      const { host, read, handlers, openMessages } = hostWithVersion()
+      const transport = makeTransport()
+      const first = runStagedSyncDown({ transport, handlers })
+      host.version = 1
+      while (read.length === 0) await settle(1)
+      host.version = 2
+      const second = runStagedSyncDown({ transport, handlers })
+      openMessages()
+      await Promise.all([first.critical, second.critical])
+      expect(read).toEqual([1, 2])
+      await second.whenComplete
+    })
   })
 
   it("surfaces a broken pipeline on `critical` while still draining later stages", async () => {
@@ -615,6 +729,74 @@ describe("runSyncDown", () => {
     expect(later).toHaveBeenCalledTimes(1)
     // The second table did not start until the stated wait had elapsed.
     expect(Date.now() - startedAt).toBeGreaterThanOrEqual(25)
+  })
+
+  it("lets another Host answer while the last one is still cooling down (P08)", async () => {
+    const transport = makeTransport()
+    companionConfig = { deviceId: "device-a", targetId: "host-a", accountId: "acct" }
+    const cooling = jest.fn(async () => ({
+      ok: false as const,
+      failure: {
+        table: "characters" as const,
+        reason: "rate_limited" as const,
+        message: "over quota",
+        retryAfterMs: 30_000,
+      },
+    }))
+    const controller = new AbortController()
+    const onA = runSyncDown({
+      transport,
+      signal: controller.signal,
+      handlers: [{ table: "characters" as const, run: cooling }],
+    })
+    while (cooling.mock.calls.length === 0) await settle(1)
+    await settle()
+    companionConfig = { deviceId: "device-b", targetId: "host-b", accountId: "acct" }
+    companionGeneration++
+
+    const startedAt = Date.now()
+    const onB = await runSyncDown({
+      transport,
+      handlers: [{ table: "skills" as const, run: jest.fn(async () => makeOkOutcome("skills")) }],
+    })
+    expect(onB[0].ok).toBe(true)
+    expect(Date.now() - startedAt).toBeLessThan(2_000)
+    controller.abort()
+    await onA
+  })
+
+  it("wakes a parked table on the latest refusal, not the one it fell asleep on (P08)", async () => {
+    const transport = makeTransport()
+    const refusal = (table: SyncableTable, retryAfterMs: number): SyncOutcome => ({
+      ok: false,
+      failure: { table, reason: "rate_limited", message: "over quota", retryAfterMs },
+    })
+    const startedAt = Date.now()
+    const at: number[] = []
+    const early = jest
+      .fn()
+      .mockImplementationOnce(async () => refusal("characters", 40))
+      .mockImplementation(async () => {
+        at.push(Date.now() - startedAt)
+        return makeOkOutcome("characters")
+      })
+    const late = jest
+      .fn()
+      .mockImplementationOnce(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        return refusal("skills", 200)
+      })
+      .mockImplementation(async () => makeOkOutcome("skills"))
+    await runSyncDown({
+      transport,
+      handlers: [
+        // Already asking when the other is refused and parked.
+        { table: "skills" as const, run: late },
+        { table: "characters" as const, run: early },
+      ],
+    })
+    expect(early).toHaveBeenCalledTimes(2)
+    expect(at[0]).toBeGreaterThanOrEqual(200)
   })
 
   it("captures lastError on a failing handler without breaking the others", async () => {
@@ -980,6 +1162,39 @@ describe("installForegroundSync", () => {
     show()
     for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0))
     expect(handler).toHaveBeenCalledTimes(2)
+    teardown()
+  })
+
+  it("holds the longer cooldown over the relay, and none against another Host (P02, P08)", async () => {
+    let tier: TransportTier = "relay"
+    const transport = makeTieredTransport(() => tier)
+    const handler = jest.fn().mockResolvedValue(makeOkOutcome("characters"))
+    const handlers = [{ table: "characters" as const, run: handler }]
+    let clock = 1_000_000
+    const visit = async (after: number) => {
+      for (const value of ["hidden", "visible"]) {
+        if (value === "visible") clock += after
+        Object.defineProperty(document, "visibilityState", { value, configurable: true })
+        document.dispatchEvent(new Event("visibilitychange"))
+      }
+      await settle()
+    }
+    const teardown = installForegroundSync({ transport, handlers }, () => clock)
+    await visit(FOREGROUND_SYNC_MIN_AWAY_MS)
+    expect(handler).toHaveBeenCalledTimes(1)
+    await visit(45_000)
+    expect(handler).toHaveBeenCalledTimes(1)
+    // TURN is a peer connection of its own, not the signaling relay.
+    tier = "rtc-relay"
+    await visit(FOREGROUND_SYNC_MIN_AWAY_MS)
+    expect(handler).toHaveBeenCalledTimes(2)
+    tier = "relay"
+    await visit(FOREGROUND_SYNC_RELAY_COOLDOWN_MS)
+    expect(handler).toHaveBeenCalledTimes(3)
+    companionConfig = { deviceId: "device-b", targetId: "host-b", accountId: "acct" }
+    companionGeneration++
+    await visit(FOREGROUND_SYNC_MIN_AWAY_MS)
+    expect(handler).toHaveBeenCalledTimes(4)
     teardown()
   })
 
@@ -1363,6 +1578,31 @@ describe("installEventDrivenSync", () => {
     subscriber?.({ table: "connectorDrafts" })
     await new Promise((resolve) => setTimeout(resolve, EVENT_SYNC_COALESCE_MS + 100))
     expect(outbound).not.toHaveBeenCalled()
+    teardown()
+  })
+
+  it("leaves the transport's resync notice to the resolver that recovered it (S04)", async () => {
+    const run = jest.fn().mockResolvedValue(makeOkOutcome("characters"))
+    let subscriber: (payload: unknown) => void = () => undefined
+    const transport: Transport = {
+      call: jest.fn(),
+      subscribe: jest.fn((_channel, handler) => {
+        subscriber = handler as typeof subscriber
+        return jest.fn()
+      }),
+    }
+    const teardown = installEventDrivenSync({
+      transport,
+      handlers: [{ table: "characters", run }],
+    })
+    subscriber(createResyncNotice(["*"]))
+    await new Promise((resolve) => setTimeout(resolve, EVENT_SYNC_COALESCE_MS + 100))
+    expect(run).not.toHaveBeenCalled()
+
+    // A write that lands after the recovery still earns its pull.
+    subscriber({ table: "characters" })
+    await new Promise((resolve) => setTimeout(resolve, EVENT_SYNC_COALESCE_MS + 100))
+    expect(run).toHaveBeenCalledTimes(1)
     teardown()
   })
 
@@ -2051,6 +2291,33 @@ describe("concurrent table pulls", () => {
     expect(count).toBe(SYNC_MAX_CONCURRENT_PULLS)
   })
 
+  it("runs two at once over the signaling relay, and follows a change of carrier (P02)", async () => {
+    const tables = SYNC_HANDLER_TABLES.slice(0, SYNC_MAX_CONCURRENT_PULLS + 4)
+    const { events, gates, handlers, releaseAll } = makeGatedHandlers(tables)
+    let tier: TransportTier = "ws-lan"
+    const transport = makeTieredTransport(() => tier)
+    const active = () =>
+      events.filter((event) => event.startsWith("start:")).length -
+      events.filter((event) => event.startsWith("end:")).length
+    const run = Promise.all(
+      tables.map((table) => runSyncDown({ transport, handlers, only: [table] }))
+    )
+    await flush()
+    expect(active()).toBe(SYNC_MAX_CONCURRENT_PULLS)
+
+    // The LAN goes away with six in flight: the ones that finish hand their
+    // place on only once the relay's own ceiling has room.
+    tier = "relay"
+    for (const table of [...gates.keys()].slice(0, SYNC_MAX_CONCURRENT_PULLS - 1)) {
+      gates.get(table)?.()
+      gates.delete(table)
+    }
+    await flush()
+    expect(active()).toBe(SYNC_RELAY_CONCURRENT_PULLS)
+    releaseAll()
+    await run
+  })
+
   it("cancels a queued table without waiting for unrelated active pulls", async () => {
     const tables = SYNC_HANDLER_TABLES.slice(0, SYNC_MAX_CONCURRENT_PULLS + 1)
     const { handlers, releaseAll } = makeGatedHandlers(tables)
@@ -2241,5 +2508,115 @@ describe("SYNC_TABLE_DEPENDENCIES", () => {
     // the other for a whole stage.
     expect(SYNC_TABLE_DEPENDENCIES.goalEvents).toEqual(["goals"])
     expect(SYNC_TABLE_STAGES.goalEvents).toBe(SYNC_TABLE_STAGES.goals)
+  })
+})
+
+describe("tables that fell behind (S03, S07)", () => {
+  afterEach(() => jest.useRealTimers())
+
+  it("names the ones asking again can help, and tells listeners when that changes", async () => {
+    const transport = makeTransport()
+    const listener = jest.fn()
+    const stop = subscribeSyncStates(listener)
+    const messages = jest
+      .fn()
+      .mockResolvedValueOnce(makeFailOutcome("messages", "transport"))
+      .mockResolvedValue(makeOkOutcome("messages"))
+    const handlers = [
+      { table: "messages" as const, run: messages },
+      {
+        table: "goals" as const,
+        run: jest.fn().mockResolvedValue(makeFailOutcome("goals", "not_implemented")),
+      },
+      { table: "sessions" as const, run: jest.fn().mockResolvedValue(makeOkOutcome("sessions")) },
+    ]
+    await runSyncDown({ transport, handlers })
+    expect(syncTablesBehind()).toEqual(["messages"])
+    expect(syncTablesBehind()).toBe(syncTablesBehind())
+    expect(listener).toHaveBeenCalled()
+
+    await runSyncDown({ transport, handlers, only: ["messages"] })
+    expect(syncTablesBehind()).toEqual([])
+    stop()
+  })
+
+  it("accepts a gap's recovery only when some table was read", async () => {
+    const transport = makeTransport()
+    const down = { table: "messages" as const, run: jest.fn() }
+    down.run.mockResolvedValue(makeFailOutcome("messages", "transport"))
+    await expect(recoverMirror({ transport, handlers: [down] })).rejects.toThrow("mock-transport")
+
+    const up = { table: "sessions" as const, run: jest.fn() }
+    up.run.mockResolvedValue(makeOkOutcome("sessions"))
+    await expect(recoverMirror({ transport, handlers: [down, up] })).resolves.toBeUndefined()
+    expect(syncTablesBehind()).toEqual(["messages"])
+
+    // A Host with nothing to give has answered.
+    const older = { table: "goals" as const, run: jest.fn() }
+    older.run.mockResolvedValue(makeFailOutcome("goals", "not_implemented"))
+    await expect(recoverMirror({ transport, handlers: [older] })).resolves.toBeUndefined()
+  })
+
+  it("does not settle a gap on a full pull that began before it", async () => {
+    const transport = makeTransport()
+    let open: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => {
+      open = resolve
+    })
+    const run = jest.fn(async () => {
+      if (run.mock.calls.length === 1) await gate
+      return makeOkOutcome("sessions")
+    })
+    const handlers = [{ table: "sessions" as const, run }]
+    const before = runSyncDown({ transport, handlers })
+    while (run.mock.calls.length === 0) await settle(1)
+    const recovered = recoverMirror({ transport, handlers })
+    open()
+    await Promise.all([before, recovered])
+    expect(run).toHaveBeenCalledTimes(2)
+  })
+
+  it("pulls them again on a widening schedule until they catch up", async () => {
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "queueMicrotask", "nextTick"] })
+    const io = async () => {
+      for (let i = 0; i < 30; i++) {
+        await jest.advanceTimersByTimeAsync(0)
+        await new Promise((resolve) => setImmediate(resolve))
+      }
+    }
+    const transport = makeTransport()
+    let reachable = true
+    const run = jest.fn().mockResolvedValue(makeFailOutcome("messages", "transport"))
+    const stop = installBehindTableRetry({
+      transport,
+      handlers: [{ table: "messages", run }],
+      canPull: () => reachable,
+    })
+    const first = runSyncDown({ transport, handlers: [{ table: "messages", run }] })
+    await io()
+    await first
+    expect(run).toHaveBeenCalledTimes(1)
+
+    await jest.advanceTimersByTimeAsync(BEHIND_RETRY_DELAYS_MS[0] - 1)
+    expect(run).toHaveBeenCalledTimes(1)
+    await jest.advanceTimersByTimeAsync(1)
+    await io()
+    expect(run).toHaveBeenCalledTimes(2)
+
+    // Nothing is asked of a Host that is not there.
+    reachable = false
+    await jest.advanceTimersByTimeAsync(BEHIND_RETRY_DELAYS_MS[1])
+    await io()
+    expect(run).toHaveBeenCalledTimes(2)
+
+    reachable = true
+    run.mockResolvedValue(makeOkOutcome("messages"))
+    await jest.advanceTimersByTimeAsync(BEHIND_RETRY_DELAYS_MS[2])
+    await io()
+    expect(run).toHaveBeenCalledTimes(3)
+    expect(syncTablesBehind()).toEqual([])
+    await jest.advanceTimersByTimeAsync(BEHIND_RETRY_DELAYS_MS[3] * 2)
+    expect(run).toHaveBeenCalledTimes(3)
+    stop()
   })
 })

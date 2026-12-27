@@ -69,6 +69,7 @@ import {
 import { transport } from "@/lib/tauri"
 import { ATTACH_LEASE_RENEW_INTERVAL_MS } from "@/lib/companion/device-presence-registry"
 import type { AttachDowngradeReason } from "@/lib/companion/remote-attach-registry"
+import { isResyncNotice } from "@/lib/tauri/resync-coordinator"
 import type { CompanionPlaneHealth } from "@/lib/tauri/transport-companion"
 
 const SIDECAR_EVENT = "claude://message"
@@ -547,10 +548,8 @@ export function useRemoteSessionStream(
       scheduleRenewal()
 
       unsub = transport.subscribe<ClaudeEvent>(SIDECAR_EVENT, (evt) => {
-        // `resync_required` is a synthetic, non-session-scoped frame the
-        // transport dispatches after a cursor gap. History is the transcript
-        // timeline's, so the gap needs nothing here.
-        if (frameType(evt) === "resync_required") return
+        // History is the transcript timeline's, so a cursor gap needs nothing here.
+        if (isResyncNotice(evt)) return
         // `sidecar_exited` is also non-session-scoped but terminal for every
         // host session — treat it as an end for the one we're watching.
         if (frameType(evt) === "sidecar_exited") {

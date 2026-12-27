@@ -12,7 +12,7 @@
  *   2. Cloudflared tunnel URL (if active)
  *   3. Last-known baseUrl from the pair payload (cached)
  *
- * Consumed at runtime by `lib/signaling/mobile-controller.ts`, which walks the
+ * Consumed at runtime by `lib/signaling/mobile-controller.ts`, which probes the
  * list with {@link pickReachable} whenever a reachability trigger finds the
  * transport disconnected — that is what lets a phone that paired on the LAN
  * fail over to the tunnel after it leaves the network.
@@ -101,20 +101,28 @@ export function buildCandidates(ctx: BuildContext): ConnectionCandidate[] {
 }
 
 /**
- * Walk candidates in priority order, calling `probe(candidate)` for each.
- * The first probe that resolves with `true` wins — its candidate is
- * returned. If every probe fails, returns `null`.
+ * Probe every candidate at once and return the highest-ranked one that
+ * answers, as soon as nothing ranked above it still might. If every probe
+ * fails, returns `null`.
+ *
+ * Asked one after the other, an address that swallows packets held back the
+ * ones behind it for its whole timeout, so a phone that had left its LAN
+ * waited out two dead addresses before it tried the tunnel. Side by side the
+ * sweep lasts no longer than its slowest probe.
  */
 export async function pickReachable(
   candidates: ConnectionCandidate[],
   probe: (c: ConnectionCandidate) => Promise<boolean>
 ): Promise<ConnectionCandidate | null> {
-  for (const c of candidates) {
+  const answers = candidates.map(async (candidate) => {
     try {
-      if (await probe(c)) return c
+      return await probe(candidate)
     } catch {
-      // Try next.
+      return false
     }
+  })
+  for (const [index, answer] of answers.entries()) {
+    if (await answer) return candidates[index]
   }
   return null
 }

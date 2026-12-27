@@ -53,6 +53,7 @@ import {
   reduceHostStateMutation,
 } from "@cognia/agent-config-types/host-state"
 import { effectiveController } from "@/lib/companion/device-presence-registry"
+import { hostRefusal, hostRetryDelayMs } from "@/lib/companion/host-manifest-retry"
 import {
   publishOfferedHostStateActions,
   refreshOfferedHostStateActions,
@@ -61,6 +62,7 @@ import {
 import { sessionIndexChannel, sessionStateChannel } from "@cognia/agent-config-types/host-state"
 import type { HostStateTitleGenerator } from "./host-state-title"
 import type { InterruptedHostStateTurn } from "@/lib/work-submission/host-adapter"
+import { isResyncNotice } from "@/lib/tauri/resync-coordinator"
 import type { Transport } from "@/lib/tauri/transport-types"
 import { loggers } from "@cognia/logging"
 import { createDiagnostic, type CogniaDiagnostic } from "@cognia/diagnostics"
@@ -1289,7 +1291,9 @@ export async function installHostStateSync(options: {
   }
 
   const unsubscribe = options.transport.subscribe<unknown>(HOST_STATE_ACTION_TOPIC, (event) => {
-    if (stopped) return
+    // The gap this announces was recovered through `resync()`, which the
+    // caller registers with the resync coordinator.
+    if (stopped || isResyncNotice(event)) return
     if (!isHostStateAppliedAction(event)) {
       applying = applying
         .then(() => Promise.reject(new Error("host_state_event_malformed")))
@@ -1400,6 +1404,7 @@ export async function installHostStateSync(options: {
 
   /** Re-cut from authoritative snapshots, then replay whatever queued up. */
   const resyncNow = async (): Promise<void> => {
+    clearRetry()
     ready = false
     await takeSnapshots()
     assertCurrent()
@@ -1409,13 +1414,55 @@ export async function installHostStateSync(options: {
     for (const event of pending) {
       await applyEvent(event)
     }
+    retryAttempt = 0
+  }
+
+  let retryTimer: ReturnType<typeof setTimeout> | null = null
+  let retryAttempt = 0
+
+  function clearRetry(): void {
+    if (retryTimer !== null) clearTimeout(retryTimer)
+    retryTimer = null
+  }
+
+  /**
+   * Without a cut every later event only queues, and a healthy stream gives
+   * nobody else a reason to ask for one, so an unfinished recovery asks again
+   * itself. A Host that refuses for good is not asked again.
+   */
+  function scheduleRetry(error: unknown): void {
+    if (stopped || retryTimer !== null || getDb().name !== databaseName) return
+    const refusal = hostRefusal(error)
+    if (refusal && !refusal.retryable) return
+    retryTimer = setTimeout(
+      () => {
+        retryTimer = null
+        applying = applying.then(async () => {
+          if (stopped || ready) return
+          await recoverOrRetry()
+        })
+      },
+      hostRetryDelayMs(retryAttempt++, refusal?.retryAfterMs)
+    )
+  }
+
+  async function recoverOrRetry(): Promise<void> {
+    try {
+      await resyncNow()
+    } catch (error) {
+      ready = false
+      hostStateLog.warn("recovery snapshot failed", {
+        error: error instanceof Error ? error.message : String(error),
+      })
+      scheduleRetry(error)
+    }
   }
 
   /**
    * A sequence gap or a Host generation reset means our projection is no longer
    * trustworthy, not that the stream is over. Drop back to `!ready` and re-cut;
-   * if that also fails we stay `!ready` so the caller's `resync()` — or the next
-   * reconnect — retries, instead of the stream going permanently silent.
+   * if that also fails we stay `!ready` and try again on the retry schedule,
+   * unless the caller's `resync()` gets there first.
    */
   async function recoverFromApplyFailure(error: unknown): Promise<void> {
     if (stopped) return
@@ -1424,14 +1471,7 @@ export async function installHostStateSync(options: {
     hostStateLog.warn("applying a broadcast event failed; re-snapshotting", {
       error: error instanceof Error ? error.message : String(error),
     })
-    try {
-      await resyncNow()
-    } catch (resyncError) {
-      ready = false
-      hostStateLog.warn("recovery snapshot failed; awaiting the next resync", {
-        error: resyncError instanceof Error ? resyncError.message : String(resyncError),
-      })
-    }
+    await recoverOrRetry()
   }
 
   try {
@@ -1501,6 +1541,7 @@ export async function installHostStateSync(options: {
     stop() {
       if (stopped) return
       stopped = true
+      clearRetry()
       unsubscribe()
       retractOfferedHostStateActions(options.runtimeTargetId)
     },

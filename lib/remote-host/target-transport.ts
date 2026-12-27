@@ -390,6 +390,7 @@ async function openPairedHostTarget(
       "reconnectWs",
       "reconnectRtc",
       "getActiveTier",
+      "remoteDesktopRoute",
       "remoteDesktopSocketUrl",
       "openRfbDataChannel",
       "onConnectionStateChange",

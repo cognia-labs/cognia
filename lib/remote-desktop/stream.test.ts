@@ -172,9 +172,14 @@ describe("openRemoteDesktopStream", () => {
     }
   }
 
-  it.each(["ws-lan", "ws-tunnel"])("uses a ticketed socket on %s", async (tier) => {
+  it("uses a ticketed socket where one can reach the Host", async () => {
     const socketUrl = jest.fn(async () => "wss://host/ws/remote-desktop/abc123?ticket=t")
-    const held = lease({ getActiveTier: () => tier, remoteDesktopSocketUrl: socketUrl })
+    const held = lease({
+      // A connection opened for this alone: calls, no event socket, no lane (C03).
+      getActiveTier: () => "offline",
+      remoteDesktopRoute: async () => "socket",
+      remoteDesktopSocketUrl: socketUrl,
+    })
     const stream = await openRemoteDesktopStream(
       { kind: "remote", hostRef: "companion:h" },
       companionSession,
@@ -188,12 +193,12 @@ describe("openRemoteDesktopStream", () => {
     expect(held.release).toHaveBeenCalledTimes(1)
   })
 
-  it.each(["rtc-relay", "rtc-direct", "relay"])(
-    "attaches a cognia.rfb channel on %s",
-    async (tier) => {
-      const fake = Object.assign(new FakeChannel(), { degradedRfb: tier === "relay" })
+  it.each([true, false])(
+    "attaches a cognia.rfb channel on the peer lane (over the relay: %s)",
+    async (degradedRfb) => {
+      const fake = Object.assign(new FakeChannel(), { degradedRfb })
       const held = lease({
-        getActiveTier: () => tier,
+        remoteDesktopRoute: async () => "peer",
         openRfbDataChannel: () => asChannel(fake),
       })
       const opening = openRemoteDesktopStream(
@@ -201,13 +206,12 @@ describe("openRemoteDesktopStream", () => {
         companionSession,
         { acquire: held.acquire }
       )
-      await Promise.resolve()
-      await Promise.resolve()
+      await new Promise((resolve) => setTimeout(resolve, 0))
       fake.open()
       fake.deliver(JSON.stringify({ type: "attached" }))
       const stream = await opening
       expect(stream.connection).toBeInstanceOf(BufferedRfbChannel)
-      expect(stream.connection).toMatchObject({ degradedRfb: tier === "relay" })
+      expect(stream.connection).toMatchObject({ degradedRfb })
       stream.close()
       expect(fake.closed).toBe(true)
       expect(held.release).toHaveBeenCalledTimes(1)
@@ -216,9 +220,10 @@ describe("openRemoteDesktopStream", () => {
 
   it("says so when the connection cannot carry a stream, and gives the lease back", async () => {
     for (const transport of [
-      { getActiveTier: () => "relay" },
-      { getActiveTier: () => "offline" },
-      { getActiveTier: () => "rtc-direct", openRfbDataChannel: () => null },
+      { remoteDesktopRoute: async () => "peer" },
+      { remoteDesktopRoute: async () => null },
+      { remoteDesktopRoute: () => Promise.reject(new Error("the relay did not open")) },
+      { remoteDesktopRoute: async () => "peer", openRfbDataChannel: () => null },
       {},
     ]) {
       const held = lease(transport)
@@ -235,14 +240,13 @@ describe("openRemoteDesktopStream", () => {
     const fake = new FakeChannel()
     fake.readyState = "open"
     const held = lease({
-      getActiveTier: () => "rtc-direct",
+      remoteDesktopRoute: async () => "peer",
       openRfbDataChannel: () => asChannel(fake),
     })
     const opening = openRemoteDesktopStream({ kind: "remote", hostRef: "h" }, companionSession, {
       acquire: held.acquire,
     })
-    await Promise.resolve()
-    await Promise.resolve()
+    await new Promise((resolve) => setTimeout(resolve, 0))
     fake.deliver(JSON.stringify({ type: "error", code: "remote_desktop_forbidden" }))
     await expect(opening).rejects.toMatchObject({ code: "remote_desktop_forbidden" })
     expect(held.release).toHaveBeenCalledTimes(1)

@@ -383,8 +383,10 @@ export function CompanionOutboundRunnerProvider({
       }
       stopSync = () => installed.stop()
       updateRuntimeSnapshot({ host: runtimeHostSnapshotFromManifest(manifest) })
-      unregisterResync = remoteEventResyncCoordinator.register("host-state", () =>
-        installed.resync()
+      unregisterResync = remoteEventResyncCoordinator.register(
+        "host-state",
+        () => installed.resync(),
+        { owner: remoteTransport }
       )
     })().catch((error) => {
       console.warn("desktop-host-state: initialization failed; retaining legacy writes", error)

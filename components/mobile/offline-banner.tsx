@@ -32,6 +32,11 @@
  * the state means for the route under it ("cached data only" on a read-only
  * route, which the boundary used to say in a second band right below) and the
  * way to the connection settings. Drawn with the shared `RuntimeStatusBand`.
+ *
+ * An online Host is not the same fact as a caught-up copy of its data. When a
+ * table's pull failed, the last line this banner can show names what is not up
+ * to date yet and offers to fetch it now; the connection and the queue outrank
+ * it, because each explains why the data is behind or matters more.
  */
 
 import { useEffect, useState, useSyncExternalStore } from "react"
@@ -45,6 +50,7 @@ import {
   RuntimeStatusBand,
   type RuntimeStatusTone,
 } from "@/components/runtime/runtime-status-band"
+import { useMirrorCatchUp } from "@/hooks/companion/use-mirror-catch-up"
 import { useNetworkStatus } from "@/hooks/use-network-status"
 import { usePlatform } from "@/hooks/use-platform"
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
@@ -82,6 +88,7 @@ export function OfflineBanner({ className }: OfflineBannerProps) {
   // that does NOT mount this banner, which is all of them but the mobile ones.
   useEffect(() => registerOutboundApprovalReporter(), [])
   const queue = useOutboundQueueStatus()
+  const mirror = useMirrorCatchUp()
   const [reviewOpen, setReviewOpen] = useState(false)
   // While the chat's runtime notice is mounted it reports the Host connection
   // itself, with the recovery action (`connection-notice-claim.ts`), and the
@@ -114,7 +121,9 @@ export function OfflineBanner({ className }: OfflineBannerProps) {
   const offline = !connectionClaimed && ((!status.connected && !hostAnswering) || hostOffline)
   const reconnecting = !connectionClaimed && !offline && hostState === "connecting"
   const showQueue = !queueClaimed && queue.visible
-  const visible = offline || reconnecting || showQueue
+  const showBehind =
+    hostAnswering && !offline && !reconnecting && !showQueue && mirror.behind.length > 0
+  const visible = offline || reconnecting || showQueue || showBehind
 
   // What the page under the banner can still do. The route boundary used to
   // say "Read-only mode: …" in a second band of its own right under this one;
@@ -149,11 +158,15 @@ export function OfflineBanner({ className }: OfflineBannerProps) {
       : t("stateNetworkOffline")
     : reconnecting
       ? t("stateReconnecting")
-      : queue.message
+      : showBehind
+        ? t("stateDataBehind")
+        : queue.message
   // The queue says more than any generic consequence: that sends are waiting,
   // or that some stopped and need a decision.
   const detail = !connectionLine
-    ? undefined
+    ? showBehind
+      ? mirror.behindNames
+      : undefined
     : showQueue
       ? queue.message
       : routeReadOnly
@@ -185,6 +198,7 @@ export function OfflineBanner({ className }: OfflineBannerProps) {
           hostOffline={hostOffline}
           reconnecting={reconnecting}
           stuck={stuck}
+          behind={showBehind}
           className={className}
         >
           <RuntimeStatusBand
@@ -193,8 +207,19 @@ export function OfflineBanner({ className }: OfflineBannerProps) {
             detail={detail}
             detailAttention={connectionLine && stuck}
             actions={
-              canReview || recoveryHref ? (
+              canReview || recoveryHref || showBehind ? (
                 <>
+                  {showBehind ? (
+                    <button
+                      type="button"
+                      onClick={mirror.retry}
+                      disabled={mirror.retrying}
+                      className={RUNTIME_BAND_ACTION}
+                      data-testid="offline-banner-sync-retry"
+                    >
+                      {t("syncNow")}
+                    </button>
+                  ) : null}
                   {canReview ? (
                     <button
                       type="button"
@@ -235,6 +260,8 @@ interface BannerFrameProps {
   hostOffline: boolean
   reconnecting: boolean
   stuck: boolean
+  /** The Host answers, but part of this device's copy is not up to date. */
+  behind: boolean
   className?: string
   children: React.ReactNode
 }
@@ -245,6 +272,7 @@ function BannerFrame({
   hostOffline,
   reconnecting,
   stuck,
+  behind,
   className,
   children,
 }: BannerFrameProps) {
@@ -258,6 +286,7 @@ function BannerFrame({
       data-host-offline={hostOffline ? "true" : "false"}
       data-reconnecting={reconnecting ? "true" : "false"}
       data-stuck={stuck ? "true" : "false"}
+      data-behind={behind ? "true" : "false"}
       initial={reduce ? false : { opacity: 0, y: -8 }}
       animate={{ opacity: 1, y: 0 }}
       exit={reduce ? { opacity: 0 } : { opacity: 0, y: -8 }}

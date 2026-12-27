@@ -150,6 +150,26 @@ describe("pickReachable", () => {
     expect(out?.baseUrl).toBe("https://b")
   })
 
+  it("asks all at once and does not wait for one that hangs below the winner (C06)", async () => {
+    const asked: string[] = []
+    const gates = new Map<string, (ok: boolean) => void>()
+    const picked = pickReachable(list, (c) => {
+      asked.push(c.baseUrl)
+      return new Promise((resolve) => gates.set(c.baseUrl, resolve))
+    })
+    expect(asked).toEqual(["https://a", "https://b", "https://c"])
+    // The tunnel answers first, but the LAN outranks it and may still answer.
+    gates.get("https://b")!(true)
+    let settled = false
+    void picked.then(() => {
+      settled = true
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(settled).toBe(false)
+    gates.get("https://a")!(false)
+    expect((await picked)?.baseUrl).toBe("https://b")
+  })
+
   it("returns null when all probes fail", async () => {
     const out = await pickReachable(list, async () => false)
     expect(out).toBeNull()

@@ -89,7 +89,8 @@ export function BackgroundTaskInitializer() {
       subscribe: onTauriEvent,
       listSettlements: listBackgroundJobSettlements,
       onSettled: onBackgroundJobSettled,
-      registerResync: (domain, resolver) => remoteEventResyncCoordinator.register(domain, resolver),
+      registerResync: (domain, resolver) =>
+        remoteEventResyncCoordinator.register(domain, resolver, { optional: true }),
       warn: (message, error) => console.warn(message, error),
     })
     return () => consumer.stop()

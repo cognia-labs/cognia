@@ -95,6 +95,7 @@ import { __setCompanionConfigCacheForTests } from "@/lib/tauri/transport-compani
 import { publishTopic } from "@/lib/runtime/topics"
 import { useChatStore } from "@/stores/chat/chat-store"
 import { SessionHandoffLockedError } from "@/lib/chat/session-write-guard"
+import { createResyncNotice } from "@/lib/tauri/resync-coordinator"
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { MobileOutboundJobRow } from "@/lib/db/mobile-outbound-types"
 import type { ContextSelectionRef } from "@cognia/plugin-contract/types/artifact/artifact"
@@ -5014,6 +5015,102 @@ describe("HostStateService", () => {
     // And the documented recovery path still resolves rather than rethrowing.
     await expect(sync.resync()).resolves.toBeUndefined()
     sync.stop()
+  })
+
+  describe("a recovery cut that fails", () => {
+    const renamed = (hostSeq: number, title: string): HostStateAppliedAction => ({
+      channel,
+      hostId,
+      hostGeneration: 4,
+      hostSeq,
+      outcome: "applied",
+      mutation: { kind: "session.renamed", title, revision: 1 },
+    })
+    const snapshotAt = (cutHostSeq: number): HostStateSnapshot => {
+      const state = createEmptyHostStateSession(channel, "session-1")
+      return {
+        channel,
+        hostId,
+        hostGeneration: 4,
+        cutHostSeq,
+        revision: 0,
+        digest: hostStateDigest(state),
+        state,
+      }
+    }
+
+    async function install(answer: (attempt: number) => HostStateSnapshot) {
+      let handler: (event: unknown) => void = () => undefined
+      let snapshots = 0
+      const sync = await installHostStateSync({
+        transport: {
+          subscribe: (_topic, next) => {
+            handler = next as (event: unknown) => void
+            return () => undefined
+          },
+          call: async (command) =>
+            (command === "host_state_status" ? writableStatus : answer(++snapshots)) as never,
+        },
+        ...scope,
+        channels: async () => [channel],
+      })
+      return { sync, emit: (event: unknown) => handler(event), taken: () => snapshots }
+    }
+
+    async function until(condition: () => boolean): Promise<void> {
+      for (let i = 0; i < 100 && !condition(); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+    }
+
+    it("is retried on its own, and the stream follows again (S05)", async () => {
+      const { sync, emit, taken } = await install((attempt) => {
+        if (attempt === 2) throw new Error("no route")
+        return snapshotAt(attempt === 1 ? 8 : 11)
+      })
+      emit(renamed(11, "Missed"))
+      await flush()
+      expect(taken()).toBe(2)
+
+      // Nothing else asks: no reconnect, no explicit resync, a healthy stream.
+      emit(renamed(12, "Followed"))
+      await until(() => taken() === 3)
+      await flush()
+      await expect(getDb().hostStateChannels.get(channel)).resolves.toMatchObject({
+        hostSeq: 12,
+        state: { title: "Followed" },
+      })
+      sync.stop()
+    })
+
+    it("is not retried after a refusal for good, or after stop", async () => {
+      const refused = await install((attempt) => {
+        if (attempt > 1) {
+          throw Object.assign(new Error("grant revoked"), { code: "forbidden", retryable: false })
+        }
+        return snapshotAt(8)
+      })
+      refused.emit(renamed(11, "Missed"))
+      const stopped = await install((attempt) => {
+        if (attempt > 1) throw new Error("no route")
+        return snapshotAt(8)
+      })
+      stopped.emit(renamed(11, "Missed"))
+      await flush()
+      stopped.sync.stop()
+      await new Promise((resolve) => setTimeout(resolve, 400))
+      expect(refused.taken()).toBe(2)
+      expect(stopped.taken()).toBe(2)
+      refused.sync.stop()
+    })
+
+    it("does not take the transport's resync notice for a malformed event (S04)", async () => {
+      const { sync, emit, taken } = await install(() => snapshotAt(8))
+      emit(createResyncNotice(["*"]))
+      await flush()
+      expect(taken()).toBe(1)
+      sync.stop()
+    })
   })
 
   it("discovers a remotely created session from the index without a full table pull", async () => {

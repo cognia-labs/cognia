@@ -18103,7 +18103,8 @@
           "reconnect": "Reconnect now",
           "recover": "Repair connection",
           "returnLocal": "Return to local",
-          "settings": "Connectivity settings"
+          "settings": "Connectivity settings",
+          "syncNow": "Sync now"
         },
         "activeHost": "Active host",
         "address": "Host address",
@@ -18116,6 +18117,11 @@
         "capabilities": "Host capabilities",
         "capabilityCount": "{count, plural, =0 {None advertised} one {# operation} other {# operations}}",
         "cloudHost": "Cloud Host",
+        "data": "Host data",
+        "dataBehind": "{count, plural, one {# kind not up to date} other {# kinds not up to date}}",
+        "dataBehindTitle": "Some data is not up to date",
+        "dataCurrent": "Up to date",
+        "dataFilling": "Loading for the first time",
         "desktopHost": "Desktop Host",
         "drivenAria": "Driving {label}: {state}",
         "drivenScope": "Terminals, files, git and agent calls from this window run on {label}.",
@@ -35166,9 +35172,11 @@
       },
       "review": "Review",
       "staleWarning": "{count} messages waiting > 30 min.",
+      "stateDataBehind": "Some data is not up to date",
       "stateHostOffline": "Host offline",
       "stateNetworkOffline": "You're offline",
-      "stateReconnecting": "Reconnecting to host"
+      "stateReconnecting": "Reconnecting to host",
+      "syncNow": "Sync now"
     },
     "pair": {
       "accountContextMissing": "An active local account is required before pairing a Host.",
