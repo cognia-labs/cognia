@@ -117,13 +117,13 @@ function subWorkflowWork(
   )
 }
 
-/** Longest `replayedByRunId` chain a held step follows to its latest retry. */
+/** Longest `replayedByRunIds` chain a held step follows to its latest retry. */
 const MAX_REPLAY_HOPS = 16
 
 /**
  * Where the child run a `waiting` step recorded has got to since. An operator
  * answers a held run by retrying it from run history, which records the new
- * run as `replayedByRunId`, so the chain is followed to its latest link.
+ * run in `replayedByRunIds`, so the chain is followed to its latest link.
  * `undefined` when the recorded run is gone or ended without success: the
  * step then dispatches afresh.
  */
@@ -134,8 +134,10 @@ async function settledSubWorkflowRun(
   if (typeof recorded?.runId !== "string") return undefined
   const { getWorkflowRun } = await import("@/lib/db/workflows")
   let run = await getWorkflowRun(recorded.runId)
-  for (let hop = 0; run?.replayedByRunId && hop < MAX_REPLAY_HOPS; hop += 1) {
-    const next = await getWorkflowRun(run.replayedByRunId)
+  for (let hop = 0; hop < MAX_REPLAY_HOPS; hop += 1) {
+    const latest: string | undefined = run?.replayedByRunIds?.at(-1)
+    if (!latest) break
+    const next = await getWorkflowRun(latest)
     if (!next) break
     run = next
   }

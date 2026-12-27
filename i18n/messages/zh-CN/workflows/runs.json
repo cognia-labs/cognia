@@ -26,7 +26,9 @@
     },
     "lineage": {
       "children": "{count} 个子运行",
+      "gone": "{run}（记录已删除）",
       "parent": "父运行",
+      "replay": "第 {number} 次重试",
       "retryOf": "原始运行"
     },
     "logStatus": {
@@ -65,6 +67,7 @@
     "retry": {
       "currentDeployment": "运行当前生产版本",
       "failedStep": "从此步骤继续",
+      "fromStep": "从「{step}」继续",
       "originalVersion": "运行原发布版本"
     },
     "retryOnHostOnly": "请在运行它的桌面端上重新运行。",
@@ -73,8 +76,7 @@
       "title": "时长趋势"
     },
     "totalCost": "{cost} 估算",
-    "totalTokens": "{tokens} tok",
-    "unknownError": "未知错误"
+    "totalTokens": "{tokens} tok"
   },
   "handoff": {
     "cancel": "取消",
@@ -148,7 +150,6 @@
     },
     "loadMore": "再加载 {count} 条",
     "openRun": "打开运行 {id}",
-    "rerunning": "重新运行中…",
     "row": {
       "actions": "运行 {id} 操作",
       "cancelQueued": "取消排队",

@@ -536,21 +536,6 @@ export async function getWorkflowRun(id: string): Promise<WorkflowRunRow | undef
   return getDb().workflowRuns.get(id)
 }
 
-/**
- * Record that a failed run was replayed: links the new run id and bumps the
- * replay counter so the panel can show "replayed ×N". Does not acknowledge —
- * the user may want to keep watching until the replay succeeds.
- */
-export async function markReplayed(runId: string, replayRunId: string): Promise<void> {
-  const db = getDb()
-  const row = await db.workflowRuns.get(runId)
-  if (!row) return
-  await db.workflowRuns.update(runId, {
-    replayedByRunId: replayRunId,
-    replayCount: (row.replayCount ?? 0) + 1,
-  })
-}
-
 export class ActiveWorkflowRunDeleteError extends Error {
   readonly code = "active_workflow_run"
 

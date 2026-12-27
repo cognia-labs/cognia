@@ -16,7 +16,7 @@ function makeRow(patch: Partial<WorkflowRunRow> = {}): WorkflowRunRow {
     startedAt: 1,
     error: { message: "boom", nodeId: "n_fail" },
     lastCompletedStepId: "n_ok",
-    replayCount: 2,
+    replayedByRunIds: ["replay_0", "replay_00"],
     workflowSnapshot: {
       id: "wf",
       schemaVersion: 2,
@@ -43,14 +43,12 @@ jest.mock("dexie-react-hooks", () => ({
 }))
 
 const acknowledgeRun = jest.fn(async (..._a: unknown[]) => undefined)
-const markReplayed = jest.fn(async (..._a: unknown[]) => undefined)
 jest.mock("@/lib/db/workflows", () => ({
   listDeadLetters: (workflowId: string, limit: number) => {
     expect(workflowId).toBe("wf")
     currentPage = { rows: currentRows.slice(0, limit), total: currentRows.length }
   },
   acknowledgeRun: (...a: unknown[]) => acknowledgeRun(...a),
-  markReplayed: (...a: unknown[]) => markReplayed(...a),
 }))
 
 const retryWorkflowRun = jest.fn(async (input: { mode: string }) => ({
@@ -60,7 +58,10 @@ const retryWorkflowRun = jest.fn(async (input: { mode: string }) => ({
 jest.mock("@/lib/workflow/runtime/execution-authority", () => ({
   retryWorkflowRun: (...a: [{ mode: string }]) => retryWorkflowRun(...a),
 }))
-jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
+jest.mock("sonner", () => ({
+  toast: { success: jest.fn(), error: jest.fn(), info: jest.fn(), loading: jest.fn(() => "t") },
+}))
+jest.mock("next/navigation", () => ({ useRouter: () => ({ push: jest.fn() }) }))
 
 import { SeedHistoryIncompleteError } from "@/lib/workflow/runtime/seed-history"
 import { DeadLetterPanel } from "./dead-letter-panel"
@@ -84,7 +85,11 @@ describe("DeadLetterPanel", () => {
     expect(screen.getByTestId("dead-letter-panel")).toBeInTheDocument()
     expect(screen.getByText("boom")).toBeInTheDocument()
     expect(screen.getByText(/n_fail/)).toBeInTheDocument()
-    expect(screen.getByText(/replayed ×2/)).toBeInTheDocument()
+    // The badge opens the latest retry.
+    expect(screen.getByRole("link", { name: "retried ×2" })).toHaveAttribute(
+      "href",
+      "/workflows/run?id=wf&runId=replay_00"
+    )
   })
 
   it("shows ten failed runs of a longer list, then ten more", () => {
@@ -105,7 +110,7 @@ describe("DeadLetterPanel", () => {
     expect(screen.queryByTestId("dead-letter-panel")).not.toBeInTheDocument()
   })
 
-  it("resume re-runs from the failed step and links the replay", async () => {
+  it("resume re-runs from the failed step", async () => {
     wrap()
     fireEvent.click(screen.getByTestId("dead-letter-resume-run_1"))
     await waitFor(() => expect(retryWorkflowRun).toHaveBeenCalledTimes(1))
@@ -116,17 +121,15 @@ describe("DeadLetterPanel", () => {
         startStepId: "n_fail",
       })
     )
-    expect(markReplayed).toHaveBeenCalledWith("run_1", "resume_1")
   })
 
-  it("replay starts a fresh run and links it", async () => {
+  it("replay starts a fresh run", async () => {
     wrap()
     fireEvent.click(screen.getByTestId("dead-letter-replay-run_1"))
     await waitFor(() => expect(retryWorkflowRun).toHaveBeenCalledTimes(1))
     expect(retryWorkflowRun).toHaveBeenCalledWith(
       expect.objectContaining({ runId: "run_1", mode: "original-version" })
     )
-    expect(markReplayed).toHaveBeenCalledWith("run_1", "replay_1")
   })
 
   it("dismiss acknowledges the run", async () => {
@@ -161,12 +164,12 @@ describe("DeadLetterPanel", () => {
 
   it("renders a minimal failed run with no error object or replay history", () => {
     currentRows = [
-      makeRow({ error: undefined, lastCompletedStepId: undefined, replayCount: undefined }),
+      makeRow({ error: undefined, lastCompletedStepId: undefined, replayedByRunIds: undefined }),
     ]
     wrap()
     // Falls back to the generic "Run failed" label and shows no replay badge.
     expect(screen.getByText("Run failed")).toBeInTheDocument()
-    expect(screen.queryByText(/replayed ×/)).toBeNull()
+    expect(screen.queryByText(/retried ×/)).toBeNull()
   })
 
   it("surfaces a resume failure as an error toast", async () => {
@@ -174,7 +177,7 @@ describe("DeadLetterPanel", () => {
     retryWorkflowRun.mockRejectedValueOnce(new Error("nope"))
     wrap()
     fireEvent.click(screen.getByTestId("dead-letter-resume-run_1"))
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("nope"))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("nope", { id: "t" }))
   })
 
   it("surfaces a replay failure as an error toast", async () => {
@@ -182,7 +185,7 @@ describe("DeadLetterPanel", () => {
     retryWorkflowRun.mockRejectedValueOnce(new Error("kaboom"))
     wrap()
     fireEvent.click(screen.getByTestId("dead-letter-replay-run_1"))
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("kaboom"))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("kaboom", { id: "t" }))
   })
 
   it("stringifies a non-Error rejection from resume", async () => {
@@ -190,7 +193,7 @@ describe("DeadLetterPanel", () => {
     retryWorkflowRun.mockRejectedValueOnce("plain string")
     wrap()
     fireEvent.click(screen.getByTestId("dead-letter-resume-run_1"))
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("plain string"))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("plain string", { id: "t" }))
   })
 
   it("stringifies a non-Error rejection from replay", async () => {
@@ -198,7 +201,7 @@ describe("DeadLetterPanel", () => {
     retryWorkflowRun.mockRejectedValueOnce(123)
     wrap()
     fireEvent.click(screen.getByTestId("dead-letter-replay-run_1"))
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("123"))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("123", { id: "t" }))
   })
 
   it("renders nothing when the queue is empty", () => {

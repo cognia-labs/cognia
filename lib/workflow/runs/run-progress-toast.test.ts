@@ -51,7 +51,7 @@ describe("classifyRunResultFeedback (R02-03)", () => {
       key: "waitingForHuman",
     })
     expect(classifyRunResultFeedback("running")).toEqual({ tone: "info", key: "runInProgress" })
-    expect(classifyRunResultFeedback("pending")).toEqual({ tone: "info", key: "runInProgress" })
+    expect(classifyRunResultFeedback("pending")).toEqual({ tone: "info", key: "runQueued" })
     expect(classifyRunResultFeedback("paused")).toEqual({ tone: "info", key: "runInProgress" })
     expect(classifyRunResultFeedback("cancelled")).toEqual({
       tone: "message",

@@ -470,7 +470,7 @@ approving it. Now:
 - A child run that comes back `waiting` (or still pending / running) is not a
   failure: the step becomes `waiting` (new `PlanStepStatus`, shown as "Waiting
   for input"), the plan's run ends `waiting` and the plan is paused. Resuming
-  re-checks the recorded child run, following `replayedByRunId` to the retry
+  re-checks the recorded child run, following `replayedByRunIds` to the latest retry
   an operator ran; completed steps keep their recorded output instead of
   running again.
 

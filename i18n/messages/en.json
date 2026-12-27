@@ -75110,10 +75110,8 @@
       "deadLetter": {
         "dismiss": "Dismiss",
         "replay": "Replay",
-        "replayStarted": "Replay started",
-        "replayedBadge": "replayed ×{count}",
+        "replayedBadge": "retried ×{count}",
         "resume": "Continue from failed step",
-        "resumeStarted": "Resume started",
         "showMore": "Show more ({count})",
         "title": "Failed runs ({count})",
         "unknownError": "Run failed"
@@ -75488,6 +75486,7 @@
       "runCancelled": "Workflow run cancelled",
       "runFailed": "Run failed",
       "runInProgress": "Workflow run is in progress",
+      "runQueued": "Workflow run is waiting for its turn",
       "running": "Running…",
       "saveConflict": "This workflow was saved in another editor. Reload the latest version to avoid overwriting changes.",
       "saveFailed": "Failed to save workflow",
@@ -82255,7 +82254,9 @@
         },
         "lineage": {
           "children": "{count, plural, one {# child run} other {# child runs}}",
+          "gone": "{run} (no longer kept)",
           "parent": "Parent run",
+          "replay": "Retry {number}",
           "retryOf": "Original run"
         },
         "logStatus": {
@@ -82294,6 +82295,7 @@
         "retry": {
           "currentDeployment": "Run current production",
           "failedStep": "Continue from step",
+          "fromStep": "Continue from “{step}”",
           "originalVersion": "Run original version"
         },
         "retryOnHostOnly": "Re-run this from the desktop that ran it.",
@@ -82302,8 +82304,7 @@
           "title": "Duration trend"
         },
         "totalCost": "{cost} est.",
-        "totalTokens": "{tokens} tok",
-        "unknownError": "unknown error"
+        "totalTokens": "{tokens} tok"
       },
       "graph": {
         "failed": "Failed",
@@ -82389,7 +82390,6 @@
         },
         "loadMore": "Load {count} more",
         "openRun": "Open run {id}",
-        "rerunning": "Re-running…",
         "row": {
           "actions": "Run {id} actions",
           "cancelQueued": "Cancel queued",

@@ -27,13 +27,14 @@ jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: routerPush }),
 }))
 
-const retryWorkflowRunMock = jest.fn(async (..._args: unknown[]) => ({
-  runId: "run2",
-  result: { runId: "run2", status: "succeeded" as const },
-}))
+type RetryInput = { onAdmitted?: (runId: string) => void }
+const retryWorkflowRunMock = jest.fn(async (input: RetryInput) => {
+  input.onAdmitted?.("run2")
+  return { runId: "run2", result: { runId: "run2", status: "succeeded" as const } }
+})
 jest.mock("@/lib/workflow/runtime/execution-authority", () => ({
   __esModule: true,
-  retryWorkflowRun: (...args: unknown[]) => retryWorkflowRunMock(...args),
+  retryWorkflowRun: (input: RetryInput) => retryWorkflowRunMock(input),
 }))
 
 // The phone in the paired cases: the Host owns the run, and the step events
@@ -80,6 +81,8 @@ const snapshot: VisualWorkflow = {
     retryDefaults: { attempts: 1, backoff: "fixed", baseMs: 0 },
   },
 }
+
+const nameOf = (id: string) => snapshot.nodes.find((node) => node.id === id)!.data.label
 
 function wrap() {
   return render(
@@ -338,7 +341,7 @@ describe("RunDetail", () => {
     fireEvent.click(btn)
 
     await waitFor(() => expect(retryWorkflowRunMock).toHaveBeenCalledTimes(1))
-    const arg = retryWorkflowRunMock.mock.calls[0][0] as Record<string, unknown>
+    const arg = retryWorkflowRunMock.mock.calls[0][0] as unknown as Record<string, unknown>
     expect(arg).toEqual(
       expect.objectContaining({
         runId: "run1",
@@ -386,6 +389,63 @@ describe("RunDetail", () => {
       )
     )
     shown.mockRestore()
+  })
+
+  // The route stays mounted, and "continue from" used to keep the step picked in
+  // the run shown before.
+  it("continues from a step of the run on screen after moving to another run", async () => {
+    await seedFinishedRun()
+    const base = (await getDb().workflowRuns.get("run1"))!
+    const binding = {
+      versionId: "version_1",
+      deploymentId: "deployment_1",
+      deploymentRevision: 1,
+      entrypoint: "http" as const,
+      caller: "client:test",
+    }
+    const failedAt = (id: string, nodeId: string) => ({
+      ...base,
+      id,
+      status: "failed" as const,
+      error: { message: "boom", nodeId },
+      executionBinding: binding,
+    })
+    await getDb().workflowRuns.bulkPut([failedAt("run1", "n1"), failedAt("run_two", "n_other")])
+    const at = (runId: string) => (
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <RunDetail workflowId="wf1" runId={runId} />
+      </NextIntlClientProvider>
+    )
+    const { rerender } = render(at("run1"))
+    const button = await screen.findByTestId("run-detail-rerun-from-step")
+    await waitFor(() => expect(button).toHaveTextContent(`Continue from “${nameOf("n1")}”`))
+
+    rerender(at("run_two"))
+    await waitFor(() =>
+      expect(screen.getByTestId("run-detail-rerun-from-step")).toHaveTextContent(
+        "Continue from “n_other”"
+      )
+    )
+    fireEvent.click(screen.getByTestId("run-detail-rerun-from-step"))
+    await waitFor(() =>
+      expect(retryWorkflowRunMock).toHaveBeenCalledWith(
+        expect.objectContaining({ runId: "run_two", startStepId: "n_other" })
+      )
+    )
+  })
+
+  it("goes back to the history of the workflow the run belongs to", async () => {
+    await seedFinishedRun()
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        {/* The link that led here named the sub-workflow. */}
+        <RunDetail workflowId="wf_child" runId="run1" />
+      </NextIntlClientProvider>
+    )
+    expect(await screen.findByRole("link", { name: "Back to runs" })).toHaveAttribute(
+      "href",
+      "/workflows/runs?id=wf1"
+    )
   })
 
   it("exposes original-version and current-production retries for formal runs", async () => {
@@ -514,7 +574,7 @@ describe("RunDetail", () => {
     expect(banner).toHaveTextContent(/19/)
   })
 
-  it("navigates to the new run without reporting an error when retry enters waiting (R02-03)", async () => {
+  it("goes to the new run as soon as it exists, not when it has ended (R02-03)", async () => {
     await getDb().workflowRuns.put({
       id: "run1",
       workflowId: "wf1",
@@ -535,13 +595,9 @@ describe("RunDetail", () => {
         caller: "ui",
       },
     })
-    retryWorkflowRunMock.mockResolvedValueOnce({
-      runId: "run_waiting_2",
-      result: {
-        runId: "run_waiting_2",
-        status: "waiting" as const,
-        error: { message: "Needs human approval", nodeId: "n1", code: "needs_human" },
-      } as never,
+    retryWorkflowRunMock.mockImplementationOnce((input) => {
+      input.onAdmitted?.("run_waiting_2")
+      return new Promise<never>(() => {})
     })
 
     wrap()

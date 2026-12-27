@@ -259,7 +259,7 @@ Plan persistence、approval、projection、execution 以及 plan/goal/team integ
 - 批准时（`approvePlan`，或对无需审批的计划在 `createPlan` 时），每个 `sub_workflow` 步骤被固定到当前生效的生产部署，即 `params.binding: WorkflowDependencyBinding`（版本、部署、修订号、依赖锁），由工作流模块自己的 `createPublishedWorkflowDependencyBinding` 解析（`lib/agent/plan/sub-workflow-binding.ts`）。若某步骤的工作流未发布，或其调用的工作流无法准入，整个批准会以 `PlanApprovalBlockedError` 被拒绝，且不做任何改动。审批 dock、「编写计划」编辑器和通知按钮上的批准都会指出是哪个步骤（`plan.approvalBlocked.*`），都不会静默失败。
 - 编辑已批准的计划时，未改动的步骤保留原有固定版本，只有改为指向其他工作流的步骤会重新固定。
 - 执行时通过 `executeWorkflowVersion` 准入恰好该固定版本（入口 `plan`，幂等键 `<计划运行>:<步骤>`，血缘指向计划运行），与 `flow.subworkflow` 和 typed agent tool 走同一条正式路径。没有固定版本的步骤不会运行。
-- 子运行返回 `waiting`（或仍为 pending / running）不算失败：步骤变为 `waiting`（新增的 `PlanStepStatus`，显示为「等待输入」），计划的运行以 `waiting` 结束，计划暂停。继续时会重新检查记录的子运行，并沿 `replayedByRunId` 找到操作者发起的重试；已完成的步骤沿用记录的输出，不会再次运行。
+- 子运行返回 `waiting`（或仍为 pending / running）不算失败：步骤变为 `waiting`（新增的 `PlanStepStatus`，显示为「等待输入」），计划的运行以 `waiting` 结束，计划暂停。继续时会重新检查记录的子运行，并沿 `replayedByRunIds` 找到操作者最近一次发起的重试；已完成的步骤沿用记录的输出，不会再次运行。
 
 原决策 §1 中 `sub_workflow`「复用 runWorkflow」的描述作废；计划不再能调用未发布的工作流。
 

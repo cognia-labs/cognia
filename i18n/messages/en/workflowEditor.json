@@ -108,10 +108,8 @@
     "deadLetter": {
       "dismiss": "Dismiss",
       "replay": "Replay",
-      "replayStarted": "Replay started",
-      "replayedBadge": "replayed ×{count}",
+      "replayedBadge": "retried ×{count}",
       "resume": "Continue from failed step",
-      "resumeStarted": "Resume started",
       "showMore": "Show more ({count})",
       "title": "Failed runs ({count})",
       "unknownError": "Run failed"

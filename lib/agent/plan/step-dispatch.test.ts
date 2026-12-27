@@ -468,7 +468,12 @@ describe("dispatchPlanStepNode — sub_workflow", () => {
   it("completes a waiting step once its run (or the retry that replaced it) succeeded", async () => {
     getWorkflowRunMock.mockImplementation(async (id: string) =>
       id === "run_c"
-        ? { id: "run_c", workflowId: "wf1", status: "failed", replayedByRunId: "run_r" }
+        ? {
+            id: "run_c",
+            workflowId: "wf1",
+            status: "failed",
+            replayedByRunIds: ["run_gone", "run_r"],
+          }
         : { id: "run_r", workflowId: "wf1", versionId: "wfv_1", status: "succeeded", output: 7 }
     )
     const { ctx, calls } = makeCtx(

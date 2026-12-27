@@ -26,7 +26,9 @@
     },
     "lineage": {
       "children": "{count, plural, one {# child run} other {# child runs}}",
+      "gone": "{run} (no longer kept)",
       "parent": "Parent run",
+      "replay": "Retry {number}",
       "retryOf": "Original run"
     },
     "logStatus": {
@@ -65,6 +67,7 @@
     "retry": {
       "currentDeployment": "Run current production",
       "failedStep": "Continue from step",
+      "fromStep": "Continue from “{step}”",
       "originalVersion": "Run original version"
     },
     "retryOnHostOnly": "Re-run this from the desktop that ran it.",
@@ -73,8 +76,7 @@
       "title": "Duration trend"
     },
     "totalCost": "{cost} est.",
-    "totalTokens": "{tokens} tok",
-    "unknownError": "unknown error"
+    "totalTokens": "{tokens} tok"
   },
   "handoff": {
     "cancel": "Cancel",
@@ -148,7 +150,6 @@
     },
     "loadMore": "Load {count} more",
     "openRun": "Open run {id}",
-    "rerunning": "Re-running…",
     "row": {
       "actions": "Run {id} actions",
       "cancelQueued": "Cancel queued",

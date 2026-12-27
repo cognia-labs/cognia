@@ -75110,10 +75110,8 @@
       "deadLetter": {
         "dismiss": "忽略",
         "replay": "重放",
-        "replayStarted": "已开始重放",
-        "replayedBadge": "已重放 ×{count}",
+        "replayedBadge": "已重试 {count} 次",
         "resume": "从失败步骤继续",
-        "resumeStarted": "已开始续跑",
         "showMore": "显示更多（{count}）",
         "title": "失败的运行（{count}）",
         "unknownError": "运行失败"
@@ -75488,6 +75486,7 @@
       "runCancelled": "工作流运行已取消",
       "runFailed": "运行失败",
       "runInProgress": "工作流正在运行",
+      "runQueued": "工作流运行正在排队",
       "running": "运行中…",
       "saveConflict": "该工作流已在其他编辑器中被保存。请先重新加载最新版本，避免覆盖他人改动。",
       "saveFailed": "保存工作流失败",
@@ -82255,7 +82254,9 @@
         },
         "lineage": {
           "children": "{count} 个子运行",
+          "gone": "{run}（记录已删除）",
           "parent": "父运行",
+          "replay": "第 {number} 次重试",
           "retryOf": "原始运行"
         },
         "logStatus": {
@@ -82294,6 +82295,7 @@
         "retry": {
           "currentDeployment": "运行当前生产版本",
           "failedStep": "从此步骤继续",
+          "fromStep": "从「{step}」继续",
           "originalVersion": "运行原发布版本"
         },
         "retryOnHostOnly": "请在运行它的桌面端上重新运行。",
@@ -82302,8 +82304,7 @@
           "title": "时长趋势"
         },
         "totalCost": "{cost} 估算",
-        "totalTokens": "{tokens} tok",
-        "unknownError": "未知错误"
+        "totalTokens": "{tokens} tok"
       },
       "graph": {
         "failed": "失败",
@@ -82389,7 +82390,6 @@
         },
         "loadMore": "再加载 {count} 条",
         "openRun": "打开运行 {id}",
-        "rerunning": "重新运行中…",
         "row": {
           "actions": "运行 {id} 操作",
           "cancelQueued": "取消排队",

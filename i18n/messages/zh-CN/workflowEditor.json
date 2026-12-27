@@ -108,10 +108,8 @@
     "deadLetter": {
       "dismiss": "忽略",
       "replay": "重放",
-      "replayStarted": "已开始重放",
-      "replayedBadge": "已重放 ×{count}",
+      "replayedBadge": "已重试 {count} 次",
       "resume": "从失败步骤继续",
-      "resumeStarted": "已开始续跑",
       "showMore": "显示更多（{count}）",
       "title": "失败的运行（{count}）",
       "unknownError": "运行失败"

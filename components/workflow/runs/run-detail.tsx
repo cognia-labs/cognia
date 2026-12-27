@@ -32,8 +32,6 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { getDb } from "@/lib/db/schema"
-import { listChildWorkflowRuns } from "@/lib/db/workflows"
-import { retryWorkflowRun } from "@/lib/workflow/runtime/execution-authority"
 import { cancelWorkflowRun } from "@/lib/workflow/runtime/cancel-run"
 import { buildWorkflowRunReceipt, isQueuedWorkflowRun } from "@/lib/workflow/runtime/run-queue"
 import type {
@@ -52,15 +50,29 @@ import { formatDurationMs, formatRunStartedAt } from "./format"
 import { aggregateRunUsage, formatCostUsd } from "@/lib/workflow/runs/usage-aggregate"
 import { formatTokens } from "@/types/system/usage"
 import { downloadRunExport, type RunExportMetadata } from "@/lib/workflow/runs/run-export"
-import { startRefusalOf } from "./start-refusal"
+import { RunLineage } from "./run-lineage"
+import { useRetryRun } from "./use-retry-run"
 import { workflowRunHref } from "@/lib/workflow/runs/run-href"
-import { classifyRunResultFeedback } from "@/lib/workflow/runs/run-progress-toast"
 import { useAcknowledgeRun } from "@/hooks/use-acknowledge-run"
 import { runWorkKey } from "@/lib/db/run-acknowledgements"
 import { usePort } from "@/hooks/modules/use-port"
 import { useRunRecord } from "@/hooks/workflow/use-run-record"
 
-export function RunDetail({ workflowId, runId }: { workflowId: string; runId: string }) {
+export interface RunDetailProps {
+  /** Where "back" leads while the run is not found; the run itself says after that. */
+  workflowId: string
+  runId: string
+}
+
+/**
+ * The route stays mounted from one run to the next. What was picked in one run
+ * means nothing in another, so each run gets a view of its own.
+ */
+export function RunDetail(props: RunDetailProps) {
+  return <RunDetailView key={props.runId} {...props} />
+}
+
+function RunDetailView({ workflowId, runId }: RunDetailProps) {
   const t = useTranslations("workflows.runs.detail")
   const router = useRouter()
   const { run, events, onHost, status, log, canLoadMoreEvents, loadMoreEvents } =
@@ -69,7 +81,6 @@ export function RunDetail({ workflowId, runId }: { workflowId: string; runId: st
   useAcknowledgeRun(runWorkKey("workflow", runId), run?.completedAt)
 
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
   // Auto-pick the failed step (or last step) once data arrives so users land
   // on the diagnosis. Render-time setState — runs on first render where
   // `run` + `events` are loaded, then never again.
@@ -119,7 +130,6 @@ export function RunDetail({ workflowId, runId }: { workflowId: string; runId: st
   return (
     <RunDetailInner
       run={run}
-      workflowId={workflowId}
       events={events}
       onHost={onHost}
       exportMeta={log}
@@ -127,15 +137,12 @@ export function RunDetail({ workflowId, runId }: { workflowId: string; runId: st
       onLoadMoreEvents={loadMoreEvents}
       selectedStepId={selectedStepId}
       setSelectedStepId={setSelectedStepId}
-      busy={busy}
-      setBusy={setBusy}
     />
   )
 }
 
 function RunDetailInner({
   run,
-  workflowId,
   events,
   onHost,
   exportMeta,
@@ -143,11 +150,8 @@ function RunDetailInner({
   onLoadMoreEvents,
   selectedStepId,
   setSelectedStepId,
-  busy,
-  setBusy,
 }: {
   run: WorkflowRunRow
-  workflowId: string
   events: WorkflowRunEventRow[]
   /**
    * The run is the paired Host's. A re-run is a new formal invocation, and
@@ -161,11 +165,8 @@ function RunDetailInner({
   onLoadMoreEvents: () => void
   selectedStepId: string | null
   setSelectedStepId: (id: string) => void
-  busy: boolean
-  setBusy: (v: boolean) => void
 }) {
   const t = useTranslations("workflows.runs.detail")
-  const tRefused = useTranslations("workflows.runs.startRefused")
   const tPage = useTranslations("a2ui.interactivePage")
   // The page builder is a2ui's (`interactive-page` port); without it the
   // run detail offers no page.
@@ -173,16 +174,13 @@ function RunDetailInner({
   const tToast = useTranslations("workflows.canvasToast")
   const router = useRouter()
   const [reproOpen, setReproOpen] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
   const totalDuration = useMemo(
     () => (run.completedAt ? formatDurationMs(run.completedAt - run.startedAt) : t("running")),
     [run.startedAt, run.completedAt, t]
   )
   // Run-level token/cost rollup from step_usage events (LLM-backed steps).
   const usageSummary = useMemo(() => aggregateRunUsage(events), [events])
-  const childRuns = useLiveQuery(
-    async () => (onHost ? [] : listChildWorkflowRuns(run)),
-    [run.id, run.startedAt, run.completedAt, onHost]
-  )
   const invocation = useLiveQuery(
     async () =>
       !onHost && run.executionBinding?.invocationId
@@ -194,15 +192,15 @@ function RunDetailInner({
   const queued = isQueuedWorkflowRun(run)
 
   const handleCancelQueued = async () => {
-    if (busy || onHost || !queued) return
-    setBusy(true)
+    if (cancelling || onHost || !queued) return
+    setCancelling(true)
     try {
       await cancelWorkflowRun(run.id, "Cancelled from queue")
       toast.success(t("receipt.queuedCancelled"))
     } catch (err) {
       toast.error(err instanceof Error ? err.message : tToast("runFailed"))
     } finally {
-      setBusy(false)
+      setCancelling(false)
     }
   }
 
@@ -212,58 +210,20 @@ function RunDetailInner({
       ? t("formalRetryUnavailable")
       : undefined
 
-  const handleRetry = async (mode: WorkflowRetryMode) => {
-    if (busy || onHost) return
-    setBusy(true)
-    let toastId: string | number | undefined
-    try {
-      toastId = toast.loading(t("rerunning"))
-      const execution = await retryWorkflowRun({
-        runId: run.id,
-        mode,
-        operatedBy: "workflow-runs-ui",
-        ...(mode === "failed-step" && selectedStepId ? { startStepId: selectedStepId } : {}),
-      })
-      const result = execution.result
-      const feedback = classifyRunResultFeedback(result.status)
-      if (feedback.tone === "success") {
-        toast.success(tToast(feedback.key), { id: toastId })
-      } else if (feedback.tone === "info") {
-        const detail = result.error?.message
-        toast.info(detail ? `${tToast(feedback.key)}: ${detail}` : tToast(feedback.key), {
-          id: toastId,
-        })
-      } else if (feedback.tone === "message") {
-        toast.message(tToast(feedback.key), { id: toastId })
-      } else {
-        toast.error(`${tToast("runFailed")}: ${result.error?.message ?? t("unknownError")}`, {
-          id: toastId,
-        })
-      }
-      // Always navigate to the newly admitted run so waiting approvals, live
-      // runs, cancellations, and failures can be inspected directly (R02-03).
-      if (execution.runId) {
-        router.push(workflowRunHref(run.workflowId, execution.runId))
-      }
-    } catch (err) {
-      const refusal = startRefusalOf(err)
-      if (refusal) {
-        toast.error(tRefused(refusal.key, refusal.params), {
-          id: toastId,
-          action: {
-            label: tRefused("runAll"),
-            onClick: () => void handleRetry("original-version"),
-          },
-        })
-        return
-      }
-      toast.error(err instanceof Error ? err.message : tToast("runFailed"), {
-        id: toastId,
-      })
-    } finally {
-      setBusy(false)
-    }
-  }
+  const { busyRunId, retry } = useRetryRun("workflow-runs-ui")
+  const retrying = busyRunId !== null
+  // Go to the new run as soon as it exists: an approval it waits for, a failure
+  // or its cancellation is looked at there (R02-03).
+  const handleRetry = (mode: WorkflowRetryMode) =>
+    void retry(run, {
+      mode,
+      ...(mode === "failed-step" && selectedStepId ? { startStepId: selectedStepId } : {}),
+      onAdmitted: (runId) => router.push(workflowRunHref(run.workflowId, runId)),
+    })
+  const selectedStepLabel =
+    selectedStepId &&
+    (run.workflowSnapshot.nodes.find((node) => node.id === selectedStepId)?.data.label ||
+      selectedStepId)
 
   return (
     <div className="flex h-full flex-col">
@@ -272,7 +232,7 @@ function RunDetailInner({
           on one line, so wrapping never triggers there. */}
       <header className="safe-area-pt flex flex-wrap items-center gap-3 border-b px-4 py-4 sm:px-6">
         <Button asChild size="icon" variant="ghost" aria-label={t("backToRuns")}>
-          <Link href={`/workflows/runs?id=${encodeURIComponent(workflowId)}`}>
+          <Link href={`/workflows/runs?id=${encodeURIComponent(run.workflowId)}`}>
             <ArrowLeftIcon className="size-4" />
           </Link>
         </Button>
@@ -310,7 +270,7 @@ function RunDetailInner({
             variant="destructive"
             size="sm"
             onClick={() => void handleCancelQueued()}
-            disabled={busy}
+            disabled={cancelling}
             data-testid="run-detail-cancel-queued"
           >
             {t("receipt.cancelQueued")}
@@ -348,8 +308,8 @@ function RunDetailInner({
         <Button
           variant="outline"
           size="sm"
-          onClick={() => void handleRetry("failed-step")}
-          disabled={busy || onHost || !selectedStepId || !run.executionBinding}
+          onClick={() => handleRetry("failed-step")}
+          disabled={retrying || onHost || !selectedStepId || !run.executionBinding}
           title={
             onHost
               ? t("retryOnHostOnly")
@@ -362,29 +322,33 @@ function RunDetailInner({
           data-testid="run-detail-rerun-from-step"
         >
           <StepForwardIcon className="size-4 mr-1.5" />
-          {t("retry.failedStep")}
+          <span className="max-w-48 truncate">
+            {selectedStepLabel
+              ? t("retry.fromStep", { step: selectedStepLabel })
+              : t("retry.failedStep")}
+          </span>
         </Button>
         <Button
           variant="outline"
           size="sm"
-          onClick={() => void handleRetry("original-version")}
-          disabled={busy || onHost || !run.executionBinding}
+          onClick={() => handleRetry("original-version")}
+          disabled={retrying || onHost || !run.executionBinding}
           title={retryUnavailableReason}
           data-testid="run-detail-rerun-original"
         >
           <RotateCcwIcon className="size-4 mr-1.5" />
-          {busy ? t("rerunning") : t("retry.originalVersion")}
+          {retrying ? t("rerunning") : t("retry.originalVersion")}
         </Button>
         <Button
           variant="outline"
           size="sm"
-          onClick={() => void handleRetry("current-deployment")}
-          disabled={busy || onHost || !run.executionBinding}
+          onClick={() => handleRetry("current-deployment")}
+          disabled={retrying || onHost || !run.executionBinding}
           title={retryUnavailableReason}
           data-testid="run-detail-rerun-current"
         >
           <RotateCcwIcon className="size-4 mr-1.5" />
-          {busy ? t("rerunning") : t("retry.currentDeployment")}
+          {retrying ? t("rerunning") : t("retry.currentDeployment")}
         </Button>
         <div
           className="basis-full rounded-md border border-transparent bg-muted/60 px-3 py-2 text-xs text-muted-foreground"
@@ -404,29 +368,7 @@ function RunDetailInner({
           {run.traceId ? (
             <span>{` · ${t("provenance.trace", { value: run.traceId })}`}</span>
           ) : null}
-          {run.lineage?.parentRunId ? (
-            <span>
-              {" · "}
-              <Link
-                href={`/workflows/run?id=${encodeURIComponent(run.workflowId)}&runId=${encodeURIComponent(run.lineage.parentRunId)}`}
-              >
-                {t("lineage.parent")}
-              </Link>
-            </span>
-          ) : null}
-          {run.lineage?.retryOfRunId ? (
-            <span>
-              {" · "}
-              <Link
-                href={`/workflows/run?id=${encodeURIComponent(run.workflowId)}&runId=${encodeURIComponent(run.lineage.retryOfRunId)}`}
-              >
-                {t("lineage.retryOf")}
-              </Link>
-            </span>
-          ) : null}
-          {(childRuns?.length ?? 0) > 0 ? (
-            <span>{` · ${t("lineage.children", { count: childRuns?.length ?? 0 })}`}</span>
-          ) : null}
+          <RunLineage run={run} onHost={onHost} />
         </div>
         <Surface
           className="basis-full flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-border/60 bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground"

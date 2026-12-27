@@ -1,3 +1,4 @@
+import { DEFAULT_WORKFLOW_SETTINGS } from "@cognia/plugin-contract/types/workflow/visual"
 import "../nodes/triggers"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
@@ -1067,7 +1068,12 @@ describe("ExecutionAuthority", () => {
   })
 
   it("creates distinct original-version and current-deployment retry runs", async () => {
-    const workflow = await createWorkflow({ name: "Version one", nodes: [], edges: [] })
+    const workflow = await createWorkflow({
+      name: "Version one",
+      nodes: [],
+      edges: [],
+      settings: { ...DEFAULT_WORKFLOW_SETTINGS, concurrency: 2 },
+    })
     await publishWorkflow(workflow.id, 10)
     const seed = await executeDeployedWorkflow({
       workflowId: workflow.id,
@@ -1080,16 +1086,15 @@ describe("ExecutionAuthority", () => {
     await updateWorkflow(workflow.id, { name: "Version two" })
     await publishWorkflow(workflow.id, 20)
 
-    const original = await retryWorkflowRun({
-      runId: seed.runId,
-      mode: "original-version",
-      operatedBy: "operator:alice",
-    })
-    const current = await retryWorkflowRun({
-      runId: seed.runId,
-      mode: "current-deployment",
-      operatedBy: "operator:alice",
-    })
+    // Started together: the first run must not forget either of them.
+    const [original, current] = await Promise.all(
+      (["original-version", "current-deployment"] as const).map((mode) =>
+        retryWorkflowRun({ runId: seed.runId, mode, operatedBy: "operator:alice" })
+      )
+    )
+    expect((await getDb().workflowRuns.get(seed.runId))?.replayedByRunIds?.toSorted()).toEqual(
+      [original.runId, current.runId].sort()
+    )
 
     expect(original.runId).not.toBe(seed.runId)
     expect(current.runId).not.toBe(seed.runId)

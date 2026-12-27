@@ -24,6 +24,7 @@
   "runCancelled": "Workflow run cancelled",
   "runFailed": "Run failed",
   "runInProgress": "Workflow run is in progress",
+  "runQueued": "Workflow run is waiting for its turn",
   "running": "Running…",
   "saveConflict": "This workflow was saved in another editor. Reload the latest version to avoid overwriting changes.",
   "saveFailed": "Failed to save workflow",

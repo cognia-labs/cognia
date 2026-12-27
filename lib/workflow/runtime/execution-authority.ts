@@ -596,6 +596,15 @@ export async function executeDeployedWorkflow(
             db.workflowInvocations.add(invocation),
             db.workflowRuns.add(pendingRun),
           ])
+          // The run it retries points forward to it, however the retry was made.
+          if (input.retry) {
+            await db.workflowRuns
+              .where("id")
+              .equals(input.retry.retryOfRunId)
+              .modify((row) => {
+                row.replayedByRunIds = [...(row.replayedByRunIds ?? []), proposedRunId]
+              })
+          }
         }
       )
     )

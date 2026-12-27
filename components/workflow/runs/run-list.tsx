@@ -16,7 +16,6 @@
 import { useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import Link from "next/link"
-import { useRouter } from "next/navigation"
 import {
   ArrowLeftIcon,
   ChevronRightIcon,
@@ -38,14 +37,12 @@ import {
   listFilteredWorkflowRuns,
   queryWorkflowRunListPage,
 } from "@/lib/db/workflows"
-import { retryWorkflowRun } from "@/lib/workflow/runtime/execution-authority"
 import { cancelWorkflowRun } from "@/lib/workflow/runtime/cancel-run"
 import { isQueuedWorkflowRun } from "@/lib/workflow/runtime/run-queue"
 import { isActiveWorkflowRunStatus } from "@/lib/workflow/runtime/run-admission"
-import { workflowRunHref } from "@/lib/workflow/runs/run-href"
-import { classifyRunResultFeedback } from "@/lib/workflow/runs/run-progress-toast"
 import type { RunStatus, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { WorkflowHandoffPanel } from "./handoff-panel"
+import { useRetryRun } from "./use-retry-run"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -110,8 +107,6 @@ type PendingDelete =
 export function RunList({ workflowId }: { workflowId: string }) {
   const t = useTranslations("workflows.runs.list")
   const tStatus = useTranslations("workflows.runs.status")
-  const tToast = useTranslations("workflows.canvasToast")
-  const router = useRouter()
 
   const [filters, setFilters] = useState<RunListFilters>(DEFAULT_RUN_FILTERS)
   const [searchText, setSearchText] = useState("")
@@ -130,7 +125,7 @@ export function RunList({ workflowId }: { workflowId: string }) {
     workflowId,
     count: PAGE_SIZE,
   })
-  const [busy, setBusy] = useState(false)
+  const { busyRunId, retry } = useRetryRun("workflow-run-history")
   const [pendingDelete, setPendingDelete] = useState<PendingDelete>(null)
 
   const selected = selectedState.workflowId === workflowId ? selectedState.ids : EMPTY_SELECTION
@@ -211,46 +206,6 @@ export function RunList({ workflowId }: { workflowId: string }) {
       return
     }
     void listFilteredWorkflowRuns({ workflowId, filters, now }).then(runExport)
-  }
-
-  const handleReRun = async (run: WorkflowRunRow) => {
-    if (busy) return
-    setBusy(true)
-    const toastId = toast.loading(t("rerunning"))
-    try {
-      const execution = await retryWorkflowRun({
-        runId: run.id,
-        mode: "current-deployment",
-        operatedBy: "workflow-run-history",
-      })
-      const feedback = classifyRunResultFeedback(execution.result.status)
-      const openAction = execution.runId
-        ? {
-            label: tToast("openRun"),
-            onClick: () => router.push(workflowRunHref(run.workflowId, execution.runId)),
-          }
-        : undefined
-      if (feedback.tone === "success") {
-        toast.success(tToast(feedback.key), { id: toastId, action: openAction })
-      } else if (feedback.tone === "info") {
-        const detail = execution.result.error?.message
-        toast.info(detail ? `${tToast(feedback.key)}: ${detail}` : tToast(feedback.key), {
-          id: toastId,
-          action: openAction,
-        })
-      } else if (feedback.tone === "message") {
-        toast.message(tToast(feedback.key), { id: toastId, action: openAction })
-      } else {
-        toast.error(
-          `${tToast("runFailed")}: ${execution.result.error?.message ?? "unknown error"}`,
-          { id: toastId, action: openAction }
-        )
-      }
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : tToast("runFailed"), { id: toastId })
-    } finally {
-      setBusy(false)
-    }
   }
 
   const confirmDelete = async () => {
@@ -611,13 +566,16 @@ export function RunList({ workflowId }: { workflowId: string }) {
                                   {t("row.open")}
                                 </Link>
                               </DropdownMenuItem>
-                              <DropdownMenuItem disabled={busy} onSelect={() => handleReRun(run)}>
+                              <DropdownMenuItem
+                                disabled={busyRunId !== null}
+                                onSelect={() => void retry(run, { mode: "current-deployment" })}
+                              >
                                 <RotateCcwIcon className="size-4" />
                                 {t("row.rerun")}
                               </DropdownMenuItem>
                               {isQueuedWorkflowRun(run) ? (
                                 <DropdownMenuItem
-                                  disabled={busy}
+                                  disabled={busyRunId !== null}
                                   onSelect={() => {
                                     void cancelWorkflowRun(run.id, "Cancelled from queue").then(
                                       () => toast.success(t("row.queuedCancelled"))

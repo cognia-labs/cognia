@@ -11,22 +11,22 @@
  *                   Only offered when the run failed at a step.
  *   • Dismiss     → `acknowledgeRun` — hide it from the queue.
  *
- * Replays link back via `markReplayed` so the panel can show "replayed ×N".
- * Live-queried, so a successful replay's new run appears in the history list
- * immediately and the dismissed/acknowledged row drops out.
+ * The admission of a retry records the new run on the failed one, which the
+ * badge counts and links. Live-queried, so the new run appears in the history
+ * list at once and a dismissed row drops out.
  */
 
 import { useState } from "react"
+import Link from "next/link"
 import { useLiveQuery } from "dexie-react-hooks"
 import { useTranslations } from "next-intl"
 import { AlertTriangleIcon, PlayIcon, RotateCcwIcon, XIcon } from "lucide-react"
-import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
-import { acknowledgeRun, listDeadLetters, markReplayed } from "@/lib/db/workflows"
-import { retryWorkflowRun } from "@/lib/workflow/runtime/execution-authority"
+import { acknowledgeRun, listDeadLetters } from "@/lib/db/workflows"
+import { workflowRunHref } from "@/lib/workflow/runs/run-href"
 import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { formatRunStartedAt } from "./format"
-import { startRefusalOf } from "./start-refusal"
+import { useRetryRun } from "./use-retry-run"
 
 /** Failed runs shown at first, and how many each "show more" adds. */
 const DEAD_LETTERS_PAGE = 10
@@ -37,55 +37,12 @@ export interface DeadLetterPanelProps {
 
 export function DeadLetterPanel({ workflowId }: DeadLetterPanelProps) {
   const t = useTranslations("workflowEditor.runs.deadLetter")
-  const tRefused = useTranslations("workflows.runs.startRefused")
   const [limit, setLimit] = useState(DEAD_LETTERS_PAGE)
   const page = useLiveQuery(() => listDeadLetters(workflowId, limit), [workflowId, limit])
-  const [busyId, setBusyId] = useState<string | null>(null)
+  const { busyRunId, retry } = useRetryRun("workflow-dead-letter")
 
   if (!page || page.total === 0) return null
   const { rows, total } = page
-
-  const replay = async (row: WorkflowRunRow) => {
-    setBusyId(row.id)
-    try {
-      const result = await retryWorkflowRun({
-        runId: row.id,
-        mode: "original-version",
-        operatedBy: "workflow-dead-letter",
-      })
-      await markReplayed(row.id, result.runId)
-      toast.success(t("replayStarted"))
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusyId(null)
-    }
-  }
-
-  const resume = async (row: WorkflowRunRow, startStepId: string) => {
-    setBusyId(row.id)
-    try {
-      const result = await retryWorkflowRun({
-        runId: row.id,
-        mode: "failed-step",
-        operatedBy: "workflow-dead-letter",
-        startStepId,
-      })
-      await markReplayed(row.id, result.runId)
-      toast.success(t("resumeStarted"))
-    } catch (err) {
-      const refusal = startRefusalOf(err)
-      if (refusal) {
-        toast.error(tRefused(refusal.key, refusal.params), {
-          action: { label: tRefused("runAll"), onClick: () => void replay(row) },
-        })
-        return
-      }
-      toast.error(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusyId(null)
-    }
-  }
 
   const dismiss = async (row: WorkflowRunRow) => {
     await acknowledgeRun(row.id)
@@ -109,7 +66,17 @@ export function DeadLetterPanel({ workflowId }: DeadLetterPanelProps) {
               <p className="truncate text-[10px] text-muted-foreground">
                 {formatRunStartedAt(row.startedAt)}
                 {row.error?.nodeId ? ` · ${row.error.nodeId}` : ""}
-                {row.replayCount ? ` · ${t("replayedBadge", { count: row.replayCount })}` : ""}
+                {row.replayedByRunIds?.length ? (
+                  <>
+                    {" · "}
+                    <Link
+                      className="underline"
+                      href={workflowRunHref(row.workflowId, row.replayedByRunIds.at(-1)!)}
+                    >
+                      {t("replayedBadge", { count: row.replayedByRunIds.length })}
+                    </Link>
+                  </>
+                ) : null}
               </p>
             </div>
             <div className="mt-1.5 flex items-center gap-1">
@@ -119,8 +86,10 @@ export function DeadLetterPanel({ workflowId }: DeadLetterPanelProps) {
                   size="sm"
                   variant="outline"
                   className="h-6 px-2 text-[11px]"
-                  disabled={busyId === row.id}
-                  onClick={() => void resume(row, row.error!.nodeId!)}
+                  disabled={busyRunId !== null}
+                  onClick={() =>
+                    void retry(row, { mode: "failed-step", startStepId: row.error!.nodeId! })
+                  }
                   data-testid={`dead-letter-resume-${row.id}`}
                 >
                   <RotateCcwIcon className="mr-1 size-3" aria-hidden="true" />
@@ -132,8 +101,8 @@ export function DeadLetterPanel({ workflowId }: DeadLetterPanelProps) {
                 size="sm"
                 variant="outline"
                 className="h-6 px-2 text-[11px]"
-                disabled={busyId === row.id}
-                onClick={() => void replay(row)}
+                disabled={busyRunId !== null}
+                onClick={() => void retry(row, { mode: "original-version" })}
                 data-testid={`dead-letter-replay-${row.id}`}
               >
                 <PlayIcon className="mr-1 size-3" aria-hidden="true" />

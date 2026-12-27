@@ -24,6 +24,7 @@
   "runCancelled": "工作流运行已取消",
   "runFailed": "运行失败",
   "runInProgress": "工作流正在运行",
+  "runQueued": "工作流运行正在排队",
   "running": "运行中…",
   "saveConflict": "该工作流已在其他编辑器中被保存。请先重新加载最新版本，避免覆盖他人改动。",
   "saveFailed": "保存工作流失败",

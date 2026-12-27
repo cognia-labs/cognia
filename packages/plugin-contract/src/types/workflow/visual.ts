@@ -1342,12 +1342,10 @@ export interface WorkflowRunRow {
    * for `"failed"` rows.
    *  - `acknowledgedAt`: epoch ms a user dismissed this failure (hides it from
    *    the dead-letter list).
-   *  - `replayedByRunId`: the run id spawned by the most recent replay.
-   *  - `replayCount`: how many times this failed run has been replayed.
+   *  - `replayedByRunIds`: the runs that retried this one, oldest first.
    */
   acknowledgedAt?: number
-  replayedByRunId?: string
-  replayCount?: number
+  replayedByRunIds?: string[]
 }
 
 /** See {@link WorkflowRunRow.draftScope}. */

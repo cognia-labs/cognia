@@ -21,7 +21,6 @@ import {
   getWorkflow,
   getWorkflowRun,
   listDeadLetters,
-  markReplayed,
   listTemplateWorkflows,
   listUserWorkflows,
   listWorkflows,
@@ -883,15 +882,6 @@ describe("schemaVersion 2 funnel", () => {
       await acknowledgeRun("r1")
       expect(await ids()).toEqual([])
       expect((await getDb().workflowRuns.get("r1"))?.acknowledgedAt).toBeGreaterThan(0)
-    })
-
-    it("markReplayed links the replay run and bumps the counter", async () => {
-      await seedRun("r1")
-      await markReplayed("r1", "replay_1")
-      await markReplayed("r1", "replay_2")
-      const row = await getDb().workflowRuns.get("r1")
-      expect(row?.replayedByRunId).toBe("replay_2")
-      expect(row?.replayCount).toBe(2)
     })
 
     it("getWorkflowRun returns a single run row, or undefined when absent", async () => {

@@ -245,11 +245,13 @@ describe("RunList", () => {
     await u.click(screen.getByTestId("runs-actions-r1"))
     await u.click(await screen.findByText("Re-run"))
     await waitFor(() => expect(retryWorkflowRunMock).toHaveBeenCalledTimes(1))
-    expect(retryWorkflowRunMock).toHaveBeenCalledWith({
-      runId: "r1",
-      mode: "current-deployment",
-      operatedBy: "workflow-run-history",
-    })
+    expect(retryWorkflowRunMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId: "r1",
+        mode: "current-deployment",
+        operatedBy: "workflow-run-history",
+      })
+    )
   })
 
   it("exports the filtered runs as JSON", async () => {
