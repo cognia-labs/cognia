@@ -282,13 +282,13 @@ describe("teammateToCharacter — OS sandbox (ADR-0028)", () => {
     expect(c.sandboxEnabled).toBe(true)
   })
 
-  it("lets a teammate opt OUT of the team default", () => {
+  it("never lets a teammate opt OUT of a team-required sandbox (AGT06 monotonic)", () => {
     const c = teammateToCharacter({
       team: makeTeam({ sandboxEnabled: true }),
       teammate: makeTeammate({ config: { sandboxEnabled: false } }),
       resolvedCaps: EMPTY_RESOLVED_CAPABILITIES,
     })
-    expect(c.sandboxEnabled).toBeUndefined()
+    expect(c.sandboxEnabled).toBe(true)
   })
 
   it("clamps the teammate policy DOWN to the team ceiling", () => {

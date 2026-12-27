@@ -1,4 +1,4 @@
-import { buildLeadExecutionConfig, LeadProviderConfigurationError } from "./lead-execution"
+import { buildLeadExecutionConfig } from "./lead-execution"
 import type { AppSettings } from "@cognia/agent-config-types"
 import type { AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 import { externalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
@@ -20,8 +20,6 @@ function makeSettings(overrides: Partial<AppSettings> = {}): AppSettings {
 
 describe("buildLeadExecutionConfig", () => {
   it("threads the app's provider snapshot through so the lead can resolve at all", () => {
-    // The whole point of the module: `executeAgent` reads no store, so unless
-    // these three land in its config the resolver builds zero candidates.
     const cfg = buildLeadExecutionConfig({ lead: makeLead(), settings: makeSettings() })
 
     expect(cfg.providerSettings).toEqual({
@@ -30,12 +28,13 @@ describe("buildLeadExecutionConfig", () => {
     expect(cfg.defaultProvider).toBe("anthropic")
   })
 
-  it("falls back to the application default provider and model", () => {
+  it("hands the app default pair over instead of naming it itself", () => {
     const cfg = buildLeadExecutionConfig({ lead: makeLead(), settings: makeSettings() })
 
+    // Naming it would pin the run to it, and Auto as the default would never apply.
     expect(cfg.provider).toBeUndefined()
-    expect(cfg.defaultProvider).toBe("anthropic")
-    expect(cfg.model).toBe("claude-opus-4-8")
+    expect(cfg.model).toBeUndefined()
+    expect(cfg).toMatchObject({ defaultProvider: "anthropic", defaultModel: "claude-opus-4-8" })
   })
 
   it("does not inherit an app default that belongs to an external agent", () => {
@@ -50,7 +49,7 @@ describe("buildLeadExecutionConfig", () => {
       }),
     })
 
-    expect(cfg.model).toBeUndefined()
+    expect(cfg.defaultModel).toBeUndefined()
     expect(cfg.defaultProvider).toBeUndefined()
   })
 
@@ -64,11 +63,7 @@ describe("buildLeadExecutionConfig", () => {
     expect(cfg.model).toBe("gpt-5.6-sol")
   })
 
-  it("does not leak the app default model into a lead-pinned different provider", () => {
-    // Regression guard: `executeAgent` applies `config.model ?? resolution.model`,
-    // so passing the global default model alongside a pinned provider would send
-    // e.g. a Claude model id to OpenAI. With no lead model, the pinned provider's
-    // own configured model must win — which means sending no model at all.
+  it("names no model for a lead that pins only a provider", () => {
     const cfg = buildLeadExecutionConfig({
       lead: makeLead({ provider: "openai" }),
       settings: makeSettings({ defaultModel: "claude-opus-4-8" }),
@@ -76,22 +71,6 @@ describe("buildLeadExecutionConfig", () => {
 
     expect(cfg.provider).toBe("openai")
     expect(cfg.model).toBeUndefined()
-  })
-
-  it("still applies the app default model when the lead pins the app default provider", () => {
-    const cfg = buildLeadExecutionConfig({
-      lead: makeLead({ provider: "anthropic" }),
-      settings: makeSettings({ defaultProvider: "anthropic", defaultModel: "claude-opus-4-8" }),
-    })
-
-    expect(cfg.model).toBe("claude-opus-4-8")
-
-    // Same when `defaultProvider` is omitted (implicit anthropic default).
-    const implicitCfg = buildLeadExecutionConfig({
-      lead: makeLead({ provider: "anthropic" }),
-      settings: makeSettings({ defaultProvider: undefined, defaultModel: "claude-opus-4-8" }),
-    })
-    expect(implicitCfg.model).toBe("claude-opus-4-8")
   })
 
   it("infers the serving provider for a model-only lead override from the catalog", () => {
@@ -207,75 +186,17 @@ describe("buildLeadExecutionConfig", () => {
     expect(cfg.customProviders?.[0]?.id).toBe("my-gateway")
   })
 
-  describe("when nothing is configured", () => {
-    // The pre-fix failure was `executeAgent: No candidate providers were
-    // available.` — true but useless: it names no subject and no next step.
-    it("throws an actionable error naming the lead and the fix", () => {
-      expect(() =>
-        buildLeadExecutionConfig({
-          lead: makeLead(),
-          settings: makeSettings({ providerSettings: {}, customProviders: [] }),
-        })
-      ).toThrow(LeadProviderConfigurationError)
+  it("sends no defaultProvider when the app has not chosen one", () => {
+    const cfg = buildLeadExecutionConfig({
+      lead: makeLead(),
+      settings: makeSettings({ defaultProvider: undefined, defaultModel: undefined }),
     })
+    expect(cfg).not.toHaveProperty("defaultProvider")
+    expect(cfg).not.toHaveProperty("model")
+  })
 
-    it("names the subject and the next step in the message", () => {
-      let message = ""
-      try {
-        buildLeadExecutionConfig({
-          lead: makeLead(),
-          settings: makeSettings({ providerSettings: {}, customProviders: [] }),
-        })
-      } catch (err) {
-        message = (err as Error).message
-      }
-      expect(message).toContain("lead")
-      expect(message).toContain("Settings")
-      expect(message).not.toContain("No candidate providers were available")
-    })
-
-    it("throws when settings have not loaded at all", () => {
-      expect(() => buildLeadExecutionConfig({ lead: makeLead(), settings: null })).toThrow(
-        LeadProviderConfigurationError
-      )
-    })
-
-    it("sends no defaultProvider when the app has not chosen one", () => {
-      // executeAgent then resolves "any" over the configured providers rather
-      // than being pinned to a provider the user never picked.
-      const cfg = buildLeadExecutionConfig({
-        lead: makeLead(),
-        settings: makeSettings({ defaultProvider: undefined, defaultModel: undefined }),
-      })
-      expect(cfg).not.toHaveProperty("defaultProvider")
-      expect(cfg).not.toHaveProperty("model")
-    })
-
-    it("omits providerSettings entirely when only custom providers exist", () => {
-      const cfg = buildLeadExecutionConfig({
-        lead: makeLead(),
-        settings: makeSettings({
-          providerSettings: undefined,
-          customProviders: [
-            { id: "gw", name: "GW", baseURL: "https://x/v1" },
-          ] as unknown as AppSettings["customProviders"],
-        }),
-      })
-      expect(cfg).not.toHaveProperty("providerSettings")
-      expect(cfg.customProviders).toHaveLength(1)
-    })
-
-    it("counts a custom provider as configured", () => {
-      const cfg = buildLeadExecutionConfig({
-        lead: makeLead(),
-        settings: makeSettings({
-          providerSettings: {},
-          customProviders: [
-            { id: "gw", name: "GW", baseURL: "https://x/v1" },
-          ] as unknown as AppSettings["customProviders"],
-        }),
-      })
-      expect(cfg.customProviders).toHaveLength(1)
-    })
+  it("leaves out settings that have not loaded", () => {
+    // What a run with nothing to run on is told is the executor's to say.
+    expect(buildLeadExecutionConfig({ lead: makeLead(), settings: null })).toEqual({})
   })
 })

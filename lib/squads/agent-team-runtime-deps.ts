@@ -52,9 +52,10 @@ import { accountLeadTurn } from "./run-record/lead-turn-account"
 import type { TurnMeter } from "@/lib/usage/turn-meter"
 import type { RunCallPhase } from "@/lib/db/run-model-calls"
 
-const LEAD_TURN_PHASES: Record<"planning" | "review", RunCallPhase> = {
+const LEAD_TURN_PHASES: Record<"planning" | "review" | "synthesis", RunCallPhase> = {
   planning: "plan",
   review: "review",
+  synthesis: "summary",
 }
 
 export interface TeamPromptResolveOptions {
@@ -168,6 +169,7 @@ export function buildAgentTeamRuntimeDeps(
   opts: BuildAgentTeamRuntimeDepsOptions = {}
 ): Pick<
   RunTeamLifecycleDeps,
+  | "runWorkflowLead"
   | "runLeadPlanning"
   | "runLeadReview"
   | "notifierDeps"
@@ -191,7 +193,7 @@ export function buildAgentTeamRuntimeDeps(
     lead: AgentTeammate
     prompt: string
     systemPrompt: string
-    phase: "planning" | "review"
+    phase: "planning" | "review" | "synthesis"
     /** The task under review. */
     taskId?: string
     signal: AbortSignal
@@ -422,6 +424,7 @@ export function buildAgentTeamRuntimeDeps(
   }
 
   return {
+    runWorkflowLead: runLeadTurn,
     runLeadPlanning,
     runLeadReview,
     notifierDeps: opts.notifierDeps ?? defaultNotifierDeps,

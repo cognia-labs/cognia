@@ -268,6 +268,7 @@ export async function runTeamDelegate(ctx: StepExecutionContext): Promise<StepEx
     executionRunId:
       consumingTeam?.personalExecutionRunId ??
       (consumingTeam ? `execution:team:${consumingTeam.runId}` : `execution:workflow:${ctx.runId}`),
+    awaited: params.awaitCompletion !== false,
   }
   let launched: {
     delegation: import("@cognia/plugin-contract/types/agent/agent-team").TeamDelegationRecord

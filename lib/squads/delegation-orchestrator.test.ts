@@ -368,6 +368,7 @@ describe("delegation-orchestrator", () => {
         childId: delegation.targetId,
         surface: "agent-team",
         signal: expect.any(AbortSignal),
+        awaited: false,
       })
       expect(settled.status).toBe("completed")
       expect(settled.result).toBe("background result")
@@ -376,6 +377,14 @@ describe("delegation-orchestrator", () => {
         delegationId: delegation.id,
         status: "completed",
       })
+    })
+
+    it("tells the launcher when the caller waits for the outcome", async () => {
+      await delegateToBackground(
+        { sourceTeamId: "team-1", sourceTaskId: "task-1", prompt: "x", reason: "y" },
+        { awaited: true }
+      ).completionPromise
+      expect(lastLaunch().input.awaited).toBe(true)
     })
 
     it("launches unparented when the source team has no live run", async () => {

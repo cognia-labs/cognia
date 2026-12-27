@@ -43,6 +43,7 @@ import { getExecutionRun, runEventJournal, semanticRunEvent } from "@/lib/db/exe
 import { agentTeamExecutionRunId } from "@/lib/execution/agent-team-bridge"
 import { isTerminalRunStatus } from "@cognia/plugin-contract/types/execution/run"
 import type {
+  AgentTeamRunRecord,
   AgentTeamRunStatus,
   AgentTeamSteeringStatus,
 } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
@@ -59,16 +60,58 @@ export interface DurableRunControlOptions {
 }
 
 /**
+ * The stops under way in this process, by run. A person's stop aborts the
+ * lifecycle, whose own settling stops the run again: two at once find each
+ * other's half-done writes and park a run whose members did all stop.
+ */
+const stopsUnderWay = new Map<string, Promise<void>>()
+
+/** Settles once no stop of the run is under way here, however that stop ended. */
+export async function whenStopEnded(runId: string): Promise<void> {
+  await stopsUnderWay.get(runId)?.catch(() => undefined)
+}
+
+/**
  * The coordinator step of the machine: the persisted transition and the
  * cascade to children. Provider handles stay process-local; every requested
  * and resulting state is persisted so another renderer can project the same
  * control outcome. Throws `stop_unconfirmed` when a child could not be
  * proven stopped or paused.
  */
-export async function controlDurableRun(
+export function controlDurableRun(
   runId: string,
   action: DurableRunControlAction,
   options: DurableRunControlOptions = {}
+): Promise<void> {
+  if (action !== "stop" && action !== "terminate") return stepDurableRun(runId, action, options)
+  const underWay = stopsUnderWay.get(runId)
+  if (underWay) return underWay
+  const step = stepDurableRun(runId, action, options).finally(() => stopsUnderWay.delete(runId))
+  stopsUnderWay.set(runId, step)
+  return step
+}
+
+/**
+ * Write to a run that is still live, whatever else is written to it meanwhile
+ * (its usage, a member's outcome): a conflict reads the run again. Ends without
+ * a result once the run has ended, so that a stop never replaces an outcome.
+ */
+async function writeLiveRun<T>(
+  runId: string,
+  write: (run: AgentTeamRunRecord) => Promise<T | false | undefined>
+): Promise<T | undefined> {
+  for (;;) {
+    const run = await getAgentTeamRun(runId)
+    if (!run || isTerminalTeamStatus(run.status)) return undefined
+    const written = await write(run)
+    if (written) return written
+  }
+}
+
+async function stepDurableRun(
+  runId: string,
+  action: DurableRunControlAction,
+  options: DurableRunControlOptions
 ): Promise<void> {
   const coordinator = options.coordinator ?? getDurableTeamCoordinator()
   const now = options.now ?? Date.now
@@ -79,13 +122,13 @@ export async function controlDurableRun(
   if (action === "stop" || action === "terminate") {
     const children = await listAgentTeamChildRuns(runId)
     const epoch = Math.max(0, ...children.map((child) => child.dispatchEpoch ?? 0))
-    const requested = {
-      status: run.status,
-      stop: { state: "requested", action, epoch, requestedAt: at },
-      updatedAt: at,
-    } as const
-    // Child lookup must not let a late stop replace a completed publication.
-    if (!(await updateAgentTeamRunIfCurrent(runId, run, requested))) return
+    const requested = await writeLiveRun(runId, (current) =>
+      updateAgentTeamRunIfCurrent(runId, current, {
+        stop: { state: "requested", action, epoch, requestedAt: at },
+        updatedAt: at,
+      })
+    )
+    if (!requested) return
     coordinator.setRunPaused(runId, true)
     const operations = await Promise.allSettled(
       children
@@ -107,25 +150,27 @@ export async function controlDurableRun(
     const latest = await listAgentTeamChildRuns(runId)
     let confirmed = latest.every((child) => isChildSettled(child) || !!childStopProof(child, now()))
     if (confirmed) {
-      const settled = await settleAgentTeamRunIfCurrent(runId, requested, {
-        status: action === "stop" ? "cancelled" : "terminated",
-        completedAt: now(),
-        stop: { state: "confirmed", epoch, requestedAt: at, action },
-        updatedAt: now(),
-      })
+      const settled = await writeLiveRun(runId, (current) =>
+        settleAgentTeamRunIfCurrent(runId, current, {
+          status: action === "stop" ? "cancelled" : "terminated",
+          completedAt: now(),
+          stop: { state: "confirmed", epoch, requestedAt: at, action },
+          updatedAt: now(),
+        })
+      )
       if (settled === undefined) return
       confirmed = settled === "cancelled" || settled === "terminated"
     } else {
-      if (
-        !(await updateAgentTeamRunIfCurrent(runId, requested, {
+      const parked = await writeLiveRun(runId, (current) =>
+        updateAgentTeamRunIfCurrent(runId, current, {
           status: "needs_input",
           recoveryReason: "stop_unconfirmed",
           completedAt: undefined,
           stop: { state: "unconfirmed", action, epoch, requestedAt: at },
           updatedAt: now(),
-        }))
+        })
       )
-        return
+      if (!parked) return
     }
     await appendAgentTeamTrajectory({
       runId,
@@ -433,6 +478,7 @@ export async function controlSquadRun(
   // journals the terminal event when it is alive), cascade to the children and
   // deny whatever was waiting on a person.
   const at = now()
+  const live = deps.isLive ? deps.isLive(runId) : await defaultIsLive(runId)
   const { abortTeam } = await import("../agent-team-runtime")
   abortTeam(run.teamId, new Error("shutdown"), runId)
   try {
@@ -458,6 +504,12 @@ export async function controlSquadRun(
     agentTeamExecutionRunId(runId),
     at
   ).catch(() => undefined)
+  // A lifecycle that is alive puts its own tasks back as it winds down. One whose
+  // process died cannot, and no later run may claim a task that is still in progress.
+  if (!live) {
+    const { releaseRunBoard } = await import("../squad/squad-lifecycle-runner")
+    releaseRunBoard(run.teamId, { runId, taskScope: run.executionConstraints?.taskScope })
+  }
   await journal(runId, "run.cancelled", "operator_stop", at)
   await setMirroredTeamStatus(run.teamId, "cancelled")
   return { ok: true, status: "cancelled" }

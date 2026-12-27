@@ -361,7 +361,11 @@ export async function dispatchTeamTask(ctx: StepExecutionContext): Promise<StepE
       ...(repositoryId ? { repositoryId } : {}),
       ...(fileOwnership ? { fileOwnership } : {}),
       // Skill-aware claim: prefer the teammate the task was assigned to.
-      ...(assignedTo ? { preferTeammateId: assignedTo } : {}),
+      ...(assignedTo
+        ? teamCtx.acceptWorkflowReview
+          ? { requireTeammateId: assignedTo }
+          : { preferTeammateId: assignedTo }
+        : {}),
     })
   } catch (error) {
     releaseReservation?.()
@@ -638,6 +642,15 @@ export async function reviewTeamTask(ctx: StepExecutionContext): Promise<StepExe
       // otherwise it completes it.
       const requireHumanReview =
         teamCtx.team?.config?.governancePolicy?.approval?.requireResultReview === true
+      let leadReport: string | undefined
+      if (teamCtx.acceptWorkflowReview) {
+        if (requireHumanReview) return fail("Human review still required")
+        try {
+          leadReport = await teamCtx.acceptWorkflowReview(taskId, workerId, workerOutput)
+        } catch {
+          return fail("Workflow Lead synthesis failed")
+        }
+      }
       teamCtx.storeWriter.setTaskStatus(
         taskId,
         requireHumanReview ? "review" : "completed",
@@ -653,6 +666,7 @@ export async function reviewTeamTask(ctx: StepExecutionContext): Promise<StepExe
       return {
         output: {
           text: workerOutput,
+          ...(leadReport ? { leadReport } : {}),
           verdict: "approved",
           revisions: revision,
           reviewedCommitSha,

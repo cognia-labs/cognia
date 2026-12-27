@@ -24,9 +24,14 @@ import {
   type TeamToolCaller,
   type TeamToolDeps,
 } from "./collaboration-tools"
+import {
+  __overridePromptsForTests,
+  __setPromptOverrideSnapshotForTests,
+} from "@/lib/prompts/snapshot"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
 import { openSquadPlanDesk } from "./autonomy/desk"
 import { SQUAD_TASK_TOOL_NAMES } from "./autonomy/task-tools"
+import { TEAMMATE_AUTONOMY_PROMPT } from "./team-prompts"
 import {
   registerTeamRunContext,
   unregisterTeamRunContext,
@@ -1443,9 +1448,27 @@ describe("teamToolFamily", () => {
     })
     const off = surfaceCtx({ settings: {} as ToolSurfaceContext["settings"] })
     expect(await teamToolFamily.surface(off)).toBeNull()
-    registerTeamRunContext({ runId: "run-1", team: {}, desk: {} } as unknown as TeamRunContext)
+    let title = "Read the log"
+    const desk = {
+      budget: () => ({ used: 5, limit: 100 }),
+      members: () => [{ id: "tm-a", name: "Ada" }],
+      planVersion: () => "v1",
+      tasks: () => [{ id: "t1", title, status: "in_progress", assignedTo: "tm-a" }],
+      unmetDependencies: () => [],
+    }
+    registerTeamRunContext({ runId: "run-1", team: {}, desk } as unknown as TeamRunContext)
     try {
       const own = await teamToolFamily.surface(off)
+      // The plan comes with the turn, so that nobody spends a call on it.
+      expect(own!.instructions).toContain("[t1] Read the log · running · yours")
+      title = "Write to ada.lovelace@example.com"
+      expect((await teamToolFamily.surface(off))!.instructions).not.toContain("ada.lovelace")
+      title = "Read the log"
+      __overridePromptsForTests([[TEAMMATE_AUTONOMY_PROMPT, "The user's own rules."]])
+      const edited = await teamToolFamily.surface(off)
+      __setPromptOverrideSnapshotForTests(null)
+      expect(edited!.instructions).toContain("The user's own rules.")
+      expect(edited!.instructions).not.toContain("DECIDING AS A TEAM")
       expect(own!.tools.map((t) => t.name).sort()).toEqual(
         [
           ...Object.values(SQUAD_TASK_TOOL_NAMES),

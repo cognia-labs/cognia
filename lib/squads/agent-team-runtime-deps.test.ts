@@ -343,8 +343,8 @@ describe("runLeadReview", () => {
     await runLeadReview!(reviewArgs())
 
     const opts = (executeAgent as jest.Mock).mock.calls[0]?.[1] as Record<string, unknown>
-    expect(opts.defaultProvider).toBe("anthropic")
-    expect(opts.model).toBe("claude-opus-4-8")
+    expect(opts).toMatchObject({ defaultProvider: "anthropic", defaultModel: "claude-opus-4-8" })
+    expect(opts.model).toBeUndefined()
   })
 
   it("never gives the lead execution tools", async () => {
@@ -586,8 +586,8 @@ describe("runLeadPlanning", () => {
       expect(opts.providerSettings).toEqual({
         anthropic: { enabled: true, apiKey: "sk-ant-test", defaultModel: "claude-opus-4-8" },
       })
-      expect(opts.defaultProvider).toBe("anthropic")
-      expect(opts.model).toBe("claude-opus-4-8")
+      expect(opts).toMatchObject({ defaultProvider: "anthropic", defaultModel: "claude-opus-4-8" })
+      expect(opts.model).toBeUndefined()
     })
 
     it("prefers the lead's own provider and model over the app defaults", async () => {
@@ -666,28 +666,6 @@ describe("runLeadPlanning", () => {
           signal: new AbortController().signal,
         })
       ).rejects.toThrow(/deleted-agent/)
-      expect(executeAgent).not.toHaveBeenCalled()
-    })
-
-    it("fails with an actionable message when no provider is configured", async () => {
-      const team = makeTeam()
-      const lead = makeLead()
-      seedStore(team, [lead, makeTeammate()])
-      const executeAgent = jest.fn()
-      const { runLeadPlanning } = buildAgentTeamRuntimeDeps({
-        executeAgent,
-        readSettings: async () => makeSettings({ providerSettings: {}, customProviders: [] }),
-      })
-
-      await expect(
-        runLeadPlanning!({
-          team,
-          lead,
-          feedback: undefined,
-          signal: new AbortController().signal,
-        })
-      ).rejects.toThrow(/Settings → Providers/)
-      // It must not have burned a turn on a run that cannot resolve.
       expect(executeAgent).not.toHaveBeenCalled()
     })
   })

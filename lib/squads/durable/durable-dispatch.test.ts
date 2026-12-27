@@ -2236,6 +2236,22 @@ describe("durable dispatch bridge", () => {
     expect((await getDb().agentTeamChildRuns.get(dispatch.childRunId))?.decisionVersion).toBe(1)
   })
 
+  it("tells a first turn nothing it already knows", async () => {
+    const coordinator = createDurableTeamCoordinator({ now: () => 40 })
+    await coordinator.prepareRun(team, "run-first")
+    const dispatch = await beginDurableDispatch({
+      coordinator,
+      team,
+      runId: "run-first",
+      teammateId: "mate",
+      taskId: "task-first",
+      access: "read",
+      repositoryId: "primary",
+      now: () => 41,
+    })
+    await expect(dispatch.prepareTurnContext()).resolves.toBe("")
+  })
+
   it("keeps the run's record for people out of a member's prompt", async () => {
     const coordinator = createDurableTeamCoordinator({ now: () => 40 })
     await coordinator.prepareRun(team, "run-record")

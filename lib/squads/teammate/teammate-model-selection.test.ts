@@ -93,7 +93,11 @@ describe("resolveTeammateModelSelection", () => {
       resolveTeammateModelSelection({
         teammate: member({}),
         team: team({ defaultProvider: "openai", defaultModel: "gpt-5.6" }),
-        baseAgent: { providerId: "anthropic", model: "claude-sonnet" },
+        baseAgent: {
+          providerId: "anthropic",
+          model: "older",
+          modelRouting: { execute: "claude-sonnet" },
+        },
         catalog,
       })
     ).toEqual({ provider: "anthropic", model: "claude-sonnet", source: "agent" })
@@ -191,6 +195,22 @@ describe("teammateModelCatalog", () => {
     expect(view.aliasModelFor?.("fast", "relay")).toBeUndefined()
     // A disabled alias routes nowhere.
     expect(view.aliasModelFor?.("powerful", "openai")).toBeUndefined()
+  })
+
+  it("routes a role to no model the user turned off", () => {
+    const view = teammateModelCatalog({
+      customProviders: [
+        { id: "relay", enabled: true, customModels: ["a", "b"], enabledModels: ["b"] },
+      ] as never,
+      modelMappings: [
+        {
+          alias: "fast",
+          enabled: true,
+          providers: ["a", "b"].map((modelId) => ({ providerId: "relay", modelId })),
+        },
+      ] as never,
+    })
+    expect(view.aliasModelFor?.("fast", "relay")).toBe("b")
   })
 
   it("exposes a provider's configured default model for provider-only selections", () => {

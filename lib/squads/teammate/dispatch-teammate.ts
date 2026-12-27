@@ -18,9 +18,7 @@ import { emitSystemBusEvent, SystemEvents } from "@/lib/plugin/messaging/message
 import { startSpan, endSpan, recordEvent } from "@cognia/agent-trace/emitter"
 import { classifyProviderErrorInfo } from "@cognia/provider-routing/error-classifier"
 import { defaultEngineForProvider } from "@/lib/ai/agent/runtime-catalog/types"
-import { RoutingAttemptController } from "@cognia/provider-routing"
 import { hasNoLeakingPii, redactText } from "@cognia/redact"
-import { DEFAULT_ROUTING_CONFIG } from "@cognia/provider-types/model-mapping"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
 import { recordTeamUsage, swallowUsageWrite } from "@/lib/db/session-usage"
 import type { RunCallPhase } from "@/lib/db/run-model-calls"
@@ -28,6 +26,7 @@ import { claimedTurn } from "@/lib/usage/claimed-turn-usage"
 import { openTurnMeter, type TurnMeter, type TurnTokens } from "@/lib/usage/turn-meter"
 import { registerGatewayTaskAttribution } from "@/lib/gateway/task-attribution"
 import { agentTeamExecutionRunId } from "@/lib/execution/agent-team-bridge"
+import { readCallerSession } from "@/lib/execution/run-tree"
 import { toTraceparent } from "@/lib/agent-trace/trace-context"
 import type {
   AgentTeammate,
@@ -93,13 +92,16 @@ import {
 import { requestWorkerWake, shouldAttemptWake } from "../workers/wake-worker"
 import { runMemberFusionTurn } from "./member-fusion-turn"
 import { externalSessionControl, remoteTurnControl, sidecarSessionControl } from "./child-controls"
-import { routingPlanTraceAttributes } from "@/lib/routing/plan-trace-attributes"
+import { deploymentBreakerState } from "@/lib/ai/routing/breaker-state"
+import { runRoutedCapture } from "@/lib/ai/routing/run-attempts"
+import { turnCostAuthority } from "@/lib/usage/turn-cost-authority"
 import {
   TeammateBindingError,
   coolDownDeployment,
   resolveMemberExecutionTarget,
   type MemberExecutionTarget,
 } from "./member-execution-target"
+import { deploymentKeyOf } from "@cognia/provider-types/deployment"
 import type { DeploymentProfile } from "@cognia/provider-types/provider-profile"
 import {
   resolveTeammateModelSelection,
@@ -109,8 +111,8 @@ import {
   type TeammateModelCatalog,
   type TeammateModelSelection,
 } from "./teammate-model-selection"
-import type { SendOptions } from "@cognia/agent-config-types"
 import type { AgentCapabilityGrantV1 } from "@cognia/agent-config-types/agent-capability-grant"
+import { memberToolDenials } from "./member-tools"
 import {
   normalizeTeammateUsage,
   teammateResponseModel,
@@ -291,24 +293,10 @@ interface MemberTurnParams {
    * as the profile (ADR-0198). Empty when the member sets neither.
    */
   grants: readonly AgentCapabilityGrantV1[]
+  /** Built-in tools a turn with tools goes without (`./member-tools.ts`). */
+  deniedTools: readonly string[]
   /** Explicit sampling temperature; carried only where the engine takes one. */
   temperature?: number
-}
-
-/**
- * Carry the member's temperature on an attempt whose engine takes one. Claude
- * Code (the Claude Agent SDK) has no sampling temperature; the Cognia loop
- * reads it from `modelParams`. Applied per attempt because a routing fallback
- * can move the turn to the other engine.
- */
-async function withMemberTemperature<T extends SendOptions>(
-  options: T,
-  temperature: number | undefined
-): Promise<T> {
-  if (temperature === undefined) return options
-  const { sidecarEngineOfOptions } = await import("@/lib/chat/engine-session")
-  if (sidecarEngineOfOptions(options) !== "ai-sdk") return options
-  return { ...options, modelParams: { ...options.modelParams, temperature } }
 }
 
 /** The pair the rails run on, from a resolved member target. */
@@ -486,9 +474,21 @@ async function runToolEnabled(
         : {}),
       // The team's other repositories, as task copies beside the cwd.
       ...(additionalRoots.length > 0 ? { bundleRoots: additionalRoots } : {}),
-      // The member's effort and permission cap: resolver inputs, never a
-      // post-resolution patch, so the team ceiling still clamps them.
-      ...(member?.grants.length ? { capabilityGrants: member.grants } : {}),
+      // The member's effort, permission cap and the tools it goes without:
+      // resolver inputs, never a post-resolution patch, so the team ceiling
+      // still clamps them.
+      ...(member
+        ? {
+            capabilityGrants: [
+              ...member.grants,
+              {
+                schemaVersion: 1,
+                source: { kind: "agent-team", id: teammate.id },
+                tools: { deny: [...member.deniedTools] },
+              },
+            ],
+          }
+        : {}),
       // The member's sampling temperature: resolver input, applied only when
       // the resolved engine takes one (`ai-sdk`).
       ...(member?.temperature !== undefined ? { temperature: member.temperature } : {}),
@@ -552,205 +552,72 @@ async function runToolEnabled(
     if (teamCtx.modelPref.get().preferCheap && !modelHint && sendOptions.effort) {
       delete sendOptions.effort
     }
-    const plan = sendOptions.routingPlan
-    const controller = plan
-      ? new RoutingAttemptController(
-          plan,
-          appSettings?.routingConfig?.maxFallbackAttempts ??
-            DEFAULT_ROUTING_CONFIG.maxFallbackAttempts
-        )
-      : undefined
-    let candidate = controller?.begin()
-    let attemptOptions = sendOptions
-    let result: Awaited<ReturnType<typeof runner.runAndCaptureAssistantReply>> | undefined
-    let lastError: unknown
-
-    if (plan && spanId) {
-      recordEvent(spanId, {
-        name: "routing.plan",
-        at: Date.now(),
-        // Shared projection with the chat executor. This site used to omit the
-        // classification entirely, so a teammate turn contributed a decision id
-        // with no score and calibration counted it as absent.
-        attributes: routingPlanTraceAttributes(plan),
-      })
-      if (plan.shadowComparison?.differs) {
-        recordEvent(spanId, {
-          name: "routing.shadow_diff",
-          at: Date.now(),
-          attributes: {
-            decisionId: plan.decisionId,
-            selectedProviderId: plan.selected.providerId,
-            selectedModelId: plan.selected.modelId,
-            shadowProviderId: plan.shadowComparison.selected.providerId,
-            shadowModelId: plan.shadowComparison.selected.modelId,
-          },
-        })
-      }
-    }
-
-    do {
-      const attemptIndex = controller?.state.candidateIndex ?? 0
-      if (plan && spanId && candidate) {
-        recordEvent(spanId, {
-          name: "routing.attempt",
-          at: Date.now(),
-          attributes: {
-            decisionId: plan.decisionId,
-            attemptIndex,
-            providerId: candidate.providerId,
-            modelId: candidate.modelId,
-          },
-        })
-      }
-      let committed = false
-      let executorStopped = true
-      try {
+    const { result, options: attemptOptions } = await runRoutedCapture({
+      sessionId: session.id,
+      options: sendOptions,
+      settings: appSettings,
+      surface: "team",
+      session: sessionRow,
+      character,
+      ...(teamCtx.workflowWorkspace ? { engine: "ai-sdk" as const } : {}),
+      temperature: member?.temperature,
+      spanId,
+      capture: {
+        signal,
+        ...(onExecutorAccepted ? { onExecutorAccepted } : {}),
+        ...(onExecutorStarted
+          ? {
+              onExecutorStarted: (stopped: Promise<void>) => {
+                executorStops.push(stopped)
+                onExecutorStarted(stopped)
+              },
+            }
+          : {}),
+        ...(onCaptureEvent ? { onEvent: onCaptureEvent } : {}),
+        ...(meter ? { onModelCall: meter.onModelCall } : {}),
+        ...(teamCtx.workflowWorkspace
+          ? { outboundPolicy: { executionRunId: execution.id, unattended: true } }
+          : {}),
+        execution: {
+          kind: "team",
+          label: `Team ${session.id.slice(0, 8)}`,
+          ...(session.projectId ? { projectId: session.projectId } : {}),
+          calledFrom: await readCallerSession(execution.parentRunId),
+        },
+        // A Host-run agent's sandbox queues in the band of whoever named
+        // the run (ADR-0269 §4).
+        ...(teamCtx.executionOrigin ? { executionOrigin: teamCtx.executionOrigin } : {}),
+      },
+      send: async (options, capture) => {
         signal.throwIfAborted()
         const visible = await visibleTeamTurn(
           teamCtx,
           prompt,
           JSON.stringify({
-            systemPrompt: attemptOptions.systemPrompt,
-            appendSystemPrompt: attemptOptions.appendSystemPrompt,
+            systemPrompt: options.systemPrompt,
+            appendSystemPrompt: options.appendSystemPrompt,
           }),
           `teammate-native:${teammate.id}`
         )
-        // The dispatch books this turn, whichever window shows its session.
-        const visibleOptions = claimedTurn(session.id, {
-          ...attemptOptions,
-          ...(visible.withheld ? { systemPrompt: "", appendSystemPrompt: undefined } : {}),
-          personalVisibilityDigest: visible.personalVisibilityDigest,
-          personalVisibilityHasWithheld: visible.withheld,
-        })
         releaseLiveControl?.()
         releaseLiveControl =
           (await onSessionCreated?.(session.id, visible.personalVisibilityDigest)) || undefined
-        result = await runner.runAndCaptureAssistantReply(
+        return runner.runAndCaptureAssistantReply(
           session.id,
           visible.prompt,
-          visibleOptions,
-          {
-            signal,
-            ...(onExecutorAccepted ? { onExecutorAccepted } : {}),
-            ...(onExecutorStarted
-              ? {
-                  onExecutorStarted: (stopped: Promise<void>) => {
-                    executorStopped = false
-                    executorStops.push(stopped)
-                    void stopped.then(() => {
-                      executorStopped = true
-                    })
-                    onExecutorStarted(stopped)
-                  },
-                }
-              : {}),
-            ...(plan || onCaptureEvent
-              ? {
-                  onEvent: (event: CaptureStreamEvent) => {
-                    const commits =
-                      (event.type === "text-delta" && event.delta.length > 0) ||
-                      event.type === "tool-call"
-                    if (commits && !committed) {
-                      committed = true
-                      controller?.commit()
-                      if (plan && spanId) {
-                        recordEvent(spanId, {
-                          name: "routing.commit",
-                          at: Date.now(),
-                          attributes: {
-                            decisionId: plan.decisionId,
-                            attemptIndex,
-                            trigger: event.type,
-                          },
-                        })
-                      }
-                    }
-                    onCaptureEvent?.(event)
-                  },
-                }
-              : {}),
-            ...(meter ? { onModelCall: meter.onModelCall } : {}),
-            ...(teamCtx.workflowWorkspace
-              ? { outboundPolicy: { executionRunId: execution.id, unattended: true } }
-              : {}),
-            execution: {
-              kind: "team",
-              label: `Team ${session.id.slice(0, 8)}`,
-              ...(session.projectId ? { projectId: session.projectId } : {}),
-            },
-            // A Host-run agent's sandbox queues in the band of whoever named
-            // the run (ADR-0269 §4).
-            ...(teamCtx.executionOrigin ? { executionOrigin: teamCtx.executionOrigin } : {}),
-          }
+          // The dispatch books this turn, whichever window shows its session.
+          claimedTurn(session.id, {
+            ...options,
+            ...(visible.withheld ? { systemPrompt: "", appendSystemPrompt: undefined } : {}),
+            personalVisibilityDigest: visible.personalVisibilityDigest,
+            personalVisibilityHasWithheld: visible.withheld,
+          }),
+          capture
         )
-        controller?.complete()
-        break
-      } catch (error) {
-        lastError = error
-        if (signal.aborted) {
-          controller?.cancel()
-          throw error
-        }
-        if (!executorStopped) throw error
-        const next = controller?.failAndAdvance() ?? null
-        if (!next || !appSettings) throw error
-        candidate = next
-        const { resolveProviderAttemptOptions, applyProviderAttemptLimits } =
-          await import("@/lib/ai/providers/provider-attempt-options")
-        const resolvedAttempt = await resolveProviderAttemptOptions(
-          next.providerId,
-          appSettings,
-          undefined,
-          false,
-          next.modelId
-        )
-        const previousOutputLimit = attemptOptions.modelParams?.maxOutputTokens
-        attemptOptions = {
-          ...sendOptions,
-          provider: next.providerId,
-          model: next.modelId,
-          providerCredentials: resolvedAttempt.providerCredentials,
-          protocolAdapterSpec: resolvedAttempt.protocolAdapterSpec,
-          modelParams: resolvedAttempt.modelParams,
-          providerConcurrencyLimit: resolvedAttempt.concurrentLimit,
-          fallbackModel: undefined,
-          aliasResolution: sendOptions.aliasResolution
-            ? {
-                ...sendOptions.aliasResolution,
-                resolvedTo: { providerId: next.providerId, modelId: next.modelId },
-              }
-            : undefined,
-        }
-        attemptOptions = await withMemberTemperature(
-          {
-            ...attemptOptions,
-            ...applyProviderAttemptLimits(attemptOptions, appSettings, previousOutputLimit),
-          },
-          member?.temperature
-        )
-        if (plan && spanId) {
-          recordEvent(spanId, {
-            name: "routing.fallback",
-            at: Date.now(),
-            attributes: {
-              decisionId: plan.decisionId,
-              attemptIndex: controller?.state.candidateIndex ?? attemptIndex + 1,
-              providerId: next.providerId,
-              modelId: next.modelId,
-            },
-          })
-        }
-      }
-    } while (candidate)
-
-    if (!result) {
-      throw lastError instanceof Error
-        ? lastError
-        : new Error("dispatchTeammate: no routing candidate")
-    }
+      },
+    })
     executionFailed = capturedTurnUnfinished(result) !== null
-    const usage = normalizeTeammateUsage(result.usage)
+    const usage = normalizeTeammateUsage(result.usage, turnCostAuthority(attemptOptions))
     // The attempt that answered: a routing fallback swaps the provider and
     // model the turn started with, and only the answering pair is evidence.
     return {
@@ -897,9 +764,37 @@ async function runExternalBacked(
       {},
       manager.getAgent(agentId)?.config ?? { protocol: "custom" }
     )
-  // Native tool/MCP policy is translated by the manager, before session creation.
-  if (merged.sandboxPolicy || teammate.config?.sandboxEnabled || teamCtx.team.config.sandboxEnabled)
-    throw new Error("External teammate cannot enforce the inherited sandbox policy")
+  // F17: map inherited sandbox policies monotonically onto stdio external
+  // agents instead of throwing unconditionally; only refuse non-stdio remote
+  // protocols (a2a/http/websocket/custom) that cannot apply OS/container
+  // confinement.
+  const inheritedSandboxActive = Boolean(
+    merged.sandboxPolicy || teammate.config?.sandboxEnabled || teamCtx.team.config.sandboxEnabled
+  )
+  let externalSandboxPolicyOverride:
+    | import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentConfig["sandboxPolicy"]
+    | undefined
+  if (inheritedSandboxActive) {
+    const agentCfg = manager.getAgent(agentId)?.config
+    const isStdioConfineable =
+      Boolean(agentCfg?.process?.command) &&
+      !["a2a", "http", "websocket", "custom"].includes(agentCfg?.protocol ?? "custom")
+    if (!isStdioConfineable) {
+      throw new Error("External teammate cannot enforce the inherited sandbox policy")
+    }
+    const envPol = teamCtx.durableEnvironment?.profile.policy
+    const rawNet =
+      merged.sandboxPolicy?.network ??
+      envPol?.network ??
+      (envPol?.allowedDomains?.length ? "allowlist" : undefined)
+    const net: "off" | "allowlist" | "full" | undefined = rawNet === "on" ? "full" : rawNet
+    const allowlist = merged.sandboxPolicy?.networkAllowlist ?? envPol?.allowedDomains
+    externalSandboxPolicyOverride = {
+      ...(net ? { network: net } : {}),
+      ...(allowlist?.length ? { allowedHosts: [...allowlist] } : {}),
+      readableScope: "workspace",
+    }
+  }
   if (imposesModeCeiling && merged.permissionMode) {
     const protocol = manager.getAgent(agentId)?.config.protocol
     if (
@@ -1136,9 +1031,21 @@ async function runExternalBacked(
       mcpServers = await resolveAcpMcpServers(resolvedCaps.mcpServerIds, mcpScope)
     }
 
-    // Placement and process creation are both after canonical child admission.
     const { placeDispatchedAgent } = await import("@/lib/sandbox/host-agent-placement")
-    await placeDispatchedAgent(agentId, cwdOverride ?? teamCtx.team.config?.workingDir, manager)
+    const placeCtx = {
+      ...(teamCtx.team.projectId ? { projectId: teamCtx.team.projectId } : {}),
+      ...(teamCtx.team.config?.workingDir ? { projectPath: teamCtx.team.config.workingDir } : {}),
+    }
+    if (Object.keys(placeCtx).length > 0) {
+      await placeDispatchedAgent(
+        agentId,
+        cwdOverride ?? teamCtx.team.config?.workingDir,
+        manager,
+        placeCtx
+      )
+    } else {
+      await placeDispatchedAgent(agentId, cwdOverride ?? teamCtx.team.config?.workingDir, manager)
+    }
     signal.throwIfAborted()
     const visible = await visibleTeamTurn(
       teamCtx,
@@ -1219,13 +1126,19 @@ async function runExternalBacked(
             : {}),
           // The team's other repositories ride as extra roots for an agent that
           // takes them; any other works in the primary repository only.
-          ...(mcpServers.length > 0 || processOrigin || extraRoots.length > 0
+          ...(mcpServers.length > 0 ||
+          processOrigin ||
+          extraRoots.length > 0 ||
+          externalSandboxPolicyOverride
             ? {
                 context: {
                   custom: {
                     ...(mcpServers.length > 0 ? { mcpServers } : {}),
                     ...(processOrigin ? { processOrigin } : {}),
                     ...(extraRoots.length > 0 ? { additionalDirectories: [...extraRoots] } : {}),
+                    ...(externalSandboxPolicyOverride
+                      ? { sandboxPolicyOverride: externalSandboxPolicyOverride }
+                      : {}),
                   },
                 },
               }
@@ -1314,7 +1227,8 @@ async function runTextOnly(
   remoteWorkspace?: SessionSshWorkspaceBinding,
   member?: MemberTurnParams,
   onEvent?: (event: CaptureStreamEvent) => void,
-  meter?: TurnMeter
+  meter?: TurnMeter,
+  onExecutorStarted?: (stopped: Promise<void>) => void
 ): Promise<TeammateTurnOutcome> {
   const { executeAgent } = await import("@/lib/ai/agent/agent-executor")
   signal.throwIfAborted()
@@ -1344,10 +1258,12 @@ async function runTextOnly(
     ...(remoteWorkspace ? { remoteWorkspace } : {}),
     ...(onEvent ? { onEvent } : {}),
     ...(meter ? { accounting: meter } : {}),
+    // The agent host answers for a provider this process has no key for, and
+    // its runtime proves itself that it stopped.
+    ...(onExecutorStarted ? { onExecutorStarted } : {}),
   })
   // Only the completion rail drains its text stream and finishReason here.
-  // A Host/environment change can select a tool rail instead; its capture
-  // result alone cannot prove executor teardown.
+  // The result of a host turn alone cannot prove executor teardown.
   if (result.channel === "text") onExecutorStopped?.()
   const usage = normalizeTeammateUsage(result.usage)
   return {
@@ -1648,6 +1564,9 @@ export async function dispatchTeammate(
               },
             ]
           : [],
+      deniedTools: memberToolDenials({
+        readOnly: args.access === "read" && teamCtx.desk !== undefined,
+      }),
       ...(() => {
         const temperature = resolveTeammateTemperature({ teammate, team: teamCtx.team })
         return temperature !== undefined ? { temperature } : {}
@@ -1719,7 +1638,7 @@ export async function dispatchTeammate(
     // A remote worker cannot take a routing alias, so a budget downshift does
     // not reach one.
     let deploymentProfiles: readonly DeploymentProfile[] = []
-    let providerAvailable: ((providerId: string) => boolean) | undefined
+    let modelAvailable: ((providerId: string, modelId: string) => boolean) | undefined
     const initialSelection = member.selection
     if (!wantsExternal) {
       const needsProfiles = Boolean(
@@ -1729,13 +1648,12 @@ export async function dispatchTeammate(
         binding.policy.credentialProfileRef
       )
       if (needsProfiles) {
-        const [{ listDeploymentProfiles }, { useCircuitBreakerStore }] = await Promise.all([
-          import("@/lib/db/provider-profiles"),
-          import("@/stores/settings/circuit-breaker-store"),
-        ])
+        const { listDeploymentProfiles } = await import("@/lib/db/provider-profiles")
         deploymentProfiles = await listDeploymentProfiles()
-        const breaker = useCircuitBreakerStore.getState()
-        providerAvailable = (providerId) => breaker.isAvailable(providerId)
+        modelAvailable = (providerId, modelId) => {
+          const deployment = deploymentKeyOf({ providerId, modelId })
+          return !deployment || deploymentBreakerState(deployment) !== "open"
+        }
       }
       const resolved = resolveMemberExecutionTarget({
         selection:
@@ -1751,7 +1669,7 @@ export async function dispatchTeammate(
         implicitBinding: !teammate.config?.execution && Boolean(teammate.config?.provider),
         deployments: deploymentProfiles,
         catalog: catalog ?? teammateModelCatalog(null),
-        ...(providerAvailable ? { providerAvailable } : {}),
+        ...(modelAvailable ? { modelAvailable } : {}),
       })
       if (!resolved.ok) {
         const failure = new TeammateBindingError(teammate.name, resolved.diagnostic)
@@ -2159,7 +2077,9 @@ export async function dispatchTeammate(
           Boolean(
             requiresSandbox || teammate.config?.sandboxEnabled || teamCtx.team.config.sandboxEnabled
           ),
-          teamCtx.team.config.workingDir,
+          // AGT07: pass the actual `dispatchWorkingDir` so multi-repository
+          // `repositories[]` teams without top-level `workingDir` do not crash.
+          dispatchWorkingDir,
           remoteAuthority.authority,
           remoteAuthority.authority?.mcpServers?.only
             ? Object.fromEntries(
@@ -2186,11 +2106,25 @@ export async function dispatchTeammate(
         const selectedExecutionTarget = activeDispatch.retryTargetHostRef
           ? ({ mode: "pinned", hostRef: activeDispatch.retryTargetHostRef } as const)
           : executionTarget
+        // AGT07: declare exact sandbox capabilities required by the team/member
+        // policy (`network_policy` in addition to `filesystem`) so network-fenced
+        // teams are never dispatched onto workers without network enforcement.
+        const remoteNeedsNetworkPolicy = Boolean(
+          environmentPolicy?.requiredRuntimeCapabilities.includes("network_policy") ||
+          environmentPolicy?.network === "off" ||
+          environmentPolicy?.network === "allowlist" ||
+          (environmentPolicy?.allowedDomains?.length ?? 0) > 0 ||
+          (remoteCeiling.sandboxPolicy?.network && remoteCeiling.sandboxPolicy.network !== "on") ||
+          (remoteCeiling.sandboxPolicy?.networkAllowlist?.length ?? 0) > 0
+        )
+        const requiredSandboxCapabilities: string[] = []
+        if (remotePolicy?.sandboxRequired) requiredSandboxCapabilities.push("filesystem")
+        if (remoteNeedsNetworkPolicy) requiredSandboxCapabilities.push("network_policy")
         const placementRequirements = {
           ...(remotePolicy ? { requiredPolicyCapability: REMOTE_WORKER_POLICY_CAPABILITY } : {}),
           spec: frozenExecutionSpec,
           workspaceBindingRef: repositoryRef,
-          requiredSandboxCapabilities: remotePolicy?.sandboxRequired ? ["filesystem"] : [],
+          requiredSandboxCapabilities,
         }
         let target: RemoteWorkerDescriptor
         try {
@@ -2989,7 +2923,7 @@ export async function dispatchTeammate(
             deployments: deploymentProfiles,
             catalog: catalog ?? teammateModelCatalog(null),
             exclude: tried,
-            ...(providerAvailable ? { providerAvailable } : {}),
+            ...(modelAvailable ? { modelAvailable } : {}),
             ...(engine === "claude-agent-sdk" || engine === "ai-sdk"
               ? {
                   acceptsProvider: (provider: string) =>
@@ -3107,7 +3041,8 @@ export async function dispatchTeammate(
           member,
           // Should the host pick a tool rail, a pool rotation must see its tools.
           memberTarget?.pool ? markToolActivity : undefined,
-          turnMeter
+          turnMeter,
+          activeDispatch?.trackLocalStop
         )
       }
       // The local rails, retried on the pool's next deployment after a rate

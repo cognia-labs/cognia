@@ -474,7 +474,8 @@ export async function beginDurableDispatch(input: BeginDurableDispatchInput) {
   const parkRun = async (reason: string, at: number): Promise<void> => {
     if (input.isolateFailure) return
     const run = await store.getRun(input.runId)
-    if (!run || isTerminalTeamStatus(run.status)) return
+    // A run being stopped is settled by its stop, which knows whether every member ended.
+    if (!run || isTerminalTeamStatus(run.status) || run.stop?.state === "requested") return
     await store.updateRunIfCurrent(input.runId, run, {
       status: "needs_input",
       recoveryReason: reason,
@@ -905,6 +906,8 @@ export async function beginDurableDispatch(input: BeginDurableDispatchInput) {
             (event) =>
               (!event.childRunId || event.childRunId === childRunId) &&
               !isCollaborationKind(event.kind) &&
+              // It says that this very turn was started.
+              event.kind !== "child_created" &&
               event.sequence > (checkpoint?.trajectorySequence ?? 0)
           )
           .slice(-24)
@@ -925,10 +928,19 @@ export async function beginDurableDispatch(input: BeginDurableDispatchInput) {
       const attemptHistory = attempts
         .filter((child) => child.taskId === input.taskId)
         .map((child) => ({ attempt: child.attempt, status: child.status, error: child.error }))
+      // On a task's first turn there is nothing to recover, and its prompt
+      // already gives the goal.
+      const recovering = checkpoint !== undefined || attemptHistory.length > 1
       const raw = [
-        `Frozen objective: ${run.objective}`,
-        `Recovery checkpoint: ${checkpoint?.id ?? "none"}`,
-        `Attempt history: ${JSON.stringify(attemptHistory)}`,
+        recovering || run.objective.trim() !== input.team.task.trim()
+          ? `Frozen objective: ${run.objective}`
+          : "",
+        ...(recovering
+          ? [
+              `Recovery checkpoint: ${checkpoint?.id ?? "none"}`,
+              `Attempt history: ${JSON.stringify(attemptHistory)}`,
+            ]
+          : []),
         decisionContext
           ? `Frozen run constraints and accepted decisions — do not override them:\n${decisionContext}`
           : "",

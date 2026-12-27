@@ -52,7 +52,12 @@ import { filterSharedMemoryEntriesForRun } from "@/lib/squads/memory/shared-memo
 import { readPage, RESULT_PAGE_CHARS } from "@/lib/squads/memory/result-brief"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import type { SquadPlanDesk } from "./autonomy/desk"
-import { isSquadTaskTool, runSquadTaskTool, SQUAD_TASK_TOOLS } from "./autonomy/task-tools"
+import {
+  describePlan,
+  isSquadTaskTool,
+  runSquadTaskTool,
+  SQUAD_TASK_TOOLS,
+} from "./autonomy/task-tools"
 import { TEAMMATE_AUTONOMY_PROMPT, teamPromptContext } from "./team-prompts"
 import { getTeamRunContext } from "./team-run-context"
 
@@ -64,7 +69,8 @@ import { getTeamRunContext } from "./team-run-context"
 export const TEAM_MESSAGING_PROTOCOL = `TEAM MESSAGING PROTOCOL:
 - Do NOT send idle/acknowledgement-only messages ("ok", "understood", "waiting for tasks", "收到", "明白"). Stay silent unless you have findings, a decision, a blocker, or a question. Such messages are dropped.
 - Do not repeat a message a teammate already has, and do not rapid-fire the same teammate — batch your updates.
-- Record durable findings, decisions, and results as a task comment (task_add_comment) — that is what the operator reads on the board; direct messages are ephemeral.
+- Your final answer is recorded as your task's result, on the board and for the tasks that wait for it: never write it a second time in a comment or a message.
+- Record what that answer will not carry — a blocker, a decision, a finding someone needs before you finish — as a task comment (task_add_comment): the operator reads it on the board. Direct messages are ephemeral.
 - If you must pass operational instructions to a teammate that the human operator should NOT see, wrap ONLY that hidden part in <info_for_agent> ... </info_for_agent>. Keep normal human-readable coordination outside the block. NEVER use this block in a message addressed to the user.`
 
 /** How much of each value an overview of the blackboard shows. */
@@ -578,7 +584,7 @@ export function buildTeamToolEntries(opts: BuildTeamToolEntriesOptions = {}): Mo
     ),
     entry(
       TEAM_TOOL_NAMES.addTaskComment,
-      "Record a finding, decision, blocker, or result on a task. This is the durable, board-visible delivery channel — prefer it over ephemeral direct messages for anything the operator should see.",
+      "Record a finding, decision or blocker on a task that its result will not carry. Comments are durable and visible on the board — prefer them over ephemeral direct messages for anything the operator should see.",
       ADD_TASK_COMMENT_SCHEMA as unknown as Record<string, unknown>
     ),
     entry(
@@ -1660,9 +1666,16 @@ export const teamToolFamily: ModuleToolFamily = {
     const { text } = await resolvePromptAsync(TEAMMATE_AUTONOMY_PROMPT, {
       context: teamPromptContext(run.team),
     })
+    // Told once, so that nobody spends a call on asking for it.
+    const plan = describePlan(run.desk, dispatch.teammateId)
+    const { hasNoLeakingPii } = await import("@cognia/redact")
     return {
       tools: [...tools, ...SQUAD_TASK_TOOLS],
-      instructions: `${TEAM_MESSAGING_PROTOCOL}\n\n${text}`,
+      instructions: [
+        TEAM_MESSAGING_PROTOCOL,
+        text,
+        ...(hasNoLeakingPii(plan) ? [`THE PLAN AS THIS TURN BEGINS:\n${plan}`] : []),
+      ].join("\n\n"),
     }
   },
   async run(name: string, args: Record<string, unknown>, call: ToolCallContext) {

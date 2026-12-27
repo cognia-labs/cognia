@@ -1,16 +1,9 @@
 /**
  * Shared execution configuration for the team lead's own LLM calls.
  *
- * The lead is not dispatched through `dispatchTeammate` — it never claims a
- * pool slot and never gets tools — so it misses the provider resolution every
- * teammate path already performs. Before this module the lead's `executeAgent`
- * call carried no provider inputs at all, and since `executeAgent` reads no
- * store, its resolver built zero candidates and threw
- * `No candidate providers were available.` on *every* invocation, in every
- * environment, regardless of what the user had configured.
- *
- * This module is the single place that decides what the lead runs on, so
- * planning and review can never drift onto different providers.
+ * The lead is not dispatched through `dispatchTeammate`: it never claims a pool
+ * slot and never gets tools. This module is the single place that decides what
+ * it runs on, so planning and review can never drift onto different providers.
  */
 
 import type { AgentEffortLevel, AppSettings, Character } from "@cognia/agent-config-types"
@@ -33,23 +26,13 @@ export interface LeadExecutionConfig {
   model?: string
   providerSettings?: Record<string, ProviderSettingsEntry>
   customProviders?: RichCustomProviderEntry[]
+  /** The app default pair, for a lead that names nothing. */
   defaultProvider?: string
+  defaultModel?: string
   /** The lead's own reasoning effort; the Team defaults never reach the lead. */
   effort?: AgentEffortLevel
   /** The lead's own sampling temperature, an explicit 0 included. */
   temperature?: number
-}
-
-/**
- * No provider is configured, so the lead has nothing to run on. Distinct from a
- * *resolution* failure (bad key, disabled provider), which `executeAgent`
- * already reports with a specific, actionable message of its own.
- */
-export class LeadProviderConfigurationError extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = "LeadProviderConfigurationError"
-  }
 }
 
 export interface BuildLeadExecutionConfigInput {
@@ -62,13 +45,10 @@ export interface BuildLeadExecutionConfigInput {
 /**
  * Resolve the provider/model inputs for a lead LLM call.
  *
- * Precedence is `lead.config` → `baseAgent` → application defaults, using the
- * same pair resolver the member editor displays (`resolveTeammateModelSelection`).
- * Note what is deliberately absent: when the lead pins a provider but no model
- * we send **no** model, so that provider's own configured model applies.
- * `executeAgent` resolves `config.model ?? resolution.model`, so passing the
- * app-wide default model alongside a pinned provider would ship e.g. a Claude
- * model id to OpenAI.
+ * Precedence is `lead.config` → `baseAgent`, using the same pair resolver the
+ * member editor displays (`resolveTeammateModelSelection`). What the lead names
+ * is sent as it is; what an unnamed half means is `executeAgent`'s to say, as
+ * it is for every other run, Auto as the app default included.
  */
 export function buildLeadExecutionConfig(
   input: BuildLeadExecutionConfigInput
@@ -78,16 +58,6 @@ export function buildLeadExecutionConfig(
     Record<string, ProviderSettingsEntry> | undefined
   const customProviders = settings?.customProviders as RichCustomProviderEntry[] | undefined
 
-  const hasConfiguredProvider =
-    Object.keys(providerSettings ?? {}).length > 0 || (customProviders ?? []).length > 0
-  if (!hasConfiguredProvider) {
-    throw new LeadProviderConfigurationError(
-      "The team lead has no AI provider to run on: no provider is configured. " +
-        "Open Settings → Providers and configure one (or set an explicit provider " +
-        "on the lead member), then start the run again."
-    )
-  }
-
   const selection = resolveTeammateModelSelection({
     teammate: { role: "lead", config: lead.config },
     team: { config: {} as never },
@@ -95,17 +65,8 @@ export function buildLeadExecutionConfig(
     catalog: teammateModelCatalog(settings),
   })
   const provider = selection.alias ? undefined : selection.provider
-  // The lead runs on a configured provider, so it reads the app-wide pair on
-  // the provider lane: a default chosen from an external agent's own list names
-  // no provider and no provider model (`lib/ai/app-default-model.ts`), and
-  // inheriting it put the team on a model that cannot be dispatched.
+  const { model } = selection
   const appDefault = resolveAppDefaultModel(settings)
-  // Only inherit the app default model when the lead is actually running on the
-  // app default provider (and not a routing alias), see the precedence note above.
-  const effectiveAppDefaultProvider = appDefault.provider ?? "anthropic"
-  const inheritsDefaultProvider =
-    !selection.alias && (!provider || provider === effectiveAppDefaultProvider)
-  const model = selection.model ?? (inheritsDefaultProvider ? appDefault.model : undefined)
 
   // The lead's turns are text-only planning and review, so its effort and
   // temperature reach the model directly; it runs no tools, so a permission
@@ -118,7 +79,9 @@ export function buildLeadExecutionConfig(
     ...(model ? { model } : {}),
     ...(providerSettings ? { providerSettings } : {}),
     ...(customProviders ? { customProviders } : {}),
-    ...(appDefault.provider ? { defaultProvider: appDefault.provider } : {}),
+    ...(appDefault.provider
+      ? { defaultProvider: appDefault.provider, defaultModel: appDefault.model }
+      : {}),
     ...(effort ? { effort } : {}),
     ...(typeof temperature === "number" ? { temperature } : {}),
   }

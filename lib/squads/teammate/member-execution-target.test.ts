@@ -352,9 +352,42 @@ describe("resolveMemberExecutionTarget — deployment pool", () => {
       resolve(
         app,
         { candidateIds: ["anthropic", "relay"] },
-        { providerAvailable: (provider) => provider !== "anthropic" }
+        { modelAvailable: (provider) => provider !== "anthropic" }
       )
     ).toMatchObject({ ok: true, target: { deploymentRef: "relay" } })
+  })
+
+  it("asks about the model each candidate would run, not about its provider", () => {
+    const asked = (
+      selection: TeammateModelSelection,
+      policy: ResolveMemberExecutionTargetInput["binding"]["policy"] = {}
+    ) => {
+      const pairs: string[] = []
+      resolve(
+        selection,
+        { policy, candidateIds: ["openai", "anthropic"] },
+        {
+          modelAvailable: (provider, model) => {
+            pairs.push(`${provider}:${model}`)
+            return provider === "anthropic"
+          },
+        }
+      )
+      return pairs
+    }
+    expect(asked(app)).toEqual(["openai:gpt-5.6", "anthropic:claude-sonnet-4-6"])
+    expect(asked({ model: "claude-opus-4-8", source: "team" })).toEqual([
+      "openai:gpt-5.6",
+      "anthropic:claude-opus-4-8",
+    ])
+    expect(asked(app, { modelBindingRef: "fast" })).toEqual([
+      "openai:gpt-5.6-mini",
+      "anthropic:claude-haiku-4-5",
+    ])
+    expect(asked({ model: "fast", alias: true, source: "budget" })).toEqual([
+      "openai:gpt-5.6",
+      "anthropic:claude-haiku-4-5",
+    ])
   })
 
   it("keeps an in-turn rotation on providers the caller can switch to", () => {

@@ -113,6 +113,8 @@ interface PendingRun extends ParkedDelegationRun {
   sourceTeamId: string
   /** Optional operator/workflow opt-in to run in an unisolated non-git dir without read-only narrowing. */
   allowUnisolatedDir?: boolean
+  /** Somebody waits for the outcome. */
+  awaited?: boolean
   /** Calling teammate id (for completion steer回流). */
   sourceTeammateId?: string
   /** Calling Squad run id (for active workspace lookup & completion steer回流). */
@@ -540,7 +542,11 @@ function forgetParked(delegationId: string): void {
     })
 }
 
-type HostDelegationContext = { executionRunId?: string }
+type HostDelegationContext = {
+  executionRunId?: string
+  /** The caller waits for the delegation's outcome. */
+  awaited?: boolean
+}
 
 async function visibleDelegationPrompt(
   delegationId: string,
@@ -817,6 +823,7 @@ async function runDelegation(
       ...(run.kind === "background" || run.kind === "twin" ? { childId: run.targetId } : {}),
       surface: "agent-team",
       signal: controller.signal,
+      awaited: run.awaited === true,
     })
     if (!launched.started) {
       await workspaceLease?.abort().catch(() => undefined)
@@ -1199,6 +1206,7 @@ export function delegateToBackground(
     targetId: agentId,
     sourceTeamId: input.sourceTeamId,
     personalExecutionRunId: host.executionRunId,
+    ...(host.awaited ? { awaited: true } : {}),
     ...(input.parentRunId ? { parentRunId: input.parentRunId } : {}),
     ...(typeof input.metadata?.sourceTeammateId === "string"
       ? { sourceTeammateId: input.metadata.sourceTeammateId }
@@ -1291,6 +1299,7 @@ export function delegateToTwin(
     twinId: input.twinId,
     sourceTeamId: input.sourceTeamId,
     personalExecutionRunId: host.executionRunId,
+    ...(host.awaited ? { awaited: true } : {}),
     ...(input.parentRunId ? { parentRunId: input.parentRunId } : {}),
   }
   pendingRuns.set(delegation.id, run)
@@ -1349,6 +1358,7 @@ export function delegateToExternal(
     targetId: input.targetAgentId,
     sourceTeamId: input.sourceTeamId,
     personalExecutionRunId: host.executionRunId,
+    ...(host.awaited ? { awaited: true } : {}),
     ...(input.parentRunId ? { parentRunId: input.parentRunId } : {}),
     ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}),
     ...(input.allowUnisolatedDir ? { allowUnisolatedDir: true } : {}),

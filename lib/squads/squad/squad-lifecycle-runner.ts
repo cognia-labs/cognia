@@ -52,6 +52,7 @@ import {
  */
 export type ConfiguredSquadRuntimeDeps = Pick<
   RunTeamLifecycleDeps,
+  | "runWorkflowLead"
   | "runLeadPlanning"
   | "runLeadReview"
   | "notifierDeps"
@@ -273,22 +274,19 @@ export async function parkSquadRecovery(
 }
 
 /**
- * Put a team's board back into a resumable shape after its lifecycle exited.
+ * Give back what a run whose lifecycle is gone still holds on its team's board.
  *
- * Tasks the exited run left mid-flight belong to no live run any more, so they
- * go back to `pending` with their run-owned fields cleared. Teammates stuck in
- * run-owned statuses are reset. The blackboard is re-seeded from persisted
- * results (shared memory is in-memory only, so a restart empties it, and the
- * surviving tasks would otherwise read empty upstream results).
+ * Tasks it left mid-flight belong to no live run any more, so they go back to
+ * `pending` with their run-owned fields cleared: a run can claim only a task
+ * nobody works on. Teammates stuck in run-owned statuses are reset.
  */
-export async function prepareSquadResume(
+export function releaseRunBoard(
   teamId: string,
   run: { runId: string; taskScope?: readonly string[] }
-): Promise<void> {
+): void {
   const store = useAgentTeamStore.getState()
-  const teamTasks = Object.values(store.tasks).filter((t) => t.teamId === teamId)
-  for (const t of teamTasks) {
-    if (!isTaskInRunScope(t, run)) continue
+  for (const t of Object.values(store.tasks)) {
+    if (t.teamId !== teamId || !isTaskInRunScope(t, run)) continue
     if (t.status === "claimed" || t.status === "in_progress") {
       store.updateTask(t.id, {
         status: "pending",
@@ -309,10 +307,25 @@ export async function prepareSquadResume(
       store.updateTeammate(m.id, { status: "idle", currentTaskId: undefined })
     }
   }
+}
+
+/**
+ * Put a team's board back into a resumable shape after its lifecycle exited:
+ * what it held is released (`releaseRunBoard`), and the blackboard is re-seeded
+ * from persisted results (shared memory is in-memory only, so a restart empties
+ * it, and the surviving tasks would otherwise read empty upstream results).
+ */
+export async function prepareSquadResume(
+  teamId: string,
+  run: { runId: string; taskScope?: readonly string[] }
+): Promise<void> {
+  releaseRunBoard(teamId, run)
   const { restoreTaskResults } = await import("../memory/shared-memory-orchestrator")
   await restoreTaskResults(
     teamId,
-    teamTasks.map((t) => t.id)
+    Object.values(useAgentTeamStore.getState().tasks)
+      .filter((t) => t.teamId === teamId)
+      .map((t) => t.id)
   )
 }
 
@@ -547,6 +560,7 @@ export async function runSquadLifecycle(
         publishSquadDelivery(teamId, runId, configuredRuntimeDeps, persisted?.executionConstraints),
       storeReader: bindSquadStoreReader(persisted?.executionConstraints),
       storeWriter: bindSquadStoreWriter(),
+      runWorkflowLead: runtimeDeps.runWorkflowLead,
       runLeadPlanning: runtimeDeps.runLeadPlanning,
       ...(runtimeDeps.runLeadReview ? { runLeadReview: runtimeDeps.runLeadReview } : {}),
       notifierDeps: runtimeDeps.notifierDeps,

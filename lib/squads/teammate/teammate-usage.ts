@@ -32,7 +32,8 @@
  * becoming a known zero.
  */
 
-import { priceTokensForModel } from "@/lib/usage/pricing"
+import { costFromTokensUsd } from "@/lib/usage/pricing"
+import { ledgerPricingResolver } from "@/lib/usage/usage-ledger"
 import type { SurfaceUsageInput, UsageCostSource } from "@/lib/db/session-usage"
 import type { SpanUsage } from "@cognia/plugin-contract/types/agent-trace/span"
 
@@ -107,9 +108,13 @@ const firstCount = (record: Record<string, unknown>, ...keys: string[]): number 
  * Read any channel's usage block into {@link TeammateTokenUsage}. Returns
  * `undefined` when the value reports no token count at all — a missing figure
  * is not a zero, and a block with neither prompt nor completion tokens is not
- * usage.
+ * usage. With `costAuthority` false the runtime's figure prices another
+ * provider's model and is dropped (`turnCostAuthority`).
  */
-export function normalizeTeammateUsage(value: unknown): TeammateTokenUsage | undefined {
+export function normalizeTeammateUsage(
+  value: unknown,
+  costAuthority?: boolean
+): TeammateTokenUsage | undefined {
   if (!value || typeof value !== "object") return undefined
   const raw = value as Record<string, unknown>
 
@@ -152,7 +157,9 @@ export function normalizeTeammateUsage(value: unknown): TeammateTokenUsage | und
       ? providerCost.currency === "USD"
         ? count(providerCost.amount)
         : undefined
-      : (positive(raw.costUsd) ?? positive(raw.totalCostUsd))
+      : costAuthority === false
+        ? undefined
+        : (positive(raw.costUsd) ?? positive(raw.totalCostUsd))
 
   return {
     promptTokens,
@@ -221,9 +228,13 @@ export function teammateTurnCost(
   }
   const modelId = billing.servedBy?.modelId
   if (!modelId) return { costUsd: 0, known: false, source: "unknown" }
-  const priced = priceTokensForModel(billing.servedBy?.providerId, modelId, costTokens(usage))
-  const known = priced.known && !usage.incomplete
-  return { costUsd: priced.cost, known, source: known ? "derived" : "unknown" }
+  const pricing = ledgerPricingResolver()(billing.servedBy?.providerId, modelId)
+  const known = pricing !== null && !usage.incomplete
+  return {
+    costUsd: costFromTokensUsd(costTokens(usage), pricing),
+    known,
+    source: known ? "derived" : "unknown",
+  }
 }
 
 /**

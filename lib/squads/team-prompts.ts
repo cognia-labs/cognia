@@ -137,6 +137,7 @@ export const TEAMMATE_TASK_PROMPT = definePrompt({
     'Your assigned task — "{{taskTitle}}":',
     "{{taskDescription}}",
     "{{expectedOutput}}",
+    "Paths are relative to your working folder. Open the files you are told of directly, without looking for them first.",
     "Produce the deliverable directly. Be concise, structured, and concrete.",
     "If you cannot complete the task, explain why in one short paragraph.",
   ].join("\n"),
@@ -157,7 +158,8 @@ export const TEAMMATE_UPSTREAM_RESULTS_PROMPT = definePrompt({
   outputContract:
     "Placed above the upstream task results (one ### section each) that precede the teammate's task prompt; only sent when the task has dependencies with results.",
   consumers: ["lib/squads/workflow-nodes/index.ts"],
-  defaultBody: "Upstream results from teammates whose tasks you depend on — build on these:",
+  defaultBody:
+    "Finished results of the tasks yours depends on. Work from them; go back to their sources only for what they leave out, or when your task is to check them:",
 })
 
 /** How a member of an autonomous Squad uses the task tools (ADR-0278). */
@@ -177,8 +179,8 @@ export const TEAMMATE_AUTONOMY_PROMPT = definePrompt({
   consumers: ["lib/squads/collaboration-tools.ts"],
   defaultBody: [
     "DECIDING AS A TEAM:",
-    "- Do your current task first. Its result reaches the tasks that wait for it by itself, so do not send it again.",
-    "- Read task_list only when you are about to act on the plan: every call costs the whole team's budget.",
+    "- Do your current task first. Answering finishes it: there is no status to set, and the answer reaches the tasks that wait for it by itself.",
+    "- You are given the plan as your turn begins. Read it again with task_list only right before you change it: every call costs the whole team's budget.",
     "- Before you finish, claim a task nobody holds if you now know more about it than the others would.",
     "- Hand a task over when another member is clearly better placed for it, and say why.",
     "- Change the plan only for work the goal needs and no task covers. Drop a task the work made pointless.",

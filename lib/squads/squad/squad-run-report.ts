@@ -21,6 +21,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
+export function approvedLeadReport(output: unknown): string | undefined {
+  if (!isRecord(output)) return
+  for (const step of [output, ...Object.values(output)]) {
+    if (
+      isRecord(step) &&
+      step.verdict === "approved" &&
+      typeof step.leadReport === "string" &&
+      step.leadReport.trim()
+    )
+      return step.leadReport
+  }
+  return undefined
+}
+
 /** The text one terminal step's output carries, if any. */
 function stepText(output: Record<string, unknown>): string | undefined {
   // An Ultracode run ends on its synthesis step, which reports `report`.
@@ -38,6 +52,8 @@ function stepText(output: Record<string, unknown>): string | undefined {
  */
 export function squadRunReportText(output: unknown): string | undefined {
   if (!isRecord(output)) return undefined
+  const lead = approvedLeadReport(output)
+  if (lead) return lead
   const own = stepText(output)
   if (own !== undefined) return own
   if ("reconciled" in output) return undefined

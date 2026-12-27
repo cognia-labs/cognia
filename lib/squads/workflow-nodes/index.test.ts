@@ -822,6 +822,23 @@ describe("reviewTeamTask", () => {
     })
   })
 
+  it("only publishes an approved synthesis and fails if it cannot be composed", async () => {
+    const acceptWorkflowReview = jest
+      .fn()
+      .mockResolvedValueOnce("joint")
+      .mockRejectedValueOnce(new Error("blocked"))
+    const teamCtx = reviewCtx({ acceptWorkflowReview })
+    teamCtx.runLeadReview.mockResolvedValue({ verdict: "approved", feedback: "done" })
+    expect((await reviewTeamTask(ctx(params, upstream))).output).toMatchObject({
+      leadReport: "joint",
+      verdict: "approved",
+    })
+    expect(acceptWorkflowReview).toHaveBeenCalledWith("t1", expect.any(String), "v1")
+    await expect(reviewTeamTask(ctx(params, upstream))).rejects.toThrow(
+      "Workflow Lead synthesis failed"
+    )
+  })
+
   it("approves with the task's durable evidence and completes the card", async () => {
     const teamCtx = reviewCtx()
     listAgentTeamEvidence.mockResolvedValue([

@@ -8,14 +8,12 @@ import {
 import { sidecarUsage } from "@/lib/ai/agent/agent-executor"
 import { usageInfoFromUsageBlock } from "@/lib/usage/usage-info"
 
-jest.mock("@/lib/usage/pricing", () => ({
-  priceTokensForModel: jest.fn((_provider: string | undefined, model: string | undefined) =>
-    model === "known-model"
-      ? { cost: 0.042, known: true }
-      : model === "partly-priced"
-        ? { cost: 0.01, known: false }
-        : { cost: 0, known: false }
-  ),
+const priceOf = jest.fn((_provider: string | undefined, model: string | undefined) =>
+  model === "known-model" ? { promptPer1M: 30, completionPer1M: 60 } : null
+)
+jest.mock("@/lib/usage/usage-ledger", () => ({
+  ledgerPricingResolver: () => (provider: string | undefined, model: string | undefined) =>
+    priceOf(provider, model),
 }))
 
 // The production shapes, built by the production converters rather than typed
@@ -24,7 +22,7 @@ const sidecarResultUsage = usageInfoFromUsageBlock(
   { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 3 },
   { totalCostUsd: 0.01 }
 )!
-const textExecutorUsage = sidecarUsage(sidecarResultUsage)
+const textExecutorUsage = sidecarUsage(sidecarResultUsage, true)
 
 describe("normalizeTeammateUsage", () => {
   it("reads the sidecar capture's UsageInfo", () => {
@@ -148,6 +146,19 @@ describe("teammateTurnCost", () => {
     ).toEqual({ costUsd: 0.042, known: true, source: "derived" })
   })
 
+  it("drops a figure the runtime computed at another provider's prices (N-execution-07)", () => {
+    const servedBy = { providerId: "deepseek", modelId: "known-model" }
+    const claudePriced = { inputTokens: 1000, outputTokens: 200, totalCostUsd: 1.23 }
+    const foreign = normalizeTeammateUsage(claudePriced, false)!
+    expect(teammateTurnCost({ usage: foreign, billing: { kind: "priced", servedBy } })).toEqual({
+      costUsd: 0.042,
+      known: true,
+      source: "derived",
+    })
+    expect(normalizeTeammateUsage(claudePriced, true)).toMatchObject({ reportedCostUsd: 1.23 })
+    expect(sidecarUsage(claudePriced as never, false)).not.toHaveProperty("costUsd")
+  })
+
   it("keeps a built-in turn unknown when nothing named the model", () => {
     expect(teammateTurnCost({ usage, billing: { kind: "priced" } })).toEqual({
       costUsd: 0,
@@ -160,9 +171,9 @@ describe("teammateTurnCost", () => {
     expect(
       teammateTurnCost({
         usage,
-        billing: { kind: "priced", servedBy: { modelId: "partly-priced" } },
+        billing: { kind: "priced", servedBy: { modelId: "no-price" } },
       })
-    ).toEqual({ costUsd: 0.01, known: false, source: "unknown" })
+    ).toEqual({ costUsd: 0, known: false, source: "unknown" })
     expect(
       teammateTurnCost({
         usage: { ...usage, incomplete: true },

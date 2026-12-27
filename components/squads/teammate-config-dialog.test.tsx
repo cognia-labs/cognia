@@ -315,6 +315,7 @@ describe("TeammateConfigDialog", () => {
     })
 
     it("saves Auto as a routing target with no pinned provider", async () => {
+      mockSettings.settings = { autoRouting: { enabled: true } }
       render(
         <TeammateConfigDialog
           open

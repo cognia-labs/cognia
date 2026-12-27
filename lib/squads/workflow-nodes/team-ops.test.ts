@@ -355,7 +355,7 @@ describe("runTeamDelegate", () => {
         // The child hangs under this workflow run.
         parentRunId: "execution:workflow:run_1",
       }),
-      { executionRunId: "execution:workflow:run_1" }
+      { executionRunId: "execution:workflow:run_1", awaited: true }
     )
     expect(result.output).toMatchObject({
       delegationId: "d_new",
@@ -377,6 +377,10 @@ describe("runTeamDelegate", () => {
     )
     const store = getStateMock.mock.results[0].value as ReturnType<typeof makeStore>
     expect(store.createTask).not.toHaveBeenCalled()
+    expect(delegateToBackgroundMock).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ awaited: false })
+    )
     expect(result.output).toMatchObject({ delegationId: "d_new", status: "active" })
   })
 
@@ -412,7 +416,7 @@ describe("runTeamDelegate", () => {
         targetAgentId: "claude-code",
         parentRunId: "execution:workflow:run_1",
       }),
-      { executionRunId: "execution:workflow:run_1" }
+      { executionRunId: "execution:workflow:run_1", awaited: true }
     )
 
     delegateToTeamMock.mockReturnValue(settled("completed"))

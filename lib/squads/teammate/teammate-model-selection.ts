@@ -31,8 +31,14 @@ import type {
   TeammateRuntime,
 } from "@cognia/plugin-contract/types/agent/agent-team"
 import type { AgentPermissionMode, AppSettings } from "@cognia/agent-config-types"
+import { agentModelTarget } from "@cognia/agent-config-types/agent-models"
+import {
+  findEnabledMapping,
+  isRoutingPlaceholderModel,
+} from "@cognia/provider-routing/alias-resolver"
+import { isModelTurnedOff } from "@cognia/provider-routing/provider-model-catalog"
 import { defaultEngineForProvider } from "@/lib/ai/agent/runtime-catalog/types"
-import { collectModelOptions, resolveDefaultModelForProvider } from "@/lib/ai/model-options"
+import { collectModelOptions, resolveModelForBuiltInProvider } from "@/lib/ai/model-options"
 
 /** Where the pair came from, most specific first. */
 export type TeammateModelSource = "budget" | "member" | "agent" | "team" | "app"
@@ -86,18 +92,17 @@ export function teammateModelCatalog(
     if (!providers.includes(option.providerId)) providers.push(option.providerId)
     byModel.set(option.modelId, providers)
   }
-  const enabledMappings = (settings?.modelMappings ?? []).filter((mapping) => mapping.enabled)
-  const aliases = new Set(enabledMappings.map((mapping) => mapping.alias.trim().toLowerCase()))
   return {
     providersServing: (modelId) => byModel.get(modelId) ?? [],
-    isAlias: (modelId) => modelId === "auto" || aliases.has(modelId.trim().toLowerCase()),
-    aliasModelFor: (alias, providerId) => {
-      const wanted = alias.trim().toLowerCase()
-      const mapping = enabledMappings.find((entry) => entry.alias.trim().toLowerCase() === wanted)
-      return mapping?.providers.find((entry) => entry.providerId === providerId)?.modelId
-    },
+    isAlias: (modelId) => isRoutingPlaceholderModel(modelId, settings?.modelMappings),
+    aliasModelFor: (alias, providerId) =>
+      findEnabledMapping(alias, settings?.modelMappings)?.providers.find(
+        (entry) =>
+          entry.providerId === providerId &&
+          !isModelTurnedOff(providerId, entry.modelId, settings ?? {})
+      )?.modelId,
     defaultModelFor: (providerId) =>
-      resolveDefaultModelForProvider(
+      resolveModelForBuiltInProvider(
         providerId,
         undefined,
         settings?.providerSettings,
@@ -110,7 +115,7 @@ export interface ResolveTeammateModelSelectionInput {
   teammate: Pick<AgentTeammate, "config" | "role">
   team: Pick<AgentTeam, "config">
   /** The saved agent backing the member, when its capabilities name one. */
-  baseAgent?: Pick<Character, "providerId" | "model">
+  baseAgent?: Pick<Character, "providerId" | "model" | "modelRouting">
   /** The run's budget downshift, a routing alias. */
   modelHint?: string
   /** Settings-backed catalog; without it a model-only level keeps no provider it cannot prove. */
@@ -126,14 +131,15 @@ interface Level {
 const text = (value: string | null | undefined): string | undefined => value?.trim() || undefined
 
 function levelsOf(input: ResolveTeammateModelSelectionInput): Level[] {
-  const { teammate, team, baseAgent } = input
+  const { teammate, team } = input
+  const baseAgent = agentModelTarget("execute", input.baseAgent)
   const levels: Level[] = [
     {
       source: "member",
       provider: text(teammate.config?.provider),
       model: text(teammate.config?.model),
     },
-    { source: "agent", provider: text(baseAgent?.providerId), model: text(baseAgent?.model) },
+    { source: "agent", provider: text(baseAgent.providerId), model: text(baseAgent.model) },
   ]
   // The lead runs on its own setting, else the app default: the team default
   // is a default for the members it dispatches.

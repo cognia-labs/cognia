@@ -48,6 +48,7 @@ export const port: TwinAnswerPort = {
         prompt: input.question,
         ...(systemPrompt ? { systemPrompt } : {}),
         grants: input.grants,
+        calledFrom: input.calledFrom,
       })
       return engine.outcome
     })

@@ -22,8 +22,9 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { ModelSelect } from "@/components/shared/model-select"
+import { isRoutedChoice } from "@cognia/provider-routing/alias-resolver"
 import { getProviderDisplayName } from "@/lib/ai/icons"
-import { resolveDefaultModelForProvider } from "@/lib/ai/model-options"
+import { resolveModelForBuiltInProvider } from "@/lib/ai/model-options"
 import type {
   TeammateModelCatalog,
   TeammateModelSelection,
@@ -92,9 +93,11 @@ export function TeammateModelField({
   testIdPrefix = "teammate-model",
 }: TeammateModelFieldProps) {
   const t = useTranslations("agentTeamsWorkspace.teammateConfig.modelField")
+  const tPicker = useTranslations("chat.composer.modelPicker")
   const settings = useSquadAppSettings()
   const providerLabel = useProviderLabel()
   const typed = model?.trim() || undefined
+  const autoOn = settings?.autoRouting?.enabled === true
 
   if (external) {
     return (
@@ -123,14 +126,14 @@ export function TeammateModelField({
     )
   }
 
-  const alias = Boolean(typed && catalog.isAlias?.(typed))
+  const alias = isRoutedChoice({ model: typed, providerId: provider }, settings ?? {})
   const serving = typed && !alias ? catalog.providersServing(typed) : []
   // A typed id the pinned provider does not list, while another provider does.
   const mismatch = Boolean(provider && typed && serving.length > 0 && !serving.includes(provider))
   // A provider alone runs that provider's own default model.
   const providerDefault =
     provider && !typed
-      ? resolveDefaultModelForProvider(
+      ? resolveModelForBuiltInProvider(
           provider,
           undefined,
           settings?.providerSettings,
@@ -141,6 +144,7 @@ export function TeammateModelField({
   const hint = (() => {
     if (!provider && !typed)
       return { tone: "muted", text: t("hint.inherit", { label: inheritedLabel }) }
+    if (alias && typed === "auto" && !autoOn) return { tone: "muted", text: tPicker("autoIsOff") }
     if (alias) return { tone: "muted", text: t("hint.alias", { model: typed! }) }
     if (mismatch)
       return {
@@ -175,7 +179,8 @@ export function TeammateModelField({
         model={typed ?? providerDefault ?? ""}
         provider={provider ?? ""}
         onSelect={({ providerId, modelId }) => onChange({ provider: providerId, model: modelId })}
-        onSelectAuto={() => onChange({ model: "auto" })}
+        onSelectAuto={autoOn ? () => onChange({ model: "auto" }) : undefined}
+        autoEnabled={autoOn}
         {...(provider || typed ? { onResetToInherited: () => onChange({}) } : {})}
         inheritedModelLabel={inheritedLabel}
         placeholder={t("inheritPlaceholder", { label: inheritedLabel })}
@@ -195,7 +200,7 @@ export function TeammateModelField({
           const next = e.target.value.trim()
           if (next === (model ?? "")) return
           // A routing alias picks its own provider; anything else keeps the pin.
-          const nextAlias = Boolean(next && catalog.isAlias?.(next))
+          const nextAlias = isRoutedChoice({ model: next, providerId: provider }, settings ?? {})
           onChange({ ...(provider && !nextAlias ? { provider } : {}), model: next })
         }}
         onKeyDown={commitOnEnter}

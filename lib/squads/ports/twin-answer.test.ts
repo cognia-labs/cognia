@@ -46,6 +46,7 @@ describe("twin-answer port", () => {
       question: "what now?",
       systemPrompt: "base",
       grants,
+      calledFrom: "chat",
     })
 
     await expect(engine.outcome).resolves.toEqual({ status: "completed", text: "Ada says" })
@@ -59,7 +60,11 @@ describe("twin-answer port", () => {
     })
     expect(executeAgentMock).toHaveBeenCalledWith(
       "what now?",
-      expect.objectContaining({ systemPrompt: "base + Ada's persona", capabilityGrants: grants })
+      expect.objectContaining({
+        systemPrompt: "base + Ada's persona",
+        capabilityGrants: grants,
+        calledFrom: "chat",
+      })
     )
   })
 

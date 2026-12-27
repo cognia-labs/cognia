@@ -200,9 +200,31 @@ async function defaultGetEnvironmentVersion(
 
 async function defaultPreflight(profile: ProjectEnvironmentVersion): Promise<Preflight> {
   // Lazy import keeps this module a leaf for the pure callers.
-  const { createLocalTauriExecutionEnvironment } =
+  // Actively probe local confinement and network allowlist capabilities BEFORE
+  // evaluating preflight (AGT04 / AGT05): previously a fresh adapter started
+  // with `confinementProven = false` and deadlocked every sandboxed or
+  // network-restricted Squad before `prepare()` could ever run.
+  const { createLocalTauriExecutionEnvironment, probeLocalTauriEnvironmentCapabilities } =
     await import("@/lib/ai/agent/execution/local-tauri-environment")
-  return createLocalTauriExecutionEnvironment().preflight(profile)
+  const needsAllowlist =
+    profile.policy.network === "allowlist" || (profile.policy.allowedDomains?.length ?? 0) > 0
+  const needsProbe =
+    profile.policy.requireSandbox ||
+    profile.policy.network === "off" ||
+    needsAllowlist ||
+    profile.policy.requiredRuntimeCapabilities.some(
+      (value) => value === "sandbox" || value === "network_policy"
+    )
+  if (!needsProbe) {
+    return createLocalTauriExecutionEnvironment().preflight(profile)
+  }
+  const probed = await probeLocalTauriEnvironmentCapabilities()
+  return createLocalTauriExecutionEnvironment({
+    sandboxSupported: probed.sandboxSupported,
+    networkPolicySupported: needsAllowlist
+      ? probed.networkAllowlistSupported
+      : probed.networkOffSupported,
+  }).preflight(profile)
 }
 
 async function defaultHostIsAuthoritative(): Promise<boolean> {

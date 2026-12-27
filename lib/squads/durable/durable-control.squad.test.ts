@@ -16,9 +16,17 @@ jest.mock("../agent-team-runtime", () => ({
   abortTeam: (teamId: string, reason?: unknown, runId?: string) => abortTeam(teamId, reason, runId),
 }))
 const setTeamStatus = jest.fn()
+const mockTasks: Record<string, { id: string; teamId: string; status: string }> = {}
 jest.mock("@/stores/squads/agent-team-store/store", () => ({
   useAgentTeamStore: {
-    getState: () => ({ setTeamStatus, teams: {}, teammates: {}, tasks: {}, messages: {} }),
+    getState: () => ({
+      setTeamStatus,
+      updateTask: (id: string, patch: object) => Object.assign(mockTasks[id]!, patch),
+      teams: {},
+      teammates: {},
+      tasks: mockTasks,
+      messages: {},
+    }),
     subscribe: () => () => undefined,
   },
 }))
@@ -30,7 +38,7 @@ import type {
   AgentTeamCheckpoint,
   AgentTeamChildRun,
 } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
-import { controlSquadRun, type SquadControlDeps } from "./durable-control"
+import { controlDurableRun, controlSquadRun, type SquadControlDeps } from "./durable-control"
 import type { DurableTeamCoordinator } from "./durable-runtime"
 import { createSquadRunRecords } from "../squad/squad-run-records"
 
@@ -129,6 +137,7 @@ const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
   await restoreDb()
   jest.clearAllMocks()
+  for (const id of Object.keys(mockTasks)) delete mockTasks[id]
   coordinator = fakeCoordinator()
 })
 
@@ -351,6 +360,65 @@ describe("controlSquadRun", () => {
     expect(interrupt?.status).toBe("expired")
     expect(setTeamStatus).toHaveBeenCalledWith("team-1", "cancelled")
     expect((await getDb().executionRuns.get(EXECUTION))?.status).toBe("cancelled")
+  })
+
+  it("ends cancelled when the lifecycle settles its own abort while the stop is under way", async () => {
+    await seedRun("running")
+    await getDb().agentTeamChildRuns.add(child("c1", "running"))
+    // As the real coordinator does: the first stop waits for the executor to
+    // end, a second one meanwhile finds the member changed under it.
+    let stopping = false
+    coordinator.terminateChild.mockImplementation(async (id: string) => {
+      if (stopping) throw new Error("Child changed before stop")
+      stopping = true
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      await getDb().agentTeamChildRuns.update(id, { status: "cancelled", settledEpoch: 0 })
+    })
+    const steps = { coordinator: coordinator as unknown as DurableTeamCoordinator }
+    const [stopped] = await Promise.all([
+      control(RUN, "stop"),
+      new Promise((resolve) => setTimeout(resolve, 5)).then(() =>
+        controlDurableRun(RUN, "stop", steps)
+      ),
+    ])
+    expect(stopped).toEqual({ ok: true, status: "cancelled" })
+    expect(await getDb().agentTeamRuns.get(RUN)).toMatchObject({
+      status: "cancelled",
+      stop: { state: "confirmed" },
+    })
+  })
+
+  it("still stops a run that something else is written to meanwhile", async () => {
+    await seedRun("running")
+    await getDb().agentTeamChildRuns.add(child("c1", "running"))
+    coordinator.terminateChild.mockImplementationOnce(async (id: string) => {
+      await getDb().agentTeamChildRuns.update(id, { status: "cancelled", settledEpoch: 0 })
+      // The member's last usage reaches the run.
+      await getDb().agentTeamRuns.update(RUN, { updatedAt: 77_000 })
+    })
+    expect(await control(RUN, "stop")).toEqual({ ok: true, status: "cancelled" })
+  })
+
+  it("gives back the tasks of a run whose process died, so that a later run can claim them", async () => {
+    await seedRun("needs_input")
+    const task = (id: string, status: string, teamId = "team-1") =>
+      (mockTasks[id] = { id, teamId, status })
+    task("mid", "in_progress")
+    task("done", "completed")
+    task("elsewhere", "in_progress", "team-2")
+    expect(await control(RUN, "stop", { isLive: () => false })).toMatchObject({ ok: true })
+    expect(Object.values(mockTasks).map((row) => row.status)).toEqual([
+      "pending",
+      "completed",
+      "in_progress",
+    ])
+  })
+
+  it("leaves the tasks of a run that is alive to its own lifecycle", async () => {
+    await seedRun("running")
+    mockTasks.mid = { id: "mid", teamId: "team-1", status: "in_progress" }
+    expect(await control(RUN, "stop", { isLive: () => true })).toMatchObject({ ok: true })
+    expect(mockTasks.mid.status).toBe("in_progress")
   })
 
   it("raises a recovery decision when a child cannot be proven stopped", async () => {

@@ -89,6 +89,14 @@ export interface LeadPlanResult {
 }
 
 export interface RunTeamLifecycleDeps {
+  runWorkflowLead?: (params: {
+    team: AgentTeam
+    lead: AgentTeammate
+    prompt: string
+    systemPrompt: string
+    phase: "planning" | "synthesis"
+    signal: AbortSignal
+  }) => Promise<string>
   /** Optional caller-allocated id used to bind an inbound job before side effects begin. */
   runId?: string
   /** Publish/park a successful Squad before its durable and execution terminal writes. */
@@ -310,7 +318,11 @@ async function settleDurableRunStatus(
 ): Promise<AgentTeamRunStatus | undefined> {
   const { getAgentTeamRun, settleAgentTeamRunIfCurrent } =
     await import("@/lib/db/agent-team-runtime")
+  const { whenStopEnded } = await import("./durable/durable-control")
   for (;;) {
+    // A stop waits for each member's engine to end and then settles the run. The
+    // lifecycle it aborted gets here sooner, and would find members not yet ended.
+    await whenStopEnded(runId)
     const current = await getAgentTeamRun(runId)
     if (!current) return undefined
     // Already settled (by a control decision, or a racing settle): keep it.
@@ -454,6 +466,35 @@ export async function runTeamLifecycle(
     if (workers.length === 0) {
       return await finishEarlyExit("failed", "No teammates available")
     }
+    const needsLead =
+      deps.workflowWorkspace &&
+      !deps.taskScope &&
+      isTaskReviewEnabled(team.config) &&
+      !team.config.governancePolicy?.approval?.requireResultReview &&
+      deps.storeReader
+        .getTeamTasks(teamId)
+        .every(
+          (t) => !!t.metadata?.addedByRunId || t.status === "completed" || t.status === "cancelled"
+        )
+    // A resumed run already has the assignments its lead planned.
+    const leadPlanned =
+      deps.resume === true &&
+      deps.storeReader
+        .getTeamTasks(teamId)
+        .some((t) => t.status === "completed" && isTaskInRunScope(t, { runId, taskScope: [] }))
+    const acceptWorkflowReview =
+      needsLead && !leadPlanned
+        ? await (
+            await import("./workflow-lead")
+          ).prepareWorkflowLead(
+            team,
+            workers,
+            allMembers.find((m) => m.id === team.leadId),
+            deps,
+            runId,
+            ac.signal
+          )
+        : undefined
     const allTasks = deps.storeReader.getTeamTasks(teamId)
     // Fresh start AND resume both skip terminal/dropped tasks (`cancelled`,
     // `completed`, `review`). Only `completed` tasks count as satisfied
@@ -461,7 +502,7 @@ export async function runTeamLifecycle(
     const defaultTaskFilter = (t: AgentTeamTask): boolean =>
       t.status !== "cancelled" && t.status !== "completed" && t.status !== "review"
     const runTasks = allTasks.filter((t) =>
-      isTaskInRunScope(t, { runId, taskScope: deps.taskScope })
+      isTaskInRunScope(t, { runId, taskScope: needsLead ? [] : deps.taskScope })
     )
     const candidateTasks = runTasks.filter((t) =>
       deps.taskFilter ? deps.taskFilter(t) && t.status !== "cancelled" : defaultTaskFilter(t)
@@ -674,10 +715,42 @@ export async function runTeamLifecycle(
                 childRunId: input.childRunId,
               })
               try {
-                if (remote) await remote.runSetup(input.profile.profile, lease.primaryAlias)
+                // AGT14: merge approved repository `.cognia/workspace.json`
+                // setup/variables before running Squad worktree setup.
+                let effectiveProfile = input.profile.profile
+                if (effectiveProfile.environmentId && team.projectId) {
+                  try {
+                    const [{ getProjectEnvironment }, { resolveEnvironmentForRun }] =
+                      await Promise.all([
+                        import("@/lib/db/project-environments"),
+                        import("@/lib/project-environment/resolve-environment"),
+                      ])
+                    const storedEnv = await getProjectEnvironment(effectiveProfile.environmentId)
+                    if (storedEnv) {
+                      const resolved = await resolveEnvironmentForRun({
+                        environment: storedEnv,
+                        executionRoot: lease.primaryAlias,
+                        surface: "scheduled",
+                        projectId: team.projectId,
+                      })
+                      effectiveProfile = {
+                        ...effectiveProfile,
+                        setupScript:
+                          resolved.environment.setupScript ?? effectiveProfile.setupScript,
+                        variables: {
+                          ...effectiveProfile.variables,
+                          ...resolved.environment.variables,
+                        },
+                      }
+                    }
+                  } catch {
+                    // Fall back to frozen profile when workspace config is absent/unapproved.
+                  }
+                }
+                if (remote) await remote.runSetup(effectiveProfile, lease.primaryAlias)
                 else
                   await setupAdapter.prepare(
-                    input.profile.profile,
+                    effectiveProfile,
                     lease.primaryAlias,
                     { executionRunId: `execution:team:${input.runId}` },
                     input.signal
@@ -1338,20 +1411,21 @@ export async function runTeamLifecycle(
       })
     }
 
-    const desk = ultracodeActive
-      ? undefined
-      : openSquadPlanDesk({
-          runId,
-          team,
-          ...(deps.taskScope ? { taskScope: deps.taskScope } : {}),
-          storeReader: deps.storeReader,
-          storeWriter: deps.storeWriter,
-          pool,
-          budget,
-          notifier,
-          attended: gatePolicy.replan === "block",
-          signal: ac.signal,
-        })
+    const desk =
+      ultracodeActive || acceptWorkflowReview
+        ? undefined
+        : openSquadPlanDesk({
+            runId,
+            team,
+            ...(deps.taskScope ? { taskScope: deps.taskScope } : {}),
+            storeReader: deps.storeReader,
+            storeWriter: deps.storeWriter,
+            pool,
+            budget,
+            notifier,
+            attended: gatePolicy.replan === "block",
+            signal: ac.signal,
+          })
 
     // ── Register the per-run context FIRST ──
     // Ultracode planning + every pattern/dispatch node reads it via
@@ -1359,6 +1433,7 @@ export async function runTeamLifecycle(
     // dispatch a teammate to author the pattern composition.
     registerTeamRunContext({
       ...(deps.workflowWorkspace ? { workflowWorkspace: deps.workflowWorkspace } : {}),
+      ...(acceptWorkflowReview ? { acceptWorkflowReview } : {}),
       runId,
       teamId,
       ...(deps.traceId ? { traceId: deps.traceId } : {}),
@@ -1698,6 +1773,14 @@ export async function runTeamLifecycle(
           finalStatus = "cancelled"
           finalReason = "All tasks were cancelled"
         }
+      }
+      if (
+        needsLead &&
+        finalStatus === "completed" &&
+        !(await import("./squad/squad-run-report")).approvedLeadReport(result.output)
+      ) {
+        finalStatus = "failed"
+        finalReason = "Missing workflow Lead report"
       }
       // The team shows its latest run's report: an Ultracode run's synthesis
       // (its one terminal `pattern.synthesize` step) or a task run's answers,

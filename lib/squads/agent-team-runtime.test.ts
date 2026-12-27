@@ -1505,6 +1505,65 @@ describe("runTeamLifecycle (F-path synthesizer)", () => {
     })
   })
 
+  it("ends cancelled at the first stop when an engine reports its end after the turn was aborted", async () => {
+    const { controlSquadRun } = await import("./durable/durable-control")
+    mockDesktopRuntimeForTest = true
+    resolveSendOptionsHook.mockImplementation(async () => ({}))
+    let entered!: () => void
+    const executing = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    let ended!: () => void
+    runAndCaptureHook.mockImplementation(async (_sessionId, _prompt, _options, opts) => {
+      const capture = opts as {
+        onExecutorStarted?: (stopped: Promise<void>) => void
+        abortSignal?: AbortSignal
+        signal?: AbortSignal
+      }
+      capture.onExecutorStarted?.(new Promise((resolve) => (ended = resolve)))
+      const signal = (capture.abortSignal ?? capture.signal)!
+      entered()
+      return new Promise((_, reject) =>
+        signal.addEventListener("abort", () => {
+          reject(signal.reason)
+          setTimeout(ended, 30)
+        })
+      )
+    })
+    const runId = "stop-before-the-engine-ended"
+    try {
+      await createSquadRunRecords({
+        runId,
+        teamId: baseTeam.id,
+        objective: baseTeam.task,
+        origin: "interactive",
+        startedAt: Date.now(),
+        localAuthorization: LOCAL_PERSON_RUN,
+      })
+      const lifecycle = runTeamLifecycle(baseTeam.id, {
+        ...buildDeps(baseTeam, [task("t1")], [lead, worker("w1")]),
+        runId,
+      })
+      await executing
+      await expect(controlSquadRun({ runId }, "stop")).resolves.toEqual({
+        ok: true,
+        status: "cancelled",
+      })
+      await lifecycle
+      expect(await getDb().agentTeamRuns.get(runId)).toMatchObject({
+        status: "cancelled",
+        stop: { state: "confirmed" },
+      })
+      expect(await getDb().executionRuns.get(`execution:team:${runId}`)).toMatchObject({
+        status: "cancelled",
+      })
+    } finally {
+      mockDesktopRuntimeForTest = false
+      resolveSendOptionsHook.mockReset().mockImplementation(() => null)
+      runAndCaptureHook.mockReset().mockImplementation(() => null)
+    }
+  })
+
   it("does not reopen an operator-cancelled run when the aborted retry gate resumes", async () => {
     const { getDurableTeamCoordinator } = await import("./durable/durable-runtime")
     const { controlSquadRun } = await import("./durable/durable-control")

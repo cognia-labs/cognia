@@ -70,6 +70,8 @@ function renderField(props: Partial<TeammateModelFieldProps> = {}) {
 
 beforeEach(() => {
   mockSettings.settings = {
+    autoRouting: { enabled: true },
+    modelMappings: [{ id: "m1", alias: "fast", enabled: true, providers: [] }],
     providerSettings: {
       openai: { enabled: true, apiKey: "k", defaultModel: "gpt-5.6" },
       anthropic: { enabled: true, apiKey: "k", defaultModel: "claude-sonnet-4-6" },
@@ -97,6 +99,37 @@ describe("TeammateModelField", () => {
     expect(onChange).toHaveBeenLastCalledWith({ model: "auto" })
     fireEvent.click(screen.getByRole("button", { name: "Reset model" }))
     expect(onChange).toHaveBeenLastCalledWith({})
+  })
+
+  it("offers Auto only while it is on, and says what a saved Auto runs while it is off", () => {
+    mockSettings.settings = {
+      ...(mockSettings.settings as object),
+      autoRouting: { enabled: false },
+    }
+    const onChange = renderField({ model: "auto" })
+    fireEvent.click(screen.getByRole("button", { name: "Pick Auto" }))
+    expect(onChange).not.toHaveBeenCalled()
+    expect(screen.getByTestId("teammate-model-hint")).toHaveTextContent(
+      en.chat.composer.modelPicker.autoIsOff
+    )
+  })
+
+  it("keeps a provider's own model that has the name of an alias", () => {
+    const settings = mockSettings.settings as { providerSettings: Record<string, object> }
+    Object.assign(settings.providerSettings.openai, { discoveredModels: [{ id: "fast" }] })
+    const onChange = renderField({
+      provider: "openai",
+      model: "fast",
+      catalog: { ...catalog, providersServing: () => ["openai"] },
+    })
+    expect(screen.queryByTestId("teammate-model-hint")).not.toBeInTheDocument()
+    const input = screen.getByTestId("teammate-model-manual")
+    fireEvent.change(input, { target: { value: "FAST" } })
+    fireEvent.blur(input)
+    expect(onChange).toHaveBeenLastCalledWith({ model: "FAST" })
+    fireEvent.change(input, { target: { value: "gpt-5.6" } })
+    fireEvent.blur(input)
+    expect(onChange).toHaveBeenLastCalledWith({ provider: "openai", model: "gpt-5.6" })
   })
 
   it("commits a typed id on blur, keeping the pin unless it is a routing alias", () => {

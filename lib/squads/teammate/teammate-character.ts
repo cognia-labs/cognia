@@ -192,20 +192,17 @@ export function teammateToCharacter(input: TeammateCharacterInput): Character {
   const enableComputerUse =
     resolvedCaps.nativeAnthropicToolIds.length > 0 || baseAgent?.enableComputerUse === true
 
-  // OS sandbox (ADR-0028): a teammate opt-in beats the team default, which
-  // beats the backing agent's. The teammate's (or agent's) own policy is
-  // clamped DOWN to the team ceiling (monotonic — a teammate can only narrow
-  // the writable roots / network / caps, never widen). Setting these on the
-  // synthesized Character is what activates the existing `resolveSendOptions`
-  // sandbox gate for a teammate dispatch.
+  // OS sandbox (ADR-0028, AGT06): strictly monotonic across Team -> BaseAgent ->
+  // Teammate. Once the team or backing agent requires sandboxing, a teammate's
+  // explicit `sandboxEnabled: false` can NEVER turn it off; it may only opt in
+  // and narrow the policy via `clampSandboxPolicy`.
   const sandboxEnabled =
-    teammate.config?.sandboxEnabled ??
-    team.config?.sandboxEnabled ??
-    baseAgent?.sandboxEnabled ??
-    false
+    Boolean(team.config?.sandboxEnabled) ||
+    Boolean(baseAgent?.sandboxEnabled) ||
+    Boolean(teammate.config?.sandboxEnabled)
   const sandboxPolicy = clampSandboxPolicy(
     team.config?.sandboxPolicy,
-    teammate.config?.sandboxPolicy ?? baseAgent?.sandboxPolicy
+    clampSandboxPolicy(baseAgent?.sandboxPolicy, teammate.config?.sandboxPolicy)
   )
 
   const twinId = teammate.config?.twinId ?? baseAgent?.twinId
@@ -244,7 +241,7 @@ export function teammateToCharacter(input: TeammateCharacterInput): Character {
   // A backing agent's role routing map belongs to that agent's own profile;
   // when a member, team, binding, or budget hint owns the pair — or when the
   // resolved provider or model differs from the agent's — drop it so
-  // `resolveAgentModel` cannot override the resolved pair.
+  // `agentModelTarget` cannot override the resolved pair.
   if (
     selection.source !== "agent" ||
     (selection.provider && selection.provider !== baseAgent?.providerId) ||

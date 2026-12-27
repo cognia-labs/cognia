@@ -27,6 +27,10 @@ jest.mock("@/lib/execution/acting-authority", () => ({
   startToolExecutionRun: jest.fn(async () => ({ id: "member-run" })),
   finishToolExecutionRun: jest.fn(async () => undefined),
 }))
+jest.mock("@/lib/execution/run-tree", () => ({
+  ...jest.requireActual("@/lib/execution/run-tree"),
+  readCallerSession: async (runId?: string) => runId && `caller-of-${runId}`,
+}))
 import { getRuntimeTranslator } from "@/lib/i18n/runtime-translator"
 import { negotiateCapabilityProfile } from "@/lib/ai/agent/external/capability/capability-profile"
 import type { TeamRunContext } from "../team-run-context"
@@ -117,11 +121,9 @@ const listDeploymentProfilesMock = jest.fn<Promise<DeploymentProfile[]>, []>()
 jest.mock("@/lib/db/provider-profiles", () => ({
   listDeploymentProfiles: () => listDeploymentProfilesMock(),
 }))
-const providerAvailableMock = jest.fn<boolean, [string]>()
-jest.mock("@/stores/settings/circuit-breaker-store", () => ({
-  useCircuitBreakerStore: {
-    getState: () => ({ isAvailable: (providerId: string) => providerAvailableMock(providerId) }),
-  },
+const modelAvailableMock = jest.fn<boolean, [string]>()
+jest.mock("@/lib/ai/routing/breaker-state", () => ({
+  deploymentBreakerState: (key: string) => (modelAvailableMock(key) ? "closed" : "open"),
 }))
 
 const beginTaskWorkspaceTurnMock = jest.fn()
@@ -197,6 +199,7 @@ const applyProviderAttemptLimitsMock = jest.fn(
       .applyProviderAttemptLimits(...args)
 )
 jest.mock("@/lib/ai/providers/provider-attempt-options", () => ({
+  ...jest.requireActual("@/lib/ai/providers/provider-attempt-options"),
   resolveProviderAttemptOptions: (...a: Parameters<typeof resolveProviderAttemptOptionsMock>) =>
     resolveProviderAttemptOptionsMock(...a),
   applyProviderAttemptLimits: (...a: Parameters<typeof applyProviderAttemptLimitsMock>) =>
@@ -571,7 +574,7 @@ beforeEach(() => {
     readers: [],
   }))
   listDeploymentProfilesMock.mockReset().mockResolvedValue(DEFAULT_DEPLOYMENTS)
-  providerAvailableMock.mockReset().mockReturnValue(true)
+  modelAvailableMock.mockReset().mockReturnValue(true)
   __resetDeploymentCooldownsForTests()
   externalProtocolMock = "acp"
   externalTransportMock = "stdio"
@@ -942,6 +945,22 @@ describe("dispatchTeammate — text-only fallback", () => {
     expect(prompt).toHaveBeenLastCalledWith(expect.anything(), { teamTools: true })
     await dispatchTeammate(ctx, { taskId: "t1", prompt })
     expect(prompt).toHaveBeenLastCalledWith(expect.anything(), { teamTools: false })
+  })
+
+  it("names the chat that waits for the Squad's run", async () => {
+    const { startToolExecutionRun } = await import("@/lib/execution/acting-authority")
+    jest
+      .mocked(startToolExecutionRun)
+      .mockResolvedValueOnce({ id: "member-run", parentRunId: "squad-run" } as never)
+    isTauriMock.mockReturnValue(true)
+    createSessionMock.mockResolvedValue({ id: "sess1" })
+    getSessionMock.mockResolvedValue({ id: "sess1", kind: "team" })
+    runAndCaptureMock.mockClear().mockResolvedValue({ text: "ok", messageId: "m1" })
+    const { ctx } = makeCtx(makeTeammate())
+    await dispatchTeammate(ctx, { taskId: "t1", prompt: "go" })
+    expect(runAndCaptureMock.mock.calls[0][3]).toMatchObject({
+      execution: { kind: "team", calledFrom: "caller-of-squad-run" },
+    })
   })
 
   it("forwards the team defaultMaxSteps to executeAgent", async () => {
@@ -1871,7 +1890,7 @@ describe("dispatchTeammate — remote durable worker", () => {
           credentialProfileRefs: [],
           workspaceBindingRefs: ["repository:project1:primary"],
           taskWorkspace: { enabled: true },
-          sandbox: { capabilities: ["filesystem"] },
+          sandbox: { capabilities: ["filesystem", "network_policy"] },
           platform: { os: "linux", arch: "x64" },
           executionProfile: {
             profileVersion: 1,
@@ -2220,6 +2239,28 @@ describe("dispatchTeammate — tool-enabled sidecar path", () => {
       expect(runAndCaptureMock).toHaveBeenCalledTimes(1)
     }
   )
+  it.each(["text", "sidecar"] as const)(
+    "reports that a text-only turn answered over %s stopped",
+    async (channel) => {
+      const trackLocalStop = jest.fn()
+      mockCurrentDispatch()
+      const dispatch = await beginDurableDispatchMock()
+      beginDurableDispatchMock.mockResolvedValue({ ...dispatch, trackLocalStop })
+      const disposed = Promise.resolve()
+      executeAgentMock.mockImplementation(async (_prompt, config) => {
+        if (channel === "sidecar") config.onExecutorStarted(disposed)
+        return { text: "the plan", channel }
+      })
+      const { ctx } = makeCtx(makeTeammate())
+      await expect(
+        dispatchTeammate(ctx, { taskId: "t1", prompt: "plan it" })
+      ).resolves.toMatchObject({ text: "the plan" })
+      expect(executeAgentMock).toHaveBeenCalledTimes(1)
+      expect(trackLocalStop).toHaveBeenCalledTimes(1)
+      if (channel === "sidecar") expect(trackLocalStop).toHaveBeenCalledWith(disposed)
+    }
+  )
+
   it("forwards public workflow knowledge authority and clears the reader when the teammate finishes", async () => {
     const { registerKnowledgeAccessForSession, getKnowledgeAccessForSession } =
       await import("@/lib/knowledge-base/runtime/session-reader")
@@ -2445,7 +2486,33 @@ describe("dispatchTeammate — tool-enabled sidecar path", () => {
 
     await dispatchTeammate(ctx, { taskId: "t1", prompt: "edit" })
 
-    expect(resolveSendOptionsMock.mock.calls[0][0]).not.toHaveProperty("capabilityGrants")
+    const { capabilityGrants } = resolveSendOptionsMock.mock.calls[0][0] as {
+      capabilityGrants: Record<string, unknown>[]
+    }
+    expect(capabilityGrants.filter((grant) => "subagents" in grant)).toEqual([])
+  })
+
+  it.each([
+    ["a read-only task of an autonomous Squad", "read" as const, true, true],
+    ["a read-only task the plan alone vouches for", "read" as const, false, false],
+    ["a writing task of an autonomous Squad", "write" as const, true, false],
+  ])("offers file writers by what the task may do: %s", async (_, access, autonomous, denied) => {
+    isTauriMock.mockReturnValue(true)
+    createSessionMock.mockResolvedValue({ id: "sess1" })
+    getSessionMock.mockResolvedValue({ id: "sess1", kind: "team" })
+    runAndCaptureMock.mockResolvedValue({ text: "ok" })
+    const { ctx } = makeCtx(makeTeammate())
+    if (autonomous) Object.assign(ctx, { desk: {} })
+
+    await dispatchTeammate(ctx, { taskId: "t1", prompt: "look", access })
+
+    const { capabilityGrants } = resolveSendOptionsMock.mock.calls[0][0] as {
+      capabilityGrants: { tools?: { deny: string[] } }[]
+    }
+    const deny = capabilityGrants.flatMap((grant) => grant.tools?.deny ?? [])
+    expect(deny).toContain("TaskList")
+    expect(deny.includes("write")).toBe(denied)
+    expect(deny).not.toContain("bash")
   })
 
   it("attributes teammate planning to agent and retries a pre-commit failure", async () => {
@@ -2473,7 +2540,7 @@ describe("dispatchTeammate — tool-enabled sidecar path", () => {
     expect(resolveProviderAttemptOptionsMock).toHaveBeenCalledWith(
       "openai",
       {},
-      undefined,
+      null,
       false,
       "gpt-5.6"
     )
@@ -2486,6 +2553,25 @@ describe("dispatchTeammate — tool-enabled sidecar path", () => {
       })
     )
     expect(result.text).toBe("fallback result")
+  })
+
+  it.each([
+    ["the user turned fallback off", { routingFallbackEnabled: false }, "HTTP 503"],
+    ["the key was refused", {}, "401 invalid api key"],
+  ])("does not leave the member's model when %s", async (_name, settings, message) => {
+    isTauriMock.mockReturnValue(true)
+    createSessionMock.mockResolvedValue({ id: "sess1" })
+    getSessionMock.mockResolvedValue({ id: "sess1", kind: "team" })
+    getSettingsMock.mockResolvedValue(settings)
+    resolveSendOptionsMock.mockResolvedValue({
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+      routingPlan: routingPlan(),
+    })
+    runAndCaptureMock.mockRejectedValue(new Error(message))
+    const { ctx } = makeCtx(makeTeammate())
+    await expect(dispatchTeammate(ctx, { taskId: "t1", prompt: "edit" })).rejects.toThrow(message)
+    expect(runAndCaptureMock).toHaveBeenCalledTimes(1)
   })
 
   it("declares a code dispatch's task kind to the routing classifier", async () => {
@@ -2599,7 +2685,7 @@ describe("dispatchTeammate — tool-enabled sidecar path", () => {
     expect(resolveProviderAttemptOptionsMock).toHaveBeenCalledWith(
       fallback.providerId,
       settings,
-      undefined,
+      null,
       false,
       fallback.modelId
     )
@@ -3381,13 +3467,40 @@ describe("dispatchTeammate — team permission ceiling", () => {
               ? { permissionMode: "plan" as const }
               : ctx.parentPermissionCeiling,
       }
-      if (constraint === "unsupported-mode") externalProtocolMock = "http"
+      if (constraint === "unsupported-mode" || constraint === "sandbox") {
+        externalProtocolMock = "http"
+      }
       await expect(dispatchTeammate(constrained, { taskId: "t1", prompt: "work" })).rejects.toThrow(
         constraint === "allow-list" ? "unsupported_authority" : "cannot enforce"
       )
       expect(externalExecuteMock).not.toHaveBeenCalled()
     }
   )
+
+  it("maps inherited sandbox policy monotonically onto stdio external teammates instead of throwing (F17)", async () => {
+    resolveExternalMock.mockResolvedValue("agent-1")
+    externalProtocolMock = "acp"
+    const { ctx } = makeCtx(makeTeammate({ config: { runtime: "codex", sandboxEnabled: false } }), {
+      sandboxEnabled: true,
+      sandboxPolicy: { network: "off" },
+    })
+    const outcome = await dispatchTeammate(ctx, { taskId: "t1", prompt: "work" })
+    expect(outcome.channel).toBe("external")
+    expect(externalExecuteMock).toHaveBeenCalledWith(
+      "agent-1",
+      expect.any(String),
+      expect.objectContaining({
+        context: expect.objectContaining({
+          custom: expect.objectContaining({
+            sandboxPolicyOverride: expect.objectContaining({
+              network: "off",
+              readableScope: "workspace",
+            }),
+          }),
+        }),
+      })
+    )
+  })
 
   it("refuses an external runtime that cannot enforce an inherited deny policy", async () => {
     resolveExternalMock.mockResolvedValue("agent-1")
@@ -3630,8 +3743,8 @@ describe("dispatchTeammate — member execution target", () => {
     expect(pool.recordSuccess).not.toHaveBeenCalled()
   })
 
-  it("skips a pool candidate whose provider's breaker is open", async () => {
-    providerAvailableMock.mockImplementation((provider) => provider !== "openai")
+  it("skips a pool candidate whose model's breaker is open", async () => {
+    modelAvailableMock.mockImplementation((key) => !key.startsWith("openai::"))
     executeAgentMock.mockResolvedValue({ text: "ok" })
     const { ctx } = makeCtx(
       makeTeammate({ config: { execution: { mode: "pool", candidateIds: ["openai", "zhipu"] } } })
@@ -3783,9 +3896,11 @@ describe("dispatchTeammate — member model and parameters", () => {
       temperature?: number
     }
     expect(buildCtx.character).toMatchObject({ providerId: "openai", model: "gpt-5.6" })
-    expect(buildCtx.capabilityGrants).toEqual([
-      { schemaVersion: 1, source: { kind: "agent-team", id: "tm1" }, effort: "low" },
-    ])
+    expect(buildCtx.capabilityGrants?.[0]).toEqual({
+      schemaVersion: 1,
+      source: { kind: "agent-team", id: "tm1" },
+      effort: "low",
+    })
     expect(buildCtx.temperature).toBe(0.2)
     // Primary attempt leaves SendOptions untouched post-resolution.
     expect(runAndCaptureMock.mock.calls[0][2].modelParams).toBeUndefined()

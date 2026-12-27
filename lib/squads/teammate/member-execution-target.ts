@@ -199,8 +199,8 @@ export interface ResolveMemberExecutionTargetInput {
   now?: number
   /** Pool candidates already tried in this turn. */
   exclude?: ReadonlySet<string>
-  /** Provider health beyond the Squad's own cooldowns (the app's circuit breaker). */
-  providerAvailable?: (providerId: string) => boolean
+  /** Whether this model may be asked now, beyond the Squad's own cooldowns (the app's circuit breaker). */
+  modelAvailable?: (providerId: string, modelId: string) => boolean
   /** Restrict a pool pick to providers the caller can switch to (in-turn rotation). */
   acceptsProvider?: (providerId: string) => boolean
 }
@@ -238,9 +238,60 @@ type PoolPick =
   | { kind: "cooling"; retryAt: number }
   | { kind: "none" }
 
+/** What the member's pair says about one provider's deployment. */
+function selectionOn(
+  provider: string,
+  selection: TeammateModelSelection,
+  catalog: TeammateModelCatalog
+) {
+  const providerDiffers = Boolean(
+    selection.provider && !selection.alias && selection.provider !== provider
+  )
+  const modelUnserved = Boolean(
+    !selection.provider &&
+    selection.model &&
+    !selection.alias &&
+    servedOnlyElsewhere(selection.model, provider, catalog)
+  )
+  // A routing alias fits a deployment only through its entry for it.
+  const aliasModel =
+    selection.alias && selection.model
+      ? catalog.aliasModelFor?.(selection.model, provider)
+      : undefined
+  return {
+    providerDiffers,
+    modelUnserved,
+    aliasDiffers: Boolean(selection.alias && !aliasModel),
+    model: selection.alias
+      ? aliasModel
+      : providerDiffers || modelUnserved
+        ? undefined
+        : selection.model,
+  }
+}
+
+/** The model a deployment runs for this member, absent when its provider's default decides. */
+function modelOn(
+  deployment: DeploymentProfile,
+  { selection, catalog }: ResolveMemberExecutionTargetInput,
+  role: TeammateModelRole | undefined
+): string | undefined {
+  const provider = providerOf(deployment)
+  const roleModel = role && resolveRole(role, deployment, provider, catalog)?.model
+  const own = selection.model
+    ? selection.source === "budget"
+      ? catalog.aliasModelFor?.(selection.model, provider)
+      : selectionOn(provider, selection, catalog).model
+    : undefined
+  // A budget downshift names a cheaper model than the role does.
+  const named = selection.source === "budget" ? (own ?? roleModel) : (roleModel ?? own)
+  return named ?? deployment.modelRoles?.primary
+}
+
 function pickFromPool(
   pool: readonly string[],
   input: ResolveMemberExecutionTargetInput,
+  role: TeammateModelRole | undefined,
   now: number
 ): PoolPick {
   let retryAt: number | undefined
@@ -251,7 +302,8 @@ function pickFromPool(
     const provider = providerOf(deployment)
     if (input.acceptsProvider && !input.acceptsProvider(provider)) continue
     const cooling = deploymentCooldownUntil(ref, now)
-    const healthy = input.providerAvailable ? input.providerAvailable(provider) : true
+    const model = modelOn(deployment, input, role) ?? input.catalog.defaultModelFor?.(provider)
+    const healthy = !model || (input.modelAvailable?.(provider, model) ?? true)
     if (cooling === undefined && healthy) return { kind: "picked", ref, deployment }
     const until = cooling ?? now + DEFAULT_DEPLOYMENT_COOLDOWN_MS
     retryAt = retryAt === undefined ? until : Math.min(retryAt, until)
@@ -316,7 +368,7 @@ export function resolveMemberExecutionTarget(
   if (binding.candidateIds) {
     pool = [...new Set(binding.candidateIds.map(canonicalDeploymentRef).filter(Boolean))]
     if (pool.length === 0) return fail({ code: "pool_empty", fix: "member" })
-    const pick = pickFromPool(pool, input, now)
+    const pick = pickFromPool(pool, input, role, now)
     if (pick.kind === "cooling") throw new DeploymentPoolCoolingError(pick.retryAt, now)
     if (pick.kind === "none") return fail({ code: "pool_unavailable", fix: "member" })
     deploymentRef = pick.ref
@@ -399,26 +451,12 @@ export function resolveMemberExecutionTarget(
       const model = cheap ?? roleModel?.model ?? deployment?.modelRoles?.primary
       return { ok: true, target: { ...pinned, ...(model ? { model } : {}) } }
     }
-    const providerDiffers = Boolean(
-      selection.provider && !selection.alias && selection.provider !== deploymentProvider
-    )
-    const modelUnserved = Boolean(
-      !selection.provider &&
-      selection.model &&
-      !selection.alias &&
-      servedOnlyElsewhere(selection.model, deploymentProvider, catalog)
-    )
-    // A routing alias fits a pinned deployment only through its entry for it.
-    const aliasOnDeployment =
-      selection.alias && selection.model
-        ? catalog.aliasModelFor?.(selection.model, deploymentProvider)
-        : undefined
-    const aliasDiffers = Boolean(selection.alias && !aliasOnDeployment)
-    const selectionModel = selection.alias
-      ? aliasOnDeployment
-      : providerDiffers || modelUnserved
-        ? undefined
-        : selection.model
+    const {
+      providerDiffers,
+      modelUnserved,
+      aliasDiffers,
+      model: selectionModel,
+    } = selectionOn(deploymentProvider, selection, catalog)
     const roleDiffers = Boolean(
       roleModel &&
       selectionModel &&

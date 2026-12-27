@@ -71,7 +71,7 @@ export interface BuildLeadReviewPromptArgs {
 }
 
 /** Cap the deliverable text alongside the diff cap, for the same reason. */
-const MAX_OUTPUT_CHARS = 8000
+export const MAX_OUTPUT_CHARS = 8000
 
 function evidenceBlock(evidence: ReviewEvidence): string {
   if (evidence.kind === "text") {

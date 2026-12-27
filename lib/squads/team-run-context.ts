@@ -155,6 +155,11 @@ export interface TeamRunContext {
    * than passing work no one reviewed.
    */
   readonly lead?: AgentTeammate
+  readonly acceptWorkflowReview?: (
+    taskId: string,
+    workerId: string | undefined,
+    text: string
+  ) => Promise<string | undefined>
   readonly runLeadReview?: NonNullable<
     import("./agent-team-runtime").RunTeamLifecycleDeps["runLeadReview"]
   >

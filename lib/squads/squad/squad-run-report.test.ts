@@ -5,6 +5,12 @@ import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visu
 import { readSquadRunReport, squadRunReportOf, squadRunReportText } from "./squad-run-report"
 
 describe("squadRunReportText", () => {
+  it("returns only the final approved Lead synthesis across terminal review steps", () => {
+    const review = { text: "second", verdict: "approved", leadReport: "joint" }
+    expect(squadRunReportText({ one: { text: "first" }, two: review })).toBe("joint")
+    expect(squadRunReportText(review)).toBe("joint")
+    expect(squadRunReportText({ ...review, verdict: "changes_requested" })).toBe("second")
+  })
   it("reads an Ultracode run's synthesis and a single task's answer", () => {
     expect(squadRunReportText({ report: "## Findings\n\nAll good" })).toBe(
       "## Findings\n\nAll good"
