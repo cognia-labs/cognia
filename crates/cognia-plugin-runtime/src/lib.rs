@@ -58,6 +58,7 @@ pub mod permissions;
 mod plugin_data;
 mod plugin_db;
 pub mod plugin_tree;
+pub mod persistent_processes;
 pub mod process_ops;
 pub mod python;
 pub mod scan;
@@ -89,6 +90,28 @@ pub struct NetworkAccessRule {
     pub domain: String,
     pub methods: Vec<String>,
     pub paths: Vec<String>,
+    /// Admitted URL schemes. HTTPS only when omitted.
+    #[serde(default)]
+    pub protocols: Option<Vec<String>>,
+    /// Admitted destination ports. The scheme's standard port when omitted.
+    #[serde(default)]
+    pub ports: Option<Vec<u16>>,
+}
+
+impl NetworkAccessRule {
+    /// Same defaults as `evaluateNetworkRequest`
+    /// (`lib/plugin/security/network-allowlist.ts`).
+    fn admits_origin(&self, scheme: &str, port: u16) -> bool {
+        let scheme_admitted = match &self.protocols {
+            Some(protocols) => protocols.iter().any(|p| p.eq_ignore_ascii_case(scheme)),
+            None => scheme == "https",
+        };
+        scheme_admitted
+            && match &self.ports {
+                Some(ports) => ports.contains(&port),
+                None => port == if scheme == "https" { 443 } else { 80 },
+            }
+    }
 }
 
 /// Snapshot of one plugin returned by `plugin_runtime_snapshot` and listed by
@@ -164,6 +187,20 @@ pub struct PluginRuntimeState {
     /// Optional method/path rules. No map entry preserves legacy domain-only
     /// behavior; a present empty list denies every request.
     pub network_rules: Arc<RwLock<HashMap<String, Vec<NetworkAccessRule>>>>,
+    /// Access to ports of the plugin's own persistent processes. They need no
+    /// entry in the domain allowlist: see `persistent_processes`.
+    pub network_process_rules:
+        Arc<RwLock<HashMap<String, Vec<persistent_processes::ProcessAccessRule>>>>,
+    /// `manifest.persistentProcesses`, mirrored at load. A plugin without an
+    /// entry can start none.
+    pub(crate) persistent_declarations: Arc<
+        RwLock<
+            HashMap<
+                String,
+                std::collections::BTreeMap<String, persistent_processes::MirroredDeclaration>,
+            >,
+        >,
+    >,
     /// `manifest.endpoints`, mirrored at load. See `endpoints`.
     pub(crate) endpoint_declarations: Arc<
         RwLock<HashMap<String, std::collections::BTreeMap<String, endpoints::MirroredEndpoint>>>,
@@ -266,6 +303,8 @@ impl PluginRuntimeState {
             active_account: Arc::new(RwLock::new(None)),
             network_allowlist: Arc::new(RwLock::new(HashMap::new())),
             network_rules: Arc::new(RwLock::new(HashMap::new())),
+            network_process_rules: Arc::new(RwLock::new(HashMap::new())),
+            persistent_declarations: Arc::new(RwLock::new(HashMap::new())),
             endpoint_declarations: Arc::new(RwLock::new(HashMap::new())),
             endpoint_writes: Arc::new(Mutex::new(())),
             endpoint_actions: Arc::new(Mutex::new(HashMap::new())),
@@ -543,7 +582,7 @@ impl PluginRuntimeState {
             .insert(plugin_id.to_string(), domains);
     }
 
-    /// Replace a plugin's HTTP method/path rules from its manifest.
+    /// Replace a plugin's request rules from its manifest.
     pub fn set_network_rules(&self, plugin_id: &str, rules: Vec<NetworkAccessRule>) {
         let mut policies = self.network_rules.write();
         if rules.is_empty() {
@@ -551,6 +590,17 @@ impl PluginRuntimeState {
         } else {
             policies.insert(plugin_id.to_string(), rules);
         }
+    }
+
+    /// Replace a plugin's access to its own persistent processes.
+    pub fn set_network_process_rules(
+        &self,
+        plugin_id: &str,
+        rules: Vec<persistent_processes::ProcessAccessRule>,
+    ) {
+        self.network_process_rules
+            .write()
+            .insert(plugin_id.to_string(), rules);
     }
 
     /// True when `host` is permitted for `plugin_id`. A plugin that DECLARED no
@@ -580,14 +630,16 @@ impl PluginRuntimeState {
         })
     }
 
-    /// Enforce the domain allowlist and, when declared, HTTP method/path rules.
-    pub fn network_request_allowed(
-        &self,
-        plugin_id: &str,
-        host: &str,
-        method: &str,
-        path: &str,
-    ) -> bool {
+    /// Enforce the domain allowlist and, when declared, the request rules:
+    /// method, path, scheme and port. Redirects are only checked here, so a
+    /// rule for one local port must not open the others.
+    pub fn network_request_allowed(&self, plugin_id: &str, url: &url::Url, method: &str) -> bool {
+        if persistent_processes::request_allowed(self, plugin_id, url, method) {
+            return true;
+        }
+        let Some(host) = url.host_str() else {
+            return false;
+        };
         if !self.network_host_allowed(plugin_id, host) {
             return false;
         }
@@ -595,9 +647,14 @@ impl PluginRuntimeState {
         let Some(rules) = rules.get(plugin_id) else {
             return true;
         };
+        let Some(port) = url.port_or_known_default() else {
+            return false;
+        };
+        let path = url.path();
         let method = method.trim().to_ascii_uppercase();
         rules.iter().any(|rule| {
             host_matches_rule(host, &rule.domain)
+                && rule.admits_origin(url.scheme(), port)
                 && rule
                     .methods
                     .iter()
@@ -665,7 +722,10 @@ pub async fn teardown_account_runtimes(
     }
 
     process_ops::kill_all_tracked_processes_for_state(plugins);
+    persistent_processes::release_accounts().await;
+    plugins.persistent_declarations.write().clear();
     endpoints::release_all(plugins);
+    plugins.network_process_rules.write().clear();
     plugins.fs_watchers.write().clear();
     plugins.shortcuts.write().clear();
     plugins.context_menus.write().clear();
@@ -1076,6 +1136,10 @@ mod tests {
         assert!(!state.network_host_allowed("empty", "example.com"));
     }
 
+    fn request_allowed(state: &PluginRuntimeState, id: &str, method: &str, url: &str) -> bool {
+        state.network_request_allowed(id, &url::Url::parse(url).unwrap(), method)
+    }
+
     #[test]
     fn network_request_rules_enforce_method_path_and_domain() {
         let state = PluginRuntimeState::new(PathBuf::from("/tmp"));
@@ -1086,35 +1150,98 @@ mod tests {
                 domain: "observability.example.com".into(),
                 methods: vec!["GET".into()],
                 paths: vec!["/api/logs/*".into(), "/api/metrics".into()],
+                protocols: None,
+                ports: None,
             }],
         );
 
-        assert!(state.network_request_allowed(
+        let logs = "https://observability.example.com/api/logs/recent";
+        assert!(request_allowed(&state, "demo", "GET", logs));
+        assert!(!request_allowed(&state, "demo", "DELETE", logs));
+        assert!(!request_allowed(
+            &state,
             "demo",
-            "observability.example.com",
             "GET",
-            "/api/logs/recent"
+            "https://observability.example.com/api/admin"
         ));
-        assert!(!state.network_request_allowed(
+        assert!(!request_allowed(
+            &state,
             "demo",
-            "observability.example.com",
-            "DELETE",
-            "/api/logs/recent"
-        ));
-        assert!(!state.network_request_allowed(
-            "demo",
-            "observability.example.com",
             "GET",
-            "/api/admin"
+            "https://evil.example/api/logs/recent"
         ));
-        assert!(!state.network_request_allowed("demo", "evil.example", "GET", "/api/logs/recent"));
+        // An omitted scheme and port mean HTTPS on 443, as the manifest says.
+        assert!(!request_allowed(
+            &state,
+            "demo",
+            "GET",
+            "http://observability.example.com/api/logs/recent"
+        ));
+        assert!(!request_allowed(
+            &state,
+            "demo",
+            "GET",
+            "https://observability.example.com:8443/api/logs/recent"
+        ));
+    }
+
+    #[test]
+    fn network_request_rules_enforce_declared_scheme_and_ports() {
+        let state = PluginRuntimeState::new(PathBuf::from("/tmp"));
+        state.set_network_allowlist("demo", vec!["127.0.0.1".into()]);
+        // The wire shape the renderer pushes, so a dropped field fails here.
+        let rules = serde_json::from_value(serde_json::json!([{
+            "domain": "127.0.0.1",
+            "methods": ["GET"],
+            "paths": ["/helper/*"],
+            "protocols": ["http"],
+            "ports": [3200, 3201]
+        }]))
+        .unwrap();
+        state.set_network_rules("demo", rules);
+
+        assert!(request_allowed(
+            &state,
+            "demo",
+            "GET",
+            "http://127.0.0.1:3200/helper/a"
+        ));
+        assert!(request_allowed(
+            &state,
+            "demo",
+            "GET",
+            "http://127.0.0.1:3201/helper/a"
+        ));
+        assert!(!request_allowed(
+            &state,
+            "demo",
+            "GET",
+            "http://127.0.0.1:5432/helper/a"
+        ));
+        assert!(!request_allowed(
+            &state,
+            "demo",
+            "GET",
+            "http://127.0.0.1/helper/a"
+        ));
+        assert!(!request_allowed(
+            &state,
+            "demo",
+            "GET",
+            "https://127.0.0.1:3200/helper/a"
+        ));
     }
 
     #[test]
     fn absent_network_rules_preserve_legacy_domain_only_policy() {
         let state = PluginRuntimeState::new(PathBuf::from("/tmp"));
         state.set_network_allowlist("legacy", vec!["api.example.com".into()]);
-        assert!(state.network_request_allowed("legacy", "api.example.com", "POST", "/any/path"));
+        assert!(request_allowed(
+            &state,
+            "legacy",
+            "POST",
+            "http://api.example.com:8080/any/path"
+        ));
     }
 
     fn make_grant(

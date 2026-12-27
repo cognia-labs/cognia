@@ -526,13 +526,18 @@ pub enum Frame {
         data: Value,
     },
     /// Plugin -> host RPC request — `{"type":"host_request","id":...}`.
-    HostRequest {
-        id: u64,
-        method: String,
-        params: Value,
-    },
+    HostRequest { id: u64, call: PluginCall },
     /// Neither a reply nor a well-formed event.
     Malformed(Value),
+}
+
+/// What a plugin asks of the Host.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PluginCall {
+    pub method: String,
+    pub params: Value,
+    /// The Host's id of the tool call during which it asks.
+    pub invocation_id: Option<String>,
 }
 
 /// Classify one protocol frame.
@@ -552,8 +557,14 @@ pub fn classify_frame(value: Value) -> Frame {
         return match (id, method) {
             (Some(id), Some(method)) => Frame::HostRequest {
                 id,
-                method,
-                params: value.get("params").cloned().unwrap_or(Value::Null),
+                call: PluginCall {
+                    method,
+                    params: value.get("params").cloned().unwrap_or(Value::Null),
+                    invocation_id: value
+                        .get("invocation_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                },
             },
             _ => Frame::Malformed(value),
         };
@@ -917,14 +928,13 @@ impl PluginHost {
                                             });
                                         }
                                     }
-                                    Frame::HostRequest { id, method, params } => {
+                                    Frame::HostRequest { id, call } => {
                                         if let Some(host) = host.upgrade() {
                                             route_host_request(
                                                 &host,
                                                 host_request_sink.clone(),
                                                 id,
-                                                method,
-                                                params,
+                                                call,
                                             );
                                         }
                                     }
@@ -1203,9 +1213,13 @@ fn route_host_request(
     host: &Arc<PluginHost>,
     sink: Option<HostRequestSink>,
     id: u64,
-    method: String,
-    params: Value,
+    call: PluginCall,
 ) {
+    let PluginCall {
+        method,
+        params,
+        invocation_id,
+    } = call;
     let Some(sink) = sink else {
         // Refusing beats silence: the plugin gets a real error now instead of
         // stalling until its own timeout.
@@ -1244,6 +1258,7 @@ fn route_host_request(
                     request_id: route.wire_id,
                     method,
                     params,
+                    invocation_id,
                 });
                 (route, answer)
             };
@@ -1297,10 +1312,11 @@ mod tests {
             "params": {"prompt": "hi"},
         }));
         match frame {
-            Frame::HostRequest { id, method, params } => {
+            Frame::HostRequest { id, call } => {
                 assert_eq!(id, 4);
-                assert_eq!(method, "agent.run");
-                assert_eq!(params["prompt"], "hi");
+                assert_eq!(call.method, "agent.run");
+                assert_eq!(call.params["prompt"], "hi");
+                assert_eq!(call.invocation_id, None);
             }
             other => panic!("expected HostRequest, got {other:?}"),
         }

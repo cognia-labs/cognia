@@ -143,6 +143,9 @@ _CONFIG_LISTENERS = []  # cognia.on_config_changed(fn) subscribers, fired on pus
 #: `progress` / `chunk` frames must stay correlated to the right one. Copied
 #: into worker threads by `_to_worker`.
 _CURRENT_CALL_ID = contextvars.ContextVar("cognia_current_call_id", default=None)
+# The Host's own id of the running tool call. Sent back with every host call, so
+# that the Host knows which conversation and workspace the call is for.
+_CURRENT_INVOCATION = contextvars.ContextVar("cognia_current_invocation", default=None)
 #: Request id -> the task serving it, so a `cancel` frame finds its one call.
 _SERVING = {}
 
@@ -436,14 +439,16 @@ async def _host_call(method, params=None):
     _HOST_PENDING[call_id] = future
     _INFLIGHT_HOST_CALLS += 1
     try:
-        _write_frame(
-            {
-                "type": "host_request",
-                "id": call_id,
-                "method": method,
-                "params": params if params is not None else {},
-            }
-        )
+        frame = {
+            "type": "host_request",
+            "id": call_id,
+            "method": method,
+            "params": params if params is not None else {},
+        }
+        invocation_id = _CURRENT_INVOCATION.get()
+        if invocation_id is not None:
+            frame["invocation_id"] = invocation_id
+        _write_frame(frame)
         try:
             reply = await asyncio.wait_for(future, _HOST_CALL_TIMEOUT)
         except asyncio.TimeoutError:
@@ -772,6 +777,8 @@ async def _handle_call_tool(params):
     entry = _TOOLS.get(name)
     if entry is None:
         raise RuntimeError(f"unknown tool: {name}")
+    # Each request runs in a task of its own, so this ends with the call.
+    _CURRENT_INVOCATION.set(params.get("invocation_id"))
     result = await _invoke(entry["fn"], **(params.get("args") or {}))
     if _is_stream(result):
         # Streaming tool: each chunk goes out as an event frame before the

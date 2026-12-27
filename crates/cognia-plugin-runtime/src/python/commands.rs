@@ -468,17 +468,30 @@ pub async fn plugin_python_call_tool(
     args: Value,
     generation: String,
     execution: Option<Execution>,
+    invocation_id: Option<String>,
 ) -> Result<Value> {
     plugin_python_call_tool_generation_for_state(
         state.inner(),
         plugins.inner(),
         plugin_id,
-        tool_name,
-        args,
+        ToolCall {
+            tool_name,
+            args,
+            invocation_id,
+        },
         generation,
         execution,
     )
     .await
+}
+
+/// One call of a tool.
+pub struct ToolCall {
+    pub tool_name: String,
+    pub args: Value,
+    /// The Host's id of the call. It comes back with every `ctx.*` call that
+    /// the tool makes, so that the Host knows what they are for.
+    pub invocation_id: Option<String>,
 }
 
 pub async fn plugin_python_call_tool_for_state(
@@ -495,8 +508,7 @@ pub async fn plugin_python_call_tool_generation_for_state(
     state: &PythonRuntimeState,
     plugins: &PluginRuntimeState,
     plugin_id: String,
-    tool_name: String,
-    args: Value,
+    call: ToolCall,
     generation: String,
     execution: Option<Execution>,
 ) -> Result<Value> {
@@ -504,8 +516,7 @@ pub async fn plugin_python_call_tool_generation_for_state(
         state,
         plugins,
         plugin_id.clone(),
-        tool_name,
-        args,
+        call,
         Some(generation.clone()),
     );
     match state
@@ -1285,6 +1296,19 @@ fn resolve_plugin_interpreter(
     Ok((require_interpreter(state)?, InterpreterSource::Runtime))
 }
 
+/// The command that runs the interpreter `plugin_id` would load on, for a
+/// process outside the plugin host. None while no interpreter is ready.
+#[cfg_attr(not(feature = "tauri-host"), allow(dead_code))]
+pub(crate) fn interpreter_argv(
+    state: &PythonRuntimeState,
+    plugin_id: &str,
+    settings: &PythonHostSettings,
+) -> Option<Vec<String>> {
+    resolve_plugin_interpreter(state, plugin_id, settings)
+        .ok()
+        .map(|(interpreter, _)| interpreter.argv_prefix)
+}
+
 /// Check the interpreter a plugin is about to load on (ENV03). A user-chosen
 /// one is probed for its version first; the venv's comes from the marker the
 /// Host wrote when it built it, the runtime's from discovery. The result is a
@@ -1463,15 +1487,19 @@ async fn call_tool_inner(
     tool_name: String,
     args: Value,
 ) -> Result<Value> {
-    call_tool_generation_inner(state, plugins, plugin_id, tool_name, args, None).await
+    let call = ToolCall {
+        tool_name,
+        args,
+        invocation_id: None,
+    };
+    call_tool_generation_inner(state, plugins, plugin_id, call, None).await
 }
 
 async fn call_tool_generation_inner(
     state: &PythonRuntimeState,
     plugins: &PluginRuntimeState,
     plugin_id: String,
-    tool_name: String,
-    args: Value,
+    call: ToolCall,
     generation: Option<String>,
 ) -> Result<Value> {
     check_execute_grant(plugins, &plugin_id)?;
@@ -1483,7 +1511,11 @@ async fn call_tool_generation_inner(
     let result = host
         .request(
             "call_tool",
-            json!({ "name": tool_name, "args": args }),
+            json!({
+                "name": call.tool_name,
+                "args": call.args,
+                "invocation_id": call.invocation_id,
+            }),
             timeout,
         )
         .await;
@@ -4430,6 +4462,83 @@ def on_config_updated(config):
         dir.to_string_lossy().into_owned()
     }
 
+    /// Two calls at once each name themselves in what they ask of the host,
+    /// also from the worker thread of a tool that is no coroutine.
+    #[tokio::test]
+    async fn a_host_call_names_the_tool_call_it_belongs_to() {
+        let tmp = TempDir::new().unwrap();
+        let Some(state) = answering_runtime(&tmp, tmp.path()) else {
+            eprintln!("skipping invocation test: no python interpreter found");
+            return;
+        };
+        let asked = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let answer = state.host_request_sink.read().clone().unwrap();
+        let seen = std::sync::Arc::clone(&asked);
+        *state.host_request_sink.write() = Some(std::sync::Arc::new(move |request| {
+            seen.lock().push((
+                request.params["args"][0].as_str().unwrap().to_string(),
+                request.invocation_id.clone(),
+            ));
+            answer(request);
+        }));
+        let plugins = plugins_state(&tmp);
+        grant_execute(&plugins, "names-calls");
+        let path = write_plugin(
+            &tmp,
+            "names-calls",
+            "import cognia, asyncio\n\
+             @cognia.tool\nasync def ask(name: str):\n\
+             \x20   await asyncio.sleep(0.1)\n\
+             \x20   await cognia.ctx.fs.getDataDir(name)\n\
+             @cognia.tool\ndef ask_sync(name: str):\n\
+             \x20   cognia.ctx.run_sync(cognia.ctx.fs.getDataDir(name))\n",
+        );
+        let info = load_inner(
+            &state,
+            &plugins,
+            "names-calls".into(),
+            path,
+            "main.py".into(),
+            None,
+            PythonHostSettings::default(),
+        )
+        .await
+        .unwrap();
+        let generation = info["generation"].as_str().unwrap().to_string();
+        let call = |tool: &str, name: &str, id: Option<&str>| {
+            plugin_python_call_tool_generation_for_state(
+                &state,
+                &plugins,
+                "names-calls".into(),
+                ToolCall {
+                    tool_name: tool.into(),
+                    args: json!({ "name": name }),
+                    invocation_id: id.map(str::to_string),
+                },
+                generation.clone(),
+                None,
+            )
+        };
+        let (a, b, c) = tokio::join!(
+            call("ask", "a", Some("call-a")),
+            call("ask_sync", "b", Some("call-b")),
+            call("ask", "c", None),
+        );
+        a.unwrap();
+        b.unwrap();
+        c.unwrap();
+        let mut asked = asked.lock().clone();
+        asked.sort();
+        assert_eq!(
+            asked,
+            [
+                ("a".to_string(), Some("call-a".to_string())),
+                ("b".to_string(), Some("call-b".to_string())),
+                ("c".to_string(), None),
+            ]
+        );
+    }
+
     /// R01: `on_startup` asks the host for its data directory while
     /// `import_main` is still running, before the host is published. The
     /// answer must reach it, on first load and on a lazy respawn.
@@ -4652,8 +4761,11 @@ def on_config_updated(config):
                 &state,
                 &plugins,
                 "cancel-one".into(),
-                tool.into(),
-                args,
+                ToolCall {
+                    tool_name: tool.into(),
+                    args,
+                    invocation_id: None,
+                },
                 generation.into(),
                 execution.map(|(id, cancel)| Execution {
                     id: id.into(),

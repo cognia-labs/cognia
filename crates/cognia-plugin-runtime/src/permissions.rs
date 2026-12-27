@@ -248,7 +248,12 @@ pub fn grant_permission_for_state(
     if permission == "process:spawn" {
         crate::process_ops::release_shell_processes(state, &plugin_id);
     }
-    all.insert(plugin_id, next);
+    let ends = permission == crate::persistent_processes::PERMISSION && grant.expires_at.is_some();
+    all.insert(plugin_id.clone(), next);
+    drop(all);
+    if ends {
+        crate::persistent_processes::watch_expiry(state, &plugin_id);
+    }
     Ok(grant)
 }
 
@@ -287,6 +292,9 @@ pub fn revoke_permission_for_state(
     }
     all.insert(plugin_id.clone(), next);
     drop(all);
+    if permission == crate::persistent_processes::PERMISSION {
+        crate::persistent_processes::release_grant(&plugin_id);
+    }
     crate::endpoints::forget_permission(state, &plugin_id, local_account_id, &permission)?;
     Ok(())
 }

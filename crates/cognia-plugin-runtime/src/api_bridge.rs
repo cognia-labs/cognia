@@ -1578,7 +1578,7 @@ async fn handle_window(
     }
 }
 
-/// Per-plugin egress gate for domain, HTTP method, and pathname. A plugin that
+/// Per-plugin egress gate for domain, scheme, port, method and path. A plugin that
 /// declared no allowlist is denied by default. Fail-closed on an unparseable
 /// URL / host.
 pub(crate) fn guard_network_request(
@@ -1587,14 +1587,13 @@ pub(crate) fn guard_network_request(
     url: &str,
     method: &str,
 ) -> std::result::Result<(), PluginApiError> {
-    match url::Url::parse(url).ok().and_then(|u| {
-        u.host_str()
-            .map(|host| (host.to_string(), u.path().to_string()))
-    }) {
-        Some((host, path)) if state.network_request_allowed(plugin_id, &host, method, &path) => {
-            Ok(())
-        }
-        Some((host, _)) => Err(PluginApiError::permission_denied(format!(
+    let parsed = url::Url::parse(url).ok();
+    match parsed
+        .as_ref()
+        .and_then(|parsed| Some((parsed, parsed.host_str()?)))
+    {
+        Some((parsed, _)) if state.network_request_allowed(plugin_id, parsed, method) => Ok(()),
+        Some((_, host)) => Err(PluginApiError::permission_denied(format!(
             "network policy denied {method} egress to {host} for plugin {plugin_id}"
         ))),
         None => Err(PluginApiError::invalid(format!(
@@ -1633,7 +1632,11 @@ impl<'a> RedirectGuard<'a> {
 
     // Only an exact local host declaration grants local access. An ordinary
     // public hostname must still pass the checked DNS path even if listed.
+    // A port of the plugin's own persistent process counts as declared too.
     fn explicit_local(&self, url: &url::Url) -> bool {
+        if crate::persistent_processes::reaches_own_process(self.state, self.plugin_id, url) {
+            return true;
+        }
         let Some(host) = url.host_str() else {
             return false;
         };
@@ -3615,6 +3618,8 @@ pub(crate) mod tests {
                 domain: "vendor.test".into(),
                 methods: vec!["GET".into()],
                 paths: vec!["/token".into()],
+                protocols: None,
+                ports: None,
             }],
         );
         assert_eq!(
@@ -4162,6 +4167,8 @@ pub(crate) mod tests {
                 domain: "observability.test".into(),
                 methods: vec!["POST".into()],
                 paths: vec!["/api/logs/*".into()],
+                protocols: None,
+                ports: None,
             }],
         );
         let denied = handle_network(
@@ -4399,6 +4406,8 @@ pub(crate) mod tests {
                 domain: "observability.test".into(),
                 methods: vec!["GET".into()],
                 paths: vec!["/api/logs/*".into()],
+                protocols: None,
+                ports: None,
             }],
         );
 
@@ -4651,6 +4660,37 @@ pub(crate) mod tests {
         .unwrap_err();
         assert_eq!(error.code, "PERMISSION_DENIED");
         assert!(error.message.contains("localhost"));
+        assert!(second_seen.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn fetch_refuses_a_redirect_to_an_undeclared_local_port() {
+        init_proxy();
+        let tmp = TempDir::new().unwrap();
+        let state = seeded_state(&tmp);
+        let (second, second_seen) = loopback_server(ok_text("never")).await;
+        let (first, _) =
+            loopback_server(redirect_to(302, &format!("http://{second}/helper/end"))).await;
+        state.set_network_allowlist("demo", vec!["127.0.0.1".into()]);
+        state.set_network_rules(
+            "demo",
+            vec![NetworkAccessRule {
+                domain: "127.0.0.1".into(),
+                methods: vec!["GET".into()],
+                paths: vec!["/helper/*".into()],
+                protocols: Some(vec!["http".into()]),
+                ports: Some(vec![first.port()]),
+            }],
+        );
+        let error = handle_network(
+            &state,
+            "demo",
+            "fetch",
+            &json!({ "url": format!("http://{first}/helper/start") }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "PERMISSION_DENIED");
         assert!(second_seen.lock().is_empty());
     }
 

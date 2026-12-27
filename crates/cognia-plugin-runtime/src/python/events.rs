@@ -71,6 +71,10 @@ pub struct PythonHostRequest {
     /// `<namespace>.<method>` — e.g. `agent.run`, `storage.get`.
     pub method: String,
     pub params: Value,
+    /// The tool call that asks, as the process names it. The receiver must
+    /// check it: a process may name any id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invocation_id: Option<String>,
 }
 
 /// Where host requests go. Production (Tauri): [`tauri_host_request_sink`].
@@ -128,17 +132,22 @@ mod tests {
 
     #[test]
     fn host_request_serializes_camel_case() {
-        let request = PythonHostRequest {
+        let mut request = PythonHostRequest {
             plugin_id: "demo".into(),
             generation: "gen-1".into(),
             request_id: 3,
             method: "agent.run".into(),
             params: serde_json::json!({"prompt": "hi"}),
+            invocation_id: None,
         };
         let json = serde_json::to_value(&request).unwrap();
         assert_eq!(json["pluginId"], "demo");
         assert_eq!(json["requestId"], 3);
         assert_eq!(json["method"], "agent.run");
         assert_eq!(json["params"]["prompt"], "hi");
+        assert!(json.get("invocationId").is_none());
+        request.invocation_id = Some("call-1".into());
+        let json = serde_json::to_value(&request).unwrap();
+        assert_eq!(json["invocationId"], "call-1");
     }
 }
