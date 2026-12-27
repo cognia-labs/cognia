@@ -1,6 +1,7 @@
 import * as sdk from "./ocr-provider"
 import type {
   OcrProvider,
+  OcrSourceRef,
   PluginOcrAPI,
   PluginOcrProviderDef,
   PluginOcrProviderFactory,
@@ -33,5 +34,23 @@ describe("plugin-sdk api/ocr-provider", () => {
     >(): void => undefined
 
     expect(assertTypes).toBeDefined()
+  })
+
+  it("preserves the source reference and its provenance in the result part", () => {
+    const sourceRef: OcrSourceRef = { kind: "attachment-id", value: "image-1" }
+    const part = sdk.buildOcrResultPart(
+      {
+        providerId: "example",
+        languages: ["en"],
+        pages: [],
+        combinedText: "Receipt",
+        combinedMarkdown: "Receipt",
+        durationMs: 10,
+        cached: false,
+      },
+      sourceRef
+    )
+    expect(part.sourceRef).toEqual(sourceRef)
+    expect(part.provenance.sourceKind).toBe(sourceRef.kind)
   })
 })

@@ -41,6 +41,7 @@ import type {
   PluginOcrProviderDef,
   PluginDiscoverySourceDef,
   PluginEndpointDef,
+  PluginPersistentProcessDef,
   PluginProtocolAdapterDef,
   PluginQuickActionDef,
   PluginQuickActionSurface,
@@ -192,6 +193,7 @@ describe("plugin-sdk: manifest", () => {
         | PluginOcrProviderDef
         | PluginDiscoverySourceDef
         | PluginEndpointDef
+        | PluginPersistentProcessDef
         | PluginProtocolAdapterDef
         | PluginQuickActionDef
         | PluginQuickActionSurface
@@ -254,6 +256,7 @@ describe("plugin-sdk: manifest", () => {
       "PluginOcrProviderDef",
       "PluginDiscoverySourceDef",
       "PluginEndpointDef",
+      "PluginPersistentProcessDef",
       "PluginProtocolAdapterDef",
       "PluginQuickActionDef",
       "PluginQuickActionSurface",

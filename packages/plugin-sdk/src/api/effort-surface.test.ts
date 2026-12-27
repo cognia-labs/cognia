@@ -1,4 +1,4 @@
-import { resolveEffortSurface } from "@/lib/ai/effort-surface"
+import { resolveEffortSurface } from "../index"
 
 beforeEach(() => jest.resetModules())
 

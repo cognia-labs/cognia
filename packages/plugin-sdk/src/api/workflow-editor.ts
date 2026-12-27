@@ -1,6 +1,10 @@
 /** Portable workflow-editor value types and pure authoring helpers. */
 
 import type {
+  AutoLayoutDirection,
+  ELK_DIRECTIONS as contractElkDirections,
+} from "@cognia/plugin-contract/lib/workflow/editor/auto-layout"
+import type {
   ProposalOp,
   ProposalOpCount,
 } from "@cognia/plugin-contract/lib/workflow/editor/proposal-types"
@@ -10,6 +14,7 @@ import type {
   WorkflowNodeKind,
 } from "@cognia/plugin-contract/types/workflow/visual"
 
+export type { AutoLayoutDirection }
 export type {
   ProposalOp,
   ProposalOpCount,
@@ -37,9 +42,7 @@ export const ELK_DIRECTIONS = {
   RL: "LEFT",
   TB: "DOWN",
   BT: "UP",
-} as const
-
-export type AutoLayoutDirection = keyof typeof ELK_DIRECTIONS
+} as const satisfies typeof contractElkDirections
 
 export const KNOWN_PROPOSAL_OP_TYPES: ReadonlySet<string> = new Set([
   "add_node",

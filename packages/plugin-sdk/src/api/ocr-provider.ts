@@ -1,11 +1,13 @@
 /** Portable OCR provider authoring contracts and result helpers. */
 
+import type { OcrSourceRef } from "@cognia/plugin-contract/lib/slash-commands/actions/ocr"
 import type { OcrResult } from "@cognia/plugin-contract/types/ocr/index"
 import { documentConfidence } from "@cognia/ocr/confidence"
 
 export { defineOcrProvider } from "../define/define-ocr-provider"
 
 export type { PluginOcrAPI } from "@cognia/plugin-contract/lib/plugin/api/ocr-api"
+export type { OcrSourceRef }
 export type { OcrProvider } from "@cognia/plugin-contract/types/ocr/index"
 export type {
   PluginOcrProviderDef,
@@ -40,11 +42,6 @@ export type {
   PageCacheKey,
 } from "@cognia/ocr/cache-contract"
 export { OcrError } from "@cognia/ocr/errors"
-
-export interface OcrSourceRef {
-  kind: "data-url" | "file-path" | "attachment-id"
-  value: string
-}
 
 export interface OcrResultPart {
   type: "ocr-result"

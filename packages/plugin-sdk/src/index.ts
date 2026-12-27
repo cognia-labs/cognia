@@ -125,7 +125,7 @@ export type {
  * publishes types and pure functions only, so importing a type from here never
  * pulls the settings and agent-runtime stores into a plugin's module graph.
  */
-export { resolveEffortSurface } from "@/lib/ai/effort-surface"
+export { resolveEffortSurface } from "@cognia/plugin-contract/lib/ai/effort-surface"
 export type {
   EffortSurface,
   EffortSurfaceInput,
@@ -207,6 +207,7 @@ export { defineA2UIComponent } from "./define/define-a2ui-component"
 export { defineA2UITemplate } from "./define/define-a2ui-template"
 export { defineAiProvider } from "./define/define-ai-provider"
 export { defineCliTool } from "./define/define-cli-tool"
+export { definePersistentProcess } from "./define/define-persistent-process"
 export { defineEndpoint } from "./define/define-endpoint"
 export { defineDiscoverySource, discoveryFailure } from "./define/define-discovery-source"
 export { defineCommand } from "./define/define-command"

@@ -85,6 +85,7 @@ describe("plugin-sdk root barrel", () => {
       "defineA2UITemplate",
       "defineAiProvider",
       "defineCliTool",
+      "definePersistentProcess",
       "defineEndpoint",
       "defineDiscoverySource",
       "discoveryFailure",

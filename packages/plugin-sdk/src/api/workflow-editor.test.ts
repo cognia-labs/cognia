@@ -1,3 +1,4 @@
+import { ELK_DIRECTIONS } from "@cognia/plugin-contract/lib/workflow/editor/auto-layout"
 import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import * as sdk from "./workflow-editor"
 
@@ -200,6 +201,7 @@ describe("plugin-sdk: api/workflow-editor", () => {
   })
 
   it("exports only portable helpers rather than live host stores", () => {
+    expect(sdk.ELK_DIRECTIONS).toEqual(ELK_DIRECTIONS)
     expect(sdk.ELK_DIRECTIONS).toEqual({ LR: "RIGHT", RL: "LEFT", TB: "DOWN", BT: "UP" })
     expect(sdk).not.toHaveProperty("getEditorStore")
     expect(sdk).not.toHaveProperty("useProposalStore")

@@ -1,23 +1,22 @@
 /**
  * Plugin SDK — `extensions` subpath.
  *
- * Re-exports the canonical extension-point identifiers a plugin targets
- * when mounting React components into host UI slots, plus the contract
- * shape governance/diagnostics tools use to audit slot coverage.
- *
- * Sources:
- *  - `lib/plugin/contracts/plugin-points.ts` — canonical extension-point
- *    enumeration, contract shapes, and the read-only
- *    `getExtensionPointContract(id)` accessor.
- *  - `types/plugin/plugin.ts` — `ExtensionPoint` alias and the
- *    `ExtensionOptions` / `ExtensionRegistration` / `ExtensionProps`
- *    surfaces consumed by `PluginExtensionAPI.register(...)`.
+ * Keep the slot literals local so plugin UI bundles omit the contract
+ * registry and its governance helpers. Tests compare both tables with it.
  *
  * The runtime API (`PluginExtensionAPI`) lives on the single public
  * `PluginContext` and is re-exported from `@cognia/plugin-sdk/context`.
  * The host mounts slots via `<PluginExtensionSlot id="..." />` (internal
  * component) — plugins never instantiate that themselves.
  */
+
+import type {
+  CANONICAL_EXTENSION_POINTS as contractExtensionPoints,
+  CanonicalExtensionPoint,
+} from "@cognia/plugin-contract/lib/plugin/contracts/plugin-points"
+import type { PluginSurfaceFormFactor } from "@cognia/plugin-contract/types/plugin/plugin-surface"
+
+export type { CanonicalExtensionPoint, PluginSurfaceFormFactor }
 
 /** Stable extension slots that third-party plugins may target. */
 export const CANONICAL_EXTENSION_POINTS = [
@@ -84,11 +83,7 @@ export const CANONICAL_EXTENSION_POINTS = [
   "vscode.webview.panel",
   "vscode.activity-bar",
   "vscode.terminal.output",
-] as const
-
-export type CanonicalExtensionPoint = (typeof CANONICAL_EXTENSION_POINTS)[number]
-
-export type PluginSurfaceFormFactor = "icon" | "row" | "block" | "panel"
+] as const satisfies typeof contractExtensionPoints
 
 /**
  * Exhaustive host-shape contract for every canonical extension point.

@@ -1,6 +1,20 @@
 import * as toolRenderer from "./tool-renderer"
 
 describe("tool-renderer author surface", () => {
+  it("parses a dynamic tool result passed through renderer props", () => {
+    const { part }: toolRenderer.ToolResultRendererProps = {
+      part: {
+        type: "dynamic-tool",
+        toolCallId: "call-1",
+        toolName: "echo",
+        input: {},
+        state: "output-available",
+        output: '{"text":"ok"}',
+      },
+    }
+    expect(toolRenderer.parseOutputJson(part.output)).toEqual({ text: "ok" })
+  })
+
   it("parses object and JSON outputs while rejecting other values", () => {
     const object = { ok: true }
     expect(toolRenderer.parseOutputJson(object)).toBe(object)

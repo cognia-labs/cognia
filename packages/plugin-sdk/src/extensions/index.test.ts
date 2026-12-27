@@ -1,3 +1,7 @@
+import {
+  CANONICAL_EXTENSION_POINTS,
+  EXTENSION_POINT_FORM_FACTORS,
+} from "@cognia/plugin-contract/lib/plugin/contracts/plugin-points"
 import * as sdk from "./index"
 import type {
   CanonicalExtensionPoint,
@@ -10,6 +14,7 @@ describe("plugin-sdk: extensions", () => {
   it("re-exports the canonical extension-point list as a non-empty const tuple", () => {
     expect(Array.isArray(sdk.CANONICAL_EXTENSION_POINTS)).toBe(true)
     expect(sdk.CANONICAL_EXTENSION_POINTS.length).toBeGreaterThan(0)
+    expect(sdk.CANONICAL_EXTENSION_POINTS).toEqual(CANONICAL_EXTENSION_POINTS)
   })
 
   it("does not expose host proof lookup helpers", () => {
@@ -37,6 +42,7 @@ describe("plugin-sdk: extensions", () => {
   })
 
   it("publishes an exhaustive form-factor map", () => {
+    expect(sdk.EXTENSION_POINT_FORM_FACTORS).toEqual(EXTENSION_POINT_FORM_FACTORS)
     expect(Object.keys(sdk.EXTENSION_POINT_FORM_FACTORS).sort()).toEqual(
       [...sdk.CANONICAL_EXTENSION_POINTS].sort()
     )

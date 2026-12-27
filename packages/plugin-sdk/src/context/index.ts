@@ -119,6 +119,16 @@ export type {
   PluginGlanceVisibilityEvent,
 } from "@cognia/plugin-contract/types/plugin/plugin-glance"
 export type {
+  PersistentProcessErrorShape,
+  PersistentProcessOutput,
+  PersistentProcessReadOptions,
+  PersistentProcessReason,
+  PersistentProcessSnapshot,
+  PersistentProcessStartOptions,
+  PersistentProcessState,
+  PluginPersistentProcessesAPI,
+} from "@cognia/plugin-contract/types/plugin/plugin-persistent-process"
+export type {
   PluginEndpoint,
   PluginEndpointCallOptions,
   PluginEndpointErrorCode,

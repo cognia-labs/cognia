@@ -123,6 +123,14 @@ export type { PluginImRateSourceDef } from "@cognia/plugin-contract/types/plugin
 export type { PluginIconName } from "@cognia/plugin-contract/types/plugin/plugin-icon"
 export type { PluginExtensionDef } from "@cognia/plugin-contract/types/plugin/plugin-extension"
 export type {
+  PluginPersistentProcessArgvToken,
+  PluginPersistentProcessDef,
+  PluginPersistentProcessPort,
+  PluginPersistentProcessProgram,
+  PluginPersistentProcessReadyCheck,
+  PluginProcessAccessRule,
+} from "@cognia/plugin-contract/types/plugin/plugin-persistent-process"
+export type {
   PluginEndpointDef,
   PluginEndpointKind,
   PluginEndpointPlatform,
