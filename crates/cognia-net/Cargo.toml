@@ -55,7 +55,7 @@ regex.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 # Interface types and the resolvers in use, for `net_meter`. Already in the
 # lockfile through reqwest.
-system-configuration = "0.7"
+system-configuration = "0.8"
 
 [features]
 # Test-only hooks for dependent crates' suites (never enabled by a shipping build).
