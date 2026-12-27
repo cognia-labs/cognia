@@ -7,6 +7,7 @@ import type {
   WorkflowRunRow,
   WorkflowRunEventRow,
 } from "@cognia/plugin-contract/types/workflow/visual"
+import { groupStepExecutions, type StepExecutionView } from "@/lib/workflow/runs/step-executions"
 
 export function formatRunStartedAt(ts: number): string {
   const d = new Date(ts)
@@ -56,53 +57,57 @@ interface StepSpan {
 }
 
 /**
- * Roll the per-event log into one span per stepId. A span tracks the FIRST
- * `step_started` and the LAST terminal event — retries collapse into a
- * single bar with an attempt counter.
+ * Roll the per-event log into one span per stepId, from the first time the step
+ * ran to the last time it ended. Each retry and each loop item is an execution
+ * of its own: only a repeated attempt counts as a retry, the step is running
+ * while any item is, and an item that failed for good is not covered by one that
+ * ended after it.
  */
 export function buildSpans(events: WorkflowRunEventRow[], fallbackEnd: number): StepSpan[] {
-  const byStep = new Map<string, StepSpan>()
-  for (const e of events) {
-    if (!e.stepId) continue
-    const existing = byStep.get(e.stepId)
-    if (e.type === "step_started") {
-      if (existing) {
-        // A retry — bump the attempt count but keep the original startTs.
-        existing.attemptCount += 1
-        existing.status = "running"
-        existing.endTs = fallbackEnd
-      } else {
-        byStep.set(e.stepId, {
-          stepId: e.stepId,
-          startTs: e.ts,
-          endTs: fallbackEnd,
-          status: "running",
-          attemptCount: 1,
-        })
-      }
-    } else if (e.type === "step_completed" && existing) {
-      existing.endTs = e.ts
-      existing.status = "succeeded"
-    } else if (e.type === "step_failed" && existing) {
-      existing.endTs = e.ts
-      existing.status = "failed"
-    } else if (e.type === "step_skipped") {
-      // Skips can arrive without a prior step_started.
-      if (existing) {
-        existing.endTs = e.ts
-        existing.status = "skipped"
-      } else {
-        byStep.set(e.stepId, {
-          stepId: e.stepId,
-          startTs: e.ts,
-          endTs: e.ts,
-          status: "skipped",
-          attemptCount: 0,
-        })
-      }
-    }
+  const eventsByStep = new Map<string, WorkflowRunEventRow[]>()
+  for (const event of events) {
+    if (!event.stepId) continue
+    const own = eventsByStep.get(event.stepId)
+    if (own) own.push(event)
+    else eventsByStep.set(event.stepId, [event])
   }
-  return [...byStep.values()].sort((a, b) => a.startTs - b.startTs)
+  return [...eventsByStep]
+    .flatMap(([stepId, own]) => {
+      const { executions } = groupStepExecutions(own)
+      return executions.length > 0 ? [spanOf(stepId, executions, fallbackEnd)] : []
+    })
+    .sort((a, b) => a.startTs - b.startTs)
+}
+
+function spanOf(
+  stepId: string,
+  executions: readonly StepExecutionView[],
+  fallbackEnd: number
+): StepSpan {
+  const last = executions.reduce((a, b) => (b.lastTs >= a.lastTs ? b : a))
+  const willRepeat = (execution: StepExecutionView) =>
+    execution.events.some((event) => event.type === "step_retrying")
+  const status: StepSpan["status"] =
+    executions.some((execution) => execution.status === "running") || willRepeat(last)
+      ? "running"
+      : executions.some((execution) => execution.status === "failed" && !willRepeat(execution))
+        ? "failed"
+        : last.status === "skipped"
+          ? "skipped"
+          : "succeeded"
+  return {
+    stepId,
+    startTs: Math.min(...executions.map(({ started, firstTs }) => started?.ts ?? firstTs)),
+    endTs:
+      status === "running"
+        ? fallbackEnd
+        : Math.max(...executions.map(({ terminal, lastTs }) => terminal?.ts ?? lastTs)),
+    status,
+    attemptCount:
+      status === "skipped"
+        ? 0
+        : 1 + executions.filter(({ attempt }) => attempt !== undefined && attempt > 1).length,
+  }
 }
 
 export type { StepSpan }

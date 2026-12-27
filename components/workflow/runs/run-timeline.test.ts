@@ -49,20 +49,105 @@ describe("buildSpans", () => {
     expect(spans[0].endTs).toBe(50)
   })
 
-  it("collapses retries into one span and bumps attempt count", () => {
-    const events: WorkflowRunEventRow[] = [
-      ev({ runId: "r", type: "step_started", stepId: "n", ts: 0 }),
-      ev({ runId: "r", type: "step_failed", stepId: "n", ts: 30 }),
-      ev({ runId: "r", type: "step_started", stepId: "n", ts: 40 }),
-      ev({ runId: "r", type: "step_completed", stepId: "n", ts: 100 }),
+  /** One execution of step `n`, with the identity the runtime stamps on every event of it. */
+  const execution = (
+    id: string,
+    start: number,
+    end: [ts: number, type: "step_completed" | "step_failed" | "step_retrying"][],
+    meta: { attempt?: number; iterationIndex?: number } = {}
+  ): WorkflowRunEventRow[] => {
+    const payload = {
+      stepExecutionId: id,
+      attempt: 1,
+      ...(meta.iterationIndex === undefined ? {} : { loopId: "loop" }),
+      ...meta,
+    }
+    return [
+      ev({ runId: "r", type: "step_started", stepId: "n", ts: start, payload }),
+      ...end.map(([ts, type]) => ev({ runId: "r", type, stepId: "n", ts, payload })),
     ]
-    const spans = buildSpans(events, 200)
-    expect(spans).toHaveLength(1)
-    expect(spans[0].attemptCount).toBe(2)
-    // The first span keeps its original startTs; status becomes succeeded.
-    expect(spans[0].startTs).toBe(0)
-    expect(spans[0].endTs).toBe(100)
-    expect(spans[0].status).toBe("succeeded")
+  }
+
+  it("collapses retries into one span and bumps attempt count", () => {
+    const [span, ...rest] = buildSpans(
+      [
+        ...execution("x1", 0, [
+          [30, "step_failed"],
+          [30, "step_retrying"],
+        ]),
+        ...execution("x2", 40, [[100, "step_completed"]], { attempt: 2 }),
+      ],
+      200
+    )
+    expect(rest).toEqual([])
+    expect(span).toEqual({
+      stepId: "n",
+      startTs: 0,
+      endTs: 100,
+      status: "succeeded",
+      attemptCount: 2,
+    })
+  })
+
+  it("keeps a step running while it waits to repeat an attempt", () => {
+    const [span] = buildSpans(
+      execution("x1", 0, [
+        [30, "step_failed"],
+        [30, "step_retrying"],
+      ]),
+      200
+    )
+    expect(span).toMatchObject({ status: "running", endTs: 200, attemptCount: 1 })
+  })
+
+  it("does not count loop items as retries", () => {
+    const [span] = buildSpans(
+      [
+        ...execution("i0", 0, [[50, "step_completed"]], { iterationIndex: 0 }),
+        ...execution("i1", 10, [[20, "step_completed"]], { iterationIndex: 1 }),
+        ...execution("i2", 15, [[90, "step_completed"]], { iterationIndex: 2 }),
+      ],
+      200
+    )
+    expect(span).toMatchObject({ startTs: 0, endTs: 90, status: "succeeded", attemptCount: 1 })
+  })
+
+  it("stays running while another item of the loop is", () => {
+    const [span] = buildSpans(
+      [
+        ...execution("i0", 0, [], { iterationIndex: 0 }),
+        ...execution("i1", 10, [[20, "step_completed"]], { iterationIndex: 1 }),
+      ],
+      200
+    )
+    expect(span).toMatchObject({ status: "running", endTs: 200 })
+  })
+
+  it("shows an item that failed even when a later one succeeded", () => {
+    const [span] = buildSpans(
+      [
+        ...execution("i0", 0, [[20, "step_failed"]], { iterationIndex: 0 }),
+        ...execution("i1", 10, [[60, "step_completed"]], { iterationIndex: 1 }),
+      ],
+      200
+    )
+    expect(span).toMatchObject({ status: "failed", endTs: 60, attemptCount: 1 })
+  })
+
+  it("shows a step that failed before it could start", () => {
+    const [span] = buildSpans(
+      [
+        ev({
+          runId: "r",
+          type: "step_failed",
+          stepId: "n",
+          ts: 12,
+          payload: { stepExecutionId: "x1", message: "No executor" },
+        }),
+      ],
+      200
+    )
+    expect(span).toMatchObject({ status: "failed", startTs: 12, endTs: 12 })
   })
 
   it("creates skipped spans without a prior start event", () => {

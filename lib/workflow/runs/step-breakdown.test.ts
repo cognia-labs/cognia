@@ -61,11 +61,18 @@ describe("computeStepBreakdown", () => {
     expect(bd.totalDurationMs).toBe(700)
   })
 
-  it("counts retries as attempts via repeated step_started", () => {
+  it("counts a repeated attempt, and not another item of a loop", () => {
+    const first = { stepExecutionId: "x1", attempt: 1 }
+    const second = { stepExecutionId: "x2", attempt: 2 }
+    const item = { stepExecutionId: "x3", attempt: 1, loopId: "loop", iterationIndex: 1 }
     const events: WorkflowRunEventRow[] = [
-      ev(0, "step_started", "s1"),
-      ev(50, "step_started", "s1"), // retry
-      ev(120, "step_completed", "s1"),
+      ev(0, "step_started", "s1", first),
+      ev(40, "step_failed", "s1", first),
+      ev(40, "step_retrying", "s1", first),
+      ev(50, "step_started", "s1", second),
+      ev(110, "step_completed", "s1", second),
+      ev(111, "step_started", "s1", item),
+      ev(120, "step_completed", "s1", item),
     ]
     const bd = computeStepBreakdown(workflow, events, 120, 0)
     expect(bd.rows[0].attempts).toBe(2)
